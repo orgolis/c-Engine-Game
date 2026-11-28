@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbr_brdf.glsl"   // pbr_pack_surface: the surface target's layout
 layout(location = 0) in vec3 inWorldPos;
 layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inUV;
@@ -24,6 +26,10 @@ layout(set = 1, binding = 0) uniform MaterialUBO {
     vec4  uv_transform;
     vec4  detail;   // x=tiling multiplier, y=albedo strength, z=normal strength
     vec4  parallax; // x=depth scale, 0 = disabled; y=near fade (m), 0 = never
+    // 0.9.2: x = reflectance (dielectric F0 = 0.16 x^2; 0.5 = F0 0.04), y = clearcoat,
+    // z = clearcoat roughness, w = sheen roughness
+    vec4  pbr;
+    vec4  sheen;    // rgb = sheen colour (black: no sheen)
 } mat;
 layout(set = 1, binding = 1) uniform sampler2D albedoMap;
 layout(set = 1, binding = 2) uniform sampler2D normalMap;
@@ -37,6 +43,7 @@ layout(set = 1, binding = 8) uniform sampler2D heightMap;
 layout(location = 0) out vec4 outNormalRoughness;
 layout(location = 1) out vec4 outAlbedoMetallic;
 layout(location = 2) out vec4 outMaterial;
+layout(location = 3) out vec4 outSurface;   // the shading model and its layer (pbr_brdf.glsl)
 
 // Parallax occlusion mapping.
 //
@@ -164,6 +171,9 @@ void main() {
     float roughness = clamp(mr.g * mat.roughness_factor, 0.04, 1.0);
     float metallic  = clamp(mr.b * mat.metallic_factor, 0.0, 1.0);
 
+    // The engine's convention (not glTF's 1 + s * (map - 1)): the strength multiplies,
+    // so a material without an AO map can still say how much sky reaches it (a grass
+    // clump shading itself: 0.55).
     float ao   = texture(aoMap, uv).r * mat.occlusion_strength;
     vec3 sampledEmission = texture(emissiveMap, uv).rgb;
     vec3 emis = mat.parallax.w > 0.5 ? mat.emissive_factor.rgb * sampledEmission
@@ -172,4 +182,8 @@ void main() {
     outNormalRoughness  = vec4(N, roughness);
     outAlbedoMetallic   = vec4(base.rgb, metallic);
     outMaterial         = vec4(emis, ao);
+    // A clearcoat wins over a sheen when a material asks for both.
+    uint model = mat.pbr.y > 0.0 ? PBR_MODEL_CLEARCOAT
+               : (max(mat.sheen.r, max(mat.sheen.g, mat.sheen.b)) > 0.0 ? PBR_MODEL_SHEEN : PBR_MODEL_STANDARD);
+    outSurface          = pbr_pack_surface(model, mat.pbr.x, mat.pbr.y, mat.pbr.z, mat.sheen.rgb, mat.pbr.w);
 }

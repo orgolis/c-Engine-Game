@@ -15507,19 +15507,12 @@ int main(int argc, char** argv) {
                             ssr->set_use_rt(ssr_rt);   // waits for device idle
                         ImGui::EndDisabled();
 
-                        // Metals reflect their OWN colour: gold reflects gold.
-                        // F0 for a metal is its base colour, and this used to be
-                        // hard-coded white, so every metal reflected neutrally
-                        // however it was authored. Unlike the Ray-traced switch
-                        // above, this is a push constant -- no pipeline rebuild
-                        // and no device-idle stall, so it is free to flip while
-                        // comparing.
-                        bool tint = ssr->tint_by_albedo();
-                        if (ImGui::Checkbox("Tint by surface colour##ssr", &tint))
-                            ssr->set_tint_by_albedo(tint);
-                        ImGui::TextDisabled(tint
-                            ? "Metal reflections carry the surface's colour."
-                            : "Metals reflect neutrally (pre-0.7.2 look).");
+                        // (0.9.2: the "tint by surface colour" switch is gone. The
+                        // reflection passes weigh what they find exactly as the
+                        // lighting pass weighs the image light (pbr_brdf.glsl), and
+                        // there a metal's F0 IS its base colour -- gold reflects gold
+                        // whatever a switch says.)
+                        ImGui::TextDisabled("Reflections are weighted by the surface (metals in their own colour).");
                         if (!ssr->rt_available()) {
                             ImGui::TextDisabled("(RT unavailable on this GPU)");
                         } else if (ssr_rt) {
@@ -17679,6 +17672,15 @@ int main(int argc, char** argv) {
                 // SSR is a compute + render-pass pair owned by its own class.
                 if (ssr && !g_no_ssr) {
                     ssr->set_cloud_sky_enabled(clouds && clouds->clouds_visible());
+                    // The image light the lighting pass gave each surface: the reflection a
+                    // ray finds is swapped in for it, with the same weight (0.9.2).
+                    if (lighting) {
+                        VkImageView pf = VK_NULL_HANDLE, lut = VK_NULL_HANDLE, ao = VK_NULL_HANDLE;
+                        VkSampler pfs = VK_NULL_HANDLE, luts = VK_NULL_HANDLE, aos = VK_NULL_HANDLE;
+                        float mip = 0.0f, weight = 0.0f;
+                        lighting->pbr_inputs(pf, pfs, lut, luts, ao, aos, mip, weight);
+                        if (pf && lut) ssr->set_pbr_inputs(pf, pfs, lut, luts, ao, aos, mip, weight);
+                    }
                     { engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "SSR");
                     ssr->execute(cmd, cam.view, cam.proj, cam.position); }
                 }

@@ -16,6 +16,9 @@
 // specular at the hit. These keep the pass tractable; they can be layered
 // in later if needed.
 
+#extension GL_GOOGLE_include_directive : require
+#include "pbr_brdf.glsl"
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D positionTex;
@@ -58,6 +61,14 @@ layout(set = 0, binding = 8, scalar) readonly buffer InstanceBuffer {
 // Lat-long cloud map — composited over the sky on a reflection miss so clouds
 // appear in reflections. Sampled only when pc.ambient.w > 0.5 (clouds on).
 layout(set = 0, binding = 9) uniform sampler2D cloudSky;
+// 0.9.2: the surface model's inputs -- the reflection a ray finds is swapped in for the
+// prefiltered image light the lighting pass used, with the same weight (pbr_brdf.glsl).
+layout(set = 0, binding = 10) uniform sampler2D   surfaceTex;   // G-buffer: model and layer
+layout(set = 0, binding = 11) uniform sampler2D   materialTex;  // G-buffer: a = material AO
+layout(set = 0, binding = 12) uniform sampler2D   ssaoTex;
+layout(set = 0, binding = 13) uniform samplerCube iblPrefilter;
+layout(set = 0, binding = 14) uniform sampler2D   iblBrdfLut;
+
 
 layout(push_constant) uniform PC {
     mat4  view_proj;
@@ -80,6 +91,7 @@ layout(push_constant) uniform PC {
     vec4  sun_dir;    // xyz = direction (light → scene)
     vec4  sun_color;  // rgb = colour × intensity
     vec4  ambient;    // rgb = colour × intensity
+    vec4  ibl;        // x = prefiltered map's last mip, y = image-light weight (0: none)
 } pc;
 
 // F5: positions come from the depth buffer, not a position G-buffer target.
@@ -140,7 +152,11 @@ void main() {
     if (dot(N, N) < 0.01) { imageStore(dstReflection, px, vec4(0.0)); return; }
     N = normalize(N);
 
-    float smoothness = 1.0 - roughness;
+    // A clearcoat is judged by its coat (a glossy coat over a rough base reflects sharply).
+    vec4 surf_t = texture(surfaceTex, uv);
+    float gate_rough = roughness;
+    if ((uint(round(surf_t.a * 255.0)) & 3u) == PBR_MODEL_CLEARCOAT && surf_t.r > 0.0) gate_rough = min(roughness, surf_t.g);
+    float smoothness = 1.0 - gate_rough;
     // Rough surfaces (leaves, bark, grass, rock: roughness 0.7 and up) do not
     // reflect: a single sharp reflection ray per pixel off a rough surface is
     // noise, not a reflection -- in a forest it covered the leaves with
@@ -236,30 +252,26 @@ void main() {
         }
     }
 
-    // Roughness-aware Fresnel weighting (matches ssr.comp / IBL).
-    //
-    // F0 for a METAL is its own base colour -- that is what makes gold reflect
-    // gold and copper reflect copper. This used to be vec3(1.0), so every metal
-    // in the scene reflected neutrally white however it was authored, and the
-    // reflecting surface's colour was simply absent from its reflection.
-    // Dielectrics keep the ~0.01 grey base, which is physically right: their
-    // specular is uncoloured no matter what the diffuse albedo is.
-    vec3 surf_albedo = texture(albedoTex, uv).rgb;
-    vec3 metal_F0    = mix(vec3(1.0), surf_albedo, pc.tint_by_albedo);
-    float NdotV = max(dot(N, -V), 0.0);
-    vec3 F0_v = mix(vec3(kBaseReflect), metal_F0, metallic);
-    vec3 rough_term = max(vec3(1.0 - roughness), F0_v);
-    vec3 F = F0_v + (rough_term - F0_v) *
-                    pow(clamp(1.0 - NdotV, 0.0, 1.0), pc.fresnel_power);
-    float spec_weight = max(max(F.r, F.g), F.b);
-    spec_weight *= mix(smoothness * smoothness, smoothness, metallic) * smoothstep(0.3, 0.5, smoothness);
-
-    // F is a COLOUR and was being collapsed to a scalar here, which threw the
-    // hue away even when F0 carried one. The composite blends
-    // HDR = rgb*a + HDR*(1-a), so the tint has to ride in rgb: normalise F by
-    // its own peak and fold it into the radiance, leaving `a` exactly the
-    // strength it always was. Unchanged output for dielectrics and for
-    // tint_by_albedo = 0.
-    vec3 tint = spec_weight > 1e-5 ? F / max(max(F.r, F.g), F.b) : vec3(1.0);
-    imageStore(dstReflection, px, vec4(reflection_color * tint, spec_weight));
+    // What the ray saw (a hit's light, else the sharp sky with its reflected clouds --
+    // which the prefiltered image light has not got) swapped in for the image light.
+    const float fade = 1.0;
+    // The surface (pbr_brdf.glsl) and the prefiltered light the lighting pass gave it along R.
+    PbrSurface s;
+    s.N = N;
+    vec4 alb = texture(albedoTex, uv);
+    s.albedo = alb.rgb;
+    s.metallic = alb.a;
+    s.roughness = roughness;
+    pbr_unpack_surface(texture(surfaceTex, uv), s);
+    vec3  Vs  = -V;   // (V here points from the eye to the surface)
+    float NoV = max(dot(N, Vs), 1e-4);
+    vec2  dfg = texture(iblBrdfLut, vec2(NoV, roughness)).xy;
+    float ao  = texture(ssaoTex, uv).r * texture(materialTex, uv).a;
+    vec3  spec_env = pc.ibl.y > 0.0 ? textureLod(iblPrefilter, R, roughness * pc.ibl.x).rgb : vec3(0.0);
+    vec3  coat_env = (pc.ibl.y > 0.0 && s.model == PBR_MODEL_CLEARCOAT) ? textureLod(iblPrefilter, R, s.clearcoat_roughness * pc.ibl.x).rgb : vec3(0.0);
+    // Rough surfaces keep the prefiltered light (one sharp ray off them is noise): the swap
+    // fades in from roughness 0.7 to 0.5 -- the coat's, for a clearcoat.
+    float conf = fade * smoothstep(0.3, 0.5, 1.0 - pbr_reflection_roughness(s));
+    vec3 add = pbr_reflection_swap(s, Vs, reflection_color, spec_env, coat_env, dfg, ao, pc.ibl.y, conf);
+    imageStore(dstReflection, px, vec4(add, 0.0));
 }

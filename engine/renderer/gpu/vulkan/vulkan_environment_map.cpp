@@ -956,11 +956,11 @@ bool VulkanEnvironmentMap::bake_prefiltered(uint32_t size, uint32_t mips) {
 bool VulkanEnvironmentMap::bake_brdf_lut(uint32_t size) {
     VkDevice vk = device_->get_device();
 
-    // 2D image, R16G16_SFLOAT, storage + sampled.
+    // 2D image, R16G16B16A16_SFLOAT, storage + sampled.
     VkImageCreateInfo ii{};
     ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ii.imageType     = VK_IMAGE_TYPE_2D;
-    ii.format        = VK_FORMAT_R16G16_SFLOAT;
+    ii.format        = VK_FORMAT_R16G16B16A16_SFLOAT;   // x, y split sum; z sheen albedo (0.9.2)
     ii.extent        = { size, size, 1 };
     ii.mipLevels     = 1;
     ii.arrayLayers   = 1;
@@ -984,7 +984,7 @@ bool VulkanEnvironmentMap::bake_brdf_lut(uint32_t size) {
     vi.sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vi.image            = brdf_lut_image_;
     vi.viewType         = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format           = VK_FORMAT_R16G16_SFLOAT;
+    vi.format           = VK_FORMAT_R16G16B16A16_SFLOAT;
     vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     vi.subresourceRange.levelCount = 1;
     vi.subresourceRange.layerCount = 1;

@@ -10,6 +10,7 @@
 
 #include <spdlog/spdlog.h>
 #include <array>
+#include <vector>
 #include <cstddef>   // offsetof — the push-constant layout contract
 #include <cstring>
 #include <cstdint>
@@ -169,19 +170,29 @@ bool VulkanSsrPass::create_compute_pipeline() {
     b[9].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     b[9].descriptorCount = 1;
     b[9].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
-    const uint32_t binding_count = use_rt_ ? 10u : 7u;
+    // 10..14 (both modes): the surface model's inputs -- surface, material, SSAO,
+    // the prefiltered map (a cube) and the DFG table (0.9.2).
+    std::vector<VkDescriptorSetLayoutBinding> bl(b.begin(), b.begin() + (use_rt_ ? 10 : 7));
+    for (uint32_t i = 10; i < 15; ++i) {
+        VkDescriptorSetLayoutBinding x{};
+        x.binding = i;
+        x.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        x.descriptorCount = 1;
+        x.stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+        bl.push_back(x);
+    }
     VkDescriptorSetLayoutCreateInfo li{};
     li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    li.bindingCount = binding_count;
-    li.pBindings    = b.data();
+    li.bindingCount = static_cast<uint32_t>(bl.size());
+    li.pBindings    = bl.data();
     if (vkCreateDescriptorSetLayout(vk, &li, nullptr, &compute_dsl_) != VK_SUCCESS) return false;
 
     VkPushConstantRange pr{};
     pr.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     // mat4(64) + camera vec4(16) + ivec2+4floats(24, padded to 32 for the
     // struct's _pad) + sun_dir vec4(16) + sun_color vec4(16) + ambient
-    // vec4(16) = 160. Round to 160.
-    pr.size       = 160;
+    // vec4(16) = 160, + the image light (vec4, 0.9.2) = 176.
+    pr.size       = 176;
     VkPipelineLayoutCreateInfo pli{};
     pli.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pli.setLayoutCount         = 1;
@@ -209,7 +220,7 @@ bool VulkanSsrPass::create_compute_pipeline() {
 
     // Descriptor pool + set.
     std::array<VkDescriptorPoolSize, 4> ps{};
-    ps[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;      ps[0].descriptorCount = 7; // 5 gbuffer/hdr + cubemap + cloudSky
+    ps[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;      ps[0].descriptorCount = 12; // 5 gbuffer/hdr + cubemap + cloudSky + 5 surface-model inputs
     ps[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;              ps[1].descriptorCount = 1;
     ps[2].type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR; ps[2].descriptorCount = 1;
     ps[3].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;             ps[3].descriptorCount = 1;
@@ -274,8 +285,49 @@ bool VulkanSsrPass::create_compute_pipeline() {
         cw.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; cw.pImageInfo = &cloud_ph;
         vkUpdateDescriptorSets(vk, 1, &cw, 0, nullptr);
     }
+    write_pbr_bindings();
 
     return true;
+}
+
+void VulkanSsrPass::write_pbr_bindings() {
+    if (device_ == nullptr || compute_set_ == VK_NULL_HANDLE || g_buffer_ == nullptr) return;
+    const VkImageLayout sr = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    // Before set_pbr_inputs(): valid placeholders of the right kind (a 2D view, a cube);
+    // the image light's weight is 0 then, and execute() is never reached without them.
+    std::array<VkDescriptorImageInfo, 5> ii{};
+    ii[0] = { gbuffer_sampler_, g_buffer_->get_surface_view(),  sr };
+    ii[1] = { gbuffer_sampler_, g_buffer_->get_material_view(), sr };
+    ii[2] = { pbr_ssao_ ? pbr_ssao_sampler_ : gbuffer_sampler_, pbr_ssao_ ? pbr_ssao_ : g_buffer_->get_material_view(), sr };
+    ii[3] = { pbr_prefilter_ ? pbr_prefilter_sampler_ : env_cubemap_sampler_, pbr_prefilter_ ? pbr_prefilter_ : env_cubemap_view_, sr };
+    ii[4] = { pbr_lut_ ? pbr_lut_sampler_ : gbuffer_sampler_, pbr_lut_ ? pbr_lut_ : g_buffer_->get_albedo_view(), sr };
+    std::array<VkWriteDescriptorSet, 5> ws{};
+    for (uint32_t i = 0; i < 5; ++i) {
+        ws[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        ws[i].dstSet          = compute_set_;
+        ws[i].dstBinding      = 10 + i;
+        ws[i].descriptorCount = 1;
+        ws[i].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        ws[i].pImageInfo      = &ii[i];
+    }
+    vkUpdateDescriptorSets(device_->get_device(), static_cast<uint32_t>(ws.size()), ws.data(), 0, nullptr);
+}
+
+void VulkanSsrPass::set_pbr_inputs(VkImageView prefilter, VkSampler prefilter_sampler,
+                                   VkImageView brdf_lut, VkSampler brdf_lut_sampler,
+                                   VkImageView ssao, VkSampler ssao_sampler,
+                                   float prefilter_last_mip, float ibl_weight) {
+    pbr_prefilter_mip_ = prefilter_last_mip;
+    pbr_ibl_weight_    = prefilter ? ibl_weight : 0.0f;
+    if (prefilter == pbr_prefilter_ && prefilter_sampler == pbr_prefilter_sampler_ && brdf_lut == pbr_lut_ &&
+        brdf_lut_sampler == pbr_lut_sampler_ && ssao == pbr_ssao_ && ssao_sampler == pbr_ssao_sampler_)
+        return;
+    // A descriptor set in use by a frame in flight is rewritten only when an input
+    // changed -- a new environment or a resized SSAO, both of which wait for idle.
+    pbr_prefilter_ = prefilter; pbr_prefilter_sampler_ = prefilter_sampler;
+    pbr_lut_ = brdf_lut;        pbr_lut_sampler_ = brdf_lut_sampler;
+    pbr_ssao_ = ssao;           pbr_ssao_sampler_ = ssao_sampler;
+    write_pbr_bindings();
 }
 
 bool VulkanSsrPass::create_composite_pipeline(VkImageView hdr_color_view, VkFormat hdr_format) {
@@ -403,12 +455,13 @@ bool VulkanSsrPass::create_composite_pipeline(VkImageView hdr_color_view, VkForm
     ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
-    // Alpha-blend the reflection onto HDR.
+    // ADD the reflection to the HDR (0.9.2): the pass weighted it as the lighting
+    // pass weighs the image light it replaces, and it may be negative.
     VkPipelineColorBlendAttachmentState cba{};
     cba.colorWriteMask     = 0xF;
     cba.blendEnable        = VK_TRUE;
-    cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-    cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
     cba.colorBlendOp        = VK_BLEND_OP_ADD;
     cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
     cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -586,6 +639,12 @@ void VulkanSsrPass::resize(VkImageView hdr_color_view, uint32_t width, uint32_t 
         vkUpdateDescriptorSets(vk, 1, &cw, 0, nullptr);
         cloud_sky_view_ = VK_NULL_HANDLE;   // the caller re-binds the cloud map
     }
+    // The G-buffer's surface and material targets are new images -- and so may be the
+    // SSAO (resized with the scene) and the rest: forget them (placeholders) until the
+    // next frame's set_pbr_inputs() hands over the current ones.
+    pbr_prefilter_ = pbr_lut_ = pbr_ssao_ = VK_NULL_HANDLE;
+    pbr_prefilter_sampler_ = pbr_lut_sampler_ = pbr_ssao_sampler_ = VK_NULL_HANDLE;
+    write_pbr_bindings();
 }
 
 void VulkanSsrPass::set_cloud_sky(VkImageView view, VkSampler sampler) {
@@ -611,6 +670,9 @@ void VulkanSsrPass::execute(VkCommandBuffer cmd,
     // instance-data SSBO (binding 8) are bound — an unbound descriptor
     // referenced by the pipeline is a driver hang.
     if (use_rt_ && (tlas_ == VK_NULL_HANDLE || instance_data_buffer_ == VK_NULL_HANDLE)) return;
+    // Without the surface model's inputs (no environment baked yet: no DFG table) a
+    // reflection cannot be weighed as the lighting pass weighs its image light.
+    if (pbr_lut_ == VK_NULL_HANDLE) return;
 
     // Transition reflection target to GENERAL for compute write.
     VkImageMemoryBarrier b{};
@@ -644,6 +706,7 @@ void VulkanSsrPass::execute(VkCommandBuffer cmd,
         float sun_dir[4];     // xyz = direction, w unused
         float sun_color[4];   // rgb = color*intensity, w unused
         float ambient[4];     // rgb = color*intensity, w unused
+        float ibl[4];         // x = prefiltered map's last mip, y = image-light weight (0.9.2)
     } pc{};
     // ONE push struct feeds TWO shaders (ssr.comp and ssr_rt.comp), so these
     // offsets are a contract, not an implementation detail. Verified against
@@ -677,6 +740,8 @@ void VulkanSsrPass::execute(VkCommandBuffer cmd,
     pc.ambient[1] = ambient_color_.y * ambient_intensity_;
     pc.ambient[2] = ambient_color_.z * ambient_intensity_;
     pc.ambient[3] = cloud_sky_enabled_ ? 1.0f : 0.0f; // reflected-clouds gate
+    pc.ibl[0] = pbr_prefilter_mip_;
+    pc.ibl[1] = pbr_ibl_weight_;
     vkCmdPushConstants(cmd, compute_layout_, VK_SHADER_STAGE_COMPUTE_BIT,
                        0, sizeof(pc), &pc);
 

@@ -112,7 +112,8 @@ void VulkanLightingPass::create_descriptor_sets() {
     //   14    : cloudShadow (top-down sun-transmittance map)
     //   15,16 : LTC1, LTC2 area-light lookup textures
     //   17    : spot-light cookie/gobo
-    std::array<VkDescriptorSetLayoutBinding, 18> bindings{};
+    //   18    : G-buffer surface target (the shading model and its layer, 0.9.2)
+    std::array<VkDescriptorSetLayoutBinding, 19> bindings{};
     for (uint32_t i = 0; i < 7; ++i) {
         bindings[i].binding         = i;
         bindings[i].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -144,7 +145,7 @@ void VulkanLightingPass::create_descriptor_sets() {
     bindings[14].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[14].descriptorCount = 1;
     bindings[14].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
-    for (uint32_t i = 15; i < 18; ++i) {   // LTC1 / LTC2 area-light LUTs + cookie
+    for (uint32_t i = 15; i < 19; ++i) {   // LTC1 / LTC2 area-light LUTs + cookie + surface
         bindings[i].binding         = i;
         bindings[i].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         bindings[i].descriptorCount = 1;
@@ -161,7 +162,7 @@ void VulkanLightingPass::create_descriptor_sets() {
     }
 
     std::array<VkDescriptorPoolSize, 3> pool_sizes{};
-    pool_sizes[0] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16};
+    pool_sizes[0] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 17};
     pool_sizes[1] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,          1};
     pool_sizes[2] = {device_->has_ray_tracing()
                          ? VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
@@ -1014,7 +1015,7 @@ void VulkanLightingPass::update_descriptor_set() {
         gbuffer_->get_depth_view(),
     };
 
-    std::array<VkDescriptorImageInfo, 16> image_infos{};
+    std::array<VkDescriptorImageInfo, 17> image_infos{};
     for (uint32_t i = 0; i < 5; ++i) {
         image_infos[i].sampler     = gbuffer_sampler_;
         image_infos[i].imageView   = gbuffer_views[i];
@@ -1094,9 +1095,14 @@ void VulkanLightingPass::update_descriptor_set() {
     image_infos[15].imageView   = cookie_view_    ? cookie_view_    : dummy_ssao_view_;
     image_infos[15].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
+    // The G-buffer's surface target (binding 18): the shading model and its layer.
+    image_infos[16].sampler     = gbuffer_sampler_;
+    image_infos[16].imageView   = gbuffer_->get_surface_view();
+    image_infos[16].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
     // 7 g-buffer/shadow + 1 light SSBO + 3 IBL + 1 env + 1 SSAO + 1 cloud
-    // + 2 LTC + 1 cookie = 17.
-    std::array<VkWriteDescriptorSet, 17> writes{};
+    // + 2 LTC + 1 cookie + 1 surface = 18.
+    std::array<VkWriteDescriptorSet, 18> writes{};
     for (uint32_t i = 0; i < 7; ++i) {
         writes[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstSet          = descriptor_set_;
@@ -1149,6 +1155,13 @@ void VulkanLightingPass::update_descriptor_set() {
     writes[16].descriptorCount = 1;
     writes[16].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     writes[16].pImageInfo      = &image_infos[15];
+    // Surface → binding 18.
+    writes[17].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[17].dstSet          = descriptor_set_;
+    writes[17].dstBinding      = 18;
+    writes[17].descriptorCount = 1;
+    writes[17].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[17].pImageInfo      = &image_infos[16];
 
     vkUpdateDescriptorSets(device_->get_device(),
                            static_cast<uint32_t>(writes.size()), writes.data(),

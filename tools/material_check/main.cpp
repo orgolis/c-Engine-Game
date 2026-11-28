@@ -80,6 +80,11 @@ MaterialDesc make_populated() {
     m.detail_normal_strength = 1.40f;
     m.height_map             = "assets/textures/cobble_h.png";
     m.parallax_depth         = 0.045f;
+    m.reflectance            = 0.35f;
+    m.clearcoat              = 0.8f;
+    m.clearcoat_roughness    = 0.12f;
+    m.sheen_color            = glm::vec3(0.3f, 0.1f, 0.6f);
+    m.sheen_roughness        = 0.7f;
     return m;
 }
 
@@ -132,7 +137,16 @@ int main() {
               "detail colour strength survives");
         check(std::fabs(dst.detail_normal_strength - src.detail_normal_strength) < 1e-3f,
               "detail normal strength survives");
+        check(near_eq(dst.reflectance, src.reflectance) && near_eq(dst.clearcoat, src.clearcoat) &&
+                  near_eq(dst.clearcoat_roughness, src.clearcoat_roughness) && near_eq(dst.sheen_roughness, src.sheen_roughness) &&
+                  near_eq(dst.sheen_color.r, src.sheen_color.r) && near_eq(dst.sheen_color.b, src.sheen_color.b),
+              "the surface layer survives: reflectance, clearcoat and its roughness, sheen colour and roughness (0.9.2)");
         check(dst.content_hash() == src.content_hash(), "content hash survives the round trip");
+        // An IOR (glTF's, most tools') is read as the reflectance with the same F0: 1.5 is the default 0.5.
+        const MaterialDesc ior = gws::assets::material_from_text("IOR=1.5\n");
+        const MaterialDesc water = gws::assets::material_from_text("IOR=1.33\n");
+        check(std::fabs(ior.reflectance - 0.5f) < 1e-3f && water.reflectance < 0.5f && water.reflectance > 0.3f,
+              "IOR 1.5 reads as reflectance 0.5 (F0 0.04); water's 1.33 as less");
     }
 
     // ---- Content hash sensitivity -----------------------------------------
@@ -168,6 +182,11 @@ int main() {
         { MaterialDesc m = base; m.parallax_depth = 0.09f;          differs(m, "parallax depth"); }
         { MaterialDesc m = base; m.height_map = "other_h.png";      differs(m, "height map"); }
         { MaterialDesc m = base; m.alpha_cutoff = 0.9f;         differs(m, "alpha cutoff"); }
+        { MaterialDesc m = base; m.reflectance = 0.7f;          differs(m, "reflectance"); }
+        { MaterialDesc m = base; m.clearcoat = 0.2f;            differs(m, "clearcoat"); }
+        { MaterialDesc m = base; m.clearcoat_roughness = 0.5f;  differs(m, "clearcoat roughness"); }
+        { MaterialDesc m = base; m.sheen_color.b = 0.1f;        differs(m, "sheen colour"); }
+        { MaterialDesc m = base; m.sheen_roughness = 0.2f;      differs(m, "sheen roughness"); }
         { MaterialDesc m = base; m.double_sided = false;        differs(m, "double-sided"); }
         { MaterialDesc m = base; m.albedo_map = "other.png";    differs(m, "albedo map"); }
         { MaterialDesc m = base; m.normal_map = "other.png";    differs(m, "normal map"); }

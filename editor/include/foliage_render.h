@@ -248,6 +248,9 @@ public:
                     ld.name = "foliage";
                     ld.base_color = glm::vec4(l.color_a, 1.0f);
                     ld.roughness = 0.8f;
+                    // Leaves are cards whose normals lean up for even light: little of their
+                    // sheen survives the leaves around them (pbr_brdf.glsl's F90 fades with it).
+                    ld.reflectance = 0.25f;
                     static const bool no_fade = std::getenv("GWS_TEST_NO_NEAR_FADE") != nullptr;   // A/B
                     ld.near_fade = no_fade ? 0.0f : 2.0f;   // walked through: not a wall of leaves in the eye, nor through the gun
                     leaf_mat = mats.get_or_create(ld, device, mat_layout, mat_pool, textures);
@@ -255,6 +258,7 @@ public:
                     bd.name = "foliage";
                     bd.base_color = glm::vec4(l.color_b, 1.0f);
                     bd.roughness = 0.92f;
+                    bd.reflectance = 0.3f;
                     // Bark stays: a trunk is solid, the camera never gets inside it.
                     bark_mat = mats.get_or_create(bd, device, mat_layout, mat_pool, textures);
                 }
@@ -267,7 +271,8 @@ public:
                         gws::assets::MaterialDesc gd;
                         gd.name = "foliage";
                         gd.base_color = glm::vec4(glm::min(l.color_a * tint[gi], glm::vec3(1.0f)), 1.0f);
-                        gd.roughness = 0.95f;   // no sheen: blades are matte
+                        gd.roughness = 0.95f;   // no sheen: blades are matte --
+                        gd.reflectance = 0.0f;  // and their normals lean up: no grazing mirror either
                         gd.occlusion = 0.55f;   // a clump shades itself: less sky in it
                         grass_mat[gi] = mats.get_or_create(gd, device, mat_layout, mat_pool, textures);
                     }
@@ -387,11 +392,12 @@ private:
                                gws::renderer::gpu::VulkanDevice* device, VkDescriptorSetLayout mat_layout, VkDescriptorPool mat_pool,
                                gws::renderer::gpu::TextureManager* textures) {
         using schizo::scene::FoliageKind;
-        auto mat = [&](const glm::vec3& c, float rough) {
+        auto mat = [&](const glm::vec3& c, float rough, float reflectance = 0.25f) {
             gws::assets::MaterialDesc d;
             d.name = "foliage";
             d.base_color = glm::vec4(c, 1.0f);
             d.roughness = rough;
+            d.reflectance = reflectance;   // crowns, needles, blades: cards, mostly occluded (see the leaves above)
             return mats.get_or_create(d, device, mat_layout, mat_pool, textures);
         };
         std::vector<Part> p;
@@ -411,7 +417,7 @@ private:
                 p.push_back({tuft_.get(), mat(l.color_a, 0.8f), place(0.0f, 1.0f, 1.0f, 1.0f)});
                 break;
             case FoliageKind::Rock:
-                p.push_back({prims.sphere.get(), mat(l.color_a, 0.95f), place(0.0f, 1.0f, 1.6f, 1.3f)});
+                p.push_back({prims.sphere.get(), mat(l.color_a, 0.95f, 0.5f), place(0.0f, 1.0f, 1.6f, 1.3f)});   // a rock: solid
                 break;
             case FoliageKind::Model: break;
         }

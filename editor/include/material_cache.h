@@ -175,6 +175,9 @@ public:
           : (desc.alpha_mode == gws::assets::MaterialAlphaMode::Blend)  ? 0.5f
           : 0.0f;
         params.emissive_factor = glm::vec4(desc.emissive_linear(), cutoff);
+        // The surface model's layer (0.9.2): reflectance, clearcoat, sheen.
+        params.pbr   = glm::vec4(desc.reflectance, desc.clearcoat, desc.clearcoat_roughness, desc.sheen_roughness);
+        params.sheen = glm::vec4(desc.sheen_color, 0.0f);
 
         e.material = Material::create(
             device, layout, pool, params,

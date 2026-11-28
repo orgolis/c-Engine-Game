@@ -959,8 +959,10 @@ private:
             mu.base_color_factor = lm.base_color_factor;
             mu.metallic_factor   = lm.metallic_factor;
             mu.roughness_factor  = lm.roughness_factor;
-            mu.emissive_factor = glm::vec4(lm.emissive_factor, 0.0f);
+            mu.emissive_factor = glm::vec4(lm.emissive_factor * lm.emissive_strength, 0.0f);
             mu.parallax.w = lm.emissive.empty() ? 0.0f : 1.0f;
+            mu.pbr   = glm::vec4(lm.reflectance, lm.clearcoat, lm.clearcoat_roughness, lm.sheen_roughness);
+            mu.sheen = glm::vec4(lm.sheen_color, 0.0f);
         }
         const gws::renderer::gpu::Texture* dw = textures ? textures->white()  : nullptr;
         const gws::renderer::gpu::Texture* dn = textures ? textures->normal() : nullptr;

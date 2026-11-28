@@ -43,6 +43,10 @@ struct LoadedSkinnedMaterial {
     LoadedImage normal;              // linear, tangent space
     LoadedImage emissive;
     glm::vec3 emissive_factor{0.0f};
+    // KHR extensions (0.9.2): reflectance (ior, specular), clearcoat, sheen, emissive strength.
+    float     reflectance = 0.5f, clearcoat = 0.0f, clearcoat_roughness = 0.0f;
+    glm::vec3 sheen_color{0.0f};
+    float     sheen_roughness = 0.0f, emissive_strength = 1.0f;
 };
 
 struct LoadedSkinnedModel {

@@ -6,6 +6,9 @@
 #extension GL_KHR_shader_subgroup_vote : require
 #extension GL_KHR_shader_subgroup_ballot : require
 #endif
+#extension GL_GOOGLE_include_directive : require
+// The surface model (0.9.2): the same lobes as the transparent and reflection passes.
+#include "pbr_brdf.glsl"
 
 layout(location = 0) in vec2 inTexCoord;
 layout(location = 0) out vec4 outColor;
@@ -49,6 +52,7 @@ layout(set = 0, binding = 14) uniform sampler2D cloudShadow; // top-down sun tra
 layout(set = 0, binding = 15) uniform sampler2D ltc1Tex;     // LTC inverse-M (area lights)
 layout(set = 0, binding = 16) uniform sampler2D ltc2Tex;     // LTC GGX norm / fresnel / horizon
 layout(set = 0, binding = 17) uniform sampler2D cookieTex;   // spot-light cookie / gobo mask
+layout(set = 0, binding = 18) uniform sampler2D surfaceTex;  // G-buffer: the shading model and its layer
 
 layout(push_constant) uniform Constants {
     vec3  cameraPos;
@@ -124,70 +128,20 @@ float cloudShadowFactor(vec3 worldPos) {
 
 const float PI = 3.14159265359;
 
-vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness) {
-    vec3 r = max(vec3(1.0 - roughness), F0);
-    return F0 + (r - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
-}
-
-vec3 computeIBL(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness) {
+// The image light (pbr_ambient in pbr_brdf.glsl) at a surface: its diffuse from the
+// irradiance map, its specular from the prefiltered map at its roughness -- and, for a
+// clearcoat or a sheen, at the layer's. All of it, for dielectrics too: a glossy plastic
+// reflects its surroundings at grazing angles. The reflection passes swap a sharper
+// on-screen reflection in for the prefiltered one (ssr.comp), they do not add a second.
+vec3 computeIBL(PbrSurface s, vec3 V, vec2 dfg, float sheenE, float ao) {
     if (pc.iblPrefilterMips <= 0.0) return vec3(0.0);
-    vec3 F0 = mix(vec3(0.04), albedo, metallic);
-    float NdotV = max(dot(N, V), 0.0);
-    vec3 F = fresnelSchlickRoughness(NdotV, F0, roughness);
-    vec3 kS = F;
-    vec3 kD = (1.0 - kS) * (1.0 - metallic);
-    vec3 irradiance = texture(iblIrradiance, N).rgb;
-    vec3 diffuse    = irradiance * albedo;
-    vec3 R = reflect(-V, N);
-    float lod = roughness * pc.iblPrefilterMips;
-    vec3 prefiltered = textureLod(iblPrefilter, R, lod).rgb;
-    vec2 brdf = texture(iblBrdfLut, vec2(NdotV, roughness)).rg;
-    vec3 specular = prefiltered * (F * brdf.x + brdf.y);
-    // Strongly damp IBL specular for non-metals: the Karis split-sum
-    // approximation's brdf.y term keeps a non-trivial bias even at high
-    // roughness, which makes every dielectric surface look subtly mirrored.
-    // Real dielectric SSR fills this in from screen-space hits where
-    // possible; here we just attenuate the IBL fallback so the editor
-    // matches user expectation. metallic²-based scale: 0 at metallic=0,
-    // 1 at metallic=1, with a small dielectric base so glossy plastics
-    // still pick up some env tint.
-    float spec_gate = mix(0.03, 1.0, metallic * metallic);
-    // Hand smooth surfaces off to SSR: weight IBL specular by roughness so
-    // mirror-like surfaces get ~0 IBL specular (SSR provides their sharp
-    // reflection, including a sky fallback on ray miss) while rough
-    // surfaces keep the blurry prefiltered-sky IBL (SSR is gated off for
-    // them). This stops IBL and SSR double-counting the sky reflection,
-    // which made the skybox overwhelm object reflections on metals.
-    spec_gate *= smoothstep(0.25, 0.7, roughness);
-    specular *= spec_gate;
-    return kD * diffuse + specular;
-}
-
-vec3 fresnelSchlick(float cosTheta, vec3 F0) {
-    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
-}
-
-float DistributionGGX(vec3 N, vec3 H, float roughness) {
-    float a  = roughness * roughness;
-    float a2 = a * a;
-    float NdotH  = max(dot(N, H), 0.0);
-    float NdotH2 = NdotH * NdotH;
-    float denom = (NdotH2 * (a2 - 1.0) + 1.0);
-    denom = PI * denom * denom;
-    return a2 / max(denom, 1e-6);
-}
-
-float GeometrySchlickGGX(float NdotV, float roughness) {
-    float r = (roughness + 1.0);
-    float k = (r * r) / 8.0;
-    return NdotV / (NdotV * (1.0 - k) + k);
-}
-
-float GeometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
-    float NdotV = max(dot(N, V), 0.0);
-    float NdotL = max(dot(N, L), 0.0);
-    return GeometrySchlickGGX(NdotV, roughness) *
-           GeometrySchlickGGX(NdotL, roughness);
+    vec3 R = reflect(-V, s.N);
+    vec3 irradiance = texture(iblIrradiance, s.N).rgb;
+    vec3 spec_env   = textureLod(iblPrefilter, R, s.roughness * pc.iblPrefilterMips).rgb;
+    vec3 coat_env   = s.model == PBR_MODEL_CLEARCOAT ? textureLod(iblPrefilter, R, s.clearcoat_roughness * pc.iblPrefilterMips).rgb : vec3(0.0);
+    vec3 sheen_env  = s.model == PBR_MODEL_SHEEN ? textureLod(iblPrefilter, R, s.sheen_roughness * pc.iblPrefilterMips).rgb : vec3(0.0);
+    PbrAmbient a = pbr_ambient(s, V, irradiance, spec_env, coat_env, sheen_env, dfg, sheenE, ao);
+    return a.diffuse + a.specular;
 }
 
 // Percentage-closer filtering. The kernel RADIUS is what produces a penumbra:
@@ -496,8 +450,8 @@ float spotShadow(vec3 worldPos, vec3 normal, Light L) {
     return 1.0;
 }
 
-vec3 evaluateLight(Light L, vec3 N, vec3 V, vec3 worldPos,
-                   vec3 albedo, float roughness, float metallic) {
+vec3 evaluateLight(Light L, PbrSurface s, vec3 V, vec3 worldPos, vec2 dfg, float sheenE, float material_ao) {
+    vec3 N = s.N;
     vec3 lightDir;
     float distance    = 1.0;
     float attenuation = 1.0;
@@ -511,18 +465,7 @@ vec3 evaluateLight(Light L, vec3 N, vec3 V, vec3 worldPos,
                                  L.attenuation.y * distance +
                                  L.attenuation.z * distance * distance, 1e-4);
     }
-    vec3 H = normalize(V + lightDir);
     float NdotL = max(dot(N, lightDir), 0.0);
-    float NdotV = max(dot(N, V),         0.0);
-    vec3 F0 = mix(vec3(0.04), albedo, metallic);
-    vec3 F  = fresnelSchlick(max(dot(H, V), 0.0), F0);
-    float NDF = DistributionGGX(N, H, roughness);
-    float G   = GeometrySmith(N, V, lightDir, roughness);
-    vec3 kS = F;
-    vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);
-    vec3 numerator   = NDF * G * F;
-    float denominator = 4.0 * NdotV * NdotL + 1e-4;
-    vec3 specular = numerator / denominator;
     vec3 radiance = L.colorRadius.xyz * L.direction.w * attenuation;
     // Spot cone falloff (smooth inner→outer). Without this a spot light is
     // omnidirectional like a point. attenuation.w = cos(outer angle);
@@ -551,8 +494,8 @@ vec3 evaluateLight(Light L, vec3 N, vec3 V, vec3 worldPos,
     }
     // A surface facing away from the light, or outside a spot's cone or
     // cookie, gets exactly nothing from it: NdotL or radiance is zero, and the
-    // result below is a product of finite terms (the specular denominator
-    // carries +1e-4), so it is zero whatever the shadow says. Its shadow rays
+    // result below is a product of finite terms (pbr_direct returns 0 for a
+    // light behind the surface), so it is zero whatever the shadow says. Its shadow rays
     // used to be traced anyway -- four to eight per pixel on every back face.
     if (NdotL <= 0.0 || all(equal(radiance, vec3(0.0)))) return vec3(0.0);
     float shadow;
@@ -567,7 +510,7 @@ vec3 evaluateLight(Light L, vec3 N, vec3 V, vec3 worldPos,
     // this is the light that arrives by bouncing rather than directly -- with a
     // low ambient and none of it, every shadow is a flat black silhouette.
     shadow = mix(pc.cloudParams.w, 1.0, shadow);
-    return (kD * albedo / PI + specular) * radiance * NdotL * shadow;
+    return pbr_direct(s, V, lightDir, dfg, sheenE) * radiance * shadow * pbr_microshadow(NdotL, material_ao);
 }
 
 // ---------------------------------------------------------------------------
@@ -629,8 +572,9 @@ float ltcEvaluate(vec3 N, vec3 V, vec3 P, mat3 Minv, vec3 points[4], bool twoSid
     return sum;
 }
 
-vec3 evaluateAreaLight(Light L, vec3 N, vec3 V, vec3 P,
-                       vec3 albedo, float roughness, float metallic) {
+vec3 evaluateAreaLight(Light L, PbrSurface s, vec3 V, vec3 P) {
+    vec3 N = s.N;
+    float roughness = s.roughness;
     vec3  center    = L.position.xyz;
     vec3  right     = L.direction.xyz;
     vec3  up        = L.attenuation.xyz;
@@ -657,11 +601,11 @@ vec3 evaluateAreaLight(Light L, vec3 N, vec3 V, vec3 P,
         vec3(t1.z, 0.0, t1.w));
 
     float spec = ltcEvaluate(N, V, P, Minv, points, twoSided);
-    vec3  F0   = mix(vec3(0.04), albedo, metallic);
+    vec3  F0   = pbr_f0(s);
     vec3  specCol = (F0 * t2.x + (1.0 - F0) * t2.y) * spec;
 
     float diff = ltcEvaluate(N, V, P, mat3(1.0), points, twoSided);
-    vec3  diffCol = albedo * (1.0 - metallic) * diff;
+    vec3  diffCol = pbr_diffuse_color(s) * diff;
 
     vec3 result = lightCol * intensity * (specCol + diffCol) * (1.0 / (2.0 * PI));
 
@@ -704,26 +648,39 @@ void main() {
 
     vec3 V = normalize(pc.cameraPos - worldPos);
 
-    vec3 ambient_const = pc.ambientColor * pc.ambientIntensity * albedo;
-    vec3 ambient_ibl   = computeIBL(N, V, albedo, metallic, roughness);
-    vec3 ambient = mix(ambient_const, ambient_ibl, pc.iblIntensity);
+    // The surface (pbr_brdf.glsl): the G-buffer's channels and its layer.
+    PbrSurface s;
+    s.N = N;
+    s.albedo = albedo;
+    s.metallic = metallic;
+    s.roughness = roughness;
+    pbr_unpack_surface(texture(surfaceTex, inTexCoord), s);
+    float NoV = max(dot(N, V), 1e-4);
+    vec2  dfg = texture(iblBrdfLut, vec2(NoV, roughness)).xy;
+    float sheenE = s.model == PBR_MODEL_SHEEN ? texture(iblBrdfLut, vec2(NoV, s.sheen_roughness)).z : 0.0;
+
     // Ambient occlusion comes from the SSAO pass texture. When the device
     // supports RT the SSAO pass computes long-range ray-traced AO (sealed
     // rooms go dark) and bilateral-blurs it — so this single sample is
     // already denoised. Without RT it's the screen-space SSAO. Either way
     // the lighting shader just samples the result (no noisy inline AO).
-    float ao = texture(ssaoTex, inTexCoord).r;
-    ambient *= ao;
+    // The material's own occlusion (its AO map) joins it: both hide the
+    // SURROUNDINGS, so they darken the image light -- not a lamp or the sun,
+    // whose light the shadows already decide.
+    float ao = texture(ssaoTex, inTexCoord).r * occlusion;
+    vec3 ambient_const = pc.ambientColor * pc.ambientIntensity * pbr_diffuse_color(s) * ao;
+    vec3 ambient_ibl   = computeIBL(s, V, dfg, sheenE, ao);
+    vec3 ambient = mix(ambient_const, ambient_ibl, pc.iblIntensity);
 
     vec3 direct  = vec3(0.0);
     for (uint i = 0u; i < pc.lightCount; ++i) {
         Light Lt = lightBuffer.lights[i];
         if (Lt.position.w == 3.0)   // area (rect) light → LTC
-            direct += evaluateAreaLight(Lt, N, V, worldPos, albedo, roughness, metallic);
+            direct += evaluateAreaLight(Lt, s, V, worldPos);
         else
-            direct += evaluateLight(Lt, N, V, worldPos, albedo, roughness, metallic);
+            direct += evaluateLight(Lt, s, V, worldPos, dfg, sheenE, occlusion);
     }
-    vec3 color = (ambient + direct) * occlusion + emissive;
+    vec3 color = ambient + direct + emissive;
 
     outColor = vec4(color, 1.0);
 }

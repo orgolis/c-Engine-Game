@@ -274,6 +274,9 @@ struct Material {
     std::string alphaMode = "OPAQUE";
     float alphaCutoff = 0.5f;
     bool doubleSided = false;
+    // The material's "extensions" object as parsed (KHR_materials_* ...), by name:
+    // gltf_pbr_extensions.h reads the ones the surface model has (0.9.2).
+    std::map<std::string, json> extensions;
 };
 
 struct Model {
@@ -872,6 +875,10 @@ private:
                     const auto& t = m_json.Get("emissiveTexture");
                     mat.emissiveTexture.index    = t.GetNumberAsInt("index", -1);
                     mat.emissiveTexture.texCoord = t.GetNumberAsInt("texCoord", 0);
+                }
+                if (m_json.Has("extensions")) {
+                    const auto& ex = m_json.Get("extensions");
+                    if (ex.type == json::OBJECT_TYPE) mat.extensions = ex.object_value;
                 }
                 if (m_json.Has("emissiveFactor")) {
                     const auto& f = m_json.GetArrayAsArray("emissiveFactor");

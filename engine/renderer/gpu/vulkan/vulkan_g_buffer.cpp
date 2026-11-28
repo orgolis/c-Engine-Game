@@ -131,8 +131,10 @@ std::unique_ptr<VulkanGBuffer> VulkanGBuffer::create(VulkanDevice* device,
             throw std::runtime_error("Failed to create albedo image view");
         }
         
-        // Create material image (RGBA8)
+        // Create material image (RGBA16F: emission is HDR -- an emissive surface
+        // glows past white, which an 8-bit target clipped at 1.0)
         VkImageCreateInfo mat_info = alb_info;
+        mat_info.format = VK_FORMAT_R16G16B16A16_SFLOAT;
         
         if (vkCreateImage(vk_device, &mat_info, nullptr, &gbuffer->material_image_) != VK_SUCCESS) {
             throw std::runtime_error("Failed to create material image");
@@ -155,9 +157,30 @@ std::unique_ptr<VulkanGBuffer> VulkanGBuffer::create(VulkanDevice* device,
         
         VkImageViewCreateInfo mat_view_info = alb_view_info;
         mat_view_info.image = gbuffer->material_image_;
+        mat_view_info.format = VK_FORMAT_R16G16B16A16_SFLOAT;
         
         if (vkCreateImageView(vk_device, &mat_view_info, nullptr, &gbuffer->material_view_) != VK_SUCCESS) {
             throw std::runtime_error("Failed to create material image view");
+        }
+
+        // Create the surface image (RGBA8): the shading model and its layer (0.9.2).
+        {
+            VkImageCreateInfo sur_info = alb_info;
+            if (vkCreateImage(vk_device, &sur_info, nullptr, &gbuffer->surface_image_) != VK_SUCCESS)
+                throw std::runtime_error("Failed to create surface image");
+            VkMemoryRequirements sur_reqs;
+            vkGetImageMemoryRequirements(vk_device, gbuffer->surface_image_, &sur_reqs);
+            VkMemoryAllocateInfo sur_alloc{};
+            sur_alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            sur_alloc.allocationSize = sur_reqs.size;
+            sur_alloc.memoryTypeIndex = device->find_memory_type(sur_reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (vkAllocateMemory(vk_device, &sur_alloc, nullptr, &gbuffer->surface_memory_) != VK_SUCCESS)
+                throw std::runtime_error("Failed to allocate memory for surface image");
+            vkBindImageMemory(vk_device, gbuffer->surface_image_, gbuffer->surface_memory_, 0);
+            VkImageViewCreateInfo sur_view = alb_view_info;
+            sur_view.image = gbuffer->surface_image_;
+            if (vkCreateImageView(vk_device, &sur_view, nullptr, &gbuffer->surface_view_) != VK_SUCCESS)
+                throw std::runtime_error("Failed to create surface image view");
         }
         
         // Create depth image
@@ -235,7 +258,7 @@ void VulkanGBuffer::create_render_pass() {
     // Normal, albedo, material, depth. There used to be a world-position
     // target in front (RGBA16F, 8 bytes a pixel written and read back by a
     // dozen passes); every reader now rebuilds positions from depth (F5).
-    std::vector<VkAttachmentDescription> attachments(4);
+    std::vector<VkAttachmentDescription> attachments(5);
 
     // Normal attachment
     attachments[0].format = VK_FORMAT_R16G16B16A16_SFLOAT;
@@ -251,21 +274,25 @@ void VulkanGBuffer::create_render_pass() {
     attachments[1] = attachments[0];
     attachments[1].format = VK_FORMAT_R8G8B8A8_UNORM;
 
-    // Material attachment
+    // Material attachment (HDR emission)
     attachments[2] = attachments[1];
+    attachments[2].format = VK_FORMAT_R16G16B16A16_SFLOAT;
+
+    // Surface attachment (the shading model and its layer)
+    attachments[3] = attachments[1];
 
     // Depth attachment
-    attachments[3].format = VK_FORMAT_D32_SFLOAT;
-    attachments[3].samples = VK_SAMPLE_COUNT_1_BIT;
-    attachments[3].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    attachments[3].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    attachments[3].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    attachments[3].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    attachments[3].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    attachments[3].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    attachments[4].format = VK_FORMAT_D32_SFLOAT;
+    attachments[4].samples = VK_SAMPLE_COUNT_1_BIT;
+    attachments[4].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachments[4].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachments[4].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachments[4].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachments[4].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    attachments[4].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 
     VkAttachmentReference depth_ref{};
-    depth_ref.attachment = 3;
+    depth_ref.attachment = 4;
     depth_ref.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
     VkAttachmentReference color_attachment_refs[kColorAttachments];
@@ -337,6 +364,7 @@ void VulkanGBuffer::create_framebuffer() {
         normal_view_,
         albedo_view_,
         material_view_,
+        surface_view_,
         depth_view_
     };
     
@@ -362,7 +390,7 @@ void VulkanGBuffer::begin_geometry_pass(VkCommandBuffer cmd) {
     begin_info.renderArea.offset = {0, 0};
     begin_info.renderArea.extent = {config_.width, config_.height};
     
-    std::vector<VkClearValue> clear_values(4);
+    std::vector<VkClearValue> clear_values(5);
     clear_values[0].color = {{0.0f, 0.0f, 1.0f, 0.0f}};  // Normal default (0, 0, 1)
     clear_values[1].color = {{0.04f, 0.04f, 0.04f, 0.0f}};  // Dark gray background
     // Layout per the scene fragment shader: (emissive.rgb, ao). emissive
@@ -370,7 +398,8 @@ void VulkanGBuffer::begin_geometry_pass(VkCommandBuffer cmd) {
     // background pixels; ao clears to 1 so ambient * albedo still shows
     // through the un-drawn region (instead of multiplying to black).
     clear_values[2].color = {{0.0f, 0.0f, 0.0f, 1.0f}};  // (emissive=0, ao=1)
-    clear_values[3].depthStencil = {1.0f, 0};
+    clear_values[3].color = {{0.0f, 0.0f, 0.0f, 0.0f}};  // (a standard surface; every G-buffer shader writes it)
+    clear_values[4].depthStencil = {1.0f, 0};
     
     begin_info.clearValueCount = static_cast<uint32_t>(clear_values.size());
     begin_info.pClearValues = clear_values.data();
@@ -419,10 +448,12 @@ layout(location = 3) in float inMetallic;
 layout(location = 0) out vec4 outNormal;
 layout(location = 1) out vec4 outAlbedo;
 layout(location = 2) out vec4 outMaterial;
+layout(location = 3) out vec4 outSurface;
 void main() {
     outNormal   = vec4(normalize(inNormal), 0.5); // .a = roughness 0.5
     outAlbedo   = vec4(inAlbedo, inMetallic);
     outMaterial = vec4(0.0, 1.0, 0.0, 0.0);        // ID, AO, emission, reserved
+    outSurface  = vec4(0.0, 0.0, 0.0, 128.0 / 255.0);  // a standard surface, reflectance 0.5
 }
 )GLSL";
 
@@ -501,6 +532,7 @@ layout(set = 1, binding = 5) uniform sampler2D emissiveMap;
 layout(location = 0) out vec4 outNormalRoughness;
 layout(location = 1) out vec4 outAlbedoMetallic;
 layout(location = 2) out vec4 outMaterial;
+layout(location = 3) out vec4 outSurface;   // (the shipped tools/gbuffer_scene.frag packs the material's layer)
 
 void main() {
     vec4 base = texture(albedoMap, inUV) * mat.base_color_factor;
@@ -534,6 +566,7 @@ void main() {
     // stored emissive *luminance* only, so coloured glows were impossible
     // and the lighting pass never sampled it anyway.
     outMaterial         = vec4(emis, ao);
+    outSurface          = vec4(0.0, 0.0, 0.0, 128.0 / 255.0);
 }
 )GLSL";
 
@@ -1859,6 +1892,10 @@ void VulkanGBuffer::cleanup() {
         vkDestroyImageView(vk_device, material_view_, nullptr);
         material_view_ = VK_NULL_HANDLE;
     }
+    if (surface_view_ != VK_NULL_HANDLE) {
+        vkDestroyImageView(vk_device, surface_view_, nullptr);
+        surface_view_ = VK_NULL_HANDLE;
+    }
     if (depth_view_ != VK_NULL_HANDLE) {
         vkDestroyImageView(vk_device, depth_view_, nullptr);
         depth_view_ = VK_NULL_HANDLE;
@@ -1877,6 +1914,10 @@ void VulkanGBuffer::cleanup() {
         vkDestroyImage(vk_device, material_image_, nullptr);
         material_image_ = VK_NULL_HANDLE;
     }
+    if (surface_image_ != VK_NULL_HANDLE) {
+        vkDestroyImage(vk_device, surface_image_, nullptr);
+        surface_image_ = VK_NULL_HANDLE;
+    }
     if (depth_image_ != VK_NULL_HANDLE) {
         vkDestroyImage(vk_device, depth_image_, nullptr);
         depth_image_ = VK_NULL_HANDLE;
@@ -1894,6 +1935,10 @@ void VulkanGBuffer::cleanup() {
     if (material_memory_ != VK_NULL_HANDLE) {
         vkFreeMemory(vk_device, material_memory_, nullptr);
         material_memory_ = VK_NULL_HANDLE;
+    }
+    if (surface_memory_ != VK_NULL_HANDLE) {
+        vkFreeMemory(vk_device, surface_memory_, nullptr);
+        surface_memory_ = VK_NULL_HANDLE;
     }
     if (depth_memory_ != VK_NULL_HANDLE) {
         vkFreeMemory(vk_device, depth_memory_, nullptr);

@@ -108,6 +108,16 @@ public:
 
     bool uses_rt() const { return use_rt_; }
 
+    /// The surface model's inputs (0.9.2): the reflection a ray finds is swapped in for
+    /// the prefiltered image light the lighting pass gave the surface, with the same
+    /// weight -- so this pass needs what the lighting pass sampled: the prefiltered map
+    /// and its last mip, the DFG table, the ambient occlusion and the image light's
+    /// weight. Call each frame before execute() (rewrites descriptors only on a change).
+    void set_pbr_inputs(VkImageView prefilter, VkSampler prefilter_sampler,
+                        VkImageView brdf_lut, VkSampler brdf_lut_sampler,
+                        VkImageView ssao, VkSampler ssao_sampler,
+                        float prefilter_last_mip, float ibl_weight);
+
     /// Tint a metal's reflection by its own base colour. A push constant,
     /// so unlike set_use_rt() this rebuilds nothing and never waits for idle.
     bool tint_by_albedo() const { return config_.tint_by_albedo; }
@@ -146,6 +156,9 @@ private:
                     VkImageView env_cubemap_view, VkSampler env_cubemap_sampler,
                     uint32_t width, uint32_t height);
     bool create_reflection_target();
+    /// Write bindings 10..14 (surface, material, SSAO, prefiltered map, DFG table)
+    /// from the G-buffer and the last set_pbr_inputs() -- placeholders before it.
+    void write_pbr_bindings();
     bool create_compute_pipeline();
     bool create_composite_pipeline(VkImageView hdr_color_view, VkFormat hdr_format);
     void destroy();
@@ -158,6 +171,10 @@ private:
     bool           use_rt_   = false;
     bool           rt_available_ = false;
     VkAccelerationStructureKHR tlas_ = VK_NULL_HANDLE;
+    // set_pbr_inputs()
+    VkImageView pbr_prefilter_ = VK_NULL_HANDLE, pbr_lut_ = VK_NULL_HANDLE, pbr_ssao_ = VK_NULL_HANDLE;
+    VkSampler   pbr_prefilter_sampler_ = VK_NULL_HANDLE, pbr_lut_sampler_ = VK_NULL_HANDLE, pbr_ssao_sampler_ = VK_NULL_HANDLE;
+    float       pbr_prefilter_mip_ = 0.0f, pbr_ibl_weight_ = 0.0f;
     uint64_t tlas_gen_ = 0;   // the TLAS generation bound
     VkBuffer       instance_data_buffer_ = VK_NULL_HANDLE;
     uint32_t       instance_count_       = 0;

@@ -101,11 +101,16 @@ class VulkanIndirectDrawBuffer;
  */
 class VulkanGBuffer {
 public:
-    /// Normal, albedo, material (depth is separate). Every G-buffer pipeline
-    /// declares exactly this many colour blend states; the fragment shaders
-    /// write locations 0..2 in that order. (A world-position target used to
-    /// sit at location 0 -- F5 rebuilds positions from depth instead.)
-    static constexpr uint32_t kColorAttachments = 3;
+    /// Normal, albedo, material, surface (depth is separate). Every G-buffer
+    /// pipeline declares exactly this many colour blend states; the fragment
+    /// shaders write locations 0..3 in that order. (A world-position target
+    /// used to sit at location 0 -- F5 rebuilds positions from depth instead.)
+    ///   0 normal   RGBA16F  xyz normal, w roughness
+    ///   1 albedo   RGBA8    rgb base colour, a metallic
+    ///   2 material RGBA16F  rgb emission (HDR: a surface can glow past white), a AO
+    ///   3 surface  RGBA8    the shading model and its layer (pbr_brdf.glsl's
+    ///                       pbr_pack_surface: reflectance, clearcoat, sheen)
+    static constexpr uint32_t kColorAttachments = 4;
 
     /// Route meshlet draws through an indirect buffer (3.2).
     ///
@@ -202,6 +207,8 @@ public:
      * @brief Get material texture handle
      */
     VkImageView get_material_view() const { return material_view_; }
+    /// The surface target (0.9.2): the shading model and its layer.
+    VkImageView get_surface_view() const { return surface_view_; }
     
     /**
      * @brief Get depth texture handle
@@ -283,18 +290,21 @@ private:
     VkImage normal_image_ = VK_NULL_HANDLE;
     VkImage albedo_image_ = VK_NULL_HANDLE;
     VkImage material_image_ = VK_NULL_HANDLE;
+    VkImage surface_image_ = VK_NULL_HANDLE;
     VkImage depth_image_ = VK_NULL_HANDLE;
     
     // Image views
     VkImageView normal_view_ = VK_NULL_HANDLE;
     VkImageView albedo_view_ = VK_NULL_HANDLE;
     VkImageView material_view_ = VK_NULL_HANDLE;
+    VkImageView surface_view_ = VK_NULL_HANDLE;
     VkImageView depth_view_ = VK_NULL_HANDLE;
     
     // Memory
     VkDeviceMemory normal_memory_ = VK_NULL_HANDLE;
     VkDeviceMemory albedo_memory_ = VK_NULL_HANDLE;
     VkDeviceMemory material_memory_ = VK_NULL_HANDLE;
+    VkDeviceMemory surface_memory_ = VK_NULL_HANDLE;
     VkDeviceMemory depth_memory_ = VK_NULL_HANDLE;
     
     // Render pass and framebuffer

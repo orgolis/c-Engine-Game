@@ -14,6 +14,7 @@
 #include "vulkan_texture_manager.h"
 
 #include "tinygltf.hpp"
+#include "../../include/gltf_pbr_extensions.h"   // KHR material extensions (0.9.2)
 #include <stb_image.h>
 
 #include <spdlog/spdlog.h>
@@ -298,6 +299,13 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
 
         // glTF emissive factors multiply their texture; primitive colors add.
         u.parallax.w = resolve_tex(gm.emissiveTexture.index) ? 1.0f : 0.0f;
+        // The KHR extensions (0.9.2): emissive strength, IOR / specular, clearcoat, sheen.
+        {
+            const auto px = gws::renderer::read_gltf_pbr_extensions(gm);
+            u.emissive_factor = glm::vec4(glm::vec3(u.emissive_factor) * px.emissive_strength, u.emissive_factor.a);
+            u.pbr   = glm::vec4(px.reflectance, px.clearcoat, px.clearcoat_roughness, px.sheen_roughness);
+            u.sheen = glm::vec4(px.sheen_color, 0.0f);
+        }
         material_is_blend.push_back(gm.alphaMode == "BLEND");
 
         auto mat = Material::create(device, material_layout, material_pool, u,

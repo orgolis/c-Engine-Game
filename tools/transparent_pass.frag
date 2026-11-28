@@ -1,4 +1,7 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+// The surface model (0.9.2): the same lobes as the deferred lighting pass.
+#include "pbr_brdf.glsl"
 // Accumulation pass for Weighted-Blended Order-Independent Transparency
 // (McGuire-Bavoil 2013). Two outputs:
 //   location 0 = accum (RGBA16F) : sum of weight * alpha * [rgb, 1]
@@ -52,6 +55,8 @@ layout(set = 1, binding = 0) uniform MaterialUBO {
     vec4  uv_transform;
     vec4  detail;
     vec4  parallax; // w selects multiplicative glTF emission
+    vec4  pbr;      // 0.9.2: x reflectance, y clearcoat, z clearcoat roughness, w sheen roughness
+    vec4  sheen;    // rgb sheen colour
 } mat;
 layout(set = 1, binding = 1) uniform sampler2D albedoMap;
 layout(set = 1, binding = 2) uniform sampler2D normalMap;
@@ -62,48 +67,6 @@ layout(set = 1, binding = 5) uniform sampler2D emissiveMap;
 layout(location = 0) out vec4 outAccum;
 layout(location = 1) out float outReveal;
 
-const float PI = 3.14159265359;
-
-vec3 fresnelSchlick(float cosTheta, vec3 F0) {
-    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
-}
-vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness) {
-    vec3 r = max(vec3(1.0 - roughness), F0);
-    return F0 + (r - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
-}
-vec3 computeIBL(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness) {
-    if (env.ibl_params.x <= 0.0) return vec3(0.0);
-    vec3 F0 = mix(vec3(0.04), albedo, metallic);
-    float NdotV = max(dot(N, V), 0.0);
-    vec3 F = fresnelSchlickRoughness(NdotV, F0, roughness);
-    vec3 kD = (1.0 - F) * (1.0 - metallic);
-    vec3 irradiance = texture(iblIrradiance, N).rgb;
-    vec3 diffuse    = irradiance * albedo;
-    vec3 R = reflect(-V, N);
-    float lod = roughness * env.ibl_params.x;
-    vec3 prefiltered = textureLod(iblPrefilter, R, lod).rgb;
-    vec2 brdf = texture(iblBrdfLut, vec2(NdotV, roughness)).rg;
-    vec3 specular = prefiltered * (F * brdf.x + brdf.y);
-    return kD * diffuse + specular;
-}
-float DistributionGGX(vec3 N, vec3 H, float roughness) {
-    float a = roughness * roughness;
-    float a2 = a * a;
-    float NdotH  = max(dot(N, H), 0.0);
-    float NdotH2 = NdotH * NdotH;
-    float d = (NdotH2 * (a2 - 1.0) + 1.0);
-    d = PI * d * d;
-    return a2 / max(d, 1e-6);
-}
-float GeometrySchlickGGX(float NdotV, float roughness) {
-    float r = (roughness + 1.0);
-    float k = (r * r) / 8.0;
-    return NdotV / (NdotV * (1.0 - k) + k);
-}
-float GeometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
-    return GeometrySchlickGGX(max(dot(N, V), 0.0), roughness) *
-           GeometrySchlickGGX(max(dot(N, L), 0.0), roughness);
-}
 float PCF(sampler2DArray sm, vec3 coords, float bias) {
     float shadow = 0.0;
     vec2 texelSize = 1.0 / vec2(textureSize(sm, 0).xy);
@@ -129,8 +92,9 @@ float pointShadow(vec3 wp, Light L) {
     float closest = texture(pointShadowMap, ftl).r * L.colorRadius.w;
     return length(ftl) - 0.005 > closest ? 0.0 : 1.0;
 }
-vec3 evaluateLight(Light L, vec3 N, vec3 V, vec3 wp,
-                   vec3 albedo, float roughness, float metallic) {
+// One light on the surface, split: what passes into it and what its interface reflects.
+void evaluateLight(Light L, PbrSurface srf, vec3 V, vec3 wp, vec2 dfg, float sheenE, float material_ao,
+                   inout vec3 diffuse, inout vec3 specular) {
     vec3 lightDir; float dist = 1.0; float atten = 1.0;
     if (L.position.w == 0.0) {
         lightDir = normalize(-L.direction.xyz);
@@ -141,21 +105,14 @@ vec3 evaluateLight(Light L, vec3 N, vec3 V, vec3 wp,
         atten = 1.0 / max(L.attenuation.x + L.attenuation.y * dist +
                           L.attenuation.z * dist * dist, 1e-4);
     }
-    vec3 H = normalize(V + lightDir);
-    float NdotL = max(dot(N, lightDir), 0.0);
-    float NdotV = max(dot(N, V),         0.0);
-    vec3 F0 = mix(vec3(0.04), albedo, metallic);
-    vec3 F  = fresnelSchlick(max(dot(H, V), 0.0), F0);
-    float NDF = DistributionGGX(N, H, roughness);
-    float G   = GeometrySmith(N, V, lightDir, roughness);
-    vec3 kS = F;
-    vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);
-    vec3 num = NDF * G * F;
-    float den = 4.0 * NdotV * NdotL + 1e-4;
-    vec3 spec = num / den;
     vec3 rad = L.colorRadius.xyz * L.direction.w * atten;
-    float sh = (L.position.w == 1.0) ? pointShadow(wp, L) : directionalShadow(wp, N, L);
-    return (kD * albedo / PI + spec) * rad * NdotL * sh;
+    if (dot(srf.N, lightDir) <= 0.0 || all(equal(rad, vec3(0.0)))) return;
+    float sh = (L.position.w == 1.0) ? pointShadow(wp, L) : directionalShadow(wp, srf.N, L);
+    sh *= pbr_microshadow(dot(srf.N, lightDir), material_ao);
+    vec3 d, sp;
+    pbr_direct_split(srf, V, lightDir, dfg, sheenE, d, sp);
+    diffuse  += d * rad * sh;
+    specular += sp * rad * sh;
 }
 
 void main() {
@@ -171,23 +128,53 @@ void main() {
     vec3 mr = texture(mrMap, uv).rgb;
     float roughness = clamp(mr.g * mat.roughness_factor, 0.04, 1.0);
     float metallic  = clamp(mr.b * mat.metallic_factor, 0.0,  1.0);
-    float ao   = texture(aoMap, uv).r * mat.occlusion_strength;
+    float ao   = texture(aoMap, uv).r * mat.occlusion_strength;   // (the engine's multiply, as the G-buffer)
     vec3 sampledEmission = texture(emissiveMap, uv).rgb;
     vec3 emis = mat.parallax.w > 0.5 ? mat.emissive_factor.rgb * sampledEmission
                                      : mat.emissive_factor.rgb + sampledEmission;
     vec3 V = normalize(env.camera_position.xyz - inWorldPos);
 
-    vec3 direct = vec3(0.0);
+    // The surface (pbr_brdf.glsl) from the material's factors.
+    PbrSurface srf;
+    srf.N = N;
+    srf.albedo = base.rgb;
+    srf.metallic = metallic;
+    srf.roughness = roughness;
+    srf.reflectance = mat.pbr.x;
+    srf.model = mat.pbr.y > 0.0 ? PBR_MODEL_CLEARCOAT
+              : (max(mat.sheen.r, max(mat.sheen.g, mat.sheen.b)) > 0.0 ? PBR_MODEL_SHEEN : PBR_MODEL_STANDARD);
+    srf.clearcoat = mat.pbr.y;
+    srf.clearcoat_roughness = mat.pbr.z;
+    srf.sheen_color = mat.sheen.rgb;
+    srf.sheen_roughness = mat.pbr.w;
+    float NoV = max(dot(N, V), 1e-4);
+    vec2  dfg = texture(iblBrdfLut, vec2(NoV, roughness)).xy;
+    float sheenE = srf.model == PBR_MODEL_SHEEN ? texture(iblBrdfLut, vec2(NoV, srf.sheen_roughness)).z : 0.0;
+
+    vec3 diffuse = vec3(0.0), specular = vec3(0.0);
     uint count = uint(env.camera_position.w);
     for (uint i = 0u; i < count; ++i)
-        direct += evaluateLight(lightBuffer.lights[i], N, V, inWorldPos,
-                                base.rgb, roughness, metallic);
-    vec3 ambient_const = env.ambient_color.xyz * env.ambient_color.w * base.rgb;
-    vec3 ambient_ibl   = computeIBL(N, V, base.rgb, metallic, roughness);
-    vec3 ambient = mix(ambient_const, ambient_ibl, env.ibl_params.y);
-    vec3 lit = (ambient + direct) * ao + emis;
+        evaluateLight(lightBuffer.lights[i], srf, V, inWorldPos, dfg, sheenE, ao, diffuse, specular);
+    // The image light: diffuse and specular apart, its occlusion on it alone.
+    vec3 amb_diffuse = env.ambient_color.xyz * env.ambient_color.w * pbr_diffuse_color(srf) * ao;
+    vec3 amb_specular = vec3(0.0);
+    if (env.ibl_params.x > 0.0) {
+        vec3 R = reflect(-V, N);
+        vec3 spec_env  = textureLod(iblPrefilter, R, roughness * env.ibl_params.x).rgb;
+        vec3 coat_env  = srf.model == PBR_MODEL_CLEARCOAT ? textureLod(iblPrefilter, R, srf.clearcoat_roughness * env.ibl_params.x).rgb : vec3(0.0);
+        vec3 sheen_env = srf.model == PBR_MODEL_SHEEN ? textureLod(iblPrefilter, R, srf.sheen_roughness * env.ibl_params.x).rgb : vec3(0.0);
+        PbrAmbient a = pbr_ambient(srf, V, texture(iblIrradiance, N).rgb, spec_env, coat_env, sheen_env, dfg, sheenE, ao);
+        amb_diffuse  = mix(amb_diffuse, a.diffuse, env.ibl_params.y);
+        amb_specular = a.specular * env.ibl_params.y;
+    }
 
+    // A transparent surface fades what passes into it with its opacity, never what its
+    // interface reflects: glass reflects fully. Its coverage grows by what it reflects,
+    // so what is behind it dims by that much (a window at a grazing angle is a mirror).
     float alpha = base.a;
+    vec3  E = pbr_f0(srf) * dfg.x + vec3(dfg.y);
+    float covered = clamp(alpha + (1.0 - alpha) * dot(E, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    vec3  premult = (diffuse + amb_diffuse + emis) * alpha + specular + amb_specular;
     // Bavoil's depth-weight: emphasises near fragments, de-emphasises far.
     // gl_FragCoord.z is in NDC [0,1]. The classic weight function:
     //   w = clamp(0.03 / (1e-5 + (depth)^4), 1e-2, 3e3)
@@ -195,6 +182,6 @@ void main() {
     float depth = gl_FragCoord.z;
     float weight = clamp(0.03 / (1e-5 + pow(depth, 4.0)), 1e-2, 3e3);
 
-    outAccum  = vec4(lit * alpha, alpha) * weight;
-    outReveal = alpha;
+    outAccum  = vec4(premult, covered) * weight;
+    outReveal = covered;
 }

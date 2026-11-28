@@ -45,4 +45,21 @@ python spv_to_header.py shadow_caster.vert.spv    kShadowCasterVertSpv \
                         shadow_caster.frag.spv    kShadowCasterFragSpv \
                         ../engine/renderer/gpu/vulkan/shadow_caster_spirv.h
 
+# Every other shader that writes the G-buffer, with them (0.9.2): the four targets
+# (normal, albedo, material, surface) must be written by all of them, and the
+# surface target is packed by pbr_brdf.glsl's pbr_pack_surface.
+"$GV" --target-env vulkan1.2 -S vert -o gbuffer_terrain.vert.spv gbuffer_terrain.vert
+"$GV" --target-env vulkan1.2 -S frag -o gbuffer_terrain.frag.spv gbuffer_terrain.frag
+python spv_to_header.py gbuffer_terrain.vert.spv  kGBufferTerrainVertSpv \
+                        gbuffer_terrain.frag.spv  kGBufferTerrainFragSpv \
+                        ../engine/renderer/gpu/vulkan/gbuffer_terrain_spirv.h
+DEMO=../engine/renderer/gpu/vulkan/shaders
+"$GV" --target-env vulkan1.2 -S vert -o gbuffer_demo.vert.spv "$DEMO/gbuffer_demo.vert"
+"$GV" --target-env vulkan1.2 -S frag -o gbuffer_demo.frag.spv "$DEMO/gbuffer_demo.frag"
+python spv_to_header.py gbuffer_demo.vert.spv     kGBufferDemoVertSpv \
+                        gbuffer_demo.frag.spv     kGBufferDemoFragSpv \
+                        ../engine/renderer/gpu/vulkan/gbuffer_demo_spirv.h
+python wrap_spirv_namespace.py ../engine/renderer/gpu/vulkan/gbuffer_demo_spirv.h
+rm -f gbuffer_demo.vert.spv gbuffer_demo.frag.spv   # (its source lives in shaders/, its .spv is not tracked)
+
 echo "material-block shaders regenerated (.spv refreshed alongside)"

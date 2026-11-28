@@ -1,6 +1,7 @@
 #include "skinned_gltf_loader.h"
 
 #include "tinygltf.hpp"
+#include "../../include/gltf_pbr_extensions.h"   // KHR material extensions (0.9.2)
 #include <stb_image.h>
 
 #include <spdlog/spdlog.h>
@@ -445,6 +446,13 @@ LoadedSkinnedModel load_skinned_gltf(const std::string& path) {
             decode(gm.emissiveTexture.index, M.emissive);
             if (gm.emissiveFactor.size() == 3)
                 M.emissive_factor = glm::vec3(gm.emissiveFactor[0], gm.emissiveFactor[1], gm.emissiveFactor[2]);
+            const auto px = gws::renderer::read_gltf_pbr_extensions(gm);
+            M.reflectance = px.reflectance;
+            M.clearcoat = px.clearcoat;
+            M.clearcoat_roughness = px.clearcoat_roughness;
+            M.sheen_color = px.sheen_color;
+            M.sheen_roughness = px.sheen_roughness;
+            M.emissive_strength = px.emissive_strength;
         }
     }
 

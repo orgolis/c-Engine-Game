@@ -122,7 +122,11 @@ static void write_test_rig(const std::string& gltf_path) {
     "\"skins\":[{\"joints\":[0,1],\"inverseBindMatrices\":5}],\n"
     "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"JOINTS_0\":2,\"WEIGHTS_0\":3},\"indices\":4,\"material\":0}]}],\n"
     "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.5,0.25,0.125,1],\"metallicFactor\":0.2,"
-        "\"roughnessFactor\":0.7,\"baseColorTexture\":{\"index\":0}}}],\n"
+        "\"roughnessFactor\":0.7,\"baseColorTexture\":{\"index\":0}},\"emissiveFactor\":[0.5,0.25,0],"
+        "\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":4},"
+        "\"KHR_materials_ior\":{\"ior\":1.33},"
+        "\"KHR_materials_clearcoat\":{\"clearcoatFactor\":0.6,\"clearcoatRoughnessFactor\":0.1},"
+        "\"KHR_materials_sheen\":{\"sheenColorFactor\":[0.2,0.4,0.6],\"sheenRoughnessFactor\":0.5}}}],\n"
     "\"textures\":[{\"source\":0}],\n"
     "\"images\":[{\"bufferView\":8,\"mimeType\":\"image/png\"}],\n"
     "\"animations\":[{\"name\":\"bend\",\"samplers\":[{\"input\":6,\"output\":7,\"interpolation\":\"LINEAR\"}],"
@@ -226,6 +230,13 @@ int main(int argc, char** argv) {
     // The material comes with it: factors, and the base colour image decoded.
     check("the material: its factors", R.material.present && approx(R.material.base_color_factor.y, 0.25f) &&
                                        approx(R.material.metallic_factor, 0.2f) && approx(R.material.roughness_factor, 0.7f));
+    // 0.9.2: the KHR material extensions -- emissive strength, IOR (as a reflectance: water's
+    // 1.33 is F0 0.02, reflectance ~0.35), clearcoat, sheen.
+    check("the material: its KHR extensions (emissive strength 4, IOR 1.33, clearcoat 0.6 / 0.1, sheen colour and roughness)",
+          approx(R.material.emissive_strength, 4.0f) && R.material.reflectance > 0.33f && R.material.reflectance < 0.37f &&
+              approx(R.material.clearcoat, 0.6f) && approx(R.material.clearcoat_roughness, 0.1f) &&
+              approx(R.material.sheen_color.z, 0.6f) && approx(R.material.sheen_roughness, 0.5f) &&
+              approx(R.material.emissive_factor.x, 0.5f));
     check("and its base colour image, decoded (an embedded PNG)",
           R.material.base_color.width == 1 && R.material.base_color.height == 1 && R.material.base_color.rgba.size() == 4 &&
               R.material.base_color.rgba[0] == 200 && R.material.base_color.rgba[1] == 100 && R.material.base_color.rgba[2] == 50);

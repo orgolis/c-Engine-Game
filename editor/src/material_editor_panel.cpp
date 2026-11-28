@@ -136,6 +136,33 @@ void pbr_controls(MaterialDesc& m, bool& live, bool& commit) {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("HDR multiplier on the emissive colour. Bloom kicks in around 1.0,\n"
                           "so push past ~1.5 for a surface that reads as a light source.");
+
+    // The surface model's layer (0.9.2): how a dielectric reflects, a clear coat, a sheen.
+    ImGui::SeparatorText("Surface");
+    if (ImGui::SliderFloat("Reflectance", &m.reflectance, 0.0f, 1.0f)) live = true;
+    note();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How strongly a non-metal reflects, face on: 0.5 is plastic, stone, wood, skin\n"
+                          "(4%%, an IOR of 1.5); water ~0.35; gemstones up to 1. Metals ignore it --\n"
+                          "their base colour is their reflection.");
+    if (ImGui::SliderFloat("Clearcoat", &m.clearcoat, 0.0f, 1.0f)) live = true;
+    note();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A clear layer on top: car paint, varnish, lacquer, a wet surface. It reflects\n"
+                          "sharply over whatever the base does. 0 = none.");
+    if (m.clearcoat > 0.0f) {
+        if (ImGui::SliderFloat("Clearcoat Roughness", &m.clearcoat_roughness, 0.0f, 1.0f)) live = true;
+        note();
+    }
+    if (ImGui::ColorEdit3("Sheen", &m.sheen_color.r)) live = true;
+    note();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A soft rim of light at grazing angles: cloth, velvet, dust, fuzz. Black = none.\n"
+                          "A clearcoat wins when both are set.");
+    if (m.sheen_color.r + m.sheen_color.g + m.sheen_color.b > 0.0f) {
+        if (ImGui::SliderFloat("Sheen Roughness", &m.sheen_roughness, 0.0f, 1.0f)) live = true;
+        note();
+    }
 }
 
 }  // namespace

@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbr_brdf.glsl"   // pbr_pack_surface: the surface target's layout
 // Terrain splat-blend G-buffer fragment stage — full per-layer PBR.
 //
 // WHAT CHANGED AND WHY. This shader used to reuse the standard 6-binding
@@ -62,6 +64,7 @@ layout(set = 1, binding = 13) uniform sampler2D mr3;
 layout(location = 0) out vec4 outNormalRoughness;
 layout(location = 1) out vec4 outAlbedoMetallic;
 layout(location = 2) out vec4 outMaterial;
+layout(location = 3) out vec4 outSurface;   // ground: a standard surface, reflectance 0.5
 
 // Blend weights for the three world-axis projections. Squared-and-normalised
 // off the surface normal, raised to `sharpness`: higher keeps each projection
@@ -181,4 +184,5 @@ void main() {
     // anyone has asked for, and the four spare UBO floats it would cost are
     // better spent on occlusion, which every terrain material has.
     outMaterial        = vec4(0.0, 0.0, 0.0, ao);
+    outSurface         = pbr_pack_surface(PBR_MODEL_STANDARD, 0.5, 0.0, 0.0, vec3(0.0), 0.0);
 }

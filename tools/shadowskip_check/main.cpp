@@ -100,13 +100,23 @@ int main(int, char** argv) {
     const size_t radiance_last = body.rfind("radiance = vec3(0.0);");
     check(radiance_last == std::string::npos || radiance_last < guard_at,
           "radiance is final before the skip (no later spot/cookie term revives it)");
-    check(body.find("return (kD * albedo / PI + specular) * radiance * NdotL * shadow;") != std::string::npos,
-          "the light's result is ONE product with radiance and NdotL (no term outside it)");
+    // 0.9.2: the surface's response is pbr_brdf.glsl's pbr_direct (re-decided with the
+    // surface model): the light's result is still ONE product with radiance, and the
+    // response itself is zero at NoL = 0 -- it returns 0 there, and it is times NoL.
+    check(body.find("return pbr_direct(s, V, lightDir, dfg, sheenE) * radiance * shadow") != std::string::npos,
+          "the light's result is ONE product with radiance and the surface's response (no term outside it)");
     int returns = 0;
     for (size_t p = body.find("return "); p != std::string::npos; p = body.find("return ", p + 1)) ++returns;
     check(returns == 2, "evaluateLight returns only the skip and that product (" + std::to_string(returns) + " returns)");
-    check(body.find("float denominator = 4.0 * NdotV * NdotL + 1e-4;") != std::string::npos,
-          "the specular denominator stays finite at NdotL = 0 (+1e-4), so the product is 0, not NaN");
+    std::ifstream bf(root / "tools" / "pbr_brdf.glsl");
+    std::stringstream bs; bs << bf.rdbuf();
+    const std::string direct = function_body(bs.str(), "vec3 pbr_direct(PbrSurface s");
+    check(direct.find("if (NoL <= 0.0) return vec3(0.0);") != std::string::npos &&
+              direct.find("return color * NoL;") != std::string::npos,
+          "pbr_direct is zero at NoL = 0: it returns 0 there and its result is times NoL");
+    check(bs.str().find("return 0.5 / max(gv + gl, 1e-6);") != std::string::npos &&
+              bs.str().find("return a2 / (PBR_PI * f * f + 1e-7);") != std::string::npos,
+          "the specular lobe stays finite at NoL = 0 (its visibility and distribution are guarded), so the product is 0, not NaN");
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     if (g_fail)

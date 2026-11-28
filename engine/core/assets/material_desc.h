@@ -58,6 +58,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -129,6 +130,19 @@ struct MaterialDesc {
     /// read as a real light source. Kept separate from the colour so the colour
     /// stays a colour in the picker.
     float     emissive_intensity = 1.0f;
+
+    // ---- The surface model's layer (0.9.2; tools/pbr_brdf.glsl) ----
+    /// A dielectric's reflectance: F0 = 0.16 * reflectance^2, so the default 0.5
+    /// is F0 0.04 -- plastic, stone, wood, skin (an IOR of 1.5). Water ~0.35,
+    /// gemstones up to 1. Metals ignore it: their base colour is their F0.
+    float     reflectance = 0.5f;
+    /// A clear layer on top (car paint, varnish, lacquer): its strength (0 none
+    /// .. 1) and its own roughness. Wins over a sheen when both are set.
+    float     clearcoat = 0.0f;
+    float     clearcoat_roughness = 0.03f;
+    /// A sheen (cloth, velvet, fuzz): its colour (black: none) and roughness.
+    glm::vec3 sheen_color{0.0f};
+    float     sheen_roughness = 0.5f;
 
     // ---- Rendering flags ----
     MaterialAlphaMode alpha_mode   = MaterialAlphaMode::Opaque;
@@ -226,6 +240,9 @@ struct MaterialDesc {
                               (double_sided ? 0x80u : 0u);
         mix64(fbits(parallax_depth) | (uint64_t(flags) << 32));
         mix64(fbits(near_fade));
+        // The surface model's layer: as observable as the base colour.
+        mix_f2(reflectance, clearcoat);     mix_f2(clearcoat_roughness, sheen_roughness);
+        mix_f2(sheen_color.r, sheen_color.g); mix64(fbits(sheen_color.b));
         mix_s(detail_albedo_map); mix_s(detail_normal_map); mix_s(height_map);
         mix_s(albedo_map); mix_s(normal_map); mix_s(metallic_roughness_map);
         mix_s(occlusion_map); mix_s(emissive_map);
@@ -325,6 +342,11 @@ inline std::string material_to_text(const MaterialDesc& m) {
     o << "NORMAL_SCALE=" << m.normal_scale << "\n";
     o << "EMISSIVE=" << m.emissive.r << "," << m.emissive.g << "," << m.emissive.b << "\n";
     o << "EMISSIVE_INTENSITY=" << m.emissive_intensity << "\n";
+    o << "REFLECTANCE=" << m.reflectance << "\n";
+    o << "CLEARCOAT=" << m.clearcoat << "\n";
+    o << "CLEARCOAT_ROUGHNESS=" << m.clearcoat_roughness << "\n";
+    o << "SHEEN_COLOR=" << m.sheen_color.r << "," << m.sheen_color.g << "," << m.sheen_color.b << "\n";
+    o << "SHEEN_ROUGHNESS=" << m.sheen_roughness << "\n";
     o << "ALPHA_MODE=" << static_cast<int>(m.alpha_mode) << "\n";
     o << "ALPHA_CUTOFF=" << m.alpha_cutoff << "\n";
     o << "DOUBLE_SIDED=" << (m.double_sided ? 1 : 0) << "\n";
@@ -374,6 +396,17 @@ inline MaterialDesc material_from_text(const std::string& text) {
         else if (key == "NORMAL_SCALE")       m.normal_scale = detail::parse_float(val, m.normal_scale);
         else if (key == "EMISSIVE")           detail::parse_vec(val, &m.emissive.r, 3);
         else if (key == "EMISSIVE_INTENSITY") m.emissive_intensity = detail::parse_float(val, m.emissive_intensity);
+        else if (key == "REFLECTANCE")        m.reflectance = detail::parse_float(val, m.reflectance);
+        else if (key == "IOR") {
+            // An index of refraction, as glTF and most tools give it: the same F0, as a reflectance.
+            const float ior = std::max(1.0f, detail::parse_float(val, 1.5f));
+            const float f0 = ((ior - 1.0f) / (ior + 1.0f)) * ((ior - 1.0f) / (ior + 1.0f));
+            m.reflectance = std::sqrt(f0 / 0.16f);
+        }
+        else if (key == "CLEARCOAT")          m.clearcoat = detail::parse_float(val, m.clearcoat);
+        else if (key == "CLEARCOAT_ROUGHNESS") m.clearcoat_roughness = detail::parse_float(val, m.clearcoat_roughness);
+        else if (key == "SHEEN_COLOR")        detail::parse_vec(val, &m.sheen_color.r, 3);
+        else if (key == "SHEEN_ROUGHNESS")    m.sheen_roughness = detail::parse_float(val, m.sheen_roughness);
         else if (key == "ALPHA_MODE")         m.alpha_mode = static_cast<MaterialAlphaMode>(
                                                   std::clamp(detail::parse_int(val, 0), 0, 2));
         else if (key == "ALPHA_CUTOFF")       m.alpha_cutoff = detail::parse_float(val, m.alpha_cutoff);
@@ -395,6 +428,11 @@ inline MaterialDesc material_from_text(const std::string& text) {
     m.emissive          = glm::max(m.emissive, glm::vec3(0.0f));
     m.emissive_intensity = std::clamp(m.emissive_intensity, 0.0f, 100.0f);
     m.alpha_cutoff      = std::clamp(m.alpha_cutoff, 0.0f, 1.0f);
+    m.reflectance       = std::clamp(m.reflectance, 0.0f, 1.0f);
+    m.clearcoat         = std::clamp(m.clearcoat, 0.0f, 1.0f);
+    m.clearcoat_roughness = std::clamp(m.clearcoat_roughness, 0.0f, 1.0f);
+    m.sheen_color       = glm::clamp(m.sheen_color, glm::vec3(0.0f), glm::vec3(1.0f));
+    m.sheen_roughness   = std::clamp(m.sheen_roughness, 0.0f, 1.0f);
     return m;
 }
 

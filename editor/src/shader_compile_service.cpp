@@ -62,6 +62,11 @@ layout(set = 1, binding = 0) uniform MaterialUBO {
     float occlusion_strength;
     float normal_scale;
     vec4  emissive_factor;
+    vec4  uv_transform;
+    vec4  detail;
+    vec4  parallax;
+    vec4  pbr;      // 0.9.2: x reflectance, y clearcoat, z clearcoat roughness, w sheen roughness
+    vec4  sheen;    // rgb sheen colour
 } mat;
 layout(set = 1, binding = 1) uniform sampler2D albedoMap;
 layout(set = 1, binding = 2) uniform sampler2D normalMap;
@@ -72,6 +77,7 @@ layout(set = 1, binding = 5) uniform sampler2D emissiveMap;
 layout(location = 0) out vec4 outNormalRoughness;
 layout(location = 1) out vec4 outAlbedoMetallic;
 layout(location = 2) out vec4 outMaterial;
+layout(location = 3) out vec4 outSurface;   // the material's layer (tools/pbr_brdf.glsl's pbr_pack_surface)
 
 // The graph's texture slots map onto the material's existing maps, so a
 // TextureSample node samples something real without new descriptors.
@@ -115,6 +121,12 @@ constexpr const char* kEpilogue = R"(
     outNormalRoughness = vec4(N, clamp(gs_out_roughness, 0.04, 1.0));
     outAlbedoMetallic  = vec4(gs_out_base_color, clamp(gs_out_metallic, 0.0, 1.0));
     outMaterial        = vec4(gs_out_emissive, gs_ao);
+    // The material's layer, packed as pbr_pack_surface does (a clearcoat wins over a sheen).
+    uint  gs_model = mat.pbr.y > 0.0 ? 1u : (max(mat.sheen.r, max(mat.sheen.g, mat.sheen.b)) > 0.0 ? 2u : 0u);
+    float gs_hi    = gs_model == 2u ? mat.pbr.w : mat.pbr.x;
+    uint  gs_bits  = (uint(round(clamp(gs_hi, 0.0, 1.0) * 63.0)) << 2) | gs_model;
+    vec3  gs_rgb   = gs_model == 1u ? vec3(mat.pbr.y, mat.pbr.z, 0.0) : gs_model == 2u ? mat.sheen.rgb : vec3(0.0);
+    outSurface     = vec4(clamp(gs_rgb, 0.0, 1.0), float(gs_bits) / 255.0);
 }
 )";
 

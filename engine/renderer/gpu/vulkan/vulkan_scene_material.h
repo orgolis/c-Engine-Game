@@ -71,8 +71,17 @@ struct MaterialUniforms {
     /// Depth 0 is an exact bypass, not a scale of zero -- the ray march is
     /// skipped entirely, so a material without a height map costs nothing.
     glm::vec4 parallax             = glm::vec4(0.0f);
+    /// The surface model's layer (0.9.2; tools/pbr_brdf.glsl):
+    /// x = reflectance -- a dielectric's F0 is 0.16 x^2, so the default 0.5 is
+    ///     F0 0.04 (an IOR of 1.5); metals take their F0 from the base colour
+    /// y = clearcoat (0 none .. 1), z = the clearcoat's roughness
+    /// w = sheen roughness
+    /// A clearcoat wins over a sheen when both are set.
+    glm::vec4 pbr                  = glm::vec4(0.5f, 0.0f, 0.0f, 0.0f);
+    /// rgb = sheen colour (black: no sheen -- cloth, velvet), w unused.
+    glm::vec4 sheen                = glm::vec4(0.0f);
 };
-static_assert(sizeof(MaterialUniforms) == 96, "MaterialUniforms layout drift");
+static_assert(sizeof(MaterialUniforms) == 128, "MaterialUniforms layout drift");
 
 class Material {
 public:

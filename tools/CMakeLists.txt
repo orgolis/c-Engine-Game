@@ -650,6 +650,17 @@ endif()
 # trip field by field, that a missing file FAILS rather than parsing to a
 # plausible white default, and that the content hash reacts to everything the GPU
 # can see and to nothing it cannot (a rename must not churn descriptor sets).
+# pbr_check: the surface model (pbr_brdf.h, the CPU mirror of tools/pbr_brdf.glsl)
+# integrated over the hemisphere -- the white furnace, the layers' energy,
+# reciprocity, the DFG table, the G-buffer's surface packing. Pure CPU.
+add_executable(pbr_check pbr_check/main.cpp)
+target_include_directories(pbr_check PRIVATE ../engine/renderer/include)
+target_link_libraries(pbr_check PRIVATE glm)
+target_compile_features(pbr_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(pbr_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
 add_executable(material_check material_check/main.cpp)
 target_link_libraries(material_check PRIVATE gws_assets)
 target_compile_features(material_check PRIVATE cxx_std_20)

@@ -216,6 +216,23 @@ public:
     /// IBL contribution scale [0, 1]. 0 = ignore IBL (use legacy ambient).
     /// 1 = use only the split-sum IBL term as ambient. Default 1.
     void set_ibl_intensity(float intensity) { ibl_intensity_ = intensity; }
+    /// What a reflection pass needs to swap its sharper reflection in for this pass's
+    /// image light (0.9.2, VulkanSsrPass::set_pbr_inputs): the prefiltered map (null
+    /// without one) and its last mip, the DFG table, the ambient occlusion, and the
+    /// weight this pass gives the image light this frame.
+    void pbr_inputs(VkImageView& prefilter, VkSampler& prefilter_sampler, VkImageView& brdf_lut,
+                    VkSampler& brdf_lut_sampler, VkImageView& ssao, VkSampler& ssao_sampler,
+                    float& prefilter_last_mip, float& ibl_weight) const {
+        const bool ibl = ibl_prefilter_mips_ > 0;
+        prefilter = ibl ? ibl_prefilter_view_ : VK_NULL_HANDLE;
+        prefilter_sampler = ibl_prefilter_sampler_;
+        brdf_lut = ibl ? ibl_brdf_lut_view_ : VK_NULL_HANDLE;
+        brdf_lut_sampler = ibl_brdf_lut_sampler_;
+        ssao = ssao_view_ ? ssao_view_ : dummy_ssao_view_;
+        ssao_sampler = ssao_sampler_ ? ssao_sampler_ : gbuffer_sampler_;
+        prefilter_last_mip = ibl ? float(ibl_prefilter_mips_ - 1) : 0.0f;
+        ibl_weight = ibl ? ibl_intensity_ * (1.0f - 0.45f * encounter_darkness_) : 0.0f;
+    }
     void set_sky_intensity(float v) { sky_intensity_ = v; }
     void set_encounter_darkness(float v) { encounter_darkness_ = v; }
 
