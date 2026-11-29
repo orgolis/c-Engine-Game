@@ -257,6 +257,12 @@ public:
     void set_shadow_ray_count(int n) { shadow_ray_count_ = n < 1 ? 1 : (n > 8 ? 8 : n); }
     int  shadow_ray_count() const { return shadow_ray_count_; }
     void set_shadow_softness(float s) { shadow_softness_ = s < 0.0f ? 0.0f : s; }
+    /// How far from the camera the sun's shadow reaches (0.9.5; metres, 0 = no limit).
+    /// It fades over its last 15%; beyond, the ground is lit and no shadow ray is
+    /// traced. Carried in each directional light's record (its unused radius), so set
+    /// it before the frame's add_directional_light.
+    void set_shadow_distance(float d) { shadow_distance_ = d < 0.0f ? 0.0f : d; }
+    float shadow_distance() const { return shadow_distance_; }
     float shadow_softness() const { return shadow_softness_; }
 
     /// How much light still reaches a fully occluded point -- the light that
@@ -451,6 +457,7 @@ private:
     float       ibl_intensity_         = 0.4f;
     float       sky_intensity_ = 1.0f, encounter_darkness_ = 0.0f;
     float       shadow_softness_       = 0.35f;
+    float       shadow_distance_       = 0.0f;   // 0.9.5: the sun's shadow reach (0: none)
     int   shadow_ray_count_ = 8;   // cone rays for RT soft shadows (see the setter)   // a visible penumbra by default
     float       shadow_persistence_    = 0.05f;   // shadows are dark, not voids
 

@@ -231,6 +231,9 @@ public:
     /// draw item through the general culling and sorting path, so the frame
     /// cost grows with it; a GPU-instanced foliage pass is what lifts this.
     size_t budget = 40000;
+    /// Every layer's draw distance times this (0.9.5): the player's detail distance. The
+    /// budget above grows with it (the area seen grows with its square; capped at 2.5x).
+    float distance_scale = 1.0f;
     const Stats& stats() const { return stats_; }
 
     /// Append the visible foliage of every active FoliageComponent in `scene`.
@@ -321,7 +324,8 @@ public:
                 } else if (parts.empty()) {
                     continue;
                 }
-                const float far2 = l.draw_distance * l.draw_distance;
+                const float draw_distance = l.draw_distance * distance_scale;
+                const float far2 = draw_distance * draw_distance;
                 const float margin = l.size * 2.0f + 20.0f;   // keep trees whose shadow may reach the screen
                 // The cells that can be seen, nearest first, so a budget cuts the far ones.
                 visible_.clear();
@@ -337,7 +341,8 @@ public:
                 }
                 std::sort(visible_.begin(), visible_.end());
                 for (const auto& vc : visible_) {
-                    if (stats_.instances >= budget) {
+                    if (stats_.instances >= static_cast<size_t>(static_cast<float>(budget) *
+                                                                 std::min(2.5f, distance_scale * distance_scale))) {
                         stats_.over_budget = true;
                         break;
                     }
@@ -350,7 +355,7 @@ public:
                         if (dist2 > far2) continue;
                         // Thin out toward the draw distance instead of a hard
                         // edge: past 60% of it, a tree is kept with falling odds.
-                        const float f = std::sqrt(dist2) / l.draw_distance;
+                        const float f = std::sqrt(dist2) / draw_distance;
                         if (f > 0.6f) {
                             const float keep = 1.0f - (f - 0.6f) / 0.4f;
                             const float r = std::fmod(std::fabs(in.yaw) * 97.13f, 1.0f);   // stable per tree

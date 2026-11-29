@@ -337,7 +337,9 @@ int main(int, char** argv) {
             for (const char* line : {
                      "float slope = sqrt(max(1.0 - ndotl * ndotl, 0.0)) / max(ndotl, 0.05);",
                      "float scale = max(1.0, length(worldPos) * 1e-3);",
-                     "return clamp(0.02 * (1.0 + slope) * scale, 0.02, 2.0);",
+                     // 0.9.5 added a lift growing with the distance from the camera; at the
+                     // camera it is 0, so the model below (that lift) is still the least.
+                     "return clamp(0.02 * (1.0 + slope) * scale + 0.0006 * cam_d * (1.0 + slope), 0.02, 4.0);",
                      "vec3 origin = worldPos + normal * shadowRayEpsilon(worldPos, normal, ray_dir);",
                      "vec3  origin = worldPos + N * 0.02;",
                      "0xFF, origin, 0.001, ray_dir, t_max);"}) {

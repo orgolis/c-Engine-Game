@@ -208,6 +208,10 @@ public:
     /// has only LOD 0. Comparison: returns the largest `i` such that
     /// `lods[i].distance_threshold <= distance`.
     size_t select_lod(size_t submesh_idx, float camera_distance) const;
+    /// Every mesh's LOD distances times this (0.9.5): the player's detail distance.
+    /// 2 keeps each tier twice as far out. One value for the whole renderer.
+    static void  set_lod_distance_scale(float s) { lod_distance_scale_ = s > 0.05f ? s : 0.05f; }
+    static float lod_distance_scale() { return lod_distance_scale_; }
 
     /// Take a single-LOD submesh layout (one full-res range per submesh)
     /// and append meshoptimizer-decimated tiers. The supplied index buffer
@@ -285,6 +289,7 @@ private:
     uint32_t       index_count_  = 0;
     bool           double_sided_ = false;
     bool           lod_error_bounded_ = false;
+    static float   lod_distance_scale_;   // the player's detail distance (0.9.5)
     std::vector<Submesh> submeshes_;
     AABB           bounding_box_;
 

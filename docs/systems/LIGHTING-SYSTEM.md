@@ -524,3 +524,24 @@ See [LIGHTING-QUICK-REFERENCE.md](LIGHTING-QUICK-REFERENCE.md) for quick API ref
 6. **LPVS**: Light Propagation Volumes for GI
 7. **Voxel Cone Tracing**: Real-time global illumination
 8. **Ray-Traced Shadows**: Photorealistic shadow quality
+
+## Shadow and detail distance (0.9.5)
+
+Post-Processing > Quality:
+
+- **Shadow distance** (`SHADOW_DISTANCE`, metres; Low / Medium / High 60 / 120 / 250): how far
+  from the camera the sun's shadow reaches. It fades over the last 15%; beyond it the ground is
+  lit and no shadow ray is traced. Carried in the directional light's record (its unused radius).
+  Without ray tracing the shadow map covers about 30 m around the camera; its edge now fades
+  instead of cutting off. Contact shadows stop at 40 m.
+- **Detail distance** (`DETAIL_DISTANCE`, a multiplier; x0.75 / 1 / 1.5): every mesh's and
+  terrain chunk's LOD distances (`Mesh::set_lod_distance_scale`), every foliage layer's draw
+  distance (and the instance budget with it), the light shafts' reach. glTF and cooked meshes
+  switch LOD by their own size (16, 40, 90 times their bounding radius) instead of fixed metres;
+  terrain chunks at 3x their size per tier.
+- Caustics cover 16 / 24 / 36 m around the camera at Low / Medium / High.
+
+Fix: ray-traced shadow rays start lifted off the surface by an amount that now also grows with
+the distance from the camera -- a position rebuilt from depth is off by ~10 cm at 400 m, and far
+ground shadowed itself in speckles that crawled whenever the camera moved.
+Particles have no distance limit.

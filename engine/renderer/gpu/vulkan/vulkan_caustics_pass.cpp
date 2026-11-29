@@ -57,6 +57,7 @@ bool VulkanCausticsPass::initialize(VulkanDevice* device, uint32_t resolution,
                                     VkDescriptorSetLayout material_layout) {
     device_ = device;
     resolution_ = resolution;
+    range_ = range_for(resolution);
     // Half the map: a triangle of photons then covers about two texels of it. At one photon
     // per texel the triangles were half a texel -- the rasterizer's worst case (it shades in
     // 2x2 quads and pays per triangle) -- and four times the photons, for a caustic no
@@ -464,10 +465,10 @@ bool VulkanCausticsPass::fit(const std::vector<DrawItem>& casters, const std::ve
     only_water_ = casters.empty();
     water_top_ = -1e30f;
     for (const AABB& b : extra_bounds) water_top_ = std::max(water_top_, b.max.y);
-    // Near the camera only (kRange).
+    // Near the camera only (range_).
     const glm::vec2 eye = glm::vec2(sun.view * glm::vec4(sun.camera, 1.0f));
-    lo = glm::max(lo, eye - kRange);
-    hi = glm::min(hi, eye + kRange);
+    lo = glm::max(lo, eye - range_);
+    hi = glm::min(hi, eye + range_);
     if (hi.x <= lo.x || hi.y <= lo.y) return false;
     const glm::vec2 caster_lo = lo, caster_hi = hi;
     // What they bend or throw lands beside them; and the receivers are what the shadow sees.

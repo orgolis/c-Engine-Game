@@ -645,10 +645,11 @@ inline constexpr int kTerrainChunkCells = 64;
 /// HOLES are skipped (carved out of the surface — caves go through here).
 /// Returns nullptr when every cell in the chunk is a hole.
 /// How far a chunk must be, in multiples of its own world size, before the next
-/// coarser LOD tier is used. 2.0 means a 40 m chunk drops to half density at
-/// 80 m, quarter at 160 m, and so on. Conservative enough that the switch is not
-/// visible at normal camera heights, and the skirts hide what is.
-inline constexpr float kTerrainLodDistanceFactor = 2.0f;
+/// coarser LOD tier is used. 3.0 (0.9.5; was 2.0) means a 128 m chunk drops to half
+/// density at 384 m, quarter at 768 m -- the switch was visible on far hills as they
+/// popped while the camera moved. The player's detail distance scales it further
+/// (Mesh::set_lod_distance_scale); the skirts hide the seams.
+inline constexpr float kTerrainLodDistanceFactor = 3.0f;
 
 /// Most LOD tiers a chunk may have, counting full density as tier 0. Four tiers
 /// takes a 64-cell chunk down to 8 cells a side, which is already 64x fewer

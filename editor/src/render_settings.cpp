@@ -73,6 +73,8 @@ void RenderSettings::apply_preset(QualityPreset p) {
             ray_tracing  = false;   // the 10-12 ms per-pixel shadow rays
             shadow_rays  = 1;
             render_scale = 0.5f;
+            shadow_distance = 60.0f;
+            detail_distance = 0.75f;
             break;
         case QualityPreset::Medium:
             ssao       = true;
@@ -85,6 +87,8 @@ void RenderSettings::apply_preset(QualityPreset p) {
             ray_tracing = false;   // still the dominant cost; Medium cannot afford it
             shadow_rays = 4;
             render_scale = 0.75f;
+            shadow_distance = 120.0f;
+            detail_distance = 1.0f;
             break;
         case QualityPreset::High:
         default:
@@ -95,6 +99,8 @@ void RenderSettings::apply_preset(QualityPreset p) {
             ray_tracing = true;
             shadow_rays = 8;
             render_scale = 1.0f;
+            shadow_distance = 250.0f;
+            detail_distance = 1.5f;
             break;
     }
 }
@@ -107,6 +113,8 @@ QualityPreset RenderSettings::detect_preset() const {
             probe.volumetric == volumetric && probe.froxel == froxel &&
             probe.ddgi == ddgi && probe.caustics == caustics && probe.ray_tracing == ray_tracing &&
             probe.shadow_rays == shadow_rays && probe.vsync == vsync &&
+            std::abs(probe.shadow_distance - shadow_distance) < 0.5f &&
+            std::abs(probe.detail_distance - detail_distance) < 1e-3f &&
             std::abs(probe.render_scale - render_scale) < 1e-4f) {
             return p;
         }
@@ -122,6 +130,10 @@ void RenderSettings::sanitize() {
     if (ao_technique < 0 || ao_technique > 5) ao_technique = 3;
     if (caustics < 0) caustics = 0;
     if (caustics > 3) caustics = 3;
+    if (!(shadow_distance >= 20.0f)) shadow_distance = 20.0f;      // also catches NaN
+    if (shadow_distance > 2000.0f) shadow_distance = 2000.0f;
+    if (!(detail_distance >= 0.5f)) detail_distance = 0.5f;
+    if (detail_distance > 4.0f) detail_distance = 4.0f;
 }
 
 std::string render_settings_to_text(const RenderSettings& s) {
@@ -140,6 +152,8 @@ std::string render_settings_to_text(const RenderSettings& s) {
     o << "SHADOW_RAYS="  << s.shadow_rays << "\n";
     o << "VSYNC="        << (s.vsync ? 1 : 0) << "\n";
     o << "AO_TECHNIQUE=" << s.ao_technique << "\n";
+    o << "SHADOW_DISTANCE=" << s.shadow_distance << "\n";
+    o << "DETAIL_DISTANCE=" << s.detail_distance << "\n";
     // 2 (0.9.4): FROXEL means "volumetric fog allowed" -- see load_render_settings.
     o << "SETTINGS_VERSION=2\n";
     return o.str();
@@ -169,6 +183,8 @@ void render_settings_from_text(const std::string& text, RenderSettings& out) {
         else if (k == "SHADOW_RAYS")  out.shadow_rays  = static_cast<int>(as_float(trim(v), 8.0f));
         else if (k == "VSYNC")        out.vsync        = as_bool(v);
         else if (k == "AO_TECHNIQUE") out.ao_technique = static_cast<int>(as_float(trim(v), 3.0f));
+        else if (k == "SHADOW_DISTANCE") out.shadow_distance = as_float(trim(v), out.shadow_distance);
+        else if (k == "DETAIL_DISTANCE") out.detail_distance = as_float(trim(v), out.detail_distance);
     }
     out.sanitize();
 }
@@ -184,6 +200,15 @@ bool load_render_settings(RenderSettings& out) {
     // preset; the setting now only allows a scene's own fog. Such a file gets what its
     // preset gives now (Low: off), not the old default it never chose.
     if (text.find("SETTINGS_VERSION=") == std::string::npos && out.preset != QualityPreset::Low) out.froxel = true;
+    // A file from before 0.9.5 has no distances: it gets its preset's (a Custom one,
+    // High's -- the struct's defaults), so a Medium file stays Medium.
+    if (out.preset != QualityPreset::Custom &&
+        (text.find("SHADOW_DISTANCE=") == std::string::npos || text.find("DETAIL_DISTANCE=") == std::string::npos)) {
+        RenderSettings probe;
+        probe.apply_preset(out.preset);
+        if (text.find("SHADOW_DISTANCE=") == std::string::npos) out.shadow_distance = probe.shadow_distance;
+        if (text.find("DETAIL_DISTANCE=") == std::string::npos) out.detail_distance = probe.detail_distance;
+    }
     return true;
 }
 

@@ -103,8 +103,13 @@ public:
     bool in_box(const DrawItem& d) const;
     /// How far from the camera (in the sun's view, metres) the box reaches: caustics
     /// farther off are lost in murk and grazing reflection, and the box would only thin
-    /// out the photons (and re-draw a whole landscape as receivers).
-    static constexpr float kRange = 16.0f;
+    /// out the photons (and re-draw a whole landscape as receivers). 0.9.5: by the map's
+    /// size -- 16 m at 512, 24 at 1024, 36 at 2048 (it was 16 at every size); a texel is
+    /// then 6, 4.7 and 3.5 cm (the box is twice the range across).
+    static float range_for(uint32_t resolution) {
+        return resolution >= 2048 ? 36.0f : resolution >= 1024 ? 24.0f : 16.0f;
+    }
+    float range() const { return range_; }
 
     /// The fitted box's view and projection (valid after a true fit): for a caster
     /// drawn by someone else (VulkanWaterPass::prepare_casters).
@@ -158,6 +163,7 @@ private:
 
     VulkanDevice* device_ = nullptr;
     uint32_t resolution_ = 1024;
+    float    range_ = 24.0f;   // range_for(resolution_)
     uint32_t grid_ = 1024;          // photons per side
     bool     active_ = false;
     bool     readied_ = false;      // the readers' images in their layouts at least once

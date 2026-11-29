@@ -422,14 +422,19 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
             submeshes.push_back(std::move(sm));
         }
 
-        // Generate 3 progressively-decimated LODs per submesh, switching
-        // tiers at 5 / 15 / 30 world-units distance. These thresholds are
-        // arbitrary defaults — a real scene system should compute them
-        // from per-mesh bounding-sphere radii. Skip generation for very
+        // Generate 3 progressively-decimated LODs per submesh. They switch by how big
+        // the mesh looks (0.9.5): at 16, 40 and 90 times its bounding radius -- a
+        // tier at a little over 10%, 4% and 2% of a 60-degree view's height. The
+        // fixed 5 / 15 / 30 m before halved a soldier's triangles 5 m away and
+        // dropped a building to a tenth of them at 30. The player's detail distance
+        // scales all of them (Mesh::set_lod_distance_scale). Skip generation for very
         // small meshes (meshopt has nothing to simplify).
         if (vertices.size() >= 24 && indices.size() >= 64) {
+            glm::vec3 lo(1e30f), hi(-1e30f);
+            for (const SceneVertex& v : vertices) { lo = glm::min(lo, v.position); hi = glm::max(hi, v.position); }
+            const float radius = std::max(0.25f, 0.5f * glm::length(hi - lo));
             const std::vector<float> lod_ratios   = { 0.50f, 0.25f, 0.10f };
-            const std::vector<float> lod_distances = { 5.0f, 15.0f, 30.0f };
+            const std::vector<float> lod_distances = { 16.0f * radius, 40.0f * radius, 90.0f * radius };
             Mesh::generate_lods(vertices, indices, submeshes, lod_ratios, lod_distances);
         }
 

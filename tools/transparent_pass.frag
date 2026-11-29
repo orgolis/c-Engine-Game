@@ -104,7 +104,15 @@ float directionalShadow(vec3 wp, vec3 n, Light L) {
     p.xy = p.xy * 0.5 + 0.5;
     if (p.z > 1.0) return 1.0;
     float bias = max(0.05 * (1.0 - dot(n, -L.direction.xyz)), 0.005);
-    return PCF(shadowMap, vec3(p.xy, float(L.shadowMapIndex)), bias);
+    float sm = PCF(shadowMap, vec3(p.xy, float(L.shadowMapIndex)), bias);
+    // As the lighting pass (0.9.5): the map's edge and the player's shadow distance
+    // (colorRadius.w on a directional light) fade it out.
+    vec2 edge = abs(p.xy * 2.0 - 1.0);
+    sm = mix(sm, 1.0, smoothstep(0.85, 1.0, max(edge.x, edge.y)));
+    float reach = L.colorRadius.w;
+    if (reach > 0.0)
+        sm = mix(sm, 1.0, smoothstep(reach * 0.85, reach, length(wp - env.camera_position.xyz)));
+    return sm;
 }
 float pointShadow(vec3 wp, Light L) {
     if (L.castsShadow == 0u) return 1.0;

@@ -478,10 +478,13 @@ void Mesh::draw_meshlet(VkCommandBuffer cmd, uint32_t first_index,
     vkCmdDrawIndexed(cmd, index_count, 1, first_index, 0, 0);
 }
 
+float Mesh::lod_distance_scale_ = 1.0f;
+
 size_t Mesh::select_lod(size_t submesh_idx, float camera_distance) const {
     if (submesh_idx >= submeshes_.size()) return 0;
     const auto& s = submeshes_[submesh_idx];
     if (s.lods.size() <= 1) return 0;
+    camera_distance /= lod_distance_scale_;   // the player's detail distance (0.9.5)
     // LODs are stored in increasing distance_threshold order; walk from the
     // back and return the first tier whose threshold this distance clears.
     for (size_t i = s.lods.size(); i-- > 0; ) {

@@ -71,6 +71,15 @@ struct RenderSettings {
     int  caustics   = 2;
     bool ddgi       = false;   // also needs hardware ray tracing
 
+    /// How far the sun's shadow reaches from the camera (0.9.5; metres). It fades over
+    /// its last 15%; beyond, the ground is lit -- and no shadow ray is traced, which is
+    /// most of a ray-traced frame. Before 0.9.5 ray-traced shadows reached 1000 m.
+    float shadow_distance = 250.0f;
+    /// How far detail reaches (0.9.5): every mesh's and terrain chunk's LOD distances,
+    /// every foliage layer's draw distance and the light shafts' reach, times this.
+    /// 1 is what they were authored at.
+    float detail_distance = 1.5f;
+
     /// Take hardware ray tracing when the device offers it.
     ///
     /// The single most expensive thing measured in this engine. On an RTX 3060

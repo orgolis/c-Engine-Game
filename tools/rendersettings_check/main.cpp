@@ -80,6 +80,9 @@ int main() {
         check("DDGI stays off at High (needs hardware RT)", !hi.ddgi);
         check("caustics rise with quality (off, low, medium)",
               lo.caustics == 0 && mid.caustics == 1 && hi.caustics == 2);
+        check("shadow and detail distances rise with quality (0.9.5)",
+              lo.shadow_distance < mid.shadow_distance && mid.shadow_distance < hi.shadow_distance &&
+              lo.detail_distance < mid.detail_distance && mid.detail_distance < hi.detail_distance);
     }
 
     std::printf("\n[group] Custom does not destroy what it stands for\n");
@@ -107,6 +110,8 @@ int main() {
         a.preset = QualityPreset::Custom;
         a.render_scale = 0.625f;
         a.caustics = 3;               // high: no preset's
+        a.shadow_distance = 333.0f;   // 0.9.5: no preset's
+        a.detail_distance = 2.25f;
 
         RenderSettings b;
         render_settings_from_text(render_settings_to_text(a), b);
@@ -117,6 +122,8 @@ int main() {
                                        b.froxel == a.froxel && b.ddgi == a.ddgi &&
                                        b.ray_tracing == a.ray_tracing &&
                                        b.shadow_rays == a.shadow_rays && b.caustics == 3);
+        check("the shadow and detail distances survive (0.9.5)",
+              approx(b.shadow_distance, 333.0f) && approx(b.detail_distance, 2.25f));
         check("text is stable", render_settings_to_text(b) == render_settings_to_text(a));
     }
 
@@ -222,6 +229,14 @@ int main() {
         RenderSettings w;
         w.froxel = false;
         check("and what is written says it is new", render_settings_to_text(w).find("SETTINGS_VERSION=2") != std::string::npos);
+        // 0.9.5: the distances. A file without them takes its preset's.
+        const RenderSettings med = load_text("PRESET=Medium\nSETTINGS_VERSION=2\n");
+        RenderSettings med_ref;
+        med_ref.apply_preset(QualityPreset::Medium);
+        check("a Medium file from before 0.9.5 gets Medium's shadow and detail distances",
+              approx(med.shadow_distance, med_ref.shadow_distance) && approx(med.detail_distance, med_ref.detail_distance));
+        const RenderSettings mine = load_text("PRESET=Custom\nSHADOW_DISTANCE=400\nDETAIL_DISTANCE=2.5\nSETTINGS_VERSION=2\n");
+        check("a file's own distances are kept", approx(mine.shadow_distance, 400.0f) && approx(mine.detail_distance, 2.5f));
         std::error_code ec;
         std::filesystem::remove(f, ec);
     }

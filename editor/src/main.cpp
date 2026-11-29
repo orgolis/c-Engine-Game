@@ -9934,6 +9934,10 @@ int main(int argc, char** argv) {
 
         auto apply_render_settings = [&](const schizo::editor::RenderSettings& rs) {
             make_caustics(rs.caustics);
+            // 0.9.5: how far shadows and detail reach.
+            lighting->set_shadow_distance(rs.shadow_distance);
+            gws::renderer::gpu::Mesh::set_lod_distance_scale(rs.detail_distance);
+            if (volumetric_light) volumetric_light->mutable_config().max_distance = 80.0f * rs.detail_distance;
             if (ssao && ssao->is_enabled() != rs.ssao) {
                 vkDeviceWaitIdle(device.get_device());   // the lighting's set may be in flight
                 ssao->set_enabled(rs.ssao);
@@ -15672,7 +15676,37 @@ int main(int argc, char** argv) {
                                 "Transmission, or Caustics On): bright lines on a pool's floor, the coloured\n"
                                 "light of stained glass, the light water reflects under a bridge. Off: glass\n"
                                 "casts a plain shadow. Low / Medium / High: 512 / 1024 / 2048 texels across\n"
-                                "the casters near the camera. Costs only where something throws them.");
+                                "the casters within 16 / 24 / 36 m. Costs only where something throws them.");
+                    }
+                    // 0.9.5: how far shadows and detail reach.
+                    {
+                        ImGui::SetNextItemWidth(160);
+                        float sd = render_settings.shadow_distance;
+                        if (ImGui::SliderFloat("Shadow distance", &sd, 20.0f, 1000.0f, "%.0f m", ImGuiSliderFlags_Logarithmic))
+                            render_settings.shadow_distance = sd;
+                        if (ImGui::IsItemDeactivatedAfterEdit()) {
+                            render_settings.preset = render_settings.detect_preset();
+                            apply_render_settings(render_settings);
+                            schizo::editor::save_render_settings(render_settings);
+                        }
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("How far from the camera the sun's shadow reaches. It fades over the last\n"
+                                              "15%; beyond, the ground is lit and no shadow ray is traced (ray-traced\n"
+                                              "shadows are most of a frame's cost). Low / Medium / High: 60 / 120 / 250 m.\n"
+                                              "Without ray tracing the shadow map itself covers about 30 m.");
+                        ImGui::SetNextItemWidth(160);
+                        float dd = render_settings.detail_distance;
+                        if (ImGui::SliderFloat("Detail distance", &dd, 0.5f, 4.0f, "x%.2f"))
+                            render_settings.detail_distance = dd;
+                        if (ImGui::IsItemDeactivatedAfterEdit()) {
+                            render_settings.preset = render_settings.detect_preset();
+                            apply_render_settings(render_settings);
+                            schizo::editor::save_render_settings(render_settings);
+                        }
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("How far detail reaches, times what was authored: where meshes and the\n"
+                                              "terrain switch to lighter versions, how far trees, grass and rocks are\n"
+                                              "drawn, how far the light shafts reach. Low / Medium / High: x0.75 / 1 / 1.5.");
                     }
                     bool vs_on = render_settings.vsync;
                     if (ImGui::Checkbox("VSync", &vs_on)) {
@@ -17191,6 +17225,7 @@ int main(int argc, char** argv) {
                 }
 
                 { GWS_PROFILE_ZONE("foliage_draws");
+                  foliage_renderer.distance_scale = render_settings.detail_distance;   // 0.9.5
                   foliage_renderer.append(editor_scene.GetScene(), cam, prim_cache, mat_cache, asset_cache, &device,
                                           mat_layout, mat_pool, &texture_manager, opaque_draws,
                                           editor_state.material_assets); }

@@ -28,6 +28,8 @@
 #include "asset_pipeline/scene_cook.h"     // SceneManifest, Tag_SceneManifest, scene_*_id
 #include "asset_pipeline/mesh_cook.h"      // CookedMeshView
 #include "asset_pipeline/texture_format.h" // CookedTextureView / TexFormat (runtime-safe)
+
+#include <algorithm>
 #include "asset_pipeline/imported_scene.h" // ImportedVertex (cooked vertex layout)
 #include "serialization/serialization.h"
 
@@ -122,6 +124,12 @@ inline std::unique_ptr<gws::renderer::gpu::Mesh> build_cooked_mesh(
     // --- submesh: adopt the cooked LOD ranges verbatim ---
     Submesh sm{};
     sm.material_index = 0;
+    // Tiers switch by how big the mesh looks (0.9.5), as the glTF path's: 16, 40, 90...
+    // times its bounding radius (they were 15 m apart whatever its size).
+    glm::vec3 lo(1e30f), hi(-1e30f);
+    for (const SceneVertex& v : verts) { lo = glm::min(lo, v.position); hi = glm::max(hi, v.position); }
+    const float radius = verts.empty() ? 1.0f : std::max(0.25f, 0.5f * glm::length(hi - lo));
+    static constexpr float kLodRadii[] = {0.0f, 16.0f, 40.0f, 90.0f, 200.0f, 450.0f};
     for (uint32_t li = 0; li < h.lod_count; ++li) {
         const assets::CookedLod& cl = view.lods[li];
         MeshLod lod{};
@@ -131,7 +139,7 @@ inline std::unique_ptr<gws::renderer::gpu::Mesh> build_cooked_mesh(
         // Assign monotonically increasing thresholds (LOD0 always at 0) so the
         // runtime LOD selector falls back to coarser tiers with distance — same
         // convention the glTF path uses (0 / 15 / 30 …).
-        lod.distance_threshold = (li == 0) ? 0.0f : 15.0f * static_cast<float>(li);
+        lod.distance_threshold = radius * kLodRadii[std::min<uint32_t>(li, 5)] * (li > 5 ? static_cast<float>(li - 4) : 1.0f);
         sm.lods.push_back(lod);
     }
     if (sm.lods.empty()) {  // defensive: a malformed blob with no LOD table

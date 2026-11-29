@@ -197,7 +197,12 @@ float shadowRayEpsilon(vec3 worldPos, vec3 normal, vec3 ray_dir) {
     float ndotl = max(dot(normal, ray_dir), 0.0);
     float slope = sqrt(max(1.0 - ndotl * ndotl, 0.0)) / max(ndotl, 0.05);
     float scale = max(1.0, length(worldPos) * 1e-3);
-    return clamp(0.02 * (1.0 + slope) * scale, 0.02, 2.0);
+    // 0.9.5: and the error of the position itself. It is rebuilt from the depth
+    // buffer, whose step grows with the distance from the CAMERA (about 10 cm at
+    // 400 m) -- far ground started its rays under itself and shadowed itself in
+    // speckles that crawled whenever the camera moved.
+    float cam_d = length(worldPos - pc.cameraPos);
+    return clamp(0.02 * (1.0 + slope) * scale + 0.0006 * cam_d * (1.0 + slope), 0.02, 4.0);
 }
 
 float rayQueryShadowOne(vec3 origin, vec3 ray_dir, float t_max) {
@@ -404,13 +409,27 @@ float contactShadow(vec3 worldPos, vec3 N, vec3 Ldir) {
     return 1.0;
 }
 
+// How far the sun's shadow reaches (0.9.5): a directional light's colorRadius.w holds
+// the player's shadow distance (0: no limit). The shadow fades over its last 15%; past
+// it the ground is lit and no ray is traced. Before, ray-traced shadows reached 1000 m.
+float shadowFadeOut(vec3 worldPos, float reach) {
+    if (reach <= 0.0) return 0.0;
+    return smoothstep(reach * 0.85, reach, length(worldPos - pc.cameraPos));
+}
+
+// Contact shadows are contact-scale (a 0.6 m march): past 40 m they are under a pixel,
+// and the depth buffer's own error there read as false shadow on distant slopes.
+const float kContactReach = 40.0;
+
 float directionalShadow(vec3 worldPos, vec3 normal, Light L) {
     if (L.castsShadow == 0u) return 1.0;
+    float fade = shadowFadeOut(worldPos, L.colorRadius.w);
+    if (fade >= 1.0) return 1.0;
     if (RT_SHADOWS_ON) {
         // Sun direction is -L.direction (light direction is "from" the
         // sun toward the surface; the ray to the sun goes the other way).
         // 1000 is well past any plausible scene extent.
-        return rayQueryShadow(worldPos, normal, normalize(-L.direction.xyz), 1000.0);
+        return mix(rayQueryShadow(worldPos, normal, normalize(-L.direction.xyz), 1000.0), 1.0, fade);
     }
     vec4 fragPosLS = L.shadowMatrix * vec4(worldPos, 1.0);
     vec3 proj = fragPosLS.xyz / max(fragPosLS.w, 1e-4);
@@ -421,11 +440,16 @@ float directionalShadow(vec3 worldPos, vec3 normal, Light L) {
         proj.y >= 0.0 && proj.y <= 1.0) {
         float bias = max(0.05 * (1.0 - dot(normal, -L.direction.xyz)), 0.005);
         sm = PCF(shadowMap, proj.xy, float(L.shadowMapIndex), proj.z, bias);
+        // The map's own edge fades too, instead of a hard line where it ends.
+        vec2 edge = abs(proj.xy * 2.0 - 1.0);
+        sm = mix(sm, 1.0, smoothstep(0.85, 1.0, max(edge.x, edge.y)));
     }
     // Contact shadows refine the mapped result near occluders (non-RT only).
-    if (sm > 0.0)
-        sm *= contactShadow(worldPos, normal, normalize(-L.direction.xyz));
-    return sm;
+    float cam_d = length(worldPos - pc.cameraPos);
+    if (sm > 0.0 && cam_d < kContactReach)
+        sm *= mix(contactShadow(worldPos, normal, normalize(-L.direction.xyz)), 1.0,
+                  smoothstep(kContactReach * 0.75, kContactReach, cam_d));
+    return mix(sm, 1.0, fade);
 }
 
 float pointShadow(vec3 worldPos, vec3 normal, Light L) {

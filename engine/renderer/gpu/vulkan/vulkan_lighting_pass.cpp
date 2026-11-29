@@ -1285,7 +1285,8 @@ uint32_t VulkanLightingPass::add_directional_light(const glm::vec3& direction,
         (glm::dot(direction, direction) > 0.0f) ? glm::normalize(direction)
                                                 : glm::vec3(0.0f, -1.0f, 0.0f);
     light.direction   = glm::vec4(dir, intensity);
-    light.color_radius = glm::vec4(color, 0.0f); // Radius unused for directional.
+    // A directional light has no radius: the slot carries its shadow's reach (0.9.5).
+    light.color_radius = glm::vec4(color, shadow_distance_);
     light.attenuation = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
     light.shadow_matrix = shadow_view_proj;
     light.shadow_map_index = 0;
