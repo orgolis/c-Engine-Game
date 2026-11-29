@@ -13,6 +13,7 @@
 #include "biome.h"
 #include "script_component.h"
 #include "water_component.h"
+#include "fog_volume_component.h"
 #include "particle_emitter_component.h"
 #include "npc_agent_component.h"
 #include "scene_component_reflect.h"   // registers the reflected scene components
@@ -481,6 +482,16 @@ void write_entity_block(std::ofstream& file,
         }
     }
 
+    // Fog volume (0.9.3): shape + size; colour + density; glow + soft edge.
+    if (auto fv = entity->GetComponent<schizo::scene::FogVolumeComponent>()) {
+        const auto& sz = fv->GetSize();
+        const auto& c  = fv->GetColor();
+        const auto& g  = fv->GetGlow();
+        file << "FOG_VOLUME=" << static_cast<int>(fv->GetShape()) << "," << sz.x << "," << sz.y << "," << sz.z << "\n";
+        file << "FOG_VOLUME_LOOK=" << c.r << "," << c.g << "," << c.b << "," << fv->GetDensity() << "\n";
+        file << "FOG_VOLUME_GLOW=" << g.r << "," << g.g << "," << g.b << "," << fv->GetEdge() << "\n";
+    }
+
     file << "\n";
 }
 
@@ -739,6 +750,12 @@ struct ParsedEntity {
     std::vector<glm::vec4> water_path;                          // a river (x, z, level, half width)
     int water_mask_nx = 0, water_mask_nz = 0;                   // a lake's shape
     std::vector<uint8_t> water_mask;
+
+    bool      has_fog_volume = false;                            // 0.9.3
+    int       fog_shape      = 0;
+    glm::vec3 fog_size       = glm::vec3(8.0f, 3.0f, 8.0f);
+    glm::vec4 fog_look       = glm::vec4(1.0f, 1.0f, 1.0f, 0.15f);  // colour, density
+    glm::vec4 fog_glow       = glm::vec4(0.0f, 0.0f, 0.0f, 0.3f);   // glow, edge
 };
 
 // Helper: does `line` start with `key=`? If so, return the value portion.
@@ -1110,6 +1127,14 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         return;
     }
 
+    if (starts_with(line, "FOG_VOLUME", v)) {
+        p.has_fog_volume = true;
+        std::sscanf(v.c_str(), "%d,%f,%f,%f", &p.fog_shape, &p.fog_size.x, &p.fog_size.y, &p.fog_size.z);
+        return;
+    }
+    if (starts_with(line, "FOG_VOLUME_LOOK", v)) { std::sscanf(v.c_str(), "%f,%f,%f,%f", &p.fog_look.x, &p.fog_look.y, &p.fog_look.z, &p.fog_look.w); return; }
+    if (starts_with(line, "FOG_VOLUME_GLOW", v)) { std::sscanf(v.c_str(), "%f,%f,%f,%f", &p.fog_glow.x, &p.fog_glow.y, &p.fog_glow.z, &p.fog_glow.w); return; }
+
     // Unknown key — silently ignore for forward compatibility.
 }
 
@@ -1391,6 +1416,17 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
             wc->SetReflectivity(p.water_look.y);
             if (p.water_path.size() >= 2) wc->SetPath(p.water_path);
             if (p.water_mask_nx > 0) wc->SetMask(p.water_mask_nx, p.water_mask_nz, p.water_mask);
+        }
+    }
+
+    if (p.has_fog_volume) {
+        if (auto fv = e->AddComponent<FogVolumeComponent>()) {
+            fv->SetShape(p.fog_shape == 1 ? FogVolumeComponent::Shape::Sphere : FogVolumeComponent::Shape::Box);
+            fv->SetSize(p.fog_size);
+            fv->SetColor(glm::vec3(p.fog_look));
+            fv->SetDensity(p.fog_look.w);
+            fv->SetGlow(glm::vec3(p.fog_glow));
+            fv->SetEdge(p.fog_glow.w);
         }
     }
 

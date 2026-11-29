@@ -69,6 +69,7 @@ void RenderSettings::apply_preset(QualityPreset p) {
             // render scale halves. A pass that does not run costs nothing;
             // a pass at lower quality still pays its full-screen traffic.
             ssao = ssr = clouds = volumetric = froxel = ddgi = false;
+            caustics     = 0;
             ray_tracing  = false;   // the 10-12 ms per-pixel shadow rays
             shadow_rays  = 1;
             render_scale = 0.5f;
@@ -80,6 +81,7 @@ void RenderSettings::apply_preset(QualityPreset p) {
             volumetric = false;
             froxel     = false;
             ddgi       = false;
+            caustics   = 1;
             ray_tracing = false;   // still the dominant cost; Medium cannot afford it
             shadow_rays = 4;
             render_scale = 0.75f;
@@ -87,8 +89,10 @@ void RenderSettings::apply_preset(QualityPreset p) {
         case QualityPreset::High:
         default:
             ssao = ssr = clouds = volumetric = true;
-            froxel = false;       // stays opt-in even at High: it is very heavy
+            froxel = false;       // stays opt-in even at High: it changes a scene's look (a height
+                                  // fog over everything). Cheap since 0.9.3: ~0.2 ms at 1080p.
             ddgi   = false;       // needs hardware ray tracing
+            caustics = 2;
             ray_tracing = true;
             shadow_rays = 8;
             render_scale = 1.0f;
@@ -102,7 +106,7 @@ QualityPreset RenderSettings::detect_preset() const {
         probe.apply_preset(p);
         if (probe.ssao == ssao && probe.ssr == ssr && probe.clouds == clouds &&
             probe.volumetric == volumetric && probe.froxel == froxel &&
-            probe.ddgi == ddgi && probe.ray_tracing == ray_tracing &&
+            probe.ddgi == ddgi && probe.caustics == caustics && probe.ray_tracing == ray_tracing &&
             probe.shadow_rays == shadow_rays && probe.vsync == vsync &&
             std::abs(probe.render_scale - render_scale) < 1e-4f) {
             return p;
@@ -117,6 +121,8 @@ void RenderSettings::sanitize() {
     if (shadow_rays < 1) shadow_rays = 1;
     if (shadow_rays > 8) shadow_rays = 8;
     if (ao_technique < 0 || ao_technique > 5) ao_technique = 3;
+    if (caustics < 0) caustics = 0;
+    if (caustics > 3) caustics = 3;
 }
 
 std::string render_settings_to_text(const RenderSettings& s) {
@@ -130,6 +136,7 @@ std::string render_settings_to_text(const RenderSettings& s) {
     o << "VOLUMETRIC="   << (s.volumetric ? 1 : 0) << "\n";
     o << "FROXEL="       << (s.froxel ? 1 : 0) << "\n";
     o << "DDGI="         << (s.ddgi ? 1 : 0) << "\n";
+    o << "CAUSTICS="     << s.caustics << "\n";
     o << "RAY_TRACING="  << (s.ray_tracing ? 1 : 0) << "\n";
     o << "SHADOW_RAYS="  << s.shadow_rays << "\n";
     o << "VSYNC="        << (s.vsync ? 1 : 0) << "\n";
@@ -156,6 +163,7 @@ void render_settings_from_text(const std::string& text, RenderSettings& out) {
         else if (k == "VOLUMETRIC")   out.volumetric   = as_bool(v);
         else if (k == "FROXEL")       out.froxel       = as_bool(v);
         else if (k == "DDGI")         out.ddgi         = as_bool(v);
+        else if (k == "CAUSTICS")     out.caustics     = static_cast<int>(as_float(trim(v), 2.0f));
         else if (k == "RAY_TRACING")  out.ray_tracing  = as_bool(v);
         else if (k == "SHADOW_RAYS")  out.shadow_rays  = static_cast<int>(as_float(trim(v), 8.0f));
         else if (k == "VSYNC")        out.vsync        = as_bool(v);

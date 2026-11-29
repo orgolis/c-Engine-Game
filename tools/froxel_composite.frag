@@ -12,12 +12,13 @@ const float FROXEL_Z = 64.0;
 
 layout(set = 0, binding = 0) uniform FroxelUBO {
     mat4 inv_view_proj;
+    mat4 prev_view_proj;
     mat4 shadow_matrix;
     vec4 cam_pos;
+    vec4 prev_cam_pos;
     vec4 sun_dir;
     vec4 sun_color;
     vec4 fog;          // w = far
-    vec4 ambient;
 } ub;
 
 layout(set = 0, binding = 1) uniform sampler2D depthTex;     // G-buffer depth (1.0 = sky)

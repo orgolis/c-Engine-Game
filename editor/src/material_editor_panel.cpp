@@ -163,6 +163,48 @@ void pbr_controls(MaterialDesc& m, bool& live, bool& commit) {
         if (ImGui::SliderFloat("Sheen Roughness", &m.sheen_roughness, 0.0f, 1.0f)) live = true;
         note();
     }
+
+    // Light through the surface (0.9.3): glass, liquids, gems -- refraction and caustics.
+    ImGui::SeparatorText("Transmission");
+    if (ImGui::SliderFloat("Transmission", &m.transmission, 0.0f, 1.0f)) live = true;
+    note();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How much light passes THROUGH the surface: 1 is clear glass, water, a gem.\n"
+                          "What is behind it is seen bent by its IOR (Reflectance above) and tinted\n"
+                          "by its base colour; in sunlight it throws caustics. 0 = an ordinary surface.");
+    if (m.transmission > 0.0f) {
+        if (ImGui::DragFloat("Thickness", &m.thickness, 0.01f, 0.0f, 100.0f, "%.2f")) live = true;
+        note();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How thick the object is, in its own units (a unit sphere: 1). Light bends\n"
+                              "and is absorbed over this distance. 0 = thin-walled: a pane, a bubble --\n"
+                              "light passes straight through.");
+        if (ImGui::ColorEdit3("Absorption Colour", &m.attenuation_color.r)) live = true;
+        note();
+        if (ImGui::DragFloat("Absorption Distance", &m.attenuation_distance, 0.01f, 0.0f, 1000.0f, "%.2f m")) live = true;
+        note();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("White light turns the colour above after travelling this far inside\n"
+                              "(thick tinted glass, a liquid, a gem). 0 = no absorption.");
+        if (ImGui::SliderFloat("Dispersion", &m.dispersion, 0.0f, 5.0f)) live = true;
+        note();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How much the bending differs per colour: a crystal splits light into a\n"
+                              "rainbow at its edges and in its caustics. 0 = none; glass ~0.3, crystal ~1.");
+    }
+    {
+        int c = static_cast<int>(m.caustics);
+        const char* items[] = {"Auto", "On", "Off"};
+        if (ImGui::Combo("Caustics", &c, items, 3)) {
+            m.caustics = static_cast<gws::assets::MaterialCaustics>(c);
+            live = true;
+        }
+        note();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Whether the surface throws caustics in sunlight (Post-Processing > Caustics):\n"
+                              "Auto -- a transmissive surface does; On -- also a mirror or polished metal,\n"
+                              "which throws what it reflects; Off -- never.");
+    }
 }
 
 }  // namespace

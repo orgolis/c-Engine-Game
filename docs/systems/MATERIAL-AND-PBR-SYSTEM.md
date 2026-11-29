@@ -51,14 +51,22 @@ EMISSIVE=1,0.45,0.1
 EMISSIVE_INTENSITY=3       # HDR: past 1 the surface glows (bloom)
 OCCLUSION=1                # multiplies the AO map: a material without one can still say
                            # how much sky reaches it (a grass clump: 0.55)
+TRANSMISSION=1             # light THROUGH it (0.9.3): 0 none .. 1 clear glass
+THICKNESS=1                # in the object's units; 0 thin-walled (a pane, a bubble)
+ATTENUATION_COLOR=0.2,0.85,0.35   # what white light turns into after...
+ATTENUATION_DISTANCE=0.6          # ...this many metres inside (0: no absorption)
+DISPERSION=1               # the IOR per colour: a crystal's rainbow (0 none)
+CAUSTICS=auto              # auto (transmissive ones do) | on (a mirror too) | off
 ```
 
 Plus the maps (base colour, normal, metallic-roughness, occlusion, emissive,
 detail, height), UV tiling and the alpha mode -- see `engine/core/assets/material_desc.h`.
 
-On the GPU a material is `MaterialUniforms` (128 bytes):
-`pbr = (reflectance, clearcoat, clearcoat roughness, sheen roughness)` and
-`sheen = (sheen colour, -)` follow the original factors. Every shader that
+On the GPU a material is `MaterialUniforms` (160 bytes):
+`pbr = (reflectance, clearcoat, clearcoat roughness, sheen roughness)`,
+`sheen = (sheen colour, -)`, `transmission = (transmission, thickness,
+attenuation distance, dispersion)` and `attenuation = (colour, caustics mode)`
+follow the original factors. Every shader that
 declares the block (`gbuffer_scene.frag`, `transparent_pass.frag`, the shader
 graph's preamble) mirrors it; `tools/regen_material_spirv.sh` rebuilds them
 together.
@@ -69,8 +77,10 @@ Imported models (static and rigged) read the core metallic-roughness material
 and these extensions' factors (`gltf_pbr_extensions.h`):
 `KHR_materials_emissive_strength`, `KHR_materials_ior`,
 `KHR_materials_specular` (its factor; the model's F0 is grey, so its colour is
-not kept), `KHR_materials_clearcoat`, `KHR_materials_sheen`. Their textures
-are not read yet.
+not kept), `KHR_materials_clearcoat`, `KHR_materials_sheen`,
+`KHR_materials_transmission`, `KHR_materials_volume` (thickness, attenuation),
+`KHR_materials_dispersion`. A transmissive primitive is drawn with the
+transparent surfaces. Their textures are not read yet.
 
 ## The G-buffer
 
@@ -103,7 +113,41 @@ pass does not run.
 The forward transparent pass shades with the same model, split into what passes
 into the surface (fading with its opacity) and what its interface reflects
 (which does not): glass keeps its full reflection, and what is behind it dims by
-what it reflects.
+what it reflects. The layers resolve by weighted blended order-independent
+transparency: the composite is the weighted average scaled by the total
+coverage, so a 50% pane over a lit wall shows exactly half of each.
+
+### Transmission and refraction (0.9.3)
+
+A material with `TRANSMISSION` looks through itself. At the start of the
+transparent pass the lit scene (with its fog) is copied into a mip-mapped image;
+a transmissive surface samples that copy where its refracted eye ray leaves it:
+
+- **Thin-walled** (`THICKNESS=0`: a window, a bubble): light passes straight
+  through, tinted by the base colour.
+- **A volume** (`THICKNESS>0`: a glass ball, a gem, a liquid): a pre-pass draws
+  the volumes' back faces (`transmission_back.frag`: outward normal, eye
+  distance). The ray bends in at the front, travels to the back face, and bends
+  out again; past the critical angle it reflects instead (total internal
+  reflection). A ball shows the world upside down and magnified, as a real one
+  does.
+- **Absorption**: Beer-Lambert over the distance travelled inside --
+  `ATTENUATION_COLOR` after `ATTENUATION_DISTANCE` metres.
+- **Roughness** blurs it (the copy's mips), on the IOR's scale: IOR 1 does not blur.
+- **Dispersion** refracts red, green and blue by different IORs:
+  `half spread = (ior - 1) * 0.025 * DISPERSION`.
+- The IOR is the one the reflectance gives: `ior = (1 + 0.4 r) / (1 - 0.4 r)`.
+
+What passes through replaces the diffuse in proportion to the transmission
+(weighted by `(1 - E) * albedo * (1 - metallic)`), and the surface then covers
+its pixel. Transmissive surfaces throw caustics in sunlight (see the lighting
+document) and are left out of the sun's shadow map in the caustics' range: the
+caustic is their shadow, coloured and focused.
+
+Surfaces drawn here also fog themselves: the volumetric fog's integrated volume
+is sampled at the surface's distance. What a surface shows of the scene behind
+it already carries that fog; the rest of it is dimmed by the fog in front and
+gets the fog's light.
 
 ## Foliage
 
@@ -120,6 +164,8 @@ The SPIR-V is compiled offline and baked into headers. After changing
 ```
 sh tools/regen_material_spirv.sh   # G-buffer writers, transparent, shadow caster
 sh tools/regen_lighting_spirv.sh   # the three lighting variants
+sh tools/regen_light_transport_spirv.sh   # transparent composite, transmission backs,
+                                   # caustics, water, light shafts, volumetric fog
 sh tools/regen_ssr_spirv.sh        # screen-space, ray-traced, composite
 sh tools/regen_ibl_spirv.sh        # the DFG table
 ```
@@ -140,6 +186,8 @@ sh tools/regen_ibl_spirv.sh        # the DFG table
 ## Known limits
 
 - One normal per pixel: a clearcoat shares the base's normal (no separate coat normal map).
-- No anisotropy, no transmission/refraction yet (glass is a transparent surface
-  with a full reflection; refraction and caustics come with 0.9.3).
+- No anisotropy.
+- Refraction is image-space: what is behind a transmissive surface must be on
+  screen (the edge of the screen clamps), and transmissive surfaces do not see
+  each other through themselves (one layer of refraction).
 - The KHR extensions' textures are not imported, only their factors.

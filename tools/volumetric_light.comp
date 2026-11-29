@@ -12,6 +12,7 @@
 // into the HDR target before tone-mapping. Runs at half resolution; the
 // composite bilinearly upsamples it.
 
+#extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, std140) uniform Params {
@@ -30,6 +31,11 @@ layout(set = 0, binding = 2) uniform sampler2D depthTex;    // G-Buffer depth (s
 layout(set = 0, binding = 3) uniform sampler2DArray shadowMap;
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D dstScatter;
 layout(set = 0, binding = 5) uniform sampler2D cloudShadow; // top-down sun transmittance
+// 0.9.3: the sun through glass and water (bindings 6-11): shafts under stained glass take
+// its colour, those down through water the caustic's lines.
+#define CAUSTICS_SET 0
+#define CAUSTICS_BINDING 6
+#include "caustics.glsl"
 
 const float PI = 3.14159265358979323846;
 
@@ -112,15 +118,20 @@ void main() {
     float step_len  = end_dist / float(num_steps);
 
     float transmittance = 1.0;
-    float scatter = 0.0;
+    vec3  scatter = vec3(0.0);
+    // The ray in the casters' light space: a line there too (orthographic).
+    vec3 ls0 = caustic_light_space(origin);
+    vec3 lsd = caustic_light_space(origin + dir) - ls0;
     for (int i = 0; i < num_steps; ++i) {
         float t = (float(i) + jitter) * step_len;
         vec3 P = origin + dir * t;
         // Occluded by scene geometry (shadow map) AND by clouds overhead, so
-        // shafts brighten in sunlit gaps and darken under clouds (god rays).
+        // shafts brighten in sunlit gaps and darken under clouds (god rays) --
+        // and coloured and focused by the glass and water in the way (0.9.3).
         float vis = sun_visibility(P) * cloud_visibility(P);
+        vec3 lit = vis > 0.0 ? vis * caustic_sun_volume_at(ls0 + lsd * t) : vec3(0.0);
         // Single-scattering with Beer-Lambert extinction along the ray.
-        scatter += vis * density * transmittance * step_len;
+        scatter += lit * density * transmittance * step_len;
         transmittance *= exp(-density * step_len);
     }
 

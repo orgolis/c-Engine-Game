@@ -44,7 +44,7 @@ public:
     VulkanWaterPass& operator=(const VulkanWaterPass&) = delete;
 
     /// Reset the per-frame surface list (call once per frame before add_water).
-    void begin_frame() { draws_.clear(); rivers_.clear(); river_verts_.clear(); }
+    void begin_frame() { draws_.clear(); rivers_.clear(); river_verts_.clear(); rivers_uploaded_ = false; }
 
     /// Register one water surface for this frame.
     void add_water(const glm::vec3& center, const glm::vec2& size,
@@ -97,6 +97,18 @@ public:
 
     void set_enabled(bool e) { enabled_ = e; }
 
+    // ---- Water as a caustic caster (0.9.3) ----
+    /// The world box around this frame's water; false when there is none.
+    bool water_bounds(glm::vec3& lo, glm::vec3& hi) const;
+    /// Before the caustics pass draws its casters, outside a render pass: the sun's
+    /// view and projection of its fitted box, and this frame's water time (the one
+    /// execute() will be given, so the caustic moves with the surface).
+    void prepare_casters(VkCommandBuffer cmd, const glm::mat4& view, const glm::mat4& proj, float time_seconds);
+    /// Inside the caustics pass's caster render pass (three colour targets and a
+    /// depth, viewport set): every surface, as water_caustic.frag. The pipelines are
+    /// made for `caster_rp` the first time.
+    void record_casters(VkCommandBuffer cmd, VkRenderPass caster_rp);
+
     /// Follow a resized scene (F1): the HDR target this pass draws into and
     /// the G-buffer depth it reads were recreated. The caller has waited for
     /// the device to go idle.
@@ -144,6 +156,21 @@ private:
     uint32_t       river_frame_ = 0;
     VkPipeline     river_pipeline_ = VK_NULL_HANDLE;
     bool ensure_river_buffer(uint32_t slot, VkDeviceSize bytes);
+    // This frame's rivers go into the ring once, for the casters and the shading alike.
+    bool     rivers_uploaded_ = false;
+    bool     rivers_ok_ = false;
+    uint32_t river_slot_ = 0;
+    void upload_rivers();
+    // The caster side (0.9.3): the sun's frame block and set, and pipelines for the
+    // caustics pass's caster render pass.
+    VkBuffer         caster_ubo_ = VK_NULL_HANDLE;
+    VkDeviceMemory   caster_ubo_memory_ = VK_NULL_HANDLE;
+    VkDescriptorSet  caster_set_ = VK_NULL_HANDLE;
+    VkRenderPass     caster_rp_ = VK_NULL_HANDLE;   // not owned: the pipelines below were made for it
+    VkPipeline       caster_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline       caster_river_pipeline_ = VK_NULL_HANDLE;
+    bool             caster_prepared_ = false;
+    bool create_caster_pipelines(VkRenderPass rp);
     // Must match the shader's FrameUBO (std140, 192 bytes).
     struct FrameUBO {
         glm::mat4 view;

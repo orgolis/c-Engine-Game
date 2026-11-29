@@ -52,6 +52,7 @@ std::unique_ptr<VulkanLightingPass> VulkanLightingPass::create(VulkanDevice* dev
         pass->create_gbuffer_sampler();
         pass->create_shadow_sampler();
         pass->create_dummy_shadow_textures();
+        pass->create_caustics_off_ubo();
         pass->create_ltc_textures();
         pass->create_pipeline();
         pass->update_descriptor_set();
@@ -113,7 +114,12 @@ void VulkanLightingPass::create_descriptor_sets() {
     //   15,16 : LTC1, LTC2 area-light lookup textures
     //   17    : spot-light cookie/gobo
     //   18    : G-buffer surface target (the shading model and its layer, 0.9.2)
-    std::array<VkDescriptorSetLayoutBinding, 19> bindings{};
+    //   19,20 : the caustic map and the casters' depth (0.9.3)
+    //   21    : the caustics block (uniform buffer)
+    //   22    : the caustics' receivers' depth (0.9.3)
+    //   23    : the caustics thrown where the sun cannot see (screen space, 0.9.3)
+    //   24    : the caustics' casters' tint (the include declares it; the fog reads it)
+    std::array<VkDescriptorSetLayoutBinding, 25> bindings{};
     for (uint32_t i = 0; i < 7; ++i) {
         bindings[i].binding         = i;
         bindings[i].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -145,12 +151,28 @@ void VulkanLightingPass::create_descriptor_sets() {
     bindings[14].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[14].descriptorCount = 1;
     bindings[14].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
-    for (uint32_t i = 15; i < 19; ++i) {   // LTC1 / LTC2 area-light LUTs + cookie + surface
+    for (uint32_t i = 15; i < 21; ++i) {   // LTC1 / LTC2 area-light LUTs + cookie + surface + caustics
         bindings[i].binding         = i;
         bindings[i].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         bindings[i].descriptorCount = 1;
         bindings[i].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
     }
+    bindings[21].binding         = 21;
+    bindings[21].descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    bindings[21].descriptorCount = 1;
+    bindings[21].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[22].binding         = 22;
+    bindings[22].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[22].descriptorCount = 1;
+    bindings[22].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[23].binding         = 23;
+    bindings[23].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[23].descriptorCount = 1;
+    bindings[23].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[24].binding         = 24;
+    bindings[24].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[24].descriptorCount = 1;
+    bindings[24].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo layout_info{};
     layout_info.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -161,12 +183,13 @@ void VulkanLightingPass::create_descriptor_sets() {
         throw std::runtime_error("Failed to create descriptor set layout");
     }
 
-    std::array<VkDescriptorPoolSize, 3> pool_sizes{};
-    pool_sizes[0] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 17};
+    std::array<VkDescriptorPoolSize, 4> pool_sizes{};
+    pool_sizes[0] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 22};
     pool_sizes[1] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,          1};
     pool_sizes[2] = {device_->has_ray_tracing()
                          ? VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
                          : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+    pool_sizes[3] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,          1};
 
     VkDescriptorPoolCreateInfo pool_info{};
     pool_info.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -1015,7 +1038,7 @@ void VulkanLightingPass::update_descriptor_set() {
         gbuffer_->get_depth_view(),
     };
 
-    std::array<VkDescriptorImageInfo, 17> image_infos{};
+    std::array<VkDescriptorImageInfo, 22> image_infos{};
     for (uint32_t i = 0; i < 5; ++i) {
         image_infos[i].sampler     = gbuffer_sampler_;
         image_infos[i].imageView   = gbuffer_views[i];
@@ -1100,9 +1123,34 @@ void VulkanLightingPass::update_descriptor_set() {
     image_infos[16].imageView   = gbuffer_->get_surface_view();
     image_infos[16].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
+    // The sun through glass and water (bindings 19, 20, 21): the 1x1 dummy and the
+    // all-zero block ("caustics off") until a caustics pass is bound.
+    const bool caustics_bound = caustic_view_ && caustic_depth_view_ && caustic_receiver_view_ &&
+                                caustic_screen_view_ && caustic_tint_view_ && caustic_sampler_ && caustic_ubo_;
+    image_infos[17].sampler     = caustics_bound ? caustic_sampler_ : gbuffer_sampler_;
+    image_infos[17].imageView   = caustics_bound ? caustic_view_ : dummy_ssao_view_;
+    image_infos[17].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    image_infos[18].sampler     = caustics_bound ? caustic_sampler_ : gbuffer_sampler_;
+    image_infos[18].imageView   = caustics_bound ? caustic_depth_view_ : dummy_ssao_view_;
+    image_infos[18].imageLayout = caustics_bound ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                 : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    image_infos[19].sampler     = caustics_bound ? caustic_sampler_ : gbuffer_sampler_;
+    image_infos[19].imageView   = caustics_bound ? caustic_receiver_view_ : dummy_ssao_view_;
+    image_infos[19].imageLayout = image_infos[18].imageLayout;
+    image_infos[20].sampler     = caustics_bound ? caustic_sampler_ : gbuffer_sampler_;
+    image_infos[20].imageView   = caustics_bound ? caustic_screen_view_ : dummy_ssao_view_;
+    image_infos[20].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    image_infos[21].sampler     = caustics_bound ? caustic_sampler_ : gbuffer_sampler_;
+    image_infos[21].imageView   = caustics_bound ? caustic_tint_view_ : dummy_ssao_view_;
+    image_infos[21].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkDescriptorBufferInfo caustic_info{};
+    caustic_info.buffer = caustics_bound ? caustic_ubo_ : caustic_off_ubo_;
+    caustic_info.offset = 0;
+    caustic_info.range  = caustics_bound ? caustic_ubo_range_ : VK_WHOLE_SIZE;
+
     // 7 g-buffer/shadow + 1 light SSBO + 3 IBL + 1 env + 1 SSAO + 1 cloud
-    // + 2 LTC + 1 cookie + 1 surface = 18.
-    std::array<VkWriteDescriptorSet, 18> writes{};
+    // + 2 LTC + 1 cookie + 1 surface + 6 caustics = 24.
+    std::array<VkWriteDescriptorSet, 24> writes{};
     for (uint32_t i = 0; i < 7; ++i) {
         writes[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstSet          = descriptor_set_;
@@ -1162,6 +1210,39 @@ void VulkanLightingPass::update_descriptor_set() {
     writes[17].descriptorCount = 1;
     writes[17].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     writes[17].pImageInfo      = &image_infos[16];
+    // Caustics -> bindings 19, 20 (images) and 21 (the block).
+    for (uint32_t i = 0; i < 2; ++i) {
+        writes[18 + i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[18 + i].dstSet          = descriptor_set_;
+        writes[18 + i].dstBinding      = 19 + i;
+        writes[18 + i].descriptorCount = 1;
+        writes[18 + i].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[18 + i].pImageInfo      = &image_infos[17 + i];
+    }
+    writes[20].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[20].dstSet          = descriptor_set_;
+    writes[20].dstBinding      = 21;
+    writes[20].descriptorCount = 1;
+    writes[20].descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    writes[20].pBufferInfo     = &caustic_info;
+    writes[21].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[21].dstSet          = descriptor_set_;
+    writes[21].dstBinding      = 22;
+    writes[21].descriptorCount = 1;
+    writes[21].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[21].pImageInfo      = &image_infos[19];
+    writes[22].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[22].dstSet          = descriptor_set_;
+    writes[22].dstBinding      = 23;
+    writes[22].descriptorCount = 1;
+    writes[22].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[22].pImageInfo      = &image_infos[20];
+    writes[23].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[23].dstSet          = descriptor_set_;
+    writes[23].dstBinding      = 24;
+    writes[23].descriptorCount = 1;
+    writes[23].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[23].pImageInfo      = &image_infos[21];
 
     vkUpdateDescriptorSets(device_->get_device(),
                            static_cast<uint32_t>(writes.size()), writes.data(),
@@ -1276,6 +1357,48 @@ void VulkanLightingPass::set_cookie(VkImageView view, VkSampler sampler) {
     cookie_view_    = view;
     cookie_sampler_ = sampler;
     update_descriptor_set();
+}
+
+void VulkanLightingPass::set_caustics(VkImageView caustic_map, VkImageView caster_depth, VkImageView receiver_depth,
+                                      VkImageView screen, VkImageView caster_tint, VkSampler sampler,
+                                      VkBuffer ubo, VkDeviceSize ubo_range) {
+    caustic_view_       = caustic_map;
+    caustic_depth_view_ = caster_depth;
+    caustic_receiver_view_ = receiver_depth;
+    caustic_screen_view_   = screen;
+    caustic_tint_view_     = caster_tint;
+    caustic_sampler_    = sampler;
+    caustic_ubo_        = ubo;
+    caustic_ubo_range_  = ubo_range;
+    update_descriptor_set();
+}
+
+// The block bound when there are no caustics: all zero, so caustics.params.x (on) is 0.
+void VulkanLightingPass::create_caustics_off_ubo() {
+    VkDevice vk = device_->get_device();
+    constexpr VkDeviceSize kSize = 256;   // >= caustics.glsl's CausticUBO (3 mat4 + 3 vec4)
+    VkBufferCreateInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bi.size  = kSize;
+    bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(vk, &bi, nullptr, &caustic_off_ubo_) != VK_SUCCESS)
+        throw std::runtime_error("Failed to create the caustics-off block");
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(vk, caustic_off_ubo_, &req);
+    VkMemoryAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (vkAllocateMemory(vk, &ai, nullptr, &caustic_off_memory_) != VK_SUCCESS)
+        throw std::runtime_error("Failed to allocate the caustics-off block");
+    vkBindBufferMemory(vk, caustic_off_ubo_, caustic_off_memory_, 0);
+    void* p = nullptr;
+    if (vkMapMemory(vk, caustic_off_memory_, 0, kSize, 0, &p) == VK_SUCCESS) {
+        std::memset(p, 0, static_cast<size_t>(kSize));
+        vkUnmapMemory(vk, caustic_off_memory_);
+    }
 }
 
 uint32_t VulkanLightingPass::add_area_light(const glm::vec3& center,
@@ -1637,6 +1760,14 @@ void VulkanLightingPass::cleanup() {
     if (light_buffer_ != VK_NULL_HANDLE) {
         vkDestroyBuffer(vk_device, light_buffer_, nullptr);
         light_buffer_ = VK_NULL_HANDLE;
+    }
+    if (caustic_off_ubo_ != VK_NULL_HANDLE) {
+        vkDestroyBuffer(vk_device, caustic_off_ubo_, nullptr);
+        caustic_off_ubo_ = VK_NULL_HANDLE;
+    }
+    if (caustic_off_memory_ != VK_NULL_HANDLE) {
+        vkFreeMemory(vk_device, caustic_off_memory_, nullptr);
+        caustic_off_memory_ = VK_NULL_HANDLE;
     }
     
     if (light_buffer_memory_ != VK_NULL_HANDLE) {

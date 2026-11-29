@@ -111,12 +111,13 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         li.pBindings    = b.data();
         if (vkCreateDescriptorSetLayout(vk, &li, nullptr, &dsl_) != VK_SUCCESS) return false;
 
+        // Two sets: the camera's, and the sun's for the caustics (0.9.3).
         std::array<VkDescriptorPoolSize, 2> ps{};
-        ps[0] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1};
-        ps[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2};
+        ps[0] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2};
+        ps[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4};
         VkDescriptorPoolCreateInfo pi{};
         pi.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        pi.maxSets       = 1;
+        pi.maxSets       = 2;
         pi.poolSizeCount = static_cast<uint32_t>(ps.size());
         pi.pPoolSizes    = ps.data();
         if (vkCreateDescriptorPool(vk, &pi, nullptr, &pool_) != VK_SUCCESS) return false;
@@ -142,6 +143,27 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[1].pImageInfo = &pos;
         w[2].dstSet = set_; w[2].dstBinding = 2; w[2].descriptorCount = 1;
         w[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[2].pImageInfo = &env;
+        vkUpdateDescriptorSets(vk, static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
+
+        // The sun's frame block and set (0.9.3: the water as a caustic caster).
+        VkBufferCreateInfo cbi{};
+        cbi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        cbi.size  = sizeof(FrameUBO);
+        cbi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        cbi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(vk, &cbi, nullptr, &caster_ubo_) != VK_SUCCESS) return false;
+        VkMemoryRequirements creq{};
+        vkGetBufferMemoryRequirements(vk, caster_ubo_, &creq);
+        VkMemoryAllocateInfo cai{};
+        cai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        cai.allocationSize = creq.size;
+        cai.memoryTypeIndex = device->find_memory_type(creq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (vkAllocateMemory(vk, &cai, nullptr, &caster_ubo_memory_) != VK_SUCCESS) return false;
+        vkBindBufferMemory(vk, caster_ubo_, caster_ubo_memory_, 0);
+        if (vkAllocateDescriptorSets(vk, &si, &caster_set_) != VK_SUCCESS) return false;
+        VkDescriptorBufferInfo cbinfo{caster_ubo_, 0, sizeof(FrameUBO)};
+        for (auto& x : w) x.dstSet = caster_set_;
+        w[0].pBufferInfo = &cbinfo;
         vkUpdateDescriptorSets(vk, static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
     }
 
@@ -519,11 +541,11 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
                                       [](const LakeMesh& m) { return m.used > 120; }),
                        lake_meshes_.end());
     if (!enabled_ || (draws_.empty() && rivers_.empty()) || pipeline_ == VK_NULL_HANDLE) return;
-    // The rivers' vertices, into this frame's slot of the ring.
-    const uint32_t slot = river_frame_++ % kRiverRing;
-    const bool rivers_ok = !rivers_.empty() && river_pipeline_ != VK_NULL_HANDLE &&
-        ensure_river_buffer(slot, river_verts_.size() * sizeof(RiverVertex));
-    if (rivers_ok) std::memcpy(river_mapped_[slot], river_verts_.data(), river_verts_.size() * sizeof(RiverVertex));
+    // The rivers' vertices, into this frame's slot of the ring (once: the caustics may
+    // have put them there already).
+    upload_rivers();
+    const uint32_t slot = river_slot_;
+    const bool rivers_ok = rivers_ok_;
 
     FrameUBO u{};
     u.view       = view;
@@ -585,6 +607,142 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
     vkCmdEndRenderPass(cmd);
 }
 
+void VulkanWaterPass::upload_rivers() {
+    if (rivers_uploaded_) return;
+    rivers_uploaded_ = true;
+    river_slot_ = river_frame_++ % kRiverRing;
+    rivers_ok_ = !rivers_.empty() && river_pipeline_ != VK_NULL_HANDLE &&
+        ensure_river_buffer(river_slot_, river_verts_.size() * sizeof(RiverVertex));
+    if (rivers_ok_)
+        std::memcpy(river_mapped_[river_slot_], river_verts_.data(), river_verts_.size() * sizeof(RiverVertex));
+}
+
+bool VulkanWaterPass::water_bounds(glm::vec3& lo, glm::vec3& hi) const {
+    if (!enabled_ || (draws_.empty() && rivers_.empty())) return false;
+    lo = glm::vec3(1e30f);
+    hi = glm::vec3(-1e30f);
+    for (const WaterDraw& d : draws_) {
+        const glm::vec3 half(d.center_sx.w * 0.5f, std::abs(d.p0.y) + 0.1f, d.p0.x * 0.5f);
+        lo = glm::min(lo, glm::vec3(d.center_sx) - half);
+        hi = glm::max(hi, glm::vec3(d.center_sx) + half);
+    }
+    for (const RiverVertex& v : river_verts_) {
+        lo = glm::min(lo, v.pos - glm::vec3(0.0f, 0.5f, 0.0f));
+        hi = glm::max(hi, v.pos + glm::vec3(0.0f, 0.5f, 0.0f));
+    }
+    return hi.x >= lo.x;
+}
+
+void VulkanWaterPass::prepare_casters(VkCommandBuffer cmd, const glm::mat4& view, const glm::mat4& proj,
+                                      float time_seconds) {
+    caster_prepared_ = false;
+    if (!enabled_ || (draws_.empty() && rivers_.empty()) || caster_ubo_ == VK_NULL_HANDLE) return;
+    upload_rivers();
+    FrameUBO u{};
+    u.view = view;
+    u.proj = proj;
+    u.inv_view_proj = glm::inverse(proj * view);
+    u.cam_time = glm::vec4(0.0f, 0.0f, 0.0f, time_seconds);
+    u.sun_dir = glm::vec4(sun_direction_, 0.0f);
+    u.sun_color = glm::vec4(sun_color_, 0.0f);
+    time_now_ = time_seconds;
+    for (uint32_t i = 0; i < kRipples; ++i) u.ripples[i] = ripples_[i];
+    cmd_update_uniform(cmd, caster_ubo_, &u, sizeof(u));
+    caster_prepared_ = true;
+}
+
+bool VulkanWaterPass::create_caster_pipelines(VkRenderPass rp) {
+    VkDevice vk = device_->get_device();
+    if (caster_pipeline_) { vkDestroyPipeline(vk, caster_pipeline_, nullptr); caster_pipeline_ = VK_NULL_HANDLE; }
+    if (caster_river_pipeline_) { vkDestroyPipeline(vk, caster_river_pipeline_, nullptr); caster_river_pipeline_ = VK_NULL_HANDLE; }
+    caster_rp_ = rp;
+    VkShaderModule vs  = make_module(vk, kWaterVertSpv, kWaterVertSpv_size);
+    VkShaderModule rvs = make_module(vk, kWaterRiverVertSpv, kWaterRiverVertSpv_size);
+    VkShaderModule fs  = make_module(vk, kWaterCausticFragSpv, kWaterCausticFragSpv_size);
+    bool ok = vs && rvs && fs;
+    if (ok) {
+        std::array<VkPipelineShaderStageCreateInfo, 2> st{};
+        st[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = vs; st[0].pName = "main";
+        st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = fs; st[1].pName = "main";
+        VkPipelineVertexInputStateCreateInfo vi{};
+        vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        VkPipelineInputAssemblyStateCreateInfo ia{};
+        ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        std::array<VkDynamicState, 2> dyn{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dsi{};
+        dsi.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+        dsi.dynamicStateCount = static_cast<uint32_t>(dyn.size()); dsi.pDynamicStates = dyn.data();
+        VkPipelineViewportStateCreateInfo vp{};
+        vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO; vp.viewportCount = 1; vp.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo rs{};
+        rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO; rs.polygonMode = VK_POLYGON_MODE_FILL;
+        rs.cullMode = VK_CULL_MODE_NONE; rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE; rs.lineWidth = 1.0f;
+        VkPipelineMultisampleStateCreateInfo ms{};
+        ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO; ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineDepthStencilStateCreateInfo ds{};
+        ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+        ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_LESS;
+        VkPipelineColorBlendAttachmentState opaque{};
+        opaque.colorWriteMask = 0xF;
+        std::array<VkPipelineColorBlendAttachmentState, 3> three{opaque, opaque, opaque};
+        VkPipelineColorBlendStateCreateInfo cb{};
+        cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        cb.attachmentCount = 3; cb.pAttachments = three.data();
+        VkGraphicsPipelineCreateInfo gp{};
+        gp.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        gp.stageCount = 2; gp.pStages = st.data(); gp.pVertexInputState = &vi; gp.pInputAssemblyState = &ia;
+        gp.pViewportState = &vp; gp.pRasterizationState = &rs; gp.pMultisampleState = &ms;
+        gp.pDepthStencilState = &ds; gp.pColorBlendState = &cb; gp.pDynamicState = &dsi;
+        gp.layout = layout_; gp.renderPass = rp; gp.subpass = 0;
+        ok = vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gp, nullptr, &caster_pipeline_) == VK_SUCCESS;
+        if (ok) {
+            st[0].module = rvs;
+            VkVertexInputBindingDescription bind{0, sizeof(RiverVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+            std::array<VkVertexInputAttributeDescription, 3> at{};
+            at[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<uint32_t>(offsetof(RiverVertex, pos))};
+            at[1] = {1, 0, VK_FORMAT_R32G32_SFLOAT,    static_cast<uint32_t>(offsetof(RiverVertex, flow))};
+            at[2] = {2, 0, VK_FORMAT_R32G32_SFLOAT,    static_cast<uint32_t>(offsetof(RiverVertex, along))};
+            VkPipelineVertexInputStateCreateInfo rvi{};
+            rvi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+            rvi.vertexBindingDescriptionCount = 1; rvi.pVertexBindingDescriptions = &bind;
+            rvi.vertexAttributeDescriptionCount = static_cast<uint32_t>(at.size()); rvi.pVertexAttributeDescriptions = at.data();
+            gp.pVertexInputState = &rvi;
+            ok = vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gp, nullptr, &caster_river_pipeline_) == VK_SUCCESS;
+        }
+    }
+    if (vs) vkDestroyShaderModule(vk, vs, nullptr);
+    if (rvs) vkDestroyShaderModule(vk, rvs, nullptr);
+    if (fs) vkDestroyShaderModule(vk, fs, nullptr);
+    if (!ok) spdlog::warn("VulkanWaterPass: no caster pipelines -- water throws no caustics");
+    return ok;
+}
+
+void VulkanWaterPass::record_casters(VkCommandBuffer cmd, VkRenderPass caster_rp) {
+    if (!caster_prepared_ || caster_rp == VK_NULL_HANDLE) return;
+    if (caster_rp != caster_rp_ && !create_caster_pipelines(caster_rp)) return;
+    if (!caster_pipeline_) return;
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &caster_set_, 0, nullptr);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, caster_pipeline_);
+    for (const WaterDraw& d : draws_) {
+        vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(WaterDraw), &d);
+        vkCmdDraw(cmd, kVertices, 1, 0, 0);
+    }
+    if (rivers_ok_ && caster_river_pipeline_) {
+        const VkDeviceSize off = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &river_vbo_[river_slot_], &off);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, caster_river_pipeline_);
+        for (const RiverDraw& r : rivers_) {
+            vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, sizeof(WaterDraw), &r.pc);
+            vkCmdDraw(cmd, r.count, 1, r.first, 0);
+        }
+    }
+}
+
 void VulkanWaterPass::resize(VkImageView hdr_color_view, uint32_t width, uint32_t height) {
     if (!device_ || render_pass_ == VK_NULL_HANDLE) return;
     VkDevice vk = device_->get_device();
@@ -609,6 +767,10 @@ void VulkanWaterPass::resize(VkImageView hdr_color_view, uint32_t width, uint32_
     w.dstSet = set_; w.dstBinding = 1; w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &depth;
     vkUpdateDescriptorSets(vk, 1, &w, 0, nullptr);
+    if (caster_set_) {
+        w.dstSet = caster_set_;
+        vkUpdateDescriptorSets(vk, 1, &w, 0, nullptr);
+    }
 }
 
 bool VulkanWaterPass::create_depth(uint32_t width, uint32_t height) {
@@ -667,6 +829,10 @@ void VulkanWaterPass::destroy() {
     if (river_pipeline_) { vkDestroyPipeline(vk, river_pipeline_, nullptr); river_pipeline_ = VK_NULL_HANDLE; }
     if (river_depth_pipeline_) { vkDestroyPipeline(vk, river_depth_pipeline_, nullptr); river_depth_pipeline_ = VK_NULL_HANDLE; }
     if (depth_pipeline_) { vkDestroyPipeline(vk, depth_pipeline_, nullptr); depth_pipeline_ = VK_NULL_HANDLE; }
+    if (caster_pipeline_) { vkDestroyPipeline(vk, caster_pipeline_, nullptr); caster_pipeline_ = VK_NULL_HANDLE; }
+    if (caster_river_pipeline_) { vkDestroyPipeline(vk, caster_river_pipeline_, nullptr); caster_river_pipeline_ = VK_NULL_HANDLE; }
+    if (caster_ubo_) { vkDestroyBuffer(vk, caster_ubo_, nullptr); caster_ubo_ = VK_NULL_HANDLE; }
+    if (caster_ubo_memory_) { vkFreeMemory(vk, caster_ubo_memory_, nullptr); caster_ubo_memory_ = VK_NULL_HANDLE; }
     destroy_depth();
     if (ubo_)             vkDestroyBuffer(vk, ubo_, nullptr);
     if (ubo_memory_)      vkFreeMemory(vk, ubo_memory_, nullptr);

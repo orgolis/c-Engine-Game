@@ -305,8 +305,12 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
             u.emissive_factor = glm::vec4(glm::vec3(u.emissive_factor) * px.emissive_strength, u.emissive_factor.a);
             u.pbr   = glm::vec4(px.reflectance, px.clearcoat, px.clearcoat_roughness, px.sheen_roughness);
             u.sheen = glm::vec4(px.sheen_color, 0.0f);
+            // 0.9.3: transmission and volume -- a transmissive material is drawn with the
+            // transparent surfaces (it refracts what is behind it).
+            u.transmission = glm::vec4(px.transmission, px.thickness, px.attenuation_distance, px.dispersion);
+            u.attenuation  = glm::vec4(px.attenuation_color, 0.0f);
         }
-        material_is_blend.push_back(gm.alphaMode == "BLEND");
+        material_is_blend.push_back(gm.alphaMode == "BLEND" || u.transmission.x > 0.0f);
 
         auto mat = Material::create(device, material_layout, material_pool, u,
                                     resolve_tex(gm.pbrMetallicRoughness.baseColorTexture.index),

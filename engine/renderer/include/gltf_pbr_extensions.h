@@ -13,6 +13,9 @@
 //                                    colour is not kept: the model's F0 is grey)
 //   KHR_materials_clearcoat          clearcoatFactor, clearcoatRoughnessFactor
 //   KHR_materials_sheen              sheenColorFactor, sheenRoughnessFactor
+//   KHR_materials_transmission       transmissionFactor (0.9.3: refraction, caustics)
+//   KHR_materials_volume             thicknessFactor, attenuationColor, attenuationDistance
+//   KHR_materials_dispersion         dispersion
 //
 // The factors only: these extensions' textures are not read (a known limit).
 
@@ -30,6 +33,12 @@ struct GltfPbrExtensions {
     glm::vec3 sheen_color{0.0f};
     float     sheen_roughness = 0.0f;
     float     emissive_strength = 1.0f;
+    // Light through the surface (0.9.3).
+    float     transmission = 0.0f;
+    float     thickness = 0.0f;                  // object units; 0: thin-walled
+    glm::vec3 attenuation_color{1.0f};
+    float     attenuation_distance = 0.0f;       // metres; 0: no absorption (glTF: +inf)
+    float     dispersion = 0.0f;
 };
 
 /// The reflectance with an IOR's F0 ((ior - 1) / (ior + 1))^2.
@@ -68,6 +77,19 @@ GltfPbrExtensions read_gltf_pbr_extensions(const GltfMaterial& m) {
             o.sheen_color[static_cast<int>(i)] = std::clamp(static_cast<float>(c[i].number_value), 0.0f, 1.0f);
         o.sheen_roughness = std::clamp(num(*e, "sheenRoughnessFactor", 0.0f), 0.0f, 1.0f);
     }
+    if (const auto* e = ext("KHR_materials_transmission"))
+        o.transmission = std::clamp(num(*e, "transmissionFactor", 0.0f), 0.0f, 1.0f);
+    if (const auto* e = ext("KHR_materials_volume")) {
+        o.thickness = std::max(0.0f, num(*e, "thicknessFactor", 0.0f));
+        // glTF's default distance is +infinity (no absorption); the engine says 0.
+        const float d = num(*e, "attenuationDistance", 0.0f);
+        o.attenuation_distance = (std::isfinite(d) && d > 0.0f && d < 1.0e6f) ? d : 0.0f;
+        const auto& c = e->GetArrayAsArray("attenuationColor");
+        for (size_t i = 0; i < 3 && i < c.size(); ++i)
+            o.attenuation_color[static_cast<int>(i)] = std::clamp(static_cast<float>(c[i].number_value), 0.0f, 1.0f);
+    }
+    if (const auto* e = ext("KHR_materials_dispersion"))
+        o.dispersion = std::clamp(num(*e, "dispersion", 0.0f), 0.0f, 20.0f);
     return o;
 }
 

@@ -62,6 +62,10 @@ struct RenderSettings {
     bool clouds     = true;
     bool volumetric = true;
     bool froxel     = false;   // already opt-in: heavy
+    /// Caustics (0.9.3): the sun through glass and water, focused and coloured.
+    /// 0 off (glass casts a plain shadow), 1 low, 2 medium, 3 high -- the photon
+    /// map's size (512, 1024, 2048 per side). Costs only where something throws them.
+    int  caustics   = 2;
     bool ddgi       = false;   // also needs hardware ray tracing
 
     /// Take hardware ray tracing when the device offers it.

@@ -91,6 +91,7 @@ target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_indirect_draws.cpp
     gpu/vulkan/vulkan_particle_pass.cpp
     gpu/vulkan/vulkan_transparent_pass.cpp
+    gpu/vulkan/vulkan_caustics_pass.cpp
     gpu/vulkan/vulkan_occlusion_culler.cpp
     gpu/vulkan/vulkan_hzb_culler.cpp
     gpu/vulkan/vulkan_environment_map.cpp

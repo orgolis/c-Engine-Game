@@ -80,8 +80,22 @@ struct MaterialUniforms {
     glm::vec4 pbr                  = glm::vec4(0.5f, 0.0f, 0.0f, 0.0f);
     /// rgb = sheen colour (black: no sheen -- cloth, velvet), w unused.
     glm::vec4 sheen                = glm::vec4(0.0f);
+    /// Light THROUGH the surface (0.9.3): x = transmission (0 .. 1), y = thickness
+    /// (object units; 0 thin-walled), z = attenuation distance (m; 0 none),
+    /// w = dispersion. A material with transmission is drawn in the transparent pass.
+    glm::vec4 transmission         = glm::vec4(0.0f);
+    /// rgb = attenuation colour (Beer-Lambert, at the distance above), w = caustics
+    /// (0 auto: transmissive surfaces throw them, 1 on: also a mirror, 2 off).
+    glm::vec4 attenuation          = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+
+    /// True when the surface throws caustics in sunlight (0.9.3): a transmissive
+    /// surface unless turned off, or one turned on (a mirror, polished metal).
+    bool casts_caustics() const {
+        const int mode = static_cast<int>(attenuation.w + 0.5f);
+        return mode == 1 || (mode == 0 && transmission.x > 0.0f);
+    }
 };
-static_assert(sizeof(MaterialUniforms) == 128, "MaterialUniforms layout drift");
+static_assert(sizeof(MaterialUniforms) == 160, "MaterialUniforms layout drift");
 
 class Material {
 public:

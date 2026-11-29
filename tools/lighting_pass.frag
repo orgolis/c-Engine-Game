@@ -9,6 +9,12 @@
 #extension GL_GOOGLE_include_directive : require
 // The surface model (0.9.2): the same lobes as the transparent and reflection passes.
 #include "pbr_brdf.glsl"
+// The sun through glass and water (0.9.3): bindings 19 (map), 20 (casters' depth), 21 (block),
+// 22 (receivers' depth), 23 (what was thrown where the sun cannot see, on the screen),
+// 24 (the casters' tint: read by the fog, declared by the include).
+#define CAUSTICS_SET 0
+#define CAUSTICS_BINDING 19
+#include "caustics.glsl"
 
 layout(location = 0) in vec2 inTexCoord;
 layout(location = 0) out vec4 outColor;
@@ -504,13 +510,20 @@ vec3 evaluateLight(Light L, PbrSurface s, vec3 V, vec3 worldPos, vec2 dfg, float
     else                          shadow = directionalShadow(worldPos, N, L);
     // The directional (sun) light is additionally occluded by clouds overhead.
     if (L.position.w == 0.0) shadow *= cloudShadowFactor(worldPos);
+    // What of the light gets here: its shadow -- and, for the sun, the glass and water
+    // in its way (0.9.3), which are not in its shadow: what they let through, and where
+    // they sent it, is the caustic. Inside the shadow, so a caustic never lights what the
+    // shadow hides.
+    vec3 visible = vec3(shadow);
+    if (L.position.w == 0.0 && caustics_for(L.direction.xyz))
+        visible *= caustic_sun(worldPos);
     // Light persistence: how much of this light still reaches a fully occluded
     // point. Applied AFTER the occlusion tests, so it lifts the umbra without
     // touching the penumbra gradient the softness term produces. Physically
     // this is the light that arrives by bouncing rather than directly -- with a
     // low ambient and none of it, every shadow is a flat black silhouette.
-    shadow = mix(pc.cloudParams.w, 1.0, shadow);
-    return pbr_direct(s, V, lightDir, dfg, sheenE) * radiance * shadow * pbr_microshadow(NdotL, material_ao);
+    visible = mix(vec3(pc.cloudParams.w), vec3(1.0), visible);
+    return pbr_direct(s, V, lightDir, dfg, sheenE) * radiance * visible * pbr_microshadow(NdotL, material_ao);
 }
 
 // ---------------------------------------------------------------------------
@@ -679,8 +692,17 @@ void main() {
             direct += evaluateAreaLight(Lt, s, V, worldPos);
         else
             direct += evaluateLight(Lt, s, V, worldPos, dfg, sheenE, occlusion);
+        // What mirrors and water threw where the sun cannot see (0.9.3): diffuse light,
+        // whichever way the surface faces -- the dancing light under a bridge.
+        if (Lt.position.w == 0.0 && caustics_for(Lt.direction.xyz))
+            direct += pbr_diffuse_color(s) * (1.0 / PI) * caustic_screen(inTexCoord) *
+                      Lt.colorRadius.xyz * Lt.direction.w;
     }
     vec3 color = ambient + direct + emissive;
+    // GWS_CAUSTICS_DEBUG (0.9.3): 1 shows the light thrown onto the screen, 2 the sun's
+    // light through the casters (the caustic term), as colour.
+    if (caustics.params.w > 0.5)
+        color = caustics.params.w < 1.5 ? caustic_screen(inTexCoord) : caustic_sun(worldPos) * 0.5;
 
     outColor = vec4(color, 1.0);
 }

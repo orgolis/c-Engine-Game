@@ -25,6 +25,7 @@
 #include "vulkan/vulkan_transparent_pass.h"
 #include "vulkan/vulkan_environment_map.h"
 #include "vulkan/vulkan_water_pass.h"
+#include "vulkan/vulkan_caustics_pass.h"
 #include "vulkan/vulkan_froxel_fog_pass.h"
 #include "vulkan/vulkan_ddgi_pass.h"
 #include "vulkan/vulkan_ssao_pass.h"
@@ -170,6 +171,7 @@
 #define GWS_ENGINE_VERSION "dev"
 #endif
 #include "water_component.h"     // terrain expansion: water surfaces
+#include "fog_volume_component.h" // 0.9.3: boxes and spheres of fog
 #include "terminal_panel.h"
 #include "console_panel.h"
 #include "editor_audio_driver.h"
@@ -1410,6 +1412,8 @@ static const bool g_no_water  = g_no_fx || std::getenv("GWS_NO_WATER") != nullpt
 static const bool g_no_clouds = g_no_fx || std::getenv("GWS_NO_CLOUDS") != nullptr;
 static const bool g_no_vol    = g_no_fx || std::getenv("GWS_NO_VOLUMETRIC") != nullptr;
 static const bool g_no_froxel = g_no_fx || std::getenv("GWS_NO_FROXEL") != nullptr;
+// Is the volumetric fog running (the Inspector tells a fog volume's author when it is not)?
+static bool g_froxel_fog_on = false;
 static std::string g_gpu_info;
 
 // ---- frame checkpoints -----------------------------------------------------
@@ -3465,6 +3469,31 @@ void ShowSceneHierarchy(EditorState& editor_state) {
                 ImGui::CloseCurrentPopup();
             }
 
+            if (ImGui::MenuItem("Fog Volume")) {
+                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
+                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
+                    [scene, &editor_state, created_id]() {
+                        auto ent = scene->CreateEntity("Fog Volume");
+                        *created_id = ent ? ent->GetId() : 0;
+                        if (ent) {
+                            ent->AddComponent<schizo::scene::FogVolumeComponent>();
+                            ent->GetTransform()->SetLocalPosition(glm::vec3(0.0f, 1.5f, 0.0f));
+                        }
+                        editor_state.editor_scene->MarkModified();
+                        spdlog::info("Created Fog Volume entity");
+                    },
+                    [scene, &editor_state, created_id]() {
+                        auto ent = FindEntityById(scene, *created_id);
+                        if (ent) scene->RemoveEntity(ent);
+                    },
+                    "Create Fog Volume"
+                );
+                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
+                if (!g_froxel_fog_on)
+                    editor_state.set_status("Fog Volume created -- turn on Volumetric Fog (Post-Processing) to see it");
+                ImGui::CloseCurrentPopup();
+            }
+
             if (editor_state.feature_on(schizo::project::Feature::Terrain) &&
                 ImGui::BeginMenu("World from a preset")) {
                 // A whole landscape in one step: ground, rivers, biomes,
@@ -4749,6 +4778,20 @@ void ShowInspector(EditorState& editor_state) {
                         selected_entity->AddComponent<schizo::scene::WaterComponent>();
                         editor_state.editor_scene->MarkModified();
                         spdlog::info("Added WaterComponent to entity: {}", selected_entity->GetName());
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::EndDisabled();
+                }
+
+                // Fog Volume (0.9.3) -- a box or sphere of fog of its own.
+                {
+                    const bool has_fog =
+                        selected_entity->GetComponent<schizo::scene::FogVolumeComponent>() != nullptr;
+                    ImGui::BeginDisabled(has_fog);
+                    if (ImGui::MenuItem("Fog Volume")) {
+                        selected_entity->AddComponent<schizo::scene::FogVolumeComponent>();
+                        editor_state.editor_scene->MarkModified();
+                        spdlog::info("Added FogVolumeComponent to entity: {}", selected_entity->GetName());
                         ImGui::CloseCurrentPopup();
                     }
                     ImGui::EndDisabled();
@@ -6092,6 +6135,50 @@ void ShowInspector(EditorState& editor_state) {
                 float rf = water_comp->GetReflectivity();
                 if (ImGui::SliderFloat("Reflectivity##water", &rf, 0.0f, 1.0f)) {
                     water_comp->SetReflectivity(rf); editor_state.editor_scene->MarkModified();
+                }
+                ImGui::TreePop();
+            }
+        }
+
+        // ── Fog Volume (0.9.3) ───────────────────────────────────────────
+        if (auto fog_comp = selected_entity->GetComponent<schizo::scene::FogVolumeComponent>()) {
+            ImGui::Separator();
+            if (ImGui::TreeNodeEx("Fog Volume", ImGuiTreeNodeFlags_DefaultOpen)) {
+                using FogShape = schizo::scene::FogVolumeComponent::Shape;
+                if (!g_froxel_fog_on)
+                    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f),
+                                       "Shown when Volumetric Fog is on (Post-Processing).");
+                int shape = static_cast<int>(fog_comp->GetShape());
+                if (ImGui::Combo("Shape##fogvol", &shape, "Box\0Sphere\0")) {
+                    fog_comp->SetShape(static_cast<FogShape>(shape)); editor_state.editor_scene->MarkModified();
+                }
+                glm::vec3 sz = fog_comp->GetSize();
+                if (ImGui::DragFloat3(shape == 1 ? "Diameter##fogvol" : "Size##fogvol", &sz.x, 0.05f, 0.05f, 1000.0f, "%.2f")) {
+                    fog_comp->SetSize(sz); editor_state.editor_scene->MarkModified();
+                }
+                float dens = fog_comp->GetDensity();
+                if (ImGui::SliderFloat("Density##fogvol", &dens, 0.0f, 2.0f, "%.3f", ImGuiSliderFlags_Logarithmic)) {
+                    fog_comp->SetDensity(dens); editor_state.editor_scene->MarkModified();
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Extinction per metre: 0.05 a haze, 0.3 a mist, 1+ thick smoke");
+                glm::vec3 col = fog_comp->GetColor();
+                if (ImGui::ColorEdit3("Colour##fogvol", &col.x)) {
+                    fog_comp->SetColor(col); editor_state.editor_scene->MarkModified();
+                }
+                glm::vec3 glow = fog_comp->GetGlow();
+                if (ImGui::ColorEdit3("Glow##fogvol", &glow.x, ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float)) {
+                    fog_comp->SetGlow(glow); editor_state.editor_scene->MarkModified();
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Light of its own (black: none). Values above 1 glow brighter.");
+                float edge = fog_comp->GetEdge();
+                if (ImGui::SliderFloat("Soft edge##fogvol", &edge, 0.0f, 1.0f)) {
+                    fog_comp->SetEdge(edge); editor_state.editor_scene->MarkModified();
+                }
+                if (ImGui::Button("Remove Fog Volume##fogvol")) {
+                    selected_entity->RemoveComponent(fog_comp);
+                    editor_state.editor_scene->MarkModified();
                 }
                 ImGui::TreePop();
             }
@@ -9443,6 +9530,8 @@ int main(int argc, char** argv) {
             VK_FORMAT_D32_SFLOAT,
             kW, kH,
             mat_layout);
+        // A transmissive surface (0.9.3) refracts a copy of the lit scene.
+        if (transparent) transparent->set_scene_source(lighting->get_output_image());
 
         // Particle billboards (3.9). AFTER the transparent composite, never
         // between Lighting and Transparent: the transparent pass is WBOIT and
@@ -9551,6 +9640,20 @@ int main(int argc, char** argv) {
         // to it; only runs when VXAO is the active technique.
         auto vxao = VulkanVxaoPass::create(&device, g_buffer.get(), kW, kH);
 
+        // What the lighting reads as its ambient occlusion: the active technique's image,
+        // or -- with AO off -- its own white 1x1 (no occlusion). It read the SSAO image
+        // with AO off too: one nothing had written (stale AO from before it was switched
+        // off, or an image never initialised when it started off).
+        auto hand_on_ao = [&]() {
+            if (!ssao) return;
+            if (!ssao->is_enabled())
+                lighting->set_ssao_texture(VK_NULL_HANDLE, VK_NULL_HANDLE);
+            else if (ssao->technique() == gws::renderer::gpu::AoTechnique::VXAO && vxao)
+                lighting->set_ssao_texture(vxao->get_output_view(), vxao->get_output_sampler());
+            else
+                lighting->set_ssao_texture(ssao->get_output_view(), ssao->get_output_sampler());
+        };
+
         // Switch the AO technique and point the lighting pass at the matching
         // occlusion texture (VXAO has its own; the rest share the SSAO pass's).
         // False -- and nothing changed -- if this device cannot run it.
@@ -9560,10 +9663,7 @@ int main(int argc, char** argv) {
             if (tech == gws::renderer::gpu::AoTechnique::RT && !ssao->rt_available()) return false;
             if (tech == gws::renderer::gpu::AoTechnique::VXAO && !vxao) return false;
             ssao->set_technique(tech);   // waits for device idle
-            if (tech == gws::renderer::gpu::AoTechnique::VXAO)
-                lighting->set_ssao_texture(vxao->get_output_view(), vxao->get_output_sampler());
-            else
-                lighting->set_ssao_texture(ssao->get_output_view(), ssao->get_output_sampler());
+            hand_on_ao();
             return true;
         };
         // The technique chosen last time (render_settings), or GWS_AO_TECHNIQUE
@@ -9663,6 +9763,9 @@ int main(int argc, char** argv) {
                   kW, kH)
             : nullptr;
         if (froxel_fog) froxel_fog->set_enabled(false);  // opt-in (heavy; Post-Processing panel)
+        // Glass and the other transparent surfaces are drawn after the fog: they fog themselves.
+        if (froxel_fog && transparent)
+            transparent->set_fog(froxel_fog->integrated_view(), froxel_fog->volume_sampler());
 
         // DDGI — dynamic diffuse GI via irradiance probes (Master Plan §3.2).
         // Probe rays trace the same TLAS the RT effects use; hits are re-shaded
@@ -9718,6 +9821,9 @@ int main(int argc, char** argv) {
             if (volumetric_light)
                 volumetric_light->set_cloud_shadow(clouds->get_shadow_view(),
                                                    clouds->get_shadow_sampler());
+            if (froxel_fog)   // 0.9.3: the fog lies in the clouds' shadow too
+                froxel_fog->set_cloud_shadow(clouds->get_shadow_view(),
+                                             clouds->get_shadow_sampler());
             if (ssr)
                 ssr->set_cloud_sky(clouds->get_cloud_sky_view(),
                                    clouds->get_cloud_sky_sampler());
@@ -9730,8 +9836,53 @@ int main(int argc, char** argv) {
         // only way to turn them all off was GWS_NO_FX -- an environment
         // variable, and so unreachable for anyone launching from the Hub. One
         // place now decides, from a setting a person can change.
+        // Caustics (0.9.3): the sun through glass and water, focused and coloured. Its
+        // maps are the size the quality setting asks for; remade when that changes.
+        std::unique_ptr<VulkanCausticsPass> caustics;
+        int caustics_quality = -1;
+        // Who reads the caustics: the lighting, the light shafts and the fog.
+        auto hand_on_caustics = [&]() {
+            if (caustics)
+                lighting->set_caustics(caustics->caustic_view(), caustics->caster_depth_view(),
+                                       caustics->receiver_depth_view(), caustics->screen_view(),
+                                       caustics->caster_tint_view(), caustics->sampler(),
+                                       caustics->ubo(), caustics->ubo_size());
+            else
+                lighting->set_caustics(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE,
+                                       VK_NULL_HANDLE, VK_NULL_HANDLE, 0);
+            if (caustics && volumetric_light)
+                volumetric_light->set_caustics(caustics->caustic_view(), caustics->caster_depth_view(),
+                                               caustics->receiver_depth_view(), caustics->screen_view(),
+                                               caustics->caster_tint_view(), caustics->sampler(),
+                                               caustics->ubo(), caustics->ubo_size());
+            if (caustics && froxel_fog)
+                froxel_fog->set_caustics(caustics->caustic_view(), caustics->caster_depth_view(),
+                                         caustics->receiver_depth_view(), caustics->screen_view(),
+                                         caustics->caster_tint_view(), caustics->sampler(),
+                                         caustics->ubo(), caustics->ubo_size());
+        };
+        auto make_caustics = [&](int quality) {
+            quality = std::clamp(quality, 0, 3);
+            if (quality == caustics_quality) return;
+            vkDeviceWaitIdle(device.get_device());
+            caustics.reset();
+            caustics_quality = quality;
+            // Off is a pass too, at 64 texels and never fitted: its block says "off" and
+            // every reader (lighting, light shafts, fog) always has its images to bind.
+            static constexpr uint32_t kCausticSize[4] = {64, 512, 1024, 2048};
+            if (shadow_map)
+                caustics = VulkanCausticsPass::create(&device, kCausticSize[quality], mat_layout);
+            if (caustics) caustics->set_screen(g_buffer->get_depth_view(), g_buffer->get_width(), g_buffer->get_height());
+            hand_on_caustics();
+        };
+
         auto apply_render_settings = [&](const schizo::editor::RenderSettings& rs) {
-            if (ssao)             ssao->set_enabled(rs.ssao);
+            make_caustics(rs.caustics);
+            if (ssao && ssao->is_enabled() != rs.ssao) {
+                vkDeviceWaitIdle(device.get_device());   // the lighting's set may be in flight
+                ssao->set_enabled(rs.ssao);
+                hand_on_ao();
+            }
             if (ssr)              ssr->set_enabled(rs.ssr);
             if (clouds)           clouds->set_enabled(rs.clouds);
             if (volumetric_light) volumetric_light->set_enabled(rs.volumetric);
@@ -10316,7 +10467,10 @@ int main(int argc, char** argv) {
             if (vxao) vxao->resize(w, h);
             const VkImageView hdr   = lighting->get_output_view();
             const VkImageView depth = g_buffer->get_depth_view();
-            if (transparent)      transparent->resize(hdr, depth, w, h);
+            if (transparent) {
+                transparent->resize(hdr, depth, w, h);
+                transparent->set_scene_source(lighting->get_output_image());
+            }
             if (particles_pass)   particles_pass->resize(hdr, depth, w, h);
             if (ssr) {
                 const bool half = std::getenv("GWS_SSR_HALF") != nullptr;
@@ -10331,12 +10485,12 @@ int main(int argc, char** argv) {
             hzb_invalidate();                          // no pyramid at this size yet
 
             // Hand the new views on.
-            if (ssao) {
-                if (ssao->technique() == gws::renderer::gpu::AoTechnique::VXAO && vxao)
-                    lighting->set_ssao_texture(vxao->get_output_view(), vxao->get_output_sampler());
-                else
-                    lighting->set_ssao_texture(ssao->get_output_view(), ssao->get_output_sampler());
-            }
+            hand_on_ao();
+            // The caustics' screen buffer follows the size -- remade only now, after the SSAO
+            // hand-over (whose descriptor rewrite still names the old one), and told to the
+            // lighting at once.
+            if (caustics) caustics->set_screen(depth, w, h);
+            hand_on_caustics();
             post_processing->set_scene_depth(depth);
             post_processing->set_input_image(hdr);
             if (clouds && ssr)
@@ -15445,6 +15599,25 @@ int main(int argc, char** argv) {
                         ImGui::SetTooltip(
                             "Render targets are created at startup, so a new scale takes "
                             "effect on the next launch.");
+                    // Caustics (0.9.3): the sun through glass and water, and off mirrors.
+                    {
+                        ImGui::SetNextItemWidth(160);
+                        int q = render_settings.caustics;
+                        const char* names[] = {"Off", "Low", "Medium", "High"};
+                        if (ImGui::Combo("Caustics", &q, names, 4) && q != render_settings.caustics) {
+                            render_settings.caustics = q;
+                            render_settings.preset = render_settings.detect_preset();
+                            apply_render_settings(render_settings);
+                            schizo::editor::save_render_settings(render_settings);
+                        }
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip(
+                                "Light focused or thrown by glass, water, gems and mirrors (a material with\n"
+                                "Transmission, or Caustics On): bright lines on a pool's floor, the coloured\n"
+                                "light of stained glass, the light water reflects under a bridge. Off: glass\n"
+                                "casts a plain shadow. Low / Medium / High: 512 / 1024 / 2048 texels across\n"
+                                "the casters near the camera. Costs only where something throws them.");
+                    }
                     bool vs_on = render_settings.vsync;
                     if (ImGui::Checkbox("VSync", &vs_on)) {
                         render_settings.vsync = vs_on;
@@ -15573,6 +15746,19 @@ int main(int argc, char** argv) {
                             ImGui::SliderFloat("  Anisotropy##fog",    &fc.anisotropy,     0.0f, 0.9f);
                             ImGui::SliderFloat("  Local lights##fog",  &fc.local_intensity,0.0f, 4.0f);
                             ImGui::ColorEdit3 ("  Ambient##fog",       &fc.ambient.x);
+                            // 0.9.3
+                            ImGui::ColorEdit3 ("  Colour##fog",        &fc.albedo.x);
+                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("What the fog scatters: white mist, grey smoke, a tint");
+                            ImGui::SliderFloat("  Back scatter##fog",  &fc.back_scatter,   0.0f, 1.0f);
+                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Light thrown back toward the sun: fog lit when you face away from it");
+                            ImGui::SliderFloat("  Wisps##fog",         &fc.noise,          0.0f, 1.0f);
+                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Breaks the fog into drifting wisps (0: smooth)");
+                            if (fc.noise > 0.0f) {
+                                ImGui::SliderFloat("  Wisp size##fog", &fc.noise_scale,    1.0f, 40.0f, "%.1f m");
+                                ImGui::DragFloat3 ("  Wind##fog",      &fc.wind.x,         0.05f, -20.0f, 20.0f, "%.2f");
+                            }
+                            ImGui::Checkbox   ("  Temporal##fog",      &fc.temporal);
+                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Blend with the last frames: smooth fog, no slices (a flashing light lags a little)");
                         }
                     }
 
@@ -16336,6 +16522,9 @@ int main(int argc, char** argv) {
             // around the world origin, depth [0, kShadowFar]. Good enough
             // for now; cascades / per-frame fitting come later.
             glm::mat4 shadow_view_proj{1.0f};
+            // The same light space, in parts: the caustics (0.9.3) fit their box in it.
+            glm::mat4 shadow_light_view{1.0f};
+            float     shadow_half_extent = 30.0f, shadow_near_z = 0.1f, shadow_far_z = 150.0f;
             glm::vec3 shadow_light_dir{0.3f, -1.0f, 0.2f};
             bool      shadow_active = false;
             // Primary directional light captured for the RT reflection
@@ -16408,6 +16597,10 @@ int main(int argc, char** argv) {
                                 light_vp = light_proj * light_view;
                                 shadow_view_proj = light_vp;
                                 shadow_light_dir = nd;
+                                shadow_light_view = light_view;
+                                shadow_half_extent = kShadowExtent;
+                                shadow_near_z = kShadowNear;
+                                shadow_far_z = kShadowFar;
                                 shadow_active = true;
                             }
                             lighting->add_directional_light(dir, color, intensity,
@@ -16434,9 +16627,11 @@ int main(int argc, char** argv) {
                                     cookie_tex = gws::renderer::gpu::Texture::create_from_file(
                                         &device, ck, /*srgb=*/true);
                                     cookie_path_loaded = ck;
-                                    if (cookie_tex)
+                                    if (cookie_tex) {
                                         lighting->set_cookie(cookie_tex->view(), cookie_tex->sampler());
-                                    else
+                                        if (froxel_fog)   // the cone in the fog carries the gobo too
+                                            froxel_fog->set_cookie(cookie_tex->view(), cookie_tex->sampler());
+                                    } else
                                         spdlog::warn("[cookie] failed to load: {}", ck);
                                 }
                                 if (cookie_tex) {
@@ -17577,6 +17772,95 @@ int main(int argc, char** argv) {
                 // equal shadow_view_proj. Easiest: pass identity view and
                 // shadow_view_proj as proj — the shadow_map's caster shader
                 // only uses `proj * view * model`, so the split doesn't matter.
+                // The water's surfaces this frame -- collected before the shadow stage, since
+                // the caustics (0.9.3) are fitted around them; drawn after SSR as before.
+                static float water_time = 0.0f;
+                water_time += delta_time;
+                if (water_pass && !g_no_water) {
+                    water_pass->begin_frame();
+                    if (auto wscene = editor_state.editor_scene->GetScene()) {
+                        // Entities with water or terrain only, in scene order -- the
+                        // union, so an entity with both still adds its standalone
+                        // surface before its terrain water, as the full scan did.
+                        for (const auto& went : wscene->EntitiesWithAny<
+                                 schizo::scene::WaterComponent, schizo::scene::TerrainComponent>()) {
+                            if (!went || !went->IsActiveInHierarchy()) continue;
+                            // Standalone water surfaces.
+                            if (auto wc = went->GetComponent<schizo::scene::WaterComponent>()) {
+                                if (wc->IsRiver()) {
+                                    // One continuous ribbon along the river's path (world space).
+                                    static std::vector<glm::vec4> wpath;
+                                    wpath.clear();
+                                    const glm::vec3 wo = went->GetTransform()->GetWorldPosition();
+                                    for (const glm::vec4& q : wc->GetPath())
+                                        wpath.push_back(glm::vec4(wo.x + q.x, wo.y + q.z, wo.z + q.y, q.w));
+                                    water_pass->add_river(wpath, wc->GetDeepColor(), wc->GetShallowColor(),
+                                                          wc->GetWaveHeight(), wc->GetWaveSpeed(), wc->GetWaveScale(),
+                                                          wc->GetClarity(), wc->GetReflectivity());
+                                } else if (wc->HasMask()) {
+                                    // A lake with a shape: water over its basin only.
+                                    water_pass->add_lake(
+                                        went->GetTransform()->GetWorldPosition(),
+                                        wc->GetSize(), wc->GetMaskNx(), wc->GetMaskNz(), wc->GetMask(),
+                                        wc->GetDeepColor(), wc->GetShallowColor(),
+                                        wc->GetWaveHeight(), wc->GetWaveSpeed(), wc->GetWaveScale(),
+                                        wc->GetClarity(), wc->GetReflectivity());
+                                } else {
+                                    water_pass->add_water(
+                                        went->GetTransform()->GetWorldPosition(),
+                                        wc->GetSize(), wc->GetDeepColor(), wc->GetShallowColor(),
+                                        wc->GetWaveHeight(), wc->GetWaveSpeed(), wc->GetWaveScale(),
+                                        wc->GetClarity(), wc->GetReflectivity());
+                                }
+                            }
+                            // Terrain-integrated water: one surface covering the
+                            // terrain rect at origin.y + water level.
+                            if (auto twc = went->GetComponent<schizo::scene::TerrainComponent>()) {
+                                if (twc->IsWaterEnabled()) {
+                                    glm::vec3 base = went->GetTransform()->GetWorldPosition();
+                                    base.y += twc->GetWaterLevel();
+                                    water_pass->add_water(
+                                        base, glm::vec2(twc->GetSize()),
+                                        twc->GetWaterDeepColor(), twc->GetWaterShallowColor(),
+                                        twc->GetWaterWaveHeight(), twc->GetWaterWaveSpeed(),
+                                        twc->GetWaterWaveScale(), twc->GetWaterClarity(),
+                                        twc->GetWaterReflectivity());
+                                }
+                            }
+                        }
+                    }
+                    if (g_buffer) g_buffer->set_wind_time(water_time);
+                }
+
+                // Caustics (0.9.3): what throws them this frame (a material that does, the
+                // water), and the box around it. Fitted before the shadow stage, because what
+                // light passes THROUGH is kept out of the shadow map while the caustics give
+                // its shadow -- and its light.
+                static std::vector<gws::renderer::gpu::DrawItem> caustic_casters;
+                static std::vector<gws::renderer::gpu::AABB> caustic_extra;
+                caustic_casters.clear();
+                caustic_extra.clear();
+                bool caustics_on = false;
+                if (caustics && shadow_active && caustics_quality > 0 && !g_no_fx) {
+                    for (const auto* list : {&opaque_draws, &transparent_draws})
+                        for (const auto& d : *list)
+                            if (d.mesh && d.material && d.material->params().casts_caustics())
+                                caustic_casters.push_back(d);
+                    glm::vec3 wlo, whi;
+                    if (water_pass && !g_no_water && water_pass->water_bounds(wlo, whi))
+                        caustic_extra.emplace_back(wlo, whi);
+                    VulkanCausticsPass::SunSpace sun;
+                    sun.view = shadow_light_view;
+                    sun.view_proj = shadow_view_proj;
+                    sun.half_extent = shadow_half_extent;
+                    sun.near_z = shadow_near_z;
+                    sun.far_z = shadow_far_z;
+                    sun.direction = shadow_light_dir;
+                    sun.camera = cam.position;
+                    sun.camera_view_proj = cam.proj * cam.view;
+                    caustics_on = caustics->fit(caustic_casters, caustic_extra, sun);
+                }
+
                 // Cull shadow casters against the LIGHT'S frustum — a perf-only
                 // filter. Never cull casters with the CAMERA frustum: an object
                 // outside the camera view whose shadow falls INTO the view must
@@ -17595,6 +17879,13 @@ int main(int argc, char** argv) {
                 } else {
                     concat_shadow_draws();
                 }
+
+                if (caustics_on)
+                    shadow_draws.erase(std::remove_if(shadow_draws.begin(), shadow_draws.end(),
+                        [&](const gws::renderer::gpu::DrawItem& d) {
+                            return d.material && d.material->params().transmission.x > 0.0f &&
+                                   d.material->params().casts_caustics() && caustics->in_box(d);
+                        }), shadow_draws.end());
 
                 const glm::mat4 sh_view = glm::mat4(1.0f);
                 const glm::mat4 sh_proj = shadow_active
@@ -17615,6 +17906,21 @@ int main(int argc, char** argv) {
                     }); }
                 { GWS_PROFILE_ZONE("stage_geometry");
                   graph->execute_stage(cmd, RenderGraphStage::Geometry,   {}); }
+                // Caustics (0.9.3): after the G-buffer (the photons thrown where the sun
+                // cannot see walk its depth), before the lighting that reads them.
+                if (caustics) {
+                    GWS_PROFILE_ZONE("caustics");
+                    engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "Caustics");
+                    if (caustics_on && water_pass && !g_no_water)
+                        water_pass->prepare_casters(cmd, caustics->caster_view(), caustics->caster_proj(), water_time);
+                    // The photons land on what casts the sun's shadow (glass and water are
+                    // already out of that list): the opaque scene.
+                    caustics->record(cmd, caustic_casters, shadow_draws,
+                                     [&](VkCommandBuffer c) {
+                                         if (water_pass && !g_no_water)
+                                             water_pass->record_casters(c, caustics->caster_render_pass());
+                                     });
+                }
                 // The HZB pyramid is built by the geometry stage itself
                 // (VulkanRenderGraph::record_geometry) into this frame's
                 // readback slot. It was built a second time here, every frame.
@@ -17622,7 +17928,7 @@ int main(int argc, char** argv) {
                 // and before lighting samples the occlusion texture. Outside
                 // the render graph because it's a compute pass and the graph
                 // currently only models render-pass stages.
-                if (ssao) {
+                if (ssao && ssao->is_enabled()) {   // off: the lighting reads its white 1x1
                     if (ssao->technique() == gws::renderer::gpu::AoTechnique::VXAO && vxao) {
                         // VXAO: voxelize this frame's opaque draws, then cone-trace.
                         vxao->voxelize(cmd, opaque_draws.data(), opaque_draws.size(),
@@ -17688,61 +17994,6 @@ int main(int argc, char** argv) {
                 // them into the HDR target (before clouds/shafts so atmospherics
                 // layer on top of the water).
                 if (water_pass && !g_no_water) {
-                    water_pass->begin_frame();
-                    if (auto wscene = editor_state.editor_scene->GetScene()) {
-                        // Entities with water or terrain only, in scene order -- the
-                        // union, so an entity with both still adds its standalone
-                        // surface before its terrain water, as the full scan did.
-                        for (const auto& went : wscene->EntitiesWithAny<
-                                 schizo::scene::WaterComponent, schizo::scene::TerrainComponent>()) {
-                            if (!went || !went->IsActiveInHierarchy()) continue;
-                            // Standalone water surfaces.
-                            if (auto wc = went->GetComponent<schizo::scene::WaterComponent>()) {
-                                if (wc->IsRiver()) {
-                                    // One continuous ribbon along the river's path (world space).
-                                    static std::vector<glm::vec4> wpath;
-                                    wpath.clear();
-                                    const glm::vec3 wo = went->GetTransform()->GetWorldPosition();
-                                    for (const glm::vec4& q : wc->GetPath())
-                                        wpath.push_back(glm::vec4(wo.x + q.x, wo.y + q.z, wo.z + q.y, q.w));
-                                    water_pass->add_river(wpath, wc->GetDeepColor(), wc->GetShallowColor(),
-                                                          wc->GetWaveHeight(), wc->GetWaveSpeed(), wc->GetWaveScale(),
-                                                          wc->GetClarity(), wc->GetReflectivity());
-                                } else if (wc->HasMask()) {
-                                    // A lake with a shape: water over its basin only.
-                                    water_pass->add_lake(
-                                        went->GetTransform()->GetWorldPosition(),
-                                        wc->GetSize(), wc->GetMaskNx(), wc->GetMaskNz(), wc->GetMask(),
-                                        wc->GetDeepColor(), wc->GetShallowColor(),
-                                        wc->GetWaveHeight(), wc->GetWaveSpeed(), wc->GetWaveScale(),
-                                        wc->GetClarity(), wc->GetReflectivity());
-                                } else {
-                                    water_pass->add_water(
-                                        went->GetTransform()->GetWorldPosition(),
-                                        wc->GetSize(), wc->GetDeepColor(), wc->GetShallowColor(),
-                                        wc->GetWaveHeight(), wc->GetWaveSpeed(), wc->GetWaveScale(),
-                                        wc->GetClarity(), wc->GetReflectivity());
-                                }
-                            }
-                            // Terrain-integrated water: one surface covering the
-                            // terrain rect at origin.y + water level.
-                            if (auto twc = went->GetComponent<schizo::scene::TerrainComponent>()) {
-                                if (twc->IsWaterEnabled()) {
-                                    glm::vec3 base = went->GetTransform()->GetWorldPosition();
-                                    base.y += twc->GetWaterLevel();
-                                    water_pass->add_water(
-                                        base, glm::vec2(twc->GetSize()),
-                                        twc->GetWaterDeepColor(), twc->GetWaterShallowColor(),
-                                        twc->GetWaterWaveHeight(), twc->GetWaterWaveSpeed(),
-                                        twc->GetWaterWaveScale(), twc->GetWaterClarity(),
-                                        twc->GetWaterReflectivity());
-                                }
-                            }
-                        }
-                    }
-                    static float water_time = 0.0f;
-                    water_time += delta_time;
-                    if (g_buffer) g_buffer->set_wind_time(water_time);
                     water_pass->set_sun(sun_dir_for_rt, sun_color_for_rt);
                     { engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "Water");
                     water_pass->execute(cmd, cam.view, cam.proj, cam.position, water_time); }
@@ -17767,10 +18018,53 @@ int main(int argc, char** argv) {
                 }
                 // Froxel fog — nearest homogeneous medium; composite last (over the
                 // shafts/clouds) so it fogs everything already lit this frame.
+                g_froxel_fog_on = froxel_fog && froxel_fog->is_enabled() && !g_no_froxel;
+                if (transparent) transparent->set_fog_far(g_froxel_fog_on ? froxel_fog->far_distance() : 0.0f);
                 if (froxel_fog && froxel_fog->is_enabled() && !g_no_froxel) {
                     froxel_fog->set_sun(sun_dir_for_rt, sun_color_for_rt * (1.0f - 0.9f * editor_state.script_ctx.environment_darkness));
                     froxel_fog->set_shadow_matrix(shadow_view_proj);
                     froxel_fog->set_light_count(lighting->get_light_count());
+                    froxel_fog->set_cloud_shadow_params(clouds ? clouds->get_shadow_params() : glm::vec4(0.0f));
+                    // The scene's fog volumes (FogVolumeComponent): those within the fog's
+                    // range, the 16 nearest the camera.
+                    static std::vector<FroxelFogVolume> fog_volumes;
+                    fog_volumes.clear();
+                    if (auto fscene = editor_state.editor_scene->GetScene()) {
+                        const float range = froxel_fog->config().max_distance;
+                        for (const auto& fe : fscene->EntitiesWithAny<schizo::scene::FogVolumeComponent>()) {
+                            if (!fe || !fe->IsActiveInHierarchy() || !fe->GetTransform()) continue;
+                            const auto fv = fe->GetComponent<schizo::scene::FogVolumeComponent>();
+                            if (!fv || (fv->GetDensity() <= 0.0f && glm::length(fv->GetGlow()) <= 0.0f)) continue;
+                            const glm::mat4 m = fe->GetTransform()->GetWorldMatrix();
+                            FroxelFogVolume v;
+                            v.center = glm::vec3(m[3]);
+                            v.sphere = fv->GetShape() == schizo::scene::FogVolumeComponent::Shape::Sphere;
+                            for (int a = 0; a < 3; ++a) {
+                                const glm::vec3 col = glm::vec3(m[a]);
+                                const float len = glm::length(col);
+                                glm::vec3 unit(0.0f); unit[a] = 1.0f;
+                                v.axes[a] = len > 1e-6f ? col / len : unit;
+                                v.half_size[a] = std::max(0.025f, 0.5f * fv->GetSize()[a] * len);
+                            }
+                            const float reach = glm::length(v.half_size);
+                            if (glm::length(v.center - cam.position) - reach > range) continue;
+                            v.color   = fv->GetColor();
+                            v.density = fv->GetDensity();
+                            v.glow    = fv->GetGlow();
+                            v.edge    = fv->GetEdge();
+                            fog_volumes.push_back(v);
+                        }
+                        if (fog_volumes.size() > 16) {
+                            const glm::vec3 cp = cam.position;
+                            std::partial_sort(fog_volumes.begin(), fog_volumes.begin() + 16, fog_volumes.end(),
+                                [&](const FroxelFogVolume& a, const FroxelFogVolume& b) {
+                                    return glm::length(a.center - cp) - glm::length(a.half_size) <
+                                           glm::length(b.center - cp) - glm::length(b.half_size);
+                                });
+                            fog_volumes.resize(16);
+                        }
+                    }
+                    froxel_fog->set_volumes(fog_volumes);
                     // The biome under the camera thickens or thins the fog and tints it.
                     const auto fog_user = froxel_fog->config();
                     {
@@ -17782,6 +18076,8 @@ int main(int argc, char** argv) {
                     { engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "FroxelFog");
                     froxel_fog->execute(cmd, cam.view, cam.proj, cam.position); }
                     froxel_fog->mutable_config() = fog_user;
+                } else if (froxel_fog) {
+                    froxel_fog->prime(cmd);   // the transparent pass still reads its (empty) volume
                 }
                 // Transparent stage uses a custom recorder so we can feed it
                 // the back-to-front-sorted transparent draw list directly,
@@ -18179,6 +18475,7 @@ int main(int argc, char** argv) {
         hzb_culler.reset();
         occlusion_culler.reset();
         rt_scene.reset();
+        caustics.reset();
         water_pass.reset();
         froxel_fog.reset();
         ddgi.reset();

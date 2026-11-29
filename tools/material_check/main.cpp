@@ -85,6 +85,12 @@ MaterialDesc make_populated() {
     m.clearcoat_roughness    = 0.12f;
     m.sheen_color            = glm::vec3(0.3f, 0.1f, 0.6f);
     m.sheen_roughness        = 0.7f;
+    m.transmission           = 0.9f;
+    m.thickness              = 0.6f;
+    m.attenuation_color      = glm::vec3(0.2f, 0.8f, 0.4f);
+    m.attenuation_distance   = 0.35f;
+    m.dispersion             = 1.25f;
+    m.caustics               = gws::assets::MaterialCaustics::On;
     return m;
 }
 
@@ -142,6 +148,23 @@ int main() {
                   near_eq(dst.sheen_color.r, src.sheen_color.r) && near_eq(dst.sheen_color.b, src.sheen_color.b),
               "the surface layer survives: reflectance, clearcoat and its roughness, sheen colour and roughness (0.9.2)");
         check(dst.content_hash() == src.content_hash(), "content hash survives the round trip");
+        check(near_eq(dst.transmission, src.transmission) && near_eq(dst.thickness, src.thickness) &&
+                  near_eq(dst.attenuation_color.g, src.attenuation_color.g) && near_eq(dst.attenuation_distance, src.attenuation_distance) &&
+                  near_eq(dst.dispersion, src.dispersion) && dst.caustics == src.caustics,
+              "light through the surface survives: transmission, thickness, absorption, dispersion, caustics (0.9.3)");
+        {
+            using gws::assets::MaterialCaustics;
+            const auto on   = gws::assets::material_from_text("CAUSTICS=on\n").caustics;
+            const auto one  = gws::assets::material_from_text("CAUSTICS=1\n").caustics;
+            const auto off  = gws::assets::material_from_text("CAUSTICS=Off\n").caustics;
+            const auto zero = gws::assets::material_from_text("CAUSTICS=0\n").caustics;
+            const auto none = gws::assets::material_from_text("NAME=x\n").caustics;
+            const MaterialDesc wild = gws::assets::material_from_text("TRANSMISSION=3\nTHICKNESS=-1\nDISPERSION=-2\n");
+            check(on == MaterialCaustics::On && one == MaterialCaustics::On && off == MaterialCaustics::Off &&
+                      zero == MaterialCaustics::Off && none == MaterialCaustics::Auto &&
+                      wild.transmission == 1.0f && wild.thickness == 0.0f && wild.dispersion == 0.0f,
+                  "CAUSTICS reads as a word or a number (absent: auto); transmission, thickness, dispersion clamp");
+        }
         // An IOR (glTF's, most tools') is read as the reflectance with the same F0: 1.5 is the default 0.5.
         const MaterialDesc ior = gws::assets::material_from_text("IOR=1.5\n");
         const MaterialDesc water = gws::assets::material_from_text("IOR=1.33\n");
@@ -187,6 +210,12 @@ int main() {
         { MaterialDesc m = base; m.clearcoat_roughness = 0.5f;  differs(m, "clearcoat roughness"); }
         { MaterialDesc m = base; m.sheen_color.b = 0.1f;        differs(m, "sheen colour"); }
         { MaterialDesc m = base; m.sheen_roughness = 0.2f;      differs(m, "sheen roughness"); }
+        { MaterialDesc m = base; m.transmission = 0.3f;         differs(m, "transmission"); }
+        { MaterialDesc m = base; m.thickness = 2.0f;            differs(m, "thickness"); }
+        { MaterialDesc m = base; m.attenuation_color.r = 0.9f;  differs(m, "absorption colour"); }
+        { MaterialDesc m = base; m.attenuation_distance = 3.0f; differs(m, "absorption distance"); }
+        { MaterialDesc m = base; m.dispersion = 0.1f;           differs(m, "dispersion"); }
+        { MaterialDesc m = base; m.caustics = gws::assets::MaterialCaustics::Off; differs(m, "caustics"); }
         { MaterialDesc m = base; m.double_sided = false;        differs(m, "double-sided"); }
         { MaterialDesc m = base; m.albedo_map = "other.png";    differs(m, "albedo map"); }
         { MaterialDesc m = base; m.normal_map = "other.png";    differs(m, "normal map"); }

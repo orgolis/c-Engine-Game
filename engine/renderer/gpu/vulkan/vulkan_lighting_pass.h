@@ -128,6 +128,15 @@ public:
     /// Pass VK_NULL_HANDLE to clear. Owned by the caller (the editor).
     void set_cookie(VkImageView view, VkSampler sampler);
 
+    /// The sun through glass and water (0.9.3; VulkanCausticsPass): the caustic map, the
+    /// casters' and the receivers' depth (all in the casters' light space) and the block
+    /// that places them (caustics.glsl's CausticUBO). Bindings 19, 20, 21 (block), 22.
+    /// Pass VK_NULL_HANDLEs to clear -- the shader then sees "caustics off" (an all-zero
+    /// block of its own).
+    void set_caustics(VkImageView caustic_map, VkImageView caster_depth, VkImageView receiver_depth,
+                      VkImageView screen, VkImageView caster_tint, VkSampler sampler,
+                      VkBuffer ubo, VkDeviceSize ubo_range);
+
     /// Convenience: add a rectangular area light shaded with LTC. `center` is
     /// the rect centre; `right`/`up` are the half-edge vectors (so the rect
     /// spans center ± right ± up). `two_sided` lights both faces.
@@ -307,6 +316,8 @@ public:
     /// HDR output of this pass (R16G16B16A16_SFLOAT, in SHADER_READ_ONLY_OPTIMAL
     /// after `end_pass`). Downstream passes (post-processing) sample this.
     VkImageView get_output_view() const { return output_view_; }
+    /// The lit HDR image itself (0.9.3: the transparent pass copies it for refraction).
+    VkImage get_output_image() const { return output_image_; }
 
     /// Was a directional shadow map bound? Useful for tests / debug overlays.
     bool has_directional_shadow_map() const {
@@ -464,6 +475,20 @@ private:
     // falls back to the 1×1 dummy when unset.
     VkImageView cookie_view_    = VK_NULL_HANDLE;
     VkSampler   cookie_sampler_ = VK_NULL_HANDLE;
+
+    // The sun through glass and water (bindings 19-21; 0.9.3). Not owned, except the
+    // all-zero "caustics off" block bound when there are none.
+    VkImageView    caustic_view_         = VK_NULL_HANDLE;
+    VkImageView    caustic_depth_view_   = VK_NULL_HANDLE;
+    VkImageView    caustic_receiver_view_ = VK_NULL_HANDLE;
+    VkImageView    caustic_screen_view_   = VK_NULL_HANDLE;
+    VkImageView    caustic_tint_view_     = VK_NULL_HANDLE;
+    VkSampler      caustic_sampler_      = VK_NULL_HANDLE;
+    VkBuffer       caustic_ubo_          = VK_NULL_HANDLE;
+    VkDeviceSize   caustic_ubo_range_    = 0;
+    VkBuffer       caustic_off_ubo_      = VK_NULL_HANDLE;
+    VkDeviceMemory caustic_off_memory_   = VK_NULL_HANDLE;
+    void create_caustics_off_ubo();
     glm::vec4   cloud_params_ = glm::vec4(0.0f); // center.xz, half_extent, enabled
 
     // For the sky branch in the shader — view + projection of the camera.

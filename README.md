@@ -17,7 +17,7 @@ kept up to date through the [GameWorldshaper Hub](https://github.com/orgolis/Wor
 
 ## Status
 
-**v0.8.5.** Usable and under active development by a small team.
+**v0.9.3.** Usable and under active development by a small team.
 
 | | |
 |---|---|
@@ -26,7 +26,7 @@ kept up to date through the [GameWorldshaper Hub](https://github.com/orgolis/Wor
 | Physics | Jolt |
 | Audio | miniaudio, spatialised, with a mix-bus mixer |
 | Scripting | Python (pocketpy), C++ (compiled to a DLL), C# (.NET) |
-| Tests | 68 check binaries run through `gws test`, on Windows and Linux CI |
+| Tests | 100+ check binaries run through `gws test`, on Windows and Linux CI |
 
 Development is tracked in [`docs/EngineMasterPlan/`](docs/EngineMasterPlan/) —
 [`WORKFLOW_PLAN.md`](docs/EngineMasterPlan/WORKFLOW_PLAN.md) is the ordering,
@@ -37,10 +37,12 @@ Phases 0–4 are complete; Phase 5 is next.
 
 ## What is in it
 
-**Rendering** — deferred G-buffer, clustered lighting, cascaded and ray-traced
-shadows, SSAO/GTAO, screen-space reflections, DDGI probe GI, volumetric fog and
-light shafts, raymarched clouds, bloom, TAA, ACES tonemapping, bindless textures,
-GPU-driven indirect draws, HZB occlusion culling.
+**Rendering** — deferred G-buffer, an energy-conserving PBR surface model
+(clearcoat, sheen, HDR emission), clustered lighting, cascaded and ray-traced
+shadows, SSAO/GTAO, screen-space reflections, DDGI probe GI, glass that refracts
+(absorption, dispersion), caustics from glass, water and mirrors, volumetric fog
+with fog volumes and coloured light shafts, raymarched clouds, bloom, TAA, ACES
+tonemapping, bindless textures, GPU-driven indirect draws, HZB occlusion culling.
 
 **Editor** — docked panels, transform gizmos, undo/redo covering gameplay
 components and terrain, an asset browser with drag-and-drop, terrain sculpting, a
@@ -187,7 +189,8 @@ override. (On Windows: `%APPDATA%\GameWorldshaper` and
 
 If the editor is slow, open **Post-Processing → Quality** and pick **Low**. It
 disables the passes whose cost does not depend on scene complexity — ray-traced
-shadows, SSAO, SSR, clouds and volumetric light — and halves the render scale. On
+shadows, SSAO, SSR, clouds, volumetric light and fog, caustics — and halves the
+render scale. On
 integrated graphics the first launch selects Low automatically.
 
 **Window → Performance (Stage 14) → GPU (N2)** shows per-pass GPU timings sorted by

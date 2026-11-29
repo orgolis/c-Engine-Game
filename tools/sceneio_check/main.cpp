@@ -28,6 +28,7 @@
 #include "skinned_mesh_component.h"
 #include "transform.h"
 #include "water_component.h"
+#include "fog_volume_component.h"
 
 #include "mesh_renderer_component.h"
 #include "terrain_component.h"
@@ -99,6 +100,17 @@ int main() {
             for (int x = 1; x < 4; ++x) m[1 * 5 + x] = 1;
             for (int z = 1; z < 4; ++z) m[z * 5 + 1] = 1;
             wc->SetMask(5, 4, m);
+        }
+
+        // A fog volume (0.9.3): a glowing sphere of tinted haze, nothing like the defaults.
+        auto haze = scn->CreateEntity("Haze");
+        if (auto fv = haze->AddComponent<scene::FogVolumeComponent>()) {
+            fv->SetShape(scene::FogVolumeComponent::Shape::Sphere);
+            fv->SetSize(glm::vec3(3.5f, 2.25f, 6.0f));
+            fv->SetColor(glm::vec3(0.25f, 0.5f, 0.75f));
+            fv->SetDensity(0.625f);
+            fv->SetGlow(glm::vec3(1.5f, 0.0f, 3.25f));
+            fv->SetEdge(0.875f);
         }
 
         auto ground = scn->CreateEntity("Ground");
@@ -383,6 +395,19 @@ int main() {
         check(wc && wc->IsRiver() && wc->GetPath().size() == 3 &&
                   glm::length(wc->GetPath()[2] - glm::vec4(12.5f, 6.0f, 1.75f, 3.6f)) < 1e-4f,
               "a river keeps its path: every point, its level and its width");
+    }
+
+    // ---- the fog volume came back ----------------------------------------------
+    {
+        auto haze = loaded->GetEntityByName("Haze");
+        auto fv = haze ? haze->GetComponent<scene::FogVolumeComponent>() : nullptr;
+        check(fv && fv->GetShape() == scene::FogVolumeComponent::Shape::Sphere &&
+                  glm::length(fv->GetSize() - glm::vec3(3.5f, 2.25f, 6.0f)) < 1e-4f &&
+                  glm::length(fv->GetColor() - glm::vec3(0.25f, 0.5f, 0.75f)) < 1e-4f &&
+                  std::abs(fv->GetDensity() - 0.625f) < 1e-4f &&
+                  glm::length(fv->GetGlow() - glm::vec3(1.5f, 0.0f, 3.25f)) < 1e-4f &&
+                  std::abs(fv->GetEdge() - 0.875f) < 1e-4f,
+              "a fog volume keeps its shape, size, colour, density, glow and edge");
     }
 
     // ---- the lake's shape came back -------------------------------------------

@@ -10,6 +10,7 @@
 #include "froxel_fog_spirv.h"
 
 #include <spdlog/spdlog.h>
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <cstdint>
@@ -20,16 +21,26 @@ namespace {
 constexpr uint32_t kFroxelX = 160;
 constexpr uint32_t kFroxelY = 90;
 constexpr uint32_t kFroxelZ = 64;
+constexpr uint32_t kMaxVolumes = 16;   // froxel_scatter.comp's MAX_VOLUMES
 
-// Must match the shaders' FroxelUBO (std140).
+// Must match froxel_scatter.comp's FroxelUBO (std140); the integrate and composite
+// stages read its first eight members.
 struct FroxelUBO {
     glm::mat4 inv_view_proj;
+    glm::mat4 prev_view_proj;
     glm::mat4 shadow_matrix;
-    glm::vec4 cam_pos;      // xyz + light_count
-    glm::vec4 sun_dir;      // xyz + anisotropy
-    glm::vec4 sun_color;    // rgb + sun_intensity
-    glm::vec4 fog;          // density, height_base, height_falloff, far
-    glm::vec4 ambient;      // rgb + local_intensity
+    glm::vec4 cam_pos;       // xyz + light_count
+    glm::vec4 prev_cam_pos;  // xyz + history weight (0: none)
+    glm::vec4 sun_dir;       // xyz + anisotropy
+    glm::vec4 sun_color;     // rgb + sun_intensity
+    glm::vec4 fog;           // density, height_base, height_falloff, far
+    glm::vec4 ambient;       // rgb + local_intensity
+    glm::vec4 albedo;        // rgb + back-scatter share
+    glm::vec4 noise;         // amount, scale, time, jitter
+    glm::vec4 wind;          // xyz + shadow bias
+    glm::vec4 cloud;         // centre x, z, half extent, on
+    glm::vec4 counts;        // volumes
+    glm::vec4 volumes[kMaxVolumes * 6];
 };
 
 VkShaderModule make_module(VkDevice dev, const uint32_t* code, size_t bytes) {
@@ -39,6 +50,13 @@ VkShaderModule make_module(VkDevice dev, const uint32_t* code, size_t bytes) {
     ci.pCode    = code;
     VkShaderModule m = VK_NULL_HANDLE;
     return vkCreateShaderModule(dev, &ci, nullptr, &m) == VK_SUCCESS ? m : VK_NULL_HANDLE;
+}
+
+// The radical inverse in base 2: an even spread of depths inside a froxel over frames.
+float halton2(uint32_t i) {
+    float f = 1.0f, r = 0.0f;
+    for (++i; i > 0; i >>= 1) { f *= 0.5f; if (i & 1u) r += f; }
+    return r;
 }
 }  // namespace
 
@@ -72,7 +90,7 @@ bool VulkanFroxelFogPass::create_volume(VkImage& img, VkDeviceMemory& mem,
     ii.arrayLayers   = 1;
     ii.samples       = VK_SAMPLE_COUNT_1_BIT;
     ii.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    ii.usage         = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ii.usage         = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &img) != VK_SUCCESS) return false;
@@ -96,6 +114,29 @@ bool VulkanFroxelFogPass::create_volume(VkImage& img, VkDeviceMemory& mem,
     vi.subresourceRange.levelCount = 1;
     vi.subresourceRange.layerCount = 1;
     return vkCreateImageView(vk, &vi, nullptr, &view) == VK_SUCCESS;
+}
+
+bool VulkanFroxelFogPass::create_dummy() {
+    VkDevice vk = device_->get_device();
+    VkImageCreateInfo ii{};
+    ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO; ii.imageType = VK_IMAGE_TYPE_2D;
+    ii.format = VK_FORMAT_R8G8B8A8_UNORM; ii.extent = {1, 1, 1}; ii.mipLevels = 1; ii.arrayLayers = 1;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT; ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(vk, &ii, nullptr, &dummy_image_) != VK_SUCCESS) return false;
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(vk, dummy_image_, &req);
+    VkMemoryAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO; ai.allocationSize = req.size;
+    ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(vk, &ai, nullptr, &dummy_memory_) != VK_SUCCESS) return false;
+    vkBindImageMemory(vk, dummy_image_, dummy_memory_, 0);
+    VkImageViewCreateInfo vi{};
+    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO; vi.image = dummy_image_;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = VK_FORMAT_R8G8B8A8_UNORM;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    return vkCreateImageView(vk, &vi, nullptr, &dummy_view_) == VK_SUCCESS;
 }
 
 bool VulkanFroxelFogPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
@@ -124,7 +165,7 @@ bool VulkanFroxelFogPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buff
         if (vkCreateSampler(vk, &si, nullptr, &volume_sampler_) != VK_SUCCESS) return false;
     }
 
-    // ---- UBO (persistently mapped) ----
+    // ---- UBO (device-local, written in the command stream) ----
     {
         VkBufferCreateInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -136,45 +177,41 @@ bool VulkanFroxelFogPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buff
         VkMemoryAllocateInfo ai{};
         ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         ai.allocationSize  = req.size;
-        ai.memoryTypeIndex = device->find_memory_type(
-            req.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        ai.memoryTypeIndex = device->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         if (vkAllocateMemory(vk, &ai, nullptr, &ubo_memory_) != VK_SUCCESS) return false;
         vkBindBufferMemory(vk, ubo_, ubo_memory_, 0);
-        if (vkMapMemory(vk, ubo_memory_, 0, sizeof(FroxelUBO), 0, &ubo_mapped_) != VK_SUCCESS)
-            return false;
     }
 
-    if (!create_volume(scatter_image_, scatter_memory_, scatter_view_)) return false;
+    for (int i = 0; i < 2; ++i)
+        if (!create_volume(scatter_image_[i], scatter_memory_[i], scatter_view_[i])) return false;
     if (!create_volume(integrated_image_, integrated_memory_, integrated_view_)) return false;
+    if (!create_dummy()) return false;
 
-    // ---- shared descriptor pool ----
+    // ---- shared descriptor pool: 2 scatter + 2 integrate + 1 composite ----
     {
-        std::array<VkDescriptorPoolSize, 3> ps{};
-        ps[0] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3};
-        ps[1] = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3};
-        ps[2] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3};
+        std::array<VkDescriptorPoolSize, 4> ps{};
+        ps[0] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 * 2 + 2 + 1};          // + the caustics block per scatter set
+        ps[1] = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * 1 + 2 * 2};
+        ps[2] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * 9 + 2};
+        ps[3] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
         VkDescriptorPoolCreateInfo pi{};
         pi.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        pi.maxSets       = 3;
+        pi.maxSets       = 5;
         pi.poolSizeCount = static_cast<uint32_t>(ps.size());
         pi.pPoolSizes    = ps.data();
-        // Storage-buffer slot for the light list.
-        VkDescriptorPoolSize sb{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
-        std::array<VkDescriptorPoolSize, 4> all = {ps[0], ps[1], ps[2], sb};
-        pi.poolSizeCount = static_cast<uint32_t>(all.size());
-        pi.pPoolSizes    = all.data();
         if (vkCreateDescriptorPool(vk, &pi, nullptr, &pool_) != VK_SUCCESS) return false;
     }
 
-    auto make_set = [&](std::initializer_list<VkDescriptorSetLayoutBinding> binds,
-                        VkDescriptorSetLayout& dsl, VkDescriptorSet& set) -> bool {
+    auto make_layout = [&](std::initializer_list<VkDescriptorSetLayoutBinding> binds,
+                           VkDescriptorSetLayout& dsl) -> bool {
         std::vector<VkDescriptorSetLayoutBinding> b(binds);
         VkDescriptorSetLayoutCreateInfo li{};
         li.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         li.bindingCount = static_cast<uint32_t>(b.size());
         li.pBindings    = b.data();
-        if (vkCreateDescriptorSetLayout(vk, &li, nullptr, &dsl) != VK_SUCCESS) return false;
+        return vkCreateDescriptorSetLayout(vk, &li, nullptr, &dsl) == VK_SUCCESS;
+    };
+    auto alloc = [&](VkDescriptorSetLayout dsl, VkDescriptorSet& set) -> bool {
         VkDescriptorSetAllocateInfo si{};
         si.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
         si.descriptorPool     = pool_;
@@ -190,57 +227,72 @@ bool VulkanFroxelFogPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buff
 
     const VkShaderStageFlags CS = VK_SHADER_STAGE_COMPUTE_BIT;
     const VkShaderStageFlags FS = VK_SHADER_STAGE_FRAGMENT_BIT;
-    if (!make_set({binding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CS),
-                   binding(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, CS),
-                   binding(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, CS),
-                   binding(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, CS)},
-                  scatter_dsl_, scatter_set_)) return false;
-    if (!make_set({binding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CS),
-                   binding(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, CS),
-                   binding(2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, CS)},
-                  integrate_dsl_, integrate_set_)) return false;
-    if (!make_set({binding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, FS),
-                   binding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, FS),
-                   binding(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, FS)},
-                  composite_dsl_, composite_set_)) return false;
+    const VkDescriptorType CIS = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    if (!make_layout({binding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CS),
+                      binding(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, CS),
+                      binding(2, CIS, CS),                                   // shadow map
+                      binding(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, CS),     // lights
+                      binding(4, CIS, CS),                                   // history
+                      binding(5, CIS, CS),                                   // cloud shadow
+                      binding(6, CIS, CS),                                   // cookie
+                      binding(7, CIS, CS), binding(8, CIS, CS),              // caustics: map, casters' depth,
+                      binding(9, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CS),     //   block,
+                      binding(10, CIS, CS), binding(11, CIS, CS),            //   receivers, screen,
+                      binding(12, CIS, CS)},                                 //   casters' tint
+                     scatter_dsl_)) return false;
+    if (!make_layout({binding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CS),
+                      binding(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, CS),
+                      binding(2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, CS)},
+                     integrate_dsl_)) return false;
+    if (!make_layout({binding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, FS),
+                      binding(1, CIS, FS),
+                      binding(2, CIS, FS)},
+                     composite_dsl_)) return false;
+    for (int i = 0; i < 2; ++i)
+        if (!alloc(scatter_dsl_, scatter_set_[i]) || !alloc(integrate_dsl_, integrate_set_[i])) return false;
+    if (!alloc(composite_dsl_, composite_set_)) return false;
 
     // ---- descriptor writes ----
     {
         VkDescriptorBufferInfo ubo_bi{ubo_, 0, sizeof(FroxelUBO)};
         VkDescriptorBufferInfo light_bi{light_buffer, 0, VK_WHOLE_SIZE};
-        VkDescriptorImageInfo scatter_st{VK_NULL_HANDLE, scatter_view_, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorImageInfo scatter_st[2], history_ci[2];
+        for (int i = 0; i < 2; ++i) {
+            scatter_st[i] = {VK_NULL_HANDLE, scatter_view_[i], VK_IMAGE_LAYOUT_GENERAL};
+            history_ci[i] = {volume_sampler_, scatter_view_[i], VK_IMAGE_LAYOUT_GENERAL};
+        }
         VkDescriptorImageInfo integr_st{VK_NULL_HANDLE, integrated_view_, VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorImageInfo shadow_ci{shadow_sampler, shadow_view,
-                                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo shadow_ci{shadow_sampler, shadow_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo dummy_ci{volume_sampler_, dummy_view_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         // The composite reads depth (F5), not the position target.
-        VkDescriptorImageInfo pos_ci{gbuffer_sampler_, g_buffer_->get_depth_view(),
-                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo integr_ci{volume_sampler_, integrated_view_,
-                                        VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorImageInfo depth_ci{gbuffer_sampler_, g_buffer_->get_depth_view(),
+                                       VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo integr_ci{volume_sampler_, integrated_view_, VK_IMAGE_LAYOUT_GENERAL};
 
         std::vector<VkWriteDescriptorSet> w;
         auto add = [&](VkDescriptorSet set, uint32_t bind, VkDescriptorType t,
                        const VkDescriptorImageInfo* img, const VkDescriptorBufferInfo* buf) {
             VkWriteDescriptorSet x{};
-            x.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            x.dstSet          = set;
-            x.dstBinding      = bind;
-            x.descriptorCount = 1;
-            x.descriptorType  = t;
-            x.pImageInfo      = img;
-            x.pBufferInfo     = buf;
+            x.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; x.dstSet = set; x.dstBinding = bind;
+            x.descriptorCount = 1; x.descriptorType = t; x.pImageInfo = img; x.pBufferInfo = buf;
             w.push_back(x);
         };
-        add(scatter_set_, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubo_bi);
-        add(scatter_set_, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &scatter_st, nullptr);
-        add(scatter_set_, 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &shadow_ci, nullptr);
-        add(scatter_set_, 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &light_bi);
-        add(integrate_set_, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubo_bi);
-        add(integrate_set_, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &scatter_st, nullptr);
-        add(integrate_set_, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &integr_st, nullptr);
+        for (int i = 0; i < 2; ++i) {
+            // Parity i writes scatter i and reads the other as its history.
+            add(scatter_set_[i], 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubo_bi);
+            add(scatter_set_[i], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &scatter_st[i], nullptr);
+            add(scatter_set_[i], 2, CIS, &shadow_ci, nullptr);
+            add(scatter_set_[i], 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &light_bi);
+            add(scatter_set_[i], 4, CIS, &history_ci[1 - i], nullptr);
+            add(scatter_set_[i], 5, CIS, &dummy_ci, nullptr);
+            add(scatter_set_[i], 6, CIS, &dummy_ci, nullptr);
+            add(integrate_set_[i], 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubo_bi);
+            add(integrate_set_[i], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &scatter_st[i], nullptr);
+            add(integrate_set_[i], 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &integr_st, nullptr);
+        }
         add(composite_set_, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubo_bi);
-        add(composite_set_, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &pos_ci, nullptr);
-        add(composite_set_, 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &integr_ci, nullptr);
+        add(composite_set_, 1, CIS, &depth_ci, nullptr);
+        add(composite_set_, 2, CIS, &integr_ci, nullptr);
         vkUpdateDescriptorSets(vk, static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
     }
 
@@ -265,8 +317,7 @@ bool VulkanFroxelFogPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buff
         ci.stage.module = sm;
         ci.stage.pName  = "main";
         ci.layout       = layout;
-        const VkResult r = vkCreateComputePipelines(vk, VK_NULL_HANDLE, 1, &ci,
-                                                    nullptr, &pipe);
+        const VkResult r = vkCreateComputePipelines(vk, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe);
         vkDestroyShaderModule(vk, sm, nullptr);
         return r == VK_SUCCESS;
     };
@@ -411,75 +462,193 @@ bool VulkanFroxelFogPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buff
     return true;
 }
 
+void VulkanFroxelFogPass::write_image(int set_pair, uint32_t binding, VkImageView view, VkSampler sampler,
+                                      VkImageLayout layout) {
+    (void)set_pair;
+    VkDescriptorImageInfo info{sampler, view, layout};
+    std::array<VkWriteDescriptorSet, 2> w{};
+    for (int i = 0; i < 2; ++i) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[i].dstSet = scatter_set_[i]; w[i].dstBinding = binding;
+        w[i].descriptorCount = 1; w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[i].pImageInfo = &info;
+    }
+    vkUpdateDescriptorSets(device_->get_device(), static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
+}
+
+void VulkanFroxelFogPass::set_cloud_shadow(VkImageView view, VkSampler sampler) {
+    if (!device_ || !view || !sampler) return;
+    write_image(-1, 5, view, sampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+void VulkanFroxelFogPass::set_cookie(VkImageView view, VkSampler sampler) {
+    if (!device_) return;
+    if (!view || !sampler) { write_image(-1, 6, dummy_view_, volume_sampler_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); return; }
+    write_image(-1, 6, view, sampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+void VulkanFroxelFogPass::set_caustics(VkImageView caustic_map, VkImageView caster_depth, VkImageView receiver_depth,
+                                       VkImageView screen, VkImageView caster_tint, VkSampler sampler,
+                                       VkBuffer ubo, VkDeviceSize ubo_range) {
+    if (!device_ || !caustic_map || !caster_depth || !receiver_depth || !screen || !caster_tint || !sampler || !ubo) return;
+    const VkImageLayout ro = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    const VkImageLayout dro = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    write_image(-1, 7, caustic_map, sampler, ro);
+    write_image(-1, 8, caster_depth, sampler, dro);
+    write_image(-1, 10, receiver_depth, sampler, dro);
+    write_image(-1, 11, screen, sampler, ro);
+    write_image(-1, 12, caster_tint, sampler, ro);
+    VkDescriptorBufferInfo buf{ubo, 0, ubo_range};
+    std::array<VkWriteDescriptorSet, 2> w{};
+    for (int i = 0; i < 2; ++i) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[i].dstSet = scatter_set_[i]; w[i].dstBinding = 9;
+        w[i].descriptorCount = 1; w[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w[i].pBufferInfo = &buf;
+    }
+    vkUpdateDescriptorSets(device_->get_device(), static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
+}
+
+void VulkanFroxelFogPass::prime(VkCommandBuffer cmd) {
+    if (volumes_initialized_ && dummy_ready_) return;
+    std::vector<VkImageMemoryBarrier> bs;
+    auto to_general = [&](VkImage img) {
+        VkImageMemoryBarrier b{};
+        b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = img; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        bs.push_back(b);
+    };
+    if (!volumes_initialized_) {
+        to_general(scatter_image_[0]);
+        to_general(scatter_image_[1]);
+        to_general(integrated_image_);
+    }
+    if (!bs.empty())
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 0, nullptr, 0, nullptr, static_cast<uint32_t>(bs.size()), bs.data());
+    if (!volumes_initialized_) {
+        // An empty fog (no in-scatter, all light through) until the first run.
+        VkClearColorValue clear{};
+        clear.float32[3] = 1.0f;
+        VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cmd, integrated_image_, VK_IMAGE_LAYOUT_GENERAL, &clear, 1, &r);
+        VkMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 1, &mb, 0, nullptr, 0, nullptr);
+        volumes_initialized_ = true;
+    }
+    if (!dummy_ready_) {
+        // The white 1x1 (a clear cloud shadow, a white cookie).
+        VkImageMemoryBarrier b{};
+        b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = dummy_image_; b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &b);
+        VkClearColorValue white{};
+        white.float32[0] = white.float32[1] = white.float32[2] = white.float32[3] = 1.0f;
+        vkCmdClearColorImage(cmd, dummy_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &white, 1, &b.subresourceRange);
+        b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &b);
+        dummy_ready_ = true;
+    }
+}
+
 void VulkanFroxelFogPass::execute(VkCommandBuffer cmd,
                                   const glm::mat4& view,
                                   const glm::mat4& proj,
                                   const glm::vec3& camera_position) {
     if (!enabled_ || scatter_pipeline_ == VK_NULL_HANDLE) return;
+    prime(cmd);
+
+    const glm::mat4 view_proj = proj * view;
+    const uint32_t parity = frame_ & 1u;
+    // A history from far away, or from before the fog was last off, is no history.
+    if (glm::length(camera_position - prev_camera_) > 8.0f) history_valid_ = false;
+    const float history = (config_.temporal && history_valid_) ? 0.9f : 0.0f;
 
     FroxelUBO u{};
-    u.inv_view_proj = glm::inverse(proj * view);
-    u.shadow_matrix = shadow_matrix_;
-    u.cam_pos       = glm::vec4(camera_position, static_cast<float>(light_count_));
-    u.sun_dir       = glm::vec4(sun_direction_, config_.anisotropy);
-    u.sun_color     = glm::vec4(sun_color_, config_.sun_intensity);
-    u.fog           = glm::vec4(config_.density, config_.height_base,
-                                config_.height_falloff, config_.max_distance);
-    u.ambient       = glm::vec4(config_.ambient, config_.local_intensity);
+    u.inv_view_proj  = glm::inverse(view_proj);
+    u.prev_view_proj = prev_view_proj_;
+    u.shadow_matrix  = shadow_matrix_;
+    u.cam_pos        = glm::vec4(camera_position, static_cast<float>(light_count_));
+    u.prev_cam_pos   = glm::vec4(prev_camera_, history);
+    u.sun_dir        = glm::vec4(sun_direction_, config_.anisotropy);
+    u.sun_color      = glm::vec4(sun_color_, config_.sun_intensity);
+    u.fog            = glm::vec4(config_.density, config_.height_base,
+                                 config_.height_falloff, config_.max_distance);
+    u.ambient        = glm::vec4(config_.ambient, config_.local_intensity);
+    u.albedo         = glm::vec4(config_.albedo, config_.back_scatter);
+    static float time_s = 0.0f;
+    time_s += 1.0f / 60.0f;   // the wisps' drift: a steady clock is enough for fog
+    u.noise          = glm::vec4(config_.noise, config_.noise_scale, time_s,
+                                 config_.temporal ? halton2(frame_ % 16u) : 0.5f);
+    u.wind           = glm::vec4(config_.wind, 0.0015f);
+    u.cloud          = cloud_params_;
+    const uint32_t n = static_cast<uint32_t>(std::min<size_t>(volumes_.size(), kMaxVolumes));
+    u.counts         = glm::vec4(static_cast<float>(n), 0.0f, 0.0f, 0.0f);
+    for (uint32_t i = 0; i < n; ++i) {
+        const FroxelFogVolume& v = volumes_[i];
+        u.volumes[i * 6 + 0] = glm::vec4(v.center, v.sphere ? 1.0f : 0.0f);
+        u.volumes[i * 6 + 1] = glm::vec4(v.axes[0], v.half_size.x);
+        u.volumes[i * 6 + 2] = glm::vec4(v.axes[1], v.half_size.y);
+        u.volumes[i * 6 + 3] = glm::vec4(v.axes[2], v.half_size.z);
+        u.volumes[i * 6 + 4] = glm::vec4(v.color, v.density);
+        u.volumes[i * 6 + 5] = glm::vec4(v.glow, v.edge);
+    }
     cmd_update_uniform(cmd, ubo_, &u, sizeof(u));   // not a memcpy: a frame in flight may read it
 
-    auto volume_barrier = [&](VkImage img, VkImageLayout old_layout,
-                              VkAccessFlags src, VkAccessFlags dst,
-                              VkPipelineStageFlags src_stage, VkPipelineStageFlags dst_stage) {
+    auto barrier = [&](VkImage img, VkAccessFlags src, VkAccessFlags dst,
+                       VkPipelineStageFlags src_stage, VkPipelineStageFlags dst_stage) {
         VkImageMemoryBarrier b{};
         b.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        b.oldLayout           = old_layout;
+        b.oldLayout           = VK_IMAGE_LAYOUT_GENERAL;
         b.newLayout           = VK_IMAGE_LAYOUT_GENERAL;
         b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b.image               = img;
         b.srcAccessMask       = src;
         b.dstAccessMask       = dst;
-        b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        b.subresourceRange.levelCount = 1;
-        b.subresourceRange.layerCount = 1;
+        b.subresourceRange    = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &b);
     };
-
-    // First use: UNDEFINED -> GENERAL; afterwards make prior reads visible.
-    const VkImageLayout old_l =
-        volumes_initialized_ ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED;
-    volume_barrier(scatter_image_, old_l,
-                   VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-    volume_barrier(integrated_image_, old_l,
-                   VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-    volumes_initialized_ = true;
+    const VkPipelineStageFlags readers = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    // This frame's scatter volume (last read as the history, the frame before) and the
+    // history (written last frame).
+    barrier(scatter_image_[parity], VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+            readers, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    barrier(scatter_image_[1 - parity], VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    barrier(integrated_image_, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+            readers, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
     // Pass 1: per-froxel scattering.
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, scatter_pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, scatter_layout_,
-                            0, 1, &scatter_set_, 0, nullptr);
+                            0, 1, &scatter_set_[parity], 0, nullptr);
     vkCmdDispatch(cmd, (kFroxelX + 7) / 8, (kFroxelY + 7) / 8, kFroxelZ);
 
     // Scatter results -> integrate reads.
-    volume_barrier(scatter_image_, VK_IMAGE_LAYOUT_GENERAL,
-                   VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    barrier(scatter_image_[parity], VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
     // Pass 2: front-to-back integration.
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, integrate_pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, integrate_layout_,
-                            0, 1, &integrate_set_, 0, nullptr);
+                            0, 1, &integrate_set_[parity], 0, nullptr);
     vkCmdDispatch(cmd, (kFroxelX + 7) / 8, (kFroxelY + 7) / 8, 1);
 
-    // Integration results -> composite fragment reads.
-    volume_barrier(integrated_image_, VK_IMAGE_LAYOUT_GENERAL,
-                   VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    // Integration results -> composite (and the transparent pass) fragment reads.
+    barrier(integrated_image_, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 
     // Pass 3: composite onto HDR.
     VkRenderPassBeginInfo rb{};
@@ -500,6 +669,11 @@ void VulkanFroxelFogPass::execute(VkCommandBuffer cmd,
                             0, 1, &composite_set_, 0, nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
+
+    prev_view_proj_ = view_proj;
+    prev_camera_ = camera_position;
+    history_valid_ = true;
+    ++frame_;
 }
 
 void VulkanFroxelFogPass::resize(VkImageView hdr_color_view, uint32_t width, uint32_t height) {
@@ -522,6 +696,7 @@ void VulkanFroxelFogPass::resize(VkImageView hdr_color_view, uint32_t width, uin
     w.dstSet = composite_set_; w.dstBinding = 1; w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &depth;
     vkUpdateDescriptorSets(vk, 1, &w, 0, nullptr);
+    history_valid_ = false;
 }
 
 void VulkanFroxelFogPass::destroy() {
@@ -539,13 +714,18 @@ void VulkanFroxelFogPass::destroy() {
     if (composite_framebuffer_) vkDestroyFramebuffer(vk, composite_framebuffer_, nullptr);
     if (composite_render_pass_) vkDestroyRenderPass(vk, composite_render_pass_, nullptr);
     if (pool_) vkDestroyDescriptorPool(vk, pool_, nullptr);
-    if (scatter_view_)      vkDestroyImageView(vk, scatter_view_, nullptr);
-    if (scatter_image_)     vkDestroyImage(vk, scatter_image_, nullptr);
-    if (scatter_memory_)    vkFreeMemory(vk, scatter_memory_, nullptr);
+    for (int i = 0; i < 2; ++i) {
+        if (scatter_view_[i])   vkDestroyImageView(vk, scatter_view_[i], nullptr);
+        if (scatter_image_[i])  vkDestroyImage(vk, scatter_image_[i], nullptr);
+        if (scatter_memory_[i]) vkFreeMemory(vk, scatter_memory_[i], nullptr);
+        scatter_view_[i] = VK_NULL_HANDLE; scatter_image_[i] = VK_NULL_HANDLE; scatter_memory_[i] = VK_NULL_HANDLE;
+    }
     if (integrated_view_)   vkDestroyImageView(vk, integrated_view_, nullptr);
     if (integrated_image_)  vkDestroyImage(vk, integrated_image_, nullptr);
     if (integrated_memory_) vkFreeMemory(vk, integrated_memory_, nullptr);
-    if (ubo_mapped_)        vkUnmapMemory(vk, ubo_memory_);
+    if (dummy_view_)        vkDestroyImageView(vk, dummy_view_, nullptr);
+    if (dummy_image_)       vkDestroyImage(vk, dummy_image_, nullptr);
+    if (dummy_memory_)      vkFreeMemory(vk, dummy_memory_, nullptr);
     if (ubo_)               vkDestroyBuffer(vk, ubo_, nullptr);
     if (ubo_memory_)        vkFreeMemory(vk, ubo_memory_, nullptr);
     if (gbuffer_sampler_)   vkDestroySampler(vk, gbuffer_sampler_, nullptr);
@@ -553,9 +733,9 @@ void VulkanFroxelFogPass::destroy() {
     composite_framebuffer_ = VK_NULL_HANDLE;
     composite_render_pass_ = VK_NULL_HANDLE;
     pool_ = VK_NULL_HANDLE;
-    scatter_view_ = VK_NULL_HANDLE; scatter_image_ = VK_NULL_HANDLE; scatter_memory_ = VK_NULL_HANDLE;
     integrated_view_ = VK_NULL_HANDLE; integrated_image_ = VK_NULL_HANDLE; integrated_memory_ = VK_NULL_HANDLE;
-    ubo_mapped_ = nullptr; ubo_ = VK_NULL_HANDLE; ubo_memory_ = VK_NULL_HANDLE;
+    dummy_view_ = VK_NULL_HANDLE; dummy_image_ = VK_NULL_HANDLE; dummy_memory_ = VK_NULL_HANDLE;
+    ubo_ = VK_NULL_HANDLE; ubo_memory_ = VK_NULL_HANDLE;
     gbuffer_sampler_ = VK_NULL_HANDLE; volume_sampler_ = VK_NULL_HANDLE;
     device_ = nullptr;
 }

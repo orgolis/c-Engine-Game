@@ -271,4 +271,39 @@ inline float reflection_roughness(const Surface& s) {
     return s.model == kClearcoat && s.clearcoat > 0.0f ? std::min(s.roughness, s.clearcoat_roughness) : s.roughness;
 }
 
+// ---- light THROUGH the surface (0.9.3) ------------------------------------------------------
+inline float ior_of(float reflectance) {
+    const float f = 0.4f * std::clamp(reflectance, 0.0f, 1.0f);
+    return (1.0f + f) / std::max(1.0f - f, 1e-3f);
+}
+inline glm::vec3 dispersion_iors(float ior, float dispersion) {
+    const float half_spread = (ior - 1.0f) * 0.025f * dispersion;
+    return glm::vec3(ior - half_spread, ior, ior + half_spread);
+}
+inline float F_dielectric(float cos_i, float eta) {
+    cos_i = std::clamp(cos_i, 0.0f, 1.0f);
+    const float sin2_t = eta * eta * (1.0f - cos_i * cos_i);
+    if (sin2_t >= 1.0f) return 1.0f;
+    const float cos_t = std::sqrt(1.0f - sin2_t);
+    const float rs = (eta * cos_i - cos_t) / (eta * cos_i + cos_t);
+    const float rp = (cos_i - eta * cos_t) / (cos_i + eta * cos_t);
+    return 0.5f * (rs * rs + rp * rp);
+}
+inline glm::vec3 volume_transmittance(const glm::vec3& color, float distance, float path) {
+    if (distance <= 0.0f) return glm::vec3(1.0f);
+    const glm::vec3 c = glm::max(color, glm::vec3(1e-4f));
+    const float e = std::max(path, 0.0f) / distance;
+    return glm::vec3(std::pow(c.x, e), std::pow(c.y, e), std::pow(c.z, e));
+}
+inline glm::vec3 transmission_weight(const Surface& s, const glm::vec2& dfg) {
+    const glm::vec3 F0 = f0(s);
+    const glm::vec3 E = F0 * dfg.x + glm::vec3(f90(F0) * dfg.y);
+    return (glm::vec3(1.0f) - E) * s.albedo * (1.0f - s.metallic);
+}
+inline glm::vec3 transmission_ray(const glm::vec3& N, const glm::vec3& V, float ior, float thickness) {
+    const glm::vec3 r = glm::refract(-V, N, 1.0f / std::max(ior, 1.0f));
+    if (glm::dot(r, r) < 1e-8f) return glm::vec3(0.0f);
+    return glm::normalize(r) * thickness;
+}
+
 }  // namespace gws::renderer::pbr

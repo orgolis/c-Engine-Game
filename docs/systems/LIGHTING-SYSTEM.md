@@ -390,6 +390,82 @@ skybox->SetIntensity(1.2f);
 skybox->SetRotation(45.0f);
 ```
 
+## Light through things (0.9.3)
+
+### Caustics
+
+The sun through glass and water, and off mirrors, lands focused and coloured.
+`VulkanCausticsPass` (`vulkan_caustics_pass.cpp`, shaders `tools/caustic_*`)
+works in an orthographic light space fitted to the casters within 16 m of the
+camera:
+
+1. **Casters** -- transmissive materials (`CAUSTICS=auto`), anything with
+   `CAUSTICS=on` (a mirror, polished metal), and water -- are drawn from the sun
+   into a small G-buffer: depth, normal, what each lets through (its tint).
+   Transmissive volumes also draw their backs, so light bends twice.
+2. **Receivers** -- the opaque surfaces under them -- are drawn into a depth map
+   with no bias (the shadow map's bias showed as stripes beside shadows in water).
+3. **Photons** (`caustic_photons.comp`): a grid of rays from the sun, one per two
+   texels, each refracted or reflected by the caster it meets and followed to the
+   receiver it lands on. A ray that leaves the sun's view (a mirror throwing
+   light onto a wall in shade, water lighting the underside of a bridge) is
+   followed in the camera's depth instead and lands in a screen-space buffer.
+4. **Splats**: the photon grid is drawn as a mesh of triangles where the rays
+   landed; each triangle's brightness is its area at the caster over its area
+   where it landed -- light converging is bright, spreading is dim.
+
+The lighting (`caustics.glsl`, bindings 19-24) replaces the sun's shadow test
+behind a caster with the caustic: a point behind glass gets what the glass let
+through, where it went (`caustic_sun`). Only the first opaque surface under a
+caster receives it; deeper points keep the shadow map's answer. The screen
+buffer adds what mirrors and water threw where the sun cannot see.
+
+Transmissive casters in the caustics' range are left out of the sun's shadow
+map: their caustic is their shadow.
+
+Setting: Post-Processing > Caustics (Off, Low 512, Medium 1024, High 2048
+texels; the presets pick Off / Low / Medium). About 1 ms of GPU at Medium in the
+test game. `GWS_CAUSTICS_DEBUG=1|2` shows the screen caustics / the sun's
+caustics.
+
+### Light shafts and volumetric fog
+
+Both read the same caustics (`caustic_sun_volume`): between a caster and what it
+lights, the light in the air goes from the caster's tint (near it) to the
+caustic it makes where it lands -- a shaft under stained glass is its colour,
+shafts down through water are the caustic's lines drawn out.
+
+The **light shafts** (`volumetric_light.comp`) march the sun's shadow from the
+eye. The **volumetric fog** (`VulkanFroxelFogPass`, rebuilt in 0.9.3) is a
+160x90x64 froxel grid:
+
+- **Scatter** (`froxel_scatter.comp`): per froxel, the medium -- the height fog,
+  drifting wisps (noise moved by the wind), the scene's fog volumes -- lit by the
+  sun (filtered shadow, the clouds' shadow, glass and water), every point and
+  spot light from the lighting's own light buffer (cones and cookies), and the
+  sky. Two Henyey-Greenstein lobes (forward, plus a share scattered back).
+- **Temporal**: each frame samples a different depth inside each froxel (a
+  Halton sequence) and blends with last frame's volume reprojected; smooth, no
+  slices. A camera jump (over 8 m) or a resize starts over.
+- **Integrate** front to back, **composite** onto the lit image; transparent
+  surfaces fog themselves from the same volume.
+
+Before 0.9.3 the fog's phase function took the scattering angle with the wrong
+sign: fog was darkest looking toward the sun. It is now brightest there, like
+the light shafts and clouds.
+
+Post-Processing > Volumetric Fog: density, height, range, sun and local light
+scatter, anisotropy, ambient, and (0.9.3) colour, back scatter, wisps and their
+size and wind, temporal. About 0.2 ms of GPU at 1080p.
+
+### Fog volumes
+
+`FogVolumeComponent` (Add Entity > Fog Volume, or Add Component > Fog Volume): a
+box or sphere of its own fog, placed, turned and scaled by its entity -- mist in a
+hollow, smoke in a hall, a glowing cloud. Shape, size, colour, density (per
+metre), glow (its own light) and a soft edge. The 16 nearest the camera within
+the fog's range render. They need the volumetric fog on.
+
 ## Performance Tips
 
 1. **Light Culling**: Use spatial partitioning to limit lights per object

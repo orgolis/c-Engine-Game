@@ -63,6 +63,14 @@ surface -- as does anyone wading or swimming through it (the player, NPC
 agents), and a jump into it. Swimming and splashes see a lake's shape: no
 water in a dry hollow inside its rectangle.
 
+**Caustics** (0.9.3): in sunlight the waves focus the light onto the bed in
+moving lines, absorbed on the way down by the water's colour, and reflect it up
+onto what is above and beside it -- a bridge's underside, a wall at the bank.
+The shafts down through it carry the same lines. The caustics pass draws the
+same waves the surface shows (`water_surface.glsl`, shared by `water.frag` and
+`water_caustic.frag`), so the lines move with the ripples. See the lighting
+document's *Light through things*; Post-Processing > Caustics sets the quality.
+
 ## `gws world`
 
 The same build without the editor, written as a scene:

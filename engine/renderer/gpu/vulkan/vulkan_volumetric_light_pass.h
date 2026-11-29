@@ -75,6 +75,13 @@ public:
     /// Bind the cloud shadow map so shafts are occluded by clouds (god rays
     /// through gaps). Call once after the cloud pass is created.
     void set_cloud_shadow(VkImageView view, VkSampler sampler);
+    /// The sun through glass and water (0.9.3; VulkanCausticsPass, caustics.glsl): the
+    /// shafts under stained glass take its colour, those down through water the caustic's
+    /// lines. Bindings 6-11: the map, the casters' depth, the block, the receivers' depth,
+    /// the screen buffer, the casters' tint. Call before the first execute.
+    void set_caustics(VkImageView caustic_map, VkImageView caster_depth, VkImageView receiver_depth,
+                      VkImageView screen, VkImageView caster_tint, VkSampler sampler,
+                      VkBuffer ubo, VkDeviceSize ubo_range);
 
     /// Follow a resized scene (F1): `hdr_color_view` is the lighting pass's
     /// new output (the shafts are added into it) and the G-buffer depth was

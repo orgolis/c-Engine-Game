@@ -1,0 +1,247 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbr_brdf.glsl"
+// Caustics (0.9.3): the photons, once each.
+//
+// The caster targets (caustic_caster.frag, water_caustic.frag) are what the sun
+// sees of everything that bends or mirrors light. Each texel of the photon grid
+// sends one photon two ways:
+//
+//  refracted into the surface -- across a volume to its back face and out again,
+//  straight on through a pane, or on down through water to the bed -- and walked
+//  to the first receiver (the opaque scene in the box, from the sun, unbiased);
+//
+//  reflected off it -- a smooth surface throws it as a caustic, a rough one
+//  scatters it -- and walked the same way; where the sun's map has no receiver
+//  for it (under a bridge, a wall in shade) it walks the EYE's depth instead and
+//  lands on the screen.
+//
+// Where each landed, and what it carries, goes to four images; caustic_splat.vert
+// draws neighbouring photons as triangles from them (it would otherwise compute
+// every photon twice, once for each row of triangles it is in).
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform CausticUBO {
+    mat4 caster_vp;      // world -> the casters' light space (clip, depth 0..1)
+    mat4 caster_inv_vp;
+    mat4 shadow_vp;
+    vec4 sun_dir;        // xyz = the direction the light travels
+    vec4 params;         // x = on, y = caster map size, z = metres per unit of depth, w = debug view
+    vec4 params2;        // x = how far a photon may travel (m), y = covered bias, z = receiver tolerance,
+                         // w = the depth of the highest receiver in the box (nearest the sun)
+    mat4 cam_vp;         // the eye's view-projection (the screen)
+    mat4 cam_inv_vp;
+    vec4 cam_pos;        // xyz = the eye
+} cu;
+layout(set = 0, binding = 1) uniform sampler2D casterNormal;
+layout(set = 0, binding = 2) uniform sampler2D casterTint;
+layout(set = 0, binding = 3) uniform sampler2D casterAbsorb;
+layout(set = 0, binding = 4) uniform sampler2D casterDepth;
+layout(set = 0, binding = 5) uniform sampler2D backNormal;
+layout(set = 0, binding = 6) uniform sampler2D backDepth;
+layout(set = 0, binding = 7) uniform sampler2D receiverDepth;   // the opaque scene in the box, unbiased
+layout(set = 0, binding = 8) uniform sampler2D sceneDepth;      // the eye's depth
+// Out: per photon, where it landed (world; w: 0 nowhere, 1 the sun's map, 2 the screen)
+// and what it carries (1 = a texel of full sun).
+layout(set = 0, binding = 9,  rgba32f) uniform writeonly image2D refrHit;
+layout(set = 0, binding = 10, rgba16f) uniform writeonly image2D refrFlux;
+layout(set = 0, binding = 11, rgba32f) uniform writeonly image2D reflHit;
+layout(set = 0, binding = 12, rgba16f) uniform writeonly image2D reflFlux;
+
+layout(push_constant) uniform PC {
+    int   grid;      // photons per side
+    ivec2 origin;    // the casters' rectangle in the grid: only its photons are sent
+} pc;
+
+vec3 caster_space(vec3 p) {
+    vec4 c = cu.caster_vp * vec4(p, 1.0);
+    return vec3(c.xy / c.w * 0.5 + 0.5, c.z / c.w);
+}
+
+// Along a ray, the first point a receiver is at: the first sample behind the
+// receivers' depth, refined. False if it leaves the box, travels too far, rises
+// above every receiver while heading for the sun (it can land on nothing), or ends
+// up well BEHIND that depth (a surface the sun cannot see -- not this map's).
+bool find_receiver(vec3 o, vec3 d, out vec3 hit) {
+    hit = o;
+    // Steps of about a texel and a half of the map sideways, so every column the photon
+    // crosses is tested (bigger steps jump a thin wall); long along the light, where a
+    // column does not change. A little looser far out, where a reflection travels.
+    vec4 dd = cu.caster_vp * vec4(d, 0.0);
+    float uv_per_m = length(dd.xy) * 0.5;
+    bool toward_sun = dd.z < 0.0;
+    float base = 1.5 / float(textureSize(receiverDepth, 0).x) / max(uv_per_m, 1e-5);
+    float t = 0.03, prev = 0.0, step = 0.02;
+    // A photon leaving a mirror starts ON a receiver (the mirror is one): it only counts
+    // as landing once it has been in front of what the sun sees.
+    bool seen_front = false;
+    for (int i = 0; i < 128; ++i) {
+        step = clamp(base * (1.0 + 0.1 * t), 0.02, 0.5);
+        vec3 sp = caster_space(o + d * t);
+        if (any(lessThan(sp, vec3(0.0))) || any(greaterThan(sp, vec3(1.0)))) return false;
+        if (toward_sun && sp.z < cu.params2.w) return false;   // above all of them, still rising
+        if (sp.z <= textureLod(receiverDepth, sp.xy, 0.0).r) {
+            seen_front = true;
+        } else if (seen_front) {
+            float a = prev, b = t;
+            for (int k = 0; k < 6; ++k) {
+                float m = 0.5 * (a + b);
+                vec3 mp = caster_space(o + d * m);
+                if (mp.z > textureLod(receiverDepth, mp.xy, 0.0).r) b = m; else a = m;
+            }
+            hit = o + d * b;
+            vec3 hp = caster_space(hit);
+            float behind = (hp.z - textureLod(receiverDepth, hp.xy, 0.0).r) * cu.params.z;
+            return behind < max(step * 1.5, 0.12);
+        }
+        prev = t;
+        t += step;
+        if (t > cu.params2.x) return false;
+    }
+    return false;
+}
+
+// Along a ray, the first point behind what the EYE sees (the scene's depth), within
+// a plausible thickness: a receiver on the screen. False off the screen or too far.
+bool find_screen_receiver(vec3 o, vec3 d, float range, out vec3 hit) {
+    hit = o;
+    float t = 0.05, prev = 0.0;
+    // The eye often sees the caster's own back (a mirror facing away): the photon starts
+    // hidden behind it. Only once it has been in front of what the eye sees can it land.
+    bool seen_front = false;
+    for (int i = 0; i < 48; ++i) {
+        vec3 q = o + d * t;
+        vec4 c = cu.cam_vp * vec4(q, 1.0);
+        if (c.w <= 1e-4) return false;
+        vec2 uv = c.xy / c.w * 0.5 + 0.5;
+        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return false;
+        float sd = textureLod(sceneDepth, uv, 0.0).r;
+        if (sd >= 1.0 - 1e-5) {
+            seen_front = true;                                   // the sky: nothing in front
+        } else {
+            vec4 s = cu.cam_inv_vp * vec4(uv * 2.0 - 1.0, sd, 1.0);
+            float scene_d = length(s.xyz / s.w - cu.cam_pos.xyz);
+            float q_d = length(q - cu.cam_pos.xyz);
+            if (q_d <= scene_d) seen_front = true;
+            else if (seen_front) {
+                if (q_d - scene_d > 0.25 + 0.02 * scene_d) return false;   // behind something, not on it
+                float a = prev, b = t;
+                for (int k = 0; k < 5; ++k) {
+                    float m = 0.5 * (a + b);
+                    vec3 mq = o + d * m;
+                    vec4 mc = cu.cam_vp * vec4(mq, 1.0);
+                    vec2 muv = mc.xy / mc.w * 0.5 + 0.5;
+                    vec4 ms = cu.cam_inv_vp * vec4(muv * 2.0 - 1.0, textureLod(sceneDepth, muv, 0.0).r, 1.0);
+                    if (length(mq - cu.cam_pos.xyz) > length(ms.xyz / ms.w - cu.cam_pos.xyz)) b = m; else a = m;
+                }
+                hit = o + d * b;
+                return true;
+            }
+        }
+        prev = t;
+        t += clamp(0.04 + 0.08 * t, 0.04, 0.8);
+        if (t > range) return false;
+    }
+    return false;
+}
+
+void main() {
+    ivec2 cell = ivec2(gl_GlobalInvocationID.xy) + pc.origin;
+    if (cell.x >= pc.grid || cell.y >= pc.grid) return;
+    vec2 uv = (vec2(cell) + 0.5) / float(pc.grid);
+    imageStore(refrHit, cell, vec4(0.0));
+    imageStore(reflHit, cell, vec4(0.0));
+
+    float d = textureLod(casterDepth, uv, 0.0).r;
+    if (d >= 1.0) return;                                    // no caster here
+    // The sun must reach the caster: water in a bridge's shadow throws nothing.
+    if (textureLod(receiverDepth, uv, 0.0).r < d - 2.5 * cu.params2.y) return;
+    vec4 n4   = textureLod(casterNormal, uv, 0.0);
+    vec4 tint = textureLod(casterTint, uv, 0.0);
+    vec4 ab   = textureLod(casterAbsorb, uv, 0.0);
+    vec4 h = cu.caster_inv_vp * vec4(uv * 2.0 - 1.0, d, 1.0);
+    vec3 P = h.xyz / h.w;
+    vec3 I = normalize(cu.sun_dir.xyz);
+    vec3 N = normalize(n4.xyz);
+    float cos_i = clamp(dot(N, -I), 0.0, 1.0);
+
+    // ---- what passes through ----
+    if (n4.w >= 1.0) {
+        float ior = n4.w;
+        vec3 flux = tint.rgb * (1.0 - pbr_F_dielectric(cos_i, 1.0 / ior));
+        vec3 dir  = refract(I, N, 1.0 / ior);
+        vec3 start = P;
+        bool water = false, ok = true;
+        if (ab.a > 1.5) {
+            water = true;                                    // on down through the water
+        } else if (ab.a > 0.5) {
+            // A volume: across to its back face. Newton steps on the back face's depth
+            // (the back-face map, the same light space), from the thickness at entry.
+            float back0 = textureLod(backDepth, uv, 0.0).r;
+            if (back0 < 1.0 && back0 > d) {
+                float k = max(dot(dir, I), 0.15);            // depth gained per metre along the ray
+                float t = (back0 - d) * cu.params.z;
+                vec2  buv = uv;
+                for (int it = 0; it < 4; ++it) {
+                    vec3 q = caster_space(P + dir * t);
+                    float bd = textureLod(backDepth, q.xy, 0.0).r;
+                    if (bd >= 1.0) break;                    // past the silhouette: keep the last
+                    buv = q.xy;
+                    t = max(t + (bd - q.z) * cu.params.z / k, 0.0);
+                }
+                vec3 P2 = P + dir * t;
+                vec3 N2 = textureLod(backNormal, buv, 0.0).xyz;
+                N2 = dot(N2, N2) > 0.5 ? normalize(N2) : -N;
+                vec3 out_dir = refract(dir, -N2, ior);
+                if (dot(out_dir, out_dir) < 1e-6) {
+                    ok = false;                              // total internal reflection: it stays inside
+                } else {
+                    flux *= (1.0 - pbr_F_dielectric(clamp(dot(N2, dir), 0.0, 1.0), ior)) * exp(-ab.rgb * t);
+                    start = P2;
+                    dir = out_dir;
+                }
+            } else {
+                flux *= 1.0 - pbr_F_dielectric(cos_i, 1.0 / ior);
+                dir = I;
+            }
+        } else {
+            flux *= 1.0 - pbr_F_dielectric(cos_i, 1.0 / ior);  // a pane's second face
+            dir = I;
+        }
+        vec3 hit;
+        if (ok && max(flux.r, max(flux.g, flux.b)) >= 1e-3 && find_receiver(start, normalize(dir), hit)) {
+            if (water) flux *= exp(-ab.rgb * length(hit - start));   // absorbed on the way to the bed
+            imageStore(refrHit, cell, vec4(hit, 1.0));
+            imageStore(refrFlux, cell, vec4(flux, 0.0));
+        }
+    }
+
+    // ---- what is reflected ----
+    // A smooth surface throws it as a caustic; a rough one scatters it (that is diffuse
+    // bounce light, not a caustic).
+    float smooth_ = 1.0 - smoothstep(0.08, 0.35, tint.a);
+    if (smooth_ > 0.0) {
+        vec3 flux = n4.w >= 1.0 ? vec3(pbr_F_dielectric(cos_i, 1.0 / n4.w))   // glass, water: by Fresnel
+                                : pbr_F_Schlick(tint.rgb, 1.0, cos_i);        // a mirror: its colour
+        flux *= smooth_;
+        vec3 dir = normalize(reflect(I, N));
+        vec3 start = P + N * 0.02;
+        vec3 hit;
+        // Water reflects a few percent: what it throws matters where the sun does not
+        // reach (the dancing light under a bridge, on a wall in shade) and near the
+        // water. It goes to the screen only, a few metres: a lake throws a million
+        // photons, and walking each up past the hills toward the sun cost milliseconds
+        // to add a few percent to surfaces the sun already lights.
+        bool water = ab.a > 1.5;
+        if (max(flux.r, max(flux.g, flux.b)) >= 1e-3) {
+            if (!water && find_receiver(start, dir, hit)) {
+                imageStore(reflHit, cell, vec4(hit, 1.0));
+                imageStore(reflFlux, cell, vec4(flux, 0.0));
+            } else if (find_screen_receiver(start, dir, water ? 6.0 : 20.0, hit)) {
+                imageStore(reflHit, cell, vec4(hit, 2.0));
+                imageStore(reflFlux, cell, vec4(flux, 0.0));
+            }
+        }
+    }
+}

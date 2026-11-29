@@ -1514,7 +1514,10 @@ inline void build_draw_items(
                     gws::renderer::gpu::DrawItem di = src;
                     di.model = model * src.model;
                     if (override_mat) di.material = override_mat;
-                    const bool blend = entity_force_blend || src.is_blend;
+                    // A transmissive material (0.9.3) refracts what is behind it, so it is
+                    // drawn with the transparent surfaces whatever its alpha mode.
+                    const bool blend = entity_force_blend || src.is_blend ||
+                                       (di.material && di.material->params().transmission.x > 0.0f);
                     auto& target = blend ? out_transparent : out_opaque;
                     di.is_blend = blend;
                     target.push_back(di);
@@ -1524,11 +1527,8 @@ inline void build_draw_items(
             // Fall through if load failed.
         }
 
-        // Primitive path uses the entity-level AlphaMode (no per-submesh).
-        auto& target = (am == schizo::scene::AlphaMode::Blend)
-                           ? out_transparent
-                           : out_opaque;
-
+        // Primitive path uses the entity-level AlphaMode (no per-submesh) -- or a
+        // transmissive material (0.9.3), which is drawn with the transparent surfaces.
         // Primitive-driven mesh (hierarchy "+ Add Entity").
         if (!mr) continue;
 
@@ -1553,13 +1553,15 @@ inline void build_draw_items(
         if (!mat) continue;
         if (r.has_key) { last_key = r.material_key; last_mat = mat; }
 
+        const bool blend = (am == schizo::scene::AlphaMode::Blend) ||
+                           mat->params().transmission.x > 0.0f;
         gws::renderer::gpu::DrawItem di;
         di.mesh          = mesh;
         di.material      = mat;
         di.model         = model;
         di.submesh_index = 0;
-        di.is_blend      = (am == schizo::scene::AlphaMode::Blend);
-        target.push_back(di);
+        di.is_blend      = blend;
+        (blend ? out_transparent : out_opaque).push_back(di);
     }
 }
 

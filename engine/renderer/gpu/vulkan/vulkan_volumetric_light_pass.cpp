@@ -177,7 +177,7 @@ bool VulkanVolumetricLightPass::create_uniform_buffer() {
 bool VulkanVolumetricLightPass::create_compute_pipeline() {
     VkDevice vk = device_->get_device();
 
-    std::array<VkDescriptorSetLayoutBinding, 6> b{};
+    std::array<VkDescriptorSetLayoutBinding, 12> b{};
     b[0].binding = 0; // UBO
     b[0].descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     b[0].descriptorCount = 1;
@@ -196,6 +196,13 @@ bool VulkanVolumetricLightPass::create_compute_pipeline() {
     b[5].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     b[5].descriptorCount = 1;
     b[5].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+    // 6-11 (0.9.3): the caustics (caustics.glsl) -- block at 8.
+    for (uint32_t i = 6; i < 12; ++i) {
+        b[i].binding         = i;
+        b[i].descriptorType  = i == 8 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        b[i].descriptorCount = 1;
+        b[i].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
 
     VkDescriptorSetLayoutCreateInfo li{};
     li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -227,8 +234,8 @@ bool VulkanVolumetricLightPass::create_compute_pipeline() {
     if (r != VK_SUCCESS) return false;
 
     std::array<VkDescriptorPoolSize, 3> ps{};
-    ps[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;         ps[0].descriptorCount = 1;
-    ps[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; ps[1].descriptorCount = 4;
+    ps[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;         ps[0].descriptorCount = 2;
+    ps[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; ps[1].descriptorCount = 9;
     ps[2].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;          ps[2].descriptorCount = 1;
     VkDescriptorPoolCreateInfo pi{};
     pi.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -531,6 +538,32 @@ void VulkanVolumetricLightPass::set_cloud_shadow(VkImageView view, VkSampler sam
     w.dstSet = compute_set_; w.dstBinding = 5; w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &ii;
     vkUpdateDescriptorSets(device_->get_device(), 1, &w, 0, nullptr);
+}
+
+void VulkanVolumetricLightPass::set_caustics(VkImageView caustic_map, VkImageView caster_depth,
+                                             VkImageView receiver_depth, VkImageView screen,
+                                             VkImageView caster_tint, VkSampler sampler,
+                                             VkBuffer ubo, VkDeviceSize ubo_range) {
+    if (compute_set_ == VK_NULL_HANDLE || !caustic_map || !caster_depth || !receiver_depth || !screen ||
+        !caster_tint || !sampler || !ubo) return;
+    const VkImageLayout ro = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    const VkImageLayout dro = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    std::array<VkDescriptorImageInfo, 5> img{};
+    img[0] = {sampler, caustic_map, ro};
+    img[1] = {sampler, caster_depth, dro};
+    img[2] = {sampler, receiver_depth, dro};
+    img[3] = {sampler, screen, ro};
+    img[4] = {sampler, caster_tint, ro};
+    VkDescriptorBufferInfo buf{ubo, 0, ubo_range};
+    const uint32_t binding_of[5] = {6, 7, 9, 10, 11};
+    std::array<VkWriteDescriptorSet, 6> w{};
+    for (uint32_t i = 0; i < 5; ++i) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[i].dstSet = compute_set_; w[i].dstBinding = binding_of[i];
+        w[i].descriptorCount = 1; w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[i].pImageInfo = &img[i];
+    }
+    w[5].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[5].dstSet = compute_set_; w[5].dstBinding = 8;
+    w[5].descriptorCount = 1; w[5].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w[5].pBufferInfo = &buf;
+    vkUpdateDescriptorSets(device_->get_device(), static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
 }
 
 void VulkanVolumetricLightPass::execute(VkCommandBuffer cmd,

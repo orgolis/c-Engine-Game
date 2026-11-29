@@ -80,6 +80,13 @@ enum class MaterialAlphaMode : uint8_t {
     Blend  = 2,
 };
 
+/// Whether a surface throws caustics in sunlight (0.9.3). Written to .mat as a word.
+enum class MaterialCaustics : uint8_t {
+    Auto = 0,   ///< transmissive surfaces do (glass, liquids, gems)
+    On   = 1,   ///< also a mirror or polished metal: it throws what it reflects
+    Off  = 2,
+};
+
 /// Extension used for material assets on disk, including the dot.
 inline constexpr const char* kMaterialExtension = ".mat";
 
@@ -143,6 +150,28 @@ struct MaterialDesc {
     /// A sheen (cloth, velvet, fuzz): its colour (black: none) and roughness.
     glm::vec3 sheen_color{0.0f};
     float     sheen_roughness = 0.5f;
+
+    // ---- Light THROUGH the surface (0.9.3) ----
+    /// How much light passes through a dielectric instead of being scattered by it
+    /// (0 none .. 1 clear glass; KHR_materials_transmission). A transmissive material
+    /// is drawn with the transparent surfaces: it refracts what is behind it -- its IOR
+    /// is the one REFLECTANCE / IOR give -- tinted by its base colour, and in sunlight it
+    /// throws caustics.
+    float     transmission = 0.0f;
+    /// Its thickness in the object's own units (KHR_materials_volume): how far light
+    /// travels inside, so how far what is behind it bends and how much is absorbed.
+    /// 0: thin-walled (a window pane, a bubble) -- light passes straight through.
+    float     thickness = 0.0f;
+    /// The colour white light turns after ATTENUATION_DISTANCE metres inside
+    /// (Beer-Lambert): the colour of thick glass, a liquid, a gem. Distance 0: none.
+    glm::vec3 attenuation_color{1.0f};
+    float     attenuation_distance = 0.0f;
+    /// How much the IOR differs per colour (KHR_materials_dispersion; 20 / Abbe
+    /// number): a crystal splits white light into a rainbow. 0: none.
+    float     dispersion = 0.0f;
+    /// Whether the surface throws caustics in sunlight: Auto (a transmissive one
+    /// does), On (also a mirror or polished metal -- reflected caustics), Off.
+    MaterialCaustics caustics = MaterialCaustics::Auto;
 
     // ---- Rendering flags ----
     MaterialAlphaMode alpha_mode   = MaterialAlphaMode::Opaque;
@@ -243,6 +272,10 @@ struct MaterialDesc {
         // The surface model's layer: as observable as the base colour.
         mix_f2(reflectance, clearcoat);     mix_f2(clearcoat_roughness, sheen_roughness);
         mix_f2(sheen_color.r, sheen_color.g); mix64(fbits(sheen_color.b));
+        // Light through the surface (0.9.3).
+        mix_f2(transmission, thickness);    mix_f2(attenuation_color.r, attenuation_color.g);
+        mix_f2(attenuation_color.b, attenuation_distance);
+        mix64(fbits(dispersion) | (uint64_t(static_cast<uint8_t>(caustics)) << 32));
         mix_s(detail_albedo_map); mix_s(detail_normal_map); mix_s(height_map);
         mix_s(albedo_map); mix_s(normal_map); mix_s(metallic_roughness_map);
         mix_s(occlusion_map); mix_s(emissive_map);
@@ -347,6 +380,14 @@ inline std::string material_to_text(const MaterialDesc& m) {
     o << "CLEARCOAT_ROUGHNESS=" << m.clearcoat_roughness << "\n";
     o << "SHEEN_COLOR=" << m.sheen_color.r << "," << m.sheen_color.g << "," << m.sheen_color.b << "\n";
     o << "SHEEN_ROUGHNESS=" << m.sheen_roughness << "\n";
+    o << "TRANSMISSION=" << m.transmission << "\n";
+    o << "THICKNESS=" << m.thickness << "\n";
+    o << "ATTENUATION_COLOR=" << m.attenuation_color.r << "," << m.attenuation_color.g << ","
+                              << m.attenuation_color.b << "\n";
+    o << "ATTENUATION_DISTANCE=" << m.attenuation_distance << "\n";
+    o << "DISPERSION=" << m.dispersion << "\n";
+    o << "CAUSTICS=" << (m.caustics == MaterialCaustics::On ? "on"
+                       : m.caustics == MaterialCaustics::Off ? "off" : "auto") << "\n";
     o << "ALPHA_MODE=" << static_cast<int>(m.alpha_mode) << "\n";
     o << "ALPHA_CUTOFF=" << m.alpha_cutoff << "\n";
     o << "DOUBLE_SIDED=" << (m.double_sided ? 1 : 0) << "\n";
@@ -407,6 +448,19 @@ inline MaterialDesc material_from_text(const std::string& text) {
         else if (key == "CLEARCOAT_ROUGHNESS") m.clearcoat_roughness = detail::parse_float(val, m.clearcoat_roughness);
         else if (key == "SHEEN_COLOR")        detail::parse_vec(val, &m.sheen_color.r, 3);
         else if (key == "SHEEN_ROUGHNESS")    m.sheen_roughness = detail::parse_float(val, m.sheen_roughness);
+        else if (key == "TRANSMISSION")       m.transmission = detail::parse_float(val, m.transmission);
+        else if (key == "THICKNESS")          m.thickness = detail::parse_float(val, m.thickness);
+        else if (key == "ATTENUATION_COLOR")  detail::parse_vec(val, &m.attenuation_color.r, 3);
+        else if (key == "ATTENUATION_DISTANCE") m.attenuation_distance = detail::parse_float(val, m.attenuation_distance);
+        else if (key == "DISPERSION")         m.dispersion = detail::parse_float(val, m.dispersion);
+        else if (key == "CAUSTICS") {
+            // A word (auto / on / off), or 1 / 0 as a hand-written file may say it.
+            std::string w = val;
+            for (char& ch : w) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            m.caustics = (w == "on" || w == "1" || w == "true")   ? MaterialCaustics::On
+                       : (w == "off" || w == "0" || w == "false") ? MaterialCaustics::Off
+                                                                   : MaterialCaustics::Auto;
+        }
         else if (key == "ALPHA_MODE")         m.alpha_mode = static_cast<MaterialAlphaMode>(
                                                   std::clamp(detail::parse_int(val, 0), 0, 2));
         else if (key == "ALPHA_CUTOFF")       m.alpha_cutoff = detail::parse_float(val, m.alpha_cutoff);
@@ -433,6 +487,11 @@ inline MaterialDesc material_from_text(const std::string& text) {
     m.clearcoat_roughness = std::clamp(m.clearcoat_roughness, 0.0f, 1.0f);
     m.sheen_color       = glm::clamp(m.sheen_color, glm::vec3(0.0f), glm::vec3(1.0f));
     m.sheen_roughness   = std::clamp(m.sheen_roughness, 0.0f, 1.0f);
+    m.transmission      = std::clamp(m.transmission, 0.0f, 1.0f);
+    m.thickness         = std::clamp(m.thickness, 0.0f, 1000.0f);
+    m.attenuation_color = glm::clamp(m.attenuation_color, glm::vec3(0.0f), glm::vec3(1.0f));
+    m.attenuation_distance = std::clamp(m.attenuation_distance, 0.0f, 1.0e6f);
+    m.dispersion        = std::clamp(m.dispersion, 0.0f, 20.0f);
     return m;
 }
 

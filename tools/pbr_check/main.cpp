@@ -273,6 +273,65 @@ int main() {
         check("G-buffer surface target: standard, clearcoat and sheen pack and unpack (reflectance in 6 bits)", ok);
     }
 
+    // ---- light through the surface (0.9.3) ----
+    {
+        // The IOR a reflectance stands for: glass's 1.5 is 0.5, water's 1.33 about 0.35.
+        const float glass = pbr::ior_of(0.5f), water = pbr::ior_of(0.35f);
+        check("transmission: reflectance 0.5 is IOR " + std::to_string(glass).substr(0, 5) + ", 0.35 is " +
+                  std::to_string(water).substr(0, 5) + " (water ~1.33); F0 from that IOR is the reflectance's",
+              std::abs(glass - 1.5f) < 1e-3f && std::abs(water - 1.33f) < 0.02f &&
+                  std::abs(((glass - 1.0f) / (glass + 1.0f)) * ((glass - 1.0f) / (glass + 1.0f)) - 0.04f) < 1e-4f);
+        // The exact Fresnel at normal incidence is F0; it rises toward 1 at grazing; past the critical angle
+        // inside glass (sin > 1/1.5) nothing gets out.
+        const float n0 = pbr::F_dielectric(1.0f, 1.0f / 1.5f), g = pbr::F_dielectric(0.02f, 1.0f / 1.5f);
+        const float tir = pbr::F_dielectric(std::cos(0.8f), 1.5f), below = pbr::F_dielectric(std::cos(0.6f), 1.5f);
+        check("transmission: the exact Fresnel is F0 face on (" + std::to_string(n0).substr(0, 5) + "), ~1 grazing, and total "
+                  "internal reflection past the critical angle (inside at 0.8 rad: " + std::to_string(tir).substr(0, 4) +
+                  "; 0.6 rad: " + std::to_string(below).substr(0, 4) + ")",
+              std::abs(n0 - 0.04f) < 1e-3f && g > 0.85f && tir == 1.0f && below < 0.2f);
+        // Snell's law: the ray into glass bends toward the normal, sin(in) = 1.5 sin(out).
+        const glm::vec3 N(0, 0, 1), V = glm::normalize(glm::vec3(0.6f, 0.0f, 0.8f));
+        const glm::vec3 t = glm::normalize(pbr::transmission_ray(N, V, 1.5f, 2.0f));
+        const float sin_in = std::sqrt(1.0f - V.z * V.z), sin_out = std::sqrt(1.0f - t.z * t.z);
+        check("transmission: the refracted ray obeys Snell's law (sin in / sin out = " +
+                  std::to_string(sin_in / sin_out).substr(0, 5) + ") and goes into the surface; thin-walled is length 0",
+              std::abs(sin_in / sin_out - 1.5f) < 1e-3f && t.z < 0.0f && t.x < 0.0f &&
+                  glm::length(pbr::transmission_ray(N, V, 1.5f, 0.0f)) < 1e-6f &&
+                  std::abs(glm::length(pbr::transmission_ray(N, V, 1.5f, 2.0f)) - 2.0f) < 1e-4f);
+        // Beer-Lambert: white becomes the colour at the distance, its square at twice it, nothing without one.
+        const glm::vec3 c(0.2f, 0.8f, 0.5f);
+        const glm::vec3 at = pbr::volume_transmittance(c, 0.5f, 0.5f), twice = pbr::volume_transmittance(c, 0.5f, 1.0f);
+        check("transmission: absorption turns white light the attenuation colour at its distance, squared at twice it, "
+              "and none without a distance",
+              glm::length(at - c) < 1e-4f && glm::length(twice - c * c) < 1e-4f &&
+                  glm::length(pbr::volume_transmittance(c, 0.0f, 5.0f) - glm::vec3(1.0f)) < 1e-6f);
+        // Dispersion: red bends least, blue most, around the IOR; none without it.
+        const glm::vec3 d = pbr::dispersion_iors(1.5f, 1.0f), z = pbr::dispersion_iors(1.5f, 0.0f);
+        check("transmission: dispersion splits the IOR per colour (red least, blue most) around it; none at 0",
+              d.r < d.g && d.g < d.b && std::abs(d.g - 1.5f) < 1e-6f && z.r == z.b);
+        // Energy: clear white glass in a uniform white world -- what its interface reflects plus what it lets
+        // through is the light that arrives, face on or grazing, smooth or rough; tinted glass less; metal none.
+        bool ok = true;
+        float worst = 0.0f;
+        for (float r : {0.05f, 0.4f})
+            for (float nv : {0.2f, 0.6f, 1.0f}) {
+                pbr::Surface s; s.albedo = glm::vec3(1.0f); s.roughness = r; s.reflectance = 0.5f;
+                const glm::vec2 dfg = pbr::integrate_specular(nv, r);
+                const glm::vec3 F0 = pbr::f0(s);
+                const glm::vec3 reflected = F0 * dfg.x + glm::vec3(pbr::f90(F0) * dfg.y);
+                const float e = (reflected + pbr::transmission_weight(s, dfg)).g;
+                worst = std::max(worst, std::abs(e - 1.0f));
+                ok = ok && e <= 1.001f && e > 0.98f;
+            }
+        pbr::Surface tinted; tinted.albedo = glm::vec3(0.9f, 0.2f, 0.1f); tinted.roughness = 0.1f;
+        pbr::Surface metal = tinted; metal.metallic = 1.0f;
+        const glm::vec2 dfg = pbr::integrate_specular(0.8f, 0.1f);
+        check("transmission: clear glass reflects + lets through all the light that arrives (off by at most " +
+                  std::to_string(worst).substr(0, 6) + "); tinted glass lets its colour through; a metal nothing",
+              ok && pbr::transmission_weight(tinted, dfg).r > 4.0f * pbr::transmission_weight(tinted, dfg).b &&
+                  glm::length(pbr::transmission_weight(metal, dfg)) < 1e-6f);
+    }
+
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

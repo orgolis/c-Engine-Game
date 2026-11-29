@@ -45,6 +45,7 @@ int main() {
         check("volumetric off", !s.volumetric);
         check("froxel off",     !s.froxel);
         check("DDGI off",       !s.ddgi);
+        check("caustics off",   s.caustics == 0);
         // The measured headline: on an RTX 3060 with 18 draws the lighting pass
         // costs 10-12 ms because its ray-query variant casts per-pixel shadow
         // rays. A Low that leaves that on is not a Low.
@@ -74,6 +75,8 @@ int main() {
               lo.render_scale < mid.render_scale && mid.render_scale < hi.render_scale);
         check("froxel stays opt-in even at High", !hi.froxel);
         check("DDGI stays off at High (needs hardware RT)", !hi.ddgi);
+        check("caustics rise with quality (off, low, medium)",
+              lo.caustics == 0 && mid.caustics == 1 && hi.caustics == 2);
     }
 
     std::printf("\n[group] Custom does not destroy what it stands for\n");
@@ -100,6 +103,7 @@ int main() {
         a.ssr    = true;              // non-default for Medium
         a.preset = QualityPreset::Custom;
         a.render_scale = 0.625f;
+        a.caustics = 3;               // high: no preset's
 
         RenderSettings b;
         render_settings_from_text(render_settings_to_text(a), b);
@@ -109,7 +113,7 @@ int main() {
                                        b.clouds == a.clouds && b.volumetric == a.volumetric &&
                                        b.froxel == a.froxel && b.ddgi == a.ddgi &&
                                        b.ray_tracing == a.ray_tracing &&
-                                       b.shadow_rays == a.shadow_rays);
+                                       b.shadow_rays == a.shadow_rays && b.caustics == 3);
         check("text is stable", render_settings_to_text(b) == render_settings_to_text(a));
     }
 

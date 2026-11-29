@@ -2,8 +2,8 @@
 // pbr_brdf.glsl -- the engine's surface model (0.9.2), one copy for every pass.
 // ============================================================================
 //
-// Included by lighting_pass.frag, transparent_pass.frag and the reflection
-// passes (ssr.comp, ssr_rt.comp), so a surface is lit the same way whichever
+// Included by lighting_pass.frag, transparent_pass.frag, the reflection passes
+// (ssr.comp, ssr_rt.comp) and the caustics (0.9.3), so a surface is lit the same way whichever
 // pass draws it. Mirrored line for line in engine/renderer/include/pbr_brdf.h,
 // which tools/pbr_check integrates numerically (white furnace, energy,
 // reciprocity): change one, change the other.
@@ -281,6 +281,56 @@ vec3 pbr_reflection_swap(PbrSurface s, vec3 V, vec3 hit, vec3 spec_env, vec3 coa
 // mirror-like coat over a rough base still reflects sharply).
 float pbr_reflection_roughness(PbrSurface s) {
     return s.model == PBR_MODEL_CLEARCOAT && s.clearcoat > 0.0 ? min(s.roughness, s.clearcoat_roughness) : s.roughness;
+}
+
+// ---- light THROUGH the surface (0.9.3) ---------------------------------------------------------
+// A transmissive dielectric (glass, water, a gem) refracts what is behind it; in sunlight the
+// same interface throws caustics. The transparent pass and the caustics pass both use these.
+//
+// Its IOR is the one its reflectance gives: F0 = ((ior - 1) / (ior + 1))^2 = 0.16 r^2, so
+// ior = (1 + 0.4 r) / (1 - 0.4 r) -- reflectance 0.5 is glass's 1.5, 0.35 water's ~1.33.
+float pbr_ior(float reflectance) {
+    float f = 0.4 * clamp(reflectance, 0.0, 1.0);
+    return (1.0 + f) / max(1.0 - f, 1e-3);
+}
+// Dispersion (KHR_materials_dispersion): the IOR per colour channel, red bent least.
+vec3 pbr_dispersion_iors(float ior, float dispersion) {
+    float half_spread = (ior - 1.0) * 0.025 * dispersion;
+    return vec3(ior - half_spread, ior, ior + half_spread);
+}
+// The exact (unpolarised) Fresnel of a dielectric interface: `cos_i` the cosine on the side
+// the light arrives from, `eta` = n(from) / n(to). 1 past the critical angle (total internal
+// reflection: nothing gets through).
+float pbr_F_dielectric(float cos_i, float eta) {
+    cos_i = clamp(cos_i, 0.0, 1.0);
+    float sin2_t = eta * eta * (1.0 - cos_i * cos_i);
+    if (sin2_t >= 1.0) return 1.0;
+    float cos_t = sqrt(1.0 - sin2_t);
+    float rs = (eta * cos_i - cos_t) / (eta * cos_i + cos_t);
+    float rp = (cos_i - eta * cos_t) / (cos_i + eta * cos_t);
+    return 0.5 * (rs * rs + rp * rp);
+}
+// Beer-Lambert: white light that turns `color` after `distance` metres inside, after `path`.
+// Distance 0: no absorption.
+vec3 pbr_volume_transmittance(vec3 color, float distance, float path) {
+    if (distance <= 0.0) return vec3(1.0);
+    return pow(max(color, vec3(1e-4)), vec3(max(path, 0.0) / distance));
+}
+// What a transmissive surface lets through, as a weight on the light behind it (KHR
+// transmission): what its interface does not reflect (the split sum's E), tinted by its base
+// colour; metals let nothing through. The base layer is mix(diffuse, this * behind, t).
+vec3 pbr_transmission_weight(PbrSurface s, vec2 dfg) {
+    vec3 F0 = pbr_f0(s);
+    vec3 E  = F0 * dfg.x + vec3(pbr_f90(F0) * dfg.y);
+    return (vec3(1.0) - E) * s.albedo * (1.0 - s.metallic);
+}
+// Where an eye ray leaves a transmissive object (KHR_materials_volume): bent into the surface by
+// Snell's law, it travels `thickness` (world units) inside. A thin-walled surface (thickness 0)
+// bends it back on the way out: it leaves where it entered. V points to the eye.
+vec3 pbr_transmission_ray(vec3 N, vec3 V, float ior, float thickness) {
+    vec3 r = refract(-V, N, 1.0 / max(ior, 1.0));
+    if (dot(r, r) < 1e-8) return vec3(0.0);
+    return normalize(r) * thickness;
 }
 
 #endif // PBR_BRDF_GLSL

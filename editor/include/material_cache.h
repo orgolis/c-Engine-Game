@@ -178,6 +178,11 @@ public:
         // The surface model's layer (0.9.2): reflectance, clearcoat, sheen.
         params.pbr   = glm::vec4(desc.reflectance, desc.clearcoat, desc.clearcoat_roughness, desc.sheen_roughness);
         params.sheen = glm::vec4(desc.sheen_color, 0.0f);
+        // Light through the surface (0.9.3).
+        params.transmission = glm::vec4(desc.transmission, desc.thickness,
+                                        desc.attenuation_distance, desc.dispersion);
+        params.attenuation  = glm::vec4(desc.attenuation_color,
+                                        static_cast<float>(static_cast<int>(desc.caustics)));
 
         e.material = Material::create(
             device, layout, pool, params,

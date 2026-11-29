@@ -103,8 +103,14 @@ int main(int, char** argv) {
     // 0.9.2: the surface's response is pbr_brdf.glsl's pbr_direct (re-decided with the
     // surface model): the light's result is still ONE product with radiance, and the
     // response itself is zero at NoL = 0 -- it returns 0 there, and it is times NoL.
-    check(body.find("return pbr_direct(s, V, lightDir, dfg, sheenE) * radiance * shadow") != std::string::npos,
+    // 0.9.3: the light's visibility is a colour (the sun through glass and water: the
+    // caustic) -- re-decided: still one product, and the caustic multiplies the shadow
+    // (zero stays zero), so the skip stays exact.
+    check(body.find("return pbr_direct(s, V, lightDir, dfg, sheenE) * radiance * visible") != std::string::npos,
           "the light's result is ONE product with radiance and the surface's response (no term outside it)");
+    check(body.find("vec3 visible = vec3(shadow);") != std::string::npos &&
+              body.find("visible *= caustic_sun(worldPos);") != std::string::npos,
+          "the caustic multiplies the light's shadow (it never lights what the shadow hides)");
     int returns = 0;
     for (size_t p = body.find("return "); p != std::string::npos; p = body.find("return ", p + 1)) ++returns;
     check(returns == 2, "evaluateLight returns only the skip and that product (" + std::to_string(returns) + " returns)");

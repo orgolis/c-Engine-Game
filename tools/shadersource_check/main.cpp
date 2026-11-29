@@ -72,6 +72,11 @@
 #include "shadow_caster_spirv.h"
 #include "transparent_pass_spirv.h"
 #include "transparent_composite_spirv.h"
+#include "transmission_back_spirv.h"
+#include "caustics_spirv.h"
+#include "water_spirv.h"
+#include "volumetric_light_spirv.h"
+#include "froxel_fog_spirv.h"
 
 namespace fs = std::filesystem;
 using namespace gws::renderer::gpu;   // the generated SPIR-V arrays live here
@@ -236,9 +241,32 @@ int main(int argc, char** argv) {
         {"gbuffer_scene_instanced.vert", kGBufferSceneInstancedVertSpv, kGBufferSceneInstancedVertSpv_size},
         {"shadow_caster.vert",         kShadowCasterVertSpv,         kShadowCasterVertSpv_size},
         {"shadow_caster.frag",         kShadowCasterFragSpv,         kShadowCasterFragSpv_size},
-        {"transparent.vert",           kTransparentVertSpv,          kTransparentVertSpv_size},
+        // The transparent pass (0.9.3): its sources are tools/transparent_pass.*. The
+        // check used to read a frozen copy of the vertex stage (shaders/transparent.vert)
+        // and never compiled the fragment stage at all.
+        {"transparent_pass.vert",      kTransparentVertSpv,          kTransparentVertSpv_size},
+        {"transparent_pass.frag",      kTransparentFragSpv,          kTransparentFragSpv_size},
+        {"transmission_back.frag",     kTransmissionBackFragSpv,     kTransmissionBackFragSpv_size},
         {"transparent_composite.vert", kTransparentCompositeVertSpv, kTransparentCompositeVertSpv_size},
         {"transparent_composite.frag", kTransparentCompositeFragSpv, kTransparentCompositeFragSpv_size},
+        // Light through things (0.9.3, tools/regen_light_transport_spirv.sh): the caustics,
+        // the water that throws them, the light shafts and the fog that read them.
+        {"caustic_caster.frag",        kCausticCasterFragSpv,        kCausticCasterFragSpv_size},
+        {"caustic_back.frag",          kCausticBackFragSpv,          kCausticBackFragSpv_size},
+        {"caustic_splat.vert",         kCausticSplatVertSpv,         kCausticSplatVertSpv_size},
+        {"caustic_splat.frag",         kCausticSplatFragSpv,         kCausticSplatFragSpv_size},
+        {"caustic_photons.comp",       kCausticPhotonsCompSpv,       kCausticPhotonsCompSpv_size},
+        {"water.vert",                 kWaterVertSpv,                kWaterVertSpv_size},
+        {"water.frag",                 kWaterFragSpv,                kWaterFragSpv_size},
+        {"water_river.vert",           kWaterRiverVertSpv,           kWaterRiverVertSpv_size},
+        {"water_caustic.frag",         kWaterCausticFragSpv,         kWaterCausticFragSpv_size},
+        {"volumetric_light.comp",      kVolLightComputeSpv,          kVolLightComputeSpv_size},
+        {"volumetric_composite.vert",  kVolCompositeVertSpv,         kVolCompositeVertSpv_size},
+        {"volumetric_composite.frag",  kVolCompositeFragSpv,         kVolCompositeFragSpv_size},
+        {"froxel_scatter.comp",        kFroxelScatterSpv,            kFroxelScatterSpv_size},
+        {"froxel_integrate.comp",      kFroxelIntegrateSpv,          kFroxelIntegrateSpv_size},
+        {"froxel_composite.vert",      kFroxelCompositeVertSpv,      kFroxelCompositeVertSpv_size},
+        {"froxel_composite.frag",      kFroxelCompositeFragSpv,      kFroxelCompositeFragSpv_size},
         // The lighting pass: the most expensive shader in the engine, the one
         // whose source was once in the tree not even compiling, and — until
         // tools/ became resolvable above — the one case this check could not

@@ -24,8 +24,10 @@
 #include "vulkan_render_graph.h"  // DrawItem, CameraData
 #include "transparent_pass_spirv.h"
 #include "transparent_composite_spirv.h"
+#include "transmission_back_spirv.h"
 
 #include <spdlog/spdlog.h>
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <cstdint>
@@ -43,8 +45,15 @@ struct LightEnvUniform {
     glm::vec4 ambient_color;
     glm::vec4 camera_position;  // w = light_count as float
     glm::vec4 ibl_params;       // x = prefilter max mip (0 disables IBL), y = intensity, zw = pad
+    // 0.9.3: what a transmissive surface needs to look through itself.
+    glm::mat4 view_proj;        // the camera's, to project where a refracted ray leaves
+    glm::mat4 inv_view_proj;    // and back: the scene behind, from its depth
+    glm::vec4 screen;           // xy = render size, z = the scene copy's mip count (0: none), w = the fog's far (0: none)
 };
-static_assert(sizeof(LightEnvUniform) == 48, "LightEnvUniform must be 48 bytes");
+static_assert(sizeof(LightEnvUniform) == 192, "LightEnvUniform must be 192 bytes");
+
+constexpr VkFormat kBackFormat      = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr VkFormat kBackDepthFormat = VK_FORMAT_D32_SFLOAT;
 
 // Vertex / accumulation fragment shader sources — see transparent_pass.{vert,frag}.
 constexpr const char* kTransparentVertSrc = R"GLSL(
@@ -59,6 +68,7 @@ layout(location = 1) out vec3 outNormal;
 layout(location = 2) out vec2 outUV;
 layout(location = 3) out vec3 outTangent;
 layout(location = 4) out vec3 outBitangent;
+layout(location = 5) flat out float outScale;
 void main() {
     vec4 wp = pc.model * vec4(inPosition, 1.0);
     outWorldPos = wp.xyz;
@@ -67,6 +77,7 @@ void main() {
     outTangent   = normalize(nrm * inTangent.xyz);
     outBitangent = normalize(cross(outNormal, outTangent) * inTangent.w);
     outUV = inUV;
+    outScale = (length(nrm[0]) + length(nrm[1]) + length(nrm[2])) / 3.0;
     gl_Position = pc.mvp * vec4(inPosition, 1.0);
 }
 )GLSL";
@@ -101,7 +112,7 @@ void main() {
         return;
     }
     vec3 average = accum.rgb / max(accum.a, 1e-4);
-    outColor = vec4(average, revealage);
+    outColor = vec4(average * (1.0 - revealage), revealage);
 }
 )GLSL";
 
@@ -150,9 +161,343 @@ void VulkanTransparentPass::destroy_wboit_targets() {
     if (reveal_memory_ != VK_NULL_HANDLE) { vkFreeMemory      (vk, reveal_memory_,nullptr);reveal_memory_=VK_NULL_HANDLE; }
 }
 
+// ---------------------------------------------------------------------------
+// The scene behind transmissive surfaces (0.9.3)
+// ---------------------------------------------------------------------------
+
+void VulkanTransparentPass::destroy_scene_copy() {
+    if (device_ == nullptr) return;
+    VkDevice vk = device_->get_device();
+    if (scene_copy_view_   != VK_NULL_HANDLE) { vkDestroyImageView(vk, scene_copy_view_,  nullptr); scene_copy_view_   = VK_NULL_HANDLE; }
+    if (scene_copy_image_  != VK_NULL_HANDLE) { vkDestroyImage    (vk, scene_copy_image_, nullptr); scene_copy_image_  = VK_NULL_HANDLE; }
+    if (scene_copy_memory_ != VK_NULL_HANDLE) { vkFreeMemory      (vk, scene_copy_memory_,nullptr); scene_copy_memory_ = VK_NULL_HANDLE; }
+    scene_copy_ready_ = false;
+}
+
+bool VulkanTransparentPass::create_scene_copy() {
+    VkDevice vk = device_->get_device();
+    // Mips down to ~8 px: a rough transmissive surface samples the blurred scene.
+    uint32_t mips = 1;
+    for (uint32_t m = std::max(width_, height_); m > 8; m >>= 1) ++mips;
+    scene_copy_mips_ = mips;
+
+    VkImageCreateInfo ii{};
+    ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ii.imageType     = VK_IMAGE_TYPE_2D;
+    ii.format        = hdr_format_;
+    ii.extent        = {width_, height_, 1};
+    ii.mipLevels     = mips;
+    ii.arrayLayers   = 1;
+    ii.samples       = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling        = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage         = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+    ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(vk, &ii, nullptr, &scene_copy_image_) != VK_SUCCESS) return false;
+    VkMemoryRequirements mr{};
+    vkGetImageMemoryRequirements(vk, scene_copy_image_, &mr);
+    VkMemoryAllocateInfo ai{};
+    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize  = mr.size;
+    ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(vk, &ai, nullptr, &scene_copy_memory_) != VK_SUCCESS) return false;
+    vkBindImageMemory(vk, scene_copy_image_, scene_copy_memory_, 0);
+    VkImageViewCreateInfo vi{};
+    vi.sType                       = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vi.image                       = scene_copy_image_;
+    vi.viewType                    = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format                      = hdr_format_;
+    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vi.subresourceRange.levelCount = mips;
+    vi.subresourceRange.layerCount = 1;
+    if (vkCreateImageView(vk, &vi, nullptr, &scene_copy_view_) != VK_SUCCESS) return false;
+    scene_copy_ready_ = false;
+
+    if (scene_sampler_ == VK_NULL_HANDLE) {
+        VkSamplerCreateInfo sa{};
+        sa.sType        = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        sa.magFilter    = VK_FILTER_LINEAR;
+        sa.minFilter    = VK_FILTER_LINEAR;
+        sa.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        sa.addressModeU = sa.addressModeV = sa.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sa.maxLod       = 16.0f;
+        if (vkCreateSampler(vk, &sa, nullptr, &scene_sampler_) != VK_SUCCESS) return false;
+        sa.magFilter = sa.minFilter = VK_FILTER_NEAREST;
+        sa.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        sa.maxLod = 0.0f;
+        if (vkCreateSampler(vk, &sa, nullptr, &depth_sampler_) != VK_SUCCESS) return false;
+    }
+    return true;
+}
+
+void VulkanTransparentPass::write_scene_descriptors() {
+    if (light_env_set_ == VK_NULL_HANDLE || scene_copy_view_ == VK_NULL_HANDLE || depth_view_ == VK_NULL_HANDLE ||
+        back_view_ == VK_NULL_HANDLE) return;
+    VkDescriptorImageInfo sc{};
+    sc.sampler = scene_sampler_; sc.imageView = scene_copy_view_;
+    sc.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkDescriptorImageInfo dp{};
+    dp.sampler = depth_sampler_; dp.imageView = depth_view_;
+    dp.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;   // read-only depth attachment here too
+    VkDescriptorImageInfo bk{};
+    bk.sampler = depth_sampler_; bk.imageView = back_view_;
+    bk.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    std::array<VkWriteDescriptorSet, 3> ws{};
+    ws[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; ws[2].dstSet = light_env_set_; ws[2].dstBinding = 9;
+    ws[2].descriptorCount = 1; ws[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; ws[2].pImageInfo = &bk;
+    ws[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; ws[0].dstSet = light_env_set_; ws[0].dstBinding = 7;
+    ws[0].descriptorCount = 1; ws[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; ws[0].pImageInfo = &sc;
+    ws[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; ws[1].dstSet = light_env_set_; ws[1].dstBinding = 8;
+    ws[1].descriptorCount = 1; ws[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; ws[1].pImageInfo = &dp;
+    vkUpdateDescriptorSets(device_->get_device(), static_cast<uint32_t>(ws.size()), ws.data(), 0, nullptr);
+}
+
+// The lit scene -> the copy's mip 0, then the mips by halving blits. Leaves the
+// lit image in SHADER_READ_ONLY (where the composite expects it) and every mip of
+// the copy in SHADER_READ_ONLY. Without a source it only readies the layout, so the
+// descriptor is always valid to sample.
+void VulkanTransparentPass::copy_scene(VkCommandBuffer cmd) {
+    if (scene_copy_image_ == VK_NULL_HANDLE) return;
+    auto barrier = [&](VkImage img, uint32_t mip, uint32_t count, VkImageLayout from, VkImageLayout to,
+                       VkAccessFlags src_a, VkAccessFlags dst_a,
+                       VkPipelineStageFlags src_s, VkPipelineStageFlags dst_s) {
+        VkImageMemoryBarrier b{};
+        b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        b.oldLayout = from; b.newLayout = to;
+        b.srcAccessMask = src_a; b.dstAccessMask = dst_a;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = img;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mip, count, 0, 1};
+        vkCmdPipelineBarrier(cmd, src_s, dst_s, 0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+    const VkImageLayout ro = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    const VkImageLayout from_all = scene_copy_ready_ ? ro : VK_IMAGE_LAYOUT_UNDEFINED;
+    if (scene_source_ == VK_NULL_HANDLE) {
+        if (!scene_copy_ready_)
+            barrier(scene_copy_image_, 0, scene_copy_mips_, VK_IMAGE_LAYOUT_UNDEFINED, ro, 0, VK_ACCESS_SHADER_READ_BIT,
+                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        scene_copy_ready_ = true;
+        return;
+    }
+    // The lit image: written as a colour attachment (water, clouds, fog) and read by
+    // shaders before here; the copy reads it.
+    barrier(scene_source_, 0, 1, ro, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT);
+    barrier(scene_copy_image_, 0, scene_copy_mips_, from_all, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkImageCopy cp{};
+    cp.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.extent = {width_, height_, 1};
+    vkCmdCopyImage(cmd, scene_source_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   scene_copy_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    barrier(scene_source_, 0, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ro,
+            VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    int32_t w = static_cast<int32_t>(width_), h = static_cast<int32_t>(height_);
+    for (uint32_t m = 1; m < scene_copy_mips_; ++m) {
+        barrier(scene_copy_image_, m - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        const int32_t nw = std::max(1, w / 2), nh = std::max(1, h / 2);
+        VkImageBlit bl{};
+        bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m - 1, 0, 1};
+        bl.srcOffsets[1]  = {w, h, 1};
+        bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
+        bl.dstOffsets[1]  = {nw, nh, 1};
+        vkCmdBlitImage(cmd, scene_copy_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       scene_copy_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+        barrier(scene_copy_image_, m - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ro,
+                VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        w = nw; h = nh;
+    }
+    barrier(scene_copy_image_, scene_copy_mips_ - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, ro,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    scene_copy_ready_ = true;
+}
+
+void VulkanTransparentPass::destroy_back_targets() {
+    if (device_ == nullptr) return;
+    VkDevice vk = device_->get_device();
+    if (back_framebuffer_   != VK_NULL_HANDLE) { vkDestroyFramebuffer(vk, back_framebuffer_, nullptr); back_framebuffer_ = VK_NULL_HANDLE; }
+    if (back_view_          != VK_NULL_HANDLE) { vkDestroyImageView(vk, back_view_, nullptr);          back_view_          = VK_NULL_HANDLE; }
+    if (back_image_         != VK_NULL_HANDLE) { vkDestroyImage    (vk, back_image_, nullptr);         back_image_         = VK_NULL_HANDLE; }
+    if (back_memory_        != VK_NULL_HANDLE) { vkFreeMemory      (vk, back_memory_, nullptr);        back_memory_        = VK_NULL_HANDLE; }
+    if (back_depth_view_    != VK_NULL_HANDLE) { vkDestroyImageView(vk, back_depth_view_, nullptr);    back_depth_view_    = VK_NULL_HANDLE; }
+    if (back_depth_image_   != VK_NULL_HANDLE) { vkDestroyImage    (vk, back_depth_image_, nullptr);   back_depth_image_   = VK_NULL_HANDLE; }
+    if (back_depth_memory_  != VK_NULL_HANDLE) { vkFreeMemory      (vk, back_depth_memory_, nullptr);  back_depth_memory_  = VK_NULL_HANDLE; }
+    back_ready_ = false;
+}
+
+bool VulkanTransparentPass::create_back_targets() {
+    VkDevice vk = device_->get_device();
+    auto make = [&](VkFormat fmt, VkImageUsageFlags usage, VkImageAspectFlags aspect,
+                    VkImage& img, VkImageView& view, VkDeviceMemory& mem) -> bool {
+        VkImageCreateInfo ii{};
+        ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO; ii.imageType = VK_IMAGE_TYPE_2D; ii.format = fmt;
+        ii.extent = {width_, height_, 1}; ii.mipLevels = 1; ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT;
+        ii.tiling = VK_IMAGE_TILING_OPTIMAL; ii.usage = usage; ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (vkCreateImage(vk, &ii, nullptr, &img) != VK_SUCCESS) return false;
+        VkMemoryRequirements mr{};
+        vkGetImageMemoryRequirements(vk, img, &mr);
+        VkMemoryAllocateInfo ai{};
+        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO; ai.allocationSize = mr.size;
+        ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (vkAllocateMemory(vk, &ai, nullptr, &mem) != VK_SUCCESS) return false;
+        vkBindImageMemory(vk, img, mem, 0);
+        VkImageViewCreateInfo vi{};
+        vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO; vi.image = img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = fmt; vi.subresourceRange = {aspect, 0, 1, 0, 1};
+        return vkCreateImageView(vk, &vi, nullptr, &view) == VK_SUCCESS;
+    };
+    if (!make(kBackFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+              back_image_, back_view_, back_memory_)) return false;
+    if (!make(kBackDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
+              back_depth_image_, back_depth_view_, back_depth_memory_)) return false;
+
+    if (back_render_pass_ == VK_NULL_HANDLE) {
+        std::array<VkAttachmentDescription, 2> at{};
+        at[0].format = kBackFormat; at[0].samples = VK_SAMPLE_COUNT_1_BIT;
+        at[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; at[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        at[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; at[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        at[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; at[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        at[1].format = kBackDepthFormat; at[1].samples = VK_SAMPLE_COUNT_1_BIT;
+        at[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; at[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        at[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; at[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        at[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; at[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        VkAttachmentReference cref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkAttachmentReference dref{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription sub{};
+        sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        sub.colorAttachmentCount = 1; sub.pColorAttachments = &cref; sub.pDepthStencilAttachment = &dref;
+        std::array<VkSubpassDependency, 2> dep{};
+        dep[0].srcSubpass = VK_SUBPASS_EXTERNAL; dep[0].dstSubpass = 0;
+        dep[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        dep[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+        dep[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        dep[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        dep[1].srcSubpass = 0; dep[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+        dep[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dep[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        dep[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        dep[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        VkRenderPassCreateInfo rpi{};
+        rpi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        rpi.attachmentCount = static_cast<uint32_t>(at.size()); rpi.pAttachments = at.data();
+        rpi.subpassCount = 1; rpi.pSubpasses = &sub;
+        rpi.dependencyCount = static_cast<uint32_t>(dep.size()); rpi.pDependencies = dep.data();
+        if (vkCreateRenderPass(vk, &rpi, nullptr, &back_render_pass_) != VK_SUCCESS) return false;
+    }
+    std::array<VkImageView, 2> views = {back_view_, back_depth_view_};
+    VkFramebufferCreateInfo fbi{};
+    fbi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO; fbi.renderPass = back_render_pass_;
+    fbi.attachmentCount = static_cast<uint32_t>(views.size()); fbi.pAttachments = views.data();
+    fbi.width = width_; fbi.height = height_; fbi.layers = 1;
+    back_ready_ = false;
+    return vkCreateFramebuffer(vk, &fbi, nullptr, &back_framebuffer_) == VK_SUCCESS;
+}
+
+// The back-face pipeline: the transparent vertex stage, transmission_back.frag, its own
+// depth test (nearest back face). Same layout as the accumulation pipeline.
+bool VulkanTransparentPass::create_back_pipeline(VkShaderModule vert) {
+    auto frag = shader_registry_->create_from_spirv(kTransmissionBackFragSpv, kTransmissionBackFragSpv_size,
+                                                    ShaderStage::Fragment, "transmission_back.frag");
+    if (!frag) return false;
+    std::array<VkPipelineShaderStageCreateInfo, 2> st{};
+    st[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = vert; st[0].pName = "main";
+    st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = frag->handle; st[1].pName = "main";
+    auto binding = Mesh::vertex_binding();
+    auto attrs   = Mesh::vertex_attributes();
+    VkPipelineVertexInputStateCreateInfo vi{};
+    vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &binding;
+    vi.vertexAttributeDescriptionCount = static_cast<uint32_t>(attrs.size()); vi.pVertexAttributeDescriptions = attrs.data();
+    VkPipelineInputAssemblyStateCreateInfo ia{};
+    ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO; ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    std::array<VkDynamicState, 2> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dyn{};
+    dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO; dyn.dynamicStateCount = 2; dyn.pDynamicStates = dyn_states.data();
+    VkPipelineViewportStateCreateInfo vp{};
+    vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO; vp.viewportCount = 1; vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{};
+    rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO; rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE; rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE; rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{};
+    ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO; ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo ds{};
+    ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_LESS;
+    VkPipelineColorBlendAttachmentState cba{};
+    cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo cb{};
+    cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO; cb.attachmentCount = 1; cb.pAttachments = &cba;
+    VkGraphicsPipelineCreateInfo gpi{};
+    gpi.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    gpi.stageCount = static_cast<uint32_t>(st.size()); gpi.pStages = st.data();
+    gpi.pVertexInputState = &vi; gpi.pInputAssemblyState = &ia; gpi.pViewportState = &vp;
+    gpi.pRasterizationState = &rs; gpi.pMultisampleState = &ms; gpi.pDepthStencilState = &ds;
+    gpi.pColorBlendState = &cb; gpi.pDynamicState = &dyn;
+    gpi.layout = accum_pipeline_layout_; gpi.renderPass = back_render_pass_; gpi.subpass = 0;
+    return vkCreateGraphicsPipelines(device_->get_device(), VK_NULL_HANDLE, 1, &gpi, nullptr, &back_pipeline_) == VK_SUCCESS;
+}
+
+// Every transmissive volume's nearest back face. Run in frames that have one (and once
+// anyway, so the target's layout is valid to bind); otherwise the target keeps its last
+// contents, which nothing reads.
+void VulkanTransparentPass::draw_backs(VkCommandBuffer cmd, const std::vector<DrawItem>& items,
+                                       const glm::mat4& view_proj) {
+    if (back_render_pass_ == VK_NULL_HANDLE || back_framebuffer_ == VK_NULL_HANDLE) return;
+    std::array<VkClearValue, 2> clears{};
+    clears[0].color = {{0.0f, 0.0f, 0.0f, 0.0f}};
+    clears[1].depthStencil = {1.0f, 0};
+    VkRenderPassBeginInfo rp{};
+    rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO; rp.renderPass = back_render_pass_;
+    rp.framebuffer = back_framebuffer_; rp.renderArea.extent = {width_, height_};
+    rp.clearValueCount = static_cast<uint32_t>(clears.size()); rp.pClearValues = clears.data();
+    vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+    if (back_pipeline_ != VK_NULL_HANDLE) {
+        VkViewport vp{};
+        vp.width = static_cast<float>(width_); vp.height = static_cast<float>(height_); vp.maxDepth = 1.0f;
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        VkRect2D sc{}; sc.extent = {width_, height_};
+        vkCmdSetScissor(cmd, 0, 1, &sc);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, back_pipeline_);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, accum_pipeline_layout_, 0, 1, &light_env_set_, 0, nullptr);
+        for (const auto& d : items) {
+            if (!d.mesh || !d.material) continue;
+            const auto& p = d.material->params();
+            if (p.transmission.x <= 0.0f || p.transmission.y <= 0.0f) continue;
+            d.material->bind(cmd, accum_pipeline_layout_, 1);
+            d.mesh->bind(cmd);
+            TransparentPushConstants pc{};
+            pc.mvp = view_proj * d.model;
+            pc.model = d.model;
+            vkCmdPushConstants(cmd, accum_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+            d.mesh->draw_submesh(cmd, d.submesh_index, 0);
+        }
+    }
+    vkCmdEndRenderPass(cmd);
+    back_ready_ = true;
+}
+
 void VulkanTransparentPass::destroy() {
     if (device_ == nullptr) return;
     VkDevice vk = device_->get_device();
+    destroy_scene_copy();
+    destroy_back_targets();
+    if (back_pipeline_    != VK_NULL_HANDLE) { vkDestroyPipeline  (vk, back_pipeline_,    nullptr); back_pipeline_    = VK_NULL_HANDLE; }
+    if (back_render_pass_ != VK_NULL_HANDLE) { vkDestroyRenderPass(vk, back_render_pass_, nullptr); back_render_pass_ = VK_NULL_HANDLE; }
+    if (scene_sampler_ != VK_NULL_HANDLE) { vkDestroySampler(vk, scene_sampler_, nullptr); scene_sampler_ = VK_NULL_HANDLE; }
+    if (depth_sampler_ != VK_NULL_HANDLE) { vkDestroySampler(vk, depth_sampler_, nullptr); depth_sampler_ = VK_NULL_HANDLE; }
 
     if (accum_pipeline_         != VK_NULL_HANDLE) { vkDestroyPipeline      (vk, accum_pipeline_,         nullptr); accum_pipeline_         = VK_NULL_HANDLE; }
     if (accum_pipeline_layout_  != VK_NULL_HANDLE) { vkDestroyPipelineLayout(vk, accum_pipeline_layout_,  nullptr); accum_pipeline_layout_  = VK_NULL_HANDLE; }
@@ -253,7 +598,9 @@ bool VulkanTransparentPass::create_light_env_resources() {
     // Bindings 0..3: legacy (UBO + 2 shadow samplers + light SSBO).
     // Bindings 4..6: IBL (irradiance cube + prefiltered specular cube +
     // BRDF LUT 2D). Same data the deferred lighting pass samples.
-    std::array<VkDescriptorSetLayoutBinding, 7> bs{};
+    // Bindings 7..8 (0.9.3): the scene behind (a mip-mapped copy) and its depth,
+    // which a transmissive surface refracts.
+    std::array<VkDescriptorSetLayoutBinding, 11> bs{};
     bs[0] = { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
     bs[1] = { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
     bs[2] = { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
@@ -261,6 +608,10 @@ bool VulkanTransparentPass::create_light_env_resources() {
     bs[4] = { 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
     bs[5] = { 5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
     bs[6] = { 6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+    bs[7] = { 7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+    bs[8] = { 8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+    bs[9] = { 9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+    bs[10] = { 10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };   // the fog (0.9.3)
     VkDescriptorSetLayoutCreateInfo li{};
     li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     li.bindingCount = static_cast<uint32_t>(bs.size());
@@ -269,7 +620,7 @@ bool VulkanTransparentPass::create_light_env_resources() {
 
     std::array<VkDescriptorPoolSize, 3> ps{};
     ps[0] = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         1 };
-    ps[1] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5 }; // 2 shadow + 3 IBL
+    ps[1] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 9 }; // 2 shadow + 3 IBL + scene + depth + backs + fog
     ps[2] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         1 };
     VkDescriptorPoolCreateInfo pi{};
     pi.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -588,7 +939,20 @@ void VulkanTransparentPass::upload_light_env(VkCommandBuffer cmd, const glm::vec
     u.ibl_params = glm::vec4(mips,
                              ibl_prefilter_mips_ > 0 ? ibl_intensity_ : 0.0f,
                              0.0f, 0.0f);
+    u.view_proj = view_proj_;
+    u.inv_view_proj = glm::inverse(view_proj_);
+    u.screen = glm::vec4(static_cast<float>(width_), static_cast<float>(height_),
+                         scene_source_ != VK_NULL_HANDLE ? static_cast<float>(scene_copy_mips_) : 0.0f, fog_far_);
     cmd_update_uniform(cmd, light_env_buffer_, &u, sizeof(u));   // not a memcpy: a frame in flight may read it
+}
+
+void VulkanTransparentPass::set_fog(VkImageView integrated, VkSampler sampler) {
+    if (device_ == nullptr || light_env_set_ == VK_NULL_HANDLE || !integrated || !sampler) return;
+    VkDescriptorImageInfo fi{sampler, integrated, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w{};
+    w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w.dstSet = light_env_set_; w.dstBinding = 10;
+    w.descriptorCount = 1; w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &fi;
+    vkUpdateDescriptorSets(device_->get_device(), 1, &w, 0, nullptr);
 }
 
 void VulkanTransparentPass::set_ambient(const glm::vec3& color, float intensity) {
@@ -610,12 +974,20 @@ void VulkanTransparentPass::resize(VkImageView hdr_color_view,
         accum_framebuffer_ = VK_NULL_HANDLE;
     }
     destroy_wboit_targets();
+    destroy_scene_copy();
 
     width_ = width; height_ = height;
     if (!create_wboit_targets()) {
         spdlog::error("VulkanTransparentPass::resize: failed to create WBOIT targets");
         return;
     }
+    depth_view_ = depth_view;
+    if (!create_scene_copy())
+        spdlog::error("VulkanTransparentPass::resize: failed to create the scene copy");
+    destroy_back_targets();
+    if (!create_back_targets())
+        spdlog::error("VulkanTransparentPass::resize: failed to create the back-face targets");
+    write_scene_descriptors();
 
     // Recreate the accum framebuffer.
     std::array<VkImageView, 3> aatt = { accum_view_, reveal_view_, depth_view };
@@ -751,6 +1123,14 @@ bool VulkanTransparentPass::initialize(VulkanDevice* device,
     }
 
     if (!create_light_env_resources()) return false;
+    depth_view_ = depth_view;
+    if (!create_scene_copy()) {
+        spdlog::error("VulkanTransparentPass: failed to create the scene copy"); return false;
+    }
+    if (!create_back_targets()) {
+        spdlog::error("VulkanTransparentPass: failed to create the back-face targets"); return false;
+    }
+    write_scene_descriptors();
 
     shader_registry_ = std::make_unique<VulkanShaderRegistry>();
     if (!shader_registry_->initialize(device_)) return false;
@@ -862,6 +1242,8 @@ bool VulkanTransparentPass::initialize(VulkanDevice* device,
     if (vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gpi, nullptr, &accum_pipeline_) != VK_SUCCESS) {
         spdlog::error("VulkanTransparentPass: failed to create accum pipeline"); return false;
     }
+    if (!create_back_pipeline(vert->handle))
+        spdlog::warn("VulkanTransparentPass: no back-face pipeline -- transmissive volumes refract once");
 
     if (!create_composite_resources(hdr_color_view, hdr_format)) {
         spdlog::error("VulkanTransparentPass: failed to create composite resources"); return false;
@@ -873,7 +1255,21 @@ void VulkanTransparentPass::execute(VkCommandBuffer cmd,
                                     const std::vector<DrawItem>& items,
                                     const CameraData& camera) {
     if (cmd == VK_NULL_HANDLE || accum_render_pass_ == VK_NULL_HANDLE) return;
+    view_proj_ = camera.proj * camera.view;
     upload_light_env(cmd, camera.position);
+
+    // A transmissive surface looks through itself at the scene: copy it (with mips)
+    // before the accumulation pass -- only in frames that have one, and once anyway
+    // so the copy's layout is valid to bind.
+    bool any_transmissive = false, any_volume = false;
+    for (const auto& d : items)
+        if (d.material && d.material->params().transmission.x > 0.0f) {
+            any_transmissive = true;
+            any_volume = any_volume || d.material->params().transmission.y > 0.0f;
+        }
+    if (any_transmissive || !scene_copy_ready_) copy_scene(cmd);
+    // And where an eye ray leaves a transmissive volume: its back faces.
+    if (any_volume || !back_ready_) draw_backs(cmd, items, view_proj_);
 
     static size_t last_logged_count = SIZE_MAX;
     if (items.size() != last_logged_count) {
