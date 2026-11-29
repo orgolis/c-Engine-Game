@@ -21,6 +21,7 @@
 #include "foliage.h"
 #include "tree_mesh.h"
 #include "material_cache.h"
+#include "material_asset_cache.h"
 #include "primitive_meshes.h"
 #include "scene.h"
 #include "scene_render_bridge.h"
@@ -194,6 +195,17 @@ public:
                     tm.leaves = upload(td.leaf_vertices, td.leaf_indices);
                     if (tm.leaves) tm.leaves->set_double_sided(true);
                 }
+        // Rocks (faceted, cut) and bushes (stems under a dome of leaves), near and far.
+        for (int var = 0; var < kShapeVariants; ++var)
+            for (int det = 0; det < 2; ++det) {
+                const uint32_t seed = 31u + static_cast<uint32_t>(var) * 104729u;
+                const schizo::scene::TreeMeshData rd = schizo::scene::generate_rock(seed, det);
+                rocks_[var][det].bark = upload(rd.bark_vertices, rd.bark_indices);
+                const schizo::scene::TreeMeshData bd = schizo::scene::generate_bush(seed, det);
+                bushes_[var][det].bark = upload(bd.bark_vertices, bd.bark_indices);
+                bushes_[var][det].leaves = upload(bd.leaf_vertices, bd.leaf_indices);
+                if (bushes_[var][det].leaves) bushes_[var][det].leaves->set_double_sided(true);
+            }
     }
 
     /// Free the GPU meshes. Before the device goes: the renderer outlives it.
@@ -205,6 +217,9 @@ public:
         clump_far_.reset();
         for (auto& k : trees_)
             for (auto& v : k)
+                for (auto& d : v) { d.bark.reset(); d.leaves.reset(); }
+        for (auto* set : {&rocks_, &bushes_})
+            for (auto& v : *set)
                 for (auto& d : v) { d.bark.reset(); d.leaves.reset(); }
     }
 
@@ -222,7 +237,8 @@ public:
     void append(const std::shared_ptr<schizo::scene::Scene>& scene, const gws::renderer::gpu::CameraData& cam,
                 const PrimitiveMeshCache& prims, MaterialGpuCache& mats, AssetMeshCache& assets,
                 gws::renderer::gpu::VulkanDevice* device, VkDescriptorSetLayout mat_layout, VkDescriptorPool mat_pool,
-                gws::renderer::gpu::TextureManager* textures, std::vector<gws::renderer::gpu::DrawItem>& out) {
+                gws::renderer::gpu::TextureManager* textures, std::vector<gws::renderer::gpu::DrawItem>& out,
+                MaterialAssetCache* mat_assets = nullptr) {
         using namespace schizo::scene;
         using gws::renderer::gpu::AABB;
         stats_ = Stats{};
@@ -241,9 +257,22 @@ public:
                 const std::vector<Part> parts = parts_of(l, prims, mats, device, mat_layout, mat_pool, textures);
                 // A grown tree's materials: leaves and bark in the layer's colours.
                 const int tree_kind = l.kind == FoliageKind::Conifer ? 0 : l.kind == FoliageKind::Broadleaf ? 1 : -1;
+                const bool rock = l.kind == FoliageKind::Rock, bush = l.kind == FoliageKind::Bush;
+                // The layer's own material for its surface, when it names one (0.9.4).
+                const gws::assets::MaterialDesc* surface =
+                    mat_assets && !l.material_path.empty() ? mat_assets->get(l.material_path) : nullptr;
                 gws::renderer::gpu::Material* leaf_mat = nullptr;
                 gws::renderer::gpu::Material* bark_mat = nullptr;
-                if (tree_kind >= 0) {
+                gws::renderer::gpu::Material* rock_mat = nullptr;
+                if (rock) {
+                    gws::assets::MaterialDesc rdsc;
+                    rdsc.name = "foliage";
+                    rdsc.base_color = glm::vec4(l.color_a, 1.0f);
+                    rdsc.roughness = 0.9f;
+                    rdsc.reflectance = 0.5f;
+                    rock_mat = mats.get_or_create(surface ? *surface : rdsc, device, mat_layout, mat_pool, textures);
+                }
+                if (tree_kind >= 0 || bush) {
                     gws::assets::MaterialDesc ld;
                     ld.name = "foliage";
                     ld.base_color = glm::vec4(l.color_a, 1.0f);
@@ -252,7 +281,14 @@ public:
                     // sheen survives the leaves around them (pbr_brdf.glsl's F90 fades with it).
                     ld.reflectance = 0.25f;
                     static const bool no_fade = std::getenv("GWS_TEST_NO_NEAR_FADE") != nullptr;   // A/B
-                    ld.near_fade = no_fade ? 0.0f : 2.0f;   // walked through: not a wall of leaves in the eye, nor through the gun
+                    // Walked through: not a wall of leaves in the eye, nor through the gun. A
+                    // bush is lower and smaller: it goes when the camera is in it.
+                    ld.near_fade = no_fade ? 0.0f : bush ? 1.1f : 2.0f;
+                    if (surface) {
+                        const float fade = ld.near_fade;
+                        ld = *surface;
+                        if (ld.near_fade <= 0.0f) ld.near_fade = fade;   // still walked through
+                    }
                     leaf_mat = mats.get_or_create(ld, device, mat_layout, mat_pool, textures);
                     gws::assets::MaterialDesc bd;
                     bd.name = "foliage";
@@ -274,7 +310,7 @@ public:
                         gd.roughness = 0.95f;   // no sheen: blades are matte --
                         gd.reflectance = 0.0f;  // and their normals lean up: no grazing mirror either
                         gd.occlusion = 0.55f;   // a clump shades itself: less sky in it
-                        grass_mat[gi] = mats.get_or_create(gd, device, mat_layout, mat_pool, textures);
+                        grass_mat[gi] = mats.get_or_create(surface ? *surface : gd, device, mat_layout, mat_pool, textures);
                     }
                 }
                 const gws::renderer::gpu::Scene* model = nullptr;
@@ -327,6 +363,32 @@ public:
                                 gws::renderer::gpu::DrawItem di = src;
                                 di.model = m * src.model;
                                 di.is_blend = false;
+                                di.casts_shadow = l.casts_shadow;
+                                out.push_back(di);
+                                ++stats_.draws;
+                            }
+                        } else if (rock && rock_mat) {
+                            const int var = static_cast<int>(std::fmod(std::fabs(in.yaw) * 53.17f, 1.0f) * kShapeVariants) % kShapeVariants;
+                            gws::renderer::gpu::DrawItem di;
+                            // Detail by how big it looks: full while it is over ~5% of the view's
+                            // height (a pebble only a few metres off, a boulder to ~60 m).
+                            const bool big = l.size * in.scale > 0.05f * std::sqrt(dist2);
+                            di.mesh = rocks_[var][big ? 0 : 1].bark.get();
+                            di.material = rock_mat;
+                            di.model = m;
+                            di.casts_shadow = l.casts_shadow;
+                            if (di.mesh) { out.push_back(di); ++stats_.draws; }
+                        } else if (bush && leaf_mat && bark_mat) {
+                            const int var = static_cast<int>(std::fmod(std::fabs(in.yaw) * 53.17f, 1.0f) * kShapeVariants) % kShapeVariants;
+                            const bool big = l.size * in.scale > 0.05f * std::sqrt(dist2);   // as a rock's
+                            const TreeMeshes& bm = bushes_[var][big ? 0 : 1];
+                            for (int pi = 0; pi < 2; ++pi) {
+                                gws::renderer::gpu::Mesh* mesh = pi == 0 ? bm.bark.get() : bm.leaves.get();
+                                if (!mesh || (pi == 0 && !big)) continue;   // stems: only where they show
+                                gws::renderer::gpu::DrawItem di;
+                                di.mesh = mesh;
+                                di.material = pi == 0 ? bark_mat : leaf_mat;
+                                di.model = m;
                                 di.casts_shadow = l.casts_shadow;
                                 out.push_back(di);
                                 ++stats_.draws;
@@ -432,6 +494,9 @@ private:
     static constexpr float kTreeNear = 0.40f, kTreeMiddle = 0.90f;
     struct TreeMeshes { std::unique_ptr<gws::renderer::gpu::Mesh> bark, leaves; };
     TreeMeshes trees_[2][kTreeVariants][2];
+    // Rocks and bushes (0.9.4): [variant][near, far]; a rock's body is in `bark`.
+    static constexpr int kShapeVariants = 4;
+    TreeMeshes rocks_[kShapeVariants][2], bushes_[kShapeVariants][2];
     std::vector<std::pair<float, uint32_t>>   visible_;   // (distance squared, cell) this frame
     Stats stats_;
 };

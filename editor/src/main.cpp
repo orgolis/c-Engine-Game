@@ -1414,6 +1414,8 @@ static const bool g_no_vol    = g_no_fx || std::getenv("GWS_NO_VOLUMETRIC") != n
 static const bool g_no_froxel = g_no_fx || std::getenv("GWS_NO_FROXEL") != nullptr;
 // Is the volumetric fog running (the Inspector tells a fog volume's author when it is not)?
 static bool g_froxel_fog_on = false;
+// Does the player's quality allow it (the scene decides whether there is fog to show)?
+static bool g_froxel_fog_allowed = false;
 static std::string g_gpu_info;
 
 // ---- frame checkpoints -----------------------------------------------------
@@ -3489,8 +3491,8 @@ void ShowSceneHierarchy(EditorState& editor_state) {
                     "Create Fog Volume"
                 );
                 editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
-                if (!g_froxel_fog_on)
-                    editor_state.set_status("Fog Volume created -- turn on Volumetric Fog (Post-Processing) to see it");
+                if (!g_froxel_fog_allowed)
+                    editor_state.set_status("Fog Volume created -- volumetric fog is off in this quality (Post-Processing)");
                 ImGui::CloseCurrentPopup();
             }
 
@@ -4315,9 +4317,37 @@ void ShowInspector(EditorState& editor_state) {
                     scene->SetSkyIntensity(intensity); editor_state.editor_scene->MarkModified();
                 }
                 ImGui::Dummy(ImVec2(0, 4));
-                ImGui::TextWrapped("The sky updates live as you change this. Save the scene to "
-                                   "keep it. Sky Intensity is authored here but not yet applied "
-                                   "to rendering.");
+                ImGui::TextWrapped("The sky updates live as you change this. Save the scene to keep it.");
+
+                // The scene's air (0.9.4): its fog, kept with the scene like the sky.
+                ImGui::Separator();
+                ImGui::TextUnformatted("Atmosphere");
+                schizo::scene::SceneAtmosphere atm = scene->GetAtmosphere();
+                bool changed = ImGui::Checkbox("Fog##atm", &atm.fog);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Volumetric fog over the whole scene, lit by the sun, the lamps and the sky.\n"
+                                      "Shown where the player's quality allows volumetric fog (Medium and up).");
+                if (atm.fog) {
+                    changed |= ImGui::SliderFloat("Density##atm", &atm.density, 0.0f, 0.08f, "%.4f", ImGuiSliderFlags_Logarithmic);
+                    changed |= ImGui::DragFloat("Height##atm", &atm.height_base, 0.5f, -500.0f, 2000.0f, "%.1f m");
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Densest at and below this height");
+                    changed |= ImGui::SliderFloat("Thins above##atm", &atm.height_falloff, 0.0f, 0.5f, "%.3f");
+                    changed |= ImGui::SliderFloat("Range##atm", &atm.range, 20.0f, 400.0f, "%.0f m");
+                    changed |= ImGui::ColorEdit3("Colour##atm", &atm.colour.x);
+                    changed |= ImGui::ColorEdit3("Sky light##atm", &atm.ambient.x);
+                    changed |= ImGui::SliderFloat("Sunlight##atm", &atm.sun_scatter, 0.0f, 3.0f);
+                    changed |= ImGui::SliderFloat("Glow toward sun##atm", &atm.anisotropy, 0.0f, 0.9f);
+                    changed |= ImGui::SliderFloat("Back scatter##atm", &atm.back_scatter, 0.0f, 1.0f);
+                    changed |= ImGui::SliderFloat("Lamps##atm", &atm.local_lights, 0.0f, 4.0f);
+                    changed |= ImGui::SliderFloat("Wisps##atm", &atm.wisps, 0.0f, 1.0f);
+                    if (atm.wisps > 0.0f) {
+                        changed |= ImGui::SliderFloat("Wisp size##atm", &atm.wisp_size, 1.0f, 40.0f, "%.1f m");
+                        changed |= ImGui::DragFloat3("Wind##atm", &atm.wind.x, 0.05f, -20.0f, 20.0f, "%.2f");
+                    }
+                }
+                if (changed) { scene->SetAtmosphere(atm); editor_state.editor_scene->MarkModified(); }
+                if (!g_froxel_fog_allowed)
+                    ImGui::TextDisabled("(volumetric fog is off in this quality -- Post-Processing)");
             }
             ImGui::End();
             return;
@@ -5203,6 +5233,19 @@ void ShowInspector(EditorState& editor_state) {
                         }
                         ImGui::TextDisabled("A model 1 unit tall is drawn Size units tall.");
                     } else {
+                        // 0.9.4: a material for the surface instead of a flat colour.
+                        char fm[260];
+                        std::snprintf(fm, sizeof fm, "%s", l.material_path.c_str());
+                        if (ImGui::InputTextWithHint("Material##foliage", "optional .mat: stone, leaves, blades", fm, sizeof fm))
+                            l.material_path = fm;
+                        if (ImGui::IsItemDeactivatedAfterEdit()) committed = true;
+                        if (ImGui::BeginDragDropTarget()) {
+                            if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(schizo::editor::AssetBrowserPanel::kPayloadMaterial)) {
+                                l.material_path = static_cast<const char*>(pl->Data);
+                                committed = true;
+                            }
+                            ImGui::EndDragDropTarget();
+                        }
                         changed |= ImGui::ColorEdit3(l.kind == sc::FoliageKind::Grass ? "Blades" : l.kind == sc::FoliageKind::Rock ? "Stone" : "Leaves",
                                                      &l.color_a.x, ImGuiColorEditFlags_NoInputs);
                         if (l.kind == sc::FoliageKind::Conifer || l.kind == sc::FoliageKind::Broadleaf) {
@@ -5600,6 +5643,19 @@ void ShowInspector(EditorState& editor_state) {
                         ImGui::SameLine();
                         ImGui::TextDisabled("blend sharpness");
                     }
+                    // 0.9.4: break up the textures' repeat.
+                    float var = terrain_comp->GetTilingVariation();
+                    ImGui::SetNextItemWidth(-70.0f);
+                    if (ImGui::SliderFloat("##tilevar", &var, 0.0f, 1.0f, "%.2f")) {
+                        terrain_comp->SetTilingVariation(var);
+                        editor_state.editor_scene->MarkModified();
+                    }
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("tiling variation");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Breaks up the textures' repeat: each texture shifted differently region\n"
+                                          "by region, the distance sampled coarser, a slow change of brightness.\n"
+                                          "0: the plain tiling.");
                     ImGui::Separator();
                 }
 
@@ -6145,9 +6201,9 @@ void ShowInspector(EditorState& editor_state) {
             ImGui::Separator();
             if (ImGui::TreeNodeEx("Fog Volume", ImGuiTreeNodeFlags_DefaultOpen)) {
                 using FogShape = schizo::scene::FogVolumeComponent::Shape;
-                if (!g_froxel_fog_on)
+                if (!g_froxel_fog_allowed)
                     ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f),
-                                       "Shown when Volumetric Fog is on (Post-Processing).");
+                                       "Volumetric fog is off in this quality (Post-Processing).");
                 int shape = static_cast<int>(fog_comp->GetShape());
                 if (ImGui::Combo("Shape##fogvol", &shape, "Box\0Sphere\0")) {
                     fog_comp->SetShape(static_cast<FogShape>(shape)); editor_state.editor_scene->MarkModified();
@@ -15726,39 +15782,27 @@ int main(int argc, char** argv) {
                             ImGui::SliderFloat("  Anisotropy##vol",   &vc.anisotropy,   0.0f, 0.95f);
                             ImGui::SliderFloat("  Max distance##vol", &vc.max_distance, 10.0f, 300.0f);
                             ImGui::SliderInt  ("  Steps##vol",        &vc.num_steps,    8, 128);
+                            if (auto vs = editor_state.editor_scene->GetScene(); vs && vs->GetAtmosphere().fog)
+                                ImGui::TextDisabled("  this scene's fog sets the air (density, glow)");
                         }
                     }
 
                     // Froxel volumetric fog (Stage 3.3).
                     if (froxel_fog) {
                         ImGui::Separator();
-                        ImGui::TextUnformatted("Volumetric Fog (froxel)");
+                        ImGui::TextUnformatted("Volumetric Fog");
                         bool fon = froxel_fog->is_enabled();
-                        if (ImGui::Checkbox("Enable##fog", &fon))
+                        if (ImGui::Checkbox("Allowed##fog", &fon))
                             froxel_fog->set_enabled(fon);
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("Volumetric fog where the scene has it: its Atmosphere (Inspector >\n"
+                                              "Scene Environment, nothing selected) and its fog volumes. A scene\n"
+                                              "without fog costs nothing.");
                         if (fon) {
                             auto& fc = froxel_fog->mutable_config();
-                            ImGui::SliderFloat("  Density##fog",       &fc.density,        0.0f, 0.08f, "%.4f");
-                            ImGui::SliderFloat("  Height base##fog",   &fc.height_base,   -50.0f, 100.0f);
-                            ImGui::SliderFloat("  Height falloff##fog",&fc.height_falloff, 0.0f, 0.5f, "%.3f");
-                            ImGui::SliderFloat("  Range##fog",         &fc.max_distance,  20.0f, 400.0f);
-                            ImGui::SliderFloat("  Sun scatter##fog",   &fc.sun_intensity,  0.0f, 3.0f);
-                            ImGui::SliderFloat("  Anisotropy##fog",    &fc.anisotropy,     0.0f, 0.9f);
-                            ImGui::SliderFloat("  Local lights##fog",  &fc.local_intensity,0.0f, 4.0f);
-                            ImGui::ColorEdit3 ("  Ambient##fog",       &fc.ambient.x);
-                            // 0.9.3
-                            ImGui::ColorEdit3 ("  Colour##fog",        &fc.albedo.x);
-                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("What the fog scatters: white mist, grey smoke, a tint");
-                            ImGui::SliderFloat("  Back scatter##fog",  &fc.back_scatter,   0.0f, 1.0f);
-                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Light thrown back toward the sun: fog lit when you face away from it");
-                            ImGui::SliderFloat("  Wisps##fog",         &fc.noise,          0.0f, 1.0f);
-                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Breaks the fog into drifting wisps (0: smooth)");
-                            if (fc.noise > 0.0f) {
-                                ImGui::SliderFloat("  Wisp size##fog", &fc.noise_scale,    1.0f, 40.0f, "%.1f m");
-                                ImGui::DragFloat3 ("  Wind##fog",      &fc.wind.x,         0.05f, -20.0f, 20.0f, "%.2f");
-                            }
-                            ImGui::Checkbox   ("  Temporal##fog",      &fc.temporal);
+                            ImGui::Checkbox("  Temporal##fog", &fc.temporal);
                             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Blend with the last frames: smooth fog, no slices (a flashing light lags a little)");
+                            ImGui::TextDisabled(g_froxel_fog_on ? "  running: this scene has fog" : "  idle: this scene has no fog");
                         }
                     }
 
@@ -17148,7 +17192,8 @@ int main(int argc, char** argv) {
 
                 { GWS_PROFILE_ZONE("foliage_draws");
                   foliage_renderer.append(editor_scene.GetScene(), cam, prim_cache, mat_cache, asset_cache, &device,
-                                          mat_layout, mat_pool, &texture_manager, opaque_draws); }
+                                          mat_layout, mat_pool, &texture_manager, opaque_draws,
+                                          editor_state.material_assets); }
                 if (editor_state.shot_effects.count())
                     editor_state.shot_effects.append(prim_cache, mat_cache, &device, mat_layout, mat_pool, &texture_manager, opaque_draws);
                 static int foliage_log = 0;
@@ -18007,30 +18052,43 @@ int main(int argc, char** argv) {
                     { engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "Clouds");
                     clouds->execute(cmd, cam.view, cam.proj, cam.position); }
                 }
+                // The scene's air (0.9.4), read once for the light shafts and the fog.
+                schizo::scene::SceneAtmosphere atmosphere;
+                if (auto ascene = editor_state.editor_scene->GetScene()) atmosphere = ascene->GetAtmosphere();
                 // Volumetric sun lighting / light shafts — feed it the same sun +
                 // shadow VP the deferred lighting/shadow stage used, then march.
                 if (volumetric_light) {
                     volumetric_light->set_sun(sun_dir_for_rt, sun_color_for_rt * (1.0f - 0.9f * editor_state.script_ctx.environment_darkness));
                     volumetric_light->set_shadow_matrix(shadow_view_proj);
                     if (clouds) volumetric_light->set_cloud_shadow_params(clouds->get_shadow_params());
+                    // A scene with fog has its shafts in that air: its density and its glow
+                    // toward the sun. The pass's own haze (0.03 per metre, a strong forward
+                    // glow) stands for scenes without one; with a low sun in view it whites
+                    // out half the screen.
+                    const auto shafts_user = volumetric_light->config();
+                    if (atmosphere.fog) {
+                        auto& vc = volumetric_light->mutable_config();
+                        vc.density    = atmosphere.density * biome_fog_scale;
+                        vc.anisotropy = atmosphere.anisotropy;
+                        vc.intensity  = shafts_user.intensity * atmosphere.sun_scatter;
+                    }
                     { engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "VolumetricLight");
                     volumetric_light->execute(cmd, cam.view, cam.proj, cam.position); }
+                    volumetric_light->mutable_config() = shafts_user;
                 }
                 // Froxel fog — nearest homogeneous medium; composite last (over the
                 // shafts/clouds) so it fogs everything already lit this frame.
-                g_froxel_fog_on = froxel_fog && froxel_fog->is_enabled() && !g_no_froxel;
-                if (transparent) transparent->set_fog_far(g_froxel_fog_on ? froxel_fog->far_distance() : 0.0f);
-                if (froxel_fog && froxel_fog->is_enabled() && !g_no_froxel) {
-                    froxel_fog->set_sun(sun_dir_for_rt, sun_color_for_rt * (1.0f - 0.9f * editor_state.script_ctx.environment_darkness));
-                    froxel_fog->set_shadow_matrix(shadow_view_proj);
-                    froxel_fog->set_light_count(lighting->get_light_count());
-                    froxel_fog->set_cloud_shadow_params(clouds ? clouds->get_shadow_params() : glm::vec4(0.0f));
-                    // The scene's fog volumes (FogVolumeComponent): those within the fog's
-                    // range, the 16 nearest the camera.
-                    static std::vector<FroxelFogVolume> fog_volumes;
-                    fog_volumes.clear();
+                // The scene's air (0.9.4): its fog and its fog volumes. The volumetric fog runs
+                // where the quality allows it AND the scene has some -- a scene without fog
+                // costs nothing and looks as it did.
+                g_froxel_fog_allowed = froxel_fog && froxel_fog->is_enabled() && !g_no_froxel;
+                // Fog volumes (FogVolumeComponent): those within the fog's range, the 16
+                // nearest the camera.
+                static std::vector<FroxelFogVolume> fog_volumes;
+                fog_volumes.clear();
+                if (g_froxel_fog_allowed) {
                     if (auto fscene = editor_state.editor_scene->GetScene()) {
-                        const float range = froxel_fog->config().max_distance;
+                        const float range = atmosphere.range;
                         for (const auto& fe : fscene->EntitiesWithAny<schizo::scene::FogVolumeComponent>()) {
                             if (!fe || !fe->IsActiveInHierarchy() || !fe->GetTransform()) continue;
                             const auto fv = fe->GetComponent<schizo::scene::FogVolumeComponent>();
@@ -18064,18 +18122,40 @@ int main(int argc, char** argv) {
                             fog_volumes.resize(16);
                         }
                     }
+                }
+                const bool fog_was_on = g_froxel_fog_on;
+                g_froxel_fog_on = g_froxel_fog_allowed && (atmosphere.fog || !fog_volumes.empty());
+                if (froxel_fog && g_froxel_fog_on && !fog_was_on) froxel_fog->reset_history();   // last frame's is not this scene's
+                if (transparent) transparent->set_fog_far(g_froxel_fog_on ? atmosphere.range : 0.0f);
+                if (g_froxel_fog_on) {
+                    froxel_fog->set_sun(sun_dir_for_rt, sun_color_for_rt * (1.0f - 0.9f * editor_state.script_ctx.environment_darkness));
+                    froxel_fog->set_shadow_matrix(shadow_view_proj);
+                    froxel_fog->set_light_count(lighting->get_light_count());
+                    froxel_fog->set_cloud_shadow_params(clouds ? clouds->get_shadow_params() : glm::vec4(0.0f));
                     froxel_fog->set_volumes(fog_volumes);
-                    // The biome under the camera thickens or thins the fog and tints it.
-                    const auto fog_user = froxel_fog->config();
+                    // The scene's fog (none when only its volumes run), then the biome under the
+                    // camera thickening or thinning it and tinting it.
                     {
+                        const float dark = 1.0f - 0.9f * editor_state.script_ctx.environment_darkness;
                         auto& fcfg = froxel_fog->mutable_config();
-                        fcfg.density *= biome_fog_scale;
-                        fcfg.ambient *= 1.0f - 0.9f * editor_state.script_ctx.environment_darkness;
-                        if (biome_fog_weight > 0.0f) fcfg.ambient = glm::mix(fcfg.ambient, biome_fog_color * (1.0f - 0.9f * editor_state.script_ctx.environment_darkness), std::min(1.0f, biome_fog_weight));
+                        fcfg.density         = atmosphere.fog ? atmosphere.density * biome_fog_scale : 0.0f;
+                        fcfg.height_base     = atmosphere.height_base;
+                        fcfg.height_falloff  = atmosphere.height_falloff;
+                        fcfg.max_distance    = atmosphere.range;
+                        fcfg.anisotropy      = atmosphere.anisotropy;
+                        fcfg.sun_intensity   = atmosphere.sun_scatter;
+                        fcfg.local_intensity = atmosphere.local_lights;
+                        fcfg.albedo          = atmosphere.colour;
+                        fcfg.back_scatter    = atmosphere.back_scatter;
+                        fcfg.noise           = atmosphere.wisps;
+                        fcfg.noise_scale     = atmosphere.wisp_size;
+                        fcfg.wind            = atmosphere.wind;
+                        fcfg.ambient         = atmosphere.ambient * dark;
+                        if (biome_fog_weight > 0.0f)
+                            fcfg.ambient = glm::mix(fcfg.ambient, biome_fog_color * dark, std::min(1.0f, biome_fog_weight));
                     }
                     { engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "FroxelFog");
                     froxel_fog->execute(cmd, cam.view, cam.proj, cam.position); }
-                    froxel_fog->mutable_config() = fog_user;
                 } else if (froxel_fog) {
                     froxel_fog->prime(cmd);   // the transparent pass still reads its (empty) volume
                 }

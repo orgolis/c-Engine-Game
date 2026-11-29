@@ -270,6 +270,13 @@ public:
     float GetTriplanarSharpness() const { return triplanar_sharpness_; }
     void  SetTriplanarSharpness(float v) { MarkChanged(); triplanar_sharpness_ = std::clamp(v, 1.0f, 16.0f); }
 
+    /// How much the ground textures' repeat is broken up (0.9.4): 0 the plain tiling;
+    /// 1 each texture shifted differently region by region and blended, the distance
+    /// sampled coarser, and a slow variation in brightness over the ground -- seen from
+    /// a hill, a meadow is no longer a grid of the same square.
+    float GetTilingVariation() const { return tiling_variation_; }
+    void  SetTilingVariation(float v) { MarkChanged(); tiling_variation_ = std::clamp(v, 0.0f, 1.0f); }
+
     const TerrainLayerRule& GetLayerRule(int i) const { return layer_rules_[clamp_layer(i)]; }
     void SetLayerRule(int i, const TerrainLayerRule& r) { MarkChanged(); layer_rules_[clamp_layer(i)] = r; }
 
@@ -374,6 +381,7 @@ private:
     std::array<TerrainLayerRule, kTerrainLayers> layer_rules_{};
     bool                                   triplanar_ = false;
     float                                  triplanar_sharpness_ = 4.0f;
+    float                                  tiling_variation_ = 1.0f;
     int                  splat_res_     = 256;
     std::vector<uint8_t> splat_;            // RGBA8, res*res*4
     uint64_t             splat_version_ = 1;

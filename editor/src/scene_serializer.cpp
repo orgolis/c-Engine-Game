@@ -345,6 +345,7 @@ void write_entity_block(std::ofstream& file,
         }
         file << "TERRAIN_TRIPLANAR=" << (tc->GetTriplanar() ? 1 : 0) << "\n";
         file << "TERRAIN_TRISHARP=" << tc->GetTriplanarSharpness() << "\n";
+        file << "TERRAIN_VARIATION=" << tc->GetTilingVariation() << "\n";
 
         const std::string sf = "terrain_" + std::to_string(entity->GetId()) + ".splat";
         std::ofstream sb(scene_dir + sf, std::ios::binary);
@@ -403,7 +404,9 @@ void write_entity_block(std::ofstream& file,
                      << " " << l.seed << " " << (l.casts_shadow ? 1 : 0) << " " << l.color_a.r << " " << l.color_a.g << " "
                      << l.color_a.b << " " << l.color_b.r << " " << l.color_b.g << " " << l.color_b.b << " " << l.solid
                      << "|" << l.name << "|"
-                     << l.model_path << "|" << mask_file << "\n";
+                     << l.model_path << "|" << mask_file;
+                if (!l.material_path.empty()) file << "|" << l.material_path;   // 0.9.4: only when set
+                file << "\n";
             }
         }
 
@@ -514,6 +517,27 @@ bool SceneSerializer::SaveScene(const std::string& filepath,
         // Scene-bound environment (sky). Empty SKY_HDR = procedural sky.
         file << "SKY_HDR=" << scene->GetSkyHdr() << "\n";
         file << "SKY_INTENSITY=" << scene->GetSkyIntensity() << "\n";
+        // The scene's air (0.9.4). Written only when it has fog or is not the default,
+        // so a scene without one reads as before.
+        {
+            const schizo::scene::SceneAtmosphere& a = scene->GetAtmosphere();
+            const schizo::scene::SceneAtmosphere d{};
+            const bool same = !a.fog && a.density == d.density && a.height_base == d.height_base &&
+                              a.height_falloff == d.height_falloff && a.range == d.range && a.colour == d.colour &&
+                              a.ambient == d.ambient && a.sun_scatter == d.sun_scatter && a.anisotropy == d.anisotropy &&
+                              a.back_scatter == d.back_scatter && a.local_lights == d.local_lights && a.wisps == d.wisps &&
+                              a.wisp_size == d.wisp_size && a.wind == d.wind;
+            if (!same) {
+                file << "FOG=" << (a.fog ? 1 : 0) << "," << a.density << "," << a.height_base << "," << a.height_falloff
+                     << "," << a.range << "\n";
+                file << "FOG_COLOUR=" << a.colour.r << "," << a.colour.g << "," << a.colour.b << "\n";
+                file << "FOG_AMBIENT=" << a.ambient.r << "," << a.ambient.g << "," << a.ambient.b << "\n";
+                file << "FOG_LIGHT=" << a.sun_scatter << "," << a.anisotropy << "," << a.back_scatter << "," << a.local_lights
+                     << "\n";
+                file << "FOG_WISPS=" << a.wisps << "," << a.wisp_size << "," << a.wind.x << "," << a.wind.y << "," << a.wind.z
+                     << "\n";
+            }
+        }
         file << "ENTITY_COUNT=" << scene->GetEntityCount() << "\n";
         file << "\n";
 
@@ -719,6 +743,7 @@ struct ParsedEntity {
     schizo::scene::TerrainLayerRule terrain_rule[schizo::scene::kTerrainLayers];
     bool        terrain_triplanar = false;
     float       terrain_tri_sharp = 4.0f;
+    float       terrain_variation = 1.0f;   // 0.9.4: scenes saved before it get it
     std::string terrain_splat_file;
     std::string terrain_holes_file;
     std::vector<schizo::scene::Biome>        biomes;
@@ -1007,6 +1032,7 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     }
     if (starts_with(line, "TERRAIN_TRIPLANAR", v))     { p.terrain_triplanar = (v == "1"); return; }
     if (starts_with(line, "TERRAIN_TRISHARP", v))      { p.terrain_tri_sharp = std::stof(v); return; }
+    if (starts_with(line, "TERRAIN_VARIATION", v))     { p.terrain_variation = std::stof(v); return; }
     if (starts_with(line, "TERRAIN_SPLAT", v))        { p.terrain_splat_file = v; return; }
     if (starts_with(line, "TERRAIN_HOLES", v))        { p.terrain_holes_file = v; return; }
     if (starts_with(line, "BIOME_MOISTURE", v)) {
@@ -1067,6 +1093,7 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         }
         if (str.size() > 0) l.name = str[0];
         if (str.size() > 1) l.model_path = str[1];
+        if (str.size() > 3) l.material_path = str[3];
         p.foliage.push_back(std::move(l));
         p.foliage_masks.push_back(str.size() > 2 ? str[2] : std::string());
         return;
@@ -1346,6 +1373,7 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
             // Splat layers + tiling + the painted splatmap.
             tc->SetTriplanar(p.terrain_triplanar);
             tc->SetTriplanarSharpness(p.terrain_tri_sharp);
+            tc->SetTilingVariation(p.terrain_variation);
             for (int i = 0; i < schizo::scene::kTerrainLayers; ++i) {
                 tc->SetLayerPath(i, p.terrain_layer[i]);
                 tc->SetLayerMaterial(i, p.terrain_layer_mat[i]);
@@ -1446,6 +1474,7 @@ std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::stri
         std::string scene_name = "Loaded_Scene";
         std::string sky_hdr;
         float sky_intensity = 1.0f;
+        schizo::scene::SceneAtmosphere atmosphere;
         std::string line;
 
         // Read the scene header (SCENE_NAME + scene-bound environment). Stop at
@@ -1455,12 +1484,39 @@ std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::stri
             if (starts_with(line, "SCENE_NAME", v))    { scene_name = v; continue; }
             if (starts_with(line, "SKY_HDR", v))        { sky_hdr = v; continue; }
             if (starts_with(line, "SKY_INTENSITY", v))  { sky_intensity = std::stof(v); continue; }
+            // The scene's air (0.9.4).
+            if (starts_with(line, "FOG", v)) {
+                int on = 0;
+                std::sscanf(v.c_str(), "%d,%f,%f,%f,%f", &on, &atmosphere.density, &atmosphere.height_base,
+                            &atmosphere.height_falloff, &atmosphere.range);
+                atmosphere.fog = on != 0;
+                continue;
+            }
+            if (starts_with(line, "FOG_COLOUR", v)) {
+                std::sscanf(v.c_str(), "%f,%f,%f", &atmosphere.colour.r, &atmosphere.colour.g, &atmosphere.colour.b);
+                continue;
+            }
+            if (starts_with(line, "FOG_AMBIENT", v)) {
+                std::sscanf(v.c_str(), "%f,%f,%f", &atmosphere.ambient.r, &atmosphere.ambient.g, &atmosphere.ambient.b);
+                continue;
+            }
+            if (starts_with(line, "FOG_LIGHT", v)) {
+                std::sscanf(v.c_str(), "%f,%f,%f,%f", &atmosphere.sun_scatter, &atmosphere.anisotropy,
+                            &atmosphere.back_scatter, &atmosphere.local_lights);
+                continue;
+            }
+            if (starts_with(line, "FOG_WISPS", v)) {
+                std::sscanf(v.c_str(), "%f,%f,%f,%f,%f", &atmosphere.wisps, &atmosphere.wisp_size, &atmosphere.wind.x,
+                            &atmosphere.wind.y, &atmosphere.wind.z);
+                continue;
+            }
             if (starts_with(line, "ENTITY_COUNT", v))   { break; }
         }
 
         auto scene = std::make_shared<schizo::scene::Scene>(scene_name);
         scene->SetSkyHdr(sky_hdr);
         scene->SetSkyIntensity(sky_intensity);
+        scene->SetAtmosphere(atmosphere);
 
         // Pass 1: parse every entity block into a ParsedEntity. We can't wire
         // parent_id yet — parent entity may appear later in the file.

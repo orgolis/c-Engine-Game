@@ -436,8 +436,14 @@ caustic it makes where it lands -- a shaft under stained glass is its colour,
 shafts down through water are the caustic's lines drawn out.
 
 The **light shafts** (`volumetric_light.comp`) march the sun's shadow from the
-eye. The **volumetric fog** (`VulkanFroxelFogPass`, rebuilt in 0.9.3) is a
-160x90x64 froxel grid:
+eye. In a scene with fog (its Atmosphere, below) they are in that air -- its
+density, its glow toward the sun, its sunlight; in a scene without, the pass's own
+haze (Post-Processing > Volumetric Light). Before 0.9.4 they always used that haze,
+0.03 per metre with a strong forward glow, and a low sun in view whited out half
+the screen.
+
+The **volumetric fog** (`VulkanFroxelFogPass`, rebuilt in 0.9.3) is a 160x90x64
+froxel grid:
 
 - **Scatter** (`froxel_scatter.comp`): per froxel, the medium -- the height fog,
   drifting wisps (noise moved by the wind), the scene's fog volumes -- lit by the
@@ -454,9 +460,28 @@ Before 0.9.3 the fog's phase function took the scattering angle with the wrong
 sign: fog was darkest looking toward the sun. It is now brightest there, like
 the light shafts and clouds.
 
-Post-Processing > Volumetric Fog: density, height, range, sun and local light
-scatter, anisotropy, ambient, and (0.9.3) colour, back scatter, wisps and their
-size and wind, temporal. About 0.2 ms of GPU at 1080p.
+### A scene's atmosphere (0.9.4)
+
+The fog is the scene's, saved with it like its sky: Inspector > Scene Environment
+(nothing selected) > **Atmosphere** -- Fog on or off, density, the height it lies
+below and how fast it thins above, range, colour, the sky's light in it, sunlight,
+glow toward the sun, back scatter, lamps, wisps and their size and wind. In the
+scene file:
+
+```
+FOG=1,0.0032,14,0.07,260         # on, density, height, thins above, range
+FOG_COLOUR=1,0.98,0.95
+FOG_AMBIENT=0.32,0.38,0.48       # the sky's light in it
+FOG_LIGHT=1.1,0.55,0.25,1.5      # sunlight, glow toward the sun, back scatter, lamps
+FOG_WISPS=0.3,26,1.0,0,0.45      # amount, size (m), wind (m/s)
+```
+
+The volumetric fog runs where the scene has fog or fog volumes, and the player's
+quality allows it: Post-Processing > Volumetric Fog **Allowed** (the render
+setting `FROXEL`; on at Medium and High, off at Low). A scene without fog costs
+nothing and looks as it did. Before 0.9.4 the fog was one global setting, off at
+every preset; a settings file from then gets what its preset gives now. About
+0.2 ms of GPU at 1080p.
 
 ### Fog volumes
 
@@ -464,7 +489,8 @@ size and wind, temporal. About 0.2 ms of GPU at 1080p.
 box or sphere of its own fog, placed, turned and scaled by its entity -- mist in a
 hollow, smoke in a hall, a glowing cloud. Shape, size, colour, density (per
 metre), glow (its own light) and a soft edge. The 16 nearest the camera within
-the fog's range render. They need the volumetric fog on.
+the fog's range render. They show where the quality allows the volumetric fog,
+with or without the scene's own fog.
 
 ## Performance Tips
 

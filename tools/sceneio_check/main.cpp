@@ -120,6 +120,16 @@ int main() {
         tc->SetLayerMetallic(0, 0.80f);
         tc->SetLayerRoughness(0, 0.15f);
         tc->SetLayerNormalScale(0, 2.50f);
+        tc->SetTilingVariation(0.35f);   // 0.9.4
+        // The scene's air (0.9.4): every field away from its default.
+        {
+            scene::SceneAtmosphere a;
+            a.fog = true; a.density = 0.0125f; a.height_base = 12.5f; a.height_falloff = 0.25f; a.range = 220.0f;
+            a.colour = glm::vec3(0.5f, 0.25f, 0.75f); a.ambient = glm::vec3(0.2f, 0.1f, 0.3f);
+            a.sun_scatter = 1.5f; a.anisotropy = 0.3f; a.back_scatter = 0.45f; a.local_lights = 2.5f;
+            a.wisps = 0.6f; a.wisp_size = 14.0f; a.wind = glm::vec3(-2.0f, 0.5f, 3.0f);
+            scn->SetAtmosphere(a);
+        }
         {
             // Foliage: every field of a layer away from its default, a model
             // path with a space, and a painted density mask.
@@ -139,6 +149,7 @@ int main() {
             scene::FoliageLayer b;
             b.name = "Grass";
             b.kind = scene::FoliageKind::Grass;
+            b.material_path = "materials/moss stone.mat";   // 0.9.4, with a space
             fc->MutableLayers() = {a, b};
         }
         {
@@ -269,6 +280,8 @@ int main() {
                       "a painted foliage density mask survives");
                 check(fc->Layers()[1].kind == scene::FoliageKind::Grass && fc->Layers()[1].mask.empty(),
                       "a layer that was never painted stays without a mask");
+                check(fc->Layers()[1].material_path == "materials/moss stone.mat" && l.material_path.empty(),
+                      "a layer's material survives (0.9.4); one without stays without");
             }
         }
         {
@@ -295,6 +308,22 @@ int main() {
         }
     }
 
+    // ---- the scene's air (0.9.4) -----------------------------------------------
+    {
+        const scene::SceneAtmosphere& a = loaded->GetAtmosphere();
+        auto same1 = [](float x, float y) { return std::fabs(x - y) < 1e-4f; };
+        auto same3 = [](const glm::vec3& x, const glm::vec3& y) { return glm::length(x - y) < 1e-4f; };
+        check(a.fog && same1(a.density, 0.0125f) && same1(a.height_base, 12.5f) && same1(a.height_falloff, 0.25f) &&
+                  same1(a.range, 220.0f),
+              "the scene's fog comes back: on, density, height, falloff, range");
+        check(same3(a.colour, glm::vec3(0.5f, 0.25f, 0.75f)) && same3(a.ambient, glm::vec3(0.2f, 0.1f, 0.3f)) &&
+                  same1(a.sun_scatter, 1.5f) && same1(a.anisotropy, 0.3f) && same1(a.back_scatter, 0.45f) &&
+                  same1(a.local_lights, 2.5f),
+              "and its colour, sky light, sunlight, glow, back scatter, lamps");
+        check(same1(a.wisps, 0.6f) && same1(a.wisp_size, 14.0f) && same3(a.wind, glm::vec3(-2.0f, 0.5f, 3.0f)),
+              "and its wisps and wind");
+    }
+
     // ---- terrain per-layer surface -----------------------------------------
     // Without these a terrain layer could only be dielectric and 0.95 rough,
     // because the fallback material hard-coded both -- so terrain could not be
@@ -309,6 +338,7 @@ int main() {
             check(std::fabs(tc->GetLayerMetallic(0)    - 0.80f) < 1e-3f, "layer 0 metallic survives");
             check(std::fabs(tc->GetLayerRoughness(0)   - 0.15f) < 1e-3f, "layer 0 roughness survives");
             check(std::fabs(tc->GetLayerNormalScale(0) - 2.50f) < 1e-3f, "layer 0 normal scale survives");
+            check(std::fabs(tc->GetTilingVariation() - 0.35f) < 1e-3f, "the tiling's variation survives (0.9.4)");
             {
                 const schizo::scene::TerrainLayerRule& lr = tc->GetLayerRule(2);
                 check(lr.enabled && std::fabs(lr.min_height - 12.5f) < 1e-3f && std::fabs(lr.max_height - 80.25f) < 1e-3f &&
@@ -467,6 +497,8 @@ int main() {
         check(text.find("EMITTER.") == std::string::npos &&
               text.find("NPCAGENT.") == std::string::npos,
               "a scene using neither writes neither — existing files do not churn");
+        check(text.find("FOG=") == std::string::npos && text.find("FOG_") == std::string::npos,
+              "a scene with the default air writes no fog lines (0.9.4)");
         std::filesystem::remove(p2);
     }
 

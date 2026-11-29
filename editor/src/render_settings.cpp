@@ -79,7 +79,7 @@ void RenderSettings::apply_preset(QualityPreset p) {
             ssr        = false;   // a screen-space raymarch with dependent reads
             clouds     = false;   // typically the most expensive pass in the frame
             volumetric = false;
-            froxel     = false;
+            froxel     = true;    // where the scene has fog: its look, not an extra
             ddgi       = false;
             caustics   = 1;
             ray_tracing = false;   // still the dominant cost; Medium cannot afford it
@@ -89,8 +89,7 @@ void RenderSettings::apply_preset(QualityPreset p) {
         case QualityPreset::High:
         default:
             ssao = ssr = clouds = volumetric = true;
-            froxel = false;       // stays opt-in even at High: it changes a scene's look (a height
-                                  // fog over everything). Cheap since 0.9.3: ~0.2 ms at 1080p.
+            froxel = true;        // where the scene has fog (0.9.4: the scene's, not a global one)
             ddgi   = false;       // needs hardware ray tracing
             caustics = 2;
             ray_tracing = true;
@@ -141,6 +140,8 @@ std::string render_settings_to_text(const RenderSettings& s) {
     o << "SHADOW_RAYS="  << s.shadow_rays << "\n";
     o << "VSYNC="        << (s.vsync ? 1 : 0) << "\n";
     o << "AO_TECHNIQUE=" << s.ao_technique << "\n";
+    // 2 (0.9.4): FROXEL means "volumetric fog allowed" -- see load_render_settings.
+    o << "SETTINGS_VERSION=2\n";
     return o.str();
 }
 
@@ -177,7 +178,12 @@ bool load_render_settings(RenderSettings& out) {
     if (!in) return false;
     std::ostringstream ss;
     ss << in.rdbuf();
-    render_settings_from_text(ss.str(), out);
+    const std::string text = ss.str();
+    render_settings_from_text(text, out);
+    // A file from before 0.9.4 says FROXEL=0 because the global fog was opt-in at every
+    // preset; the setting now only allows a scene's own fog. Such a file gets what its
+    // preset gives now (Low: off), not the old default it never chose.
+    if (text.find("SETTINGS_VERSION=") == std::string::npos && out.preset != QualityPreset::Low) out.froxel = true;
     return true;
 }
 

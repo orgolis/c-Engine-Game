@@ -24,6 +24,19 @@ Play starts.
 To keep a path, a doorway or a camp clear, paint the layer's density mask
 there.
 
+**Rocks** (0.9.4) are grown too: a lumpy ball cut by planes into the flat faces
+and sharp edges of broken stone, drawn faceted, four shapes, lighter far away.
+**Bushes** are stems from the ground under a dome of leaves, four shapes, the
+leaves fading near the camera like a tree's (from 1.1 m). Both fill the frame the
+spheres they replace did, so a rock's collider still fits it. Before 0.9.4 both
+were plain spheres.
+
+A layer can name a **Material** (a `.mat`, Inspector or drag one from the Asset
+Browser): its surface -- a rock's stone, the leaves of a tree or a bush, grass
+blades -- takes it instead of the layer's colour (a trunk keeps its colour). A
+rock's UVs are a texture per unit of its size. In the scene file it is a fourth
+`|`-field after the mask, written only when set.
+
 Grass grows in clumps of curved blades of different heights, in three shades
 of the layer's colour; the blades sway in the wind, gusts rolling across a
 field. Nearer than 45% of the draw distance a clump is full, farther a lighter

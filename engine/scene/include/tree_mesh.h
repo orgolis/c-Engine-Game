@@ -3,11 +3,11 @@
 // ============================================================================
 // Procedural trees -- a trunk that splits into limbs, branches and twigs,
 // with leaves where the twigs end (broadleaf) or whorls of drooping branches
-// covered in needle tufts (conifer).
+// covered in needle tufts (conifer). And (0.9.4) rocks and bushes.
 // ============================================================================
 //
-// The foliage system's built-in Conifer and Broadleaf kinds draw these (an
-// imported tree model is the Model kind). A tree is grown recursively: each
+// The foliage system's built-in Conifer, Broadleaf, Rock and Bush kinds draw
+// these (an imported model is the Model kind). A tree is grown recursively: each
 // branch is a tapering tube along a gently bending path; children leave it
 // at a golden-angle spread, shorter and thinner; the last level carries the
 // leaves. `detail` 0 is the full tree, 1 a lighter one for middle distance.
@@ -278,6 +278,154 @@ inline TreeMeshData generate_conifer_tree(uint32_t seed, int detail) {
         const glm::vec3 d = spread(glm::vec3(0, 1, 0), 0.6f, static_cast<float>(k) * golden);
         leaf(m, tip - glm::vec3(0, 0.07f, 0), glm::normalize(glm::vec3(d.x, 0.4f, d.z)), d, 0.018f, 0.06f,
              glm::normalize(glm::vec3(d.x, 0.6f, d.z)));
+    }
+    return m;
+}
+
+// ============================================================================
+// Rocks and bushes (0.9.4) -- the foliage system's Rock and Bush kinds drew a
+// unit sphere each: a meadow of green eggs and grey ones.
+// ============================================================================
+
+namespace tree_detail {
+
+// An icosahedron's directions, split `levels` times: an even ball of points.
+inline void icosphere(int levels, std::vector<glm::vec3>& v, std::vector<uint32_t>& f) {
+    const float t = (1.0f + std::sqrt(5.0f)) * 0.5f;
+    v = {{-1, t, 0}, {1, t, 0}, {-1, -t, 0}, {1, -t, 0}, {0, -1, t}, {0, 1, t},
+         {0, -1, -t}, {0, 1, -t}, {t, 0, -1}, {t, 0, 1}, {-t, 0, -1}, {-t, 0, 1}};
+    for (auto& p : v) p = glm::normalize(p);
+    f = {0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
+         3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1};
+    for (int l = 0; l < levels; ++l) {
+        std::vector<uint32_t> g;
+        std::vector<std::pair<uint64_t, uint32_t>> mids;   // edge -> its midpoint
+        auto mid = [&](uint32_t a, uint32_t b) {
+            const uint64_t key = (static_cast<uint64_t>(std::min(a, b)) << 32) | std::max(a, b);
+            for (const auto& e : mids) if (e.first == key) return e.second;
+            v.push_back(glm::normalize(v[a] + v[b]));
+            mids.push_back({key, static_cast<uint32_t>(v.size() - 1)});
+            return mids.back().second;
+        };
+        for (size_t i = 0; i < f.size(); i += 3) {
+            const uint32_t a = f[i], b = f[i + 1], c = f[i + 2];
+            const uint32_t ab = mid(a, b), bc = mid(b, c), ca = mid(c, a);
+            g.insert(g.end(), {a, ab, ca, b, bc, ab, c, ca, bc, ab, bc, ca});
+        }
+        f.swap(g);
+    }
+}
+
+}  // namespace tree_detail
+
+/// A rock: a lumpy ball cut by planes, so it has the flat faces and sharp edges of
+/// broken stone, drawn faceted (a normal per face). It fills the frame the old
+/// sphere did: about 1.6 wide (x), 1.3 deep (z) and 1 tall, its flat base at the
+/// bottom, so the foliage collider (a sphere of 0.55 at 0.45 of the height) still
+/// fits it. `detail` 0 near, 1 a lighter one. In `bark_*`; no leaves.
+inline TreeMeshData generate_rock(uint32_t seed, int detail) {
+    using namespace tree_detail;
+    TreeMeshData m;
+    Rand rnd{seed * 2654435761u + 374761393u};
+    std::vector<glm::vec3> dirs;
+    std::vector<uint32_t>  faces;
+    icosphere(detail == 0 ? 2 : 1, dirs, faces);   // 320 / 80 faces before the cuts flatten them
+
+    // Lumps (wide swellings and hollows), then the cuts: a flat base and planes all
+    // round, each one shearing the ball off where it reaches past it.
+    struct Lump { glm::vec3 d; float amp, width; };
+    std::vector<Lump> lumps;
+    for (int i = 0; i < 4; ++i)
+        lumps.push_back({glm::normalize(glm::vec3(rnd.range(-1, 1), rnd.range(-0.3f, 1), rnd.range(-1, 1))),
+                         rnd.range(-0.12f, 0.16f), rnd.range(0.25f, 0.55f)});
+    struct Cut { glm::vec3 n; float at; };
+    std::vector<Cut> cuts{{glm::vec3(0, -1, 0), 0.72f}};
+    const int sides = 6 + static_cast<int>(rnd.next() * 4.0f);
+    float az = rnd.range(0.0f, 6.28f);
+    for (int i = 0; i < sides; ++i, az += 2.39996323f) {
+        const float up = rnd.range(-0.25f, 0.85f);   // mostly round the sides and on top
+        cuts.push_back({glm::normalize(glm::vec3(std::cos(az), up, std::sin(az))), rnd.range(0.66f, 0.9f)});
+    }
+    const glm::vec3 squash(rnd.range(0.85f, 1.0f), rnd.range(0.85f, 1.15f), rnd.range(0.85f, 1.0f));
+    std::vector<glm::vec3> pos(dirs.size());
+    for (size_t i = 0; i < dirs.size(); ++i) {
+        const glm::vec3 d = dirs[i];
+        float r = 1.0f;
+        for (const Lump& l : lumps) r += l.amp * std::exp(-(1.0f - glm::dot(d, l.d)) / l.width);
+        for (const Cut& c : cuts) {
+            const float k = glm::dot(d, c.n);
+            if (k > 1e-3f) r = std::min(r, c.at / k);
+        }
+        glm::vec3 p = d * r;
+        // Into the frame: base at y = 0 (the base cut is at -0.72 of a 0.5 half-height).
+        p = glm::vec3(p.x * 0.8f * squash.x, (p.y + 0.72f) * 0.55f * squash.y, p.z * 0.65f * squash.z);
+        pos[i] = p;
+    }
+    // Faceted: three corners of their own per face, its normal on all three; UVs by
+    // the face's main axis, at about a texture per unit.
+    for (size_t i = 0; i < faces.size(); i += 3) {
+        const glm::vec3 a = pos[faces[i]], b = pos[faces[i + 1]], c = pos[faces[i + 2]];
+        glm::vec3 n = glm::cross(b - a, c - a);
+        const float len = glm::length(n);
+        if (len < 1e-9f) continue;   // squeezed flat by a cut
+        n /= len;
+        const glm::vec3 an = glm::abs(n);
+        auto uv = [&](const glm::vec3& p) {
+            return an.y >= an.x && an.y >= an.z ? glm::vec2(p.x, p.z) : an.x >= an.z ? glm::vec2(p.z, p.y) : glm::vec2(p.x, p.y);
+        };
+        const uint32_t base = static_cast<uint32_t>(m.bark_vertices.size());
+        m.bark_vertices.push_back({a, n, uv(a)});
+        m.bark_vertices.push_back({b, n, uv(b)});
+        m.bark_vertices.push_back({c, n, uv(c)});
+        m.bark_indices.insert(m.bark_indices.end(), {base, base + 1, base + 2});
+    }
+    m.branches = 0;
+    return m;
+}
+
+/// A bush: a few stems from the ground, branching, under a dome of leaves -- in the
+/// frame the old sphere had (about 1.4 wide, 1.2 deep, 1 tall). Leaves face out of
+/// the dome and are lit as its surface, like a tree's crown. `detail` 0 near, 1 a
+/// lighter one with fewer, larger leaves.
+inline TreeMeshData generate_bush(uint32_t seed, int detail) {
+    using namespace tree_detail;
+    TreeMeshData m;
+    Rand rnd{seed * 1103515245u + 12345u};
+    const bool full = detail == 0;
+    const float golden = 2.39996323f;
+    const glm::vec3 centre(0.0f, 0.48f, 0.0f);
+    const glm::vec3 radii(0.66f * rnd.range(0.9f, 1.05f), 0.47f, 0.57f * rnd.range(0.9f, 1.05f));
+    // Stems: out and up from the root, each with a couple of side shoots.
+    const int stems = full ? 5 : 3;
+    float az = rnd.range(0.0f, 6.28f);
+    for (int s = 0; s < stems; ++s, az += golden) {
+        const glm::vec3 d = spread(glm::vec3(0, 1, 0), rnd.range(0.35f, 0.75f), az);
+        const auto stem = path(glm::vec3(rnd.range(-0.04f, 0.04f), -0.02f, rnd.range(-0.04f, 0.04f)), d,
+                               rnd.range(0.55f, 0.75f), glm::vec3(0, 0.4f, 0), full ? 3 : 2, rnd, 0.5f);
+        tube(m, stem, 0.024f, 0.006f, full ? 4 : 3);
+        if (!full) continue;
+        for (int k = 0; k < 2; ++k) {
+            const float t = rnd.range(0.4f, 0.8f);
+            const auto shoot = path(point_on(stem, t), spread(d, rnd.range(0.5f, 0.9f), rnd.range(0.0f, 6.28f)),
+                                    rnd.range(0.2f, 0.3f), glm::vec3(0, 0.3f, 0), 2, rnd, 0.5f);
+            tube(m, shoot, 0.01f, 0.004f, 3);
+        }
+    }
+    // Leaves on and just inside the dome; fewer on its underside, none below ground.
+    const int leaves = full ? 190 : 70;
+    const float size = full ? 0.15f : 0.24f;
+    for (int k = 0; k < leaves; ++k) {
+        glm::vec3 d(rnd.range(-1, 1), rnd.range(-0.35f, 1), rnd.range(-1, 1));
+        if (glm::dot(d, d) < 1e-4f) d = glm::vec3(0, 1, 0);
+        d = glm::normalize(d);
+        const float shell = rnd.range(0.7f, 1.0f);
+        glm::vec3 p = centre + d * radii * shell;
+        p.y = std::max(p.y, 0.06f);
+        const glm::vec3 out = glm::normalize((p - centre) / radii + glm::vec3(0, 0.15f, 0));
+        const glm::vec3 face = glm::normalize(out + glm::vec3(rnd.range(-0.5f, 0.5f), rnd.range(-0.2f, 0.5f), rnd.range(-0.5f, 0.5f)));
+        const glm::vec3 along = glm::normalize(glm::vec3(rnd.range(-1, 1), rnd.range(0.2f, 1), rnd.range(-1, 1)));
+        // Centred on the point: a card that starts there reaches past the dome.
+        leaf(m, p - along * (size * 0.5f), face, along, size * rnd.range(0.75f, 1.1f), size * rnd.range(0.9f, 1.25f), out);
     }
     return m;
 }

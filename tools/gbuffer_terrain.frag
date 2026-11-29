@@ -44,7 +44,7 @@ layout(set = 1, binding = 0) uniform TerrainMaterialUBO {
     // rather than four float[4] arrays because std140 pads a float array to a
     // 16-byte stride anyway — this way the padding is at least readable.
     vec4 mrno[4];
-    vec4 triplanar;   // x=on, y=sharpness, z=terrain world size
+    vec4 triplanar;   // x=on, y=sharpness, z=terrain world size, w=tiling variation (0.9.4)
 } mat;
 
 layout(set = 1, binding = 1)  uniform sampler2D splatMap;
@@ -84,6 +84,49 @@ vec4 triSample(sampler2D t, vec3 wpos, vec3 w, float freq) {
          + texture(t, wpos.xy * freq) * w.z;
 }
 
+// ---- Breaking up the repeat (0.9.4) -----------------------------------------
+// A ground texture repeated every few metres reads, from any height, as a grid of
+// the same square. Over the ground, by a slow noise, each texture is looked up at
+// one of eight random shifts -- two at a time, blended where the noise passes from
+// one to the next (Quilez's technique 3) -- so neighbouring regions show different
+// parts of it and the period goes. The shift is in whole-tile units of the layer's
+// own UV, the same for its colour, normal and roughness.
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+vec2 hash22(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy);
+}
+float vnoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash12(i), hash12(i + vec2(1, 0)), u.x), mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), u.x), u.y);
+}
+vec2  g_shift1, g_shift2;   // this pixel's two shifts
+float g_shift_mix;          // and how far it is from the first to the second
+float g_far;                // how much of a coarser look in the distance
+
+// A layer's map, its repeat broken up. The gradients are the unshifted UV's: a
+// shift is a constant, and the seam between two shifts must not pick a mip.
+vec4 untiled(sampler2D t, vec2 uv, vec2 dx, vec2 dy) {
+    // Two looks only where the noise passes between shifts (about 40% of the ground).
+    if (g_shift_mix >= 1.0) return textureGrad(t, uv + g_shift2, dx, dy);
+    vec4 a = textureGrad(t, uv + g_shift1, dx, dy);
+    if (g_shift_mix <= 0.0) return a;
+    return mix(a, textureGrad(t, uv + g_shift2, dx, dy), g_shift_mix);
+}
+// Colour: also mixed in the distance with a look four times coarser, which hides
+// what repeat is left where many tiles fit on the screen.
+vec3 untiled_colour(sampler2D t, vec2 uv, vec2 dx, vec2 dy) {
+    vec3 c = untiled(t, uv, dx, dy).rgb;
+    if (g_far <= 0.0) return c;
+    return mix(c, textureGrad(t, uv * 0.25 + g_shift1 * 0.37, dx * 0.25, dy * 0.25).rgb, g_far);
+}
+
 void main() {
     // Triplanar state, resolved once. `on` is a uniform branch: every fragment
     // of a terrain agrees, so the whole wave takes one side and the untaken
@@ -104,6 +147,23 @@ void main() {
     vec2 uv1 = inUV * mat.tiling.y;
     vec2 uv2 = inUV * mat.tiling.z;
     vec2 uv3 = inUV * mat.tiling.w;
+    // Gradients taken here, outside any branch: textureGrad inside the untiling uses them.
+    vec2 dx0 = dFdx(uv0), dy0 = dFdy(uv0), dx1 = dFdx(uv1), dy1 = dFdy(uv1);
+    vec2 dx2 = dFdx(uv2), dy2 = dFdy(uv2), dx3 = dFdx(uv3), dy3 = dFdy(uv3);
+
+    // The repeat's break-up: regions of some 20 m over the ground (by world position,
+    // so every layer breaks in the same places), eight shifts.
+    const float variation = clamp(mat.triplanar.w, 0.0, 1.0);
+    g_shift1 = vec2(0.0); g_shift2 = vec2(0.0); g_shift_mix = 0.0; g_far = 0.0;
+    if (variation > 0.0) {
+        float k = vnoise(inWorldPos.xz / 21.0) * 8.0;
+        float i = floor(k);
+        g_shift1 = hash22(vec2(i, 3.7)) * 7.0;
+        g_shift2 = hash22(vec2(i + 1.0, 3.7)) * 7.0;
+        g_shift_mix = smoothstep(0.3, 0.7, fract(k)) * step(0.001, variation);
+        float dist = length(dFdx(inWorldPos)) + length(dFdy(inWorldPos));   // metres per pixel
+        g_far = variation * 0.5 * smoothstep(0.03, 0.15, dist);
+    }
 
     // ---- Albedo: each layer's texture times its tint, weighted -------------
     // Tiling is "repeats across the terrain"; triplanar needs repeats per world
@@ -111,15 +171,44 @@ void main() {
     // of authored numbers that could drift apart.
     vec4 freq = mat.tiling / tri_world;
 
-    vec3 a0 = tri_on ? triSample(albedo0, inWorldPos, tri_w, freq.x).rgb : texture(albedo0, uv0).rgb;
-    vec3 a1 = tri_on ? triSample(albedo1, inWorldPos, tri_w, freq.y).rgb : texture(albedo1, uv1).rgb;
-    vec3 a2 = tri_on ? triSample(albedo2, inWorldPos, tri_w, freq.z).rgb : texture(albedo2, uv2).rgb;
-    vec3 a3 = tri_on ? triSample(albedo3, inWorldPos, tri_w, freq.w).rgb : texture(albedo3, uv3).rgb;
+    // Only the layers painted here are looked up (0.9.4): most ground shows one or two
+    // of the four, and each costs up to seven fetches with its repeat broken up. The
+    // gradients were taken above, outside these branches.
+    const float kUsed = 1e-3;
+    vec3 a0 = vec3(0.0), a1 = vec3(0.0), a2 = vec3(0.0), a3 = vec3(0.0);
+    vec3 n0 = vec3(0.0, 0.0, 1.0), n1 = n0, n2 = n0, n3 = n0;
+    vec4 s0 = vec4(0.0), s1 = vec4(0.0), s2 = vec4(0.0), s3 = vec4(0.0);
+    if (w.r > kUsed) {
+        a0 = tri_on ? triSample(albedo0, inWorldPos, tri_w, freq.x).rgb : untiled_colour(albedo0, uv0, dx0, dy0);
+        n0 = (tri_on ? triSample(normal0, inWorldPos, tri_w, freq.x).xyz : untiled(normal0, uv0, dx0, dy0).xyz) * 2.0 - 1.0;
+        s0 = untiled(mr0, uv0, dx0, dy0);
+    }
+    if (w.g > kUsed) {
+        a1 = tri_on ? triSample(albedo1, inWorldPos, tri_w, freq.y).rgb : untiled_colour(albedo1, uv1, dx1, dy1);
+        n1 = (tri_on ? triSample(normal1, inWorldPos, tri_w, freq.y).xyz : untiled(normal1, uv1, dx1, dy1).xyz) * 2.0 - 1.0;
+        s1 = untiled(mr1, uv1, dx1, dy1);
+    }
+    if (w.b > kUsed) {
+        a2 = tri_on ? triSample(albedo2, inWorldPos, tri_w, freq.z).rgb : untiled_colour(albedo2, uv2, dx2, dy2);
+        n2 = (tri_on ? triSample(normal2, inWorldPos, tri_w, freq.z).xyz : untiled(normal2, uv2, dx2, dy2).xyz) * 2.0 - 1.0;
+        s2 = untiled(mr2, uv2, dx2, dy2);
+    }
+    if (w.a > kUsed) {
+        a3 = tri_on ? triSample(albedo3, inWorldPos, tri_w, freq.w).rgb : untiled_colour(albedo3, uv3, dx3, dy3);
+        n3 = (tri_on ? triSample(normal3, inWorldPos, tri_w, freq.w).xyz : untiled(normal3, uv3, dx3, dy3).xyz) * 2.0 - 1.0;
+        s3 = untiled(mr3, uv3, dx3, dy3);
+    }
 
     vec3 albedo = a0 * mat.tint[0].rgb * w.r
                 + a1 * mat.tint[1].rgb * w.g
                 + a2 * mat.tint[2].rgb * w.b
                 + a3 * mat.tint[3].rgb * w.a;
+    // And a slow change of brightness and warmth over the ground, at two scales:
+    // patches of drier and lusher, lighter and darker, as real ground has.
+    if (variation > 0.0) {
+        float m = 0.6 * vnoise(inWorldPos.xz / 47.0 + 11.0) + 0.4 * vnoise(inWorldPos.xz / 9.0 + 5.0);
+        albedo *= mix(vec3(1.0), vec3(0.8, 0.82, 0.86) + vec3(0.4, 0.36, 0.28) * m, variation);
+    }
 
     // ---- Normals: unpack each layer, scale, blend in TANGENT space ---------
     // Blending tangent-space normals before the TBN transform (rather than
@@ -138,10 +227,6 @@ void main() {
     // directional features. Stated plainly because the alternative costs three
     // TBN reconstructions per layer, and the stretch it would fix is invisible
     // next to the stretch triplanar removes.
-    vec3 n0 = (tri_on ? triSample(normal0, inWorldPos, tri_w, freq.x).xyz : texture(normal0, uv0).xyz) * 2.0 - 1.0;
-    vec3 n1 = (tri_on ? triSample(normal1, inWorldPos, tri_w, freq.y).xyz : texture(normal1, uv1).xyz) * 2.0 - 1.0;
-    vec3 n2 = (tri_on ? triSample(normal2, inWorldPos, tri_w, freq.z).xyz : texture(normal2, uv2).xyz) * 2.0 - 1.0;
-    vec3 n3 = (tri_on ? triSample(normal3, inWorldPos, tri_w, freq.w).xyz : texture(normal3, uv3).xyz) * 2.0 - 1.0;
     n0.xy *= mat.mrno[0].z;
     n1.xy *= mat.mrno[1].z;
     n2.xy *= mat.mrno[2].z;
@@ -159,10 +244,6 @@ void main() {
     // glTF packing, matching gbuffer_scene.frag so a material behaves the same
     // on terrain as on a mesh: GREEN is roughness, BLUE is metallic. An unbound
     // slot holds the shared white default, so the factor passes through alone.
-    vec4 s0 = texture(mr0, uv0);
-    vec4 s1 = texture(mr1, uv1);
-    vec4 s2 = texture(mr2, uv2);
-    vec4 s3 = texture(mr3, uv3);
     float roughness = s0.g * mat.mrno[0].y * w.r
                     + s1.g * mat.mrno[1].y * w.g
                     + s2.g * mat.mrno[2].y * w.b

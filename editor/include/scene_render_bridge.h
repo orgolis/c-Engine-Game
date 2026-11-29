@@ -1079,7 +1079,7 @@ public:
         // authored numbers; a second set would drift.
         params.triplanar = glm::vec4(tc->GetTriplanar() ? 1.0f : 0.0f,
                                      tc->GetTriplanarSharpness(),
-                                     tc->GetSize(), 0.0f);
+                                     tc->GetSize(), tc->GetTilingVariation());
         for (int i = 0; i < schizo::scene::kTerrainLayers; ++i) {
             params.tint[i] = descs[i].base_color;
             params.mrno[i] = glm::vec4(descs[i].metallic, descs[i].roughness,

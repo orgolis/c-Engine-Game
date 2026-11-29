@@ -110,6 +110,8 @@ public:
     FroxelFogConfig& mutable_config() { return config_; }
     const FroxelFogConfig& config() const { return config_; }
     void set_enabled(bool e) { if (e != enabled_) history_valid_ = false; enabled_ = e; }
+    /// Start the temporal blend over (the pass did not run last frame, or another scene).
+    void reset_history() { history_valid_ = false; }
     bool is_enabled() const { return enabled_; }
     /// The integrated volume (rgb in-scatter, a transmittance; GENERAL layout) and its
     /// sampler, for a surface drawn after the fog to fog itself.

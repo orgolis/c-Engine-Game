@@ -83,7 +83,7 @@ struct TerrainMaterialUniforms {
     /// the whole terrain" while triplanar needs a world-space frequency; the
     /// shader divides one by the other rather than needing a second set of
     /// authored numbers that could disagree.
-    glm::vec4 triplanar{0.0f, 4.0f, 100.0f, 0.0f};
+    glm::vec4 triplanar{0.0f, 4.0f, 100.0f, 0.0f};   // w (0.9.4): the tiling's variation, 0..1
 };
 static_assert(sizeof(TerrainMaterialUniforms) == 160, "TerrainMaterialUniforms layout drift");
 

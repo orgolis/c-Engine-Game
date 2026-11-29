@@ -71,6 +71,17 @@ same waves the surface shows (`water_surface.glsl`, shared by `water.frag` and
 `water_caustic.frag`), so the lines move with the ripples. See the lighting
 document's *Light through things*; Post-Processing > Caustics sets the quality.
 
+### Ground textures
+
+A terrain's four ground layers tile their textures `Tiling` times across it. Since
+0.9.4 the repeat is broken up (Inspector > Terrain, **tiling variation**, 0..1,
+default 1; scene key `TERRAIN_VARIATION`): each texture is looked up at one of
+eight random shifts over the ground, two blended where a slow noise passes from
+one to the next (Quilez's technique), the distance mixed with a look four times
+coarser, and the brightness and warmth vary slowly over the ground. Seen from a
+hill a meadow is no longer a grid of the same square. 0 is the plain tiling. It
+costs a second texture fetch over about 40% of the ground, none on the rest.
+
 ## `gws world`
 
 The same build without the editor, written as a scene:

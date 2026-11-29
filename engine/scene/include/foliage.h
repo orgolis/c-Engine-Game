@@ -46,6 +46,9 @@ struct FoliageLayer {
     std::string name = "Trees";
     FoliageKind kind = FoliageKind::Conifer;
     std::string model_path;                            // kind Model
+    /// A .mat for the layer's surface (0.9.4): a rock's stone, the leaves of a tree or
+    /// a bush, grass blades. Empty: the layer's colours (a trunk always takes color_b).
+    std::string material_path;
     glm::vec3   color_a = glm::vec3(0.18f, 0.38f, 0.16f);   // leaves / blades / stone
     glm::vec3   color_b = glm::vec3(0.35f, 0.24f, 0.14f);   // trunk
     float       density = 2.0f;                        // instances per 100 m^2 where everything allows it

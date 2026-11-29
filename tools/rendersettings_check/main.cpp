@@ -18,6 +18,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 using namespace schizo::editor;
@@ -73,7 +75,8 @@ int main() {
               lo.shadow_rays < mid.shadow_rays && mid.shadow_rays < hi.shadow_rays);
         check("scale increases with quality",
               lo.render_scale < mid.render_scale && mid.render_scale < hi.render_scale);
-        check("froxel stays opt-in even at High", !hi.froxel);
+        check("volumetric fog allowed at Medium and High (0.9.4: it runs only where the scene has fog)",
+              mid.froxel && hi.froxel && !lo.froxel);
         check("DDGI stays off at High (needs hardware RT)", !hi.ddgi);
         check("caustics rise with quality (off, low, medium)",
               lo.caustics == 0 && mid.caustics == 1 && hi.caustics == 2);
@@ -200,6 +203,27 @@ int main() {
             }
         }
         check("all four names round-trip", true);
+    }
+
+    std::printf("\n[group] a settings file from before 0.9.4 (FROXEL then meant a global fog)\n");
+    {
+        const std::filesystem::path f = std::filesystem::temp_directory_path() / "gws_rendersettings_check.txt";
+        set_render_settings_file(f);
+        auto load_text = [&](const char* text) {
+            { std::ofstream o(f, std::ios::trunc); o << text; }
+            RenderSettings s;
+            load_render_settings(s);
+            return s;
+        };
+        check("an old High file's FROXEL=0 (the old default) now allows the scene's fog",
+              load_text("PRESET=High\nFROXEL=0\n").froxel);
+        check("an old Low file keeps it off", !load_text("PRESET=Low\nFROXEL=0\n").froxel);
+        check("a file written since keeps its choice", !load_text("PRESET=Custom\nFROXEL=0\nSETTINGS_VERSION=2\n").froxel);
+        RenderSettings w;
+        w.froxel = false;
+        check("and what is written says it is new", render_settings_to_text(w).find("SETTINGS_VERSION=2") != std::string::npos);
+        std::error_code ec;
+        std::filesystem::remove(f, ec);
     }
 
     std::printf("\n%s — %d failure(s)\n", g_failures ? "FAILED" : "PASSED", g_failures);

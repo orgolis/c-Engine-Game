@@ -61,7 +61,10 @@ struct RenderSettings {
     bool ssr        = true;
     bool clouds     = true;
     bool volumetric = true;
-    bool froxel     = false;   // already opt-in: heavy
+    /// Volumetric fog ALLOWED (0.9.4): it runs where the scene has fog (its Atmosphere,
+    /// its fog volumes) and costs nothing where it has none. On at Medium and High
+    /// (~0.2 ms at 1080p); before 0.9.4 it was a global fog, opt-in everywhere.
+    bool froxel     = true;
     /// Caustics (0.9.3): the sun through glass and water, focused and coloured.
     /// 0 off (glass casts a plain shadow), 1 low, 2 medium, 3 high -- the photon
     /// map's size (512, 1024, 2048 per side). Costs only where something throws them.

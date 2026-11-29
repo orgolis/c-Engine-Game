@@ -1,6 +1,7 @@
 #pragma once
 
 #include "entity.h"
+#include <glm/glm.hpp>
 #include <memory>
 #include <vector>
 #include <string>
@@ -39,6 +40,27 @@ struct SceneConfig {
     // scales the environment/IBL contribution.
     std::string sky_hdr;
     float       sky_intensity = 1.0f;
+};
+
+/// The scene's air (0.9.4): its fog, rendered by the volumetric fog where the player's
+/// quality allows it. Off: no fog (fog volumes still show). Scene-bound like the sky,
+/// so each map has its own -- a morning haze, a dark smoky hall, a void. A biome's
+/// atmosphere thickens and tints it where the camera is.
+struct SceneAtmosphere {
+    bool      fog            = false;
+    float     density        = 0.006f;   // extinction per metre at `height_base`
+    float     height_base    = 0.0f;     // densest at and below this height (world y)
+    float     height_falloff = 0.10f;    // how fast it thins above that
+    float     range          = 150.0f;   // how far it reaches (m)
+    glm::vec3 colour{1.0f};              // what it scatters (white mist .. grey smoke .. a tint)
+    glm::vec3 ambient{0.10f, 0.12f, 0.16f};   // the sky's light in it
+    float     sun_scatter    = 1.0f;     // how much sunlight it catches
+    float     anisotropy     = 0.6f;     // how much of that goes on forward (a glow toward the sun)
+    float     back_scatter   = 0.2f;     // and how much back toward the sun
+    float     local_lights   = 1.0f;     // lamps' and spots' light in it
+    float     wisps          = 0.0f;     // 0 smooth .. 1 broken into drifting wisps
+    float     wisp_size      = 8.0f;     // their size (m)
+    glm::vec3 wind{1.2f, 0.0f, 0.4f};    // how they drift (m/s)
 };
 
 // ============================================================================
@@ -93,6 +115,9 @@ public:
     void  SetSkyHdr(const std::string& path) { config_.sky_hdr = path; }
     float GetSkyIntensity() const { return config_.sky_intensity; }
     void  SetSkyIntensity(float v) { config_.sky_intensity = v; }
+    /// The scene's air: its fog (0.9.4).
+    const SceneAtmosphere& GetAtmosphere() const { return atmosphere_; }
+    void  SetAtmosphere(const SceneAtmosphere& a) { atmosphere_ = a; }
     
     // ========== Entity Management ==========
     
@@ -202,6 +227,7 @@ public:
 protected:
     std::string name_;
     SceneConfig config_;
+    SceneAtmosphere atmosphere_;
     
     // Entity management
     std::vector<std::shared_ptr<Entity>> entities_;

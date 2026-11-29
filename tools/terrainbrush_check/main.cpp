@@ -713,6 +713,54 @@ int main() {
               "trees: the same seed grows the same tree, another seed another");
         std::printf("    (broadleaf %zu / %zu triangles, conifer %zu / %zu, near / middle)\n", oak.triangles(), oak_far.triangles(),
                     fir.triangles(), fir_far.triangles());
+
+        // Rocks and bushes (0.9.4): they were unit spheres.
+        const TreeMeshData rock = generate_rock(7, 0), rock_far = generate_rock(7, 1), rock2 = generate_rock(8, 0);
+        check(valid(rock) && valid(rock_far) && rock.leaf_indices.empty(), "rocks: every index points at a vertex; no leaves");
+        bounds(rock, lo, hi);
+        std::printf("    rock bounds (%.2f %.2f %.2f) .. (%.2f %.2f %.2f), %zu / %zu triangles\n", lo.x, lo.y, lo.z, hi.x, hi.y,
+                    hi.z, rock.triangles(), rock_far.triangles());
+        check(lo.y > -0.02f && lo.y < 0.05f && hi.y > 0.7f && hi.y < 1.25f && hi.x - lo.x > 1.1f && hi.x - lo.x < 1.9f &&
+                  hi.z - lo.z > 0.9f && hi.z - lo.z < 1.5f,
+              "rocks: in the old sphere's frame (about 1.6 x 1 x 1.3, base on the ground) -- what its collider was sized to");
+        // Closed and facing out: the divergence theorem gives the volume from the faces;
+        // a hole or a face turned inward makes it wrong or negative.
+        auto volume = [](const TreeMeshData& m) {
+            double v = 0.0;
+            for (size_t i = 0; i + 2 < m.bark_indices.size(); i += 3) {
+                const glm::vec3 a = m.bark_vertices[m.bark_indices[i]].position, b = m.bark_vertices[m.bark_indices[i + 1]].position,
+                                c = m.bark_vertices[m.bark_indices[i + 2]].position;
+                v += glm::dot(a, glm::cross(b, c)) / 6.0;
+            }
+            return v;
+        };
+        bool out_facing = true;
+        glm::vec3 mid = (lo + hi) * 0.5f;
+        for (size_t i = 0; i + 2 < rock.bark_indices.size(); i += 3) {
+            const auto& va = rock.bark_vertices[rock.bark_indices[i]];
+            const glm::vec3 fc = (va.position + rock.bark_vertices[rock.bark_indices[i + 1]].position +
+                                  rock.bark_vertices[rock.bark_indices[i + 2]].position) / 3.0f;
+            if (glm::dot(fc - mid, va.normal) < -1e-4f) out_facing = false;
+        }
+        const double vol = volume(rock);
+        check(vol > 0.4 && vol < 1.6 && out_facing, "rocks: closed, every face turned out, and solid (volume " + std::to_string(vol) + ")");
+        // Faceted: a face's three corners share its normal, and the cuts leave large flat
+        // faces (many faces with the same normal).
+        size_t flat_pairs = 0;
+        for (size_t i = 3; i < rock.bark_vertices.size(); i += 3)
+            if (glm::dot(rock.bark_vertices[i].normal, rock.bark_vertices[i - 3].normal) > 0.9999f) ++flat_pairs;
+        check(flat_pairs > rock.triangles() / 5, "rocks: cut flat in places (" + std::to_string(flat_pairs) + " neighbouring faces share a plane)");
+        check(rock_far.triangles() * 3 < rock.triangles() + 3 && rock2.bark_vertices[5].position != rock.bark_vertices[5].position,
+              "rocks: lighter far away; another seed, another rock");
+
+        const TreeMeshData bush = generate_bush(7, 0), bush_far = generate_bush(7, 1);
+        check(valid(bush) && valid(bush_far) && bush.branches >= 5 && bush.leaf_indices.size() / 6 >= 150 &&
+                  bush_far.leaf_indices.size() * 2 < bush.leaf_indices.size(),
+              "bushes: stems and a dome of leaves; fewer leaves far away");
+        bounds(bush, lo, hi);
+        std::printf("    bush bounds (%.2f %.2f %.2f) .. (%.2f %.2f %.2f)\n", lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
+        check(lo.y > -0.05f && hi.y > 0.8f && hi.y < 1.2f && hi.x - lo.x > 1.0f && hi.x - lo.x < 1.8f,
+              "bushes: in the old sphere's frame (about 1.4 wide, 1 tall), on the ground");
     }
     // Solid foliage: which layers, and the shapes (a trunk, a rock).
     {
