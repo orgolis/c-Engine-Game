@@ -58,7 +58,9 @@ public:
         const uint32_t pid = player ? bridge.ecs_entity_id(player->GetTransform()) : kNoEcsEntity;
         const ecs::Entity pe = static_cast<ecs::Entity>(pid);
         const bool have_player = pid != kNoEcsEntity && w.valid(pe);
-        if (player && !start_known_) {
+        if (have_player && !start_known_) {
+            if (!network_client) ecs::initialize_item_rolls(w, pe);
+            if (!ecs::project_stats().items.empty()) rng_ = ecs::Rng(std::random_device{}());
             start_known_ = true;
             start_pos_ = player->GetTransform()->GetWorldPosition();
             start_rot_ = player->GetTransform()->GetWorldRotation();
@@ -79,7 +81,7 @@ public:
             ia.range = 1.8f;
             ia.consume_on_use = true;
             w.add<ecs::Interactable>(le, ia);
-            w.add<ecs::Pickup>(le, ecs::Pickup{it.def_id, it.quantity});
+            w.add<ecs::Pickup>(le, ecs::Pickup{it.def_id, it.quantity, it.rarity, it.affixes});
             pending_loot_.erase(pending_loot_.begin() + i);
         }
 

@@ -49,6 +49,7 @@ struct DamageLog {
     std::string last_source, last_type;
     std::vector<std::string> died_with;   // the statuses it had when it died (tick_statuses)
 };
+struct ShieldObserver { void (*spent)(World&, Entity, float) = nullptr; };
 struct DamageAuthority { bool authoritative=true; bool friendly_fire=true; };
 
 // Runtime multipart hurtboxes share one health pool. Each pellet resolves once;
@@ -106,6 +107,14 @@ inline float apply_damage(World& w, Entity target, const DamageInfo& dmg) {
     // Weakened (a status): DamageTaken % more (or less).
     if (const Attribute* taken = attrs->find("DamageTaken"); taken && taken->current != 0.0f)
         amount *= std::max(0.0f, 1.0f + taken->current / 100.0f);
+    amount *= 1.0f - std::clamp(bonus_stat(attrs, "DamageReduction"), 0.0f, 100.0f) / 100.0f;
+    if (amount > 0.0f) {
+        auto mark_combat = [](AttributeSet* set) {
+            if (set && set->find("RestDelayLeft")) set->set("RestDelayLeft", set->get("RestDelay"));
+        };
+        mark_combat(attrs);
+        if (w.valid(dmg.instigator)) mark_combat(w.try_get<AttributeSet>(dmg.instigator));
+    }
     // Written down before a shield takes its part (a hit is as hard as it was).
     {
         if (!w.has<DamageLog>(target)) w.add<DamageLog>(target, DamageLog{});
@@ -117,6 +126,8 @@ inline float apply_damage(World& w, Entity target, const DamageInfo& dmg) {
     }
     if (Attribute* shield = attrs->find("Shield"); shield && shield->current > 0.0f && dmg.health_attribute == "Health") {
         const float taken_by_shield = std::min(shield->current, amount);
+        if (const auto* obs = w.registry().ctx().find<ShieldObserver>(); obs && obs->spent)
+            obs->spent(w, target, taken_by_shield);
         shield->current -= taken_by_shield;
         amount -= taken_by_shield;
         if (amount <= 0.0f) return 0.0f;

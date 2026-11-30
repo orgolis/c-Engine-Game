@@ -19,6 +19,7 @@
 // neither depends on the renderer or physics.
 
 #include "world.h"
+#include <glm/vec3.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -29,12 +30,14 @@
 namespace schizo::ecs {
 
 // A generic gameplay event: named, with common fields the game gives meaning to.
+struct EventSegment { glm::vec3 start{0}, end{0}; bool valid = false; };
 struct GameplayEvent {
     std::string name;                        // "damage.dealt", "item.pickup", "zone.enter"
     Entity      instigator = null_entity;    // who caused it
     Entity      target     = null_entity;    // what it happened to
     float       value      = 0.0f;           // amount / magnitude
     std::string param;                       // free string payload (type, id, …)
+    EventSegment segment;
 };
 
 // Named publish/subscribe. publish() queues; flush() dispatches the queue.

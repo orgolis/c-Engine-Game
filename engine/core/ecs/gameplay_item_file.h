@@ -139,7 +139,14 @@ inline std::vector<ItemDef> parse_items_text(const std::string& text) {
 inline std::vector<WeaponDef> parse_weapons_text(const std::string& text) {
     std::vector<WeaponDef> out;
     WeaponDef cur; bool have = false;
-    auto flush = [&] { if (have && !cur.id.empty()) out.push_back(cur); cur = WeaponDef{}; have = false; };
+    auto flush = [&] {
+        if (have && !cur.id.empty()) {
+            apply_weapon_ratings(cur);
+            out.push_back(cur);
+        }
+        cur = WeaponDef{};
+        have = false;
+    };
     std::istringstream in(text);
     std::string line;
     while (std::getline(in, line)) {
@@ -151,6 +158,12 @@ inline std::vector<WeaponDef> parse_weapons_text(const std::string& text) {
         else if (!have)             { continue; }
         else if (key == "end")      { flush(); }
         else if (key == "name")     { std::string rest; std::getline(ls, rest); cur.name = detail::trim(rest); }
+        else if (key == "rated") {
+            WeaponRating r;
+            if (ls >> r.label >> r.field >> r.points >> r.at_zero >> r.at_max &&
+                r.at_zero >= 0 && r.at_max >= 0 && std::isfinite(r.at_zero) && std::isfinite(r.at_max))
+                cur.ratings.push_back(std::move(r));
+        }
         else if (key == "fire")     { std::string v; ls >> v; cur.fire_mode = v == "auto" ? FireMode::Auto : v == "burst" ? FireMode::Burst : FireMode::Semi; }
         else if (key == "burst")    { ls >> cur.burst; }
         else if (key == "damage")   { ls >> cur.damage; std::string ty; if (ls >> ty) cur.damage_type = ty; }
@@ -274,6 +287,8 @@ inline int load_items_file(const std::string& path) {
 inline int load_items_dir(const std::string& dir) {
     namespace fs = std::filesystem;
     std::error_code ec;
+    std::ifstream stat_file(fs::path(dir) / "stat_rules.cfg");
+    load_stat_rules(stat_file);
     if (!fs::exists(dir, ec)) return 0;
     int total = 0;
     for (auto it = fs::recursive_directory_iterator(dir, ec);
@@ -412,6 +427,9 @@ inline std::string weapon_def_text(const WeaponDef& w) {
     using detail::num;
     const WeaponDef def;
     std::string s = "weapon " + w.id + "\n";
+    for (const auto& r : w.ratings)
+        s += "  rated " + r.label + " " + r.field + " " + std::to_string(r.points) +
+             " " + num(r.at_zero) + " " + num(r.at_max) + "\n";
     if (!w.name.empty() && w.name != w.id) s += "  name " + w.name + "\n";
     s += std::string("  fire ") + (w.fire_mode == FireMode::Auto ? "auto" : w.fire_mode == FireMode::Burst ? "burst" : "semi") + "\n";
     if (w.fire_mode == FireMode::Burst || w.burst != def.burst) s += "  burst " + std::to_string(w.burst) + "\n";
@@ -503,6 +521,9 @@ inline std::string ability_def_text(const AbilityDef& a) {
     if (a.zone_time > 0.0f) s += "  zone " + num(a.zone_time) + " " + num(a.zone_period) + "\n";
     if (a.zone_time > 0.0f && a.zone_hits != AbilityDef::ZoneHits::Enemies)
         s += std::string("  zone_hits ") + (a.zone_hits == AbilityDef::ZoneHits::Allies ? "allies" : "all") + "\n";
+    if (a.report_impact) s += "  report_impact\n";
+    if (!a.recharge_stat.empty()) s += "  recharge_stat " + a.recharge_stat + "\n";
+    if (!a.damage_stat.empty()) s += "  damage_stat " + a.damage_stat + "\n";
     if (!a.labels.empty()) {
         s += "  labels";
         for (const auto& l : a.labels) s += " " + l;

@@ -13710,6 +13710,19 @@ int main(int argc, char** argv) {
                         if (const auto* inv = w.try_get<schizo::ecs::Inventory>(pe)) v.value = schizo::ecs::inventory_count(*inv, what.substr(5));
                         return v;
                     }
+                    if (what.rfind("bonus.", 0) == 0) {
+                        v.found = true;
+                        v.value = schizo::ecs::bonus_stat(w.try_get<schizo::ecs::AttributeSet>(pe), what.substr(6).c_str());
+                        return v;
+                    }
+                    if (what.rfind("roll.", 0) == 0) {
+                        v.found = true;
+                        const auto* eq = w.try_get<schizo::ecs::Equipment>(pe);
+                        if (const auto* it = eq ? schizo::ecs::equipped_in(*eq, what.substr(5)) : nullptr)
+                            v.text = schizo::ecs::item_roll_summary(*it);
+                        if (v.text.empty()) v.text = " ";
+                        return v;
+                    }
                     if (what.rfind("equipped.", 0) == 0) {
                         // equipped.<slot>: the name of what is worn there ("-" none; value 1 when worn).
                         v.found = true;
@@ -13732,7 +13745,10 @@ int main(int argc, char** argv) {
                         const auto* d = schizo::ecs::find_ability_def(bar->slots[static_cast<size_t>(slot)]);
                         v.text = d ? d->name : bar->slots[static_cast<size_t>(slot)];
                         if (static_cast<size_t>(slot) < bar->cooldown.size()) v.value = bar->cooldown[static_cast<size_t>(slot)];
-                        v.max = d ? d->cooldown : 0.0;
+                        const auto* attrs = w.try_get<schizo::ecs::AttributeSet>(pe);
+                        const float rate = schizo::ecs::recharge_rate(attrs, d);
+                        v.value /= rate;
+                        v.max = d ? d->cooldown * (1.0f - std::clamp(schizo::ecs::bonus_stat(attrs, "CooldownReduction"), 0.0f, 75.0f) / 100.0f) / rate : 0.0;
                         return v;
                     }
                     if (const auto* a = w.try_get<schizo::ecs::AttributeSet>(pe))
@@ -13757,7 +13773,7 @@ int main(int argc, char** argv) {
                         auto ability_info = [&](const schizo::ecs::AbilityDef* d) {
                             if (!d) return std::string();
                             char meta[128];
-                            const float cd = d->cooldown * (1.0f - std::clamp(schizo::ecs::bonus_stat(gw.try_get<schizo::ecs::AttributeSet>(pe), "CooldownReduction"), 0.0f, 75.0f) / 100.0f);
+                            const float cd = d->cooldown * (1.0f - std::clamp(schizo::ecs::bonus_stat(gw.try_get<schizo::ecs::AttributeSet>(pe), "CooldownReduction"), 0.0f, 75.0f) / 100.0f) / schizo::ecs::recharge_rate(gw.try_get<schizo::ecs::AttributeSet>(pe), d);
                             if (!d->cost_attribute.empty() && d->cost > 0)
                                 std::snprintf(meta, sizeof meta, "   |   %.0f %s   |   %.1fs cooldown", d->cost, d->cost_attribute.c_str(), cd);
                             else std::snprintf(meta, sizeof meta, "   |   Free   |   %.1fs cooldown", cd);
@@ -13781,7 +13797,8 @@ int main(int argc, char** argv) {
                                     if (cd > 0.0f && total > 0.0f) {
                                         s.shade = std::clamp(cd / total, 0.0f, 1.0f);
                                         char b[16];
-                                        std::snprintf(b, sizeof b, cd >= 10.0f ? "%.0f" : "%.1f", cd);
+                                        const float seconds = cd / schizo::ecs::recharge_rate(gw.try_get<schizo::ecs::AttributeSet>(pe), d);
+                                        std::snprintf(b, sizeof b, seconds >= 10.0f ? "%.0f" : "%.1f", seconds);
                                         s.overlay = b;
                                     }
                                     else if (d && !schizo::ecs::ability_detail::affordable(gw, pe, *d)) {
@@ -13840,7 +13857,10 @@ int main(int argc, char** argv) {
                                     const auto* d = schizo::ecs::find_weapon(l->slots[i].weapon_id);
                                     s = {d ? d->name : l->slots[i].weapon_id, held && ws ? ws->ammo_in_mag : l->slots[i].ammo_in_mag,
                                          held ? "in hand" : ""};
-                                    if (d) s.info = schizo::ecs::weapon_summary(*d);
+                                    if (d) {
+                                        s.info = schizo::ecs::weapon_summary(*d);
+                                        s.stats = schizo::ecs::weapon_units(*d, gw.try_get<schizo::ecs::AttributeSet>(pe));
+                                    }
                                     s.marked = held;
                                 }
                                 // The slot's key in the corner, when it has one.
@@ -13853,12 +13873,16 @@ int main(int argc, char** argv) {
                         for (const auto& it : inv->items) {
                             const auto* d = schizo::ecs::find_item(it.def_id);
                             schizo::ui::UiSlot s{d ? d->name : it.def_id, it.quantity, d ? schizo::ecs::item_kind_name(d->kind) : ""};
-                            if (d) s.info = d->description;
+                            if (d) {
+                                s.info = d->description;
+                                s.stats = schizo::ecs::item_roll_summary(it);
+                            }
                             else if (const auto* wd = schizo::ecs::find_weapon(it.def_id)) {
                                 // A gun in the bag (every weapon slot was full): Use puts it in a slot.
                                 s.name = wd->name;
                                 s.detail = "gun";
                                 s.info = schizo::ecs::weapon_summary(*wd);
+                                s.stats = schizo::ecs::weapon_units(*wd, gw.try_get<schizo::ecs::AttributeSet>(pe));
                             }
                             out.push_back(std::move(s));
                         }
@@ -14606,7 +14630,7 @@ int main(int argc, char** argv) {
                             const auto* ma = mid != schizo::editor::kNoEcsEntity
                                                  ? ecs_bridge.world().try_get<schizo::ecs::AttributeSet>(static_cast<schizo::ecs::Entity>(mid)) : nullptr;
                             pm.SetMoveBonus(schizo::ecs::bonus_stat(ma, "MoveSpeed"),
-                                            static_cast<int>(std::lround(schizo::ecs::bonus_stat(ma, "ExtraJumps"))));
+                                            static_cast<int>(std::lround(schizo::ecs::bonus_stat(ma, "ExtraJumps"))), schizo::ecs::bonus_stat(ma, "WalkSpeed"));
                         }
                         // Gunfire carries: creatures within their hearing come to look.
                         if (editor_state.player_weapon.hud().fired)

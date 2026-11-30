@@ -141,6 +141,7 @@ struct StatusTrigger {
 };
 
 struct StatusDef {
+    bool report_break = false;
     std::string id, name, about, vfx;
     std::vector<std::string> labels;
     int   max_stacks = 1;
@@ -198,6 +199,7 @@ inline std::vector<StatusDef> parse_statuses_text(const std::string& text) {
         else if (key == "mod") { StatusMod m; ls >> m.attribute >> m.amount; if (!m.attribute.empty()) cur.mods.push_back(m); }
         else if (key == "taken") { StatusMod m{"DamageTaken", 0.0f}; ls >> m.amount; cur.mods.push_back(m); }
         else if (key == "dealt") { StatusMod m{"Damage", 0.0f}; ls >> m.amount; cur.mods.push_back(m); }
+        else if (key == "report_break") cur.report_break = true;
         else if (key == "shield") { ls >> cur.shield; }
         else if (key == "tag") { std::string t; ls >> t; if (!t.empty()) cur.tags.push_back(t); }
         else if (key == "at" || key == "hurt" || key == "death" || key == "expire") {
@@ -226,6 +228,28 @@ struct StatusInstance {
 };
 /// The statuses on an entity (runtime; not saved).
 struct Statuses { std::vector<StatusInstance> list; };
+struct ShieldBreaks { std::vector<GameplayEvent> events; };
+inline void spend_tracked_shields(World& w, Entity e, float amount) {
+    auto* statuses = w.try_get<Statuses>(e);
+    if (!statuses) return;
+    for (auto& s : statuses->list) {
+        if (amount <= 0) break;
+        if (s.shield_left <= 0) continue;
+        const auto* d = find_status_def(s.id);
+        if (!d || !d->report_break) continue;
+        const float used = std::min(amount, s.shield_left);
+        amount -= used;
+        s.shield_left -= used;
+        if (s.shield_left == 0) {
+            GameplayEvent ev;
+            ev.name = "status.shield_broken";
+            ev.instigator = s.by;
+            ev.target = e;
+            ev.param = s.id;
+            w.registry().ctx().emplace<ShieldBreaks>().events.push_back(std::move(ev));
+        }
+    }
+}
 
 /// An action a status (or a perk) calls for, waiting for gameplay_perks.h to run it.
 struct PendingAction {
@@ -359,6 +383,7 @@ inline int apply_status(World& w, Entity e, const std::string& id, int stacks, E
             const float left = std::min(s->shield_left, sh->current);
             sh->current += d->shield - left;
             s->shield_left = d->shield;
+            if (d->report_break) w.registry().ctx().emplace<ShieldObserver>().spent = &spend_tracked_shields;
         }
     status_detail::publish(bus, "status.applied", s->by, e, static_cast<float>(s->stacks), id);
     // Enough stacks: it goes off.
@@ -403,6 +428,10 @@ inline void clear_all_statuses(World& w, Entity e) {
 /// (`death`; a dead bearer keeps none). Their actions are queued (above).
 /// Then the frame's damage records are cleared.
 inline void tick_statuses(World& w, float dt, GameplayEventBus* bus = nullptr) {
+    if (auto* q = w.registry().ctx().find<ShieldBreaks>(); q && !q->events.empty()) {
+        if (bus) for (const auto& ev : q->events) bus->publish(ev);
+        q->events.clear();
+    }
     using namespace status_detail;
     std::vector<Entity> bearers;
     w.each<Statuses>([&](Entity e, Statuses& s) { if (!s.list.empty()) bearers.push_back(e); });

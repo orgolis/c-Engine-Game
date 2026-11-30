@@ -58,6 +58,7 @@ struct UiSlot {
     std::string corner;           // small, top left (the key it is on)
     float       shade = 0.0f;     // 0..1: so much of the cell dark from the top (a cooldown left)
     std::string overlay;          // large, over the middle (the seconds left)
+    std::string stats;            // optional second detail row for the selected item
 };
 
 /// One node of a drawn skill tree (`skilltree`).
@@ -532,6 +533,7 @@ inline void refresh_ui_bindings(UiDocument& doc, const UiLookup& game_lookup, co
             else if (what == "name") v.text = s && !s->name.empty() ? s->name : std::string(" ");
             else if (what == "detail") v.text = s && !s->detail.empty() ? s->detail : std::string(" ");
             else if (what == "info") v.text = s && !s->info.empty() ? s->info : std::string(" ");
+            else if (what == "stats") v.text = s && !s->stats.empty() ? s->stats : std::string(" ");
             else if (what == "filled") v.value = s && !s->name.empty() ? 1 : 0;
             else v.found = false;
             return v;

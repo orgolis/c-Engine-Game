@@ -387,6 +387,12 @@ bool api_equip_item(void* ctx, uint32_t e, const char* def_id) {
     if (w->has<ecs::Inventory>(ent)) return ecs::equip_from_inventory(*w, ent, def_id, &C(ctx)->bridge->events());
     return ecs::equip_item(*w, ent, ecs::ItemInstance{def_id, 1, 0, {}}, &C(ctx)->bridge->events());
 }
+bool api_use_item_at(void* ctx, uint32_t e, int index) {
+    ecs::World* w; ecs::Entity ent;
+    if (index < 0 || !gp_entity(ctx, e, w, ent)) return false;
+    auto* inv = w->try_get<ecs::Inventory>(ent);
+    return inv && ecs::use_item(*w, ent, *inv, static_cast<size_t>(index), &C(ctx)->bridge->events());
+}
 bool api_use_item(void* ctx, uint32_t e, const char* def_id) {
     ecs::World* w; ecs::Entity ent;
     if (!gp_entity(ctx, e, w, ent) || !def_id) return false;
@@ -589,6 +595,7 @@ int api_get_setting(void*, const char* name, char* out, int size) {
     // 0.8.68: statuses, perks, abilities by id.
     if (name && std::strcmp(name, "engine.statuses_perks") == 0)
         return copy_out("1", out, size);
+    if (name && std::strcmp(name, "engine.spatial_combat_events") == 0) return copy_out("1", out, size);
     // 0.8.70: explode, shake_camera.
     if (name && std::strcmp(name, "engine.explosions") == 0)
         return copy_out("1", out, size);
@@ -788,6 +795,11 @@ void feed_refresh(EditorScriptCtx* c) {
             f.name = ev.name;
             f.param = ev.param;
             f.value = ev.value;
+            f.has_segment = ev.segment.valid;
+            if (f.has_segment) for (int axis = 0; axis < 3; ++axis) {
+                f.start[axis] = ev.segment.start[axis];
+                f.end[axis] = ev.segment.end[axis];
+            }
             f.instigator = scene_id_of(c, ev.instigator);
             f.target = scene_id_of(c, ev.target);
             c->feed_incoming.push_back(std::move(f));
@@ -816,6 +828,63 @@ bool api_event_get(void* ctx, int index, char* name_out, int name_size, uint32_t
     if (target) *target = f.target;
     if (value) *value = f.value;
     return true;
+}
+
+bool api_event_segment(void* ctx, int i, float start[3], float end[3]) {
+    auto* c = C(ctx);
+    feed_refresh(c);
+    if (!start || !end || i < 0 || size_t(i) >= c->feed_current.size()) return false;
+    const auto& f = c->feed_current[i];
+    if (!f.has_segment) return false;
+    std::copy_n(f.start, 3, start);
+    std::copy_n(f.end, 3, end);
+    return true;
+}
+unsigned api_combat_owner(void* ctx, unsigned id) {
+    ecs::World* w; ecs::Entity e;
+    if (!gp_entity(ctx, id, w, e)) return 0;
+    auto owner = ecs::damage_owner(*w, e);
+    return owner == e ? id : scene_id_of(C(ctx), owner);
+}
+int api_nearby_combatants(void* ctx, unsigned caster, const float center[3], float radius, bool allies, unsigned* out, int capacity) {
+    ecs::World* w; ecs::Entity by;
+    if (!center || radius < 0 || !out || capacity <= 0 || !gp_entity(ctx, caster, w, by)) return 0;
+    const auto team = ecs::ability_detail::team_of(*w, by);
+    const glm::vec3 point(center[0], center[1], center[2]);
+    std::vector<ecs::Entity> hits;
+    w->each<ecs::Transform>([&](ecs::Entity e, ecs::Transform& tx) {
+        if (!ecs::ability_detail::in_area(*w,e,tx,point,radius)) return;
+        const auto owner = ecs::damage_owner(*w,e);
+        if (owner == ecs::null_entity) return;
+        const auto* a = w->try_get<ecs::AttributeSet>(owner);
+        if (!a || a->get("Health") <= 0) return;
+        const bool friendly = owner == by || (!team.empty() && ecs::ability_detail::team_of(*w,owner) == team);
+        if (friendly == allies && std::find(hits.begin(), hits.end(), owner) == hits.end()) hits.push_back(owner);
+    });
+    int count = 0;
+    for (auto e : hits) {
+        if (count == capacity) break;
+        if (const unsigned id = scene_id_of(C(ctx),e)) out[count++] = id;
+    }
+    return count;
+}
+float api_apply_ability_hit(void* ctx, unsigned caster, unsigned target, const char* ability, float scale) {
+    ecs::World *w, *tw; ecs::Entity by, to;
+    const auto* d = ability ? ecs::find_ability_def(ability) : nullptr;
+    if (!d || !std::isfinite(scale) || scale < 0 || !gp_entity(ctx,caster,w,by) || !gp_entity(ctx,target,tw,to)) return 0;
+    if (const auto* p = w->registry().ctx().find<ecs::DamageAuthority>(); p && !p->authoritative) return 0;
+    const float damage = ecs::ability_hit_damage(w->try_get<ecs::AttributeSet>(by), *d);
+    return ecs::ability_detail::affect(*w,by,*d,to,damage * scale,&C(ctx)->bridge->events());
+}
+void api_report_shot_paths(void* ctx, bool enabled) {
+    if (auto* bridge = C(ctx)->bridge) bridge->world().registry().ctx().emplace<ecs::ReportShotPaths>().enabled = enabled;
+}
+float api_status_shield(void* ctx, unsigned bearer, const char* id) {
+    ecs::World* w; ecs::Entity e;
+    if (id && gp_entity(ctx,bearer,w,e))
+        if (auto* s = w->try_get<ecs::Statuses>(e))
+            for (const auto& entry : s->list) if (entry.id == id) return entry.shield_left;
+    return 0;
 }
 
 // ---- spatial helpers ----
@@ -1006,7 +1075,14 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     api.add_item           = &api_add_item;
     api.item_count         = &api_item_count;
     api.equip_item         = &api_equip_item;
-    api.use_item           = &api_use_item;
+    api.use_item = &api_use_item;
+    api.use_item_at = &api_use_item_at;
+    api.event_segment = &api_event_segment;
+    api.combat_owner = &api_combat_owner;
+    api.nearby_combatants = &api_nearby_combatants;
+    api.apply_ability_hit = &api_apply_ability_hit;
+    api.report_shot_paths = &api_report_shot_paths;
+    api.status_shield = &api_status_shield;
     api.interact           = &api_interact;
     api.fire_weapon        = &api_fire_weapon;
     api.reload_weapon      = &api_reload_weapon;

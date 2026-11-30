@@ -57,6 +57,8 @@ struct EditorScriptCtx {
     // every script sees the same list for the whole frame, one frame after the
     // event happened.
     struct FeedEvent {
+        float start[3]{}, end[3]{};
+        bool has_segment = false;
         std::string name, param;
         uint32_t    instigator = 0, target = 0;
         float       value = 0.0f;

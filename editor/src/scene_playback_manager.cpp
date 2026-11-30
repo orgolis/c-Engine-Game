@@ -684,10 +684,10 @@ void ScenePlaybackManager::DriveMovement(float delta_time) {
     };
     // Bonuses (passives, buffs): faster, more jumps in the air -- this step only.
     const ecs::MovementSettings base_settings = player_movement_.settings;
-    if (move_bonus_pct_ != 0.0f || extra_jumps_ != 0) {
+    if (move_bonus_pct_ != 0.0f || walk_bonus_pct_ != 0.0f || extra_jumps_ != 0) {
         const float k = std::max(0.2f, 1.0f + move_bonus_pct_ / 100.0f);
         auto& ms = player_movement_.settings;
-        ms.walk_speed *= k; ms.sprint_speed *= k; ms.crouch_speed *= k; ms.swim_speed *= k;
+        ms.walk_speed *= std::max(0.2f, k + walk_bonus_pct_ / 100.0f); ms.sprint_speed *= k; ms.crouch_speed *= k; ms.swim_speed *= k;
         ms.air_jumps = std::max(0, ms.air_jumps + extra_jumps_);
     }
     ecs::MoveResult res = ecs::step_movement(player_movement_, in, body, ray, delta_time);

@@ -287,6 +287,14 @@ struct ScriptApi {
     // (0..1, added to what shakes it now). Query engine.explosions first.
     int  (*explode)(void* ctx, const float pos[3], float radius, float damage, float force, const char* effect, uint32_t by) = nullptr;
     void (*shake_camera)(void* ctx, float strength) = nullptr;
+    bool (*use_item_at)(void* ctx, uint32_t e, int index) = nullptr;
+    // Gameplay script support for spatial events, owned ability hits and tracked shields.
+    bool (*event_segment)(void* ctx, int event, float start[3], float end[3]) = nullptr;
+    unsigned (*combat_owner)(void* ctx, unsigned target) = nullptr;
+    int (*nearby_combatants)(void* ctx, unsigned caster, const float center[3], float radius, bool allies, unsigned* out, int capacity) = nullptr;
+    float (*apply_ability_hit)(void* ctx, unsigned caster, unsigned target, const char* ability, float scale) = nullptr;
+    void (*report_shot_paths)(void* ctx, bool enabled) = nullptr;
+    float (*status_shield)(void* ctx, unsigned bearer, const char* status) = nullptr;
 };
 
 }  // namespace schizo::editor

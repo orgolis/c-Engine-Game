@@ -14,6 +14,7 @@
 // authorable component with CUSTOM serialization (below); the editor draws it
 // with a custom inspector. Add attributes at author time or from a prefab.
 
+#include "project_stat_rules.h"
 #include "world.h"
 #include "authorable_components.h"
 
@@ -45,7 +46,12 @@ struct AttributeSet {
     }
     // Add or adjust an attribute's current (clamped), returning the new value.
     float adjust(const std::string& n, float delta) {
-        if (Attribute* a = find(n)) { set(n, a->current + delta); return a->current; }
+        if (Attribute* a = find(n)) {
+            if (delta > 0 && !project_stats().bands.empty())
+                delta *= std::max(0.0f, 1.0f + stat_curve(this, "Gain." + n) / 100.0f);
+            set(n, a->current + delta);
+            return a->current;
+        }
         return 0.0f;
     }
     Attribute& define(const std::string& n, float base, float min = 0.0f, float max = 100.0f) {
@@ -82,7 +88,17 @@ inline Attribute* ensure_bonus_stat(AttributeSet& s, const std::string& n) {
 inline float bonus_stat(const AttributeSet* s, const char* n) {
     if (!s) return 0.0f;
     const Attribute* a = s->find(n);
-    return a ? a->current : 0.0f;
+    return (a ? a->current : 0.0f) + stat_curve(s, n);
+}
+
+inline void refresh_health_capacity(AttributeSet& attrs) {
+    auto* applied = attrs.find("HealthCapacityApplied");
+    auto* health = attrs.find("Health");
+    if (!applied || !health) return;
+    const float capacity = bonus_stat(&attrs, "HealthCapacity");
+    health->max += capacity - applied->current;
+    health->current = std::min(health->current, health->max);
+    applied->current = capacity;
 }
 
 inline float damage_bonus(const AttributeSet* s, const char* specialization) {

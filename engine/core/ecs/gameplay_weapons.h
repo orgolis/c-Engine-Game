@@ -35,6 +35,11 @@ namespace schizo::ecs {
 
 enum class FireMode : uint32_t { Semi = 0, Auto = 1, Burst = 2 };
 
+struct WeaponRating {
+    std::string label, field;
+    int points = 0;
+    float at_zero = 0, at_max = 0;
+};
 struct WeaponDef {
     std::string id, name;
     FireMode    fire_mode = FireMode::Semi;
@@ -93,7 +98,25 @@ struct WeaponDef {
     std::string moveset;
     glm::vec3   blade_hilt = glm::vec3(0.0f, 0.1f, 0.0f), blade_tip = glm::vec3(0.0f, 1.0f, 0.0f);
     std::string camera;
+    std::vector<WeaponRating> ratings;
 };
+
+// A project maps a card rating to one or more physical weapon properties.
+inline void apply_weapon_ratings(WeaponDef& d) {
+    for (auto& r : d.ratings) {
+        r.points = std::clamp(r.points, 0, 100);
+        const float v = r.at_zero + (r.at_max - r.at_zero) * (r.points / 100.0f);
+        if (r.field == "damage") d.damage = v;
+        else if (r.field == "reload") d.reload_time = v;
+        else if (r.field == "draw") d.draw_time = v;
+        else if (r.field == "aim_time") d.ads_time = v;
+        else if (r.field == "range") d.range = v;
+        else if (r.field == "reach") d.melee_reach = v;
+        else if (r.field == "recoil") d.recoil_pitch = v;
+        else if (r.field == "bloom") d.spread_bloom = v;
+        else if (r.field == "zoom") d.ads_fov_scale = 1.0f / std::max(0.01f, v);
+    }
+}
 
 inline std::vector<WeaponDef>& weapon_registry() { static std::vector<WeaponDef> r; return r; }
 inline void register_weapon(const WeaponDef& d) {
@@ -123,6 +146,7 @@ struct WeaponState {
 
 /// One round's path, for drawing it: where it started, where it stopped,
 /// and what stopped it.
+struct ReportShotPaths { bool enabled = false; };
 struct ShotTrace {
     enum class Hit : uint8_t { None, World, Actor };
     glm::vec3 start{0.0f}, end{0.0f}, normal{0.0f, 1.0f, 0.0f};
@@ -263,6 +287,15 @@ inline bool fire_weapon(World& w, Entity shooter, const glm::vec3& origin, const
             } else {
                 st.end = origin + dir * wd->range;
             }
+        }
+        const auto* report = w.registry().ctx().find<ReportShotPaths>();
+        if (bus && report && report->enabled && wd->projectile_speed <= 0) {
+            GameplayEvent ev;
+            ev.name = "weapon.path";
+            ev.instigator = shooter;
+            ev.target = st.target;
+            ev.segment = {st.start, st.end, true};
+            bus->publish(ev);
         }
         if (shots) shots->push_back(st);
     }
@@ -424,7 +457,7 @@ inline void tick_weapons(World& w, float dt) {
         if (ws.cooldown > 0.0f) ws.cooldown = std::max(0.0f, ws.cooldown - dt);
         if (const WeaponDef* wd = find_weapon(ws.weapon_id)) {
             if (ws.bloom > 0.0f) ws.bloom = std::max(0.0f, ws.bloom - wd->bloom_recovery * dt);
-            const float step = wd->ads_time > 1e-4f ? dt / wd->ads_time : 1.0f;
+            const float step = wd->ads_time > 1e-4f ? dt * std::max(0.01f, 1.0f + bonus_stat(w.try_get<AttributeSet>(owner), "AimSpeed") / 100.0f) / wd->ads_time : 1.0f;
             const bool  can_aim = ws.reloading <= 0.0f;   // the sights come down to reload
             ws.aim = ws.aiming && can_aim ? std::min(1.0f, ws.aim + step) : std::max(0.0f, ws.aim - step);
         }

@@ -67,6 +67,7 @@ inline int inventory_add(Inventory& inv, const ItemInstance& item) {
         if (inv.max_weight > 0.0f && d && inventory_weight(inv) + d->weight * put > inv.max_weight) break;
         ItemInstance s = item;
         s.quantity = put;
+        ensure_base_roll(s);
         inv.items.push_back(std::move(s));
         remaining -= put;
     }
@@ -92,7 +93,7 @@ inline int inventory_remove(Inventory& inv, const std::string& def_id, int qty) 
 /// user's view (Play: the player's camera) and empties this.
 struct AbilityRequests { std::vector<std::string> ids; };
 
-inline bool equip_from_inventory(World& w, Entity e, const std::string& def_id, GameplayEventBus* bus);
+inline bool equip_inventory_slot(World& w, Entity e, size_t index, GameplayEventBus* bus);
 
 /// How a gun in the bag (an item with a weapon's id) is used: set by
 /// gameplay_loadout.h -- it goes into a weapon slot.
@@ -105,7 +106,7 @@ inline bool use_item(World& w, Entity e, Inventory& inv, size_t index, GameplayE
     if ((!d || (d->kind == ItemKind::Weapon && d->equip_slot.empty())) && weapon_item_use())
         if (weapon_item_use()(w, e, inv.items[index].def_id, bus)) return true;
     if (d && !d->equip_slot.empty() && d->kind != ItemKind::Consumable)
-        return equip_from_inventory(w, e, d->id, bus);   // gear: using it puts it on
+        return equip_inventory_slot(w, e, index, bus);   // gear: using it puts it on
     if (!d || d->kind != ItemKind::Consumable) return false;
     for (const auto& fx : d->on_use) apply_effect(w, e, fx);
     if (!d->cast_ability.empty()) {
@@ -149,6 +150,8 @@ inline void recompute_equipment(World& w, Entity e) {
     AttributeSet* attrs = w.try_get<AttributeSet>(e);
     GameplayTags* tags  = w.try_get<GameplayTags>(e);
 
+    const bool keep_health = attrs && attrs->find("HealthCapacityApplied");
+    const float hp_before = keep_health ? attrs->get("Health") : 0.0f;
     if (attrs) for (const auto& m : eq->applied)
         if (Attribute* a = attrs->find(m.attribute)) {
             a->max -= m.amount; a->current -= m.amount;
@@ -164,7 +167,8 @@ inline void recompute_equipment(World& w, Entity e) {
         for (auto& c : set_counts) if (c.first == sid) { ++c.second; return; }
         set_counts.push_back({sid, 1});
     };
-    for (const auto& s : eq->slots) {
+    for (auto& s : eq->slots) {
+        ensure_base_roll(s.item);
         for (const auto& m : item_modifiers(s.item)) agg.push_back(m);
         if (const ItemDef* d = find_item(s.item.def_id)) {
             for (const auto& t : d->granted_tags) agg_tags.push_back(t);
@@ -190,6 +194,10 @@ inline void recompute_equipment(World& w, Entity e) {
         if (!w.has<GameplayTags>(e)) w.add<GameplayTags>(e, GameplayTags{});
         auto& g = w.get<GameplayTags>(e);
         for (const auto& t : agg_tags) g.add(t);
+    }
+    if (keep_health) {
+        refresh_health_capacity(*attrs);
+        attrs->set("Health", hp_before);
     }
     eq->applied = std::move(agg);
     eq->applied_tags = std::move(agg_tags);
@@ -223,23 +231,27 @@ inline bool unequip_slot(World& w, Entity e, const std::string& slot, GameplayEv
 
 /// Put on an item from the bag: it leaves the bag, and what was in its slot
 /// goes back into the bag. False if it is not in the bag or is not gear.
-inline bool equip_from_inventory(World& w, Entity e, const std::string& def_id, GameplayEventBus* bus) {
-    const ItemDef* d = find_item(def_id);
+inline bool equip_inventory_slot(World& w, Entity e, size_t at, GameplayEventBus* bus) {
     Inventory* inv = w.try_get<Inventory>(e);
-    if (!d || d->equip_slot.empty() || !inv) return false;
-    size_t at = inv->items.size();
-    for (size_t i = 0; i < inv->items.size(); ++i)
-        if (inv->items[i].def_id == def_id) { at = i; break; }
-    if (at == inv->items.size()) return false;
+    if (!inv || at >= inv->items.size()) return false;
     ItemInstance item = inv->items[at];
+    const ItemDef* d = find_item(item.def_id);
+    if (!d || d->equip_slot.empty()) return false;
     item.quantity = 1;
-    if (--inv->items[at].quantity <= 0) inv->items.erase(inv->items.begin() + static_cast<std::ptrdiff_t>(at));
+    Inventory trial = *inv;
+    if (--trial.items[at].quantity <= 0) trial.items.erase(trial.items.begin() + at);
     if (const Equipment* eq = w.try_get<Equipment>(e))
-        if (const ItemInstance* old = equipped_in(*eq, d->equip_slot)) {
-            const ItemInstance back = *old;
-            inventory_add(*inv, back);
-        }
+        if (const ItemInstance* old = equipped_in(*eq, d->equip_slot))
+            if (inventory_add(trial, *old) != 0) return false;
+    *inv = std::move(trial);
     return equip_item(w, e, item, bus);
+}
+
+inline bool equip_from_inventory(World& w, Entity e, const std::string& def_id, GameplayEventBus* bus = nullptr) {
+    if (const Inventory* inv = w.try_get<Inventory>(e))
+        for (size_t i = 0; i < inv->items.size(); ++i)
+            if (inv->items[i].def_id == def_id) return equip_inventory_slot(w, e, i, bus);
+    return false;
 }
 
 /// Take off what is in a slot, into the bag. False when nothing is there or
@@ -255,6 +267,22 @@ inline bool unequip_to_inventory(World& w, Entity e, const std::string& slot, Ga
     if (inventory_add(trial, item) > 0) return false;
     inv = std::move(trial);
     return unequip_slot(w, e, slot, bus);
+}
+
+// Initialize authored or legacy equipment only when it enters play.
+inline void initialize_item_rolls(World& w, Entity e) {
+    if (project_stats().items.empty()) return;
+    if (auto* inv = w.try_get<Inventory>(e))
+        for (auto& item : inv->items) ensure_base_roll(item);
+    if (auto* eq = w.try_get<Equipment>(e))
+        for (const auto& slot : eq->slots) {
+            const auto& item = slot.item;
+            if (project_stats().items.count(item.def_id) && std::none_of(item.affixes.begin(), item.affixes.end(),
+                    [](const RolledAffix& a) { return a.name == "@base"; })) {
+                recompute_equipment(w, e);
+                break;
+            }
+        }
 }
 
 // ---------------- custom serialization ----------------

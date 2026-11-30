@@ -19,6 +19,7 @@
 #include "world.h"
 #include "gameplay_attributes.h"
 #include "gameplay_events.h"
+#include "gameplay_damage.h"
 #include "authorable_components.h"
 #include "component_serialize.h"
 
@@ -67,10 +68,28 @@ inline void tick_regen(World& w, float dt) {
         for (const auto& e : r.entries)
             if (e.per_second != 0.0f) a.adjust(e.attribute, e.per_second * dt);
     });
+    // Capacity deltas compose with levels and equipped gear. Store the last applied
+    // delta on the actor so loading a snapshot never applies the bonus twice.
+    // The project opts actors into this behavior by defining HealthCapacityApplied.
     // The HealthRegen bonus stat (a passive): health a second, while alive.
+    const auto* policy = w.registry().ctx().find<DamageAuthority>();
+    const bool authoritative = !policy || policy->authoritative;
     w.each<AttributeSet>([&](Entity, AttributeSet& a) {
-        const Attribute* h = a.find("Health");
+        Attribute* h = a.find("Health");
+        if (h) {
+            refresh_health_capacity(a);
+            if (Attribute* delay = a.find("RestDelayLeft"); delay && authoritative && h->current > 0.0f) {
+                const float active = std::max(0.0f, dt - delay->current);
+                delay->current = std::max(0.0f, delay->current - dt);
+                const float rate = a.get("RestHealRate") * std::max(0.0f, 1.0f + bonus_stat(&a, "RestHealBonus") / 100.0f);
+                if (active > 0 && rate > 0) a.adjust("Health", active * rate);
+            }
+        }
         if (!h || h->current <= 0.0f) return;
+        if (authoritative)
+            for (const auto& gain : project_stats().passive_gains)
+                if (const auto* rate = a.find(gain.second); rate && rate->current > 0.0f && dt > 0)
+                    a.adjust(gain.first, rate->current * dt);
         const float health_regen = a.get("HealthRegen");
         const float mana_regen = a.get("ManaRegen");
         if (health_regen > 0.0f) a.adjust("Health", health_regen * dt);

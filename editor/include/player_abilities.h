@@ -150,6 +150,9 @@ public:
             s.cooldown = i < bar->cooldown.size() ? bar->cooldown[i] : 0.0f;
             const float cdr = std::clamp(ecs::bonus_stat(w.try_get<ecs::AttributeSet>(e), "CooldownReduction"), 0.0f, 75.0f);
             s.cooldown_total = d ? d->cooldown * (1.0f - cdr / 100.0f) : 0.0f;
+            const float rate = ecs::recharge_rate(w.try_get<ecs::AttributeSet>(e), d);
+            s.cooldown /= rate;
+            s.cooldown_total /= rate;
             s.ready = bar->casting < 0 && ecs::ability_slot_ready(w, e, *bar, static_cast<int>(i));
         }
         hud_.casting = bar->casting;

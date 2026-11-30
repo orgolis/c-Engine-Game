@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -80,9 +81,37 @@ inline std::string carried_name(const std::string& id) {
 }
 /// A gun in a line: "24 damage, 12 rounds, 400 rpm" (x pellets for a shotgun).
 inline std::string weapon_summary(const WeaponDef& d) {
+    if (!d.ratings.empty()) {
+        std::string line;
+        for (size_t i = 0; i < d.ratings.size(); ++i) {
+            const auto& r = d.ratings[i];
+            const auto end = d.ratings.begin() + i;
+            if (std::any_of(d.ratings.begin(), end, [&](const WeaponRating& earlier) { return earlier.label == r.label; })) continue;
+            if (!line.empty()) line += "   ";
+            line += r.label + " " + std::to_string(r.points);
+        }
+        if (!d.melee) line += "   RPM " + std::to_string(int(d.rpm)) + "   Magazine " + std::to_string(d.mag_size);
+        return line;
+    }
     return std::to_string(static_cast<int>(d.damage)) + " damage" +
            (d.pellets > 1 ? " x" + std::to_string(d.pellets) : std::string()) + ", " + std::to_string(d.mag_size) +
            " rounds, " + std::to_string(static_cast<int>(d.rpm)) + " rpm";
+}
+
+inline std::string weapon_units(const WeaponDef& d, const AttributeSet* attrs) {
+    if (d.ratings.empty()) return {};
+    const float damage = d.damage * damage_bonus(attrs, "WeaponDamage");
+    const float draw = d.draw_time / std::max(0.01f, 1.0f + bonus_stat(attrs, "DrawSpeed") / 100.0f);
+    char line[220];
+    if (d.melee) {
+        std::snprintf(line, sizeof line, "%.1f base hit   %.2f m reach   %.2f s draw", damage, d.melee_reach, draw);
+    } else {
+        const float reload = d.reload_time / std::max(0.1f, 1.0f + bonus_stat(attrs, "ReloadSpeed") / 100.0f);
+        const float aim = d.ads_time / std::max(0.01f, 1.0f + bonus_stat(attrs, "AimSpeed") / 100.0f);
+        std::snprintf(line, sizeof line, "%.1f x%d hit   %.0f m   %.2f s reload   %.2f s draw   %.2f s aim   %.2f deg recoil   %.2fx zoom",
+                      damage, d.pellets, d.range, reload, draw, aim, d.recoil_pitch, 1.0f / std::max(0.01f, d.ads_fov_scale));
+    }
+    return line;
 }
 
 /// The entity's loadout, made from the gun in hand when there is none yet,
@@ -159,7 +188,7 @@ inline bool select_weapon(World& w, Entity e, int index, GameplayEventBus* bus =
     drawn.weapon_id = s.weapon_id;
     drawn.ammo_in_mag = s.ammo_in_mag;
     const WeaponDef* d = find_weapon(s.weapon_id);
-    drawn.cooldown = d ? std::max(0.0f, d->draw_time) : 0.0f;   // drawing it
+    drawn.cooldown = d ? std::max(0.0f, d->draw_time) / std::max(0.01f, 1.0f + bonus_stat(w.try_get<AttributeSet>(e), "DrawSpeed") / 100.0f) : 0.0f;   // drawing it
     if (ws) *ws = drawn;
     else w.add<WeaponState>(e, drawn);
     if (bus) {

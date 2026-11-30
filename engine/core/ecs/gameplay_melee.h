@@ -655,7 +655,13 @@ inline void step_melee(World& w, Entity e, MeleeFighter& f, const MeleeInput& in
         }
         case MeleeFighter::Act::Move: {
             const MeleeMove& m = ms->moves[static_cast<size_t>(f.move)];
-            f.t += dt * std::max(0.05f, m.rate);
+            float advance = dt * std::max(0.05f, m.rate);
+            if (m.kind == MeleeMove::Kind::Dodge && f.t + advance > m.iframes.to) {
+                const float protected_time = std::clamp(m.iframes.to - f.t, 0.0f, advance);
+                const float reduction = std::clamp(bonus_stat(w.try_get<AttributeSet>(e), "DodgeRecoveryReduction"), 0.0f, 95.0f);
+                advance = protected_time + (advance - protected_time) / (1.0f - reduction / 100.0f);
+            }
+            f.t += advance;
             // Held into its wind-up: the charge (its hold clip from the wound-up pose).
             if (m.kind == MeleeMove::Kind::Attack && !m.charge_clip.empty() && m.charge_max > 0.0f && m.charge_from > 0.0f &&
                 in.heavy_held && f.t >= m.charge_from && (m.hits.empty() || f.t < m.hits.front().from)) {

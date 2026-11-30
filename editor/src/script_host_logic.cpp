@@ -307,6 +307,9 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     r.fn("items.equip", IT, "Equip Item", [s](EntityId e, std::string def) {
         return API && API->equip_item && API->equip_item(API->ctx, e.id, def.c_str());
     }, {"Entity", "Item", "Equipped"});
+    r.fn("items.use_at", IT, "Use Inventory Slot", [s](EntityId e, int64_t index) {
+        return API && API->use_item_at && API->use_item_at(API->ctx, e.id, int(index));
+    }, {"Entity", "Index", "Used"});
     r.fn("items.use", IT, "Use Item", [s](EntityId e, std::string def) {
         return API && API->use_item && API->use_item(API->ctx, e.id, def.c_str());
     }, {"Entity", "Item", "Used"});

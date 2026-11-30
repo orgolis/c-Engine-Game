@@ -35,7 +35,7 @@ struct Interactable {
     bool  enabled = true;
     bool  consume_on_use = false;        // disable after one use (e.g. ground pickups)
 };
-struct Pickup { std::string item_id; int quantity = 1; };
+struct Pickup { std::string item_id; int quantity = 1; int rarity = 0; std::vector<RolledAffix> affixes; };
 
 // The nearest ENABLED interactable within its own range of `from` (or null_entity).
 inline Entity nearest_interactable(World& w, const glm::vec3& from) {
@@ -64,7 +64,11 @@ inline bool interact(World& w, Entity interactor, Entity target, GameplayEventBu
             // -- one already had -- a magazine of its ammunition.
             receive_weapon(w, interactor, wd->id, bus);
         } else {
-            inventory_add(w.get<Inventory>(interactor), ItemInstance{p->item_id, p->quantity, 0, {}});
+            const int left = inventory_add(w.get<Inventory>(interactor), ItemInstance{p->item_id, p->quantity, p->rarity, p->affixes});
+            if (left > 0) {
+                p->quantity = left;
+                return false;
+            }
         }
         if (bus) { GameplayEvent ev; ev.name = "pickup"; ev.instigator = interactor; ev.target = target;
                    ev.value = static_cast<float>(p->quantity); ev.param = p->item_id; bus->publish(ev); }
@@ -104,12 +108,22 @@ inline void serialize_pickup(const void* obj, std::vector<uint8_t>& out) {
     const auto& p = *static_cast<const Pickup*>(obj);
     detail::put_str(out, p.item_id);
     detail::put_i32(out, p.quantity);
+    if (p.rarity || !p.affixes.empty())
+        put_item_instance(out, ItemInstance{p.item_id, p.quantity, p.rarity, p.affixes});
 }
 inline void deserialize_pickup(void* obj, const uint8_t* data, size_t n) {
     auto& pk = *static_cast<Pickup*>(obj);
     const uint8_t* p = data; const uint8_t* e = data + n;
     if (!detail::get_str(p, e, pk.item_id)) return;
     detail::get_i32(p, e, pk.quantity);
+    ItemInstance item;
+    if (p < e && get_item_instance(p, e, item) && item.def_id == pk.item_id) {
+        pk.rarity = item.rarity;
+        pk.affixes = std::move(item.affixes);
+    } else {
+        pk.rarity = 0;
+        pk.affixes.clear();
+    }
 }
 
 inline void register_interaction_components() {

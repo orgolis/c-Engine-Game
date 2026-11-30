@@ -144,8 +144,20 @@ struct AbilityDef {
     enum class ZoneHits : uint8_t { Enemies, Allies, All };
     ZoneHits    zone_hits = ZoneHits::Enemies;
     std::vector<std::string> labels;       // free words the game's rules can look for
+    bool report_impact = false;
+    std::string recharge_stat, damage_stat; // optional percent bonuses authored by the project
     bool has_label(const std::string& l) const { return std::find(labels.begin(), labels.end(), l) != labels.end(); }
 };
+
+inline float recharge_rate(const AttributeSet* attrs, const AbilityDef* d) {
+    if (!d || d->recharge_stat.empty()) return 1.0f;
+    return std::max(0.01f, 1.0f + bonus_stat(attrs, d->recharge_stat.c_str()) / 100.0f);
+}
+inline float ability_hit_damage(const AttributeSet* attrs, const AbilityDef& d) {
+    const float specialized = d.damage_stat.empty() ? 0.0f : bonus_stat(attrs, d.damage_stat.c_str());
+    return d.damage * std::max(0.0f, 1.0f + (bonus_stat(attrs, "Damage") +
+               bonus_stat(attrs, "AbilityDamage") + specialized) / 100.0f);
+}
 
 inline std::vector<AbilityDef>& ability_def_registry() { static std::vector<AbilityDef> r; return r; }
 inline void register_ability_def(const AbilityDef& d) {
@@ -213,6 +225,17 @@ namespace ability_detail {
 inline void publish(GameplayEventBus* bus, const char* name, Entity caster, Entity target, float value, const std::string& id) {
     if (!bus) return;
     GameplayEvent ev; ev.name = name; ev.instigator = caster; ev.target = target; ev.value = value; ev.param = id;
+    bus->publish(ev);
+}
+inline void report_impact(GameplayEventBus* bus, const AbilityDef& d, Entity caster, Entity target,
+                          glm::vec3 start, glm::vec3 end) {
+    if (!bus || !d.report_impact) return;
+    GameplayEvent ev;
+    ev.name = "ability.impact";
+    ev.instigator = caster;
+    ev.target = target;
+    ev.param = d.id;
+    ev.segment = {start, end, true};
     bus->publish(ev);
 }
 inline bool affordable(World& w, Entity caster, const AbilityDef& d) {
@@ -356,7 +379,7 @@ inline int reach_targets(World& w, Entity caster, const AbilityDef& d, const glm
         });
     }
     if (d.targeting != AbilityTargeting::Aimed) unique_damage_owners(w, hits);
-    const float dmg = d.damage * damage_bonus(w.try_get<AttributeSet>(caster), "AbilityDamage");
+    const float dmg = ability_hit_damage(w.try_get<AttributeSet>(caster), d);
     for (Entity e : hits) affect(w, caster, d, e, dmg * falloff_at(w, d, e, centre), bus);
     if (d.targeting != AbilityTargeting::Aimed) leave_zone(w, caster, d, centre);
     if (d.force != 0.0f || d.shake > 0.0f) explosions(w).list.push_back({centre, d.radius, d.force, d.shake, {}, caster});
@@ -465,7 +488,7 @@ inline AbilityFired fire(World& w, Entity caster, const AbilityDef& d, int slot,
     f.move_a = d.move_a;
     f.move_b = d.move_b;
     if (d.targeting != AbilityTargeting::Aimed) unique_damage_owners(w, hits);
-    const float dmg = d.damage * damage_bonus(w.try_get<AttributeSet>(caster), "AbilityDamage");
+    const float dmg = ability_hit_damage(w.try_get<AttributeSet>(caster), d);
     const glm::vec3 blast_at = d.targeting == AbilityTargeting::Aimed || d.targeting == AbilityTargeting::Cone ? f.point : centre;
     for (Entity e : hits) affect(w, caster, d, e, dmg * falloff_at(w, d, e, blast_at), bus);
     if (d.force != 0.0f || d.shake > 0.0f) explosions(w).list.push_back({blast_at, d.radius, d.force, d.shake, {}, caster});
@@ -473,6 +496,7 @@ inline AbilityFired fire(World& w, Entity caster, const AbilityDef& d, int slot,
     if (d.targeting == AbilityTargeting::AreaAtAim || d.targeting == AbilityTargeting::AreaAroundSelf ||
         d.targeting == AbilityTargeting::Self)
         leave_zone(w, caster, d, f.point);
+    report_impact(bus, d, caster, hits.empty() ? null_entity : hits.front(), in.origin, f.point);
     f.targets = static_cast<int>(hits.size());
     publish(bus, "ability.fire", caster, null_entity, static_cast<float>(f.targets), d.id);
     return f;
@@ -513,6 +537,7 @@ inline void tick_ability_shots(World& w, float dt, const WorldRayFn* world, Game
                 im.normal = hit != null_entity ? -dir : wall ? n : glm::vec3(0.0f, 1.0f, 0.0f);
                 if (flights) flights->push_back({d->id, s.pos, im.point});
                 im.targets = ability_detail::reach_targets(w, caster, *d, im.point, hit, bus);
+                ability_detail::report_impact(bus, *d, caster, hit, s.pos, im.point);
                 if (impacts) impacts->push_back(im);
                 continue;
             }
@@ -555,7 +580,7 @@ inline void tick_ability_zones(World& w, float dt, GameplayEventBus* bus) {
                     if (d->zone_hits == AbilityDef::ZoneHits::Allies && !ally) return;
                     if (ability_detail::in_area(w, e, t, z.pos, d->radius)) in.push_back(e);
                 });
-                const float dmg = d->damage * damage_bonus(w.try_get<AttributeSet>(caster), "AbilityDamage");
+                const float dmg = ability_hit_damage(w.try_get<AttributeSet>(caster), *d);
                 for (Entity e : in) {
                     if (!w.valid(e)) continue;
                     if (ability_detail::ally_of(w, caster, e)) {
@@ -592,10 +617,14 @@ inline int step_ability_bar(World& w, Entity caster, AbilityBar& bar, const Abil
                             std::vector<AbilityFired>* fired = nullptr) {
     using namespace ability_detail;
     bar.cooldown.resize(bar.slots.size(), 0.0f);
-    for (float& c : bar.cooldown) c = std::max(0.0f, c - dt);
+    const auto* attrs = w.try_get<AttributeSet>(caster);
+    auto advance = [&](float& remaining, const std::string& id) {
+        if (remaining > 0.0f) remaining = std::max(0.0f, remaining - dt * recharge_rate(attrs, find_ability_def(id)));
+    };
+    for (size_t i = 0; i < bar.cooldown.size(); ++i) advance(bar.cooldown[i], bar.slots[i]);
     int count = 0;
     // Abilities resting off the bar cool down too.
-    for (auto& rc : bar.resting_cooldown) rc.second = std::max(0.0f, rc.second - dt);
+    for (auto& rc : bar.resting_cooldown) advance(rc.second, rc.first);
     bar.resting_cooldown.erase(std::remove_if(bar.resting_cooldown.begin(), bar.resting_cooldown.end(),
                                               [](const auto& rc) { return rc.second <= 0.0f; }),
                                bar.resting_cooldown.end());
@@ -737,6 +766,9 @@ inline std::vector<AbilityDef> parse_abilities_text(const std::string& text) {
         else if (key == "end")      { flush(); }
         else if (key == "name")     { cur.name = rest_of(ls); }
         else if (key == "cost")     { ls >> cur.cost_attribute >> cur.cost; }
+        else if (key == "report_impact") cur.report_impact = true;
+        else if (key == "recharge_stat") { ls >> cur.recharge_stat; }
+        else if (key == "damage_stat") { ls >> cur.damage_stat; }
         else if (key == "cooldown") { ls >> cur.cooldown; }
         else if (key == "cast")     { ls >> cur.cast_time; }
         else if (key == "still")    { cur.cast_while_moving = false; }

@@ -13,6 +13,7 @@
 // Files go to saves/<slot>.sav under the project.
 
 #include "ecs/gameplay_savegame.h"
+#include "ecs/gameplay_inventory.h"
 #include "ecs_bridge.h"
 #include "entity.h"
 #include "scene_playback_manager.h"
@@ -113,7 +114,19 @@ inline bool load_play(const std::string& slot, ScenePlaybackManager& play, EcsSc
     ecs::PlaySave s;
     if (!ecs::PlaySave::from_text(ss.str(), s)) return false;
     play_save_detail::ensure_keys(play, bridge);
-    s.game.apply(bridge.world());
+    auto& world = bridge.world();
+    auto* player = play.GetPlayerEntity();
+    const auto pe = player ? static_cast<ecs::Entity>(bridge.ecs_entity_id(player->GetTransform())) : ecs::null_entity;
+    ecs::AttributeSet defaults;
+    if (world.valid(pe) && !ecs::project_stats().bands.empty())
+        if (const auto* attrs = world.try_get<ecs::AttributeSet>(pe)) defaults = *attrs;
+    s.game.apply(world);
+    if (world.valid(pe)) {
+        if (auto* attrs = world.try_get<ecs::AttributeSet>(pe))
+            for (const auto& a : defaults.attributes)
+                if (!attrs->find(a.name)) attrs->define(a.name, a.base, a.min, a.max);
+        ecs::initialize_item_rolls(world, pe);
+    }
     if (s.has_player) play.TeleportPlayer(s.position, s.rotation, &s.camera);
     if (where) *where = path;
     return true;

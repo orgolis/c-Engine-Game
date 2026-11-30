@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -79,6 +80,40 @@ struct Rng {
     int   range_i(int a, int b)  { return (b < a) ? a : a + static_cast<int>(unit() * (b - a + 1)); } // [a,b]
 };
 
+// A configured pool produces a strictly descending integer partition with a uniformly
+// shuffled attribute order. The rolled values use the existing item-instance save format.
+inline void roll_budget(ItemInstance& item, Rng& rng) {
+    const auto& rules = project_stats();
+    const auto entry = rules.items.find(item.def_id);
+    if (entry == rules.items.end()) return;
+    const auto pool = rules.pools.find(entry->second);
+    if (pool == rules.pools.end()) return;
+    for (const auto& a : item.affixes) if (a.name == "@base") return;
+    const auto& b = pool->second;
+    const int total = rng.range_i(b.low, b.high);
+    const int count = rng.range_i(b.min_count, b.max_count);
+    auto stats = b.stats;
+    for (int i = 0; i < count; ++i)
+        std::swap(stats[i], stats[rng.range_i(i, static_cast<int>(stats.size()) - 1)]);
+    const int left = total - count * (count - 1) / 2;
+    std::vector<int> cuts;
+    for (int i = 1; i < left; ++i) cuts.push_back(i);
+    for (int i = 0; i < count - 1; ++i)
+        std::swap(cuts[i], cuts[rng.range_i(i, static_cast<int>(cuts.size()) - 1)]);
+    cuts.resize(count - 1);
+    std::sort(cuts.begin(), cuts.end());
+    cuts.push_back(left);
+    for (int i = count - 1; i > 0; --i) cuts[i] -= cuts[i-1];
+    std::sort(cuts.rbegin(), cuts.rend());
+    for (int i = 0; i < count; ++i)
+        item.affixes.push_back({stats[i], static_cast<float>(cuts[i] + count - i - 1), "@base"});
+}
+inline void ensure_base_roll(ItemInstance& item) {
+    if (!project_stats().items.count(item.def_id)) return;
+    static thread_local Rng rng(std::random_device{}());
+    roll_budget(item, rng);
+}
+
 // Roll a concrete item from a def, picking `num_affixes` from its affix pool.
 inline ItemInstance roll_item(const std::string& def_id, int num_affixes, Rng& rng) {
     ItemInstance it; it.def_id = def_id;
@@ -92,6 +127,7 @@ inline ItemInstance roll_item(const std::string& def_id, int num_affixes, Rng& r
         }
         it.rarity = d->rarity + 1;            // rolled items bump a tier (simple model)
     }
+    roll_budget(it, rng);
     return it;
 }
 
@@ -101,6 +137,15 @@ inline std::vector<ItemModifier> item_modifiers(const ItemInstance& it) {
     if (const ItemDef* d = find_item(it.def_id)) m = d->modifiers;
     for (const auto& a : it.affixes) m.push_back({a.attribute, a.amount});
     return m;
+}
+inline std::string item_roll_summary(const ItemInstance& item) {
+    std::string result;
+    for (const auto& affix : item.affixes) {
+        if (affix.name != "@base") continue;
+        if (!result.empty()) result += "   ";
+        result += affix.attribute + " " + std::to_string(static_cast<int>(affix.amount));
+    }
+    return result;
 }
 inline float item_weight(const ItemInstance& it) {
     const ItemDef* d = find_item(it.def_id);
@@ -128,7 +173,7 @@ inline std::vector<ItemInstance> roll_loot(const DropTable& table, Rng& rng) {
         for (const auto& e : table.entries) { if (pick < e.weight) { chosen = &e; break; } pick -= e.weight; }
         if (!chosen) chosen = &table.entries.back();
         if (rng.unit() > chosen->chance) continue;   // failed the drop chance
-        ItemInstance it = (chosen->affixes > 0) ? roll_item(chosen->item_id, chosen->affixes, rng)
+        ItemInstance it = (chosen->affixes > 0 || project_stats().items.count(chosen->item_id)) ? roll_item(chosen->item_id, chosen->affixes, rng)
                                                 : ItemInstance{chosen->item_id, 1,
                                                     (find_item(chosen->item_id) ? find_item(chosen->item_id)->rarity : 0), {}};
         it.quantity = rng.range_i(chosen->min_qty, chosen->max_qty);

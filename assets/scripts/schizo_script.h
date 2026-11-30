@@ -213,6 +213,14 @@ typedef struct SchizoScriptApi {
        shakes it now, settling by itself. */
     int  (*explode)(void* ctx, const float pos[3], float radius, float damage, float force, const char* effect, unsigned by);
     void (*shake_camera)(void* ctx, float strength);
+    bool (*use_item_at)(void* ctx, unsigned e, int index);
+    // Gameplay script support for spatial events, owned ability hits and tracked shields.
+    bool (*event_segment)(void* ctx, int event, float start[3], float end[3]);
+    unsigned (*combat_owner)(void* ctx, unsigned target);
+    int (*nearby_combatants)(void* ctx, unsigned caster, const float center[3], float radius, bool allies, unsigned* out, int capacity);
+    float (*apply_ability_hit)(void* ctx, unsigned caster, unsigned target, const char* ability, float scale);
+    void (*report_shot_paths)(void* ctx, bool enabled);
+    float (*status_shield)(void* ctx, unsigned bearer, const char* status);
 } SchizoScriptApi;
 
 }  // extern "C"

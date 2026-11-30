@@ -256,7 +256,7 @@ inline void recharge(World& w, Entity e, const std::string& label, float percent
     for (size_t i = 0; i < bar->slots.size() && i < bar->cooldown.size(); ++i) {
         const AbilityDef* d = find_ability_def(bar->slots[i]);
         if (!d || (label != "all" && !d->has_label(label))) continue;
-        bar->cooldown[i] = std::max(0.0f, bar->cooldown[i] - d->cooldown * (1.0f - cdr / 100.0f) * percent / 100.0f);
+        bar->cooldown[i] = std::max(0.0f, bar->cooldown[i] - d->cooldown * (1.0f - cdr / 100.0f) * percent / 100.0f * recharge_rate(w.try_get<AttributeSet>(e), d));
     }
 }
 }  // namespace perk_detail
