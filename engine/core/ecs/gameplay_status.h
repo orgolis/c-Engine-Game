@@ -219,6 +219,7 @@ inline std::vector<StatusDef> parse_statuses_text(const std::string& text) {
 // ---- on an entity ------------------------------------------------------------------------
 struct StatusInstance {
     std::string id;
+    size_t ignore_prior_hits = 0;
     int    stacks = 0;
     float  remaining = 0.0f;       // seconds left (duration > 0)
     float  decay_timer = 0.0f, tick_timer = 0.0f, hurt_cooldown = 0.0f;
@@ -366,6 +367,7 @@ inline int apply_status(World& w, Entity e, const std::string& id, int stacks, E
         s->id = id;
     }
     const bool fresh = s->stacks <= 0;
+    if(fresh) if(auto* log=w.try_get<DamageLog>(e))s->ignore_prior_hits=log->hits.size();
     s->stacks = std::min(d->max_stacks, s->stacks + stacks);
     s->remaining = d->duration;
     s->decay_timer = 0.0f;
@@ -385,6 +387,7 @@ inline int apply_status(World& w, Entity e, const std::string& id, int stacks, E
             s->shield_left = d->shield;
             if (d->report_break) w.registry().ctx().emplace<ShieldObserver>().spent = &spend_tracked_shields;
         }
+    if (fresh) status_detail::publish(bus,"status.started",s->by,e,float(s->stacks),id);
     status_detail::publish(bus, "status.applied", s->by, e, static_cast<float>(s->stacks), id);
     // Enough stacks: it goes off.
     bool fired = false;
@@ -456,16 +459,19 @@ inline void tick_statuses(World& w, float dt, GameplayEventBus* bus = nullptr) {
         // Hits taken this frame (DamageLog): `hurt` moments.
         if (const DamageLog* log = w.try_get<DamageLog>(e); log && !log->hits.empty()) {
             const std::vector<DamageRecord> hits = log->hits;
-            for (const auto& h : hits) {
+            for (size_t hi=0;hi<hits.size();++hi) {
+                const auto& h=hits[hi];
                 if (!w.has<Statuses>(e)) break;
                 std::vector<std::pair<TriggerAction, Entity>> go;
                 std::vector<std::string> from;
                 for (auto& s : w.get<Statuses>(e).list) {
                     const StatusDef* d = s.stacks > 0 ? find_status_def(s.id) : nullptr;
-                    if (!d || s.hurt_cooldown > 0.0f) continue;
+                    if (!d || hi<s.ignore_prior_hits || s.hurt_cooldown > 0.0f) continue;
                     bool any = false;
                     for (const auto& t : d->triggers)
                         if (t.when == StatusTrigger::When::Hurt && h.amount >= t.value) {
+                            if(t.action.kind==TriggerAction::Kind::Burst)
+                                publish(bus,("hit.triggered_burst."+t.action.id).c_str(),h.by,e,h.amount,h.source);
                             go.push_back({t.action, s.by});
                             from.push_back(s.id);
                             any = true;
@@ -480,6 +486,7 @@ inline void tick_statuses(World& w, float dt, GameplayEventBus* bus = nullptr) {
         struct Tick { float amount; std::string type, id; Entity by; };
         std::vector<Tick> ticks;
         for (auto& s : w.get<Statuses>(e).list) {
+            s.ignore_prior_hits=0;
             const StatusDef* d = find_status_def(s.id);
             if (!d || s.stacks <= 0) { ended.push_back(s.id); continue; }
             s.hurt_cooldown = std::max(0.0f, s.hurt_cooldown - dt);
@@ -508,7 +515,12 @@ inline void tick_statuses(World& w, float dt, GameplayEventBus* bus = nullptr) {
         for (const auto& t : ticks) {
             if (!w.valid(e)) break;
             if (t.type == "heal") {
-                if (AttributeSet* a = w.try_get<AttributeSet>(e)) a->adjust("Health", t.amount);
+                if (AttributeSet* a = w.try_get<AttributeSet>(e)) {
+                    const float before=a->get("Health");
+                    a->adjust("Health",t.amount);
+                    const float restored=a->get("Health")-before;
+                    if (restored>0) publish(bus,"status.healed",t.by,e,restored,t.id);
+                }
             } else {
                 DamageInfo di{t.amount, t.type, "Health", w.valid(t.by) ? t.by : null_entity};
                 di.source = "status:" + t.id;
@@ -531,7 +543,10 @@ inline void tick_statuses(World& w, float dt, GameplayEventBus* bus = nullptr) {
     // This frame's hits have been heard -- the damage over time dealt above too, so
     // a status never hears its own ticks (its actions' damage lands next frame,
     // inside the 0.5 s a `hurt` moment waits).
-    w.each<DamageLog>([](Entity, DamageLog& log) { log.hits.clear(); });
+    w.each<DamageLog>([&](Entity target, DamageLog& log) {
+        if(bus && log.shield_broken_by!=null_entity){GameplayEvent ev;ev.name="shield.broken";ev.instigator=log.shield_broken_by;ev.target=target;bus->publish(ev);}
+        log.shield_broken_by=null_entity;log.hits.clear();
+    });
 }
 
 }  // namespace schizo::ecs

@@ -8,7 +8,7 @@
 #include <stdexcept>
 namespace engine::network::game {
 constexpr uint32_t version=1;
-enum class Message:uint32_t { Hello=1,Welcome,Ready,Weapon,Ability,Skill,UseItem,Equip,State,Visual,Leave,Reject,Interact,EquipInstance,UnequipSlot };
+enum class Message:uint32_t { Hello=1,Welcome,Ready,Weapon,Ability,Skill,UseItem,Equip,State,Visual,Leave,Reject,Interact,EquipInstance,UnequipSlot,ProjectAction,WeaponRating,GearChange };
 struct Writer {
  std::vector<uint8_t> bytes;
  template<class T>void pod(T v){auto p=reinterpret_cast<const uint8_t*>(&v);bytes.insert(bytes.end(),p,p+sizeof v);}
@@ -23,6 +23,6 @@ struct Reader {
  std::vector<uint8_t> blob(size_t max=65536){auto n=pod<uint32_t>();if(n>max||at+n>bytes.size())throw std::runtime_error("invalid component");std::vector<uint8_t> b(bytes.begin()+at,bytes.begin()+at+n);at+=n;return b;}
  float number(){float f=pod<float>();if(!std::isfinite(f)||std::abs(f)>10000000)throw std::runtime_error("invalid coordinate");return f;}
  bool done()const{return at==bytes.size();}
- Message header(uint32_t& epoch){auto m=pod<uint32_t>();if(pod<uint32_t>()!=version||m<1||m>uint32_t(Message::UnequipSlot))throw std::runtime_error("incompatible game protocol");epoch=pod<uint32_t>();return Message(m);}
+ Message header(uint32_t& epoch){auto m=pod<uint32_t>();if(pod<uint32_t>()!=version||m<1||m>uint32_t(Message::GearChange))throw std::runtime_error("incompatible game protocol");epoch=pod<uint32_t>();return Message(m);}
 };
 }

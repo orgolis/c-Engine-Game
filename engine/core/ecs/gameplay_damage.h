@@ -44,6 +44,7 @@ struct DamageRecord {
 /// The hits an entity took: this frame's (cleared by tick_statuses), and the
 /// last one's maker and source -- who killed it, with what.
 struct DamageLog {
+    Entity shield_broken_by=null_entity;
     std::vector<DamageRecord> hits;
     Entity      last_by = null_entity;
     std::string last_source, last_type;
@@ -129,6 +130,7 @@ inline float apply_damage(World& w, Entity target, const DamageInfo& dmg) {
         if (const auto* obs = w.registry().ctx().find<ShieldObserver>(); obs && obs->spent)
             obs->spent(w, target, taken_by_shield);
         shield->current -= taken_by_shield;
+        if(shield->current<=0 && dmg.instigator!=target)w.get<DamageLog>(target).shield_broken_by=dmg.instigator;
         amount -= taken_by_shield;
         if (amount <= 0.0f) return 0.0f;
     }

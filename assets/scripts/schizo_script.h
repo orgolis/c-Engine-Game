@@ -221,6 +221,19 @@ typedef struct SchizoScriptApi {
     float (*apply_ability_hit)(void* ctx, unsigned caster, unsigned target, const char* ability, float scale);
     void (*report_shot_paths)(void* ctx, bool enabled);
     float (*status_shield)(void* ctx, unsigned bearer, const char* status);
+    int (*status_info)(void*,unsigned,const char*,unsigned*,float*);
+    void (*edit_status)(void*,unsigned,const char*,int,float,float);
+    float (*attribute_max)(void*,unsigned,const char*);
+    void (*recharge_energy)(void*,unsigned,const char*,float);
+    float (*held_weapon_value)(void*,unsigned,const char*);
+    void (*modify_weapon_rating)(void*,unsigned,const char*,int,float);
+    void (*damage_poise)(void*,unsigned,unsigned,float);
+    bool (*ability_label)(void*,const char*,const char*);
+    unsigned (*camera_target)(void*,unsigned,float);
+    void (*viewer_effect)(void*,unsigned,const char*,const float*,const float*,float,float);
+    int (*event_prior_status)(void*,int,const char*);
+    int (*gear_action)(void*,unsigned,const char*,int,const char*,char*,int);
+
 } SchizoScriptApi;
 
 }  // extern "C"

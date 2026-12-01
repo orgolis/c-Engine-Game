@@ -102,7 +102,7 @@ inline std::vector<ItemDef> parse_items_text(const std::string& text) {
         else if (key == "name")      { std::string rest; std::getline(ls, rest); cur.name = detail::trim(rest); }
         else if (key == "kind")      { std::string v; ls >> v; cur.kind = parse_item_kind(v); }
         else if (key == "rarity")    { ls >> cur.rarity; }
-        else if (key == "max_stack") { ls >> cur.max_stack; }
+        else if (key == "max_stack") { std::string value;ls>>value;if(value=="unlimited")cur.max_stack=-1;else std::istringstream(value)>>cur.max_stack; }
         else if (key == "weight")    { ls >> cur.weight; }
         else if (key == "value")     { ls >> cur.value; }
         else if (key == "slot")      { ls >> cur.equip_slot; }
@@ -289,6 +289,8 @@ inline int load_items_dir(const std::string& dir) {
     std::error_code ec;
     std::ifstream stat_file(fs::path(dir) / "stat_rules.cfg");
     load_stat_rules(stat_file);
+    std::ifstream gear_file(fs::path(dir) / "gear_rules.cfg");
+    load_gear_rules(gear_file);
     if (!fs::exists(dir, ec)) return 0;
     int total = 0;
     for (auto it = fs::recursive_directory_iterator(dir, ec);
@@ -404,7 +406,7 @@ inline std::string item_def_text(const ItemDef& d) {
     if (!d.name.empty()) s += "  name " + d.name + "\n";
     if (d.kind != ItemKind::Misc) s += std::string("  kind ") + item_kind_name(d.kind) + "\n";
     if (d.rarity != 0) s += "  rarity " + std::to_string(d.rarity) + "\n";
-    if (d.max_stack != 1) s += "  max_stack " + std::to_string(d.max_stack) + "\n";
+    if (d.max_stack != 1) s += "  max_stack " + (d.max_stack==-1 ? std::string("unlimited") : std::to_string(d.max_stack)) + "\n";
     if (d.weight != 0.0f) s += "  weight " + num(d.weight) + "\n";
     if (d.value != 0.0f) s += "  value " + num(d.value) + "\n";
     if (!d.equip_slot.empty()) s += "  slot " + d.equip_slot + "\n";
@@ -521,6 +523,8 @@ inline std::string ability_def_text(const AbilityDef& a) {
     if (a.zone_time > 0.0f) s += "  zone " + num(a.zone_time) + " " + num(a.zone_period) + "\n";
     if (a.zone_time > 0.0f && a.zone_hits != AbilityDef::ZoneHits::Enemies)
         s += std::string("  zone_hits ") + (a.zone_hits == AbilityDef::ZoneHits::Allies ? "allies" : "all") + "\n";
+    if (a.signal_only) s += "  signal_only\n";
+    if (a.recasts > 0) s += "  recasts "+std::to_string(a.recasts)+" "+std::to_string(a.recast_window)+"\n";
     if (a.report_impact) s += "  report_impact\n";
     if (!a.recharge_stat.empty()) s += "  recharge_stat " + a.recharge_stat + "\n";
     if (!a.damage_stat.empty()) s += "  damage_stat " + a.damage_stat + "\n";

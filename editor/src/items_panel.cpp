@@ -142,7 +142,9 @@ void draw_item(ecs::ItemDef& it, const ecs::ItemsDoc& d) {
     for (int i = 0; i < 6; ++i) if (kind_of[i] == it.kind) cur = i;
     if (ImGui::Combo("kind", &cur, kinds, 6)) it.kind = kind_of[cur];
     ImGui::DragInt("rarity", &it.rarity, 0.05f, 0, 20);
-    ImGui::DragInt("max stack", &it.max_stack, 0.2f, 1, 100000);
+    bool unlimited=it.max_stack==-1;
+    if(ImGui::Checkbox("unlimited stack", &unlimited))it.max_stack=unlimited?-1:1;
+    if(!unlimited)ImGui::DragInt("max stack", &it.max_stack, 0.2f, 1, 100000);
     ImGui::DragFloat("weight", &it.weight, 0.01f, 0.0f, 10000.0f, "%.2f");
     ImGui::DragFloat("value", &it.value, 0.1f, 0.0f, 1e7f, "%.1f");
     input_str("equip slot", it.equip_slot, "none (weapon, head, chest...)");

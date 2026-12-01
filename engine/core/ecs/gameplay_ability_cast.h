@@ -145,6 +145,9 @@ struct AbilityDef {
     ZoneHits    zone_hits = ZoneHits::Enemies;
     std::vector<std::string> labels;       // free words the game's rules can look for
     bool report_impact = false;
+    bool signal_only = false; // Resolve the impact in a project script.
+    int recasts = 0;
+    float recast_window = 0;
     std::string recharge_stat, damage_stat; // optional percent bonuses authored by the project
     bool has_label(const std::string& l) const { return std::find(labels.begin(), labels.end(), l) != labels.end(); }
 };
@@ -175,6 +178,9 @@ struct AbilityBar {
     std::vector<std::string> known;        // every ability it has (on the bar or not)
     // Runtime (not saved)
     std::vector<float> cooldown;           // per slot, seconds left
+    std::string repeat_id;
+    int repeat_left = 0;
+    float repeat_time = 0;
     int   casting = -1;                    // the slot being cast or channelled
     float cast_timer = 0.0f;               // wind-up done so far
     bool  channelling = false;
@@ -294,6 +300,10 @@ inline bool in_cone(World& w, Entity e, const Transform& t, const glm::vec3& fro
 }
 /// What an ability does to one it reached: damage, effects, statuses.
 inline float affect(World& w, Entity caster, const AbilityDef& d, Entity e, float dmg, GameplayEventBus* bus) {
+    GameplayEvent contact;
+    const Entity bearer=damage_owner(w,e);
+    if(bus && bearer!=null_entity) if(auto* statuses=w.try_get<Statuses>(bearer))
+        for(const auto& s:statuses->list)contact.prior_statuses.emplace_back(s.id,s.stacks);
     float dealt = 0.0f;
     if (d.damage > 0.0f) {
         DamageInfo di{dmg, d.damage_type, "Health", caster};
@@ -305,7 +315,8 @@ inline float affect(World& w, Entity caster, const AbilityDef& d, Entity e, floa
         for (const auto& fx : d.target_effects) apply_effect(w, owner, to_gameplay_effect(fx, d.id));
         for (const auto& st : d.inflict) apply_status(w, owner, st.id, st.stacks, caster, bus);
     }
-    publish(bus, "ability.hit", caster, e, dealt, d.id);
+    if(bus){contact.name="ability.hit";contact.instigator=caster;contact.target=e;
+        contact.value=dealt;contact.param=d.id;bus->publish(contact);}
     return dealt;
 }
 }  // namespace ability_detail
@@ -380,7 +391,7 @@ inline int reach_targets(World& w, Entity caster, const AbilityDef& d, const glm
     }
     if (d.targeting != AbilityTargeting::Aimed) unique_damage_owners(w, hits);
     const float dmg = ability_hit_damage(w.try_get<AttributeSet>(caster), d);
-    for (Entity e : hits) affect(w, caster, d, e, dmg * falloff_at(w, d, e, centre), bus);
+    if (!d.signal_only) for (Entity e : hits) affect(w, caster, d, e, dmg * falloff_at(w, d, e, centre), bus);
     if (d.targeting != AbilityTargeting::Aimed) leave_zone(w, caster, d, centre);
     if (d.force != 0.0f || d.shake > 0.0f) explosions(w).list.push_back({centre, d.radius, d.force, d.shake, {}, caster});
     return static_cast<int>(hits.size());
@@ -490,7 +501,7 @@ inline AbilityFired fire(World& w, Entity caster, const AbilityDef& d, int slot,
     if (d.targeting != AbilityTargeting::Aimed) unique_damage_owners(w, hits);
     const float dmg = ability_hit_damage(w.try_get<AttributeSet>(caster), d);
     const glm::vec3 blast_at = d.targeting == AbilityTargeting::Aimed || d.targeting == AbilityTargeting::Cone ? f.point : centre;
-    for (Entity e : hits) affect(w, caster, d, e, dmg * falloff_at(w, d, e, blast_at), bus);
+    if (!d.signal_only) for (Entity e : hits) affect(w, caster, d, e, dmg * falloff_at(w, d, e, blast_at), bus);
     if (d.force != 0.0f || d.shake > 0.0f) explosions(w).list.push_back({blast_at, d.radius, d.force, d.shake, {}, caster});
     // An area (or the caster's own place) stays: a zone.
     if (d.targeting == AbilityTargeting::AreaAtAim || d.targeting == AbilityTargeting::AreaAroundSelf ||
@@ -640,6 +651,17 @@ inline int step_ability_bar(World& w, Entity caster, AbilityBar& bar, const Abil
         if (fired) fired->push_back(f);
     };
 
+    if (bar.repeat_left > 0) {
+        bar.repeat_time -= dt;
+        if (bar.repeat_time <= 0 || (attrs && attrs->find("Health") && attrs->get("Health") <= 0) ||
+            std::find(bar.slots.begin(), bar.slots.end(), bar.repeat_id) == bar.slots.end()) bar.repeat_left = 0;
+        if (bar.repeat_left && bar.casting < 0 && in.pressed >= 0 && in.pressed < int(bar.slots.size()) &&
+            bar.slots[in.pressed] == bar.repeat_id) {
+            const auto* repeat = find_ability_def(bar.repeat_id);
+            if (repeat && tags_allow(w,caster,*repeat)) { --bar.repeat_left; go(in.pressed,*repeat); }
+            return count;
+        }
+    }
     // Start.
     if (in.pressed >= 0 && ability_slot_ready(w, caster, bar, in.pressed)) {
         const AbilityDef& d = *find_ability_def(bar.slots[in.pressed]);
@@ -676,6 +698,7 @@ inline int step_ability_bar(World& w, Entity caster, AbilityBar& bar, const Abil
             return count;
         }
         pay(w, caster, d);
+        if (d.recasts > 0) { bar.repeat_id=d.id; bar.repeat_left=d.recasts; bar.repeat_time=d.recast_window; }
         if (d.channel_time <= 0.0f) {
             go(slot, d);
             start_cooldown(slot, d);
@@ -766,6 +789,8 @@ inline std::vector<AbilityDef> parse_abilities_text(const std::string& text) {
         else if (key == "end")      { flush(); }
         else if (key == "name")     { cur.name = rest_of(ls); }
         else if (key == "cost")     { ls >> cur.cost_attribute >> cur.cost; }
+        else if (key == "recasts") ls >> cur.recasts >> cur.recast_window;
+        else if (key == "signal_only") cur.signal_only = true;
         else if (key == "report_impact") cur.report_impact = true;
         else if (key == "recharge_stat") { ls >> cur.recharge_stat; }
         else if (key == "damage_stat") { ls >> cur.damage_stat; }

@@ -295,6 +295,19 @@ struct ScriptApi {
     float (*apply_ability_hit)(void* ctx, unsigned caster, unsigned target, const char* ability, float scale) = nullptr;
     void (*report_shot_paths)(void* ctx, bool enabled) = nullptr;
     float (*status_shield)(void* ctx, unsigned bearer, const char* status) = nullptr;
+    int (*status_info)(void*,unsigned,const char*,unsigned*,float*) = nullptr;
+    void (*edit_status)(void*,unsigned,const char*,int,float,float) = nullptr;
+    float (*attribute_max)(void*,unsigned,const char*) = nullptr;
+    void (*recharge_energy)(void*,unsigned,const char*,float) = nullptr;
+    float (*held_weapon_value)(void*,unsigned,const char*) = nullptr;
+    void (*modify_weapon_rating)(void*,unsigned,const char*,int,float) = nullptr;
+    void (*damage_poise)(void*,unsigned,unsigned,float) = nullptr;
+    bool (*ability_label)(void*,const char*,const char*) = nullptr;
+    unsigned (*camera_target)(void*,unsigned,float) = nullptr;
+    void (*viewer_effect)(void*,unsigned,const char*,const float*,const float*,float,float) = nullptr;
+    int (*event_prior_status)(void*,int,const char*) = nullptr;
+    int (*gear_action)(void*,unsigned,const char*,int,const char*,char*,int) = nullptr;
+
 };
 
 }  // namespace schizo::editor

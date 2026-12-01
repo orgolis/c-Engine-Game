@@ -41,6 +41,7 @@ struct Mortal {
     bool  dead = false;
     float dead_time = 0.0f;
     bool  removed = false;
+    std::vector<DropEntry> bonus_loot;
 };
 
 struct LifeEvent {
@@ -84,6 +85,7 @@ inline void tick_life(World& w, float dt, GameplayEventBus* bus, Rng& rng, std::
                 t.rolls = m.loot_rolls;
                 ev.loot = roll_loot(t, rng);
             }
+            if(!m.bonus_loot.empty()){DropTable t;t.entries=m.bonus_loot;t.rolls=1;auto extra=roll_loot(t,rng);ev.loot.insert(ev.loot.end(),extra.begin(),extra.end());}
             if (bus) {
                 // Param: the team ("enemy" for team.enemy, "player" for team.player), so a
                 // rule can count only the kills it cares about.
@@ -118,7 +120,7 @@ inline void tick_life(World& w, float dt, GameplayEventBus* bus, Rng& rng, std::
 // ---- saving: the settings ------------------------------------------------------
 inline void serialize_mortal(const void* obj, std::vector<uint8_t>& out) {
     const auto& m = *static_cast<const Mortal*>(obj);
-    detail::put_i32(out, 1);
+    detail::put_i32(out, m.bonus_loot.empty()?1:2);
     detail::put_str(out, m.health);
     detail::put_f32(out, m.corpse_time);
     detail::put_i32(out, m.respawns ? 1 : 0);
@@ -127,6 +129,10 @@ inline void serialize_mortal(const void* obj, std::vector<uint8_t>& out) {
     for (const auto& d : m.loot) {
         detail::put_str(out, d.item_id); detail::put_f32(out, d.weight); detail::put_f32(out, d.chance);
         detail::put_i32(out, d.min_qty); detail::put_i32(out, d.max_qty);
+    }
+    if(!m.bonus_loot.empty()){
+        detail::put_i32(out,int32_t(m.bonus_loot.size()));
+        for(const auto& d:m.bonus_loot){detail::put_str(out,d.item_id);detail::put_f32(out,d.weight);detail::put_f32(out,d.chance);detail::put_i32(out,d.min_qty);detail::put_i32(out,d.max_qty);}
     }
 }
 inline void deserialize_mortal(void* obj, const uint8_t* data, size_t n) {
@@ -145,6 +151,10 @@ inline void deserialize_mortal(void* obj, const uint8_t* data, size_t n) {
         if (!detail::get_str(p, e, d.item_id) || !detail::get_f32(p, e, d.weight) || !detail::get_f32(p, e, d.chance) ||
             !detail::get_i32(p, e, d.min_qty) || !detail::get_i32(p, e, d.max_qty)) return;
         m.loot.push_back(d);
+    }
+    if(ver>=2 && detail::get_i32(p,e,cnt) && cnt>=0 && cnt<=4096)for(int i=0;i<cnt;i++){
+        DropEntry d;if(!detail::get_str(p,e,d.item_id)||!detail::get_f32(p,e,d.weight)||!detail::get_f32(p,e,d.chance)||!detail::get_i32(p,e,d.min_qty)||!detail::get_i32(p,e,d.max_qty))return;
+        m.bonus_loot.push_back(d);
     }
 }
 inline void register_life_components() {

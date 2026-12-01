@@ -38,6 +38,7 @@ struct GameplayEvent {
     float       value      = 0.0f;           // amount / magnitude
     std::string param;                       // free string payload (type, id, …)
     EventSegment segment;
+    std::vector<std::pair<std::string,int>> prior_statuses; // target state at contact
 };
 
 // Named publish/subscribe. publish() queues; flush() dispatches the queue.

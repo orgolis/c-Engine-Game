@@ -75,6 +75,12 @@ public:
             const std::string bid = id;
             b->on_click = [this, bid] { clicks_.push_back({bid, -1}); };
         }
+        for(const auto& pager:doc->page_buttons)
+            for(const auto& grid:doc->grids)if(grid.id==pager.grid)
+                for(auto& [id,button]:doc->buttons)if(id==pager.button)
+                    button->on_click=[this,grid=grid.grid,step=pager.step,id=pager.button]{
+                        grid->change_page(step);clicks_.push_back({id,-1});
+                    };
         for (auto& g : doc->grids) {
             const std::string gid = g.id;
             g.grid->on_click = [this, gid](int cell) { clicks_.push_back({gid, cell}); };

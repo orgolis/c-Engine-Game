@@ -289,7 +289,11 @@ inline void run_trigger_action(World& w, const PendingAction& p, GameplayEventBu
     const Entity by = w.valid(p.by) ? p.by : null_entity;
     const int stacks = std::max(1, static_cast<int>(a.a));
     switch (a.kind) {
-        case K::Burst: burst_ability(w, by, a.id, p.at, bus); break;
+        case K::Burst: {
+            if (bus) { GameplayEvent ev; ev.name="status.burst"; ev.instigator=by; ev.target=p.subject;
+                ev.param=a.id; ev.segment={p.at,p.at,true}; bus->publish(ev); }
+            burst_ability(w, by, a.id, p.at, bus); break;
+        }
         case K::Apply: if (w.valid(p.subject)) apply_status(w, p.subject, a.id, stacks, by, bus); break;
         case K::Self: if (by != null_entity) apply_status(w, by, a.id, stacks, by, bus); break;
         case K::Spread:
@@ -306,6 +310,7 @@ inline void run_trigger_action(World& w, const PendingAction& p, GameplayEventBu
                 apply_damage(w, near[static_cast<size_t>(i)], di);
                 const glm::vec3 to = status_point(w, near[static_cast<size_t>(i)]);
                 action_visuals(w).chains.push_back({from, to, a.type});
+                ability_detail::publish(bus,"chain.hit",by,near[size_t(i)],float(i+1),p.from);
                 from = to;
             }
             break;

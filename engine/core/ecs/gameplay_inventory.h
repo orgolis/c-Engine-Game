@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -42,14 +43,16 @@ inline float inventory_weight(const Inventory& inv) {
     float w = 0.0f; for (const auto& i : inv.items) w += item_weight(i); return w;
 }
 inline int inventory_count(const Inventory& inv, const std::string& def_id) {
-    int c = 0; for (const auto& i : inv.items) if (i.def_id == def_id) c += i.quantity; return c;
+    int64_t count=0;
+    for(const auto& item:inv.items)if(item.def_id==def_id)count+=item.quantity;
+    return static_cast<int>(std::min<int64_t>(count,std::numeric_limits<int>::max()));
 }
 
 // Add an item, stacking onto existing stacks (stackable + no affixes) up to
 // max_stack, then into new slots. Returns the quantity that did NOT fit.
 inline int inventory_add(Inventory& inv, const ItemInstance& item) {
     const ItemDef* d = find_item(item.def_id);
-    const int max_stack = d ? std::max(1, d->max_stack) : 1;
+    const int max_stack = d && d->max_stack == -1 ? std::numeric_limits<int>::max() : (d ? std::max(1, d->max_stack) : 1);
     int remaining = item.quantity;
 
     if (item.affixes.empty() && max_stack > 1)
@@ -67,11 +70,31 @@ inline int inventory_add(Inventory& inv, const ItemInstance& item) {
         if (inv.max_weight > 0.0f && d && inventory_weight(inv) + d->weight * put > inv.max_weight) break;
         ItemInstance s = item;
         s.quantity = put;
+        if(d && named_gear(s.def_id))s.rarity=d->rarity;
         ensure_base_roll(s);
         inv.items.push_back(std::move(s));
         remaining -= put;
     }
     return remaining;
+}
+
+// Merge old, capped stacks when the project changes an item to unlimited stacking.
+inline void upgrade_inventory(Inventory& inv) {
+    const auto& upgrades=gear_rules().bag_upgrades;
+    if(auto it=upgrades.find(inv.max_slots);it!=upgrades.end())inv.max_slots=it->second;
+    std::map<std::string,size_t> first;
+    for(size_t i=0;i<inv.items.size();++i){
+        auto& current=inv.items[i];
+        const auto* def=find_item(current.def_id);
+        if(!def || def->max_stack!=-1 || !current.affixes.empty() || current.quantity<=0)continue;
+        auto [it,inserted]=first.try_emplace(current.def_id,i);
+        if(inserted)continue;
+        auto& into=inv.items[it->second];
+        int moved=std::min(current.quantity,std::numeric_limits<int>::max()-into.quantity);
+        into.quantity+=moved;current.quantity-=moved;
+        if(current.quantity>0)it->second=i;
+    }
+    inv.items.erase(std::remove_if(inv.items.begin(),inv.items.end(),[](const ItemInstance& it){return it.quantity==0;}),inv.items.end());
 }
 
 // Remove up to `qty` of a def id across stacks. Returns how many were removed.
@@ -97,14 +120,14 @@ inline bool equip_inventory_slot(World& w, Entity e, size_t index, GameplayEvent
 
 /// How a gun in the bag (an item with a weapon's id) is used: set by
 /// gameplay_loadout.h -- it goes into a weapon slot.
-using WeaponItemUse = bool (*)(World& w, Entity e, const std::string& weapon_id, GameplayEventBus* bus);
+using WeaponItemUse = bool (*)(World& w, Entity e, size_t inventory_index, GameplayEventBus* bus);
 inline WeaponItemUse& weapon_item_use() { static WeaponItemUse f = nullptr; return f; }
 
 inline bool use_item(World& w, Entity e, Inventory& inv, size_t index, GameplayEventBus* bus = nullptr) {
     if (index >= inv.items.size()) return false;
     const ItemDef* d = find_item(inv.items[index].def_id);
     if ((!d || (d->kind == ItemKind::Weapon && d->equip_slot.empty())) && weapon_item_use())
-        if (weapon_item_use()(w, e, inv.items[index].def_id, bus)) return true;
+        if (weapon_item_use()(w, e, index, bus)) return true;
     if (d && !d->equip_slot.empty() && d->kind != ItemKind::Consumable)
         return equip_inventory_slot(w, e, index, bus);   // gear: using it puts it on
     if (!d || d->kind != ItemKind::Consumable) return false;
@@ -135,6 +158,7 @@ struct Equipment {
     // currently applied to the AttributeSet / Tags.
     std::vector<ItemModifier> applied;
     std::vector<std::string>  applied_tags;
+    std::string focus_set;
 };
 
 inline const ItemInstance* equipped_in(const Equipment& eq, const std::string& slot) {
@@ -142,6 +166,26 @@ inline const ItemInstance* equipped_in(const Equipment& eq, const std::string& s
     return nullptr;
 }
 
+inline std::string armor_change_error(const Equipment* eq,const std::string& slot,const ItemInstance* incoming) {
+    std::map<int,int> counts;
+    auto count=[&](const ItemInstance& it){if(auto* d=find_item(it.def_id); d && d->kind==ItemKind::Armor)++counts[d->rarity];};
+    if(eq)for(const auto& s:eq->slots)if(s.slot!=slot)count(s.item);
+    if(incoming)count(*incoming);
+    return rarity_error(counts,true);
+}
+inline std::string gear_focus(const Equipment& eq){
+    std::map<std::string,int> sets;
+    for(const auto& slot:eq.slots)if(auto* d=find_item(slot.item.def_id);d && !d->set_id.empty())++sets[d->set_id];
+    if(sets.count(eq.focus_set))return eq.focus_set;
+    std::string best;int most=0;
+    for(const auto& [id,count]:sets)if(count>most){best=id;most=count;}
+    return best;
+}
+inline bool gear_denied(GameplayEventBus* bus,Entity who,const std::string& why){
+    if(why.empty())return false;
+    if(bus){GameplayEvent ev;ev.name="gear.denied";ev.target=who;ev.param=why;bus->publish(ev);}
+    return true;
+}
 // Revert what's applied, then recompute + apply all equipped modifiers/tags plus
 // any met set bonuses. Called on every equip/unequip.
 inline void recompute_equipment(World& w, Entity e) {
@@ -175,6 +219,12 @@ inline void recompute_equipment(World& w, Entity e) {
             if (!d->set_id.empty()) bump_set(d->set_id);
         }
     }
+    if(!gear_rules().thresholds.empty()){
+        const auto focus=gear_focus(*eq);int reduction=0;
+        for(auto& slot:eq->slots)if(auto* d=find_item(slot.item.def_id))reduction=std::max(reduction,gear_tier(d->rarity).reduction);
+        for(auto& [id,count]:set_counts)for(auto& t:gear_rules().thresholds)
+            if(t.set==id && count>=std::max(1,t.pieces-(t.full && id==focus?reduction:0)))agg_tags.push_back("gear."+t.effect);
+    }
     for (const auto& c : set_counts)
         for (const auto& sb : set_bonus_registry())
             if (sb.set_id == c.first && c.second >= sb.required) {
@@ -207,6 +257,7 @@ inline void recompute_equipment(World& w, Entity e) {
 inline bool equip_item(World& w, Entity e, const ItemInstance& item, GameplayEventBus* bus = nullptr) {
     const ItemDef* d = find_item(item.def_id);
     if (!d || d->equip_slot.empty()) return false;
+    if(gear_denied(bus,e,armor_change_error(w.try_get<Equipment>(e),d->equip_slot,&item)))return false;
     if (!w.has<Equipment>(e)) w.add<Equipment>(e, Equipment{});
     Equipment& eq = w.get<Equipment>(e);
     for (size_t i = 0; i < eq.slots.size(); ++i)
@@ -218,7 +269,7 @@ inline bool equip_item(World& w, Entity e, const ItemInstance& item, GameplayEve
 }
 inline bool unequip_slot(World& w, Entity e, const std::string& slot, GameplayEventBus* bus = nullptr) {
     Equipment* eq = w.try_get<Equipment>(e);
-    if (!eq) return false;
+    if (!eq || gear_denied(bus,e,armor_change_error(eq,slot,nullptr))) return false;
     for (size_t i = 0; i < eq->slots.size(); ++i)
         if (eq->slots[i].slot == slot) {
             eq->slots.erase(eq->slots.begin() + i);
@@ -243,8 +294,9 @@ inline bool equip_inventory_slot(World& w, Entity e, size_t at, GameplayEventBus
     if (const Equipment* eq = w.try_get<Equipment>(e))
         if (const ItemInstance* old = equipped_in(*eq, d->equip_slot))
             if (inventory_add(trial, *old) != 0) return false;
-    *inv = std::move(trial);
-    return equip_item(w, e, item, bus);
+    if(!equip_item(w,e,item,bus))return false;
+    *inv=std::move(trial);
+    return true;
 }
 
 inline bool equip_from_inventory(World& w, Entity e, const std::string& def_id, GameplayEventBus* bus = nullptr) {
@@ -265,12 +317,14 @@ inline bool unequip_to_inventory(World& w, Entity e, const std::string& slot, Ga
     Inventory& inv = w.get<Inventory>(e);
     Inventory trial = inv;
     if (inventory_add(trial, item) > 0) return false;
-    inv = std::move(trial);
-    return unequip_slot(w, e, slot, bus);
+    if(!unequip_slot(w,e,slot,bus))return false;
+    inv=std::move(trial);
+    return true;
 }
 
 // Initialize authored or legacy equipment only when it enters play.
 inline void initialize_item_rolls(World& w, Entity e) {
+    if(auto* inv=w.try_get<Inventory>(e))upgrade_inventory(*inv);
     if (project_stats().items.empty()) return;
     if (auto* inv = w.try_get<Inventory>(e))
         for (auto& item : inv->items) ensure_base_roll(item);
@@ -321,6 +375,7 @@ inline void deserialize_inventory(void* obj, const uint8_t* data, size_t n) {
     if (!detail::get_f32(p, e, inv.max_weight)) return;
     uint32_t ni = 0; if (!detail::get_bytes(p, e, &ni, 4)) return;
     for (uint32_t i = 0; i < ni; ++i) { ItemInstance it; if (!get_item_instance(p, e, it)) return; inv.items.push_back(std::move(it)); }
+    upgrade_inventory(inv);
 }
 
 inline void serialize_equipment(const void* obj, std::vector<uint8_t>& out) {
@@ -330,6 +385,7 @@ inline void serialize_equipment(const void* obj, std::vector<uint8_t>& out) {
     uint32_t na = static_cast<uint32_t>(eq.applied.size()); detail::put_bytes(out, &na, 4);
     for (const auto& m : eq.applied) { detail::put_str(out, m.attribute); detail::put_f32(out, m.amount); }
     detail::put_str_vec(out, eq.applied_tags);
+    if(!eq.focus_set.empty())detail::put_str(out,eq.focus_set);
 }
 inline void deserialize_equipment(void* obj, const uint8_t* data, size_t n) {
     auto& eq = *static_cast<Equipment*>(obj); eq.slots.clear(); eq.applied.clear(); eq.applied_tags.clear();
@@ -339,6 +395,7 @@ inline void deserialize_equipment(void* obj, const uint8_t* data, size_t n) {
     uint32_t na = 0; if (!detail::get_bytes(p, e, &na, 4)) return;
     for (uint32_t i = 0; i < na; ++i) { ItemModifier m; if (!detail::get_str(p, e, m.attribute) || !detail::get_f32(p, e, m.amount)) return; eq.applied.push_back(std::move(m)); }
     detail::get_str_vec(p, e, eq.applied_tags);
+    eq.focus_set.clear();if(p<e)detail::get_str(p,e,eq.focus_set);
 }
 
 inline void register_inventory_components() {

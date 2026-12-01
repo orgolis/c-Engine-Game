@@ -22,6 +22,9 @@ public:
  void draw_ui(ScenePlaybackManager&,NetSession&);
  void weapon(const std::string&,const glm::vec3&,const glm::vec3&,uint32_t flags);
  void ability(const std::string&,int,const glm::vec3&,const glm::vec3&,bool held,bool moving);
+ bool gear(unsigned,const std::string&,int,const std::string&);
+ void weapon_rating(unsigned,const std::string&,const std::string&,int,float);
+ void viewer_effect(unsigned,const std::string&,const glm::vec3&,const glm::vec3&,float,float);
  void effect(const std::string&,const glm::vec3&,const glm::vec3&,float scale,float reach);
  void bone(uint32_t,const std::string&,const glm::vec3&);
  void animation(uint32_t,const std::string&,bool,float,float,bool);

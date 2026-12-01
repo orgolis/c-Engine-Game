@@ -42,6 +42,7 @@ namespace schizo::ecs {
 struct LoadoutSlot {
     std::string weapon_id;         // "": an empty slot
     int         ammo_in_mag = 0;   // while it is put away
+    ItemInstance item;
 };
 struct WeaponLoadout {
     std::vector<LoadoutSlot> slots;
@@ -114,6 +115,20 @@ inline std::string weapon_units(const WeaponDef& d, const AttributeSet* attrs) {
     return line;
 }
 
+inline ItemInstance carried_instance(const LoadoutSlot& s) {
+    ItemInstance out=s.item;if(out.def_id.empty()){out.def_id=s.weapon_id;if(auto* d=find_item(out.def_id))out.rarity=d->rarity;}
+    out.quantity=1;return out;
+}
+inline void restore_sockets(WeaponState& ws,const ItemInstance& item){
+    ws.sockets.clear();
+    for(auto& affix:item.affixes)if(affix.name=="@socket")ws.sockets.push_back(affix.attribute);
+}
+inline std::string weapon_change_error(const WeaponLoadout& l,int replacing,const std::string& id) {
+    std::map<int,int> counts;
+    for(int i=0;i<int(l.slots.size());++i)if(i!=replacing)if(auto* d=find_item(l.slots[i].weapon_id))++counts[d->rarity];
+    if(auto* d=find_item(id))++counts[d->rarity];
+    return rarity_error(counts,false);
+}
 /// The entity's loadout, made from the gun in hand when there is none yet,
 /// and kept pointing at the gun in hand. Null when it has neither.
 inline WeaponLoadout* ensure_loadout(World& w, Entity e) {
@@ -128,7 +143,7 @@ inline WeaponLoadout* ensure_loadout(World& w, Entity e) {
     WeaponLoadout& l = w.get<WeaponLoadout>(e);
     if (l.max_slots > 0 && static_cast<int>(l.slots.size()) < l.max_slots) l.slots.resize(static_cast<size_t>(l.max_slots));
     if (ws && !ws->weapon_id.empty()) {
-        int i = loadout_index(l, ws->weapon_id);
+        int i = slot_filled(l,l.current) && l.slots[l.current].weapon_id==ws->weapon_id ? l.current : loadout_index(l, ws->weapon_id);
         if (i < 0) {   // put in hand some other way (a script, an older save)
             i = loadout_free_slot(l);
             if (i < 0) i = static_cast<int>(l.slots.size());   // over the limit rather than lost
@@ -136,6 +151,7 @@ inline WeaponLoadout* ensure_loadout(World& w, Entity e) {
             l.slots[static_cast<size_t>(i)] = {ws->weapon_id, ws->ammo_in_mag};
         }
         l.current = i;
+        if(named_gear(ws->weapon_id))restore_sockets(w.get<WeaponState>(e),l.slots[i].item);
     } else {
         l.current = -1;
     }
@@ -157,9 +173,12 @@ inline bool into_bag(WeaponLoadout& l, int index, Inventory& inv) {
     if (!slot_filled(l, index)) return false;
     LoadoutSlot& s = l.slots[static_cast<size_t>(index)];
     Inventory trial = inv;
-    if (inventory_add(trial, ItemInstance{s.weapon_id, 1, 0, {}}) > 0) return false;
+    ItemInstance item=carried_instance(s);
+    const bool preserve=named_gear(s.weapon_id);
+    if(preserve)item.affixes.push_back({"",float(s.ammo_in_mag),"@mag"});
+    if (inventory_add(trial, item) > 0) return false;
     const WeaponDef* d = find_weapon(s.weapon_id);
-    if (d && !d->ammo_item.empty() && s.ammo_in_mag > 0 &&
+    if (!preserve && d && !d->ammo_item.empty() && s.ammo_in_mag > 0 &&
         inventory_add(trial, ItemInstance{d->ammo_item, s.ammo_in_mag, 0, {}}) > 0)
         return false;
     inv = std::move(trial);
@@ -186,11 +205,16 @@ inline bool select_weapon(World& w, Entity e, int index, GameplayEventBus* bus =
     const LoadoutSlot& s = l->slots[static_cast<size_t>(index)];
     WeaponState drawn;
     drawn.weapon_id = s.weapon_id;
+    restore_sockets(drawn,s.item);
     drawn.ammo_in_mag = s.ammo_in_mag;
     const WeaponDef* d = find_weapon(s.weapon_id);
     drawn.cooldown = d ? std::max(0.0f, d->draw_time) / std::max(0.01f, 1.0f + bonus_stat(w.try_get<AttributeSet>(e), "DrawSpeed") / 100.0f) : 0.0f;   // drawing it
+    if(d && !drawn.sockets.empty()){auto adjusted=*d;socket_ratings(adjusted,drawn.sockets);if(d->draw_time>0)drawn.cooldown*=adjusted.draw_time/d->draw_time;}
+    const auto* before=ws?find_weapon(ws->weapon_id):nullptr;
     if (ws) *ws = drawn;
     else w.add<WeaponState>(e, drawn);
+    gear_signal(w,e,"draw",null_entity,bus);
+    if(before && !before->melee && d && d->melee)gear_signal(w,e,"draw_melee_from_gun",null_entity,bus);
     if (bus) {
         GameplayEvent ev; ev.name = "weapon.switched"; ev.target = e; ev.param = s.weapon_id;
         ev.value = static_cast<float>(index);
@@ -235,7 +259,7 @@ inline bool give_weapon(World& w, Entity e, const std::string& id, GameplayEvent
     } else {
         if (loadout_index(*l, id) >= 0) return false;
         const int at = loadout_free_slot(*l);
-        if (at < 0) return false;
+        if (at < 0 || gear_denied(bus,e,weapon_change_error(*l,at,id))) return false;
         if (at >= static_cast<int>(l->slots.size())) l->slots.resize(static_cast<size_t>(at) + 1);
         l->slots[static_cast<size_t>(at)] = {id, d->mag_size};
         if (l->current < 0) select_weapon(w, e, at, bus);
@@ -280,7 +304,7 @@ inline bool stow_weapon(World& w, Entity e, int index, GameplayEventBus* bus = n
 /// not in the bag, not a gun, already carried, or there is no room in the bag
 /// for what it replaces.
 inline bool equip_weapon_from_inventory(World& w, Entity e, const std::string& id, int slot = -1,
-                                        GameplayEventBus* bus = nullptr) {
+                                        GameplayEventBus* bus = nullptr,int bag_index=-1) {
     const WeaponDef* d = find_weapon(id);
     Inventory* inv = w.try_get<Inventory>(e);
     if (!d || !inv || inventory_count(*inv, id) <= 0) return false;
@@ -290,19 +314,27 @@ inline bool equip_weapon_from_inventory(World& w, Entity e, const std::string& i
         l = ensure_loadout(w, e);
         inv = w.try_get<Inventory>(e);
     }
-    if (loadout_index(*l, id) >= 0) return false;
+    if (!named_gear(id) && loadout_index(*l, id) >= 0) return false;
     if (slot >= 0 && l->max_slots > 0 && slot >= l->max_slots) return false;
     int at = slot >= 0 ? slot : loadout_free_slot(*l);
     if (at < 0) at = l->current >= 0 ? l->current : 0;
     const bool to_hand = at == l->current || l->current < 0;
     loadout_detail::settle_hand(w, e, *l);
     Inventory trial = *inv;
-    inventory_remove(trial, id, 1);   // out of the bag first: it frees a cell for what it replaces
+    if(gear_denied(bus,e,weapon_change_error(*l,at,id)))return false;
+    if(bag_index<0)for(size_t i=0;i<trial.items.size();++i)if(trial.items[i].def_id==id){bag_index=int(i);break;}
+    if(bag_index<0 || bag_index>=int(trial.items.size()) || trial.items[bag_index].def_id!=id)return false;
+    ItemInstance chosen=trial.items[bag_index];chosen.quantity=1;
+    if(--trial.items[bag_index].quantity<=0)trial.items.erase(trial.items.begin()+bag_index);
     if (slot_filled(*l, at) && !loadout_detail::into_bag(*l, at, trial)) return false;
-    const int mag = d->ammo_item.empty() ? d->mag_size : inventory_remove(trial, d->ammo_item, d->mag_size);
+    int mag=-1;
+    for(auto it=chosen.affixes.begin();it!=chosen.affixes.end();++it)if(it->name=="@mag"){
+        mag=std::clamp(int(it->amount),0,d->mag_size);chosen.affixes.erase(it);break;
+    }
+    if(mag<0)mag=d->ammo_item.empty()?d->mag_size:inventory_remove(trial,d->ammo_item,d->mag_size);
     *inv = std::move(trial);
     if (at >= static_cast<int>(l->slots.size())) l->slots.resize(static_cast<size_t>(at) + 1);
-    l->slots[static_cast<size_t>(at)] = {id, mag};
+    l->slots[static_cast<size_t>(at)] = {id, mag,chosen};
     if (to_hand) {
         if (WeaponState* ws = w.try_get<WeaponState>(e))
             if (at == l->current) *ws = WeaponState{};   // the gun it replaced has left the hand
@@ -327,7 +359,7 @@ inline GunReceived receive_weapon(World& w, Entity e, const std::string& id, Gam
     const bool carried = l && loadout_index(*l, id) >= 0;
     Inventory& inv = loadout_detail::bag_of(w, e);
     const ItemInstance rounds{d->ammo_item, std::max(1, d->mag_size), 0, {}};
-    if (carried || inventory_count(inv, id) > 0) {
+    if (!named_gear(id) && (carried || inventory_count(inv, id) > 0)) {
         if (!ammo_if_had || d->ammo_item.empty()) return GunReceived::None;
         inventory_add(inv, rounds);
         return GunReceived::Ammo;
@@ -335,8 +367,10 @@ inline GunReceived receive_weapon(World& w, Entity e, const std::string& id, Gam
     if (give_weapon(w, e, id, bus)) return GunReceived::Carried;
     Inventory& bag = loadout_detail::bag_of(w, e);
     Inventory trial = bag;
-    if (inventory_add(trial, ItemInstance{id, 1, 0, {}}) > 0) return GunReceived::None;
-    if (!d->ammo_item.empty()) inventory_add(trial, rounds);
+    ItemInstance incoming{id,1,find_item(id)?find_item(id)->rarity:0,{}};
+    if(named_gear(id))incoming.affixes.push_back({"",float(d->mag_size),"@mag"});
+    if (inventory_add(trial,incoming)>0)return GunReceived::None;
+    if (!named_gear(id) && !d->ammo_item.empty()) inventory_add(trial, rounds);
     bag = std::move(trial);
     if (bus) { GameplayEvent ev; ev.name = "weapon.bagged"; ev.target = e; ev.param = id; bus->publish(ev); }
     return GunReceived::Bagged;
@@ -378,12 +412,13 @@ inline void set_weapon_slots(World& w, Entity e, int count) {
 // ---- the component ------------------------------------------------------------------------
 inline void serialize_loadout(const void* obj, std::vector<uint8_t>& out) {
     const auto& l = *static_cast<const WeaponLoadout*>(obj);
-    detail::put_i32(out, 2);
+    detail::put_i32(out, 3);
     detail::put_i32(out, static_cast<int32_t>(l.slots.size()));
     for (const auto& s : l.slots) { detail::put_str(out, s.weapon_id); detail::put_i32(out, s.ammo_in_mag); }
     detail::put_i32(out, l.current);
     detail::put_i32(out, l.last);
     detail::put_i32(out, l.max_slots);
+    for(auto& slot:l.slots)put_item_instance(out,carried_instance(slot));
 }
 inline void deserialize_loadout(void* obj, const uint8_t* data, size_t n) {
     auto& l = *static_cast<WeaponLoadout*>(obj);
@@ -401,12 +436,16 @@ inline void deserialize_loadout(void* obj, const uint8_t* data, size_t n) {
     if (detail::get_i32(p, e, cur)) l.current = cur;
     if (detail::get_i32(p, e, last)) l.last = last;
     if (version >= 2 && detail::get_i32(p, e, max_slots)) l.max_slots = std::max(0, max_slots);
+    if(version>=3)for(auto& slot:l.slots)if(!get_item_instance(p,e,slot.item))break;
 }
 
 // Using a gun in the bag (Use Item) puts it into a weapon slot.
 inline const bool kWeaponItemUse = [] {
-    weapon_item_use() = [](World& w, Entity e, const std::string& id, GameplayEventBus* bus) {
-        return equip_weapon_from_inventory(w, e, id, -1, bus);
+    weapon_item_use() = [](World& w, Entity e,size_t index, GameplayEventBus* bus) {
+        auto* bag=w.try_get<Inventory>(e);
+        if(!bag || index>=bag->items.size())return false;
+        const std::string id=bag->items[index].def_id;
+        return equip_weapon_from_inventory(w,e,id,-1,bus,int(index));
     };
     return true;
 }();

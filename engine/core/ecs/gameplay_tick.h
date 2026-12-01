@@ -57,7 +57,7 @@ inline void tick_all_gameplay(World& w,
     tick_triggers(w, bus);                  // enter/exit -> events
     tick_harvest(w, dt);                    // G5: harvest-node respawn cooldowns
     tick_spawners(w, dt, &bus);             // G8: encounter spawner requests
-    tick_weapons(w, dt);                    // G12: weapon cooldown / reload
+    tick_weapons(w, dt, &bus);                    // G12: weapon cooldown / reload
     tick_projectiles(w, dt, &bus);          // G12: projectile travel + hits
     tick_race(w, dt, &bus);                 // G13: race clocks / checkpoints / laps
     tick_factory(w, dt, &bus);              // G14: extractors / machines / conveyors / power

@@ -13,6 +13,7 @@
 // Everything composes with G0: equipped modifiers/tags feed the AttributeSet/Tags
 // (see gameplay_inventory.h), and consumable on-use effects are GameplayEffects.
 
+#include "gameplay_gear_rules.h"
 #include "gameplay_effects.h"   // GameplayEffect (consumable on-use)
 
 #include <algorithm>
@@ -125,7 +126,7 @@ inline ItemInstance roll_item(const std::string& def_id, int num_affixes, Rng& r
             const ItemAffix& af = d->affix_pool[rng.range_i(0, static_cast<int>(d->affix_pool.size()) - 1)];
             it.affixes.push_back({af.attribute, rng.range(af.min_roll, af.max_roll), af.name});
         }
-        it.rarity = d->rarity + 1;            // rolled items bump a tier (simple model)
+        it.rarity = named_gear(def_id) ? d->rarity : d->rarity + 1;            // rolled items bump a tier (simple model)
     }
     roll_budget(it, rng);
     return it;
@@ -135,7 +136,12 @@ inline ItemInstance roll_item(const std::string& def_id, int num_affixes, Rng& r
 inline std::vector<ItemModifier> item_modifiers(const ItemInstance& it) {
     std::vector<ItemModifier> m;
     if (const ItemDef* d = find_item(it.def_id)) m = d->modifiers;
-    for (const auto& a : it.affixes) m.push_back({a.attribute, a.amount});
+    for (const auto& a : it.affixes) {
+        if(a.name=="@socket") {
+            auto mod=gear_rules().mods.find(a.attribute);
+            if(mod!=gear_rules().mods.end() && mod->second.target=="armor")m.push_back({mod->second.field,float(mod->second.points)});
+        } else if(a.name!="@mag")m.push_back({a.attribute, a.amount});
+    }
     return m;
 }
 inline std::string item_roll_summary(const ItemInstance& item) {

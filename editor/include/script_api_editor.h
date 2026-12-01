@@ -44,10 +44,13 @@ struct EditorScriptCtx {
     std::function<bool(uint32_t, const std::string&, float)> set_anim_param;
     std::function<int(uint32_t, int, std::string&)> anim_state;
     std::function<bool(const char*, const float*, const float*, float, float)> spawn_effect;
+    std::function<void(unsigned,const char*,const float*,const float*,float,float)> viewer_effect;
     std::function<bool(uint32_t, const std::string&, const float*)> set_bone_rotation;
     float environment_darkness = 0.0f, environment_whiteout = 0.0f;
     std::function<void(int,const std::string&,const std::string&,const std::string&)> network_ui;
     std::function<bool(uint32_t,const float*,int)> network_force;
+    std::function<bool(unsigned,const std::string&,int,const std::string&)> network_gear;
+    std::function<void(unsigned,const std::string&,const std::string&,int,float)> network_rating;
     std::function<void(uint32_t,float)> network_xp;
     bool network_active=false;
 
@@ -59,6 +62,7 @@ struct EditorScriptCtx {
     struct FeedEvent {
         float start[3]{}, end[3]{};
         bool has_segment = false;
+        std::vector<std::pair<std::string,int>> prior_statuses;
         std::string name, param;
         uint32_t    instigator = 0, target = 0;
         float       value = 0.0f;

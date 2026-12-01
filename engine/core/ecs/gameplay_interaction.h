@@ -55,14 +55,12 @@ inline Entity nearest_interactable(World& w, const glm::vec3& from) {
 inline bool interact(World& w, Entity interactor, Entity target, GameplayEventBus* bus = nullptr) {
     Interactable* it = w.try_get<Interactable>(target);
     if (!it || !it->enabled) return false;
-    if (bus) { GameplayEvent ev; ev.name = it->event; ev.instigator = interactor; ev.target = target;
-               ev.param = it->prompt; bus->publish(ev); }
     if (Pickup* p = w.try_get<Pickup>(target)) {
         if (!w.has<Inventory>(interactor)) w.add<Inventory>(interactor, Inventory{});
         if (const WeaponDef* wd = find_weapon(p->item_id)) {
             // A gun: carried (a slot free), into the bag (every slot full), or
             // -- one already had -- a magazine of its ammunition.
-            receive_weapon(w, interactor, wd->id, bus);
+            if(receive_weapon(w,interactor,wd->id,bus)==GunReceived::None && named_gear(wd->id))return false;
         } else {
             const int left = inventory_add(w.get<Inventory>(interactor), ItemInstance{p->item_id, p->quantity, p->rarity, p->affixes});
             if (left > 0) {
@@ -73,6 +71,8 @@ inline bool interact(World& w, Entity interactor, Entity target, GameplayEventBu
         if (bus) { GameplayEvent ev; ev.name = "pickup"; ev.instigator = interactor; ev.target = target;
                    ev.value = static_cast<float>(p->quantity); ev.param = p->item_id; bus->publish(ev); }
     }
+    if (bus) { GameplayEvent ev; ev.name = it->event; ev.instigator = interactor; ev.target = target;
+               ev.param = it->prompt; bus->publish(ev); }
     if (it->consume_on_use) it->enabled = false;
     return true;
 }

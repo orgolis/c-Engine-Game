@@ -8,6 +8,8 @@
 #include "play_settings.h"       // controls and settings
 #include "ecs/gameplay_ability_cast.h"   // learn_skill, set_skill_tree
 #include "ecs/gameplay_perks.h"         // statuses and perks by id (0.8.68)
+#include "ecs/gameplay_melee.h"
+#include "ecs/gameplay_gear_actions.h"
 #include "biome_water.h"
 #include "command_palette.h"
 #include "editor_extensions.h"
@@ -391,6 +393,7 @@ bool api_use_item_at(void* ctx, uint32_t e, int index) {
     ecs::World* w; ecs::Entity ent;
     if (index < 0 || !gp_entity(ctx, e, w, ent)) return false;
     auto* inv = w->try_get<ecs::Inventory>(ent);
+    if(inv && index<int(inv->items.size()) && ecs::find_weapon(inv->items[index].def_id) && C(ctx)->network_gear && C(ctx)->network_gear(e,"equip_weapon",index,""))return true;
     return inv && ecs::use_item(*w, ent, *inv, static_cast<size_t>(index), &C(ctx)->bridge->events());
 }
 bool api_use_item(void* ctx, uint32_t e, const char* def_id) {
@@ -595,6 +598,7 @@ int api_get_setting(void*, const char* name, char* out, int size) {
     // 0.8.68: statuses, perks, abilities by id.
     if (name && std::strcmp(name, "engine.statuses_perks") == 0)
         return copy_out("1", out, size);
+    if (name && std::strcmp(name, "engine.extended_combat_events") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.spatial_combat_events") == 0) return copy_out("1", out, size);
     // 0.8.70: explode, shake_camera.
     if (name && std::strcmp(name, "engine.explosions") == 0)
@@ -637,6 +641,7 @@ bool api_give_weapon(void* ctx, uint32_t e, const char* weapon) {
 }
 bool api_stow_weapon(void* ctx, uint32_t e, int index) {
     ecs::World* w; ecs::Entity ent;
+    if(C(ctx)->network_gear && C(ctx)->network_gear(e,"stow",index,""))return true;
     return gp_entity(ctx, e, w, ent) && ecs::stow_weapon(*w, ent, index, &C(ctx)->bridge->events());
 }
 bool api_equip_weapon(void* ctx, uint32_t e, const char* weapon, int slot) {
@@ -794,6 +799,7 @@ void feed_refresh(EditorScriptCtx* c) {
             EditorScriptCtx::FeedEvent f;
             f.name = ev.name;
             f.param = ev.param;
+            f.prior_statuses=ev.prior_statuses;
             f.value = ev.value;
             f.has_segment = ev.segment.valid;
             if (f.has_segment) for (int axis = 0; axis < 3; ++axis) {
@@ -887,6 +893,86 @@ float api_status_shield(void* ctx, unsigned bearer, const char* id) {
     return 0;
 }
 
+int api_status_info(void* ctx,unsigned who,const char* id,unsigned* source,float* time) {
+    ecs::World* w; ecs::Entity e;
+    if (gp_entity(ctx,who,w,e) && id) if (auto* list=w->try_get<ecs::Statuses>(e))
+        for (auto& s:list->list) if (s.id==id) {
+            if(source)*source=scene_id_of(C(ctx),s.by);
+            if(time)*time=s.remaining;
+            return s.stacks;
+        }
+    return 0;
+}
+void api_edit_status(void* ctx,unsigned who,const char* id,int delta,float seconds,float delay) {
+    ecs::World* w; ecs::Entity e;
+    if (!id || !gp_entity(ctx,who,w,e)) return;
+    auto* def=ecs::find_status_def(id);
+    auto* list=w->try_get<ecs::Statuses>(e);
+    if (!list || !def) return;
+    for(auto& s:list->list) if(s.id==id) {
+        if(s.stacks+delta<=0) {ecs::clear_status(*w,e,id); return;}
+        if(delta) {s.stacks=std::clamp(s.stacks+delta,1,def->max_stacks);ecs::status_detail::set_bonuses(*w,e,s,*def);}
+        s.remaining=std::max(0.f,s.remaining+seconds);s.decay_timer-=delay;return;
+    }
+}
+float api_attribute_max(void* ctx,unsigned who,const char* key) {
+    ecs::World* w; ecs::Entity e;
+    if(key && gp_entity(ctx,who,w,e)) if(auto* a=w->try_get<ecs::AttributeSet>(e))
+        if(auto* attr=a->find(key))return attr->max;
+    return 0;
+}
+void api_recharge_energy(void* ctx,unsigned who,const char* label,float value) {
+    ecs::World* w; ecs::Entity e;
+    if(label && gp_entity(ctx,who,w,e))ecs::perk_detail::recharge(*w,e,label,value);
+}
+float api_held_weapon_value(void* ctx,unsigned who,const char* key) {
+    ecs::World* w; ecs::Entity e;
+    if(key && gp_entity(ctx,who,w,e)) if(auto* hand=w->try_get<ecs::WeaponState>(e))
+        if(auto* d=ecs::find_weapon(hand->weapon_id)) {
+            if(!std::strcmp(key,"damage"))return d->damage;
+            if(!std::strcmp(key,"melee"))return d->melee;
+        }
+    return 0;
+}
+void api_modify_weapon_rating(void* ctx,unsigned who,const char* label,int points,float seconds) {
+    ecs::World* w; ecs::Entity e;
+    if(!label || !gp_entity(ctx,who,w,e))return;
+    auto* hand=w->try_get<ecs::WeaponState>(e);
+    auto* def=hand?ecs::find_weapon(hand->weapon_id):nullptr;
+    if(!def)return;
+    if(C(ctx)->network_rating)C(ctx)->network_rating(who,hand->weapon_id,label,points,seconds);
+    ecs::modify_held_rating(*w,e,label,points,seconds);
+}
+void api_damage_poise(void* ctx,unsigned who,unsigned by,float amount) {
+    ecs::World *w,*other; ecs::Entity e,source;
+    if(!gp_entity(ctx,who,w,e)||!gp_entity(ctx,by,other,source))return;
+    if(auto* ca=w->try_get<ecs::CombatActor>(e)) {
+        ca->poise-=amount;
+        if(auto* f=w->try_get<ecs::MeleeFighter>(e))f->since_poise_hit=0;
+        if(ca->poise<=0) {ca->poise=ca->max_poise;ecs::melee_react(*w,e,"stagger",&C(ctx)->bridge->events(),source);}
+    }
+}
+bool api_ability_label(void*,const char* id,const char* label) {
+    auto* def=id?ecs::find_ability_def(id):nullptr;
+    return def && label && def->has_label(label);
+}
+unsigned api_camera_target(void* ctx,unsigned who,float range) {
+    ecs::World* w;ecs::Entity e;
+    auto* c=C(ctx);
+    if(!gp_entity(ctx,who,w,e)||!c->playback)return 0;
+    auto* cam=c->playback->GetPlaybackCamera();if(!cam)return 0;
+    auto p=cam->GetTransform()->GetWorldPosition();
+    auto d=cam->GetTransform()->GetWorldRotation()*glm::vec3(0,0,-1);
+    float hit[3];unsigned part=0;
+    if(api_raycast(ctx,&p.x,&d.x,range,hit,&part) && api_combat_owner(ctx,part)!=who)
+        range=glm::distance(p,glm::vec3(hit[0],hit[1],hit[2]))+.12f;
+    float distance=range;
+    auto target=ecs::ability_detail::target_along(*w,e,p,d,range,distance);
+    return target==ecs::null_entity?api_combat_owner(ctx,part):scene_id_of(c,ecs::damage_owner(*w,target));
+}
+void api_viewer_effect(void* ctx,unsigned id,const char* name,const float* p,const float* d,float scale,float reach) {
+    auto* c=C(ctx); if(name&&p&&d&&c->viewer_effect)c->viewer_effect(id,name,p,d,scale,reach);
+}
 // ---- spatial helpers ----
 float api_distance(void* ctx, uint32_t a, uint32_t b) {
     auto ea = ent_of(ctx, a), eb = ent_of(ctx, b);
@@ -1076,13 +1162,39 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     api.item_count         = &api_item_count;
     api.equip_item         = &api_equip_item;
     api.use_item = &api_use_item;
+    api.gear_action=[](void* ctx,unsigned e,const char* command,int index,const char* argument,char* buffer,int size){
+        ecs::World* w;ecs::Entity ent;
+        if(!command || !argument || !buffer || size<=0 || !gp_entity(ctx,e,w,ent))return 0;
+        std::string cmd=command,result;
+        if(cmd=="discard" && ecs::gear_action(*w,ent,"token",index,"")!=argument)result="Selection changed. Choose the item again.";
+        else if((cmd=="install" || cmd=="remove" || cmd=="focus" || cmd=="discard") && C(ctx)->network_gear && C(ctx)->network_gear(e,cmd,index,cmd=="discard"?"":argument))result="Requested from host.";
+        else result=ecs::gear_action(*w,ent,cmd,index,argument);
+        std::snprintf(buffer,size,"%s",result.c_str());return int(result.size());
+    };
     api.use_item_at = &api_use_item_at;
     api.event_segment = &api_event_segment;
     api.combat_owner = &api_combat_owner;
     api.nearby_combatants = &api_nearby_combatants;
     api.apply_ability_hit = &api_apply_ability_hit;
     api.report_shot_paths = &api_report_shot_paths;
+    api.event_prior_status=[](void* ctx,int index,const char* id){
+        auto* c=C(ctx);feed_refresh(c);
+        if(id && index>=0 && size_t(index)<c->feed_current.size())
+            for(auto& s:c->feed_current[size_t(index)].prior_statuses)if(s.first==id)return s.second;
+        return 0;
+    };
     api.status_shield = &api_status_shield;
+    api.status_info = &api_status_info;
+    api.edit_status = &api_edit_status;
+    api.attribute_max = &api_attribute_max;
+    api.recharge_energy = &api_recharge_energy;
+    api.held_weapon_value = &api_held_weapon_value;
+    api.modify_weapon_rating = &api_modify_weapon_rating;
+    api.damage_poise = &api_damage_poise;
+    api.ability_label = &api_ability_label;
+    api.camera_target = &api_camera_target;
+    api.viewer_effect = &api_viewer_effect;
+
     api.interact           = &api_interact;
     api.fire_weapon        = &api_fire_weapon;
     api.reload_weapon      = &api_reload_weapon;

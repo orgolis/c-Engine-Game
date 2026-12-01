@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 
 // ============================================================================
 // G12 · Shooter / gunplay — weapons, ammo, hitscan + projectiles, spread.
@@ -129,6 +130,8 @@ inline const WeaponDef* find_weapon(const std::string& id) {
 }
 
 struct WeaponState {
+    // Installed mods are restored from the carried instance on selection or load.
+
     std::string weapon_id;
     int   ammo_in_mag = 0;
     int   reserve = 0;
@@ -142,7 +145,98 @@ struct WeaponState {
     int   rounds_fired = 0;   // for "a tracer every Nth round"
     float kick_pitch = 0.0f, kick_yaw = 0.0f;   // recoil not yet given to the view (degrees)
     int   reserve_synced = -1;                  // the reserve last read from the inventory (ammo_item)
+    std::vector<std::string> sockets;
+    float aimed_for=0; bool reload_started=false,empty_reload=false;
+
 };
+
+struct GearClock { double seconds=0; };
+struct GearWindow { double until=0;Entity subject=null_entity;int count=0; };
+struct GearMemory {
+    std::map<std::string,GearWindow> windows;
+    std::map<std::string,double> cooldowns;
+};
+// Events may modify the value being resolved synchronously. Project scripts
+// receive deferred rewards through the same authoritative event bus as abilities.
+inline float gear_signal(World& w,Entity who,const char* event,Entity target,GameplayEventBus* bus,
+                         const std::string& flag="") {
+    const auto& rules=gear_rules();
+    auto list=rules.triggers.find(event);if(list==rules.triggers.end()||!w.valid(who))return 1;
+    auto* hand=w.try_get<WeaponState>(who);
+    auto item=hand?rules.items.find(hand->weapon_id):rules.items.end();
+    auto* tags=w.try_get<GameplayTags>(who);
+    float multiplier=1;
+    for(const auto& r:list->second) {
+        if(r.flag!="-" && r.flag!=flag)continue;
+        bool active=tags && tags->has_exact("gear."+r.trait);
+        if(!active && item!=rules.items.end())
+            active=std::find(item->second.begin(),item->second.end(),r.trait)!=item->second.end();
+        if(!active && hand)for(const auto& id:hand->sockets){
+            auto mod=rules.mods.find(id);if(mod!=rules.mods.end() && mod->second.field==r.trait){active=true;break;}
+        }
+        if(!active)continue;
+        if(!w.has<GearMemory>(who))w.add<GearMemory>(who,GearMemory{});
+        auto& memory=w.get<GearMemory>(who);double now=w.registry().ctx().emplace<GearClock>().seconds;
+        const std::string lock=r.trait+"/"+event;
+        if(r.cooldown>0 && memory.cooldowns[lock]>now)continue;
+        if(r.condition!="-"){
+            auto split=r.condition.find('.');auto mode=r.condition.substr(0,split),key=r.condition.substr(split+1);
+            auto it=memory.windows.find(key);
+            if(it==memory.windows.end()||it->second.until<=now)continue;
+            if((mode=="target"||mode=="spendtarget")&&it->second.subject!=target)continue;
+            if(mode=="spend"||mode=="spendtarget")memory.windows.erase(it);
+        }
+        if(r.cooldown>0)memory.cooldowns[lock]=now+r.cooldown;
+        if(r.action=="mark")memory.windows[r.key]={now+r.value,target,0};
+        else if(r.action=="clear")memory.windows.erase(r.key);
+        else if(r.action=="add")multiplier+=r.value;
+        else if(r.action=="scale")multiplier*=r.value;
+        else if(r.action=="chain") {
+            auto& m=memory.windows["count."+r.key];
+            if(m.subject!=target){m.count=0;m.subject=target;memory.windows.erase(r.key);}
+            if(++m.count>=int(r.value)){memory.windows[r.key]={now+3600,target,0};m.count=0;}
+        }else if(bus){
+            auto* authority=w.registry().ctx().find<DamageAuthority>();
+            if(!authority||authority->authoritative){
+                GameplayEvent e;e.name="gear."+r.action;e.instigator=who;e.target=target;e.param=r.key;e.value=r.value;bus->publish(e);
+            }
+        }
+    }
+    return multiplier;
+}
+inline void socket_ratings(WeaponDef& d,const std::vector<std::string>& sockets){
+    for(auto& id:sockets){auto it=gear_rules().mods.find(id);if(it==gear_rules().mods.end())continue;
+        for(auto& rating:d.ratings)if(rating.label==it->second.field)rating.points+=it->second.points;
+    }
+    apply_weapon_ratings(d);
+}
+
+
+// Timed changes follow a carried weapon when the actor draws something else.
+struct TimedWeaponRatings {
+    struct Entry {std::string weapon,label;int points;float remaining;};
+    std::vector<Entry> entries;
+};
+inline void modify_held_rating(World& w,Entity e,const std::string& label,int points,float seconds) {
+    auto* hand=w.try_get<WeaponState>(e);
+    const auto* def=hand?find_weapon(hand->weapon_id):nullptr;
+    if(!def)return;
+    bool matched=false;
+    for(const auto& rating:def->ratings)if(rating.label==label) {
+        matched=true;
+        if(rating.field=="draw" && def->draw_time>0) {
+            float v=std::clamp(rating.points+points,0,100)/100.f;
+            hand->cooldown*=(rating.at_zero+(rating.at_max-rating.at_zero)*v)/def->draw_time;
+        }
+    }
+    if(!matched || seconds<=0)return;
+    if(!w.has<TimedWeaponRatings>(e))w.add<TimedWeaponRatings>(e,TimedWeaponRatings{});
+    auto& entries=w.get<TimedWeaponRatings>(e).entries;
+    for(auto& entry:entries)if(entry.weapon==def->id && entry.label==label){
+        entry.points=points;entry.remaining=seconds;return;
+    }
+    entries.push_back({def->id,label,points,seconds});
+}
 
 /// One round's path, for drawing it: where it started, where it stopped,
 /// and what stopped it.
@@ -213,10 +307,10 @@ inline glm::vec3 apply_spread(const glm::vec3& dir, float deg, uint64_t seed) {
 
 // Nearest CombatActor hurtbox hit by a ray (excluding the shooter), within max_t.
 inline Entity hitscan_target(World& w, Entity shooter, const glm::vec3& origin, const glm::vec3& dir,
-                             float max_t, float& out_t) {
+                             float max_t, float& out_t, Entity skip=null_entity) {
     Entity best = null_entity; float best_t = max_t;
     w.each<CombatActor, Transform>([&](Entity e, CombatActor& ca, Transform& t) {
-        if (e == shooter) return;
+        if (e == shooter || (skip!=null_entity && damage_owner(w,e)==skip)) return;
         const HitSphere hb = combat_hurtbox(ca, t.position);
         float tt;
         if (ray_sphere(origin, dir, hb.center, hb.radius, best_t, tt) && tt < best_t) { best_t = tt; best = e; }
@@ -240,16 +334,33 @@ inline bool fire_weapon(World& w, Entity shooter, const glm::vec3& origin, const
     if (const auto* attrs = w.try_get<AttributeSet>(shooter))
         if (const auto* hp = attrs->find("Health"); hp && hp->current <= 0.0f) return false;
     const WeaponDef* wd = find_weapon(ws.weapon_id);
+    std::optional<WeaponDef> adjusted;
+    if(wd && !ws.sockets.empty()){adjusted=*wd;socket_ratings(*adjusted,ws.sockets);wd=&*adjusted;}
+    if(wd && named_gear(wd->id)){int points=int(gear_signal(w,shooter,"stability",null_entity,bus)-1);if(points){if(!adjusted)adjusted=*wd;for(auto& r:adjusted->ratings)if(r.label=="Stability")r.points+=points;apply_weapon_ratings(*adjusted);wd=&*adjusted;}}
+    if (wd) if(auto* buffs=w.try_get<TimedWeaponRatings>(shooter)) {
+        for(const auto& entry:buffs->entries) if(entry.weapon==wd->id) {
+            if(!adjusted)adjusted=*wd;
+            for(auto& rating:adjusted->ratings)if(rating.label==entry.label)rating.points+=entry.points;
+        }
+        if(adjusted){apply_weapon_ratings(*adjusted);wd=&*adjusted;}
+    }
     if (wd && wd->melee) return melee_swing(w, shooter, origin, aim, ws, *wd, bus, world, shots);
+    const auto& tuning=gear_gun(ws.weapon_id);
+    if(tuning.shell>0 && ws.reloading>0 && ws.ammo_in_mag>0 && ws.cooldown<=0){ws.reloading=0;ws.reload_started=false;}
     if (!wd || ws.reloading > 0.0f || ws.cooldown > 0.0f || ws.ammo_in_mag <= 0) return false;
-    --ws.ammo_in_mag;
+    const int chambers=ws.aiming && ws.ammo_in_mag>=tuning.discharge?tuning.discharge:1;
+    const bool piercing=tuning.penetration>0 && ws.aimed_for>=tuning.hold;
+    ws.aimed_for=0;
+    ws.ammo_in_mag-=chambers;
+    std::vector<Entity> impacted;
     ws.cooldown = 60.0f / (wd->rpm > 1.0f ? wd->rpm : 1.0f);
+    if(piercing)ws.cooldown+=tuning.cycle;
     ++ws.rounds_fired;
     if (bus) { GameplayEvent ev; ev.name = "weapon.fire"; ev.instigator = shooter; ev.param = ws.weapon_id; bus->publish(ev); }
 
     const float handling = 1.0f - std::clamp(bonus_stat(w.try_get<AttributeSet>(shooter), "WeaponHandling"), 0.0f, 60.0f) / 100.0f;
-    const float spread = current_spread(*wd, ws) * handling;
-    const int pellets = wd->pellets > 0 ? wd->pellets : 1;
+    const float spread = current_spread(*wd, ws) * handling * (chambers>1?tuning.spread:1) * gear_signal(w,shooter,"spread",null_entity,bus,ws.aim>=.99f?"aimed":"hip");
+    const int pellets = std::max(1,wd->pellets)*chambers;
     for (int i = 0; i < pellets; ++i) {
         const glm::vec3 dir = apply_spread(aim, spread, seed + static_cast<uint64_t>(i));
         ShotTrace st;
@@ -270,11 +381,43 @@ inline bool fire_weapon(World& w, Entity shooter, const glm::vec3& origin, const
             const Entity hit = hitscan_target(w, shooter, origin, dir, wall ? wall_t : wd->range, t);
             if (hit != null_entity) {
                 // The shooter's Damage bonus (a passive, a buff).
-                const float dmg = wd->damage * damage_bonus(w.try_get<AttributeSet>(shooter), "WeaponDamage");
-                const float dealt = apply_damage(w, hit, DamageInfo{dmg, wd->damage_type,"Health",shooter});
-                if (bus) { GameplayEvent ev; ev.name = "weapon.hit"; ev.instigator = shooter; ev.target = hit;
-                           ev.value = dealt; ev.param = wd->damage_type; bus->publish(ev); }
-                st.end = origin + dir * t;
+                const Entity owner=damage_owner(w,hit);
+                const auto* part=w.try_get<DamageReceiver>(hit);
+                const auto* actor=w.try_get<CombatActor>(hit);
+                const auto* tx=w.try_get<Transform>(hit);
+                st.end=origin+dir*t;
+                bool precise=part && part->multiplier>1;
+                if(!part && actor && tx){auto hb=combat_hurtbox(*actor,tx->position);precise=st.end.y>=hb.center.y+hb.radius*.4f;}
+                const float base=wd->damage*damage_bonus(w.try_get<AttributeSet>(shooter),"WeaponDamage");
+                const float factor=(precise?1:gear_signal(w,shooter,"body",owner,bus))*gear_signal(w,shooter,"direct",owner,bus);
+                const float dealt=apply_damage(w,hit,DamageInfo{base*factor,wd->damage_type,"Health",shooter});
+                if(bus){GameplayEvent ev;ev.name="weapon.hit";ev.instigator=shooter;ev.target=hit;ev.value=dealt;ev.param=wd->damage_type;bus->publish(ev);}
+                if(dealt>0 && owner!=null_entity) {
+                    const bool first=std::find(impacted.begin(),impacted.end(),owner)==impacted.end();
+                    if(first){impacted.push_back(owner);gear_signal(w,shooter,"gun_hit",owner,bus);}
+                    if(precise){
+                        gear_signal(w,shooter,"precision",owner,bus);
+                        auto* hp=w.try_get<AttributeSet>(owner);
+                        if(hp && hp->get("Health")<=0)gear_signal(w,shooter,"precision_kill",owner,bus);
+                        if(bus){GameplayEvent ev;ev.name="weapon.precision";ev.instigator=shooter;ev.target=hit;ev.param=ws.weapon_id;ev.value=dealt;bus->publish(ev);}
+                    }
+                    if(first && ws.ammo_in_mag==0)gear_signal(w,shooter,"last_hit",owner,bus);
+                    if(first && chambers>1)if(auto* body=w.try_get<CombatActor>(owner)){
+                        body->poise-=tuning.poise;
+                        if(body->poise<=0){body->poise=body->max_poise;combat_stagger(*body,16);
+                            if(bus){GameplayEvent ev;ev.name="melee.stagger";ev.instigator=shooter;ev.target=owner;ev.param="stagger_heavy";bus->publish(ev);}
+                            auto* hp=w.try_get<AttributeSet>(owner);
+                            if(t<=5 && hp && hp->get("Health")>0)gear_signal(w,shooter,"close_alt_stagger",owner,bus);
+                        }
+                    }
+                    if(piercing){float t2;Entity next=hitscan_target(w,shooter,origin,dir,wall?wall_t:wd->range,t2,owner);
+                        if(next!=null_entity && t2>=t){Entity second=damage_owner(w,next);
+                            if(second!=null_entity && apply_damage(w,second,DamageInfo{base*tuning.penetration,wd->damage_type,"Health",shooter})>0){
+                                gear_signal(w,shooter,"pierced",second,bus);st.end=origin+dir*t2;
+                            }
+                        }
+                    }
+                }
                 st.hit = ShotTrace::Hit::Actor;
                 st.target = hit;
                 st.normal = -dir;
@@ -299,11 +442,12 @@ inline bool fire_weapon(World& w, Entity shooter, const glm::vec3& origin, const
         }
         if (shots) shots->push_back(st);
     }
+    if(impacted.empty())gear_signal(w,shooter,"miss",null_entity,bus);
     // After the round left: spread blooms, the view kicks.
     ws.bloom = std::min(ws.bloom + wd->spread_bloom, std::max(0.0f, wd->spread_max - wd->spread_deg));
     if (wd->recoil_pitch != 0.0f || wd->recoil_yaw != 0.0f) {
         Rng rng(mix_seed(seed * 2654435761u + 17u));
-        const float ads = 1.0f - 0.35f * ws.aim;   // a braced aim kicks less
+        const float ads = (1.0f - 0.35f * ws.aim)*(chambers>1?tuning.recoil:1);   // a braced aim kicks less
         ws.kick_pitch += wd->recoil_pitch * ads * handling;
         ws.kick_yaw += (rng.unit() * 2.0f - 1.0f) * wd->recoil_yaw * ads * handling;
     }
@@ -409,12 +553,13 @@ inline int trigger_weapon(World& w, Entity shooter, const glm::vec3& origin, con
                           const WorldRayFn* world = nullptr, std::vector<ShotTrace>* shots = nullptr) {
     const WeaponDef* wd = find_weapon(ws.weapon_id);
     if (!wd) return 0;
+    if(!held)gear_signal(w,shooter,"release",null_entity,bus);
     bool want = false;
     switch (wd->fire_mode) {
         case FireMode::Semi: want = pressed; break;
         case FireMode::Auto: want = held; break;
         case FireMode::Burst:
-            if (pressed && ws.burst_left <= 0) ws.burst_left = std::max(1, wd->burst);
+            if (pressed && ws.burst_left <= 0 && ws.cooldown<=0 && ws.reloading<=0){ws.burst_left = std::max(1, wd->burst);gear_signal(w,shooter,"burst_start",null_entity,bus);}
             want = ws.burst_left > 0;
             break;
     }
@@ -423,7 +568,7 @@ inline int trigger_weapon(World& w, Entity shooter, const glm::vec3& origin, con
         if (ws.ammo_in_mag <= 0) ws.burst_left = 0;   // a burst ends with the magazine
         return 0;
     }
-    if (wd->fire_mode == FireMode::Burst) --ws.burst_left;
+    if (wd->fire_mode == FireMode::Burst && --ws.burst_left<=0){if(auto pause=gear_gun(wd->id).burst_pause;pause>0)ws.cooldown=pause;gear_signal(w,shooter,"burst_end",null_entity,bus);}
     return 1;
 }
 
@@ -449,27 +594,49 @@ inline void take_recoil(WeaponState& ws, float& pitch, float& yaw) {
 inline void reload_weapon(WeaponState& ws) {
     const WeaponDef* wd = find_weapon(ws.weapon_id);
     if (!wd || wd->melee || ws.reloading > 0.0f || ws.ammo_in_mag >= wd->mag_size || ws.reserve <= 0) return;
-    ws.reloading = wd->reload_time;
+    ws.empty_reload=ws.ammo_in_mag==0;ws.reload_started=false;
+    if(auto shell=gear_gun(wd->id).shell;shell>0)ws.reloading=shell;
+    else if(!ws.sockets.empty()){auto adjusted=*wd;socket_ratings(adjusted,ws.sockets);ws.reloading=adjusted.reload_time;}
+    else ws.reloading = wd->reload_time;
 }
 
-inline void tick_weapons(World& w, float dt) {
+inline void tick_weapons(World& w, float dt, GameplayEventBus* bus=nullptr) {
+    if(!gear_rules().triggers.empty())w.registry().ctx().emplace<GearClock>().seconds+=dt;
     w.each<WeaponState>([&](Entity owner, WeaponState& ws) {
+        if(auto* buffs=w.try_get<TimedWeaponRatings>(owner)) {
+            auto& entries=buffs->entries;
+            for(auto& entry:entries)entry.remaining-=dt;
+            entries.erase(std::remove_if(entries.begin(),entries.end(),[](const auto& entry){return entry.remaining<=0;}),entries.end());
+        }
         if (ws.cooldown > 0.0f) ws.cooldown = std::max(0.0f, ws.cooldown - dt);
         if (const WeaponDef* wd = find_weapon(ws.weapon_id)) {
             if (ws.bloom > 0.0f) ws.bloom = std::max(0.0f, ws.bloom - wd->bloom_recovery * dt);
+            std::optional<WeaponDef> adjusted;
+            if(!ws.sockets.empty()){adjusted=*wd;socket_ratings(*adjusted,ws.sockets);wd=&*adjusted;}
+            if(auto* timed=w.try_get<TimedWeaponRatings>(owner))for(const auto& entry:timed->entries)if(entry.weapon==wd->id && entry.label=="Handling"){
+                if(!adjusted)adjusted=*wd;for(auto& r:adjusted->ratings)if(r.label==entry.label)r.points+=entry.points;apply_weapon_ratings(*adjusted);wd=&*adjusted;
+            }
+            int extra=int(gear_signal(w,owner,"handling",null_entity,bus)-1);if(extra){if(!adjusted)adjusted=*wd;for(auto& r:adjusted->ratings)if(r.label=="Handling")r.points+=extra;apply_weapon_ratings(*adjusted);wd=&*adjusted;}
             const float step = wd->ads_time > 1e-4f ? dt * std::max(0.01f, 1.0f + bonus_stat(w.try_get<AttributeSet>(owner), "AimSpeed") / 100.0f) / wd->ads_time : 1.0f;
             const bool  can_aim = ws.reloading <= 0.0f;   // the sights come down to reload
             ws.aim = ws.aiming && can_aim ? std::min(1.0f, ws.aim + step) : std::max(0.0f, ws.aim - step);
+            ws.aimed_for=ws.aim>=.999f && ws.aiming?ws.aimed_for+dt:0;
         }
         if (ws.reloading > 0.0f) {
+            if(!ws.reload_started){ws.reload_started=true;ws.reloading*=gear_signal(w,owner,"reload_start",null_entity,bus,ws.empty_reload?"empty":"partial");}
             // ReloadSpeed: % faster (a passive).
             ws.reloading -= dt * std::max(0.1f, 1.0f + bonus_stat(w.try_get<AttributeSet>(owner), "ReloadSpeed") / 100.0f);
             if (ws.reloading <= 0.0f) {
                 ws.reloading = 0.0f;
                 if (const WeaponDef* wd = find_weapon(ws.weapon_id)) {
                     const int need = wd->mag_size - ws.ammo_in_mag;
-                    const int take = std::min(need, ws.reserve);
+                    const float shell=gear_gun(wd->id).shell;
+                    const int take = std::min(shell>0?std::min(1,need):need, ws.reserve);
                     ws.ammo_in_mag += take; ws.reserve -= take;
+                    if(shell>0 && ws.reserve>0 && ws.ammo_in_mag<wd->mag_size)ws.reloading=shell;
+                    else {ws.reload_started=false;if(ws.empty_reload && take>0)gear_signal(w,owner,"full_empty_reload",null_entity,bus);}
+                    if (bus && take>0) { GameplayEvent ev; ev.name="weapon.reloaded"; ev.target=owner;
+                        ev.param=ws.weapon_id; ev.value=float(take); bus->publish(ev); }
                 }
             }
         }

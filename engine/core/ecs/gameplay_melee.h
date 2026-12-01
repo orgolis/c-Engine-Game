@@ -82,6 +82,7 @@
 #include "authorable_components.h"
 #include "component_serialize.h"
 #include "gameplay_attributes.h"
+#include "gameplay_weapons.h"
 #include "gameplay_combat.h"          // CombatActor: hurtbox and poise
 #include "gameplay_damage.h"
 #include "gameplay_events.h"
@@ -394,7 +395,7 @@ inline void melee_start(World& w, Entity e, MeleeFighter& f, const MovesetDef& m
     f.clip_loop = false;
     f.root_motion = true;
     f.clip_length = -1.0f;
-    melee_detail::spend(w, e, f, m.stamina);
+    melee_detail::spend(w,e,f,m.stamina*(m.input=="light"?gear_signal(w,e,"light_cost",null_entity,bus):1));
     if (m.kind == MeleeMove::Kind::Attack) melee_detail::publish(bus, "melee.attack", e, null_entity, m.damage, m.id);
     if (m.kind == MeleeMove::Kind::Dodge) melee_detail::publish(bus, "melee.dodge", e, null_entity, 0.0f, m.id);
     if (m.kind == MeleeMove::Kind::Parry) melee_detail::publish(bus, "melee.parry_try", e, null_entity, 0.0f, "parry");
@@ -453,12 +454,14 @@ inline float resolve_hit(World& w, Entity attacker, MeleeFighter& af, const Mele
     }
     // Invulnerable (a dodge's frames): it goes past.
     if (tm && tf->act == MeleeFighter::Act::Move && tm->iframes.on(tf->t)) {
+        gear_signal(w,target,"dodged",attacker,bus,m.input);
         publish(bus, "melee.dodged", attacker, target, 0.0f, m.id);
         note(MeleeHitInfo::Kind::Dodged, 0.0f);
         return 0.0f;
     }
     // Parried: the attacker is thrown open.
     if (tm && tm->kind == MeleeMove::Kind::Parry && tm->window.on(tf->t) && front_deg <= 90.0f) {
+        gear_signal(w,target,"parry",attacker,bus,m.input);
         publish(bus, "melee.parried", target, attacker, 0.0f, m.id);
         melee_react(w, attacker, "parried", bus, target);
         note(MeleeHitInfo::Kind::Parried, 0.0f);
@@ -470,12 +473,13 @@ inline float resolve_hit(World& w, Entity attacker, MeleeFighter& af, const Mele
     // Blocked: from the front, while guarding.
     if (!riposte && tf && tf->act == MeleeFighter::Act::Guarding && tm && tm->kind == MeleeMove::Kind::Guard &&
         front_deg <= tm->angle * 0.5f) {
-        const float cost = m.poise * (100.0f - std::clamp(tm->stability, 0.0f, 100.0f)) / 100.0f * 2.0f + 4.0f;
+        const float cost = (m.poise * gear_signal(w,attacker,"guard_poise",target,bus,m.input) * (100.0f - std::clamp(tm->stability, 0.0f, 100.0f)) / 100.0f * 2.0f + 4.0f)*gear_signal(w,target,"guard_cost",attacker,bus);
         spend(w, target, *tf, cost);
         dmg *= 1.0f - std::clamp(tm->absorb, 0.0f, 1.0f);
         const bool broke = stamina(w, target) <= 0.0f;
         if (broke) {
-            publish(bus, "melee.guard_broken", attacker, target, cost, m.id);
+            gear_signal(w,attacker,"guardbreak",target,bus,m.input);
+        publish(bus, "melee.guard_broken", attacker, target, cost, m.id);
             melee_react(w, target, "guard_break", bus, attacker);
         } else {
             publish(bus, "melee.blocked", attacker, target, cost, m.id);
@@ -498,14 +502,16 @@ inline float resolve_hit(World& w, Entity attacker, MeleeFighter& af, const Mele
     di.source = m.id;
     const float dealt = apply_damage(w, target, di);
     publish(bus, riposte ? "melee.riposte" : "melee.hit", attacker, target, dealt, m.id);
+    if(dealt>0)gear_signal(w,attacker,"melee_hit",target,bus,m.id);
     note(riposte ? MeleeHitInfo::Kind::Riposte : MeleeHitInfo::Kind::Hit, dealt);
     // Poise: broken, a stagger -- unless it has hyperarmor now.
     if (CombatActor* ca = w.try_get<CombatActor>(target)) {
         const bool armored = tm && tf->act == MeleeFighter::Act::Move && tm->hyperarmor.on(tf->t);
-        ca->poise -= m.poise;
+        ca->poise -= m.poise*gear_signal(w,attacker,"hit_poise",target,bus,m.input);
         if (tf) tf->since_poise_hit = 0.0f;
         if (ca->poise <= 0.0f && !armored && !riposte) {
             ca->poise = ca->max_poise;
+            gear_signal(w,attacker,"stagger",target,bus,m.id);
             const bool heavy = m.poise >= ca->max_poise * 0.6f;
             if (!melee_react(w, target, heavy ? "stagger_heavy" : "stagger", bus, attacker))
                 publish(bus, "melee.stagger", attacker, target, m.poise, heavy ? "stagger_heavy" : "stagger");
@@ -574,6 +580,10 @@ inline void step_melee(World& w, Entity e, MeleeFighter& f, const MeleeInput& in
                 if (r >= 0) { f.riposte_of = best; return r; }
             }
         }
+        if(in.moving && glm::dot(in.move_dir,melee_detail::facing(w,e))<-.35f){
+            int retreat=ms->find(MeleeMove::Kind::Attack,"retreat_"+base);
+            if(retreat>=0)return retreat;
+        }
         // From a chain, a roll, a run, a jump.
         if (!from.empty()) {
             const int c = ms->find(MeleeMove::Kind::Attack, base, from);
@@ -600,7 +610,7 @@ inline void step_melee(World& w, Entity e, MeleeFighter& f, const MeleeInput& in
         // A dodge goes the way it is pushed; so does a swing at no one in particular.
         const glm::vec3 flat(in.move_dir.x, 0.0f, in.move_dir.z);
         if (in.moving && glm::length(flat) > 0.1f &&
-            (m.kind == MeleeMove::Kind::Dodge || (m.kind == MeleeMove::Kind::Attack && in.target == null_entity && m.input != "riposte")))
+            (m.kind == MeleeMove::Kind::Dodge || (m.kind == MeleeMove::Kind::Attack && in.target == null_entity && m.input != "riposte" && m.input.rfind("retreat_",0)!=0)))
             f.turn_to = glm::normalize(flat);
         if (m.kind == MeleeMove::Kind::Attack && !m.charge_clip.empty() && m.charge_max > 0.0f && m.charge_from <= 0.0f && in.heavy_held) {
             // Held: its charge first; it swings when let go (or at its fullest).

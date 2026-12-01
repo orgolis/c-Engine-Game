@@ -13858,6 +13858,8 @@ int main(int argc, char** argv) {
                                     s = {d ? d->name : l->slots[i].weapon_id, held && ws ? ws->ammo_in_mag : l->slots[i].ammo_in_mag,
                                          held ? "in hand" : ""};
                                     if (d) {
+                                        auto card=*d;schizo::ecs::WeaponState view;schizo::ecs::restore_sockets(view,l->slots[i].item);
+                                        schizo::ecs::socket_ratings(card,view.sockets);d=&card;
                                         s.info = schizo::ecs::weapon_summary(*d);
                                         s.stats = schizo::ecs::weapon_units(*d, gw.try_get<schizo::ecs::AttributeSet>(pe));
                                     }
@@ -13876,6 +13878,10 @@ int main(int argc, char** argv) {
                             if (d) {
                                 s.info = d->description;
                                 s.stats = schizo::ecs::item_roll_summary(it);
+                                if(auto* gun=schizo::ecs::find_weapon(it.def_id)){
+                                    auto card=*gun;schizo::ecs::WeaponState view;schizo::ecs::restore_sockets(view,it);
+                                    schizo::ecs::socket_ratings(card,view.sockets);s.stats=schizo::ecs::weapon_summary(card);
+                                }
                             }
                             else if (const auto* wd = schizo::ecs::find_weapon(it.def_id)) {
                                 // A gun in the bag (every weapon slot was full): Use puts it in a slot.
@@ -14853,6 +14859,15 @@ int main(int argc, char** argv) {
                     editor_state.online_game.effect(name,at.pos,at.dir,scale,reach);
                     return true;
                 };
+                ctx.viewer_effect = [&](unsigned viewer,const char* name,const float* p,const float* d,float scale,float reach) {
+                    auto* local=editor_state.scene_playback_manager->GetPlayerEntity();
+                    glm::vec3 at(p[0],p[1],p[2]),dir(d[0],d[1],d[2]);
+                    if (!local || local->GetId()!=viewer) {editor_state.online_game.viewer_effect(viewer,name,at,dir,scale,reach);return;}
+                    if(auto* def=schizo::vfx::find_effect(name)) {
+                        schizo::vfx::EffectSpawn fx;fx.pos=at;fx.dir=dir;fx.scale=scale;fx.reach=reach;
+                        editor_state.play_effects.particles().burst(*def,fx);
+                    }
+                };
                 ctx.set_bone_rotation = [&](uint32_t id, const std::string& bone, const float* r) {
                     editor_state.online_game.bone(id,bone,glm::vec3(r[0],r[1],r[2]));
                     auto* actor = skinned_actors.find(id);
@@ -14933,6 +14948,10 @@ int main(int argc, char** argv) {
                 };
                 ++ctx.frame;                              // one event-feed page per frame
                 ctx.network_ui=[&](int action,const std::string& file,const std::string& id,const std::string& text){editor_state.online_game.ui_message(action,file,id,text);};
+                ctx.network_gear=[&](unsigned actor,const std::string& cmd,int index,const std::string& arg){return editor_state.online_game.gear(actor,cmd,index,arg);};
+                ctx.network_rating=[&](unsigned actor,const std::string& weapon,const std::string& label,int points,float seconds){
+                    editor_state.online_game.weapon_rating(actor,weapon,label,points,seconds);
+                };
                 ctx.network_force=[&](uint32_t id,const float* v,int kind){return editor_state.online_game.force_player(id,v,kind);};
                 ctx.network_xp=[&](uint32_t id,float amount){editor_state.online_game.share_xp(id,amount);};
                 ctx.network_active=editor_state.online_game.active();

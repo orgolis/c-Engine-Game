@@ -154,6 +154,10 @@ public:
             s.cooldown /= rate;
             s.cooldown_total /= rate;
             s.ready = bar->casting < 0 && ecs::ability_slot_ready(w, e, *bar, static_cast<int>(i));
+            if(d && bar->repeat_left>0 && bar->repeat_time>0 && bar->repeat_id==d->id) {
+                s.ready=bar->casting<0 && ecs::ability_detail::tags_allow(w,e,*d);
+                s.name+=" ("+std::to_string(bar->repeat_left)+")";
+            }
         }
         hud_.casting = bar->casting;
         hud_.channelling = bar->channelling;

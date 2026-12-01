@@ -79,6 +79,11 @@ public:
     float font_size = 18.0f;
     std::vector<UiSlot> slots;
     int   selected = -1;
+    int   page=0, pages=1;
+    void change_page(int step){
+        int next=std::clamp(page+step,0,pages-1);
+        if(next!=page){page=next;selected=-1;hover_=-1;}
+    }
     std::function<void(int)> on_click;
     UiColor cell{0.12f, 0.14f, 0.19f, 0.92f}, cell_hover{0.2f, 0.24f, 0.32f, 0.95f}, cell_selected{0.32f, 0.42f, 0.62f, 0.98f};
     UiColor frame{1.0f, 0.78f, 0.3f, 0.95f};   // around a marked cell
@@ -90,7 +95,7 @@ public:
         const float cw = rect.w / static_cast<float>(cols), ch = rect.h / static_cast<float>(rows);
         const int c = std::min(cols - 1, static_cast<int>((px - rect.x) / cw));
         const int r = std::min(rows - 1, static_cast<int>((py - rect.y) / ch));
-        return r * cols + c;
+        return page*cols*rows + r*cols+c;
     }
     void on_pointer(float x, float y) override { hover_ = cell_at(x, y); }
     void on_hover(bool h) override { if (!h) hover_ = -1; }
@@ -102,8 +107,9 @@ public:
     void paint_self(UiDrawList& dl) const override {
         const float cw = rect.w / static_cast<float>(cols), ch = rect.h / static_cast<float>(rows);
         const float g = std::min(cw, ch) * 0.06f;
-        for (int i = 0; i < cols * rows; ++i) {
-            const UiRect r{rect.x + (i % cols) * cw + g * 0.5f, rect.y + (i / cols) * ch + g * 0.5f, cw - g, ch - g};
+        for (int local = 0; local < cols * rows; ++local) {
+            const int i=page*cols*rows+local;
+            const UiRect r{rect.x + (local % cols) * cw + g * 0.5f, rect.y + (local / cols) * ch + g * 0.5f, cw - g, ch - g};
             const UiColor c = i == selected ? cell_selected : i == hover_ ? cell_hover : cell;
             if (i < static_cast<int>(slots.size()) && slots[static_cast<size_t>(i)].marked) {
                 const float b = std::max(1.5f, g * 0.4f);
@@ -267,6 +273,8 @@ struct UiDocument {
     std::unordered_map<std::string, Widget*> ids;
     std::vector<std::pair<std::string, Button*>> buttons;   // id, widget
 
+    struct PageButton { std::string button,grid;int step; };
+    std::vector<PageButton> page_buttons;
     struct TextBinding { Label* label; Button* button; std::string templ; };   // one of label / button
     struct BarBinding  { ProgressBar* bar; std::string source; };
     struct EnableBinding { Button* button; std::string source; };   // enabled while the source is above 0
@@ -415,6 +423,8 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
             b->bold = flag_on(kv, "bold");
             b->shadow = flag_on(kv, "shadow");
             w = b;
+            for(const auto* direction:{"previous_page","next_page"})if(kv.count(direction) && kv.count("id"))
+                doc->page_buttons.push_back({kv["id"],kv[direction],std::string(direction)=="next_page"?1:-1});
             if (kv.count("enabled")) doc->enables.push_back({b, kv["enabled"]});
             if (kv.count("id")) doc->buttons.push_back({kv["id"], b});
             else err("a button needs an id (it is what On UI Button names)");
@@ -432,6 +442,9 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
             g->cols = std::max(1, static_cast<int>(num("cols", 6)));
             g->rows = std::max(1, static_cast<int>(num("rows", 4)));
             g->font_size = num("size", 18.0f);
+            g->pages=std::clamp(static_cast<int>(num("pages",1)),1,1000);
+            if(kv.count("hover"))parse_color(kv["hover"],g->cell_hover);
+            if(kv.count("selected"))parse_color(kv["selected"],g->cell_selected);
             if (kv.count("color")) parse_color(kv["color"], g->cell);
             if (kv.count("frame")) parse_color(kv["frame"], g->frame);
             parse_box_style(kv, g->box, false);
@@ -482,7 +495,7 @@ inline void refresh_ui_bindings(UiDocument& doc, const UiLookup& game_lookup, co
     for (auto& g : doc.grids) {
         g.grid->scale_hint = doc.canvas.scale();
         if (slot_lookup && !g.source.empty()) g.grid->slots = slot_lookup(g.source);
-        if (g.grid->selected >= g.grid->cols * g.grid->rows) g.grid->selected = -1;
+        if (g.grid->selected >= g.grid->cols * g.grid->rows * g.grid->pages) g.grid->selected = -1;
     }
     for (auto& t : doc.trees) {
         t.view->scale_hint = doc.canvas.scale();
@@ -528,7 +541,11 @@ inline void refresh_ui_bindings(UiDocument& doc, const UiLookup& game_lookup, co
             v.found = true;
             const int i = g.grid->selected;
             const UiSlot* s = (i >= 0 && i < static_cast<int>(g.grid->slots.size())) ? &g.grid->slots[static_cast<size_t>(i)] : nullptr;
-            if (what == "index") v.value = i;
+            if(what=="page")v.value=g.grid->page+1;
+            else if(what=="pages")v.value=g.grid->pages;
+            else if(what=="has_prev")v.value=g.grid->page>0;
+            else if(what=="has_next")v.value=g.grid->page+1<g.grid->pages;
+            else if (what == "index") v.value = i;
             else if (what == "count") v.value = s ? s->count : 0;
             else if (what == "name") v.text = s && !s->name.empty() ? s->name : std::string(" ");
             else if (what == "detail") v.text = s && !s->detail.empty() ? s->detail : std::string(" ");
