@@ -1,6 +1,8 @@
 #pragma once
 #include "gameplay_loadout.h"
 
+#include <cstdint>
+
 namespace schizo::ecs {
 inline bool matches_socket(const GearSocket& mod,const ItemDef& item) {
     if(item.kind==ItemKind::Armor)return mod.target=="armor";

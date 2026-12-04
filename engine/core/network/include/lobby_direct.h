@@ -126,6 +126,8 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+
+
 // ---- parts, for the tests ------------------------------------------------------
 using Key = std::array<uint8_t, 20>;
 Key sha1(const void* data, size_t size);

@@ -311,8 +311,8 @@ void PhysicsWorld::add_impulse(BodyId id, const glm::vec3& impulse) {
 }
 
 RayHit PhysicsWorld::raycast(const glm::vec3& origin, const glm::vec3& direction,
-                             float max_distance) const {
-    return raycast_filtered(origin, direction, max_distance, false);
+                             float max_distance, const std::vector<BodyId>& ignore) const {
+    return raycast_filtered(origin, direction, max_distance, false, ignore);
 }
 
 RayHit PhysicsWorld::raycast_static(const glm::vec3& origin, const glm::vec3& direction,
@@ -321,7 +321,7 @@ RayHit PhysicsWorld::raycast_static(const glm::vec3& origin, const glm::vec3& di
 }
 
 RayHit PhysicsWorld::raycast_filtered(const glm::vec3& origin, const glm::vec3& direction,
-                                      float max_distance, bool static_only) const {
+                                      float max_distance, bool static_only, const std::vector<BodyId>& ignore) const {
     RayHit out;
     const float len = glm::length(direction);
     if (len < 1e-6f || max_distance <= 0.0f) return out;
@@ -333,8 +333,15 @@ RayHit PhysicsWorld::raycast_filtered(const glm::vec3& origin, const glm::vec3& 
     RayCastResult result;
     const SpecifiedBroadPhaseLayerFilter bp_static(BP_STATIC);
     const SpecifiedObjectLayerFilter obj_static(LAYER_STATIC);
-    const bool any = static_only ? impl_->system.GetNarrowPhaseQuery().CastRay(ray, result, bp_static, obj_static)
-                                 : impl_->system.GetNarrowPhaseQuery().CastRay(ray, result);
+    const auto& query = impl_->system.GetNarrowPhaseQuery();
+    bool any;
+    if (ignore.empty()) {
+        any = static_only ? query.CastRay(ray, result, bp_static, obj_static) : query.CastRay(ray, result);
+    } else {
+        IgnoreMultipleBodiesFilter filter;
+        for (auto id : ignore) filter.IgnoreBody(BodyID(id));
+        any = query.CastRay(ray, result, {}, {}, filter);
+    }
     if (any) {
         out.hit      = true;
         out.distance = result.mFraction * max_distance;

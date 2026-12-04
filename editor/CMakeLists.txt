@@ -56,6 +56,7 @@ target_sources(editor
         src/project_paths.cpp
         src/game_export.cpp
         src/ecs_bridge.cpp
+        src/ability_objects.cpp
         src/component_inspector.cpp
         src/play_mode_changes.cpp
         src/edit_coalescer.cpp
@@ -171,6 +172,8 @@ install(DIRECTORY
             ${CMAKE_SOURCE_DIR}/assets/scripts
         DESTINATION "${GWS_ENGINE_DEST}/assets" COMPONENT engine OPTIONAL)
 # The licence and the third-party notices travel with every engine package.
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/examples/ability-objects"
+        DESTINATION "${GWS_ENGINE_DEST}/examples" COMPONENT engine)
 # LICENSE section 6 requires it, and so do the MIT/BSD components themselves;
 # before 0.8.6 no package carried either file.
 install(FILES ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/THIRD_PARTY_NOTICES.md

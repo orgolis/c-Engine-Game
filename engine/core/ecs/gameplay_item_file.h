@@ -524,6 +524,16 @@ inline std::string ability_def_text(const AbilityDef& a) {
     if (a.zone_time > 0.0f && a.zone_hits != AbilityDef::ZoneHits::Enemies)
         s += std::string("  zone_hits ") + (a.zone_hits == AbilityDef::ZoneHits::Allies ? "allies" : "all") + "\n";
     if (a.signal_only) s += "  signal_only\n";
+    if (!a.spawn_prefab.empty()) {
+        s += "  spawn_prefab " + a.spawn_prefab + "\n";
+        if (a.spawn_lifetime > 0) s += "  spawn_lifetime " + num(a.spawn_lifetime) + "\n";
+        if (a.spawn_limit > 0) s += "  spawn_limit " + std::to_string(a.spawn_limit) + "\n";
+        if (a.spawn_health > 0) s += "  spawn_health " + num(a.spawn_health) + "\n";
+        if (a.spawn_hurt_radius != def.spawn_hurt_radius || a.spawn_hurt_height != def.spawn_hurt_height)
+            s += "  spawn_hurtbox " + num(a.spawn_hurt_radius) + " " + num(a.spawn_hurt_height) + "\n";
+        if (a.spawn_forward != 0 || a.spawn_up != 0)
+            s += "  spawn_offset " + num(a.spawn_forward) + " " + num(a.spawn_up) + "\n";
+    }
     if (a.recasts > 0) s += "  recasts "+std::to_string(a.recasts)+" "+std::to_string(a.recast_window)+"\n";
     if (a.report_impact) s += "  report_impact\n";
     if (!a.recharge_stat.empty()) s += "  recharge_stat " + a.recharge_stat + "\n";

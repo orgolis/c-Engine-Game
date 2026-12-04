@@ -162,6 +162,7 @@
 #include "net_session.h"
 #include "online_game.h"
 #include "script_system.h"       // Stage 12: custom scripts (Python/C++/C#)
+#include "ability_objects.h"
 #include "script_api_editor.h"
 #include "script_component.h"
 #include "script_params.h"       // Stage 12: script public-field declarations
@@ -738,6 +739,7 @@ static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Sc
     else
         st.pending_play_changes = {};
 
+    if (st.ecs_bridge) schizo::editor::clear_ability_objects(scene, *st.ecs_bridge, *st.scene_playback_manager);
     st.scene_playback_manager->StopPlayback();
     schizo::editor::play_ui().reset();
     st.melee_play.reset();
@@ -11779,6 +11781,7 @@ int main(int argc, char** argv) {
 
             if(auto path=editor_state.online_game.take_travel();!path.empty()){
                 auto old=editor_state.editor_scene->GetScene();
+                schizo::editor::clear_ability_objects(old, ecs_bridge, *editor_state.scene_playback_manager);
                 editor_state.scene_playback_manager->StopPlayback();editor_state.play_loop.end(old);
                 editor_state.script_system.clear();schizo::editor::play_ui().reset();editor_state.play_effects.clear();
                 editor_state.scene_navmesh=schizo::ai::NavMesh{};editor_state.script_ctx.environment_darkness=editor_state.script_ctx.environment_whiteout=0;
@@ -11860,7 +11863,8 @@ int main(int argc, char** argv) {
                 { GWS_PROFILE_ZONE("npc_agents");
                 editor_state.npc_agents.update(editor_state.editor_scene->GetScene(),
                                                editor_state.scene_navmesh, delta_time,
-                                               editor_state.ecs_bridge, &npc_world, &editor_state.play_effects); }
+                                               editor_state.ecs_bridge, &npc_world, &editor_state.play_effects,
+                                               [&](schizo::ecs::Entity e) { return schizo::editor::ability_object_ray(e, ecs_bridge, *editor_state.scene_playback_manager); }); }
                 for (const auto& from : editor_state.npc_agents.attack_sources())
                     editor_state.hud_hits.push_back({from, 0.0f});
                 // Automated runs: what the creatures are doing, once a second.
@@ -14649,7 +14653,12 @@ int main(int argc, char** argv) {
                         const schizo::ecs::WorldRayFn shot_world = schizo::editor::physics_world_ray(pm.GetPhysicsWorld());
                         std::vector<schizo::ecs::AbilityImpact> impacts;
                         std::vector<schizo::ecs::AbilityFlight> flights;
-                        schizo::ecs::tick_ability_shots(gw, delta_time, &shot_world, &ecs_bridge.events(), &impacts, &flights);
+                        schizo::ecs::tick_ability_shots(gw, delta_time, &shot_world, &ecs_bridge.events(), &impacts, &flights,
+                            [&](schizo::ecs::Entity e) { return schizo::editor::ability_object_ray(e, ecs_bridge, pm); });
+                        const auto ability_scene = editor_state.editor_scene->GetScene();
+                        if (!editor_state.online_game.client() && schizo::editor::tick_ability_objects(ability_scene, ecs_bridge, pm, delta_time)
+                            && editor_state.scene_navmesh.empty())
+                            editor_state.nav_stats = schizo::editor::bake_navmesh_from_scene(ability_scene, editor_state.scene_navmesh);
                         for (const auto& fl : flights)
                             if (const auto* d = schizo::ecs::find_ability_def(fl.id))
                                 editor_state.play_effects.ability_flight(*d, fl.from, fl.to, delta_time);

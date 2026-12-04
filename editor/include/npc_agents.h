@@ -103,7 +103,8 @@ public:
                 float dt,
                 EcsSceneBridge* bridge = nullptr,
                 const schizo::ecs::WorldRayFn* world = nullptr,
-                PlayEffects* fx = nullptr) {
+                PlayEffects* fx = nullptr,
+                const std::function<schizo::ecs::WorldRayFn(schizo::ecs::Entity)>& object_ray = {}) {
         chasing_  = 0;
         active_   = 0;
         attacked_ = 0;
@@ -112,7 +113,8 @@ public:
         melee_in_.clear();
         const std::vector<glm::vec3> noises = std::move(noises_);
         noises_.clear();
-        if (!scene || nav.empty() || dt <= 0.0f) return;
+        if (!scene || dt <= 0.0f) return;
+        const auto* scene_ray = world;
         // Melee fighters take turns: who is swinging at whom (its attack, or its charge) now.
         std::unordered_map<schizo::ecs::Entity, int> swinging_at;
         if (bridge)
@@ -131,11 +133,13 @@ public:
         // Everyone's position first: separation, and calling the others in.
         struct Seen { uint32_t id; glm::vec3 pos; float alert_radius; };
         std::vector<Seen> others;
+        bool need_hostiles = false;
         for (const auto& ent : scene->GetEntities()) {
             if (!ent || !ent->IsActive()) continue;
             const auto* ag = std::as_const(*ent).GetNpcAgentComponent();
             if (!ag || !ag->enabled || !ent->GetTransform()) continue;
             if (bridge && dead(*bridge, ent->GetTransform())) continue;
+            if (ag->target_name == "$hostile") need_hostiles = true;
             others.push_back({ent->GetId(), ent->GetTransform()->GetWorldPosition(), ag->alert_radius});
         }
         std::vector<std::pair<glm::vec3, glm::vec3>> calls;   // (who noticed, where the target is)
@@ -146,8 +150,17 @@ public:
         // name search over every object, for every agent, every frame).
         std::unordered_map<std::string, std::shared_ptr<schizo::scene::Entity>> targets;
         std::vector<std::shared_ptr<schizo::scene::Entity>> player_targets;
+        std::vector<std::pair<std::string, std::shared_ptr<schizo::scene::Entity>>> combat_targets;
         if(bridge)for(const auto& object:scene->GetEntities())if(object&&object->IsActive()){
             auto id=bridge->ecs_entity_id(object->GetTransform());auto e=static_cast<schizo::ecs::Entity>(id);
+            if (need_hostiles && bridge->world().valid(e) && bridge->world().has<schizo::ecs::CombatActor>(e)) {
+                const auto* tags = bridge->world().try_get<schizo::ecs::GameplayTags>(e);
+                const auto* hp = bridge->world().try_get<schizo::ecs::AttributeSet>(e);
+                if (tags && !tags->has("status.hidden") && !tags->has("state.dead") && (!hp || hp->get("Health",1)>0)) {
+                    auto team = schizo::ecs::ability_detail::team_of(bridge->world(), e);
+                    if (!team.empty()) combat_targets.emplace_back(std::move(team), object);
+                }
+            }
             if(id!=kNoEcsEntity&&bridge->world().valid(e))if(auto* tags=bridge->world().try_get<schizo::ecs::GameplayTags>(e);tags&&tags->has("team.player")&&!tags->has("status.hidden")&&!dead(*bridge,object->GetTransform()))player_targets.push_back(object);
         }
         for (const auto& ent : scene->GetEntities()) {
@@ -159,6 +172,9 @@ public:
             if (bridge && dead(*bridge, tf)) continue;   // the dead do nothing
 
             const uint32_t id = ent->GetId();
+            if (nav.empty() && ag->move_speed > 0) continue;
+            auto filtered = object_ray && bridge ? object_ray(static_cast<schizo::ecs::Entity>(bridge->ecs_entity_id(tf))) : schizo::ecs::WorldRayFn{};
+            world = filtered ? &filtered : scene_ray;
             seen[id] = true;
             glm::vec3 pos = tf->GetWorldPosition();
             Agent& st = state(id, pos, ag->patrol_radius);
@@ -174,6 +190,20 @@ public:
             glm::vec3 target_pos(0.0f);
             bool has_target = false;
             schizo::scene::Entity* target_ent = nullptr;
+            if (ag->target_name == "$hostile" && bridge) {
+                const auto self = static_cast<schizo::ecs::Entity>(bridge->ecs_entity_id(tf));
+                const auto team = schizo::ecs::ability_detail::team_of(bridge->world(), self);
+                float nearest = ag->sight_range * ag->sight_range;
+                const auto* summon = bridge->world().try_get<schizo::ecs::AbilityObjectPart>(self);
+                for (const auto& [other_team, candidate] : combat_targets) {
+                    if (team == other_team || candidate == ent ||
+                        (summon && summon->owner == static_cast<schizo::ecs::Entity>(bridge->ecs_entity_id(candidate->GetTransform())))) continue;
+                    const auto p = candidate->GetTransform()->GetWorldPosition();
+                    const float distance = glm::dot(p-pos, p-pos);
+                    if (distance > nearest) continue;
+                    nearest = distance; target_pos = p; target_ent = candidate.get(); has_target = true;
+                }
+            } else {
             auto tit = targets.find(ag->target_name);
             if (tit == targets.end()) tit = targets.emplace(ag->target_name, scene->GetEntityByName(ag->target_name)).first;
             if (auto tgt = tit->second) {
@@ -184,6 +214,7 @@ public:
                         target_ent = tgt.get();
                     }
                 }
+            }
             }
             const glm::vec3 fwd = glm::normalize(glm::vec3(tf->GetWorldMatrix() * glm::vec4(0, 0, 1, 0)));
             if(ag->target_name=="Player")for(const auto& candidate:player_targets){auto p=candidate->GetTransform()->GetWorldPosition();if(!has_target||glm::distance(p,pos)<glm::distance(target_pos,pos)){target_pos=p;target_ent=candidate.get();has_target=true;}}
@@ -498,7 +529,7 @@ public:
 
             // --- move along the navmesh, round what is in the way ------------
             st.path_retry = std::max(0.0f, st.path_retry - dt);
-            if (path_budget && st.path_retry <= 0 && (!st.follower.active() || glm::length(goal - st.last_goal) > 1.0f)) {
+            if (ag->move_speed > 0 && path_budget && st.path_retry <= 0 && (!st.follower.active() || glm::length(goal - st.last_goal) > 1.0f)) {
                 --path_budget;
                 st.path_retry = dist < 60 ? .25f : 1.f;
                 std::vector<glm::vec3> path;
@@ -521,7 +552,7 @@ public:
                 const float l = glm::length(d);
                 if (l > 1e-3f && l < 1.4f) vel += d / l * (1.4f - l) * 2.5f;
             }
-            if (down || stunned || melee_busy) vel = glm::vec3(0.0f);   // (lying where the blast left it; held; a move)
+            if (ag->move_speed <= 0 || down || stunned || melee_busy) vel = glm::vec3(0.0f);
             const float vlen = glm::length(vel);
             if (has_world && vlen > 0.05f) vel = avoid(*world, st, pos, vel, vlen);
             glm::vec3 next = pos + vel * dt;
@@ -541,7 +572,7 @@ public:
                     }
                 }
             }
-            if (has_world) {
+            if (has_world && ag->move_speed > 0) {
                 float g = 0.0f;
                 if (ground_below(*world, next, g)) {
                     const float want = g + st.ground_offset;

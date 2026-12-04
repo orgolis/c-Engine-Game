@@ -116,7 +116,8 @@ public:
     // Cast a ray from `origin` along `direction` (need not be unit-length) up to
     // `max_distance`, returning the closest hit. Used by audio occlusion to test
     // line-of-sight between the listener and a source.
-    RayHit    raycast(const glm::vec3& origin, const glm::vec3& direction, float max_distance) const;
+    RayHit    raycast(const glm::vec3& origin, const glm::vec3& direction, float max_distance,
+                      const std::vector<BodyId>& ignore = {}) const;
     // The same against static bodies only (terrain, buildings): the ground under
     // a character's feet, never a character, a crate or the character itself.
     // Safe from several threads at once while the world is not being stepped.
@@ -182,7 +183,8 @@ public:
     size_t body_count() const;
 
 private:
-    RayHit raycast_filtered(const glm::vec3& origin, const glm::vec3& direction, float max_distance, bool static_only) const;
+    RayHit raycast_filtered(const glm::vec3& origin, const glm::vec3& direction, float max_distance, bool static_only,
+                            const std::vector<BodyId>& ignore = {}) const;
 
     struct Impl;
     std::unique_ptr<Impl> impl_;

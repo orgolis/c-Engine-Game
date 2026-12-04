@@ -1582,7 +1582,8 @@ std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::stri
 
 std::shared_ptr<schizo::scene::Entity> SceneSerializer::LoadPrefab(
     const std::string& filepath,
-    const std::shared_ptr<schizo::scene::Scene>& scene) {
+    const std::shared_ptr<schizo::scene::Scene>& scene,
+    std::vector<std::shared_ptr<schizo::scene::Entity>>* instance) {
     if (!scene) {
         spdlog::error("Cannot instantiate a prefab into a null scene");
         return nullptr;
@@ -1657,6 +1658,13 @@ std::shared_ptr<schizo::scene::Entity> SceneSerializer::LoadPrefab(
             entities[i]->SetParent(it->second);
         }
 
+        if (instance) {
+            // Runtime ownership and placement require one rooted subtree in file order.
+            if (root != entities.front() ||
+                std::any_of(entities.begin() + 1, entities.end(), [](const auto& e) { return !e->GetParent(); }))
+                return nullptr;
+            *instance = entities;
+        }
         for (auto& e : entities) scene->AddEntity(e);
         spdlog::info("Prefab '{}' instantiated ({} entities)", filepath, entities.size());
         return root ? root : entities.front();

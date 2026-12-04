@@ -1,4 +1,5 @@
 #include "online_game.h"
+#include "ability_objects.h"
 #include "script_system.h"
 #include <cstdint>
 #include <cctype>
@@ -498,7 +499,9 @@ void OnlineGame::Impl::snapshot_send(){
  auto& w=bridge->world();full_snapshot=full_snapshot||(snapshot%30==0);Writer out(Message::State,epoch);out.pod(++snapshot);out.pod(int32_t(host_score));out.pod(int32_t(guest_score));out.pod(int32_t(round));out.pod(countdown);out.str(result);out.pod(ctx->environment_darkness);out.pod(ctx->environment_whiteout);
  for(const auto& flag:flags)out.pod(int32_t(bridge->world_flag(flag)));
  std::vector<std::shared_ptr<scene::Entity>> records;
+ const auto object_parts=ability_object_part_ids(*bridge);
  for(const auto& object:scene->GetEntities())if(object){auto e=entity(object->GetId());const auto* skin=std::as_const(*object).GetSkinnedMeshComponent();bool player=false,player_child=false;for(auto& [a,id]:fighters){if(id==object->GetId())player=true;if(auto root=scene->GetEntityById(id))for(auto* parent=object->GetTransform()->GetParent();parent;parent=parent->GetParent())if(parent==root->GetTransform())player_child=true;}
+  if(object_parts.count(object->GetId()))continue;
   if(player||(w.valid(e)&&(w.has<ecs::CombatActor>(e)||w.has<ecs::Interactable>(e)))||tracked_objects.count(object->GetId())||object->GetName()=="script_visual"||(skin&&!skin->gltf_path.empty()&&!player_child&&object->GetName().rfind("[net]",0)!=0)){records.push_back(object);tracked_objects.insert(object->GetId());}
  }
  out.pod(uint32_t(records.size()));
@@ -522,6 +525,7 @@ void OnlineGame::Impl::snapshot_send(){
  out.pod(uint32_t(params.size()));for(const auto& [key,v]:params){out.pod(v.id);out.pod(param_serial[key]);out.str(v.a);out.pod(v.s);}
  out.pod(uint32_t(actor_anims.size()));for(const auto& [id,a]:actor_anims){out.pod(id);vec(out,a.look-net->origin_offset());out.pod(a.look_weight);out.pod(a.flags);}
  actor_anims.clear();
+ write_ability_objects(out,*bridge,net->origin_offset());
  if(out.bytes.size()>262144){spdlog::error("[online] snapshot exceeds packet budget: {}",out.bytes.size());return;}
  for(auto& [peer,yes]:peer_ready)if(yes)net->send_game(peer,out.bytes);full_snapshot=false;
 }
@@ -568,6 +572,7 @@ void OnlineGame::Impl::snapshot_read(Reader& in){
   // GWS_TEST_LOG_ANIM=1: now and then, what came for the NPCs' animation.
   if(static const bool log_anim=std::getenv("GWS_TEST_LOG_ANIM")!=nullptr;log_anim&&(++anim_logs)%120==1){int looking=0,aiming=0;for(auto& [id,a]:remote_anims){looking+=a.look_weight>0;aiming+=(a.flags&1u)!=0;}spdlog::info("[test] online: animation of {} actors from the host ({} looking at something, {} aiming), {} montages, {} parameters",remote_anims.size(),looking,aiming,nm,np);}
  }
+ if(!in.done())read_ability_objects(in,scene,*bridge,*play,net->origin_offset(),replica);
  if(first_state)spdlog::info("[online] client synchronized scene: {} actors, epoch {}",count,epoch);
  first_state=false;status="Connected.";
 }

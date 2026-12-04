@@ -67,7 +67,8 @@ public:
      */
     static std::shared_ptr<schizo::scene::Entity> LoadPrefab(
         const std::string& filepath,
-        const std::shared_ptr<schizo::scene::Scene>& scene);
+        const std::shared_ptr<schizo::scene::Scene>& scene,
+        std::vector<std::shared_ptr<schizo::scene::Entity>>* instance = nullptr);
     
 private:
     SceneSerializer() = default;

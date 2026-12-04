@@ -6,12 +6,12 @@
 #include "collider_component.h"
 #include "camera_component.h"
 #include "mesh_component.h"
-#include "assets/mesh_asset.h"       // MeshAsset primitives — collider triangles without a disk read
+#include "assets/mesh_asset.h"       // MeshAsset primitives â€” collider triangles without a disk read
 #include "asset_path_util.h"       // resolve_asset_path / utf8_path (shared w/ render loader)
 #include "terrain_component.h"
 #include "foliage.h"                 // solid trees and rocks in Play
 #include "water_component.h"
-#include "physics/jolt_physics.h"   // Stage 4 — Jolt-backed PhysicsWorld
+#include "physics/jolt_physics.h"   // Stage 4 â€” Jolt-backed PhysicsWorld
 #include "tinygltf.hpp"
 #include <algorithm>
 #include <cctype>
@@ -37,7 +37,7 @@ namespace {
 // Triangle loader for Mesh colliders.
 // Output: flat 3N-vertex list, every three consecutive vertices form one
 // triangle. Coordinates are in the mesh asset's own local space (no node
-// hierarchy transforms applied — assumes the asset's mesh is already at
+// hierarchy transforms applied â€” assumes the asset's mesh is already at
 // origin, which is the common case for prop / level chunks).
 // ----------------------------------------------------------------------------
 
@@ -56,7 +56,7 @@ bool LoadMeshTriangles_OBJ(const std::string& path, std::vector<glm::vec3>& out)
             ls >> p.x >> p.y >> p.z;
             positions.push_back(p);
         } else if (line[0] == 'f' && line[1] == ' ') {
-            // Face line — collect all "vertex/uv/normal" specs, take just
+            // Face line â€” collect all "vertex/uv/normal" specs, take just
             // the position index, fan-triangulate.
             std::istringstream ls(line.substr(2));
             std::vector<int> verts;
@@ -173,7 +173,7 @@ bool LoadMeshTriangles_GLTF(const std::string& path, std::vector<glm::vec3>& out
 bool LoadMeshTriangles(const std::string& path, std::vector<glm::vec3>& out) {
     out.clear();
     if (path.empty()) return false;
-    // Resolve CWD-independently (the editor runs from build-editor/bin) — MUST
+    // Resolve CWD-independently (the editor runs from build-editor/bin) â€” MUST
     // match the render mesh loader (scene_render_bridge.h) or a model renders
     // while its collider silently fails to load.
     const std::string disk = resolve_asset_path(path);
@@ -291,7 +291,7 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
     }
 
     // Phase 2: build a fresh PhysicsWorld from any ColliderComponents in the
-    // scene. The player entity is deliberately excluded — Phase 3 will give
+    // scene. The player entity is deliberately excluded â€” Phase 3 will give
     // it a Kinematic body of its own.
     BuildPhysicsWorld();
 
@@ -398,7 +398,7 @@ bool ScenePlaybackManager::AttachCharacterController() {
 
     try {
         // CharacterController is constructed with an entt::entity but never
-        // dereferences a registry — its subsystems (GroundDetector, etc.) just
+        // dereferences a registry â€” its subsystems (GroundDetector, etc.) just
         // hold the id. entt::null is fine because we feed position/ground state
         // via SetPosition/SetGrounded from the scene's Entity instead.
         player_controller_ = std::make_shared<engine::character::CharacterController>(
@@ -461,7 +461,7 @@ void ScenePlaybackManager::UpdateMouseLook() {
     if (!player_transform) return;
 
     // While the cursor is captured the host (main.cpp) feeds raw GLFW deltas
-    // through OnMouseDelta() — ImGui's NoMouse flag zeros io.MousePos so we
+    // through OnMouseDelta() â€” ImGui's NoMouse flag zeros io.MousePos so we
     // cannot read it here. Yaw is applied to the player body; pitch is applied
     // to the one player camera for up/down look.
     // Orbit: the mouse turns the camera round the player, not the player (it is
@@ -517,7 +517,7 @@ void ScenePlaybackManager::UpdateMouseLook() {
             if (camera_transform) {
                 // GLFW cursor Y grows downward, and a positive rotation around
                 // local X tilts the camera up. Negate so pushing the mouse
-                // forward (cursor Y decreasing) looks up — standard FPS feel.
+                // forward (cursor Y decreasing) looks up â€” standard FPS feel.
                 float pitch_angle = -mouse_delta_y_ * MOUSE_SENSITIVITY * (look_invert_ ? -1.0f : 1.0f);
                 glm::quat current_rot = camera_transform->GetLocalRotation();
                 glm::vec3 euler = glm::eulerAngles(current_rot);
@@ -557,7 +557,7 @@ void ScenePlaybackManager::DriveCharacterController(float delta_time) {
     //    releases it, the simulation keeps ticking but WASD/Shift/Space cannot
     //    control the character until the user clicks back into the scene.
     //    Calling ProcessInput directly bypasses the input buffer, which is fine
-    //    for editor playback — the buffer is for network sync.
+    //    for editor playback â€” the buffer is for network sync.
     engine::character::InputAction input;
     if (HasInputFocus()) {
         if (ImGui::IsKeyDown(ImGuiKey_W)) input.forward += 1.0f;
@@ -576,7 +576,7 @@ void ScenePlaybackManager::DriveCharacterController(float delta_time) {
     player_controller_->Update(delta_time);
 
     // 4. The controller produces a velocity in its own (input-aligned) axis
-    //    frame: input.lateral → +x, input.forward → +z. Project onto the
+    //    frame: input.lateral â†’ +x, input.forward â†’ +z. Project onto the
     //    player's basis (yaw-rotated) so movement follows facing direction.
     glm::vec3 cv = player_controller_->GetVelocity();
     glm::vec3 right    = player_transform->GetRight();
@@ -586,7 +586,7 @@ void ScenePlaybackManager::DriveCharacterController(float delta_time) {
 
     // 5. Swimming: when the player's torso is under a PHYSICAL water surface,
     //    replace the controller's gravity-driven vertical velocity with a swim
-    //    model — damped movement, gentle sink, Space to swim up. Above the
+    //    model â€” damped movement, gentle sink, Space to swim up. Above the
     //    surface the normal gravity/jump behavior resumes (so you bob).
     {
         const float wl = WaterLevelAt(player_pos);
@@ -865,12 +865,45 @@ static void BuildTerrainTriangles(const schizo::scene::TerrainComponent& tc,
     };
     for (int z = 0; z < res; ++z)
         for (int x = 0; x < res; ++x) {
-            if (tc.HasHole(x, z)) continue;   // carved cell — caves pass through
+            if (tc.HasHole(x, z)) continue;   // carved cell â€” caves pass through
             const glm::vec3 p0 = vert(x, z),     p1 = vert(x + 1, z);
             const glm::vec3 p2 = vert(x, z + 1), p3 = vert(x + 1, z + 1);
             out.push_back(p0); out.push_back(p2); out.push_back(p1);
             out.push_back(p1); out.push_back(p2); out.push_back(p3);
         }
+}
+
+static bool fill_collider_shape(const schizo::scene::ColliderComponent& c, const glm::vec3& world_scale,
+                                schizo::physics::BodyDesc& d) {
+    using schizo::physics::ShapeType;
+    switch (c.GetShape()) {
+        case schizo::scene::ColliderShape::Box:
+            d.shape = ShapeType::Box;
+            d.half_extents = c.GetHalfExtents() * world_scale;
+            return true;
+        case schizo::scene::ColliderShape::Sphere:
+            d.shape = ShapeType::Sphere;
+            d.radius = c.GetRadius() * std::max({world_scale.x, world_scale.y, world_scale.z});
+            return true;
+        case schizo::scene::ColliderShape::Capsule:
+            d.shape  = ShapeType::Capsule;
+            d.radius = c.GetRadius() * std::max(world_scale.x, world_scale.z);
+            d.height = c.GetHeight() * world_scale.y;   // full cylinder span
+            return true;
+        case schizo::scene::ColliderShape::Cylinder:
+            d.shape  = ShapeType::Cylinder;
+            d.radius = c.GetRadius() * std::max(world_scale.x, world_scale.z);
+            d.height = c.GetHeight() * world_scale.y;
+            return true;
+        case schizo::scene::ColliderShape::Plane:
+            // Jolt has no infinite plane body â€” approximate with a large,
+            // thin box (the authored normal is assumed +Y for ground).
+            d.shape = ShapeType::Box;
+            d.half_extents = glm::vec3(500.0f, 0.05f, 500.0f);
+            return true;
+        default:
+            return false;   // Mesh handled on the dedicated path below
+    }
 }
 
 void ScenePlaybackManager::BuildPhysicsWorld() {
@@ -879,7 +912,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
 
     // Triangle sources for this build. Counted rather than merely used, because
     // "it got faster" and "it stopped reading the disk" are different claims and
-    // only the second one is the fix — a silent fallback to the disk path would
+    // only the second one is the fix â€” a silent fallback to the disk path would
     // restore the 609 ms stall with nothing in the log to say so.
     std::unordered_map<std::string, std::vector<glm::vec3>> tri_memo;
     size_t stats_from_asset = 0, stats_from_disk = 0, stats_from_memo = 0;
@@ -892,40 +925,6 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
         physics_world_.reset();
         return;
     }
-
-    // Fill a Jolt BodyDesc from a ColliderComponent, baking the entity's world
-    // scale into the authored dimensions.
-    auto fill_desc = [](const schizo::scene::ColliderComponent& c,
-                        const glm::vec3& world_scale, BodyDesc& d) -> bool {
-        switch (c.GetShape()) {
-            case schizo::scene::ColliderShape::Box:
-                d.shape = ShapeType::Box;
-                d.half_extents = c.GetHalfExtents() * world_scale;
-                return true;
-            case schizo::scene::ColliderShape::Sphere:
-                d.shape = ShapeType::Sphere;
-                d.radius = c.GetRadius() * std::max({world_scale.x, world_scale.y, world_scale.z});
-                return true;
-            case schizo::scene::ColliderShape::Capsule:
-                d.shape  = ShapeType::Capsule;
-                d.radius = c.GetRadius() * std::max(world_scale.x, world_scale.z);
-                d.height = c.GetHeight() * world_scale.y;   // full cylinder span
-                return true;
-            case schizo::scene::ColliderShape::Cylinder:
-                d.shape  = ShapeType::Cylinder;
-                d.radius = c.GetRadius() * std::max(world_scale.x, world_scale.z);
-                d.height = c.GetHeight() * world_scale.y;
-                return true;
-            case schizo::scene::ColliderShape::Plane:
-                // Jolt has no infinite plane body — approximate with a large,
-                // thin box (the authored normal is assumed +Y for ground).
-                d.shape = ShapeType::Box;
-                d.half_extents = glm::vec3(500.0f, 0.05f, 500.0f);
-                return true;
-            default:
-                return false;   // Mesh handled on the dedicated path below
-        }
-    };
 
     size_t built = 0;
     auto logger = spdlog::get("editor");
@@ -965,7 +964,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                                              ent->GetName(), v.level);
                 }
             }
-            // Water entities have no collider — nothing else to build.
+            // Water entities have no collider â€” nothing else to build.
         }
 
         // Terrain: a static triangle-mesh collider built from the heightmap so
@@ -1037,7 +1036,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
         const bool is_player = (player_entity_ && ent == player_entity_);
 
         // The player is a kinematic capsule character (collide-and-slide),
-        // driven by the CharacterController — not a rigid body.
+        // driven by the CharacterController â€” not a rigid body.
         if (is_player) {
             CharacterDesc cd;
             cd.radius   = col->GetRadius() * std::max(world_scale.x, world_scale.z);
@@ -1061,7 +1060,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
             auto* mc = ent->GetMeshComponent();
             std::vector<glm::vec3> tris;
             if (!mc || mc->mesh_path.empty()) {
-                if (logger) logger->warn("MeshCollider on '{}' unavailable — skipped", ent->GetName());
+                if (logger) logger->warn("MeshCollider on '{}' unavailable â€” skipped", ent->GetName());
                 continue;
             }
             // Memoised for this build: three colliders sharing one mesh used to
@@ -1077,14 +1076,14 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                 } else if (collider_triangles_from_disk(mc->mesh_path, tris) && !tris.empty()) {
                     ++stats_from_disk;
                 } else {
-                    if (logger) logger->warn("MeshCollider on '{}' unavailable — skipped", ent->GetName());
+                    if (logger) logger->warn("MeshCollider on '{}' unavailable â€” skipped", ent->GetName());
                     continue;
                 }
                 tri_memo.emplace(mc->mesh_path, tris);
             }
             for (auto& v : tris) v *= world_scale;           // bake scale into the verts
             if (col->IsDynamic()) {
-                // Jolt triangle meshes can't be dynamic — use the convex hull of
+                // Jolt triangle meshes can't be dynamic â€” use the convex hull of
                 // the mesh verts (the standard approximation for dynamic meshes).
                 BodyDesc d;
                 d.position = wpos; d.rotation = wrot;
@@ -1099,7 +1098,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
             }
         } else {
             BodyDesc d;
-            if (!fill_desc(*col, world_scale, d)) continue;
+            if (!fill_collider_shape(*col, world_scale, d)) continue;
             d.position    = wpos;
             d.rotation    = wrot;
             // Net clients: see the kinematic note on the dynamic-mesh path above.
@@ -1237,25 +1236,25 @@ bool ScenePlaybackManager::AddRuntimeBody(const std::shared_ptr<schizo::scene::E
 
     const glm::vec3 ws = t->GetWorldScale();
     BodyDesc d;
-    switch (col->GetShape()) {
-        case schizo::scene::ColliderShape::Box:
-            d.shape        = ShapeType::Box;
-            d.half_extents = col->GetHalfExtents() * ws;
-            break;
-        case schizo::scene::ColliderShape::Sphere:
-            d.shape  = ShapeType::Sphere;
-            d.radius = col->GetRadius() * std::max({ws.x, ws.y, ws.z});
-            break;
-        default:
-            return false;   // script-spawnable primitives only
-    }
     d.position = t->GetWorldPosition() + col->GetOffset();
     d.rotation = t->GetWorldRotation();
     d.motion   = col->IsDynamic()
                    ? (net_client_mode_ ? MotionType::Kinematic : MotionType::Dynamic)
                    : MotionType::Static;
     d.mass     = col->IsDynamic() ? col->GetMass() : 0.0f;
-    const BodyId id = physics_world_->add_body(d);
+    BodyId id = kInvalidBody;
+    if (col->GetShape() == schizo::scene::ColliderShape::Mesh) {
+        const auto* mesh = std::as_const(*ent).GetMeshComponent();
+        std::vector<glm::vec3> triangles;
+        if (!mesh || mesh->mesh_path.empty() ||
+            (!collider_triangles_from_asset(*mesh, triangles) && !collider_triangles_from_disk(mesh->mesh_path, triangles)) ||
+            triangles.empty()) return false;
+        for (auto& vertex : triangles) vertex *= ws;
+        id = col->IsDynamic() ? physics_world_->add_convex_body(triangles, d)
+                              : physics_world_->add_mesh_body(triangles, d.position, d.rotation);
+    } else if (fill_collider_shape(*col, ws, d)) {
+        id = physics_world_->add_body(d);
+    }
     if (id == kInvalidBody) return false;
     entity_bodies_.emplace(ent->GetId(), id);
     if (col->IsDynamic()) dynamic_entities_.push_back(ent->GetId());
@@ -1316,14 +1315,15 @@ void ScenePlaybackManager::StepPhysics(float delta_time) {
             if (!ent) continue;
             auto t = ent->GetTransform();
             if (!t) continue;
-            physics_world_->set_transform(it->second,
-                                          t->GetWorldPosition(), t->GetWorldRotation());
+            const auto col = ent->GetComponent<schizo::scene::ColliderComponent>();
+            physics_world_->set_transform(it->second, t->GetWorldPosition() + (col ? col->GetOffset() : glm::vec3(0)),
+                                          t->GetWorldRotation());
         }
     }
 
     // Buoyancy: dynamic bodies inside a PHYSICAL water volume get an upward
     // acceleration proportional to submersion plus velocity drag, so props
-    // splash in, bob up, and settle floating. (Skipped on net clients — their
+    // splash in, bob up, and settle floating. (Skipped on net clients â€” their
     // props are kinematic mirrors of the host's simulation.)
     if (!net_client_mode_ && !water_volumes_.empty()) {
         for (uint32_t eid : dynamic_entities_) {
@@ -1344,7 +1344,7 @@ void ScenePlaybackManager::StepPhysics(float delta_time) {
     physics_world_->step(delta_time);
 
     // Write simulated dynamic bodies back to their entity transforms.
-    // (Skipped on net clients — the replication layer owns those transforms.)
+    // (Skipped on net clients â€” the replication layer owns those transforms.)
     if (!net_client_mode_)
     for (uint32_t eid : dynamic_entities_) {
         auto it = entity_bodies_.find(eid);
@@ -1354,7 +1354,8 @@ void ScenePlaybackManager::StepPhysics(float delta_time) {
         auto t = ent->GetTransform();
         if (!t) continue;
         const schizo::physics::BodyState s = physics_world_->get_state(it->second);
-        t->SetWorldPosition(s.position);
+        const auto col = ent->GetComponent<schizo::scene::ColliderComponent>();
+        t->SetWorldPosition(s.position - (col ? col->GetOffset() : glm::vec3(0)));
         t->SetWorldRotation(s.rotation);
     }
 

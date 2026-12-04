@@ -1,0 +1,107 @@
+ability example_barrier
+  name Deploy Barrier
+  vfx example_barrier
+  target area_at_aim
+  range 8
+  cooldown 6
+  spawn_prefab assets/prefabs/barrier.prefab
+  spawn_lifetime 15
+  spawn_limit 1
+end
+
+ability example_turret
+  name Deploy Sentry
+  vfx example_turret
+  target area_at_aim
+  range 8
+  cooldown 8
+  spawn_prefab assets/prefabs/sentry.prefab
+  spawn_health 60
+  spawn_hurtbox 0.53 0.42
+  spawn_lifetime 24
+  spawn_limit 1
+end
+
+ability example_minion
+  name Call Wisp
+  vfx example_minion
+  target area_at_aim
+  range 6
+  cooldown 5
+  spawn_prefab assets/prefabs/wisp.prefab
+  spawn_health 30
+  spawn_hurtbox 0.40 0.40
+  spawn_lifetime 30
+  spawn_limit 2
+end
+
+ability example_sentry_pulse
+  name Sentry Pulse
+  vfx example_sentry_pulse
+  target aimed
+  damage 8 energy
+  range 18
+  cast 0.25
+  cooldown 1.5
+end
+
+ability example_wisp_touch
+  name Wisp Touch
+  vfx example_wisp_touch
+  target cone
+  radius 2
+  angle 100
+  damage 5 energy
+  cast 0.2
+  cooldown 1
+end
+
+# The deployment accent starts at the caster, then the assembly plays at the placed object.
+effect example_barrier_cast
+  layer seal count 1 life .16 size .08 .36 shape ring color 2 3.2 3.6 .8 to .24 1.15 1.7 0
+end
+effect example_barrier_hit
+  layer foot count 1 life .36 size .23 1.45 shape ring flat ease out color .55 2.4 3 .86 to .12 .65 1 0
+  layer uprights count 8 ring .8 dir up spread 2 speed 2.1 3.1 life .46 .60 size .10 .035 streak .14 shape shell color 2.15 3.4 3.6 .88 to .23 .96 1.5 0
+  layer seal count 1 delay .22 dir up speed 1.7 life .4 size .48 .86 shape shell color .55 1.9 2.6 .5 to .16 .7 1.3 0
+end
+effect example_turret_cast
+  layer contact count 4 dir along speed 2.4 4 spread 10 life .17 size .07 .02 streak .06 color 3.2 2.15 .85 .88 to .86 .48 .19 0
+end
+effect example_turret_hit
+  layer feet count 4 ring .48 dir in speed .95 1.2 life .31 size .14 .03 streak .10 shape shell color 3.1 2.35 1.2 1 to .9 .45 .18 0
+  layer dust count 4 ring .20 dir out speed .68 1.12 life .28 .46 size .12 .38 shape smoke blend color .49 .47 .42 .38 to .28 .25 .20 0
+  layer power_on count 1 delay .20 dir up speed 1.2 life .36 size .12 .42 shape ring color .75 3 3.15 .85 to .16 .86 1.25 0
+end
+effect example_minion_cast
+  layer draw count 5 sphere .34 dir in speed 1.6 life .20 size .09 .02 shape orb color 1.7 3.2 1.45 .9 to .26 1.2 .66 0
+end
+effect example_minion_hit
+  layer gathering count 9 sphere .62 dir in speed 1.25 1.65 life .35 .46 size .10 .022 streak .075 color .81 2.5 1.37 .86 to .22 .92 .49 0
+  layer breath count 1 delay .27 dir up speed .78 life .47 size .11 .58 shape shell color 1.9 3.4 1.9 .88 to .29 .98 .54 0
+  layer motes count 4 delay .25 dir up spread 34 speed .85 1.3 life .4 .68 size .085 .021 shape orb color 1.6 2.9 1.26 .78 to .26 .8 .42 0
+end
+effect example_sentry_pulse_windup
+  layer charge rate 18 sphere .21 dir in speed .86 1.25 life .16 .24 size .06 .019 color .83 2.75 3.3 .8 to .24 .9 1.24 0
+end
+effect example_sentry_pulse_cast
+  layer lens count 1 life .115 size .22 .07 shape orb color 2.25 3.48 3.5 .9 to .32 1.26 1.54 0
+end
+effect example_sentry_pulse_beam
+  layer packet count 1 reach dir along speed 105 life .15 size .10 .03 streak .065 color 2 3.4 3.7 1 to .26 .98 1.4 0
+  layer filament path .65 jitter .016 life .11 size .09 .025 shape glow color .4 1.65 2.1 .63 to .15 .59 .85 0
+end
+effect example_sentry_pulse_hit
+  layer corona count 1 life .15 size .08 .39 shape ring ease out color 1.9 3.16 3.48 .85 to .2 .86 1.36 0
+  layer scatter count 4 dir normal spread 45 speed 2 4 life .16 .26 size .055 .016 streak .055 color 1.3 2.4 2.7 .85 to .25 .74 .93 0
+end
+effect example_wisp_touch_windup
+  layer gathering rate 13 sphere .36 dir in speed 1.4 life .19 .26 size .08 .02 shape orb color .9 2.65 1.52 .85 to .24 .99 .54 0
+end
+effect example_wisp_touch_cast
+  layer breath count 6 dir along spread 26 speed 2.5 4 life .22 .32 size .10 .034 shape shell color 1.5 2.9 1.55 .88 to .22 .86 .49 0
+end
+effect example_wisp_touch_hit
+  layer aftertone count 1 life .26 size .12 .58 shape shell ease out color .79 2.3 1.32 .75 to .22 .74 .46 0
+  layer spores count 4 dir up spread 36 speed .43 1.02 life .46 .68 size .078 .021 shape orb color 1.6 2.8 1.21 .8 to .21 .79 .43 0
+end

@@ -853,6 +853,42 @@ int main() {
         check("play save: not a save is refused", !ecs::PlaySave::from_text("SAVEGAME 0\n", bad));
     }
 
+    // Project scene objects are queued once on resolution, including delayed impacts.
+    {
+        const auto doc = ecs::parse_items_doc(
+            "ability place_test\n target self\n spawn_prefab assets/prefabs/test wall.prefab\n"
+            " spawn_offset 2 0.25\n spawn_health 40\n spawn_hurtbox 0.7 0.5\n spawn_lifetime 8\n spawn_limit 2\nend\n");
+        const auto saved = ecs::parse_items_doc(ecs::items_doc_to_text(doc));
+        auto def = saved.entries.at(0).ability;
+        check("ability object: editor preserves prefab, offsets and lifecycle",
+              def.spawn_prefab == "assets/prefabs/test wall.prefab" && def.spawn_health == 40 &&
+              def.spawn_lifetime == 8 && def.spawn_limit == 2 && def.spawn_hurt_radius == .7f && def.spawn_hurt_height == .5f);
+        ecs::World w;
+        const auto caster = w.create();
+        ecs::AbilityCastInput in;
+        in.aim = glm::vec3(1,0,0);
+        in.caster_pos = glm::vec3(4,1,0);
+        ecs::ability_detail::fire(w,caster,def,0,in,nullptr,nullptr);
+        auto& pending = w.registry().ctx().get<ecs::AbilityObjectRequests>().pending;
+        check("ability object: self placement uses caster, facing and offset",
+              pending.size() == 1 && pending[0].caster == caster && pending[0].position == glm::vec3(6,1.25f,0));
+        pending.clear();
+        def.speed = 10; def.range = 5; def.targeting = ecs::AbilityTargeting::AreaAtAim;
+        ecs::register_ability_def(def);
+        ecs::ability_detail::fire(w,caster,def,0,in,nullptr,nullptr);
+        check("ability object: flight waits for impact", pending.empty());
+        ecs::WorldRayFn wall = [](const auto&, const auto&, float, float& t, glm::vec3& n) {
+            t = 1; n = glm::vec3(-1,0,0); return true;
+        };
+        ecs::tick_ability_shots(w,.2f,&wall,nullptr);
+        ecs::tick_ability_shots(w,.2f,&wall,nullptr);
+        check("ability object: one impact queues exactly one instance", pending.size() == 1 && pending[0].position == glm::vec3(3,.25f,0));
+        pending.clear();
+        w.registry().ctx().emplace<ecs::DamageAuthority>().authoritative = false;
+        ecs::queue_ability_object(w,caster,def,in.origin,in.aim);
+        check("ability object: predicting a guest cast has no physical side effects", pending.empty());
+    }
+
     // C5: casting -- cast time, channel, targeting, the bar, abilities as data.
     {
         ecs::register_items_text(
@@ -1634,8 +1670,9 @@ int main() {
         ecs::register_item(ecs::ItemDef{"g7_potion", "Potion", ecs::ItemKind::Consumable, 0, 10, 0.1f, 5.0f, "", {}, {}, {}, {}, ""});
         ecs::World w;
         ecs::GameplayEventBus bus;
-        std::string last_event; ecs::Entity last_src = ecs::null_entity;
-        bus.subscribe("*", [&](const ecs::GameplayEvent& e) { last_event = e.name; last_src = e.instigator; });
+        ecs::Entity pickup_src = ecs::null_entity, prompt_src = ecs::null_entity;
+        bus.subscribe("pickup", [&](const ecs::GameplayEvent& e) { pickup_src = e.instigator; });
+        bus.subscribe("pickup.potion", [&](const ecs::GameplayEvent& e) { prompt_src = e.instigator; });
 
         const ecs::Entity player = w.create();
         w.add<ecs::Transform>(player, ecs::Transform{});   // at origin
@@ -1662,7 +1699,7 @@ int main() {
               ecs::inventory_count(w.get<ecs::Inventory>(player), "g7_potion") == 2 &&
               !w.get<ecs::Interactable>(pot).enabled);
         bus.flush();
-        check("pickup event was published", last_event == "pickup" && last_src == player);
+        check("both pickup and authored interaction events were published", pickup_src == player && prompt_src == player);
 
         check("consumed interactable is no longer the nearest",
               ecs::nearest_interactable(w, glm::vec3(0)) == ecs::null_entity);

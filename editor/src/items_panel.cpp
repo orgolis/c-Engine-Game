@@ -389,6 +389,21 @@ void draw_ability(ecs::AbilityDef& a) {
             ImGui::SetItemTooltip("It falls by this on the way: 9.8 for something thrown.");
         }
     }
+    if (ImGui::TreeNode("Physical object")) {
+        input_str("scene prefab", a.spawn_prefab, "assets/prefabs/object.prefab");
+        if (!a.spawn_prefab.empty()) {
+            ImGui::DragFloat("forward offset", &a.spawn_forward, .05f, 0, 0, "%.2f m");
+            ImGui::DragFloat("vertical offset", &a.spawn_up, .05f, 0, 0, "%.2f m");
+            ImGui::DragFloat("lifetime", &a.spawn_lifetime, .1f, 0, 86400, a.spawn_lifetime > 0 ? "%.1f s" : "until destroyed");
+            ImGui::DragInt("active per caster", &a.spawn_limit, 1, 0, 2048, a.spawn_limit > 0 ? "%d" : "unlimited");
+            ImGui::DragFloat("object health", &a.spawn_health, 1, 0, 1000000, a.spawn_health > 0 ? "%.0f HP" : "indestructible");
+            if (a.spawn_health > 0) {
+                ImGui::DragFloat("hurtbox radius", &a.spawn_hurt_radius, .01f, .01f, 100, "%.2f m");
+                ImGui::DragFloat("hurtbox center height", &a.spawn_hurt_height, .01f, 0, 0, "%.2f m");
+            }
+        }
+        ImGui::TreePop();
+    }
     if (ImGui::TreeNodeEx("Cost and timing", ImGuiTreeNodeFlags_DefaultOpen)) {
         input_id("cost attribute", a.cost_attribute);
         ImGui::DragFloat("cost", &a.cost, 0.2f, 0.0f, 100000.0f, "%.1f");

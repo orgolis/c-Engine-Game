@@ -149,6 +149,10 @@ struct AbilityDef {
     int recasts = 0;
     float recast_window = 0;
     std::string recharge_stat, damage_stat; // optional percent bonuses authored by the project
+    std::string spawn_prefab;              // project scene prefab, instantiated at the resolved point
+    float spawn_lifetime = 0, spawn_health = 0, spawn_forward = 0, spawn_up = 0;
+    float spawn_hurt_radius = 0.6f, spawn_hurt_height = 0;
+    int spawn_limit = 0;                   // per caster and ability; zero is unlimited
     bool has_label(const std::string& l) const { return std::find(labels.begin(), labels.end(), l) != labels.end(); }
 };
 
@@ -216,6 +220,30 @@ struct AbilityShot {
     float       life = 0.0f;               // seconds left
 };
 struct AbilityShots { std::vector<AbilityShot> shots; };
+
+struct AbilityObjectRequest {
+    Entity caster;
+    std::string ability;
+    glm::vec3 position, facing;
+};
+struct AbilityObjectRequests { std::vector<AbilityObjectRequest> pending; };
+struct AbilityObjectPart { Entity owner; uint32_t root; };
+
+inline void queue_ability_object(World& w, Entity caster, const AbilityDef& d,
+                                 glm::vec3 point, glm::vec3 direction) {
+    if (d.spawn_prefab.empty()) return;
+    if (const auto* policy = w.registry().ctx().find<DamageAuthority>(); policy && !policy->authoritative) return;
+    direction.y = 0;
+    if (glm::length(direction) < 1e-4f) {
+        const auto* t = w.try_get<Transform>(caster);
+        direction = t ? t->rotation * glm::vec3(0, 0, 1) : glm::vec3(0, 0, 1);
+        direction.y = 0;
+    }
+    direction = glm::length(direction) > 1e-4f ? glm::normalize(direction) : glm::vec3(0, 0, 1);
+    point += direction * d.spawn_forward;
+    point.y += d.spawn_up;
+    w.registry().ctx().emplace<AbilityObjectRequests>().pending.push_back({caster, d.id, point, direction});
+}
 
 /// Where a flying ability took effect (for its effect), and one moved this frame (its trail).
 struct AbilityImpact {
@@ -507,6 +535,7 @@ inline AbilityFired fire(World& w, Entity caster, const AbilityDef& d, int slot,
     if (d.targeting == AbilityTargeting::AreaAtAim || d.targeting == AbilityTargeting::AreaAroundSelf ||
         d.targeting == AbilityTargeting::Self)
         leave_zone(w, caster, d, f.point);
+    queue_ability_object(w, caster, d, f.point, f.dir);
     report_impact(bus, d, caster, hits.empty() ? null_entity : hits.front(), in.origin, f.point);
     f.targets = static_cast<int>(hits.size());
     publish(bus, "ability.fire", caster, null_entity, static_cast<float>(f.targets), d.id);
@@ -518,11 +547,14 @@ inline AbilityFired fire(World& w, Entity caster, const AbilityDef& d, int slot,
 /// it meets someone or the world (an area one also where its flight ends).
 /// `impacts`: where each took effect; `flights`: the path each flew this frame.
 inline void tick_ability_shots(World& w, float dt, const WorldRayFn* world, GameplayEventBus* bus,
-                               std::vector<AbilityImpact>* impacts = nullptr, std::vector<AbilityFlight>* flights = nullptr) {
+                               std::vector<AbilityImpact>* impacts = nullptr, std::vector<AbilityFlight>* flights = nullptr,
+                               const std::function<WorldRayFn(Entity)>& caster_ray = {}) {
     std::vector<Entity> casters;
     w.each<AbilityShots>([&](Entity e, AbilityShots& s) { if (!s.shots.empty()) casters.push_back(e); });
     for (Entity caster : casters) {
         if (!w.valid(caster) || !w.has<AbilityShots>(caster)) continue;
+        const auto filtered = caster_ray ? caster_ray(caster) : WorldRayFn{};
+        const auto* ray = filtered ? &filtered : world;
         std::vector<AbilityShot> shots = std::move(w.get<AbilityShots>(caster).shots);
         std::vector<AbilityShot> keep;
         for (AbilityShot& s : shots) {
@@ -534,7 +566,7 @@ inline void tick_ability_shots(World& w, float dt, const WorldRayFn* world, Game
             const glm::vec3 dir = len > 1e-6f ? step / len : glm::vec3(0.0f, -1.0f, 0.0f);
             float tw = len;
             glm::vec3 n(0.0f, 1.0f, 0.0f);
-            const bool wall = world && *world && len > 1e-6f && (*world)(s.pos, dir, len, tw, n);
+            const bool wall = ray && *ray && len > 1e-6f && (*ray)(s.pos, dir, len, tw, n);
             float ta = wall ? tw : len;
             const Entity hit = len > 1e-6f ? ability_detail::target_along(w, caster, s.pos, dir, ta, ta) : null_entity;
             s.life -= dt;
@@ -548,6 +580,7 @@ inline void tick_ability_shots(World& w, float dt, const WorldRayFn* world, Game
                 im.normal = hit != null_entity ? -dir : wall ? n : glm::vec3(0.0f, 1.0f, 0.0f);
                 if (flights) flights->push_back({d->id, s.pos, im.point});
                 im.targets = ability_detail::reach_targets(w, caster, *d, im.point, hit, bus);
+                queue_ability_object(w, caster, *d, im.point, dir);
                 ability_detail::report_impact(bus, *d, caster, hit, s.pos, im.point);
                 if (impacts) impacts->push_back(im);
                 continue;
@@ -792,6 +825,12 @@ inline std::vector<AbilityDef> parse_abilities_text(const std::string& text) {
         else if (key == "recasts") ls >> cur.recasts >> cur.recast_window;
         else if (key == "signal_only") cur.signal_only = true;
         else if (key == "report_impact") cur.report_impact = true;
+        else if (key == "spawn_prefab") cur.spawn_prefab = rest_of(ls);
+        else if (key == "spawn_lifetime") ls >> cur.spawn_lifetime;
+        else if (key == "spawn_health") ls >> cur.spawn_health;
+        else if (key == "spawn_hurtbox") ls >> cur.spawn_hurt_radius >> cur.spawn_hurt_height;
+        else if (key == "spawn_limit") ls >> cur.spawn_limit;
+        else if (key == "spawn_offset") ls >> cur.spawn_forward >> cur.spawn_up;
         else if (key == "recharge_stat") { ls >> cur.recharge_stat; }
         else if (key == "damage_stat") { ls >> cur.damage_stat; }
         else if (key == "cooldown") { ls >> cur.cooldown; }

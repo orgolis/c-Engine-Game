@@ -202,6 +202,25 @@ freeze, a shield, a stun -- leave their area behind as a **zone**, and carry
 set them burning"). All of it is data a game arranges as its own system:
 docs/systems/STATUSES_AND_PERKS.md.
 
+## Physical ability objects
+
+Open an ability in the Items editor and expand **Physical object**. Select a project-relative scene prefab by entering its path. Create the prefab by dragging a scene entity from the hierarchy into the Asset Browser. Its children, meshes, colliders, scripts and NPC settings travel with it.
+
+| Ability field | Behaviour |
+|---|---|
+| `spawn_prefab assets/prefabs/barrier.prefab` | Places a fresh prefab at the point where the ability resolves. Its local +Z faces the horizontal cast direction. Flying abilities deploy on impact. Channels deploy on each fire pulse. |
+| `spawn_offset 2 0.25` | Adds two metres forward and 0.25 metres up to the placement. Both offsets default to zero. A prefab with a floor-level root works with `target area_at_aim` on walkable terrain. |
+| `spawn_lifetime 15` | Removes the object and its physics bodies after 15 seconds of play. Zero keeps it until destruction, owner removal or scene exit. |
+| `spawn_limit 2` | Keeps the two newest instances of this ability per caster. Zero allows any number. |
+| `spawn_health 60` | Gives the root 60 HP. Reaching zero removes the whole prefab. Omit for an indestructible object. |
+| `spawn_hurtbox 0.53 0.42` | Gives the root a spherical combat target of radius 0.53 m centred 0.42 m above the root. Place the hurtbox on the visible target surface so a weapon ray can reach it. Use prefab colliders for its physical shape. |
+
+Use an NPC Agent with target name `$hostile` to acquire the nearest living combatant on another tagged team within sight range. Summons inherit their caster’s `team.*` tag. Give the agent an attack ability from the project. Set movement speed to zero for a stationary turret or give it a speed and walkable navigation geometry for a mobile minion. The `ability.spawned` event identifies the caster, the new root and the casting ability.
+
+In multiplayer the host owns placement, damage, AI and expiry. Guests instantiate the matching local prefab and receive the host’s poses. Both installations need the same prefab assets.
+
+The [copyable examples](../../examples/ability-objects/assets) include a solid barrier, a stationary sentry and a mobile wisp. Merge the example `assets` directory into a project and add `example_barrier`, `example_turret` or `example_minion` to an Ability Bar. The examples also ship in the engine package under `examples/ability-objects`.
+
 ## For effects, sounds and scripts
 
 Each stage is a gameplay event with the ability's id as its parameter:
