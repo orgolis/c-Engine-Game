@@ -215,6 +215,9 @@ them.
 `ecs::melee_move_id(world, e)` is the move a fighter is in ("" standing,
 "guard", a reaction's kind); `ecs::melee_invulnerable(world, e)` is true in a
 dodge's i-frames. The events above reach scripts as gameplay events.
+`ecs::melee_current_attack(world, e)` is the attack it is swinging now (or null); a
+C++ script reads it with `api->melee_attack(ctx, e, id, size, out)` -- the move id and
+`{damage, poise}`, returning 1 while it attacks (to counter, read or take an enemy's move).
 
 ## Checks
 

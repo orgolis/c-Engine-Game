@@ -307,6 +307,8 @@ struct ScriptApi {
     void (*viewer_effect)(void*,unsigned,const char*,const float*,const float*,float,float) = nullptr;
     int (*event_prior_status)(void*,int,const char*) = nullptr;
     int (*gear_action)(void*,unsigned,const char*,int,const char*,char*,int) = nullptr;
+    // Is the actor mid-attack? Writes the move id and {damage, poise}; returns 1 if so.
+    int (*melee_attack)(void*,unsigned,char*,int,float*) = nullptr;
 
 };
 

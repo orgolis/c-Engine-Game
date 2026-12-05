@@ -139,7 +139,8 @@ inline std::vector<ItemModifier> item_modifiers(const ItemInstance& it) {
     for (const auto& a : it.affixes) {
         if(a.name=="@socket") {
             auto mod=gear_rules().mods.find(a.attribute);
-            if(mod!=gear_rules().mods.end() && mod->second.target=="armor")m.push_back({mod->second.field,float(mod->second.points)});
+            if(mod!=gear_rules().mods.end() && armor_mod(mod->second) && !behaviour_mod(mod->second))
+                for(auto& [field,points]:socket_fields(mod->second))m.push_back({field,float(points)});
         } else if(a.name!="@mag")m.push_back({a.attribute, a.amount});
     }
     return m;

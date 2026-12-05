@@ -7,7 +7,10 @@
 
 namespace schizo::ecs {
 struct GearTier { std::string name; int armor_slots=0,weapon_slots=0,runic=0,armor_limit=0,weapon_limit=0,reduction=0; };
-struct GearSocket { std::string id,channel,target,field; int points=0; };
+// A mod: channel (ordinary/runic), what it fits, then one or more `field points` pairs.
+// More pairs make a trade-off (`Handling 20 Stability -10`); the first pair names it
+// for trigger rules (a runic mod's field is the trait it switches on).
+struct GearSocket { std::string id,channel,target,field; int points=0; std::vector<std::pair<std::string,int>> extra; };
 struct GearThreshold { std::string set,effect; int pieces=0; bool full=false; };
 struct GearGun { float burst_pause=0,shell=0,hold=0,penetration=0,cycle=0,spread=1,recoil=1,poise=0; int discharge=1; };
 struct GearRule { std::string trait,flag,condition,action,key; float cooldown=0,value=0; };
@@ -34,7 +37,8 @@ inline void load_gear_rules(std::istream& stream) {
         if(op=="allow"){GearRules::Allow a;if(in>>a.wearing>>a.tier>>a.limit)rules.allowances.push_back(a);}
         if(op=="set"){GearThreshold t;std::string kind;if(in>>t.set>>t.pieces>>kind>>t.effect){t.full=kind=="full";rules.thresholds.push_back(t);}}
         if(op=="gear" && in>>id){auto& traits=rules.items[id];std::string trait;while(in>>trait)traits.push_back(trait);}
-        if(op=="socket"){GearSocket s;if(in>>s.id>>s.channel>>s.target>>s.field>>s.points)rules.mods[s.id]=s;}
+        if(op=="socket"){GearSocket s;if(in>>s.id>>s.channel>>s.target>>s.field>>s.points){
+            std::string f;int v;while(in>>f>>v)s.extra.emplace_back(f,v);rules.mods[s.id]=s;}}
         if(op=="gun" && in>>id){auto& gun=rules.guns[id];std::string mode;in>>mode;
             if(mode=="burst_pause")in>>gun.burst_pause;
             if(mode=="shell")in>>gun.shell;
@@ -50,6 +54,14 @@ inline const GearTier& gear_tier(int rarity){
 }
 inline const GearGun& gear_gun(const std::string& id){
     static const GearGun none;auto it=gear_rules().guns.find(id);return it==gear_rules().guns.end()?none:it->second;
+}
+/// Every `field points` pair of a mod, the first one included.
+// An armor mod with no stat values (`socket id ordinary armor.feet soft_landing 0`) is a behaviour mod:
+// worn, it switches its field on as the trait `gear.<field>` instead of changing a stat.
+inline bool armor_mod(const GearSocket& s){return s.target=="armor" || s.target.rfind("armor.",0)==0;}
+inline bool behaviour_mod(const GearSocket& s){return s.points==0 && s.extra.empty();}
+inline std::vector<std::pair<std::string,int>> socket_fields(const GearSocket& s){
+    std::vector<std::pair<std::string,int>> all{{s.field,s.points}};all.insert(all.end(),s.extra.begin(),s.extra.end());return all;
 }
 inline bool named_gear(const std::string& id){return gear_rules().items.count(id)!=0;}
 inline std::string rarity_error(const std::map<int,int>& counts,bool armor) {

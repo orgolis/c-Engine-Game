@@ -191,6 +191,9 @@ inline float gear_signal(World& w,Entity who,const char* event,Entity target,Gam
         else if(r.action=="clear")memory.windows.erase(r.key);
         else if(r.action=="add")multiplier+=r.value;
         else if(r.action=="scale")multiplier*=r.value;
+        // `stack <key> <max>` counts up to max (reset with `clear`); `per <key> <v>` scales by 1+v*count.
+        else if(r.action=="stack"){auto& m=memory.windows[r.key];m.until=now+3600;m.count=std::min(m.count+1,int(r.value));}
+        else if(r.action=="per"){auto it=memory.windows.find(r.key);if(it!=memory.windows.end()&&it->second.until>now)multiplier*=1+r.value*it->second.count;}
         else if(r.action=="chain") {
             auto& m=memory.windows["count."+r.key];
             if(m.subject!=target){m.count=0;m.subject=target;memory.windows.erase(r.key);}
@@ -206,7 +209,8 @@ inline float gear_signal(World& w,Entity who,const char* event,Entity target,Gam
 }
 inline void socket_ratings(WeaponDef& d,const std::vector<std::string>& sockets){
     for(auto& id:sockets){auto it=gear_rules().mods.find(id);if(it==gear_rules().mods.end())continue;
-        for(auto& rating:d.ratings)if(rating.label==it->second.field)rating.points+=it->second.points;
+        for(auto& [field,points]:socket_fields(it->second))
+            for(auto& rating:d.ratings)if(rating.label==field)rating.points=std::clamp(rating.points+points,0,100);
     }
     apply_weapon_ratings(d);
 }
@@ -568,6 +572,7 @@ inline int trigger_weapon(World& w, Entity shooter, const glm::vec3& origin, con
         if (ws.ammo_in_mag <= 0) ws.burst_left = 0;   // a burst ends with the magazine
         return 0;
     }
+    ws.cooldown*=gear_signal(w,shooter,"fire_interval",null_entity,bus,held?"held":"press");
     if (wd->fire_mode == FireMode::Burst && --ws.burst_left<=0){if(auto pause=gear_gun(wd->id).burst_pause;pause>0)ws.cooldown=pause;gear_signal(w,shooter,"burst_end",null_entity,bus);}
     return 1;
 }

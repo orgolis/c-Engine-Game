@@ -5,7 +5,7 @@
 
 namespace schizo::ecs {
 inline bool matches_socket(const GearSocket& mod,const ItemDef& item) {
-    if(item.kind==ItemKind::Armor)return mod.target=="armor";
+    if(item.kind==ItemKind::Armor)return mod.target=="armor" || mod.target=="armor."+item.equip_slot;   // armor.<slot>: one slot only
     auto* weapon=find_weapon(item.id);
     return weapon && (mod.target=="weapon" || mod.target==(weapon->melee?"melee":"gun"));
 }
@@ -77,7 +77,8 @@ inline std::string gear_action(World& w,Entity e,const std::string& cmd,int inde
     if(cmd=="remove"){
         if(!installed)return "Mod is no longer installed.";
         piece.affixes.erase(std::remove_if(piece.affixes.begin(),piece.affixes.end(),[&](const RolledAffix& a){return a.name=="@socket" && a.attribute==arg;}),piece.affixes.end());
-        if(inventory_add(trial,ItemInstance{arg,1,find_item(arg)->rarity,{}}))return "Bag full.";
+        const ItemDef* mod_item=find_item(arg);
+        if(inventory_add(trial,ItemInstance{arg,1,mod_item?mod_item->rarity:0,{}}))return "Bag full.";
     }else{
         if(installed)return "Already installed.";
         if((mod->second.channel=="runic"?runes>=runic:used>=ordinary))return "All compatible sockets are occupied.";

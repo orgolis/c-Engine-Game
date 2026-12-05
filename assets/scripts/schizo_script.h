@@ -233,6 +233,8 @@ typedef struct SchizoScriptApi {
     void (*viewer_effect)(void*,unsigned,const char*,const float*,const float*,float,float);
     int (*event_prior_status)(void*,int,const char*);
     int (*gear_action)(void*,unsigned,const char*,int,const char*,char*,int);
+    // Is the actor mid-attack? Writes the move id and {damage, poise}; returns 1 if so.
+    int (*melee_attack)(void*,unsigned,char*,int,float*);
 
 } SchizoScriptApi;
 

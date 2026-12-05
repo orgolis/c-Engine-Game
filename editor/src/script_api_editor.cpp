@@ -1162,6 +1162,14 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     api.item_count         = &api_item_count;
     api.equip_item         = &api_equip_item;
     api.use_item = &api_use_item;
+    api.melee_attack=[](void* ctx,unsigned e,char* id,int size,float* out)->int{
+        ecs::World* w;ecs::Entity ent;
+        if(!gp_entity(ctx,e,w,ent))return 0;
+        const ecs::MeleeMove* m=ecs::melee_current_attack(*w,ent);if(!m)return 0;
+        if(id && size>0){std::snprintf(id,size_t(size),"%s",m->id.c_str());}
+        if(out){out[0]=m->damage;out[1]=m->poise;}
+        return 1;
+    };
     api.gear_action=[](void* ctx,unsigned e,const char* command,int index,const char* argument,char* buffer,int size){
         ecs::World* w;ecs::Entity ent;
         if(!command || !argument || !buffer || size<=0 || !gp_entity(ctx,e,w,ent))return 0;

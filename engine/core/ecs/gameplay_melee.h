@@ -397,7 +397,7 @@ inline void melee_start(World& w, Entity e, MeleeFighter& f, const MovesetDef& m
     f.clip_length = -1.0f;
     melee_detail::spend(w,e,f,m.stamina*(m.input=="light"?gear_signal(w,e,"light_cost",null_entity,bus):1));
     if (m.kind == MeleeMove::Kind::Attack) melee_detail::publish(bus, "melee.attack", e, null_entity, m.damage, m.id);
-    if (m.kind == MeleeMove::Kind::Dodge) melee_detail::publish(bus, "melee.dodge", e, null_entity, 0.0f, m.id);
+    if (m.kind == MeleeMove::Kind::Dodge){melee_detail::publish(bus, "melee.dodge", e, null_entity, 0.0f, m.id);gear_signal(w,e,"dodge_start",null_entity,bus,m.input);}
     if (m.kind == MeleeMove::Kind::Parry) melee_detail::publish(bus, "melee.parry_try", e, null_entity, 0.0f, "parry");
 }
 
@@ -786,6 +786,14 @@ inline void step_melee_all(World& w, const std::vector<std::pair<Entity, MeleeIn
             if (MeleeFighter* f = w.try_get<MeleeFighter>(e)) step_melee(w, e, *f, in, dt, bus);
 }
 
+/// The attack it is swinging now, if any: the move's id, damage and poise damage.
+inline const MeleeMove* melee_current_attack(World& w, Entity e) {
+    const MeleeFighter* f = w.try_get<MeleeFighter>(e);
+    const MovesetDef* ms = f ? find_moveset(f->moveset) : nullptr;
+    if (!f || !ms || f->act != MeleeFighter::Act::Move || f->move < 0 || f->move >= static_cast<int>(ms->moves.size())) return nullptr;
+    const MeleeMove& m = ms->moves[static_cast<size_t>(f->move)];
+    return m.kind == MeleeMove::Kind::Attack ? &m : nullptr;
+}
 /// Is it invulnerable now (a dodge's frames)?
 inline bool melee_invulnerable(World& w, Entity e) {
     const MeleeFighter* f = w.try_get<MeleeFighter>(e);

@@ -160,6 +160,38 @@ end
   wearer without the attribute gets it at 0 -- armour works on anyone.
 - **Equipped Item** (Entity, Slot): what is worn there (Item, Name).
 
+### Gear rules (`assets/gameplay/gear_rules.cfg`)
+
+A project can give gear traits, sockets, sets and triggered effects as data. The
+lines this file understands, in short:
+
+```
+gear surveyor chambered                          # an item's traits (weapon or armor)
+socket grip_tape ordinary weapon Handling 20 Stability -10   # a mod: channel, what it fits,
+                                                 # then one or more `field points` pairs
+socket hunters_eye ordinary armor.head hunters_eye 0         # armor.<slot>: one slot only
+set last_watch 2 half recover_position           # a set: pieces needed, the trait it gives
+when chambered body - spend.chambered 0 scale - 1.6          # a trigger rule (below)
+```
+
+- **Mods.** Weapon mods move ratings (kept within 0..100); armor mods add stats.
+  Several pairs make a trade-off. An armor mod with no stat values (`... 0`) is a
+  **behaviour mod**: worn, it switches on its field as the trait `gear.<field>`, as a
+  runic armor mod does. A weapon mod's first field names it for trigger rules.
+- **Trigger rules:** `when <trait> <event> <flag|-> <condition|-> <cooldown> <action> <key|-> <value>`.
+  A rule runs when its trait is on the actor (a worn trait, a set, the held weapon's
+  traits or an installed mod). Conditions: `on.<key>` / `spend.<key>` (a marked
+  window open; spend closes it), `target.` / `spendtarget.` (for the same target).
+  Actions: `mark <key> <seconds>`, `clear <key>`, `add`, `scale`, `chain <key> <hits>`
+  (hits on one target), `stack <key> <max>` (count up to max, `clear` resets) and
+  `per <key> <value>` (scale by 1 + value x count). Any other action is published as
+  the gameplay event `gear.<action>` for a project script.
+- **Events** include `body`, `direct`, `gun_hit`, `precision`, `miss`, `spread`
+  (flag `aimed`/`hip`), `fire_interval` (time to the next shot; flag `held`/`press`),
+  `burst_start`, `reload_start` (flag `empty`/`partial`), `draw`, `release`,
+  `melee_hit`, `hit_poise` and `guard_poise` (flag: the melee input, e.g. `charged`),
+  `parry`, `dodged`, `dodge_start` (flag: the dodge kind), `guard_cost`, `stagger`.
+
 ## Grenades and other items that do something
 
 `casts <ability>` on an item: using it fires that ability from the player's

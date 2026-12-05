@@ -218,6 +218,12 @@ inline void recompute_equipment(World& w, Entity e) {
             for (const auto& t : d->granted_tags) agg_tags.push_back(t);
             if (!d->set_id.empty()) bump_set(d->set_id);
         }
+        // A runic armor mod switches its trait on while worn, as a `gear.<field>` tag.
+        for (const auto& a : s.item.affixes) if (a.name == "@socket") {
+            auto mod = gear_rules().mods.find(a.attribute);
+            if (mod != gear_rules().mods.end() && armor_mod(mod->second) && (behaviour_mod(mod->second) || mod->second.channel == "runic"))
+                agg_tags.push_back("gear." + mod->second.field);
+        }
     }
     if(!gear_rules().thresholds.empty()){
         const auto focus=gear_focus(*eq);int reduction=0;

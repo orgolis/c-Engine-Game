@@ -47,6 +47,8 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include "ecs/project_stat_rules.h"
+#include "ecs/gameplay_gear_actions.h"
 
 namespace ecs = schizo::ecs;
 
@@ -3049,7 +3051,7 @@ int main() {
         const ecs::Progression& pr0 = a.get<ecs::Progression>(pa);
         ecs::grant_xp(a, pa, pr0.curve.threshold(2) + pr0.curve.threshold(3) + 12.0f);   // two levels and 12 XP
         ecs::unlock_skill(a, pa, "pf_tough");
-        ecs::inventory_add(a.get<ecs::Inventory>(pa), ecs::ItemInstance{"pf_potion", 3, 0, {}});
+        ecs::inventory_add(a.get<ecs::Inventory>(pa), ecs::ItemInstance{"pf_potion", 3, 4, {{"Strength", 7.5f, "Mighty"}, {"mod_a", 0.0f, "@socket"}}});
         ecs::equip_item(a, pa, ecs::ItemInstance{"pf_vest", 1, 0, {}});
         a.get<ecs::AttributeSet>(pa).find("Health")->current = 40.0f;   // hurt
         const float max_a = a.get<ecs::AttributeSet>(pa).find("Health")->max;
@@ -3081,6 +3083,11 @@ int main() {
         check("profile: the vest worn, the potions in the bag",
               eqb.slots.size() == 1 && eqb.slots[0].item.def_id == "pf_vest" && invb.items.size() == 1 &&
                   invb.items[0].def_id == "pf_potion" && invb.items[0].quantity == 3);
+        check("profile: a bag item keeps its rolled rarity, stats and installed mods",
+              invb.items.size() == 1 && invb.items[0].rarity == 4 && invb.items[0].affixes.size() == 2 &&
+                  invb.items[0].affixes[0].attribute == "Strength" && std::abs(invb.items[0].affixes[0].amount - 7.5f) < 1e-4f &&
+                  invb.items[0].affixes[0].name == "Mighty" && invb.items[0].affixes[1].name == "@socket" &&
+                  invb.items[0].affixes[1].attribute == "mod_a");
 
         // The game rebalanced (base health 120 now): a saved player gets it too.
         ecs::World c;
@@ -3754,6 +3761,57 @@ int main() {
         }
         check("melee: with a blade, what it sweeps through is hit (20); a blade that never reaches does not hit, "
               "however near in front", std::abs(hp_swept - (hpc - 20.0f)) < 1e-3f && hp(E) == hpe);
+    }
+
+    {   // Behaviour mods: an armor mod without stat values; `armor.<slot>` fits one slot only.
+        std::istringstream rules("socket spring ordinary armor.feet soft_landing 0\nsocket weave ordinary armor Strength 10 Mobility -5\n");
+        ecs::load_gear_rules(rules);
+        const auto& m = ecs::gear_rules().mods;
+        ecs::ItemDef boots; boots.kind = ecs::ItemKind::Armor; boots.equip_slot = "feet";
+        ecs::ItemDef hood = boots; hood.equip_slot = "head";
+        check("behaviour mod: fits only its slot, counts as a trait; a weave still counts as stats",
+              ecs::matches_socket(m.at("spring"), boots) && !ecs::matches_socket(m.at("spring"), hood) &&
+              ecs::behaviour_mod(m.at("spring")) && !ecs::behaviour_mod(m.at("weave")) && ecs::matches_socket(m.at("weave"), hood));
+        ecs::gear_rules() = {};
+    }
+    {   // Stacking gear rules: `stack` counts to a cap, `per` scales by the count, `clear` resets it.
+        std::istringstream rules("when ramp gun_hit - - 0 stack ramp 3\nwhen ramp direct - - 0 per ramp .1\nwhen ramp miss - - 0 clear ramp 0\n");
+        ecs::load_gear_rules(rules);
+        ecs::World w; auto e = w.create(); ecs::GameplayTags tags; tags.add("gear.ramp"); w.add<ecs::GameplayTags>(e, tags);
+        for (int i = 0; i < 5; ++i) ecs::gear_signal(w, e, "gun_hit", ecs::null_entity, nullptr);
+        const float capped = ecs::gear_signal(w, e, "direct", ecs::null_entity, nullptr);
+        ecs::gear_signal(w, e, "miss", ecs::null_entity, nullptr);
+        const float reset = ecs::gear_signal(w, e, "direct", ecs::null_entity, nullptr);
+        check("stacking gear rule: five hits cap at three stacks (x1.3), a miss resets to x1", std::abs(capped - 1.3f) < 1e-4f && reset == 1.0f);
+        ecs::gear_rules() = {};
+    }
+    {   // A trade-off mod (gameplay_gear_rules.h): several `field points` pairs, ratings kept in 0..100.
+        std::istringstream rules("socket tape ordinary weapon Handling 20 Stability -10\nsocket lens ordinary gun Range 8\n");
+        ecs::load_gear_rules(rules);
+        ecs::WeaponDef d; d.ratings = {{"Handling", "draw", 90, 1.0f, 0.5f}, {"Stability", "recoil", 5, 4.0f, 2.0f}, {"Range", "range", 50, 10.0f, 110.0f}};
+        ecs::socket_ratings(d, {"tape", "lens"});
+        check("trade-off mod: +20 Handling (capped at 100), -10 Stability (floored at 0), single-pair mod still works",
+              d.ratings[0].points == 100 && d.ratings[1].points == 0 && d.ratings[2].points == 58);
+        ecs::gear_rules() = {};
+    }
+    {   // Two-band stat curves (project_stat_rules.h): primary 0-100, overflow 100-200.
+        std::istringstream rules("curve Recharge Discipline 0 100 150\ncurve Damage Discipline 100 200 80\ncurve Bad Discipline 5 5 9\n");
+        ecs::load_stat_rules(rules);
+        struct A { float v; float get(const std::string&) const { return v; } };
+        const float pts[] = {0, 99, 100, 101, 150, 199, 200, 201};
+        const float rech[] = {0, 148.5f, 150, 150, 150, 150, 150, 150};
+        const float dmg[] = {0, 0, 0, 0.8f, 40, 79.2f, 80, 80};
+        bool ok = true;
+        for (int i = 0; i < 8; ++i) {
+            A at{pts[i]};
+            ok = ok && std::abs(ecs::stat_curve(&at, "Recharge") - rech[i]) < 1e-3f &&
+                 std::abs(ecs::stat_curve(&at, "Damage") - dmg[i]) < 1e-3f;
+        }
+        A any{50};
+        check("stat curves: both bands correct at 0/99/100/101/150/199/200/201 points", ok);
+        check("stat curves: a zero-width band is refused, an unknown key gives 0",
+              ecs::stat_curve(&any, "Bad") == 0 && ecs::stat_curve(&any, "Nope") == 0);
+        ecs::project_stats() = {};
     }
 
     if (g_fail == 0) { std::cout << "gameplay_check: ALL OK\n"; return 0; }
