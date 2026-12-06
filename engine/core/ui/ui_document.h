@@ -59,6 +59,8 @@ struct UiSlot {
     float       shade = 0.0f;     // 0..1: so much of the cell dark from the top (a cooldown left)
     std::string overlay;          // large, over the middle (the seconds left)
     std::string stats;            // optional second detail row for the selected item
+    int         tier = -1;        // a rarity: with the grid's `tiers` colours, a stripe and a tint (-1 none)
+    std::string icon;             // an image (project path) drawn as a square at the cell's left
 };
 
 /// One node of a drawn skill tree (`skilltree`).
@@ -88,6 +90,10 @@ public:
     UiColor cell{0.12f, 0.14f, 0.19f, 0.92f}, cell_hover{0.2f, 0.24f, 0.32f, 0.95f}, cell_selected{0.32f, 0.42f, 0.62f, 0.98f};
     UiColor frame{1.0f, 0.78f, 0.3f, 0.95f};   // around a marked cell
     UiBoxStyle box;                             // each cell's corners and outline
+    std::vector<UiColor> tiers;                 // `tiers=`: a colour per rarity, for cells that have one
+    bool hover_preview = false;                 // `hover_preview=1`: the hovered cell reads as selected
+    /// The cell a script reads as selected: the hovered one with hover_preview, else the clicked one.
+    int shown() const { return hover_preview && hover_ >= 0 && hover_ < static_cast<int>(slots.size()) && !slots[static_cast<size_t>(hover_)].name.empty() ? hover_ : selected; }
 
     SlotGrid() { interactive = true; }
     int cell_at(float px, float py) const {
@@ -117,10 +123,20 @@ public:
                 if (box.rounding >= 0.0f) fr.rounding = box.rounding + b / std::max(0.01f, scale_hint);
                 dl.push_back(fr);
             }
-            UiDrawCmd cellc{UiCmdType::Rect, r, c, {}, 0.0f, UiAlign::Left, 0};
+            UiColor fillc = c;
+            const UiColor* tierc = nullptr;
+            if (i < static_cast<int>(slots.size()) && !slots[static_cast<size_t>(i)].name.empty()) {
+                const int t = slots[static_cast<size_t>(i)].tier;
+                if (t >= 0 && !tiers.empty()) tierc = &tiers[static_cast<size_t>(std::min<int>(t, static_cast<int>(tiers.size()) - 1))];
+            }
+            if (tierc) {   // a light tint of the rarity colour
+                fillc.r += (tierc->r - fillc.r) * 0.16f; fillc.g += (tierc->g - fillc.g) * 0.16f; fillc.b += (tierc->b - fillc.b) * 0.16f;
+            }
+            UiDrawCmd cellc{UiCmdType::Rect, r, fillc, {}, 0.0f, UiAlign::Left, 0};
             box.apply(cellc);
             cellc.drop = false;
             dl.push_back(cellc);
+            if (tierc) dl.push_back({UiCmdType::Rect, UiRect{r.x, r.y + r.h * 0.92f, r.w, r.h * 0.08f}, *tierc, {}, 0.0f, UiAlign::Left, 0});
             if (i >= static_cast<int>(slots.size())) continue;
             const UiSlot& s = slots[static_cast<size_t>(i)];
             if (!s.corner.empty()) {   // the key, even on an empty slot
@@ -134,9 +150,15 @@ public:
                 dl.push_back(sh);
             }
             UiRect name = r;
+            if (!s.icon.empty()) {   // a square icon at the left; the text moves over
+                const float pad = r.h * 0.1f, side = r.h - 2.0f * pad - r.h * 0.08f;
+                UiDrawCmd im{UiCmdType::Image, UiRect{r.x + pad, r.y + pad, side, side}, UiColor{1, 1, 1, 0.92f}, s.icon, 0.0f, UiAlign::Left, 0};
+                dl.push_back(im);
+                name.x += side + pad; name.w -= side + pad;
+            }
             name.h = r.h * 0.6f;
             dl.push_back({UiCmdType::Text, name, UiColor{1, 1, 1, 1}, s.name, font_size, UiAlign::Center, 0});
-            UiRect low = r;
+            UiRect low = name;
             low.y = r.y + r.h * 0.6f;
             low.h = r.h * 0.36f;
             std::string tail = s.count > 1 ? "x" + std::to_string(s.count) : std::string();
@@ -268,6 +290,7 @@ struct UiDocument {
     std::string path;
     bool modal = false;     // frees the mouse over the game, turns game input off
     bool pause = false;     // the game stands still while it is shown
+    bool cover = false;     // a full screen: documents on lower layers are not drawn while it is shown
     int  layer = 0;         // drawing order: higher on top
     Canvas canvas;
     std::unordered_map<std::string, Widget*> ids;
@@ -276,7 +299,7 @@ struct UiDocument {
     struct PageButton { std::string button,grid;int step; };
     std::vector<PageButton> page_buttons;
     struct TextBinding { Label* label; Button* button; std::string templ; };   // one of label / button
-    struct BarBinding  { ProgressBar* bar; std::string source; };
+    struct BarBinding  { ProgressBar* bar; std::string source; float max = 0; };   // max > 0: of that, not the value's maximum
     struct EnableBinding { Button* button; std::string source; };   // enabled while the source is above 0
     struct SlotsBinding { SlotGrid* grid; std::string id, source; };
     struct TreeBinding { SkillTreeView* view; std::string id, source, prefix; };   // prefix + skill id: its click
@@ -388,6 +411,7 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
             for (const auto& f : flags) {
                 if (f == "modal") doc->modal = true;
                 else if (f == "pause") doc->pause = true;
+                else if (f == "cover") doc->cover = true;
                 else err("unknown option '" + f + "'");
             }
             if (kv.count("layer")) doc->layer = std::atoi(kv["layer"].c_str());
@@ -435,7 +459,7 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
             auto* b = doc->canvas.root().add<ProgressBar>(fill, bg);
             parse_box_style(kv, b->box, false);
             b->fraction = num("value", 1.0f);
-            if (kv.count("bind")) doc->bars.push_back({b, kv["bind"]});
+            if (kv.count("bind")) doc->bars.push_back({b, kv["bind"], num("max", 0.0f)});
             w = b;
         } else if (kind == "slots") {
             auto* g = doc->canvas.root().add<SlotGrid>();
@@ -447,6 +471,15 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
             if(kv.count("selected"))parse_color(kv["selected"],g->cell_selected);
             if (kv.count("color")) parse_color(kv["color"], g->cell);
             if (kv.count("frame")) parse_color(kv["frame"], g->frame);
+            if (kv.count("tiers")) {   // tiers=r,g,b,a;r,g,b,a;...  (rarity 0, 1, ...)
+                std::string list = kv["tiers"]; size_t at = 0;
+                while (at <= list.size()) {
+                    size_t end = list.find(';', at); if (end == std::string::npos) end = list.size();
+                    UiColor c; if (parse_color(list.substr(at, end - at), c)) g->tiers.push_back(c); else err("bad tier colour in tiers=");
+                    at = end + 1;
+                }
+            }
+            g->hover_preview = num("hover_preview", 0.0f) > 0.0f;
             parse_box_style(kv, g->box, false);
             if (!kv.count("id")) err("slots need an id (it is what On UI Button names, with the cell as Index)");
             else doc->grids.push_back({g, kv["id"], kv.count("bind") ? kv["bind"] : std::string()});
@@ -590,7 +623,8 @@ inline void refresh_ui_bindings(UiDocument& doc, const UiLookup& game_lookup, co
     }
     for (auto& b : doc.bars) {
         const UiValue v = lookup(b.source);
-        if (v.found && v.max > 0.0) b.bar->fraction = static_cast<float>(std::clamp(v.value / v.max, 0.0, 1.0));
+        const double top = b.max > 0 ? double(b.max) : v.max;
+        if (v.found && top > 0.0) b.bar->fraction = static_cast<float>(std::clamp(v.value / top, 0.0, 1.0));
     }
 }
 

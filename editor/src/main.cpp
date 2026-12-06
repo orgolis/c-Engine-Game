@@ -9495,6 +9495,24 @@ int main(int argc, char** argv) {
         // poll; the loop then re-writes affected material descriptor sets (a
         // reload rebuilds the texture's VkImageView, so a material referencing
         // it must rewrite or it samples a destroyed view).
+        // UI images (item icons): a project path -> a texture ImGui can draw, loaded once and kept.
+        struct UiImage { std::unique_ptr<gws::renderer::gpu::Texture> tex; VkDescriptorSet ds = VK_NULL_HANDLE; };
+        auto ui_images = std::make_shared<std::unordered_map<std::string, UiImage>>();
+        schizo::editor::PlayUi::image_source() = [ui_images, &device](const std::string& rel) -> void* {
+            auto it = ui_images->find(rel);
+            if (it == ui_images->end()) {
+                UiImage img;
+                const auto full = (schizo::editor::project_root() / rel).string();
+                std::error_code fec;
+                if (std::filesystem::is_regular_file(full, fec)) {
+                    img.tex = gws::renderer::gpu::Texture::create_from_file(&device, full, true);
+                    if (img.tex) img.ds = ImGui_ImplVulkan_AddTexture(img.tex->view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    if (!img.tex) spdlog::warn("[ui] could not load image '{}'", rel);
+                } else spdlog::warn("[ui] no image '{}'", rel);
+                it = ui_images->emplace(rel, std::move(img)).first;
+            }
+            return it->second.ds ? reinterpret_cast<void*>(it->second.ds) : nullptr;
+        };
         bool textures_reloaded = false;
         texture_manager.add_reload_listener(
             [&textures_reloaded](uint64_t id, gws::renderer::gpu::Texture* t) {
@@ -13764,13 +13782,27 @@ int main(int argc, char** argv) {
                     // A slots grid bound to the player's inventory.
                     std::vector<schizo::ui::UiSlot> out;
                     if (src != "player.inventory" && src != "player.weapons" && src != "player.abilities" &&
-                        src != "player.known_abilities" && src != "player.statuses")
+                        src != "player.known_abilities" && src != "player.statuses" && src.rfind("player.equipped.", 0) != 0)
                         return out;
                     auto* pl = pm.GetPlayerEntity();
                     const uint32_t pid = pl ? ecs_bridge.ecs_entity_id(pl->GetTransform()) : schizo::editor::kNoEcsEntity;
                     const auto pe = static_cast<schizo::ecs::Entity>(pid);
                     if (pid == schizo::editor::kNoEcsEntity || !ecs_bridge.world().valid(pe)) return out;
                     auto& gw = ecs_bridge.world();
+                    if (src.rfind("player.equipped.", 0) == 0) {
+                        // One cell: what is worn in that slot (its name, rarity and icon; empty when none).
+                        schizo::ui::UiSlot s;
+                        const auto* eq = gw.try_get<schizo::ecs::Equipment>(pe);
+                        if (const auto* it = eq ? schizo::ecs::equipped_in(*eq, src.substr(16)) : nullptr) {
+                            const auto* d = schizo::ecs::find_item(it->def_id);
+                            s.name = d ? d->name : it->def_id;
+                            s.tier = it->rarity;
+                            if (d) { s.icon = d->icon; s.info = d->description; }
+                            s.stats = schizo::ecs::item_roll_summary(*it);
+                        }
+                        out.push_back(std::move(s));
+                        return out;
+                    }
                     if (src == "player.abilities" || src == "player.known_abilities") {
                         const auto* bar = gw.try_get<schizo::ecs::AbilityBar>(pe);
                         if (!bar) return out;
@@ -13868,6 +13900,9 @@ int main(int argc, char** argv) {
                                         s.stats = schizo::ecs::weapon_units(*d, gw.try_get<schizo::ecs::AttributeSet>(pe));
                                     }
                                     s.marked = held;
+                                    if (const auto* idef = schizo::ecs::find_item(l->slots[i].item.def_id.empty() ? l->slots[i].weapon_id : l->slots[i].item.def_id)) s.icon = idef->icon;
+                                    if (s.icon.empty() && d) s.icon = d->icon;
+                                    s.tier = l->slots[i].item.def_id.empty() ? (schizo::ecs::find_item(l->slots[i].weapon_id) ? schizo::ecs::find_item(l->slots[i].weapon_id)->rarity : -1) : l->slots[i].item.rarity;
                                 }
                                 // The slot's key in the corner, when it has one.
                                 if (const int code = ps.map.key("weapon_" + std::to_string(i + 1))) s.corner = schizo::input::key_name(code);
@@ -13879,6 +13914,8 @@ int main(int argc, char** argv) {
                         for (const auto& it : inv->items) {
                             const auto* d = schizo::ecs::find_item(it.def_id);
                             schizo::ui::UiSlot s{d ? d->name : it.def_id, it.quantity, d ? schizo::ecs::item_kind_name(d->kind) : ""};
+                            s.tier = it.rarity;
+                            if (d) s.icon = d->icon;
                             if (d) {
                                 s.info = d->description;
                                 s.stats = schizo::ecs::item_roll_summary(it);
@@ -13890,6 +13927,7 @@ int main(int argc, char** argv) {
                             else if (const auto* wd = schizo::ecs::find_weapon(it.def_id)) {
                                 // A gun in the bag (every weapon slot was full): Use puts it in a slot.
                                 s.name = wd->name;
+                                s.icon = wd->icon;
                                 s.detail = "gun";
                                 s.info = schizo::ecs::weapon_summary(*wd);
                                 s.stats = schizo::ecs::weapon_units(*wd, gw.try_get<schizo::ecs::AttributeSet>(pe));
@@ -18268,9 +18306,38 @@ int main(int argc, char** argv) {
                             const auto& cam = graph->get_camera();
                             static std::vector<schizo::vfx::BillboardVertex> bb;
                             bb = editor_state.particles.billboards();
+                            if (static const char* test_fx = std::getenv("GWS_TEST_EFFECT"); test_fx && *test_fx) {
+                                // Test hook: GWS_TEST_EFFECT=<id>[,<id>...] sets those effects off in a
+                                // row 7 m in front of the camera, every half second (looking at effects).
+                                static int tick = 0;
+                                if (tick++ % 30 == 0) {
+                                    const glm::mat4 inv = glm::inverse(cam.view);
+                                    const glm::vec3 eye(inv[3]), fwd = -glm::normalize(glm::vec3(inv[2])), right = glm::normalize(glm::vec3(inv[0]));
+                                    std::vector<std::string> ids;
+                                    for (std::string rest = test_fx; !rest.empty();) {
+                                        const size_t c = rest.find(',');
+                                        ids.push_back(rest.substr(0, c));
+                                        rest = c == std::string::npos ? std::string() : rest.substr(c + 1);
+                                    }
+                                    for (size_t i = 0; i < ids.size(); ++i)
+                                        if (const auto* e = schizo::vfx::find_effect(ids[i])) {
+                                            schizo::vfx::EffectSpawn at;
+                                            at.pos = eye + fwd * 7.0f + right * ((static_cast<float>(i) - 0.5f * static_cast<float>(ids.size() - 1)) * 3.0f) - glm::vec3(0.0f, 1.2f, 0.0f);
+                                            at.dir = glm::vec3(0.0f, 1.0f, 0.0f);
+                                            editor_state.play_effects.particles().burst(*e, at);
+                                        }
+                                }
+                            }
                             if (editor_state.play_effects.alive()) {
                                 const glm::vec3 cam_pos = glm::vec3(glm::inverse(cam.view)[3]);
                                 editor_state.play_effects.build(cam_pos, bb);
+                            }
+                            {   // Covering smoke is lit by the sun (darker at night, in the dark).
+                                const float dark = 1.0f - 0.9f * editor_state.script_ctx.environment_darkness;
+                                const glm::vec3 amb = l_cfg.ambient_color * dark;
+                                const glm::vec3 sc = sun_color_for_rt / std::max(1.0f, std::max(sun_color_for_rt.r, std::max(sun_color_for_rt.g, sun_color_for_rt.b)));
+                                particles_pass->set_sun(sun_dir_for_rt, sc * dark,
+                                                        std::clamp((amb.r + amb.g + amb.b) / 3.0f * 1.5f + 0.15f, 0.15f, 0.8f));
                             }
                             if (!bb.empty()) particles_pass->execute(rec_cmd, bb, cam.proj * cam.view, cam.proj);
                         }
@@ -18661,6 +18728,8 @@ int main(int argc, char** argv) {
             vkDestroyPipeline(device.get_device(), editor_state.material_pipeline, nullptr);
             editor_state.material_pipeline = VK_NULL_HANDLE;
         }
+        schizo::editor::PlayUi::image_source() = nullptr;   // UI icons: their GPU images go before the device
+        ui_images->clear();
         texture_manager_holder.reset();
         particles_pass.reset();
         indirect_draws.reset();

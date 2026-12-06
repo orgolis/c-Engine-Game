@@ -39,8 +39,22 @@ end
 | `ease out / in` | how its size grows: fast, then slow (a fireball, a shockwave), or slow, then fast (default: evenly) |
 | `flat` | lies flat on the surface it came off (the ground) instead of facing the eye: a shockwave ring on the ground, a scorch |
 | `delay s` | starts s seconds later (a blast's smoke after its flash) |
+| `spin a [b]` | turns as it faces the eye, a to b degrees a second, either way at random: tumbling smoke, debris, leaves |
+| `turbulence t [f]` | pushed about by swirling air of strength t (m/s²); f swirls a metre (default 1): flickering flame, drifting smoke, motes |
+| `bounce b` | stops at the surface it came off (the ground under an impact or a blast) and bounces with b of its speed; `bounce 0` lands and slides to a stop |
+| `fade_in f` | fades in over the first f of its life (0..1), so a puff does not pop into view |
+| `inherit k` | in a stream, keeps k of the emitter's velocity: a trail that follows a fast fireball instead of hanging in the air |
+| `orbit w` | swept round the effect's point (about its normal: up on the ground), w degrees a second: a vortex, a tornado, a magic circle |
+| `attract a` | pulled towards the effect's point at a m/s² (below 0: pushed away): a singularity, a gathering charge |
+| `box x [y z]` | born anywhere in a box of these half-sizes round the point: rain over an area, a field of motes |
+| `on_death <effect>` | each particle sets that effect off where it dies, heading the way it flew (a sub-emitter): fireworks, embers that leave smoke, drops that splash |
 | `reach` | lives until it has travelled to the effect's reach (a tracer round) |
 | `shape glow / smoke / soft / orb / shell / fire / ring` | how it is drawn: a hot core, a ragged puff, a soft disc, a lit ball (an orb, a sun; covering: a solid sphere lit from above), a hollow sphere bright at its rim (a shockwave, a bubble, a shield), a turbulent flame (hot tongues, darker edges), a thin ring (with `flat`: a shockwave on the ground) -- default: light-adding ones glow, covering ones are smoke, streaked ones soft |
+| `shape flare / lightning / shard / wisp` | more shapes: a hot point with a four-armed star (glints, sparkles); a jagged crackling line along the particle -- with `streak`, along its motion -- (electricity, arcs); a crisp crystal with a lit and a dark facet (ice, glass, gems); a thin wavering tendril (magic, steam, spirits) |
+
+Covering smoke (`blend`, shape `smoke`) is lit by the scene's sun: brighter on
+the side facing it, the ambient light in its shadow, a little light through its
+thin edges, and darker at night. Up to six `to` colours can be given.
 
 Once in a block, `light r g b intensity range life` lights the surroundings
 for `life` seconds, fading -- a muzzle flash, a blast. In a stream (a flying
@@ -110,3 +124,9 @@ else in it uses the built-in set.
 The format and the built-in set are `engine/core/vfx/effects.h` (checked by
 `tools/vfx_check`); which effect each moment gets is
 `editor/include/play_effects.h`.
+
+## Looking at effects
+
+`GWS_TEST_EFFECT=<id>[,<id>...]` (a test hook) sets those effects off in a row
+7 m in front of the camera every half second during Play, to look at them
+without fighting for them.

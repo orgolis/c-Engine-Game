@@ -171,6 +171,7 @@ socket grip_tape ordinary weapon Handling 20 Stability -10   # a mod: channel, w
                                                  # then one or more `field points` pairs
 socket hunters_eye ordinary armor.head hunters_eye 0         # armor.<slot>: one slot only
 set last_watch 2 half recover_position           # a set: pieces needed, the trait it gives
+describe chambered Chambered | An aimed body hit deals 60% more.   # a trait's shown name and effect
 when chambered body - spend.chambered 0 scale - 1.6          # a trigger rule (below)
 ```
 
@@ -194,6 +195,7 @@ when chambered body - spend.chambered 0 scale - 1.6          # a trigger rule (b
 - **Queries for UI** (`gear_action` in a C++ script, with the bag index): `details`, `about`,
   `tier` (the rarity number), `mods` (installed mods and what each does), `mod_effect <mod>`
   (what a mod would do), `set` (pieces of this item's set worn, each threshold marked active),
+  `perks` (each trait as "Name: effect" from its `describe` line, one a line),
   `option <n>` and `label <mod>` (the mod cycle), and, with no item, `active` (open trigger
   windows and stacks, e.g. `tempo x3`, for a HUD).
 

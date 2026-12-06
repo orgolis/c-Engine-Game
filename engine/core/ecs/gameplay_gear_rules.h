@@ -25,6 +25,7 @@ struct GearRules {
     std::map<std::string,GearSocket> mods;
     std::map<std::string,GearGun> guns;
     std::map<std::string,std::vector<GearRule>> triggers;
+    std::map<std::string,std::pair<std::string,std::string>> descriptions;   // trait -> (shown name, what it does)
 };
 inline GearRules& gear_rules(){static GearRules rules;return rules;}
 inline void load_gear_rules(std::istream& stream) {
@@ -39,6 +40,10 @@ inline void load_gear_rules(std::istream& stream) {
         if(op=="gear" && in>>id){auto& traits=rules.items[id];std::string trait;while(in>>trait)traits.push_back(trait);}
         if(op=="socket"){GearSocket s;if(in>>s.id>>s.channel>>s.target>>s.field>>s.points){
             std::string f;int v;while(in>>f>>v)s.extra.emplace_back(f,v);rules.mods[s.id]=s;}}
+        // describe <trait> <Shown Name> | <what it does>
+        if(op=="describe" && in>>id){std::string rest;std::getline(in,rest);auto bar=rest.find('|');
+            auto trim=[](std::string t){t.erase(0,t.find_first_not_of(' '));t.erase(t.find_last_not_of(' ')+1);return t;};
+            if(bar!=std::string::npos)rules.descriptions[id]={trim(rest.substr(0,bar)),trim(rest.substr(bar+1))};}
         if(op=="gun" && in>>id){auto& gun=rules.guns[id];std::string mode;in>>mode;
             if(mode=="burst_pause")in>>gun.burst_pause;
             if(mode=="shell")in>>gun.shell;

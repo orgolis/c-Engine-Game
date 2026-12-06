@@ -18,12 +18,26 @@ button id=quit    anchor=center x=0 y=170 w=400 h=66 text="Quit" size=28
 
 - **`ui`** line, options: `modal` (while shown, the mouse is free over the game
   and its buttons work; the game's own input is off), `pause` (the game stands
-  still while shown), `layer=N` (higher is drawn on top).
+  still while shown), `cover` (a full screen: documents on lower layers, such as
+  the HUD, are not drawn while it is shown -- they stay shown and keep their texts),
+  `layer=N` (higher is drawn on top).
 - **Widgets:** `panel` (a coloured box), `label` (text), `button` (text that can
   be clicked; needs an `id`), `bar` (a fill bar), `slots` (a grid of cells, for
   an inventory: `cols=`, `rows=`, `bind=player.inventory` or
   `bind=player.weapons` -- the weapon slots, the gun in hand framed in
   `frame=r,g,b,a`; needs an `id`).
+- **Slots options:** `tiers=r,g,b,a;r,g,b,a;...` -- a colour per rarity (0, 1, ...): an
+  item's cell gets a stripe and a light tint of its rarity's colour. `hover_preview=1` --
+  while the pointer is over a filled cell, the grid reads as having that cell selected
+  (for an inspection card that follows the mouse); off the grid, the clicked cell again.
+- **Icons in cells:** an item or weapon with an `icon <image>` line (a project path, e.g.
+  `assets/icons/rifle.png`; white on transparent works best) shows it at the cell's left.
+  A bag gun without an item block uses its weapon's icon.
+- **`bind=player.equipped.<slot>`** (a one-cell slots grid) -- what is worn in that slot:
+  its name, rarity (for `tiers=`), icon and rolled stats; empty when nothing is worn.
+  A button placed after it in the file, at the same place, takes the clicks.
+- **Bar option:** `max=N` -- the bar fills to the value out of N instead of the value's
+  own maximum (for stats on a fixed scale).
 - **Placement:** in a 1920×1080 reference screen, scaled to the real one.
   `anchor` is the point of the screen the widget hangs from, and the point of
   the widget that sits there: `top_left`, `top`, `top_right`, `left`, `center`,

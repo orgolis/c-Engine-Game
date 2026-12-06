@@ -111,6 +111,7 @@ inline std::vector<ItemDef> parse_items_text(const std::string& text) {
         else if (key == "mod")       { ItemModifier m; ls >> m.attribute >> m.amount; if (!m.attribute.empty()) cur.modifiers.push_back(m); }
         else if (key == "on_use")    { std::string a; float amt = 0; ls >> a >> amt; if (!a.empty()) cur.on_use.push_back(make_instant("Use", a, amt)); }
         else if (key == "about")     { std::string rest; std::getline(ls, rest); cur.description = detail::trim(rest); }
+        else if (key == "icon")      { std::string rest; std::getline(ls, rest); cur.icon = detail::trim(rest); }
         else if (key == "casts")     { ls >> cur.cast_ability; }
         else if (key == "affix")     { ItemAffix af; ls >> af.attribute >> af.min_roll >> af.max_roll; std::string rest; std::getline(ls, rest); af.name = detail::trim(rest); cur.affix_pool.push_back(af); }
     }
@@ -168,6 +169,7 @@ inline std::vector<WeaponDef> parse_weapons_text(const std::string& text) {
         else if (key == "burst")    { ls >> cur.burst; }
         else if (key == "damage")   { ls >> cur.damage; std::string ty; if (ls >> ty) cur.damage_type = ty; }
         else if (key == "rpm")      { ls >> cur.rpm; }
+        else if (key == "icon")     { std::string rest; std::getline(ls, rest); cur.icon = detail::trim(rest); }
         else if (key == "magazine") { ls >> cur.mag_size; }
         else if (key == "draw")     { ls >> cur.draw_time; }
         else if (key == "pellets")  { ls >> cur.pellets; }

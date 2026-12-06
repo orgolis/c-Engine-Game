@@ -44,8 +44,23 @@
 //   flat              drawn flat on the surface (the effect's normal: the ground)
 //                     instead of facing the eye -- a shockwave on the ground
 //   delay s           starts s seconds later (a blast's smoke after its flash)
+//   spin a [b]        turns as it faces the eye, degrees a second (random between a and
+//                     b, either way): tumbling smoke, debris, leaves
+//   turbulence t [f]  pushed about by swirling air of strength t (m/s^2), f swirls a
+//                     metre (default 1): flickering flame, drifting smoke, magic motes
+//   bounce b          stops at the surface it came off (the ground) and bounces with
+//                     this share of its speed (0: lands and slides to a stop)
+//   fade_in f         fades in over the first f of its life (0..1): smoke that does not pop
+//   inherit k         a stream's particles keep k of the emitter's velocity (a trail
+//                     that follows a fast fireball instead of hanging in the air)
+//   orbit w           swept round the effect's point (about its normal), w degrees a
+//                     second: a vortex, a tornado, a magic circle
+//   attract a         pulled towards the effect's point, a m/s^2 (below 0: pushed away)
+//   box x [y z]       born anywhere in a box of these half-sizes round the point
+//   on_death <effect> each particle sets that effect off where it dies (a sub-emitter:
+//                     fireworks, embers that leave smoke, drops that splash)
 //   reach             lives until it has travelled to the effect's reach (tracers)
-//   shape glow|smoke|soft|orb|shell|fire|ring  how one is drawn: a hot core, a
+//   shape glow|smoke|soft|orb|shell|fire|ring|flare|lightning|shard|wisp  how one is drawn: a hot core, a
 //                     ragged puff, a soft disc, a lit ball, a hollow sphere bright at its
 //                     rim (a shockwave, a bubble, a shield), a turbulent flame, a thin
 //                     ring (default: covering ones smoke, light-adding ones glow,
@@ -99,11 +114,19 @@ struct EffectLayer {
     float spread_deg = 0.0f;
     float size_start = 0.2f, size_end = 0.2f;
     glm::vec4 color_start{1.0f}, color_end{1.0f, 1.0f, 1.0f, 0.0f};
-    glm::vec4 color_mid[2]{glm::vec4(1.0f), glm::vec4(1.0f)};   // `to`s between start and end
+    glm::vec4 color_mid[5]{glm::vec4(1.0f), glm::vec4(1.0f), glm::vec4(1.0f), glm::vec4(1.0f), glm::vec4(1.0f)};   // `to`s between start and end
     int   color_mids = 0;
     bool  blend = false;             // covers (alpha) rather than adds light
     float gravity = 0.0f, drag = 0.0f, streak = 0.0f, jitter = 0.0f, ring = 0.0f, delay = 0.0f;
     float sphere = 0.0f;             // born on a sphere of this radius
+    float spin_min = 0.0f, spin_max = 0.0f;   // degrees a second, either way
+    float turbulence = 0.0f, turb_freq = 1.0f;
+    float bounce = -1.0f;            // <0: passes through the surface it came off
+    float fade_in = 0.0f, inherit = 0.0f;
+    float orbit = 0.0f;              // turns round the effect's point, degrees a second (about its normal)
+    float attract = 0.0f;            // pulled towards the effect's point, m/s^2 (below 0: pushed away)
+    glm::vec3 box{0.0f};             // born anywhere in a box of these half-sizes round the point
+    std::string on_death;            // an effect each particle sets off where it dies (fireworks, embers that smoke)
     enum class Ease : uint8_t { Linear, Out, In } ease = Ease::Linear;   // the size's growth
     bool  flat = false;              // on the surface (the effect's normal), not facing the eye
     bool  reach = false;
@@ -111,10 +134,11 @@ struct EffectLayer {
 };
 
 /// The shapes a particle is drawn as (the particle shader's kinds).
-enum EffectShape : int { kShapeSoft = 0, kShapeGlow, kShapeSmoke, kShapeOrb, kShapeShell, kShapeFire, kShapeRing };
+enum EffectShape : int { kShapeSoft = 0, kShapeGlow, kShapeSmoke, kShapeOrb, kShapeShell, kShapeFire, kShapeRing,
+                         kShapeFlare, kShapeLightning, kShapeShard, kShapeWisp };
 inline int effect_shape_named(const std::string& s) {
-    static const char* names[] = {"soft", "glow", "smoke", "orb", "shell", "fire", "ring"};
-    for (int i = 0; i < 7; ++i) if (s == names[i]) return i;
+    static const char* names[] = {"soft", "glow", "smoke", "orb", "shell", "fire", "ring", "flare", "lightning", "shard", "wisp"};
+    for (int i = 0; i < 11; ++i) if (s == names[i]) return i;
     return -1;
 }
 /// The size's growth over a life (0..1 in, 0..1 out).
@@ -183,7 +207,7 @@ inline EffectLayer parse_effect_layer(std::istringstream& ls) {
         else if (k == "color")   { for (int c = 0; c < 4; ++c) num(L.color_start[c]); }
         else if (k == "to")      {
             // Each `to` past the first pushes the one before it into the middle.
-            if (to_set && L.color_mids < 2) L.color_mid[L.color_mids++] = L.color_end;
+            if (to_set && L.color_mids < 5) L.color_mid[L.color_mids++] = L.color_end;
             for (int c = 0; c < 4; ++c) num(L.color_end[c]);
             to_set = true;
         }
@@ -196,6 +220,15 @@ inline EffectLayer parse_effect_layer(std::istringstream& ls) {
         else if (k == "ring")    { num(L.ring); }
         else if (k == "sphere")  { num(L.sphere); }
         else if (k == "flat")    { L.flat = true; }
+        else if (k == "spin")    { pair(L.spin_min, L.spin_max); }
+        else if (k == "turbulence") { if (num(L.turbulence) && !num(L.turb_freq)) L.turb_freq = 1.0f; }
+        else if (k == "bounce")  { num(L.bounce); L.bounce = std::clamp(L.bounce, 0.0f, 1.0f); }
+        else if (k == "fade_in") { num(L.fade_in); L.fade_in = std::clamp(L.fade_in, 0.0f, 0.95f); }
+        else if (k == "inherit") { num(L.inherit); }
+        else if (k == "orbit")   { num(L.orbit); }
+        else if (k == "attract") { num(L.attract); }
+        else if (k == "box")     { num(L.box.x); if (!num(L.box.y)) L.box.y = L.box.x; if (!num(L.box.z)) L.box.z = L.box.x; }
+        else if (k == "on_death" && i < tok.size()) { L.on_death = tok[i++]; }
         else if (k == "ease" && i < tok.size()) {
             const std::string e = tok[i++];
             L.ease = e == "out" ? EffectLayer::Ease::Out : e == "in" ? EffectLayer::Ease::In : EffectLayer::Ease::Linear;
@@ -268,7 +301,7 @@ effect muzzle
   layer core   count 2  life 0.035 0.05 size 0.24 0.12 color 9 5.5 2.2 1 to 4 1.6 0.4 0 jitter 0.008
   layer cone   count 6  life 0.03 0.05 speed 1.5 4 spread 6 size 0.15 0.05 color 7 3.6 1.1 1 to 3 1 0.2 0 streak 0.07
   layer sparks count 3  life 0.06 0.14 speed 6 14 spread 10 size 0.02 0.008 color 5 3 1.2 1 to 2 0.6 0.1 0 streak 0.03 gravity 4 drag 2
-  layer smoke  count 7  life 0.6 1.2 speed 0.3 1.1 spread 16 size 0.05 0.38 color 0.6 0.58 0.55 0.22 to 0.62 0.62 0.62 0 blend drag 4 gravity -0.5 jitter 0.03
+  layer smoke  count 7  life 0.6 1.2 speed 0.3 1.1 spread 16 size 0.05 0.38 color 0.6 0.58 0.55 0.22 to 0.62 0.62 0.62 0 blend drag 4 gravity -0.5 jitter 0.03 spin 20 60 fade_in 0.15
 end
 effect tracer
   layer round  count 1 reach speed 320 size 0.035 0.035 color 9 6 2.6 1 to 6 3 1 0.8 streak 0.024 shape soft
@@ -276,24 +309,24 @@ end
 effect impact
   light 1 0.7 0.4 3 3 0.05
   layer flash  count 1 life 0.04 size 0.22 0.08 color 6 4 2 1 to 2 1 0.3 0
-  layer sparks count 8 life 0.12 0.35 speed 3 9 dir normal spread 55 size 0.02 0.008 color 5 3 1.2 1 to 2 0.5 0.1 0 streak 0.03 gravity 9.8 drag 1
-  layer dust   count 9 life 0.6 1.3 speed 0.4 1.8 dir normal spread 50 size 0.1 0.7 color 0.45 0.41 0.35 0.4 to 0.47 0.44 0.4 0 blend drag 3.5 gravity -0.15 jitter 0.05
-  layer chips  count 5 life 0.4 0.8 speed 2 5.5 dir normal spread 50 size 0.035 0.03 color 0.18 0.16 0.13 0.95 to 0.18 0.16 0.13 0.7 blend gravity 9.8 shape soft
+  layer sparks count 8 life 0.12 0.35 speed 3 9 dir normal spread 55 size 0.02 0.008 color 5 3 1.2 1 to 2 0.5 0.1 0 streak 0.03 gravity 9.8 drag 1 bounce 0.35
+  layer dust   count 9 life 0.6 1.3 speed 0.4 1.8 dir normal spread 50 size 0.1 0.7 color 0.45 0.41 0.35 0.4 to 0.47 0.44 0.4 0 blend drag 3.5 gravity -0.15 jitter 0.05 spin 10 40 fade_in 0.1
+  layer chips  count 5 life 0.4 0.8 speed 2 5.5 dir normal spread 50 size 0.035 0.03 color 0.18 0.16 0.13 0.95 to 0.18 0.16 0.13 0.7 blend gravity 9.8 shape soft bounce 0.35
 end
 effect splash
   layer spray  count 16 life 0.35 0.8 speed 2 5.5 dir normal spread 20 size 0.05 0.025 color 0.8 0.86 0.9 0.9 to 0.75 0.82 0.86 0 blend gravity 9.8 drag 0.6 shape soft
   layer column count 4 life 0.25 0.5 speed 1.5 3.6 dir normal spread 6 size 0.1 0.22 color 0.85 0.9 0.95 0.7 to 0.8 0.86 0.9 0 blend gravity 7 drag 1 shape soft
-  layer mist   count 5 life 0.5 1 speed 0.3 1 dir normal spread 70 size 0.2 0.6 color 0.82 0.88 0.92 0.28 to 0.82 0.88 0.92 0 blend drag 3 jitter 0.03 shape smoke
+  layer mist   count 5 life 0.5 1 speed 0.3 1 dir normal spread 70 size 0.2 0.6 color 0.82 0.88 0.92 0.28 to 0.82 0.88 0.92 0 blend drag 3 jitter 0.03 shape smoke spin 10 40 fade_in 0.1
 end
 effect splash_big
   layer column count 14 life 0.6 1.2 speed 5 11 dir normal spread 14 size 0.25 0.45 color 0.85 0.9 0.95 0.85 to 0.8 0.86 0.9 0 blend gravity 9.8 drag 0.5 shape soft
   layer spray  count 40 life 0.5 1.1 speed 3 8 dir normal spread 45 size 0.07 0.035 color 0.8 0.86 0.9 0.9 to 0.75 0.82 0.86 0 blend gravity 9.8 drag 0.6 shape soft
-  layer mist   count 14 life 1 2 speed 0.5 2 dir any size 0.6 2 color 0.82 0.88 0.92 0.3 to 0.82 0.88 0.92 0 blend drag 2.5 gravity -0.3 jitter 0.1 shape smoke
+  layer mist   count 14 life 1 2 speed 0.5 2 dir any size 0.6 2 color 0.82 0.88 0.92 0.3 to 0.82 0.88 0.92 0 blend drag 2.5 gravity -0.3 jitter 0.1 shape smoke spin 10 40 fade_in 0.1
 end
 effect impact_actor
   layer burst  count 1 life 0.05 size 0.24 0.1 color 3 0.6 0.4 1 to 1 0.1 0.1 0
   layer spray  count 14 life 0.25 0.55 speed 1.5 4.5 dir normal spread 55 size 0.05 0.025 color 0.45 0.04 0.03 0.95 to 0.3 0.02 0.02 0.6 blend gravity 9.8 drag 0.8 shape soft
-  layer mist   count 6 life 0.35 0.7 speed 0.3 1.1 dir normal spread 60 size 0.12 0.5 color 0.5 0.06 0.05 0.35 to 0.4 0.05 0.05 0 blend drag 3 jitter 0.04
+  layer mist   count 6 life 0.35 0.7 speed 0.3 1.1 dir normal spread 60 size 0.12 0.5 color 0.5 0.06 0.05 0.35 to 0.4 0.05 0.05 0 blend drag 3 jitter 0.04 spin 10 40 fade_in 0.1
 end
 
 effect melee_hit
@@ -301,24 +334,24 @@ effect melee_hit
   layer cut    count 1 life 0.06 size 0.5 0.06 color 4 3.4 3 1 to 2 0.6 0.4 0 streak 0.05
   layer spray  count 18 life 0.25 0.6 speed 2 6 dir normal spread 50 size 0.05 0.02 color 0.5 0.03 0.02 0.95 to 0.3 0.02 0.02 0.5 blend gravity 9.8 drag 0.8 shape soft
   layer drops  count 8 life 0.4 0.8 speed 1 3 dir any size 0.04 0.03 color 0.42 0.02 0.02 0.9 to 0.3 0.01 0.01 0.6 blend gravity 9.8 shape soft
-  layer mist   count 5 life 0.3 0.6 speed 0.3 1 dir normal spread 60 size 0.15 0.5 color 0.45 0.05 0.04 0.3 to 0.4 0.05 0.05 0 blend drag 3 jitter 0.04
+  layer mist   count 5 life 0.3 0.6 speed 0.3 1 dir normal spread 60 size 0.15 0.5 color 0.45 0.05 0.04 0.3 to 0.4 0.05 0.05 0 blend drag 3 jitter 0.04 spin 10 40 fade_in 0.1
 end
 effect melee_block
   light 1 0.75 0.45 10 4 0.06
   layer flash  count 1 life 0.05 size 0.45 0.15 color 8 6 3.5 1 to 3 1.6 0.6 0
-  layer sparks count 26 life 0.15 0.45 speed 4 11 dir any size 0.025 0.01 color 6 4 1.6 1 to 2.5 0.8 0.15 0 streak 0.035 gravity 9.8 drag 1.2
+  layer sparks count 26 life 0.15 0.45 speed 4 11 dir any size 0.025 0.01 color 6 4 1.6 1 to 2.5 0.8 0.15 0 streak 0.035 gravity 9.8 drag 1.2 bounce 0.35
 end
 effect melee_parry
   light 0.7 0.85 1 30 7 0.12
   layer flash  count 1 life 0.08 size 1.1 0.3 color 7 8 10 1 to 2 2.6 4 0 shape glow
   layer ring   count 1 life 0.22 size 0.2 1.6 color 4 5 7 1 to 1 1.4 2.4 0 shape ring ease out
-  layer sparks count 40 life 0.2 0.6 speed 5 14 dir any size 0.03 0.012 color 7 6 4 1 to 3 2 0.8 0 streak 0.04 gravity 7 drag 1.5
+  layer sparks count 40 life 0.2 0.6 speed 5 14 dir any size 0.03 0.012 color 7 6 4 1 to 3 2 0.8 0 streak 0.04 gravity 7 drag 1.5 bounce 0.35
 end
 effect melee_riposte
   light 1 0.35 0.25 8 4 0.12
   layer cut    count 2 life 0.1 size 0.9 0.1 color 5 3.6 3 1 to 2 0.5 0.3 0 streak 0.06
   layer spray  count 40 life 0.35 0.8 speed 2.5 8 dir normal spread 60 size 0.07 0.025 color 0.5 0.03 0.02 0.95 to 0.3 0.02 0.02 0.5 blend gravity 9.8 drag 0.7 shape soft
-  layer mist   count 12 life 0.5 1 speed 0.5 1.6 dir any size 0.2 0.8 color 0.45 0.05 0.04 0.35 to 0.4 0.05 0.05 0 blend drag 2.5 jitter 0.06
+  layer mist   count 12 life 0.5 1 speed 0.5 1.6 dir any size 0.2 0.8 color 0.45 0.05 0.04 0.35 to 0.4 0.05 0.05 0 blend drag 2.5 jitter 0.06 spin 10 40 fade_in 0.1
 end
 
 effect fire_windup
@@ -332,9 +365,9 @@ end
 effect fire_trail
   light 1 0.55 0.25 8 6 0.05
   layer core   rate 140 life 0.06 0.1 size 0.32 0.12 color 3.2 1.4 0.35 1 to 2 0.4 0.1 0 jitter 0.03
-  layer flame  rate 90 life 0.14 0.26 speed 0.3 1 dir any size 0.2 0.04 color 2.6 0.9 0.2 1 to 1.2 0.2 0.04 0 jitter 0.06 gravity -2 drag 2
-  layer embers rate 45 life 0.3 0.6 speed 0.5 2 dir any size 0.05 0.015 color 3 1.2 0.3 1 to 1.5 0.3 0.08 0 gravity -1.5 drag 1.5
-  layer smoke  rate 40 life 0.5 1.1 speed 0.2 0.6 dir any size 0.12 0.55 color 0.16 0.14 0.13 0.28 to 0.22 0.21 0.2 0 blend gravity -0.8 drag 2 jitter 0.04
+  layer flame  rate 90 life 0.14 0.26 speed 0.3 1 dir any size 0.2 0.04 color 2.6 0.9 0.2 1 to 1.2 0.2 0.04 0 jitter 0.06 gravity -2 drag 2 turbulence 6 2
+  layer embers rate 45 life 0.3 0.6 speed 0.5 2 dir any size 0.05 0.015 color 3 1.2 0.3 1 to 1.5 0.3 0.08 0 gravity -1.5 drag 1.5 turbulence 6 2
+  layer smoke  rate 40 life 0.5 1.1 speed 0.2 0.6 dir any size 0.12 0.55 color 0.16 0.14 0.13 0.28 to 0.22 0.21 0.2 0 blend gravity -0.8 drag 2 jitter 0.04 spin 20 60 fade_in 0.15
 end
 effect fire_beam
   layer bolt   path 7 life 0.08 0.16 size 0.3 0.08 color 5 2 0.5 1 to 2 0.5 0.1 0 jitter 0.08
@@ -344,7 +377,7 @@ effect fire_hit
   layer flash  count 3 life 0.07 0.12 size 1.2 0.4 color 7 3 0.8 1 to 3 0.8 0.2 0 jitter 0.1
   layer flame  count 30 life 0.25 0.55 speed 1.5 5 dir any size 0.45 0.1 color 4 1.5 0.35 1 to 1.2 0.25 0.05 0 drag 3 gravity -2
   layer embers count 22 life 0.4 0.9 speed 3 9 dir any size 0.06 0.02 color 4 1.8 0.4 1 to 2 0.4 0.1 0 streak 0.02 gravity 6 drag 1
-  layer smoke  count 18 life 0.9 1.8 speed 0.4 1.6 dir any size 0.4 1.6 color 0.16 0.15 0.14 0.4 to 0.22 0.21 0.2 0 blend gravity -1 drag 2 delay 0.05 jitter 0.2
+  layer smoke  count 18 life 0.9 1.8 speed 0.4 1.6 dir any size 0.4 1.6 color 0.16 0.15 0.14 0.4 to 0.22 0.21 0.2 0 blend gravity -1 drag 2 delay 0.05 jitter 0.2 spin 20 60 fade_in 0.15
 end
 effect fire_area
   layer ring   count 48 life 0.35 0.6 speed 6 9 size 0.5 0.15 color 4 1.6 0.4 1 to 1.5 0.3 0.05 0 ring 0.6 drag 3
@@ -360,7 +393,7 @@ end
 effect cold_trail
   layer core   rate 120 life 0.08 0.14 size 0.4 0.15 color 1.6 3 5 1 to 0.6 1.2 2.5 0
   layer shards rate 60 life 0.3 0.6 speed 0.5 2 dir any size 0.06 0.02 color 1.5 2.5 4 1 to 0.6 1 2 0 gravity 2 drag 1
-  layer mist   rate 20 life 0.5 1 speed 0.1 0.4 dir any size 0.2 0.6 color 0.7 0.85 1 0.35 to 0.8 0.9 1 0 blend drag 2
+  layer mist   rate 20 life 0.5 1 speed 0.1 0.4 dir any size 0.2 0.6 color 0.7 0.85 1 0.35 to 0.8 0.9 1 0 blend drag 2 spin 10 40 fade_in 0.1
 end
 effect cold_beam
   layer bolt   path 7 life 0.1 0.18 size 0.24 0.06 color 1.5 3 5 1 to 0.6 1.2 2.5 0 jitter 0.06
@@ -368,13 +401,13 @@ end
 effect cold_hit
   layer flash  count 2 life 0.08 0.12 size 1 0.3 color 2 3.5 6 1 to 0.8 1.4 3 0
   layer shards count 26 life 0.4 0.8 speed 3 8 dir any size 0.08 0.03 color 1.5 2.6 4 1 to 0.6 1 2 0 streak 0.02 gravity 8 drag 1
-  layer mist   count 10 life 0.8 1.5 speed 0.4 1.4 dir any size 0.4 1.4 color 0.75 0.88 1 0.4 to 0.8 0.9 1 0 blend drag 2
+  layer mist   count 10 life 0.8 1.5 speed 0.4 1.4 dir any size 0.4 1.4 color 0.75 0.88 1 0.4 to 0.8 0.9 1 0 blend drag 2 spin 10 40 fade_in 0.1
 end
 effect cold_area
   light 0.5 0.75 1 15 10 0.35
   layer ring   count 64 life 0.45 0.7 speed 7 10 size 0.45 0.2 color 1.4 2.6 4.5 1 to 0.5 1 2 0 ring 0.6 drag 3
   layer shards count 40 life 0.4 0.8 speed 2 6 dir up spread 70 size 0.09 0.03 color 1.6 2.8 4.5 1 to 0.6 1 2 0 streak 0.02 gravity 9 ring 1
-  layer mist   count 30 life 0.8 1.5 speed 2 4 size 0.6 1.6 color 0.75 0.88 1 0.32 to 0.8 0.9 1 0 blend ring 0.8 drag 3 jitter 0.2
+  layer mist   count 30 life 0.8 1.5 speed 2 4 size 0.6 1.6 color 0.75 0.88 1 0.32 to 0.8 0.9 1 0 blend ring 0.8 drag 3 jitter 0.2 spin 10 40 fade_in 0.1
 end
 
 effect shock_windup
@@ -410,7 +443,7 @@ end
 effect poison_trail
   layer glob   rate 110 life 0.1 0.16 size 0.32 0.14 color 0.9 2.6 0.5 1 to 0.4 1.2 0.2 0
   layer drips  rate 45 life 0.3 0.6 speed 0.2 1 dir any size 0.07 0.03 color 0.25 0.55 0.1 0.9 to 0.2 0.45 0.08 0 blend gravity 6
-  layer fume   rate 18 life 0.5 1 speed 0.1 0.4 dir any size 0.2 0.6 color 0.35 0.6 0.2 0.35 to 0.4 0.6 0.25 0 blend gravity -0.5
+  layer fume   rate 18 life 0.5 1 speed 0.1 0.4 dir any size 0.2 0.6 color 0.35 0.6 0.2 0.35 to 0.4 0.6 0.25 0 blend gravity -0.5 spin 10 40 fade_in 0.1
 end
 effect poison_beam
   layer bolt   path 6 life 0.1 0.18 size 0.25 0.08 color 0.9 2.6 0.5 1 to 0.4 1.2 0.2 0 jitter 0.05
@@ -418,7 +451,7 @@ end
 effect poison_hit
   layer splash count 22 life 0.3 0.6 speed 2 5 dir normal spread 70 size 0.12 0.04 color 0.25 0.6 0.12 0.95 to 0.2 0.5 0.1 0.4 blend gravity 9
   layer glow   count 2 life 0.08 0.14 size 0.8 0.3 color 1.2 3 0.6 1 to 0.4 1 0.2 0
-  layer fume   count 8 life 0.8 1.5 speed 0.3 1 dir any size 0.4 1.2 color 0.35 0.6 0.2 0.4 to 0.4 0.6 0.25 0 blend gravity -0.4 drag 2
+  layer fume   count 8 life 0.8 1.5 speed 0.3 1 dir any size 0.4 1.2 color 0.35 0.6 0.2 0.4 to 0.4 0.6 0.25 0 blend gravity -0.4 drag 2 spin 10 40 fade_in 0.1
 end
 effect poison_area
   layer ring   count 40 life 0.5 0.8 speed 4 6 size 0.6 0.3 color 0.35 0.6 0.2 0.5 to 0.4 0.6 0.25 0 blend ring 0.8 drag 2
@@ -438,10 +471,10 @@ effect physical_beam
 end
 effect physical_hit
   layer slash  count 10 life 0.1 0.22 speed 3 8 dir any size 0.05 0.02 color 2.5 2.2 1.8 1 to 1 0.8 0.6 0 streak 0.04
-  layer dust   count 4 life 0.4 0.8 speed 0.5 1.5 dir any size 0.15 0.5 color 0.45 0.42 0.38 0.45 to 0.45 0.42 0.38 0 blend drag 3
+  layer dust   count 4 life 0.4 0.8 speed 0.5 1.5 dir any size 0.15 0.5 color 0.45 0.42 0.38 0.45 to 0.45 0.42 0.38 0 blend drag 3 spin 10 40 fade_in 0.1
 end
 effect physical_area
-  layer dust   count 40 life 0.5 0.9 speed 4 7 size 0.4 1.2 color 0.45 0.42 0.38 0.5 to 0.45 0.42 0.38 0 blend ring 0.6 drag 3
+  layer dust   count 40 life 0.5 0.9 speed 4 7 size 0.4 1.2 color 0.45 0.42 0.38 0.5 to 0.45 0.42 0.38 0 blend ring 0.6 drag 3 spin 10 40 fade_in 0.1
 end
 
 effect explosive_windup
@@ -452,7 +485,7 @@ effect explosive_cast
 end
 effect explosive_trail
   layer fuse   rate 70 life 0.08 0.16 size 0.12 0.04 color 5 2.6 0.8 1 to 2 0.6 0.1 0
-  layer smoke  rate 30 life 0.4 0.8 speed 0.1 0.4 dir any size 0.08 0.35 color 0.3 0.3 0.3 0.4 to 0.35 0.35 0.35 0 blend
+  layer smoke  rate 30 life 0.4 0.8 speed 0.1 0.4 dir any size 0.08 0.35 color 0.3 0.3 0.3 0.4 to 0.35 0.35 0.35 0 blend spin 20 60 fade_in 0.15
 end
 effect explosive_beam
   layer streak path 4 life 0.08 0.12 size 0.15 0.05 color 4 2.4 0.8 1 to 2 0.6 0.1 0
@@ -464,10 +497,10 @@ effect explosive_hit
   layer fireball count 14 life 0.9 1.7 speed 1.5 4 dir out sphere 0.4 size 1.8 4.4 ease out color 5 2.8 0.9 0.95 to 2.4 0.7 0.12 0.9 to 0.16 0.11 0.08 0.75 to 0.13 0.12 0.11 0 blend shape fire drag 3 gravity -1.8
   layer shock    count 1 life 0.35 size 1 10 ease out color 2.4 2 1.6 0.7 to 1 0.8 0.6 0 shape shell
   layer ground   count 1 life 0.6 size 1 12 ease out color 4 2.4 1.1 1 to 1.2 0.5 0.2 0 shape ring flat
-  layer sparks   count 40 life 0.5 1.2 speed 7 19 dir any size 0.06 0.02 color 6 3 1 1 to 2 0.6 0.1 0 streak 0.03 gravity 9 drag 0.8
-  layer debris   count 26 life 0.7 1.5 speed 5 14 dir up spread 70 size 0.12 0.07 color 0.12 0.1 0.08 1 to 0.12 0.1 0.08 0.8 blend gravity 14 drag 0.5 shape soft
-  layer smoke    count 18 life 2.2 4.2 speed 0.8 2.2 dir out sphere 0.8 size 1.8 5.5 ease out color 0.12 0.1 0.09 0.7 to 0.2 0.18 0.17 0 blend gravity -1.5 drag 1.8 delay 0.18 shape smoke
-  layer dust     count 24 life 0.6 1.1 speed 4 7 size 0.5 1.4 color 0.3 0.27 0.22 0.35 to 0.32 0.3 0.26 0 blend ring 0.6 drag 4
+  layer sparks   count 40 life 0.5 1.2 speed 7 19 dir any size 0.06 0.02 color 6 3 1 1 to 2 0.6 0.1 0 streak 0.03 gravity 9 drag 0.8 bounce 0.35
+  layer debris   count 26 life 0.7 1.5 speed 5 14 dir up spread 70 size 0.12 0.07 color 0.12 0.1 0.08 1 to 0.12 0.1 0.08 0.8 blend gravity 14 drag 0.5 shape soft bounce 0.35
+  layer smoke    count 18 life 2.2 4.2 speed 0.8 2.2 dir out sphere 0.8 size 1.8 5.5 ease out color 0.12 0.1 0.09 0.7 to 0.2 0.18 0.17 0 blend gravity -1.5 drag 1.8 delay 0.18 shape smoke spin 20 60 fade_in 0.15
+  layer dust     count 24 life 0.6 1.1 speed 4 7 size 0.5 1.4 color 0.3 0.27 0.22 0.35 to 0.32 0.3 0.26 0 blend ring 0.6 drag 4 spin 10 40 fade_in 0.1
 end
 effect explosive_area
   light 1 0.5 0.2 60 16 0.4
@@ -483,10 +516,10 @@ effect explosion
   layer fireball count 14 life 0.9 1.7 speed 1.5 4 dir out sphere 0.4 size 1.8 4.4 ease out color 5 2.8 0.9 0.95 to 2.4 0.7 0.12 0.9 to 0.16 0.11 0.08 0.75 to 0.13 0.12 0.11 0 blend shape fire drag 3 gravity -1.8
   layer shock    count 1 life 0.35 size 1 10 ease out color 2.4 2 1.6 0.7 to 1 0.8 0.6 0 shape shell
   layer ground   count 1 life 0.6 size 1 12 ease out color 4 2.4 1.1 1 to 1.2 0.5 0.2 0 shape ring flat
-  layer sparks   count 40 life 0.5 1.2 speed 7 19 dir any size 0.06 0.02 color 6 3 1 1 to 2 0.6 0.1 0 streak 0.03 gravity 9 drag 0.8
-  layer debris   count 26 life 0.7 1.5 speed 5 14 dir up spread 70 size 0.12 0.07 color 0.12 0.1 0.08 1 to 0.12 0.1 0.08 0.8 blend gravity 14 drag 0.5 shape soft
-  layer smoke    count 18 life 2.2 4.2 speed 0.8 2.2 dir out sphere 0.8 size 1.8 5.5 ease out color 0.12 0.1 0.09 0.7 to 0.2 0.18 0.17 0 blend gravity -1.5 drag 1.8 delay 0.18 shape smoke
-  layer dust     count 24 life 0.6 1.1 speed 4 7 size 0.5 1.4 color 0.3 0.27 0.22 0.35 to 0.32 0.3 0.26 0 blend ring 0.6 drag 4
+  layer sparks   count 40 life 0.5 1.2 speed 7 19 dir any size 0.06 0.02 color 6 3 1 1 to 2 0.6 0.1 0 streak 0.03 gravity 9 drag 0.8 bounce 0.35
+  layer debris   count 26 life 0.7 1.5 speed 5 14 dir up spread 70 size 0.12 0.07 color 0.12 0.1 0.08 1 to 0.12 0.1 0.08 0.8 blend gravity 14 drag 0.5 shape soft bounce 0.35
+  layer smoke    count 18 life 2.2 4.2 speed 0.8 2.2 dir out sphere 0.8 size 1.8 5.5 ease out color 0.12 0.1 0.09 0.7 to 0.2 0.18 0.17 0 blend gravity -1.5 drag 1.8 delay 0.18 shape smoke spin 20 60 fade_in 0.15
+  layer dust     count 24 life 0.6 1.1 speed 4 7 size 0.5 1.4 color 0.3 0.27 0.22 0.35 to 0.32 0.3 0.26 0 blend ring 0.6 drag 4 spin 10 40 fade_in 0.1
 end
 
 effect magic_windup
@@ -566,6 +599,7 @@ struct EffectSpawn {
     glm::vec3 normal{0.0f, 1.0f, 0.0f};  // the surface hit
     float     scale = 1.0f;              // areas: radius / 3
     float     reach = 0.0f;              // tracers and beams: the distance to the end
+    glm::vec3 vel{0.0f};                 // the emitter's velocity (streams: for `inherit`)
 };
 
 /// Particles from effects, simulated on the CPU, drawn as billboards.
@@ -589,6 +623,7 @@ public:
         EffectSpawn at;
         at.dir = len > 1e-5f ? seg / len : glm::vec3(0.0f, 1.0f, 0.0f);
         at.scale = scale;
+        at.vel = dt > 1e-5f ? seg / dt : glm::vec3(0.0f);
         for (size_t li = 0; li < d.layers.size(); ++li) {
             const EffectLayer& L = d.layers[li];
             if (L.rate <= 0.0f) continue;
@@ -617,10 +652,54 @@ public:
         for (auto& p : ps_) {
             p.age += dt;
             p.vel.y -= p.gravity * dt;
+            if (p.turb > 0.0f) {
+                // Swirling air: a smooth, divergence-free-looking field, different per particle.
+                const glm::vec3 q = p.pos * p.turb_f + glm::vec3(p.seed * 17.0f, p.age * 0.7f, p.seed * 31.0f);
+                p.vel += glm::vec3(std::sin(q.y * 1.7f + std::cos(q.z * 1.3f)), std::sin(q.z * 1.5f + std::cos(q.x * 1.9f)),
+                                   std::sin(q.x * 1.3f + std::cos(q.y * 1.1f))) * (p.turb * dt);
+            }
+            if (p.orbit != 0.0f || p.attract != 0.0f) {
+                const glm::vec3 axis = glm::length(p.normal) > 1e-4f ? glm::normalize(p.normal) : glm::vec3(0.0f, 1.0f, 0.0f);
+                glm::vec3 off = p.pos - p.origin;
+                if (p.orbit != 0.0f) {
+                    // Swept round the axis through its origin (a vortex, a tornado, a magic circle).
+                    const float a = p.orbit * dt, ca = std::cos(a), sa = std::sin(a);
+                    const glm::vec3 rotated = off * ca + glm::cross(axis, off) * sa + axis * glm::dot(axis, off) * (1.0f - ca);
+                    p.pos += rotated - off;
+                    p.vel = p.vel * ca + glm::cross(axis, p.vel) * sa + axis * glm::dot(axis, p.vel) * (1.0f - ca);
+                    off = rotated;
+                }
+                const float ol = glm::length(off);
+                if (p.attract != 0.0f && ol > 1e-3f) p.vel -= off / ol * (p.attract * dt);
+            }
             p.vel *= std::max(0.0f, 1.0f - p.drag * dt);
             p.pos += p.vel * dt;
+            if (p.bounce >= 0.0f) {
+                // The surface it came off (a plane through its origin): it stops there and bounces.
+                const float h = glm::dot(p.pos - p.origin, p.normal);
+                const float vn = glm::dot(p.vel, p.normal);
+                if (h < 0.0f && vn < 0.0f) {
+                    p.pos -= p.normal * h;
+                    const glm::vec3 tangent = p.vel - p.normal * vn;
+                    p.vel = tangent * (p.bounce > 0.0f ? 0.8f : std::max(0.0f, 1.0f - 6.0f * dt)) - p.normal * (vn * p.bounce);
+                }
+            }
+        }
+        // Sub-emitters: an effect set off where each particle with `on_death` dies.
+        // (Collected first: setting them off adds particles to the list being walked.)
+        std::vector<std::pair<int, EffectSpawn>> deaths;
+        for (const auto& p : ps_) {
+            if (p.age < p.life || p.death < 0) continue;
+            EffectSpawn at;
+            at.pos = p.pos;
+            const float sp = glm::length(p.vel);
+            at.dir = sp > 1e-4f ? p.vel / sp : glm::vec3(0.0f, 1.0f, 0.0f);
+            at.normal = p.normal;
+            deaths.push_back({p.death, at});
         }
         ps_.erase(std::remove_if(ps_.begin(), ps_.end(), [](const P& p) { return p.age >= p.life; }), ps_.end());
+        for (const auto& [di, at] : deaths)
+            if (const EffectDef* d = find_effect(death_[static_cast<size_t>(di)])) burst(*d, at);
     }
     /// Append camera-facing quads, farthest first (smoke covers correctly).
     void build(const glm::vec3& cam_pos, std::vector<BillboardVertex>& out) const {
@@ -639,6 +718,7 @@ public:
             // Fade out right in front of the eye: a particle a hand's width away
             // would fill the screen (a trail leaving the hand, muzzle smoke).
             c.a = std::max(0.0f, c.a) * std::clamp((std::sqrt(dist2) - 0.25f) / 0.5f, 0.0f, 1.0f);
+            if (p.fade_in > 0.0f && t < p.fade_in) c.a *= t / p.fade_in;
             if (c.a <= 0.0f || size <= 0.0f) continue;
             if (p.blend) c.a = -c.a;   // the shader's mark for "covers"
             glm::vec3 view = cam_pos - p.pos;
@@ -669,6 +749,13 @@ public:
                 }
             } else {
                 face(view, size, r, u);
+                if (p.spin != 0.0f) {   // turned about the line to the eye
+                    const float a = p.seed * 6.2831853f + p.spin * p.age;
+                    const float ca = std::cos(a), sa = std::sin(a);
+                    const glm::vec3 r0 = r;
+                    r = r0 * ca + u * sa;
+                    u = u * ca - r0 * sa;
+                }
             }
             const glm::vec2 ex(p.shape, p.seed);
             const glm::vec3 lift = p.flat ? glm::normalize(p.normal) * 0.04f : glm::vec3(0.0f);   // (just off the ground)
@@ -706,18 +793,22 @@ public:
         for (auto& q : pending_) q.at.pos += d;
     }
 
-    static constexpr size_t kMaxParticles = 12000;
+    static constexpr size_t kMaxParticles = 32000;
 
 private:
     struct P {
         glm::vec3 pos, vel;
         float age = 0.0f, life = 1.0f, size0 = 0.1f, size1 = 0.1f, gravity = 0.0f, drag = 0.0f, streak = 0.0f;
-        glm::vec4 c[4];                  // its colours over its life, evenly
+        glm::vec4 c[7];                  // its colours over its life, evenly
         int   nc = 2;
         bool blend = false, flat = false;
         EffectLayer::Ease ease = EffectLayer::Ease::Linear;
         glm::vec3 normal{0.0f, 1.0f, 0.0f};
         float shape = 0.0f, seed = 0.0f;
+        float spin = 0.0f, turb = 0.0f, turb_f = 1.0f, bounce = -1.0f, fade_in = 0.0f;   // radians a second
+        glm::vec3 origin{0.0f};
+        float orbit = 0.0f, attract = 0.0f;   // radians a second; m/s^2
+        int   death = -1;                     // index into death_ (an effect set off where it dies)
     };
     static glm::vec4 colour_at(const P& p, float t) {
         const float s = t * static_cast<float>(p.nc - 1);
@@ -811,6 +902,8 @@ private:
                 dir = o;   // (outward, unless it says which way)
         }
         if (L.jitter > 0.0f) p.pos += any_dir() * (L.jitter * k * std::cbrt(rnd()));
+        if (L.box.x > 0.0f || L.box.y > 0.0f || L.box.z > 0.0f)
+            p.pos += glm::vec3((rnd() * 2.0f - 1.0f) * L.box.x, (rnd() * 2.0f - 1.0f) * L.box.y, (rnd() * 2.0f - 1.0f) * L.box.z) * k;
         if (L.dir == EffectLayer::Dir::Out || L.dir == EffectLayer::Dir::In) {
             // Away from the point, or towards it -- from wherever it was born.
             const glm::vec3 off = p.pos - at.pos;
@@ -824,7 +917,7 @@ private:
         if (p.life <= 0.0f) return;
         p.size0 = L.size_start * ks;
         p.size1 = L.size_end * ks;
-        p.nc = 2 + std::min(2, L.color_mids);
+        p.nc = 2 + std::min(5, L.color_mids);
         p.c[0] = L.color_start;
         for (int m = 0; m < p.nc - 2; ++m) p.c[1 + m] = L.color_mid[m];
         p.c[p.nc - 1] = L.color_end;
@@ -833,6 +926,21 @@ private:
         p.normal = at.normal;
         p.gravity = L.gravity;
         p.drag = L.drag;
+        p.vel += at.vel * L.inherit;
+        p.turb = L.turbulence * k;
+        p.turb_f = L.turb_freq / std::max(0.05f, k);
+        p.bounce = L.bounce;
+        p.origin = at.pos;
+        p.fade_in = L.fade_in;
+        p.orbit = L.orbit * 0.0174533f;
+        p.attract = L.attract * k;
+        if (!L.on_death.empty()) {
+            auto it = std::find(death_.begin(), death_.end(), L.on_death);
+            p.death = static_cast<int>(it - death_.begin());
+            if (it == death_.end()) death_.push_back(L.on_death);
+        }
+        if (L.spin_max != 0.0f || L.spin_min != 0.0f)
+            p.spin = range(L.spin_min, L.spin_max) * 0.0174533f * (rnd() < 0.5f ? -1.0f : 1.0f);
         p.streak = L.streak;
         p.blend = L.blend;
         p.shape = static_cast<float>(L.shape >= 0 ? L.shape : L.blend ? 2 : L.streak > 0.0f ? 0 : 1);
@@ -841,6 +949,7 @@ private:
     }
 
     std::vector<P> ps_;
+    std::vector<std::string> death_;   // effects particles set off when they die
     std::vector<Pending> pending_;
     std::unordered_map<uint64_t, float> accum_;
     std::vector<Lit> lights_;

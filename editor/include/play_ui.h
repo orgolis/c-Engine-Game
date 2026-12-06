@@ -25,6 +25,8 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <climits>
+#include <functional>
 #include <cfloat>
 #include <cmath>
 #include <filesystem>
@@ -153,7 +155,7 @@ public:
     int selected(const std::string& path, const std::string& id) const {
         const auto* d = find(norm(path));
         if (!d) return -1;
-        for (const auto& g : d->grids) if (g.id == id) return g.grid->selected;
+        for (const auto& g : d->grids) if (g.id == id) return g.grid->shown();
         return -1;
     }
     /// Pick a cell of a shown slots grid, as a click on it would (tests).
@@ -172,6 +174,9 @@ public:
         // Only the top modal document hears the mouse (a HUD underneath does not).
         schizo::ui::UiDocument* top_modal = nullptr;
         for (auto& d : docs_) if (d->modal) top_modal = d.get();
+        // A `cover` document hides the ones under it (they stay shown and keep their texts).
+        int covered_below = INT_MIN;
+        for (auto& d : docs_) if (d->cover) covered_below = std::max(covered_below, d->layer);
         const ImGuiIO& io = ImGui::GetIO();
         last_vmin_ = vmin;
         out->PushClipRect(vmin, vmax, true);
@@ -182,7 +187,7 @@ public:
                 if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) d->canvas.pointer_button(true);
                 if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) d->canvas.pointer_button(false);
             }
-            draw(d->canvas.paint(), d->canvas.scale(), out, vmin);
+            if (d->layer >= covered_below) draw(d->canvas.paint(), d->canvas.scale(), out, vmin);
         }
         out->PopClipRect();
     }
@@ -215,6 +220,10 @@ private:
         }();
         return bold ? bold : ImGui::GetFont();
     }
+public:
+    /// The host turns an image path into a drawable texture (null: not drawn).
+    static std::function<void*(const std::string&)>& image_source() { static std::function<void*(const std::string&)> f; return f; }
+private:
     static void draw(const schizo::ui::UiDrawList& dl, float scale, ImDrawList* out, ImVec2 o) {
         for (const auto& c : dl) {
             const ImVec2 mn(o.x + c.rect.x, o.y + c.rect.y), mx(mn.x + c.rect.w, mn.y + c.rect.h);
@@ -233,6 +242,10 @@ private:
                     out->AddRect(ImVec2(mn.x + bw * 0.5f, mn.y + bw * 0.5f), ImVec2(mx.x - bw * 0.5f, mx.y - bw * 0.5f), col(c.border),
                                  std::max(0.0f, r - bw * 0.5f), 0, bw);
                 }
+            } else if (c.type == schizo::ui::UiCmdType::Image) {
+                // An image: a texture id, else a project path resolved (and cached) by the host.
+                void* tex = c.texture ? reinterpret_cast<void*>(c.texture) : (image_source() && !c.text.empty() ? image_source()(c.text) : nullptr);
+                if (tex) out->AddImage((ImTextureID)(intptr_t)tex, mn, mx, ImVec2(0, 0), ImVec2(1, 1), col(c.color));
             } else if (c.type == schizo::ui::UiCmdType::Line) {
                 out->AddLine(mn, mx, col(c.color), std::max(1.0f, c.font_size * scale));
             } else if (c.type == schizo::ui::UiCmdType::Text && !c.text.empty()) {

@@ -43,6 +43,7 @@ struct WeaponRating {
 };
 struct WeaponDef {
     std::string id, name;
+    std::string icon;                  // an image for UI cells (project path)
     FireMode    fire_mode = FireMode::Semi;
     float       damage = 20.0f;
     std::string damage_type = "kinetic";

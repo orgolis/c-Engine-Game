@@ -77,6 +77,14 @@ inline std::string gear_action(World& w,Entity e,const std::string& cmd,int inde
         return r;
     };
     if(cmd=="tier")return std::to_string(d->rarity);
+    if(cmd=="perks"){   // each trait on one line: "Name: what it does" (as described in the rules)
+        std::string r;
+        for(auto& trait:gear_rules().items.at(d->id)){
+            auto it=gear_rules().descriptions.find(trait);
+            r+=(r.empty()?"":"\n")+(it==gear_rules().descriptions.end()?trait:it->second.first+": "+it->second.second);
+        }
+        return r;
+    }
     if(cmd=="mods"){   // installed mods and what each does
         std::string r;
         for(const auto& a:item.affixes)if(a.name=="@socket"){auto it=gear_rules().mods.find(a.attribute);

@@ -79,7 +79,18 @@ public:
     uint32_t last_vertex_count() const { return last_vertex_count_; }
     uint32_t draw_calls()        const { return draw_calls_; }
 
+    /// The sun, for lighting covering smoke: the direction its light travels, its
+    /// colour and the ambient share in the smoke's shadow. Unset: smoke is unlit.
+    void set_sun(const glm::vec3& direction, const glm::vec3& color, float ambient) {
+        const float l = glm::length(direction);
+        sun_dir_ = l > 1e-5f ? direction / l : glm::vec3(0.0f, -1.0f, 0.0f);
+        sun_color_ = color; ambient_ = ambient; sun_set_ = true;
+    }
+
 private:
+    glm::vec3 sun_dir_{0.0f, -1.0f, 0.0f}, sun_color_{1.0f};
+    float ambient_ = 0.35f;
+    bool sun_set_ = false;
     bool init(VulkanDevice* device, VkImageView hdr_color_view, VkFormat hdr_format,
               VkImageView depth_view, VkFormat depth_format,
               uint32_t width, uint32_t height);
