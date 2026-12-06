@@ -79,7 +79,8 @@ Logic scripts (category UI and Game):
 C++ scripts have the same in the API table (`ui_show`, `ui_hide`,
 `ui_set_text`, `ui_shown`, `ui_selected`, `item_in_slot`, `set_game_paused`,
 `quit_game`); a click is the gameplay event `ui.click` with the button's id as
-its param (and a grid's cell as its value).
+its param (and a grid's cell as its value). `ui_set_color(ctx, path, id, rgba)` recolours a
+shown element: a label's or button's text, a panel's fill (for example an item name by rarity).
 
 ## Controls and settings
 

@@ -3780,6 +3780,7 @@ int main() {
         ecs::World w; auto e = w.create(); ecs::GameplayTags tags; tags.add("gear.ramp"); w.add<ecs::GameplayTags>(e, tags);
         for (int i = 0; i < 5; ++i) ecs::gear_signal(w, e, "gun_hit", ecs::null_entity, nullptr);
         const float capped = ecs::gear_signal(w, e, "direct", ecs::null_entity, nullptr);
+        check("gear 'active' query lists a stack for a HUD", ecs::gear_action(w, e, "active", -1, "") == "ramp x3");
         ecs::gear_signal(w, e, "miss", ecs::null_entity, nullptr);
         const float reset = ecs::gear_signal(w, e, "direct", ecs::null_entity, nullptr);
         check("stacking gear rule: five hits cap at three stacks (x1.3), a miss resets to x1", std::abs(capped - 1.3f) < 1e-4f && reset == 1.0f);

@@ -602,6 +602,15 @@ inline void refresh_ui_bindings(UiDocument& doc, const UiLookup& game_lookup, co
 /// The placeholders are filled in by the next refresh_ui_bindings: until then the
 /// widget keeps what it shows (never the raw "{...}"), and setting the text it
 /// already follows changes nothing -- a script may set it every frame.
+/// Recolour an element: a label's text, a button's text, a panel's fill.
+inline bool set_ui_color(UiDocument& doc, const std::string& id, UiColor c) {
+    auto it = doc.ids.find(id);
+    if (it == doc.ids.end()) return false;
+    if (auto* l = dynamic_cast<Label*>(it->second)) { l->color = c; return true; }
+    if (auto* b = dynamic_cast<Button*>(it->second)) { b->text_color = c; return true; }
+    if (auto* p = dynamic_cast<Panel*>(it->second)) { p->color = c; return true; }
+    return false;
+}
 inline bool set_ui_text(UiDocument& doc, const std::string& id, const std::string& text) {
     auto it = doc.ids.find(id);
     if (it == doc.ids.end()) return false;

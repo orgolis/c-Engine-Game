@@ -20,6 +20,15 @@ inline std::string inventory_entry_token(const ItemInstance& item){
     return result;
 }
 inline std::string gear_action(World& w,Entity e,const std::string& cmd,int index,const std::string& arg){
+    if(cmd=="active"){   // open trigger windows and stacks, for a HUD ("tempo x3   chambered")
+        auto* m=w.try_get<GearMemory>(e);if(!m)return {};
+        const double now=w.registry().ctx().emplace<GearClock>().seconds;std::string r;
+        for(const auto& [key,win]:m->windows){
+            if(win.until<=now || key.rfind("count.",0)==0)continue;
+            r+=(r.empty()?"":"   ")+key+(win.count>1?" x"+std::to_string(win.count):"");
+        }
+        return r;
+    }
     if(cmd=="focus" || cmd=="focus_info"){
         auto* eq=w.try_get<Equipment>(e);if(!eq)return "Equip a set piece to choose a set.";
         auto focus=gear_focus(*eq);if(focus.empty())return "No set pieces equipped.";
@@ -60,6 +69,28 @@ inline std::string gear_action(World& w,Entity e,const std::string& cmd,int inde
         if(!d->set_id.empty())result+=" | Set: "+d->set_id;
         for(auto& trait:gear_rules().items.at(d->id))result+=" | "+trait;
         return result;
+    }
+    // Readable queries for an inspection panel.
+    auto describe=[](const GearSocket& m){
+        if(behaviour_mod(m))return std::string(m.channel=="runic"?"runic: ":"behaviour: ")+m.field;
+        std::string r;for(auto& [f,v]:socket_fields(m))r+=(r.empty()?"":", ")+f+(v>=0?" +":" ")+std::to_string(v);
+        return r;
+    };
+    if(cmd=="tier")return std::to_string(d->rarity);
+    if(cmd=="mods"){   // installed mods and what each does
+        std::string r;
+        for(const auto& a:item.affixes)if(a.name=="@socket"){auto it=gear_rules().mods.find(a.attribute);
+            r+=(r.empty()?"":"   ")+carried_name(a.attribute)+(it!=gear_rules().mods.end()?" ("+describe(it->second)+")":"");}
+        return r;
+    }
+    if(cmd=="mod_effect"){auto it=gear_rules().mods.find(arg);return it==gear_rules().mods.end()?"":describe(it->second);}
+    if(cmd=="set"){    // worn pieces of this item's set, and each threshold
+        if(d->set_id.empty())return {};
+        int worn=0;if(auto* eq=w.try_get<Equipment>(e))for(const auto& s:eq->slots)if(auto* sd=find_item(s.item.def_id);sd && sd->set_id==d->set_id)++worn;
+        std::string r=d->set_id+": "+std::to_string(worn)+" worn";
+        for(auto& t:gear_rules().thresholds)if(t.set==d->set_id)
+            r+="   "+std::to_string(t.pieces)+" pieces: "+t.effect+(worn>=t.pieces?" (active)":"");
+        return r;
     }
     if(cmd=="option"){
         std::vector<std::string> options;

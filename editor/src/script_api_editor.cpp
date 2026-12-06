@@ -1162,6 +1162,9 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     api.item_count         = &api_item_count;
     api.equip_item         = &api_equip_item;
     api.use_item = &api_use_item;
+    api.ui_set_color=[](void*,const char* path,const char* id,const float rgba[4])->bool{
+        return path && id && schizo::editor::play_ui().set_color(path,id,rgba);
+    };
     api.melee_attack=[](void* ctx,unsigned e,char* id,int size,float* out)->int{
         ecs::World* w;ecs::Entity ent;
         if(!gp_entity(ctx,e,w,ent))return 0;

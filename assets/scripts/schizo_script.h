@@ -235,6 +235,8 @@ typedef struct SchizoScriptApi {
     int (*gear_action)(void*,unsigned,const char*,int,const char*,char*,int);
     // Is the actor mid-attack? Writes the move id and {damage, poise}; returns 1 if so.
     int (*melee_attack)(void*,unsigned,char*,int,float*);
+    // Recolour a shown UI element: a label's or button's text, a panel's fill (rgba 0..1).
+    bool (*ui_set_color)(void* ctx, const char* path, const char* id, const float rgba[4]);
 
 } SchizoScriptApi;
 

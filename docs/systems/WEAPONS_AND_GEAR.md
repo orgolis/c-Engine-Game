@@ -191,6 +191,11 @@ when chambered body - spend.chambered 0 scale - 1.6          # a trigger rule (b
   `burst_start`, `reload_start` (flag `empty`/`partial`), `draw`, `release`,
   `melee_hit`, `hit_poise` and `guard_poise` (flag: the melee input, e.g. `charged`),
   `parry`, `dodged`, `dodge_start` (flag: the dodge kind), `guard_cost`, `stagger`.
+- **Queries for UI** (`gear_action` in a C++ script, with the bag index): `details`, `about`,
+  `tier` (the rarity number), `mods` (installed mods and what each does), `mod_effect <mod>`
+  (what a mod would do), `set` (pieces of this item's set worn, each threshold marked active),
+  `option <n>` and `label <mod>` (the mod cycle), and, with no item, `active` (open trigger
+  windows and stacks, e.g. `tempo x3`, for a HUD).
 
 ## Grenades and other items that do something
 

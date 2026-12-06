@@ -107,6 +107,10 @@ public:
         if (auto* d = find(norm(path)))
             if (auto it = d->ids.find(id); it != d->ids.end()) it->second->visible = visible;
     }
+    bool set_color(const std::string& path, const std::string& id, const float rgba[4]) {
+        auto* d = find(norm(path));
+        return d && rgba && schizo::ui::set_ui_color(*d, id, {rgba[0], rgba[1], rgba[2], rgba[3]});
+    }
     bool set_text(const std::string& path, const std::string& id, const std::string& text) {
         auto* d = find(norm(path));
         return d && schizo::ui::set_ui_text(*d, id, text);
