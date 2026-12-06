@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cstdint>
 #include <functional>
 #include <cfloat>
 #include <cmath>
