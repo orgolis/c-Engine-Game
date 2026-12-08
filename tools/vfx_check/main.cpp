@@ -336,6 +336,84 @@ int main() {
         REQUIRE("flat: on the surface (level on the ground), not facing the eye", level);
     }
 
+    // Scene collision, hit effects, ribbons, trails and flipbooks (0.9.12).
+    {
+        const auto defs = parse_effects_text(
+            "effect t_fall\n  layer count 1 life 3 speed 0 gravity 10 size 0.1 collide 0\nend\n"
+            "effect t_drop\n  layer count 1 life 3 speed 0 gravity 10 size 0.1 on_hit t_splash collide 0 die\nend\n"
+            "effect t_splash\n  layer count 6 life 1 speed 1 size 0.1\nend\n"
+            "effect t_rib\n  layer rate 10 life 5 speed 0 size 0.2 ribbon tile 2\nend\n"
+            "effect t_tail\n  layer count 1 life 2 speed 5 size 0.2 trail 0.5\nend\n"
+            "effect t_book\n  layer count 1 life 1 size 1 texture fx/fire.png 4 4 15 motion fx/fire_mv.png 0.5\nend\n");
+        for (const auto& d : defs) register_effect(d);
+        REQUIRE("collide, on_hit, ribbon, tile, trail, texture sheet and motion parse",
+                defs.size() == 6 && near(defs[0].layers[0].collide, 0.0f) && defs[1].layers[0].collide_die &&
+                defs[1].layers[0].on_hit == "t_splash" && defs[3].layers[0].ribbon && near(defs[3].layers[0].tile, 2.0f) &&
+                near(defs[4].layers[0].trail, 0.5f) && defs[5].layers[0].cols == 4 && defs[5].layers[0].rows == 4 &&
+                defs[5].layers[0].frames == 15 && defs[5].layers[0].texture >= 0 && defs[5].layers[0].motion >= 0 &&
+                near(defs[5].layers[0].motion_strength, 0.5f));
+
+        // A ground plane at y = 0 standing in for the physics world.
+        auto ground = [](const glm::vec3& a, const glm::vec3& b, glm::vec3& hit, glm::vec3& n) {
+            if (a.y < 0.0f || b.y >= 0.0f) return false;
+            const float t = a.y / (a.y - b.y);
+            hit = a + (b - a) * t;
+            n = glm::vec3(0, 1, 0);
+            return true;
+        };
+        EffectSpawn at;
+        at.pos = glm::vec3(0, 1, 0);
+        at.dir = glm::vec3(0, -1, 0);
+        EffectParticles fall, through;
+        fall.set_scene(ground);
+        fall.burst(defs[0], at);
+        through.burst(defs[0], at);
+        for (int i = 0; i < 60; ++i) { fall.update(1.0f / 30.0f); through.update(1.0f / 30.0f); }
+        auto centre = [](const EffectParticles& fx) {
+            std::vector<BillboardVertex> q;
+            fx.build(glm::vec3(0, 2, 10), q);
+            return q.size() >= 4 ? 0.25f * (q[0].pos + q[1].pos + q[2].pos + q[3].pos) : glm::vec3(-99.0f);
+        };
+        REQUIRE("collide: it lands on the scene and rests there; without a scene it falls through",
+                near(centre(fall).y, 0.01f, 0.02f) && centre(through).y < -5.0f);
+
+        EffectParticles drop;
+        drop.set_scene(ground);
+        drop.burst(defs[1], at);
+        for (int i = 0; i < 20; ++i) drop.update(1.0f / 30.0f);
+        REQUIRE("on_hit ... die: it dies where it hits and sets off its hit effect there", drop.alive() == 6);
+
+        EffectParticles rib;
+        rib.stream(defs[3], glm::vec3(0, 0, 0), glm::vec3(4, 0, 0), 1.0f);
+        rib.stream(defs[3], glm::vec3(4, 0, 0), glm::vec3(8, 0, 0), 1.0f);   // carries on the same strip
+        std::vector<BillboardVertex> rq;
+        rib.build(glm::vec3(4, 0, 10), rq);
+        bool strips = !rq.empty();
+        float vmax = 0.0f;
+        for (const auto& v : rq) { strips = strips && v.extra.x >= 32.0f; vmax = std::max(vmax, v.uv.y); }
+        REQUIRE("ribbon: 21 points make one strip of 20 segments, its texture tiled every 2 m",
+                rib.alive() == 21 && rq.size() == 20 * 4 && strips && vmax > 3.0f && vmax < 4.1f);
+
+        EffectParticles tail;
+        at.dir = glm::vec3(1, 0, 0);
+        tail.burst(defs[4], at);
+        for (int i = 0; i < 30; ++i) tail.update(1.0f / 60.0f);
+        std::vector<BillboardVertex> tq;
+        tail.build(glm::vec3(0, 1, 10), tq);
+        int segs = 0;
+        for (size_t i = 0; i + 3 < tq.size(); i += 4) segs += tq[i].extra.x >= 32.0f ? 1 : 0;
+        REQUIRE("trail: the particle and a strip behind it", tq.size() > 4 && segs * 4 + 4 == static_cast<int>(tq.size()));
+
+        EffectParticles book;
+        book.burst(defs[5], at);
+        book.update(0.5f);
+        std::vector<BillboardVertex> bq;
+        book.build(glm::vec3(0, 1, 10), bq);
+        REQUIRE("flipbook: over its life the frames play (half way: frame 7 of 15), its sheet and motion ride along",
+                bq.size() == 4 && near(bq[0].tex.y, 7.0f, 0.05f) && near(bq[0].tex.z, 4.0f) && near(bq[0].tex.w, 4.0f) &&
+                bq[0].tex.x >= 1.0f && bq[0].tex2.x >= 1.0f && near(bq[0].tex2.y, 0.5f) && near(bq[0].tex2.z, 15.0f));
+    }
+
     std::printf("vfx_check: ALL OK (%d checks)\n", g_checks);
     return 0;
 }

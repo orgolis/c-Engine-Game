@@ -14829,6 +14829,22 @@ int main(int argc, char** argv) {
                         }
                     }
                     editor_state.shot_effects.update(delta_time);
+                    // Particles with `collide` meet the level: the static world, ray by ray.
+                    if (auto* fx_world = pm.GetPhysicsWorld()) {
+                        editor_state.play_effects.particles().set_scene(
+                            [fx_world](const glm::vec3& a, const glm::vec3& b, glm::vec3& hit, glm::vec3& n) {
+                                const glm::vec3 d = b - a;
+                                const float len = glm::length(d);
+                                if (len < 1e-5f) return false;
+                                const auto r = fx_world->raycast_static(a, d / len, len);
+                                if (!r.hit) return false;
+                                hit = r.position;
+                                n = r.normal;
+                                return true;
+                            });
+                    } else {
+                        editor_state.play_effects.particles().set_scene(nullptr);
+                    }
                     editor_state.play_effects.update(delta_time);
                     // Characters in water: rings where they wade, a splash going in.
                     if (pm.HasWater()) {
@@ -18338,6 +18354,18 @@ int main(int argc, char** argv) {
                                 const glm::vec3 sc = sun_color_for_rt / std::max(1.0f, std::max(sun_color_for_rt.r, std::max(sun_color_for_rt.g, sun_color_for_rt.b)));
                                 particles_pass->set_sun(sun_dir_for_rt, sc * dark,
                                                         std::clamp((amb.r + amb.g + amb.b) / 3.0f * 1.5f + 0.15f, 0.15f, 0.8f));
+                            }
+                            // The effects' images (flipbooks, ribbon textures): loaded when new ones appear.
+                            {
+                                static size_t fx_images = 0;
+                                const auto& names = schizo::vfx::effect_textures();
+                                if (names.size() != fx_images) {
+                                    fx_images = names.size();
+                                    std::vector<std::filesystem::path> files;
+                                    for (const auto& n : names) files.push_back(schizo::editor::project_root() / n);
+                                    vkDeviceWaitIdle(device.get_device());
+                                    particles_pass->set_images(files);
+                                }
                             }
                             if (!bb.empty()) particles_pass->execute(rec_cmd, bb, cam.proj * cam.view, cam.proj);
                         }

@@ -57,6 +57,11 @@ struct BillboardVertex {
     glm::vec2 uv;
     glm::vec4 color;
     glm::vec2 extra{0.0f};   // x: shape (0 soft disc, 1 glow, 2 smoke), y: a per-particle seed 0..1
+    // An image instead of a shape: x the effect texture's index + 1 (0: none), y the frame
+    // (fraction: blending to the next), z columns, w rows of its sheet.
+    glm::vec4 tex{0.0f};
+    // x the motion-vector sheet's index + 1 (0: none), y its strength, z the frames in the sheet.
+    glm::vec4 tex2{0.0f};
 };
 
 class ParticleSystem {

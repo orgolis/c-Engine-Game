@@ -51,10 +51,24 @@ end
 | `reach` | lives until it has travelled to the effect's reach (a tracer round) |
 | `shape glow / smoke / soft / orb / shell / fire / ring` | how it is drawn: a hot core, a ragged puff, a soft disc, a lit ball (an orb, a sun; covering: a solid sphere lit from above), a hollow sphere bright at its rim (a shockwave, a bubble, a shield), a turbulent flame (hot tongues, darker edges), a thin ring (with `flat`: a shockwave on the ground) -- default: light-adding ones glow, covering ones are smoke, streaked ones soft |
 | `shape flare / lightning / shard / wisp` | more shapes: a hot point with a four-armed star (glints, sparkles); a jagged crackling line along the particle -- with `streak`, along its motion -- (electricity, arcs); a crisp crystal with a lit and a dark facet (ice, glass, gems); a thin wavering tendril (magic, steam, spirits) |
+| `collide [b] [die]` | meets the level (the static world, by ray against the physics scene): bounces with b of its speed (default 0.3; 0 lands and slides), or with `die` dies where it hits. Unlike `bounce`, which knows only the surface the effect came off, this works on any wall, step or slope: sparks off a corridor, debris down stairs, rain on a roof. Up to 2000 rays a frame, shared round in turn, so very large counts still cost the same |
+| `on_hit <effect>` | sets that effect off where it first hits the level (turns `collide` on): drops that splash, sparks that leave scorch, shells that clink |
+| `trail s` | each particle drags a tail of where it was over the last s seconds, narrowing and fading to nothing: comet sparks, tracers that bend with gravity, embers |
+| `ribbon` | the particles are not drawn one by one: they are the points of one strip, in the order they were born. A burst (with `ring`: a band, a shockwave wall) makes one strip; a stream (a sword's swing, a dash, a missile) carries on its strip from frame to frame. The strip turns to face the eye along its length; with `flat` it lies on the surface (skid marks, a scorch line). Width and colour follow each point's `size` and colour, so it can taper and fade along its length |
+| `tile m` | a ribbon's or trail's image repeats every m metres instead of stretching once along it (energy that does not smear as the strip grows) |
+| `texture <file> [cols rows [frames]]` | drawn as an image instead of a shape: a png in the project, or a sheet of `cols` x `rows` frames (a flipbook: fire, explosions, magic), played over the particle's life; on a ribbon or trail, across x and along y. The shape still applies its soft edge to strips |
+| `fps n` | plays the sheet at n frames a second, looping, instead of once over its life |
+| `random_frame` | each particle shows one frame at random (a sheet of variations: debris, leaves, smoke puffs) -- with `fps`, starts there |
+| `motion <file> [strength]` | the sheet's motion vectors (same layout; red and green: where each pixel moves to by the next frame, 0.5 still, scaled by strength in frame widths, default 1). Frames are bent towards each other as they blend, so 16 frames move as smoothly as 64 -- the technique film and AAA effects use |
 
 Covering smoke (`blend`, shape `smoke`) is lit by the scene's sun: brighter on
 the side facing it, the ambient light in its shadow, a little light through its
 thin edges, and darker at night. Up to six `to` colours can be given.
+
+Images: the effects' textures are packed into one atlas the first time each is
+used (a png, any size; it is loaded once and kept). A sheet is read row by row
+from the top left. Colours above 1 in `color` brighten an image's own colours
+(it glows and blooms); alpha is its own times the particle's.
 
 Once in a block, `light r g b intensity range life` lights the surroundings
 for `life` seconds, fading -- a muzzle flash, a blast. In a stream (a flying

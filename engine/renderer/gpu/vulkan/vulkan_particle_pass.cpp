@@ -5,9 +5,13 @@
 
 #include "vulkan_device.h"
 #include "vulkan_shader_registry.h"
+#include "vulkan_texture.h"
 #include "particle_spirv.h"   // precompiled fallback: runtime GLSL is unavailable in this build
 
 #include <spdlog/spdlog.h>
+#include <stb_image.h>
+
+#include <algorithm>
 
 #include <cstdint>
 #include <cstring>
@@ -24,18 +28,24 @@ constexpr const char* kVertSrc = R"(#version 450
 layout(location = 0) in vec3 in_pos;
 layout(location = 1) in vec2 in_uv;
 layout(location = 2) in vec4 in_color;
-layout(location = 3) in vec2 in_extra;   // x: shape (0 soft, 1 glow, 2 smoke, 3 orb, 4 shell, 5 fire, 6 ring), y: a per-particle seed
+layout(location = 3) in vec2 in_extra;   // x: shape (+32: a strip), y: a per-particle seed
+layout(location = 4) in vec4 in_tex;     // x: image + 1 (0 none), y: frame, z: columns, w: rows
+layout(location = 5) in vec4 in_tex2;    // x: motion image + 1, y: its strength, z: frames, w: 1 looping
 
 layout(push_constant) uniform Push { mat4 view_proj; vec4 params; vec4 sun; vec4 sun_color; } pc;
 
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) out vec4 v_color;
 layout(location = 2) out vec2 v_extra;
+layout(location = 3) flat out vec4 v_tex;
+layout(location = 4) flat out vec4 v_tex2;
 
 void main() {
     v_uv    = in_uv;
     v_color = in_color;
     v_extra = in_extra;
+    v_tex   = in_tex;
+    v_tex2  = in_tex2;
     gl_Position = pc.view_proj * vec4(in_pos, 1.0);
 }
 )";
@@ -47,9 +57,13 @@ constexpr const char* kFragSrc = R"(#version 450
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec4 v_color;
 layout(location = 2) in vec2 v_extra;
+layout(location = 3) flat in vec4 v_tex;
+layout(location = 4) flat in vec4 v_tex2;
 layout(location = 0) out vec4 out_color;
 
 layout(set = 0, binding = 0) uniform sampler2D u_depth;   // the scene's depth (read-only this pass)
+layout(set = 0, binding = 1) uniform sampler2D u_atlas;   // every effect image, packed (linear values)
+layout(set = 0, binding = 2) uniform Rects { vec4 rect[128]; } u_rects;   // each image's place: u, v, width, height
 // params: x, y the projection's [2][2] and [3][2] (depth -> distance), z 1 / soft distance, w 1 when depth is bound
 // sun: xyz the direction sunlight travels, w 1 when set; sun_color: rgb its colour, a the ambient share
 layout(push_constant) uniform Push { mat4 view_proj; vec4 params; vec4 sun; vec4 sun_color; } pc;
@@ -67,14 +81,28 @@ float fbm(vec2 p) {
 }
 float dist(float z) { float den = z + pc.params.x; return pc.params.y / (abs(den) < 1e-7 ? 1e-7 : den); }   // depth -> distance along the view (any sign convention)
 
+// A frame `k` of image `img`'s sheet at `uv` (0..1 in the frame, y down the image).
+vec2 frame_uv(int img, float k, vec2 uv) {
+    float cols = max(1.0, v_tex.z), rows = max(1.0, v_tex.w);
+    vec2 cell = vec2(mod(k, cols), floor(k / cols));
+    vec4 r = u_rects.rect[clamp(img, 0, 127)];
+    return r.xy + (cell + clamp(uv, vec2(0.002), vec2(0.998))) / vec2(cols, rows) * r.zw;
+}
+vec4 sheet(int img, float k, vec2 uv, vec2 gx, vec2 gy) {
+    return textureGrad(u_atlas, frame_uv(img, k, uv), gx, gy);
+}
+
 void main() {
-    vec2  d = v_uv * 2.0 - 1.0;
-    float r = dot(d, d);
-    int   kind0 = int(v_extra.x + 0.5);
-    if (r > 1.0 && kind0 != 8 && kind0 != 10) discard;   // outside the disc: no square corners
+    bool  strip = v_extra.x > 31.5;       // a ribbon or a trail: x across it, y along it
+    float kindf = strip ? v_extra.x - 32.0 : v_extra.x;
+    vec2  d = strip ? vec2(v_uv.x * 2.0 - 1.0, fract(v_uv.y) * 2.0 - 1.0) : v_uv * 2.0 - 1.0;
+    float r = strip ? d.x * d.x : dot(d, d);
+    int   kind0 = int(kindf + 0.5);
+    int   img = int(v_tex.x + 0.5) - 1;
+    if (!strip && img < 0 && r > 1.0 && kind0 != 8 && kind0 != 10) discard;   // outside the disc: no square corners
     float shape;
     vec3  tint = vec3(1.0);               // shading on its colour (an orb's light, fire's heat)
-    int   kind = int(v_extra.x + 0.5);
+    int   kind = kind0;
     float seed = v_extra.y;
     if (kind == 1) {
         // Glow: a hot core fading out smoothly (fire, flashes, sparks of light).
@@ -165,6 +193,30 @@ void main() {
         float f = 1.0 - r;
         shape = f * f;                    // the soft disc
     }
+    if (img >= 0) {
+        // An image: this frame of its sheet, blended into the next. With a motion
+        // sheet, each frame is pushed along its motion towards the moment between
+        // them, so few frames still move smoothly.
+        vec2 uv = vec2(v_uv.x, 1.0 - (strip ? fract(v_uv.y) : v_uv.y));
+        float frames = max(1.0, v_tex2.z);
+        float f = v_tex.y, f0 = floor(f), t = f - f0;
+        float f1 = v_tex2.w > 0.5 ? mod(f0 + 1.0, frames) : min(f0 + 1.0, frames - 1.0);
+        vec4 rr = u_rects.rect[clamp(img, 0, 127)];
+        vec2 scale = rr.zw / vec2(max(1.0, v_tex.z), max(1.0, v_tex.w));
+        vec2 cont = v_uv * scale;   // unwrapped: no mip seam where tiles wrap
+        vec2 gx = dFdx(cont), gy = dFdy(cont);
+        int mimg = int(v_tex2.x + 0.5) - 1;
+        vec2 u0 = uv, u1 = uv;
+        if (mimg >= 0) {
+            vec2 m0 = sheet(mimg, f0, uv, gx, gy).rg * 2.0 - 1.0;
+            vec2 m1 = sheet(mimg, f1, uv, gx, gy).rg * 2.0 - 1.0;
+            u0 = uv - m0 * t * v_tex2.y;
+            u1 = uv + m1 * (1.0 - t) * v_tex2.y;
+        }
+        vec4 c = mix(sheet(img, f0, u0, gx, gy), sheet(img, f1, u1, gx, gy), t);
+        shape = c.a * (strip ? 1.0 : smoothstep(1.0, 0.98, max(abs(d.x), abs(d.y))));
+        tint = pow(c.rgb, vec3(2.2));     // the atlas holds sRGB colours in a linear image
+    }
     // Soft where it meets the scene: no hard line where smoke sinks into the ground.
     if (pc.params.w > 0.5) {
         float scene = dist(texelFetch(u_depth, ivec2(gl_FragCoord.xy), 0).r);
@@ -203,6 +255,10 @@ VulkanParticlePass::~VulkanParticlePass() {
     }
     if (pipeline_)        vkDestroyPipeline(vk_, pipeline_, nullptr);
     if (pipeline_layout_) vkDestroyPipelineLayout(vk_, pipeline_layout_, nullptr);
+    atlas_.reset();
+    if (rects_mapped_)    { vkUnmapMemory(vk_, rects_memory_); rects_mapped_ = nullptr; }
+    if (rects_)           vkDestroyBuffer(vk_, rects_, nullptr);
+    if (rects_memory_)    vkFreeMemory(vk_, rects_memory_, nullptr);
     if (depth_pool_)      vkDestroyDescriptorPool(vk_, depth_pool_, nullptr);
     if (depth_dsl_)       vkDestroyDescriptorSetLayout(vk_, depth_dsl_, nullptr);
     if (depth_sampler_)   vkDestroySampler(vk_, depth_sampler_, nullptr);
@@ -350,26 +406,32 @@ bool VulkanParticlePass::create_framebuffer(VkImageView hdr_color_view, VkImageV
     return true;
 }
 
+static bool make_mapped_buffer(VkDevice vk, VkPhysicalDevice pdev, VkBufferUsageFlags usage, size_t bytes,
+                               VkBuffer& out_buf, VkDeviceMemory& out_mem, void*& out_mapped);
+
 bool VulkanParticlePass::create_depth_descriptor(VkImageView depth_view) {
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = VK_FILTER_NEAREST;
     si.minFilter = VK_FILTER_NEAREST;
     si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     if (vkCreateSampler(vk_, &si, nullptr, &depth_sampler_) != VK_SUCCESS) return false;
-    VkDescriptorSetLayoutBinding b{};
-    b.binding = 0;
-    b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    b.descriptorCount = 1;
-    b.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // 0: the scene's depth; 1: the effects' image atlas; 2: where each image sits in it.
+    VkDescriptorSetLayoutBinding b[3]{};
+    for (uint32_t i = 0; i < 3; ++i) {
+        b[i].binding = i;
+        b[i].descriptorType = i == 2 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        b[i].descriptorCount = 1;
+        b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 1;
-    li.pBindings = &b;
+    li.bindingCount = 3;
+    li.pBindings = b;
     if (vkCreateDescriptorSetLayout(vk_, &li, nullptr, &depth_dsl_) != VK_SUCCESS) return false;
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = 1;
-    pi.poolSizeCount = 1;
-    pi.pPoolSizes = &ps;
+    pi.poolSizeCount = 2;
+    pi.pPoolSizes = ps;
     if (vkCreateDescriptorPool(vk_, &pi, nullptr, &depth_pool_) != VK_SUCCESS) return false;
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool = depth_pool_;
@@ -377,7 +439,96 @@ bool VulkanParticlePass::create_depth_descriptor(VkImageView depth_view) {
     ai.pSetLayouts = &depth_dsl_;
     if (vkAllocateDescriptorSets(vk_, &ai, &depth_set_) != VK_SUCCESS) return false;
     write_depth_descriptor(depth_view);
+    // No images yet: a white texel and empty places, so the set is always complete.
+    if (!make_mapped_buffer(vk_, device_->get_physical_device(), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                            kMaxImages * sizeof(glm::vec4), rects_, rects_memory_, rects_mapped_)) return false;
+    std::memset(rects_mapped_, 0, kMaxImages * sizeof(glm::vec4));
+    atlas_ = Texture::create_default_white(device_);
+    if (!atlas_) return false;
+    write_atlas_descriptor();
     return true;
+}
+
+void VulkanParticlePass::write_atlas_descriptor() {
+    VkDescriptorImageInfo ii{};
+    ii.sampler = atlas_->sampler();
+    ii.imageView = atlas_->view();
+    ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkDescriptorBufferInfo bi{rects_, 0, kMaxImages * sizeof(glm::vec4)};
+    VkWriteDescriptorSet w[2]{};
+    w[0].sType = w[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    w[0].dstSet = w[1].dstSet = depth_set_;
+    w[0].dstBinding = 1;
+    w[0].descriptorCount = 1;
+    w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w[0].pImageInfo = &ii;
+    w[1].dstBinding = 2;
+    w[1].descriptorCount = 1;
+    w[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    w[1].pBufferInfo = &bi;
+    vkUpdateDescriptorSets(vk_, 2, w, 0, nullptr);
+}
+
+size_t VulkanParticlePass::set_images(const std::vector<std::filesystem::path>& files) {
+    // Decode each (missing or broken: a white square in its place, and a warning),
+    // pad it by 4 texels of its own edge (mips do not bleed into neighbours), and
+    // pack them in rows, tallest first, into one image up to 4096 wide.
+    struct Img { int w = 1, h = 1; std::vector<uint8_t> px; size_t index = 0; int x = 0, y = 0; };
+    std::vector<Img> imgs;
+    size_t loaded = 0;
+    for (size_t i = 0; i < files.size() && i < kMaxImages; ++i) {
+        Img im;
+        im.index = i;
+        int w = 0, h = 0, n = 0;
+        if (stbi_uc* data = stbi_load(files[i].string().c_str(), &w, &h, &n, 4)) {
+            im.w = w; im.h = h;
+            im.px.assign(data, data + static_cast<size_t>(w) * h * 4);
+            stbi_image_free(data);
+            ++loaded;
+        } else {
+            spdlog::warn("[Particles] effect image not loaded: {}", files[i].string());
+            im.px.assign(4, 255);
+        }
+        imgs.push_back(std::move(im));
+    }
+    constexpr int kPad = 4, kWidth = 4096;
+    std::vector<size_t> order(imgs.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return imgs[a].h > imgs[b].h; });
+    int x = 0, y = 0, row = 0, width = 1;
+    for (size_t k : order) {
+        Img& im = imgs[k];
+        const int w = std::min(im.w, kWidth - 2 * kPad) + 2 * kPad, h = im.h + 2 * kPad;
+        if (x + w > kWidth) { x = 0; y += row; row = 0; }
+        im.x = x + kPad; im.y = y + kPad;
+        x += w; row = std::max(row, h); width = std::max(width, x);
+    }
+    const int height = std::max(1, y + row);
+    std::vector<uint8_t> atlas(static_cast<size_t>(width) * height * 4, 0);
+    std::vector<glm::vec4> rects(kMaxImages, glm::vec4(0.0f));
+    for (const Img& im : imgs) {
+        const int iw = std::min(im.w, kWidth - 2 * kPad);
+        for (int yy = -kPad; yy < im.h + kPad; ++yy)
+            for (int xx = -kPad; xx < iw + kPad; ++xx) {
+                const int sx = std::clamp(xx, 0, iw - 1), sy = std::clamp(yy, 0, im.h - 1);
+                const uint8_t* src = &im.px[(static_cast<size_t>(sy) * im.w + sx) * 4];
+                uint8_t* dst = &atlas[(static_cast<size_t>(im.y + yy) * width + (im.x + xx)) * 4];
+                std::memcpy(dst, src, 4);
+            }
+        rects[im.index] = glm::vec4(static_cast<float>(im.x) / width, static_cast<float>(im.y) / height,
+                                    static_cast<float>(iw) / width, static_cast<float>(im.h) / height);
+    }
+    auto tex = Texture::create_from_pixels(device_, atlas.data(), static_cast<uint32_t>(width),
+                                           static_cast<uint32_t>(height), false, true);
+    if (!tex) {
+        spdlog::error("[Particles] effect image atlas upload failed ({}x{})", width, height);
+        return 0;
+    }
+    atlas_ = std::move(tex);
+    std::memcpy(rects_mapped_, rects.data(), kMaxImages * sizeof(glm::vec4));
+    write_atlas_descriptor();
+    spdlog::info("[Particles] effect images: {} of {} loaded into a {}x{} atlas", loaded, files.size(), width, height);
+    return loaded;
 }
 
 void VulkanParticlePass::write_depth_descriptor(VkImageView depth_view) {
@@ -441,16 +592,18 @@ bool VulkanParticlePass::create_pipeline() {
     bind.stride    = sizeof(schizo::vfx::BillboardVertex);
     bind.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-    VkVertexInputAttributeDescription attrs[4]{};
+    VkVertexInputAttributeDescription attrs[6]{};
     attrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT,    offsetof(schizo::vfx::BillboardVertex, pos)};
     attrs[1] = {1, 0, VK_FORMAT_R32G32_SFLOAT,       offsetof(schizo::vfx::BillboardVertex, uv)};
     attrs[2] = {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(schizo::vfx::BillboardVertex, color)};
     attrs[3] = {3, 0, VK_FORMAT_R32G32_SFLOAT,       offsetof(schizo::vfx::BillboardVertex, extra)};
+    attrs[4] = {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(schizo::vfx::BillboardVertex, tex)};
+    attrs[5] = {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(schizo::vfx::BillboardVertex, tex2)};
 
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vi.vertexBindingDescriptionCount   = 1;
     vi.pVertexBindingDescriptions      = &bind;
-    vi.vertexAttributeDescriptionCount = 4;
+    vi.vertexAttributeDescriptionCount = 6;
     vi.pVertexAttributeDescriptions    = attrs;
 
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};

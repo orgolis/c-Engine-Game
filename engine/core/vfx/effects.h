@@ -59,6 +59,28 @@
 //   box x [y z]       born anywhere in a box of these half-sizes round the point
 //   on_death <effect> each particle sets that effect off where it dies (a sub-emitter:
 //                     fireworks, embers that leave smoke, drops that splash)
+//   collide b [die]   hits the scene (ray-cast against the physics world, on screen or
+//                     not) and bounces with this share of its speed (0: lands and slides;
+//                     default 0.3); `die`: it ends where it hits (rain, bullets' sparks)
+//   on_hit <effect>   that effect goes off where it first hits (a splash, a scorch, a spark)
+//   ribbon            the layer's particles are joined into one strip instead of drawn
+//                     one by one: a stream's (a trail behind a fireball, a sword's arc)
+//                     follow its path; a burst's (a `path` beam, a `ring`) are joined in
+//                     the order they are born. Width: `size`; colour over life as ever
+//   tile m            a ribbon's texture / pattern repeats every m metres (default: once
+//                     along its whole length)
+//   trail s           every particle draws a tail of where it was over the last s seconds
+//                     (fireworks, sparks with streaks that curve, magic missiles)
+//   texture <png> [cols rows [frames]]  drawn from an image instead of a shape: a sprite
+//                     sheet of cols x rows frames played over its life (a flipbook --
+//                     an explosion, flame, smoke); colour multiplies it
+//   fps f             the flipbook plays at f frames a second, looping (default: once
+//                     over its life)
+//   random_frame      each particle shows one frame at random (debris, leaves, variety)
+//   motion <png> [k]  the sheet's motion vectors (red, green: how each pixel moves to the
+//                     next frame, 0.5 = still), the same size and layout: frames are
+//                     blended along them instead of cross-faded, so few frames play
+//                     smoothly; k scales them (default 1)
 //   reach             lives until it has travelled to the effect's reach (tracers)
 //   shape glow|smoke|soft|orb|shell|fire|ring|flare|lightning|shard|wisp  how one is drawn: a hot core, a
 //                     ragged puff, a soft disc, a lit ball, a hollow sphere bright at its
@@ -95,6 +117,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <initializer_list>
 #include <sstream>
 #include <string>
@@ -131,7 +154,29 @@ struct EffectLayer {
     bool  flat = false;              // on the surface (the effect's normal), not facing the eye
     bool  reach = false;
     int   shape = -1;                // -1 by its kind; else 0 soft disc, 1 glow, 2 smoke, 3 orb, 4 shell, 5 fire, 6 ring
+    float collide = -1.0f;           // <0: passes through the scene; else bounces off it with this share
+    bool  collide_die = false;       // ends where it hits
+    std::string on_hit;              // an effect set off where it first hits
+    bool  ribbon = false;            // joined into one strip
+    float tile = 0.0f;               // a ribbon's pattern repeats every this many metres (0: once)
+    float trail = 0.0f;              // seconds of tail each particle draws
+    int   texture = -1, motion = -1; // indices into effect_textures()
+    int   cols = 1, rows = 1, frames = 0;   // the sheet (frames 0: cols x rows)
+    float fps = 0.0f, motion_strength = 1.0f;
+    bool  random_frame = false;
 };
+
+/// Images effects are drawn from (project-relative paths), in the order first named.
+/// The renderer packs them into one atlas and fills effect_atlas() with where each
+/// landed (u0, v0, width, height in 0..1; zero size: not loaded, drawn as its shape).
+inline std::vector<std::string>& effect_textures() { static std::vector<std::string> t; return t; }
+inline std::vector<glm::vec4>& effect_atlas() { static std::vector<glm::vec4> a; return a; }
+inline int effect_texture_index(const std::string& path) {
+    auto& t = effect_textures();
+    for (size_t i = 0; i < t.size(); ++i) if (t[i] == path) return static_cast<int>(i);
+    t.push_back(path);
+    return static_cast<int>(t.size() - 1);
+}
 
 /// The shapes a particle is drawn as (the particle shader's kinds).
 enum EffectShape : int { kShapeSoft = 0, kShapeGlow, kShapeSmoke, kShapeOrb, kShapeShell, kShapeFire, kShapeRing,
@@ -235,6 +280,27 @@ inline EffectLayer parse_effect_layer(std::istringstream& ls) {
         }
         else if (k == "delay")   { num(L.delay); }
         else if (k == "reach")   { L.reach = true; }
+        else if (k == "collide") {
+            if (!num(L.collide)) L.collide = 0.3f;
+            L.collide = std::clamp(L.collide, 0.0f, 1.0f);
+            if (i < tok.size() && tok[i] == "die") { L.collide_die = true; ++i; }
+        }
+        else if (k == "on_hit" && i < tok.size()) { L.on_hit = tok[i++]; if (L.collide < 0.0f) L.collide = 0.3f; }
+        else if (k == "ribbon")  { L.ribbon = true; }
+        else if (k == "tile")    { num(L.tile); }
+        else if (k == "trail")   { num(L.trail); }
+        else if (k == "texture" && i < tok.size()) {
+            L.texture = effect_texture_index(tok[i++]);
+            float c = 0.0f, r = 0.0f, f = 0.0f;
+            if (num(c)) {
+                L.cols = std::max(1, static_cast<int>(c));
+                L.rows = num(r) ? std::max(1, static_cast<int>(r)) : 1;
+                if (num(f)) L.frames = std::max(1, static_cast<int>(f));
+            }
+        }
+        else if (k == "fps")     { num(L.fps); }
+        else if (k == "random_frame") { L.random_frame = true; }
+        else if (k == "motion" && i < tok.size()) { L.motion = effect_texture_index(tok[i++]); num(L.motion_strength); }
         else if (k == "shape" && i < tok.size()) {
             const std::string s = tok[i++];
             L.shape = effect_shape_named(s);
@@ -605,6 +671,11 @@ struct EffectSpawn {
 /// Particles from effects, simulated on the CPU, drawn as billboards.
 class EffectParticles {
 public:
+    /// The scene, for `collide` layers: a segment cast from -> to; true with where it
+    /// hit and the surface's normal. Unset: nothing collides.
+    using SceneRay = std::function<bool(const glm::vec3& from, const glm::vec3& to, glm::vec3& hit, glm::vec3& normal)>;
+    void set_scene(SceneRay ray) { scene_ = std::move(ray); }
+
     /// Start an effect: its bursts (`count`, `path`) now or after their delay.
     void burst(const EffectDef& d, const EffectSpawn& at) {
         if (d.light.intensity > 0.0f) lights_.push_back({at.pos + at.normal * 0.3f, d.light, 0.0f, d.light.life});
@@ -627,6 +698,7 @@ public:
         for (size_t li = 0; li < d.layers.size(); ++li) {
             const EffectLayer& L = d.layers[li];
             if (L.rate <= 0.0f) continue;
+            if (L.ribbon) { stream_ribbon(L, key(d, li), from, to, at, dt); continue; }
             float& acc = accum_[key(d, li)];
             acc += L.rate * dt;
             const int n = static_cast<int>(acc);
@@ -638,6 +710,10 @@ public:
         }
     }
     void update(float dt) {
+        ++frame_;
+        for (auto& [k, hs] : heads_)   // ribbons whose emitter stopped streaming end
+            hs.erase(std::remove_if(hs.begin(), hs.end(), [&](const Head& h) { return h.frame + 2 < frame_; }), hs.end());
+        std::vector<std::pair<int, EffectSpawn>> hits;
         for (auto& l : lights_) l.age += dt;
         lights_.erase(std::remove_if(lights_.begin(), lights_.end(), [](const Lit& l) { return l.age >= l.life; }), lights_.end());
         for (size_t i = 0; i < pending_.size();) {
@@ -649,8 +725,25 @@ public:
                 ++i;
             }
         }
-        for (auto& p : ps_) {
+        // The ray budget walks round the list, so every particle gets its turn.
+        const size_t np = ps_.size();
+        const size_t ray0 = np ? (ray_start_ % np) : 0;
+        ray_start_ += static_cast<size_t>(kRayBudget);
+        for (size_t pi = 0; pi < np; ++pi) {
+            P& p = ps_[pi];
             p.age += dt;
+            if (p.hist >= 0) {
+                // Where it was: a point every 1/15 of its trail's length.
+                Hist& h = hist_[static_cast<size_t>(p.hist)];
+                h.since += dt;
+                if (h.n == 0 || h.since >= p.trail / static_cast<float>(Hist::kN - 1)) {
+                    h.pts[h.head] = p.pos;
+                    h.head = (h.head + 1) % Hist::kN;
+                    h.n = std::min(h.n + 1, Hist::kN);
+                    h.since = 0.0f;
+                }
+            }
+            const glm::vec3 was = p.pos;
             p.vel.y -= p.gravity * dt;
             if (p.turb > 0.0f) {
                 // Swirling air: a smooth, divergence-free-looking field, different per particle.
@@ -684,6 +777,43 @@ public:
                     p.vel = tangent * (p.bounce > 0.0f ? 0.8f : std::max(0.0f, 1.0f - 6.0f * dt)) - p.normal * (vn * p.bounce);
                 }
             }
+            const bool my_turn = ((pi + np - ray0) % std::max<size_t>(1, np)) < static_cast<size_t>(kRayBudget);
+            if (p.collide >= 0.0f && scene_ && !my_turn && p.hit) {
+                // No ray this frame: the surface it last hit stands in for the scene.
+                const float h = glm::dot(p.pos, p.hn) - p.hd;
+                const float vn = glm::dot(p.vel, p.hn);
+                if (h < 0.0f && vn < 0.0f) {
+                    p.pos -= p.hn * h;
+                    p.vel = (p.vel - p.hn * vn) * (p.collide > 0.0f ? 0.8f : std::max(0.0f, 1.0f - 6.0f * dt)) - p.hn * (vn * p.collide);
+                }
+            }
+            if (p.collide >= 0.0f && scene_ && my_turn) {
+                // The scene: the path it moved this frame, cast against the world.
+                const glm::vec3 mv = p.pos - was;
+                glm::vec3 hit, n;
+                if (glm::dot(mv, mv) > 1e-10f && scene_(was, p.pos, hit, n)) {
+                    const float nl = glm::length(n);
+                    n = nl > 1e-5f ? n / nl : glm::vec3(0.0f, 1.0f, 0.0f);
+                    p.pos = hit + n * 0.01f;
+                    p.hn = n;
+                    p.hd = glm::dot(hit, n);
+                    const float vn = glm::dot(p.vel, n);
+                    if (vn < 0.0f) {
+                        const glm::vec3 tangent = p.vel - n * vn;
+                        p.vel = tangent * (p.collide > 0.0f ? 0.8f : std::max(0.0f, 1.0f - 6.0f * dt)) - n * (vn * p.collide);
+                    }
+                    if (!p.hit && p.hitfx >= 0) {
+                        EffectSpawn at;
+                        at.pos = hit;
+                        at.normal = n;
+                        const float sp = glm::length(p.vel);
+                        at.dir = sp > 1e-4f ? p.vel / sp : n;
+                        hits.push_back({p.hitfx, at});
+                    }
+                    p.hit = true;
+                    if (p.collide_die) p.life = std::min(p.life, p.age);
+                }
+            }
         }
         // Sub-emitters: an effect set off where each particle with `on_death` dies.
         // (Collected first: setting them off adds particles to the list being walked.)
@@ -697,35 +827,39 @@ public:
             at.normal = p.normal;
             deaths.push_back({p.death, at});
         }
+        for (const auto& p : ps_)
+            if (p.age >= p.life && p.hist >= 0) free_hist_.push_back(p.hist);
         ps_.erase(std::remove_if(ps_.begin(), ps_.end(), [](const P& p) { return p.age >= p.life; }), ps_.end());
         for (const auto& [di, at] : deaths)
             if (const EffectDef* d = find_effect(death_[static_cast<size_t>(di)])) burst(*d, at);
+        for (const auto& [di, at] : hits)
+            if (const EffectDef* d = find_effect(death_[static_cast<size_t>(di)])) burst(*d, at);
     }
-    /// Append camera-facing quads, farthest first (smoke covers correctly).
+    /// Append camera-facing quads, farthest first (smoke covers correctly): each
+    /// particle, each particle's trail and each ribbon's segments.
     void build(const glm::vec3& cam_pos, std::vector<BillboardVertex>& out) const {
-        order_.resize(ps_.size());
-        for (size_t i = 0; i < ps_.size(); ++i) {
-            const glm::vec3 d = ps_[i].pos - cam_pos;
-            order_[i] = {glm::dot(d, d), static_cast<uint32_t>(i)};
-        }
-        std::sort(order_.begin(), order_.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-        out.reserve(out.size() + ps_.size() * 4);
-        for (const auto& [dist2, i] : order_) {
-            const P& p = ps_[i];
-            const float t = std::clamp(p.age / std::max(1e-4f, p.life), 0.0f, 1.0f);
-            const float size = (p.size0 + (p.size1 - p.size0) * effect_ease(p.ease, t)) * 0.5f;
-            glm::vec4 c = colour_at(p, t);
-            // Fade out right in front of the eye: a particle a hand's width away
-            // would fill the screen (a trail leaving the hand, muzzle smoke).
-            c.a = std::max(0.0f, c.a) * std::clamp((std::sqrt(dist2) - 0.25f) / 0.5f, 0.0f, 1.0f);
-            if (p.fade_in > 0.0f && t < p.fade_in) c.a *= t / p.fade_in;
-            if (c.a <= 0.0f || size <= 0.0f) continue;
-            if (p.blend) c.a = -c.a;   // the shader's mark for "covers"
+        quads_.clear();
+        quads_.reserve(ps_.size());
+        auto push = [&](const glm::vec3& centre, const BillboardVertex& v0, const BillboardVertex& v1,
+                        const BillboardVertex& v2, const BillboardVertex& v3) {
+            const glm::vec3 d = centre - cam_pos;
+            quads_.push_back({glm::dot(d, d), {v0, v1, v2, v3}});
+        };
+        bool any_ribbon = false;
+        for (const P& p : ps_) {
+            if (p.ribbon >= 0) { any_ribbon = true; continue; }
+            float size = 0.0f;
+            glm::vec4 c;
+            if (!look(p, cam_pos, size, c)) continue;
+            const glm::vec2 ex(p.shape, p.seed);
+            const glm::vec4 tx = tex_of(p), tx2 = tex2_of(p);
+            if (p.hist >= 0) trail(p, cam_pos, size, c, push);
             glm::vec3 view = cam_pos - p.pos;
             const float vd = glm::length(view);
             view = vd > 1e-5f ? view / vd : glm::vec3(0.0f, 0.0f, 1.0f);
             glm::vec3 r, u;
             const float sp = glm::length(p.vel);
+            glm::vec3 at = p.pos;
             if (p.flat) {
                 // On the surface it came off (the ground), turned by its seed.
                 const glm::vec3 n = glm::length(p.normal) > 1e-4f ? glm::normalize(p.normal) : glm::vec3(0.0f, 1.0f, 0.0f);
@@ -734,6 +868,7 @@ public:
                 const float a = p.seed * 6.2831853f;
                 r = (x * std::cos(a) + y * std::sin(a)) * size;
                 u = (y * std::cos(a) - x * std::sin(a)) * size;
+                at += n * 0.04f;   // (just off the ground)
             } else if (p.streak > 0.0f && sp > 1e-3f) {
                 // Stretched along the motion as it is seen: a spark, a tracer.
                 glm::vec3 axis = p.vel / sp;
@@ -757,23 +892,19 @@ public:
                     u = u * ca - r0 * sa;
                 }
             }
-            const glm::vec2 ex(p.shape, p.seed);
-            const glm::vec3 lift = p.flat ? glm::normalize(p.normal) * 0.04f : glm::vec3(0.0f);   // (just off the ground)
-            if (p.flat) {
-                out.push_back({p.pos + lift - r - u, {0, 0}, c, ex});
-                out.push_back({p.pos + lift + r - u, {1, 0}, c, ex});
-                out.push_back({p.pos + lift + r + u, {1, 1}, c, ex});
-                out.push_back({p.pos + lift - r + u, {0, 1}, c, ex});
-                continue;
-            }
-            out.push_back({p.pos - r - u, {0, 0}, c, ex});
-            out.push_back({p.pos + r - u, {1, 0}, c, ex});
-            out.push_back({p.pos + r + u, {1, 1}, c, ex});
-            out.push_back({p.pos - r + u, {0, 1}, c, ex});
+            push(p.pos, {at - r - u, {0, 0}, c, ex, tx, tx2}, {at + r - u, {1, 0}, c, ex, tx, tx2},
+                 {at + r + u, {1, 1}, c, ex, tx, tx2}, {at - r + u, {0, 1}, c, ex, tx, tx2});
         }
+        if (any_ribbon) ribbons(cam_pos, push);
+        order_.resize(quads_.size());
+        for (size_t i = 0; i < quads_.size(); ++i) order_[i] = {quads_[i].d2, static_cast<uint32_t>(i)};
+        std::sort(order_.begin(), order_.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+        out.reserve(out.size() + quads_.size() * 4);
+        for (const auto& [d2, i] : order_)
+            for (const auto& v : quads_[i].v) out.push_back(v);
     }
     size_t alive() const { return ps_.size(); }
-    void clear() { ps_.clear(); pending_.clear(); accum_.clear(); lights_.clear(); }
+    void clear() { ps_.clear(); pending_.clear(); accum_.clear(); lights_.clear(); hist_.clear(); free_hist_.clear(); heads_.clear(); }
 
     /// The lights effects give now (fading): for the renderer's point lights.
     struct PointLight { glm::vec3 pos, color; float intensity, range; };
@@ -789,8 +920,10 @@ public:
     /// A floating-origin rebase moves every particle with the world.
     void apply_shift(const glm::vec3& d) {
         for (auto& l : lights_) l.pos += d;
-        for (auto& p : ps_) p.pos += d;
+        for (auto& p : ps_) { p.pos += d; p.origin += d; p.hd += glm::dot(d, p.hn); }
         for (auto& q : pending_) q.at.pos += d;
+        for (auto& h : hist_) for (auto& q : h.pts) q += d;
+        for (auto& [k, hs] : heads_) for (auto& h : hs) h.last += d;
     }
 
     static constexpr size_t kMaxParticles = 32000;
@@ -809,7 +942,160 @@ private:
         glm::vec3 origin{0.0f};
         float orbit = 0.0f, attract = 0.0f;   // radians a second; m/s^2
         int   death = -1;                     // index into death_ (an effect set off where it dies)
+        float collide = -1.0f;                // the scene: <0 passes through, else bounces with this share
+        bool  collide_die = false, hit = false;
+        glm::vec3 hn{0.0f, 1.0f, 0.0f};       // the plane of the surface it last hit
+        float hd = 0.0f;
+        int   hitfx = -1;                     // index into death_ (an effect set off where it first hits)
+        int   hist = -1;                      // index into hist_ (where it has been: its trail)
+        float trail = 0.0f;
+        int   ribbon = -1;                    // the strip it is a point of
+        uint32_t order = 0;                   // its place along that strip
+        int   tex = -1, motion = -1, cols = 1, rows = 1, frames = 1;
+        float fps = 0.0f, motion_strength = 1.0f, frame0 = 0.0f, tile = 0.0f;
     };
+    struct Hist {
+        static constexpr int kN = 16;
+        glm::vec3 pts[kN];
+        int head = 0, n = 0;
+        float since = 0.0f;
+    };
+    struct Head { int id; glm::vec3 last; uint32_t frame; float acc; };
+    struct Quad { float d2; BillboardVertex v[4]; };
+    static constexpr int kRayBudget = 2000;   // scene rays a frame (the rest pass through that frame)
+
+    /// Its size and colour now; false when there is nothing to draw.
+    static bool look(const P& p, const glm::vec3& cam_pos, float& size, glm::vec4& c) {
+        const float t = std::clamp(p.age / std::max(1e-4f, p.life), 0.0f, 1.0f);
+        size = (p.size0 + (p.size1 - p.size0) * effect_ease(p.ease, t)) * 0.5f;
+        c = colour_at(p, t);
+        // Fade out right in front of the eye: a particle a hand's width away
+        // would fill the screen (a trail leaving the hand, muzzle smoke).
+        const float dist = glm::length(p.pos - cam_pos);
+        c.a = std::max(0.0f, c.a) * std::clamp((dist - 0.25f) / 0.5f, 0.0f, 1.0f);
+        if (p.fade_in > 0.0f && t < p.fade_in) c.a *= t / p.fade_in;
+        if (c.a <= 0.0f || size <= 0.0f) return false;
+        if (p.blend) c.a = -c.a;   // the shader's mark for "covers"
+        return true;
+    }
+    /// The frame of its sheet now: over its life, or `fps` frames a second (looping).
+    static glm::vec4 tex_of(const P& p) {
+        if (p.tex < 0) return glm::vec4(0.0f);
+        const float n = static_cast<float>(std::max(1, p.frames));
+        float f;
+        if (p.fps > 0.0f) f = std::fmod(p.frame0 + p.age * p.fps, n);
+        else if (p.frame0 > 0.0f || n <= 1.0f) f = p.frame0;   // a random still frame
+        else f = std::min(n - 1.0f, std::clamp(p.age / std::max(1e-4f, p.life), 0.0f, 1.0f) * (n - 1.0f));
+        return glm::vec4(static_cast<float>(p.tex + 1), f, static_cast<float>(p.cols), static_cast<float>(p.rows));
+    }
+    static glm::vec4 tex2_of(const P& p) {
+        if (p.tex < 0) return glm::vec4(0.0f);
+        return glm::vec4(static_cast<float>(p.motion + 1), p.motion_strength, static_cast<float>(std::max(1, p.frames)),
+                         p.fps > 0.0f ? 1.0f : 0.0f);
+    }
+    /// One strip through points (camera-facing, or flat on `normal`): a quad a segment,
+    /// edges shared so it bends without gaps. Along the strip runs the uv's y.
+    template <class Push>
+    static void strip(const glm::vec3& cam_pos, const glm::vec3* pts, const float* half, const glm::vec4* col,
+                      const float* along, int n, float shape, float seed, bool flat, const glm::vec3& normal,
+                      const glm::vec4& tx, const glm::vec4& tx2, Push& push) {
+        if (n < 2) return;
+        auto side_at = [&](int i) {
+            const glm::vec3 t = pts[std::min(n - 1, i + 1)] - pts[std::max(0, i - 1)];
+            glm::vec3 s = flat ? glm::cross(t, normal) : glm::cross(t, cam_pos - pts[i]);
+            const float l = glm::length(s);
+            return l > 1e-6f ? s / l : glm::vec3(0.0f);
+        };
+        glm::vec3 sa = side_at(0);
+        const glm::vec2 ex(shape + 32.0f, seed);   // +32: a strip, not a billboard
+        const glm::vec3 lift = flat ? normal * 0.04f : glm::vec3(0.0f);
+        for (int i = 0; i + 1 < n; ++i) {
+            const glm::vec3 sb = side_at(i + 1);
+            const glm::vec3 a = pts[i] + lift, b = pts[i + 1] + lift;
+            if (col[i].a == 0.0f && col[i + 1].a == 0.0f) { sa = sb; continue; }
+            push((a + b) * 0.5f, {a - sa * half[i], {0.0f, along[i]}, col[i], ex, tx, tx2},
+                 {a + sa * half[i], {1.0f, along[i]}, col[i], ex, tx, tx2},
+                 {b + sb * half[i + 1], {1.0f, along[i + 1]}, col[i + 1], ex, tx, tx2},
+                 {b - sb * half[i + 1], {0.0f, along[i + 1]}, col[i + 1], ex, tx, tx2});
+            sa = sb;
+        }
+    }
+    /// A particle's tail: where it has been, narrowing and fading to nothing.
+    template <class Push>
+    void trail(const P& p, const glm::vec3& cam_pos, float size, const glm::vec4& c, Push& push) const {
+        const Hist& h = hist_[static_cast<size_t>(p.hist)];
+        if (h.n < 1) return;
+        glm::vec3 pts[Hist::kN + 1];
+        float half[Hist::kN + 1], along[Hist::kN + 1];
+        glm::vec4 col[Hist::kN + 1];
+        int n = 0;
+        for (int k = 0; k < h.n; ++k) pts[n++] = h.pts[(h.head - h.n + k + Hist::kN) % Hist::kN];
+        pts[n++] = p.pos;
+        float len = 0.0f;
+        for (int k = n - 1; k >= 0; --k) {
+            if (k < n - 1) len += glm::length(pts[k + 1] - pts[k]);
+            along[k] = p.tile > 0.0f ? len / p.tile : static_cast<float>(n - 1 - k) / static_cast<float>(n - 1);
+            const float f = static_cast<float>(k) / static_cast<float>(n - 1);   // 0 its oldest point, 1 the particle
+            half[k] = size * f;
+            col[k] = glm::vec4(glm::vec3(c), c.a * f);
+        }
+        strip(cam_pos, pts, half, col, along, n, p.shape, p.seed, p.flat, p.normal, tex_of(p), tex2_of(p), push);
+    }
+    /// Ribbons: each strip through its points, in the order they were born.
+    template <class Push>
+    void ribbons(const glm::vec3& cam_pos, Push& push) const {
+        rib_.clear();
+        for (uint32_t i = 0; i < ps_.size(); ++i) if (ps_[i].ribbon >= 0) rib_.push_back(i);
+        std::sort(rib_.begin(), rib_.end(), [&](uint32_t x, uint32_t y) {
+            return ps_[x].ribbon != ps_[y].ribbon ? ps_[x].ribbon < ps_[y].ribbon : ps_[x].order < ps_[y].order;
+        });
+        std::vector<glm::vec3> pts;
+        std::vector<float> half, along;
+        std::vector<glm::vec4> col;
+        for (size_t s0 = 0; s0 < rib_.size();) {
+            size_t s1 = s0;
+            while (s1 < rib_.size() && ps_[rib_[s1]].ribbon == ps_[rib_[s0]].ribbon) ++s1;
+            pts.clear(); half.clear(); along.clear(); col.clear();
+            float len = 0.0f;
+            for (size_t k = s0; k < s1; ++k) {
+                const P& p = ps_[rib_[k]];
+                float size = 0.0f;
+                glm::vec4 c;
+                if (!look(p, cam_pos, size, c)) { c = glm::vec4(0.0f); size = 0.0f; }
+                if (!pts.empty()) len += glm::length(p.pos - pts.back());
+                pts.push_back(p.pos); half.push_back(size); col.push_back(c);
+                along.push_back(p.tile > 0.0f ? len / p.tile : 0.0f);
+            }
+            const int n = static_cast<int>(pts.size());
+            const P& first = ps_[rib_[s0]];
+            if (first.tile <= 0.0f)   // stretched once along it
+                for (int k = 0; k < n; ++k) along[static_cast<size_t>(k)] = n > 1 ? static_cast<float>(k) / static_cast<float>(n - 1) : 0.0f;
+            strip(cam_pos, pts.data(), half.data(), col.data(), along.data(), n, first.shape,
+                  static_cast<float>(first.ribbon % 997) / 997.0f, first.flat, first.normal, tex_of(first), tex2_of(first), push);
+            s0 = s1;
+        }
+    }
+    /// A streamed ribbon: carried on from the strip whose head is where this segment starts.
+    void stream_ribbon(const EffectLayer& L, uint64_t k, const glm::vec3& from, const glm::vec3& to, EffectSpawn at, float dt) {
+        auto& hs = heads_[k];
+        Head* h = nullptr;
+        for (auto& x : hs) if (glm::length(x.last - from) < 0.05f && x.frame + 1 >= frame_) { h = &x; break; }
+        bool fresh = false;
+        if (!h) { hs.push_back({next_ribbon_++, from, frame_, 0.0f}); h = &hs.back(); fresh = true; }
+        h->acc += L.rate * dt;
+        int n = static_cast<int>(h->acc);
+        h->acc -= static_cast<float>(n);
+        const int id = h->id;
+        h->last = to;
+        h->frame = frame_;
+        cur_ribbon_ = id;
+        if (fresh) { at.pos = from; spawn_one(L, at, -1.0f); }   // a new strip starts where its emitter is
+        for (int i = 1; i <= n; ++i) {
+            at.pos = from + (to - from) * (static_cast<float>(i) / static_cast<float>(n));
+            spawn_one(L, at, -1.0f);
+        }
+        cur_ribbon_ = -1;
+    }
     static glm::vec4 colour_at(const P& p, float t) {
         const float s = t * static_cast<float>(p.nc - 1);
         const int i = std::min(p.nc - 2, static_cast<int>(s));
@@ -848,6 +1134,7 @@ private:
         return glm::normalize(a * c + (x * std::cos(phi) + y * std::sin(phi)) * s);
     }
     void spawn_layer(const EffectLayer& L, const EffectSpawn& at) {
+        if (L.ribbon) cur_ribbon_ = next_ribbon_++;   // a burst's points make one strip
         spin_ = range(0.0f, 6.2831853f);   // each burst's sphere turned its own way
         if (L.per_metre > 0.0f && at.reach > 0.0f) {
             const int n = std::min(400, static_cast<int>(L.per_metre * at.reach) + 1);
@@ -858,6 +1145,7 @@ private:
             }
         }
         for (int i = 0; i < L.count; ++i) spawn_one(L, at, static_cast<float>(i) / static_cast<float>(std::max(1, L.count)));
+        cur_ribbon_ = -1;
     }
     void spawn_one(const EffectLayer& L, const EffectSpawn& at, float ring_at) {
         if (ps_.size() >= kMaxParticles) return;
@@ -945,6 +1233,31 @@ private:
         p.blend = L.blend;
         p.shape = static_cast<float>(L.shape >= 0 ? L.shape : L.blend ? 2 : L.streak > 0.0f ? 0 : 1);
         p.seed = rnd();
+        p.collide = L.collide;
+        p.collide_die = L.collide_die;
+        if (!L.on_hit.empty()) {
+            auto it = std::find(death_.begin(), death_.end(), L.on_hit);
+            p.hitfx = static_cast<int>(it - death_.begin());
+            if (it == death_.end()) death_.push_back(L.on_hit);
+        }
+        p.tile = L.tile;
+        if (L.ribbon) { p.ribbon = cur_ribbon_ >= 0 ? cur_ribbon_ : next_ribbon_++; p.order = next_order_++; }
+        else if (L.trail > 0.0f) {
+            p.trail = L.trail;
+            if (!free_hist_.empty()) { p.hist = free_hist_.back(); free_hist_.pop_back(); }
+            else { p.hist = static_cast<int>(hist_.size()); hist_.emplace_back(); }
+            hist_[static_cast<size_t>(p.hist)] = Hist{};
+        }
+        if (L.texture >= 0) {
+            p.tex = L.texture;
+            p.motion = L.motion;
+            p.cols = L.cols;
+            p.rows = L.rows;
+            p.frames = L.frames > 0 ? std::min(L.frames, L.cols * L.rows) : L.cols * L.rows;
+            p.fps = L.fps;
+            p.motion_strength = L.motion_strength;
+            if (L.random_frame) p.frame0 = std::floor(rnd() * static_cast<float>(p.frames));
+        }
         ps_.push_back(p);
     }
 
@@ -954,6 +1267,15 @@ private:
     std::unordered_map<uint64_t, float> accum_;
     std::vector<Lit> lights_;
     mutable std::vector<std::pair<float, uint32_t>> order_;
+    mutable std::vector<Quad> quads_;
+    mutable std::vector<uint32_t> rib_;
+    std::vector<Hist> hist_;
+    std::vector<int> free_hist_;
+    std::unordered_map<uint64_t, std::vector<Head>> heads_;
+    SceneRay scene_;
+    uint32_t frame_ = 0, next_order_ = 0;
+    size_t ray_start_ = 0;
+    int next_ribbon_ = 0, cur_ribbon_ = -1;
     uint32_t rng_ = 0x9E3779B9u;
     float spin_ = 0.0f;
 };

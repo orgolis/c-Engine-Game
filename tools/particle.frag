@@ -1,14 +1,20 @@
 // Particle billboard fragment stage (3.9): soft disc, glow, ragged smoke, a lit
 // orb, a hollow shell, turbulent fire, a thin ring, a star flare, a lightning
 // crackle, a crystal shard or a wispy tendril; covering smoke is lit by the sun,
-// soft where it meets the scene, premultiplied.
+// soft where it meets the scene, premultiplied. Or an image: a frame of a flipbook
+// sheet from the effects' atlas, blended into the next (bent along a motion-vector
+// sheet when it has one). Strips (ribbons, trails) take the same shapes across them.
 #version 450
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec4 v_color;
 layout(location = 2) in vec2 v_extra;
+layout(location = 3) flat in vec4 v_tex;
+layout(location = 4) flat in vec4 v_tex2;
 layout(location = 0) out vec4 out_color;
 
 layout(set = 0, binding = 0) uniform sampler2D u_depth;   // the scene's depth (read-only this pass)
+layout(set = 0, binding = 1) uniform sampler2D u_atlas;   // every effect image, packed (linear values)
+layout(set = 0, binding = 2) uniform Rects { vec4 rect[128]; } u_rects;   // each image's place: u, v, width, height
 // params: x, y the projection's [2][2] and [3][2] (depth -> distance), z 1 / soft distance, w 1 when depth is bound
 // sun: xyz the direction sunlight travels, w 1 when set; sun_color: rgb its colour, a the ambient share
 layout(push_constant) uniform Push { mat4 view_proj; vec4 params; vec4 sun; vec4 sun_color; } pc;
@@ -26,14 +32,28 @@ float fbm(vec2 p) {
 }
 float dist(float z) { float den = z + pc.params.x; return pc.params.y / (abs(den) < 1e-7 ? 1e-7 : den); }   // depth -> distance along the view (any sign convention)
 
+// A frame `k` of image `img`'s sheet at `uv` (0..1 in the frame, y down the image).
+vec2 frame_uv(int img, float k, vec2 uv) {
+    float cols = max(1.0, v_tex.z), rows = max(1.0, v_tex.w);
+    vec2 cell = vec2(mod(k, cols), floor(k / cols));
+    vec4 r = u_rects.rect[clamp(img, 0, 127)];
+    return r.xy + (cell + clamp(uv, vec2(0.002), vec2(0.998))) / vec2(cols, rows) * r.zw;
+}
+vec4 sheet(int img, float k, vec2 uv, vec2 gx, vec2 gy) {
+    return textureGrad(u_atlas, frame_uv(img, k, uv), gx, gy);
+}
+
 void main() {
-    vec2  d = v_uv * 2.0 - 1.0;
-    float r = dot(d, d);
-    int   kind0 = int(v_extra.x + 0.5);
-    if (r > 1.0 && kind0 != 8 && kind0 != 10) discard;   // outside the disc: no square corners
+    bool  strip = v_extra.x > 31.5;       // a ribbon or a trail: x across it, y along it
+    float kindf = strip ? v_extra.x - 32.0 : v_extra.x;
+    vec2  d = strip ? vec2(v_uv.x * 2.0 - 1.0, fract(v_uv.y) * 2.0 - 1.0) : v_uv * 2.0 - 1.0;
+    float r = strip ? d.x * d.x : dot(d, d);
+    int   kind0 = int(kindf + 0.5);
+    int   img = int(v_tex.x + 0.5) - 1;
+    if (!strip && img < 0 && r > 1.0 && kind0 != 8 && kind0 != 10) discard;   // outside the disc: no square corners
     float shape;
     vec3  tint = vec3(1.0);               // shading on its colour (an orb's light, fire's heat)
-    int   kind = int(v_extra.x + 0.5);
+    int   kind = kind0;
     float seed = v_extra.y;
     if (kind == 1) {
         // Glow: a hot core fading out smoothly (fire, flashes, sparks of light).
@@ -123,6 +143,30 @@ void main() {
     } else {
         float f = 1.0 - r;
         shape = f * f;                    // the soft disc
+    }
+    if (img >= 0) {
+        // An image: this frame of its sheet, blended into the next. With a motion
+        // sheet, each frame is pushed along its motion towards the moment between
+        // them, so few frames still move smoothly.
+        vec2 uv = vec2(v_uv.x, 1.0 - (strip ? fract(v_uv.y) : v_uv.y));
+        float frames = max(1.0, v_tex2.z);
+        float f = v_tex.y, f0 = floor(f), t = f - f0;
+        float f1 = v_tex2.w > 0.5 ? mod(f0 + 1.0, frames) : min(f0 + 1.0, frames - 1.0);
+        vec4 rr = u_rects.rect[clamp(img, 0, 127)];
+        vec2 scale = rr.zw / vec2(max(1.0, v_tex.z), max(1.0, v_tex.w));
+        vec2 cont = v_uv * scale;   // unwrapped: no mip seam where tiles wrap
+        vec2 gx = dFdx(cont), gy = dFdy(cont);
+        int mimg = int(v_tex2.x + 0.5) - 1;
+        vec2 u0 = uv, u1 = uv;
+        if (mimg >= 0) {
+            vec2 m0 = sheet(mimg, f0, uv, gx, gy).rg * 2.0 - 1.0;
+            vec2 m1 = sheet(mimg, f1, uv, gx, gy).rg * 2.0 - 1.0;
+            u0 = uv - m0 * t * v_tex2.y;
+            u1 = uv + m1 * (1.0 - t) * v_tex2.y;
+        }
+        vec4 c = mix(sheet(img, f0, u0, gx, gy), sheet(img, f1, u1, gx, gy), t);
+        shape = c.a * (strip ? 1.0 : smoothstep(1.0, 0.98, max(abs(d.x), abs(d.y))));
+        tint = pow(c.rgb, vec3(2.2));     // the atlas holds sRGB colours in a linear image
     }
     // Soft where it meets the scene: no hard line where smoke sinks into the ground.
     if (pc.params.w > 0.5) {

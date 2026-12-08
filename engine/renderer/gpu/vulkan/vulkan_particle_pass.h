@@ -30,6 +30,7 @@
 #include <glm/glm.hpp>
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <vector>
 
@@ -37,6 +38,7 @@ namespace gws::renderer::gpu {
 
 class VulkanDevice;
 class VulkanShaderRegistry;
+class Texture;
 
 class VulkanParticlePass {
 public:
@@ -87,7 +89,18 @@ public:
         sun_color_ = color; ambient_ = ambient; sun_set_ = true;
     }
 
+    /// The effects' images (flipbook sheets, motion-vector sheets), in the order of
+    /// their indices: packed into one atlas the shader samples. Returns how many
+    /// loaded. The caller has waited for the device to go idle.
+    size_t set_images(const std::vector<std::filesystem::path>& files);
+    static constexpr size_t kMaxImages = 128;
+
 private:
+    std::unique_ptr<Texture> atlas_;
+    VkBuffer       rects_        = VK_NULL_HANDLE;
+    VkDeviceMemory rects_memory_ = VK_NULL_HANDLE;
+    void*          rects_mapped_ = nullptr;
+    void write_atlas_descriptor();
     glm::vec3 sun_dir_{0.0f, -1.0f, 0.0f}, sun_color_{1.0f};
     float ambient_ = 0.35f;
     bool sun_set_ = false;
