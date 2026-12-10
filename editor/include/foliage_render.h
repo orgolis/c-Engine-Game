@@ -171,12 +171,14 @@ public:
         if (clump_) clump_->set_double_sided(true);
         if (clump_far_) clump_far_->set_double_sided(true);
         // Grown trees: [kind][variant][detail], bark and leaves.
-        auto upload = [&](const std::vector<schizo::scene::TreeVertex>& tv, const std::vector<uint32_t>& ti) {
+        // `wind`: the tangent.w code the instanced vertex stage sways it by (1 still,
+        // 3 wood leaning with the wind, 4 leaves leaning and fluttering).
+        auto upload = [&](const std::vector<schizo::scene::TreeVertex>& tv, const std::vector<uint32_t>& ti, float wind = 1.0f) {
             std::vector<SceneVertex> v;
             v.reserve(tv.size());
             for (const auto& x : tv) {
                 const glm::vec3 a = std::fabs(x.normal.y) < 0.9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0);
-                v.push_back({x.position, x.normal, x.uv, glm::vec4(glm::normalize(glm::cross(a, x.normal)), 1.0f)});
+                v.push_back({x.position, x.normal, x.uv, glm::vec4(glm::normalize(glm::cross(a, x.normal)), wind)});
             }
             std::vector<uint32_t> i = ti;
             Submesh sm;
@@ -191,8 +193,8 @@ public:
                     const schizo::scene::TreeMeshData td = kind == 0 ? schizo::scene::generate_conifer_tree(seed, det)
                                                                      : schizo::scene::generate_broadleaf_tree(seed, det);
                     TreeMeshes& tm = trees_[kind][var][det];
-                    tm.bark = upload(td.bark_vertices, td.bark_indices);
-                    tm.leaves = upload(td.leaf_vertices, td.leaf_indices);
+                    tm.bark = upload(td.bark_vertices, td.bark_indices, 3.0f);
+                    tm.leaves = upload(td.leaf_vertices, td.leaf_indices, 4.0f);
                     if (tm.leaves) tm.leaves->set_double_sided(true);
                 }
         // Rocks (faceted, cut) and bushes (stems under a dome of leaves), near and far.
@@ -202,8 +204,8 @@ public:
                 const schizo::scene::TreeMeshData rd = schizo::scene::generate_rock(seed, det);
                 rocks_[var][det].bark = upload(rd.bark_vertices, rd.bark_indices);
                 const schizo::scene::TreeMeshData bd = schizo::scene::generate_bush(seed, det);
-                bushes_[var][det].bark = upload(bd.bark_vertices, bd.bark_indices);
-                bushes_[var][det].leaves = upload(bd.leaf_vertices, bd.leaf_indices);
+                bushes_[var][det].bark = upload(bd.bark_vertices, bd.bark_indices, 3.0f);
+                bushes_[var][det].leaves = upload(bd.leaf_vertices, bd.leaf_indices, 4.0f);
                 if (bushes_[var][det].leaves) bushes_[var][det].leaves->set_double_sided(true);
             }
     }

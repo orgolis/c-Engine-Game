@@ -311,6 +311,10 @@ struct ScriptApi {
     int (*melee_attack)(void*,unsigned,char*,int,float*) = nullptr;
     // Recolour a shown UI element: a label's or button's text, a panel's fill (rgba 0..1).
     bool (*ui_set_color)(void* ctx, const char* path, const char* id, const float rgba[4]) = nullptr;
+    // Wind for foliage (0.9.13); a negative strength hands it back to the scene.
+    void (*set_wind)(void* ctx, float x, float z, float strength, float gusts) = nullptr;
+    // Bend grass away from a point within radius m, for seconds.
+    void (*foliage_push)(void* ctx, const float pos[3], float radius, float seconds) = nullptr;
 
 };
 

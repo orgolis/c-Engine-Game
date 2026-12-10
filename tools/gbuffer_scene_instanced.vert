@@ -20,6 +20,14 @@
 // the wind, more toward its tip (uv.y 0 at the root, 1 at the tip). The sway
 // is in world space -- gusts roll across a field -- and turned into the
 // instance's own space, so the mvp product stays the CPU's.
+//
+// 0.9.13: the wind is the scene's (direction, strength, gustiness in the frame
+// block), and more than grass moves with it. tangent.w codes:
+//   2  grass: sways from its root, and parts round whatever walks through it
+//      (the frame block's pushers: a position and a radius each);
+//   3  wood (trunks, branches): the whole plant leans with the gusts, more the
+//      higher up, stiff at its foot;
+//   4  leaves: the same lean as their wood, plus a quick flutter of their own.
 
 struct InstanceData {
     mat4 mvp;     // projection * view * model, computed on the CPU
@@ -31,6 +39,9 @@ layout(std430, set = 2, binding = 0) readonly buffer Instances {
 
 layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 cameraPos;   // xyz = camera position, w = time (seconds) for the wind
+    vec4 wind;        // xy: its direction on the ground (x, z), z: strength (1 a breeze), w: gustiness
+    vec4 misc;        // x: how many pushers
+    vec4 pushers[16]; // xyz: where something walks through the grass, w: how wide it parts it
 } frame;
 
 layout(location = 0) in vec3 inPosition;
@@ -51,14 +62,47 @@ void main() {
     vec3 pos = inPosition;
     if (inTangent.w > 1.5) {
         vec3  root = (model * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        vec3  wp0  = (model * vec4(inPosition, 1.0)).xyz;
         float t    = frame.cameraPos.w;
-        vec2  dir  = normalize(vec2(1.0, 0.35));
+        vec2  dir  = frame.wind.xy;
+        float strength = frame.wind.z;
+        float gusty    = frame.wind.w;
         float gust = sin(t * 0.9 + dot(root.xz, dir) * 0.08) * 0.5 + 0.5;   // gusts rolling across
+        gust = mix(0.5, gust, gusty);
         float sway = 0.35 + gust * 0.65;
-        float flutter = sin(t * 3.3 + dot(root.xz, vec2(0.71, 0.53)) * 1.7) * 0.35;
-        float w = inUV.y * inUV.y;                                           // root still, tip free
-        vec3 world_off = vec3(dir.x, 0.0, dir.y) * (sway + flutter) * 0.10 * w;
-        world_off.y = -0.03 * w * (sway + 0.3);                              // bending lowers the tip
+        vec3 world_off = vec3(0.0);
+        if (inTangent.w < 2.5) {
+            // Grass.
+            float flutter = sin(t * 3.3 + dot(root.xz, vec2(0.71, 0.53)) * 1.7) * 0.35;
+            float w = inUV.y * inUV.y;                                       // root still, tip free
+            world_off = vec3(dir.x, 0.0, dir.y) * (sway + flutter) * 0.10 * w * strength;
+            world_off.y = -0.03 * w * (sway + 0.3) * strength;               // bending lowers the tip
+            // Parting round what walks through it: pushed out and pressed down.
+            int n = min(int(frame.misc.x + 0.5), 16);
+            for (int i = 0; i < n; ++i) {
+                vec4 p = frame.pushers[i];
+                vec2 d = wp0.xz - p.xz;
+                float dl = length(d);
+                float near_y = 1.0 - clamp(abs(wp0.y - p.y) / 2.0, 0.0, 1.0);   // only at its own height
+                float k = (1.0 - clamp(dl / max(p.w, 0.01), 0.0, 1.0)) * near_y;
+                if (k > 0.0) {
+                    vec2 out_dir = dl > 1e-3 ? d / dl : vec2(1.0, 0.0);
+                    world_off.xz += out_dir * k * 0.45 * w * p.w;
+                    world_off.y  -= k * 0.35 * w;
+                }
+            }
+        } else {
+            // Trees and bushes: a lean growing with height (stiff foot, free crown).
+            float h = max(wp0.y - root.y, 0.0);
+            float sway2 = sway + sin(t * 1.7 + dot(root.xz, vec2(0.37, 0.91))) * 0.15;   // each its own rhythm
+            world_off = vec3(dir.x, 0.0, dir.y) * sway2 * 0.0045 * h * h * strength;
+            if (inTangent.w > 3.5) {
+                // Leaves: a quick flutter, each patch out of step with the next.
+                float ph = dot(wp0, vec3(3.1, 2.3, 2.7));
+                world_off += vec3(sin(t * 7.0 + ph), sin(t * 9.0 + ph * 1.3) * 0.6, cos(t * 6.0 + ph * 0.7))
+                             * 0.025 * strength * (0.4 + gust);
+            }
+        }
         // Into the instance's space: model is rotation x uniform scale.
         float s2 = max(dot(model[0].xyz, model[0].xyz), 1e-6);
         pos += transpose(nrm) * world_off / s2;

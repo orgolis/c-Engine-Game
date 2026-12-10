@@ -43,6 +43,30 @@ field. Nearer than 45% of the draw distance a clump is full, farther a lighter
 one; past 60% the clumps thin out. Nothing grows under water when a world is
 built (docs/systems/WORLDS_AND_WATER.md).
 
+### Wind (0.9.13)
+
+Everything that grows moves in the wind, not only grass. Trees and bushes lean
+with it, more toward their tops (a trunk stays rooted); their leaves flutter on
+top of the lean, each in its own rhythm. Gusts roll across the land, so a field
+and the trees beside it move together.
+
+The wind is the scene's: Scene settings -> Atmosphere -> **Wind** gives its
+direction (x, z; the same wind the fog's wisps drift in), **Foliage sway**
+(0 still, 1 a breeze, 3 a storm) and **Gusts** (0 steady, 2 squally). The scene
+file keeps it on a `WIND=<sway>,<gusts>` line.
+
+A script takes the wind over for a while with
+`set_wind(ctx, x, z, strength, gusts)` (a storm rolling in) and hands it back
+to the scene with a negative strength.
+
+### Pushing grass aside (0.9.13)
+
+In Play, grass bends away from whoever walks through it: the player and every
+NPC agent, by themselves. A script adds more with
+`foliage_push(ctx, pos, radius, seconds)` (a blast, a landing ship, a
+helicopter's downwash); its push fades over its seconds. Up to 16 pushers act
+at once, the nearest to the player first.
+
 A grown tree is drawn in full out to 40% of its layer's draw distance, a
 lighter model of it out to 90%, and past that a simple crown on a trunk --
 the far forest keeps its shape. Grass in the test game is drawn to 120 m.

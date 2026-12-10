@@ -526,7 +526,8 @@ bool SceneSerializer::SaveScene(const std::string& filepath,
                               a.height_falloff == d.height_falloff && a.range == d.range && a.colour == d.colour &&
                               a.ambient == d.ambient && a.sun_scatter == d.sun_scatter && a.anisotropy == d.anisotropy &&
                               a.back_scatter == d.back_scatter && a.local_lights == d.local_lights && a.wisps == d.wisps &&
-                              a.wisp_size == d.wisp_size && a.wind == d.wind;
+                              a.wisp_size == d.wisp_size && a.wind == d.wind && a.foliage_wind == d.foliage_wind &&
+                              a.gusts == d.gusts;
             if (!same) {
                 file << "FOG=" << (a.fog ? 1 : 0) << "," << a.density << "," << a.height_base << "," << a.height_falloff
                      << "," << a.range << "\n";
@@ -536,6 +537,7 @@ bool SceneSerializer::SaveScene(const std::string& filepath,
                      << "\n";
                 file << "FOG_WISPS=" << a.wisps << "," << a.wisp_size << "," << a.wind.x << "," << a.wind.y << "," << a.wind.z
                      << "\n";
+                file << "WIND=" << a.foliage_wind << "," << a.gusts << "\n";   // 0.9.13: foliage sway
             }
         }
         file << "ENTITY_COUNT=" << scene->GetEntityCount() << "\n";
@@ -1508,6 +1510,10 @@ std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::stri
             if (starts_with(line, "FOG_WISPS", v)) {
                 std::sscanf(v.c_str(), "%f,%f,%f,%f,%f", &atmosphere.wisps, &atmosphere.wisp_size, &atmosphere.wind.x,
                             &atmosphere.wind.y, &atmosphere.wind.z);
+                continue;
+            }
+            if (starts_with(line, "WIND", v)) {
+                std::sscanf(v.c_str(), "%f,%f", &atmosphere.foliage_wind, &atmosphere.gusts);
                 continue;
             }
             if (starts_with(line, "ENTITY_COUNT", v))   { break; }

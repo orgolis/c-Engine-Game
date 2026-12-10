@@ -5,6 +5,7 @@
 #include "script_api_editor.h"
 #include "play_save.h"           // save_game / load_game
 #include "play_ui.h"             // the project's UI documents in Play
+#include "play_wind.h"           // Play's wind and foliage pushers (0.9.13)
 #include "play_settings.h"       // controls and settings
 #include "ecs/gameplay_ability_cast.h"   // learn_skill, set_skill_tree
 #include "ecs/gameplay_perks.h"         // statuses and perks by id (0.8.68)
@@ -1164,6 +1165,12 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     api.use_item = &api_use_item;
     api.ui_set_color=[](void*,const char* path,const char* id,const float rgba[4])->bool{
         return path && id && schizo::editor::play_ui().set_color(path,id,rgba);
+    };
+    api.set_wind=[](void*,float x,float z,float strength,float gusts){
+        schizo::editor::play_wind().set(x,z,strength,gusts);
+    };
+    api.foliage_push=[](void*,const float pos[3],float radius,float seconds){
+        if(pos) schizo::editor::play_wind().push(glm::vec3(pos[0],pos[1],pos[2]),radius,seconds);
     };
     api.melee_attack=[](void* ctx,unsigned e,char* id,int size,float* out)->int{
         ecs::World* w;ecs::Entity ent;

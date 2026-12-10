@@ -237,6 +237,11 @@ typedef struct SchizoScriptApi {
     int (*melee_attack)(void*,unsigned,char*,int,float*);
     // Recolour a shown UI element: a label's or button's text, a panel's fill (rgba 0..1).
     bool (*ui_set_color)(void* ctx, const char* path, const char* id, const float rgba[4]);
+    // Wind for foliage (0.9.13): blowing toward (x, z), strength 0 still .. 3 a storm, gusts 0 .. 2.
+    // A negative strength hands the wind back to the scene's atmosphere.
+    void (*set_wind)(void* ctx, float x, float z, float strength, float gusts);
+    // Bend grass away from a point (an explosion, a landing ship) within radius m, for seconds.
+    void (*foliage_push)(void* ctx, const float pos[3], float radius, float seconds);
 
 } SchizoScriptApi;
 

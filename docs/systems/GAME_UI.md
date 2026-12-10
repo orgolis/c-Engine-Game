@@ -95,6 +95,8 @@ C++ scripts have the same in the API table (`ui_show`, `ui_hide`,
 `quit_game`); a click is the gameplay event `ui.click` with the button's id as
 its param (and a grid's cell as its value). `ui_set_color(ctx, path, id, rgba)` recolours a
 shown element: a label's or button's text, a panel's fill (for example an item name by rarity).
+Wind and grass (0.9.13): `set_wind(ctx, x, z, strength, gusts)` and
+`foliage_push(ctx, pos, radius, seconds)`; see docs/systems/FOLIAGE.md.
 
 ## Controls and settings
 

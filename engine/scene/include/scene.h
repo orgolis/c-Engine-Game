@@ -60,7 +60,9 @@ struct SceneAtmosphere {
     float     local_lights   = 1.0f;     // lamps' and spots' light in it
     float     wisps          = 0.0f;     // 0 smooth .. 1 broken into drifting wisps
     float     wisp_size      = 8.0f;     // their size (m)
-    glm::vec3 wind{1.2f, 0.0f, 0.4f};    // how they drift (m/s)
+    glm::vec3 wind{1.2f, 0.0f, 0.4f};    // how they drift (m/s); also the way foliage bends
+    float     foliage_wind   = 1.0f;     // how hard grass, bushes and trees sway (0 still .. 3 a storm)
+    float     gusts          = 1.0f;     // how much it comes in gusts (0 steady .. 2 squally)
 };
 
 // ============================================================================

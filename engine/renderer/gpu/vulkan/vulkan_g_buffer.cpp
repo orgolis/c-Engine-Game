@@ -1300,7 +1300,9 @@ bool VulkanGBuffer::create_frame_resources(VkDevice vk_device) {
     // 16 bytes: a vec4 carrying the camera position. Sized as a vec4 rather
     // than a vec3 because std140 pads it to 16 anyway, and a named spare
     // component is easier to use later than a rediscovered pad.
-    const VkDeviceSize kSize = 16;
+    // 0.9.13: then the wind (direction, strength, gustiness), a count, and 16
+    // pushers (things walking through grass): 19 vec4s.
+    const VkDeviceSize kSize = 16 * (3 + kMaxFoliagePushers);
     VkBufferCreateInfo bi{};
     bi.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bi.size        = kSize;
@@ -1355,8 +1357,12 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
     // Per-frame block, written and bound ONCE for the whole pass rather than
     // per draw: every draw in the pass sees the same camera.
     if (frame_mapped_ != nullptr) {
-        const float cam[4] = { camera_position.x, camera_position.y, camera_position.z, wind_time_ };
-        std::memcpy(frame_mapped_, cam, sizeof cam);
+        glm::vec4 block[3 + kMaxFoliagePushers];
+        block[0] = glm::vec4(camera_position, wind_time_);
+        block[1] = glm::vec4(wind_dir_, wind_strength_, wind_gust_);
+        block[2] = glm::vec4(static_cast<float>(pusher_count_), 0.0f, 0.0f, 0.0f);
+        for (uint32_t i = 0; i < kMaxFoliagePushers; ++i) block[3 + i] = pushers_[i];
+        std::memcpy(frame_mapped_, block, sizeof block);
     }
     if (scene_pipeline_back_ == VK_NULL_HANDLE || scene_pipeline_none_ == VK_NULL_HANDLE ||
         draws == nullptr || draw_count == 0) {

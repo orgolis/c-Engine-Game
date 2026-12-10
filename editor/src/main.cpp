@@ -137,6 +137,7 @@
 #include "play_save.h"            // F6 / F9 and scripts save and load in Play (C6)
 #include "play_loop.h"            // death, loot, interacting, respawning in Play (D0)
 #include "play_ui.h"              // the project's UI documents (.ui) in Play
+#include "play_wind.h"            // Play's wind and foliage pushers (0.9.13)
 #include "play_settings.h"        // controls (actions) and game settings in Play
 #include "ecs/gameplay_movement.h" // the player's moves in Play (C4)
 #include "ecs/gameplay_camera.h"   // the player's third-person camera rig
@@ -4346,6 +4347,16 @@ void ShowInspector(EditorState& editor_state) {
                         changed |= ImGui::SliderFloat("Wisp size##atm", &atm.wisp_size, 1.0f, 40.0f, "%.1f m");
                         changed |= ImGui::DragFloat3("Wind##atm", &atm.wind.x, 0.05f, -20.0f, 20.0f, "%.2f");
                     }
+                }
+                // Wind for foliage (0.9.13): grass, bushes and trees bend the way it blows.
+                ImGui::SeparatorText("Wind");
+                {
+                    float wd[2] = {atm.wind.x, atm.wind.z};
+                    if (ImGui::DragFloat2("Direction##wind", wd, 0.05f, -20.0f, 20.0f, "%.2f")) {
+                        atm.wind.x = wd[0]; atm.wind.z = wd[1]; changed = true;
+                    }
+                    changed |= ImGui::SliderFloat("Foliage sway##wind", &atm.foliage_wind, 0.0f, 3.0f, "%.2f");
+                    changed |= ImGui::SliderFloat("Gusts##wind", &atm.gusts, 0.0f, 2.0f, "%.2f");
                 }
                 if (changed) { scene->SetAtmosphere(atm); editor_state.editor_scene->MarkModified(); }
                 if (!g_froxel_fog_allowed)
@@ -10192,6 +10203,7 @@ int main(int argc, char** argv) {
         schizo::editor::FoliageRenderer foliage_renderer;
         foliage_renderer.initialize(&device);
         float     biome_fog_scale = 1.0f, biome_fog_weight = 0.0f;   // this frame's biome atmosphere (see foliage_draws)
+        std::vector<glm::vec4> foliage_pushers;   // this frame's grass pushers in Play (xyz feet, w radius; 0.9.13)
         glm::vec3 biome_fog_color(0.0f);
         spdlog::info("Primitive meshes initialized (cube/plane/sphere/cylinder/capsule/pyramid)");
 
@@ -14874,11 +14886,38 @@ int main(int argc, char** argv) {
                                     if (const auto* na = std::as_const(*we).GetNpcAgentComponent(); na && na->enabled)
                                         wade(we->GetId(), we->GetTransform()->GetWorldPosition(), 0.9f);
                     }
+                    // Foliage pushers (0.9.13): characters bend the grass they walk through,
+                    // and scripts' pushes (blasts, landings) fade out over their seconds.
+                    {
+                        auto& pw = schizo::editor::play_wind();
+                        pw.update(delta_time);
+                        std::vector<glm::vec4>& fp = foliage_pushers;
+                        fp.clear();
+                        glm::vec3 ref(0.0f);
+                        if (auto* fpl = pm.GetPlayerEntity()) {
+                            ref = fpl->GetTransform()->GetWorldPosition();
+                            fp.emplace_back(ref - glm::vec3(0.0f, 0.95f, 0.0f), 0.8f);
+                        }
+                        for (const auto& p : pw.pushes)
+                            fp.emplace_back(p.pos, p.radius * std::min(1.0f, p.left / std::max(1e-3f, p.total) * 2.0f));
+                        if (auto fsc = editor_state.editor_scene->GetScene())
+                            for (const auto& fe : fsc->GetEntities())
+                                if (fe && fe->IsActiveInHierarchy())
+                                    if (const auto* na = std::as_const(*fe).GetNpcAgentComponent(); na && na->enabled)
+                                        fp.emplace_back(fe->GetTransform()->GetWorldPosition() - glm::vec3(0.0f, 0.9f, 0.0f), 0.7f);
+                        // The nearest to the player first, when there are more than the shader takes.
+                        if (fp.size() > 1)
+                            std::sort(fp.begin() + 1, fp.end(), [&](const glm::vec4& a, const glm::vec4& b) {
+                                return glm::distance(glm::vec3(a), ref) < glm::distance(glm::vec3(b), ref);
+                            });
+                    }
                     for (auto& h : editor_state.hud_hits) h.age += delta_time;
                     editor_state.hud_hits.erase(std::remove_if(editor_state.hud_hits.begin(), editor_state.hud_hits.end(),
                                                                [](const auto& h) { return h.age > 1.4f; }),
                                                 editor_state.hud_hits.end());
                 } else if (!pm.IsPlaying()) {
+                    foliage_pushers.clear();
+                    schizo::editor::play_wind().reset();
                     if (editor_state.shot_effects.count()) editor_state.shot_effects.clear();
                     if (editor_state.play_effects.alive()) editor_state.play_effects.clear();
                     editor_state.hud_hits.clear();
@@ -18015,7 +18054,20 @@ int main(int argc, char** argv) {
                             }
                         }
                     }
-                    if (g_buffer) g_buffer->set_wind_time(water_time);
+                    if (g_buffer) {
+                        g_buffer->set_wind_time(water_time);
+                        // The wind foliage bends in: the scene's, unless a script has taken it over.
+                        const auto& pw = schizo::editor::play_wind();
+                        if (pw.overridden) {
+                            g_buffer->set_wind(pw.dir, pw.strength, pw.gust);
+                        } else if (auto wsc = editor_state.editor_scene->GetScene()) {
+                            const auto& a = wsc->GetAtmosphere();
+                            const glm::vec2 d(a.wind.x, a.wind.z);
+                            g_buffer->set_wind(glm::length(d) > 1e-4f ? glm::normalize(d) : glm::vec2(0.944f, 0.330f),
+                                               a.foliage_wind, a.gusts);
+                        }
+                        g_buffer->set_foliage_pushers(foliage_pushers.data(), foliage_pushers.size());
+                    }
                 }
 
                 // Caustics (0.9.3): what throws them this frame (a material that does, the

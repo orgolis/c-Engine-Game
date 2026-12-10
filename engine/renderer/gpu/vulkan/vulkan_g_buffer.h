@@ -19,6 +19,7 @@
 #include <memory>
 #include <cstdint>
 #include <glm/glm.hpp>
+#include <algorithm>
 
 namespace gws::renderer::gpu {
 
@@ -216,6 +217,21 @@ public:
     VkImageView get_depth_view() const { return depth_view_; }
     /// The time the wind is at (seconds): grass sways with it.
     void set_wind_time(float seconds) { wind_time_ = seconds; }
+    /// The wind foliage moves with: `dir` on the ground (x, z; normalised here),
+    /// `strength` (1 a breeze, 0 still, 3 a storm), `gust` 0 steady .. 1 in gusts.
+    void set_wind(glm::vec2 dir, float strength, float gust = 1.0f) {
+        const float l = glm::length(dir);
+        wind_dir_ = l > 1e-5f ? dir / l : glm::vec2(1.0f, 0.0f);
+        wind_strength_ = std::max(0.0f, strength);
+        wind_gust_ = std::clamp(gust, 0.0f, 1.0f);
+    }
+    /// Things walking through grass this frame (xyz where, w how wide they part it, m);
+    /// the first kMaxFoliagePushers count.
+    static constexpr uint32_t kMaxFoliagePushers = 16;
+    void set_foliage_pushers(const glm::vec4* p, size_t n) {
+        pusher_count_ = static_cast<uint32_t>(std::min<size_t>(n, kMaxFoliagePushers));
+        for (uint32_t i = 0; i < pusher_count_; ++i) pushers_[i] = p[i];
+    }
     
     /**
      * @brief Get framebuffer handle
@@ -349,6 +365,11 @@ private:
     // through every call site to fix something nobody can see. Revisit if
     // anything latency-sensitive ever moves into this block.
     float                 wind_time_        = 0.0f;   // seconds, in the frame block's w (grass sways)
+    glm::vec2             wind_dir_{0.944f, 0.330f};  // the old fixed direction (1, 0.35)
+    float                 wind_strength_    = 1.0f;
+    float                 wind_gust_        = 1.0f;
+    glm::vec4             pushers_[kMaxFoliagePushers]{};
+    uint32_t              pusher_count_     = 0;
     VkDescriptorSetLayout frame_set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool      frame_pool_       = VK_NULL_HANDLE;
     VkDescriptorSet       frame_set_        = VK_NULL_HANDLE;

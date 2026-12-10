@@ -17,7 +17,7 @@ kept up to date through the [GameWorldshaper Hub](https://github.com/orgolis/Wor
 
 ## Status
 
-**v0.9.12.** Usable and under active development by a small team.
+**v0.9.13.** Usable and under active development by a small team.
 
 | | |
 |---|---|
