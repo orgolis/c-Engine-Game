@@ -1,0 +1,120 @@
+#version 450
+// GPU instance culling (0.9.14, vulkan_gpu_instances.h; foliage plan phase 1).
+//
+// One workgroup per resident block of up to 256 instances. Each instance:
+//   distance  -- past its prototype's draw distance it is gone; past
+//                thin_from of it, kept with falling odds (its own stable
+//                random number, info.y), so the edge thins instead of cutting;
+//   frustums  -- its bounding sphere against the camera's and (when the
+//                light view is culled) the light's six planes;
+//   detail    -- the first of its prototype's LODs whose distance fraction
+//                and distance-per-scale limits it is under;
+// then appends its pool index to the visible list of every bucket the LOD
+// draws, per view, counting in that bucket's indirect draw command.
+//
+// Tables (one vec4 array, uints as float bits):
+//   t[0..5]   camera planes (xyz normal, w distance; inside when >= -radius)
+//   t[6..11]  light planes
+//   t[12]     camera position, w: 1 when the light view is culled
+//   t[13]     x buckets per view, y protos base, z lods base, w entries base
+//   t[14]     x blocks base, y bases base (each draw's start in the visible
+//             list, 4 to a vec4; the draws themselves keep firstInstance 0)
+//   proto     2 vec4: bounding sphere (local), {draw distance, thin_from, first lod, lod count}
+//   lod       {until fraction, until distance per scale, first entry, entry count}
+//   entry     {bucket, views (0 camera, 1 both, 2 shadow only), draws per instance (a bucket's repeat, at least 1), -}
+//   block     {first instance, count, -, -}
+layout(local_size_x = 256) in;
+
+struct Instance { vec4 r0, r1, r2, info; };   // info.x proto, y thin random, z scale
+layout(std430, set = 0, binding = 0) readonly  buffer Instances { Instance inst[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Visible   { uint vis[]; };
+layout(std430, set = 0, binding = 2)           buffer Commands  { uint cmd[]; };   // VkDrawIndexedIndirectCommand
+layout(std430, set = 0, binding = 3) readonly  buffer Tables    { vec4 t[]; };
+
+bool sphere_in(uint first, vec3 c, float r) {
+    for (uint i = 0u; i < 6u; ++i) {
+        vec4 p = t[first + i];
+        if (dot(p.xyz, c) + p.w < -r) return false;
+    }
+    return true;
+}
+
+// Behind an earlier frame's depth (t[15] {on, w, h, first row}, t[16..19] its
+// view-projection): the sphere's box projected, nearest depth against the
+// furthest depth over its footprint. Anything uncertain stays visible.
+float hzb_at(uint base, uint i) { return t[base + i / 4u][i % 4u]; }
+bool occluded(mat4 m, vec3 c, vec3 h) {
+    const uvec4 o = floatBitsToUint(t[15]);
+    if (o.x == 0u) return false;
+    const mat4 vp = mat4(t[16], t[17], t[18], t[19]);
+    vec3 lo = vec3(1e30), hi = vec3(-1e30);
+    for (uint k = 0u; k < 8u; ++k) {
+        const vec3 p = c + h * vec3((k & 1u) != 0u ? 1.0 : -1.0, (k & 2u) != 0u ? 1.0 : -1.0, (k & 4u) != 0u ? 1.0 : -1.0);
+        const vec4 q = vp * (m * vec4(p, 1.0));
+        if (q.w <= 0.0) return false;
+        const vec3 n = q.xyz / q.w;
+        lo = min(lo, n); hi = max(hi, n);
+    }
+    if (lo.x < -1.0 || hi.x > 1.0 || lo.y < -1.0 || hi.y > 1.0 || lo.z < 0.0) return false;
+    const vec2 sz = vec2(float(o.y), float(o.z));
+    const ivec2 a = clamp(ivec2(floor((lo.xy * 0.5 + 0.5) * sz)), ivec2(0), ivec2(o.yz) - 1);
+    const ivec2 b = clamp(ivec2(floor((hi.xy * 0.5 + 0.5) * sz)), ivec2(0), ivec2(o.yz) - 1);
+    if (b.x - a.x > 7 || b.y - a.y > 7) return false;   // big on screen: not worth the reads
+    float far_d = 0.0;
+    for (int y = a.y; y <= b.y; ++y)
+        for (int x = a.x; x <= b.x; ++x)
+            far_d = max(far_d, hzb_at(o.w, uint(y) * o.y + uint(x)));
+    return lo.z > far_d + 1e-4;
+}
+// `rep` draws per instance (placed parts): the command counts them all, the
+// visible list holds the instance once (the vertex shader divides).
+void append(uint c, uint ii, uint rep) {
+    uint n = atomicAdd(cmd[c * 5u + 1u], rep) / rep;
+    const uint bases = floatBitsToUint(t[14].y);
+    vis[floatBitsToUint(t[bases + c / 4u][c % 4u]) + n] = ii;
+}
+
+void main() {
+    const uvec4 hdr = floatBitsToUint(t[13]);
+    const uint  blocks = floatBitsToUint(t[14].x);
+    const uvec4 blk = floatBitsToUint(t[blocks + gl_WorkGroupID.x]);
+    if (gl_LocalInvocationID.x >= blk.y) return;
+    const uint ii = blk.x + gl_LocalInvocationID.x;
+    const Instance I = inst[ii];
+    const uint proto = floatBitsToUint(I.info.x);
+    const vec4 P0 = t[hdr.y + proto * 3u];
+    const vec4 P2 = t[hdr.y + proto * 3u + 1u];   // box half sizes about P0.xyz
+    const vec4 P1 = t[hdr.y + proto * 3u + 2u];
+
+    const vec3  pos  = vec3(I.r0.w, I.r1.w, I.r2.w);
+    const float dist = distance(pos, t[12].xyz);
+    if (dist > P1.x) return;
+    const float f = dist / max(P1.x, 1e-3);
+    if (f > P1.y) {
+        const float keep = 1.0 - (f - P1.y) / max(1.0 - P1.y, 1e-3);
+        if (I.info.y > keep) return;
+    }
+
+    const mat4  m = transpose(mat4(I.r0, I.r1, I.r2, vec4(0.0, 0.0, 0.0, 1.0)));
+    const vec3  c = (m * vec4(P0.xyz, 1.0)).xyz;
+    const float s = sqrt(max(dot(m[0].xyz, m[0].xyz), max(dot(m[1].xyz, m[1].xyz), dot(m[2].xyz, m[2].xyz))));
+    const float r = P0.w * s;
+    const bool in_cam   = sphere_in(0u, c, r) && !occluded(m, P0.xyz, P2.xyz);
+    const bool in_light = t[12].w > 0.5 && sphere_in(6u, c, r);
+    if (!in_cam && !in_light) return;
+
+    const uint first_lod = floatBitsToUint(P1.z), lod_count = floatBitsToUint(P1.w);
+    const float per_scale = dist / max(I.info.z, 1e-4);
+    uint li = 0xFFFFFFFFu;
+    for (uint k = 0u; k < lod_count; ++k) {
+        const vec4 L = t[hdr.z + first_lod + k];
+        if (f < L.x && per_scale < L.y) { li = first_lod + k; break; }
+    }
+    if (li == 0xFFFFFFFFu) return;
+    const uvec4 L = floatBitsToUint(t[hdr.z + li]);
+    for (uint e = 0u; e < L.w; ++e) {
+        const uvec4 E = floatBitsToUint(t[hdr.w + L.z + e]);
+        if (in_cam && E.y != 2u) append(E.x, ii, E.z);   // 2: shadow only
+        if (in_light && E.y != 0u) append(hdr.x + E.x, ii, E.z);
+    }
+}

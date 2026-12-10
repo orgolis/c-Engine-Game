@@ -432,6 +432,16 @@ if(MINGW)
     target_link_options(terrainbrush_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
+# foliage_check: the voxel bake of grown trees (scene/foliage_voxels.h): every
+# surface lands in a filled voxel, coarser levels keep the projected coverage,
+# bakes are deterministic, and the cache file round-trips and refuses damage.
+add_executable(foliage_check foliage_check/main.cpp)
+target_link_libraries(foliage_check PRIVATE scene)
+target_compile_features(foliage_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(foliage_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
 # canvasview_check: the node canvas's coordinate maths. Everything that makes a
 # node editor feel broken lives here -- clicks landing beside the cursor, links
 # attaching to the wrong pin, the graph sliding away as you scroll. None of it

@@ -55,11 +55,20 @@ Purpose: know what "better" means.
    CPU ms, G-buffer GPU ms, shadow GPU ms, instances drawn, draws issued.
 4. Record the baseline in this document (table below).
 
-| Scene | CPU foliage ms | GPU G-buffer ms | GPU shadow ms | Instances | Draws |
-|---|---|---|---|---|---|
-| sparse | | | | | |
-| TestGame | | | | | |
-| 5× | | | | | |
+Recorded 2026-12-10 (v0.9.13, RT off, 1440p fullscreen, median of frames
+150–400). Run: `GWS_TEST_WORLD=0 GWS_TEST_TERRAIN_GEN=3 GWS_TEST_FOLIAGE=near
+GWS_TEST_FOLIAGE_DENSITY=<0.3|1|5> GWS_TEST_FOLIAGE_STATS=<csv>`, 400 frames.
+"CPU foliage" is only the foliage draw-list build; the general draw path
+(sort, HZB test, per-object recording) also grows with the draw count.
+
+| Density | Frame ms | CPU foliage ms | GPU G-buffer ms | GPU shadow ms | Instances | Draws |
+|---|---|---|---|---|---|---|
+| 0.3× | 13.3 (capped) | 0.39 | 1.43 | 0.29 | 9,629 | 10,323 |
+| 1× | 13.4 (capped) | 1.34 | 3.45 | 0.82 | 32,259 | 34,787 |
+| 5× | 23.2 | 3.08 | 10.00 | 3.27 | 68,984 | 81,942 |
+
+At 5× most of the forest past the near cells is cut by the distance-scaled
+budget, which is why instances grow 2× rather than 5×.
 
 ---
 
@@ -106,6 +115,33 @@ budget. Everything after this builds on it.
 - GPU G-buffer time at TestGame density is no worse than the baseline.
 - `foliage_check`: the cell ranges cover every instance exactly once.
 
+### Result (Phase 1 built, 2026-12-10)
+
+Built as planned, with these differences:
+
+- No cell ranges on the GPU. Each scatter cell is one **batch** uploaded once
+  (keyed by the cell, re-uploaded when its scatter changes) into 256-instance
+  blocks of a growable pool. So `foliage_check` was not needed: the CPU only
+  decides which batches are in reach.
+- Occlusion uses the CPU copy of last frame's HZB (the readback mip the CPU
+  culler already pulls), uploaded with the cull's tables. It is skipped on
+  the same frames the CPU culler skips it (camera cut or fast turn).
+- A mesh's own LOD tiers become extra prototype LODs, so meshes with LODs
+  change tier as they do on the classic path.
+- Off by default: `FOLIAGE_PATH=gpu` in the render settings, the "GPU
+  foliage" box in Graphics settings, or `GWS_FOLIAGE_GPU=1` (`=0` forces it
+  off). Model layers stay on the classic path.
+
+Measured on the Phase 0 bench (medians, ms; classic in brackets):
+
+| Density | Frame | Foliage CPU | G-buffer GPU | Shadow GPU | Draws |
+|---|---|---|---|---|---|
+| 1× | 13.3 (13.3, capped) | 0.14 (1.34) | 3.33 (3.45) | 0.89 (0.82) | 57 (34,787) |
+| 5× | 17.4 (23.2) | 0.14 (3.08) | 8.85 (10.00) | 3.45 (3.27) | 57 (81,942) |
+
+Screenshots at 1× and 5× match the classic path. Shadows cost slightly
+more: the light view has no occlusion test.
+
 ### Risks
 
 - HZB on the GPU is one frame old: on fast turns, foliage may pop in for a
@@ -142,6 +178,52 @@ and branches that part when something pushes into them.
    twigs with one draw per part mesh.
 4. Still static in this release: bones in rest pose. Wind stays as the
    v0.9.13 shader sway so nothing regresses.
+
+### Result (2a built, 2026-12-10)
+
+- Broadleaf: 26 bones, 20 branch placements per detail (4 branch parts).
+  Conifer: 78 bones, 78 near / 45 middle placements (9 parts). 16 shapes
+  per kind on the GPU path; the classic path bakes the same assemblies.
+- First try placed single twigs (80 per broadleaf): the G-buffer got slower
+  than classic at 5× from the many tiny instances. Whole branches as parts
+  fixed that.
+- Shadow map draws the middle parts at every distance (`kShadowOnly`).
+- Bench, test forest, median ms (classic in brackets, same session):
+
+| Density | Frame | Foliage CPU | G-buffer | Shadows | Draws |
+|---|---|---|---|---|---|
+| 1× | 13.3 (16.3) | 0.35 (1.52) | 3.65 (4.10) | 0.52 (0.85) | 225 (34,787) |
+| 5× | 16.3 (28.8) | 0.34 (3.70) | 8.80 (7.93) | 1.46 (3.14) | 225 (81,942) |
+
+  G-buffer at 5× is still 0.9 ms above classic (more varied, fuller trees,
+  and every part drawn per placement); the frame as a whole is 12 ms
+  faster. Checks: `terrainbrush_check` assembly checks (bones form a tree,
+  same placement counts over 16 shapes, deterministic), `shadersource_check`
+  36/36.
+- Fixed on the way: the draw descriptor layout lacked the placements
+  binding; foliage GPU meshes were freed after the device at exit (hang).
+
+### Result (2b built, 2026-12-10)
+
+- **Deviation:** the bend is stateless, computed in the vertex shaders
+  (`gbuffer_scene_instanced.vert` with `GWS_GPU_INSTANCES`,
+  `shadow_caster_instances.vert`) from bones (`GpuInstances::set_bones`) and
+  a per-frame block (`set_deform_frame`: time, tree stiffness, wind,
+  pushers). No compute pass and no per-tree spring state: a tree bends with
+  the wind and pushers of this frame and straightens when they stop, with no
+  swing-back. Springs need a state slot per visible tree; left for later if
+  the stateless bend looks too stiff.
+- Each point walks up to 6 bones (branch -> limb -> trunk); group reach
+  0.035 / 0.07 / 0.12 rad, rhythm 0.8 / 1.4 / 2.4 Hz, per-bone phase.
+- Pushers bend the nearest bones away; bushes part round pushers on both
+  paths. Shadows bend too. "Tree stiffness" (0.5-2) in Atmosphere -> Wind.
+- Not done: per-layer stiffness; bounds inflation (bends are small, the
+  cull spheres already have margin); `foliage_check` spring tests (no
+  springs).
+- Bench, GPU path, median ms: 1× frame 13.3, G-buffer 3.68, shadows 0.50;
+  5× frame 15.0, G-buffer 8.04, shadows 1.51 (2a: 16.3 / 8.80 / 1.46;
+  classic 5×: 28.8 / 7.93 / 3.14). The bend costs nothing measurable.
+  `shadersource_check` 36/36, `terrainbrush_check` OK.
 
 ### 2b. Bone simulation (second release)
 
@@ -218,6 +300,26 @@ without LOD pops, at lower cost than triangles at distance.
    occupancy bits match the source, baking the same tree twice gives the same
    bricks.
 
+### Result (3a built, 2026-12-10)
+
+- `engine/scene/include/foliage_voxels.h` + `tools/foliage_check` (11 checks,
+  in CI). `kTreeGrowerVersion` added to `tree_mesh.h` for the cache key.
+- **Deviations from the plan:**
+  - A voxel stores a bark/leaf share, not an rgb colour: the renderer mixes
+    the layer's own bark and leaf materials, so a material change needs no
+    rebake.
+  - Two opacities per voxel (side, top) instead of one coverage value:
+    conifers are strongly anisotropic. Packing: normal 6+6, side 7, top 7,
+    leaf 3, spread 3 bits.
+  - Coverage alone (merging columns of children) swelled coarse crowns by up
+    to 47 % (conifers from the side). Each level now gets a fitted exponent,
+    `1 - (1-o)^k`, separately for side and top; worst drift 3.1 %.
+  - Not yet wired into the editor or threaded: nothing consumes the bricks
+    until 3b, which will bake per variant on load and cache to
+    `.cache/foliage/`.
+- **Cost:** 12.7 ms and 22.5 KB per tree (16 conifer + 16 broadleaf
+  variants: 0.41 s single-threaded, 721 KB, 6,883 bricks).
+
 ### 3b. Drawing (second release)
 
 1. **Selection** in the cull pass: per visible tree, pick the level where a
@@ -276,11 +378,8 @@ history rejection on them, as UE 5.7's TSR thin-geometry detection does.
 | Release | Phase | Visible result |
 |---|---|---|
 | 0.9.13 | 0 | Wind and grass pushers (already built) + benchmark |
-| 0.9.14 | 1 | Far more foliage, less CPU |
-| 0.9.15 | 2a | Many more tree variants, trees as parts |
-| 0.9.16 | 2b | Bone wind; bushes part around the player; blasts bend trees |
-| 0.9.17 | 3a | Voxel baking (no visible change; checked headless) |
-| 0.9.18 | 3b | Voxel forests to the horizon |
+| 0.9.14 | 1, 2a, 2b, 3a | Far more foliage, less CPU; many more tree variants, trees as parts; bone wind, bushes part round the player, blasts bend trees; voxel baking (no visible change; checked headless). Released together at the user's request. |
+| 0.9.14 | 3b | Voxel forests to the horizon |
 | later | 4 | Only if thin geometry flickers |
 
 Each release follows the usual recipe: version bump, docs (FOLIAGE.md,

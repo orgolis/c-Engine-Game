@@ -227,6 +227,11 @@ public:
     void swap_draw_items(std::vector<DrawItem>& draws) { draw_items_.swap(draws); }
     const std::vector<DrawItem>& get_draw_items() const { return draw_items_; }
 
+    /// Recorded inside the geometry pass after the draw list, every frame
+    /// until replaced (an empty function clears it). For draws that are not
+    /// DrawItems, such as GPU-culled instances.
+    void set_geometry_extra(StageRecorder r) { geometry_extra_ = std::move(r); }
+
     /// Enable/disable frustum culling on the CPU before submission.
     /// Default is disabled (false) for backward compatibility. When enabled,
     /// draw items are tested against the view frustum and removed if
@@ -306,6 +311,7 @@ private:
                                 RenderGraphStage next);
 
     void record_geometry(VkCommandBuffer cmd, const StageRecorder& recorder);
+    StageRecorder geometry_extra_;
     void record_shadow(VkCommandBuffer cmd, const StageRecorder& recorder);
     void record_lighting(VkCommandBuffer cmd, const StageRecorder& recorder);
     void record_transparent(VkCommandBuffer cmd, const StageRecorder& recorder);

@@ -79,6 +79,9 @@ struct RenderSettings {
     /// every foliage layer's draw distance and the light shafts' reach, times this.
     /// 1 is what they were authored at.
     float detail_distance = 1.5f;
+    /// Foliage drawn as GPU-culled instances (0.9.14, FOLIAGE_PATH=gpu) instead
+    /// of one draw item per plant (classic). GWS_FOLIAGE_GPU=1/0 overrides it.
+    bool foliage_gpu = false;
 
     /// Take hardware ray tracing when the device offers it.
     ///

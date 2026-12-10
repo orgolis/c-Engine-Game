@@ -714,6 +714,54 @@ int main() {
         std::printf("    (broadleaf %zu / %zu triangles, conifer %zu / %zu, near / middle)\n", oak.triangles(), oak_far.triangles(),
                     fir.triangles(), fir_far.triangles());
 
+        // Tree assemblies (0.9.14): a skeleton, a wood mesh and placed parts.
+        {
+            auto shape_ok = [](const TreeAssembly& a, size_t parts0, size_t parts1) {
+                bool ok = !a.bones.empty() && a.bones[0].parent == -1;
+                for (size_t i = 1; i < a.bones.size(); ++i)
+                    ok = ok && a.bones[i].parent >= 0 && a.bones[i].parent < static_cast<int>(i);   // parents first: a tree
+                for (int d = 0; d < 2; ++d) {
+                    ok = ok && a.wood_bone[d].size() == a.wood[d].bark_vertices.size();
+                    for (uint32_t b : a.wood_bone[d]) ok = ok && b < a.bones.size();
+                    const size_t parts = d == 0 ? parts0 : parts1;
+                    for (size_t i = 0; i < a.placements[d].size(); ++i) {
+                        const TreePlacement& pl = a.placements[d][i];
+                        ok = ok && pl.bone < a.bones.size() && pl.part < parts;
+                        if (i) ok = ok && a.placements[d][i - 1].part <= pl.part;   // sorted by part
+                    }
+                }
+                return ok;
+            };
+            auto counts = [](const TreeAssembly& a, int d, size_t parts) {
+                std::vector<size_t> c(parts, 0);
+                for (const TreePlacement& pl : a.placements[d]) if (pl.part < parts) ++c[pl.part];
+                return c;
+            };
+            const size_t bp0 = broadleaf_parts(0).size(), bp1 = broadleaf_parts(1).size();
+            const size_t cp0 = conifer_parts(0).size(), cp1 = conifer_parts(1).size();
+            bool shapes = true, same_counts = true;
+            const TreeAssembly b0 = broadleaf_assembly(101), c0 = conifer_assembly(101);
+            for (uint32_t v = 0; v < 16; ++v) {
+                const TreeAssembly b = broadleaf_assembly(101 + v * 7919u);
+                const TreeAssembly c = conifer_assembly(101 + v * 7919u);
+                shapes = shapes && shape_ok(b, bp0, bp1) && shape_ok(c, cp0, cp1);
+                for (int d = 0; d < 2; ++d) {
+                    same_counts = same_counts && counts(b, d, d ? bp1 : bp0) == counts(b0, d, d ? bp1 : bp0) &&
+                                  counts(c, d, d ? cp1 : cp0) == counts(c0, d, d ? cp1 : cp0);
+                }
+            }
+            check(shapes, "tree assemblies: bones form a tree, every vertex and placement names a bone, placements sorted by part");
+            check(same_counts, "tree assemblies: 16 variants place each part the same number of times (one draw per part covers all)");
+            const TreeAssembly b0again = broadleaf_assembly(101);
+            const TreeAssembly b1 = broadleaf_assembly(101 + 7919u);
+            check(b0again.placements[0].size() == b0.placements[0].size() &&
+                      b0again.placements[0][5].transform == b0.placements[0][5].transform &&
+                      b1.placements[0][5].transform != b0.placements[0][5].transform,
+                  "tree assemblies: the same seed gives the same assembly, another seed another");
+            std::printf("    (broadleaf %zu bones, %zu / %zu placements; conifer %zu bones, %zu / %zu)\n", b0.bones.size(),
+                        b0.placements[0].size(), b0.placements[1].size(), c0.bones.size(), c0.placements[0].size(), c0.placements[1].size());
+        }
+
         // Rocks and bushes (0.9.4): they were unit spheres.
         const TreeMeshData rock = generate_rock(7, 0), rock_far = generate_rock(7, 1), rock2 = generate_rock(8, 0);
         check(valid(rock) && valid(rock_far) && rock.leaf_indices.empty(), "rocks: every index points at a vertex; no leaves");

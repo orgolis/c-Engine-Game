@@ -32,6 +32,7 @@ class VulkanHzbCuller;
 struct DrawItem;
 class Mesh;
 class Material;
+class GpuInstances;
 
 /**
  * @struct GeometryPushConstants
@@ -264,6 +265,13 @@ public:
      * submission order — caller is responsible for sorting (front-to-back,
      * by-material, etc.) if it matters.
      */
+    /// GPU-culled instances (vulkan_gpu_instances.h). enable once with the
+    /// instances' draw-set layout (false: unavailable, keep the CPU path);
+    /// draw_gpu_instances runs inside the geometry pass and draws view 0.
+    bool enable_gpu_instances(VkDescriptorSetLayout draw_set_layout);
+    void draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances& gi, const glm::mat4& view_proj,
+                            uint32_t* out_draw_calls = nullptr);
+
     void draw_items(VkCommandBuffer cmd,
                     const glm::mat4& view,
                     const glm::mat4& proj,
@@ -449,6 +457,16 @@ private:
     VkPipeline            instanced_pipeline_none_   = VK_NULL_HANDLE;
     std::shared_ptr<void> instanced_vert_keepalive_;
     bool create_instancing(VkDevice vk_device, VkShaderModule scene_frag);
+    // GPU-culled instances (enable_gpu_instances): the same scene fragment
+    // stage, set 2 = the instances' pool + visible list.
+    VkShaderModule        scene_frag_module_ = VK_NULL_HANDLE;
+    std::shared_ptr<void> scene_frag_keepalive_;
+    VkPipelineLayout      gpu_inst_layout_   = VK_NULL_HANDLE;
+    VkPipeline            gpu_inst_back_     = VK_NULL_HANDLE;
+    VkPipeline            gpu_inst_none_     = VK_NULL_HANDLE;
+    std::shared_ptr<void> gpu_inst_vert_keepalive_;
+    bool                  gpu_inst_failed_   = false;
+    VkDescriptorSetLayout gpu_inst_set_layout_ = VK_NULL_HANDLE;   // kept to rebuild on resize (not owned)
     bool ensure_instance_capacity(InstanceSlot& slot, VkDeviceSize bytes);
     void destroy_instancing(VkDevice vk_device);
 

@@ -66,6 +66,9 @@
 #include "gbuffer_demo_spirv.h"
 #include "gbuffer_scene_spirv.h"
 #include "gbuffer_scene_instanced_spirv.h"
+#include "gbuffer_scene_gpu_instances_spirv.h"
+#include "gpu_instances_cull_spirv.h"
+#include "shadow_caster_instances_spirv.h"
 #include "lighting_pass_spirv.h"
 #include "lighting_pass_nort_spirv.h"
 #include "lighting_pass_rt_novote_spirv.h"
@@ -239,6 +242,11 @@ int main(int argc, char** argv) {
         {"gbuffer_scene.vert",         kGBufferSceneVertSpv,         kGBufferSceneVertSpv_size},
         {"gbuffer_scene.frag",         kGBufferSceneFragSpv,         kGBufferSceneFragSpv_size},
         {"gbuffer_scene_instanced.vert", kGBufferSceneInstancedVertSpv, kGBufferSceneInstancedVertSpv_size},
+        // GPU-culled instances (0.9.14): the cull, and the two vertex stages that read its list.
+        {"gbuffer_scene_instanced.vert", kGBufferSceneGpuInstancesVertSpv, kGBufferSceneGpuInstancesVertSpv_size,
+                                       "-DGWS_GPU_INSTANCES"},
+        {"gpu_instances_cull.comp",    kGpuInstancesCullCompSpv,     kGpuInstancesCullCompSpv_size},
+        {"shadow_caster_instances.vert", kShadowCasterInstancesVertSpv, kShadowCasterInstancesVertSpv_size},
         {"shadow_caster.vert",         kShadowCasterVertSpv,         kShadowCasterVertSpv_size},
         {"shadow_caster.frag",         kShadowCasterFragSpv,         kShadowCasterFragSpv_size},
         // The transparent pass (0.9.3): its sources are tools/transparent_pass.*. The

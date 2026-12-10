@@ -85,3 +85,104 @@ by a fallback sun with no shadows at all.
 Placement is `engine/scene/include/foliage.h` (`scatter_foliage`,
 `foliage_collider`), checked by `tools/terrainbrush_check`; the solid shapes
 go into Play's physics world in `editor/src/scene_playback_manager.cpp`.
+
+## GPU foliage (0.9.14)
+
+With **GPU foliage** on (Graphics settings, or `FOLIAGE_PATH=gpu` in the
+render settings; it takes effect on the next start), trees, bushes, grass and
+rocks are no longer sent as one draw per plant. Each scatter cell is uploaded
+once and stays on the GPU; every frame a compute pass culls each plant
+against the camera, the sun's shadow view and last frame's depth, picks its
+level of detail, thins it with distance, and writes the lists the G-buffer
+and shadow passes draw with a few dozen indirect draws. In a dense forest
+this takes foliage from several milliseconds of CPU time to about 0.15 ms.
+It looks the same as before. Model layers are drawn the classic way either
+way.
+
+The engine side is generic: `GpuInstances`
+(`engine/renderer/gpu/vulkan/vulkan_gpu_instances.h`) takes buckets (a mesh,
+its tier, a material), prototypes (LODs listing buckets, a bounding sphere
+and box, a draw distance) and batches of instances, and any renderer can
+feed it. `VulkanGBuffer::draw_gpu_instances` and
+`VulkanShadowMap::draw_gpu_instances` draw its lists. The shaders are
+`tools/gpu_instances_cull.comp`, `tools/shadow_caster_instances.vert` and
+`tools/gbuffer_scene_instanced.vert` built with `-DGWS_GPU_INSTANCES`.
+
+For measuring: `GWS_TEST_FOLIAGE_STATS=<file.csv>` writes per-frame foliage
+CPU time, G-buffer and shadow GPU time, instances and draws;
+`GWS_TEST_FOLIAGE_DENSITY=<x>` scales the test forest. Results are in
+`docs/EngineMasterPlan/NANITE_FOLIAGE_PLAN.md`.
+
+## Trees as parts on a skeleton (0.9.14)
+
+A grown tree is now an *assembly* (`engine/scene/include/tree_mesh.h`):
+a skeleton of bones (trunk, limbs, branches), the wood of trunk and limbs
+as one mesh per detail with a bone per vertex, and a list of *placements*,
+each putting a shared part mesh on a bone. Broadleaf parts are 4 whole
+branches with their twigs and leaves; conifer parts are 8 branch shapes (4
+height classes) and the leader. Every tree of a kind uses the same parts,
+and places each part the same number of times, so the GPU path draws one
+part for every tree with a single indirect draw (`GpuInstances::Bucket`
+`repeat` and `placement_offset`; the placements live in one GPU buffer set
+by `set_placements`, and each instance names its first placement).
+
+On the GPU path there are now 16 tree shapes per kind (was 3) for about the
+same memory: only the trunk-and-limbs wood is per shape. The shadow map
+draws the middle-distance parts even close up (`Lod::kShadowOnly`): half the
+geometry, and a shadow can't tell. The classic path bakes the same
+assemblies into whole meshes (`generate_*_tree`) and keeps 3 shapes.
+
+### Bone wind (0.9.14)
+
+On the GPU path the tree's bones bend, and everything on them follows: a
+point on a branch turns about the branch's foot (more toward its tip), then
+about its limb's foot, then the trunk's -- so twigs swing with their branch
+and branches with the limb. The trunk wood carries its bone in each vertex
+(tangent w = 8 + bone); a placed part takes its placement's bone. Each
+stiffness group (trunk, limb, branch) has its own reach and rhythm, and each
+bone its own phase, so no two trees move in step. Gusts are the same rolling
+wave the grass uses, so fields and trees still move together. Leaves keep
+their 0.9.13 flutter on top.
+
+- **Pushers** (`foliage_push`, and what walks through foliage) turn the bones
+  near them away: a pushed tree bends, a blast bends the trees round it.
+  Bushes (no bones) part round pushers too, on both paths.
+- **Shadows** bend with the same bones.
+- **Tree stiffness:** Scene settings -> Atmosphere -> Wind (0.5 supple .. 2
+  stiff; saved in the scene as the third `WIND=` value).
+- The bend is computed in the vertex shader from the wind and pushers of
+  this frame (`GpuInstances::set_deform_frame`, bones from `set_bones`):
+  there is no spring state, so a tree does not swing back after a push ends,
+  it straightens with it. The classic path keeps the 0.9.13 sway.
+
+## Far trees as voxels: the bake (0.9.14)
+
+The groundwork for drawing distant forests as voxels instead of triangles.
+`engine/scene/include/foliage_voxels.h` bakes a grown tree (its assembly at
+rest, full detail) into a hierarchy of voxel bricks. **Nothing draws them
+yet**, and the bake isn't wired into the editor: that comes with the drawing
+(0.9.15), which bakes each tree variant once and keeps it in
+`.cache/foliage/` under `foliage_voxel_cache_name(kind, seed, res)`.
+
+- **Levels:** level 0 has 32 voxels across the tree's largest side; each
+  level up doubles the voxel size, until one 4x4x4 brick holds the tree.
+- **Bricks:** 4x4x4 voxels with a 64-bit mask of the filled ones, the bone
+  the brick follows (so far trees can sway with the same bones), and one
+  32-bit voxel per filled bit: mean normal, how scattered the normals are,
+  bark/leaf share, and two opacities.
+- **Two opacities, side and top:** how much light the voxel stops crossing it
+  level or upright. A conifer's flat branch layers block the view from above
+  far more than from the side, and one value can't be right for both.
+- **No swelling at a distance:** merging voxels makes a crown look denser
+  than it is (gaps between leaves line up). Each coarser level is fitted so
+  the whole tree, seen from the side and from above, covers what level 0
+  covers -- within 3% on the 32 test trees.
+- **The bone** of a brick is the one carrying most of what is in it, or the
+  bone its contents all hang from when they span several branches.
+- **Cache file:** `save_foliage_voxels` / `load_foliage_voxels`; a cut-short
+  file or another format is refused.
+- **Cost:** about 13 ms and 22 KB per tree (32 variants: 0.4 s, 0.7 MB).
+- **Checked by** `foliage_check`: deterministic, every surface lands in a
+  filled voxel, every filled voxel's parent is filled, coverage holds across
+  levels (within 5%), the cache round-trips.
+

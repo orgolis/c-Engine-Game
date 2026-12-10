@@ -557,6 +557,7 @@ void VulkanRenderGraph::record_geometry(VkCommandBuffer cmd, const StageRecorder
         // triangle so downstream stages have real data.
         config_.g_buffer->draw_demo_triangle(cmd, camera_.view, camera_.proj);
     }
+    if (geometry_extra_) geometry_extra_(cmd);
     config_.g_buffer->end_geometry_pass(cmd);
 
     // Build the HZB from this frame's depth so next frame's visibility test

@@ -28,13 +28,17 @@
 
 #include "vulkan/vulkan_render_graph.h"
 #include "vulkan/culling.h"
+#include "vulkan/vulkan_gpu_instances.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <map>
 #include <memory>
+#include <tuple>
 #include <vector>
 
 namespace schizo::editor {
@@ -173,12 +177,17 @@ public:
         // Grown trees: [kind][variant][detail], bark and leaves.
         // `wind`: the tangent.w code the instanced vertex stage sways it by (1 still,
         // 3 wood leaning with the wind, 4 leaves leaning and fluttering).
-        auto upload = [&](const std::vector<schizo::scene::TreeVertex>& tv, const std::vector<uint32_t>& ti, float wind = 1.0f) {
+        // `codes`, when given, is one code per vertex instead (8 + bone: tree wood
+        // bent by its bone on the GPU path, 0.9.14).
+        auto upload = [&](const std::vector<schizo::scene::TreeVertex>& tv, const std::vector<uint32_t>& ti, float wind = 1.0f,
+                          const std::vector<float>* codes = nullptr) {
             std::vector<SceneVertex> v;
             v.reserve(tv.size());
-            for (const auto& x : tv) {
+            for (size_t k = 0; k < tv.size(); ++k) {
+                const auto& x = tv[k];
                 const glm::vec3 a = std::fabs(x.normal.y) < 0.9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0);
-                v.push_back({x.position, x.normal, x.uv, glm::vec4(glm::normalize(glm::cross(a, x.normal)), wind)});
+                const float w = codes && k < codes->size() ? (*codes)[k] : wind;
+                v.push_back({x.position, x.normal, x.uv, glm::vec4(glm::normalize(glm::cross(a, x.normal)), w)});
             }
             std::vector<uint32_t> i = ti;
             Submesh sm;
@@ -197,6 +206,88 @@ public:
                     tm.leaves = upload(td.leaf_vertices, td.leaf_indices, 4.0f);
                     if (tm.leaves) tm.leaves->set_double_sided(true);
                 }
+        // The GPU path's trees (0.9.14, foliage plan 2a): per kind, shared parts
+        // (twigs with leaves, needle branches) placed on each variant's bones,
+        // and one small wood mesh per variant -- many shapes for little memory.
+        tree_placements_.clear();
+        tree_place_data_.clear();
+        tree_bones_.clear();
+        for (int kind = 0; kind < 2; ++kind) {
+            GpuTreeKind& g = gpu_trees_[kind];
+            for (int det = 0; det < 2; ++det) {
+                const auto parts = kind == 0 ? schizo::scene::conifer_parts(det) : schizo::scene::broadleaf_parts(det);
+                g.parts[det].clear();
+                g.part_lo[det].clear();
+                g.part_hi[det].clear();
+                for (const auto& pd : parts) {
+                    TreeMeshes tm;
+                    tm.bark = upload(pd.bark_vertices, pd.bark_indices, 3.0f);
+                    tm.leaves = upload(pd.leaf_vertices, pd.leaf_indices, 4.0f);
+                    if (tm.leaves) tm.leaves->set_double_sided(true);
+                    glm::vec3 lo(1e30f), hi(-1e30f);
+                    for (const auto* vs : {&pd.bark_vertices, &pd.leaf_vertices})
+                        for (const auto& x : *vs) { lo = glm::min(lo, x.position); hi = glm::max(hi, x.position); }
+                    g.parts[det].push_back(std::move(tm));
+                    g.part_lo[det].push_back(lo);
+                    g.part_hi[det].push_back(hi);
+                }
+            }
+            for (int var = 0; var < kGpuTreeVariants; ++var) {
+                const uint32_t seed = 101u + static_cast<uint32_t>(var) * 7919u;
+                const schizo::scene::TreeAssembly a = kind == 0 ? schizo::scene::conifer_assembly(seed)
+                                                                : schizo::scene::broadleaf_assembly(seed);
+                g.first_placement[var] = static_cast<uint32_t>(tree_placements_.size());
+                // Its bones, for the GPU path's bending (0.9.14): 3 vec4 each.
+                const uint32_t bone0 = static_cast<uint32_t>(tree_bones_.size() / 3);
+                for (size_t b = 0; b < a.bones.size(); ++b) {
+                    const auto& bn = a.bones[b];
+                    const uint32_t parent = bn.parent < 0 ? ~0u : bone0 + static_cast<uint32_t>(bn.parent);
+                    float pf;
+                    std::memcpy(&pf, &parent, sizeof pf);
+                    const uint32_t h = (bone0 + static_cast<uint32_t>(b)) * 2654435761u;
+                    tree_bones_.push_back(glm::vec4(bn.base, pf));
+                    tree_bones_.push_back(glm::vec4(bn.tip, static_cast<float>(bn.group)));
+                    tree_bones_.push_back(glm::vec4(static_cast<float>(h >> 8) / 16777216.0f, 0.0f, 0.0f, 0.0f));
+                }
+                glm::vec3 lo(1e30f), hi(-1e30f);
+                for (int det = 0; det < 2; ++det) {
+                    std::vector<float> codes(a.wood[det].bark_vertices.size(), 3.0f);
+                    for (size_t k = 0; k < codes.size() && k < a.wood_bone[det].size(); ++k)
+                        codes[k] = 8.0f + static_cast<float>(bone0 + a.wood_bone[det][k]);
+                    g.wood[var][det] = upload(a.wood[det].bark_vertices, a.wood[det].bark_indices, 3.0f, &codes);
+                    for (const auto& x : a.wood[det].bark_vertices) { lo = glm::min(lo, x.position); hi = glm::max(hi, x.position); }
+                    if (var == 0) {
+                        // Every variant places each part as often, in the same order.
+                        g.count[det].assign(g.parts[det].size(), 0);
+                        g.offset[det].assign(g.parts[det].size(), 0);
+                        for (const auto& pl : a.placements[det])
+                            if (pl.part < g.count[det].size()) ++g.count[det][pl.part];
+                        uint32_t o = det == 0 ? 0u : static_cast<uint32_t>(a.placements[0].size());
+                        for (size_t k = 0; k < g.count[det].size(); ++k) { g.offset[det][k] = o; o += g.count[det][k]; }
+                    }
+                    for (const auto& pl : a.placements[det]) {
+                        tree_placements_.push_back(pl.transform);
+                        {
+                            const uint32_t bb = bone0 + pl.bone;
+                            float bf;
+                            std::memcpy(&bf, &bb, sizeof bf);
+                            tree_place_data_.push_back(glm::vec4(bf, pl.bone < a.bones.size() ? 1.0f : 0.0f, 0.0f, 0.0f));
+                        }
+                        if (pl.part >= g.part_lo[det].size()) continue;
+                        const glm::vec3 plo = g.part_lo[det][pl.part], phi = g.part_hi[det][pl.part];
+                        for (int c = 0; c < 8; ++c) {
+                            const glm::vec3 q((c & 1) ? phi.x : plo.x, (c & 2) ? phi.y : plo.y, (c & 4) ? phi.z : plo.z);
+                            const glm::vec3 w = glm::vec3(pl.transform * glm::vec4(q, 1.0f));
+                            lo = glm::min(lo, w);
+                            hi = glm::max(hi, w);
+                        }
+                    }
+                }
+                g.lo[var] = lo;
+                g.hi[var] = hi;
+            }
+        }
+        ++tree_placements_version_;
         // Rocks (faceted, cut) and bushes (stems under a dome of leaves), near and far.
         for (int var = 0; var < kShapeVariants; ++var)
             for (int det = 0; det < 2; ++det) {
@@ -223,6 +314,15 @@ public:
         for (auto* set : {&rocks_, &bushes_})
             for (auto& v : *set)
                 for (auto& d : v) { d.bark.reset(); d.leaves.reset(); }
+        // GPU-path tree parts and wood: before the device goes.
+        for (auto& g : gpu_trees_) {
+            for (auto& det : g.parts)
+                for (auto& p : det) { p.bark.reset(); p.leaves.reset(); }
+            for (auto& v : g.wood)
+                for (auto& w : v) w.reset();
+        }
+        gpu_buckets_.clear();
+        gpu_part_buckets_.clear();
     }
 
     struct Stats {
@@ -238,6 +338,18 @@ public:
     float distance_scale = 1.0f;
     const Stats& stats() const { return stats_; }
 
+    /// Draw through GPU-culled instances (0.9.14) instead of draw items: the
+    /// foliage stays on the GPU cell by cell and the GPU picks what is seen,
+    /// its detail and its shadow. Null: the draw-item path. Model layers
+    /// always take the draw-item path. The caller begins `gpu`'s frame first.
+    void set_gpu(gws::renderer::gpu::GpuInstances* gpu) {
+        if (gpu_ && gpu != gpu_) gpu_->clear();
+        gpu_ = gpu;
+    }
+
+    /// How many tree shapes the GPU path draws per kind (the draw-item path: kTreeVariants).
+    static constexpr int kGpuTreeVariants = 16;
+
     /// Append the visible foliage of every active FoliageComponent in `scene`.
     void append(const std::shared_ptr<schizo::scene::Scene>& scene, const gws::renderer::gpu::CameraData& cam,
                 const PrimitiveMeshCache& prims, MaterialGpuCache& mats, AssetMeshCache& assets,
@@ -249,6 +361,8 @@ public:
         stats_ = Stats{};
         if (!scene || !cone_ || !crown_) return;
         const gws::renderer::gpu::Frustum frustum = gws::renderer::gpu::Frustum::from_matrix(cam.proj * cam.view);
+        gpu_buckets_.clear();
+        gpu_part_buckets_.clear();
         for (const auto& ent : scene->EntitiesWithAny<FoliageComponent>()) {
             if (!ent || !ent->IsActiveInHierarchy()) continue;
             auto fc = ent->GetComponent<FoliageComponent>();
@@ -326,6 +440,10 @@ public:
                 } else if (parts.empty()) {
                     continue;
                 }
+                if (gpu_ && !model &&
+                    gpu_layer(l, sc[li], *fc, world, cam, frustum, tree_kind, rock, bush, parts, leaf_mat, bark_mat,
+                              rock_mat, grass_mat))
+                    continue;
                 const float draw_distance = l.draw_distance * distance_scale;
                 const float far2 = draw_distance * draw_distance;
                 const float margin = l.size * 2.0f + 20.0f;   // keep trees whose shadow may reach the screen
@@ -443,6 +561,187 @@ public:
     }
 
 private:
+    struct Part;
+    using Material = gws::renderer::gpu::Material;
+    using GpuInstances = gws::renderer::gpu::GpuInstances;
+
+    uint32_t gpu_bucket(const gws::renderer::gpu::Mesh* mesh, const Material* mat, const glm::mat4& local) {
+        const bool plain = local == glm::mat4(1.0f);
+        const auto key = std::make_pair(static_cast<const void*>(mesh), static_cast<const void*>(mat));
+        if (plain) {
+            auto it = gpu_buckets_.find(key);
+            if (it != gpu_buckets_.end()) return it->second;
+        }
+        GpuInstances::Bucket b;
+        b.mesh = mesh;
+        b.material = mat;
+        b.local = local;
+        b.double_sided = mesh->is_double_sided();
+        const uint32_t i = gpu_->add_bucket(b);
+        if (plain) gpu_buckets_[key] = i;
+        return i;
+    }
+
+    /// A bucket drawing `mesh` once per placement: `repeat` of them from the
+    /// instance's first placement + `offset`. Shared by every tree variant.
+    uint32_t gpu_part_bucket(const gws::renderer::gpu::Mesh* mesh, const Material* mat, uint32_t repeat, uint32_t offset) {
+        const auto key = std::make_tuple(static_cast<const void*>(mesh), static_cast<const void*>(mat), offset);
+        auto it = gpu_part_buckets_.find(key);
+        if (it != gpu_part_buckets_.end()) return it->second;
+        GpuInstances::Bucket b;
+        b.mesh = mesh;
+        b.material = mat;
+        b.double_sided = mesh->is_double_sided();
+        b.repeat = repeat;
+        b.placement_offset = offset;
+        const uint32_t i = gpu_->add_bucket(b);
+        gpu_part_buckets_[key] = i;
+        return i;
+    }
+
+    /// One layer through the GPU instances. False when it can't: the caller
+    /// then draws it as draw items.
+    bool gpu_layer(const schizo::scene::FoliageLayer& l, const schizo::scene::FoliageScatter& sc,
+                   const schizo::scene::FoliageComponent& fc, const glm::mat4& world,
+                   const gws::renderer::gpu::CameraData& cam, const gws::renderer::gpu::Frustum& frustum, int tree_kind,
+                   bool rock, bool bush, const std::vector<Part>& parts, Material* leaf_mat, Material* bark_mat,
+                   Material* rock_mat, Material* const grass_mat[3]) {
+        using namespace schizo::scene;
+        using gws::renderer::gpu::Mesh;
+        const bool grass = l.kind == FoliageKind::Grass;
+        const bool ok = rock ? rock_mat != nullptr
+                      : bush ? (leaf_mat && bark_mat)
+                      : tree_kind >= 0 ? (leaf_mat && bark_mat)
+                      : grass ? (grass_mat[0] && grass_mat[1] && grass_mat[2] && clump_ && clump_far_)
+                      : false;
+        if (!ok) return false;
+        const bool  cs = l.casts_shadow;
+        const float inf = 1e30f;
+        const float big_until = 20.0f * l.size;   // distance / scale below it: l.size * scale > 0.05 * distance
+        const int   variants = rock || bush ? kShapeVariants : tree_kind >= 0 ? kGpuTreeVariants : 3;
+        if (tree_kind >= 0) {
+            gpu_->set_placements(tree_placements_, tree_placements_version_, &tree_place_data_);
+            gpu_->set_bones(tree_bones_, tree_placements_version_);
+        }
+        uint32_t first_proto = UINT32_MAX;
+        for (int v = 0; v < variants; ++v) {
+            GpuInstances::Prototype p;
+            p.draw_distance = l.draw_distance * distance_scale;
+            p.thin_from = 0.6f;
+            glm::vec3 lo(1e30f), hi(-1e30f);
+            auto lod = [&](float until_f, float until_s, std::initializer_list<std::tuple<const Mesh*, const Material*, bool>> d,
+                           const glm::mat4& local = glm::mat4(1.0f)) {
+                GpuInstances::Lod L;
+                L.until_fraction = until_f;
+                L.until_per_scale = until_s;
+                for (const auto& [mesh, mat, shadow] : d) {
+                    if (!mesh || !mat) continue;
+                    L.draws.push_back({gpu_bucket(mesh, mat, local), shadow});
+                    const auto& bb = mesh->bounding_box();
+                    for (int c = 0; c < 8; ++c) {
+                        const glm::vec3 q((c & 1) ? bb.max.x : bb.min.x, (c & 2) ? bb.max.y : bb.min.y, (c & 4) ? bb.max.z : bb.min.z);
+                        const glm::vec3 w = glm::vec3(local * glm::vec4(q, 1.0f));
+                        lo = glm::min(lo, w);
+                        hi = glm::max(hi, w);
+                    }
+                }
+                p.lods.push_back(std::move(L));
+            };
+            if (rock) {
+                lod(inf, big_until, {{rocks_[v][0].bark.get(), rock_mat, cs}});
+                lod(inf, inf, {{rocks_[v][1].bark.get(), rock_mat, cs}});
+            } else if (bush) {
+                lod(inf, big_until, {{bushes_[v][0].bark.get(), bark_mat, cs}, {bushes_[v][0].leaves.get(), leaf_mat, cs}});
+                lod(inf, inf, {{bushes_[v][1].leaves.get(), leaf_mat, cs}});
+            } else if (tree_kind >= 0) {
+                // Near and middle: the variant's wood, then every shared part,
+                // one draw each, repeated over the variant's placements.
+                const GpuTreeKind& g = gpu_trees_[tree_kind];
+                for (int det = 0; det < 2; ++det) {
+                    lod(det == 0 ? kTreeNear : kTreeMiddle, inf, {{g.wood[v][det].get(), bark_mat, cs}});
+                    GpuInstances::Lod& L = p.lods.back();
+                    // The shadow map takes the middle parts at every distance:
+                    // half the placements, and a shadow can't tell.
+                    using V = GpuInstances::Lod;
+                    auto parts_of = [&](int d, uint8_t views) {
+                        for (size_t k = 0; k < g.parts[d].size(); ++k) {
+                            if (!g.count[d][k]) continue;
+                            const TreeMeshes& pm = g.parts[d][k];
+                            if (pm.bark) L.draws.push_back({gpu_part_bucket(pm.bark.get(), bark_mat, g.count[d][k], g.offset[d][k]), views});
+                            if (pm.leaves) L.draws.push_back({gpu_part_bucket(pm.leaves.get(), leaf_mat, g.count[d][k], g.offset[d][k]), views});
+                        }
+                    };
+                    if (det == 0) {
+                        parts_of(0, V::kCameraOnly);
+                        if (cs) parts_of(1, V::kShadowOnly);
+                    } else {
+                        parts_of(1, cs ? V::kBoth : V::kCameraOnly);
+                    }
+                }
+                lo = glm::min(lo, g.lo[v]);
+                hi = glm::max(hi, g.hi[v]);
+                // Far: the simple crown (a trunk only where detail shows, never this far).
+                GpuInstances::Lod crown;
+                for (const Part& part : parts) {
+                    if (part.detail) continue;
+                    lod(inf, inf, {{part.mesh, part.material, cs}}, part.local);
+                    for (auto& e : p.lods.back().draws) crown.draws.push_back(e);
+                    p.lods.pop_back();
+                }
+                p.lods.push_back(std::move(crown));
+            } else {
+                lod(0.3f, inf, {{clump_.get(), grass_mat[v], cs}});
+                lod(0.45f, inf, {{clump_.get(), grass_mat[v], false}});
+                lod(inf, inf, {{clump_far_.get(), grass_mat[v], false}});
+            }
+            if (hi.x < lo.x) { lo = glm::vec3(-0.5f); hi = glm::vec3(0.5f); }
+            p.sphere = glm::vec4((lo + hi) * 0.5f, glm::length(hi - lo) * 0.5f);
+            p.half_extents = glm::vec4((hi - lo) * 0.5f, 0.0f);
+            const uint32_t id = gpu_->add_prototype(p);
+            if (first_proto == UINT32_MAX) first_proto = id;
+        }
+
+        // The cells near enough and in view (with room for shadows), each
+        // resident on the GPU until its scatter, place or prototypes change.
+        const glm::vec3 origin = glm::vec3(world[3]);
+        const float draw_distance = l.draw_distance * distance_scale;
+        const float far2 = draw_distance * draw_distance;
+        const float margin = l.size * 2.0f + 20.0f;
+        uint64_t version = fc.ScatterVersion() * 0x9E3779B97F4A7C15ull ^ (static_cast<uint64_t>(first_proto) << 32);
+        {
+            const float* w = &world[0][0];
+            for (int i = 0; i < 16; ++i) {
+                uint32_t u;
+                std::memcpy(&u, &w[i], 4);
+                version = (version ^ u) * 0x100000001B3ull;
+            }
+        }
+        for (const FoliageCell& cell : sc.cells) {
+            if (cell.items.empty()) continue;
+            const glm::vec3 mn = cell.min + origin, mx = cell.max + origin;
+            const glm::vec3 d = glm::clamp(cam.position, mn, mx) - cam.position;
+            if (glm::dot(d, d) > far2) continue;
+            if (!frustum.is_visible(gws::renderer::gpu::AABB(mn - glm::vec3(margin), mx + glm::vec3(margin)))) continue;
+            if (!gpu_->use(&cell, version)) {
+                upload_.clear();
+                upload_.reserve(cell.items.size());
+                for (const FoliageInstance& in : cell.items) {
+                    const float ay = std::fabs(in.yaw);
+                    const uint32_t v = grass ? static_cast<uint32_t>(ay * 7919.0f) % 3u
+                                             : static_cast<uint32_t>(static_cast<int>(std::fmod(ay * 53.17f, 1.0f) * variants) % variants);
+                    upload_.push_back(gws::renderer::gpu::GpuInstance::make(world * in.local, first_proto + v,
+                                                                      std::fmod(ay * 97.13f, 1.0f), in.scale,
+                                                                      tree_kind >= 0 ? gpu_trees_[tree_kind].first_placement[v] : 0u));
+                }
+                if (!gpu_->add(&cell, version, upload_.data(), static_cast<uint32_t>(upload_.size()))) continue;
+            }
+            ++stats_.cells_seen;
+            stats_.instances += cell.items.size();
+        }
+        stats_.draws = gpu_->bucket_count();
+        return true;
+    }
+
     struct Part {
         gws::renderer::gpu::Mesh*     mesh = nullptr;
         gws::renderer::gpu::Material* material = nullptr;
@@ -505,6 +804,24 @@ private:
     static constexpr int kShapeVariants = 4;
     TreeMeshes rocks_[kShapeVariants][2], bushes_[kShapeVariants][2];
     std::vector<std::pair<float, uint32_t>>   visible_;   // (distance squared, cell) this frame
+    gws::renderer::gpu::GpuInstances*         gpu_ = nullptr;
+    std::map<std::pair<const void*, const void*>, uint32_t> gpu_buckets_;   // (mesh, material) -> bucket, this frame
+    std::vector<gws::renderer::gpu::GpuInstance> upload_;
+    // GPU-path trees: [kind] shared parts per detail, wood per variant.
+    struct GpuTreeKind {
+        std::vector<TreeMeshes>  parts[2];
+        std::vector<glm::vec3>   part_lo[2], part_hi[2];
+        std::vector<uint32_t>    count[2], offset[2];          // per part: placements, start in a variant's list
+        std::unique_ptr<gws::renderer::gpu::Mesh> wood[kGpuTreeVariants][2];
+        uint32_t                 first_placement[kGpuTreeVariants] = {};
+        glm::vec3                lo[kGpuTreeVariants], hi[kGpuTreeVariants];
+    };
+    GpuTreeKind gpu_trees_[2];
+    std::vector<glm::mat4> tree_placements_;
+    std::vector<glm::vec4> tree_place_data_;   // per placement {bone (uint bits), has bone, -, -}
+    std::vector<glm::vec4> tree_bones_;        // every variant's bones, 3 vec4 each (GpuInstances::set_bones)
+    uint64_t tree_placements_version_ = 0;
+    std::map<std::tuple<const void*, const void*, uint32_t>, uint32_t> gpu_part_buckets_;
     Stats stats_;
 };
 

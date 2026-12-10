@@ -63,6 +63,7 @@ struct SceneAtmosphere {
     glm::vec3 wind{1.2f, 0.0f, 0.4f};    // how they drift (m/s); also the way foliage bends
     float     foliage_wind   = 1.0f;     // how hard grass, bushes and trees sway (0 still .. 3 a storm)
     float     gusts          = 1.0f;     // how much it comes in gusts (0 steady .. 2 squally)
+    float     tree_stiffness = 1.0f;     // GPU foliage trees: how stiffly their bones bend (0.5 supple .. 2 stiff)
 };
 
 // ============================================================================

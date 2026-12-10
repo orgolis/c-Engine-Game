@@ -1466,6 +1466,10 @@ struct FrameCheckpoints {
 };
 static FrameCheckpoints g_cp;
 
+// Foliage benchmark (0.9.13, foliage plan phase 0): CPU time of the foliage
+// draw-list build this frame; written with the GPU stage times by
+// GWS_TEST_FOLIAGE_STATS.
+static double g_foliage_cpu_ms = 0.0;
 static double g_gpu_shadow_ms = 0.0, g_gpu_geometry_ms = 0.0, g_gpu_lighting_ms = 0.0,
               g_gpu_transparent_ms = 0.0, g_gpu_post_ms = 0.0;
 
@@ -4357,6 +4361,9 @@ void ShowInspector(EditorState& editor_state) {
                     }
                     changed |= ImGui::SliderFloat("Foliage sway##wind", &atm.foliage_wind, 0.0f, 3.0f, "%.2f");
                     changed |= ImGui::SliderFloat("Gusts##wind", &atm.gusts, 0.0f, 2.0f, "%.2f");
+                    changed |= ImGui::SliderFloat("Tree stiffness##wind", &atm.tree_stiffness, 0.5f, 2.0f, "%.2f");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("How stiffly trees bend in the wind and when pushed (GPU foliage path)");
                 }
                 if (changed) { scene->SetAtmosphere(atm); editor_state.editor_scene->MarkModified(); }
                 if (!g_froxel_fog_allowed)
@@ -10202,6 +10209,24 @@ int main(int argc, char** argv) {
         prim_cache.initialize(&device);
         schizo::editor::FoliageRenderer foliage_renderer;
         foliage_renderer.initialize(&device);
+        // GPU-culled foliage (0.9.14): FOLIAGE_PATH=gpu, or GWS_FOLIAGE_GPU=1/0.
+        std::unique_ptr<gws::renderer::gpu::GpuInstances> gpu_instances;
+        bool gpu_foliage_frame = false;   // this frame's foliage went to gpu_instances
+        gws::renderer::gpu::GpuInstances::Occlusion gpu_occlusion;   // this frame's HZB for the GPU cull (depth null: none)
+        {
+            bool want = render_settings.foliage_gpu;
+            if (const char* e = std::getenv("GWS_FOLIAGE_GPU")) want = e[0] == '1';
+            if (want) {
+                gpu_instances = gws::renderer::gpu::GpuInstances::create(&device);
+                if (!gpu_instances || !g_buffer || !g_buffer->enable_gpu_instances(gpu_instances->draw_set_layout()) ||
+                    (shadow_map && !shadow_map->enable_gpu_instances(gpu_instances->draw_set_layout()))) {
+                    spdlog::warn("GPU foliage could not be set up; drawing foliage as draw items");
+                    gpu_instances.reset();
+                } else {
+                    spdlog::info("Foliage: GPU-culled instances");
+                }
+            }
+        }
         float     biome_fog_scale = 1.0f, biome_fog_weight = 0.0f;   // this frame's biome atmosphere (see foliage_draws)
         std::vector<glm::vec4> foliage_pushers;   // this frame's grass pushers in Play (xyz feet, w radius; 0.9.13)
         glm::vec3 biome_fog_color(0.0f);
@@ -15853,6 +15878,15 @@ int main(int argc, char** argv) {
                                               "terrain switch to lighter versions, how far trees, grass and rocks are\n"
                                               "drawn, how far the light shafts reach. Low / Medium / High: x0.75 / 1 / 1.5.");
                     }
+                    bool fg_on = render_settings.foliage_gpu;
+                    if (ImGui::Checkbox("GPU foliage", &fg_on)) {
+                        render_settings.foliage_gpu = fg_on;
+                        schizo::editor::save_render_settings(render_settings);
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Trees, grass, rocks and bushes culled and picked on the GPU (0.9.14):\n"
+                                          "far less CPU time in dense foliage. Takes effect on the next start.\n"
+                                          "Model layers are drawn as before either way.");
                     bool vs_on = render_settings.vsync;
                     if (ImGui::Checkbox("VSync", &vs_on)) {
                         render_settings.vsync = vs_on;
@@ -16401,6 +16435,8 @@ int main(int argc, char** argv) {
             }
             }   // end acquire_swapchain_image zone
             vkResetFences(device.get_device(), 1, &frame_fences[current_frame]);
+            gpu_foliage_frame = false;
+            gpu_occlusion = {};
 
             VkCommandBuffer cmd = frame_cmds[current_frame];
             vkResetCommandBuffer(cmd, 0);
@@ -17150,6 +17186,10 @@ int main(int argc, char** argv) {
                                             ls.push_back(many);
                                             spdlog::info("[test] dense foliage: {:.2f} per 100 m2 over {:.0f} m", many.density, tcomp->GetSize());
                                         }
+                                        // GWS_TEST_FOLIAGE_DENSITY=<x>: every layer's density times x
+                                        // (the foliage benchmark's sparse / normal / 5x runs).
+                                        if (const char* fd = std::getenv("GWS_TEST_FOLIAGE_DENSITY"))
+                                            for (auto& l : ls) l.density *= std::max(0.01f, static_cast<float>(std::atof(fd)));
                                         // GWS_TEST_FOLIAGE=near: look from just above the ground.
                                         if (std::string(std::getenv("GWS_TEST_FOLIAGE")) == "near") {
                                             const glm::vec3 tb = te->GetTransform()->GetWorldPosition();
@@ -17370,10 +17410,15 @@ int main(int argc, char** argv) {
                 }
 
                 { GWS_PROFILE_ZONE("foliage_draws");
+                  const auto fol_t0 = std::chrono::steady_clock::now();
                   foliage_renderer.distance_scale = render_settings.detail_distance;   // 0.9.5
+                  if (gpu_instances) gpu_instances->begin_frame(current_frame);
+                  foliage_renderer.set_gpu(gpu_instances.get());
+                  gpu_foliage_frame = gpu_instances != nullptr;
                   foliage_renderer.append(editor_scene.GetScene(), cam, prim_cache, mat_cache, asset_cache, &device,
                                           mat_layout, mat_pool, &texture_manager, opaque_draws,
-                                          editor_state.material_assets); }
+                                          editor_state.material_assets);
+                  g_foliage_cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fol_t0).count(); }
                 if (editor_state.shot_effects.count())
                     editor_state.shot_effects.append(prim_cache, mat_cache, &device, mat_layout, mat_pool, &texture_manager, opaque_draws);
                 static int foliage_log = 0;
@@ -17662,6 +17707,12 @@ int main(int argc, char** argv) {
                 const bool camera_moved_fast = hs != nullptr &&
                     (glm::length(cam.position - hs->pos) > 1.0f ||
                      glm::dot(view_fwd, hs->fwd) < 0.996f);
+                if (hs != nullptr && !camera_moved_fast && hzb_culler->cpu_hzb_valid()) {
+                    gpu_occlusion.depth  = hzb_culler->cpu_hzb().data();
+                    gpu_occlusion.width  = hzb_culler->readback_width();
+                    gpu_occlusion.height = hzb_culler->readback_height();
+                    gpu_occlusion.view_proj = hs->vp;
+                }
 
                 if (draw_n && aabb_mins && aabb_maxs &&
                     hs != nullptr && !camera_moved_fast) {
@@ -18067,6 +18118,27 @@ int main(int argc, char** argv) {
                                                a.foliage_wind, a.gusts);
                         }
                         g_buffer->set_foliage_pushers(foliage_pushers.data(), foliage_pushers.size());
+                        // The GPU foliage path's tree bones bend with the same wind (0.9.14).
+                        if (gpu_instances) {
+                            glm::vec4 df[gws::renderer::gpu::GpuInstances::kDeformFrame]{};
+                            float stiff = 1.0f;
+                            glm::vec2 wd(0.944f, 0.330f);
+                            float ws = 1.0f, wg = 1.0f;
+                            if (auto wsc = editor_state.editor_scene->GetScene()) {
+                                const auto& a = wsc->GetAtmosphere();
+                                stiff = a.tree_stiffness;
+                                const glm::vec2 d(a.wind.x, a.wind.z);
+                                if (glm::length(d) > 1e-4f) wd = glm::normalize(d);
+                                ws = a.foliage_wind;
+                                wg = a.gusts;
+                            }
+                            if (pw.overridden) { wd = glm::length(pw.dir) > 1e-4f ? glm::normalize(pw.dir) : wd; ws = pw.strength; wg = pw.gust; }
+                            const size_t np = std::min<size_t>(foliage_pushers.size(), 16);
+                            df[0] = glm::vec4(water_time, std::clamp(stiff, 0.25f, 4.0f), static_cast<float>(np), 0.0f);
+                            df[1] = glm::vec4(wd, std::max(0.0f, ws), std::clamp(wg, 0.0f, 1.0f));
+                            for (size_t i = 0; i < np; ++i) df[2 + i] = foliage_pushers[i];
+                            gpu_instances->set_deform_frame(df, gws::renderer::gpu::GpuInstances::kDeformFrame);
+                        }
                     }
                 }
 
@@ -18129,6 +18201,17 @@ int main(int argc, char** argv) {
                 const glm::mat4 sh_proj = shadow_active
                     ? shadow_view_proj
                     : graph->get_camera().proj;
+                if (gpu_foliage_frame) {
+                    GWS_PROFILE_ZONE("foliage_gpu_cull");
+                    gpu_instances->record_cull(cmd, graph->get_camera().proj * graph->get_camera().view,
+                                               graph->get_camera().position, shadow_active ? &shadow_view_proj : nullptr,
+                                               gpu_occlusion.depth ? &gpu_occlusion : nullptr);
+                }
+                graph->set_geometry_extra(gpu_foliage_frame && gpu_instances->has_draws()
+                    ? gws::renderer::gpu::VulkanRenderGraph::StageRecorder([&](VkCommandBuffer c) {
+                          g_buffer->draw_gpu_instances(c, *gpu_instances, graph->get_camera().proj * graph->get_camera().view);
+                      })
+                    : gws::renderer::gpu::VulkanRenderGraph::StageRecorder());
                 g_cp.mark("pre_stages");
                 { GWS_PROFILE_ZONE("stage_shadow");
                 graph->execute_stage(cmd, RenderGraphStage::Shadow,
@@ -18141,6 +18224,8 @@ int main(int argc, char** argv) {
                                                shadow_draws.data(),
                                                shadow_draws.size(),
                                                &calls, &tris);
+                        if (gpu_foliage_frame && shadow_active && gpu_instances->has_draws())
+                            shadow_map->draw_gpu_instances(rec_cmd, *gpu_instances, sh_proj);
                     }); }
                 { GWS_PROFILE_ZONE("stage_geometry");
                   graph->execute_stage(cmd, RenderGraphStage::Geometry,   {}); }
@@ -18496,6 +18581,21 @@ int main(int argc, char** argv) {
             }();
             const bool shot_now = !last_frame &&
                 std::find(test_shots.begin(), test_shots.end(), static_cast<uint32_t>(frame_count + 1)) != test_shots.end();
+            // GWS_TEST_FOLIAGE_STATS=<csv>: one line a frame -- foliage CPU ms,
+            // G-buffer and shadow GPU ms, instances and draws -- the foliage
+            // benchmark every phase of the foliage plan is measured against.
+            if (static FILE* fstats = [] {
+                    const char* f = std::getenv("GWS_TEST_FOLIAGE_STATS");
+                    FILE* h = f ? std::fopen(f, "w") : nullptr;
+                    if (h) std::fprintf(h, "frame,dt_ms,foliage_cpu_ms,gbuffer_gpu_ms,shadow_gpu_ms,instances,draws,over_budget\n");
+                    return h;
+                }(); fstats) {
+                std::fprintf(fstats, "%u,%.3f,%.3f,%.3f,%.3f,%zu,%zu,%d\n", static_cast<unsigned>(frame_count + 1),
+                             delta_time * 1000.0f, g_foliage_cpu_ms, g_gpu_geometry_ms, g_gpu_shadow_ms,
+                             foliage_renderer.stats().instances, foliage_renderer.stats().draws,
+                             foliage_renderer.stats().over_budget ? 1 : 0);
+                if (last_frame) std::fflush(fstats);
+            }
             if (flicker.enabled()) {
                 const double t_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - flicker.t0).count();
                 char line[512];
@@ -18759,6 +18859,9 @@ int main(int argc, char** argv) {
         prim_cache.cylinder.reset();
         prim_cache.capsule.reset();
         prim_cache.pyramid.reset();
+        foliage_renderer.set_gpu(nullptr);
+        if (graph) graph->set_geometry_extra({});
+        gpu_instances.reset();
         foliage_renderer.release();
         // Rigged characters: the first-person guns, every actor, then the files
         // and textures they shared -- all before the pools and the device.

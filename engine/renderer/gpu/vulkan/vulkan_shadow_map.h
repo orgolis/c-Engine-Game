@@ -19,6 +19,7 @@ namespace gws::renderer::gpu {
 class VulkanDevice;
 class VulkanShaderRegistry;
 struct DrawItem;
+class GpuInstances;
 
 /**
  * @enum ShadowMapType
@@ -147,7 +148,14 @@ public:
                     size_t draw_count,
                     uint32_t* out_draw_calls = nullptr,
                     uint32_t* out_triangles  = nullptr);
-    
+
+    /// GPU-culled instances (vulkan_gpu_instances.h). enable once with the
+    /// instances' draw-set layout; false means the pipeline is unavailable
+    /// and the caller should keep drawing those objects through draw_items.
+    /// draw_gpu_instances runs inside the shadow pass and draws view 1.
+    bool enable_gpu_instances(VkDescriptorSetLayout draw_set_layout);
+    void draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances& gi, const glm::mat4& light_view_proj);
+
     /**
      * @brief Get shadow map view for sampling
      */
@@ -213,6 +221,13 @@ private:
     std::unique_ptr<VulkanShaderRegistry> shader_registry_;
     VkPipeline       caster_pipeline_         = VK_NULL_HANDLE;
     VkPipelineLayout caster_pipeline_layout_  = VK_NULL_HANDLE;
+    VkShaderModule   caster_frag_module_      = VK_NULL_HANDLE;
+    std::shared_ptr<void> caster_frag_keepalive_;
+    VkPipeline       gpu_caster_pipeline_     = VK_NULL_HANDLE;
+    VkPipelineLayout gpu_caster_layout_       = VK_NULL_HANDLE;
+    std::shared_ptr<void> gpu_caster_vert_keepalive_;
+    bool             gpu_caster_failed_       = false;
+    VkPipeline build_caster(VkShaderModule vert, VkShaderModule frag, VkPipelineLayout layout);
 
     // Helper functions
     void create_shadow_image();

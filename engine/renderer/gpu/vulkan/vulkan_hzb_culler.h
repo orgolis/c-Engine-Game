@@ -114,6 +114,14 @@ public:
     uint8_t  cull_reason(uint32_t i) const { return i < reason_.size() ? reason_[i] : 0; }
     uint32_t get_mip_count() const { return mip_count_; }
 
+    /// The CPU copy of the readback mip pull_readback last filled (furthest
+    /// depth per texel, row-major), for testers other than test_visibility
+    /// (0.9.14: the GPU instance cull). Empty or stale when not valid.
+    const std::vector<float>& cpu_hzb() const { return cpu_hzb_; }
+    bool     cpu_hzb_valid() const { return cpu_hzb_valid_; }
+    uint32_t readback_width() const { return readback_width_; }
+    uint32_t readback_height() const { return readback_height_; }
+
     /// Follow a resized scene (F1): the pyramid, its mip views, descriptor
     /// sets and readback buffer are rebuilt for the new depth size, and the
     /// CPU pyramid is invalidated (the next test treats everything as

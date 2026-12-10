@@ -14,6 +14,8 @@
 #include "gbuffer_demo_spirv.h"   // pre-compiled SPIR-V fallback for GCC builds
 #include "gbuffer_scene_spirv.h"  // pre-compiled SPIR-V fallback for GCC builds
 #include "gbuffer_scene_instanced_spirv.h"  // instanced vertex stage (draw_items)
+#include "gbuffer_scene_gpu_instances_spirv.h"  // GPU-culled instances
+#include "vulkan_gpu_instances.h"
 #include "gbuffer_terrain_spirv.h" // terrain splat-blend pipeline (SPIR-V)
 #include "vulkan_occlusion_culler.h"
 #include "vulkan_hzb_culler.h"
@@ -769,6 +771,8 @@ void VulkanGBuffer::create_scene_pipeline() {
     // change the interface the fragment stage expects.
     scene_vert_module_    = vert->handle;
     scene_vert_keepalive_ = std::static_pointer_cast<void>(vert);
+    scene_frag_module_    = frag->handle;
+    scene_frag_keepalive_ = std::static_pointer_cast<void>(frag);
 
     // Optional: without it every draw takes the per-object path, as before.
     if (!create_instancing(vk_device, frag->handle)) {
@@ -886,7 +890,72 @@ bool VulkanGBuffer::ensure_instance_capacity(InstanceSlot& slot, VkDeviceSize by
     return true;
 }
 
+bool VulkanGBuffer::enable_gpu_instances(VkDescriptorSetLayout draw_set_layout) {
+    if (gpu_inst_back_ && gpu_inst_none_) return true;
+    if (gpu_inst_failed_ || draw_set_layout == VK_NULL_HANDLE || scene_frag_module_ == VK_NULL_HANDLE) return false;
+    gpu_inst_failed_ = true;   // until it fully succeeds
+    VkDevice vk_device = device_->get_device();
+    // Sets 0 and 1 and the push range as the scene layout (see create_instancing).
+    VkPushConstantRange push_range{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ScenePushConstants)};
+    const std::array<VkDescriptorSetLayout, 3> set_layouts = {
+        frame_set_layout_, config_.material_set_layout, draw_set_layout };
+    VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    lci.setLayoutCount = static_cast<uint32_t>(set_layouts.size());
+    lci.pSetLayouts = set_layouts.data();
+    lci.pushConstantRangeCount = 1;
+    lci.pPushConstantRanges = &push_range;
+    if (vkCreatePipelineLayout(vk_device, &lci, nullptr, &gpu_inst_layout_) != VK_SUCCESS) return false;
+    auto vert = shader_registry_->create_from_spirv(
+        kGBufferSceneGpuInstancesVertSpv, kGBufferSceneGpuInstancesVertSpv_size,
+        ShaderStage::Vertex, "gbuffer_scene_instanced.vert (GWS_GPU_INSTANCES)");
+    if (!vert) return false;
+    gpu_inst_vert_keepalive_ = std::static_pointer_cast<void>(vert);
+    gpu_inst_back_ = build_scene_variant(vert->handle, scene_frag_module_, VK_CULL_MODE_BACK_BIT, gpu_inst_layout_);
+    gpu_inst_none_ = build_scene_variant(vert->handle, scene_frag_module_, VK_CULL_MODE_NONE, gpu_inst_layout_);
+    if (!gpu_inst_back_ || !gpu_inst_none_) return false;
+    gpu_inst_failed_ = false;
+    gpu_inst_set_layout_ = draw_set_layout;
+    return true;
+}
+
+void VulkanGBuffer::draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances& gi, const glm::mat4& view_proj,
+                                       uint32_t* out_draw_calls) {
+    if (!gpu_inst_back_ || !gpu_inst_none_ || !gi.has_draws()) return;
+    VkDescriptorSet ds = gi.draw_set();
+    VkPipeline last_pipeline = VK_NULL_HANDLE;
+    const Material* last_material = nullptr;
+    const Mesh* last_mesh = nullptr;
+    for (uint32_t i = 0; i < gi.bucket_count(); ++i) {
+        const uint32_t base = gi.base(0, i);
+        if (base == UINT32_MAX) continue;
+        const auto& b = gi.bucket(i);
+        if (!b.mesh || !b.material) continue;
+        VkPipeline pipe = b.double_sided ? gpu_inst_none_ : gpu_inst_back_;
+        if (pipe != last_pipeline) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+            if (last_pipeline == VK_NULL_HANDLE) {
+                if (frame_set_ != VK_NULL_HANDLE)
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu_inst_layout_, 0, 1, &frame_set_, 0, nullptr);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu_inst_layout_, 2, 1, &ds, 0, nullptr);
+            }
+            last_pipeline = pipe;
+        }
+        if (b.material != last_material) { b.material->bind(cmd, gpu_inst_layout_, 1); last_material = b.material; }
+        if (b.mesh != last_mesh) { b.mesh->bind(cmd); last_mesh = b.mesh; }
+        glm::mat4 pcs[2];
+        GpuInstances::push_constants(view_proj, b, base, pcs);
+        vkCmdPushConstants(cmd, gpu_inst_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pcs, pcs);
+        vkCmdDrawIndexedIndirect(cmd, gi.commands(), gi.command_offset(0, i), 1, sizeof(VkDrawIndexedIndirectCommand));
+        if (out_draw_calls) ++(*out_draw_calls);
+    }
+}
+
 void VulkanGBuffer::destroy_instancing(VkDevice vk_device) {
+    if (gpu_inst_back_) vkDestroyPipeline(vk_device, gpu_inst_back_, nullptr);
+    if (gpu_inst_none_) vkDestroyPipeline(vk_device, gpu_inst_none_, nullptr);
+    if (gpu_inst_layout_) vkDestroyPipelineLayout(vk_device, gpu_inst_layout_, nullptr);
+    gpu_inst_back_ = gpu_inst_none_ = VK_NULL_HANDLE;
+    gpu_inst_layout_ = VK_NULL_HANDLE;
     if (instanced_pipeline_back_) vkDestroyPipeline(vk_device, instanced_pipeline_back_, nullptr);
     if (instanced_pipeline_none_) vkDestroyPipeline(vk_device, instanced_pipeline_none_, nullptr);
     if (instanced_pipeline_layout_) vkDestroyPipelineLayout(vk_device, instanced_pipeline_layout_, nullptr);
@@ -1799,6 +1868,7 @@ void VulkanGBuffer::resize(VulkanDevice* device, uint32_t width, uint32_t height
         return;
     }
     
+    const VkDescriptorSetLayout gpu_set = gpu_inst_set_layout_;   // the rebuild drops the GPU-instance pipelines
     cleanup();
     config_.width = width;
     config_.height = height;
@@ -1811,6 +1881,8 @@ void VulkanGBuffer::resize(VulkanDevice* device, uint32_t width, uint32_t height
         // *this now owns (double destroy, then use-after-free on the next
         // frame). cleanup() does nothing without a device, so detach it.
         new_gbuffer->device_ = nullptr;
+        if (gpu_set != VK_NULL_HANDLE && !enable_gpu_instances(gpu_set))
+            spdlog::warn("[gbuffer] GPU-instance pipelines could not be rebuilt after a resize");
     }
 }
 

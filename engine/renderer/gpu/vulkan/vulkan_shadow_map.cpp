@@ -10,6 +10,8 @@
 #include "vulkan_scene_material.h" // Material::bind for alpha-tested caster
 #include "vulkan_render_graph.h" // for DrawItem
 #include "shadow_caster_spirv.h" // pre-compiled SPIR-V fallback for GCC builds
+#include "shadow_caster_instances_spirv.h"
+#include "vulkan_gpu_instances.h"
 #include <spdlog/spdlog.h>
 #include <stdexcept>
 #include <array>
@@ -378,15 +380,23 @@ void VulkanShadowMap::create_caster_pipeline() {
     if (vkCreatePipelineLayout(vk, &plinfo, nullptr, &caster_pipeline_layout_) != VK_SUCCESS) {
         throw std::runtime_error("Failed to create shadow caster pipeline layout");
     }
+    caster_frag_module_    = frag->handle;
+    caster_frag_keepalive_ = std::static_pointer_cast<void>(frag);
+    caster_pipeline_ = build_caster(vert->handle, frag->handle, caster_pipeline_layout_);
+    if (caster_pipeline_ == VK_NULL_HANDLE) throw std::runtime_error("Failed to create shadow caster pipeline");
+}
 
+VkPipeline VulkanShadowMap::build_caster(VkShaderModule vert_module, VkShaderModule frag_module,
+                                         VkPipelineLayout layout) {
+    VkDevice vk = device_->get_device();
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
     stages[0].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage  = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = vert->handle;
+    stages[0].module = vert_module;
     stages[0].pName  = "main";
     stages[1].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage  = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = frag->handle;
+    stages[1].module = frag_module;
     stages[1].pName  = "main";
 
     auto binding = Mesh::vertex_binding();
@@ -457,12 +467,59 @@ void VulkanShadowMap::create_caster_pipeline() {
     info.pDepthStencilState  = &ds;
     info.pColorBlendState    = &cb;
     info.pDynamicState       = &dyn;
-    info.layout              = caster_pipeline_layout_;
+    info.layout              = layout;
     info.renderPass          = render_pass_;
     info.subpass             = 0;
-    if (vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &info, nullptr,
-                                  &caster_pipeline_) != VK_SUCCESS) {
-        throw std::runtime_error("Failed to create shadow caster pipeline");
+    VkPipeline p = VK_NULL_HANDLE;
+    if (vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &info, nullptr, &p) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    return p;
+}
+
+bool VulkanShadowMap::enable_gpu_instances(VkDescriptorSetLayout draw_set_layout) {
+    if (gpu_caster_pipeline_) return true;
+    if (gpu_caster_failed_ || draw_set_layout == VK_NULL_HANDLE) return false;
+    gpu_caster_failed_ = true;   // until it fully succeeds
+    if (config_.material_set_layout == VK_NULL_HANDLE || caster_frag_module_ == VK_NULL_HANDLE) return false;
+    VkDevice vk = device_->get_device();
+    VkPushConstantRange pc{VK_SHADER_STAGE_VERTEX_BIT, 0, 2 * sizeof(glm::mat4)};
+    const VkDescriptorSetLayout sets[2] = {config_.material_set_layout, draw_set_layout};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 2; pli.pSetLayouts = sets;
+    pli.pushConstantRangeCount = 1; pli.pPushConstantRanges = &pc;
+    if (vkCreatePipelineLayout(vk, &pli, nullptr, &gpu_caster_layout_) != VK_SUCCESS) return false;
+    auto vert = shader_registry_->create_from_spirv(kShadowCasterInstancesVertSpv, kShadowCasterInstancesVertSpv_size,
+                                                    ShaderStage::Vertex, "shadow_caster_instances.vert");
+    if (!vert) return false;
+    gpu_caster_vert_keepalive_ = std::static_pointer_cast<void>(vert);
+    gpu_caster_pipeline_ = build_caster(vert->handle, caster_frag_module_, gpu_caster_layout_);
+    if (!gpu_caster_pipeline_) return false;
+    gpu_caster_failed_ = false;
+    return true;
+}
+
+void VulkanShadowMap::draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances& gi, const glm::mat4& light_view_proj) {
+    if (!gpu_caster_pipeline_ || !gi.has_draws()) return;
+    VkViewport viewport{0.0f, 0.0f, static_cast<float>(config_.width), static_cast<float>(config_.height), 0.0f, 1.0f};
+    VkRect2D scissor{{0, 0}, {config_.width, config_.height}};
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu_caster_pipeline_);
+    VkDescriptorSet ds = gi.draw_set();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu_caster_layout_, 1, 1, &ds, 0, nullptr);
+    const Material* last_material = nullptr;
+    const Mesh* last_mesh = nullptr;
+    for (uint32_t i = 0; i < gi.bucket_count(); ++i) {
+        const uint32_t base = gi.base(1, i);
+        if (base == UINT32_MAX) continue;
+        const auto& b = gi.bucket(i);
+        if (!b.mesh || !b.material) continue;
+        if (b.material != last_material) { b.material->bind(cmd, gpu_caster_layout_, 0); last_material = b.material; }
+        if (b.mesh != last_mesh) { b.mesh->bind(cmd); last_mesh = b.mesh; }
+        glm::mat4 pcs[2];
+        GpuInstances::push_constants(light_view_proj, b, base, pcs);
+        vkCmdPushConstants(cmd, gpu_caster_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pcs, pcs);
+        vkCmdDrawIndexedIndirect(cmd, gi.commands(), gi.command_offset(1, i), 1, sizeof(VkDrawIndexedIndirectCommand));
     }
 }
 
@@ -560,6 +617,13 @@ void VulkanShadowMap::cleanup() {
         vkDestroyPipelineLayout(vk_device, caster_pipeline_layout_, nullptr);
         caster_pipeline_layout_ = VK_NULL_HANDLE;
     }
+    if (gpu_caster_pipeline_) vkDestroyPipeline(vk_device, gpu_caster_pipeline_, nullptr);
+    if (gpu_caster_layout_) vkDestroyPipelineLayout(vk_device, gpu_caster_layout_, nullptr);
+    gpu_caster_pipeline_ = VK_NULL_HANDLE;
+    gpu_caster_layout_ = VK_NULL_HANDLE;
+    gpu_caster_vert_keepalive_.reset();
+    caster_frag_keepalive_.reset();
+    caster_frag_module_ = VK_NULL_HANDLE;
     shader_registry_.reset();
 
     if (framebuffer_ != VK_NULL_HANDLE) {
