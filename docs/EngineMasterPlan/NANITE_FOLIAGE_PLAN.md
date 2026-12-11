@@ -365,7 +365,7 @@ without LOD pops, at lower cost than triangles at distance.
   foliage is built; a brick is a placement (after the variant's parts),
   padded per level to the kind's largest count.
 - **Selection:** by distance over scale, not in the cull shader: the switch
-  to level 0 is where its voxel is `voxel_switch_px` (2) wide at 1080 lines;
+  to level 0 is where its voxel is `voxel_switch_px` (1 since 0.9.17, was 2) wide at 1080 lines;
   each coarser level takes over at its own size.
 - **Deviations from the plan:**
   - Shadows use the simple crown (`kShadowOnly`), not depth-only bricks:
@@ -414,6 +414,21 @@ history rejection on them, as UE 5.7's TSR thin-geometry detection does.
   pan; the frame-to-frame residual is judged by eye, because any metric
   that cancels smooth motion also rewards noise fixed to the screen.
 
+### Follow-up (0.9.17, after user feedback: voxels looked blurry, switch too visible)
+
+- Bug: the switch distance used the tree's local size, but the cull
+  compares distance / instance scale and a scale-1 tree is the layer's
+  `size` (6 m) tall. Voxels took over about 6x too near, as blocks.
+- Now: switch where a level-0 voxel is 1 px (45 degree view), bake at 64
+  voxels across, one opacity threshold per voxel, mean normal, alpha-
+  weighted leaf colour. The far field matches the crown-mesh look.
+- Cost moved with it: voxels only start far out, so the saving is gone
+  (5x density: 15.8 ms against 15.1 with crowns). Quality first, as asked.
+- Second feedback (still fragmented; more steps, start farther): steps of
+  sqrt(2) from two interleaved bakes (64, 45), triangles to 1.5x past the
+  1 px point, even coverage thresholds. 5x density: start 1.0 15.7 ms,
+  1.5 15.9 ms, 2.0 32.5 ms (G-buffer 17 ms: too many full trees) -> 1.5.
+
 ---
 
 ## Timeline
@@ -424,6 +439,7 @@ history rejection on them, as UE 5.7's TSR thin-geometry detection does.
 | 0.9.14 | 1, 2a, 2b, 3a | Far more foliage, less CPU; many more tree variants, trees as parts; bone wind, bushes part round the player, blasts bend trees; voxel baking (no visible change; checked headless). Released together at the user's request. |
 | 0.9.15 | 3b | Voxel forests to the horizon; dissolving LOD switches |
 | 0.9.16 | 4 | Checked: no TAA to smear; voxel noise moved from the screen onto the trees |
+| 0.9.17 | 3b/4 | Switch distance uses the layer size (voxels took over 6x too near); 64-voxel bake, sqrt(2) steps, start 1.5x out, even coverage, stem stays a mesh |
 
 Each release follows the usual recipe: version bump, docs (FOLIAGE.md,
 and RENDERING docs for the new passes), the checks, then TestGame content

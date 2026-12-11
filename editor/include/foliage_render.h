@@ -226,31 +226,39 @@ public:
             GpuTreeKind& g = gpu_trees_[kind];
             // Far trees as voxels (0.9.15, foliage plan 3b): every variant
             // baked (foliage_voxels.h), one thread each.
-            std::vector<schizo::scene::FoliageVoxelTree> vox(kGpuTreeVariants);
+            // Two bakes per variant, 64 and 45 voxels across (0.9.17): their levels
+            // interleave into steps of sqrt(2) in voxel size, not 2, so a level
+            // change is half as large a jump. Step s is bake s & 1, level s >> 1.
+            std::vector<schizo::scene::FoliageVoxelTree> vox(kGpuTreeVariants * 2);
             {
                 const auto parts0 = kind == 0 ? schizo::scene::conifer_parts(0) : schizo::scene::broadleaf_parts(0);
                 std::vector<std::thread> bakers;
-                for (int var = 0; var < kGpuTreeVariants; ++var)
-                    bakers.emplace_back([&vox, &parts0, kind, var] {
+                for (int job = 0; job < kGpuTreeVariants * 2; ++job)
+                    bakers.emplace_back([&vox, &parts0, kind, job] {
+                        const int var = job / 2;
                         const uint32_t seed = 101u + static_cast<uint32_t>(var) * 7919u;
                         const schizo::scene::TreeAssembly a = kind == 0 ? schizo::scene::conifer_assembly(seed)
                                                                         : schizo::scene::broadleaf_assembly(seed);
-                        vox[var] = schizo::scene::bake_foliage_voxels(a, parts0);
+                        vox[job] = schizo::scene::bake_foliage_voxels(a, parts0, (job & 1) ? kVoxelRes * 45u / 64u : kVoxelRes);
                     });
                 for (auto& t : bakers) t.join();
             }
             // Per level: the most bricks any variant has (each variant's list is
             // padded to it, so one bucket per level serves them all).
-            g.vox_levels = 0;
-            for (const auto& vt : vox) g.vox_levels = std::max(g.vox_levels, std::min(vt.levels(), kVoxelLevels));
+            g.vox_levels = kVoxelLevels;
             for (uint32_t L = 0; L < kVoxelLevels; ++L) {
                 g.vox_count[L] = 0;
                 g.vox_size[L] = 0.0f;
-                for (const auto& vt : vox)
-                    if (L < vt.levels()) {
-                        g.vox_count[L] = std::max(g.vox_count[L], vt.level_first[L + 1] - vt.level_first[L]);
-                        g.vox_size[L] = std::max(g.vox_size[L], vt.voxel_size(L));
+                for (int var = 0; var < kGpuTreeVariants; ++var) {
+                    const auto& vt = vox[var * 2 + (L & 1)];
+                    const uint32_t lv = L >> 1;
+                    if (lv < vt.levels()) {
+                        g.vox_count[L] = std::max(g.vox_count[L], vt.level_first[lv + 1] - vt.level_first[lv]);
+                        g.vox_size[L] = std::max(g.vox_size[L], vt.voxel_size(lv));
                     }
+                }
+                // Steps stop at the first gap or where the size stops growing.
+                if (!g.vox_count[L] || (L > 0 && g.vox_size[L] <= g.vox_size[L - 1])) { g.vox_levels = L; break; }
             }
             for (int det = 0; det < 2; ++det) {
                 const auto parts = kind == 0 ? schizo::scene::conifer_parts(det) : schizo::scene::broadleaf_parts(det);
@@ -325,16 +333,17 @@ public:
                 g.hi[var] = hi;
                 // Its voxel bricks, level by level, each level padded to the kind's most.
                 {
-                    const schizo::scene::FoliageVoxelTree& vt = vox[var];
                     uint32_t o = static_cast<uint32_t>(tree_placements_.size()) - g.first_placement[var];
                     for (uint32_t L = 0; L < g.vox_levels; ++L) {
+                        const schizo::scene::FoliageVoxelTree& vt = vox[var * 2 + (L & 1)];
+                        const uint32_t lv = L >> 1;
                         if (var == 0) g.vox_offset[L] = o;
-                        const float bs = (L < vt.levels() ? vt.voxel_size(L) : 0.0f) * 4.0f;
-                        const uint32_t n = L < vt.levels() ? vt.level_first[L + 1] - vt.level_first[L] : 0u;
+                        const float bs = (lv < vt.levels() ? vt.voxel_size(lv) : 0.0f) * 4.0f;
+                        const uint32_t n = lv < vt.levels() ? vt.level_first[lv + 1] - vt.level_first[lv] : 0u;
                         for (uint32_t k = 0; k < g.vox_count[L]; ++k) {
                             glm::vec4 data(0.0f, 0.0f, 0.0f, static_cast<float>(L));   // padding: record 0, empty
                             if (k < n) {
-                                const schizo::scene::FoliageBrick& b = vt.bricks[vt.level_first[L] + k];
+                                const schizo::scene::FoliageBrick& b = vt.bricks[vt.level_first[lv] + k];
                                 const glm::vec3 at = vt.origin + glm::vec3(b.x, b.y, b.z) * bs;
                                 tree_placements_.push_back(glm::scale(glm::translate(glm::mat4(1.0f), at), glm::vec3(bs)));
                                 const uint32_t first = static_cast<uint32_t>(voxel_records_.size());
@@ -419,7 +428,7 @@ public:
 
     /// How many tree shapes the GPU path draws per kind (the draw-item path: kTreeVariants).
     static constexpr int kGpuTreeVariants = 16;
-    static constexpr uint32_t kVoxelLevels = 8;
+    static constexpr uint32_t kVoxelLevels = 16;   // steps: two bakes' levels interleaved
 
     /// Far trees drawn as voxel bricks (0.9.15, FOLIAGE_FAR=voxel) instead of
     /// the crown-on-a-trunk mesh. The GPU path only.
@@ -427,7 +436,11 @@ public:
     /// Where trees turn to voxels: the level-0 voxel this many pixels across
     /// (at 1080 lines, 60 degrees); each coarser level takes over where the one
     /// before is under a pixel.
-    float voxel_switch_px = 2.0f;
+    float voxel_switch_px = 1.0f;
+    // Triangle trees reach this many times past where a level-0 voxel would be
+    // voxel_switch_px wide; the voxel step there is the one of that size
+    // (0.9.17, GWS_FOLIAGE_VOXEL_START).
+    float voxel_start_scale = 1.5f;   // 2 doubled the G-buffer cost at 5x density
 
     /// Append the visible foliage of every active FoliageComponent in `scene`.
     void append(const std::shared_ptr<schizo::scene::Scene>& scene, const gws::renderer::gpu::CameraData& cam,
@@ -749,11 +762,15 @@ private:
                 // Near and middle: the variant's wood, then every shared part,
                 // one draw each, repeated over the variant's placements.
                 const GpuTreeKind& g = gpu_trees_[tree_kind];
-                // Voxels from where a level-0 voxel is voxel_switch_px across
-                // (distance / scale, at 1080 lines over 60 degrees).
+                // Voxels from where a level-0 voxel is voxel_switch_px across, at
+                // 1080 lines over 45 degrees (the default camera). The cull compares
+                // distance / instance scale, and a tree is l.size world units tall at
+                // scale 1, so the voxel's local size is scaled by l.size (0.9.17: it
+                // was not, and voxels took over l.size times too near, blocky).
                 const bool voxels = voxel_mat && voxel_cube_ && g.vox_levels > 0;
-                constexpr float kPxPerRadian = 1080.0f / 1.0472f;
-                const float vox_from = voxels ? g.vox_size[0] * kPxPerRadian / std::max(voxel_switch_px, 0.25f) : inf;
+                const float kPxPerRadian = 1080.0f / 0.7854f * std::max(l.size, 1e-3f);
+                const float vox_from = voxels ? g.vox_size[0] * kPxPerRadian / std::max(voxel_switch_px, 0.25f) *
+                                                    std::max(voxel_start_scale, 1.0f) : inf;
                 for (int det = 0; det < 2; ++det) {
                     lod(det == 0 ? kTreeNear : kTreeMiddle, vox_from, {{g.wood[v][det].get(), bark_mat, cs}});
                     GpuInstances::Lod& L = p.lods.back();
@@ -789,12 +806,23 @@ private:
                             for (auto e : p.lods.back().draws) { e.second = GpuInstances::Lod::kShadowOnly; crown_shadow.push_back(e); }
                             p.lods.pop_back();
                         }
+                    // The stem stays a mesh (0.9.17): a trunk is thinner than its voxels,
+                    // and as voxels it broke into dots. The middle wood is a few
+                    // hundred triangles; the bricks skip bark voxels.
+                    std::vector<std::pair<uint32_t, uint8_t>> stem;
+                    if (g.wood[v][1]) {
+                        lod(inf, inf, {{g.wood[v][1].get(), bark_mat, false}});
+                        for (auto e : p.lods.back().draws) { e.second = GpuInstances::Lod::kCameraOnly; stem.push_back(e); }
+                        p.lods.pop_back();
+                    }
                     for (uint32_t L = 0; L < g.vox_levels; ++L) {
                         GpuInstances::Lod V;
-                        V.until_per_scale = L + 1 < g.vox_levels ? g.vox_size[L + 1] * kPxPerRadian : inf;
+                        V.until_per_scale = L + 1 < g.vox_levels ? g.vox_size[L + 1] * kPxPerRadian / std::max(voxel_switch_px, 0.25f) : inf;
+                        if (V.until_per_scale <= vox_from) continue;   // finer than a pixel where voxels start
                         if (g.vox_count[L])
                             V.draws.push_back({gpu_part_bucket(voxel_cube_.get(), voxel_mat, g.vox_count[L], g.vox_offset[L], true),
                                                GpuInstances::Lod::kCameraOnly});
+                        for (const auto& e : stem) V.draws.push_back(e);
                         for (const auto& e : crown_shadow) V.draws.push_back(e);
                         p.lods.push_back(std::move(V));
                     }
@@ -918,6 +946,9 @@ private:
     // kTreeMiddle; beyond that the simple crown-on-a-trunk.
     static constexpr int   kTreeVariants = 3;
     static constexpr float kTreeNear = 0.40f, kTreeMiddle = 0.90f;
+    // Level-0 voxels across a tree (0.9.17: 64, was 32). Twice as sharp where
+    // the voxels take over, at about 4x the bricks of the finest level.
+    static constexpr uint32_t kVoxelRes = 64;
     struct TreeMeshes { std::unique_ptr<gws::renderer::gpu::Mesh> bark, leaves; };
     TreeMeshes trees_[2][kTreeVariants][2];
     // Rocks and bushes (0.9.4): [variant][near, far]; a rock's body is in `bark`.

@@ -110,7 +110,7 @@ feed it. `VulkanGBuffer::draw_gpu_instances` and
 
 For measuring: `GWS_TEST_FOLIAGE_STATS=<file.csv>` writes per-frame foliage
 CPU time, G-buffer and shadow GPU time, instances and draws;
-`GWS_TEST_FOLIAGE_DENSITY=<x>` scales the test forest. Results are in
+`GWS_TEST_FOLIAGE_DENSITY=<x>` scales the test forest; `GWS_TEST_FOLIAGE=overview|eye` frames it from 20 m up or just over the canopy. Results are in
 `docs/EngineMasterPlan/NANITE_FOLIAGE_PLAN.md`.
 
 ## Trees as parts on a skeleton (0.9.14)
@@ -162,7 +162,8 @@ The groundwork for drawing distant forests as voxels instead of triangles.
 rest, full detail) into a hierarchy of voxel bricks. The drawing came in
 (0.9.15, below).
 
-- **Levels:** level 0 has 32 voxels across the tree's largest side; each
+- **Levels:** level 0 has 64 voxels across the tree's largest side (the
+  foliage renderer's bake; the function's default is 32); each
   level up doubles the voxel size, until one 4x4x4 brick holds the tree.
 - **Bricks:** 4x4x4 voxels with a 64-bit mask of the filled ones, the bone
   the brick follows (so far trees can sway with the same bones), and one
@@ -190,17 +191,33 @@ On the GPU foliage path (`FOLIAGE_PATH=gpu`), grown trees past a set
 distance are drawn as their voxel bricks instead of triangles.
 
 - **When:** a tree switches to voxels where a level-0 voxel would be about
-  2 pixels across (at 1080 lines and a 60 degree view); farther out, each
-  coarser level takes over where its voxels reach that size. The switch
-  goes by distance over the tree's scale, so a big tree switches later.
+  1 pixel across (at 1080 lines and a 45 degree view); farther out, each
+  coarser level takes over where its voxels shrink to that size again. The
+  switch goes by distance over the tree's world size (layer size x scale),
+  so a big tree switches later. At a pixel a voxel reads as a pixel of
+  canopy, not a block, so the switch is hard to see. Near trees stay
+  triangles. (0.9.17: before, the layer size was left out, and voxels
+  took over about 6x too near, where they showed as blurry blocks.)
+- **Steps:** two bakes per variant (64 and 45 voxels across) interleave,
+  so each voxel step is sqrt(2) coarser than the one before instead of 2x:
+  twice as many, gentler steps. Triangle trees reach 1.5x past where a
+  level-0 voxel is a pixel (`GWS_FOLIAGE_VOXEL_START=<x>`, default 1.5);
+  voxels start at the step that is a pixel there.
+- **Coverage:** a voxel's opacity threshold steps evenly through the brick
+  (golden ratio by voxel), so holes in a crown scatter evenly instead of
+  clumping into a fragmented look.
+- **Stem:** the trunk and branches stay the middle mesh at voxel distance
+  (a few hundred triangles); the bricks skip bark voxels. A trunk thinner
+  than its voxel had a low opacity and broke into dots up the stem.
   Near trees stay triangles.
 - **How it draws:** each brick is a box; the pixel shader walks the
   brick's 4x4x4 voxels along the view ray and stops at a voxel with a
   chance of its opacity (side or top, by how steep the ray is). The gaps
-  in a crown stay gaps. The chance is decided per half-voxel cell on the
-  tree, not per screen pixel, so the holes move with the canopy instead of
-  a speckle standing still while the trees slide (there is no TAA to
-  average screen noise).
+  in a crown stay gaps. The chance is decided once per voxel, on the tree,
+  not per screen pixel, so the holes move with the canopy (there is no TAA
+  to average screen noise). Each voxel shades with its mean normal and the
+  leaf texture's colour where it is leaf (weighted by alpha), so it matches
+  the triangle tree it replaces.
   Depth is written at the hit, so bricks hide each other correctly.
 - **LOD fade:** on the GPU path every LOD switch is a dissolve, not a pop:
   over the last 12% of a LOD's range the instance draws in both LODs and

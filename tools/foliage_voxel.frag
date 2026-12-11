@@ -6,7 +6,7 @@
 // walks its 4x4x4 voxels front to back (a DDA). Each filled voxel stops the
 // ray with its opacity (side and top, mixed by how upright the ray runs;
 // raised to the length the ray spends in it), tested against a threshold
-// fixed per half-voxel cell. The engine has no TAA to average per-pixel noise, so the
+// fixed per voxel. The engine has no TAA to average per-pixel noise, so the
 // noise lives on the tree, not the screen: holes and normals move with it
 // instead of crawling as the camera turns (0.9.16). A ray that passes
 // everything is discarded. The hit writes its own depth, never
@@ -126,11 +126,17 @@ void main() {
             // Opacity is for one voxel's thickness; the ray's stretch in it scales that.
             const float through = (min(t_next, t_out) - t) * len;
             const float a = 1.0 - pow(max(1.0 - o, 1e-4), max(through, 0.0));
-            // A half-voxel cell where the ray enters it: finer than the voxel, so no
-            // cube shows; about a pixel at the switch, so it does not sparkle in
-            // motion; and fixed on the tree, so it does not crawl.
-            const uvec3 q = uvec3(ivec3(floor((vBrick + dir * t) * 2.0 + 1e-3)) + 64);
-            if (rnd(hash(q.x + q.y * 397u + q.z * 160801u) ^ (bit * 977u + first)) < a) {
+            // One threshold per voxel, fixed on the tree: a voxel is never wider
+            // than a pixel where it draws, so this reads as crisp coverage, not
+            // noise, and it moves with the canopy.
+            // Thresholds spread evenly over the brick (golden-ratio steps by bit,
+            // offset per brick), not hashed: holes scatter evenly instead of
+            // clumping, which read as a fragmented crown (0.9.17).
+            // Bark voxels are skipped: the stem is drawn as a mesh beside the
+            // bricks, because a trunk thinner than its voxel broke into dots
+            // up the stem (0.9.17).
+            const bool bark = ((v >> 26) & 7u) < 4u;
+            if (!bark && fract(float(bit) * 0.618034 + rnd(first)) < a) {
                 hit_v = v;
                 hit_t = t + 0.5 * (min(t_next, t_out) - t);
                 break;
@@ -151,18 +157,22 @@ void main() {
     gl_FragDepth = clamp(clip_at.z / clip_at.w, 0.0, 1.0);
 
 #ifndef GWS_VOXEL_SHADOW
-    // Normal: the voxel's mean, turned by its spread the same way every frame.
-    const vec3 n_mean = oct_normal(hit_v);
-    const float spread = float(hit_v >> 29) / 7.0;
-    const uint h = hash(first * 73856093u ^ uint(hit_t * 8.0) * 19349663u ^ (hit_v & 4095u));
-    const vec3 rv = normalize(vec3(rnd(h), rnd(h + 1u), rnd(h + 2u)) * 2.0 - 1.0 + 1e-4);
-    vec3 n = normalize(n_mean + rv * spread * 0.75);
+    // Normal: the voxel's mean. Scattering it by the spread read as grain.
+    vec3 n = oct_normal(hit_v);
     vec3 nw = normalize(mat3(vN0, vN1, vN2) * n / vec3(dot(vN0, vN0), dot(vN1, vN1), dot(vN2, vN2)));
     // Face the viewer, as two-sided leaves do.
     const vec3 dw = mat3(vN0, vN1, vN2) * dir;
     if (dot(nw, dw) > 0.0) nw = -nw;
     const float leaf = float((hit_v >> 26) & 7u) / 7.0;
-    const vec3 leaf_c = mat.base_color_factor.rgb * textureLod(albedoMap, vec2(0.5), 16.0).rgb;
+    // The leaf texture's colour where it is leaf: a 4x4 grid weighted by alpha
+    // (the top mip alone mixes in the cut-out background).
+    vec4 acc = vec4(0.0);
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x) {
+            const vec4 c = textureLod(albedoMap, (vec2(x, y) + 0.5) * 0.25, 3.0);
+            acc += vec4(c.rgb * c.a, c.a);
+        }
+    const vec3 leaf_c = mat.base_color_factor.rgb * (acc.a > 1e-3 ? acc.rgb / acc.a : textureLod(albedoMap, vec2(0.5), 16.0).rgb);
     const vec3 albedo = mix(mat.sheen.rgb, leaf_c, leaf);
     outNormalRoughness = vec4(nw, clamp(mat.roughness_factor, 0.04, 1.0));
     outAlbedoMetallic = vec4(albedo, 0.0);

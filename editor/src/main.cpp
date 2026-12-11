@@ -10216,6 +10216,7 @@ int main(int argc, char** argv) {
         // Far grown trees as voxel bricks (0.9.15, GPU path): GWS_FOLIAGE_FAR=voxel/crown.
         if (const char* e = std::getenv("GWS_FOLIAGE_FAR")) foliage_renderer.voxel_far = std::string(e) != "crown";
         if (const char* e = std::getenv("GWS_FOLIAGE_VOXEL_PX")) foliage_renderer.voxel_switch_px = static_cast<float>(std::atof(e));
+        if (const char* e = std::getenv("GWS_FOLIAGE_VOXEL_START")) foliage_renderer.voxel_start_scale = static_cast<float>(std::atof(e));
         {
             bool want = render_settings.foliage_gpu;
             if (const char* e = std::getenv("GWS_FOLIAGE_GPU")) want = e[0] == '1';
@@ -17143,8 +17144,16 @@ int main(int argc, char** argv) {
                                 (std::filesystem::temp_directory_path() / "gws_test_world").generic_string());
                             if (bw.terrain) {
                                 bw.terrain->GetTransform()->SetWorldPosition(glm::vec3(0.0f, -0.5f, -wp.size * 0.5f - 40.0f));
-                                editor_state.viewport_camera.FollowTarget(bw.terrain->GetTransform()->GetWorldPosition() + glm::vec3(0, wp.height * 0.3f, 0),
-                                                                          glm::vec3(wp.size * 0.1f, wp.size * 0.42f, wp.size * 0.5f));
+                                // An overview -- unless GWS_TEST_CAMERA names the view (the world
+                                // is built a few frames in, after that camera was set).
+                                float v[6] = {};
+                                const char* tc = std::getenv("GWS_TEST_CAMERA");
+                                if (tc && std::sscanf(tc, "%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6)
+                                    editor_state.viewport_camera.FollowTarget(glm::vec3(v[3], v[4], v[5]),
+                                                                              glm::vec3(v[0] - v[3], v[1] - v[4], v[2] - v[5]));
+                                else
+                                    editor_state.viewport_camera.FollowTarget(bw.terrain->GetTransform()->GetWorldPosition() + glm::vec3(0, wp.height * 0.3f, 0),
+                                                                              glm::vec3(wp.size * 0.1f, wp.size * 0.42f, wp.size * 0.5f));
                             }
                             spdlog::info("[test] world '{}': {} rivers, {} lakes, {} objects", wp.name, bw.rivers, bw.lakes, bw.made.size());
                         }
@@ -17201,6 +17210,21 @@ int main(int argc, char** argv) {
                                         if (const char* fd = std::getenv("GWS_TEST_FOLIAGE_DENSITY"))
                                             for (auto& l : ls) l.density *= std::max(0.01f, static_cast<float>(std::atof(fd)));
                                         // GWS_TEST_FOLIAGE=near: look from just above the ground.
+                                        // GWS_TEST_FOLIAGE=overview: 20 m above the forest, looking down
+                                        // across it; =eye: just over the canopy, a long level sightline -- the
+                                        // views that show the far-tree switch (0.9.17).
+                                        const std::string fmode = std::getenv("GWS_TEST_FOLIAGE");
+                                        if (fmode == "overview" || fmode == "eye") {
+                                            const glm::vec3 tb = te->GetTransform()->GetWorldPosition();
+                                            const bool over = fmode == "overview";
+                                            const glm::vec2 e(-90.0f, 80.0f), t(over ? -10.0f : 60.0f, over ? 0.0f : -60.0f);
+                                            // eye: just over the canopy (3 m put it inside a crown), level.
+                                            const float ey = tcomp->SampleHeightLocal(e.x, e.y) + (over ? 20.0f : 12.0f);
+                                            const glm::vec3 eye = tb + glm::vec3(e.x, ey, e.y);
+                                            const glm::vec3 at = over ? tb + glm::vec3(t.x, tcomp->SampleHeightLocal(t.x, t.y) + 3.0f, t.y)
+                                                                      : eye + glm::vec3(150.0f, -6.0f, -140.0f);
+                                            editor_state.viewport_camera.FollowTarget(at, eye - at);
+                                        }
                                         if (std::string(std::getenv("GWS_TEST_FOLIAGE")) == "near") {
                                             const glm::vec3 tb = te->GetTransform()->GetWorldPosition();
                                             const float gy = tcomp->SampleHeightLocal(-40.0f, 30.0f);
