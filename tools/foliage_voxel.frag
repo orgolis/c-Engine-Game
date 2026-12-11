@@ -5,9 +5,11 @@
 // The box of one brick (foliage_voxel.vert) is rasterised; here the view ray
 // walks its 4x4x4 voxels front to back (a DDA). Each filled voxel stops the
 // ray with its opacity (side and top, mixed by how upright the ray runs;
-// raised to the length the ray spends in it), tested against a per-pixel
-// noise -- the stochastic transparency TAA resolves into a soft canopy. A ray
-// that passes everything is discarded. The hit writes its own depth, never
+// raised to the length the ray spends in it), tested against a threshold
+// fixed per half-voxel cell. The engine has no TAA to average per-pixel noise, so the
+// noise lives on the tree, not the screen: holes and normals move with it
+// instead of crawling as the camera turns (0.9.16). A ray that passes
+// everything is discarded. The hit writes its own depth, never
 // nearer than the box face (depth_greater keeps early depth rejection).
 //
 // Brick record (binding 4, from the brick's placement): mask low, mask high,
@@ -107,7 +109,6 @@ void main() {
     next = mix(next, vec3(1e30), equal(stp, ivec3(0)));
     const float len = length(dir);
     const float up = len > 0.0 ? abs(dir.y) / len : 0.0;
-    const float noise = ign(gl_FragCoord.xy);
     float t = t_start;
     uint hit_v = 0u;
     float hit_t = -1.0;
@@ -125,7 +126,11 @@ void main() {
             // Opacity is for one voxel's thickness; the ray's stretch in it scales that.
             const float through = (min(t_next, t_out) - t) * len;
             const float a = 1.0 - pow(max(1.0 - o, 1e-4), max(through, 0.0));
-            if (fract(noise + 0.618034 * float(i) + rnd(bit * 977u + first)) < a) {
+            // A half-voxel cell where the ray enters it: finer than the voxel, so no
+            // cube shows; about a pixel at the switch, so it does not sparkle in
+            // motion; and fixed on the tree, so it does not crawl.
+            const uvec3 q = uvec3(ivec3(floor((vBrick + dir * t) * 2.0 + 1e-3)) + 64);
+            if (rnd(hash(q.x + q.y * 397u + q.z * 160801u) ^ (bit * 977u + first)) < a) {
                 hit_v = v;
                 hit_t = t + 0.5 * (min(t_next, t_out) - t);
                 break;
@@ -146,12 +151,12 @@ void main() {
     gl_FragDepth = clamp(clip_at.z / clip_at.w, 0.0, 1.0);
 
 #ifndef GWS_VOXEL_SHADOW
-    // Normal: the voxel's mean, scattered by its spread (TAA averages it).
+    // Normal: the voxel's mean, turned by its spread the same way every frame.
     const vec3 n_mean = oct_normal(hit_v);
     const float spread = float(hit_v >> 29) / 7.0;
-    const uint h = hash(uint(gl_FragCoord.x) * 73856093u ^ uint(gl_FragCoord.y) * 19349663u ^ first);
+    const uint h = hash(first * 73856093u ^ uint(hit_t * 8.0) * 19349663u ^ (hit_v & 4095u));
     const vec3 rv = normalize(vec3(rnd(h), rnd(h + 1u), rnd(h + 2u)) * 2.0 - 1.0 + 1e-4);
-    vec3 n = normalize(n_mean + rv * spread * 1.5);
+    vec3 n = normalize(n_mean + rv * spread * 0.75);
     vec3 nw = normalize(mat3(vN0, vN1, vN2) * n / vec3(dot(vN0, vN0), dot(vN1, vN1), dot(vN2, vN2)));
     // Face the viewer, as two-sided leaves do.
     const vec3 dw = mat3(vN0, vN1, vN2) * dir;

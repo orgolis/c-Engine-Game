@@ -13521,6 +13521,13 @@ int main(int argc, char** argv) {
                                                                       glm::vec3(v[0] - v[3], v[1] - v[4], v[2] - v[5]));
                     }
                 }
+                // GWS_TEST_CAMERA_PAN=<yaw per frame>: a slow, steady pan (the
+                // foliage flicker test records it with GWS_TEST_SHOTS).
+                static const float test_pan = [] {
+                    const char* e = std::getenv("GWS_TEST_CAMERA_PAN");
+                    return e ? static_cast<float>(std::atof(e)) : 0.0f;
+                }();
+                if (test_pan != 0.0f && cam_done) editor_state.viewport_camera.Rotate(test_pan, 0.0f);
             }
             // GWS_TEST_TEMPLATE=<0..4> (with GWS_TEST_PLAY): give the scene's
             // Player that template before Play starts.

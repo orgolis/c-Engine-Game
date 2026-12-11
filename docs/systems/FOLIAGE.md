@@ -197,7 +197,10 @@ distance are drawn as their voxel bricks instead of triangles.
 - **How it draws:** each brick is a box; the pixel shader walks the
   brick's 4x4x4 voxels along the view ray and stops at a voxel with a
   chance of its opacity (side or top, by how steep the ray is). The gaps
-  in a crown stay gaps and TAA smooths the noise into a soft canopy.
+  in a crown stay gaps. The chance is decided per half-voxel cell on the
+  tree, not per screen pixel, so the holes move with the canopy instead of
+  a speckle standing still while the trees slide (there is no TAA to
+  average screen noise).
   Depth is written at the hit, so bricks hide each other correctly.
 - **LOD fade:** on the GPU path every LOD switch is a dissolve, not a pop:
   over the last 12% of a LOD's range the instance draws in both LODs and

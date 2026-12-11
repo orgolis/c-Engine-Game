@@ -375,10 +375,10 @@ without LOD pops, at lower cost than triangles at distance.
     with a fade code (vis bits 24..31), and both fragment stages discard
     complementary pixels of the same noise. No front-to-back sort yet; no
     disk cache (the bake is fast enough on threads).
-  - Normals scattered per pixel by the voxel's spread, not blue noise.
+  - Normals turned by the voxel's spread, fixed per voxel (see Phase 4).
 - **Measured** (5x density, GPU path): frame 13.3 vs 14.8 ms with crowns,
   G-buffer 5.74 vs 7.87 ms, shadow 0.68 vs 1.41 ms. Silhouettes and colour
-  hold in the far field; fine speckle remains without camera motion.
+  hold in the far field.
 - **Not done:** the fly-through frame-diff test for popping, and the
   forced-off `shaderInt64` check (the mask is two `uint32` throughout, so it
   never needs it).
@@ -399,6 +399,21 @@ After Phase 3, record a slow pan over dense grass and needles. If TAA
 smears or flickers them, mark foliage pixels in the G-buffer and reduce TAA
 history rejection on them, as UE 5.7's TSR thin-geometry detection does.
 
+### Result (Phase 4 checked, 2026-12-11)
+
+- The premise does not hold: the engine runs no TAA (the post chain's TAA
+  is switched off and the projection is not jittered), so nothing smears.
+- What the pan did show: 3b's per-pixel voxel noise was fixed to the
+  screen, so with no TAA to average it the far canopy wore a speckle that
+  stood still while the trees slid under it.
+- Fix (0.9.16): the opacity threshold is hashed from a half-voxel cell
+  where the ray enters, and the normal turn from the voxel: both live on
+  the tree. No cubes show (half a voxel is about a pixel at the switch),
+  and the holes move with the canopy. Same cost (13.3 ms at 5x density).
+- `GWS_TEST_CAMERA_PAN=<yaw per frame>` with `GWS_TEST_SHOTS` records the
+  pan; the frame-to-frame residual is judged by eye, because any metric
+  that cancels smooth motion also rewards noise fixed to the screen.
+
 ---
 
 ## Timeline
@@ -407,8 +422,8 @@ history rejection on them, as UE 5.7's TSR thin-geometry detection does.
 |---|---|---|
 | 0.9.13 | 0 | Wind and grass pushers (already built) + benchmark |
 | 0.9.14 | 1, 2a, 2b, 3a | Far more foliage, less CPU; many more tree variants, trees as parts; bone wind, bushes part round the player, blasts bend trees; voxel baking (no visible change; checked headless). Released together at the user's request. |
-| 0.9.14 | 3b | Voxel forests to the horizon |
-| later | 4 | Only if thin geometry flickers |
+| 0.9.15 | 3b | Voxel forests to the horizon; dissolving LOD switches |
+| 0.9.16 | 4 | Checked: no TAA to smear; voxel noise moved from the screen onto the trees |
 
 Each release follows the usual recipe: version bump, docs (FOLIAGE.md,
 and RENDERING docs for the new passes), the checks, then TestGame content
