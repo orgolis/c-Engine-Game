@@ -224,6 +224,8 @@ private:
     VkShaderModule   caster_frag_module_      = VK_NULL_HANDLE;
     std::shared_ptr<void> caster_frag_keepalive_;
     VkPipeline       gpu_caster_pipeline_     = VK_NULL_HANDLE;
+    VkPipeline       gpu_voxel_pipeline_      = VK_NULL_HANDLE;   // voxel bricks (Bucket::voxel)
+    std::shared_ptr<void> gpu_voxel_keepalive_[2];
     VkPipelineLayout gpu_caster_layout_       = VK_NULL_HANDLE;
     std::shared_ptr<void> gpu_caster_vert_keepalive_;
     bool             gpu_caster_failed_       = false;

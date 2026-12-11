@@ -12,6 +12,7 @@
 #include "shadow_caster_spirv.h" // pre-compiled SPIR-V fallback for GCC builds
 #include "shadow_caster_instances_spirv.h"
 #include "vulkan_gpu_instances.h"
+#include "foliage_voxel_spirv.h"   // far trees as voxel bricks
 #include <spdlog/spdlog.h>
 #include <stdexcept>
 #include <array>
@@ -494,6 +495,16 @@ bool VulkanShadowMap::enable_gpu_instances(VkDescriptorSetLayout draw_set_layout
     gpu_caster_vert_keepalive_ = std::static_pointer_cast<void>(vert);
     gpu_caster_pipeline_ = build_caster(vert->handle, caster_frag_module_, gpu_caster_layout_);
     if (!gpu_caster_pipeline_) return false;
+    // Voxel bricks (0.9.15): depth-only stages that walk the brick.
+    auto vvert = shader_registry_->create_from_spirv(kFoliageVoxelShadowVertSpv, kFoliageVoxelShadowVertSpv_size,
+                                                     ShaderStage::Vertex, "foliage_voxel.vert (shadow)");
+    auto vfrag = shader_registry_->create_from_spirv(kFoliageVoxelShadowFragSpv, kFoliageVoxelShadowFragSpv_size,
+                                                     ShaderStage::Fragment, "foliage_voxel.frag (shadow)");
+    if (vvert && vfrag) {
+        gpu_voxel_keepalive_[0] = std::static_pointer_cast<void>(vvert);
+        gpu_voxel_keepalive_[1] = std::static_pointer_cast<void>(vfrag);
+        gpu_voxel_pipeline_ = build_caster(vvert->handle, vfrag->handle, gpu_caster_layout_);
+    }
     gpu_caster_failed_ = false;
     return true;
 }
@@ -505,6 +516,7 @@ void VulkanShadowMap::draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu_caster_pipeline_);
+    VkPipeline bound = gpu_caster_pipeline_;
     VkDescriptorSet ds = gi.draw_set();
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu_caster_layout_, 1, 1, &ds, 0, nullptr);
     const Material* last_material = nullptr;
@@ -514,6 +526,9 @@ void VulkanShadowMap::draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances
         if (base == UINT32_MAX) continue;
         const auto& b = gi.bucket(i);
         if (!b.mesh || !b.material) continue;
+        VkPipeline pipe = b.voxel ? gpu_voxel_pipeline_ : gpu_caster_pipeline_;
+        if (pipe == VK_NULL_HANDLE) continue;
+        if (pipe != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound = pipe; }
         if (b.material != last_material) { b.material->bind(cmd, gpu_caster_layout_, 0); last_material = b.material; }
         if (b.mesh != last_mesh) { b.mesh->bind(cmd); last_mesh = b.mesh; }
         glm::mat4 pcs[2];
@@ -618,6 +633,8 @@ void VulkanShadowMap::cleanup() {
         caster_pipeline_layout_ = VK_NULL_HANDLE;
     }
     if (gpu_caster_pipeline_) vkDestroyPipeline(vk_device, gpu_caster_pipeline_, nullptr);
+    if (gpu_voxel_pipeline_) vkDestroyPipeline(vk_device, gpu_voxel_pipeline_, nullptr);
+    gpu_voxel_pipeline_ = VK_NULL_HANDLE;
     if (gpu_caster_layout_) vkDestroyPipelineLayout(vk_device, gpu_caster_layout_, nullptr);
     gpu_caster_pipeline_ = VK_NULL_HANDLE;
     gpu_caster_layout_ = VK_NULL_HANDLE;

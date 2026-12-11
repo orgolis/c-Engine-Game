@@ -159,10 +159,8 @@ their 0.9.13 flutter on top.
 
 The groundwork for drawing distant forests as voxels instead of triangles.
 `engine/scene/include/foliage_voxels.h` bakes a grown tree (its assembly at
-rest, full detail) into a hierarchy of voxel bricks. **Nothing draws them
-yet**, and the bake isn't wired into the editor: that comes with the drawing
-(0.9.15), which bakes each tree variant once and keeps it in
-`.cache/foliage/` under `foliage_voxel_cache_name(kind, seed, res)`.
+rest, full detail) into a hierarchy of voxel bricks. The drawing came in
+(0.9.15, below).
 
 - **Levels:** level 0 has 32 voxels across the tree's largest side; each
   level up doubles the voxel size, until one 4x4x4 brick holds the tree.
@@ -186,3 +184,35 @@ yet**, and the bake isn't wired into the editor: that comes with the drawing
   filled voxel, every filled voxel's parent is filled, coverage holds across
   levels (within 5%), the cache round-trips.
 
+## Far trees as voxels: the drawing (0.9.15)
+
+On the GPU foliage path (`FOLIAGE_PATH=gpu`), grown trees past a set
+distance are drawn as their voxel bricks instead of triangles.
+
+- **When:** a tree switches to voxels where a level-0 voxel would be about
+  2 pixels across (at 1080 lines and a 60 degree view); farther out, each
+  coarser level takes over where its voxels reach that size. The switch
+  goes by distance over the tree's scale, so a big tree switches later.
+  Near trees stay triangles.
+- **How it draws:** each brick is a box; the pixel shader walks the
+  brick's 4x4x4 voxels along the view ray and stops at a voxel with a
+  chance of its opacity (side or top, by how steep the ray is). The gaps
+  in a crown stay gaps and TAA smooths the noise into a soft canopy.
+  Depth is written at the hit, so bricks hide each other correctly.
+- **LOD fade:** on the GPU path every LOD switch is a dissolve, not a pop:
+  over the last 12% of a LOD's range the instance draws in both LODs and
+  each keeps the pixels the other drops (meshes and voxel bricks alike).
+- **Shadows:** a far tree's shadow is its simple crown mesh, drawn only
+  into the shadow map. Walking bricks in every cascade cost far more
+  (18 ms against 1.4 ms at 5x density) for a shadow nobody can tell apart.
+- **Colour:** the leaf material's colour (its texture's average) mixed
+  with the bark colour by each voxel's leaf share; normals are the
+  voxel's mean, scattered by how varied they were.
+- **Wind:** each brick follows its bone, so far trees sway with the same
+  wind as near ones.
+- **Baked when the foliage is built**, all variants of a kind at once on
+  worker threads (about 13 ms a tree). Nothing is stored on disk yet.
+- **Off:** `GWS_FOLIAGE_FAR=crown` gives back the old crown-on-a-trunk far
+  mesh. `GWS_FOLIAGE_VOXEL_PX=<px>` moves the switch (larger: nearer).
+- **Cost** (5x density, GPU path): frame 13.3 ms against 14.8 ms with the
+  crown far mesh; G-buffer 5.7 against 7.9 ms; shadows 0.7 against 1.4 ms.

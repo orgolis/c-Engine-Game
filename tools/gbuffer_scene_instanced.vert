@@ -142,6 +142,9 @@ layout(location = 1) out vec3 outNormal;
 layout(location = 2) out vec2 outUV;
 layout(location = 3) out vec3 outTangent;
 layout(location = 4) out vec3 outBitangent;
+#ifdef GWS_GPU_INSTANCES
+layout(location = 5) flat out uint outLodFade;   // LOD fade code (gpu_instances_cull.comp)
+#endif
 
 void main() {
 #ifdef GWS_GPU_INSTANCES
@@ -156,7 +159,9 @@ void main() {
     const uint poff = floatBitsToUint(local[2][3]);
     local[0][3] = 0.0; local[1][3] = 0.0; local[2][3] = 0.0;
     const uint slot = rep > 0u ? uint(gl_InstanceIndex) / rep : uint(gl_InstanceIndex);
-    const GpuInstance gi = ginst[vis[base + slot]];
+    const uint vv = vis[base + slot];
+    outLodFade = vv >> 24;
+    const GpuInstance gi = ginst[vv & 0xFFFFFFu];
     const mat4 inst_model = transpose(mat4(gi.r0, gi.r1, gi.r2, vec4(0.0, 0.0, 0.0, 1.0)));
     mat4 placed = mat4(1.0);
     uint bone = kNoBone;

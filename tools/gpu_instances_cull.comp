@@ -12,6 +12,12 @@
 // then appends its pool index to the visible list of every bucket the LOD
 // draws, per view, counting in that bucket's indirect draw command.
 //
+// LOD fade (0.9.15): in the last kFadeBand of a LOD's range the camera view
+// draws the next LOD too, and each dissolves against the other with the same
+// screen-space dither. A visible entry is then index | t << 24 (t 1..127, the
+// share handed over) | 1 << 31 on the incoming side; the vertex stages mask the
+// index and pass the rest on. The light view never fades (pool index only).
+//
 // Tables (one vec4 array, uints as float bits):
 //   t[0..5]   camera planes (xyz normal, w distance; inside when >= -radius)
 //   t[6..11]  light planes
@@ -111,10 +117,30 @@ void main() {
         if (f < L.x && per_scale < L.y) { li = first_lod + k; break; }
     }
     if (li == 0xFFFFFFFFu) return;
-    const uvec4 L = floatBitsToUint(t[hdr.z + li]);
+    const vec4 Lv = t[hdr.z + li];
+    const uvec4 L = floatBitsToUint(Lv);
+    // Near the end of its range: hand over to the next LOD across the band.
+    const float kFadeBand = 0.12;
+    uint fade = 0u;
+    if (in_cam && li + 1u < first_lod + lod_count) {
+        const float r = max(f / max(Lv.x, 1e-6), per_scale / max(Lv.y, 1e-6));
+        if (r > 1.0 - kFadeBand) fade = clamp(uint((r - (1.0 - kFadeBand)) / kFadeBand * 127.0 + 0.5), 1u, 127u);
+    }
+    const uint out_v = fade > 0u ? (ii | (fade << 24)) : ii;
     for (uint e = 0u; e < L.w; ++e) {
         const uvec4 E = floatBitsToUint(t[hdr.w + L.z + e]);
-        if (in_cam && E.y != 2u) append(E.x, ii, E.z);   // 2: shadow only
+        if (in_cam && E.y != 2u) append(E.x, out_v, E.z);   // 2: shadow only
         if (in_light && E.y != 0u) append(hdr.x + E.x, ii, E.z);
+    }
+    if (fade > 0u) {
+        const uvec4 N = floatBitsToUint(t[hdr.z + li + 1u]);
+        for (uint e = 0u; e < N.w; ++e) {
+            const uvec4 E = floatBitsToUint(t[hdr.w + N.z + e]);
+            if (E.y == 2u) continue;
+            // A bucket in both LODs already has this instance (its room counts it once).
+            bool dup = false;
+            for (uint o = 0u; o < L.w; ++o) dup = dup || floatBitsToUint(t[hdr.w + L.z + o]).x == E.x;
+            if (!dup) append(E.x, ii | (fade << 24) | 0x80000000u, E.z);
+        }
     }
 }

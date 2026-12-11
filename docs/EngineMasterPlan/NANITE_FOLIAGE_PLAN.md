@@ -355,6 +355,34 @@ without LOD pops, at lower cost than triangles at distance.
 - Hardware without `shaderInt64`: works with the mask as two `uint32`
   (checked by forcing it off).
 
+### Result (3b built, 2026-12-11)
+
+- `tools/foliage_voxel.vert/.frag` (+ `GWS_VOXEL_SHADOW` variant), compiled
+  into `foliage_voxel_spirv.h` and covered by `shadersource_check`. Brick
+  records live in GpuInstances draw-set binding 4; `Bucket::voxel` picks the
+  voxel pipeline in the G-buffer and shadow map.
+- `foliage_render.h` bakes all variants of a kind on worker threads when the
+  foliage is built; a brick is a placement (after the variant's parts),
+  padded per level to the kind's largest count.
+- **Selection:** by distance over scale, not in the cull shader: the switch
+  to level 0 is where its voxel is `voxel_switch_px` (2) wide at 1080 lines;
+  each coarser level takes over at its own size.
+- **Deviations from the plan:**
+  - Shadows use the simple crown (`kShadowOnly`), not depth-only bricks:
+    bricks in every cascade took 17.9 ms against the crown's 1.4 ms.
+  - The transition is general, not voxel-only: across the last 12% before
+    any GPU-instance LOD switch the cull emits the instance into both LODs
+    with a fade code (vis bits 24..31), and both fragment stages discard
+    complementary pixels of the same noise. No front-to-back sort yet; no
+    disk cache (the bake is fast enough on threads).
+  - Normals scattered per pixel by the voxel's spread, not blue noise.
+- **Measured** (5x density, GPU path): frame 13.3 vs 14.8 ms with crowns,
+  G-buffer 5.74 vs 7.87 ms, shadow 0.68 vs 1.41 ms. Silhouettes and colour
+  hold in the far field; fine speckle remains without camera motion.
+- **Not done:** the fly-through frame-diff test for popping, and the
+  forced-off `shaderInt64` check (the mask is two `uint32` throughout, so it
+  never needs it).
+
 ### Risks
 
 - Fragment-shader DDA cost on large bricks close to the switch distance.

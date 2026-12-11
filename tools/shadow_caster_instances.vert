@@ -102,7 +102,7 @@ void main() {
     const uint poff = floatBitsToUint(local[2][3]);
     local[0][3] = 0.0; local[1][3] = 0.0; local[2][3] = 0.0;
     const uint slot = rep > 0u ? uint(gl_InstanceIndex) / rep : uint(gl_InstanceIndex);
-    const GpuInstance gi = ginst[vis[base + slot]];
+    const GpuInstance gi = ginst[vis[base + slot] & 0xFFFFFFu];   // the light view carries no fade bits; masked anyway
     const mat4 inst_model = transpose(mat4(gi.r0, gi.r1, gi.r2, vec4(0.0, 0.0, 0.0, 1.0)));
     mat4 placed = mat4(1.0);
     uint bone = kNoBone;

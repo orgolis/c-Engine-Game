@@ -10213,6 +10213,9 @@ int main(int argc, char** argv) {
         std::unique_ptr<gws::renderer::gpu::GpuInstances> gpu_instances;
         bool gpu_foliage_frame = false;   // this frame's foliage went to gpu_instances
         gws::renderer::gpu::GpuInstances::Occlusion gpu_occlusion;   // this frame's HZB for the GPU cull (depth null: none)
+        // Far grown trees as voxel bricks (0.9.15, GPU path): GWS_FOLIAGE_FAR=voxel/crown.
+        if (const char* e = std::getenv("GWS_FOLIAGE_FAR")) foliage_renderer.voxel_far = std::string(e) != "crown";
+        if (const char* e = std::getenv("GWS_FOLIAGE_VOXEL_PX")) foliage_renderer.voxel_switch_px = static_cast<float>(std::atof(e));
         {
             bool want = render_settings.foliage_gpu;
             if (const char* e = std::getenv("GWS_FOLIAGE_GPU")) want = e[0] == '1';

@@ -464,7 +464,10 @@ private:
     VkPipelineLayout      gpu_inst_layout_   = VK_NULL_HANDLE;
     VkPipeline            gpu_inst_back_     = VK_NULL_HANDLE;
     VkPipeline            gpu_inst_none_     = VK_NULL_HANDLE;
+    VkPipeline            gpu_inst_voxel_    = VK_NULL_HANDLE;   // voxel bricks (Bucket::voxel)
+    std::shared_ptr<void> gpu_voxel_keepalive_[2];
     std::shared_ptr<void> gpu_inst_vert_keepalive_;
+    std::shared_ptr<void> gpu_inst_frag_keepalive_;   // gbuffer_scene.frag with LOD fade
     bool                  gpu_inst_failed_   = false;
     VkDescriptorSetLayout gpu_inst_set_layout_ = VK_NULL_HANDLE;   // kept to rebuild on resize (not owned)
     bool ensure_instance_capacity(InstanceSlot& slot, VkDeviceSize bytes);

@@ -71,6 +71,10 @@ public:
         /// a part placed many times in many instances (tree twigs on bones).
         uint32_t        repeat = 0;
         uint32_t        placement_offset = 0;
+        /// Voxel bricks (0.9.15, foliage plan 3b): the mesh is a unit cube and
+        /// each placement a brick whose record is in set_voxel_records; drawn
+        /// by the voxel pipelines (foliage_voxel.vert/.frag) instead.
+        bool            voxel = false;
     };
     struct Lod {
         float until_fraction  = 1e30f;   // of the draw distance
@@ -164,6 +168,16 @@ public:
         if (pending_bones_.empty()) pending_bones_.push_back(glm::vec4(0.0f));   // still uploads
     }
 
+    /// Draw-set binding 4 (vertex and fragment): the voxel bricks' records
+    /// (foliage_voxels.h: per brick its 64-bit mask as two words, then its
+    /// voxels). Uploaded at the next record_cull when `version` changes.
+    void set_voxel_records(const std::vector<uint32_t>& words, uint64_t version) {
+        if (version == records_version_) return;
+        records_version_ = version;
+        pending_records_ = words;
+        if (pending_records_.empty()) pending_records_.push_back(0u);   // still uploads
+    }
+
     const Stats& stats() const { return stats_; }
     /// Drops every resident batch (e.g. foliage meshes were rebuilt).
     void clear();
@@ -196,7 +210,9 @@ private:
     };
 
     VulkanDevice* device_ = nullptr;
-    Buffer pool_, visible_, commands_, tables_, placements_, deform_;
+    Buffer pool_, visible_, commands_, tables_, placements_, deform_, records_;
+    std::vector<uint32_t>  pending_records_;
+    uint64_t               records_version_ = UINT64_MAX;
     glm::vec4              deform_frame_[kDeformFrame]{};
     std::vector<glm::vec4> pending_bones_;
     uint64_t               bones_version_ = UINT64_MAX;

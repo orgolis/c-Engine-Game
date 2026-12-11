@@ -16,6 +16,7 @@
 #include "gbuffer_scene_instanced_spirv.h"  // instanced vertex stage (draw_items)
 #include "gbuffer_scene_gpu_instances_spirv.h"  // GPU-culled instances
 #include "vulkan_gpu_instances.h"
+#include "foliage_voxel_spirv.h"         // far trees as voxel bricks
 #include "gbuffer_terrain_spirv.h" // terrain splat-blend pipeline (SPIR-V)
 #include "vulkan_occlusion_culler.h"
 #include "vulkan_hzb_culler.h"
@@ -910,9 +911,26 @@ bool VulkanGBuffer::enable_gpu_instances(VkDescriptorSetLayout draw_set_layout) 
         ShaderStage::Vertex, "gbuffer_scene_instanced.vert (GWS_GPU_INSTANCES)");
     if (!vert) return false;
     gpu_inst_vert_keepalive_ = std::static_pointer_cast<void>(vert);
-    gpu_inst_back_ = build_scene_variant(vert->handle, scene_frag_module_, VK_CULL_MODE_BACK_BIT, gpu_inst_layout_);
-    gpu_inst_none_ = build_scene_variant(vert->handle, scene_frag_module_, VK_CULL_MODE_NONE, gpu_inst_layout_);
+    // Its fragment stage dissolves an instance across a LOD switch (0.9.15).
+    auto frag = shader_registry_->create_from_spirv(
+        kGBufferSceneGpuInstancesFragSpv, kGBufferSceneGpuInstancesFragSpv_size,
+        ShaderStage::Fragment, "gbuffer_scene.frag (GWS_GPU_INSTANCES)");
+    if (!frag) return false;
+    gpu_inst_frag_keepalive_ = std::static_pointer_cast<void>(frag);
+    gpu_inst_back_ = build_scene_variant(vert->handle, frag->handle, VK_CULL_MODE_BACK_BIT, gpu_inst_layout_);
+    gpu_inst_none_ = build_scene_variant(vert->handle, frag->handle, VK_CULL_MODE_NONE, gpu_inst_layout_);
     if (!gpu_inst_back_ || !gpu_inst_none_) return false;
+    // Voxel bricks (0.9.15): their own stages, the same state; drawn from both sides.
+    auto vvert = shader_registry_->create_from_spirv(kFoliageVoxelVertSpv, kFoliageVoxelVertSpv_size,
+                                                     ShaderStage::Vertex, "foliage_voxel.vert");
+    auto vfrag = shader_registry_->create_from_spirv(kFoliageVoxelFragSpv, kFoliageVoxelFragSpv_size,
+                                                     ShaderStage::Fragment, "foliage_voxel.frag");
+    if (vvert && vfrag) {
+        gpu_voxel_keepalive_[0] = std::static_pointer_cast<void>(vvert);
+        gpu_voxel_keepalive_[1] = std::static_pointer_cast<void>(vfrag);
+        gpu_inst_voxel_ = build_scene_variant(vvert->handle, vfrag->handle, VK_CULL_MODE_NONE, gpu_inst_layout_);
+    }
+    if (!gpu_inst_voxel_) spdlog::warn("[gbuffer] the voxel brick pipeline could not be built; far voxel trees are not drawn");
     gpu_inst_failed_ = false;
     gpu_inst_set_layout_ = draw_set_layout;
     return true;
@@ -930,7 +948,8 @@ void VulkanGBuffer::draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances& 
         if (base == UINT32_MAX) continue;
         const auto& b = gi.bucket(i);
         if (!b.mesh || !b.material) continue;
-        VkPipeline pipe = b.double_sided ? gpu_inst_none_ : gpu_inst_back_;
+        VkPipeline pipe = b.voxel ? gpu_inst_voxel_ : b.double_sided ? gpu_inst_none_ : gpu_inst_back_;
+        if (pipe == VK_NULL_HANDLE) continue;
         if (pipe != last_pipeline) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
             if (last_pipeline == VK_NULL_HANDLE) {
@@ -953,6 +972,8 @@ void VulkanGBuffer::draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances& 
 void VulkanGBuffer::destroy_instancing(VkDevice vk_device) {
     if (gpu_inst_back_) vkDestroyPipeline(vk_device, gpu_inst_back_, nullptr);
     if (gpu_inst_none_) vkDestroyPipeline(vk_device, gpu_inst_none_, nullptr);
+    if (gpu_inst_voxel_) vkDestroyPipeline(vk_device, gpu_inst_voxel_, nullptr);
+    gpu_inst_voxel_ = VK_NULL_HANDLE;
     if (gpu_inst_layout_) vkDestroyPipelineLayout(vk_device, gpu_inst_layout_, nullptr);
     gpu_inst_back_ = gpu_inst_none_ = VK_NULL_HANDLE;
     gpu_inst_layout_ = VK_NULL_HANDLE;

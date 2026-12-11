@@ -69,6 +69,7 @@
 #include "gbuffer_scene_gpu_instances_spirv.h"
 #include "gpu_instances_cull_spirv.h"
 #include "shadow_caster_instances_spirv.h"
+#include "foliage_voxel_spirv.h"
 #include "lighting_pass_spirv.h"
 #include "lighting_pass_nort_spirv.h"
 #include "lighting_pass_rt_novote_spirv.h"
@@ -245,8 +246,15 @@ int main(int argc, char** argv) {
         // GPU-culled instances (0.9.14): the cull, and the two vertex stages that read its list.
         {"gbuffer_scene_instanced.vert", kGBufferSceneGpuInstancesVertSpv, kGBufferSceneGpuInstancesVertSpv_size,
                                        "-DGWS_GPU_INSTANCES"},
+        {"gbuffer_scene.frag",         kGBufferSceneGpuInstancesFragSpv, kGBufferSceneGpuInstancesFragSpv_size,
+                                       "-DGWS_GPU_INSTANCES"},   // LOD fade (0.9.15)
         {"gpu_instances_cull.comp",    kGpuInstancesCullCompSpv,     kGpuInstancesCullCompSpv_size},
         {"shadow_caster_instances.vert", kShadowCasterInstancesVertSpv, kShadowCasterInstancesVertSpv_size},
+        // Far trees as voxel bricks (0.9.15): G-buffer and shadow variants.
+        {"foliage_voxel.vert",         kFoliageVoxelVertSpv,         kFoliageVoxelVertSpv_size},
+        {"foliage_voxel.frag",         kFoliageVoxelFragSpv,         kFoliageVoxelFragSpv_size},
+        {"foliage_voxel.vert",         kFoliageVoxelShadowVertSpv,   kFoliageVoxelShadowVertSpv_size, "-DGWS_VOXEL_SHADOW"},
+        {"foliage_voxel.frag",         kFoliageVoxelShadowFragSpv,   kFoliageVoxelShadowFragSpv_size, "-DGWS_VOXEL_SHADOW"},
         {"shadow_caster.vert",         kShadowCasterVertSpv,         kShadowCasterVertSpv_size},
         {"shadow_caster.frag",         kShadowCasterFragSpv,         kShadowCasterFragSpv_size},
         // The transparent pass (0.9.3): its sources are tools/transparent_pass.*. The

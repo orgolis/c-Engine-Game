@@ -122,15 +122,16 @@ bool GpuInstances::init() {
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.bindingCount = 4; li.pBindings = cb;
     if (vkCreateDescriptorSetLayout(vk, &li, nullptr, &cull_layout_) != VK_SUCCESS) return false;
-    VkDescriptorSetLayoutBinding db[4]{};
-    for (uint32_t i = 0; i < 4; ++i) {
+    VkDescriptorSetLayoutBinding db[5]{};
+    for (uint32_t i = 0; i < 5; ++i) {
         db[i].binding = i; db[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         db[i].descriptorCount = 1; db[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
     }
-    li.bindingCount = 4; li.pBindings = db;
+    db[4].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;   // voxel records
+    li.bindingCount = 5; li.pBindings = db;
     if (vkCreateDescriptorSetLayout(vk, &li, nullptr, &draw_layout_) != VK_SUCCESS) return false;
 
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8 * kSlots};
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 9 * kSlots};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = 2 * kSlots; pi.poolSizeCount = 1; pi.pPoolSizes = &ps;
     if (vkCreateDescriptorPool(vk, &pi, nullptr, &pool_desc_) != VK_SUCCESS) return false;
@@ -168,6 +169,7 @@ bool GpuInstances::init() {
     if (!make_buffer(tables_, 1 << 16, dst, false)) return false;
     if (!make_buffer(placements_, 1 << 12, dst, false)) return false;
     if (!make_buffer(deform_, 1 << 12, dst, false)) return false;
+    if (!make_buffer(records_, 1 << 12, dst, false)) return false;
     ++buffers_gen_;
     return true;
 }
@@ -177,7 +179,7 @@ GpuInstances::~GpuInstances() {
     VkDevice vk = device_->get_device();
     vkDeviceWaitIdle(vk);
     for (auto& d : deferred_) free_buffer(d.first);
-    free_buffer(pool_); free_buffer(visible_); free_buffer(commands_); free_buffer(tables_); free_buffer(placements_); free_buffer(deform_);
+    free_buffer(pool_); free_buffer(visible_); free_buffer(commands_); free_buffer(tables_); free_buffer(placements_); free_buffer(deform_); free_buffer(records_);
     for (auto& s : staging_) free_buffer(s);
     if (cull_pipeline_) vkDestroyPipeline(vk, cull_pipeline_, nullptr);
     if (cull_pipeline_layout_) vkDestroyPipelineLayout(vk, cull_pipeline_layout_, nullptr);
@@ -515,7 +517,8 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
         !ensure_device(commands_, c_bytes, dst | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) ||
         !ensure_device(visible_, static_cast<VkDeviceSize>(total) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ||
         !ensure_device(placements_, pending_placements_.size() * sizeof(glm::vec4), dst) ||
-        !ensure_device(deform_, (kDeformFrame + pending_bones_.size()) * sizeof(glm::vec4), dst)) {
+        !ensure_device(deform_, (kDeformFrame + pending_bones_.size()) * sizeof(glm::vec4), dst) ||
+        !ensure_device(records_, pending_records_.size() * sizeof(uint32_t), dst)) {
         bases_.assign(bases_.size(), UINT32_MAX);
         return;
     }
@@ -524,7 +527,9 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
     const VkDeviceSize pl_bytes = pending_placements_.size() * sizeof(glm::vec4);
     const VkDeviceSize df_off = (pl_off + pl_bytes + 255) & ~VkDeviceSize(255);
     const VkDeviceSize df_bytes = (kDeformFrame + pending_bones_.size()) * sizeof(glm::vec4);
-    if (!ensure_staging(df_off + df_bytes)) { bases_.assign(bases_.size(), UINT32_MAX); return; }
+    const VkDeviceSize rc_off = (df_off + df_bytes + 255) & ~VkDeviceSize(255);
+    const VkDeviceSize rc_bytes = pending_records_.size() * sizeof(uint32_t);
+    if (!ensure_staging(rc_off + rc_bytes)) { bases_.assign(bases_.size(), UINT32_MAX); return; }
     auto* st = static_cast<uint8_t*>(staging_[slot_].mapped);
     std::memcpy(st, t.data(), t_bytes);
     std::memcpy(st + t_bytes, cmds.data(), c_bytes);
@@ -533,12 +538,13 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
     std::memcpy(st + df_off, deform_frame_, sizeof deform_frame_);
     if (!pending_bones_.empty())
         std::memcpy(st + df_off + sizeof deform_frame_, pending_bones_.data(), pending_bones_.size() * sizeof(glm::vec4));
+    if (rc_bytes) std::memcpy(st + rc_off, pending_records_.data(), rc_bytes);
     vmaFlushAllocation(device_->allocator(), staging_[slot_].alloc, 0, VK_WHOLE_SIZE);
 
     if (set_gen_[slot_] != buffers_gen_) {
         VkDescriptorBufferInfo bi[4] = {{pool_.buf, 0, VK_WHOLE_SIZE}, {visible_.buf, 0, VK_WHOLE_SIZE},
                                         {commands_.buf, 0, VK_WHOLE_SIZE}, {tables_.buf, 0, VK_WHOLE_SIZE}};
-        VkWriteDescriptorSet w[8]{};
+        VkWriteDescriptorSet w[9]{};
         for (uint32_t i = 0; i < 4; ++i) {
             w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[i].dstSet = cull_set_[slot_];
             w[i].dstBinding = i; w[i].descriptorCount = 1;
@@ -556,7 +562,11 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
         w[7] = w[5];
         w[7].dstBinding = 3;
         w[7].pBufferInfo = &di;
-        vkUpdateDescriptorSets(device_->get_device(), 8, w, 0, nullptr);
+        VkDescriptorBufferInfo ri{records_.buf, 0, VK_WHOLE_SIZE};
+        w[8] = w[5];
+        w[8].dstBinding = 4;
+        w[8].pBufferInfo = &ri;
+        vkUpdateDescriptorSets(device_->get_device(), 9, w, 0, nullptr);
         set_gen_[slot_] = buffers_gen_;
     }
 
@@ -566,7 +576,7 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     if (pending_copy_.buf) {
         VkBufferCopy c{0, 0, pending_copy_size_};
@@ -591,6 +601,11 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
         vkCmdCopyBuffer(cmd, staging_[slot_].buf, deform_.buf, 1, &dc);
         pending_bones_.clear();
     }
+    if (rc_bytes) {
+        VkBufferCopy rc{rc_off, 0, rc_bytes};
+        vkCmdCopyBuffer(cmd, staging_[slot_].buf, records_.buf, 1, &rc);
+        pending_records_.clear();
+    }
     if (!uploads_.empty()) {
         std::vector<VkBufferCopy> ups;
         ups.reserve(uploads_.size());
@@ -601,7 +616,9 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
     }
     mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cull_pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cull_pipeline_layout_, 0, 1, &cull_set_[slot_], 0, nullptr);
@@ -612,7 +629,8 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+                         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
 }
 
 } // namespace gws::renderer::gpu

@@ -6,6 +6,9 @@ layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inUV;
 layout(location = 3) in vec3 inTangent;
 layout(location = 4) in vec3 inBitangent;
+#ifdef GWS_GPU_INSTANCES
+layout(location = 5) flat in uint inLodFade;   // LOD fade: share handed over, bit 7 incoming
+#endif
 
 // Per-frame values, shared by every draw in the pass. Set 0 was an empty
 // layout until v0.7.11; the camera position cannot live in push constants
@@ -143,6 +146,14 @@ void main() {
     // mix an exact identity, so a material without detail maps is unchanged.
     base.rgb *= mix(vec3(1.0), texture(detailAlbedoMap, duv).rgb * 2.0, mat.detail.y * detail_fade);
 
+#ifdef GWS_GPU_INSTANCES
+    // LOD fade (0.9.15): this LOD and the next split the pixels by a dither.
+    if (inLodFade != 0u) {
+        const float t = float(inLodFade & 127u) / 127.0;
+        const float d = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        if (((inLodFade & 128u) != 0u) != (d < t)) discard;
+    }
+#endif
     float alpha_cutoff = mat.emissive_factor.a;
     if (alpha_cutoff > 0.0 && base.a < alpha_cutoff) discard;
 
