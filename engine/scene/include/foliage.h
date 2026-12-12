@@ -77,6 +77,12 @@ struct FoliageLayer {
     float       lean = 0.0f;                           // degrees: the most an instance tilts from its up
     float       width = 1.0f;                          // breadth against height (1: as the shape was made)
     float       width_jitter = 0.0f;                   // 0..1: each instance's breadth varies this much either way
+    /// The crown of a tree layer (0.9.19; trees only, see TreeShape in tree_mesh.h):
+    /// branch angle x (< 1 columnar, > 1 spreading), droop 0..1 (1 weeping), and
+    /// how high the crown starts x. Defaults: the kind's own shape.
+    float       branch_spread = 1.0f;
+    float       branch_droop = 0.0f;
+    float       crown_start = 1.0f;
     std::vector<uint8_t> mask;                         // kFoliageMaskRes^2, 255 = full density; empty = all full
 
     float mask_at(float u, float v) const {            // u, v in 0..1 across the terrain

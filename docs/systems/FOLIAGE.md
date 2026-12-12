@@ -33,6 +33,49 @@ all see them. A tree's solid trunk grows with its width. In the scene file they
 are seven numbers after `solid`, written only when not at their defaults, so older
 scenes load unchanged.
 
+### A tree layer's crown (0.9.19)
+
+Under **How it grows**, **Crown** on a conifer or broadleaf layer changes how
+the tree branches, not only its proportions:
+
+- **Branch angle** (0.2..2): below 1 the limbs and branches reach up into a
+  narrow, columnar crown (poplar, cypress); above 1 they reach out into a wide,
+  spreading one (oak, acacia).
+- **Droop** (0..1): limbs and branches bend down; at 1 the tree weeps (willow).
+  On a conifer the whorls hang (an old spruce).
+- **Crown starts** (0.3..2.5): how high the crown begins; above 1 a longer bare
+  trunk.
+
+Each distinct crown (values rounded to 0.05) is grown, uploaded and baked into
+far voxels once, when a layer first asks for it, and shared by every layer with
+that crown; the log says how long it took (about 0.2-0.3 s, on the main thread,
+so a scene with five crowns loads about a second slower). The editor's sliders
+take the new value when let go, not at every step. At most 32 crowns per session:
+past that a layer draws with its kind's own (restart the editor to start over). The default values grow exactly the
+kind's own trees. In the scene file the crown is three numbers after the growth
+numbers, written only when not at their defaults.
+
+## Bark faces outward (0.9.19)
+
+Before 0.9.19 the grower wound tree and bush wood inside out, so with back faces
+culled a trunk showed its far inner side, dark and wrong. The winding is fixed
+(and checked in `foliage_check`); far voxels are rebaked.
+
+## The sun's shadow map under ray tracing (0.9.19)
+
+With ray tracing on, GPU foliage gets its sun shadows from the shadow map (see
+below). That map now covers half the render settings' shadow distance around the
+view (between 30 and 160 m), shifted ahead of the camera, and snapped to texels
+so it does not shimmer as the camera turns. The depth bias stays in metres however
+far the map reaches. On a GPU that can ray trace the map is 4096 texels (2048
+elsewhere); with ray tracing off it keeps its old 30 m reach.
+Small plants cast into the wide map only near the camera: an instance with
+bounding radius r casts within max(30 m, 25 r) (a grass clump about 30 m, a tree
+well over 100 m), since a small plant's far shadow is too small to see
+(`GpuInstances::set_shadow_reach`). Even so the wider map costs shadow time: at a
+shadow distance of 1000 the pass went from about 0.7 to 5.3 ms on an RTX 3060 at
+the TestGame spawn; a shorter shadow distance in the render settings costs less.
+
 ## Shadows of GPU foliage under ray tracing (0.9.18)
 
 GPU-instanced foliage is not in the ray-tracing acceleration structure. Since 0.9.14,

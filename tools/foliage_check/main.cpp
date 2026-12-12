@@ -171,6 +171,101 @@ int main() {
         check(ok, "voxel packing keeps normal, side and top opacity, leaf share and spread");
     }
 
+    // Bark faces outward (0.9.19): the bark is drawn one-sided, so a tube wound
+    // the wrong way round shows its inside and hides its outside.
+    {
+        auto outward = [](const TreeMeshData& m) {
+            size_t good = 0, n = 0;
+            for (size_t i = 0; i + 2 < m.bark_indices.size(); i += 3) {
+                const TreeVertex& a = m.bark_vertices[m.bark_indices[i]];
+                const TreeVertex& b = m.bark_vertices[m.bark_indices[i + 1]];
+                const TreeVertex& c = m.bark_vertices[m.bark_indices[i + 2]];
+                const glm::vec3 g = glm::cross(b.position - a.position, c.position - a.position);
+                if (glm::dot(g, g) < 1e-14f) continue;   // a sliver says nothing
+                ++n;
+                if (glm::dot(g, a.normal + b.normal + c.normal) > 0.0f) ++good;
+            }
+            return n > 0 && good == n;
+        };
+        bool trees = true, wood = true, bushes = true, rocks = true;
+        for (uint32_t var = 0; var < 4; ++var) {
+            const uint32_t seed = 101u + var * 7919u;
+            for (int det = 0; det < 2; ++det) {
+                trees  &= outward(generate_conifer_tree(seed, det)) && outward(generate_broadleaf_tree(seed, det));
+                bushes &= outward(generate_bush(31u + var * 104729u, det));
+                rocks  &= outward(generate_rock(31u + var * 104729u, det));
+            }
+            for (int k = 0; k < 2; ++k) {
+                const TreeAssembly a = kinds[k].conifer ? conifer_assembly(seed) : broadleaf_assembly(seed);
+                wood &= outward(a.wood[0]) && outward(a.wood[1]);
+                for (int det = 0; det < 2; ++det) wood &= outward(bake_tree(a, parts[k], det));
+            }
+        }
+        for (const TreeMeshData& p : parts[0]) wood &= p.bark_indices.empty() || outward(p);
+        for (const TreeMeshData& p : parts[1]) wood &= p.bark_indices.empty() || outward(p);
+        check(trees, "the bark of every tree faces outward (front faces out)");
+        check(wood, "the bark of every tree's parts, wood and baked whole faces outward");
+        check(bushes, "the wood of every bush faces outward");
+        check(rocks, "every rock faces outward");
+    }
+
+    // Crown shapes (0.9.19): within one shape every variant places each part as
+    // often and in the same order (the GPU path draws them that way); a shape
+    // changes the tree; the default shape grows the kind's own tree.
+    {
+        const TreeShape shapes[] = {{}, {0.4f, 0.0f, 1.6f}, {1.6f, 0.0f, 0.7f}, {1.0f, 1.0f, 1.0f}, {0.6f, 0.5f, 2.0f}};
+        bool same_parts = true, differs = true, deflt = true, outward_ok = true;
+        auto parts_of = [](const TreeAssembly& a, int det) {
+            std::vector<uint32_t> v;
+            for (const auto& p : a.placements[det]) v.push_back(p.part);
+            return v;
+        };
+        for (int k = 0; k < 2; ++k) {
+            const bool con = k == 0;
+            auto grow = [&](uint32_t seed, const TreeShape& sh) { return con ? conifer_assembly(seed, sh) : broadleaf_assembly(seed, sh); };
+            for (const TreeShape& sh : shapes) {
+                const TreeAssembly first = grow(101u, sh);
+                for (uint32_t var = 1; var < 4; ++var) {
+                    const TreeAssembly a = grow(101u + var * 7919u, sh);
+                    for (int det = 0; det < 2; ++det) same_parts &= parts_of(a, det) == parts_of(first, det);
+                    outward_ok &= outward_ok && [&] {
+                        const TreeMeshData m = con ? generate_conifer_tree(101u + var * 7919u, 0, sh)
+                                                   : generate_broadleaf_tree(101u + var * 7919u, 0, sh);
+                        size_t good = 0, n = 0;
+                        for (size_t i = 0; i + 2 < m.bark_indices.size(); i += 3) {
+                            const TreeVertex& x = m.bark_vertices[m.bark_indices[i]];
+                            const TreeVertex& y = m.bark_vertices[m.bark_indices[i + 1]];
+                            const TreeVertex& z = m.bark_vertices[m.bark_indices[i + 2]];
+                            const glm::vec3 g = glm::cross(y.position - x.position, z.position - x.position);
+                            if (glm::dot(g, g) < 1e-14f) continue;
+                            ++n;
+                            good += glm::dot(g, x.normal + y.normal + z.normal) > 0.0f;
+                        }
+                        return n > 0 && good == n;
+                    }();
+                }
+                if (!sh.is_default()) {
+                    const TreeAssembly d = grow(101u, TreeShape{});
+                    bool moved = false;
+                    for (size_t i = 0; i < d.placements[0].size() && i < first.placements[0].size(); ++i)
+                        moved |= glm::length(glm::vec3(d.placements[0][i].transform[3] - first.placements[0][i].transform[3])) > 1e-3f ||
+                                 glm::length(glm::vec3(d.placements[0][i].transform[1] - first.placements[0][i].transform[1])) > 1e-3f;
+                    differs &= moved;
+                }
+            }
+            const TreeMeshData a = con ? generate_conifer_tree(101u, 0) : generate_broadleaf_tree(101u, 0);
+            const TreeMeshData b = con ? generate_conifer_tree(101u, 0, TreeShape{}) : generate_broadleaf_tree(101u, 0, TreeShape{});
+            deflt &= a.bark_vertices.size() == b.bark_vertices.size() && a.leaf_vertices.size() == b.leaf_vertices.size();
+        }
+        check(same_parts, "within one crown shape every variant places the same parts in the same order");
+        check(differs, "every crown shape other than the default changes the tree");
+        check(deflt, "the default crown grows the kind's own tree");
+        check(outward_ok, "the bark of every crown shape faces outward");
+        check(TreeShape{}.key() == 0u && TreeShape{0.4f, 0.0f, 1.6f}.key() != TreeShape{0.4f, 0.05f, 1.6f}.key() &&
+                  TreeShape{0.401f, 0.0f, 1.6f}.key() == TreeShape{0.4f, 0.0f, 1.6f}.key(),
+              "crown shapes key by their rounded values");
+    }
+
     std::printf("      %d trees baked in %.1f ms (%.2f ms each), %zu bricks, %.1f KB (%.1f KB each)\n", baked, bake_ms,
                 bake_ms / baked, bricks, bytes / 1024.0, bytes / 1024.0 / baked);
     if (g_fail) {

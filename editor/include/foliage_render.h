@@ -183,13 +183,44 @@ public:
             const uint32_t f[6][4] = {{0, 2, 6, 4}, {1, 5, 7, 3}, {0, 4, 5, 1}, {2, 3, 7, 6}, {0, 1, 3, 2}, {4, 6, 7, 5}};
             for (const auto& q : f) i.insert(i.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
         });
-        // Grown trees: [kind][variant][detail], bark and leaves.
-        // `wind`: the tangent.w code the instanced vertex stage sways it by (1 still,
-        // 3 wood leaning with the wind, 4 leaves leaning and fluttering).
-        // `codes`, when given, is one code per vertex instead (8 + bone: tree wood
-        // bent by its bone on the GPU path, 0.9.14).
-        auto upload = [&](const std::vector<schizo::scene::TreeVertex>& tv, const std::vector<uint32_t>& ti, float wind = 1.0f,
-                          const std::vector<float>* codes = nullptr) {
+        device_ = device;
+        tree_placements_.clear();
+        tree_place_data_.clear();
+        tree_bones_.clear();
+        voxel_records_.assign(2, 0u);   // record 0: an empty brick (the padding placements')
+        tree_sets_.clear();
+        for (int kind = 0; kind < 2; ++kind) {   // sets 0 and 1: each kind's own shape
+            auto ts = std::make_unique<TreeSet>();
+            ts->kind = kind;
+            build_tree_set(*ts);
+            tree_sets_.push_back(std::move(ts));
+        }
+        ++tree_placements_version_;
+        auto upload = [&](const std::vector<schizo::scene::TreeVertex>& tv, const std::vector<uint32_t>& ti, float wind = 1.0f) {
+            return upload_tree_mesh(device, tv, ti, wind);
+        };
+        // Rocks (faceted, cut) and bushes (stems under a dome of leaves), near and far.
+        for (int var = 0; var < kShapeVariants; ++var)
+            for (int det = 0; det < 2; ++det) {
+                const uint32_t seed = 31u + static_cast<uint32_t>(var) * 104729u;
+                const schizo::scene::TreeMeshData rd = schizo::scene::generate_rock(seed, det);
+                rocks_[var][det].bark = upload(rd.bark_vertices, rd.bark_indices);
+                const schizo::scene::TreeMeshData bd = schizo::scene::generate_bush(seed, det);
+                bushes_[var][det].bark = upload(bd.bark_vertices, bd.bark_indices, 3.0f);
+                bushes_[var][det].leaves = upload(bd.leaf_vertices, bd.leaf_indices, 4.0f);
+                if (bushes_[var][det].leaves) bushes_[var][det].leaves->set_double_sided(true);
+            }
+    }
+
+    /// A grower's mesh as a scene mesh. `wind`: the tangent.w code the instanced vertex
+    /// stage sways it by (1 still, 3 wood leaning with the wind, 4 leaves leaning and
+    /// fluttering). `codes`, when given, is one code per vertex instead (8 + bone:
+    /// tree wood bent by its bone on the GPU path, 0.9.14).
+    static std::unique_ptr<gws::renderer::gpu::Mesh> upload_tree_mesh(gws::renderer::gpu::VulkanDevice* device,
+                                                                      const std::vector<schizo::scene::TreeVertex>& tv,
+                                                                      const std::vector<uint32_t>& ti, float wind = 1.0f,
+                                                                      const std::vector<float>* codes = nullptr) {
+        using namespace gws::renderer::gpu;
             std::vector<SceneVertex> v;
             v.reserve(tv.size());
             for (size_t k = 0; k < tv.size(); ++k) {
@@ -203,27 +234,43 @@ public:
             sm.material_index = 0;
             sm.lods.push_back({0, static_cast<uint32_t>(i.size()), 0.0f});
             return v.empty() ? std::unique_ptr<Mesh>() : Mesh::create(device, v, i, {sm});
-        };
-        for (int kind = 0; kind < 2; ++kind)
+    }
+
+   private:
+    struct TreeSet;
+
+   public:
+    /// Build one tree set (0.9.19): a kind grown in one shape, its classic meshes
+    /// and its GPU parts, wood, bones, placements and voxel bricks (appended).
+    void build_tree_set(TreeSet& ts) {
+        using namespace gws::renderer::gpu;
+        VulkanDevice* device = device_;
+        const int kind = ts.kind;
+        const schizo::scene::TreeShape shape = ts.shape;
+        // Grown trees: [kind][variant][detail], bark and leaves.
+        // `wind`: the tangent.w code the instanced vertex stage sways it by (1 still,
+        // 3 wood leaning with the wind, 4 leaves leaning and fluttering).
+        // `codes`, when given, is one code per vertex instead (8 + bone: tree wood
+        // bent by its bone on the GPU path, 0.9.14).
+        auto upload = [&](const std::vector<schizo::scene::TreeVertex>& tv, const std::vector<uint32_t>& ti, float wind = 1.0f,
+                          const std::vector<float>* codes = nullptr) { return upload_tree_mesh(device, tv, ti, wind, codes); };
+        {
             for (int var = 0; var < kTreeVariants; ++var)
                 for (int det = 0; det < 2; ++det) {
                     const uint32_t seed = 101u + static_cast<uint32_t>(var) * 7919u;
-                    const schizo::scene::TreeMeshData td = kind == 0 ? schizo::scene::generate_conifer_tree(seed, det)
-                                                                     : schizo::scene::generate_broadleaf_tree(seed, det);
-                    TreeMeshes& tm = trees_[kind][var][det];
+                    const schizo::scene::TreeMeshData td = kind == 0 ? schizo::scene::generate_conifer_tree(seed, det, shape)
+                                                                     : schizo::scene::generate_broadleaf_tree(seed, det, shape);
+                    TreeMeshes& tm = ts.classic[var][det];
                     tm.bark = upload(td.bark_vertices, td.bark_indices, 3.0f);
                     tm.leaves = upload(td.leaf_vertices, td.leaf_indices, 4.0f);
                     if (tm.leaves) tm.leaves->set_double_sided(true);
                 }
+        }
         // The GPU path's trees (0.9.14, foliage plan 2a): per kind, shared parts
         // (twigs with leaves, needle branches) placed on each variant's bones,
         // and one small wood mesh per variant -- many shapes for little memory.
-        tree_placements_.clear();
-        tree_place_data_.clear();
-        tree_bones_.clear();
-        voxel_records_.assign(2, 0u);   // record 0: an empty brick (the padding placements')
-        for (int kind = 0; kind < 2; ++kind) {
-            GpuTreeKind& g = gpu_trees_[kind];
+        {
+            GpuTreeKind& g = ts.gpu;
             // Far trees as voxels (0.9.15, foliage plan 3b): every variant
             // baked (foliage_voxels.h), one thread each.
             // Two bakes per variant, 64 and 45 voxels across (0.9.17): their levels
@@ -234,11 +281,11 @@ public:
                 const auto parts0 = kind == 0 ? schizo::scene::conifer_parts(0) : schizo::scene::broadleaf_parts(0);
                 std::vector<std::thread> bakers;
                 for (int job = 0; job < kGpuTreeVariants * 2; ++job)
-                    bakers.emplace_back([&vox, &parts0, kind, job] {
+                    bakers.emplace_back([&vox, &parts0, kind, job, shape] {
                         const int var = job / 2;
                         const uint32_t seed = 101u + static_cast<uint32_t>(var) * 7919u;
-                        const schizo::scene::TreeAssembly a = kind == 0 ? schizo::scene::conifer_assembly(seed)
-                                                                        : schizo::scene::broadleaf_assembly(seed);
+                        const schizo::scene::TreeAssembly a = kind == 0 ? schizo::scene::conifer_assembly(seed, shape)
+                                                                        : schizo::scene::broadleaf_assembly(seed, shape);
                         vox[job] = schizo::scene::bake_foliage_voxels(a, parts0, (job & 1) ? kVoxelRes * 45u / 64u : kVoxelRes);
                     });
                 for (auto& t : bakers) t.join();
@@ -280,8 +327,8 @@ public:
             }
             for (int var = 0; var < kGpuTreeVariants; ++var) {
                 const uint32_t seed = 101u + static_cast<uint32_t>(var) * 7919u;
-                const schizo::scene::TreeAssembly a = kind == 0 ? schizo::scene::conifer_assembly(seed)
-                                                                : schizo::scene::broadleaf_assembly(seed);
+                const schizo::scene::TreeAssembly a = kind == 0 ? schizo::scene::conifer_assembly(seed, shape)
+                                                                : schizo::scene::broadleaf_assembly(seed, shape);
                 g.first_placement[var] = static_cast<uint32_t>(tree_placements_.size());
                 // Its bones, for the GPU path's bending (0.9.14): 3 vec4 each.
                 const uint32_t bone0 = static_cast<uint32_t>(tree_bones_.size() / 3);
@@ -366,18 +413,35 @@ public:
                 }
             }
         }
-        ++tree_placements_version_;
-        // Rocks (faceted, cut) and bushes (stems under a dome of leaves), near and far.
-        for (int var = 0; var < kShapeVariants; ++var)
-            for (int det = 0; det < 2; ++det) {
-                const uint32_t seed = 31u + static_cast<uint32_t>(var) * 104729u;
-                const schizo::scene::TreeMeshData rd = schizo::scene::generate_rock(seed, det);
-                rocks_[var][det].bark = upload(rd.bark_vertices, rd.bark_indices);
-                const schizo::scene::TreeMeshData bd = schizo::scene::generate_bush(seed, det);
-                bushes_[var][det].bark = upload(bd.bark_vertices, bd.bark_indices, 3.0f);
-                bushes_[var][det].leaves = upload(bd.leaf_vertices, bd.leaf_indices, 4.0f);
-                if (bushes_[var][det].leaves) bushes_[var][det].leaves->set_double_sided(true);
+    }
+
+    /// The tree set for a kind in a shape: found, or grown now (the first time a
+    /// layer asks for it). Past kMaxTreeSets shapes, the kind's own shape.
+    int tree_shape(int kind, const schizo::scene::TreeShape& asked) {
+        const schizo::scene::TreeShape shape = asked.quantized();
+        const uint32_t key = shape.key();
+        for (size_t i = 0; i < tree_sets_.size(); ++i)
+            if (tree_sets_[i]->kind == kind && tree_sets_[i]->key == key) return static_cast<int>(i);
+        if (!device_ || tree_sets_.size() >= kMaxTreeSets) {
+            if (!tree_set_cap_warned_) {
+                spdlog::warn("[foliage] more than {} tree shapes in use; further ones grow in their kind's own shape",
+                             kMaxTreeSets);
+                tree_set_cap_warned_ = true;
             }
+            return kind;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        auto ts = std::make_unique<TreeSet>();
+        ts->kind = kind;
+        ts->shape = shape;
+        ts->key = key;
+        build_tree_set(*ts);
+        tree_sets_.push_back(std::move(ts));
+        ++tree_placements_version_;
+        spdlog::info("[foliage] grew tree shape {} ({} spread {:.2f} droop {:.2f} crown {:.2f}) in {:.0f} ms",
+                     tree_sets_.size() - 1, kind == 0 ? "conifer" : "broadleaf", shape.spread, shape.droop, shape.trunk,
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        return static_cast<int>(tree_sets_.size() - 1);
     }
 
     /// Free the GPU meshes. Before the device goes: the renderer outlives it.
@@ -387,19 +451,12 @@ public:
         tuft_.reset();
         clump_.reset();
         clump_far_.reset();
-        for (auto& k : trees_)
-            for (auto& v : k)
-                for (auto& d : v) { d.bark.reset(); d.leaves.reset(); }
         for (auto* set : {&rocks_, &bushes_})
             for (auto& v : *set)
                 for (auto& d : v) { d.bark.reset(); d.leaves.reset(); }
         // GPU-path tree parts and wood: before the device goes.
-        for (auto& g : gpu_trees_) {
-            for (auto& det : g.parts)
-                for (auto& p : det) { p.bark.reset(); p.leaves.reset(); }
-            for (auto& v : g.wood)
-                for (auto& w : v) w.reset();
-        }
+        tree_sets_.clear();   // every set's meshes: before the device goes
+        device_ = nullptr;
         gpu_buckets_.clear();
         gpu_part_buckets_.clear();
     }
@@ -468,6 +525,9 @@ public:
                 const std::vector<Part> parts = parts_of(l, prims, mats, device, mat_layout, mat_pool, textures);
                 // A grown tree's materials: leaves and bark in the layer's colours.
                 const int tree_kind = l.kind == FoliageKind::Conifer ? 0 : l.kind == FoliageKind::Broadleaf ? 1 : -1;
+                // Its crown's tree set (0.9.19): grown now if no layer used this shape yet.
+                const int tree_set = tree_kind >= 0
+                    ? tree_shape(tree_kind, TreeShape{l.branch_spread, l.branch_droop, l.crown_start}) : -1;
                 const bool rock = l.kind == FoliageKind::Rock, bush = l.kind == FoliageKind::Bush;
                 // The layer's own material for its surface, when it names one (0.9.4).
                 const gws::assets::MaterialDesc* surface =
@@ -543,7 +603,7 @@ public:
                     continue;
                 }
                 if (gpu_ && !model &&
-                    gpu_layer(l, sc[li], *fc, world, cam, frustum, tree_kind, rock, bush, parts, leaf_mat, bark_mat,
+                    gpu_layer(l, sc[li], *fc, world, cam, frustum, tree_kind, tree_set, rock, bush, parts, leaf_mat, bark_mat,
                               rock_mat, grass_mat, voxel_mat))
                     continue;
                 const float draw_distance = l.draw_distance * distance_scale;
@@ -623,7 +683,7 @@ public:
                         } else if (tree_kind >= 0 && f < kTreeMiddle && leaf_mat && bark_mat) {
                             // A grown tree near or at middle distance.
                             const int var = static_cast<int>(std::fmod(std::fabs(in.yaw) * 53.17f, 1.0f) * kTreeVariants) % kTreeVariants;
-                            const TreeMeshes& tm = trees_[tree_kind][var][f < kTreeNear ? 0 : 1];
+                            const TreeMeshes& tm = tree_sets_[tree_set]->classic[var][f < kTreeNear ? 0 : 1];
                             for (int pi = 0; pi < 2; ++pi) {
                                 gws::renderer::gpu::Mesh* mesh = pi == 0 ? tm.bark.get() : tm.leaves.get();
                                 if (!mesh) continue;
@@ -707,7 +767,7 @@ private:
     /// then draws it as draw items.
     bool gpu_layer(const schizo::scene::FoliageLayer& l, const schizo::scene::FoliageScatter& sc,
                    const schizo::scene::FoliageComponent& fc, const glm::mat4& world,
-                   const gws::renderer::gpu::CameraData& cam, const gws::renderer::gpu::Frustum& frustum, int tree_kind,
+                   const gws::renderer::gpu::CameraData& cam, const gws::renderer::gpu::Frustum& frustum, int tree_kind, int tree_set,
                    bool rock, bool bush, const std::vector<Part>& parts, Material* leaf_mat, Material* bark_mat,
                    Material* rock_mat, Material* const grass_mat[3], Material* voxel_mat = nullptr) {
         using namespace schizo::scene;
@@ -761,7 +821,7 @@ private:
             } else if (tree_kind >= 0) {
                 // Near and middle: the variant's wood, then every shared part,
                 // one draw each, repeated over the variant's placements.
-                const GpuTreeKind& g = gpu_trees_[tree_kind];
+                const GpuTreeKind& g = tree_sets_[tree_set]->gpu;
                 // Voxels from where a level-0 voxel is voxel_switch_px across, at
                 // 1080 lines over 45 degrees (the default camera). The cull compares
                 // distance / instance scale, and a tree is l.size world units tall at
@@ -856,6 +916,7 @@ private:
         const float far2 = draw_distance * draw_distance;
         const float margin = l.size * 2.0f + 20.0f;
         uint64_t version = fc.ScatterVersion() * 0x9E3779B97F4A7C15ull ^ (static_cast<uint64_t>(first_proto) << 32);
+        version ^= static_cast<uint64_t>(tree_set + 2) * 0xD6E8FEB86659FD93ull;   // its tree set's placements
         {
             const float* w = &world[0][0];
             for (int i = 0; i < 16; ++i) {
@@ -879,7 +940,7 @@ private:
                                              : static_cast<uint32_t>(static_cast<int>(std::fmod(ay * 53.17f, 1.0f) * variants) % variants);
                     upload_.push_back(gws::renderer::gpu::GpuInstance::make(world * in.local, first_proto + v,
                                                                       std::fmod(ay * 97.13f, 1.0f), in.scale,
-                                                                      tree_kind >= 0 ? gpu_trees_[tree_kind].first_placement[v] : 0u));
+                                                                      tree_kind >= 0 ? tree_sets_[tree_set]->gpu.first_placement[v] : 0u));
                 }
                 if (!gpu_->add(&cell, version, upload_.data(), static_cast<uint32_t>(upload_.size()))) continue;
             }
@@ -950,7 +1011,6 @@ private:
     // the voxels take over, at about 4x the bricks of the finest level.
     static constexpr uint32_t kVoxelRes = 64;
     struct TreeMeshes { std::unique_ptr<gws::renderer::gpu::Mesh> bark, leaves; };
-    TreeMeshes trees_[2][kTreeVariants][2];
     // Rocks and bushes (0.9.4): [variant][near, far]; a rock's body is in `bark`.
     static constexpr int kShapeVariants = 4;
     TreeMeshes rocks_[kShapeVariants][2], bushes_[kShapeVariants][2];
@@ -972,7 +1032,19 @@ private:
         uint32_t                 vox_count[kVoxelLevels] = {}, vox_offset[kVoxelLevels] = {};
         float                    vox_size[kVoxelLevels] = {};
     };
-    GpuTreeKind gpu_trees_[2];
+    // A kind grown in one shape (0.9.19): sets 0 and 1 are the conifer's and the
+    // broadleaf's own; layers with another crown get theirs when first drawn.
+    struct TreeSet {
+        int                        kind = 0;
+        schizo::scene::TreeShape   shape;
+        uint32_t                   key = 0;
+        TreeMeshes                 classic[kTreeVariants][2];   // [variant][near, middle]
+        GpuTreeKind                gpu;
+    };
+    static constexpr size_t kMaxTreeSets = 32;
+    std::vector<std::unique_ptr<TreeSet>> tree_sets_;
+    bool tree_set_cap_warned_ = false;
+    gws::renderer::gpu::VulkanDevice* device_ = nullptr;
     std::vector<glm::mat4> tree_placements_;
     std::vector<glm::vec4> tree_place_data_;   // per placement {bone (uint bits), has bone, -, -}
     std::vector<glm::vec4> tree_bones_;

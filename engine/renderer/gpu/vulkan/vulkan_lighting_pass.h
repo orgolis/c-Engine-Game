@@ -287,6 +287,8 @@ public:
     /// The sun's shadow map holds casters the TLAS lacks (GPU-instanced foliage):
     /// under RT, the sun shadow is then also tested against the map.
     void set_shadow_map_with_rt(bool on) { shadow_map_with_rt_ = on; }
+    /// Depth (far - near) of the sun's shadow box, for the next add_directional_light.
+    void set_sun_shadow_depth(float d) { sun_shadow_depth_ = d; }
     bool is_rt_ao_enabled() const { return rt_ao_enabled_; }
 
     /// Bind the scene TLAS at descriptor binding 13. Pass VK_NULL_HANDLE
@@ -451,6 +453,7 @@ private:
     bool                        rt_enabled_    = false;
     bool                        rt_ao_enabled_ = false;
     bool                        shadow_map_with_rt_ = false;
+    float                       sun_shadow_depth_ = 150.0f;
     VkAccelerationStructureKHR  tlas_          = VK_NULL_HANDLE;
     uint64_t tlas_gen_ = 0;   // the TLAS generation bound
     // 0.4 default: leaves room for direct lights to dominate well-lit

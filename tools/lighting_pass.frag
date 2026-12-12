@@ -434,7 +434,10 @@ float rasterSunShadow(vec3 worldPos, vec3 normal, Light L) {
     if (proj.z <= 1.0 && proj.z >= 0.0 &&
         proj.x >= 0.0 && proj.x <= 1.0 &&
         proj.y >= 0.0 && proj.y <= 1.0) {
-        float bias = max(0.05 * (1.0 - dot(normal, -L.direction.xyz)), 0.005);
+        // The bias is meant in metres for a 150 m deep box; attenuation.w carries the
+        // box's depth (0.9.19: wider under RT), so a deeper box keeps the same bias.
+        float bias = max(0.05 * (1.0 - dot(normal, -L.direction.xyz)), 0.005) *
+                     (150.0 / max(L.attenuation.w > 0.0 ? L.attenuation.w : 150.0, 1.0));
         sm = PCF(shadowMap, proj.xy, float(L.shadowMapIndex), proj.z, bias);
         // The map's own edge fades too, instead of a hard line where it ends.
         vec2 edge = abs(proj.xy * 2.0 - 1.0);

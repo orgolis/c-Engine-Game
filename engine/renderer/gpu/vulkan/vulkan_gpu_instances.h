@@ -151,6 +151,12 @@ public:
     /// record_cull when `version` differs from the last one given.
     /// Each placement is 4 vec4 in the shaders: the matrix's first three rows
     /// and `data` (zero when not given; foliage: {bone (uint bits), has bone}).
+    /// How far small things cast into the shadow list (0.9.19): an instance
+    /// whose bounding radius is r is put in the light view only within
+    /// max(floor, r * per_radius) of the camera -- a grass clump's shadow is
+    /// invisible long before a tree's. per_radius 0: no limit (the default).
+    void set_shadow_reach(float per_radius, float floor) { shadow_reach_ = glm::vec2(per_radius, floor); }
+
     void set_placements(const std::vector<glm::mat4>& placements, uint64_t version,
                         const std::vector<glm::vec4>* data = nullptr);
 
@@ -227,6 +233,7 @@ private:
 
     std::vector<Bucket>    buckets_;
     std::vector<Prototype> protos_;
+    glm::vec2 shadow_reach_{0.0f, 0.0f};
     std::vector<const Resident*> used_;
     struct Upload { uint32_t block; VkDeviceSize staging_offset; uint32_t count; };
     std::vector<Upload>    uploads_;

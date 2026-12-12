@@ -147,6 +147,7 @@ int main() {
             a.mask.assign(static_cast<size_t>(scene::kFoliageMaskRes) * scene::kFoliageMaskRes, 200);
             a.mask[1234] = 7;
             a.clump = 0.7f; a.clump_size = 55.0f; a.clump_seed = 9; a.clump_scale = 0.3f; a.lean = 12.0f; a.width = 1.3f; a.width_jitter = 0.25f;
+            a.branch_spread = 0.45f; a.branch_droop = 0.8f; a.crown_start = 1.6f;
             scene::FoliageLayer b;
             b.name = "Grass";
             b.kind = scene::FoliageKind::Grass;
@@ -287,6 +288,10 @@ int main() {
                           std::fabs(l.clump_scale - 0.3f) < 1e-4f && std::fabs(l.lean - 12.0f) < 1e-4f && std::fabs(l.width - 1.3f) < 1e-4f &&
                           std::fabs(l.width_jitter - 0.25f) < 1e-4f && fc->Layers()[1].clump == 0.0f && fc->Layers()[1].width == 1.0f,
                       "how a layer grows survives (0.9.18: groves, lean, width); a layer without keeps the defaults");
+                check(std::fabs(l.branch_spread - 0.45f) < 1e-4f && std::fabs(l.branch_droop - 0.8f) < 1e-4f &&
+                          std::fabs(l.crown_start - 1.6f) < 1e-4f && fc->Layers()[1].branch_spread == 1.0f &&
+                          fc->Layers()[1].branch_droop == 0.0f && fc->Layers()[1].crown_start == 1.0f,
+                      "a tree layer's crown survives (0.9.19: branch angle, droop, crown start); a layer without keeps the kind's own");
             }
         }
         {

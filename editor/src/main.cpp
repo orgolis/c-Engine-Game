@@ -5323,6 +5323,36 @@ void ShowInspector(EditorState& editor_state) {
                         changed |= ImGui::SliderFloat("Lean", &l.lean, 0.0f, 45.0f, "%.0f deg");
                         changed |= ImGui::SliderFloat("Width", &l.width, 0.3f, 2.5f, "%.2f");
                         changed |= ImGui::SliderFloat("Width varies", &l.width_jitter, 0.0f, 0.9f, "%.2f");
+                        if (l.kind == schizo::scene::FoliageKind::Conifer || l.kind == schizo::scene::FoliageKind::Broadleaf) {
+                            ImGui::SeparatorText("Crown");
+                            // Taken when the slider is let go: every crown is grown and
+                            // baked once, so dragging must not grow one per step.
+                            auto crown_slider = [&](const char* label, float& field, float lo, float hi) {
+                                static ImGuiID held = 0;
+                                static float held_v = 0.0f;
+                                const ImGuiID id = ImGui::GetID(label);
+                                float v = held == id ? held_v : field;
+                                if (ImGui::SliderFloat(label, &v, lo, hi, "%.2f")) { held = id; held_v = v; }
+                                if (held == id && ImGui::IsItemDeactivated()) {
+                                    if (field != held_v) { field = held_v; changed = true; }
+                                    held = 0;
+                                }
+                            };
+                            crown_slider("Branch angle", l.branch_spread, 0.2f, 2.0f);
+                            if (ImGui::IsItemHovered())
+                                ImGui::SetTooltip("Below 1: branches reach up, a narrow columnar crown.\n"
+                                                  "Above 1: they reach out, a wide spreading crown.");
+                            crown_slider("Droop", l.branch_droop, 0.0f, 1.0f);
+                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Branches bend down; at 1 the tree weeps.");
+                            crown_slider("Crown starts", l.crown_start, 0.3f, 2.5f);
+                            if (ImGui::IsItemHovered())
+                                ImGui::SetTooltip("How high the crown begins: above 1 a longer bare trunk.\n"
+                                                  "Each distinct crown is grown and baked once, when the slider\n"
+                                                  "is let go (at most 32 per session).");
+                            if (ImGui::SmallButton("Kind's own crown")) {
+                                l.branch_spread = 1.0f; l.branch_droop = 0.0f; l.crown_start = 1.0f; changed = true;
+                            }
+                        }
                         ImGui::TreePop();
                     }
                     if (ImGui::SmallButton("Remove layer")) remove = li;
@@ -9587,7 +9617,9 @@ int main(int argc, char** argv) {
         // 2048² is the sweet spot for a single cascade on a desktop GPU:
         // crisp without dominating frame time. Drop to 1024 on lower-end
         // hardware if needed.
-        s_cfg.width = s_cfg.height = 2048;
+        // 4096 on a ray-tracing GPU (0.9.19): there the map spans up to 320 m for
+        // foliage shadows (see the shadow box below) and 2048 got too coarse.
+        s_cfg.width = s_cfg.height = device.has_ray_tracing() ? 4096u : 2048u;
         s_cfg.cascade_count = 1;
         // Bind the material descriptor set in the shadow caster pipeline so
         // Cutout/Blend objects can do alpha-tested shadow casting (sampling
@@ -16826,10 +16858,28 @@ int main(int argc, char** argv) {
                 // looking, not just near the world origin. Anchor point
                 // is the camera position; eye is offset by -sun_dir
                 // along the depth axis.
-                constexpr float kShadowExtent = 30.0f;
+                //
+                // Under ray tracing the map only carries what the rays cannot see
+                // (GPU-instanced foliage, 0.9.18), so it covers far more ground
+                // (0.9.19): half of the shadow distance, up to 160 m, and centred
+                // ahead of the camera, where the view goes. Its texels are coarser,
+                // which suits trees; contact shadows keep the grass near the camera.
+                const bool  wide_map = lighting->is_rt_enabled() && gpu_instances != nullptr &&
+                                       render_settings.foliage_gpu;
+                const float kShadowExtent = wide_map
+                    ? std::clamp(render_settings.shadow_distance * 0.5f, 30.0f, 160.0f) : 30.0f;
                 constexpr float kShadowNear   = 0.1f;
-                constexpr float kShadowFar    = 150.0f;
-                const glm::vec3 anchor = cam.position;
+                const float kShadowFar    = std::max(150.0f, kShadowExtent * 3.0f);
+                lighting->set_sun_shadow_depth(kShadowFar - kShadowNear);
+                // Small plants cast only near the camera in the wide map: a clump of
+                // grass 40 m off throws a shadow too small to see (0.9.19).
+                if (gpu_instances) gpu_instances->set_shadow_reach(wide_map ? 25.0f : 0.0f, 30.0f);
+                glm::vec3 anchor = cam.position;
+                if (wide_map) {
+                    const glm::mat3 r(cam.view);
+                    glm::vec3 fwd(-r[0][2], 0.0f, -r[2][2]);   // the view direction, flat
+                    if (glm::dot(fwd, fwd) > 1e-6f) anchor += glm::normalize(fwd) * (kShadowExtent * 0.6f);
+                }
 
                 lighting->clear_lights();
                 bool has_directional = false;
@@ -16875,8 +16925,18 @@ int main(int argc, char** argv) {
                                     (std::abs(nd.y) > 0.99f)
                                         ? glm::vec3(0.0f, 0.0f, 1.0f)
                                         : glm::vec3(0.0f, 1.0f, 0.0f);
-                                const glm::mat4 light_view =
+                                glm::mat4 light_view =
                                     glm::lookAt(light_pos, anchor, up);
+                                // Whole texels in light space: a box that slides with the
+                                // camera by part-texels makes every shadow edge crawl.
+                                {
+                                    const float texel = 2.0f * kShadowExtent /
+                                        static_cast<float>(shadow_map ? shadow_map->get_width() : 2048u);
+                                    const glm::vec4 o = light_view * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+                                    const float sx = o.x - std::floor(o.x / texel) * texel;
+                                    const float sy = o.y - std::floor(o.y / texel) * texel;
+                                    light_view = glm::translate(glm::mat4(1.0f), glm::vec3(-sx, -sy, 0.0f)) * light_view;
+                                }
                                 const glm::mat4 light_proj =
                                     glm::orthoZO(-kShadowExtent, kShadowExtent,
                                                   -kShadowExtent, kShadowExtent,
@@ -17226,6 +17286,13 @@ int main(int argc, char** argv) {
                                         // (the foliage benchmark's sparse / normal / 5x runs).
                                         if (const char* fd = std::getenv("GWS_TEST_FOLIAGE_DENSITY"))
                                             for (auto& l : ls) l.density *= std::max(0.01f, static_cast<float>(std::atof(fd)));
+                                        // GWS_TEST_TREE_SHAPE=<angle>,<droop>,<crown start>: every tree
+                                        // layer's crown (0.9.19), for the crown shape views.
+                                        if (const char* ts = std::getenv("GWS_TEST_TREE_SHAPE")) {
+                                            float sp = 1.0f, dr = 0.0f, cs = 1.0f;
+                                            std::sscanf(ts, "%f,%f,%f", &sp, &dr, &cs);
+                                            for (auto& l : ls) { l.branch_spread = sp; l.branch_droop = dr; l.crown_start = cs; }
+                                        }
                                         // GWS_TEST_FOLIAGE=near: look from just above the ground.
                                         // GWS_TEST_FOLIAGE=overview: 20 m above the forest, looking down
                                         // across it; =eye: just over the canopy, a long level sightline -- the

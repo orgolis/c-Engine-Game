@@ -25,6 +25,7 @@
 //   t[13]     x buckets per view, y protos base, z lods base, w entries base
 //   t[14]     x blocks base, y bases base (each draw's start in the visible
 //             list, 4 to a vec4; the draws themselves keep firstInstance 0)
+//             z shadow reach per bounding radius, w its floor (0.9.19; z 0: none)
 //   proto     2 vec4: bounding sphere (local), {draw distance, thin_from, first lod, lod count}
 //   lod       {until fraction, until distance per scale, first entry, entry count}
 //   entry     {bucket, views (0 camera, 1 both, 2 shadow only), draws per instance (a bucket's repeat, at least 1), -}
@@ -106,7 +107,7 @@ void main() {
     const float s = sqrt(max(dot(m[0].xyz, m[0].xyz), max(dot(m[1].xyz, m[1].xyz), dot(m[2].xyz, m[2].xyz))));
     const float r = P0.w * s;
     const bool in_cam   = sphere_in(0u, c, r) && !occluded(m, P0.xyz, P2.xyz);
-    const bool in_light = t[12].w > 0.5 && sphere_in(6u, c, r);
+    const bool in_light = t[12].w > 0.5 && (t[14].z <= 0.0 || dist < max(t[14].w, r * t[14].z)) && sphere_in(6u, c, r);
     if (!in_cam && !in_light) return;
 
     const uint first_lod = floatBitsToUint(P1.z), lod_count = floatBitsToUint(P1.w);

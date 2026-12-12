@@ -405,9 +405,12 @@ void write_entity_block(std::ofstream& file,
                      << l.color_a.b << " " << l.color_b.r << " " << l.color_b.g << " " << l.color_b.b << " " << l.solid;
                 // 0.9.18: growth pattern and shape, only when one differs from the
                 // default (older engines stop reading after `solid`).
-                if (l.clump != 0.0f || l.lean != 0.0f || l.width != 1.0f || l.width_jitter != 0.0f)
+                const bool shaped = l.branch_spread != 1.0f || l.branch_droop != 0.0f || l.crown_start != 1.0f;
+                if (shaped || l.clump != 0.0f || l.lean != 0.0f || l.width != 1.0f || l.width_jitter != 0.0f)
                     file << " " << l.clump << " " << l.clump_size << " " << l.clump_seed << " " << l.clump_scale
                          << " " << l.lean << " " << l.width << " " << l.width_jitter;
+                if (shaped)   // 0.9.19: the crown's shape, after the growth numbers
+                    file << " " << l.branch_spread << " " << l.branch_droop << " " << l.crown_start;
                 file << "|" << l.name << "|"
                      << l.model_path << "|" << mask_file;
                 if (!l.material_path.empty()) file << "|" << l.material_path;   // 0.9.4: only when set
@@ -1099,6 +1102,12 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
                 l.lean = std::clamp(lean, 0.0f, 60.0f);
                 l.width = std::clamp(width, 0.2f, 5.0f);
                 l.width_jitter = std::clamp(width_jitter, 0.0f, 0.9f);
+                float spread = 1.0f, droop = 0.0f, crown = 1.0f;   // 0.9.19: the crown's shape
+                if (ns >> spread >> droop >> crown) {
+                    l.branch_spread = std::clamp(spread, 0.2f, 2.0f);
+                    l.branch_droop = std::clamp(droop, 0.0f, 1.0f);
+                    l.crown_start = std::clamp(crown, 0.3f, 2.5f);
+                }
             }
         }
         l.kind = static_cast<schizo::scene::FoliageKind>(std::clamp(kind, 0, schizo::scene::kFoliageKindCount - 1));

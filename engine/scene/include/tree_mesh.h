@@ -87,7 +87,10 @@ inline void tube(TreeMeshData& m, const std::vector<glm::vec3>& pts, float r0, f
     for (uint32_t i = 0; i + 1 < n; ++i)
         for (uint32_t s = 0; s < static_cast<uint32_t>(sides); ++s) {
             const uint32_t a = base + i * ring + s, b = a + 1, c = a + ring, d = c + 1;
-            m.bark_indices.insert(m.bark_indices.end(), {a, c, b, b, c, d});
+            // Counter-clockwise seen from outside (cross(b - a, c - a) along the
+            // normal): the bark is one-sided, and until 0.9.19 it was wound the
+            // other way -- every trunk and branch showed its inside, not its outside.
+            m.bark_indices.insert(m.bark_indices.end(), {a, b, c, b, d, c});
         }
     // The caps: the end ring again with normals bent outward, and a tip a
     // little beyond it. Wound like the sides (their front faces out).
@@ -100,8 +103,8 @@ inline void tube(TreeMeshData& m, const std::vector<glm::vec3>& pts, float r0, f
         const uint32_t tip = static_cast<uint32_t>(m.bark_vertices.size());
         m.bark_vertices.push_back({pts[i] + out * (r * 0.6f), out, glm::vec2(0.5f, at_end ? 4.0f : 0.0f)});
         for (uint32_t s = 0; s < static_cast<uint32_t>(sides); ++s) {
-            if (at_end) m.bark_indices.insert(m.bark_indices.end(), {c0 + s, tip, c0 + s + 1});
-            else        m.bark_indices.insert(m.bark_indices.end(), {c0 + s, c0 + s + 1, tip});
+            if (at_end) m.bark_indices.insert(m.bark_indices.end(), {c0 + s, c0 + s + 1, tip});
+            else        m.bark_indices.insert(m.bark_indices.end(), {c0 + s, tip, c0 + s + 1});
         }
     };
     if (cap_start) cap(0, r0, -glm::normalize(pts[1] - pts[0]), false);
@@ -170,7 +173,7 @@ inline glm::vec3 point_on(const std::vector<glm::vec3>& p, float t) {
 
 /// Bumped whenever a change to the growers changes what a seed grows: baked
 /// data kept per tree (foliage_voxels.h's cache) is keyed by it.
-inline constexpr uint32_t kTreeGrowerVersion = 1;
+inline constexpr uint32_t kTreeGrowerVersion = 2;   // 2 (0.9.19): bark wound outward
 
 struct TreeBone {
     int       parent = -1;
@@ -289,11 +292,35 @@ inline std::vector<TreeMeshData> broadleaf_parts(int detail) {
     return parts;
 }
 
+/// How a tree's crown is shaped (0.9.19), on top of what its kind grows. The
+/// defaults grow the trees exactly as before. Every tree of one kind and one
+/// shape places each part equally often (the GPU path relies on it); trees of
+/// different shapes are built and baked apart.
+struct TreeShape {
+    float spread = 1.0f;   // the angle of limbs and branches from the trunk, x: < 1 upright and narrow, > 1 wide
+    float droop  = 0.0f;   // 0..1: limbs and branches bend down (1: weeping)
+    float trunk  = 1.0f;   // how high the crown starts, x (bare trunk below it)
+    bool is_default() const { return spread == 1.0f && droop == 0.0f && trunk == 1.0f; }
+    /// The shape rounded the way it is built: two shapes with one key grow alike.
+    TreeShape quantized() const {
+        auto q = [](float v, float step) { return std::round(v / step) * step; };
+        return {std::clamp(q(spread, 0.05f), 0.2f, 2.0f), std::clamp(q(droop, 0.05f), 0.0f, 1.0f),
+                std::clamp(q(trunk, 0.05f), 0.3f, 2.5f)};
+    }
+    uint32_t key() const {   // 0 for the default shape
+        if (is_default()) return 0u;
+        const TreeShape r = quantized();
+        return 1u + static_cast<uint32_t>(std::lround(r.spread * 20.0f)) * 10000u +
+               static_cast<uint32_t>(std::lround(r.droop * 20.0f)) * 100u + static_cast<uint32_t>(std::lround(r.trunk * 20.0f));
+    }
+};
+
 /// A broadleaf tree's skeleton, wood and part placements: the trunk splits
 /// into 5 limbs, each with 4 branches; the wood is trunk and limbs, every
 /// branch is a placed part (its j-th branch on a limb is part j, in both
 /// details), scaled to the branch's length.
-inline TreeAssembly broadleaf_assembly(uint32_t seed) {
+inline TreeAssembly broadleaf_assembly(uint32_t seed, const TreeShape& shape = {}) {
+    const TreeShape sh = shape.is_default() ? shape : shape.quantized();
     using namespace tree_detail;
     TreeAssembly a;
     Grower g{a};
@@ -302,7 +329,7 @@ inline TreeAssembly broadleaf_assembly(uint32_t seed) {
     auto out_of_crown = [&](const glm::vec3& p) { return glm::normalize(p - crown_centre + glm::vec3(0, 0.15f, 0)); };
     // Trunk: up to where it splits, leaning a little.
     const glm::vec3 lean(rnd.range(-0.08f, 0.08f), 1.0f, rnd.range(-0.08f, 0.08f));
-    const float split = rnd.range(0.36f, 0.46f);
+    const float split = std::clamp(rnd.range(0.36f, 0.46f) * sh.trunk, 0.12f, 0.8f);
     const auto trunk = path(glm::vec3(0.0f), glm::normalize(lean), split, glm::vec3(0.0f), 5, rnd, 0.25f);
     const float r_trunk = 0.034f;
     const uint32_t tb = g.bone(-1, trunk, r_trunk, 0);
@@ -313,12 +340,13 @@ inline TreeAssembly broadleaf_assembly(uint32_t seed) {
 
     float az = rnd.range(0.0f, 6.28f);
     for (int i = 0; i < 5; ++i, az += kGolden) {
-        const glm::vec3 d = spread(glm::vec3(0, 1, 0), rnd.range(0.55f, 0.95f), az);
-        const float len = rnd.range(0.30f, 0.40f);
+        const glm::vec3 d = spread(glm::vec3(0, 1, 0), std::min(rnd.range(0.55f, 0.95f) * sh.spread, 1.75f), az);
+        // A weeping crown reaches further: its limbs hang back down.
+        const float len = rnd.range(0.30f, 0.40f) * (1.0f + 0.35f * sh.droop);
         // Each limb starts a little down inside the trunk (on its axis, and
         // narrower than it), so the fork is solid.
         const float lr0 = r_trunk * 0.62f, lr1 = r_trunk * 0.3f;
-        const auto limb = path(top - trunk_dir * lr0, d, len, glm::vec3(0, 0.9f, 0), 4, rnd, 0.5f);
+        const auto limb = path(top - trunk_dir * lr0, d, len, glm::vec3(0, 0.9f - 1.8f * sh.droop, 0), 4, rnd, 0.5f);
         const uint32_t lb = g.bone(static_cast<int>(tb), limb, lr0, 1);
         g.wood(0, lb, limb, lr0, lr1, 5);
         g.wood(1, lb, limb, lr0, lr1, 4);
@@ -327,9 +355,9 @@ inline TreeAssembly broadleaf_assembly(uint32_t seed) {
             const float t = rnd.range(0.35f, 0.95f);
             const glm::vec3 at = point_on(limb, t);
             const glm::vec3 pd = glm::normalize(limb.back() - limb.front());
-            const glm::vec3 bd = spread(pd, rnd.range(0.5f, 0.9f), az2);
+            const glm::vec3 bd = spread(pd, std::min(rnd.range(0.5f, 0.9f) * sh.spread, 1.6f), az2);
             const float blen = len * rnd.range(0.45f, 0.6f);
-            const auto br = path(at, bd, blen, glm::vec3(0, 0.6f, 0), 3, rnd, 0.6f);
+            const auto br = path(at, bd, blen, glm::vec3(0, 0.6f - 5.0f * sh.droop, 0), 3, rnd, 0.6f);
             const uint32_t bb = g.bone(static_cast<int>(lb), br, std::min(r_trunk * 0.3f, radius_at(lr0, lr1, t) * 0.85f), 2);
             // Leaning a little out of the crown, where its leaves face.
             const glm::vec3 y = glm::normalize(glm::normalize(br.back() - br.front()) * 2.0f + out_of_crown(br.back()));
@@ -417,7 +445,11 @@ inline std::vector<TreeMeshData> conifer_parts(int detail) {
 /// A conifer's skeleton, wood and placements: a straight, tapering trunk to
 /// the top, with 11 whorls of 7 drooping branches that shorten towards the
 /// top. The middle detail places 4 of each whorl's 7.
-inline TreeAssembly conifer_assembly(uint32_t seed) {
+inline TreeAssembly conifer_assembly(uint32_t seed, const TreeShape& shape = {}) {
+    const TreeShape sh = shape.is_default() ? shape : shape.quantized();
+    // Where the lowest whorl grows, and the pitch of every branch below level.
+    const float lowest = std::clamp(0.16f * sh.trunk, 0.05f, 0.6f);
+    const float pitch = 0.75f * sh.droop - 0.35f * std::max(0.0f, 1.0f - sh.spread);
     using namespace tree_detail;
     TreeAssembly a;
     Grower g{a};
@@ -428,9 +460,12 @@ inline TreeAssembly conifer_assembly(uint32_t seed) {
     g.wood(1, tb, trunk, 0.026f, 0.003f, 5);
     float az = rnd.range(0.0f, 6.28f);
     for (int w = 0; w < kConiferWhorls; ++w) {
-        const float h = conifer_height(static_cast<float>(w) + rnd.range(-0.2f, 0.2f));
+        const float wf = static_cast<float>(w) + rnd.range(-0.2f, 0.2f);
+        const float h = sh.trunk == 1.0f ? conifer_height(wf)
+                                         : lowest + (0.96f - lowest) * wf / static_cast<float>(kConiferWhorls);
         const int c = conifer_class(w);
-        const float s = std::clamp(conifer_reach(h) * rnd.range(0.85f, 1.1f) / conifer_reach(conifer_class_height(c)), 0.75f, 1.3f);
+        const float s = std::clamp(conifer_reach(h) * rnd.range(0.85f, 1.1f) / conifer_reach(conifer_class_height(c)), 0.75f, 1.3f) *
+                        std::min(sh.spread, 1.6f);
         const glm::vec3 at = point_on(trunk, h);
         for (int b = 0; b < kConiferPerWhorl; ++b, az += kGolden) {
             // The part grows along +Z: turn it to this branch's heading.
@@ -442,8 +477,15 @@ inline TreeAssembly conifer_assembly(uint32_t seed) {
             m[1] = glm::vec4(y * s, 0.0f);
             m[2] = glm::vec4(z * s, 0.0f);
             m[3] = glm::vec4(at, 1.0f);
+            // Pitched about the branch's own side: down when drooping, up when narrow.
+            if (pitch != 0.0f) {
+                const float cp = std::cos(pitch), sp = std::sin(pitch);
+                const glm::vec4 y1 = m[1] * cp + m[2] * sp, z1 = m[2] * cp - m[1] * sp;
+                m[1] = y1;
+                m[2] = z1;
+            }
             const glm::vec3 tip = glm::vec3(m * glm::vec4(0.0f, std::cos(kConiferElevation), std::sin(kConiferElevation), 0.0f)) *
-                                  conifer_reach(h) + at;
+                                  conifer_reach(h) * std::min(sh.spread, 1.6f) + at;
             const uint32_t bb = g.bone(static_cast<int>(tb), {at, tip}, 0.008f * (1.0f - h * 0.5f), 1);
             const uint32_t part = static_cast<uint32_t>(c * 2 + (b & 1));
             a.placements[0].push_back({part, bb, m});
@@ -480,15 +522,15 @@ inline TreeMeshData bake_tree(const TreeAssembly& a, const std::vector<TreeMeshD
 
 /// A broadleaf tree in one mesh: the trunk splits into limbs, then branches,
 /// then twigs with a cluster of leaves on each.
-inline TreeMeshData generate_broadleaf_tree(uint32_t seed, int detail) {
+inline TreeMeshData generate_broadleaf_tree(uint32_t seed, int detail, const TreeShape& shape = {}) {
     const int d = detail == 0 ? 0 : 1;
-    return bake_tree(broadleaf_assembly(seed), broadleaf_parts(d), d);
+    return bake_tree(broadleaf_assembly(seed, shape), broadleaf_parts(d), d);
 }
 
 /// A conifer in one mesh.
-inline TreeMeshData generate_conifer_tree(uint32_t seed, int detail) {
+inline TreeMeshData generate_conifer_tree(uint32_t seed, int detail, const TreeShape& shape = {}) {
     const int d = detail == 0 ? 0 : 1;
-    return bake_tree(conifer_assembly(seed), conifer_parts(d), d);
+    return bake_tree(conifer_assembly(seed, shape), conifer_parts(d), d);
 }
 
 // ============================================================================

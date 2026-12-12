@@ -481,7 +481,7 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
         t.push_back(v);
     }
     t[13] = glm::vec4(bits(nb), bits(protos_base), bits(lods_base), bits(entries_base));
-    t[14] = glm::vec4(bits(blocks_base), bits(bases_base), 0.0f, 0.0f);
+    t[14] = glm::vec4(bits(blocks_base), bits(bases_base), shadow_reach_.x, shadow_reach_.y);
     // Occlusion: t[15] {on, width, height, first depth row}, t[16..19] its view-projection.
     if (occlusion && occlusion->depth && occlusion->width && occlusion->height) {
         const uint32_t depth_base = static_cast<uint32_t>(t.size());
