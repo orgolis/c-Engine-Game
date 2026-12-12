@@ -54,6 +54,24 @@ take the new value when let go, not at every step. At most 32 crowns per session
 past that a layer draws with its kind's own (restart the editor to start over). The default values grow exactly the
 kind's own trees. In the scene file the crown is three numbers after the growth
 numbers, written only when not at their defaults.
+
+- **Leaves** (0.5..2, 0.9.20): how full the crown is. Above 1 every branch
+  carries more and slightly larger leaf clusters (a conifer: more needle sprays);
+  below 1 a sparse crown. It is part of the crown's key, so it is grown and baked
+  like the other three; in the scene file a fourth crown number, written only when
+  not 1.
+
+## Bark material (0.9.20)
+
+A conifer, broadleaf or bush layer can take a **Bark material** (a `.mat`, after
+**Material**), drawn on its trunk, limbs and branches with its albedo, normal and
+roughness/AO maps. Empty: the plain `color_b` bark, as before. The grower lays
+bark UVs by length (u around the wood, v along it, one repeat per circumference),
+so a texture keeps its proportions on a long trunk and a thin twig alike, and the
+tree's tangents follow those UVs so a normal map lights correctly. Use `UV_SCALE`
+in the `.mat` to make the pattern finer or coarser. Far voxel trees keep the
+plain bark colour. In the scene file it is the sixth `|` field, after the leaf
+material.
 
 ## Bark faces outward (0.9.19)
 

@@ -442,6 +442,7 @@ history rejection on them, as UE 5.7's TSR thin-geometry detection does.
 | 0.9.17 | 3b/4 | Switch distance uses the layer size (voxels took over 6x too near); 64-voxel bake, sqrt(2) steps, start 1.5x out, even coverage, stem stays a mesh |
 | 0.9.18 | -- | Ray-traced sun shadows of GPU foliage (shadow map tested alongside the ray); layer growth: groves, lean, width (see FOLIAGE.md) |
 | 0.9.19 | -- | Bark wound outward; per-layer crowns (branch angle, droop, crown start) as shared tree sets with their own voxel bakes; wider sun shadow map under RT |
+| 0.9.20 | -- | Bark materials (PBR, UVs by length, UV tangents); crown Leaves (fullness); sky ignores exposure (tone map) |
 
 Each release follows the usual recipe: version bump, docs (FOLIAGE.md,
 and RENDERING docs for the new passes), the checks, then TestGame content

@@ -49,6 +49,9 @@ struct FoliageLayer {
     /// A .mat for the layer's surface (0.9.4): a rock's stone, the leaves of a tree or
     /// a bush, grass blades. Empty: the layer's colours (a trunk always takes color_b).
     std::string material_path;
+    /// A .mat for a tree's or bush's wood (0.9.20): bark with its own textures.
+    /// Empty: the flat Bark colour (color_b).
+    std::string bark_material_path;
     glm::vec3   color_a = glm::vec3(0.18f, 0.38f, 0.16f);   // leaves / blades / stone
     glm::vec3   color_b = glm::vec3(0.35f, 0.24f, 0.14f);   // trunk
     float       density = 2.0f;                        // instances per 100 m^2 where everything allows it
@@ -83,6 +86,7 @@ struct FoliageLayer {
     float       branch_spread = 1.0f;
     float       branch_droop = 0.0f;
     float       crown_start = 1.0f;
+    float       leafiness = 1.0f;   // 0.9.20: leaves per twig and their size, x (0.5..2)
     std::vector<uint8_t> mask;                         // kFoliageMaskRes^2, 255 = full density; empty = all full
 
     float mask_at(float u, float v) const {            // u, v in 0..1 across the terrain

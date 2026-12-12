@@ -120,6 +120,18 @@ places -- as it did before 0.8.45 -- made every frame milky: blacks grey,
 colours washed out. Colours drawn over the game (UI documents, the HUD) are
 handed over the same way (`hud32`, `ui_output_srgb`).
 
+### Sky ignores exposure (0.9.20)
+
+The auto-exposure meters the scene, not the sky, so a dark scene (a forest
+floor, a night street) pushes the exposure up and the sky with it, until the
+tone map washes it out to white. A scene's **Sky ignores exposure** (Scene
+settings, under Sky Intensity; `SKY_FIXED_EXPOSURE=1` in the scene file) has
+the tone map expose the sky's pixels (depth at the far plane) at a fixed 1
+instead: the sky keeps its colour while the ground still adapts, and **Sky
+Intensity** becomes the sky's own brightness (about 0.5-1 for a daylight HDR).
+Code: `VulkanPostProcessing::set_sky_exposure(float)` (0: the sky follows the
+exposure, as before), the tone map's binding 3 (scene depth).
+
 ### 2. Bloom
 Creates a glow effect from bright areas of the image.
 

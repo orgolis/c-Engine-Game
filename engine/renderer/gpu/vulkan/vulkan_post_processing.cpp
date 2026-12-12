@@ -279,6 +279,7 @@ layout(location = 0) in vec2 inTexCoord;
 layout(location = 0) out vec4 outColor;
 layout(set = 0, binding = 0) uniform sampler2D inputTexture;
 layout(set = 0, binding = 1) uniform sampler2D bloomTexture;
+layout(set = 0, binding = 3) uniform sampler2D sceneDepth;
 layout(set = 0, binding = 2) readonly buffer ExposureBuffer {
     float exposure;
     float _pad0;
@@ -291,7 +292,7 @@ layout(push_constant) uniform TonemapConstants {
     float contrast;
     float saturation;
     float bloomIntensity;
-    float _pad0;
+    float skyExposure;   // > 0: the sky (depth at the far plane) takes this exposure, not the live one
     float _pad1;
     float _pad2;
 } pc;
@@ -309,6 +310,7 @@ void main() {
     color += bloom * pc.bloomIntensity;
     float live_exp = autoExposure.exposure;
     float exp_used = live_exp > 0.0 ? live_exp : pc.exposure;
+    if (pc.skyExposure > 0.0 && texture(sceneDepth, inTexCoord).r >= 1.0 - 1e-5) exp_used = pc.skyExposure;
     color *= exp_used;
     color = ACESFilm(color);
     color = mix(vec3(0.5), color, pc.contrast);
@@ -1268,7 +1270,11 @@ void VulkanPostProcessing::create_descriptor_sets() {
 
     // Bindings: 0 = HDR input sampler, 1 = bloom input sampler,
     //           2 = auto-exposure storage buffer (read by tonemap shader).
-    std::array<VkDescriptorSetLayoutBinding, 3> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, 4> bindings{};
+    bindings[3].binding         = 3;   // 3 = scene depth: sky pixels (0.9.20)
+    bindings[3].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[3].descriptorCount = 1;
+    bindings[3].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
     bindings[0].binding         = 0;
     bindings[0].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[0].descriptorCount = 1;
@@ -1293,7 +1299,7 @@ void VulkanPostProcessing::create_descriptor_sets() {
 
     std::array<VkDescriptorPoolSize, 2> pool_sizes{};
     pool_sizes[0].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    pool_sizes[0].descriptorCount = 2;
+    pool_sizes[0].descriptorCount = 3;
     pool_sizes[1].type            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     pool_sizes[1].descriptorCount = 1;
 
@@ -1447,10 +1453,16 @@ void VulkanPostProcessing::update_input_descriptor() {
                                  ? bloom_mip_views_[0]
                                  : input_view_;
 
-    std::array<VkDescriptorImageInfo, 2> image_infos{};
+    std::array<VkDescriptorImageInfo, 3> image_infos{};
     image_infos[0].sampler     = input_sampler_;
     image_infos[0].imageView   = input_view_;
     image_infos[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    // Binding 3: the scene depth, for the sky's own exposure (0.9.20); the
+    // HDR input stands in until a depth is given (the sky exposure is then off).
+    image_infos[2].sampler     = auto_exposure_sampler_ != VK_NULL_HANDLE ? auto_exposure_sampler_ : input_sampler_;
+    image_infos[2].imageView   = scene_depth_view_ != VK_NULL_HANDLE ? scene_depth_view_ : input_view_;
+    image_infos[2].imageLayout = scene_depth_view_ != VK_NULL_HANDLE ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                                     : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     image_infos[1].sampler     = input_sampler_;
     image_infos[1].imageView   = bloom_view;
     image_infos[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1459,28 +1471,31 @@ void VulkanPostProcessing::update_input_descriptor() {
     // lazy-created by apply_auto_exposure, skip the write — the static
     // exposure path in the shader (when auto-exposure is disabled) uses
     // the push-constant fallback so the shader still runs cleanly.
-    const uint32_t write_count = (auto_exposure_buffer_ != VK_NULL_HANDLE) ? 3u : 2u;
+    const bool     has_expo    = auto_exposure_buffer_ != VK_NULL_HANDLE;
     VkDescriptorBufferInfo expo_info{};
     expo_info.buffer = auto_exposure_buffer_;
     expo_info.offset = 0;
     expo_info.range  = VK_WHOLE_SIZE;
 
-    std::array<VkWriteDescriptorSet, 3> writes{};
-    for (uint32_t i = 0; i < 2; ++i) {
-        writes[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i].dstSet          = descriptor_sets_[0];
-        writes[i].dstBinding      = i;
-        writes[i].descriptorCount = 1;
-        writes[i].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[i].pImageInfo      = &image_infos[i];
+    std::array<VkWriteDescriptorSet, 4> writes{};
+    uint32_t write_count = 0;
+    for (uint32_t b : {0u, 1u, 3u}) {
+        VkWriteDescriptorSet& w = writes[write_count++];
+        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w.dstSet          = descriptor_sets_[0];
+        w.dstBinding      = b;
+        w.descriptorCount = 1;
+        w.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w.pImageInfo      = &image_infos[b == 3u ? 2u : b];
     }
-    if (write_count == 3) {
-        writes[2].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[2].dstSet          = descriptor_sets_[0];
-        writes[2].dstBinding      = 2;
-        writes[2].descriptorCount = 1;
-        writes[2].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        writes[2].pBufferInfo     = &expo_info;
+    if (has_expo) {
+        VkWriteDescriptorSet& w = writes[write_count++];
+        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w.dstSet          = descriptor_sets_[0];
+        w.dstBinding      = 2;
+        w.descriptorCount = 1;
+        w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        w.pBufferInfo     = &expo_info;
     }
 
     vkUpdateDescriptorSets(device_->get_device(),
@@ -1669,7 +1684,7 @@ void VulkanPostProcessing::apply_tone_mapping(VkCommandBuffer cmd) {
         (bloom_enabled_ && bloom_pipeline_ != VK_NULL_HANDLE)
             ? config_.bloom.intensity * (bloom_chain_ready_ ? 0.35f / static_cast<float>(bloom_mips_.size()) : 1.0f)
             : 0.0f,
-        {0.0f, 0.0f, 0.0f},
+        {scene_depth_view_ != VK_NULL_HANDLE ? sky_exposure_ : 0.0f, 0.0f, 0.0f},
     };
     vkCmdPushConstants(cmd, pipeline_layouts_[0], VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof(pc), &pc);

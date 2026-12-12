@@ -148,6 +148,7 @@ int main() {
             a.mask[1234] = 7;
             a.clump = 0.7f; a.clump_size = 55.0f; a.clump_seed = 9; a.clump_scale = 0.3f; a.lean = 12.0f; a.width = 1.3f; a.width_jitter = 0.25f;
             a.branch_spread = 0.45f; a.branch_droop = 0.8f; a.crown_start = 1.6f;
+            a.leafiness = 1.5f; a.bark_material_path = "materials/bark_test.mat";   // 0.9.20
             scene::FoliageLayer b;
             b.name = "Grass";
             b.kind = scene::FoliageKind::Grass;
@@ -292,6 +293,9 @@ int main() {
                           std::fabs(l.crown_start - 1.6f) < 1e-4f && fc->Layers()[1].branch_spread == 1.0f &&
                           fc->Layers()[1].branch_droop == 0.0f && fc->Layers()[1].crown_start == 1.0f,
                       "a tree layer's crown survives (0.9.19: branch angle, droop, crown start); a layer without keeps the kind's own");
+                check(std::fabs(l.leafiness - 1.5f) < 1e-4f && l.bark_material_path == "materials/bark_test.mat" &&
+                          fc->Layers()[1].leafiness == 1.0f && fc->Layers()[1].bark_material_path.empty(),
+                      "a tree layer's leafiness and bark material survive (0.9.20); a layer without keeps none");
             }
         }
         {

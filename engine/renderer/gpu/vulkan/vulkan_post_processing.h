@@ -143,7 +143,15 @@ public:
      *        lazily inits auto-exposure). A sampleable depth view (the same
      *        one the lighting pass uses) is expected.
      */
-    void set_scene_depth(VkImageView depth_view) { scene_depth_view_ = depth_view; }
+    void set_scene_depth(VkImageView depth_view) {
+        if (scene_depth_view_ == depth_view) return;
+        scene_depth_view_ = depth_view;
+        update_input_descriptor();   // the tonemap reads it for the sky (0.9.20)
+    }
+    /// The sky's own exposure (0.9.20): > 0, pixels at the far plane are tone
+    /// mapped at this exposure instead of the live auto exposure, so a dark
+    /// scene does not wash the sky out; 0, the sky follows the exposure.
+    void set_sky_exposure(float v) { sky_exposure_ = v; }
     
     /**
      * @brief Get output image view (after post-processing) — for sampling.
@@ -408,6 +416,7 @@ private:
     VkPipeline            auto_exposure_pipeline_ = VK_NULL_HANDLE;
     VkSampler             auto_exposure_sampler_ = VK_NULL_HANDLE;
     VkImageView           scene_depth_view_      = VK_NULL_HANDLE; // for sky exclusion
+    float                 sky_exposure_          = 0.0f;
     bool                  auto_exposure_initialized_ = false;
     bool                  auto_exposure_needs_seed_  = true;
     float                 delta_time_ = 1.0f / 60.0f; // sensible default before first set

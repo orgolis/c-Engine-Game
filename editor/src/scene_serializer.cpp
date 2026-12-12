@@ -405,15 +405,19 @@ void write_entity_block(std::ofstream& file,
                      << l.color_a.b << " " << l.color_b.r << " " << l.color_b.g << " " << l.color_b.b << " " << l.solid;
                 // 0.9.18: growth pattern and shape, only when one differs from the
                 // default (older engines stop reading after `solid`).
-                const bool shaped = l.branch_spread != 1.0f || l.branch_droop != 0.0f || l.crown_start != 1.0f;
+                const bool leafy = l.leafiness != 1.0f;   // 0.9.20, after the crown
+                const bool shaped = leafy || l.branch_spread != 1.0f || l.branch_droop != 0.0f || l.crown_start != 1.0f;
                 if (shaped || l.clump != 0.0f || l.lean != 0.0f || l.width != 1.0f || l.width_jitter != 0.0f)
                     file << " " << l.clump << " " << l.clump_size << " " << l.clump_seed << " " << l.clump_scale
                          << " " << l.lean << " " << l.width << " " << l.width_jitter;
                 if (shaped)   // 0.9.19: the crown's shape, after the growth numbers
                     file << " " << l.branch_spread << " " << l.branch_droop << " " << l.crown_start;
+                if (leafy) file << " " << l.leafiness;
                 file << "|" << l.name << "|"
                      << l.model_path << "|" << mask_file;
-                if (!l.material_path.empty()) file << "|" << l.material_path;   // 0.9.4: only when set
+                if (!l.material_path.empty() || !l.bark_material_path.empty())
+                    file << "|" << l.material_path;   // 0.9.4: only when set
+                if (!l.bark_material_path.empty()) file << "|" << l.bark_material_path;   // 0.9.20
                 file << "\n";
             }
         }
@@ -525,6 +529,7 @@ bool SceneSerializer::SaveScene(const std::string& filepath,
         // Scene-bound environment (sky). Empty SKY_HDR = procedural sky.
         file << "SKY_HDR=" << scene->GetSkyHdr() << "\n";
         file << "SKY_INTENSITY=" << scene->GetSkyIntensity() << "\n";
+        if (scene->GetSkyFixedExposure()) file << "SKY_FIXED_EXPOSURE=1\n";   // 0.9.20: only when on
         // The scene's air (0.9.4). Written only when it has fog or is not the default,
         // so a scene without one reads as before.
         {
@@ -1107,6 +1112,8 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
                     l.branch_spread = std::clamp(spread, 0.2f, 2.0f);
                     l.branch_droop = std::clamp(droop, 0.0f, 1.0f);
                     l.crown_start = std::clamp(crown, 0.3f, 2.5f);
+                    float leafiness = 1.0f;
+                    if (ns >> leafiness) l.leafiness = std::clamp(leafiness, 0.5f, 2.0f);
                 }
             }
         }
@@ -1123,6 +1130,7 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         if (str.size() > 0) l.name = str[0];
         if (str.size() > 1) l.model_path = str[1];
         if (str.size() > 3) l.material_path = str[3];
+        if (str.size() > 4) l.bark_material_path = str[4];   // 0.9.20
         p.foliage.push_back(std::move(l));
         p.foliage_masks.push_back(str.size() > 2 ? str[2] : std::string());
         return;
@@ -1503,6 +1511,7 @@ std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::stri
         std::string scene_name = "Loaded_Scene";
         std::string sky_hdr;
         float sky_intensity = 1.0f;
+        bool  sky_fixed_exposure = false;
         schizo::scene::SceneAtmosphere atmosphere;
         std::string line;
 
@@ -1513,6 +1522,7 @@ std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::stri
             if (starts_with(line, "SCENE_NAME", v))    { scene_name = v; continue; }
             if (starts_with(line, "SKY_HDR", v))        { sky_hdr = v; continue; }
             if (starts_with(line, "SKY_INTENSITY", v))  { sky_intensity = std::stof(v); continue; }
+            if (starts_with(line, "SKY_FIXED_EXPOSURE", v)) { sky_fixed_exposure = std::atoi(v.c_str()) != 0; continue; }
             // The scene's air (0.9.4).
             if (starts_with(line, "FOG", v)) {
                 int on = 0;
@@ -1549,6 +1559,7 @@ std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::stri
         auto scene = std::make_shared<schizo::scene::Scene>(scene_name);
         scene->SetSkyHdr(sky_hdr);
         scene->SetSkyIntensity(sky_intensity);
+        scene->SetSkyFixedExposure(sky_fixed_exposure);
         scene->SetAtmosphere(atmosphere);
 
         // Pass 1: parse every entity block into a ParsedEntity. We can't wire

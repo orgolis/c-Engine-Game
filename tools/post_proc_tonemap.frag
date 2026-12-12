@@ -9,6 +9,7 @@ layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 0) uniform sampler2D inputTexture;
 layout(set = 0, binding = 1) uniform sampler2D bloomTexture;
+layout(set = 0, binding = 3) uniform sampler2D sceneDepth;   // 0.9.20: the sky's pixels
 layout(set = 0, binding = 2) readonly buffer ExposureBuffer {
     float exposure;
     float _pad0;
@@ -22,7 +23,7 @@ layout(push_constant) uniform TonemapConstants {
     float contrast;
     float saturation;
     float bloomIntensity;
-    float _pad0;
+    float skyExposure;       // > 0: the sky (depth at the far plane) takes this exposure (0.9.20)
     float _pad1;
     float _pad2;
 } pc;
@@ -43,6 +44,7 @@ void main() {
 
     float live_exp = autoExposure.exposure;
     float exp_used = live_exp > 0.0 ? live_exp : pc.exposure;
+    if (pc.skyExposure > 0.0 && texture(sceneDepth, inTexCoord).r >= 1.0 - 1e-5) exp_used = pc.skyExposure;
     color *= exp_used;
 
     color = ACESFilm(color);

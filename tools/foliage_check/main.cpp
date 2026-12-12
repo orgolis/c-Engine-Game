@@ -208,6 +208,24 @@ int main() {
         check(bushes, "the wood of every bush faces outward");
         check(rocks, "every rock faces outward");
     }
+    {   // Leaves (0.9.20): a leafier crown carries more leaves; the default grows as before.
+        TreeShape lush;
+        lush.leaves = 1.6f;
+        bool more = true, same = true;
+        for (int det = 0; det < 2; ++det) {
+            more &= generate_broadleaf_tree(7u, det, lush).leaf_vertices.size() > generate_broadleaf_tree(7u, det).leaf_vertices.size();
+            more &= generate_conifer_tree(7u, det, lush).leaf_vertices.size() > generate_conifer_tree(7u, det).leaf_vertices.size();
+            same &= generate_broadleaf_tree(7u, det, TreeShape{}).leaf_vertices.size() == generate_broadleaf_tree(7u, det).leaf_vertices.size();
+        }
+        check(more, "a leafier crown (leaves 1.6) carries more leaves, near and middle, both kinds");
+        check(same && !lush.is_default() && lush.key() != 0u, "the default leaves grow as before; a leafy shape has its own key");
+        // Bark UVs run along the wood by its length (0.9.20), so a bark texture is
+        // not stretched along a long trunk: v grows along the tube.
+        const TreeMeshData t = generate_broadleaf_tree(7u, 0);
+        float vmax = 0.0f;
+        for (const auto& v : t.bark_vertices) vmax = std::max(vmax, v.uv.y);
+        check(vmax > 4.0f, "bark texture repeats along a tree's length (v > 4 somewhere on the trunk)");
+    }
 
     // Crown shapes (0.9.19): within one shape every variant places each part as
     // often and in the same order (the GPU path draws them that way); a shape

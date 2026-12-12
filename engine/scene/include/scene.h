@@ -40,6 +40,9 @@ struct SceneConfig {
     // scales the environment/IBL contribution.
     std::string sky_hdr;
     float       sky_intensity = 1.0f;
+    /// The sky is exposed at a fixed 1 instead of following the auto exposure
+    /// (0.9.20): a dark forest no longer washes the sky out to white.
+    bool        sky_fixed_exposure = false;
 };
 
 /// The scene's air (0.9.4): its fog, rendered by the volumetric fog where the player's
@@ -117,6 +120,8 @@ public:
     const std::string& GetSkyHdr() const { return config_.sky_hdr; }
     void  SetSkyHdr(const std::string& path) { config_.sky_hdr = path; }
     float GetSkyIntensity() const { return config_.sky_intensity; }
+    bool  GetSkyFixedExposure() const { return config_.sky_fixed_exposure; }
+    void  SetSkyFixedExposure(bool v) { config_.sky_fixed_exposure = v; }
     void  SetSkyIntensity(float v) { config_.sky_intensity = v; }
     /// The scene's air: its fog (0.9.4).
     const SceneAtmosphere& GetAtmosphere() const { return atmosphere_; }

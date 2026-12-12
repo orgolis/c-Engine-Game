@@ -221,13 +221,30 @@ public:
                                                                       const std::vector<uint32_t>& ti, float wind = 1.0f,
                                                                       const std::vector<float>* codes = nullptr) {
         using namespace gws::renderer::gpu;
+            // Tangents along the texture's u (0.9.20), so a bark normal map lights
+            // the right way: summed per triangle from its positions and UVs.
+            std::vector<glm::vec3> tan(tv.size(), glm::vec3(0.0f));
+            for (size_t t = 0; t + 2 < ti.size(); t += 3) {
+                const uint32_t i0 = ti[t], i1 = ti[t + 1], i2 = ti[t + 2];
+                if (i0 >= tv.size() || i1 >= tv.size() || i2 >= tv.size()) continue;
+                const glm::vec3 e1 = tv[i1].position - tv[i0].position, e2 = tv[i2].position - tv[i0].position;
+                const glm::vec2 d1 = tv[i1].uv - tv[i0].uv, d2 = tv[i2].uv - tv[i0].uv;
+                const float det = d1.x * d2.y - d2.x * d1.y;
+                if (std::fabs(det) < 1e-12f) continue;
+                const glm::vec3 tu = (e1 * d2.y - e2 * d1.y) / det;
+                tan[i0] += tu; tan[i1] += tu; tan[i2] += tu;
+            }
             std::vector<SceneVertex> v;
             v.reserve(tv.size());
             for (size_t k = 0; k < tv.size(); ++k) {
                 const auto& x = tv[k];
-                const glm::vec3 a = std::fabs(x.normal.y) < 0.9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0);
+                glm::vec3 tg = tan[k] - x.normal * glm::dot(tan[k], x.normal);
+                if (glm::dot(tg, tg) < 1e-12f) {
+                    const glm::vec3 a = std::fabs(x.normal.y) < 0.9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0);
+                    tg = glm::cross(a, x.normal);
+                }
                 const float w = codes && k < codes->size() ? (*codes)[k] : wind;
-                v.push_back({x.position, x.normal, x.uv, glm::vec4(glm::normalize(glm::cross(a, x.normal)), w)});
+                v.push_back({x.position, x.normal, x.uv, glm::vec4(glm::normalize(tg), w)});
             }
             std::vector<uint32_t> i = ti;
             Submesh sm;
@@ -278,7 +295,7 @@ public:
             // change is half as large a jump. Step s is bake s & 1, level s >> 1.
             std::vector<schizo::scene::FoliageVoxelTree> vox(kGpuTreeVariants * 2);
             {
-                const auto parts0 = kind == 0 ? schizo::scene::conifer_parts(0) : schizo::scene::broadleaf_parts(0);
+                const auto parts0 = kind == 0 ? schizo::scene::conifer_parts(0, shape.leaves) : schizo::scene::broadleaf_parts(0, shape.leaves);
                 std::vector<std::thread> bakers;
                 for (int job = 0; job < kGpuTreeVariants * 2; ++job)
                     bakers.emplace_back([&vox, &parts0, kind, job, shape] {
@@ -308,7 +325,7 @@ public:
                 if (!g.vox_count[L] || (L > 0 && g.vox_size[L] <= g.vox_size[L - 1])) { g.vox_levels = L; break; }
             }
             for (int det = 0; det < 2; ++det) {
-                const auto parts = kind == 0 ? schizo::scene::conifer_parts(det) : schizo::scene::broadleaf_parts(det);
+                const auto parts = kind == 0 ? schizo::scene::conifer_parts(det, shape.leaves) : schizo::scene::broadleaf_parts(det, shape.leaves);
                 g.parts[det].clear();
                 g.part_lo[det].clear();
                 g.part_hi[det].clear();
@@ -438,8 +455,8 @@ public:
         build_tree_set(*ts);
         tree_sets_.push_back(std::move(ts));
         ++tree_placements_version_;
-        spdlog::info("[foliage] grew tree shape {} ({} spread {:.2f} droop {:.2f} crown {:.2f}) in {:.0f} ms",
-                     tree_sets_.size() - 1, kind == 0 ? "conifer" : "broadleaf", shape.spread, shape.droop, shape.trunk,
+        spdlog::info("[foliage] grew tree shape {} ({} spread {:.2f} droop {:.2f} crown {:.2f} leaves {:.2f}) in {:.0f} ms",
+                     tree_sets_.size() - 1, kind == 0 ? "conifer" : "broadleaf", shape.spread, shape.droop, shape.trunk, shape.leaves,
                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         return static_cast<int>(tree_sets_.size() - 1);
     }
@@ -527,7 +544,7 @@ public:
                 const int tree_kind = l.kind == FoliageKind::Conifer ? 0 : l.kind == FoliageKind::Broadleaf ? 1 : -1;
                 // Its crown's tree set (0.9.19): grown now if no layer used this shape yet.
                 const int tree_set = tree_kind >= 0
-                    ? tree_shape(tree_kind, TreeShape{l.branch_spread, l.branch_droop, l.crown_start}) : -1;
+                    ? tree_shape(tree_kind, TreeShape{l.branch_spread, l.branch_droop, l.crown_start, l.leafiness}) : -1;
                 const bool rock = l.kind == FoliageKind::Rock, bush = l.kind == FoliageKind::Bush;
                 // The layer's own material for its surface, when it names one (0.9.4).
                 const gws::assets::MaterialDesc* surface =
@@ -567,6 +584,12 @@ public:
                     bd.base_color = glm::vec4(l.color_b, 1.0f);
                     bd.roughness = 0.92f;
                     bd.reflectance = 0.3f;
+                    // The layer's bark material (0.9.20): textured, PBR wood.
+                    if (const gws::assets::MaterialDesc* bark_surface =
+                            mat_assets && !l.bark_material_path.empty() ? mat_assets->get(l.bark_material_path) : nullptr) {
+                        bd = *bark_surface;
+                        bd.near_fade = 0.0f;
+                    }
                     // Bark stays: a trunk is solid, the camera never gets inside it.
                     bark_mat = mats.get_or_create(bd, device, mat_layout, mat_pool, textures);
                     // Far trees as voxels (0.9.15): the leaf material, carrying the

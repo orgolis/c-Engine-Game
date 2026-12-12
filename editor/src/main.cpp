@@ -4323,6 +4323,14 @@ void ShowInspector(EditorState& editor_state) {
                 if (ImGui::DragFloat("Sky Intensity", &intensity, 0.02f, 0.0f, 10.0f)) {
                     scene->SetSkyIntensity(intensity); editor_state.editor_scene->MarkModified();
                 }
+                bool sky_fixed = scene->GetSkyFixedExposure();
+                if (ImGui::Checkbox("Sky ignores exposure", &sky_fixed)) {
+                    scene->SetSkyFixedExposure(sky_fixed); editor_state.editor_scene->MarkModified();
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Off: the sky brightens and darkens with the eye's adaptation, so under\n"
+                                      "dark trees it can wash out to white. On: the sky keeps one exposure\n"
+                                      "(set its brightness with Sky Intensity, about 1).");
                 ImGui::Dummy(ImVec2(0, 4));
                 ImGui::TextWrapped("The sky updates live as you change this. Save the scene to keep it.");
 
@@ -5266,6 +5274,22 @@ void ShowInspector(EditorState& editor_state) {
                             }
                             ImGui::EndDragDropTarget();
                         }
+                        if (l.kind == sc::FoliageKind::Conifer || l.kind == sc::FoliageKind::Broadleaf ||
+                            l.kind == sc::FoliageKind::Bush) {
+                            // 0.9.20: the wood's own material, textured bark.
+                            char fb[260];
+                            std::snprintf(fb, sizeof fb, "%s", l.bark_material_path.c_str());
+                            if (ImGui::InputTextWithHint("Bark material##foliage", "optional .mat: trunk and branches", fb, sizeof fb))
+                                l.bark_material_path = fb;
+                            if (ImGui::IsItemDeactivatedAfterEdit()) committed = true;
+                            if (ImGui::BeginDragDropTarget()) {
+                                if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(schizo::editor::AssetBrowserPanel::kPayloadMaterial)) {
+                                    l.bark_material_path = static_cast<const char*>(pl->Data);
+                                    committed = true;
+                                }
+                                ImGui::EndDragDropTarget();
+                            }
+                        }
                         changed |= ImGui::ColorEdit3(l.kind == sc::FoliageKind::Grass ? "Blades" : l.kind == sc::FoliageKind::Rock ? "Stone" : "Leaves",
                                                      &l.color_a.x, ImGuiColorEditFlags_NoInputs);
                         if (l.kind == sc::FoliageKind::Conifer || l.kind == sc::FoliageKind::Broadleaf) {
@@ -5349,8 +5373,13 @@ void ShowInspector(EditorState& editor_state) {
                                 ImGui::SetTooltip("How high the crown begins: above 1 a longer bare trunk.\n"
                                                   "Each distinct crown is grown and baked once, when the slider\n"
                                                   "is let go (at most 32 per session).");
+                            crown_slider("Leaves", l.leafiness, 0.5f, 2.0f);
+                            if (ImGui::IsItemHovered())
+                                ImGui::SetTooltip("Leaves per twig (and a little their size): below 1 sparse,\n"
+                                                  "above 1 a lush, full crown. More leaves cost drawing time.");
                             if (ImGui::SmallButton("Kind's own crown")) {
-                                l.branch_spread = 1.0f; l.branch_droop = 0.0f; l.crown_start = 1.0f; changed = true;
+                                l.branch_spread = 1.0f; l.branch_droop = 0.0f; l.crown_start = 1.0f; l.leafiness = 1.0f;
+                                changed = true;
                             }
                         }
                         ImGui::TreePop();
@@ -17289,9 +17318,9 @@ int main(int argc, char** argv) {
                                         // GWS_TEST_TREE_SHAPE=<angle>,<droop>,<crown start>: every tree
                                         // layer's crown (0.9.19), for the crown shape views.
                                         if (const char* ts = std::getenv("GWS_TEST_TREE_SHAPE")) {
-                                            float sp = 1.0f, dr = 0.0f, cs = 1.0f;
-                                            std::sscanf(ts, "%f,%f,%f", &sp, &dr, &cs);
-                                            for (auto& l : ls) { l.branch_spread = sp; l.branch_droop = dr; l.crown_start = cs; }
+                                            float sp = 1.0f, dr = 0.0f, cs = 1.0f, lf = 1.0f;
+                                            std::sscanf(ts, "%f,%f,%f,%f", &sp, &dr, &cs, &lf);
+                                            for (auto& l : ls) { l.branch_spread = sp; l.branch_droop = dr; l.crown_start = cs; l.leafiness = lf; }
                                         }
                                         // GWS_TEST_FOLIAGE=near: look from just above the ground.
                                         // GWS_TEST_FOLIAGE=overview: 20 m above the forest, looking down
@@ -18405,6 +18434,7 @@ int main(int argc, char** argv) {
                     auto scene = editor_state.editor_scene->GetScene();
                     const float sky = scene ? scene->GetSkyIntensity() : 1.0f;
                     lighting->set_sky_intensity(sky * (1.0f - 0.92f * editor_state.script_ctx.environment_darkness));
+                    if (post_processing) post_processing->set_sky_exposure(scene && scene->GetSkyFixedExposure() ? 1.0f : 0.0f);
                     if (static const bool log_env = std::getenv("GWS_TEST_LOG_ENVIRONMENT") != nullptr; log_env && frame_count % 120 == 0)
                         spdlog::info("[encounter] darkness {:.3f}, sky intensity {:.4f}", editor_state.script_ctx.environment_darkness, sky * (1.0f - 0.92f * editor_state.script_ctx.environment_darkness));
                 }

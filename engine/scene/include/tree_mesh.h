@@ -70,7 +70,12 @@ inline void tube(TreeMeshData& m, const std::vector<glm::vec3>& pts, float r0, f
     const uint32_t base = static_cast<uint32_t>(m.bark_vertices.size());
     const size_t n = pts.size();
     glm::vec3 side = any_perpendicular(glm::normalize(pts[1] - pts[0]));
+    // Bark texture (0.9.20): once round the tube, and along it by length over
+    // circumference, so its texels stay square on a trunk and on a twig.
+    const float around = 2.0f * pi * std::max(0.5f * (r0 + r1), 1e-4f);
+    float along_v = 0.0f;
     for (size_t i = 0; i < n; ++i) {
+        if (i > 0) along_v += glm::length(pts[i] - pts[i - 1]) / around;
         const glm::vec3 dir = glm::normalize(i + 1 < n ? pts[i + 1] - pts[i] : pts[i] - pts[i - 1]);
         // Carry the frame along the path so the tube does not twist.
         side = glm::normalize(side - dir * glm::dot(side, dir));
@@ -80,7 +85,7 @@ inline void tube(TreeMeshData& m, const std::vector<glm::vec3>& pts, float r0, f
         for (int s = 0; s <= sides; ++s) {
             const float a = 2.0f * pi * static_cast<float>(s) / static_cast<float>(sides);
             const glm::vec3 nrm = side * std::cos(a) + up * std::sin(a);
-            m.bark_vertices.push_back({pts[i] + nrm * r, nrm, glm::vec2(static_cast<float>(s) / sides, t * 4.0f)});
+            m.bark_vertices.push_back({pts[i] + nrm * r, nrm, glm::vec2(static_cast<float>(s) / sides, along_v)});
         }
     }
     const uint32_t ring = static_cast<uint32_t>(sides + 1);
@@ -101,7 +106,7 @@ inline void tube(TreeMeshData& m, const std::vector<glm::vec3>& pts, float r0, f
             m.bark_vertices.push_back({v.position, glm::normalize(v.normal + out), v.uv});
         }
         const uint32_t tip = static_cast<uint32_t>(m.bark_vertices.size());
-        m.bark_vertices.push_back({pts[i] + out * (r * 0.6f), out, glm::vec2(0.5f, at_end ? 4.0f : 0.0f)});
+        m.bark_vertices.push_back({pts[i] + out * (r * 0.6f), out, glm::vec2(0.5f, at_end ? along_v : 0.0f)});
         for (uint32_t s = 0; s < static_cast<uint32_t>(sides); ++s) {
             if (at_end) m.bark_indices.insert(m.bark_indices.end(), {c0 + s, c0 + s + 1, tip});
             else        m.bark_indices.insert(m.bark_indices.end(), {c0 + s, tip, c0 + s + 1});
@@ -253,10 +258,15 @@ constexpr float kBranchLength = 0.18f;
 /// A part grows along +Y from its origin (kBranchLength long); its leaves are
 /// lit as if +Y were out of the crown (placements point it about that way).
 /// Whole branches, not single twigs: a quarter of the instances to draw.
-inline std::vector<TreeMeshData> broadleaf_parts(int detail) {
+inline std::vector<TreeMeshData> broadleaf_parts(int detail, float leaves = 1.0f) {
     using namespace tree_detail;
     std::vector<TreeMeshData> parts;
-    auto cluster = [](TreeMeshData& m, Rand& rnd, const glm::vec3& at, float radius, int count, float size) {
+    // `leaves` (0.9.20): x leaves per cluster, a little larger too; 1 grows as before.
+    const float grow = 0.8f + 0.2f * leaves;
+    auto cluster = [leaves, grow](TreeMeshData& m, Rand& rnd, const glm::vec3& at, float radius, int count, float size) {
+        count = std::max(1, static_cast<int>(std::lround(static_cast<float>(count) * leaves)));
+        size *= grow;
+        radius *= 0.9f + 0.1f * leaves;
         for (int k = 0; k < count; ++k) {
             const glm::vec3 off = glm::vec3(rnd.range(-1, 1), rnd.range(-0.7f, 1), rnd.range(-1, 1)) * radius;
             const glm::vec3 p = at + off;
@@ -300,18 +310,20 @@ struct TreeShape {
     float spread = 1.0f;   // the angle of limbs and branches from the trunk, x: < 1 upright and narrow, > 1 wide
     float droop  = 0.0f;   // 0..1: limbs and branches bend down (1: weeping)
     float trunk  = 1.0f;   // how high the crown starts, x (bare trunk below it)
-    bool is_default() const { return spread == 1.0f && droop == 0.0f && trunk == 1.0f; }
+    float leaves = 1.0f;   // 0.9.20: leaves per twig (and a little their size), x: 0.5 sparse .. 2 lush
+    bool is_default() const { return spread == 1.0f && droop == 0.0f && trunk == 1.0f && leaves == 1.0f; }
     /// The shape rounded the way it is built: two shapes with one key grow alike.
     TreeShape quantized() const {
         auto q = [](float v, float step) { return std::round(v / step) * step; };
         return {std::clamp(q(spread, 0.05f), 0.2f, 2.0f), std::clamp(q(droop, 0.05f), 0.0f, 1.0f),
-                std::clamp(q(trunk, 0.05f), 0.3f, 2.5f)};
+                std::clamp(q(trunk, 0.05f), 0.3f, 2.5f), std::clamp(q(leaves, 0.05f), 0.5f, 2.0f)};
     }
     uint32_t key() const {   // 0 for the default shape
         if (is_default()) return 0u;
         const TreeShape r = quantized();
         return 1u + static_cast<uint32_t>(std::lround(r.spread * 20.0f)) * 10000u +
-               static_cast<uint32_t>(std::lround(r.droop * 20.0f)) * 100u + static_cast<uint32_t>(std::lround(r.trunk * 20.0f));
+               static_cast<uint32_t>(std::lround(r.droop * 20.0f)) * 100u + static_cast<uint32_t>(std::lround(r.trunk * 20.0f)) +
+               static_cast<uint32_t>(std::lround(r.leaves * 20.0f)) * 1000000u;
     }
 };
 
@@ -396,9 +408,10 @@ inline float conifer_class_height(int c) {
 /// reach classes, 2 shapes each) growing along +Z from the trunk's axis, and
 /// the leader's sprays. Near: many fine sprays; middle: fewer, wider ones,
 /// so the crown still reads as full.
-inline std::vector<TreeMeshData> conifer_parts(int detail) {
+inline std::vector<TreeMeshData> conifer_parts(int detail, float leaves = 1.0f) {
     using namespace tree_detail;
     const bool full = detail == 0;
+    const float grow = 0.8f + 0.2f * leaves;   // 0.9.20: lusher sprays
     std::vector<TreeMeshData> parts;
     const glm::vec3 d0(0.0f, std::cos(kConiferElevation), std::sin(kConiferElevation));
     for (int c = 0; c < kConiferClasses; ++c)
@@ -411,15 +424,15 @@ inline std::vector<TreeMeshData> conifer_parts(int detail) {
             tube(m, br, br0, std::min(0.002f, br0 * 0.6f), full ? 4 : 3);
             // Needle sprays along it: narrow strips fanned out on both sides
             // and a little up, like a fir's flat sprays.
-            const int tufts = full ? 7 : 4;
-            const int per_side = full ? 3 : 1;
+            const int tufts = std::max(2, static_cast<int>(std::lround((full ? 7.0f : 4.0f) * leaves)));
+            const int per_side = std::max(1, static_cast<int>(std::lround((full ? 3.0f : 1.0f) * std::sqrt(leaves))));
             const glm::vec3 bd = glm::normalize(br.back() - br.front());
             const glm::vec3 across = glm::normalize(glm::cross(bd, glm::vec3(0, 1, 0)));
             for (int k = 0; k < tufts; ++k) {
                 const float t = (static_cast<float>(k) + 0.5f) / static_cast<float>(tufts);
                 const glm::vec3 p = point_on(br, t);
                 const glm::vec3 out = glm::normalize(glm::vec3(p.x, 0.35f, p.z) + glm::vec3(0, 0.2f, 0));
-                const float sz = (full ? 0.04f : 0.075f) * (1.2f - h * 0.6f) * (1.1f - 0.4f * t);
+                const float sz = (full ? 0.04f : 0.075f) * (1.2f - h * 0.6f) * (1.1f - 0.4f * t) * grow;
                 for (int side = -1; side <= 1; side += 2)
                     for (int q = 0; q < per_side; ++q) {
                         const float fan = 0.25f + 0.3f * static_cast<float>(q) + rnd.range(-0.1f, 0.1f);
@@ -524,13 +537,13 @@ inline TreeMeshData bake_tree(const TreeAssembly& a, const std::vector<TreeMeshD
 /// then twigs with a cluster of leaves on each.
 inline TreeMeshData generate_broadleaf_tree(uint32_t seed, int detail, const TreeShape& shape = {}) {
     const int d = detail == 0 ? 0 : 1;
-    return bake_tree(broadleaf_assembly(seed, shape), broadleaf_parts(d), d);
+    return bake_tree(broadleaf_assembly(seed, shape), broadleaf_parts(d, shape.leaves), d);
 }
 
 /// A conifer in one mesh.
 inline TreeMeshData generate_conifer_tree(uint32_t seed, int detail, const TreeShape& shape = {}) {
     const int d = detail == 0 ? 0 : 1;
-    return bake_tree(conifer_assembly(seed, shape), conifer_parts(d), d);
+    return bake_tree(conifer_assembly(seed, shape), conifer_parts(d, shape.leaves), d);
 }
 
 // ============================================================================
