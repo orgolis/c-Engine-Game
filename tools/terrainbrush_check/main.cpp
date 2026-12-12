@@ -457,6 +457,34 @@ int main() {
             for (const FoliageInstance& in : c.items) near = near && std::sqrt(in.pos.x * in.pos.x + in.pos.z * in.pos.z) < 31.0f;
         check(near, "grass told to grow on a texture layer grows only where that layer is painted");
 
+        {   // 0.9.18: groves. About as many trees, gathered, with open ground between.
+            FoliageLayer g = trees; g.clump = 1.0f; g.clump_size = 30.0f;
+            const FoliageScatter sg = scatter_foliage(t, g);
+            const FoliageScatter s0 = scatter_foliage(t, trees);
+            check(sg.count > s0.count * 0.75 && sg.count < s0.count * 1.25, "a layer in groves keeps about its density over the whole ground");
+            int in_grove = 0, all = 0;
+            for (const FoliageCell& c : sg.cells)
+                for (const FoliageInstance& in : c.items) { ++all; in_grove += foliage_grove_at(g, in.pos.x, in.pos.z) > 0.5f; }
+            check(all > 0 && in_grove > all * 0.8, "trees in groves stand in the groves");
+            FoliageLayer m = g; m.clump = -1.0f; m.seed = trees.seed + 1; m.clump_seed = g.seed;
+            g.clump_seed = g.seed;
+            int in_gap = 0, mall = 0;
+            const FoliageScatter sm = scatter_foliage(t, m);
+            for (const FoliageCell& c : sm.cells)
+                for (const FoliageInstance& in : c.items) { ++mall; in_gap += foliage_grove_at(g, in.pos.x, in.pos.z) < 0.5f; }
+            check(mall > 0 && in_gap > mall * 0.8, "a layer with negative groves and the same grove seed grows in the other's gaps");
+            FoliageLayer w = trees; w.lean = 20.0f; w.width = 1.5f; w.width_jitter = 0.3f;
+            const FoliageScatter sw = scatter_foliage(t, w);
+            bool leans = false, wide = true, bounded = true;
+            for (const FoliageCell& c : sw.cells)
+                for (const FoliageInstance& in : c.items) {
+                    leans = leans || in.up.y < 0.99f;
+                    bounded = bounded && in.up.y > std::cos(glm::radians(20.5f));
+                    wide = wide && in.width > 1.5f * 0.69f && in.width < 1.5f * 1.31f;
+                }
+            check(leans && bounded && wide, "lean tilts trees up to its angle and no further; width varies around its value");
+        }
+
         FoliageLayer cleared = trees;
         for (int i = 0; i < 10; ++i) paint_foliage_mask(t, cleared, 0.0f, 0.0f, 40.0f, -1.0f, 0.0f);   // the brush held a moment
         const FoliageScatter sc = scatter_foliage(t, cleared);

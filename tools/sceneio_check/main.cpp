@@ -146,6 +146,7 @@ int main() {
             a.on_texture_layer = 2; a.min_texture_weight = 0.7f; a.draw_distance = 420.0f; a.seed = 77; a.casts_shadow = false;
             a.mask.assign(static_cast<size_t>(scene::kFoliageMaskRes) * scene::kFoliageMaskRes, 200);
             a.mask[1234] = 7;
+            a.clump = 0.7f; a.clump_size = 55.0f; a.clump_seed = 9; a.clump_scale = 0.3f; a.lean = 12.0f; a.width = 1.3f; a.width_jitter = 0.25f;
             scene::FoliageLayer b;
             b.name = "Grass";
             b.kind = scene::FoliageKind::Grass;
@@ -282,6 +283,10 @@ int main() {
                       "a layer that was never painted stays without a mask");
                 check(fc->Layers()[1].material_path == "materials/moss stone.mat" && l.material_path.empty(),
                       "a layer's material survives (0.9.4); one without stays without");
+                check(std::fabs(l.clump - 0.7f) < 1e-4f && std::fabs(l.clump_size - 55.0f) < 1e-3f && l.clump_seed == 9 &&
+                          std::fabs(l.clump_scale - 0.3f) < 1e-4f && std::fabs(l.lean - 12.0f) < 1e-4f && std::fabs(l.width - 1.3f) < 1e-4f &&
+                          std::fabs(l.width_jitter - 0.25f) < 1e-4f && fc->Layers()[1].clump == 0.0f && fc->Layers()[1].width == 1.0f,
+                      "how a layer grows survives (0.9.18: groves, lean, width); a layer without keeps the defaults");
             }
         }
         {

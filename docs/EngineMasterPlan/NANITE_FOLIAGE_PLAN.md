@@ -440,6 +440,7 @@ history rejection on them, as UE 5.7's TSR thin-geometry detection does.
 | 0.9.15 | 3b | Voxel forests to the horizon; dissolving LOD switches |
 | 0.9.16 | 4 | Checked: no TAA to smear; voxel noise moved from the screen onto the trees |
 | 0.9.17 | 3b/4 | Switch distance uses the layer size (voxels took over 6x too near); 64-voxel bake, sqrt(2) steps, start 1.5x out, even coverage, stem stays a mesh |
+| 0.9.18 | -- | Ray-traced sun shadows of GPU foliage (shadow map tested alongside the ray); layer growth: groves, lean, width (see FOLIAGE.md) |
 
 Each release follows the usual recipe: version bump, docs (FOLIAGE.md,
 and RENDERING docs for the new passes), the checks, then TestGame content

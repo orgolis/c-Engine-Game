@@ -8,6 +8,40 @@ where: a placement rule (height, slope, noise), a painted texture layer, and a
 density mask painted with the brush. The same settings on the same ground
 always grow the same forest.
 
+## How a layer grows (0.9.18)
+
+Under **How it grows** on a layer:
+
+- **Groves** (-1..1). Above 0 the layer gathers into groves with open ground
+  between them; at 1 nearly all of it stands in groves. The layer keeps about its
+  density over the whole ground, so the groves themselves are denser. Below 0 it
+  grows in the gaps instead. Layers with the same **grove seed** share one pattern:
+  ferns and mushrooms under the conifers (positive), a meadow of flowers in their
+  clearings (negative). Seed 0 is the layer's own seed.
+- **Grove size**: about how wide a grove is, in world units.
+- **Old in the middle** (0..1): instances deep in a grove are larger, those at its
+  edge smaller, as a stand of trees grows outward.
+- **Lean** (degrees): a random tilt from straight up, at most this much; most
+  instances lean far less.
+- **Width** and **Width varies**: how wide an instance is against its height, and
+  how much that differs between instances. With one tree kind this gives narrow
+  poplars and wide oaks from the same broadleaf grower. Keep width between about
+  0.5 and 1.7: lighting and wind treat the shape as evenly scaled.
+
+All of these go through the instance's matrix, so the classic, GPU and voxel paths
+all see them. A tree's solid trunk grows with its width. In the scene file they
+are seven numbers after `solid`, written only when not at their defaults, so older
+scenes load unchanged.
+
+## Shadows of GPU foliage under ray tracing (0.9.18)
+
+GPU-instanced foliage is not in the ray-tracing acceleration structure. Since 0.9.14,
+with ray tracing on and `FOLIAGE_PATH=gpu`, trees and grass therefore cast no
+shadow. The foliage is still drawn into the sun's shadow map, so when a frame has
+GPU foliage the lighting pass now tests the sun against both the traced ray and the
+shadow map (with contact shadows), and takes the darker. Point and spot lights
+still do not see GPU foliage under ray tracing.
+
 ## Solid in Play
 
 Each layer has **Solid**: in Play, solid foliage stops the player, rounds,

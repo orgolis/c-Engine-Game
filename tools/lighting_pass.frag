@@ -123,6 +123,9 @@ int shadowRayCount() {
 #define RT_SHADOWS_ON  flagSet(0)
 #define RT_AO_ON       flagSet(1)
 #define CLOUD_SHADOW_ON flagSet(2)
+// The shadow map holds casters the TLAS does not (GPU-instanced foliage, 0.9.18):
+// under RT the sun shadow is then the darker of the ray and the map.
+#define MAP_WITH_RT    flagSet(3)
 
 // How much sun reaches `worldPos` through the clouds overhead (1 = clear).
 float cloudShadowFactor(vec3 worldPos) {
@@ -421,16 +424,9 @@ float shadowFadeOut(vec3 worldPos, float reach) {
 // and the depth buffer's own error there read as false shadow on distant slopes.
 const float kContactReach = 40.0;
 
-float directionalShadow(vec3 worldPos, vec3 normal, Light L) {
-    if (L.castsShadow == 0u) return 1.0;
-    float fade = shadowFadeOut(worldPos, L.colorRadius.w);
-    if (fade >= 1.0) return 1.0;
-    if (RT_SHADOWS_ON) {
-        // Sun direction is -L.direction (light direction is "from" the
-        // sun toward the surface; the ray to the sun goes the other way).
-        // 1000 is well past any plausible scene extent.
-        return mix(rayQueryShadow(worldPos, normal, normalize(-L.direction.xyz), 1000.0), 1.0, fade);
-    }
+// The sun's raster shadow: its map (PCF, the map's edge faded out) refined by
+// contact shadows near the camera. 1 outside the map.
+float rasterSunShadow(vec3 worldPos, vec3 normal, Light L) {
     vec4 fragPosLS = L.shadowMatrix * vec4(worldPos, 1.0);
     vec3 proj = fragPosLS.xyz / max(fragPosLS.w, 1e-4);
     proj.xy = proj.xy * 0.5 + 0.5;
@@ -444,12 +440,29 @@ float directionalShadow(vec3 worldPos, vec3 normal, Light L) {
         vec2 edge = abs(proj.xy * 2.0 - 1.0);
         sm = mix(sm, 1.0, smoothstep(0.85, 1.0, max(edge.x, edge.y)));
     }
-    // Contact shadows refine the mapped result near occluders (non-RT only).
+    // Contact shadows refine the mapped result near occluders.
     float cam_d = length(worldPos - pc.cameraPos);
     if (sm > 0.0 && cam_d < kContactReach)
         sm *= mix(contactShadow(worldPos, normal, normalize(-L.direction.xyz)), 1.0,
                   smoothstep(kContactReach * 0.75, kContactReach, cam_d));
-    return mix(sm, 1.0, fade);
+    return sm;
+}
+
+float directionalShadow(vec3 worldPos, vec3 normal, Light L) {
+    if (L.castsShadow == 0u) return 1.0;
+    float fade = shadowFadeOut(worldPos, L.colorRadius.w);
+    if (fade >= 1.0) return 1.0;
+    if (RT_SHADOWS_ON) {
+        // Sun direction is -L.direction (light direction is "from" the
+        // sun toward the surface; the ray to the sun goes the other way).
+        // 1000 is well past any plausible scene extent.
+        float rt = rayQueryShadow(worldPos, normal, normalize(-L.direction.xyz), 1000.0);
+        // Casters missing from the TLAS (GPU-instanced foliage) are in the map
+        // and the depth buffer: the darker of the ray and the raster result.
+        if (MAP_WITH_RT && rt > 0.0) rt = min(rt, rasterSunShadow(worldPos, normal, L));
+        return mix(rt, 1.0, fade);
+    }
+    return mix(rasterSunShadow(worldPos, normal, L), 1.0, fade);
 }
 
 float pointShadow(vec3 worldPos, vec3 normal, Light L) {

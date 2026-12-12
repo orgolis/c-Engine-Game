@@ -5308,6 +5308,23 @@ void ShowInspector(EditorState& editor_state) {
                         if (!l.mask.empty() && ImGui::SmallButton("Forget painted density")) { l.mask.clear(); committed = true; }
                         ImGui::TreePop();
                     }
+                    if (ImGui::TreeNode("How it grows")) {
+                        changed |= ImGui::SliderFloat("Groves", &l.clump, -1.0f, 1.0f, "%.2f");
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("Above 0: gathers into groves with open ground between them.\n"
+                                              "Below 0: grows in those gaps instead. Layers with the same\n"
+                                              "grove seed share one pattern (a meadow in a forest's clearings).");
+                        ImGui::BeginDisabled(l.clump == 0.0f);
+                        changed |= ImGui::SliderFloat("Grove size", &l.clump_size, 4.0f, 300.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+                        int gseed = static_cast<int>(l.clump_seed);
+                        if (ImGui::InputInt("Grove seed", &gseed)) { l.clump_seed = static_cast<uint32_t>(std::max(0, gseed)); changed = true; }
+                        changed |= ImGui::SliderFloat("Old in the middle", &l.clump_scale, 0.0f, 1.0f);
+                        ImGui::EndDisabled();
+                        changed |= ImGui::SliderFloat("Lean", &l.lean, 0.0f, 45.0f, "%.0f deg");
+                        changed |= ImGui::SliderFloat("Width", &l.width, 0.3f, 2.5f, "%.2f");
+                        changed |= ImGui::SliderFloat("Width varies", &l.width_jitter, 0.0f, 0.9f, "%.2f");
+                        ImGui::TreePop();
+                    }
                     if (ImGui::SmallButton("Remove layer")) remove = li;
                     ImGui::TreePop();
                 }
@@ -18246,6 +18263,9 @@ int main(int argc, char** argv) {
                           g_buffer->draw_gpu_instances(c, *gpu_instances, graph->get_camera().proj * graph->get_camera().view);
                       })
                     : gws::renderer::gpu::VulkanRenderGraph::StageRecorder());
+                // GPU-instanced foliage is not in the TLAS; its shadow is in the map.
+                if (lighting) lighting->set_shadow_map_with_rt(gpu_foliage_frame && shadow_active &&
+                                                               gpu_instances->has_draws());
                 g_cp.mark("pre_stages");
                 { GWS_PROFILE_ZONE("stage_shadow");
                 graph->execute_stage(cmd, RenderGraphStage::Shadow,

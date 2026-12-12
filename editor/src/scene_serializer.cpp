@@ -402,8 +402,13 @@ void write_entity_block(std::ofstream& file,
                      << r.min_slope << " " << r.max_slope << " " << r.slope_blend << " " << r.noise << " " << r.noise_scale
                      << " " << r.weight << " " << l.on_texture_layer << " " << l.min_texture_weight << " " << l.draw_distance
                      << " " << l.seed << " " << (l.casts_shadow ? 1 : 0) << " " << l.color_a.r << " " << l.color_a.g << " "
-                     << l.color_a.b << " " << l.color_b.r << " " << l.color_b.g << " " << l.color_b.b << " " << l.solid
-                     << "|" << l.name << "|"
+                     << l.color_a.b << " " << l.color_b.r << " " << l.color_b.g << " " << l.color_b.b << " " << l.solid;
+                // 0.9.18: growth pattern and shape, only when one differs from the
+                // default (older engines stop reading after `solid`).
+                if (l.clump != 0.0f || l.lean != 0.0f || l.width != 1.0f || l.width_jitter != 0.0f)
+                    file << " " << l.clump << " " << l.clump_size << " " << l.clump_seed << " " << l.clump_scale
+                         << " " << l.lean << " " << l.width << " " << l.width_jitter;
+                file << "|" << l.name << "|"
                      << l.model_path << "|" << mask_file;
                 if (!l.material_path.empty()) file << "|" << l.material_path;   // 0.9.4: only when set
                 file << "\n";
@@ -1083,6 +1088,19 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         if (!ns) return;   // a line this version cannot read: skip it rather than grow a wrong forest
         int solid = -1;
         if (ns >> solid) l.solid = std::clamp(solid, -1, 1);   // written since 0.8.44; before: by kind
+        {   // 0.9.18: growth pattern and shape (absent: the even, upright spread)
+            float clump = 0.0f, clump_size = 40.0f, clump_scale = 0.5f, lean = 0.0f, width = 1.0f, width_jitter = 0.0f;
+            uint32_t clump_seed = 0;
+            if (ns >> clump >> clump_size >> clump_seed >> clump_scale >> lean >> width >> width_jitter) {
+                l.clump = std::clamp(clump, -1.0f, 1.0f);
+                l.clump_size = std::max(1.0f, clump_size);
+                l.clump_seed = clump_seed;
+                l.clump_scale = std::clamp(clump_scale, 0.0f, 1.0f);
+                l.lean = std::clamp(lean, 0.0f, 60.0f);
+                l.width = std::clamp(width, 0.2f, 5.0f);
+                l.width_jitter = std::clamp(width_jitter, 0.0f, 0.9f);
+            }
+        }
         l.kind = static_cast<schizo::scene::FoliageKind>(std::clamp(kind, 0, schizo::scene::kFoliageKindCount - 1));
         l.align_to_slope = align != 0;
         r.enabled = en != 0;

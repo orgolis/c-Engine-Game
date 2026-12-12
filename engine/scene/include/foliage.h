@@ -63,6 +63,20 @@ struct FoliageLayer {
     uint32_t    seed = 1;
     bool        casts_shadow = true;
     int         solid = -1;                            // in Play: -1 by kind (trees, rocks, models), 0 no, 1 yes
+    // Growth pattern and shape (0.9.18). All default to the even, upright spread before them.
+    /// -1..1. Above 0 the layer gathers into groves with open ground between them
+    /// (1: none grows in the gaps, the groves twice as thick); below 0 it grows in
+    /// those gaps instead. Layers with the same clump_seed share one pattern, so a
+    /// meadow layer at -0.8 fills the clearings of a forest layer at 0.8.
+    float       clump = 0.0f;
+    float       clump_size = 40.0f;                    // world units across a grove
+    uint32_t    clump_seed = 0;                        // 0: the layer's own seed
+    /// How the groves grow: the deeper inside one, the larger (and the smaller at
+    /// its edge) -- 0 leaves size to chance alone, 1 sets it all by the place.
+    float       clump_scale = 0.5f;
+    float       lean = 0.0f;                           // degrees: the most an instance tilts from its up
+    float       width = 1.0f;                          // breadth against height (1: as the shape was made)
+    float       width_jitter = 0.0f;                   // 0..1: each instance's breadth varies this much either way
     std::vector<uint8_t> mask;                         // kFoliageMaskRes^2, 255 = full density; empty = all full
 
     float mask_at(float u, float v) const {            // u, v in 0..1 across the terrain
@@ -78,6 +92,7 @@ struct FoliageInstance {
     glm::vec3 up;       // the direction it grows (world up, or the ground normal)
     float     yaw = 0.0f;
     float     scale = 1.0f;
+    float     width = 1.0f;      // breadth against height (0.9.18)
     glm::mat4 local{1.0f};   // foliage_matrix(), worked out once when it is placed
 };
 
@@ -119,11 +134,11 @@ inline glm::mat4 foliage_matrix(const FoliageInstance& in, float size) {
     glm::vec3 fwd = glm::normalize(glm::cross(side, up));
     const float c = std::cos(in.yaw), s = std::sin(in.yaw);
     const glm::vec3 x = side * c + fwd * s, z = glm::cross(x, up);
-    const float k = size * in.scale;
+    const float k = size * in.scale, kw = k * in.width;
     glm::mat4 m(1.0f);
-    m[0] = glm::vec4(x * k, 0.0f);
+    m[0] = glm::vec4(x * kw, 0.0f);
     m[1] = glm::vec4(up * k, 0.0f);
-    m[2] = glm::vec4(z * k, 0.0f);
+    m[2] = glm::vec4(z * kw, 0.0f);
     m[3] = glm::vec4(in.pos, 1.0f);
     return m;
 }
@@ -163,11 +178,24 @@ inline float foliage_density_at(const TerrainComponent& tc, const FoliageLayer& 
     return d;
 }
 
+/// The grove pattern of a layer at a local position: 0 deep in a gap, 1 deep in a
+/// grove (layers with one clump_seed share it). Only meaningful when clump != 0.
+inline float foliage_grove_at(const FoliageLayer& l, float lx, float lz) {
+    const float    sc = std::max(1.0f, l.clump_size);
+    const uint32_t seed = (l.clump_seed ? l.clump_seed : l.seed) * 2654435761u + 0x51EDu;
+    // Two octaves of distortion keep the groves from lining up with the noise lattice.
+    const float wx = lx / sc + 0.6f * terrain_detail::fbm(lz / sc * 0.7f, lx / sc * 0.7f, seed + 7u);
+    const float wz = lz / sc + 0.6f * terrain_detail::fbm(lx / sc * 0.7f + 3.1f, lz / sc * 0.7f, seed + 11u);
+    const float n = terrain_detail::fbm(wx, wz, seed) * 0.5f + 0.5f;   // about 0.5 +- 0.25
+    const float t = std::clamp((n - 0.40f) / 0.20f, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
 inline FoliageCollider foliage_collider(const FoliageLayer& l, const FoliageInstance& in) {
     const float h = l.size * in.scale;   // the instance's height
     FoliageCollider c;
     auto trunk = [&](float radius_share, float min_radius, float straight_share) {
-        c.radius = std::max(min_radius, radius_share * h);
+        c.radius = std::max(min_radius, radius_share * h * in.width);
         c.height = straight_share * h;
         c.center = in.pos + in.up * (c.radius + 0.5f * c.height);
     };
@@ -196,8 +224,11 @@ inline FoliageScatter scatter_foliage(const TerrainComponent& tc, const FoliageL
     FoliageScatter out;
     const float size = tc.GetSize(), half = size * 0.5f;
     if (l.density <= 0.0f || size <= 0.0f) return out;
-    // One candidate per grid square of this area holds the asked density.
-    const float spacing = std::sqrt(100.0f / l.density);
+    // One candidate per grid square of this area holds the asked density. Clumping
+    // moves growth from the gaps into the groves, which then hold up to 1 + |clump|
+    // times the density: the candidates are that much denser, each kept less often.
+    const float clump = std::clamp(l.clump, -1.0f, 1.0f), ca = std::fabs(clump);
+    const float spacing = std::sqrt(100.0f / (l.density * (1.0f + ca)));
     const int   steps = std::max(1, static_cast<int>(std::ceil(size / spacing)));
     const int   cells_per_side = std::max(1, static_cast<int>(std::ceil(size / kFoliageCell)));
     out.cells.resize(static_cast<size_t>(cells_per_side) * cells_per_side);
@@ -212,17 +243,37 @@ inline FoliageScatter scatter_foliage(const TerrainComponent& tc, const FoliageL
             const float    lx = -half + (gx + rnd(ux, uz, l.seed, 1)) * spacing;
             const float    lz = -half + (gz + rnd(ux, uz, l.seed, 2)) * spacing;
             if (lx > half || lz > half) continue;
-            const float keep = foliage_density_at(tc, l, lx, lz);
+            float keep = foliage_density_at(tc, l, lx, lz);
+            float grove = 0.5f;
+            if (ca > 0.0f && keep > 0.0f) {
+                grove = foliage_grove_at(l, lx, lz);
+                if (clump < 0.0f) grove = 1.0f - grove;
+                // Averages 1 over the ground (the grove pattern covers about half of it).
+                keep *= (1.0f - ca + 2.0f * ca * grove) / (1.0f + ca);
+            }
             if (keep <= 0.0f || rnd(ux, uz, l.seed, 3) >= keep) continue;
             FoliageInstance in;
             in.yaw = rnd(ux, uz, l.seed, 4) * 6.2831853f;
-            in.scale = l.min_scale + (l.max_scale - l.min_scale) * rnd(ux, uz, l.seed, 5);
+            float st = rnd(ux, uz, l.seed, 5);
+            if (ca > 0.0f && l.clump_scale > 0.0f)   // old in the middle of a grove, young at its edge
+                st = st + (std::clamp(grove * 1.15f - 0.075f, 0.0f, 1.0f) - st) * std::clamp(l.clump_scale, 0.0f, 1.0f) * 0.8f;
+            in.scale = l.min_scale + (l.max_scale - l.min_scale) * st;
+            if (l.width_jitter > 0.0f)
+                in.width = std::max(0.2f, l.width * (1.0f + (rnd(ux, uz, l.seed, 6) * 2.0f - 1.0f) * std::min(l.width_jitter, 0.9f)));
+            else
+                in.width = std::max(0.2f, l.width);
             in.up = glm::vec3(0.0f, 1.0f, 0.0f);
             if (l.align_to_slope) {
                 const float e = tc.CellSize();
                 const float dx = tc.SampleHeightLocal(lx + e, lz) - tc.SampleHeightLocal(lx - e, lz);
                 const float dz = tc.SampleHeightLocal(lx, lz + e) - tc.SampleHeightLocal(lx, lz - e);
                 in.up = glm::normalize(glm::vec3(-dx, 2.0f * e, -dz));
+            }
+            if (l.lean > 0.0f) {
+                // Most stand near upright; a few lean far (the square of a uniform draw).
+                const float a = rnd(ux, uz, l.seed, 7), az = rnd(ux, uz, l.seed, 8) * 6.2831853f;
+                const float tilt = std::min(l.lean, 60.0f) * 0.017453293f * a * a;
+                in.up = glm::normalize(in.up * std::cos(tilt) + glm::vec3(std::cos(az), 0.0f, std::sin(az)) * std::sin(tilt));
             }
             in.pos = glm::vec3(lx, tc.SampleHeightLocal(lx, lz) - l.sink * l.size * in.scale, lz);
             in.local = foliage_matrix(in, l.size);
