@@ -104,8 +104,9 @@ bool VulkanSsaoPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
                                  uint32_t width, uint32_t height) {
     device_   = device;
     g_buffer_ = g_buffer;
-    width_    = width;
-    height_   = height;
+    full_w_   = width;
+    full_h_   = height;
+    fit_size();
 
     // Sampler for reading G-Buffer inputs.
     {
@@ -184,8 +185,15 @@ void VulkanSsaoPass::set_technique(AoTechnique t) {
     vkDeviceWaitIdle(device_->get_device());
     technique_ = t;
     history_valid_ = false;   // technique change → AO history no longer valid
+    // Into or out of RT the image's size changes (0.9.21): a new image, so the
+    // caller hands the new view to the lighting (apply_ao_technique does).
+    const uint32_t old_w = width_, old_h = height_;
+    fit_size();
+    const bool resized = old_w != width_ || old_h != height_;
+    if (resized) { destroy_output_image(); create_output_image(); }
     destroy_compute_resources();
     build_compute_for_technique();
+    if (resized) write_blur_descriptor_set();
     spdlog::info("SSAO pass: switched to AO technique {}", static_cast<int>(technique_));
 }
 
@@ -501,9 +509,10 @@ void VulkanSsaoPass::write_blur_descriptor_set() {
 }
 
 void VulkanSsaoPass::resize(uint32_t width, uint32_t height) {
-    if (width == width_ && height == height_) return;
-    width_  = width;
-    height_ = height;
+    if (width == full_w_ && height == full_h_) return;
+    full_w_ = width;
+    full_h_ = height;
+    fit_size();
     destroy_output_image();
     create_output_image();
     write_descriptor_set();

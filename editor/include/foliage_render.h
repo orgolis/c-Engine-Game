@@ -455,6 +455,22 @@ public:
         build_tree_set(*ts);
         tree_sets_.push_back(std::move(ts));
         ++tree_placements_version_;
+        {   // Triangles a tree of this set draws, per detail (the LOD cost).
+            auto tris = [](const gws::renderer::gpu::Mesh* m) {
+                size_t n = 0;
+                if (m) for (const auto& sm : m->submeshes()) n += sm.lods.empty() ? 0 : sm.lods[0].index_count / 3;
+                return n;
+            };
+            const GpuTreeKind& g = tree_sets_.back()->gpu;
+            size_t t[2] = {};
+            for (int d = 0; d < 2; ++d) {
+                t[d] = tris(g.wood[0][d].get());
+                for (size_t k = 0; k < g.parts[d].size(); ++k)
+                    t[d] += (tris(g.parts[d][k].bark.get()) + tris(g.parts[d][k].leaves.get())) * g.count[d][k] / kGpuTreeVariants;
+            }
+            spdlog::info("[foliage] tree shape {}: near {} triangles, middle {}, voxel levels {} (voxel {:.4f})",
+                         tree_sets_.size() - 1, t[0], t[1], g.vox_levels, g.vox_size[0]);
+        }
         spdlog::info("[foliage] grew tree shape {} ({} spread {:.2f} droop {:.2f} crown {:.2f} leaves {:.2f}) in {:.0f} ms",
                      tree_sets_.size() - 1, kind == 0 ? "conifer" : "broadleaf", shape.spread, shape.droop, shape.trunk, shape.leaves,
                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
@@ -510,11 +526,16 @@ public:
     /// Where trees turn to voxels: the level-0 voxel this many pixels across
     /// (at 1080 lines, 60 degrees); each coarser level takes over where the one
     /// before is under a pixel.
-    float voxel_switch_px = 1.0f;
+    float voxel_switch_px = 4.0f;   // 0.9.21: was 1 (a quarter of the far trees' cost; coarser bricks only at the horizon)
     // Triangle trees reach this many times past where a level-0 voxel would be
     // voxel_switch_px wide; the voxel step there is the one of that size
     // (0.9.17, GWS_FOLIAGE_VOXEL_START).
-    float voxel_start_scale = 1.5f;   // 2 doubled the G-buffer cost at 5x density
+    float voxel_start_scale = 1.5f;
+    /// A tree keeps its full detail while it is at least this many pixels tall
+    /// (at 1080 lines over 45 degrees), then takes its middle detail (0.9.21).
+    /// Before, the full detail held to 40% of the draw distance -- 300 m at a
+    /// 2.5x detail distance, every leaf of trees 40 pixels tall.
+    float near_detail_px = 300.0f;   // 2 doubled the G-buffer cost at 5x density
 
     /// Append the visible foliage of every active FoliageComponent in `scene`.
     void append(const std::shared_ptr<schizo::scene::Scene>& scene, const gws::renderer::gpu::CameraData& cam,
@@ -539,6 +560,12 @@ public:
             const glm::vec3 origin = glm::vec3(world[3]);
             for (size_t li = 0; li < fc->Layers().size() && li < sc.size(); ++li) {
                 const FoliageLayer& l = fc->Layers()[li];
+                // GWS_TEST_FOLIAGE_SKIP=<name>,<name>,kind<k>: leave layers out (the
+                // foliage cost breakdown); kind<k> skips every layer of FoliageKind k.
+                if (static const std::string skip = [] { const char* e = std::getenv("GWS_TEST_FOLIAGE_SKIP"); return e ? "," + std::string(e) + "," : std::string(); }();
+                    !skip.empty() && (skip.find("," + l.name + ",") != std::string::npos ||
+                                      skip.find(",kind" + std::to_string(static_cast<int>(l.kind)) + ",") != std::string::npos))
+                    continue;
                 const std::vector<Part> parts = parts_of(l, prims, mats, device, mat_layout, mat_pool, textures);
                 // A grown tree's materials: leaves and bark in the layer's colours.
                 const int tree_kind = l.kind == FoliageKind::Conifer ? 0 : l.kind == FoliageKind::Broadleaf ? 1 : -1;
@@ -854,8 +881,13 @@ private:
                 const float kPxPerRadian = 1080.0f / 0.7854f * std::max(l.size, 1e-3f);
                 const float vox_from = voxels ? g.vox_size[0] * kPxPerRadian / std::max(voxel_switch_px, 0.25f) *
                                                     std::max(voxel_start_scale, 1.0f) : inf;
+                if (static std::set<std::string> told; told.insert(l.name).second)
+                    spdlog::info("[foliage] layer '{}': near detail to {:.0f} m, middle to {:.0f} m, voxels from {:.0f} m, draw distance {:.0f} m (at scale 1)",
+                                 l.name, std::min({kTreeNear * p.draw_distance, vox_from, kPxPerRadian / std::max(near_detail_px, 1.0f)}), std::min(kTreeMiddle * p.draw_distance, vox_from),
+                                 vox_from, p.draw_distance);
                 for (int det = 0; det < 2; ++det) {
-                    lod(det == 0 ? kTreeNear : kTreeMiddle, vox_from, {{g.wood[v][det].get(), bark_mat, cs}});
+                    lod(det == 0 ? kTreeNear : kTreeMiddle,
+                        det == 0 ? std::min(vox_from, kPxPerRadian / std::max(near_detail_px, 1.0f)) : vox_from, {{g.wood[v][det].get(), bark_mat, cs}});
                     GpuInstances::Lod& L = p.lods.back();
                     // The shadow map takes the middle parts at every distance:
                     // half the placements, and a shadow can't tell.

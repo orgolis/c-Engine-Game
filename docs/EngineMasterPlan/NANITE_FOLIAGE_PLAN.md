@@ -443,6 +443,7 @@ history rejection on them, as UE 5.7's TSR thin-geometry detection does.
 | 0.9.18 | -- | Ray-traced sun shadows of GPU foliage (shadow map tested alongside the ray); layer growth: groves, lean, width (see FOLIAGE.md) |
 | 0.9.19 | -- | Bark wound outward; per-layer crowns (branch angle, droop, crown start) as shared tree sets with their own voxel bakes; wider sun shadow map under RT |
 | 0.9.20 | -- | Bark materials (PBR, UVs by length, UV tangents); crown Leaves (fullness); sky ignores exposure (tone map) |
+| 0.9.21 | -- | Performance: level-0 voxels at 4 px, full tree detail only above 300 px tall, RT AO at half resolution and 8 rays with history (53 -> 17 ms GPU at the TestGame spawn) |
 
 Each release follows the usual recipe: version bump, docs (FOLIAGE.md,
 and RENDERING docs for the new passes), the checks, then TestGame content

@@ -545,3 +545,10 @@ Fix: ray-traced shadow rays start lifted off the surface by an amount that now a
 the distance from the camera -- a position rebuilt from depth is off by ~10 cm at 400 m, and far
 ground shadowed itself in speckles that crawled whenever the camera moved.
 Particles have no distance limit.
+
+## Ray-traced AO cost (0.9.21)
+
+RT AO (AO technique 5) runs at half the view's resolution, and casts 8 rays a
+pixel when it has a history to blend into (32 on the first frame or after a
+cut). The bilateral blur and the lighting's filtered read hide the step. It
+went from 11.5 to 0.7 ms at 1920x1032 on an RTX 3060.

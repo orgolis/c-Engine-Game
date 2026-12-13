@@ -329,5 +329,13 @@ distance are drawn as their voxel bricks instead of triangles.
   worker threads (about 13 ms a tree). Nothing is stored on disk yet.
 - **Off:** `GWS_FOLIAGE_FAR=crown` gives back the old crown-on-a-trunk far
   mesh. `GWS_FOLIAGE_VOXEL_PX=<px>` moves the switch (larger: nearer).
+- **Detail budget (0.9.21):** a level-0 voxel switches in at 4 pixels
+  across (was 1), and a tree leaves its full detail once it is under 300
+  pixels tall (`GWS_FOLIAGE_NEAR_PX`), not at 40% of the draw distance --
+  with a 2.5x detail distance that held every leaf to 300 m. In the
+  TestGame forest with ray tracing (RTX 3060, 1920x1032) the G-buffer went
+  from 28 to 7 ms and the shadow map from 7 to 3 ms. The trees were the
+  cost (grass, bushes and models together are about 2 ms); the voxels at
+  a pixel each were most of it.
 - **Cost** (5x density, GPU path): frame 13.3 ms against 14.8 ms with the
   crown far mesh; G-buffer 5.7 against 7.9 ms; shadows 0.7 against 1.4 ms.

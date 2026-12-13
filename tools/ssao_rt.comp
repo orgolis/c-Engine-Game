@@ -51,7 +51,10 @@ void main() {
     vec4 Ph = m.inv_cur_view_proj * vec4(uv * 2.0 - 1.0, texture(depthTex, uv).r, 1.0);
     vec3 P  = Ph.xyz / Ph.w;
 
-    const int AO_SAMPLES = 32;
+    // 0.9.21: with a history to blend into (10% a frame, about ten frames'
+    // worth), 8 rays a pixel converge as well as 32 did; the first frame and
+    // a frame with no history still take 32. A quarter of the cost.
+    const int AO_SAMPLES = pc.accumulate != 0 ? 8 : 32;
     float radius = pc.radius > 0.0 ? pc.radius : 30.0;
 
     vec3 up = abs(N.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);

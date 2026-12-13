@@ -10295,6 +10295,7 @@ int main(int argc, char** argv) {
         if (const char* e = std::getenv("GWS_FOLIAGE_FAR")) foliage_renderer.voxel_far = std::string(e) != "crown";
         if (const char* e = std::getenv("GWS_FOLIAGE_VOXEL_PX")) foliage_renderer.voxel_switch_px = static_cast<float>(std::atof(e));
         if (const char* e = std::getenv("GWS_FOLIAGE_VOXEL_START")) foliage_renderer.voxel_start_scale = static_cast<float>(std::atof(e));
+        if (const char* e = std::getenv("GWS_FOLIAGE_NEAR_PX")) foliage_renderer.near_detail_px = static_cast<float>(std::atof(e));
         {
             bool want = render_settings.foliage_gpu;
             if (const char* e = std::getenv("GWS_FOLIAGE_GPU")) want = e[0] == '1';

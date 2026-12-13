@@ -11,6 +11,7 @@
 
 #include "ao_blur_params.h"
 
+#include <algorithm>
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 #include <memory>
@@ -112,8 +113,13 @@ private:
 
     VulkanDevice*  device_   = nullptr;
     VulkanGBuffer* g_buffer_ = nullptr;
-    uint32_t       width_    = 0;
+    uint32_t       width_    = 0;   // the AO image: the view's size, halved for RT (0.9.21)
     uint32_t       height_   = 0;
+    uint32_t       full_w_   = 0, full_h_ = 0;   // the view's size
+    /// RT AO runs at half resolution (0.9.21): a quarter of the rays; the
+    /// bilateral blur and the lighting's filtered read hide the step.
+    uint32_t       divisor() const { return technique_ == AoTechnique::RT ? 2u : 1u; }
+    void           fit_size() { width_ = std::max(1u, full_w_ / divisor()); height_ = std::max(1u, full_h_ / divisor()); }
     bool           enabled_  = true;
     AoTechnique    technique_ = AoTechnique::SSAO;
     bool           rt_available_ = false;
