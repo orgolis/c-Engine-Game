@@ -25,6 +25,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
 
 layout(set = 0, binding = 1) uniform sampler2D depthTex;     // G-buffer depth (1.0 = sky)
 layout(set = 0, binding = 2) uniform samplerCube envMap;
+layout(set = 0, binding = 3) uniform sampler2D sceneTex;     // the lit scene before the water (0.9.22)
 
 layout(push_constant) uniform WaterPC {
     vec4 center_sx;    // xyz = surface center (world), w = size.x
@@ -69,26 +70,106 @@ void main() {
     vec3  N = water_normal(inWorldPos, flow, t, fade, rfoam);
     if (V.y < 0.0) N = -N;                             // looking up from below
 
-    // ---- colour from depth ----
+    vec3 L = normalize(-u.sun_dir.xyz);
+    const bool have_scene = u.resolution.z > 0.5;
     float clarity = max(pc.deep_clarity.w, 0.05);
     float trans   = exp(-thickness / clarity);         // 1 = see right through
-    vec3  body    = mix(pc.deep_clarity.rgb, pc.shallow_refl.rgb, trans);
-
-    // ---- reflection ----
     float ndv     = clamp(dot(N, V), 0.0, 1.0);
     float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
-    vec3  R       = reflect(-V, N);
-    R.y = abs(R.y);                                   // never the ground under the horizon
-    vec3  refl    = textureLod(envMap, R, 1.5).rgb;
-    refl = refl / (1.0 + max(max(refl.r, refl.g), refl.b) * 0.15);   // soften the hot sky
     float rk      = clamp(fresnel * pc.shallow_refl.w, 0.0, 1.0);
 
-    vec3 L = normalize(-u.sun_dir.xyz);
+    // ---- sky reflection (the fallback where the scene has nothing) ----
+    vec3  R    = reflect(-V, N);
+    R.y = abs(R.y);                                   // never the ground under the horizon
+    vec3  refl = textureLod(envMap, R, 1.5).rgb;
+    refl = refl / (1.0 + max(max(refl.r, refl.g), refl.b) * 0.15);   // soften the hot sky
+
+    vec3  color;
+    float alpha;
+    if (have_scene) {
+        // ---- refraction: the bed seen through the surface, bent by it ----
+        float bend = 0.035 * clamp(thickness, 0.0, 3.0) / (1.0 + frag_dist * 0.05);
+        vec2  ruv  = clamp(suv + N.xz * bend, vec2(0.001), vec2(0.999));
+        float rd   = texture(depthTex, ruv).r;
+        float rthick = thickness;
+        if (rd < 1.0 - 1e-5) {
+            vec4 rh = u.inv_view_proj * vec4(ruv * 2.0 - 1.0, rd, 1.0);
+            rthick = length(rh.xyz / rh.w - cam) - frag_dist;
+        } else rthick = 1e4;
+        if (rthick < 0.0) { ruv = suv; rthick = thickness; }   // that tap was in front of the water
+        vec3 under = texture(sceneTex, ruv).rgb;
+
+        // ---- colour by depth: red goes first, then green; the water's own
+        // colour scatters in where the light is lost ----
+        vec3  absorb = vec3(1.6, 0.85, 0.55) * (1.0 / clarity);
+        vec3  T      = exp(-absorb * min(rthick, 200.0));
+        float sun_up = max(L.y, 0.0);
+        vec3  ambient = textureLod(envMap, vec3(0.0, 1.0, 0.0), 6.0).rgb;
+        vec3  light  = ambient * 0.6 + u.sun_color.xyz * sun_up * 0.35;
+        vec3  scatter = mix(pc.deep_clarity.rgb, pc.shallow_refl.rgb, exp(-min(rthick, 200.0) / (clarity * 3.0))) * light;
+        vec3  body   = under * T + scatter * (1.0 - T);
+
+        // ---- light through the crests: thin, sun-facing-away slopes glow ----
+        float back = pow(clamp(dot(-V, L) * 0.5 + 0.5, 0.0, 1.0), 4.0);
+        float crest = clamp(1.0 - N.y, 0.0, 1.0) * 6.0 + 0.15;
+        body += pc.shallow_refl.rgb * u.sun_color.xyz * back * crest * 0.25 * (1.0 - trans) * fade;
+
+        // ---- screen-space reflection of the scene (banks, trees) ----
+        // The ripples only shake the mirror image a little: with the full normal a
+        // grazing view scatters it into a grey haze of everything on screen.
+        vec3  Nr   = normalize(vec3(N.x * 0.25, N.y, N.z * 0.25));
+        vec3  Rr   = reflect(-V, Nr);
+        float hit  = 0.0;
+        vec3  srefl = vec3(0.0);
+        if (Rr.y > 0.0) {
+            // Out from the surface in growing steps (0.4 m to about 1.7 km), then
+            // halved back onto the surface it went behind.
+            const int   kSteps = 40;
+            float s = 0.4, prev_s = 0.0;
+            for (int i = 0; i < kSteps; ++i) {
+                vec3 rp = inWorldPos + Rr * s;
+                vec4 cp = u.proj * u.view * vec4(rp, 1.0);
+                if (cp.w <= 0.0) break;
+                vec2 uv = cp.xy / cp.w * 0.5 + 0.5;
+                if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
+                float sd = texture(depthTex, uv).r;
+                if (sd < 1.0 - 1e-5) {
+                    vec4 sh = u.inv_view_proj * vec4(uv * 2.0 - 1.0, sd, 1.0);
+                    float scene_d = length(sh.xyz / sh.w - cam);
+                    float ray_d   = length(rp - cam);
+                    if (ray_d > scene_d && ray_d - scene_d < (s - prev_s) * 1.5 + 0.3) {
+                        float lo = prev_s, hi = s;
+                        for (int k = 0; k < 5; ++k) {
+                            float mid = 0.5 * (lo + hi);
+                            vec3 mp = inWorldPos + Rr * mid;
+                            vec4 mc = u.proj * u.view * vec4(mp, 1.0);
+                            vec2 muv = mc.xy / mc.w * 0.5 + 0.5;
+                            vec4 mh = u.inv_view_proj * vec4(muv * 2.0 - 1.0, texture(depthTex, muv).r, 1.0);
+                            if (length(mp - cam) > length(mh.xyz / mh.w - cam)) { hi = mid; uv = muv; } else lo = mid;
+                        }
+                        vec2 edge = smoothstep(vec2(0.0), vec2(0.08), uv) * smoothstep(vec2(0.0), vec2(0.08), 1.0 - uv);
+                        hit = edge.x * edge.y * (1.0 - smoothstep(0.85, 1.0, float(i) / float(kSteps)));
+                        srefl = textureLod(sceneTex, uv, 0.0).rgb;
+                        break;
+                    }
+                }
+                prev_s = s;
+                s *= 1.24;
+            }
+        }
+        refl = mix(refl, srefl, hit);
+
+        color = mix(body, refl, rk);
+        alpha = 1.0;                                    // the copy is the scene: replace it
+    } else {
+        vec3 body = mix(pc.deep_clarity.rgb, pc.shallow_refl.rgb, trans);
+        color = mix(body, refl, rk);
+        alpha = clamp((1.0 - trans) * 0.92 + rk, 0.0, 1.0);
+    }
+
     vec3 H = normalize(L + V);
     float spec = pow(max(dot(N, H), 0.0), 320.0) * (0.3 + 0.7 * fresnel);
-
-    vec3  color = mix(body, refl, rk) + u.sun_color.xyz * spec * 3.0;
-    float alpha = clamp((1.0 - trans) * 0.92 + rk, 0.0, 1.0);
+    color += u.sun_color.xyz * spec * 3.0;
 
     // ---- foam: at the banks, and where a river runs fast ----
     vec2  fp     = inWorldPos.xz * 2.2 - flow * t * 2.2;
@@ -100,7 +181,8 @@ void main() {
     color = mix(color, vec3(0.85, 0.88, 0.88) * (0.35 + 0.65 * max(dot(vec3(0.0, 1.0, 0.0), L), 0.0)), foam * 0.85);
     alpha = max(alpha, foam * 0.9);
 
-    // The very edge of thin water fades out, so banks do not show a seam.
-    alpha *= smoothstep(0.0, 0.06, thickness);
+    // The very edge of thin water fades out, so banks do not show a seam: by
+    // depth along the view, a little wider when looking down on it.
+    alpha *= smoothstep(0.0, 0.06 + 0.10 * abs(V.y), thickness);
     outColor = vec4(color, alpha);
 }

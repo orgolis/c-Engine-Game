@@ -26,12 +26,26 @@ float vnoise(vec2 p) {
 float ripples(vec2 p) {
     return vnoise(p) * 0.5 + vnoise(p * 2.13 + vec2(3.7, 1.9)) * 0.3 + vnoise(p * 4.71 + vec2(7.1, 5.3)) * 0.2;
 }
-vec3 ripple_normal(vec2 p, float strength) {
-    const float e = 0.07;
-    float h  = ripples(p);
-    float hx = ripples(p + vec2(e, 0.0));
-    float hz = ripples(p + vec2(0.0, e));
-    return normalize(vec3(-(hx - h) / e * strength, 1.0, -(hz - h) / e * strength));
+// Wind ripples (0.9.22): a sum of directional waves, most of them running with
+// the wind and a few across it, each moving at its own (deep-water) speed and
+// with an exact slope. Value noise looked like blobs; these read as ripples.
+vec3 ripple_normal(vec2 p, float strength, float t) {
+    vec2  g    = vec2(0.0);
+    float amp  = 1.0;
+    float freq = 0.9;
+    float wind = 0.35;                                    // the wind's angle (radians)
+    for (int i = 0; i < 9; ++i) {
+        float a   = wind + (hash(vec2(float(i), 7.3)) - 0.5) * 2.4;
+        vec2  dir = vec2(cos(a), sin(a));
+        float k   = 6.2831853 * freq;
+        float w   = sqrt(9.8 * k) * 0.45;                 // slower than true deep water: calmer
+        float ph  = dot(p, dir) * k - t * w + hash(vec2(float(i), 1.9)) * 6.2831853;
+        g   += dir * cos(ph) * amp * k;
+        amp *= 0.62;
+        freq *= 1.47;
+    }
+    g *= 0.055 * strength;
+    return normalize(vec3(-g.x, 1.0, -g.y));
 }
 
 float wave_h(vec2 p, float t) {
@@ -67,8 +81,8 @@ vec3 water_normal(vec3 wp, vec2 flow, float t, float fade, out float rfoam) {
     float cycle    = 1.6;
     float ph0 = fract(t / cycle), ph1 = fract(t / cycle + 0.5);
     vec2  p   = wp.xz * scale;
-    vec3  n0  = ripple_normal(p - flow * scale * ph0 * cycle, strength);
-    vec3  n1  = ripple_normal(p - flow * scale * ph1 * cycle + vec2(0.37, 0.71), strength);
+    vec3  n0  = ripple_normal(p - flow * scale * ph0 * cycle, strength, t);
+    vec3  n1  = ripple_normal(p - flow * scale * ph1 * cycle + vec2(0.37, 0.71), strength, t);
     float w0  = 1.0 - abs(2.0 * ph0 - 1.0);
     vec3  rn  = normalize(mix(n1, n0, w0));
     N = normalize(vec3(N.xz + rn.xz, 0.0).xzy + vec3(0.0, N.y * rn.y, 0.0));

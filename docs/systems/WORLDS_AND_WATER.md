@@ -39,6 +39,26 @@ Where surfaces meet (a river's mouth at a lake) only the nearest one is drawn
 at each pixel: the water is drawn twice, depth first, so two surfaces at
 almost the same level never show through each other or flicker.
 
+**Mouths, ends and falls** (0.9.22). A river whose end lies at a lake's (or
+the sea's) level, inside or beside its water, eases to that level over its last
+metres and runs on a few metres into it, widening and calming -- its flow,
+rapids and swell fade into the lake's slow drift, so there is no seam or step
+at the mouth. An end that joins nothing (a spring, or where a stretch stops)
+narrows to a rounded tip instead of stopping in a straight cut. Where the path
+drops more than it runs (more than 0.7 m per metre, at least 0.5 m), the water
+keeps its level to a lip just before the foot and falls there as a near-upright,
+fast, streaked sheet; below it the water churns white for about one and a half
+times the height of the fall.
+
+**Moving a river** (0.9.22). Select a river: its path shows in the viewport
+with round handles every 12 m or so. Drag a handle to move the river there --
+the path around it follows with a soft falloff. On release the moved points'
+level follows the ground (never rising downstream), and with *Cut the bed
+where it moves* on, a bed is cut along where it now runs (`carve_path` in
+`terrain_hydrology.h`; it only lowers the ground). One undo step puts back the
+path and the ground. *Width at handle* widens or narrows the river around the
+chosen handle.
+
 ### Water
 
 | | |
@@ -50,9 +70,17 @@ almost the same level never show through each other or flicker.
 | Clarity | metres of water before it takes the deep colour: thin water is clear and shows its bed |
 | Reflectivity | how much of the sky it reflects (more at a glancing angle) |
 
-Ripples are noise drifting along the flow (a slow drift on still water), calmer
-in the distance; the sky's reflection is softened; foam where water meets the
-bank. A scene saves a river's path as `WATER_PATH=x,z,level,half width;...` and
+**How it looks** (0.9.22). The lit scene is copied just before the water is
+drawn, and the water is made from it: what lies under the surface is seen
+through it, bent by the waves (refraction), and dimmed per colour by the
+thickness of water the light crosses -- red goes first, so deep water turns
+blue-green and thin water shows its bed (*Clarity* is the metres before the
+deep colour takes over). The banks, trees and hills around it are reflected
+(screen-space reflection, the sky where the reflected ray leaves the screen),
+more at a glancing angle (*Reflectivity*); backlit crests let the sun through.
+Ripples are directional waves drifting along the flow (a slow drift on still
+water), calmer in the distance; foam where water meets the bank. The pass costs
+about 0.3 ms at 1080p. A scene saves a river's path as `WATER_PATH=x,z,level,half width;...` and
 a lake's shape as `WATER_MASK=nx,nz,runs...` -- `nx` x `nz` cells over its
 rectangle, row by row, as run lengths starting with dry (dry, water, dry, ...).
 

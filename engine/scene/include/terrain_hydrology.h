@@ -359,6 +359,54 @@ inline bool carve_river(TerrainComponent& tc, WaterRun& run, float width, float 
     return changed;
 }
 
+/// Cut a bed for a water path into the terrain (0.9.22): `points` are
+/// terrain-local (x, z, water level, half width). Across each point the bed is
+/// `depth` under the level in the middle, rounding up to the level at the half
+/// width, and the bank then rises to `bank` above the level over half the half
+/// width again -- so the water lies in a channel wherever the path goes. Only
+/// lowers the ground (an old bed the path left stays). Returns true when the
+/// terrain changed.
+inline bool carve_path(TerrainComponent& tc, const std::vector<glm::vec4>& points, float depth, float bank) {
+    if (points.empty() || depth <= 0.0f) return false;
+    const int   res = tc.GetResolution(), n = tc.VertsPerSide();
+    const float half = tc.GetSize() * 0.5f, cell = tc.CellSize();
+    const float scale = tc.GetHeightScale() > 1e-3f ? tc.GetHeightScale() : 1.0f;
+    std::vector<float>& H = tc.MutableHeights();
+    bool changed = false;
+    int  rx0 = res, rz0 = res, rx1 = 0, rz1 = 0;
+    auto cut = [&](const glm::vec4& p) {
+        const float w = std::max(p.w, cell * 0.5f), outer = w * 1.5f;
+        const int r = static_cast<int>(std::ceil(outer / cell)) + 1;
+        const int vx = static_cast<int>(std::lround((p.x + half) / cell)), vz = static_cast<int>(std::lround((p.y + half) / cell));
+        for (int z = std::max(0, vz - r); z <= std::min(res, vz + r); ++z)
+            for (int x = std::max(0, vx - r); x <= std::min(res, vx + r); ++x) {
+                const float dx = (-half + x * cell) - p.x, dz = (-half + z * cell) - p.y;
+                const float d = std::sqrt(dx * dx + dz * dz);
+                if (d > outer) continue;
+                float want;
+                if (d <= w) { const float t = d / w; want = p.z - depth * (1.0f - t * t); }
+                else want = p.z + bank * (d - w) / (outer - w);
+                float& hh = H[static_cast<size_t>(z) * n + x];
+                if (want / scale < hh) {
+                    hh = want / scale;
+                    changed = true;
+                    rx0 = std::min(rx0, x); rz0 = std::min(rz0, z);
+                    rx1 = std::max(rx1, x); rz1 = std::max(rz1, z);
+                }
+            }
+    };
+    for (size_t i = 0; i < points.size(); ++i) {
+        cut(points[i]);
+        if (i + 1 < points.size()) {   // fill long gaps, so the bed is unbroken
+            const float len = glm::length(glm::vec2(points[i + 1] - points[i]));
+            const int k = static_cast<int>(len / std::max(cell, 0.5f));
+            for (int j = 1; j < k; ++j) cut(glm::mix(points[i], points[i + 1], static_cast<float>(j) / k));
+        }
+    }
+    if (changed) tc.MarkDirtyRect(rx0 - 1, rz0 - 1, rx1 + 1, rz1 + 1);
+    return changed;
+}
+
 /// One stretch of river as a continuous surface: points downstream, each
 /// (local x, local z, water level, half width). Smoothed (the run steps cell
 /// by cell, in zigzags) and evenly spaced; the level never rises.

@@ -861,6 +861,20 @@ int main() {
               "a rock is solid as a whole (a sphere its size)");
     }
 
+    {
+        // A dragged river path cuts its bed where it now runs (0.9.22).
+        TerrainComponent t(64, 64.0f);
+        for (float& h : t.MutableHeights()) h = 10.0f;
+        const std::vector<glm::vec4> path = {{-20.0f, 5.0f, 9.0f, 2.0f}, {20.0f, 5.0f, 9.0f, 2.0f}};
+        const bool cut = carve_path(t, path, 1.0f, 0.5f);
+        const float mid = t.SampleHeightLocal(0.0f, 5.0f), side = t.SampleHeightLocal(0.0f, 12.0f);
+        const float bank = t.SampleHeightLocal(0.0f, 7.5f);
+        check(cut && std::fabs(mid - 8.0f) < 0.05f && side == 10.0f && bank > 9.0f && bank < 10.0f,
+              "carving a path: a bed a depth under its level in the middle, banks up to the land, the land beside it left");
+        const double was = total(t);
+        check(!carve_path(t, path, 1.0f, 0.5f) && total(t) == was, "carving the same path again changes nothing (it only lowers)");
+    }
+
     if (g_fail) {
         std::printf("terrainbrush_check: %d FAILED, %d passed\n", g_fail, g_pass);
         return 1;

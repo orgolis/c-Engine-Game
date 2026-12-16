@@ -71,6 +71,9 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         if (vkCreateSampler(vk, &si, nullptr, &gbuffer_sampler_) != VK_SUCCESS) return false;
+        si.magFilter = VK_FILTER_LINEAR;   // the scene copy: bent and reflected, so filtered
+        si.minFilter = VK_FILTER_LINEAR;
+        if (vkCreateSampler(vk, &si, nullptr, &linear_sampler_) != VK_SUCCESS) return false;
     }
 
     // ---- persistently mapped frame UBO ----
@@ -97,7 +100,9 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
 
     // ---- descriptor set: 0 = UBO, 1 = position tex, 2 = env cubemap ----
     {
-        std::array<VkDescriptorSetLayoutBinding, 3> b{};
+        std::array<VkDescriptorSetLayoutBinding, 4> b{};
+        b[3].binding = 3; b[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;   // scene copy
+        b[3].descriptorCount = 1; b[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
         b[0].binding = 0; b[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         b[0].descriptorCount = 1;
         b[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -114,7 +119,7 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         // Two sets: the camera's, and the sun's for the caustics (0.9.3).
         std::array<VkDescriptorPoolSize, 2> ps{};
         ps[0] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2};
-        ps[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4};
+        ps[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6};
         VkDescriptorPoolCreateInfo pi{};
         pi.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         pi.maxSets       = 2;
@@ -166,6 +171,8 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         w[0].pBufferInfo = &cbinfo;
         vkUpdateDescriptorSets(vk, static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
     }
+    if (!create_copy(width, height)) return false;
+    write_copy_descriptor();
 
     // ---- render pass over the borrowed HDR view (LOAD, keep lit content) ----
     {
@@ -400,15 +407,155 @@ void VulkanWaterPass::add_river(const std::vector<glm::vec4>& path,
                                 const glm::vec3& deep_color, const glm::vec3& shallow_color,
                                 float wave_height, float flow_speed, float wave_scale,
                                 float clarity, float reflectivity) {
+    if (path.size() < 2) return;
+    PendingRiver r;
+    r.path = path;
+    r.pc.center_sx    = glm::vec4(path[0].x, path[0].y, path[0].z, 0.0f);
+    r.pc.p0           = glm::vec4(0.0f, wave_height, flow_speed, wave_scale);
+    r.pc.deep_clarity = glm::vec4(deep_color, clarity);
+    r.pc.shallow_refl = glm::vec4(shallow_color, reflectivity);
+    r.pc.river        = glm::vec4(1.0f, flow_speed, 0.0f, 0.0f);
+    pending_rivers_.push_back(std::move(r));
+}
+
+bool VulkanWaterPass::LakeRef::water_near(const glm::vec2& p, float reach) const {
+    const glm::vec2 lo(center.x - size.x * 0.5f, center.z - size.y * 0.5f);
+    if (p.x < lo.x - reach || p.y < lo.y - reach || p.x > lo.x + size.x + reach || p.y > lo.y + size.y + reach)
+        return false;
+    if (mask.empty()) return true;   // an open surface: all of its rect
+    const glm::vec2 cell(size.x / nx, size.y / nz);
+    const int x0 = static_cast<int>(std::floor((p.x - reach - lo.x) / cell.x));
+    const int x1 = static_cast<int>(std::floor((p.x + reach - lo.x) / cell.x));
+    const int z0 = static_cast<int>(std::floor((p.y - reach - lo.y) / cell.y));
+    const int z1 = static_cast<int>(std::floor((p.y + reach - lo.y) / cell.y));
+    for (int z = std::max(z0, 0); z <= std::min(z1, nz - 1); ++z)
+        for (int x = std::max(x0, 0); x <= std::min(x1, nx - 1); ++x)
+            if (mask[static_cast<size_t>(z) * nx + x]) return true;
+    return false;
+}
+
+// A river's ribbon. An end in still water (a lake or an open surface of this
+// frame, within 2.5 m of its level) is joined to it: the last metres ease to
+// the lake's level, the ribbon runs on a little under the lake's surface (the
+// lake, drawn above, hides it where both are), and the flow fades to the
+// lake's drift -- so the ripples, the rapids and the swell calm into still
+// water instead of stopping at a seam.
+void VulkanWaterPass::build_river(PendingRiver& r) {
+    std::vector<glm::vec4>& path = r.path;
+    std::vector<float> calm(path.size(), 1.0f);   // 1 = the river's own flow, 0 = still
+    auto join = [&](bool at_end) -> bool {
+        const size_t n = path.size();
+        const size_t e = at_end ? n - 1 : 0, f = at_end ? n - 2 : 1;
+        const glm::vec2 E(path[e].x, path[e].z);
+        const float width = std::max(path[e].w, 0.5f);
+        const LakeRef* lake = nullptr;
+        for (const LakeRef& l : lake_refs_)
+            if (std::abs(l.center.y - path[e].y) < 2.5f && l.water_near(E, width + 1.0f)) { lake = &l; break; }
+        if (!lake) return false;
+        const float level = lake->center.y - 0.02f;   // just under the lake: it wins where both are
+        glm::vec2 dir = E - glm::vec2(path[f].x, path[f].z);
+        dir = glm::dot(dir, dir) > 1e-8f ? glm::normalize(dir) : glm::vec2(1.0f, 0.0f);
+        // Ease the last metres to the lake's level and calm them.
+        const float ease = std::max(8.0f, width * 4.0f);
+        float d = 0.0f;
+        for (size_t k = 0; k < n; ++k) {
+            const size_t i = at_end ? n - 1 - k : k;
+            if (k > 0) {
+                const size_t j = at_end ? i + 1 : i - 1;
+                d += glm::length(glm::vec2(path[i].x - path[j].x, path[i].z - path[j].z));
+            }
+            if (d >= ease) break;
+            const float w = 1.0f - d / ease;                    // 1 at the mouth
+            const float s = w * w * (3.0f - 2.0f * w);
+            path[i].y = path[i].y + (level - path[i].y) * s;
+            calm[i] = std::min(calm[i], 1.0f - s);
+        }
+        // Run on under the lake, widening a little as a mouth does.
+        const float run = std::max(6.0f, width * 3.0f);
+        const int steps = std::max(2, static_cast<int>(run / 2.0f));
+        std::vector<glm::vec4> more;
+        for (int k = 1; k <= steps; ++k) {
+            const float a = run * k / steps;
+            const glm::vec2 q = E + dir * a;
+            more.push_back(glm::vec4(q.x, level, q.y, path[e].w * (1.0f + 0.5f * a / run)));
+        }
+        if (at_end) {
+            path.insert(path.end(), more.begin(), more.end());
+            calm.insert(calm.end(), more.size(), 0.0f);
+        } else {
+            path.insert(path.begin(), more.rbegin(), more.rend());
+            calm.insert(calm.begin(), more.size(), 0.0f);
+        }
+        return true;
+    };
+    const bool joined_end = join(true), joined_start = join(false);
+    // A free end (a spring, or where a stretch stops) narrows to a rounded
+    // tip over its last metres instead of stopping in a straight cut.
+    auto taper = [&](bool at_end) {
+        const size_t n = path.size();
+        const float len = std::max(6.0f, path[at_end ? n - 1 : 0].w * 3.0f);
+        float d = 0.0f;
+        for (size_t k = 0; k < n; ++k) {
+            const size_t i = at_end ? n - 1 - k : k;
+            if (k > 0) {
+                const size_t j = at_end ? i + 1 : i - 1;
+                d += glm::length(glm::vec2(path[i].x - path[j].x, path[i].z - path[j].z));
+            }
+            if (d >= len) break;
+            const float w = d / len;                                  // 0 at the tip
+            path[i].w *= 0.15f + 0.85f * std::sqrt(w * (2.0f - w));   // a round end
+        }
+    };
+    if (!joined_end) taper(true);
+    if (!joined_start) taper(false);
+
+    // Waterfalls: where the path drops more than it runs, the water keeps its
+    // level to a lip just before the foot and falls there as a near-upright
+    // sheet, fast and white; below it the pool churns white for a while.
+    std::vector<float> churn(path.size(), 0.0f);   // extra speed at the foot, world m/s
+    {
+        constexpr float kFall = 0.7f;   // drop per metre of run that counts as a fall
+        std::vector<glm::vec4> fp;
+        std::vector<float> fc, fm;
+        fp.reserve(path.size() + 8);
+        for (size_t i = 0; i < path.size(); ++i) {
+            if (i > 0) {
+                const glm::vec4 a = path[i - 1], b = path[i];
+                const glm::vec2 d(b.x - a.x, b.z - a.z);
+                const float run = glm::length(d), drop = a.y - b.y;
+                if (drop > 0.5f && drop > kFall * run && run > 1e-3f) {
+                    const float sheet = std::min(run * 0.5f, 0.12f * drop + 0.15f);
+                    glm::vec4 lip = b;
+                    lip.x -= d.x / run * sheet;
+                    lip.z -= d.y / run * sheet;
+                    lip.y = a.y;
+                    fp.push_back(lip);
+                    fc.push_back(0.0f);
+                    fm.push_back(calm[i - 1]);
+                    // The churn below: as long as the fall is high, fading out.
+                    const float len = std::max(3.0f, 1.5f * drop);
+                    float dist = 0.0f;
+                    for (size_t k = i; k < path.size(); ++k) {
+                        if (k > i) dist += glm::length(glm::vec2(path[k].x - path[k - 1].x, path[k].z - path[k - 1].z));
+                        if (dist >= len) break;
+                        churn[k] = std::max(churn[k], 3.2f * (1.0f - dist / len));
+                    }
+                }
+            }
+            fp.push_back(path[i]);
+            fc.push_back(churn[i]);
+            fm.push_back(calm[i]);
+        }
+        path.swap(fp);
+        churn.swap(fc);
+        calm.swap(fm);
+    }
+
     const size_t n = path.size();
-    if (n < 2) return;
     constexpr int kAcross = 4;   // strips across the river
+    const float flow_speed = r.pc.river.y;
     RiverDraw rd;
-    rd.pc.center_sx    = glm::vec4(path[0].x, path[0].y, path[0].z, 0.0f);
-    rd.pc.p0           = glm::vec4(0.0f, wave_height, flow_speed, wave_scale);
-    rd.pc.deep_clarity = glm::vec4(deep_color, clarity);
-    rd.pc.shallow_refl = glm::vec4(shallow_color, reflectivity);
-    rd.pc.river        = glm::vec4(1.0f, flow_speed, 0.0f, 0.0f);
+    rd.pc = r.pc;
     rd.first = static_cast<uint32_t>(river_verts_.size());
     // Rows of vertices across the river at each point.
     std::vector<RiverVertex> rows;
@@ -426,11 +573,13 @@ void VulkanWaterPass::add_river(const std::vector<glm::vec4>& path,
         const float run  = glm::length(glm::vec2(path[j1].x - path[j0].x, path[j1].z - path[j0].z));
         const float drop = path[j0].y - path[j1].y;
         const float speed = flow_speed * (0.6f + std::min(4.0f, std::sqrt(std::max(0.0f, drop) / std::max(run, 0.1f)) * 9.0f));
+        // Calm water drifts like a lake (add_lake), still in the river's direction.
+        const glm::vec2 v = dir * std::max(speed, churn[i]) * calm[i] + glm::vec2(0.10f, 0.04f) * flow_speed * (1.0f - calm[i]);
         const glm::vec2 side(-dir.y, dir.x);
         for (int k = 0; k <= kAcross; ++k) {
             const float s = -1.0f + 2.0f * static_cast<float>(k) / kAcross;
             const glm::vec2 p = c + side * (path[i].w * s);
-            rows.push_back({glm::vec3(p.x, path[i].y, p.y), dir * speed, glm::vec2(along, s)});
+            rows.push_back({glm::vec3(p.x, path[i].y, p.y), v, glm::vec2(along, s)});
         }
     }
     for (size_t i = 0; i + 1 < n; ++i)
@@ -489,6 +638,7 @@ void VulkanWaterPass::add_lake(const glm::vec3& center, const glm::vec2& size, i
         }
     }
     lm->used = 0;
+    lake_refs_.push_back(LakeRef{center, size, nx, nz, mask});   // a river may end in it
     RiverDraw rd;
     rd.pc.center_sx    = glm::vec4(center, size.x);
     rd.pc.p0           = glm::vec4(size.y, wave_height, wave_speed, wave_scale);
@@ -540,7 +690,7 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
     lake_meshes_.erase(std::remove_if(lake_meshes_.begin(), lake_meshes_.end(),
                                       [](const LakeMesh& m) { return m.used > 120; }),
                        lake_meshes_.end());
-    if (!enabled_ || (draws_.empty() && rivers_.empty()) || pipeline_ == VK_NULL_HANDLE) return;
+    if (!enabled_ || (draws_.empty() && rivers_.empty() && pending_rivers_.empty()) || pipeline_ == VK_NULL_HANDLE) return;
     // The rivers' vertices, into this frame's slot of the ring (once: the caustics may
     // have put them there already).
     upload_rivers();
@@ -554,7 +704,53 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
     u.cam_time   = glm::vec4(camera_position, time_seconds);
     u.sun_dir    = glm::vec4(sun_direction_, 0.0f);
     u.sun_color  = glm::vec4(sun_color_, 0.0f);
-    u.resolution = glm::vec4(static_cast<float>(width_), static_cast<float>(height_), 0, 0);
+    // The scene before the water (0.9.22): copied, so the water can refract and
+    // reflect it. Without the HDR image the copy is only made readable, and
+    // resolution.z = 0 tells the shader to blend over the scene as before.
+    const bool copy_scene = scene_src_ != VK_NULL_HANDLE && copy_image_ != VK_NULL_HANDLE;
+    if (copy_image_ && (copy_scene || !copy_ready_)) {
+        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        VkImageMemoryBarrier b[2]{};
+        for (auto& x : b) {
+            x.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            x.srcQueueFamilyIndex = x.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            x.subresourceRange = range;
+        }
+        b[0].image = copy_image_;
+        b[0].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;   // last frame's copy is not needed
+        b[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        b[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        b[0].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        b[1].image = scene_src_;
+        b[1].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        b[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        b[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        b[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                             0, nullptr, 0, nullptr, copy_scene ? 2u : 1u, b);
+        if (copy_scene) {
+            VkImageCopy region{};
+            region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.dstSubresource = region.srcSubresource;
+            region.extent = {std::max(1u, width_), std::max(1u, height_), 1};
+            vkCmdCopyImage(cmd, scene_src_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           copy_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        }
+        b[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        b[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        b[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        b[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        b[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        b[1].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        b[1].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        b[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+                             0, nullptr, 0, nullptr, copy_scene ? 2u : 1u, b);
+        copy_ready_ = true;
+    }
+    u.resolution = glm::vec4(static_cast<float>(width_), static_cast<float>(height_), copy_scene ? 1.0f : 0.0f, 0);
     time_now_ = time_seconds;
     for (uint32_t i = 0; i < kRipples; ++i) u.ripples[i] = ripples_[i];
     cmd_update_uniform(cmd, ubo_, &u, sizeof(u));   // not a memcpy: a frame in flight may read it
@@ -610,6 +806,8 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
 void VulkanWaterPass::upload_rivers() {
     if (rivers_uploaded_) return;
     rivers_uploaded_ = true;
+    for (PendingRiver& r : pending_rivers_) build_river(r);
+    pending_rivers_.clear();
     river_slot_ = river_frame_++ % kRiverRing;
     rivers_ok_ = !rivers_.empty() && river_pipeline_ != VK_NULL_HANDLE &&
         ensure_river_buffer(river_slot_, river_verts_.size() * sizeof(RiverVertex));
@@ -618,7 +816,7 @@ void VulkanWaterPass::upload_rivers() {
 }
 
 bool VulkanWaterPass::water_bounds(glm::vec3& lo, glm::vec3& hi) const {
-    if (!enabled_ || (draws_.empty() && rivers_.empty())) return false;
+    if (!enabled_ || (draws_.empty() && rivers_.empty() && pending_rivers_.empty())) return false;
     lo = glm::vec3(1e30f);
     hi = glm::vec3(-1e30f);
     for (const WaterDraw& d : draws_) {
@@ -630,13 +828,19 @@ bool VulkanWaterPass::water_bounds(glm::vec3& lo, glm::vec3& hi) const {
         lo = glm::min(lo, v.pos - glm::vec3(0.0f, 0.5f, 0.0f));
         hi = glm::max(hi, v.pos + glm::vec3(0.0f, 0.5f, 0.0f));
     }
+    for (const PendingRiver& r : pending_rivers_)   // not built yet: their points, widened
+        for (const glm::vec4& q : r.path) {
+            const glm::vec3 half(q.w * 1.5f + 6.0f, 0.5f, q.w * 1.5f + 6.0f);
+            lo = glm::min(lo, glm::vec3(q) - half);
+            hi = glm::max(hi, glm::vec3(q) + half);
+        }
     return hi.x >= lo.x;
 }
 
 void VulkanWaterPass::prepare_casters(VkCommandBuffer cmd, const glm::mat4& view, const glm::mat4& proj,
                                       float time_seconds) {
     caster_prepared_ = false;
-    if (!enabled_ || (draws_.empty() && rivers_.empty()) || caster_ubo_ == VK_NULL_HANDLE) return;
+    if (!enabled_ || (draws_.empty() && rivers_.empty() && pending_rivers_.empty()) || caster_ubo_ == VK_NULL_HANDLE) return;
     upload_rivers();
     FrameUBO u{};
     u.view = view;
@@ -750,6 +954,10 @@ void VulkanWaterPass::resize(VkImageView hdr_color_view, uint32_t width, uint32_
     width_ = width; height_ = height;
     destroy_depth();
     if (!create_depth(width, height)) spdlog::error("VulkanWaterPass::resize: depth creation failed");
+    destroy_copy();
+    if (!create_copy(width, height)) spdlog::error("VulkanWaterPass::resize: scene copy creation failed");
+    write_copy_descriptor();
+    scene_src_ = VK_NULL_HANDLE;   // the caller hands the new HDR image again
     const VkImageView views[2] = {hdr_color_view, depth_view_};
     VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     fb.renderPass      = render_pass_;
@@ -801,6 +1009,58 @@ bool VulkanWaterPass::create_depth(uint32_t width, uint32_t height) {
     return vkCreateImageView(vk, &vi, nullptr, &depth_view_) == VK_SUCCESS;
 }
 
+bool VulkanWaterPass::create_copy(uint32_t width, uint32_t height) {
+    VkDevice vk = device_->get_device();
+    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ii.imageType   = VK_IMAGE_TYPE_2D;
+    ii.format      = VK_FORMAT_R16G16B16A16_SFLOAT;   // as the HDR target
+    ii.extent      = {std::max(1u, width), std::max(1u, height), 1};
+    ii.mipLevels   = 1;
+    ii.arrayLayers = 1;
+    ii.samples     = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling      = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage       = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(vk, &ii, nullptr, &copy_image_) != VK_SUCCESS) return false;
+    VkMemoryRequirements req{};
+    vkGetImageMemoryRequirements(vk, copy_image_, &req);
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize  = req.size;
+    ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(vk, &ai, nullptr, &copy_memory_) != VK_SUCCESS) return false;
+    vkBindImageMemory(vk, copy_image_, copy_memory_, 0);
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image    = copy_image_;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format   = ii.format;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    copy_ready_ = false;
+    return vkCreateImageView(vk, &vi, nullptr, &copy_view_) == VK_SUCCESS;
+}
+
+void VulkanWaterPass::destroy_copy() {
+    if (!device_) return;
+    VkDevice vk = device_->get_device();
+    if (copy_view_)   vkDestroyImageView(vk, copy_view_, nullptr);
+    if (copy_image_)  vkDestroyImage(vk, copy_image_, nullptr);
+    if (copy_memory_) vkFreeMemory(vk, copy_memory_, nullptr);
+    copy_view_ = VK_NULL_HANDLE; copy_image_ = VK_NULL_HANDLE; copy_memory_ = VK_NULL_HANDLE;
+    copy_ready_ = false;
+}
+
+void VulkanWaterPass::write_copy_descriptor() {
+    if (!copy_view_) return;
+    VkDescriptorImageInfo img{linear_sampler_, copy_view_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstBinding = 3; w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &img;
+    for (VkDescriptorSet s : {set_, caster_set_}) {
+        if (!s) continue;
+        w.dstSet = s;
+        vkUpdateDescriptorSets(device_->get_device(), 1, &w, 0, nullptr);
+    }
+}
+
 void VulkanWaterPass::destroy_depth() {
     if (!device_) return;
     VkDevice vk = device_->get_device();
@@ -834,6 +1094,8 @@ void VulkanWaterPass::destroy() {
     if (caster_ubo_) { vkDestroyBuffer(vk, caster_ubo_, nullptr); caster_ubo_ = VK_NULL_HANDLE; }
     if (caster_ubo_memory_) { vkFreeMemory(vk, caster_ubo_memory_, nullptr); caster_ubo_memory_ = VK_NULL_HANDLE; }
     destroy_depth();
+    destroy_copy();
+    if (linear_sampler_) { vkDestroySampler(vk, linear_sampler_, nullptr); linear_sampler_ = VK_NULL_HANDLE; }
     if (ubo_)             vkDestroyBuffer(vk, ubo_, nullptr);
     if (ubo_memory_)      vkFreeMemory(vk, ubo_memory_, nullptr);
     if (gbuffer_sampler_) vkDestroySampler(vk, gbuffer_sampler_, nullptr);

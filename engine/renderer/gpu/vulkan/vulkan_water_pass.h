@@ -44,7 +44,7 @@ public:
     VulkanWaterPass& operator=(const VulkanWaterPass&) = delete;
 
     /// Reset the per-frame surface list (call once per frame before add_water).
-    void begin_frame() { draws_.clear(); rivers_.clear(); river_verts_.clear(); rivers_uploaded_ = false; }
+    void begin_frame() { draws_.clear(); rivers_.clear(); river_verts_.clear(); pending_rivers_.clear(); lake_refs_.clear(); rivers_uploaded_ = false; }
 
     /// Register one water surface for this frame.
     void add_water(const glm::vec3& center, const glm::vec2& size,
@@ -58,11 +58,15 @@ public:
         d.shallow_refl = glm::vec4(shallow_color, reflectivity);
         d.river        = glm::vec4(0.0f);
         draws_.push_back(d);
+        lake_refs_.push_back(LakeRef{center, size, 0, 0, {}});   // a river may end in it
     }
 
     /// A river: one continuous ribbon along `path` -- world (x, level, z,
     /// half width) points downstream -- its ripples flowing at `flow_speed`
-    /// (faster where it falls steeply).
+    /// (faster where it falls steeply). Built once the frame's lakes and seas
+    /// are known: an end that lies in one eases to its level, runs on a little
+    /// under its surface and calms to still water, so the river and the lake
+    /// meet without a seam (0.9.22).
     void add_river(const std::vector<glm::vec4>& path,
                    const glm::vec3& deep_color, const glm::vec3& shallow_color,
                    float wave_height, float flow_speed, float wave_scale,
@@ -113,6 +117,13 @@ public:
     /// the G-buffer depth it reads were recreated. The caller has waited for
     /// the device to go idle.
     void resize(VkImageView hdr_color_view, uint32_t width, uint32_t height);
+    /// The HDR image this pass draws into (the one behind `hdr_color_view`).
+    /// With it, the lit scene is copied before the water is drawn, so the
+    /// water can show what lies under it bent by its surface (refraction) and
+    /// reflect the scene around it (screen-space reflection). Without it the
+    /// water is blended over the scene and reflects only the sky. Set again
+    /// after every resize.
+    void set_scene_image(VkImage hdr_image) { scene_src_ = hdr_image; }
     bool is_enabled() const { return enabled_; }
     size_t surface_count() const { return draws_.size(); }
 
@@ -142,6 +153,23 @@ private:
         uint32_t used = 0;   // frames since it was last asked for
     };
     std::vector<LakeMesh> lake_meshes_;
+    // This frame's rivers, built in upload_rivers() once the lakes and seas
+    // they may run into are known (0.9.22).
+    struct PendingRiver {
+        std::vector<glm::vec4> path;   // world x, level, z, half width
+        WaterDraw pc;
+    };
+    std::vector<PendingRiver> pending_rivers_;
+    // This frame's still water a river can end in: a shaped lake (mask) or a
+    // whole rect (an open surface, mask empty).
+    struct LakeRef {
+        glm::vec3 center; glm::vec2 size;
+        int nx = 0, nz = 0;
+        std::vector<uint8_t> mask;
+        bool water_near(const glm::vec2& p, float reach) const;
+    };
+    std::vector<LakeRef> lake_refs_;
+    void build_river(PendingRiver& r);
     static constexpr uint32_t kRipples = 24;   // must match water.frag
     glm::vec4 ripples_[kRipples] = {};         // x, z, start time, strength
     uint32_t  ripple_next_ = 0;
@@ -218,6 +246,17 @@ private:
     VkPipeline            river_depth_pipeline_ = VK_NULL_HANDLE;   // rivers and shaped lakes, depth only
     bool create_depth(uint32_t width, uint32_t height);
     void destroy_depth();
+    // The scene as it was before the water (0.9.22): copied from scene_src_
+    // each frame there is water, read for refraction and reflection (binding 3).
+    VkImage               scene_src_    = VK_NULL_HANDLE;   // not owned
+    VkImage               copy_image_   = VK_NULL_HANDLE;
+    VkDeviceMemory        copy_memory_  = VK_NULL_HANDLE;
+    VkImageView           copy_view_    = VK_NULL_HANDLE;
+    VkSampler             linear_sampler_ = VK_NULL_HANDLE;
+    bool                  copy_ready_   = false;            // in SHADER_READ_ONLY at least once
+    bool create_copy(uint32_t width, uint32_t height);
+    void destroy_copy();
+    void write_copy_descriptor();
     VkDescriptorSetLayout dsl_         = VK_NULL_HANDLE;
     VkDescriptorPool      pool_        = VK_NULL_HANDLE;
     VkDescriptorSet       set_         = VK_NULL_HANDLE;

@@ -53,7 +53,9 @@ void main() {
         // A little swell, more in the middle than at the banks.
         float k = 6.2831853 / max(pc.p0.w, 0.5);
         float h = sin(inAlong.x * k - t * pc.p0.z * 2.0) * 0.6 + sin(inPos.x * k * 1.7 + inPos.z * k * 1.3 + t) * 0.4;
-        p = inPos + vec3(0.0, h * pc.p0.y * (1.0 - inAlong.y * inAlong.y), 0.0);
+        // Calmer where the flow fades into a lake (VulkanWaterPass::build_river).
+        float calm = clamp(length(inFlow) / max(0.6 * pc.river.y, 1e-3), 0.0, 1.0);
+        p = inPos + vec3(0.0, h * pc.p0.y * (1.0 - inAlong.y * inAlong.y) * calm, 0.0);
     } else {
         // A lake from its shape (VulkanWaterPass::add_lake).
         p = inPos + vec3(0.0, wave_h(inPos.xz, t), 0.0);
