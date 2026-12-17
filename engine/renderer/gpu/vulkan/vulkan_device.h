@@ -296,6 +296,9 @@ public:
     /// True when `samplerAnisotropy` was enabled at logical-device creation.
     /// Sampler creation must gate `anisotropyEnable` on this.
     bool anisotropy_enabled() const { return anisotropy_enabled_; }
+    /// True when `depthClamp` was enabled at logical-device creation. The
+    /// G-buffer builds its no-near-clip variants (the first-person gun) only then.
+    bool depth_clamp_enabled() const { return depth_clamp_enabled_; }
     /// independentBlend was enabled (different blend states per attachment).
     bool independent_blend_enabled() const { return independent_blend_enabled_; }
     /// fragmentStoresAndAtomics was enabled (storage writes from fragment shaders).
@@ -455,6 +458,7 @@ private:
     // enabled. `max_anisotropy_` mirrors the device's limit. See
     // `anisotropy_enabled()` / `max_anisotropy()`.
     bool  anisotropy_enabled_ = false;
+    bool  depth_clamp_enabled_ = false;
     bool  independent_blend_enabled_ = false;
     bool  fragment_stores_enabled_ = false;
     bool  multi_draw_indirect_enabled_ = false;

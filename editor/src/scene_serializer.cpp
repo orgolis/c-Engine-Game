@@ -9,6 +9,7 @@
 #include "camera_component.h"
 #include "audio_components.h"
 #include "terrain_component.h"
+#include "terrain_stamps.h"
 #include "foliage.h"
 #include "biome.h"
 #include "script_component.h"
@@ -366,6 +367,21 @@ void write_entity_block(std::ofstream& file,
                 const std::vector<uint8_t> S2 = tc->SplatRGBA(4);
                 sb2.write(reinterpret_cast<const char*>(S2.data()), static_cast<std::streamsize>(S2.size()));
                 file << "TERRAIN_SPLAT2=" << sf2 << "\n";
+            }
+        }
+        // Stamps and splines (0.9.24): one line each, and the ground without
+        // them in a sidecar so they stay editable after a reload.
+        if (tc->HasStack()) {
+            for (const auto& st : tc->Stamps())  file << "TERRAIN_STAMP=" << schizo::scene::stamp_to_line(st) << "\n";
+            for (const auto& sp : tc->Splines()) file << "TERRAIN_SPLINE=" << schizo::scene::spline_to_line(sp) << "\n";
+            if (!tc->StackBaseHeights().empty()) {
+                const std::string kf = "terrain_" + std::to_string(entity->GetId()) + ".stack";
+                std::ofstream kb(scene_dir + kf, std::ios::binary);
+                if (kb) {
+                    const std::string bytes = schizo::scene::stack_sidecar_bytes(*tc);
+                    kb.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+                    file << "TERRAIN_STACK=" << kf << "\n";
+                }
             }
         }
 
@@ -772,6 +788,9 @@ struct ParsedEntity {
     float       terrain_variation = 1.0f;   // 0.9.4: scenes saved before it get it
     std::string terrain_splat_file;
     std::string terrain_splat2_file;   // layers 4-7 (0.9.23)
+    std::vector<schizo::scene::TerrainStamp>  terrain_stamps;    // 0.9.24
+    std::vector<schizo::scene::TerrainSpline> terrain_splines;
+    std::string terrain_stack_file;
     std::string terrain_holes_file;
     std::vector<schizo::scene::Biome>        biomes;
     std::vector<std::string>                 biome_paints;
@@ -1061,6 +1080,17 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     if (starts_with(line, "TERRAIN_TRISHARP", v))      { p.terrain_tri_sharp = std::stof(v); return; }
     if (starts_with(line, "TERRAIN_VARIATION", v))     { p.terrain_variation = std::stof(v); return; }
     if (starts_with(line, "TERRAIN_SPLAT2", v))       { p.terrain_splat2_file = v; return; }
+    if (starts_with(line, "TERRAIN_STAMP", v)) {
+        schizo::scene::TerrainStamp st;
+        if (schizo::scene::stamp_from_line(v, st)) p.terrain_stamps.push_back(std::move(st));
+        return;
+    }
+    if (starts_with(line, "TERRAIN_SPLINE", v)) {
+        schizo::scene::TerrainSpline sp;
+        if (schizo::scene::spline_from_line(v, sp)) p.terrain_splines.push_back(std::move(sp));
+        return;
+    }
+    if (starts_with(line, "TERRAIN_STACK", v))        { p.terrain_stack_file = v; return; }
     if (starts_with(line, "TERRAIN_SPLAT", v))        { p.terrain_splat_file = v; return; }
     if (starts_with(line, "TERRAIN_HOLES", v))        { p.terrain_holes_file = v; return; }
     if (starts_with(line, "BIOME_MOISTURE", v)) {
@@ -1478,6 +1508,31 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
                             }
                         }
                     }
+                }
+            }
+            // Stamps and splines (0.9.24). The saved heights already hold them;
+            // the sidecar gives back the ground beneath so they stay editable.
+            if (!p.terrain_stamps.empty() || !p.terrain_splines.empty()) {
+                tc->MutableStamps()  = p.terrain_stamps;
+                tc->MutableSplines() = p.terrain_splines;
+                bool based = false;
+                if (!p.terrain_stack_file.empty()) {
+                    std::ifstream kb(scene_dir + p.terrain_stack_file, std::ios::binary);
+                    if (kb) {
+                        const std::string bytes((std::istreambuf_iterator<char>(kb)), std::istreambuf_iterator<char>());
+                        based = schizo::scene::load_stack_sidecar(*tc, bytes);
+                    }
+                }
+                // No sidecar: estimate the ground beneath. Taking the saved
+                // heights as both base and "stamps applied twice" makes the next
+                // rebuild subtract one application: exact for added shapes;
+                // flattened ground stays flat (it is lost, not doubled).
+                if (!based) {
+                    tc->StackBaseHeights() = tc->Heights();
+                    std::vector<float> twice = tc->Heights();
+                    schizo::scene::apply_terrain_stack(*tc, twice);
+                    tc->StackLastHeights() = std::move(twice);
+                    tc->MarkStackDirty();
                 }
             }
         }

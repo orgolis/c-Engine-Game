@@ -952,6 +952,18 @@ void VulkanDevice::create_logical_device() {
         if (shader_int64_supported) device_features.shaderInt64 = VK_TRUE;
     }
 
+    // depthClamp (0.9.24): the first-person gun is drawn with depth clamping
+    // so the parts nearer the eye than the near plane are not cut off. Near
+    // universal on desktop; without it the gun just clips as before.
+    {
+        VkPhysicalDeviceFeatures supported{};
+        vkGetPhysicalDeviceFeatures(physical_device, &supported);
+        if (supported.depthClamp) {
+            device_features.depthClamp = VK_TRUE;
+            depth_clamp_enabled_ = true;
+        }
+    }
+
     // Device extensions — swapchain is required; the four KHR ray-tracing
     // extensions are added if the physical device advertises all of them.
     // Not on a headless instance: VK_KHR_swapchain requires VK_KHR_surface on

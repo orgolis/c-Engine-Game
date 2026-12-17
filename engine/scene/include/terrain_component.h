@@ -33,6 +33,44 @@ struct TerrainLayerRule {
     float weight = 1.0f;                                 // against the other layers' rules
 };
 
+/// A shape pressed into the ground that stays editable (0.9.24): move it,
+/// resize it, change it or delete it later and the ground under it follows,
+/// while sculpting done by hand around and on top of it is kept. The terrain
+/// keeps the ground without its stamps and splines ("base") and rebuilds the
+/// heights from it -- see terrain_stamps.h.
+struct TerrainStamp {
+    enum Shape : int { Hill = 0, Mountain, Crater, Plateau, Flatten, kShapeCount };
+    enum Blend : int { Add = 0, Max, Min, kBlendCount };   // how it meets the ground (Flatten ignores it)
+    std::string name;
+    bool  enabled  = true;
+    int   shape    = Hill;
+    int   blend    = Add;
+    float x = 0.0f, z = 0.0f;   // centre, terrain-local metres
+    float radius   = 20.0f;     // metres
+    float height   = 8.0f;      // metres; for Flatten, the level the ground is brought to
+    float falloff  = 0.5f;      // 0 = hard edge, 1 = edge fades from the centre
+    float rotation = 0.0f;      // degrees about up
+    float stretch  = 1.0f;      // >1 longer along its own x than z
+    float roughness = 0.5f;     // Mountain: how broken the peaks are
+    uint32_t seed  = 1;
+    int   paint_layer = -1;     // texture layer painted where it stands, -1 = none
+};
+
+/// A path laid on the ground that stays editable (0.9.24). A Road brings the
+/// ground to the path's height (each point's y) with soft shoulders; a Ridge
+/// raises it by each point's y (negative y cuts a valley). Points are
+/// terrain-local, stored as vec4(x, z, y, half width): y = height (Road) or
+/// amount (Ridge).
+struct TerrainSpline {
+    enum Kind : int { Road = 0, Ridge, kKindCount };
+    std::string name;
+    bool  enabled  = true;
+    int   kind     = Road;
+    std::vector<glm::vec4> points;   // (x, z, y, half width), see above
+    float shoulder = 4.0f;           // metres over which the edge fades into the ground
+    int   paint_layer = -1;          // texture layer painted along it, -1 = none
+};
+
 // ============================================================================
 // Terrain Component (heightmap landscape)
 // ============================================================================
@@ -374,8 +412,36 @@ public:
         ++splat_version_;
     }
 
+    // ---- Stamps and splines (0.9.24), evaluated by terrain_stamps.h --------
+    const std::vector<TerrainStamp>&  Stamps()  const { return stamps_; }
+    const std::vector<TerrainSpline>& Splines() const { return splines_; }
+    /// Change them, then MarkStackDirty() so the next rebuild_terrain_stack()
+    /// redraws the ground.
+    std::vector<TerrainStamp>&  MutableStamps()  { return stamps_; }
+    std::vector<TerrainSpline>& MutableSplines() { return splines_; }
+    void     MarkStackDirty() { ++stack_version_; }
+    uint64_t StackVersion() const { return stack_version_; }
+    uint64_t StackBuiltVersion() const { return stack_built_; }
+    void     SetStackBuiltVersion(uint64_t v) { stack_built_ = v; }
+    bool     HasStack() const { return !stamps_.empty() || !splines_.empty(); }
+    /// The ground without stamps and splines, and the result last written to
+    /// the heights (so hand edits since can be told apart and kept). Empty
+    /// while the terrain has none. Same for the splat when one paints.
+    std::vector<float>&   StackBaseHeights()  { return stack_base_; }
+    std::vector<float>&   StackLastHeights()  { return stack_last_; }
+    std::vector<uint8_t>& StackBaseSplat()    { return splat_base_; }
+    std::vector<uint8_t>& StackLastSplat()    { return splat_last_; }
+    const std::vector<float>&   StackBaseHeights() const { return stack_base_; }
+    const std::vector<uint8_t>& StackBaseSplat()   const { return splat_base_; }
+
 private:
     static int clamp_layer(int i) { return std::clamp(i, 0, kTerrainLayers - 1); }
+
+    std::vector<TerrainStamp>  stamps_;
+    std::vector<TerrainSpline> splines_;
+    uint64_t stack_version_ = 1, stack_built_ = 0;
+    std::vector<float>   stack_base_, stack_last_;
+    std::vector<uint8_t> splat_base_, splat_last_;
 
     int                resolution_   = 64;
     float              size_         = 100.0f;

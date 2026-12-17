@@ -232,6 +232,39 @@ bool MaterialEditorPanel::Render(const std::shared_ptr<Entity>& entity,
 
     bool changed = false;
 
+    // ---- Imported model: whose material is drawn ----------------------------
+    // An imported model draws with the materials it was imported with (glTF
+    // ships its own; OBJ uses its .mtl), so everything below does nothing to it
+    // until it is told to use this object's material instead. That choice used
+    // to be a checkbox at the bottom of the panel, under Alpha Mode, and editing
+    // the values above it changed nothing on screen. It now comes first, and
+    // editing a value or assigning a material turns it on (0.9.24).
+    const auto* mc = entity->GetMeshComponent();
+    const bool imported = mc && !mc->mesh_path.empty();
+    if (imported) {
+        bool ov = mr->GetOverrideAssetMaterial();
+        if (ImGui::Checkbox("Use this material instead of the model's own", &ov)) {
+            mr->SetOverrideAssetMaterial(ov);
+            changed = true;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "Off: the model keeps the materials it was imported with\n"
+                "(glTF ships its own; OBJ uses its .mtl).\n"
+                "On: the material below replaces them on EVERY part of the model.");
+        if (!ov)
+            ImGui::TextDisabled("The model draws with its own materials. Changing\n"
+                                "anything below switches it to this material.");
+        ImGui::Separator();
+    }
+    // Any edit below on an imported model means "use this".
+    auto use_this_material = [&] {
+        if (imported && !mr->GetOverrideAssetMaterial()) {
+            mr->SetOverrideAssetMaterial(true);
+            changed = true;
+        }
+    };
+
     // ---- The material slot -------------------------------------------------
     ImGui::TextUnformatted("Material Asset");
     ImGui::SameLine();
@@ -248,6 +281,7 @@ bool MaterialEditorPanel::Render(const std::shared_ptr<Entity>& entity,
             mr->SetMaterialPath(buf);
             edit_path_.clear();          // force a re-sync of the working copy
             changed = true;
+            if (buf[0]) use_this_material();
         }
         if (ImGui::BeginDragDropTarget()) {
             if (const ImGuiPayload* pl =
@@ -257,6 +291,7 @@ bool MaterialEditorPanel::Render(const std::shared_ptr<Entity>& entity,
                     mr->SetMaterialPath(p);
                     edit_path_.clear();
                     changed = true;
+                    use_this_material();
                 }
             }
             ImGui::EndDragDropTarget();
@@ -280,8 +315,19 @@ bool MaterialEditorPanel::Render(const std::shared_ptr<Entity>& entity,
     ImGui::Separator();
 
     const bool asset_mode = mr->HasMaterial();
-    if (asset_mode) changed |= render_asset_mode(entity, materials, scene);
-    else            changed |= render_inline_mode(entity, materials);
+    if (asset_mode) {
+        // Edits to the shared .mat do not dirty the scene, so they are seen
+        // through the working copy changing rather than through the return.
+        const std::string path_before = edit_path_;
+        const uint64_t    hash_before = edit_.content_hash();
+        const bool inst = render_asset_mode(entity, materials, scene);
+        changed |= inst;
+        if (inst || (edit_path_ == path_before && edit_.content_hash() != hash_before))
+            use_this_material();
+    } else if (render_inline_mode(entity, materials)) {
+        changed = true;
+        use_this_material();
+    }
 
     // ---- Alpha mode: always the component's, in both modes ------------------
     // Which pass an object is drawn in is a property of the PLACEMENT, not of
@@ -309,28 +355,6 @@ bool MaterialEditorPanel::Render(const std::shared_ptr<Entity>& entity,
             mr->SetAlphaCutoff(cutoff);
             changed = true;
         }
-    }
-
-    // ---- Imported-model override -------------------------------------------
-    // Only meaningful when the entity draws an imported model; a primitive has
-    // no asset material to override, so showing the checkbox there would be
-    // offering a control that cannot do anything.
-    const auto* mc = entity->GetMeshComponent();
-    if (mc && !mc->mesh_path.empty()) {
-        ImGui::Separator();
-        bool ov = mr->GetOverrideAssetMaterial();
-        if (ImGui::Checkbox("Override the model's own materials", &ov)) {
-            mr->SetOverrideAssetMaterial(ov);
-            changed = true;
-        }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip(
-                "Off: the model keeps the materials it was imported with\n"
-                "(glTF ships its own; OBJ uses its .mtl).\n"
-                "On: the material above replaces them on EVERY submesh —\n"
-                "which is what you want for a model that arrived untextured.");
-        if (ov)
-            ImGui::TextDisabled("Every submesh of this model uses the material above.");
     }
 
     return changed;

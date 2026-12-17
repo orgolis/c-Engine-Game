@@ -81,6 +81,10 @@ struct DrawItem {
     /// False keeps this draw out of the shadow map: light-giving effects
     /// (muzzle flashes, tracers), and foliage layers set not to cast.
     bool            casts_shadow  = true;
+    /// True for the first-person gun and arms: the G-buffer draws it with
+    /// depth clamping, so a part nearer the eye than the camera's near plane
+    /// is drawn (at the nearest depth) instead of being cut away.
+    bool            no_near_clip  = false;
 };
 
 /**

@@ -351,6 +351,11 @@ private:
     /// OBJ). draw_items picks per draw based on `Mesh::is_double_sided`.
     VkPipeline       scene_pipeline_back_        = VK_NULL_HANDLE;
     VkPipeline       scene_pipeline_none_        = VK_NULL_HANDLE;
+    /// The same two with depth clamping, for DrawItem::no_near_clip (the
+    /// first-person gun). Null when the device has no depthClamp; such draws
+    /// then use the ordinary pair.
+    VkPipeline       scene_pipeline_back_clamp_  = VK_NULL_HANDLE;
+    VkPipeline       scene_pipeline_none_clamp_  = VK_NULL_HANDLE;
     VkPipelineLayout scene_pipeline_layout_      = VK_NULL_HANDLE;
 
     // ---- Per-frame uniforms (set 0) -------------------------------------
@@ -422,7 +427,8 @@ private:
     std::shared_ptr<void> scene_vert_keepalive_;
     VkPipeline build_scene_variant(VkShaderModule vert, VkShaderModule frag,
                                    VkCullModeFlags cull,
-                                   VkPipelineLayout layout = VK_NULL_HANDLE);
+                                   VkPipelineLayout layout = VK_NULL_HANDLE,
+                                   bool depth_clamp = false);
 
     uint32_t last_indirect_submissions_ = 0;
 

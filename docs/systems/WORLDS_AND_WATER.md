@@ -134,6 +134,19 @@ any layer with no weight at a pixel, so a terrain using four layers costs what
 it did. Ray-traced reflections and GI see terrain through one plain proxy
 material, not its layers, so they are unaffected.
 
+### Stamps and splines
+
+**Stamps and splines** (0.9.24, in the terrain's Inspector) shape the ground
+without baking into it: hills, mountains, craters, plateaus and flat pads, and
+roads and ridges drawn through points. Each can be moved, resized, turned or
+deleted at any time, and the ground it leaves behind is what was there, plus
+anything sculpted since. A stamp or spline can also paint a texture layer (a
+road its gravel). With a terrain selected, their outlines show in the viewport:
+drag a centre square or a road point, Ctrl+click to add a point, Alt+click to
+remove one. **Bake into the ground** keeps the ground as it is and forgets
+them. They are saved in the scene with the ground beneath them
+(`terrain_<id>.stack`), so a reload changes nothing.
+
 ## `gws world`
 
 The same build without the editor, written as a scene:

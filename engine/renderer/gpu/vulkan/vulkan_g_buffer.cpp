@@ -767,6 +767,13 @@ void VulkanGBuffer::create_scene_pipeline() {
     if (scene_pipeline_none_ == VK_NULL_HANDLE)
         throw std::runtime_error("Failed to create scene pipeline (no-cull)");
 
+    if (device_->depth_clamp_enabled()) {
+        scene_pipeline_back_clamp_ = build_scene_variant(vert->handle, frag->handle, VK_CULL_MODE_BACK_BIT,
+                                                         VK_NULL_HANDLE, true);
+        scene_pipeline_none_clamp_ = build_scene_variant(vert->handle, frag->handle, VK_CULL_MODE_NONE,
+                                                         VK_NULL_HANDLE, true);
+    }
+
     // Kept so a material-graph variant reuses the EXACT vertex stage. A graph
     // only ever replaces the fragment shader; a different vertex stage would
     // change the interface the fragment stage expects.
@@ -1001,7 +1008,8 @@ void VulkanGBuffer::destroy_instancing(VkDevice vk_device) {
 // subtly differently for a reason nobody would think to look for, and a copy
 // drifts the first time either side is touched.
 VkPipeline VulkanGBuffer::build_scene_variant(VkShaderModule vert, VkShaderModule frag,
-                                              VkCullModeFlags cull, VkPipelineLayout layout) {
+                                              VkCullModeFlags cull, VkPipelineLayout layout,
+                                              bool depth_clamp) {
     VkDevice vk_device = device_->get_device();
 
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
@@ -1085,6 +1093,7 @@ VkPipeline VulkanGBuffer::build_scene_variant(VkShaderModule vert, VkShaderModul
     info.subpass             = 0;
 
     rs.cullMode = cull;
+    rs.depthClampEnable = depth_clamp ? VK_TRUE : VK_FALSE;
 
     VkPipeline out = VK_NULL_HANDLE;
     if (vkCreateGraphicsPipelines(vk_device, VK_NULL_HANDLE, 1, &info, nullptr, &out)
@@ -1518,6 +1527,8 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
             return false;                                   // terrain pipeline
         if (d.use_graph_material && graph_pipeline_ != VK_NULL_HANDLE)
             return false;                                   // material-graph pipeline
+        if (d.no_near_clip && scene_pipeline_back_clamp_ != VK_NULL_HANDLE)
+            return false;                                   // depth-clamped pipeline (the held gun)
         const AABB& bb = d.mesh->bounding_box();
         const glm::vec3 local_center = (bb.min + bb.max) * 0.5f;
         const glm::vec3 draw_origin  = glm::vec3(d.model * glm::vec4(local_center, 1.0f));
@@ -1649,6 +1660,9 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
         VkPipeline pipeline =
             (d.use_graph_material && graph_pipeline_ != VK_NULL_HANDLE) ? graph_pipeline_
             : use_terrain                                               ? terrain_pipe
+            : (d.no_near_clip && scene_pipeline_back_clamp_ != VK_NULL_HANDLE &&
+               scene_pipeline_none_clamp_ != VK_NULL_HANDLE)
+                ? (d.mesh->is_double_sided() ? scene_pipeline_none_clamp_ : scene_pipeline_back_clamp_)
             : d.mesh->is_double_sided()                                 ? scene_pipeline_none_
                                                                         : scene_pipeline_back_;
         if (pipeline != last_pipeline) {
@@ -1722,7 +1736,9 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
         // visible meshlets get a draw call. Falls back to draw_submesh
         // otherwise.
         bool drew_meshlets = false;
-        if (meshlet_frustum != nullptr && lod == 0 &&
+        // A depth-clamped draw (the held gun) reaches past the near plane on
+        // purpose: its meshlets there must not be culled by it.
+        if (meshlet_frustum != nullptr && lod == 0 && !d.no_near_clip &&
             d.submesh_index < d.mesh->submeshes().size()) {
             const auto& sm = d.mesh->submeshes()[d.submesh_index];
             if (!sm.lod0_meshlets.empty()) {
@@ -1928,6 +1944,8 @@ void VulkanGBuffer::cleanup() {
         vkDestroyPipeline(vk_device, scene_pipeline_none_, nullptr);
         scene_pipeline_none_ = VK_NULL_HANDLE;
     }
+    for (VkPipeline* p : {&scene_pipeline_back_clamp_, &scene_pipeline_none_clamp_})
+        if (*p != VK_NULL_HANDLE) { vkDestroyPipeline(vk_device, *p, nullptr); *p = VK_NULL_HANDLE; }
     if (terrain_pipeline_layout_ != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(vk_device, terrain_pipeline_layout_, nullptr);
         terrain_pipeline_layout_ = VK_NULL_HANDLE;

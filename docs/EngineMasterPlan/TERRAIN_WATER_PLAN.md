@@ -34,7 +34,35 @@ feature; TestGame changes are data only.
 | C2 | Viewport toolbar for Sculpt / Paint / Water instead of the Inspector checkboxes | 0.9.22 |
 | C3 | Brush falloff shown on the ground; slope and contour overlay | rings 0.9.22; Slope / Lines overlay 0.9.23 |
 | C4 | More ground texture layers than 4 | 8 layers, 0.9.23 |
-| C5 | (later) Non-destructive stamps and splines, MicroVerse-style | |
+| C5 | Non-destructive stamps and splines, MicroVerse-style | 0.9.24 |
+
+### C5 design (done, 0.9.24)
+
+- Data on the terrain: `TerrainStamp` (Hill, Mountain, Crater, Plateau,
+  Flatten; blend Add / Max / Min; position, radius, height, soft edge, turn,
+  stretch, roughness + seed for mountains, optional paint layer) and
+  `TerrainSpline` (Road flattens to the points' heights, Ridge raises or with a
+  negative height cuts a valley; points vec4(x, z, y, half width), shoulder,
+  optional paint layer), in terrain_component.h. Evaluation and the rebuild are
+  in engine/scene/include/terrain_stamps.h.
+- Rebuild keeps the ground beneath them ("base") and what was last written
+  ("last"): `base += heights - last`, `heights = apply(base)`, `last = heights`.
+  So sculpting, carving and erosion done on top are kept wherever they are, and
+  moving or deleting a stamp gives back exactly the ground beneath it. Same for
+  the splat when a stamp or spline paints a layer. Nothing extra is stored for
+  a terrain without stamps; a resize resets the base to the ground as it is.
+- Scene file: `TERRAIN_STAMP=` / `TERRAIN_SPLINE=` lines (name last, may hold
+  commas) and `TERRAIN_STACK=terrain_<id>.stack` (base heights + base splat) so
+  loading does not rebuild. Without the sidecar, the stamps' effect is taken
+  off once on the next change (exact for added shapes).
+- Editor: Inspector "Stamps and splines" (add, edit, delete, copy, bake into the
+  ground), viewport handles (drag a stamp's centre or a spline point; Ctrl+click
+  adds a point, Alt+click removes one). Every change is one undo step.
+- Checks: terrainbrush_check (move restores, sculpt kept, road flattens and
+  paints, delete restores, line and sidecar round trips), sceneio_check (round
+  trip with no rebuild on load). Test hooks: `GWS_TEST_TERRAIN_STACK=1` (a
+  mountain, crater and road on the first terrain, panel open),
+  `GWS_TEST_VIEWPORT_HOVER=1` (viewport mouse-over work without a mouse).
 
 ### C4 design (done, 0.9.23)
 

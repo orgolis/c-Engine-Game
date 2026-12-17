@@ -14,6 +14,7 @@
 
 #include "terrain_brush.h"
 #include "terrain_hydrology.h"
+#include "terrain_stamps.h"
 #include "foliage.h"
 #include "biome.h"
 #include "world_preset.h"
@@ -894,6 +895,86 @@ int main() {
         u.SetSplatRGBA(0, lo);
         u.SetSplatRGBA(4, hi);
         check(u.Splat() == t.Splat(), "the two RGBA maps load back into the same eight layers");
+    }
+
+    // ---- Non-destructive stamps and splines (0.9.24) ----
+    {
+        TerrainComponent t(64, 64.0f);
+        for (int z = 0; z <= 64; ++z)
+            for (int x = 0; x <= 64; ++x) t.SetHeightAt(x, z, 0.05f * x);   // a gentle slope
+        const std::vector<float> ground = t.Heights();
+        TerrainStamp hill;
+        hill.shape = TerrainStamp::Hill; hill.x = -10; hill.z = 0; hill.radius = 10; hill.height = 6;
+        t.MutableStamps().push_back(hill);
+        t.MarkStackDirty();
+        rebuild_terrain_stack(t);
+        const float at_hill = t.SampleHeightLocal(-10, 0);
+        check(std::abs(at_hill - (ground[32 * 65 + 22] + 6.0f)) < 0.05f, "a hill stamp raises the ground by its height");
+        check(std::abs(t.SampleHeightLocal(20, 20) - ground[52 * 65 + 52]) < 1e-5f, "it leaves the ground away from it alone");
+        // Sculpt somewhere else by hand, then move the hill.
+        t.SetHeightAt(55, 55, t.HeightAt(55, 55) + 3.0f);
+        t.MarkDirty();
+        t.MutableStamps()[0].x = 10;
+        t.MarkStackDirty();
+        rebuild_terrain_stack(t);
+        check(std::abs(t.HeightAt(22, 32) - ground[32 * 65 + 22]) < 1e-4f, "moving a stamp gives back the ground it left");
+        check(std::abs(t.HeightAt(55, 55) - (ground[55 * 65 + 55] + 3.0f)) < 1e-4f, "sculpting done since is kept");
+        check(t.SampleHeightLocal(10, 0) > ground[32 * 65 + 42] + 5.5f, "the hill is where it was moved");
+        // Sculpt on top of the hill: kept when the hill grows.
+        t.SetHeightAt(42, 32, t.HeightAt(42, 32) + 1.0f);
+        t.MutableStamps()[0].height = 8;
+        t.MarkStackDirty();
+        rebuild_terrain_stack(t);
+        check(std::abs(t.HeightAt(42, 32) - (ground[32 * 65 + 42] + 8.0f + 1.0f)) < 0.05f,
+              "an edit made on top of a stamp rides on it when the stamp changes");
+        // A road flattens to its own height; deleting everything restores the ground and the edits.
+        TerrainSpline road;
+        road.kind = TerrainSpline::Road; road.shoulder = 3; road.paint_layer = 2;
+        road.points = {glm::vec4(-30, -20, 0.5f, 2), glm::vec4(30, -20, 0.5f, 2)};
+        t.MutableSplines().push_back(road);
+        t.MarkStackDirty();
+        rebuild_terrain_stack(t);
+        check(std::abs(t.SampleHeightLocal(25, -20) - 0.5f) < 1e-4f, "a road brings the ground to its height");
+        const int sr = t.SplatResolution();
+        const int px = static_cast<int>((25.0f + 32.0f) / 64.0f * sr), pz = static_cast<int>((-20.0f + 32.0f) / 64.0f * sr);
+        check(t.SplatRGBA(0)[(static_cast<size_t>(pz) * sr + px) * 4 + 2] > 240, "a road paints its layer along it");
+        t.MutableStamps().clear();
+        t.MutableSplines().clear();
+        t.MarkStackDirty();
+        rebuild_terrain_stack(t);
+        bool same = true;
+        for (int z = 0; z <= 64; ++z)
+            for (int x = 0; x <= 64; ++x) {
+                float want = ground[z * 65 + x] + ((x == 55 && z == 55) || (x == 42 && z == 32) ? (x == 55 ? 3.0f : 1.0f) : 0.0f);
+                if (std::abs(t.HeightAt(x, z) - want) > 1e-4f) same = false;
+            }
+        check(same && t.StackBaseHeights().empty(), "deleting every stamp gives back the ground plus the hand edits, and frees the copy");
+        check(t.SplatRGBA(0)[(static_cast<size_t>(pz) * sr + px) * 4 + 2] < 5, "and the road's paint is gone");
+        // Scene lines and the sidecar round-trip.
+        TerrainStamp m; m.shape = TerrainStamp::Mountain; m.x = 3.5f; m.seed = 77; m.paint_layer = 5; m.name = "Big, one";
+        TerrainStamp m2;
+        check(stamp_from_line(stamp_to_line(m), m2) && m2.shape == m.shape && m2.x == m.x && m2.seed == 77 &&
+                  m2.paint_layer == 5 && m2.name == m.name, "a stamp writes and reads back as a scene line");
+        TerrainSpline r2;
+        road.name = "North road";
+        check(spline_from_line(spline_to_line(road), r2) && r2.points.size() == 2 && r2.points[1] == road.points[1] &&
+                  r2.paint_layer == 2 && r2.name == road.name, "a spline writes and reads back as a scene line");
+        t.MutableStamps().push_back(hill);
+        t.MarkStackDirty();
+        rebuild_terrain_stack(t);
+        const std::string side = stack_sidecar_bytes(t);
+        TerrainComponent u(64, 64.0f);
+        u.MutableHeights() = t.Heights();
+        u.MutableStamps() = t.Stamps();
+        check(load_stack_sidecar(u, side) && u.StackBaseHeights() == t.StackBaseHeights() && !rebuild_terrain_stack(u),
+              "the ground under the stamps loads back, and nothing is rebuilt on load");
+        u.MutableStamps().clear(); u.MarkStackDirty(); rebuild_terrain_stack(u);
+        check(std::abs(u.HeightAt(22, 32) - ground[32 * 65 + 22]) < 1e-4f, "a loaded stamp still lifts off cleanly");
+        TerrainStamp cr; cr.shape = TerrainStamp::Crater; cr.radius = 12; cr.height = 5;
+        TerrainStamp mt; mt.shape = TerrainStamp::Mountain; mt.radius = 12; mt.height = 20;
+        float d0, w0, d1, w1, d2, w2;
+        stamp_at(cr, 0, 0, d0, w0); stamp_at(cr, 8.6f, 0, d1, w1); stamp_at(mt, 0.5f, 0.5f, d2, w2);
+        check(d0 < -4.0f && d1 > 0.5f && d2 > 10.0f, "a crater sinks with a raised rim; a mountain stands tall");
     }
 
     if (g_fail) {

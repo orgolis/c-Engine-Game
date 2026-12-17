@@ -32,6 +32,7 @@
 
 #include "mesh_renderer_component.h"
 #include "terrain_component.h"
+#include "terrain_stamps.h"
 
 #include <cstdint>
 #include <cmath>
@@ -59,6 +60,7 @@ int main() {
     const std::string path =
         (std::filesystem::temp_directory_path() / "gws_sceneio_check.scene").string();
     std::vector<uint8_t> saved_splat;   // the Ground's eight-layer splat as saved (0.9.23)
+    std::vector<float> saved_stack_base, saved_heights;   // the Ground under its stamps, and with them (0.9.24)
 
     // ---- build a scene worth saving -----------------------------------------
     {
@@ -129,6 +131,22 @@ int main() {
         tc->SetLayerPath(6, "assets/textures/moss.png");
         tc->SetLayerRoughness(6, 0.40f);
         tc->SetTiling(7, 42.0f);
+        // Stamps and splines (0.9.24): saved as lines, with the ground beneath
+        // in a sidecar, so they can still be moved after loading.
+        {
+            scene::TerrainStamp h;
+            h.shape = scene::TerrainStamp::Hill; h.x = -20.0f; h.z = 15.0f; h.radius = 12.0f; h.height = 9.0f;
+            h.name = "Hill, west";
+            tc->MutableStamps().push_back(h);
+            scene::TerrainSpline r;
+            r.kind = scene::TerrainSpline::Ridge; r.shoulder = 5.0f;
+            r.points = {glm::vec4(10, -30, 4, 3), glm::vec4(25, -10, 6, 2), glm::vec4(35, 20, 3, 3)};
+            tc->MutableSplines().push_back(r);
+            tc->MarkStackDirty();
+            scene::rebuild_terrain_stack(*tc);
+            saved_stack_base = tc->StackBaseHeights();
+            saved_heights = tc->Heights();
+        }
         saved_splat = tc->Splat();
         // The scene's air (0.9.4): every field away from its default.
         {
@@ -394,6 +412,22 @@ int main() {
             // both files, and layers 4-7 keep their surface keys.
             check(tc->UsesUpperLayers() && tc->Splat() == saved_splat,
                   "all eight layers' paint survives, layers 4-7 through the .splat2 file (0.9.23)");
+            check(tc->Stamps().size() == 1 && tc->Splines().size() == 1 && tc->Stamps()[0].name == "Hill, west" &&
+                      tc->Splines()[0].points.size() == 3 && tc->Splines()[0].kind == scene::TerrainSpline::Ridge,
+                  "terrain stamps and splines come back (0.9.24)");
+            check(tc->StackBaseHeights() == saved_stack_base && tc->Heights() == saved_heights &&
+                      !scene::rebuild_terrain_stack(*tc),
+                  "with the ground beneath them, and no rebuild on load");
+            {
+                auto& st = tc->MutableStamps();
+                st.clear();
+                tc->MutableSplines().clear();
+                tc->MarkStackDirty();
+                scene::rebuild_terrain_stack(*tc);
+                bool flat = true;
+                for (float v : tc->Heights()) if (std::fabs(v) > 1e-5f) flat = false;
+                check(flat, "deleting them after a reload gives back the flat ground");
+            }
             check(tc->GetLayerPath(6) == "assets/textures/moss.png" &&
                       std::fabs(tc->GetLayerRoughness(6) - 0.40f) < 1e-3f &&
                       std::fabs(tc->GetTiling(7) - 42.0f) < 1e-3f,
