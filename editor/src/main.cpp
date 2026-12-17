@@ -324,7 +324,7 @@ struct EditorState {
     glm::vec2 river_drag_from    = glm::vec2(0.0f);
     std::vector<glm::vec4> river_path_before;
     std::vector<float>     river_heights_before;
-    int   terrain_paint_layer    = 0;      // active layer 0..3
+    int   terrain_paint_layer    = 0;      // active layer 0..7 (0..3 before 0.9.23)
     bool  foliage_paint_active   = false;  // LMB grows the active foliage layer, Shift+LMB clears it
     bool  biome_paint_active     = false;  // LMB paints the active biome, Shift+LMB removes paint
     int   biome_paint_index      = 0;
@@ -340,6 +340,7 @@ struct EditorState {
     uint32_t foliage_stroke_entity = 0;
     int   foliage_stroke_layer   = 0;
     float terrain_paint_strength = 0.5f;   // 0..1 per stroke-application
+    int   terrain_overlay_bits = 0;        // 0.9.23: 1 slope colours, 2 height lines (while sculpting/painting)
 
     // When true, the Unity-style dock layout is rebuilt to its default
     // arrangement on the next frame (set by Window > Reset Layout). Also
@@ -7674,6 +7675,7 @@ void ShowViewport(EditorState& editor_state) {
             auto tsel = (!viewport_playing && scene && image_drawn && editor_state.selected_entity_id != 0)
                             ? scene->GetEntityById(editor_state.selected_entity_id) : nullptr;
             auto ttc = tsel ? tsel->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+            schizo::editor::TerrainGpuCache::terrain_overlay().x = 0.0f;   // set below while a tool shows it
             if (ttc) {
                 // Toolbar, top left of the viewport.
                 const ImVec2 keep = ImGui::GetCursorScreenPos();
@@ -7698,7 +7700,7 @@ void ShowViewport(EditorState& editor_state) {
                 if (tool("Select", none, "Pick and move things (Esc)")) only(false, false, false, false);
                 if (tool("Sculpt", editor_state.terrain_sculpt_active, "Shape the ground. 1-0 brush, [ ] size, - = strength,\nShift smooths, Ctrl does the opposite (raise/lower, dig/fill)"))
                     only(!editor_state.terrain_sculpt_active, false, false, false);
-                if (tool("Paint", editor_state.terrain_paint_active, "Paint ground textures. 1-4 layer, [ ] size, - = strength"))
+                if (tool("Paint", editor_state.terrain_paint_active, "Paint ground textures. 1-8 layer, [ ] size, - = strength"))
                     only(false, !editor_state.terrain_paint_active, false, false);
                 if (tool("Water", editor_state.terrain_water_active, "Click the ground to let water out there"))
                     only(false, false, !editor_state.terrain_water_active, false);
@@ -7718,7 +7720,7 @@ void ShowViewport(EditorState& editor_state) {
                     for (int l = 0; l < schizo::scene::kTerrainLayers; ++l) {
                         char nm[24];
                         std::snprintf(nm, sizeof nm, "Layer %d##tl%d", l + 1, l);
-                        if (tool(nm, editor_state.terrain_paint_layer == l, "Keys 1-4")) editor_state.terrain_paint_layer = l;
+                        if (tool(nm, editor_state.terrain_paint_layer == l, "Keys 1-8")) editor_state.terrain_paint_layer = l;
                     }
                 }
                 ImGui::NewLine();
@@ -7733,10 +7735,21 @@ void ShowViewport(EditorState& editor_state) {
                     ImGui::SameLine();
                     ImGui::SetNextItemWidth(130.0f);
                     ImGui::SliderFloat("##tbfall", &editor_state.terrain_brush_falloff, 0.0f, 1.0f, "Soft %.2f");
+                    if (editor_state.terrain_sculpt_active || editor_state.terrain_paint_active) {
+                        ImGui::SameLine(0.0f, 14.0f);
+                        int& bits = editor_state.terrain_overlay_bits;
+                        if (tool("Slope", (bits & 1) != 0, "Colour the ground by steepness: green flat, yellow, red from 35 degrees")) bits ^= 1;
+                        if (tool("Lines", (bits & 2) != 0, "Lines of equal height, every 2 m, bolder every 10 m")) bits ^= 2;
+                        ImGui::NewLine();
+                        schizo::editor::TerrainGpuCache::terrain_overlay().x = static_cast<float>(bits);
+                    }
                 }
                 ImGui::PopStyleVar();
-                ImGui::SetCursorScreenPos(keep);
                 tool_ui_hot = ImGui::IsAnyItemHovered() || ImGui::IsAnyItemActive();
+                // Back to where the layout was; ImGui wants an item after a
+                // cursor move, or it reports the window being stretched.
+                ImGui::SetCursorScreenPos(keep);
+                ImGui::Dummy(ImVec2(0.0f, 0.0f));
 
                 // Keys, while the mouse is over the viewport and nothing is typed.
                 const bool brushing = editor_state.terrain_sculpt_active || editor_state.terrain_paint_active ||
@@ -17587,6 +17600,8 @@ int main(int argc, char** argv) {
                                     editor_state.selected_entity_id   = te->GetId();
                                     editor_state.terrain_sculpt_active = std::string(tt) == "sculpt";
                                     editor_state.terrain_paint_active  = std::string(tt) == "paint";
+                                    if (const char* ov = std::getenv("GWS_TEST_TERRAIN_OVERLAY"))   // 1 slope, 2 lines, 3 both
+                                        editor_state.terrain_overlay_bits = std::atoi(ov);
                                     break;
                                 }
                     // GWS_TEST_TERRAIN_GEN=<seed>: generated, eroded hills on the
@@ -17742,6 +17757,36 @@ int main(int argc, char** argv) {
                                         editor_state.viewport_camera.FollowTarget(mid, glm::vec3(tcomp->GetSize() * 0.15f, tcomp->GetSize() * 0.55f, tcomp->GetSize() * 0.45f));
                                     }
                                     break;
+                                }
+                    }
+                    // GWS_TEST_TERRAIN_LAYERS8=1 (0.9.23): every terrain gets
+                    // eight plain-coloured layers and a band of each across it, so a
+                    // screenshot shows whether layers 4-7 (the second splat) render.
+                    // Bands left to right: grey, red, green, blue | yellow, magenta,
+                    // cyan, white.
+                    if (std::getenv("GWS_TEST_TERRAIN_LAYERS8")) {
+                        if (auto ts = editor_state.editor_scene ? editor_state.editor_scene->GetScene() : nullptr)
+                            for (const auto& te : ts->GetEntities())
+                                if (auto tcomp = te ? te->GetComponent<schizo::scene::TerrainComponent>() : nullptr) {
+                                    const glm::vec4 col[schizo::scene::kTerrainLayers] = {
+                                        glm::vec4(0.4f, 0.4f, 0.4f, 1), glm::vec4(0.8f, 0.1f, 0.1f, 1),
+                                        glm::vec4(0.1f, 0.7f, 0.1f, 1), glm::vec4(0.1f, 0.2f, 0.8f, 1),
+                                        glm::vec4(0.9f, 0.85f, 0.1f, 1), glm::vec4(0.8f, 0.1f, 0.8f, 1),
+                                        glm::vec4(0.1f, 0.8f, 0.8f, 1), glm::vec4(0.95f, 0.95f, 0.95f, 1)};
+                                    for (int li = 0; li < schizo::scene::kTerrainLayers; ++li) {
+                                        gws::assets::MaterialDesc md;
+                                        md.name = "test_layers8_" + std::to_string(li);
+                                        md.base_color = col[li];
+                                        md.roughness = 0.9f;
+                                        const std::string mp = (std::filesystem::temp_directory_path() / (md.name + ".mat")).generic_string();
+                                        if (gws::assets::save_material(mp, md)) tcomp->SetLayerMaterial(li, mp);
+                                    }
+                                    const float sz = tcomp->GetSize(), half = sz * 0.5f, band = sz / schizo::scene::kTerrainLayers;
+                                    for (int li = 0; li < schizo::scene::kTerrainLayers; ++li)
+                                        for (float z = -half; z <= half; z += band * 0.25f)
+                                            tcomp->PaintSplatLocal(-half + (li + 0.5f) * band, z, band * 0.5f, li, 1.0f, 0.0f);
+                                    tcomp->MarkSplatDirty();
+                                    spdlog::info("[test] eight layers painted on '{}', upper layers used: {}", te->GetName(), tcomp->UsesUpperLayers());
                                 }
                     }
                     // GWS_TEST_SCRIPT_ENTITY=<file>: an object with that script,

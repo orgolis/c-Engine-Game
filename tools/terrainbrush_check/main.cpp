@@ -236,7 +236,7 @@ int main() {
         const int res = t.SplatResolution();
         auto px = [&](float lx, float lz) {
             const int x = static_cast<int>((lx + 128.0f) / 256.0f * res), z = static_cast<int>((lz + 128.0f) / 256.0f * res);
-            return &t.Splat()[(static_cast<size_t>(z) * res + x) * 4];
+            return &t.Splat()[(static_cast<size_t>(z) * res + x) * kSplatChannels];
         };
         const uint8_t* plain = px(110.0f, 0.0f);
         const uint8_t* flank = px(40.0f, 0.0f);
@@ -245,8 +245,11 @@ int main() {
         check(flank[1] > 200 && flank[2] < 30, "the steep flank is claimed by the slope rule");
         check(peak[2] > 200 && peak[1] < 30, "the flat top is claimed by the height rule");
         bool whole = true;
-        for (size_t i = 0; i < t.Splat().size(); i += 4)
-            whole = whole && (t.Splat()[i] + t.Splat()[i + 1] + t.Splat()[i + 2] + t.Splat()[i + 3]) == 255;
+        for (size_t i = 0; i < t.Splat().size(); i += kSplatChannels) {
+            int sum = 0;
+            for (int c = 0; c < kSplatChannels; ++c) sum += t.Splat()[i + c];
+            whole = whole && sum == 255;
+        }
         check(whole, "every texel's weights add up to exactly one whole");
         check(t.SplatVersion() != v0, "applying rules tells the renderer the splatmap changed");
 
@@ -569,7 +572,7 @@ int main() {
         auto splat_at = [&](float lx, float lz, int c) {
             const int res = t.SplatResolution();
             const int x = static_cast<int>((lx + 128.0f) / 256.0f * res), z = static_cast<int>((lz + 128.0f) / 256.0f * res);
-            return t.Splat()[(static_cast<size_t>(z) * res + x) * 4 + c];
+            return t.Splat()[(static_cast<size_t>(z) * res + x) * kSplatChannels + c];
         };
         check(splat_at(-120.0f, 0.0f, 1) > 200 && splat_at(0.0f, 0.0f, 2) > 200 && splat_at(120.0f, 0.0f, 3) > 200,
               "applying biomes puts each one's ground texture on its ground");
@@ -873,6 +876,24 @@ int main() {
               "carving a path: a bed a depth under its level in the middle, banks up to the land, the land beside it left");
         const double was = total(t);
         check(!carve_path(t, path, 1.0f, 0.5f) && total(t) == was, "carving the same path again changes nothing (it only lowers)");
+    }
+
+    {
+        // Eight ground layers (0.9.23): painting layer 6 lands in the second map.
+        TerrainComponent t(64, 64.0f);
+        check(!t.UsesUpperLayers(), "a fresh terrain uses only the first four layers");
+        t.PaintSplatLocal(0.0f, 0.0f, 6.0f, 6, 1.0f, 0.0f);
+        const int res = t.SplatResolution();
+        const size_t c = (static_cast<size_t>(res / 2) * res + res / 2);
+        int sum = 0;
+        for (int k = 0; k < kSplatChannels; ++k) sum += t.Splat()[c * kSplatChannels + k];
+        const std::vector<uint8_t> hi = t.SplatRGBA(4), lo = t.SplatRGBA(0);
+        check(t.UsesUpperLayers() && hi[c * 4 + 2] > 200 && lo[c * 4] < 55 && std::abs(sum - 255) <= 2,
+              "painting layer 7 puts it in the second map, and the eight weights still make one whole");
+        TerrainComponent u(64, 64.0f);
+        u.SetSplatRGBA(0, lo);
+        u.SetSplatRGBA(4, hi);
+        check(u.Splat() == t.Splat(), "the two RGBA maps load back into the same eight layers");
     }
 
     if (g_fail) {

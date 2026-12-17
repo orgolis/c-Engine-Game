@@ -352,10 +352,21 @@ void write_entity_block(std::ofstream& file,
         if (sb) {
             const int sres = tc->SplatResolution();
             sb << sres << "\n";
-            const auto& S = tc->Splat();
+            const std::vector<uint8_t> S = tc->SplatRGBA(0);   // layers 0-3, the file as before 0.9.23
             sb.write(reinterpret_cast<const char*>(S.data()),
                      static_cast<std::streamsize>(S.size()));
             file << "TERRAIN_SPLAT=" << sf << "\n";
+        }
+        // Layers 4-7 (0.9.23): a second file of the same form, only when used.
+        if (tc->UsesUpperLayers()) {
+            const std::string sf2 = "terrain_" + std::to_string(entity->GetId()) + ".splat2";
+            std::ofstream sb2(scene_dir + sf2, std::ios::binary);
+            if (sb2) {
+                sb2 << tc->SplatResolution() << "\n";
+                const std::vector<uint8_t> S2 = tc->SplatRGBA(4);
+                sb2.write(reinterpret_cast<const char*>(S2.data()), static_cast<std::streamsize>(S2.size()));
+                file << "TERRAIN_SPLAT2=" << sf2 << "\n";
+            }
         }
 
         // Biomes: one line each, paint in a sidecar; moisture settings.
@@ -749,17 +760,18 @@ struct ParsedEntity {
     std::string terrain_heights_file;
     std::string terrain_layer[schizo::scene::kTerrainLayers];
     std::string terrain_layer_mat[schizo::scene::kTerrainLayers];
-    float       terrain_tiling[schizo::scene::kTerrainLayers] = {16.0f, 16.0f, 16.0f, 16.0f};
+    float       terrain_tiling[schizo::scene::kTerrainLayers] = {16.0f, 16.0f, 16.0f, 16.0f, 16.0f, 16.0f, 16.0f, 16.0f};
     // Defaults match TerrainComponent's, so a scene written before these keys
     // existed loads with exactly the surface it had.
-    float       terrain_layer_metal[schizo::scene::kTerrainLayers]  = {0.0f, 0.0f, 0.0f, 0.0f};
-    float       terrain_layer_rough[schizo::scene::kTerrainLayers]  = {0.95f, 0.95f, 0.95f, 0.95f};
-    float       terrain_layer_nscale[schizo::scene::kTerrainLayers] = {1.0f, 1.0f, 1.0f, 1.0f};
+    float       terrain_layer_metal[schizo::scene::kTerrainLayers]  = {};
+    float       terrain_layer_rough[schizo::scene::kTerrainLayers]  = {0.95f, 0.95f, 0.95f, 0.95f, 0.95f, 0.95f, 0.95f, 0.95f};
+    float       terrain_layer_nscale[schizo::scene::kTerrainLayers] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
     schizo::scene::TerrainLayerRule terrain_rule[schizo::scene::kTerrainLayers];
     bool        terrain_triplanar = false;
     float       terrain_tri_sharp = 4.0f;
     float       terrain_variation = 1.0f;   // 0.9.4: scenes saved before it get it
     std::string terrain_splat_file;
+    std::string terrain_splat2_file;   // layers 4-7 (0.9.23)
     std::string terrain_holes_file;
     std::vector<schizo::scene::Biome>        biomes;
     std::vector<std::string>                 biome_paints;
@@ -1048,6 +1060,7 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     if (starts_with(line, "TERRAIN_TRIPLANAR", v))     { p.terrain_triplanar = (v == "1"); return; }
     if (starts_with(line, "TERRAIN_TRISHARP", v))      { p.terrain_tri_sharp = std::stof(v); return; }
     if (starts_with(line, "TERRAIN_VARIATION", v))     { p.terrain_variation = std::stof(v); return; }
+    if (starts_with(line, "TERRAIN_SPLAT2", v))       { p.terrain_splat2_file = v; return; }
     if (starts_with(line, "TERRAIN_SPLAT", v))        { p.terrain_splat_file = v; return; }
     if (starts_with(line, "TERRAIN_HOLES", v))        { p.terrain_holes_file = v; return; }
     if (starts_with(line, "BIOME_MOISTURE", v)) {
@@ -1451,10 +1464,19 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
                     sb.get(); // consume the newline after the header
                     if (sres > 0) {
                         tc->ResizeSplat(sres);
-                        auto& S = tc->MutableSplat();
-                        sb.read(reinterpret_cast<char*>(S.data()),
-                                static_cast<std::streamsize>(S.size()));
-                        tc->MarkSplatDirty();
+                        std::vector<uint8_t> S(static_cast<size_t>(sres) * sres * 4, 0);
+                        sb.read(reinterpret_cast<char*>(S.data()), static_cast<std::streamsize>(S.size()));
+                        tc->SetSplatRGBA(0, S);
+                        if (!p.terrain_splat2_file.empty()) {
+                            std::ifstream sb2(scene_dir + p.terrain_splat2_file, std::ios::binary);
+                            int r2 = 0;
+                            if (sb2 && (sb2 >> r2) && r2 == sres) {
+                                sb2.get();
+                                std::vector<uint8_t> S2(S.size(), 0);
+                                sb2.read(reinterpret_cast<char*>(S2.data()), static_cast<std::streamsize>(S2.size()));
+                                tc->SetSplatRGBA(4, S2);
+                            }
+                        }
                     }
                 }
             }

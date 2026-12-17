@@ -58,6 +58,7 @@ int main() {
 
     const std::string path =
         (std::filesystem::temp_directory_path() / "gws_sceneio_check.scene").string();
+    std::vector<uint8_t> saved_splat;   // the Ground's eight-layer splat as saved (0.9.23)
 
     // ---- build a scene worth saving -----------------------------------------
     {
@@ -121,6 +122,14 @@ int main() {
         tc->SetLayerRoughness(0, 0.15f);
         tc->SetLayerNormalScale(0, 2.50f);
         tc->SetTilingVariation(0.35f);   // 0.9.4
+        // Layers 4-7 (0.9.23): a painted upper layer goes to the .splat2
+        // sidecar, and its surface keys use the same names as layers 0-3.
+        tc->PaintSplatLocal(0.0f, 0.0f, 20.0f, 6, 1.0f, 0.0f);
+        tc->PaintSplatLocal(30.0f, 10.0f, 12.0f, 2, 0.7f, 0.5f);
+        tc->SetLayerPath(6, "assets/textures/moss.png");
+        tc->SetLayerRoughness(6, 0.40f);
+        tc->SetTiling(7, 42.0f);
+        saved_splat = tc->Splat();
         // The scene's air (0.9.4): every field away from its default.
         {
             scene::SceneAtmosphere a;
@@ -380,6 +389,15 @@ int main() {
                   "an untouched layer still defaults to the pre-0.7.6 roughness");
             check(std::fabs(tc->GetLayerMetallic(1)) < 1e-3f,
                   "and to dielectric");
+
+            // Eight layers (0.9.23): the splat comes back byte for byte across
+            // both files, and layers 4-7 keep their surface keys.
+            check(tc->UsesUpperLayers() && tc->Splat() == saved_splat,
+                  "all eight layers' paint survives, layers 4-7 through the .splat2 file (0.9.23)");
+            check(tc->GetLayerPath(6) == "assets/textures/moss.png" &&
+                      std::fabs(tc->GetLayerRoughness(6) - 0.40f) < 1e-3f &&
+                      std::fabs(tc->GetTiling(7) - 42.0f) < 1e-3f,
+                  "layers 6 and 7 keep their texture, roughness and tiling");
         }
     } else {
         check(false, "the terrain entity round-trips");
@@ -497,6 +515,12 @@ int main() {
     {
         auto plain = std::make_shared<scene::Scene>("plain");
         plain->CreateEntity("Box")->GetTransform()->SetLocalPosition({1.0f, 2.0f, 3.0f});
+        // A terrain painted only with layers 0-3 keeps the pre-0.9.23 files.
+        {
+            auto g = plain->CreateEntity("Flat");
+            g->AddComponent<scene::TerrainComponent>();
+            g->GetComponent<scene::TerrainComponent>()->PaintSplatLocal(0.0f, 0.0f, 10.0f, 3, 1.0f, 0.0f);
+        }
         const std::string p2 =
             (std::filesystem::temp_directory_path() / "gws_sceneio_plain.scene").string();
         editor::SceneSerializer::SaveScene(p2, plain);
@@ -513,6 +537,8 @@ int main() {
               "a scene using neither writes neither — existing files do not churn");
         check(text.find("FOG=") == std::string::npos && text.find("FOG_") == std::string::npos,
               "a scene with the default air writes no fog lines (0.9.4)");
+        check(text.find("TERRAIN_SPLAT=") != std::string::npos && text.find("TERRAIN_SPLAT2") == std::string::npos,
+              "a terrain using only layers 0-3 writes no second splat file (0.9.23)");
         std::filesystem::remove(p2);
     }
 

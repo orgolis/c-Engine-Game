@@ -32,9 +32,35 @@ feature; TestGame changes are data only.
 |---|---|---|
 | C1 | Keys: [ ] size, - = strength, Shift smooth, Ctrl invert, 1-0 brush | 0.9.22 |
 | C2 | Viewport toolbar for Sculpt / Paint / Water instead of the Inspector checkboxes | 0.9.22 |
-| C3 | Brush falloff shown on the ground; slope and contour overlay | ring on the ground + falloff ring, 0.9.22; slope/contour overlay open |
-| C4 | More ground texture layers than 4 | |
+| C3 | Brush falloff shown on the ground; slope and contour overlay | rings 0.9.22; Slope / Lines overlay 0.9.23 |
+| C4 | More ground texture layers than 4 | 8 layers, 0.9.23 |
 | C5 | (later) Non-destructive stamps and splines, MicroVerse-style | |
+
+### C4 design (done, 0.9.23)
+
+- 8 layers: `kTerrainLayers` 4 -> 8 in engine/scene/include/terrain_component.h.
+  In memory the splat is one byte per layer per texel (`kSplatChannels` = 8);
+  `SplatRGBA(0|4)` / `SetSplatRGBA` convert to and from the two RGBA8 maps used
+  for files and the GPU, `UsesUpperLayers()` says whether 4-7 hold any weight.
+  Weights across all 8 sum to 1 (PaintSplatLocal renormalises all 8).
+- Scene file: `TERRAIN_SPLAT` keeps layers 0-3 in the pre-0.9.23 format;
+  `TERRAIN_SPLAT2=terrain_<id>.splat2` (same format, layers 4-7) only when
+  `UsesUpperLayers()`. Layer keys 4-7 use the same keys with higher indices;
+  old readers ignore them.
+- GPU: TerrainMaterialUniforms is now `tiling[2]`, `tint[8]`, `mrno[8]`,
+  `triplanar`, `overlay` -- 320 bytes, offsets 0/32/160/288/304 (were 0/16/80/144;
+  the shader and the struct change together, terrainmat_check pins both).
+  Binding 14 = splatMap2, 15-26 = albedo/normal/mr 4-7; layers 0-3 keep 1-13.
+  splatMap2 is always bound (zeros when unused) and the shader skips a layer
+  whose weight is under 1e-3 at a pixel.
+- Ray tracing: terrain hits shade through the white proxy Material built in
+  scene_render_bridge.h, not the layers, so nothing there changes.
+- Editor: Paint toolbar Layer 1-8 (keys 1-8), Inspector layer list 8.
+- Users updated: biome.h, foliage.h, terrain_brush.h, world_preset.h (presets
+  still colour layers 0-3), scene_render_bridge.h, scene_serializer.cpp,
+  terrainmat_check, terrainbrush_check, sceneio_check (.splat2 round trip, and a
+  four-layer terrain writes no .splat2). Editor test hook:
+  `GWS_TEST_TERRAIN_LAYERS8=1` paints eight coloured bands on every terrain.
 
 ## Verification
 

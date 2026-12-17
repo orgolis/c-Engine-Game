@@ -190,7 +190,7 @@ inline void apply_biomes(TerrainComponent& tc, const std::vector<Biome>& biomes,
     for (int z = 0; z < sres; ++z)
         for (int x = 0; x < sres; ++x) {
             const float u = (x + 0.5f) / sres, v = (z + 0.5f) / sres;
-            float       layer[kTerrainLayers] = {0, 0, 0, 0}, claimed = 0.0f;
+            float       layer[kTerrainLayers] = {}, claimed = 0.0f;
             for (int b = 0; b < nb; ++b) {
                 const int gl = biomes[static_cast<size_t>(b)].ground_layer;
                 if (gl < 0 || gl >= kTerrainLayers) continue;
@@ -199,7 +199,7 @@ inline void apply_biomes(TerrainComponent& tc, const std::vector<Biome>& biomes,
                 claimed += w;
             }
             if (claimed <= 1e-4f) continue;
-            uint8_t* px = &splat[(static_cast<size_t>(z) * sres + x) * 4];
+            uint8_t* px = &splat[(static_cast<size_t>(z) * sres + x) * kSplatChannels];
             // What no biome claims keeps the texture it had.
             const float keep = std::max(0.0f, 1.0f - claimed);
             int         used = 0;

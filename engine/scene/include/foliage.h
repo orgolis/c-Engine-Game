@@ -180,7 +180,7 @@ inline float foliage_density_at(const TerrainComponent& tc, const FoliageLayer& 
     if (l.on_texture_layer >= 0 && l.on_texture_layer < kTerrainLayers) {
         const int   res = tc.SplatResolution();
         const int   sx = std::clamp(static_cast<int>(u * res), 0, res - 1), sz = std::clamp(static_cast<int>(v * res), 0, res - 1);
-        const float w = tc.Splat()[(static_cast<size_t>(sz) * res + sx) * 4 + l.on_texture_layer] / 255.0f;
+        const float w = tc.Splat()[(static_cast<size_t>(sz) * res + sx) * kSplatChannels + l.on_texture_layer] / 255.0f;
         // Full where the layer is at least min weight, fading to none below half of it.
         const float lo = l.min_texture_weight * 0.5f;
         d *= std::clamp((w - lo) / std::max(1e-3f, l.min_texture_weight - lo), 0.0f, 1.0f);

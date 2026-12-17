@@ -200,7 +200,7 @@ inline BuiltWorld build_world(Scene& scene, const WorldPreset& p, uint32_t seed,
         tc->SetWaterLevel(p.sea_level * p.height);
     }
     if (!materials_dir.empty()) {
-        for (int i = 0; i < kTerrainLayers; ++i) {
+        for (int i = 0; i < 4; ++i) {   // a preset colours the first four layers
             gws::assets::MaterialDesc md;
             std::string slug;
             for (char c : p.name) slug += (std::isalnum(static_cast<unsigned char>(c)) ? static_cast<char>(std::tolower(static_cast<unsigned char>(c))) : '_');

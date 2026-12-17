@@ -1072,8 +1072,8 @@ public:
         }
 
         TerrainMaterialUniforms params{};
-        params.tiling = glm::vec4(tc->GetTiling(0), tc->GetTiling(1),
-                                  tc->GetTiling(2), tc->GetTiling(3));
+        params.tiling[0] = glm::vec4(tc->GetTiling(0), tc->GetTiling(1), tc->GetTiling(2), tc->GetTiling(3));
+        params.tiling[1] = glm::vec4(tc->GetTiling(4), tc->GetTiling(5), tc->GetTiling(6), tc->GetTiling(7));
         // The world size travels with the toggle because tiling is authored as
         // "repeats across the terrain" while triplanar needs repeats per world
         // unit. Deriving one from the other in the shader keeps a single set of
@@ -1081,6 +1081,7 @@ public:
         params.triplanar = glm::vec4(tc->GetTriplanar() ? 1.0f : 0.0f,
                                      tc->GetTriplanarSharpness(),
                                      tc->GetSize(), tc->GetTilingVariation());
+        params.overlay = terrain_overlay();
         for (int i = 0; i < schizo::scene::kTerrainLayers; ++i) {
             params.tint[i] = descs[i].base_color;
             params.mrno[i] = glm::vec4(descs[i].metallic, descs[i].roughness,
@@ -1103,13 +1104,14 @@ public:
         // count stays at one per terrain rather than two.
         e.terrain.reset();
 
-        if (splat_changed || !e.splat_tex) {
-            e.splat_tex = Texture::create_from_pixels(
-                device, tc->Splat().data(),
-                static_cast<uint32_t>(tc->SplatResolution()),
-                static_cast<uint32_t>(tc->SplatResolution()), /*srgb=*/false);
+        if (splat_changed || !e.splat_tex || !e.splat2_tex) {
+            // Two RGBA maps (0.9.23): layers 0-3 and 4-7.
+            const auto res = static_cast<uint32_t>(tc->SplatResolution());
+            const std::vector<uint8_t> lo = tc->SplatRGBA(0), hi = tc->SplatRGBA(4);
+            e.splat_tex  = Texture::create_from_pixels(device, lo.data(), res, res, /*srgb=*/false);
+            e.splat2_tex = Texture::create_from_pixels(device, hi.data(), res, res, /*srgb=*/false);
         }
-        if (!e.splat_tex) return {};
+        if (!e.splat_tex || !e.splat2_tex) return {};
 
         // Load each layer's three maps with the colour space its DATA needs.
         // A normal map decoded as sRGB still renders — with every normal bent
@@ -1143,7 +1145,7 @@ public:
 
         e.terrain = TerrainMaterial::create(
             device, terrain_layout, terrain_pool, params,
-            e.splat_tex.get(), layer_tex,
+            e.splat_tex.get(), e.splat2_tex.get(), layer_tex,
             textures ? textures->white()  : nullptr,
             textures ? textures->normal() : nullptr);
         if (!e.terrain) return {};
@@ -1220,6 +1222,14 @@ public:
 private:
     /// Hash of the uniform block, so a frame that needs no descriptor work can
     /// still tell whether the 144 bytes actually changed.
+public:
+    /// The terrain editing overlay every terrain draws with (see
+    /// TerrainMaterialUniforms::overlay); the editor sets it, zero is off.
+    static glm::vec4& terrain_overlay() {
+        static glm::vec4 o{0.0f, 2.0f, 35.0f, 0.0f};
+        return o;
+    }
+private:
     static uint64_t params_hash(const gws::renderer::gpu::TerrainMaterialUniforms& p) {
         uint64_t h = 1469598103934665603ull;
         const auto* b = reinterpret_cast<const unsigned char*>(&p);
@@ -1229,6 +1239,7 @@ private:
 
     struct Entry {
         std::unique_ptr<gws::renderer::gpu::Texture> splat_tex;
+        std::unique_ptr<gws::renderer::gpu::Texture> splat2_tex;   // layers 4-7
         // shared_ptr: layer textures may be owned by the TextureManager and
         // shared with other terrains and meshes.
         std::array<std::shared_ptr<gws::renderer::gpu::Texture>, schizo::scene::kTerrainLayers> layer_albedo;

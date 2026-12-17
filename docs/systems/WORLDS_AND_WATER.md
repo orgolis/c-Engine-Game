@@ -101,7 +101,7 @@ document's *Light through things*; Post-Processing > Caustics sets the quality.
 
 ### Ground textures
 
-A terrain's four ground layers tile their textures `Tiling` times across it. Since
+A terrain has eight ground layers (four before 0.9.23); each tiles its texture `Tiling` times across it. Since
 0.9.4 the repeat is broken up (Inspector > Terrain, **tiling variation**, 0..1,
 default 1; scene key `TERRAIN_VARIATION`): each texture is looked up at one of
 eight random shifts over the ground, two blended where a slow noise passes from
@@ -109,6 +109,30 @@ one to the next (Quilez's technique), the distance mixed with a look four times
 coarser, and the brightness and warmth vary slowly over the ground. Seen from a
 hill a meadow is no longer a grid of the same square. 0 is the plain tiling. It
 costs a second texture fetch over about 40% of the ground, none on the rest.
+
+### Shaping the ground in the viewport
+
+With a terrain selected, a toolbar sits at the top left of the viewport (0.9.22):
+**Select / Sculpt / Paint / Water / Foliage**, the brushes (or the layers
+when painting), and **Size**, **Strength** and **Soft**. Keys while the mouse
+is over the viewport: `[` `]` size, `-` `=` strength, `1`–`0` brush (`1`–`8`
+layer when painting), Shift smooths, Ctrl does the opposite (raise/lower,
+dig/fill), Esc goes back to Select. The brush shows as an outer ring on the
+ground and an inner ring where the softness starts; lowering shows orange.
+
+**Slope** and **Lines** (0.9.23, next to the sliders while sculpting or
+painting) draw over the ground: Slope colours it by steepness (green flat,
+yellow, fully red from 35 degrees), Lines draws lines of equal height every 2 m,
+bolder every 10 m. They are editor-only (`TerrainMaterialUniforms::overlay`,
+off in a game) and cost nothing when off.
+
+**Eight layers** (0.9.23). Painting offers Layer 1–8. Layers 5–8 are kept in a
+second map, saved next to the scene (`TERRAIN_SPLAT2=terrain_<id>.splat2`) and
+written only when one of them is painted, so older scenes are unchanged and an
+older engine opening a newer scene simply shows layers 1–4. The shader skips
+any layer with no weight at a pixel, so a terrain using four layers costs what
+it did. Ray-traced reflections and GI see terrain through one plain proxy
+material, not its layers, so they are unaffected.
 
 ## `gws world`
 

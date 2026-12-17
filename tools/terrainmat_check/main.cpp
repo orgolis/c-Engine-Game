@@ -84,16 +84,17 @@ int main() {
     // went on expecting 144 -- failing, and read as "pre-existing", for months.)
     std::printf("Uniform block matches the shader's std140 declaration:\n");
     {
-        check(sizeof(TerrainMaterialUniforms) == 160,
-              "block is 160 bytes (vec4 + vec4[4] + vec4[4] + vec4)");
+        check(sizeof(TerrainMaterialUniforms) == 320,
+              "block is 320 bytes (vec4[2] + vec4[8] + vec4[8] + vec4 + vec4)");
         check(offsetof(TerrainMaterialUniforms, tiling) == 0,  "tiling at offset 0");
-        check(offsetof(TerrainMaterialUniforms, tint)   == 16, "tint[] at offset 16");
-        check(offsetof(TerrainMaterialUniforms, mrno)   == 80, "mrno[] at offset 80");
-        check(offsetof(TerrainMaterialUniforms, triplanar) == 144, "triplanar at offset 144");
-        check(sizeof(TerrainMaterialUniforms{}.tint) == 64,
-              "tint[] is 4 x vec4 with no padding between elements");
-        check(sizeof(TerrainMaterialUniforms{}.mrno) == 64,
-              "mrno[] is 4 x vec4 with no padding between elements");
+        check(offsetof(TerrainMaterialUniforms, tint)   == 32, "tint[] at offset 32");
+        check(offsetof(TerrainMaterialUniforms, mrno)   == 160, "mrno[] at offset 160");
+        check(offsetof(TerrainMaterialUniforms, triplanar) == 288, "triplanar at offset 288");
+        check(offsetof(TerrainMaterialUniforms, overlay) == 304, "overlay at offset 304");
+        check(sizeof(TerrainMaterialUniforms{}.tint) == 128,
+              "tint[] is 8 x vec4 with no padding between elements");
+        check(sizeof(TerrainMaterialUniforms{}.mrno) == 128,
+              "mrno[] is 8 x vec4 with no padding between elements");
 
         // Defaults must reproduce the pre-material terrain look, or upgrading
         // the engine restyles every existing project's ground.
@@ -131,8 +132,8 @@ int main() {
             const bool have_ubo = std::regex_search(src, m, ubo_re);
 
             check(have_ubo && std::stoi(m[1]) == 0, "UBO is binding 0");
-            check(samplers.size() == 13,
-                  "13 samplers declared (splat + 4 layers x 3 maps), found " +
+            check(samplers.size() == 26,
+                  "26 samplers declared (2 splats + 8 layers x 3 maps), found " +
                       std::to_string(samplers.size()));
             check(samplers[1] == "splatMap", "binding 1 is the splat map");
 
@@ -145,19 +146,23 @@ int main() {
                 albedo_ok &= samplers[2  + i] == ("albedo" + std::to_string(i));
                 normal_ok &= samplers[6  + i] == ("normal" + std::to_string(i));
                 mr_ok     &= samplers[10 + i] == ("mr"     + std::to_string(i));
+                albedo_ok &= samplers[15 + i] == ("albedo" + std::to_string(4 + i));
+                normal_ok &= samplers[19 + i] == ("normal" + std::to_string(4 + i));
+                mr_ok     &= samplers[23 + i] == ("mr"     + std::to_string(4 + i));
             }
+            check(samplers[14] == "splatMap2", "binding 14 is the second splat map (layers 4-7)");
             check(albedo_ok, "bindings 2..5 are albedo0..3");
             check(normal_ok, "bindings 6..9 are normal0..3");
             check(mr_ok,     "bindings 10..13 are mr0..3");
 
             // The UBO field order is the memcpy contract. A reorder in the
             // shader is invisible to the compiler on this side.
-            const size_t p_tiling = src.find("vec4 tiling");
-            const size_t p_tint   = src.find("vec4 tint[4]");
-            const size_t p_mrno   = src.find("vec4 mrno[4]");
+            const size_t p_tiling = src.find("vec4 tiling[2]");
+            const size_t p_tint   = src.find("vec4 tint[8]");
+            const size_t p_mrno   = src.find("vec4 mrno[8]");
             check(p_tiling != std::string::npos && p_tint != std::string::npos &&
                   p_mrno != std::string::npos,
-                  "the UBO declares tiling, tint[4] and mrno[4]");
+                  "the UBO declares tiling[2], tint[8] and mrno[8]");
             check(p_tiling < p_tint && p_tint < p_mrno,
                   "and declares them in the order the C++ struct memcpy's them");
 

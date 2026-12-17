@@ -37,14 +37,15 @@ layout(location = 4) in vec3 inBitangent;
 
 layout(set = 1, binding = 0) uniform TerrainMaterialUBO {
     // Per-layer UV tiling: how many times layer i repeats across the terrain.
-    vec4 tiling;         // x = L0 .. w = L3
+    vec4 tiling[2];      // [0] = L0..L3, [1] = L4..L7 (0.9.23)
     // Per-layer base colour, multiplying that layer's albedo texture.
-    vec4 tint[4];
+    vec4 tint[8];
     // Per-layer (metallic, roughness, normal_scale, occlusion). Packed as vec4s
     // rather than four float[4] arrays because std140 pads a float array to a
     // 16-byte stride anyway — this way the padding is at least readable.
-    vec4 mrno[4];
+    vec4 mrno[8];
     vec4 triplanar;   // x=on, y=sharpness, z=terrain world size, w=tiling variation (0.9.4)
+    vec4 overlay;     // editing overlay (0.9.23): x=bits (1 slope, 2 height lines), y=line spacing m, z=red slope degrees
 } mat;
 
 layout(set = 1, binding = 1)  uniform sampler2D splatMap;
@@ -60,6 +61,19 @@ layout(set = 1, binding = 10) uniform sampler2D mr0;
 layout(set = 1, binding = 11) uniform sampler2D mr1;
 layout(set = 1, binding = 12) uniform sampler2D mr2;
 layout(set = 1, binding = 13) uniform sampler2D mr3;
+layout(set = 1, binding = 14) uniform sampler2D splatMap2;   // layers 4-7 (0.9.23)
+layout(set = 1, binding = 15) uniform sampler2D albedo4;
+layout(set = 1, binding = 16) uniform sampler2D albedo5;
+layout(set = 1, binding = 17) uniform sampler2D albedo6;
+layout(set = 1, binding = 18) uniform sampler2D albedo7;
+layout(set = 1, binding = 19) uniform sampler2D normal4;
+layout(set = 1, binding = 20) uniform sampler2D normal5;
+layout(set = 1, binding = 21) uniform sampler2D normal6;
+layout(set = 1, binding = 22) uniform sampler2D normal7;
+layout(set = 1, binding = 23) uniform sampler2D mr4;
+layout(set = 1, binding = 24) uniform sampler2D mr5;
+layout(set = 1, binding = 25) uniform sampler2D mr6;
+layout(set = 1, binding = 26) uniform sampler2D mr7;
 
 layout(location = 0) out vec4 outNormalRoughness;
 layout(location = 1) out vec4 outAlbedoMetallic;
@@ -136,20 +150,22 @@ void main() {
     const float tri_world = max(mat.triplanar.z, 1e-3);
     vec3  tri_w = tri_on ? triWeights(normalize(inNormal), tri_sharp) : vec3(0.0);
 
-    vec4 w = texture(splatMap, inUV);
-    float sum = w.r + w.g + w.b + w.a;
+    // Eight layers (0.9.23): splatMap holds 0-3, splatMap2 4-7 (black when unused).
+    vec4 w = texture(splatMap, inUV), w2 = texture(splatMap2, inUV);
+    float sum = w.r + w.g + w.b + w.a + w2.r + w2.g + w2.b + w2.a;
     // Default to layer 0 where nothing was painted, so fresh terrain shows a
     // base coat instead of going black.
-    if (sum < 1e-4) { w = vec4(1.0, 0.0, 0.0, 0.0); sum = 1.0; }
-    w /= sum;
+    if (sum < 1e-4) { w = vec4(1.0, 0.0, 0.0, 0.0); w2 = vec4(0.0); sum = 1.0; }
+    w /= sum; w2 /= sum;
+    float wt[8] = float[8](w.r, w.g, w.b, w.a, w2.r, w2.g, w2.b, w2.a);
 
-    vec2 uv0 = inUV * mat.tiling.x;
-    vec2 uv1 = inUV * mat.tiling.y;
-    vec2 uv2 = inUV * mat.tiling.z;
-    vec2 uv3 = inUV * mat.tiling.w;
     // Gradients taken here, outside any branch: textureGrad inside the untiling uses them.
-    vec2 dx0 = dFdx(uv0), dy0 = dFdy(uv0), dx1 = dFdx(uv1), dy1 = dFdy(uv1);
-    vec2 dx2 = dFdx(uv2), dy2 = dFdy(uv2), dx3 = dFdx(uv3), dy3 = dFdy(uv3);
+    vec2 uv[8], dxs[8], dys[8];
+    for (int i = 0; i < 8; ++i) {
+        uv[i]  = inUV * mat.tiling[i >> 2][i & 3];
+        dxs[i] = dFdx(uv[i]);
+        dys[i] = dFdy(uv[i]);
+    }
 
     // The repeat's break-up: regions of some 20 m over the ground (by world position,
     // so every layer breaks in the same places), eight shifts.
@@ -169,40 +185,64 @@ void main() {
     // Tiling is "repeats across the terrain"; triplanar needs repeats per world
     // unit, so the two differ by the terrain's size rather than by a second set
     // of authored numbers that could drift apart.
-    vec4 freq = mat.tiling / tri_world;
 
     // Only the layers painted here are looked up (0.9.4): most ground shows one or two
     // of the four, and each costs up to seven fetches with its repeat broken up. The
     // gradients were taken above, outside these branches.
     const float kUsed = 1e-3;
-    vec3 a0 = vec3(0.0), a1 = vec3(0.0), a2 = vec3(0.0), a3 = vec3(0.0);
-    vec3 n0 = vec3(0.0, 0.0, 1.0), n1 = n0, n2 = n0, n3 = n0;
-    vec4 s0 = vec4(0.0), s1 = vec4(0.0), s2 = vec4(0.0), s3 = vec4(0.0);
-    if (w.r > kUsed) {
-        a0 = tri_on ? triSample(albedo0, inWorldPos, tri_w, freq.x).rgb : untiled_colour(albedo0, uv0, dx0, dy0);
-        n0 = (tri_on ? triSample(normal0, inWorldPos, tri_w, freq.x).xyz : untiled(normal0, uv0, dx0, dy0).xyz) * 2.0 - 1.0;
-        s0 = untiled(mr0, uv0, dx0, dy0);
+    vec3 a[8]; vec3 n[8]; vec4 s[8];
+    for (int i = 0; i < 8; ++i) { a[i] = vec3(0.0); n[i] = vec3(0.0, 0.0, 1.0); s[i] = vec4(0.0); }
+    if (wt[0] > kUsed) {
+        float fq = mat.tiling[0][0] / tri_world;
+        a[0] = tri_on ? triSample(albedo0, inWorldPos, tri_w, fq).rgb : untiled_colour(albedo0, uv[0], dxs[0], dys[0]);
+        n[0] = (tri_on ? triSample(normal0, inWorldPos, tri_w, fq).xyz : untiled(normal0, uv[0], dxs[0], dys[0]).xyz) * 2.0 - 1.0;
+        s[0] = untiled(mr0, uv[0], dxs[0], dys[0]);
     }
-    if (w.g > kUsed) {
-        a1 = tri_on ? triSample(albedo1, inWorldPos, tri_w, freq.y).rgb : untiled_colour(albedo1, uv1, dx1, dy1);
-        n1 = (tri_on ? triSample(normal1, inWorldPos, tri_w, freq.y).xyz : untiled(normal1, uv1, dx1, dy1).xyz) * 2.0 - 1.0;
-        s1 = untiled(mr1, uv1, dx1, dy1);
+    if (wt[1] > kUsed) {
+        float fq = mat.tiling[0][1] / tri_world;
+        a[1] = tri_on ? triSample(albedo1, inWorldPos, tri_w, fq).rgb : untiled_colour(albedo1, uv[1], dxs[1], dys[1]);
+        n[1] = (tri_on ? triSample(normal1, inWorldPos, tri_w, fq).xyz : untiled(normal1, uv[1], dxs[1], dys[1]).xyz) * 2.0 - 1.0;
+        s[1] = untiled(mr1, uv[1], dxs[1], dys[1]);
     }
-    if (w.b > kUsed) {
-        a2 = tri_on ? triSample(albedo2, inWorldPos, tri_w, freq.z).rgb : untiled_colour(albedo2, uv2, dx2, dy2);
-        n2 = (tri_on ? triSample(normal2, inWorldPos, tri_w, freq.z).xyz : untiled(normal2, uv2, dx2, dy2).xyz) * 2.0 - 1.0;
-        s2 = untiled(mr2, uv2, dx2, dy2);
+    if (wt[2] > kUsed) {
+        float fq = mat.tiling[0][2] / tri_world;
+        a[2] = tri_on ? triSample(albedo2, inWorldPos, tri_w, fq).rgb : untiled_colour(albedo2, uv[2], dxs[2], dys[2]);
+        n[2] = (tri_on ? triSample(normal2, inWorldPos, tri_w, fq).xyz : untiled(normal2, uv[2], dxs[2], dys[2]).xyz) * 2.0 - 1.0;
+        s[2] = untiled(mr2, uv[2], dxs[2], dys[2]);
     }
-    if (w.a > kUsed) {
-        a3 = tri_on ? triSample(albedo3, inWorldPos, tri_w, freq.w).rgb : untiled_colour(albedo3, uv3, dx3, dy3);
-        n3 = (tri_on ? triSample(normal3, inWorldPos, tri_w, freq.w).xyz : untiled(normal3, uv3, dx3, dy3).xyz) * 2.0 - 1.0;
-        s3 = untiled(mr3, uv3, dx3, dy3);
+    if (wt[3] > kUsed) {
+        float fq = mat.tiling[0][3] / tri_world;
+        a[3] = tri_on ? triSample(albedo3, inWorldPos, tri_w, fq).rgb : untiled_colour(albedo3, uv[3], dxs[3], dys[3]);
+        n[3] = (tri_on ? triSample(normal3, inWorldPos, tri_w, fq).xyz : untiled(normal3, uv[3], dxs[3], dys[3]).xyz) * 2.0 - 1.0;
+        s[3] = untiled(mr3, uv[3], dxs[3], dys[3]);
+    }
+    if (wt[4] > kUsed) {
+        float fq = mat.tiling[1][0] / tri_world;
+        a[4] = tri_on ? triSample(albedo4, inWorldPos, tri_w, fq).rgb : untiled_colour(albedo4, uv[4], dxs[4], dys[4]);
+        n[4] = (tri_on ? triSample(normal4, inWorldPos, tri_w, fq).xyz : untiled(normal4, uv[4], dxs[4], dys[4]).xyz) * 2.0 - 1.0;
+        s[4] = untiled(mr4, uv[4], dxs[4], dys[4]);
+    }
+    if (wt[5] > kUsed) {
+        float fq = mat.tiling[1][1] / tri_world;
+        a[5] = tri_on ? triSample(albedo5, inWorldPos, tri_w, fq).rgb : untiled_colour(albedo5, uv[5], dxs[5], dys[5]);
+        n[5] = (tri_on ? triSample(normal5, inWorldPos, tri_w, fq).xyz : untiled(normal5, uv[5], dxs[5], dys[5]).xyz) * 2.0 - 1.0;
+        s[5] = untiled(mr5, uv[5], dxs[5], dys[5]);
+    }
+    if (wt[6] > kUsed) {
+        float fq = mat.tiling[1][2] / tri_world;
+        a[6] = tri_on ? triSample(albedo6, inWorldPos, tri_w, fq).rgb : untiled_colour(albedo6, uv[6], dxs[6], dys[6]);
+        n[6] = (tri_on ? triSample(normal6, inWorldPos, tri_w, fq).xyz : untiled(normal6, uv[6], dxs[6], dys[6]).xyz) * 2.0 - 1.0;
+        s[6] = untiled(mr6, uv[6], dxs[6], dys[6]);
+    }
+    if (wt[7] > kUsed) {
+        float fq = mat.tiling[1][3] / tri_world;
+        a[7] = tri_on ? triSample(albedo7, inWorldPos, tri_w, fq).rgb : untiled_colour(albedo7, uv[7], dxs[7], dys[7]);
+        n[7] = (tri_on ? triSample(normal7, inWorldPos, tri_w, fq).xyz : untiled(normal7, uv[7], dxs[7], dys[7]).xyz) * 2.0 - 1.0;
+        s[7] = untiled(mr7, uv[7], dxs[7], dys[7]);
     }
 
-    vec3 albedo = a0 * mat.tint[0].rgb * w.r
-                + a1 * mat.tint[1].rgb * w.g
-                + a2 * mat.tint[2].rgb * w.b
-                + a3 * mat.tint[3].rgb * w.a;
+    vec3 albedo = vec3(0.0);
+    for (int i = 0; i < 8; ++i) albedo += a[i] * mat.tint[i].rgb * wt[i];
     // And a slow change of brightness and warmth over the ground, at two scales:
     // patches of drier and lusher, lighter and darker, as real ground has.
     if (variation > 0.0) {
@@ -227,11 +267,8 @@ void main() {
     // directional features. Stated plainly because the alternative costs three
     // TBN reconstructions per layer, and the stretch it would fix is invisible
     // next to the stretch triplanar removes.
-    n0.xy *= mat.mrno[0].z;
-    n1.xy *= mat.mrno[1].z;
-    n2.xy *= mat.mrno[2].z;
-    n3.xy *= mat.mrno[3].z;
-    vec3 nts = n0 * w.r + n1 * w.g + n2 * w.b + n3 * w.a;
+    vec3 nts = vec3(0.0);
+    for (int i = 0; i < 8; ++i) { n[i].xy *= mat.mrno[i].z; nts += n[i] * wt[i]; }
     // A fully cancelled blend (opposed normals at equal weight) would leave a
     // zero vector; normalize() of zero is undefined and shows up as black
     // speckle. Fall back to the geometric normal instead.
@@ -244,20 +281,38 @@ void main() {
     // glTF packing, matching gbuffer_scene.frag so a material behaves the same
     // on terrain as on a mesh: GREEN is roughness, BLUE is metallic. An unbound
     // slot holds the shared white default, so the factor passes through alone.
-    float roughness = s0.g * mat.mrno[0].y * w.r
-                    + s1.g * mat.mrno[1].y * w.g
-                    + s2.g * mat.mrno[2].y * w.b
-                    + s3.g * mat.mrno[3].y * w.a;
-    float metallic  = s0.b * mat.mrno[0].x * w.r
-                    + s1.b * mat.mrno[1].x * w.g
-                    + s2.b * mat.mrno[2].x * w.b
-                    + s3.b * mat.mrno[3].x * w.a;
-    float ao = mat.mrno[0].w * w.r + mat.mrno[1].w * w.g
-             + mat.mrno[2].w * w.b + mat.mrno[3].w * w.a;
+    float roughness = 0.0, metallic = 0.0, ao = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        roughness += s[i].g * mat.mrno[i].y * wt[i];
+        metallic  += s[i].b * mat.mrno[i].x * wt[i];
+        ao        += mat.mrno[i].w * wt[i];
+    }
 
     roughness = clamp(roughness, 0.04, 1.0);
     metallic  = clamp(metallic, 0.0, 1.0);
     ao        = clamp(ao, 0.0, 1.0);
+
+    // Editing overlay (0.9.23): how steep the ground is, and lines of equal
+    // height, so a sculptor can read the shape without the lighting.
+    int ov = int(mat.overlay.x + 0.5);
+    if (ov != 0) {
+        if ((ov & 1) != 0) {
+            float deg = degrees(acos(clamp(normalize(inNormal).y, 0.0, 1.0)));
+            float red = max(mat.overlay.z, 1.0);
+            vec3 ramp = deg < red * 0.5 ? mix(vec3(0.15, 0.75, 0.2), vec3(0.95, 0.85, 0.15), deg / (red * 0.5))
+                                        : mix(vec3(0.95, 0.85, 0.15), vec3(0.9, 0.15, 0.1), clamp((deg - red * 0.5) / (red * 0.5), 0.0, 1.0));
+            albedo = mix(albedo, ramp, 0.55);
+        }
+        if ((ov & 2) != 0) {
+            float sp = max(mat.overlay.y, 0.05);
+            float y  = inWorldPos.y / sp;
+            float fw = max(fwidth(y), 1e-4);
+            float d  = abs(fract(y + 0.5) - 0.5) / fw;               // pixels from the nearest line
+            float major = abs(fract(y / 5.0 + 0.5) - 0.5) * 5.0 / fw;
+            float line = max(1.0 - smoothstep(0.5, 1.5, d), 1.0 - smoothstep(1.0, 2.2, major));
+            albedo = mix(albedo, vec3(0.03), line * 0.75);
+        }
+    }
 
     outNormalRoughness = vec4(N, roughness);
     outAlbedoMetallic  = vec4(albedo, metallic);

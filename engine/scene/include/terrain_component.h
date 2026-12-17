@@ -13,7 +13,11 @@
 namespace schizo::scene {
 
 /// Number of blendable terrain texture layers (one per splatmap channel).
-inline constexpr int kTerrainLayers = 4;
+/// 8 since 0.9.23 (was 4). The splat keeps one byte per layer per texel
+/// (`kSplatChannels`); it is saved and sent to the GPU as two RGBA maps,
+/// layers 0-3 and 4-7, the second only when a layer above 3 is used.
+inline constexpr int kTerrainLayers = 8;
+inline constexpr int kSplatChannels = kTerrainLayers;
 
 /// Where a texture layer belongs by itself: between two heights, between two
 /// slopes, broken up by noise. Layer 0 is what shows where no rule claims the
@@ -283,20 +287,45 @@ public:
     float GetLayerNormalScale(int i) const { return layer_normal_scale_[clamp_layer(i)]; }
     void  SetLayerNormalScale(int i, float v) { MarkChanged(); layer_normal_scale_[clamp_layer(i)] = std::clamp(v, 0.0f, 4.0f); }
 
-    // ---- Splatmap (RGBA8, row-major; channel = layer weight) ----
+    // ---- Splatmap (row-major, kSplatChannels bytes per texel; channel = layer weight) ----
     int SplatResolution() const { return splat_res_; }
     const std::vector<uint8_t>& Splat() const { return splat_; }
     std::vector<uint8_t>&       MutableSplat() { MarkChanged(); return splat_; }   // caller must ++SplatVersion via MarkSplatDirty
     uint64_t SplatVersion() const { return splat_version_; }
     void     MarkSplatDirty() { MarkChanged(); ++splat_version_; }
+    /// Whether any texel gives a layer above 3 weight (then the second RGBA
+    /// map is saved and bound).
+    bool UsesUpperLayers() const {
+        for (size_t t = 0; t + kSplatChannels <= splat_.size(); t += kSplatChannels)
+            for (int c = 4; c < kSplatChannels; ++c) if (splat_[t + c]) return true;
+        return false;
+    }
+    /// Four layers' weights (`first` = 0 or 4) as an RGBA8 image, for saving
+    /// and the GPU.
+    std::vector<uint8_t> SplatRGBA(int first) const {
+        const size_t n = static_cast<size_t>(splat_res_) * splat_res_;
+        std::vector<uint8_t> out(n * 4, 0);
+        for (size_t t = 0; t < n; ++t)
+            for (int c = 0; c < 4; ++c) out[t * 4 + c] = splat_[t * kSplatChannels + first + c];
+        return out;
+    }
+    /// Load four layers' weights from an RGBA8 image of this resolution.
+    void SetSplatRGBA(int first, const std::vector<uint8_t>& rgba) {
+        const size_t n = static_cast<size_t>(splat_res_) * splat_res_;
+        if (rgba.size() < n * 4) return;
+        MarkChanged();
+        for (size_t t = 0; t < n; ++t)
+            for (int c = 0; c < 4; ++c) splat_[t * kSplatChannels + first + c] = rgba[t * 4 + c];
+        ++splat_version_;
+    }
 
     /// Re-allocate the splatmap to `res`×`res`, reset so layer 0 has full weight
     /// (R=255, others 0) — i.e. the whole terrain shows the base layer.
     void ResizeSplat(int res) { MarkChanged();
         splat_res_ = std::clamp(res, 8, 2048);
-        splat_.assign(static_cast<size_t>(splat_res_) * splat_res_ * 4, 0);
+        splat_.assign(static_cast<size_t>(splat_res_) * splat_res_ * kSplatChannels, 0);
         for (size_t t = 0; t < static_cast<size_t>(splat_res_) * splat_res_; ++t)
-            splat_[t * 4 + 0] = 255; // layer 0 base coat
+            splat_[t * kSplatChannels + 0] = 255; // layer 0 base coat
         ++splat_version_;
     }
 
@@ -326,17 +355,19 @@ public:
                 const float fall = std::pow(std::max(0.0f, 1.0f - d), 0.5f + falloff * 2.0f);
                 const float k = std::clamp(amount * fall, 0.0f, 1.0f);
                 if (k <= 0.0f) continue;
-                uint8_t* px = &splat_[(static_cast<size_t>(z) * splat_res_ + x) * 4];
-                float w[4] = { px[0] / 255.0f, px[1] / 255.0f, px[2] / 255.0f, px[3] / 255.0f };
+                uint8_t* px = &splat_[(static_cast<size_t>(z) * splat_res_ + x) * kSplatChannels];
+                float w[kSplatChannels];
+                float all = 0.0f;
+                for (int c = 0; c < kSplatChannels; ++c) { w[c] = px[c] / 255.0f; all += w[c]; }
                 // Push target layer toward 1, scale the rest down, renormalise.
                 w[layer] = w[layer] + (1.0f - w[layer]) * k;
-                float others = w[0] + w[1] + w[2] + w[3] - w[layer];
+                float others = all - px[layer] / 255.0f;
                 if (others > 1e-6f) {
                     const float keep = 1.0f - w[layer];
                     const float s = keep / others;
-                    for (int c = 0; c < 4; ++c) if (c != layer) w[c] *= s;
+                    for (int c = 0; c < kSplatChannels; ++c) if (c != layer) w[c] *= s;
                 }
-                for (int c = 0; c < 4; ++c)
+                for (int c = 0; c < kSplatChannels; ++c)
                     px[c] = static_cast<uint8_t>(std::clamp(w[c], 0.0f, 1.0f) * 255.0f + 0.5f);
             }
         }
@@ -372,18 +403,18 @@ private:
 
     std::array<std::string, kTerrainLayers> layer_paths_{};       // legacy albedo-only
     std::array<std::string, kTerrainLayers> layer_materials_{};   // .mat, wins over the above
-    std::array<float, kTerrainLayers>       tiling_{ 16.0f, 16.0f, 16.0f, 16.0f };
+    std::array<float, kTerrainLayers>       tiling_{ 16.0f, 16.0f, 16.0f, 16.0f, 16.0f, 16.0f, 16.0f, 16.0f };
     // Defaults reproduce the old hard-coded fallback exactly -- dielectric and
     // 0.95 rough -- so every terrain authored before this looks unchanged.
-    std::array<float, kTerrainLayers>       layer_metallic_{ 0.0f, 0.0f, 0.0f, 0.0f };
-    std::array<float, kTerrainLayers>       layer_roughness_{ 0.95f, 0.95f, 0.95f, 0.95f };
-    std::array<float, kTerrainLayers>       layer_normal_scale_{ 1.0f, 1.0f, 1.0f, 1.0f };
+    std::array<float, kTerrainLayers>       layer_metallic_{ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    std::array<float, kTerrainLayers>       layer_roughness_{ 0.95f, 0.95f, 0.95f, 0.95f, 0.95f, 0.95f, 0.95f, 0.95f };
+    std::array<float, kTerrainLayers>       layer_normal_scale_{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
     std::array<TerrainLayerRule, kTerrainLayers> layer_rules_{};
     bool                                   triplanar_ = false;
     float                                  triplanar_sharpness_ = 4.0f;
     float                                  tiling_variation_ = 1.0f;
     int                  splat_res_     = 256;
-    std::vector<uint8_t> splat_;            // RGBA8, res*res*4
+    std::vector<uint8_t> splat_;            // res*res*kSplatChannels, one byte per layer
     uint64_t             splat_version_ = 1;
 };
 

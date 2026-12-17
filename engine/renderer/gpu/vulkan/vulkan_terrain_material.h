@@ -47,7 +47,7 @@ class Texture;
 /// Blendable terrain layers. Four because the splat map is RGBA and each channel
 /// is one layer's weight; going beyond four means a second splat texture, which
 /// is a different feature.
-inline constexpr int kTerrainMaterialLayers = 4;
+inline constexpr int kTerrainMaterialLayers = 8;   // 4 before 0.9.23
 
 /// std140-compatible uniform block for terrain surface parameters.
 ///
@@ -58,15 +58,18 @@ inline constexpr int kTerrainMaterialLayers = 4;
 struct TerrainMaterialUniforms {
     /// Per-layer UV tiling — how many times layer i repeats across the terrain.
     /// x = layer 0 … w = layer 3.
-    glm::vec4 tiling{16.0f, 16.0f, 16.0f, 16.0f};
+    std::array<glm::vec4, 2> tiling{glm::vec4(16.0f), glm::vec4(16.0f)};   // [0] layers 0-3, [1] 4-7
 
     /// Per-layer base colour, multiplying that layer's albedo texture.
     std::array<glm::vec4, kTerrainMaterialLayers> tint{
+        glm::vec4(1.0f), glm::vec4(1.0f), glm::vec4(1.0f), glm::vec4(1.0f),
         glm::vec4(1.0f), glm::vec4(1.0f), glm::vec4(1.0f), glm::vec4(1.0f)};
 
     /// Per-layer (metallic, roughness, normal_scale, occlusion).
     /// Defaults are dielectric and fully rough — bare ground, not wet stone.
     std::array<glm::vec4, kTerrainMaterialLayers> mrno{
+        glm::vec4(0.0f, 1.0f, 1.0f, 1.0f), glm::vec4(0.0f, 1.0f, 1.0f, 1.0f),
+        glm::vec4(0.0f, 1.0f, 1.0f, 1.0f), glm::vec4(0.0f, 1.0f, 1.0f, 1.0f),
         glm::vec4(0.0f, 1.0f, 1.0f, 1.0f), glm::vec4(0.0f, 1.0f, 1.0f, 1.0f),
         glm::vec4(0.0f, 1.0f, 1.0f, 1.0f), glm::vec4(0.0f, 1.0f, 1.0f, 1.0f)};
 
@@ -84,8 +87,15 @@ struct TerrainMaterialUniforms {
     /// shader divides one by the other rather than needing a second set of
     /// authored numbers that could disagree.
     glm::vec4 triplanar{0.0f, 4.0f, 100.0f, 0.0f};   // w (0.9.4): the tiling's variation, 0..1
+
+    /// Editing overlay (0.9.23), drawn over the ground's colour: x = which
+    /// (bit 1 slope, bit 2 height lines, 0 off), y = metres between height
+    /// lines (every fifth is drawn bolder), z = the slope in degrees that shows
+    /// fully red (half of it is green, between is yellow), w unused. Off in a
+    /// game; the editor sets it while a terrain tool asks for it.
+    glm::vec4 overlay{0.0f, 2.0f, 35.0f, 0.0f};
 };
-static_assert(sizeof(TerrainMaterialUniforms) == 160, "TerrainMaterialUniforms layout drift");
+static_assert(sizeof(TerrainMaterialUniforms) == 320, "TerrainMaterialUniforms layout drift");
 
 /// Textures for one terrain layer. A null slot binds the engine default for
 /// that map — shared white for albedo and metal/rough, flat blue for normal —
@@ -128,6 +138,7 @@ public:
         VkDescriptorPool pool,
         const TerrainMaterialUniforms& params,
         const Texture* splat,
+        const Texture* splat2,   // layers 4-7 (0.9.23)
         const std::array<TerrainLayerTextures, kTerrainMaterialLayers>& layers,
         const Texture* default_white,
         const Texture* default_normal);
@@ -163,7 +174,7 @@ private:
     /// Resolved textures for bindings 1..13, in binding order:
     /// [0] splat, [1..4] albedo, [5..8] normal, [9..12] metal/rough.
     /// Non-owning — they point at the caller's textures or shared defaults.
-    static constexpr int kBindingCount = 1 + kTerrainMaterialLayers * 3;
+    static constexpr int kBindingCount = 2 + kTerrainMaterialLayers * 3;   // two splats + 3 maps a layer
     const Texture* tex_[kBindingCount] = {};
 
     void destroy();

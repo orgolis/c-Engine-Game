@@ -17,15 +17,17 @@ namespace {
 constexpr uint32_t kUboBinding    = 0;
 constexpr uint32_t kSplatBinding  = 1;
 constexpr uint32_t kFirstImage    = 1;   // splat is the first image binding
-constexpr uint32_t kImageCount    = 1 + kTerrainMaterialLayers * 3;   // 13
-constexpr uint32_t kTotalBindings = 1 + kImageCount;                  // 14
+constexpr uint32_t kSplat2Binding = 14;  // layers 4-7 (0.9.23)
+constexpr uint32_t kImageCount    = 2 + kTerrainMaterialLayers * 3;   // 26
+constexpr uint32_t kTotalBindings = 1 + kImageCount;                  // 27
 
 /// Binding index for layer `i`'s map. Kept as functions rather than open-coded
 /// arithmetic because the shader's binding numbers and these must agree
 /// exactly, and a mismatch does not error — it samples the wrong texture.
-constexpr uint32_t albedo_binding(int i) { return 2 + static_cast<uint32_t>(i); }
-constexpr uint32_t normal_binding(int i) { return 6 + static_cast<uint32_t>(i); }
-constexpr uint32_t mr_binding(int i)     { return 10 + static_cast<uint32_t>(i); }
+/// Layers 0-3 keep their pre-0.9.23 numbers; 4-7 follow the second splat (14).
+constexpr uint32_t albedo_binding(int i) { return i < 4 ? 2 + static_cast<uint32_t>(i) : 15 + static_cast<uint32_t>(i - 4); }
+constexpr uint32_t normal_binding(int i) { return i < 4 ? 6 + static_cast<uint32_t>(i) : 19 + static_cast<uint32_t>(i - 4); }
+constexpr uint32_t mr_binding(int i)     { return i < 4 ? 10 + static_cast<uint32_t>(i) : 23 + static_cast<uint32_t>(i - 4); }
 }  // namespace
 
 VkDescriptorSetLayout TerrainMaterial::create_descriptor_set_layout(VkDevice device) {
@@ -141,6 +143,7 @@ std::unique_ptr<TerrainMaterial> TerrainMaterial::create(
     VkDescriptorPool pool,
     const TerrainMaterialUniforms& params,
     const Texture* splat,
+    const Texture* splat2,
     const std::array<TerrainLayerTextures, kTerrainMaterialLayers>& layers,
     const Texture* default_white,
     const Texture* default_normal)
@@ -152,7 +155,7 @@ std::unique_ptr<TerrainMaterial> TerrainMaterial::create(
     // The splat map is the one texture with no sensible default. Substituting
     // white would give every layer full weight everywhere, which blends all four
     // into mud and looks like a painting bug rather than a missing texture.
-    if (!splat) {
+    if (!splat || !splat2) {
         spdlog::error("TerrainMaterial::create: no splat map — refusing to build a "
                       "material that would blend every layer at full weight");
         return nullptr;
@@ -224,11 +227,12 @@ std::unique_ptr<TerrainMaterial> TerrainMaterial::create(
     //    (0,0,1) — no perturbation. That is what lets an unbound slot cost
     //    nothing instead of needing a branch in the shader.
     out->tex_[0] = splat;
+    out->tex_[1] = splat2;
     for (int i = 0; i < kTerrainMaterialLayers; ++i) {
-        out->tex_[1 + i] = layers[i].albedo ? layers[i].albedo : default_white;
-        out->tex_[1 + kTerrainMaterialLayers + i] =
+        out->tex_[2 + i] = layers[i].albedo ? layers[i].albedo : default_white;
+        out->tex_[2 + kTerrainMaterialLayers + i] =
             layers[i].normal ? layers[i].normal : default_normal;
-        out->tex_[1 + kTerrainMaterialLayers * 2 + i] =
+        out->tex_[2 + kTerrainMaterialLayers * 2 + i] =
             layers[i].metallic_roughness ? layers[i].metallic_roughness : default_white;
     }
 
@@ -285,10 +289,11 @@ void TerrainMaterial::rewrite_textures() {
         writes.push_back(w);
     };
     push_image(kSplatBinding, 0);
+    push_image(kSplat2Binding, 1);
     for (int i = 0; i < kTerrainMaterialLayers; ++i) {
-        push_image(albedo_binding(i), 1 + i);
-        push_image(normal_binding(i), 1 + kTerrainMaterialLayers + i);
-        push_image(mr_binding(i),     1 + kTerrainMaterialLayers * 2 + i);
+        push_image(albedo_binding(i), 2 + i);
+        push_image(normal_binding(i), 2 + kTerrainMaterialLayers + i);
+        push_image(mr_binding(i),     2 + kTerrainMaterialLayers * 2 + i);
     }
 
     vkUpdateDescriptorSets(vkdev, static_cast<uint32_t>(writes.size()),
