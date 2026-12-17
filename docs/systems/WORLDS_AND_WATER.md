@@ -120,6 +120,27 @@ layer when painting), Shift smooths, Ctrl does the opposite (raise/lower,
 dig/fill), Esc goes back to Select. The brush shows as an outer ring on the
 ground and an inner ring where the softness starts; lowering shows orange.
 
+Holding the mouse keeps the brush working (0.9.25; before, the toolbar counted
+as "under the mouse" while the viewport was held, and every brush stopped after
+one frame).
+
+**Foliage** (0.9.25). The row shows the layer the brush grows. A terrain without
+foliage gets a **+ Add foliage to this terrain** button, which adds a bare layer
+the brush paints in. **Clear all** and **Fill all** are one undo step each. The
+foliage brush has its own size (20 m to start; trees are metres apart, so a
+sculpting-sized brush grew none), and the hint says about how many grow under it.
+
+**Water** (0.9.25) has three modes:
+- **Draw river**: click points on the ground. A double-click, Enter or
+  **Finish** lets the water in along them, running from the higher end; the
+  bed is cut when **Cut the bed** is on. Backspace drops the last point, Esc
+  the whole line. The result is the usual river with draggable path points.
+- **Lake**: click inside a hollow. It fills up to where the hollow would spill
+  (**Up to the rim**), or to a set **Depth** above the spot. Afterwards the
+  **Depth** slider raises or lowers that lake, as one undo step.
+- **Follow downhill**: the old way, where the water finds its own path from
+  the spot clicked.
+
 **Slope** and **Lines** (0.9.23, next to the sliders while sculpting or
 painting) draw over the ground: Slope colours it by steepness (green flat,
 yellow, fully red from 35 degrees), Lines draws lines of equal height every 2 m,

@@ -315,6 +315,20 @@ struct EditorState {
     float terrain_river_depth    = 1.5f;
     bool  terrain_river_carve    = true;
     int   terrain_river_count    = 0;      // for naming them
+    // Water tool (0.9.25): 0 draw a river point by point, 1 a lake to a chosen
+    // level, 2 follow the water downhill from a click (the old way).
+    int   water_mode             = 0;
+    std::vector<glm::vec2> water_draw_pts;   // the river being drawn (terrain-local x, z)
+    uint32_t water_draw_terrain  = 0;
+    float water_lake_depth       = 3.0f;     // the level above the ground clicked
+    bool  water_lake_to_rim      = true;     // ...or up to where the hollow would spill
+    uint32_t water_lake_entity   = 0;        // the last lake made: its Level slider moves it
+    uint32_t water_lake_terrain  = 0;
+    glm::vec2 water_lake_seed    = glm::vec2(0.0f);
+    float water_lake_level       = 0.0f;
+    float water_lake_level_before = 0.0f;
+    bool  water_draw_finish      = false;   // the toolbar's Finish, done in the viewport code
+    bool  water_lake_level_commit = false;  // the level slider let go: one undo step
     // Editing a river's path in the viewport (0.9.22): round handles on the
     // selected river; a drag moves the path around the handle with a soft
     // falloff, and on release the bed is cut along where it moved.
@@ -347,6 +361,7 @@ struct EditorState {
     int   biome_last_seen        = -2;     // the player's biome last frame ("biome.enter")
     int   foliage_paint_layer    = 0;
     float foliage_paint_strength = 0.5f;
+    float foliage_brush_radius   = 20.0f;   // its own: trees are metres apart, a sculpting size grows none
     std::vector<uint8_t> foliage_stroke_mask;   // the layer's mask when the stroke began (undo)
     bool  foliage_stroke_active  = false;
     uint32_t foliage_stroke_entity = 0;
@@ -1620,6 +1635,104 @@ static void PushTerrainStackCommand(EditorState& editor_state, const std::shared
         [set, as = t->Stamps(), ap = t->Splines()] { set(as, ap); },
         [set, bs = std::move(before_stamps), bp = std::move(before_splines)] { set(bs, bp); }, what));
     editor_state.editor_scene->MarkModified();
+}
+
+// Water made from a run (0.9.25): the river as surfaces that follow its path
+// (dragging its handles reshapes it later), its lakes as masked flat water
+// with the shape of the ground they fill. Carves the bed first when asked.
+// One undo step. Returns the new parent's id (0 when nothing was made).
+static void LakeWaterLook(schizo::scene::WaterComponent& wc) {
+    wc.SetWaveHeight(0.04f);
+    wc.SetWaveScale(8.0f);
+    wc.SetClarity(3.0f);
+    wc.SetDeepColor(glm::vec3(0.02f, 0.08f, 0.10f));
+    wc.SetShallowColor(glm::vec3(0.10f, 0.24f, 0.22f));
+}
+static bool ApplyLakeShape(schizo::scene::Entity& w, const schizo::scene::TerrainComponent& tc, const glm::vec3& base,
+                           const schizo::scene::WaterRun::Lake& lk) {
+    const schizo::scene::LakeShape shape =
+        schizo::scene::lake_shape(lk, tc.VertsPerSide(), tc.CellSize(), tc.GetSize() * 0.5f);
+    auto wc = w.GetComponent<schizo::scene::WaterComponent>();
+    if (shape.nx <= 0 || !wc) return false;
+    w.GetTransform()->SetWorldPosition(base + glm::vec3(shape.x, lk.level, shape.z));
+    wc->SetSize(glm::vec2(shape.size_x, shape.size_z));
+    wc->SetMask(shape.nx, shape.nz, shape.mask);
+    return true;
+}
+static uint32_t MakeWaterFromRun(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
+                                 uint32_t terrain_id, schizo::scene::WaterRun run, const std::string& name, bool carve,
+                                 float width, float depth, const char* what) {
+    auto te = FindEntityById(scene, terrain_id);
+    auto tc = te ? te->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+    if (!tc) return 0;
+    const glm::vec3 base = te->GetTransform()->GetWorldPosition();
+    const std::vector<float> before = tc->Heights();
+    if (carve && run.river.size() >= 2) schizo::scene::carve_river(*tc, run, width, depth);
+    const std::vector<float> after = tc->Heights();
+    const float fill = carve ? depth * 0.7f : 0.15f;
+    const auto paths = schizo::scene::river_paths(run, width, fill);
+    std::vector<schizo::scene::WaterRun::Lake> lakes;
+    for (const auto& lk : run.lakes) if (lk.cells >= 8) lakes.push_back(lk);
+    if (paths.empty() && lakes.empty()) return 0;
+    std::weak_ptr<schizo::scene::Scene> wsc = scene;
+    auto made = std::make_shared<std::vector<uint32_t>>();
+    auto set_heights = [wsc, terrain_id, &editor_state](const std::vector<float>& h) {
+        auto e = FindEntityById(wsc.lock(), terrain_id);
+        auto t2 = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+        if (!t2 || t2->Heights().size() != h.size()) return;   // resized since: leave it
+        t2->MutableHeights() = h;
+        t2->MarkAllDirty();
+        editor_state.editor_scene->MarkModified();
+    };
+    auto create = [wsc, terrain_id, made, paths, lakes, base, name, &editor_state]() {
+        made->clear();
+        auto sc = wsc.lock();
+        auto te2 = FindEntityById(sc, terrain_id);
+        auto tc2 = te2 ? te2->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+        if (!sc || !tc2) return;
+        auto parent = sc->CreateEntity(name);
+        if (!parent) return;
+        parent->GetTransform()->SetWorldPosition(base);
+        made->push_back(parent->GetId());
+        int k = 0;
+        for (const auto& lk : lakes) {
+            auto w = sc->CreateEntity(name + " lake " + std::to_string(++k));
+            if (!w) continue;
+            parent->AddChild(w);
+            if (auto wc = w->AddComponent<schizo::scene::WaterComponent>()) LakeWaterLook(*wc);
+            ApplyLakeShape(*w, *tc2, base, lk);
+            made->push_back(w->GetId());
+        }
+        for (const auto& wp : paths) {
+            auto w = sc->CreateEntity(name + " water " + std::to_string(++k));
+            if (!w) continue;
+            parent->AddChild(w);
+            w->GetTransform()->SetWorldPosition(base);
+            if (auto wc = w->AddComponent<schizo::scene::WaterComponent>()) {
+                wc->SetPath(wp.points);
+                wc->SetWaveHeight(0.02f);
+                wc->SetWaveSpeed(1.0f);
+                wc->SetWaveScale(3.0f);
+                wc->SetClarity(1.2f);
+                wc->SetDeepColor(glm::vec3(0.02f, 0.08f, 0.09f));
+                wc->SetShallowColor(glm::vec3(0.12f, 0.24f, 0.20f));
+            }
+            made->push_back(w->GetId());
+        }
+        editor_state.editor_scene->MarkModified();
+    };
+    auto remove = [wsc, made, &editor_state]() {
+        auto sc = wsc.lock();
+        for (auto it = made->rbegin(); it != made->rend(); ++it)
+            if (auto e = FindEntityById(sc, *it)) sc->RemoveEntity(e);
+        made->clear();
+        editor_state.editor_scene->MarkModified();
+    };
+    create();
+    editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
+        [set_heights, after, create] { set_heights(after); create(); },
+        [set_heights, before, remove] { remove(); set_heights(before); }, what));
+    return made->empty() ? 0 : made->front();
 }
 
 // ============================================================================
@@ -5777,7 +5890,7 @@ void ShowInspector(EditorState& editor_state) {
                             ns.radius = std::clamp(sz * 0.08f, 4.0f, 200.0f);
                             ns.height = k == TerrainStamp::Mountain ? ns.radius * 0.9f
                                       : k == TerrainStamp::Crater   ? ns.radius * 0.25f
-                                      : k == TerrainStamp::Flatten  ? terrain_comp->SampleHeightLocal(drop.x, drop.y) * terrain_comp->GetHeightScale()
+                                      : k == TerrainStamp::Flatten  ? terrain_comp->SampleHeightLocal(drop.x, drop.y)
                                                                     : ns.radius * 0.35f;
                             ns.seed = static_cast<uint32_t>(stamps.size() * 7919u + 13u);
                             ns.name = std::string(kShapes[k]) + " " + std::to_string(stamps.size() + 1);
@@ -5798,7 +5911,7 @@ void ShowInspector(EditorState& editor_state) {
                             const float hw  = k == 0 ? 3.0f : len * 0.08f;
                             for (int q = 0; q < 3; ++q) {
                                 const float px = drop.x + (q - 1) * len * 0.5f;
-                                const float y = k == 0 ? terrain_comp->SampleHeightLocal(px, drop.y) * terrain_comp->GetHeightScale()
+                                const float y = k == 0 ? terrain_comp->SampleHeightLocal(px, drop.y)
                                                        : len * 0.08f;
                                 ns.points.emplace_back(px, drop.y, y, hw);
                             }
@@ -7995,6 +8108,7 @@ void ShowViewport(EditorState& editor_state) {
                 const ImVec2 keep = ImGui::GetCursorScreenPos();
                 ImGui::SetCursorScreenPos(ImVec2(image_min.x + 8.0f, image_min.y + 8.0f));
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 4.0f));
+                ImGui::BeginGroup();   // so "the mouse is on the toolbar" asks about the toolbar alone
                 auto tool = [&](const char* name, bool on, const char* tip) {
                     ImGui::PushStyleColor(ImGuiCol_Button, on ? ImVec4(0.85f, 0.62f, 0.15f, 0.95f) : ImVec4(0.08f, 0.09f, 0.11f, 0.85f));
                     const bool hit = ImGui::Button(name);
@@ -8016,7 +8130,7 @@ void ShowViewport(EditorState& editor_state) {
                     only(!editor_state.terrain_sculpt_active, false, false, false);
                 if (tool("Paint", editor_state.terrain_paint_active, "Paint ground textures. 1-8 layer, [ ] size, - = strength"))
                     only(false, !editor_state.terrain_paint_active, false, false);
-                if (tool("Water", editor_state.terrain_water_active, "Click the ground to let water out there"))
+                if (tool("Water", editor_state.terrain_water_active, "Draw rivers, fill lakes, or let water find its own way"))
                     only(false, false, !editor_state.terrain_water_active, false);
                 if (tool("Foliage", editor_state.foliage_paint_active, "Grow the chosen foliage layer; Shift clears"))
                     only(false, false, false, !editor_state.foliage_paint_active);
@@ -8041,14 +8155,87 @@ void ShowViewport(EditorState& editor_state) {
                 if (editor_state.terrain_sculpt_active || editor_state.terrain_paint_active || editor_state.foliage_paint_active) {
                     ImGui::SetCursorScreenPos(ImVec2(image_min.x + 8.0f, ImGui::GetCursorScreenPos().y + 2.0f));
                     ImGui::SetNextItemWidth(160.0f);
-                    ImGui::SliderFloat("##tbsize", &editor_state.terrain_brush_radius, 0.5f, 100.0f, "Size %.1f m", ImGuiSliderFlags_Logarithmic);
+                    ImGui::SliderFloat("##tbsize", editor_state.foliage_paint_active ? &editor_state.foliage_brush_radius
+                                                                                     : &editor_state.terrain_brush_radius,
+                                       0.5f, editor_state.foliage_paint_active ? 200.0f : 100.0f, "Size %.1f m",
+                                       ImGuiSliderFlags_Logarithmic);
                     ImGui::SameLine();
                     ImGui::SetNextItemWidth(140.0f);
-                    float& strength = editor_state.terrain_paint_active ? editor_state.terrain_paint_strength : editor_state.terrain_brush_strength;
-                    ImGui::SliderFloat("##tbstr", &strength, 0.01f, editor_state.terrain_paint_active ? 1.0f : 5.0f, "Strength %.2f");
+                    float& strength = editor_state.terrain_paint_active   ? editor_state.terrain_paint_strength
+                                      : editor_state.foliage_paint_active ? editor_state.foliage_paint_strength
+                                                                          : editor_state.terrain_brush_strength;
+                    ImGui::SliderFloat("##tbstr", &strength, 0.01f, editor_state.terrain_sculpt_active ? 5.0f : 1.0f, "Strength %.2f");
                     ImGui::SameLine();
                     ImGui::SetNextItemWidth(130.0f);
                     ImGui::SliderFloat("##tbfall", &editor_state.terrain_brush_falloff, 0.0f, 1.0f, "Soft %.2f");
+                    if (editor_state.foliage_paint_active) {
+                        // What the brush grows, right here: a terrain with no
+                        // foliage yet gets one in a click instead of a brush
+                        // that silently does nothing.
+                        ImGui::SameLine(0.0f, 14.0f);
+                        auto tfc = tsel->GetComponent<schizo::scene::FoliageComponent>();
+                        if (!tfc || tfc->Layers().empty()) {
+                            static bool test_add_fol = std::getenv("GWS_TEST_FOLIAGE_ADD") != nullptr;   // test: press it once
+                            if (tool("+ Add foliage to this terrain", false, "Adds a foliage layer (trees to start; change the kind in the Inspector)") ||
+                                std::exchange(test_add_fol, false)) {
+                                if (!tfc) tfc = tsel->AddComponent<schizo::scene::FoliageComponent>();
+                                if (tfc) {
+                                    // Starts bare, so the brush is what puts it down.
+                                    schizo::scene::FoliageLayer nl;
+                                    nl.mask.assign(static_cast<size_t>(schizo::scene::kFoliageMaskRes) * schizo::scene::kFoliageMaskRes, 0);
+                                    tfc->MutableLayers().push_back(std::move(nl));
+                                    editor_state.foliage_paint_layer = 0;
+                                    editor_state.editor_scene->MarkModified();
+                                }
+                            }
+                        } else {
+                            const auto& fl = tfc->Layers();
+                            int& li = editor_state.foliage_paint_layer;
+                            li = std::clamp(li, 0, static_cast<int>(fl.size()) - 1);
+                            ImGui::SetNextItemWidth(170.0f);
+                            if (ImGui::BeginCombo("##tbfol", fl[static_cast<size_t>(li)].name.c_str())) {
+                                for (int i = 0; i < static_cast<int>(fl.size()); ++i) {
+                                    ImGui::PushID(i);
+                                    if (ImGui::Selectable(fl[static_cast<size_t>(i)].name.c_str(), i == li)) li = i;
+                                    ImGui::PopID();
+                                }
+                                ImGui::EndCombo();
+                            }
+                            // Empty everywhere / full everywhere, one undo step each.
+                            // A layer with no mask grows over the whole terrain, so
+                            // there the brush can only clear: say so.
+                            const uint32_t feid = tsel->GetId();
+                            auto set_mask = [&](const char* what, uint8_t v) {
+                                std::weak_ptr<schizo::scene::Scene> wsc = editor_state.editor_scene->GetScene();
+                                auto put = [wsc, feid, li, &editor_state](const std::vector<uint8_t>& m) {
+                                    auto e = FindEntityById(wsc.lock(), feid);
+                                    auto f = e ? e->GetComponent<schizo::scene::FoliageComponent>() : nullptr;
+                                    if (!f || li >= static_cast<int>(f->Layers().size())) return;
+                                    f->MutableLayers()[static_cast<size_t>(li)].mask = m;
+                                    editor_state.editor_scene->MarkModified();
+                                };
+                                std::vector<uint8_t> after(static_cast<size_t>(schizo::scene::kFoliageMaskRes) * schizo::scene::kFoliageMaskRes, v);
+                                std::vector<uint8_t> before = fl[static_cast<size_t>(li)].mask;
+                                put(after);
+                                editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
+                                    [put, after] { put(after); }, [put, before] { put(before); }, what));
+                            };
+                            if (tool("Clear all", false, "Remove this layer everywhere, then grow it where you drag")) set_mask("Clear foliage layer", 0);
+                            static bool test_fill = std::getenv("GWS_TEST_FOLIAGE_FILL") != nullptr;
+                            if (tool("Fill all", false, "Grow this layer everywhere its rules allow") || std::exchange(test_fill, false)) set_mask("Fill foliage layer", 255);
+                            const auto& m = tfc->Layers()[static_cast<size_t>(li)].mask;
+                            const bool everywhere = m.empty() || std::all_of(m.begin(), m.end(), [](uint8_t x) { return x == 255; });
+                            if (everywhere) {
+                                ImGui::TextDisabled("this layer covers everything: Shift+drag clears, or Clear all first");
+                            } else {
+                                // How many a full brush grows, so a small brush on sparse trees is not a mystery.
+                                const float r = editor_state.foliage_brush_radius;
+                                const float n = tfc->Layers()[static_cast<size_t>(li)].density * 3.14159f * r * r / 100.0f;
+                                ImGui::TextDisabled("drag to grow (about %.0f under the brush), Shift+drag to clear", n);
+                            }
+                        }
+                        ImGui::NewLine();
+                    }
                     if (editor_state.terrain_sculpt_active || editor_state.terrain_paint_active) {
                         ImGui::SameLine(0.0f, 14.0f);
                         int& bits = editor_state.terrain_overlay_bits;
@@ -8058,8 +8245,87 @@ void ShowViewport(EditorState& editor_state) {
                         schizo::editor::TerrainGpuCache::terrain_overlay().x = static_cast<float>(bits);
                     }
                 }
+                if (editor_state.terrain_water_active) {
+                    // Water (0.9.25): you decide where it goes. Draw a river point by
+                    // point, flood a hollow to the level you choose, or (the old way)
+                    // let it run downhill from a spot.
+                    ImGui::SetCursorScreenPos(ImVec2(image_min.x + 8.0f, ImGui::GetCursorScreenPos().y + 2.0f));
+                    int& wm = editor_state.water_mode;
+                    if (tool("Draw river", wm == 0, "Click points along the ground, double-click or Enter to finish.\n"
+                                                    "Backspace removes the last point, Esc cancels.\nThe water flows from the higher end."))
+                        { wm = 0; editor_state.water_draw_pts.clear(); }
+                    if (tool("Lake", wm == 1, "Click in a hollow: it fills with water up to its rim\n(or a depth you set), never over it"))
+                        { wm = 1; editor_state.water_draw_pts.clear(); }
+                    if (tool("Follow downhill", wm == 2, "Click a spot: the water runs downhill from there by itself,\nfilling hollows on the way"))
+                        { wm = 2; editor_state.water_draw_pts.clear(); }
+                    ImGui::SameLine(0.0f, 14.0f);
+                    if (wm != 1) {
+                        ImGui::SetNextItemWidth(130.0f);
+                        ImGui::SliderFloat("##twwidth", &editor_state.terrain_river_width, 0.5f, 30.0f, "Width %.1f m");
+                        ImGui::SameLine();
+                        ImGui::SetNextItemWidth(120.0f);
+                        ImGui::SliderFloat("##twdepth", &editor_state.terrain_river_depth, 0.1f, 10.0f, "Bed %.1f m");
+                        ImGui::SameLine();
+                        ImGui::Checkbox("Cut the bed##twcarve", &editor_state.terrain_river_carve);
+                    } else {
+                        ImGui::Checkbox("Up to the rim##twrim", &editor_state.water_lake_to_rim);
+                        if (!editor_state.water_lake_to_rim) {
+                            ImGui::SameLine();
+                            ImGui::SetNextItemWidth(130.0f);
+                            ImGui::SliderFloat("##twldepth", &editor_state.water_lake_depth, 0.2f, 50.0f, "Depth %.1f m",
+                                               ImGuiSliderFlags_Logarithmic);
+                        }
+                    }
+                    ImGui::NewLine();
+                    ImGui::SetCursorScreenPos(ImVec2(image_min.x + 8.0f, ImGui::GetCursorScreenPos().y + 2.0f));
+                    if (wm == 0) {
+                        const size_t np = editor_state.water_draw_terrain == tsel->GetId() ? editor_state.water_draw_pts.size() : 0;
+                        if (np == 0) ImGui::TextDisabled("click the ground where the river should go");
+                        else {
+                            ImGui::TextDisabled("%zu point%s", np, np == 1 ? "" : "s");
+                            ImGui::SameLine();
+                            if (np >= 2 && tool("Finish (Enter)", false, "Make the river along these points"))
+                                editor_state.water_draw_finish = true;
+                            if (tool("Undo point", false, "Backspace")) editor_state.water_draw_pts.pop_back();
+                            if (tool("Cancel", false, "Esc")) editor_state.water_draw_pts.clear();
+                        }
+                    } else if (wm == 1) {
+                        // The last lake made: its surface can still be raised or lowered.
+                        auto lw = editor_state.water_lake_entity ? scene->GetEntityById(editor_state.water_lake_entity) : nullptr;
+                        if (lw && editor_state.water_lake_terrain == tsel->GetId()) {
+                            const float ground = ttc->SampleHeightLocal(editor_state.water_lake_seed.x, editor_state.water_lake_seed.y);
+                            ImGui::SetNextItemWidth(220.0f);
+                            float dv = editor_state.water_lake_level - ground;   // shown as depth at the spot clicked
+                            const bool moved = ImGui::SliderFloat("##twlevel", &dv, 0.1f, 60.0f, "Depth %.1f m",
+                                                                  ImGuiSliderFlags_Logarithmic);
+                            const float lv = ground + dv;
+                            if (moved) {
+                                const auto lk = schizo::scene::lake_at(*ttc, editor_state.water_lake_seed.x,
+                                                                       editor_state.water_lake_seed.y, lv);
+                                if (lk.cells >= 8 && ApplyLakeShape(*lw, *ttc, tsel->GetTransform()->GetWorldPosition(), lk))
+                                    editor_state.water_lake_level = lv;
+                            }
+                            if (ImGui::IsItemActivated()) editor_state.water_lake_level_before = editor_state.water_lake_level;
+                            if (ImGui::IsItemDeactivatedAfterEdit())
+                                editor_state.water_lake_level_commit = true;
+                            ImGui::SameLine();
+                            ImGui::TextDisabled("the lake just made");
+                        } else {
+                            ImGui::TextDisabled("click inside a hollow");
+                        }
+                    } else {
+                        ImGui::TextDisabled("click where the water comes out");
+                    }
+                    ImGui::NewLine();
+                }
+                ImGui::EndGroup();
                 ImGui::PopStyleVar();
-                tool_ui_hot = ImGui::IsAnyItemHovered() || ImGui::IsAnyItemActive();
+                // The toolbar's own items only: IsAnyItemActive() was also true
+                // for the viewport image held under a brush, which stopped every
+                // brush after its first frame of a held click.
+                tool_ui_hot = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                                  ImGui::IsMouseHoveringRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()) ||
+                              ImGui::IsItemActive();
                 // Back to where the layout was; ImGui wants an item after a
                 // cursor move, or it reports the window being stretched.
                 ImGui::SetCursorScreenPos(keep);
@@ -8071,7 +8337,12 @@ void ShowViewport(EditorState& editor_state) {
                 const float kx = io.MousePos.x - image_min.x, ky = io.MousePos.y - image_min.y;
                 const bool over = kx >= 0 && ky >= 0 && kx < viewport_size.x && ky < viewport_size.y;
                 if (over && !io.WantTextInput) {
-                    if (ImGui::IsKeyPressed(ImGuiKey_Escape) && !none) only(false, false, false, false);
+                    if (ImGui::IsKeyPressed(ImGuiKey_Escape) && !none) {
+                        if (editor_state.terrain_water_active && !editor_state.water_draw_pts.empty())
+                            editor_state.water_draw_pts.clear();   // first Esc drops the river being drawn
+                        else
+                            only(false, false, false, false);
+                    }
                     if (brushing) {
                         if (ImGui::IsKeyPressed(ImGuiKey_RightBracket)) editor_state.terrain_brush_radius = std::min(200.0f, editor_state.terrain_brush_radius * 1.2f);
                         if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket))  editor_state.terrain_brush_radius = std::max(0.25f, editor_state.terrain_brush_radius / 1.2f);
@@ -8093,6 +8364,23 @@ void ShowViewport(EditorState& editor_state) {
         // GWS_TEST_VIEWPORT_HOVER: the viewport's mouse-over work runs without
         // a mouse on it (screenshots of handles drawn there).
         static const bool test_vp_hover = std::getenv("GWS_TEST_VIEWPORT_HOVER") != nullptr;
+        // GWS_TEST_HOLD_MOUSE=<from frame>: the mouse on the viewport's middle,
+        // left button held from then on (a held brush, without a person).
+        if (static const char* thm = std::getenv("GWS_TEST_HOLD_MOUSE"); thm && image_drawn) {
+            static int thf = 0;
+            ++thf;
+            static const int th_release = [] { const char* c = std::strchr(std::getenv("GWS_TEST_HOLD_MOUSE"), ',');
+                                               return c ? std::atoi(c + 1) : 1 << 30; }();   // "from,until"
+            if (thf == th_release) ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            if (thf >= std::atoi(thm) && thf < th_release) {
+                ImGui::GetIO().AddMousePosEvent(image_min.x + viewport_size.x * 0.5f, image_min.y + viewport_size.y * 0.5f);
+                ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+                if (thf % 10 == 0)
+                    spdlog::info("[test] hold f{} hovered={} down={} active={} brush={} at y={:.2f}", thf,
+                                 ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows), ImGui::IsMouseDown(ImGuiMouseButton_Left),
+                                 ImGui::GetActiveID(), editor_state.terrain_brush_valid, editor_state.terrain_brush_hit.y);
+            }
+        }
         if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) || test_vp_hover) {
             ImGuiIO& io = ImGui::GetIO();
 
@@ -8314,8 +8602,8 @@ void ShowViewport(EditorState& editor_state) {
                         ImVec2 prev; bool first = true;
                         for (int s = 0; s <= 32; ++s) {
                             const float a = static_cast<float>(s) / 32.0f * 6.2831853f;
-                            const glm::vec3 rim(hitp.x + std::cos(a) * editor_state.terrain_brush_radius, 0.0f,
-                                                hitp.z + std::sin(a) * editor_state.terrain_brush_radius);
+                            const glm::vec3 rim(hitp.x + std::cos(a) * editor_state.foliage_brush_radius, 0.0f,
+                                                hitp.z + std::sin(a) * editor_state.foliage_brush_radius);
                             const ImVec2 sp = to_scr(glm::vec3(rim.x, base.y + tc->SampleHeightLocal(rim.x - base.x, rim.z - base.z), rim.z));
                             if (!first && sp.x > -1e8f && prev.x > -1e8f) dl->AddLine(prev, sp, IM_COL32(120, 230, 120, 220), 1.5f);
                             prev = sp; first = false;
@@ -8332,7 +8620,7 @@ void ShowViewport(EditorState& editor_state) {
                             const float amount = editor_state.foliage_paint_strength * std::min(1.0f, dt * 8.0f) * (io.KeyShift ? -1.0f : 1.0f);
                             schizo::scene::FoliageLayer& layer = fc->MutableLayers()[static_cast<size_t>(li)];
                             if (schizo::scene::paint_foliage_mask(*tc, layer, hitp.x - base.x, hitp.z - base.z,
-                                                                   editor_state.terrain_brush_radius, amount,
+                                                                   editor_state.foliage_brush_radius, amount,
                                                                    editor_state.terrain_brush_falloff))
                                 editor_state.editor_scene->MarkModified();
                         }
@@ -8419,88 +8707,190 @@ void ShowViewport(EditorState& editor_state) {
             }
 
             // ---- Water source: a click lets water out on the terrain ----
-            if (editor_state.terrain_water_active && scene && image_drawn && !tool_ui_hot &&
-                editor_state.selected_entity_id != 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
-                ImGui::IsWindowHovered()) {
+            // ---- Water tool (0.9.25): draw a river, fill a lake, or follow downhill ----
+            if (editor_state.terrain_water_active && scene && image_drawn && editor_state.selected_entity_id != 0) {
                 auto sel = scene->GetEntityById(editor_state.selected_entity_id);
                 auto tc  = sel ? sel->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
-                const float vx = io.MousePos.x - image_min.x, vy = io.MousePos.y - image_min.y;
-                if (tc && vx >= 0 && vy >= 0 && vx < viewport_size.x && vy < viewport_size.y) {
-                    auto [ro, rd] = editor_state.viewport_camera.GetPickingRay(vx, vy, viewport_size.x, viewport_size.y);
+                if (tc) {
+                    const uint32_t tid = sel->GetId();
                     const glm::vec3 base = sel->GetTransform()->GetWorldPosition();
                     const float half = tc->GetSize() * 0.5f;
-                    const float step = std::max(0.2f, tc->CellSize() * 0.5f);
-                    const float maxT = tc->GetSize() * 4.0f + 200.0f;
-                    bool hit = false; glm::vec3 hitp(0.0f);
-                    for (float rt = 0.0f; rt < maxT; rt += step) {
-                        const glm::vec3 lp = (ro + rd * rt) - base;
-                        if (lp.x < -half || lp.x > half || lp.z < -half || lp.z > half) continue;
-                        if (lp.y <= tc->SampleHeightLocal(lp.x, lp.z)) { hit = true; hitp = ro + rd * rt; break; }
+                    if (editor_state.water_draw_terrain != tid) {   // another terrain: start over
+                        editor_state.water_draw_pts.clear();
+                        editor_state.water_draw_terrain = tid;
                     }
-                    if (hit) {
+                    auto& pts = editor_state.water_draw_pts;
+                    // The ground under a viewport point (terrain-local x, z).
+                    auto pick = [&](float vx, float vy, glm::vec2& out) {
+                        if (vx < 0 || vy < 0 || vx >= viewport_size.x || vy >= viewport_size.y) return false;
+                        auto [ro, rd] = editor_state.viewport_camera.GetPickingRay(vx, vy, viewport_size.x, viewport_size.y);
+                        const float step = std::max(0.2f, tc->CellSize() * 0.5f);
+                        const float maxT = tc->GetSize() * 4.0f + 200.0f;
+                        for (float rt = 0.0f; rt < maxT; rt += step) {
+                            const glm::vec3 lp = (ro + rd * rt) - base;
+                            if (lp.x < -half || lp.x > half || lp.z < -half || lp.z > half) continue;
+                            if (lp.y <= tc->SampleHeightLocal(lp.x, lp.z)) { out = glm::vec2(lp.x, lp.z); return true; }
+                        }
+                        return false;
+                    };
+                    const float vx = io.MousePos.x - image_min.x, vy = io.MousePos.y - image_min.y;
+                    glm::vec2 at(0.0f);
+                    bool over = ImGui::IsWindowHovered() && !tool_ui_hot && pick(vx, vy, at);
+                    bool clicked = over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+                    // GWS_TEST_WATER_CLICKS="x,z;x,z;...;F": terrain-local clicks, one
+                    // every 5 frames from frame 60 (F = Finish), to test the tool.
+                    {
+                        static std::vector<std::string> test_clicks = [] {
+                            std::vector<std::string> v;
+                            if (const char* e = std::getenv("GWS_TEST_WATER_CLICKS")) {
+                                std::stringstream ss(e);
+                                for (std::string t; std::getline(ss, t, ';');) v.push_back(t);
+                            }
+                            return v;
+                        }();
+                        static size_t next_click = 0;
+                        static int test_frame = 0;
+                        if (!test_clicks.empty()) ++test_frame;
+                        if (next_click < test_clicks.size() && test_frame >= 60 + static_cast<int>(next_click) * 5 &&
+                            test_frame % 5 == 0) {
+                            const std::string& t = test_clicks[next_click++];
+                            float cx = 0, cz = 0;
+                            if (t == "F") editor_state.water_draw_finish = true;
+                            else if (std::sscanf(t.c_str(), "%f,%f", &cx, &cz) == 2) {
+                                at = glm::vec2(cx, cz); over = true; clicked = true;
+                                spdlog::info("[test] water click at {:.1f}, {:.1f} (mode {})", cx, cz, editor_state.water_mode);
+                            }
+                        }
+                    }
+                    const int mode = editor_state.water_mode;
+                    const float width = editor_state.terrain_river_width, depth = editor_state.terrain_river_depth;
+                    const bool carve = editor_state.terrain_river_carve;
+
+                    // Screen position of a terrain-local point.
+                    glm::mat4 pj = editor_state.viewport_camera.GetProjectionMatrix(viewport_size.x / std::max(1.0f, viewport_size.y));
+                    pj[1][1] *= -1.0f;
+                    const glm::mat4 vp = pj * editor_state.viewport_camera.GetViewMatrix();
+                    auto to_scr = [&](const glm::vec2& l, ImVec2& s) {
+                        const glm::vec4 c = vp * glm::vec4(base + glm::vec3(l.x, tc->SampleHeightLocal(l.x, l.y) + 0.3f, l.y), 1.0f);
+                        if (c.w <= 0.01f) return false;
+                        s = ImVec2(image_min.x + (c.x / c.w * 0.5f + 0.5f) * viewport_size.x,
+                                   image_min.y + (c.y / c.w * 0.5f + 0.5f) * viewport_size.y);
+                        return true;
+                    };
+                    ImDrawList* wdl = ImGui::GetWindowDrawList();
+                    wdl->PushClipRect(image_min, ImVec2(image_min.x + viewport_size.x, image_min.y + viewport_size.y), true);
+
+                    if (mode == 0) {
+                        // Click to place points; double-click, Enter or Finish lets the water in.
+                        bool finish = editor_state.water_draw_finish;
+                        editor_state.water_draw_finish = false;
+                        if (clicked) {
+                            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) finish = true;
+                            else if (pts.empty() || glm::length(pts.back() - at) > tc->CellSize()) pts.push_back(at);
+                        }
+                        if (!pts.empty() && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !io.WantTextInput) {
+                            if (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) finish = true;
+                            if (ImGui::IsKeyPressed(ImGuiKey_Backspace)) pts.pop_back();
+                        }
+                        if (finish && pts.size() >= 2) {
+                            schizo::scene::WaterRun run = schizo::scene::water_run_along(*tc, pts);
+                            const std::string name = "River " + std::to_string(++editor_state.terrain_river_count);
+                            MakeWaterFromRun(editor_state, scene, tid, std::move(run), name, carve, width, depth, "Draw a river");
+                            editor_state.set_status(name + ": drawn through " + std::to_string(pts.size()) + " points");
+                            pts.clear();
+                        } else if (finish) {
+                            editor_state.set_status("A river needs at least two points");
+                        }
+                        // The line so far, and where the next point would go.
+                        const ImU32 line = IM_COL32(90, 190, 255, 235), shade = IM_COL32(0, 0, 0, 150);
+                        ImVec2 prev; bool have_prev = false;
+                        for (size_t i = 0; i < pts.size(); ++i) {
+                            ImVec2 s;
+                            if (!to_scr(pts[i], s)) { have_prev = false; continue; }
+                            if (have_prev) {
+                                wdl->AddLine(prev, s, shade, 5.0f);
+                                wdl->AddLine(prev, s, line, 3.0f);
+                            }
+                            wdl->AddCircleFilled(s, 5.0f, shade);
+                            wdl->AddCircleFilled(s, 4.0f, i == 0 ? IM_COL32(255, 255, 255, 255) : line);
+                            prev = s; have_prev = true;
+                        }
+                        ImVec2 m;
+                        if (over && to_scr(at, m)) {
+                            if (have_prev) wdl->AddLine(prev, m, IM_COL32(90, 190, 255, 120), 2.0f);
+                            wdl->AddCircle(m, std::max(4.0f, 0.0f), IM_COL32(90, 190, 255, 200), 16, 2.0f);
+                        }
+                    } else if (mode == 1 && clicked) {
+                        // A lake: up to where the hollow spills, or a set depth above the ground clicked.
+                        const float ground = tc->SampleHeightLocal(at.x, at.y);
+                        float level = editor_state.water_lake_to_rim
+                                          ? schizo::scene::lake_rim_level(*tc, at.x, at.y, ground + 200.0f, 400000)
+                                          : ground + editor_state.water_lake_depth;
+                        bool rim_none = editor_state.water_lake_to_rim && level <= ground + 0.05f;
+                        if (rim_none) level = ground + editor_state.water_lake_depth;   // not a hollow: a pond on the slope
+                        bool spilled = false;
+                        schizo::scene::WaterRun run;
+                        run.lakes.push_back(schizo::scene::lake_at(*tc, at.x, at.y, level, &spilled, 400000));
+                        if (run.lakes.back().cells < 8) {
+                            editor_state.set_status("No room for a lake there: the water would run off");
+                        } else {
+                            const std::string name = "Lake " + std::to_string(++editor_state.terrain_river_count);
+                            const uint32_t made = MakeWaterFromRun(editor_state, scene, tid, std::move(run), name, false,
+                                                                   width, depth, "Fill a lake");
+                            // The Level slider moves the lake just made.
+                            editor_state.water_lake_entity = 0;
+                            if (auto pe = FindEntityById(scene, made))
+                                for (const auto& ch : pe->GetChildren())
+                                    if (ch && ch->GetComponent<schizo::scene::WaterComponent>()) { editor_state.water_lake_entity = ch->GetId(); break; }
+                            editor_state.water_lake_terrain = tid;
+                            editor_state.water_lake_seed    = at;
+                            editor_state.water_lake_level   = level;
+                            char msg[160];
+                            std::snprintf(msg, sizeof msg, "%s: %.1f m deep%s", name.c_str(), level - ground,
+                                          rim_none ? " (no hollow here: a pond at the set depth)"
+                                                   : spilled ? " (reaches the edge)" : "");
+                            editor_state.set_status(msg);
+                        }
+                    } else if (mode == 2 && clicked) {
+                        // The old way: the water finds its own path downhill.
                         schizo::scene::HydrologySettings hs;
                         hs.has_sea = tc->IsWaterEnabled();
                         hs.sea_level = tc->GetWaterLevel();
-                        schizo::scene::WaterRun run = schizo::scene::trace_water(*tc, hitp.x - base.x, hitp.z - base.z, hs);
-                        const std::vector<float> before = tc->Heights();
-                        if (editor_state.terrain_river_carve)
-                            schizo::scene::carve_river(*tc, run, editor_state.terrain_river_width, editor_state.terrain_river_depth);
-                        const std::vector<float> after = tc->Heights();
-                        const float fill = editor_state.terrain_river_carve ? editor_state.terrain_river_depth * 0.7f : 0.15f;
-                        const std::vector<schizo::scene::WaterSurface> surf =
-                            schizo::scene::river_surfaces(run, editor_state.terrain_river_width, fill, 0.6f, 240);
-                        const uint32_t tid = sel->GetId();
+                        schizo::scene::WaterRun run = schizo::scene::trace_water(*tc, at.x, at.y, hs);
                         const std::string name = "River " + std::to_string(++editor_state.terrain_river_count);
-                        auto made = std::make_shared<std::vector<uint32_t>>();
-                        auto set_heights = [scene, tid, &editor_state](const std::vector<float>& h) {
-                            auto e = FindEntityById(scene, tid);
-                            auto t2 = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
-                            if (!t2 || t2->Heights().size() != h.size()) return;   // resized since: leave it
-                            t2->MutableHeights() = h;
-                            t2->MarkAllDirty();
-                            editor_state.editor_scene->MarkModified();
-                        };
-                        auto create = [scene, made, surf, base, name, &editor_state]() {
-                            made->clear();
-                            auto river = scene->CreateEntity(name);
-                            if (!river) return;
-                            river->GetTransform()->SetWorldPosition(base);
-                            made->push_back(river->GetId());
-                            int k = 0;
-                            for (const schizo::scene::WaterSurface& s : surf) {
-                                auto w = scene->CreateEntity(name + (s.lake ? " lake " : " water ") + std::to_string(++k));
-                                if (!w) continue;
-                                river->AddChild(w);
-                                w->GetTransform()->SetWorldPosition(base + glm::vec3(s.x, s.level, s.z));
-                                if (auto wc = w->AddComponent<schizo::scene::WaterComponent>()) {
-                                    wc->SetSize(glm::vec2(s.size_x, s.size_z));
-                                    // A river is calmer and clearer than the sea.
-                                    wc->SetWaveHeight(s.lake ? 0.05f : 0.02f);
-                                    wc->SetWaveScale(s.lake ? 8.0f : 3.0f);
-                                    wc->SetClarity(s.lake ? 3.0f : 1.5f);
-                                }
-                                made->push_back(w->GetId());
-                            }
-                            editor_state.editor_scene->MarkModified();
-                        };
-                        auto remove = [scene, made, &editor_state]() {
-                            for (auto it = made->rbegin(); it != made->rend(); ++it)
-                                if (auto e = FindEntityById(scene, *it)) scene->RemoveEntity(e);
-                            made->clear();
-                            editor_state.editor_scene->MarkModified();
-                        };
-                        create();
-                        editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
-                            [set_heights, after, create] { set_heights(after); create(); },
-                            [set_heights, before, remove] { remove(); set_heights(before); },
-                            "Let water out on the terrain"));
                         char msg[200];
                         std::snprintf(msg, sizeof msg, "%s: %d points, %d lake%s, %s", name.c_str(),
                                       static_cast<int>(run.river.size()), static_cast<int>(run.lakes.size()),
                                       run.lakes.size() == 1 ? "" : "s",
                                       run.reached_sea ? "reaches the sea" : run.reached_edge ? "runs off the edge" : "ends in a lake");
+                        MakeWaterFromRun(editor_state, scene, tid, std::move(run), name, carve, width, depth,
+                                         "Let water out on the terrain");
                         editor_state.set_status(msg);
                     }
+                    // The Level slider let go: the move becomes one undo step.
+                    if (editor_state.water_lake_level_commit) {
+                        editor_state.water_lake_level_commit = false;
+                        const float from = editor_state.water_lake_level_before, to = editor_state.water_lake_level;
+                        const uint32_t lid = editor_state.water_lake_entity;
+                        const glm::vec2 seed = editor_state.water_lake_seed;
+                        if (lid && from != to) {
+                            auto set_level = [scene, tid, lid, seed, &editor_state](float lv) {
+                                auto te = FindEntityById(scene, tid);
+                                auto t2 = te ? te->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+                                auto we = FindEntityById(scene, lid);
+                                if (!t2 || !we) return;
+                                const auto lk = schizo::scene::lake_at(*t2, seed.x, seed.y, lv, nullptr, 400000);
+                                if (ApplyLakeShape(*we, *t2, te->GetTransform()->GetWorldPosition(), lk)) {
+                                    if (editor_state.water_lake_entity == lid) editor_state.water_lake_level = lv;
+                                    editor_state.editor_scene->MarkModified();
+                                }
+                            };
+                            editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
+                                [set_level, to] { set_level(to); }, [set_level, from] { set_level(from); }, "Change the lake's level"));
+                            editor_state.editor_scene->MarkModified();
+                        }
+                    }
+                    wdl->PopClipRect();
                 }
             }
 
@@ -8562,11 +8952,10 @@ void ShowViewport(EditorState& editor_state) {
                 auto stc  = tsel ? tsel->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
                 if (stc && stc->HasStack()) {
                     const glm::vec3 tb = tsel->GetTransform()->GetWorldPosition();
-                    const float hs = stc->GetHeightScale();
                     glm::mat4 pj = editor_state.viewport_camera.GetProjectionMatrix(viewport_size.x / std::max(viewport_size.y, 1.0f));
                     pj[1][1] *= -1.0f;
                     const glm::mat4 vp = pj * editor_state.viewport_camera.GetViewMatrix();
-                    auto ground_at = [&](float lx, float lz) { return stc->SampleHeightLocal(lx, lz) * hs; };
+                    auto ground_at = [&](float lx, float lz) { return stc->SampleHeightLocal(lx, lz); };   // metres
                     auto to_screen = [&](float lx, float lz, ImVec2& out) {
                         const glm::vec4 c = vp * glm::vec4(tb + glm::vec3(lx, ground_at(lx, lz) + 0.3f, lz), 1.0f);
                         if (c.w <= 0.05f) return false;
@@ -8576,8 +8965,12 @@ void ShowViewport(EditorState& editor_state) {
                         return true;
                     };
                     ImDrawList* dl = ImGui::GetWindowDrawList();
-                    auto& stamps  = stc->MutableStamps();
-                    auto& splines = stc->MutableSplines();
+                    // Read through const access: the mutable accessors stamp the
+                    // entity as changed, and this runs every frame it is selected.
+                    // Every edit below is followed by MarkStackDirty(), which stamps it.
+                    const schizo::scene::TerrainComponent& cstc = *stc;
+                    auto& stamps  = const_cast<std::vector<schizo::scene::TerrainStamp>&>(cstc.Stamps());
+                    auto& splines = const_cast<std::vector<schizo::scene::TerrainSpline>&>(cstc.Splines());
                     // Hover: the nearest handle under the mouse (kind 0 stamp, 1 spline point).
                     int hk = -1, hi = -1, hp = -1;
                     float best = 11.0f * 11.0f;
@@ -18130,9 +18523,9 @@ int main(int argc, char** argv) {
                                     ttc->MutableStamps() = {m, c};
                                     schizo::scene::TerrainSpline r;
                                     r.kind = schizo::scene::TerrainSpline::Road; r.paint_layer = 1; r.name = "Road";
-                                    r.points = {glm::vec4(-q * 1.6f, q * 0.9f, ttc->SampleHeightLocal(-q * 1.6f, q * 0.9f) * ttc->GetHeightScale(), 2.5f),
-                                                glm::vec4(0.0f, q * 0.6f, ttc->SampleHeightLocal(0, q * 0.6f) * ttc->GetHeightScale(), 2.5f),
-                                                glm::vec4(q * 1.5f, q * 1.1f, ttc->SampleHeightLocal(q * 1.5f, q * 1.1f) * ttc->GetHeightScale(), 2.5f)};
+                                    r.points = {glm::vec4(-q * 1.6f, q * 0.9f, ttc->SampleHeightLocal(-q * 1.6f, q * 0.9f), 2.5f),
+                                                glm::vec4(0.0f, q * 0.6f, ttc->SampleHeightLocal(0, q * 0.6f), 2.5f),
+                                                glm::vec4(q * 1.5f, q * 1.1f, ttc->SampleHeightLocal(q * 1.5f, q * 1.1f), 2.5f)};
                                     ttc->MutableSplines() = {r};
                                     ttc->MarkStackDirty();
                                     schizo::scene::rebuild_terrain_stack(*ttc);
@@ -18148,6 +18541,9 @@ int main(int argc, char** argv) {
                                     editor_state.selected_entity_id   = te->GetId();
                                     editor_state.terrain_sculpt_active = std::string(tt) == "sculpt";
                                     editor_state.terrain_paint_active  = std::string(tt) == "paint";
+                                    if (const char* wm = std::getenv("GWS_TEST_WATER_MODE")) editor_state.water_mode = std::atoi(wm);
+                                    editor_state.foliage_paint_active  = std::string(tt) == "foliage";
+                                    editor_state.terrain_water_active  = std::string(tt) == "water";
                                     if (const char* ov = std::getenv("GWS_TEST_TERRAIN_OVERLAY"))   // 1 slope, 2 lines, 3 both
                                         editor_state.terrain_overlay_bits = std::atoi(ov);
                                     break;

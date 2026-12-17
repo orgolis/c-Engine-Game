@@ -566,4 +566,97 @@ inline std::vector<WaterSurface> river_surfaces(const WaterRun& run, float width
     return out;
 }
 
+// ---- Water the user places (0.9.25) -------------------------------------
+
+/// A river along points drawn on the terrain (local x, z), resampled every
+/// half cell with the ground's height as its bed. Drawn uphill, it is turned
+/// round: water runs from the higher end. carve_river() then cuts a bed that
+/// only ever falls, so the water follows the line drawn, not the slope.
+inline WaterRun water_run_along(const TerrainComponent& tc, std::vector<glm::vec2> pts) {
+    WaterRun run;
+    if (pts.size() < 2) return run;
+    if (tc.SampleHeightLocal(pts.back().x, pts.back().y) > tc.SampleHeightLocal(pts.front().x, pts.front().y))
+        std::reverse(pts.begin(), pts.end());
+    const float half = tc.GetSize() * 0.5f;
+    const float step = std::max(0.25f, tc.CellSize() * 0.5f);
+    auto add = [&](glm::vec2 q) {
+        q = glm::clamp(q, glm::vec2(-half), glm::vec2(half));
+        WaterRun::Point p;
+        p.x = q.x; p.z = q.y;
+        p.bed = tc.SampleHeightLocal(q.x, q.y);
+        run.river.push_back(p);
+    };
+    add(pts[0]);
+    for (size_t i = 0; i + 1 < pts.size(); ++i) {
+        const float len = glm::length(pts[i + 1] - pts[i]);
+        const int   n = std::max(1, static_cast<int>(std::ceil(len / step)));
+        for (int k = 1; k <= n; ++k) add(glm::mix(pts[i], pts[i + 1], static_cast<float>(k) / n));
+    }
+    return run;
+}
+
+/// The lake that water standing at `level` (metres) makes around (lx, lz):
+/// every terrain vertex below the level that connects to the nearest one.
+/// `spilled` is set when it reached the terrain's edge or `max_cells` (the
+/// level is above the rim there: the water would run away).
+inline WaterRun::Lake lake_at(const TerrainComponent& tc, float lx, float lz, float level, bool* spilled = nullptr,
+                              int max_cells = 2000000) {
+    WaterRun::Lake l;
+    l.level = level;
+    if (spilled) *spilled = false;
+    const int   n = tc.VertsPerSide();
+    const float half = tc.GetSize() * 0.5f, cell = tc.CellSize();
+    const float scale = tc.GetHeightScale() > 1e-3f ? tc.GetHeightScale() : 1.0f;
+    const std::vector<float>& H = tc.Heights();
+    if (n < 2 || H.size() != static_cast<size_t>(n) * n) return l;
+    const int sx = std::clamp(static_cast<int>(std::lround((lx + half) / cell)), 0, n - 1);
+    const int sz = std::clamp(static_cast<int>(std::lround((lz + half) / cell)), 0, n - 1);
+    if (H[static_cast<size_t>(sz) * n + sx] * scale >= level) return l;
+    std::vector<uint8_t> seen(H.size(), 0);
+    std::vector<int> open{sz * n + sx};
+    seen[static_cast<size_t>(open[0])] = 1;
+    float deepest = 1e30f;
+    l.min_x = l.min_z = 1e30f;
+    l.max_x = l.max_z = -1e30f;
+    while (!open.empty()) {
+        const int vi = open.back();
+        open.pop_back();
+        const int x = vi % n, z = vi / n;
+        const float wx = -half + x * cell, wz = -half + z * cell;
+        l.cell_index.push_back(vi);
+        l.min_x = std::min(l.min_x, wx); l.max_x = std::max(l.max_x, wx);
+        l.min_z = std::min(l.min_z, wz); l.max_z = std::max(l.max_z, wz);
+        const float h = H[static_cast<size_t>(vi)];
+        if (h < deepest) { deepest = h; l.deepest_x = wx; l.deepest_z = wz; }
+        if ((x == 0 || z == 0 || x == n - 1 || z == n - 1) && spilled) *spilled = true;
+        if (static_cast<int>(l.cell_index.size()) >= max_cells) { if (spilled) *spilled = true; break; }
+        static const int kDX[4] = {1, -1, 0, 0}, kDZ[4] = {0, 0, 1, -1};
+        for (int k = 0; k < 4; ++k) {
+            const int jx = x + kDX[k], jz = z + kDZ[k];
+            if (jx < 0 || jz < 0 || jx >= n || jz >= n) continue;
+            const int j = jz * n + jx;
+            if (seen[static_cast<size_t>(j)] || H[static_cast<size_t>(j)] * scale >= level) continue;
+            seen[static_cast<size_t>(j)] = 1;
+            open.push_back(j);
+        }
+    }
+    l.cells = static_cast<int>(l.cell_index.size());
+    return l;
+}
+
+/// The lowest level at which the water around (lx, lz) would spill out of its
+/// hollow: a lake filled to just under it is full. Searched by halving
+/// between the ground there and `max_level`; returns the ground level when the
+/// spot is not in a hollow at all.
+inline float lake_rim_level(const TerrainComponent& tc, float lx, float lz, float max_level, int max_cells = 2000000) {
+    float lo = tc.SampleHeightLocal(lx, lz), hi = max_level;
+    for (int it = 0; it < 14; ++it) {
+        const float mid = (lo + hi) * 0.5f;
+        bool spilled = false;
+        lake_at(tc, lx, lz, mid, &spilled, max_cells);
+        (spilled ? hi : lo) = mid;
+    }
+    return lo;
+}
+
 }  // namespace schizo::scene
