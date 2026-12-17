@@ -26,10 +26,12 @@ layout(push_constant) uniform WaterPC {
 layout(location = 0) in vec3 inPos;     // world position on the surface
 layout(location = 1) in vec2 inFlow;    // downstream direction x speed (world xz per second)
 layout(location = 2) in vec2 inAlong;   // metres along the river, -1..1 across it
+layout(location = 3) in vec2 inBlend;   // x = how much shows, y = how soft the sides are (a joined end, 0.9.26)
 
 layout(location = 0) out vec3 outWorldPos;
 layout(location = 1) out vec2 outFlow;
 layout(location = 2) out vec2 outAlong;
+layout(location = 3) out vec2 outBlend;
 
 // The lakes' swell: the same as water.vert, so a lake drawn from its shape
 // moves as one drawn over its whole rect.
@@ -63,5 +65,6 @@ void main() {
     outWorldPos = p;
     outFlow     = inFlow;
     outAlong    = inAlong;
+    outBlend    = inBlend;
     gl_Position = u.proj * u.view * vec4(p, 1.0);
 }

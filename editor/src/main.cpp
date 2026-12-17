@@ -458,6 +458,12 @@ struct EditorState {
     schizo::editor::ViewportCamera viewport_camera;
     bool viewport_camera_rotating = false;
     glm::vec2 last_mouse_pos = glm::vec2(0.0f);
+    // Viewport navigation (0.9.26): what a drag holds on to.
+    bool nav_orbiting = false;          // Alt + middle drag turns round nav_pivot
+    glm::vec3 nav_pivot = glm::vec3(0.0f);
+    float nav_pan_dist = 10.0f;         // right drag: depth of the grabbed point
+    bool nav_panning = false;
+    float nav_speed_note = 0.0f;        // seconds left showing "Fly speed" in the viewport
 
     // Actual viewport panel size (updated each frame by ShowViewport)
     glm::vec2 viewport_panel_size = glm::vec2(1920.0f, 1080.0f);
@@ -3362,6 +3368,66 @@ std::shared_ptr<schizo::scene::Entity> PickEntityAt(
         }
     }
     return closest;
+}
+
+// ---- Viewport navigation helpers (0.9.26) ----------------------------------
+// Where a ray meets the ground: any terrain, else the y = 0 plane. Returns the
+// distance along the ray, or -1. Steps grow with distance (a far hit needs no
+// centimetre accuracy) and the last step is refined, so a 2 km ray costs a few
+// hundred height samples.
+static float NavGroundHit(const std::shared_ptr<schizo::scene::Scene>& scene,
+                          const glm::vec3& ro, const glm::vec3& rd, float max_t = 4000.0f) {
+    float best = -1.0f;
+    if (scene) {
+        for (const auto& e : scene->GetEntities()) {
+            auto tc = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+            if (!tc || !e->GetTransform()) continue;
+            const glm::vec3 base = e->GetTransform()->GetWorldPosition();
+            const float half = tc->GetSize() * 0.5f;
+            const float cell = std::max(0.1f, tc->CellSize());
+            const float lim = best > 0.0f ? best : max_t;
+            auto below = [&](float t) {
+                const glm::vec3 lp = ro + rd * t - base;
+                if (lp.x < -half || lp.x > half || lp.z < -half || lp.z > half) return false;
+                return lp.y <= tc->SampleHeightLocal(lp.x, lp.z);
+            };
+            float prev = 0.0f;
+            for (float t = 0.0f; t < lim;) {
+                if (below(t)) {
+                    float a = prev, b = t;   // above at a, below at b
+                    for (int i = 0; i < 12; ++i) { const float m = 0.5f * (a + b); (below(m) ? b : a) = m; }
+                    best = b;
+                    break;
+                }
+                prev = t;
+                t += std::max(cell * 0.5f, t * 0.004f);
+            }
+        }
+    }
+    if (best < 0.0f && rd.y < -1e-4f) {
+        const float t = -ro.y / rd.y;
+        if (t > 0.0f && t < max_t) best = t;
+    }
+    return best;
+}
+
+// Height of the camera over the ground below it (terrain or y = 0), at least 0.
+static float NavAltitude(const std::shared_ptr<schizo::scene::Scene>& scene, const glm::vec3& p) {
+    float ground = 0.0f;
+    bool any = false;
+    if (scene) {
+        for (const auto& e : scene->GetEntities()) {
+            auto tc = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+            if (!tc || !e->GetTransform()) continue;
+            const glm::vec3 lp = p - e->GetTransform()->GetWorldPosition();
+            const float half = tc->GetSize() * 0.5f;
+            if (lp.x < -half || lp.x > half || lp.z < -half || lp.z > half) continue;
+            const float g = e->GetTransform()->GetWorldPosition().y + tc->SampleHeightLocal(lp.x, lp.z);
+            ground = any ? std::max(ground, g) : g;
+            any = true;
+        }
+    }
+    return std::max(0.0f, p.y - ground);
 }
 
 // Accept ANY asset payload and hand back the path it carries.
@@ -7859,6 +7925,15 @@ void ShowViewport(EditorState& editor_state) {
         if (ImGui::Button("Reset Camera")) {
             editor_state.viewport_camera.Reset();
         }
+        ImGui::SameLine();
+        {
+            float fs = editor_state.viewport_camera.GetFlySpeed();
+            ImGui::SetNextItemWidth(140.0f);
+            if (ImGui::SliderFloat("Fly speed (m/s)", &fs, 0.5f, 2000.0f, "%.1f", ImGuiSliderFlags_Logarithmic))
+                editor_state.viewport_camera.SetFlySpeed(fs);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("WASD speed near the ground; it grows with height, Shift x4.\nRight mouse + scroll changes it too.");
+        }
         ImGui::Separator();
 
         // Display viewport info
@@ -7871,7 +7946,8 @@ void ShowViewport(EditorState& editor_state) {
         ImGui::Text("Entities: %zu", scene ? scene->GetEntityCount() : 0);
 
         ImGui::Separator();
-        ImGui::TextWrapped("Middle Mouse: Rotate | Scroll: Zoom | Right Drag: Pan");
+        ImGui::TextWrapped("Middle drag: look | Alt+Middle: orbit | Right drag: pan | Scroll: zoom to cursor | "
+                           "WASD/arrows, Q/E: fly (Shift x4) | Right+Scroll: fly speed | F: frame selection");
 
         // Gizmo controls
         ImGui::Separator();
@@ -9543,69 +9619,94 @@ void ShowViewport(EditorState& editor_state) {
                 editor_state.gizmo_axis = 0;
             }
 
-            // Middle mouse drag to rotate (disabled during scene playback)
-            bool is_scene_playing = editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying();
-            if (ImGui::IsMouseDown(ImGuiMouseButton_Middle) && !is_scene_playing) {
-                ImVec2 current_mouse = io.MousePos;
+            // ---- Viewport navigation (0.9.26) ----------------------------------
+            // Every move is in metres and scales with how far away the ground
+            // under the cursor is, so the same gesture is fine on a table and
+            // across a 2 km map. Keys (WASD/arrows, Q/E) are handled with the
+            // other keys further down; F frames the selection.
+            //   Middle drag        look around
+            //   Alt + middle drag  orbit round the point under the cursor
+            //   Right drag         grab the ground and drag it
+            //   Scroll             move toward / away from the point under the cursor
+            //   Right + scroll     change the fly speed
+            const bool nav_locked = (editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying()) ||
+                                    editor_state.gizmo_dragging;
+            auto& vcam = editor_state.viewport_camera;
+            // The ray under the cursor and the distance to what it meets (ground
+            // or a fallback guessed from the camera's height).
+            auto cursor_probe = [&](glm::vec3& ro, glm::vec3& rd) -> float {
+                const float vx = std::clamp(io.MousePos.x - image_min.x, 0.0f, std::max(1.0f, viewport_size.x - 1.0f));
+                const float vy = std::clamp(io.MousePos.y - image_min.y, 0.0f, std::max(1.0f, viewport_size.y - 1.0f));
+                auto [o, d] = vcam.GetPickingRay(vx, vy, viewport_size.x, viewport_size.y);
+                ro = o; rd = d;
+                const float t = NavGroundHit(scene, ro, rd);
+                if (t > 0.0f) return t;
+                return std::clamp(NavAltitude(scene, ro) * 2.0f, 10.0f, 600.0f);
+            };
+
+            if (!nav_locked && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
+                editor_state.nav_orbiting = io.KeyAlt;
+                if (io.KeyAlt) {
+                    glm::vec3 ro, rd;
+                    const float t = cursor_probe(ro, rd);
+                    editor_state.nav_pivot = ro + rd * t;
+                }
+                editor_state.last_mouse_pos = glm::vec2(io.MousePos.x, io.MousePos.y);
+            }
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Middle) && !nav_locked) {
+                const glm::vec2 cur(io.MousePos.x, io.MousePos.y);
                 if (editor_state.viewport_camera_rotating) {
-                    auto current_pos = glm::vec2(current_mouse.x, current_mouse.y);
-                    float dx = current_pos.x - editor_state.last_mouse_pos.x;
-                    float dy = current_pos.y - editor_state.last_mouse_pos.y;
-                    editor_state.viewport_camera.Rotate(dx, -dy);
+                    const glm::vec2 d = cur - editor_state.last_mouse_pos;
+                    if (editor_state.nav_orbiting) vcam.Orbit(editor_state.nav_pivot, d.x, -d.y);
+                    else                           vcam.Rotate(d.x, -d.y);
                 }
                 editor_state.viewport_camera_rotating = true;
-                editor_state.last_mouse_pos = glm::vec2(current_mouse.x, current_mouse.y);
+                editor_state.last_mouse_pos = cur;
             } else {
                 editor_state.viewport_camera_rotating = false;
+                editor_state.nav_orbiting = false;
             }
 
-            // Scroll to zoom (only if not dragging gizmo, and not during scene playback)
-            bool is_scene_playing_zoom = editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying();
-            if (io.MouseWheel != 0.0f && !editor_state.gizmo_dragging && !is_scene_playing_zoom) {
-                editor_state.viewport_camera.Zoom(io.MouseWheel);
+            // Right drag: the point grabbed stays under the cursor.
+            if (!nav_locked && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                glm::vec3 ro, rd;
+                editor_state.nav_pan_dist = std::min(1500.0f, cursor_probe(ro, rd));
+                editor_state.nav_panning = true;
+            }
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Right) && editor_state.nav_panning && !nav_locked) {
+                const float dx = io.MousePos.x - io.MousePosPrev.x;
+                const float dy = io.MousePos.y - io.MousePosPrev.y;
+                if (dx != 0.0f || dy != 0.0f)
+                    vcam.PanPixels(dx, dy, viewport_size.y, editor_state.nav_pan_dist);
+            } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+                editor_state.nav_panning = false;
             }
 
-            // Arrow key camera movement (camera speed = 1.0)
-            // Only when viewport is focused (active window) and not dragging gizmo, and scene is not playing
-            bool scene_playing = editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying();
-            if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && !editor_state.gizmo_dragging && !scene_playing) {
-                if (ImGui::IsKeyDown(ImGuiKey_UpArrow)) {
-                    spdlog::debug("[ARROW] Up key - pan forward");
-                    editor_state.viewport_camera.Pan(0.0f, 1.0f);  // Forward
-                }
-                if (ImGui::IsKeyDown(ImGuiKey_DownArrow)) {
-                    spdlog::debug("[ARROW] Down key - pan backward");
-                    editor_state.viewport_camera.Pan(0.0f, -1.0f);  // Backward
-                }
-                if (ImGui::IsKeyDown(ImGuiKey_LeftArrow)) {
-                    spdlog::debug("[ARROW] Left key - pan left");
-                    editor_state.viewport_camera.Pan(-1.0f, 0.0f);  // Left
-                }
-                if (ImGui::IsKeyDown(ImGuiKey_RightArrow)) {
-                    spdlog::debug("[ARROW] Right key - pan right");
-                    editor_state.viewport_camera.Pan(1.0f, 0.0f);   // Right
-                }
-
-                // Vertical camera movement (Q/E keys for intuitive up/down)
-                if (ImGui::IsKeyDown(ImGuiKey_E)) {
-                    spdlog::debug("[E] Move camera up");
-                    editor_state.viewport_camera.MoveLocal(0.0f, 0.0f, 1.0f);  // Up
-                }
-                if (ImGui::IsKeyDown(ImGuiKey_Q)) {
-                    spdlog::debug("[Q] Move camera down");
-                    editor_state.viewport_camera.MoveLocal(0.0f, 0.0f, -1.0f);  // Down
+            if (io.MouseWheel != 0.0f && !nav_locked) {
+                if (ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+                    vcam.SetFlySpeed(vcam.GetFlySpeed() * std::pow(1.25f, io.MouseWheel));
+                    editor_state.nav_speed_note = 1.5f;
+                } else {
+                    // A fifth of the way to the point per notch: quick from far
+                    // away, careful up close, and never through the ground.
+                    glm::vec3 ro, rd;
+                    const float dist = cursor_probe(ro, rd);
+                    const float notches = std::clamp(io.MouseWheel, -4.0f, 4.0f) * (io.KeyShift ? 2.5f : 1.0f);
+                    float step = dist * 0.2f * notches;
+                    if (step > 0.0f) step = std::min(step, std::max(0.0f, dist - 0.3f));
+                    // Out no further than the view reaches (far plane 1000 m).
+                    else step = std::max(step, -std::max(0.0f, 800.0f - dist));
+                    vcam.Translate(rd * step);
                 }
             }
-
-            // Right mouse drag to pan (only if not dragging gizmo, and not during scene playback)
-            bool is_scene_playing_pan = editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying();
-            if (ImGui::IsMouseDown(ImGuiMouseButton_Right) && !editor_state.gizmo_dragging && !is_scene_playing_pan) {
-                ImVec2 current_mouse = io.MousePos;
-                ImVec2 delta = ImVec2(
-                    (io.MousePos.x - io.MousePosPrev.x) / viewport_size.x,
-                    (io.MousePos.y - io.MousePosPrev.y) / viewport_size.y
-                );
-                editor_state.viewport_camera.Pan(-delta.x * 10.0f, delta.y * 10.0f);
+            if (editor_state.nav_speed_note > 0.0f) {
+                char note[64];
+                std::snprintf(note, sizeof note, "Fly speed %.1f m/s", vcam.GetFlySpeed());
+                const ImVec2 ts = ImGui::CalcTextSize(note);
+                const ImVec2 at(image_min.x + (viewport_size.x - ts.x) * 0.5f, image_min.y + viewport_size.y - ts.y - 24.0f);
+                ImDrawList* ndl = ImGui::GetWindowDrawList();
+                ndl->AddRectFilled(ImVec2(at.x - 8, at.y - 4), ImVec2(at.x + ts.x + 8, at.y + ts.y + 4), IM_COL32(10, 12, 16, 200), 4.0f);
+                ndl->AddText(at, IM_COL32(240, 240, 240, 255), note);
             }
 
             // Gizmo drag handling
@@ -14557,7 +14658,37 @@ int main(int argc, char** argv) {
 
             g_cp.mark("pre_input");
             // Key input
-            auto key = [&](int k) { return glfwGetKey(glfw_window, k) == GLFW_PRESS || (g_test_key_down != 0 && k == g_test_key_down); };
+            // GWS_TEST_NAV=<key>,<from>,<until>: hold a camera key (W, F, ...;
+            // "WHEEL+" / "WHEEL-" scroll a notch a frame instead) over those
+            // frames, logging where the editor camera ends up.
+            static int test_nav_key = 0;
+            {
+                struct TestNav { int key = 0; bool wheel = false; float wdir = 0.0f; int from = 0, until = -1; };
+                static const TestNav tn = [] {
+                    TestNav r;
+                    if (const char* e = std::getenv("GWS_TEST_NAV")) {
+                        char name[16] = {};
+                        if (std::sscanf(e, "%15[^,],%d,%d", name, &r.from, &r.until) == 3) {
+                            const std::string n(name);
+                            if (n == "WHEEL+" || n == "WHEEL-") { r.wheel = true; r.wdir = n == "WHEEL+" ? 1.0f : -1.0f; }
+                            else if (n.size() == 1) r.key = GLFW_KEY_A + (std::toupper(n[0]) - 'A');
+                        }
+                    }
+                    return r;
+                }();
+                const bool on = frame_count >= tn.from && frame_count <= tn.until;
+                test_nav_key = on ? tn.key : 0;
+                if (on && tn.key) editor_state.viewport_input_focused = true;   // as a click on the view would
+                if (on && tn.wheel) ImGui::GetIO().AddMouseWheelEvent(0.0f, tn.wdir);
+                if (tn.until >= 0 && frame_count == tn.until + 2) {
+                    const glm::vec3 cp = editor_state.viewport_camera.GetPosition();
+                    spdlog::info("[test] nav: camera at ({:.2f}, {:.2f}, {:.2f}) yaw {:.1f} pitch {:.1f} speed {:.1f}",
+                                 cp.x, cp.y, cp.z, editor_state.viewport_camera.GetYaw(),
+                                 editor_state.viewport_camera.GetPitch(), editor_state.viewport_camera.GetFlySpeed());
+                }
+            }
+            auto key = [&](int k) { return glfwGetKey(glfw_window, k) == GLFW_PRESS || (g_test_key_down != 0 && k == g_test_key_down) ||
+                                           (test_nav_key != 0 && k == test_nav_key); };
             // GWS_TEST_ASSUME_FOCUS=1: automated runs behave as if the window had
             // the OS focus (it does not, and taking it would take the desktop's).
             static const bool assume_focus = std::getenv("GWS_TEST_ASSUME_FOCUS") != nullptr;
@@ -14757,17 +14888,59 @@ int main(int argc, char** argv) {
                 prev_delete = cur_delete;
             }
 
-            // Free-fly camera (WASD) — only in edit view. In Play mode (incl. a
-            // multiplayer session) WASD drives the first-person character.
-            float cam_spd = 0.1f;
+            // Free-fly camera (WASD / arrows, E or Space up, Q down) -- only in
+            // edit view. In Play mode (incl. a multiplayer session) WASD drives
+            // the first-person character. Metres per second, faster the higher
+            // the camera is (crossing a map from 200 m up should not take as
+            // long as walking it), Shift x4; Right + scroll sets the base speed.
+            // Ctrl is left alone so Ctrl+S, Ctrl+D... do not also move.
             const bool playing_now_cam = editor_state.scene_playback_manager &&
                                          editor_state.scene_playback_manager->IsPlaying();
-            if (!playing_now_cam && scene_has_input_focus) {
-                if (key(GLFW_KEY_W))     editor_state.viewport_camera.MoveLocal( cam_spd, 0.f, 0.f);
-                if (key(GLFW_KEY_S))     editor_state.viewport_camera.MoveLocal(-cam_spd, 0.f, 0.f);
-                if (key(GLFW_KEY_A))     editor_state.viewport_camera.MoveLocal(0.f, -cam_spd, 0.f);
-                if (key(GLFW_KEY_D))     editor_state.viewport_camera.MoveLocal(0.f,  cam_spd, 0.f);
-                if (key(GLFW_KEY_SPACE)) editor_state.viewport_camera.MoveLocal(0.f, 0.f,  cam_spd);
+            {
+                const float ndt = std::clamp(static_cast<float>(delta_time), 0.0f, 0.1f);
+                auto& vcam = editor_state.viewport_camera;
+                vcam.Update(ndt);
+                if (editor_state.nav_speed_note > 0.0f) editor_state.nav_speed_note -= ndt;
+                const bool ctrl_down = key(GLFW_KEY_LEFT_CONTROL) || key(GLFW_KEY_RIGHT_CONTROL);
+                if (!playing_now_cam && scene_has_input_focus && !ctrl_down &&
+                    !ImGui::GetIO().WantTextInput && !terminal_has_input_focus) {
+                    const float f = (key(GLFW_KEY_W) || key(GLFW_KEY_UP)    ? 1.0f : 0.0f) - (key(GLFW_KEY_S) || key(GLFW_KEY_DOWN)  ? 1.0f : 0.0f);
+                    const float r = (key(GLFW_KEY_D) || key(GLFW_KEY_RIGHT) ? 1.0f : 0.0f) - (key(GLFW_KEY_A) || key(GLFW_KEY_LEFT)  ? 1.0f : 0.0f);
+                    const float u = (key(GLFW_KEY_E) || key(GLFW_KEY_SPACE) ? 1.0f : 0.0f) - (key(GLFW_KEY_Q) ? 1.0f : 0.0f);
+                    if (f != 0.0f || r != 0.0f || u != 0.0f) {
+                        const float alt = NavAltitude(editor_state.editor_scene ? editor_state.editor_scene->GetScene() : nullptr,
+                                                      vcam.GetPosition());
+                        const bool shift = key(GLFW_KEY_LEFT_SHIFT) || key(GLFW_KEY_RIGHT_SHIFT);
+                        const float spd = vcam.GetFlySpeed() * std::clamp(alt / 15.0f, 1.0f, 20.0f) * (shift ? 4.0f : 1.0f);
+                        glm::vec3 d = vcam.GetForward() * f + vcam.GetRight() * r + glm::vec3(0.0f, 1.0f, 0.0f) * u;
+                        if (glm::length(d) > 1e-4f) vcam.Translate(glm::normalize(d) * spd * ndt);
+                    }
+                }
+                // F: frame the selection (a terrain is framed whole).
+                static bool prev_f = false;
+                const bool cur_f = key(GLFW_KEY_F);
+                if (cur_f && !prev_f && !playing_now_cam && scene_has_input_focus && !ctrl_down &&
+                    !ImGui::GetIO().WantTextInput && !terminal_has_input_focus &&
+                    editor_state.selected_entity_id != 0 && editor_state.editor_scene) {
+                    auto fsc = editor_state.editor_scene->GetScene();
+                    auto fe = fsc ? fsc->GetEntityById(editor_state.selected_entity_id) : nullptr;
+                    if (fe && fe->GetTransform()) {
+                        glm::vec3 c = fe->GetTransform()->GetWorldPosition();
+                        float radius = std::max(1.0f, glm::length(fe->GetTransform()->GetLocalScale()) * 0.5f);
+                        float fit = 0.9f;
+                        if (auto ftc = fe->GetComponent<schizo::scene::TerrainComponent>()) {
+                            radius = ftc->GetSize() * 0.5f;
+                            c.y += ftc->SampleHeightLocal(0.0f, 0.0f);
+                            fit = 0.6f;   // flat and seen from above: it may fill the view
+                        }
+                        // Keep the current view direction, unless it looks up.
+                        glm::vec3 dir = vcam.GetForward();
+                        if (dir.y > -0.2f) dir = glm::normalize(glm::vec3(dir.x, -0.45f, dir.z));
+                        const float dist = std::min(800.0f, radius / std::sin(glm::radians(vcam.GetFovDegrees()) * 0.5f) * fit);
+                        vcam.FlyTo(c - dir * dist, c);
+                    }
+                }
+                prev_f = cur_f;
             }
 
             // Multiplayer: entering a session auto-starts Play mode so each

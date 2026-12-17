@@ -780,8 +780,15 @@ inline std::unique_ptr<gws::renderer::gpu::Mesh> build_terrain_chunk_mesh(
                 const uint32_t i1 = grid_at(x + step, z);
                 const uint32_t i2 = grid_at(x,        z + step);
                 const uint32_t i3 = grid_at(x + step, z + step);
-                // CCW from +Y (same winding convention as gen_plane).
-                idx.insert(idx.end(), {i0, i3, i1, i0, i2, i3});
+                // CCW from +Y (same winding convention as gen_plane). Split
+                // along the diagonal whose ends differ least in height (0.9.26):
+                // one fixed diagonal made a steep bank running the other way
+                // a row of alternating facets -- a sawtooth wall, and a
+                // stepped line where a flat water surface cut through it.
+                const float d03 = std::abs(verts[i0].position.y - verts[i3].position.y);
+                const float d12 = std::abs(verts[i1].position.y - verts[i2].position.y);
+                if (d12 < d03) idx.insert(idx.end(), {i0, i2, i1, i1, i2, i3});
+                else           idx.insert(idx.end(), {i0, i3, i1, i0, i2, i3});
             }
         }
 

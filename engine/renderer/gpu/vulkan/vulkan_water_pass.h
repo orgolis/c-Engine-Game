@@ -140,10 +140,15 @@ private:
         glm::vec3 pos;           // world position on the surface
         glm::vec2 flow;          // downstream x speed (world xz per second)
         glm::vec2 along;         // metres along, -1..1 across
+        glm::vec2 blend{1.0f, 0.0f};   // x = how much of it shows, y = how soft its sides are (0.9.26)
     };
     struct RiverDraw {
         WaterDraw pc;
         uint32_t  first = 0, count = 0;
+        // Where a river runs into other water (0.9.26): its last metres are
+        // drawn after all the water is shaded, faded into what it joins,
+        // instead of fighting the lake's swell for the nearest-water depth.
+        bool      overlay = false;
     };
     std::vector<RiverDraw>   rivers_;
     std::vector<RiverVertex> river_verts_;
@@ -158,6 +163,9 @@ private:
     struct PendingRiver {
         std::vector<glm::vec4> path;   // world x, level, z, half width
         WaterDraw pc;
+        int  join_river = -1;          // the river its end runs into (index in this frame's list)
+        bool start_on_river = false;   // it starts on another river's water: no tapered tip there
+        int  order = 0;                // drawn after the rivers it runs into
     };
     std::vector<PendingRiver> pending_rivers_;
     // This frame's still water a river can end in: a shaped lake (mask) or a
@@ -169,7 +177,7 @@ private:
         bool water_near(const glm::vec2& p, float reach) const;
     };
     std::vector<LakeRef> lake_refs_;
-    void build_river(PendingRiver& r);
+    void build_river(PendingRiver& r, const std::vector<PendingRiver>& all);
     static constexpr uint32_t kRipples = 24;   // must match water.frag
     glm::vec4 ripples_[kRipples] = {};         // x, z, start time, strength
     uint32_t  ripple_next_ = 0;
@@ -244,6 +252,7 @@ private:
     VkImageView           depth_view_   = VK_NULL_HANDLE;
     VkPipeline            depth_pipeline_       = VK_NULL_HANDLE;   // the grid, depth only
     VkPipeline            river_depth_pipeline_ = VK_NULL_HANDLE;   // rivers and shaped lakes, depth only
+    VkPipeline            river_overlay_pipeline_ = VK_NULL_HANDLE; // a river's end over what it joins (no depth test)
     bool create_depth(uint32_t width, uint32_t height);
     void destroy_depth();
     // The scene as it was before the water (0.9.22): copied from scene_src_

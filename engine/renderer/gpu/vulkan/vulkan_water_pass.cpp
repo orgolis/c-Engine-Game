@@ -373,10 +373,11 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         if (r == VK_SUCCESS && rvs != VK_NULL_HANDLE) {
             st[0].module = rvs;
             VkVertexInputBindingDescription bind{0, sizeof(RiverVertex), VK_VERTEX_INPUT_RATE_VERTEX};
-            std::array<VkVertexInputAttributeDescription, 3> at{};
+            std::array<VkVertexInputAttributeDescription, 4> at{};
             at[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<uint32_t>(offsetof(RiverVertex, pos))};
             at[1] = {1, 0, VK_FORMAT_R32G32_SFLOAT,    static_cast<uint32_t>(offsetof(RiverVertex, flow))};
             at[2] = {2, 0, VK_FORMAT_R32G32_SFLOAT,    static_cast<uint32_t>(offsetof(RiverVertex, along))};
+            at[3] = {3, 0, VK_FORMAT_R32G32_SFLOAT,    static_cast<uint32_t>(offsetof(RiverVertex, blend))};
             VkPipelineVertexInputStateCreateInfo rvi{};
             rvi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
             rvi.vertexBindingDescriptionCount   = 1;
@@ -393,6 +394,16 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
                 if (river_pipeline_) vkDestroyPipeline(vk, river_pipeline_, nullptr);
                 river_pipeline_ = VK_NULL_HANDLE;
                 river_depth_pipeline_ = VK_NULL_HANDLE;
+            } else {
+                // A river's joined end (0.9.26): over the shaded water, blended,
+                // no depth test (the fragment stage still tests the scene).
+                VkPipelineDepthStencilStateCreateInfo dso = ds;
+                dso.depthTestEnable  = VK_FALSE;
+                dso.depthWriteEnable = VK_FALSE;
+                VkGraphicsPipelineCreateInfo go = gp;
+                go.pDepthStencilState = &dso;
+                if (vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &go, nullptr, &river_overlay_pipeline_) != VK_SUCCESS)
+                    river_overlay_pipeline_ = VK_NULL_HANDLE;   // the ends then draw as the rest
             }
         }
         if (rvs) vkDestroyShaderModule(vk, rvs, nullptr);
@@ -434,29 +445,97 @@ bool VulkanWaterPass::LakeRef::water_near(const glm::vec2& p, float reach) const
     return false;
 }
 
-// A river's ribbon. An end in still water (a lake or an open surface of this
-// frame, within 2.5 m of its level) is joined to it: the last metres ease to
-// the lake's level, the ribbon runs on a little under the lake's surface (the
-// lake, drawn above, hides it where both are), and the flow fades to the
-// lake's drift -- so the ripples, the rapids and the swell calm into still
-// water instead of stopping at a seam.
-void VulkanWaterPass::build_river(PendingRiver& r) {
+namespace {
+// The nearest point of a river's centre line to p (xz): how far, and the
+// river's level, direction and half width there.
+struct PathHit { float dist = 1e9f; float level = 0.0f; glm::vec2 dir{1.0f, 0.0f}; float half = 0.0f; glm::vec2 point{0.0f}; float steep = 0.0f; };
+PathHit nearest_on_path(const std::vector<glm::vec4>& path, const glm::vec2& p) {
+    PathHit h;
+    for (size_t i = 0; i + 1 < path.size(); ++i) {
+        const glm::vec2 a(path[i].x, path[i].z), b(path[i + 1].x, path[i + 1].z);
+        const glm::vec2 ab = b - a;
+        const float l2 = glm::dot(ab, ab);
+        const float t = l2 > 1e-8f ? glm::clamp(glm::dot(p - a, ab) / l2, 0.0f, 1.0f) : 0.0f;
+        const float d = glm::length(p - (a + ab * t));
+        if (d < h.dist) {
+            h.dist  = d;
+            h.level = path[i].y + (path[i + 1].y - path[i].y) * t;
+            h.half  = path[i].w + (path[i + 1].w - path[i].w) * t;
+            h.dir   = l2 > 1e-8f ? ab / std::sqrt(l2) : glm::vec2(1.0f, 0.0f);
+            h.point = a + ab * t;
+            h.steep = std::max(0.0f, path[i].y - path[i + 1].y) / std::max(std::sqrt(l2), 0.1f);   // drop per metre
+        }
+    }
+    return h;
+}
+}  // namespace
+
+// A river's ribbon. An end in other water -- a lake or an open surface of
+// this frame, or another river (0.9.26), within 2.5 m of its level -- is
+// joined to it: the last metres ease to that water's level and flow, the
+// ribbon runs on into it, and that whole end is drawn after the water is
+// shaded (RiverDraw::overlay), fading out over the run-on and at its sides.
+// Before, the end took part in the nearest-water depth test, and the lake's
+// swell rising and falling through the river's calm surface left a ragged
+// patchwork of the two where they met.
+void VulkanWaterPass::build_river(PendingRiver& r, const std::vector<PendingRiver>& all) {
     std::vector<glm::vec4>& path = r.path;
-    std::vector<float> calm(path.size(), 1.0f);   // 1 = the river's own flow, 0 = still
+    const float flow_speed = r.pc.river.y;
+    std::vector<float> calm(path.size(), 1.0f);   // 1 = the river's own flow, 0 = the water it joins
+    std::vector<float> fade(path.size(), 1.0f);   // how much of the ribbon shows
+    std::vector<float> soft(path.size(), 0.0f);   // how soft its sides are (in the joined water)
+    std::vector<glm::vec2> still(path.size(), glm::vec2(0.10f, 0.04f) * flow_speed);   // the joined water's drift
+    auto lake_for = [&](const glm::vec4& pt, float reach) -> const LakeRef* {
+        for (const LakeRef& l : lake_refs_)
+            if (std::abs(l.center.y - pt.y) < 2.5f && l.water_near(glm::vec2(pt.x, pt.z), reach)) return &l;
+        return nullptr;
+    };
     auto join = [&](bool at_end) -> bool {
         const size_t n = path.size();
         const size_t e = at_end ? n - 1 : 0, f = at_end ? n - 2 : 1;
         const glm::vec2 E(path[e].x, path[e].z);
         const float width = std::max(path[e].w, 0.5f);
-        const LakeRef* lake = nullptr;
-        for (const LakeRef& l : lake_refs_)
-            if (std::abs(l.center.y - path[e].y) < 2.5f && l.water_near(E, width + 1.0f)) { lake = &l; break; }
-        if (!lake) return false;
-        const float level = lake->center.y - 0.02f;   // just under the lake: it wins where both are
+        const LakeRef* lake = lake_for(path[e], width + 1.0f);
+        const std::vector<glm::vec4>* other =
+            (!lake && at_end && r.join_river >= 0 && r.join_river < static_cast<int>(all.size()))
+                ? &all[static_cast<size_t>(r.join_river)].path : nullptr;
+        if (!lake && !other) return false;
+        const float other_flow = other ? all[static_cast<size_t>(r.join_river)].pc.river.y : 0.0f;
+        // The water joined at a point: its level (just under it) and its drift.
+        auto target = [&](const glm::vec2& q, float& level, glm::vec2& drift) {
+            if (lake) {
+                level = lake->center.y - 0.02f;
+                drift = glm::vec2(0.10f, 0.04f) * flow_speed;
+            } else {
+                const PathHit h = nearest_on_path(*other, q);
+                level = h.level - 0.02f;
+                // As fast as that river runs there (its ribbon's rule), rapids and all.
+                drift = h.dir * other_flow * (0.6f + std::min(4.0f, std::sqrt(h.steep) * 9.0f));
+            }
+        };
         glm::vec2 dir = E - glm::vec2(path[f].x, path[f].z);
         dir = glm::dot(dir, dir) > 1e-8f ? glm::normalize(dir) : glm::vec2(1.0f, 0.0f);
-        // Ease the last metres to the lake's level and calm them.
-        const float ease = std::max(8.0f, width * 4.0f);
+        // Ease the last metres to the joined water: at least as far back as
+        // that water reaches up the channel, so none of it is left fighting.
+        // (Into a river only over the stretch in its water: before that the
+        // river is in its own bed, and lowered to the other's level it would
+        // sink under its banks.)
+        float ease = other ? std::max(3.0f, width) : std::max(8.0f, width * 4.0f);
+        {
+            float back = 0.0f;
+            for (size_t k = 1; k < n; ++k) {
+                const size_t i = at_end ? n - 1 - k : k, j = at_end ? i + 1 : i - 1;
+                back += glm::length(glm::vec2(path[i].x - path[j].x, path[i].z - path[j].z));
+                bool wet;
+                if (lake) wet = lake_for(path[i], path[i].w) != nullptr;
+                else {
+                    const PathHit h = nearest_on_path(*other, glm::vec2(path[i].x, path[i].z));
+                    wet = h.dist < h.half + path[i].w;
+                }
+                if (!wet || back > 80.0f) break;
+                ease = std::max(ease, back + width * (other ? 1.0f : 2.0f));
+            }
+        }
         float d = 0.0f;
         for (size_t k = 0; k < n; ++k) {
             const size_t i = at_end ? n - 1 - k : k;
@@ -467,30 +546,94 @@ void VulkanWaterPass::build_river(PendingRiver& r) {
             if (d >= ease) break;
             const float w = 1.0f - d / ease;                    // 1 at the mouth
             const float s = w * w * (3.0f - 2.0f * w);
+            float level; glm::vec2 drift;
+            target(glm::vec2(path[i].x, path[i].z), level, drift);
             path[i].y = path[i].y + (level - path[i].y) * s;
             calm[i] = std::min(calm[i], 1.0f - s);
+            still[i] = drift;
         }
-        // Run on under the lake, widening a little as a mouth does.
-        const float run = std::max(6.0f, width * 3.0f);
-        const int steps = std::max(2, static_cast<int>(run / 2.0f));
+        // Run on into it, widening a little as a mouth does -- or, into a
+        // river, turning with its current and kept between its banks.
+        const float run = other ? std::max(4.0f, std::min(width * 3.0f, nearest_on_path(*other, E).half * 2.0f))
+                                : std::max(6.0f, width * 3.0f);
+        const int steps = std::max(3, static_cast<int>(run / 1.5f));
         std::vector<glm::vec4> more;
+        std::vector<glm::vec2> more_still;
+        glm::vec2 q = E, qdir = dir;
         for (int k = 1; k <= steps; ++k) {
-            const float a = run * k / steps;
-            const glm::vec2 q = E + dir * a;
-            more.push_back(glm::vec4(q.x, level, q.y, path[e].w * (1.0f + 0.5f * a / run)));
+            const float a = static_cast<float>(k) / steps;
+            float level; glm::vec2 drift;
+            float w = path[e].w * (1.0f + 0.5f * a);
+            if (other) {
+                const PathHit h = nearest_on_path(*other, q);
+                qdir = glm::normalize(glm::mix(qdir, h.dir, 0.6f));
+                q += qdir * (run / steps);
+                const PathHit h2 = nearest_on_path(*other, q);
+                const float keep = std::max(0.0f, h2.half - path[e].w * 0.5f);
+                if (h2.dist > keep && h2.dist > 1e-4f) q = h2.point + (q - h2.point) * (keep / h2.dist);
+                w = std::min(path[e].w, h2.half);
+            } else {
+                q += qdir * (run / steps);
+            }
+            target(q, level, drift);
+            more.push_back(glm::vec4(q.x, level, q.y, w));
+            more_still.push_back(drift);
         }
         if (at_end) {
             path.insert(path.end(), more.begin(), more.end());
             calm.insert(calm.end(), more.size(), 0.0f);
+            fade.insert(fade.end(), more.size(), 1.0f);
+            soft.insert(soft.end(), more.size(), 0.0f);
+            still.insert(still.end(), more_still.begin(), more_still.end());
         } else {
             path.insert(path.begin(), more.rbegin(), more.rend());
             calm.insert(calm.begin(), more.size(), 0.0f);
+            fade.insert(fade.begin(), more.size(), 1.0f);
+            soft.insert(soft.begin(), more.size(), 0.0f);
+            still.insert(still.begin(), more_still.rbegin(), more_still.rend());
+        }
+        // Fade from where it enters the other water to the end of the run-on,
+        // its sides softening as soon as they are in that water.
+        {
+            const size_t m = path.size();
+            const size_t ei = at_end ? m - more.size() - 1 : more.size();   // E's index now
+            auto inside = [&](size_t i) {
+                if (lake) return lake_for(path[i], 0.0f) != nullptr;
+                const PathHit h = nearest_on_path(*other, glm::vec2(path[i].x, path[i].z));
+                return h.dist < h.half;
+            };
+            // Walk up from E while the centre line is in the other water.
+            size_t entry = ei;
+            for (size_t k = 1; k < m; ++k) {
+                const size_t i = at_end ? ei - std::min(ei, k) : ei + k;
+                if ((at_end && k > ei) || (!at_end && i >= m) || !inside(i)) break;
+                entry = i;
+            }
+            // Distances along the path from the entry to the far end.
+            std::vector<float> dd(m, 0.0f);
+            float total = 0.0f;
+            for (size_t k = 1; k < m; ++k) {
+                const size_t i = at_end ? entry + k : entry - std::min(entry, k);
+                if ((at_end && i >= m) || (!at_end && k > entry)) break;
+                const size_t j = at_end ? i - 1 : i + 1;
+                total += glm::length(glm::vec2(path[i].x - path[j].x, path[i].z - path[j].z));
+                dd[i] = total;
+            }
+            total = std::max(total, 1e-3f);
+            for (size_t i = 0; i < m; ++i) {
+                const bool past = at_end ? i >= entry : i <= entry;
+                if (!past) continue;
+                const float u = dd[i] / total;
+                fade[i] = 1.0f - u * u * (3.0f - 2.0f * u);
+                soft[i] = std::min(1.0f, u * 4.0f);
+            }
         }
         return true;
     };
     const bool joined_end = join(true), joined_start = join(false);
     // A free end (a spring, or where a stretch stops) narrows to a rounded
-    // tip over its last metres instead of stopping in a straight cut.
+    // tip over its last metres instead of stopping in a straight cut. Not a
+    // start on another river's water: it flows on from there.
     auto taper = [&](bool at_end) {
         const size_t n = path.size();
         const float len = std::max(6.0f, path[at_end ? n - 1 : 0].w * 3.0f);
@@ -507,7 +650,7 @@ void VulkanWaterPass::build_river(PendingRiver& r) {
         }
     };
     if (!joined_end) taper(true);
-    if (!joined_start) taper(false);
+    if (!joined_start && !r.start_on_river) taper(false);
 
     // Waterfalls: where the path drops more than it runs, the water keeps its
     // level to a lip just before the foot and falls there as a near-upright
@@ -516,7 +659,8 @@ void VulkanWaterPass::build_river(PendingRiver& r) {
     {
         constexpr float kFall = 0.7f;   // drop per metre of run that counts as a fall
         std::vector<glm::vec4> fp;
-        std::vector<float> fc, fm;
+        std::vector<float> fc, fm, ff, fso;
+        std::vector<glm::vec2> fs;
         fp.reserve(path.size() + 8);
         for (size_t i = 0; i < path.size(); ++i) {
             if (i > 0) {
@@ -532,6 +676,9 @@ void VulkanWaterPass::build_river(PendingRiver& r) {
                     fp.push_back(lip);
                     fc.push_back(0.0f);
                     fm.push_back(calm[i - 1]);
+                    ff.push_back(fade[i - 1]);
+                    fso.push_back(soft[i - 1]);
+                    fs.push_back(still[i - 1]);
                     // The churn below: as long as the fall is high, fading out.
                     const float len = std::max(3.0f, 1.5f * drop);
                     float dist = 0.0f;
@@ -545,18 +692,20 @@ void VulkanWaterPass::build_river(PendingRiver& r) {
             fp.push_back(path[i]);
             fc.push_back(churn[i]);
             fm.push_back(calm[i]);
+            ff.push_back(fade[i]);
+            fso.push_back(soft[i]);
+            fs.push_back(still[i]);
         }
         path.swap(fp);
         churn.swap(fc);
         calm.swap(fm);
+        fade.swap(ff);
+        soft.swap(fso);
+        still.swap(fs);
     }
 
     const size_t n = path.size();
     constexpr int kAcross = 4;   // strips across the river
-    const float flow_speed = r.pc.river.y;
-    RiverDraw rd;
-    rd.pc = r.pc;
-    rd.first = static_cast<uint32_t>(river_verts_.size());
     // Rows of vertices across the river at each point.
     std::vector<RiverVertex> rows;
     rows.reserve(n * (kAcross + 1));
@@ -573,25 +722,37 @@ void VulkanWaterPass::build_river(PendingRiver& r) {
         const float run  = glm::length(glm::vec2(path[j1].x - path[j0].x, path[j1].z - path[j0].z));
         const float drop = path[j0].y - path[j1].y;
         const float speed = flow_speed * (0.6f + std::min(4.0f, std::sqrt(std::max(0.0f, drop) / std::max(run, 0.1f)) * 9.0f));
-        // Calm water drifts like a lake (add_lake), still in the river's direction.
-        const glm::vec2 v = dir * std::max(speed, churn[i]) * calm[i] + glm::vec2(0.10f, 0.04f) * flow_speed * (1.0f - calm[i]);
+        // Joined water moves as that water does (a lake's drift, a river's current).
+        const glm::vec2 v = dir * std::max(speed, churn[i]) * calm[i] + still[i] * (1.0f - calm[i]);
         const glm::vec2 side(-dir.y, dir.x);
+        const glm::vec2 blend(fade[i], soft[i]);   // fades into the water it joins
         for (int k = 0; k <= kAcross; ++k) {
             const float s = -1.0f + 2.0f * static_cast<float>(k) / kAcross;
             const glm::vec2 p = c + side * (path[i].w * s);
-            rows.push_back({glm::vec3(p.x, path[i].y, p.y), v, glm::vec2(along, s)});
+            rows.push_back({glm::vec3(p.x, path[i].y, p.y), v, glm::vec2(along, s), blend});
         }
     }
-    for (size_t i = 0; i + 1 < n; ++i)
-        for (int k = 0; k < kAcross; ++k) {
-            const RiverVertex& a = rows[i * (kAcross + 1) + k];
-            const RiverVertex& b = rows[i * (kAcross + 1) + k + 1];
-            const RiverVertex& c = rows[(i + 1) * (kAcross + 1) + k];
-            const RiverVertex& d = rows[(i + 1) * (kAcross + 1) + k + 1];
-            river_verts_.insert(river_verts_.end(), {a, c, b, b, c, d});
+    // The river itself, then its joined ends (drawn over what they join).
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool over = pass == 1;
+        RiverDraw rd;
+        rd.pc = r.pc;
+        rd.overlay = over;
+        rd.first = static_cast<uint32_t>(river_verts_.size());
+        for (size_t i = 0; i + 1 < n; ++i) {
+            const bool joined = calm[i] < 0.999f || calm[i + 1] < 0.999f;
+            if (joined != over) continue;
+            for (int k = 0; k < kAcross; ++k) {
+                const RiverVertex& a = rows[i * (kAcross + 1) + k];
+                const RiverVertex& b = rows[i * (kAcross + 1) + k + 1];
+                const RiverVertex& c = rows[(i + 1) * (kAcross + 1) + k];
+                const RiverVertex& d = rows[(i + 1) * (kAcross + 1) + k + 1];
+                river_verts_.insert(river_verts_.end(), {a, c, b, b, c, d});
+            }
         }
-    rd.count = static_cast<uint32_t>(river_verts_.size()) - rd.first;
-    rivers_.push_back(rd);
+        rd.count = static_cast<uint32_t>(river_verts_.size()) - rd.first;
+        if (rd.count) rivers_.push_back(rd);
+    }
 }
 
 void VulkanWaterPass::add_lake(const glm::vec3& center, const glm::vec2& size, int nx, int nz,
@@ -618,22 +779,52 @@ void VulkanWaterPass::add_lake(const glm::vec3& center, const glm::vec2& size, i
         lake_meshes_.push_back(LakeMesh{});
         lm = &lake_meshes_.back();
         lm->key = key;
-        // One quad per run of water cells along a row: the surface is flat
-        // (the vertex stage adds the swell), so a row needs no inner vertices.
+        // The outline by marching squares over the cells' centres (0.9.26):
+        // an edge crosses midway between a wet and a dry centre -- the cell's
+        // own edge on a straight shore -- and cuts a corner diagonally, where
+        // whole cells left a staircase wherever the shore is lower than the
+        // lake (an outflow into a river, a dam). Runs of all-wet squares are
+        // one quad: the surface is flat (the vertex stage adds the swell).
         const glm::vec2 cell(size.x / nx, size.y / nz);
         const glm::vec2 lo(center.x - size.x * 0.5f, center.z - size.y * 0.5f);
         const glm::vec2 drift = glm::vec2(0.10f, 0.04f) * wave_speed;   // still water: a slow drift
-        for (int z = 0; z < nz; ++z) {
-            int x = 0;
-            while (x < nx) {
-                if (!mask[static_cast<size_t>(z) * nx + x]) { ++x; continue; }
-                const int x0 = x;
-                while (x < nx && mask[static_cast<size_t>(z) * nx + x]) ++x;
-                const float ax = lo.x + x0 * cell.x, bx = lo.x + x * cell.x;
-                const float az = lo.y + z * cell.y, bz = lo.y + (z + 1) * cell.y;
-                auto v = [&](float px, float pz) { return RiverVertex{glm::vec3(px, center.y, pz), drift, glm::vec2(px, pz)}; };
-                const RiverVertex a = v(ax, az), b = v(bx, az), c = v(ax, bz), d = v(bx, bz);
-                lm->verts.insert(lm->verts.end(), {a, c, b, b, c, d});
+        auto v = [&](float px, float pz) { return RiverVertex{glm::vec3(px, center.y, pz), drift, glm::vec2(px, pz)}; };
+        // Samples at the centres, with a dry ring around the rect.
+        auto wet = [&](int i, int j) {
+            const int x = i - 1, z = j - 1;
+            return x >= 0 && z >= 0 && x < nx && z < nz && mask[static_cast<size_t>(z) * nx + x] != 0;
+        };
+        auto at = [&](float i, float j) { return glm::vec2(lo.x + (i - 0.5f) * cell.x, lo.y + (j - 0.5f) * cell.y); };
+        for (int j = 0; j <= nz; ++j) {
+            int run = -1;   // first square of a run of all-wet squares
+            for (int i = 0; i <= nx + 1; ++i) {
+                const bool full = i <= nx && wet(i, j) && wet(i + 1, j) && wet(i + 1, j + 1) && wet(i, j + 1);
+                if (full) { if (run < 0) run = i; continue; }
+                if (run >= 0) {
+                    const glm::vec2 p0 = at(static_cast<float>(run), static_cast<float>(j));
+                    const glm::vec2 p1 = at(static_cast<float>(i), static_cast<float>(j + 1));
+                    const RiverVertex A = v(p0.x, p0.y), B = v(p1.x, p0.y), C = v(p0.x, p1.y), D = v(p1.x, p1.y);
+                    lm->verts.insert(lm->verts.end(), {A, C, B, B, C, D});
+                    run = -1;
+                }
+                if (i > nx) break;
+                // A square on the shore: its wet corners and the midpoints of
+                // its wet-dry edges, in order round it -- a convex polygon.
+                const int ci[4] = {i, i + 1, i + 1, i}, cj[4] = {j, j, j + 1, j + 1};
+                bool w[4];
+                int nw = 0;
+                for (int k = 0; k < 4; ++k) { w[k] = wet(ci[k], cj[k]); nw += w[k] ? 1 : 0; }
+                if (nw == 0) continue;
+                glm::vec2 poly[8];
+                int np = 0;
+                for (int k = 0; k < 4; ++k) {
+                    const int k2 = (k + 1) & 3;
+                    if (w[k]) poly[np++] = at(static_cast<float>(ci[k]), static_cast<float>(cj[k]));
+                    if (w[k] != w[k2])
+                        poly[np++] = at(0.5f * (ci[k] + ci[k2]), 0.5f * (cj[k] + cj[k2]));
+                }
+                for (int k = 1; k + 1 < np; ++k)
+                    lm->verts.insert(lm->verts.end(), {v(poly[0].x, poly[0].y), v(poly[k].x, poly[k].y), v(poly[k + 1].x, poly[k + 1].y)});
             }
         }
     }
@@ -794,10 +985,22 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
         if (rivers_ok) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_only ? river_depth_pipeline_ : river_pipeline_);
             for (const RiverDraw& r : rivers_) {
+                if (r.overlay && river_overlay_pipeline_) continue;   // drawn below, over the rest
                 vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                    0, sizeof(WaterDraw), &r.pc);
                 vkCmdDraw(cmd, r.count, 1, r.first, 0);
             }
+        }
+    }
+    // Rivers' joined ends, faded over the water they run into (0.9.26).
+    if (rivers_ok && river_overlay_pipeline_) {
+        bool bound = false;
+        for (const RiverDraw& r : rivers_) {
+            if (!r.overlay) continue;
+            if (!bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, river_overlay_pipeline_); bound = true; }
+            vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, sizeof(WaterDraw), &r.pc);
+            vkCmdDraw(cmd, r.count, 1, r.first, 0);
         }
     }
     vkCmdEndRenderPass(cmd);
@@ -806,7 +1009,48 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
 void VulkanWaterPass::upload_rivers() {
     if (rivers_uploaded_) return;
     rivers_uploaded_ = true;
-    for (PendingRiver& r : pending_rivers_) build_river(r);
+    // Which river each one runs into (0.9.26): its last point on another's
+    // water, near that water's level -- unless a lake takes it first. And
+    // which start on another's water (no tapered tip there).
+    const size_t nr = pending_rivers_.size();
+    for (size_t i = 0; i < nr; ++i) {
+        PendingRiver& r = pending_rivers_[i];
+        if (r.path.size() < 2) continue;
+        const glm::vec4 e = r.path.back(), s0 = r.path.front();
+        bool in_lake = false;
+        for (const LakeRef& l : lake_refs_)
+            if (std::abs(l.center.y - e.y) < 2.5f && l.water_near(glm::vec2(e.x, e.z), std::max(e.w, 0.5f) + 1.0f)) { in_lake = true; break; }
+        float best = 1e9f;
+        for (size_t j = 0; j < nr; ++j) {
+            if (j == i || pending_rivers_[j].path.size() < 2) continue;
+            const PathHit h = nearest_on_path(pending_rivers_[j].path, glm::vec2(e.x, e.z));
+            if (!in_lake && h.dist <= h.half + std::max(0.5f, e.w * 0.5f) && std::abs(h.level - e.y) < 2.5f && h.dist < best) {
+                best = h.dist;
+                r.join_river = static_cast<int>(j);
+            }
+            const PathHit hs = nearest_on_path(pending_rivers_[j].path, glm::vec2(s0.x, s0.z));
+            if (hs.dist <= hs.half + 0.5f && std::abs(hs.level - s0.y) < 2.5f) r.start_on_river = true;
+        }
+    }
+    // Drawn after what they run into; a loop (two rivers into each other) is cut.
+    for (size_t i = 0; i < nr; ++i) {
+        int depth = 0, j = pending_rivers_[i].join_river;
+        while (j >= 0 && depth <= static_cast<int>(nr)) {
+            if (j == static_cast<int>(i)) { pending_rivers_[i].join_river = -1; depth = 0; break; }
+            ++depth;
+            j = pending_rivers_[static_cast<size_t>(j)].join_river;
+        }
+        pending_rivers_[i].order = depth;
+    }
+    std::vector<size_t> order(nr);
+    for (size_t i = 0; i < nr; ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        return pending_rivers_[a].order < pending_rivers_[b].order;
+    });
+    {
+        const std::vector<PendingRiver> all = pending_rivers_;   // as given: what the others join
+        for (size_t i : order) build_river(pending_rivers_[i], all);
+    }
     pending_rivers_.clear();
     river_slot_ = river_frame_++ % kRiverRing;
     rivers_ok_ = !rivers_.empty() && river_pipeline_ != VK_NULL_HANDLE &&
@@ -905,10 +1149,11 @@ bool VulkanWaterPass::create_caster_pipelines(VkRenderPass rp) {
         if (ok) {
             st[0].module = rvs;
             VkVertexInputBindingDescription bind{0, sizeof(RiverVertex), VK_VERTEX_INPUT_RATE_VERTEX};
-            std::array<VkVertexInputAttributeDescription, 3> at{};
+            std::array<VkVertexInputAttributeDescription, 4> at{};
             at[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<uint32_t>(offsetof(RiverVertex, pos))};
             at[1] = {1, 0, VK_FORMAT_R32G32_SFLOAT,    static_cast<uint32_t>(offsetof(RiverVertex, flow))};
             at[2] = {2, 0, VK_FORMAT_R32G32_SFLOAT,    static_cast<uint32_t>(offsetof(RiverVertex, along))};
+            at[3] = {3, 0, VK_FORMAT_R32G32_SFLOAT,    static_cast<uint32_t>(offsetof(RiverVertex, blend))};
             VkPipelineVertexInputStateCreateInfo rvi{};
             rvi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
             rvi.vertexBindingDescriptionCount = 1; rvi.pVertexBindingDescriptions = &bind;
@@ -1088,6 +1333,7 @@ void VulkanWaterPass::destroy() {
     }
     if (river_pipeline_) { vkDestroyPipeline(vk, river_pipeline_, nullptr); river_pipeline_ = VK_NULL_HANDLE; }
     if (river_depth_pipeline_) { vkDestroyPipeline(vk, river_depth_pipeline_, nullptr); river_depth_pipeline_ = VK_NULL_HANDLE; }
+    if (river_overlay_pipeline_) { vkDestroyPipeline(vk, river_overlay_pipeline_, nullptr); river_overlay_pipeline_ = VK_NULL_HANDLE; }
     if (depth_pipeline_) { vkDestroyPipeline(vk, depth_pipeline_, nullptr); depth_pipeline_ = VK_NULL_HANDLE; }
     if (caster_pipeline_) { vkDestroyPipeline(vk, caster_pipeline_, nullptr); caster_pipeline_ = VK_NULL_HANDLE; }
     if (caster_river_pipeline_) { vkDestroyPipeline(vk, caster_river_pipeline_, nullptr); caster_river_pipeline_ = VK_NULL_HANDLE; }

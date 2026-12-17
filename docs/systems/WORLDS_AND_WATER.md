@@ -50,6 +50,31 @@ keeps its level to a lip just before the foot and falls there as a near-upright,
 fast, streaked sheet; below it the water churns white for about one and a half
 times the height of the fall.
 
+**Where water meets water** (0.9.26). A joined end no longer competes with the
+water it runs into for "nearest surface": the lake's swell rising and falling
+through the river's calm end used to leave a ragged patchwork of the two. Now
+the end -- from where its level starts easing -- is drawn after all the water
+is shaded, over it, and fades out from where its centre line enters the other
+water to the end of the run-on, its sides softening as soon as they are in that
+water. A river whose end lies in another river (a tributary) joins it the same
+way: it eases to that river's level only over the stretch inside it, turns
+with its current, stays between its banks, and fades into it instead of laying
+a rounded tip over it. A river that *starts* on another river's water has no
+tapered tip there; a river drawn in two goes, the second starting where the
+first ends, reads as one (`VulkanWaterPass::build_river`). Shaped lakes are
+outlined by marching squares over their cells, so an edge that is not hidden
+by a bank cuts corners diagonally instead of in cell steps (`add_lake`).
+
+The ragged line where water met a steep bank was the ground, not the water:
+every terrain cell was split along the same diagonal, so a steep bank running
+the other way became a row of alternating facets -- a sawtooth wall, and a
+stepped waterline where the flat surface cut it. Each cell is now split along
+the diagonal whose corners differ least in height (`build_terrain_chunk_mesh`,
+every LOD tier). Not yet handled: two lakes that overlap at the same level
+with different waves still meet in the nearest-surface test; and a joined end
+has no depth test against other water, so it can show over nearer water in
+front of it.
+
 **Moving a river** (0.9.22). Select a river: its path shows in the viewport
 with round handles every 12 m or so. Drag a handle to move the river there --
 the path around it follows with a soft falloff. On release the moved points'
@@ -109,6 +134,26 @@ one to the next (Quilez's technique), the distance mixed with a look four times
 coarser, and the brightness and warmth vary slowly over the ground. Seen from a
 hill a meadow is no longer a grid of the same square. 0 is the plain tiling. It
 costs a second texture fetch over about 40% of the ground, none on the rest.
+
+### Getting around a big world (0.9.26)
+
+The editor camera moves in metres and scales with distance, so the same
+gesture works on a table and across a whole map:
+
+| Input | Does |
+|---|---|
+| Scroll | moves a fifth of the way toward the ground under the cursor per notch (Shift: faster); out again the same way, so it never passes through the ground, nor out past 800 m from it (the view ends at 1 km) |
+| Right drag | grabs the ground under the cursor and drags it (the point stays under the mouse) |
+| Middle drag | looks around |
+| Alt + middle drag | orbits round the point under the cursor |
+| WASD / arrows, E or Space up, Q down | fly, in metres per second: the *Fly speed* (12 m/s by default, slider beside *Reset Camera*) near the ground, up to 20 times that high up; Shift x4 |
+| Right mouse + scroll | changes the fly speed (shown in the viewport) |
+| F | flies to the selection (a terrain is framed whole) |
+
+Keys work while the viewport has focus; Ctrl held leaves them alone (Ctrl+S,
+Ctrl+D). Before, every move was a fixed few centimetres a frame. Test hook:
+`GWS_TEST_NAV=<key>,<from>,<until>` holds a key (`W`, `F`, ... or `WHEEL+` /
+`WHEEL-`) over those frames and logs where the camera ends up.
 
 ### Shaping the ground in the viewport
 

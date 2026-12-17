@@ -38,6 +38,7 @@ layout(push_constant) uniform WaterPC {
 layout(location = 0) in vec3 inWorldPos;
 layout(location = 1) in vec2 inFlow;
 layout(location = 2) in vec2 inAlong;
+layout(location = 3) in vec2 inBlend;   // a river's joined end: x = how much shows, y = side softness
 
 layout(location = 0) out vec4 outColor;
 
@@ -184,5 +185,11 @@ void main() {
     // The very edge of thin water fades out, so banks do not show a seam: by
     // depth along the view, a little wider when looking down on it.
     alpha *= smoothstep(0.0, 0.06 + 0.10 * abs(V.y), thickness);
+    // Where a river runs into other water (0.9.26) its end is drawn over that
+    // water and fades into it: along the run-on, and in from its sides.
+    if (is_river) {
+        float side = 1.0 - clamp(inBlend.y, 0.0, 1.0) * smoothstep(0.35, 1.0, abs(inAlong.y));
+        alpha *= clamp(inBlend.x, 0.0, 1.0) * side;
+    }
     outColor = vec4(color, alpha);
 }

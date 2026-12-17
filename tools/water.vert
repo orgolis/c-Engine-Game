@@ -27,6 +27,7 @@ layout(push_constant) uniform WaterPC {
 layout(location = 0) out vec3 outWorldPos;
 layout(location = 1) out vec2 outFlow;     // world xz per second the ripples drift
 layout(location = 2) out vec2 outAlong;    // unused for a rect (a river: along, across)
+layout(location = 3) out vec2 outBlend;    // a rect shows whole (a river's joined end fades)
 
 const int GRID = 128;   // cells per side; 2 triangles per cell
 
@@ -62,5 +63,6 @@ void main() {
     outWorldPos = vec3(xz.x, y, xz.y);
     outFlow     = vec2(0.10, 0.04) * pc.p0.z;   // still water: a slow drift
     outAlong    = xz;
+    outBlend    = vec2(1.0, 0.0);
     gl_Position = u.proj * u.view * vec4(outWorldPos, 1.0);
 }
