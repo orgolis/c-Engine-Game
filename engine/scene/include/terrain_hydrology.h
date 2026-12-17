@@ -322,31 +322,75 @@ inline WaterRun trace_water_routed(const TerrainComponent& tc, float lx, float l
 /// go steadily downhill (never up), `depth` below the ground it ran over at
 /// the middle and rising to the banks over `width`. Returns true when the
 /// terrain changed.
-inline bool carve_river(TerrainComponent& tc, WaterRun& run, float width, float depth) {
+inline bool carve_river(TerrainComponent& tc, WaterRun& run, float width, float depth,
+                        const std::vector<uint8_t>* keep = nullptr) {
     if (run.river.size() < 2 || width <= 0.0f || depth <= 0.0f) return false;
     const int   res = tc.GetResolution(), n = tc.VertsPerSide();
     const float half = tc.GetSize() * 0.5f, cell = tc.CellSize();
     const float scale = tc.GetHeightScale() > 1e-3f ? tc.GetHeightScale() : 1.0f;
     std::vector<float>& H = tc.MutableHeights();
+    if (H.size() != static_cast<size_t>(n) * n) return false;
+    // Points in standing water do not set the bed (0.9.27): the run's own
+    // lakes and whatever the caller marks (`keep`, one byte per terrain
+    // vertex: an existing lake, the sea). A river drawn out of a lake used to
+    // start its bed on the lake's floor -- and, since a bed only falls, cut
+    // the whole channel after the outlet that deep: a trench, a pit at its head.
+    std::vector<uint8_t> wet(H.size(), 0);
+    if (keep && keep->size() == H.size()) wet = *keep;
+    for (const WaterRun::Lake& l : run.lakes)
+        for (int vi : l.cell_index)
+            if (vi >= 0 && static_cast<size_t>(vi) < wet.size()) wet[static_cast<size_t>(vi)] = 1;
+    auto point_wet = [&](const WaterRun::Point& p) {
+        const int vx = std::clamp(static_cast<int>(std::lround((p.x + half) / cell)), 0, n - 1);
+        const int vz = std::clamp(static_cast<int>(std::lround((p.z + half) / cell)), 0, n - 1);
+        return wet[static_cast<size_t>(vz) * n + vx] != 0;
+    };
     bool changed = false;
     int  rx0 = res, rz0 = res, rx1 = 0, rz1 = 0;
     auto is_break = [&](size_t i) { return std::find(run.breaks.begin(), run.breaks.end(), i) != run.breaks.end(); };
-    float bed = run.river[0].bed - depth;
+    // The bank (0.9.27): past the half width the ground rises at about 35
+    // degrees until it meets the land, out to 2.5 half widths -- before, the
+    // cut stopped at the half width and left a wall wherever the land sloped
+    // across the river.
+    constexpr float kBankSlope = 0.7f;
+    const float outer = width * 2.5f;
+    // The bed, from the dry points only: in standing water it carries on
+    // flat from the bed either side, so an outlet's channel runs on into the
+    // lake's floor at its own depth (lowering only floor that is higher)
+    // instead of the lake's floor setting the depth of the whole channel.
+    bool  started = false;
+    float bed = 0.0f;
+    std::vector<size_t> leading;   // points in water before the first dry one
     for (size_t i = 0; i < run.river.size(); ++i) {
         WaterRun::Point& p = run.river[i];
+        if (point_wet(p)) {
+            if (started) p.bed = bed;
+            else leading.push_back(i);
+            continue;
+        }
         // Downhill only: a bump in the ground does not become a dam.
-        bed = is_break(i) ? p.bed - depth : std::min(bed, p.bed - depth);
+        bed = (!started || is_break(i)) ? p.bed - depth : std::min(bed, p.bed - depth);
+        if (!started) {
+            for (size_t k : leading) run.river[k].bed = bed;
+            started = true;
+        }
         p.bed = bed;
-        const int r = static_cast<int>(std::ceil(width / cell)) + 1;
+    }
+    if (!started) return false;   // all of it in water: nothing to cut
+    const int r = static_cast<int>(std::ceil(outer / cell)) + 1;
+    for (const WaterRun::Point& p : run.river) {
         const int vx = static_cast<int>(std::lround((p.x + half) / cell)), vz = static_cast<int>(std::lround((p.z + half) / cell));
         for (int z = std::max(0, vz - r); z <= std::min(res, vz + r); ++z)
             for (int x = std::max(0, vx - r); x <= std::min(res, vx + r); ++x) {
+                const size_t vi = static_cast<size_t>(z) * n + x;
                 const float dx = (-half + x * cell) - p.x, dz = (-half + z * cell) - p.z;
                 const float d = std::sqrt(dx * dx + dz * dz);
-                if (d > width) continue;
-                const float t = d / width;                       // 0 middle .. 1 bank
-                const float want = (bed + depth * t * t) / scale; // a rounded bed
-                float&      hh = H[static_cast<size_t>(z) * n + x];
+                if (d > outer) continue;
+                float want;
+                if (d <= width) { const float t = d / width; want = p.bed + depth * t * t; }   // a rounded bed
+                else want = p.bed + depth + (d - width) * kBankSlope;                          // the bank
+                want /= scale;
+                float& hh = H[vi];
                 if (want < hh) {
                     hh = want;
                     changed = true;

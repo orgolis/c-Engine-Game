@@ -75,6 +75,38 @@ with different waves still meet in the nearest-surface test; and a joined end
 has no depth test against other water, so it can show over nearer water in
 front of it.
 
+**Shores, outlets and the sea** (0.9.27).
+- **No dark rim.** The thin dark line round every lake and river was the
+  caustics. The photon mesh thins out at the water's edge, so the ground just
+  under the waterline got less than the plain sun. The caustic now grows in over
+  the first 30 cm of water, and a shore is lit like dry ground down to the
+  waterline.
+- **No cracks.** A shaped lake's long merged strips now carry every vertex the
+  row beside them has, plus one every quarter of the swell's length, so the
+  swell no longer opens hairline cracks across the lake.
+- **The sea only joins where it is.** The terrain's sea is now water only where
+  the land lies below it. Before, any river within 2.5 m of sea level counted as
+  "in the sea" over the whole terrain, and was calmed, levelled and faded for its
+  last tens of metres.
+- **Carved beds have banks.** A carved river bed now slopes up at about
+  35 degrees to the land on either side, instead of stopping in a wall.
+- **Outlets cut from the shore.** A river drawn out of a lake, or into a lake or
+  the sea, takes its bed from the dry ground. Through standing water the bed
+  carries on flat, and lowers only floor that is higher. It used to start from
+  the lake's floor and cut the whole channel that deep.
+
+**Rivers in play** (0.9.27). Play finds a river where it shows, not where its
+path was drawn: the same shaping the renderer uses (`water_shape.h`) runs at
+play start, so a swimmer at a river's mouth is at the lake's level, and the
+narrowed tip of a spring is no wider in play than on screen. Rivers flow: a
+swimmer is carried along on top of their own stroke, and floating objects
+drift downstream, fast down rapids and slowly where a river has joined a lake
+or the sea.
+
+Test switches: `GWS_WATER_LOG=1` logs what each river joined, and in play the
+level and current found along each river; `GWS_CAUSTICS=0..3` sets the
+caustics quality for one run.
+
 **Moving a river** (0.9.22). Select a river: its path shows in the viewport
 with round handles every 12 m or so. Drag a handle to move the river there --
 the path around it follows with a soft falloff. On release the moved points'

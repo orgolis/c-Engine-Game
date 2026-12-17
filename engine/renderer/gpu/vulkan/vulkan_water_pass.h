@@ -18,6 +18,9 @@
 
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
+#include <functional>
+
+#include "water_shape.h"
 #include <memory>
 #include <vector>
 #include <cstdint>
@@ -58,7 +61,7 @@ public:
         d.shallow_refl = glm::vec4(shallow_color, reflectivity);
         d.river        = glm::vec4(0.0f);
         draws_.push_back(d);
-        lake_refs_.push_back(LakeRef{center, size, 0, 0, {}});   // a river may end in it
+        lake_refs_.push_back({center, size, 0, 0, {}});   // a river may end in it
     }
 
     /// A river: one continuous ribbon along `path` -- world (x, level, z,
@@ -100,6 +103,11 @@ public:
                  float time_seconds);
 
     void set_enabled(bool e) { enabled_ = e; }
+    /// The ground's height at world (x, z) -- false where none is known. Open
+    /// water (a rect without a shape: the terrain's sea, a placed rect) is only
+    /// water where the ground lies below it; without this a river anywhere near
+    /// the sea's level counted as "in the sea" over the whole rect (0.9.27).
+    void set_ground_height(std::function<bool(float, float, float&)> f) { ground_height_ = std::move(f); }
 
     // ---- Water as a caustic caster (0.9.3) ----
     /// The world box around this frame's water; false when there is none.
@@ -163,21 +171,13 @@ private:
     struct PendingRiver {
         std::vector<glm::vec4> path;   // world x, level, z, half width
         WaterDraw pc;
-        int  join_river = -1;          // the river its end runs into (index in this frame's list)
-        bool start_on_river = false;   // it starts on another river's water: no tapered tip there
-        int  order = 0;                // drawn after the rivers it runs into
     };
     std::vector<PendingRiver> pending_rivers_;
     // This frame's still water a river can end in: a shaped lake (mask) or a
     // whole rect (an open surface, mask empty).
-    struct LakeRef {
-        glm::vec3 center; glm::vec2 size;
-        int nx = 0, nz = 0;
-        std::vector<uint8_t> mask;
-        bool water_near(const glm::vec2& p, float reach) const;
-    };
-    std::vector<LakeRef> lake_refs_;
-    void build_river(PendingRiver& r, const std::vector<PendingRiver>& all);
+    std::vector<schizo::scene::water::StillWater> lake_refs_;
+    std::function<bool(float, float, float&)> ground_height_;
+    void build_river(const PendingRiver& r, const schizo::scene::water::ShapedRiver& s);
     static constexpr uint32_t kRipples = 24;   // must match water.frag
     glm::vec4 ripples_[kRipples] = {};         // x, z, start time, strength
     uint32_t  ripple_next_ = 0;

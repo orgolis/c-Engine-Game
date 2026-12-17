@@ -48,18 +48,7 @@ vec3 ripple_normal(vec2 p, float strength, float t) {
     return normalize(vec3(-g.x, 1.0, -g.y));
 }
 
-float wave_h(vec2 p, float t) {
-    float k = 6.2831853 / pc.p0.w;
-    float s = pc.p0.z;
-    vec2 d1 = normalize(vec2( 1.0, 0.15));
-    vec2 d2 = normalize(vec2(-0.4, 0.90));
-    vec2 d3 = normalize(vec2( 0.7,-0.70));
-    float h = 0.0;
-    h += 0.55 * sin(dot(p, d1) * k       + t * s * 1.00);
-    h += 0.30 * sin(dot(p, d2) * k * 1.9 + t * s * 1.35);
-    h += 0.15 * sin(dot(p, d3) * k * 3.7 + t * s * 0.80);
-    return h * pc.p0.y;
-}
+#include "water_swell.glsl"
 
 // The surface's normal (facing up) at `wp`, the flow its ripples drift along, at time
 // `t`. `fade` calms the ripples (1: full strength; the shaded pass fades them with

@@ -7,6 +7,9 @@ Water / Landmass, MicroVerse, Terrain3D, Horizon Forbidden West (SIGGRAPH
 2022), Unreal Single Layer Water. Everything below is a generic engine
 feature; TestGame changes are data only.
 
+Next for water (after 0.9.26): [WATER_PLAN.md](WATER_PLAN.md) -- report,
+research and the W0-W6 plan.
+
 ## A. Water look (vulkan_water_pass, water.frag, water_surface.glsl)
 
 | Step | What | Done |

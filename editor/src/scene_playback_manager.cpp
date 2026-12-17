@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -589,10 +590,11 @@ void ScenePlaybackManager::DriveCharacterController(float delta_time) {
     //    model â€” damped movement, gentle sink, Space to swim up. Above the
     //    surface the normal gravity/jump behavior resumes (so you bob).
     {
-        const float wl = WaterLevelAt(player_pos);
+        glm::vec2 current(0.0f);
+        const float wl = WaterAt(player_pos, &current);
         if (wl > -1e9f && player_pos.y + 0.4f < wl) {
-            world_velocity.x *= 0.6f;
-            world_velocity.z *= 0.6f;
+            world_velocity.x = world_velocity.x * 0.6f + current.x;   // carried by the current
+            world_velocity.z = world_velocity.z * 0.6f + current.y;
             float vy = glm::clamp(world_velocity.y, -8.0f, 8.0f) * 0.35f - 0.4f;
             if (HasInputFocus() && ImGui::IsKeyDown(ImGuiKey_Space))
                 vy = 3.0f;                                           // swim up
@@ -624,9 +626,11 @@ void ScenePlaybackManager::DriveMovement(float delta_time) {
     body.feet = center - glm::vec3(0.0f, 0.5f * body.height, 0.0f);
     body.grounded = is_on_ground_;
     body.ground_normal = pw.character_ground_normal(id);
+    glm::vec2 current(0.0f);
     {
-        const float wl = WaterLevelAt(center);
+        const float wl = WaterAt(center, &current);
         body.in_water = wl > -1e9f && center.y + 0.4f < wl;
+        if (!body.in_water) current = glm::vec2(0.0f);
     }
 
     ecs::MoveInput in;
@@ -703,7 +707,9 @@ void ScenePlaybackManager::DriveMovement(float delta_time) {
     melee_delta_ = glm::vec3(0.0f);
     if (std::abs(res.height - body.height) > 1e-3f)
         pw.set_character_height(id, std::max(0.05f, res.height - 2.0f * player_radius_));
-    pw.update_character(id, res.velocity, delta_time);
+    // In a river the current carries the swimmer (on top of the stroke, not
+    // into it: the stroke's own speed is unchanged).
+    pw.update_character(id, res.velocity + glm::vec3(current.x, 0.0f, current.y), delta_time);
 
     // The turn: toward what it is locked on to; else, orbiting, toward where it goes.
     // (In a melee move its clip and its tracking turn it: the host.)
@@ -769,6 +775,7 @@ void ScenePlaybackManager::ApplyOriginShift(const glm::vec3& shift) {
         wv.center_xz += glm::vec2(shift.x, shift.z);
         wv.level     += shift.y;
         for (glm::vec4& q : wv.path) { q.x += shift.x; q.y += shift.z; q.z += shift.y; }
+        for (glm::vec4& q : wv.river.path) { q.x += shift.x; q.y += shift.y; q.z += shift.z; }
     }
 
     // 4) Cached world-space camera position follows the same rebase.
@@ -928,12 +935,33 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
 
     size_t built = 0;
     auto logger = spdlog::get("editor");
+    // Rivers are shaped as the renderer shapes them (water_shape.h): from all
+    // the scene's still water, rivers and ground.
+    namespace sw = schizo::scene::water;
+    sw::WaterSet water_set;
+    std::vector<sw::RiverIn> shape_rivers;
+    std::vector<int> shape_volume;   // the volume each river is (-1: not physical)
+    std::vector<std::pair<glm::vec3, std::shared_ptr<schizo::scene::TerrainComponent>>> ground_terrains;
     for (const auto& ent : scene_->GetEntities()) {
         if (!ent || !ent->IsActiveInHierarchy()) continue;
 
         // PHYSICAL water volumes (buoyancy + swimming). Standalone
         // WaterComponent: entity Y is the surface level.
         if (auto wcomp = ent->GetComponent<schizo::scene::WaterComponent>()) {
+            // Every surface shapes the rivers, physical or not (as drawn).
+            if (auto wt0 = ent->GetTransform()) {
+                const glm::vec3 wp = wt0->GetWorldPosition();
+                if (wcomp->IsRiver()) {
+                    shape_rivers.push_back({{}, wcomp->GetWaveSpeed()});
+                    for (const glm::vec4& q : wcomp->GetPath())
+                        shape_rivers.back().path.push_back(glm::vec4(wp.x + q.x, wp.y + q.z, wp.z + q.y, q.w));
+                    shape_volume.push_back(wcomp->IsPhysical() ? static_cast<int>(water_volumes_.size()) : -1);
+                } else if (wcomp->HasMask()) {
+                    water_set.still.push_back({wp, wcomp->GetSize(), wcomp->GetMaskNx(), wcomp->GetMaskNz(), wcomp->GetMask()});
+                } else {
+                    water_set.still.push_back({wp, wcomp->GetSize(), 0, 0, {}});
+                }
+            }
             if (wcomp->IsPhysical()) {
                 auto wt = ent->GetTransform();
                 if (wt) {
@@ -1010,6 +1038,13 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                             }
                     }
                     if (solid > 0) spdlog::info("[physics] solid foliage on '{}': {} trunks and rocks", ent->GetName(), solid);
+                }
+                {
+                    const glm::vec3 o = tt->GetWorldPosition();
+                    ground_terrains.push_back({o, terr});
+                    if (terr->IsWaterEnabled())
+                        water_set.still.push_back({o + glm::vec3(0.0f, terr->GetWaterLevel(), 0.0f),
+                                                   glm::vec2(terr->GetSize()), 0, 0, {}});
                 }
                 if (terr->IsWaterEnabled() && terr->IsWaterPhysical()) {
                     WaterVolume v;
@@ -1116,6 +1151,49 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                                  col->IsDynamic() ? "Dynamic" : "Static", static_cast<int>(col->GetShape()));
         ++built;
     }
+    // The physical rivers, shaped as they show: level, width and current.
+    if (!shape_rivers.empty()) {
+        water_set.ground = [ground_terrains](float x, float z, float& h) {
+            bool any = false;
+            for (const auto& [o, tc] : ground_terrains) {
+                const float half = tc->GetSize() * 0.5f;
+                if (std::abs(x - o.x) > half || std::abs(z - o.z) > half) continue;
+                const float g = o.y + tc->SampleHeightLocal(x - o.x, z - o.z);
+                h = any ? std::max(h, g) : g;
+                any = true;
+            }
+            return any;
+        };
+        const std::vector<sw::RiverLink> links = sw::link_rivers(water_set, shape_rivers);
+        for (size_t i = 0; i < shape_rivers.size(); ++i) {
+            if (shape_volume[i] < 0) continue;
+            WaterVolume& v = water_volumes_[static_cast<size_t>(shape_volume[i])];
+            v.river = sw::shape_river(water_set, shape_rivers, i, links[i]);
+            glm::vec2 lo(1e30f), hi(-1e30f);
+            for (const glm::vec4& q : v.river.path) {
+                lo = glm::min(lo, glm::vec2(q.x, q.z) - glm::vec2(q.w));
+                hi = glm::max(hi, glm::vec2(q.x, q.z) + glm::vec2(q.w));
+            }
+            if (!v.river.path.empty()) {
+                v.center_xz = (lo + hi) * 0.5f;
+                v.half_size = (hi - lo) * 0.5f;
+            }
+            spdlog::info("[water] river shaped: {} -> {} points, end {}, start {}", v.river.path_in,
+                                     v.river.path.size(), v.river.joined_end ? v.river.end_kind : "free",
+                                     v.river.joined_start ? v.river.start_kind : "free");
+        }
+        // GWS_WATER_LOG=1: the water play finds along each river as drawn.
+        if (std::getenv("GWS_WATER_LOG"))
+            for (size_t i = 0; i < shape_rivers.size(); ++i) {
+                const auto& path = shape_rivers[i].path;
+                for (size_t k : {size_t(0), path.size() / 2, path.size() - 1}) {
+                    glm::vec2 f(0.0f);
+                    const float lvl = WaterAt(glm::vec3(path[k].x, path[k].y - 1.0f, path[k].z), &f);
+                    spdlog::info("[water] play: river {} point {} ({:.1f}, {:.1f}): level {:.2f} (drawn {:.2f}), current ({:.2f}, {:.2f})",
+                                 i, k, path[k].x, path[k].z, lvl, path[k].y, f.x, f.y);
+                }
+            }
+    }
     last_mesh_from_asset_ = stats_from_asset;
     last_mesh_from_disk_  = stats_from_disk;
     last_mesh_from_memo_  = stats_from_memo;
@@ -1139,34 +1217,35 @@ void ScenePlaybackManager::TearDownPhysicsWorld() {
     physics_world_.reset();   // PhysicsWorld dtor frees all Jolt bodies/characters
 }
 
-float ScenePlaybackManager::WaterLevelAt(const glm::vec3& pos) const {
-    float best = -FLT_MAX;
+float ScenePlaybackManager::WaterAt(const glm::vec3& pos, glm::vec2* flow) const {
+    float still = -FLT_MAX, river = -FLT_MAX;
+    glm::vec2 river_flow(0.0f);
+    const glm::vec2 p(pos.x, pos.z);
     for (const WaterVolume& v : water_volumes_) {
         if (std::abs(pos.x - v.center_xz.x) > v.half_size.x ||
             std::abs(pos.z - v.center_xz.y) > v.half_size.y)
             continue;
-        if (v.path.size() < 2) {
-            if (!v.mask.empty()) {   // a lake: within its shape, not just its rect
-                const glm::vec2 f = (glm::vec2(pos.x, pos.z) - v.center_xz) / (v.half_size * 2.0f) + 0.5f;
-                const int ix = std::clamp(static_cast<int>(f.x * v.mask_nx), 0, v.mask_nx - 1);
-                const int iz = std::clamp(static_cast<int>(f.y * v.mask_nz), 0, v.mask_nz - 1);
-                if (!v.mask[static_cast<size_t>(iz) * v.mask_nx + ix]) continue;
+        if (!v.river.path.empty()) {   // a river, as it shows
+            schizo::scene::water::RiverHit h;
+            if (schizo::scene::water::river_at(v.river, p, h) && h.level > river) {
+                river = h.level;
+                river_flow = h.flow;
             }
-            best = std::max(best, v.level);
             continue;
         }
-        // A river: the nearest stretch of its path, if within its width there.
-        const glm::vec2 p(pos.x, pos.z);
-        for (size_t i = 0; i + 1 < v.path.size(); ++i) {
-            const glm::vec2 a(v.path[i].x, v.path[i].y), b(v.path[i + 1].x, v.path[i + 1].y);
-            const glm::vec2 ab = b - a;
-            const float     t = glm::clamp(glm::dot(p - a, ab) / std::max(glm::dot(ab, ab), 1e-6f), 0.0f, 1.0f);
-            const float     w = glm::mix(v.path[i].w, v.path[i + 1].w, t);
-            if (glm::length(p - (a + ab * t)) <= w)
-                best = std::max(best, glm::mix(v.path[i].z, v.path[i + 1].z, t));
+        if (v.path.size() >= 2) continue;   // a river too short to show
+        if (!v.mask.empty()) {   // a lake: within its shape, not just its rect
+            const glm::vec2 f = (p - v.center_xz) / (v.half_size * 2.0f) + 0.5f;
+            const int ix = std::clamp(static_cast<int>(f.x * v.mask_nx), 0, v.mask_nx - 1);
+            const int iz = std::clamp(static_cast<int>(f.y * v.mask_nz), 0, v.mask_nz - 1);
+            if (!v.mask[static_cast<size_t>(iz) * v.mask_nx + ix]) continue;
         }
+        still = std::max(still, v.level);
     }
-    return best;
+    // A river running into still water is just under its level there: its
+    // current carries on.
+    if (flow) *flow = river > still - 0.1f ? river_flow : glm::vec2(0.0f);
+    return std::max(still, river);
 }
 
 bool ScenePlaybackManager::WaterCrossing(const glm::vec3& a, const glm::vec3& b, glm::vec3& at) const {
@@ -1330,13 +1409,16 @@ void ScenePlaybackManager::StepPhysics(float delta_time) {
             auto it = entity_bodies_.find(eid);
             if (it == entity_bodies_.end()) continue;
             const auto st = physics_world_->get_state(it->second);
-            const float level = WaterLevelAt(st.position);
+            glm::vec2 current(0.0f);
+            const float level = WaterAt(st.position, &current);
             if (level <= -1e9f || st.position.y >= level) continue;
             const float submerged = glm::clamp((level - st.position.y) / 1.0f, 0.0f, 1.0f);
             glm::vec3 v = st.linear_velocity;
             v.y += delta_time * 9.81f * 1.7f * submerged;              // buoyant lift (> gravity when deep)
             const float drag = glm::min(0.9f, 3.0f * submerged * delta_time);
-            v *= (1.0f - drag);                                        // water resistance
+            // Water resistance, relative to the water: in a river it carries the body along.
+            const glm::vec3 water(current.x, 0.0f, current.y);
+            v = water + (v - water) * (1.0f - drag);
             physics_world_->set_linear_velocity(it->second, v);
         }
     }

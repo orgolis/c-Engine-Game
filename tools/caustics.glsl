@@ -73,7 +73,13 @@ vec3 caustic_sun(vec3 P) {
     vec2 h = 0.5 * texel;
     vec3 light = 0.25 * (texture(causticMap, p.xy + vec2(-h.x, -h.y)).rgb + texture(causticMap, p.xy + vec2(h.x, -h.y)).rgb +
                          texture(causticMap, p.xy + vec2(-h.x,  h.y)).rgb + texture(causticMap, p.xy + vec2(h.x,  h.y)).rgb);
-    return vec3(1.0 - covered) + light;
+    // Thin water (0.9.27): light that has crossed only a few centimetres of it has
+    // not yet focused into lines or been lost -- at the waterline it is the plain
+    // sun, the caustic growing in over the first 30 cm. The photon mesh thins out
+    // at a caster's edge, and the ground just under a shore, where the water's own
+    // edge has faded out, showed that as a dark rim round every lake and river.
+    float depth_m = max(p.z - texture(causticCasterDepth, p.xy).r, 0.0) * caustics.params.z;
+    return mix(vec3(1.0), vec3(1.0 - covered) + light, smoothstep(0.0, 0.3, depth_m));
 }
 
 // The sun at a point in the AIR (the fog, the light shafts) through the casters above

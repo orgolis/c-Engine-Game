@@ -9,6 +9,8 @@ add_library(renderer STATIC)
 target_include_directories(renderer PUBLIC include)
 target_include_directories(renderer PUBLIC gpu)
 target_include_directories(renderer PRIVATE src)
+# Header-only shared water shaping (scene/include/water_shape.h, glm only).
+target_include_directories(renderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../scene/include)
 # Header-only, runtime-safe asset-pipeline headers (asset_id.h, texture_format.h)
 # consumed by the TextureManager for content-addressed ids + cooked `.ctex`.
 target_include_directories(renderer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/asset_pipeline)

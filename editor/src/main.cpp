@@ -1673,7 +1673,34 @@ static uint32_t MakeWaterFromRun(EditorState& editor_state, const std::shared_pt
     if (!tc) return 0;
     const glm::vec3 base = te->GetTransform()->GetWorldPosition();
     const std::vector<float> before = tc->Heights();
-    if (carve && run.river.size() >= 2) schizo::scene::carve_river(*tc, run, width, depth);
+    if (carve && run.river.size() >= 2) {
+        // Ground already under water -- a lake, the terrain's sea -- is not cut
+        // (0.9.27): a river drawn out of a lake starts at its shore.
+        const int n = tc->VertsPerSide();
+        const float half = tc->GetSize() * 0.5f, cell = tc->CellSize();
+        std::vector<uint8_t> keep(static_cast<size_t>(n) * n, 0);
+        auto ground = [&](int x, int z) { return base.y + tc->SampleHeightLocal(-half + x * cell, -half + z * cell); };
+        if (tc->IsWaterEnabled())
+            for (int z = 0; z < n; ++z)
+                for (int x = 0; x < n; ++x)
+                    if (ground(x, z) < base.y + tc->GetWaterLevel()) keep[static_cast<size_t>(z) * n + x] = 1;
+        for (const auto& we : scene->EntitiesWithAny<schizo::scene::WaterComponent>()) {
+            auto wc = we ? we->GetComponent<schizo::scene::WaterComponent>() : nullptr;
+            if (!wc || wc->IsRiver() || !we->IsActiveInHierarchy()) continue;
+            const glm::vec3 wp = we->GetTransform()->GetWorldPosition();
+            const glm::vec2 hs = wc->GetSize() * 0.5f;
+            const int x0 = std::max(0, static_cast<int>(std::floor((wp.x - hs.x - base.x + half) / cell)));
+            const int x1 = std::min(n - 1, static_cast<int>(std::ceil((wp.x + hs.x - base.x + half) / cell)));
+            const int z0 = std::max(0, static_cast<int>(std::floor((wp.z - hs.y - base.z + half) / cell)));
+            const int z1 = std::min(n - 1, static_cast<int>(std::ceil((wp.z + hs.y - base.z + half) / cell)));
+            for (int z = z0; z <= z1; ++z)
+                for (int x = x0; x <= x1; ++x) {
+                    const float wx = base.x - half + x * cell, wz = base.z - half + z * cell;
+                    if (wc->IsWaterAt(wx - wp.x, wz - wp.z) && ground(x, z) < wp.y) keep[static_cast<size_t>(z) * n + x] = 1;
+                }
+        }
+        schizo::scene::carve_river(*tc, run, width, depth, &keep);
+    }
     const std::vector<float> after = tc->Heights();
     const float fill = carve ? depth * 0.7f : 0.15f;
     const auto paths = schizo::scene::river_paths(run, width, fill);
@@ -11352,6 +11379,8 @@ int main(int argc, char** argv) {
                                          caustics->ubo(), caustics->ubo_size());
         };
         auto make_caustics = [&](int quality) {
+            // GWS_CAUSTICS=0..3 for this process only -- automation (A/B shots), never saved.
+            if (const char* v = std::getenv("GWS_CAUSTICS"); v && v[0] >= '0' && v[0] <= '3') quality = v[0] - '0';
             quality = std::clamp(quality, 0, 3);
             if (quality == caustics_quality) return;
             vkDeviceWaitIdle(device.get_device());
@@ -19693,6 +19722,25 @@ int main(int argc, char** argv) {
                 if (water_pass && !g_no_water) {
                     water_pass->begin_frame();
                     if (auto wscene = editor_state.editor_scene->GetScene()) {
+                        // The ground under open water (0.9.27): the sea is water only
+                        // where the land is below it.
+                        water_pass->set_ground_height(
+                            [ws = std::weak_ptr<schizo::scene::Scene>(wscene)](float x, float z, float& h) {
+                                auto sc = ws.lock();
+                                if (!sc) return false;
+                                bool any = false;
+                                for (const auto& e : sc->EntitiesWithAny<schizo::scene::TerrainComponent>()) {
+                                    auto tc = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+                                    if (!tc || !e->IsActiveInHierarchy()) continue;
+                                    const glm::vec3 o = e->GetTransform()->GetWorldPosition();
+                                    const float half = tc->GetSize() * 0.5f;
+                                    if (std::abs(x - o.x) > half || std::abs(z - o.z) > half) continue;
+                                    const float g = o.y + tc->SampleHeightLocal(x - o.x, z - o.z);
+                                    h = any ? std::max(h, g) : g;
+                                    any = true;
+                                }
+                                return any;
+                            });
                         // Entities with water or terrain only, in scene order -- the
                         // union, so an entity with both still adds its standalone
                         // surface before its terrain water, as the full scan did.

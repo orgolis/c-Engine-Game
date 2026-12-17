@@ -19,6 +19,7 @@
 #include "biome.h"
 #include "world_preset.h"
 #include "tree_mesh.h"
+#include "water_shape.h"
 #include "scene.h"
 
 #include <algorithm>
@@ -880,6 +881,40 @@ int main() {
     }
 
     {
+        // A river's bed has banks (0.9.27): across a slope the cut used to stop at
+        // the half width and leave a wall on the uphill side.
+        TerrainComponent t(64, 64.0f);   // 1 m cells, vertex 32 = local 0
+        for (int z = 0; z <= 64; ++z)
+            for (int x = 0; x <= 64; ++x) t.SetHeightAt(x, z, 10.0f + 0.5f * (z - 32));
+        WaterRun run;
+        for (int x = -20; x <= 20; x += 1) run.river.push_back({static_cast<float>(x), 0.0f, 10.0f});
+        carve_river(t, run, 3.0f, 1.5f);
+        float step = 0.0f;
+        for (int z = 22; z < 42; ++z) step = std::max(step, std::fabs(t.HeightAt(32, z + 1) - t.HeightAt(32, z)));
+        check(std::fabs(t.SampleHeightLocal(0.0f, 0.0f) - 8.5f) < 0.05f && step < 1.25f,
+              "a carved river has sloping banks: no wall where the land rises across it");
+    }
+
+    {
+        // A river drawn out of a lake (0.9.27): its bed is set by the dry ground,
+        // not the lake's floor -- which made the whole channel a trench that deep.
+        TerrainComponent t(64, 64.0f);
+        std::vector<uint8_t> keep(65 * 65, 0);
+        for (int z = 0; z <= 64; ++z)
+            for (int x = 0; x <= 64; ++x) {
+                const bool lake = x < 32 - 10;   // local x < -10: a lake 4 m deep
+                t.SetHeightAt(x, z, lake ? 6.0f : 10.0f);
+                keep[static_cast<size_t>(z) * 65 + x] = lake ? 1 : 0;
+            }
+        WaterRun run;
+        for (int x = -20; x <= 20; x += 1) run.river.push_back({static_cast<float>(x), 0.0f, t.SampleHeightLocal(static_cast<float>(x), 0.0f)});
+        carve_river(t, run, 3.0f, 1.5f, &keep);
+        check(std::fabs(t.SampleHeightLocal(0.0f, 0.0f) - 8.5f) < 0.05f && std::fabs(run.river.front().bed - 8.5f) < 0.05f &&
+                  t.SampleHeightLocal(-15.0f, 0.0f) == 6.0f,
+              "a river out of a lake: the channel is cut from the shore's ground, the lake's floor is left as it is");
+    }
+
+    {
         // Eight ground layers (0.9.23): painting layer 6 lands in the second map.
         TerrainComponent t(64, 64.0f);
         check(!t.UsesUpperLayers(), "a fresh terrain uses only the first four layers");
@@ -975,6 +1010,47 @@ int main() {
         float d0, w0, d1, w1, d2, w2;
         stamp_at(cr, 0, 0, d0, w0); stamp_at(cr, 8.6f, 0, d1, w1); stamp_at(mt, 0.5f, 0.5f, d2, w2);
         check(d0 < -4.0f && d1 > 0.5f && d2 > 10.0f, "a crater sinks with a raised rim; a mountain stands tall");
+    }
+
+    // A river as it shows (water_shape.h, 0.9.27): what the renderer draws and
+    // what play swims in -- the same water.
+    {
+        namespace sw = schizo::scene::water;
+        sw::WaterSet set;
+        std::vector<sw::RiverIn> rs(1);
+        rs[0].flow_speed = 1.0f;
+        for (int i = 0; i <= 20; ++i) rs[0].path.push_back(glm::vec4(i * 2.0f, 10.0f, 0.0f, 2.0f));
+        auto links = sw::link_rivers(set, rs);
+        sw::ShapedRiver r = sw::shape_river(set, rs, 0, links[0]);
+        sw::RiverHit h;
+        check(!r.joined_end && !r.joined_start && r.path.size() == 21, "a river on dry land keeps its points");
+        check(sw::river_at(r, glm::vec2(20.0f, 1.5f), h) && std::abs(h.level - 10.0f) < 1e-3f &&
+              std::abs(h.flow.x - 0.6f) < 1e-3f && std::abs(h.flow.y) < 1e-3f,
+              "mid-river: its level, and a flat river's current downstream");
+        check(!sw::river_at(r, glm::vec2(39.5f, 1.5f), h) && sw::river_at(r, glm::vec2(39.5f, 0.0f), h),
+              "a free end narrows to a tip");
+        check(!sw::river_at(r, glm::vec2(20.0f, 2.5f), h), "no water beside the river");
+
+        // Down a rapid it runs faster.
+        std::vector<sw::RiverIn> rp(1);
+        for (int i = 0; i <= 20; ++i) rp[0].path.push_back(glm::vec4(i * 2.0f, 10.0f - i * 0.4f, 0.0f, 2.0f));
+        sw::ShapedRiver q = sw::shape_river(set, rp, 0, sw::link_rivers(set, rp)[0]);
+        check(sw::river_at(q, glm::vec2(20.0f, 0.0f), h) && h.flow.x > 2.0f, "a rapid runs faster");
+
+        // Into a lake: the end eases to the lake's level and runs on into it.
+        set.still.push_back({glm::vec3(60.0f, 9.5f, 0.0f), glm::vec2(30.0f, 30.0f), 0, 0, {}});
+        std::vector<sw::RiverIn> rl(1);
+        for (int i = 0; i <= 25; ++i) rl[0].path.push_back(glm::vec4(i * 2.0f, 10.0f - i * 0.016f, 0.0f, 2.0f));
+        sw::ShapedRiver l = sw::shape_river(set, rl, 0, sw::link_rivers(set, rl)[0]);
+        check(l.joined_end && l.path.size() > 26 && l.path.back().x > 52.0f, "a river into a lake runs on into it");
+        check(sw::river_at(l, glm::vec2(50.0f, 0.0f), h) && std::abs(h.level - 9.48f) < 0.01f &&
+              h.flow.x < 0.3f, "at the mouth: the lake's level, and the lake's slow drift");
+        check(sw::river_at(l, glm::vec2(20.0f, 0.0f), h) && h.flow.x > 0.5f, "upstream: still its own current");
+
+        // With ground: open water above dry land is no water to join.
+        set.ground = [](float, float, float& g) { g = 20.0f; return true; };
+        sw::ShapedRiver d = sw::shape_river(set, rl, 0, sw::link_rivers(set, rl)[0]);
+        check(!d.joined_end, "open water over higher ground is not joined");
     }
 
     if (g_fail) {

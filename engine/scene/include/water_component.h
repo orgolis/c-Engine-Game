@@ -17,12 +17,12 @@ namespace schizo::scene {
 // entity's world Y is the water level, `size_` spans the plane in X/Z. Or a
 // RIVER: a path of points (entity-local x, z; the level relative to the
 // entity; a half width) that the surface follows as one continuous ribbon,
-// its level falling along it and its ripples flowing downstream. The
-// water pass renders it as a procedural grid displaced by Gerstner-style
-// waves, shaded with fresnel environment reflections, sun glint, and
-// depth-based shore fade (shallow -> deep color).
+// its level falling along it and its ripples flowing downstream. Or a shaped
+// LAKE (a mask of water cells over the rect). Drawn by VulkanWaterPass
+// (refraction, reflection, colour by depth, ripples along the flow, foam).
 //
-// Purely visual in v1 — no buoyancy/swimming yet (planned follow-up).
+// Physical water (the default) is a volume in Play: the player swims in it,
+// dynamic bodies float (ScenePlaybackManager::WaterLevelAt).
 
 class WaterComponent final : public Component {
 public:

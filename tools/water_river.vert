@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // The depth pass and the shaded pass must agree to the bit (EQUAL test).
 invariant gl_Position;
 // River surface vertex stage: a ribbon along the river's path, built on the
@@ -35,18 +36,7 @@ layout(location = 3) out vec2 outBlend;
 
 // The lakes' swell: the same as water.vert, so a lake drawn from its shape
 // moves as one drawn over its whole rect.
-float wave_h(vec2 p, float t) {
-    float k = 6.2831853 / pc.p0.w;
-    float s = pc.p0.z;
-    vec2 d1 = normalize(vec2( 1.0, 0.15));
-    vec2 d2 = normalize(vec2(-0.4, 0.90));
-    vec2 d3 = normalize(vec2( 0.7,-0.70));
-    float h = 0.0;
-    h += 0.55 * sin(dot(p, d1) * k       + t * s * 1.00);
-    h += 0.30 * sin(dot(p, d2) * k * 1.9 + t * s * 1.35);
-    h += 0.15 * sin(dot(p, d3) * k * 3.7 + t * s * 0.80);
-    return h * pc.p0.y;
-}
+#include "water_swell.glsl"
 
 void main() {
     float t = u.cam_time.w;

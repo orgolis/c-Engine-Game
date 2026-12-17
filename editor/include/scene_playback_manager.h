@@ -11,6 +11,7 @@
 #include <vector>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include "water_shape.h"          // rivers as drawn (shared with the renderer)
 
 namespace engine::character {
     class CharacterController;
@@ -133,13 +134,19 @@ public:
         // A river: world (x, z, level, half width) points; the water is
         // within half width of the path, at the level there.
         std::vector<glm::vec4> path;
+        // The river as it shows (0.9.27): eased into the water it joins, run
+        // on into it, tapered at a free end -- its level and current.
+        schizo::scene::water::ShapedRiver river;
         // A lake's shape over the rect (nz rows of nx; empty: all of it).
         std::vector<uint8_t> mask;
         int mask_nx = 0, mask_nz = 0;
     };
     /// Water surface height above `pos` (XZ containment), or -FLT_MAX when
     /// not over any physical water volume.
-    float WaterLevelAt(const glm::vec3& pos) const;
+    float WaterLevelAt(const glm::vec3& pos) const { return WaterAt(pos, nullptr); }
+    /// The same, and the water's current there (world xz, m/s; zero in still
+    /// water) when `flow` is given.
+    float WaterAt(const glm::vec3& pos, glm::vec2* flow) const;
     /// Where the segment a -> b first goes from above physical water into it
     /// (`at` on the surface). False when it never does.
     bool WaterCrossing(const glm::vec3& a, const glm::vec3& b, glm::vec3& at) const;
