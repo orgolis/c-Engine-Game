@@ -417,22 +417,24 @@ public:
     const std::vector<TerrainSpline>& Splines() const { return splines_; }
     /// Change them, then MarkStackDirty() so the next rebuild_terrain_stack()
     /// redraws the ground.
-    std::vector<TerrainStamp>&  MutableStamps()  { return stamps_; }
-    std::vector<TerrainSpline>& MutableSplines() { return splines_; }
-    void     MarkStackDirty() { ++stack_version_; }
+    std::vector<TerrainStamp>&  MutableStamps() { MarkChanged(); return stamps_; }
+    std::vector<TerrainSpline>& MutableSplines() { MarkChanged(); return splines_; }
+    void     MarkStackDirty() { MarkChanged(); ++stack_version_; }
     uint64_t StackVersion() const { return stack_version_; }
     uint64_t StackBuiltVersion() const { return stack_built_; }
-    void     SetStackBuiltVersion(uint64_t v) { stack_built_ = v; }
+    void     SetStackBuiltVersion(uint64_t v) { MarkChanged(); stack_built_ = v; }
     bool     HasStack() const { return !stamps_.empty() || !splines_.empty(); }
     /// The ground without stamps and splines, and the result last written to
     /// the heights (so hand edits since can be told apart and kept). Empty
     /// while the terrain has none. Same for the splat when one paints.
-    std::vector<float>&   StackBaseHeights()  { return stack_base_; }
-    std::vector<float>&   StackLastHeights()  { return stack_last_; }
-    std::vector<uint8_t>& StackBaseSplat()    { return splat_base_; }
-    std::vector<uint8_t>& StackLastSplat()    { return splat_last_; }
+    std::vector<float>&   StackBaseHeights() { MarkChanged(); return stack_base_; }
+    std::vector<float>&   StackLastHeights() { MarkChanged(); return stack_last_; }
+    std::vector<uint8_t>& StackBaseSplat()    { MarkChanged(); return splat_base_; }
+    std::vector<uint8_t>& StackLastSplat()    { MarkChanged(); return splat_last_; }
     const std::vector<float>&   StackBaseHeights() const { return stack_base_; }
     const std::vector<uint8_t>& StackBaseSplat()   const { return splat_base_; }
+    const std::vector<float>&   StackLastHeights() const { return stack_last_; }
+    const std::vector<uint8_t>& StackLastSplat()   const { return splat_last_; }
 
 private:
     static int clamp_layer(int i) { return std::clamp(i, 0, kTerrainLayers - 1); }

@@ -297,14 +297,21 @@ inline bool terrain_stack_paints(const TerrainComponent& tc) {
 /// Bring the heights (and splat) up to date with the stamps and splines.
 /// Cheap when nothing changed. True when the ground was rewritten.
 inline bool rebuild_terrain_stack(TerrainComponent& tc, bool force = false) {
-    auto& base = tc.StackBaseHeights();
-    auto& last = tc.StackLastHeights();
+    // Checked through const access first: the mutable accessors stamp the
+    // entity as changed, and this runs every frame.
+    const TerrainComponent& ct = tc;
     const size_t n = static_cast<size_t>(tc.VertsPerSide()) * tc.VertsPerSide();
     const bool has = tc.HasStack();
-    if (!force && tc.StackBuiltVersion() == tc.StackVersion() && (!has || (base.size() == n && last.size() == n)))
+    if (!force && tc.StackBuiltVersion() == tc.StackVersion() &&
+        (!has || (ct.StackBaseHeights().size() == n && ct.StackLastHeights().size() == n)))
         return false;
+    if (!has && ct.StackBaseHeights().empty() && ct.StackBaseSplat().empty()) {
+        if (tc.StackBuiltVersion() != tc.StackVersion()) tc.SetStackBuiltVersion(tc.StackVersion());
+        return false;
+    }
     tc.SetStackBuiltVersion(tc.StackVersion());
-    if (!has && base.empty() && tc.StackBaseSplat().empty()) return false;
+    auto& base = tc.StackBaseHeights();
+    auto& last = tc.StackLastHeights();
 
     // ---- Heights ----
     std::vector<float>& H = tc.MutableHeights();
