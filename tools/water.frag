@@ -21,11 +21,16 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 resolution;   // xy = render target size
     mat4 inv_view_proj; // inverse(proj * view): scene position from depth (F5)
     vec4 ripples[24];   // rings: x, z, start time, strength (0: none)
+    vec4 map_rect;      // the water map: xy = corner, zw = 1 / extent (z = 0: none)
+    vec4 field_rect;    // the water field: the same (0.9.28)
+    vec4 debug_view;    // x: 0 off, 1 current, 2 shore distance, 3 depth, 4 which body
 } u;
 
 layout(set = 0, binding = 1) uniform sampler2D depthTex;     // G-buffer depth (1.0 = sky)
 layout(set = 0, binding = 2) uniform samplerCube envMap;
 layout(set = 0, binding = 3) uniform sampler2D sceneTex;     // the lit scene before the water (0.9.22)
+layout(set = 0, binding = 4) uniform sampler2DArray waterMap;   // rivers running into still water (W2.0)
+layout(set = 0, binding = 5) uniform sampler2DArray waterField; // every body over the terrains (0.9.28)
 
 layout(push_constant) uniform WaterPC {
     vec4 center_sx;    // xyz = surface center (world), w = size.x
@@ -44,6 +49,8 @@ layout(location = 0) out vec4 outColor;
 
 // The surface's shape (0.9.3): shared with the caustics it throws (water_caustic.frag).
 #include "water_surface.glsl"
+#include "water_map.glsl"
+#include "water_field.glsl"
 
 void main() {
     const float t = u.cam_time.w;
@@ -62,18 +69,42 @@ void main() {
     if (scene_dist < frag_dist - 0.05) discard;        // opaque geometry in front
     float thickness = scene_dist - frag_dist;          // water along the ray
 
+    // Still water where another body is the water (the field: priority, then
+    // the higher surface) does not show: no ragged mix where two overlap.
+    // Before anything else, so the depth pass agrees.
+    FieldTap fld = field_tap(inWorldPos.xz);
+    if (!is_river && pc.river.w > 0.5 && fld.body > 0.5 && abs(fld.body - pc.river.w) > 0.5) discard;
+
     vec3 V = normalize(cam - inWorldPos);
 
     // ---- surface normal (water_surface.glsl) ----
     float fade = 1.0 / (1.0 + frag_dist * 0.035);      // far away: calmer, no aliasing
     vec2  flow = inFlow;
+    // The look: its own, or still water taking on a river that runs into it
+    // (the water map, W2.0) -- its current, colour and ripples.
+    vec3  deep_col = pc.deep_clarity.rgb, shallow_col = pc.shallow_refl.rgb;
+    float clarity0 = pc.deep_clarity.w, wave_scale = pc.p0.w;
+    float riverness = is_river ? 1.0 : 0.0;
+    if (!is_river) {
+        // A lake's current (the field): from where rivers run in to where they run out.
+        if (fld.body > 0.5 && abs(fld.body - pc.river.w) < 0.5 && dot(fld.flow, fld.flow) > 1e-4) flow = fld.flow;
+        MapTap m = map_tap(inWorldPos.xz);
+        if (m.w > 0.0) {
+            flow        = mix(flow, m.flow, m.w);
+            deep_col    = mix(deep_col, m.deep, m.w);
+            shallow_col = mix(shallow_col, m.shallow, m.w);
+            clarity0    = mix(clarity0, m.clarity, m.w);
+            wave_scale  = mix(wave_scale, m.wave_scale, m.w);
+            riverness   = m.w;
+        }
+    }
     float rfoam;
-    vec3  N = water_normal(inWorldPos, flow, t, fade, rfoam);
+    vec3  N = water_normal_at(inWorldPos, flow, t, fade, riverness, wave_scale, rfoam);
     if (V.y < 0.0) N = -N;                             // looking up from below
 
     vec3 L = normalize(-u.sun_dir.xyz);
     const bool have_scene = u.resolution.z > 0.5;
-    float clarity = max(pc.deep_clarity.w, 0.05);
+    float clarity = max(clarity0, 0.05);
     float trans   = exp(-thickness / clarity);         // 1 = see right through
     float ndv     = clamp(dot(N, V), 0.0, 1.0);
     float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
@@ -107,13 +138,13 @@ void main() {
         float sun_up = max(L.y, 0.0);
         vec3  ambient = textureLod(envMap, vec3(0.0, 1.0, 0.0), 6.0).rgb;
         vec3  light  = ambient * 0.6 + u.sun_color.xyz * sun_up * 0.35;
-        vec3  scatter = mix(pc.deep_clarity.rgb, pc.shallow_refl.rgb, exp(-min(rthick, 200.0) / (clarity * 3.0))) * light;
+        vec3  scatter = mix(deep_col, shallow_col, exp(-min(rthick, 200.0) / (clarity * 3.0))) * light;
         vec3  body   = under * T + scatter * (1.0 - T);
 
         // ---- light through the crests: thin, sun-facing-away slopes glow ----
         float back = pow(clamp(dot(-V, L) * 0.5 + 0.5, 0.0, 1.0), 4.0);
         float crest = clamp(1.0 - N.y, 0.0, 1.0) * 6.0 + 0.15;
-        body += pc.shallow_refl.rgb * u.sun_color.xyz * back * crest * 0.25 * (1.0 - trans) * fade;
+        body += shallow_col * u.sun_color.xyz * back * crest * 0.25 * (1.0 - trans) * fade;
 
         // ---- screen-space reflection of the scene (banks, trees) ----
         // The ripples only shake the mirror image a little: with the full normal a
@@ -163,7 +194,7 @@ void main() {
         color = mix(body, refl, rk);
         alpha = 1.0;                                    // the copy is the scene: replace it
     } else {
-        vec3 body = mix(pc.deep_clarity.rgb, pc.shallow_refl.rgb, trans);
+        vec3 body = mix(deep_col, shallow_col, trans);
         color = mix(body, refl, rk);
         alpha = clamp((1.0 - trans) * 0.92 + rk, 0.0, 1.0);
     }
@@ -176,7 +207,7 @@ void main() {
     vec2  fp     = inWorldPos.xz * 2.2 - flow * t * 2.2;
     float fn     = ripples(fp) * 0.65 + ripples(fp * 2.7 + vec2(1.3, 4.1)) * 0.35;
     float shore  = 1.0 - smoothstep(0.0, 0.45, thickness * max(abs(V.y), 0.25));
-    float rapids = is_river ? smoothstep(1.4, 3.0, length(flow)) * (0.35 + 0.65 * abs(inAlong.y)) : 0.0;
+    float rapids = smoothstep(1.4, 3.0, length(flow)) * (is_river ? 0.35 + 0.65 * abs(inAlong.y) : 0.35 * riverness);
     float foam   = clamp(smoothstep(0.52, 0.72, fn) * shore + smoothstep(0.55, 0.75, fn) * rapids, 0.0, 1.0) * fade;
     foam = max(foam, clamp(rfoam * (0.55 + 0.45 * fn), 0.0, 0.85));   // the white of a fresh ring
     color = mix(color, vec3(0.85, 0.88, 0.88) * (0.35 + 0.65 * max(dot(vec3(0.0, 1.0, 0.0), L), 0.0)), foam * 0.85);
@@ -192,4 +223,14 @@ void main() {
         alpha *= clamp(inBlend.x, 0.0, 1.0) * side;
     }
     outColor = vec4(color, alpha);
+    // GWS_WATER_DEBUG: the field's channels.
+    int dv = int(u.debug_view.x + 0.5);
+    if (dv > 0 && fld.inside) {
+        vec3 dc;
+        if (dv == 1)      dc = vec3(0.5 + 0.5 * clamp(flow / 2.0, -1.0, 1.0), clamp(length(flow) / 3.0, 0.0, 1.0)).xzy;
+        else if (dv == 2) dc = vec3(fract(fld.shore / 5.0), clamp(fld.shore / 50.0, 0.0, 1.0), 0.2);
+        else if (dv == 3) dc = vec3(clamp(fld.depth / 10.0, 0.0, 1.0), fract(fld.depth), 0.3);
+        else              dc = fract(vec3(0.37, 0.61, 0.83) * (fld.body + 3.0 * fld.river)) * 0.8 + 0.2;
+        outColor = vec4(dc, 1.0);
+    }
 }

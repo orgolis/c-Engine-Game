@@ -14,7 +14,15 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 sun_dir;
     vec4 sun_color;
     vec4 resolution;
+    mat4 inv_view_proj;
+    vec4 ripples[24];
+    vec4 map_rect;     // the water map: xy = corner, zw = 1 / extent (z = 0: none)
+    vec4 field_rect;   // the water field (0.9.28)
+    vec4 debug_view;
 } u;
+
+layout(set = 0, binding = 4) uniform sampler2DArray waterMap;
+#include "water_map.glsl"
 
 layout(push_constant) uniform WaterPC {
     vec4 center_sx;
@@ -50,7 +58,7 @@ void main() {
         p = inPos + vec3(0.0, h * pc.p0.y * (1.0 - inAlong.y * inAlong.y) * calm, 0.0);
     } else {
         // A lake from its shape (VulkanWaterPass::add_lake).
-        p = inPos + vec3(0.0, wave_h(inPos.xz, t), 0.0);
+        p = inPos + vec3(0.0, wave_h(inPos.xz, t) * (1.0 - map_w(inPos.xz)), 0.0);
     }
     outWorldPos = p;
     outFlow     = inFlow;

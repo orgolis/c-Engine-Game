@@ -103,7 +103,28 @@ swimmer is carried along on top of their own stroke, and floating objects
 drift downstream, fast down rapids and slowly where a river has joined a lake
 or the sea.
 
-Test switches: `GWS_WATER_LOG=1` logs what each river joined, and in play the
+**Where a river runs into still water** (0.9.28). The lake or the sea takes
+the river on: near the mouth it has the river's current, colour and ripples
+and no swell, fading back to its own look over a few river widths. The river
+itself stops where it has dropped to that water's level, so there is one
+surface, not a river drawn over a lake. (A river into another river still
+fades over it.) The data is a small top-down "water map" built from the
+rivers (`water_map.h`); play reads its current too.
+
+**Lake currents, priority and the water field** (0.9.28). All the water over
+the terrains is gathered into one top-down grid: which body is where, its
+level, its current, how deep it is and how far to the shore. Lakes get a
+current from where rivers run in to where they run out (slow: a third of the
+river's speed at most), and their ripples drift along it; in Play swimmers
+and floating objects feel it. Where two still waters overlap (a lake inside
+the sea's rect, two lakes), the one with the higher **Priority** (Inspector,
+water component; equal: the higher surface) is the water there, and the
+other does not draw there -- one clean surface instead of a ragged mix.
+`GWS_WATER_DEBUG=1..4` shows the grid: current, shore distance, depth, which
+body.
+
+Test switches: `GWS_WATER_LOG=1` logs what each river joined, how long the
+water field took, and in play the
 level and current found along each river; `GWS_CAUSTICS=0..3` sets the
 caustics quality for one run.
 

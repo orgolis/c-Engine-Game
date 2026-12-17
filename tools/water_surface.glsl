@@ -53,20 +53,21 @@ vec3 ripple_normal(vec2 p, float strength, float t) {
 // The surface's normal (facing up) at `wp`, the flow its ripples drift along, at time
 // `t`. `fade` calms the ripples (1: full strength; the shaded pass fades them with
 // distance, where they would only alias). `rfoam`: the white of a fresh ring.
-vec3 water_normal(vec3 wp, vec2 flow, float t, float fade, out float rfoam) {
-    const bool is_river = pc.river.x > 0.5;
+// `riverness` (0..1): how much it is a river -- no swell, stronger ripples
+// (still water where a river runs in: the water map); `wave_scale` sizes the ripples.
+vec3 water_normal_at(vec3 wp, vec2 flow, float t, float fade, float riverness, float wave_scale, out float rfoam) {
     // Big swell (lakes, the sea): from the displaced wave field.
     vec3 N = vec3(0.0, 1.0, 0.0);
-    if (!is_river && pc.p0.y > 0.001) {
+    if (riverness < 0.999 && pc.p0.y > 0.001) {
         const float e = 0.18;
         float hx = wave_h(wp.xz + vec2(e, 0), t) - wave_h(wp.xz - vec2(e, 0), t);
         float hz = wave_h(wp.xz + vec2(0, e), t) - wave_h(wp.xz - vec2(0, e), t);
-        N = normalize(vec3(-hx / (2.0 * e), 1.0, -hz / (2.0 * e)));
+        N = normalize(vec3(-hx / (2.0 * e) * (1.0 - riverness), 1.0, -hz / (2.0 * e) * (1.0 - riverness)));
     }
     // Ripples: two layers carried along the flow, half a cycle apart, each
     // weighted down while it resets -- so the pattern moves and never smears.
-    float scale    = 1.6 / max(pc.p0.w, 0.5) + 0.35;
-    float strength = (is_river ? 0.55 : 0.35) * fade;
+    float scale    = 1.6 / max(wave_scale, 0.5) + 0.35;
+    float strength = mix(0.35, 0.55, riverness) * fade;
     float cycle    = 1.6;
     float ph0 = fract(t / cycle), ph1 = fract(t / cycle + 0.5);
     vec2  p   = wp.xz * scale;
@@ -97,6 +98,10 @@ vec3 water_normal(vec3 wp, vec2 flow, float t, float fade, out float rfoam) {
         rfoam = max(rfoam, env * (1.0 - smoothstep(0.0, 0.9, age)) * 1.6);
     }
     return normalize(N - vec3(rgrad.x, 0.0, rgrad.y));
+}
+
+vec3 water_normal(vec3 wp, vec2 flow, float t, float fade, out float rfoam) {
+    return water_normal_at(wp, flow, t, fade, pc.river.x > 0.5 ? 1.0 : 0.0, pc.p0.w, rfoam);
 }
 
 #endif // WATER_SURFACE_GLSL

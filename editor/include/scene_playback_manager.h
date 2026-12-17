@@ -12,6 +12,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include "water_shape.h"          // rivers as drawn (shared with the renderer)
+#include "water_map.h"            // rivers carried on into still water
 
 namespace engine::character {
     class CharacterController;
@@ -333,6 +334,8 @@ private:
     std::vector<uint32_t>                  dynamic_entities_; // entity ids w/ dynamic body
     std::vector<uint32_t>                  remote_player_bodies_; // ghost kinematic capsules (BodyIds)
     std::vector<WaterVolume>               water_volumes_;        // physical water (play-time)
+    schizo::scene::water::WaterMap         water_map_;            // where rivers run into still water
+    schizo::scene::water::WaterField       water_field_;          // all the still water over the terrains (0.9.28)
     uint32_t                               player_char_id_ = 0xFFFFFFFFu;
     float                                  player_radius_ = 0.3f;
     float                                  player_standing_cyl_ = 1.2f;   // cylinder height standing

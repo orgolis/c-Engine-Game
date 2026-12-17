@@ -364,6 +364,56 @@ Done for 0.9.27:
 | W2.4 | `WaterAt` (W1.1) reads the map; GPU gets it as a texture | water_check unchanged |
 | W2.5 | Bodies with priority (Inspector); the higher one wins where they overlap at one level | two overlapping lakes: one clean surface |
 
+W2.0 result (0.9.28): **pass** -- the map goes ahead.
+- `engine/scene/include/water_map.h`: a 512x512 grid over where rivers run into
+  still water (their stretches with calm < 1): river level, current and look
+  (deep, clarity, shallow, wave scale), all stored times w so filtering does
+  not pull them to zero. w is 1 as far as the river is drawn, then fades over
+  the run-on, its sides softening. Rebuilt only when the rivers change.
+- Renderer: a 3-layer RGBA16F image at binding 4, `map_rect` in the frame
+  block; lakes and the sea take on the river's current, colour, ripples and
+  calm (no swell) by w. A river ending in still water stops where it has
+  eased to that water's level -- the overlay is off for those ends (still on
+  for river-into-river).
+- Views: [09](water_report/09_spike_outflow.jpg) (Lake 2 -> River 3) and
+  [10](water_report/10_spike_into_sea.jpg) (River 3 -> sea), 0.9.26 above, the
+  map below. The outflow's diagonal edge in the lake is a soft plume now; the
+  sea end has no seam (a first try cut the ribbon where it entered the sea and
+  showed a step -- it was still above the sea's level there).
+- Three terrainbrush_check cases for the map.
+
+W2.1-W2.5 done (0.9.28):
+- **W2.1** `WaterField` (water_map.h): one 512x512 grid over the terrains'
+  extent (MyGame: 402 m, 0.8 m texels). Per texel: which still body (index),
+  its level, current, river flag, depth over the ground, shore distance. Built
+  from all bodies: lakes by mask, open water where the ground is below it,
+  rivers as drawn. The editor passes the terrains' extent and a version
+  (`set_ground_extent`); the renderer rebuilds when the water or the ground
+  changes, at most every ten frames (29 ms for MyGame). Uploaded as a second
+  2-layer image (binding 5, `field_rect`).
+- **W2.2** shore distance (two-pass chamfer) and depth are in the field; W3
+  uses them for edge fade and foam.
+- **W2.3** lake currents: per body, from the rivers running in to those
+  running out -- a relaxed Laplace potential when it has both, else the way
+  through the water to / from the one kind, dying away over a few river
+  widths; a gentle share (30 %, 0.1-0.8 m/s) of the river's speed. Lakes
+  drift their ripples along it. Lake 2 (outlet only): ~0.5 m/s toward River 3
+  at its centre.
+- **W2.4** play reads the field for still water (level, which body, current)
+  and the join map near mouths; rivers stay on their shaped path (narrow).
+- **W2.5** `WaterComponent` priority (Inspector, `WATER_PRIORITY=`): in the
+  field the higher priority wins, then the higher surface; the losing body's
+  fragments are discarded (both passes), so overlaps show one clean surface --
+  [11](water_report/11_priority.jpg): a red sheet 0.3 m above Lake 2 at
+  priority -1 (top) and +1 (bottom).
+- Debug view `GWS_WATER_DEBUG=1..4` (current, shore distance, depth, which
+  body) -- [12](water_report/12_field_debug.jpg).
+- Four more terrainbrush_check cases (priority, equal priority, depth/shore,
+  lake current).
+- Left for later: the field is one grid for all terrains (coarser on big
+  worlds; per-terrain tiles in W5); its 29 ms rebuild while sculpting could
+  move to a job.
+
 ### W3. The look from the map
 
 | Step | What | Verify |

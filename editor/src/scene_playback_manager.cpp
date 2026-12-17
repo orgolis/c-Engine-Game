@@ -777,6 +777,9 @@ void ScenePlaybackManager::ApplyOriginShift(const glm::vec3& shift) {
         for (glm::vec4& q : wv.path) { q.x += shift.x; q.y += shift.z; q.z += shift.y; }
         for (glm::vec4& q : wv.river.path) { q.x += shift.x; q.y += shift.y; q.z += shift.z; }
     }
+    water_map_.origin += glm::vec2(shift.x, shift.z);
+    water_field_.origin += glm::vec2(shift.x, shift.z);
+    for (float& l : water_field_.level) if (l > -1e29f) l += shift.y;
 
     // 4) Cached world-space camera position follows the same rebase.
     camera_position_ += shift;
@@ -957,9 +960,10 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                         shape_rivers.back().path.push_back(glm::vec4(wp.x + q.x, wp.y + q.z, wp.z + q.y, q.w));
                     shape_volume.push_back(wcomp->IsPhysical() ? static_cast<int>(water_volumes_.size()) : -1);
                 } else if (wcomp->HasMask()) {
-                    water_set.still.push_back({wp, wcomp->GetSize(), wcomp->GetMaskNx(), wcomp->GetMaskNz(), wcomp->GetMask()});
+                    water_set.still.push_back({wp, wcomp->GetSize(), wcomp->GetMaskNx(), wcomp->GetMaskNz(), wcomp->GetMask(),
+                                               wcomp->GetPriority(), wcomp->IsPhysical()});
                 } else {
-                    water_set.still.push_back({wp, wcomp->GetSize(), 0, 0, {}});
+                    water_set.still.push_back({wp, wcomp->GetSize(), 0, 0, {}, wcomp->GetPriority(), wcomp->IsPhysical()});
                 }
             }
             if (wcomp->IsPhysical()) {
@@ -1044,7 +1048,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                     ground_terrains.push_back({o, terr});
                     if (terr->IsWaterEnabled())
                         water_set.still.push_back({o + glm::vec3(0.0f, terr->GetWaterLevel(), 0.0f),
-                                                   glm::vec2(terr->GetSize()), 0, 0, {}});
+                                                   glm::vec2(terr->GetSize()), 0, 0, {}, 0, terr->IsWaterPhysical()});
                 }
                 if (terr->IsWaterEnabled() && terr->IsWaterPhysical()) {
                     WaterVolume v;
@@ -1152,8 +1156,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
         ++built;
     }
     // The physical rivers, shaped as they show: level, width and current.
-    if (!shape_rivers.empty()) {
-        water_set.ground = [ground_terrains](float x, float z, float& h) {
+    water_set.ground = [ground_terrains](float x, float z, float& h) {
             bool any = false;
             for (const auto& [o, tc] : ground_terrains) {
                 const float half = tc->GetSize() * 0.5f;
@@ -1164,11 +1167,16 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
             }
             return any;
         };
+    std::vector<sw::ShapedRiver> all_shaped(shape_rivers.size());
+    {
         const std::vector<sw::RiverLink> links = sw::link_rivers(water_set, shape_rivers);
+        for (size_t i = 0; i < shape_rivers.size(); ++i) all_shaped[i] = sw::shape_river(water_set, shape_rivers, i, links[i]);
+        // Still water carries a river's current on where it runs in (the map, W2.4).
+        water_map_ = sw::build_water_map(all_shaped, {});
         for (size_t i = 0; i < shape_rivers.size(); ++i) {
             if (shape_volume[i] < 0) continue;
             WaterVolume& v = water_volumes_[static_cast<size_t>(shape_volume[i])];
-            v.river = sw::shape_river(water_set, shape_rivers, i, links[i]);
+            v.river = all_shaped[i];
             glm::vec2 lo(1e30f), hi(-1e30f);
             for (const glm::vec4& q : v.river.path) {
                 lo = glm::min(lo, glm::vec2(q.x, q.z) - glm::vec2(q.w));
@@ -1194,6 +1202,27 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                 }
             }
     }
+    // The water field (0.9.28): the physical still water over the terrains --
+    // which body (priority, then level), its current (lake currents) -- as
+    // the renderer has it.
+    if (!ground_terrains.empty() && !water_set.still.empty()) {
+        glm::vec4 rect(1e30f, 1e30f, -1e30f, -1e30f);
+        for (const auto& [o, tc] : ground_terrains) {
+            const float half = tc->GetSize() * 0.5f;
+            rect = glm::vec4(std::min(rect.x, o.x - half), std::min(rect.y, o.z - half),
+                             std::max(rect.z, o.x + half), std::max(rect.w, o.z + half));
+        }
+        water_field_ = sw::build_water_field(water_set, all_shaped, rect,
+                                             [&](size_t i) { return water_set.still[i].physical; });
+        if (std::getenv("GWS_WATER_LOG"))
+            for (size_t i = 0; i < water_set.still.size(); ++i) {
+                const glm::vec3 cpos = water_set.still[i].center;
+                glm::vec2 f(0.0f);
+                const float lvl = WaterAt(cpos - glm::vec3(0.0f, 1.0f, 0.0f), &f);
+                spdlog::info("[water] play: still {} centre ({:.1f}, {:.1f}): level {:.2f} (its own {:.2f}), current ({:.3f}, {:.3f})",
+                             i, cpos.x, cpos.z, lvl, cpos.y, f.x, f.y);
+            }
+    }
     last_mesh_from_asset_ = stats_from_asset;
     last_mesh_from_disk_  = stats_from_disk;
     last_mesh_from_memo_  = stats_from_memo;
@@ -1213,14 +1242,27 @@ void ScenePlaybackManager::TearDownPhysicsWorld() {
     dynamic_entities_.clear();
     remote_player_bodies_.clear();
     water_volumes_.clear();
+    water_map_ = {};
+    water_field_ = {};
     player_char_id_ = 0xFFFFFFFFu;
     physics_world_.reset();   // PhysicsWorld dtor frees all Jolt bodies/characters
 }
 
 float ScenePlaybackManager::WaterAt(const glm::vec3& pos, glm::vec2* flow) const {
     float still = -FLT_MAX, river = -FLT_MAX;
-    glm::vec2 river_flow(0.0f);
+    glm::vec2 river_flow(0.0f), still_flow(0.0f);
     const glm::vec2 p(pos.x, pos.z);
+    // Over the terrains the field says which still water is here (priority,
+    // then the higher surface) and how it moves (lake currents).
+    const long fi = water_field_.index(p);
+    const bool in_field = fi >= 0;
+    if (in_field && water_field_.body[static_cast<size_t>(fi)] > 0) {
+        const auto& b = water_field_;
+        const int16_t body = b.body[static_cast<size_t>(fi)];
+        still = b.level[static_cast<size_t>(fi)];
+        (void)body;
+        if (!b.river[static_cast<size_t>(fi)]) still_flow = b.flow[static_cast<size_t>(fi)];
+    }
     for (const WaterVolume& v : water_volumes_) {
         if (std::abs(pos.x - v.center_xz.x) > v.half_size.x ||
             std::abs(pos.z - v.center_xz.y) > v.half_size.y)
@@ -1234,6 +1276,7 @@ float ScenePlaybackManager::WaterAt(const glm::vec3& pos, glm::vec2* flow) const
             continue;
         }
         if (v.path.size() >= 2) continue;   // a river too short to show
+        if (in_field) continue;               // still water: the field has it
         if (!v.mask.empty()) {   // a lake: within its shape, not just its rect
             const glm::vec2 f = (p - v.center_xz) / (v.half_size * 2.0f) + 0.5f;
             const int ix = std::clamp(static_cast<int>(f.x * v.mask_nx), 0, v.mask_nx - 1);
@@ -1244,7 +1287,22 @@ float ScenePlaybackManager::WaterAt(const glm::vec3& pos, glm::vec2* flow) const
     }
     // A river running into still water is just under its level there: its
     // current carries on.
-    if (flow) *flow = river > still - 0.1f ? river_flow : glm::vec2(0.0f);
+    if (flow) {
+        if (river > still - 0.1f) *flow = river_flow;
+        else {
+            // Still water: its current (the field), and a river's where one
+            // runs in (the water map).
+            *flow = still_flow;
+            if (still > -FLT_MAX && !water_map_.empty()) {
+                const glm::vec2 uv = (p - water_map_.origin) / water_map_.extent;
+                if (uv.x >= 0.0f && uv.y >= 0.0f && uv.x < 1.0f && uv.y < 1.0f) {
+                    const int n = schizo::scene::water::WaterMap::kSize;
+                    const glm::vec4 a = water_map_.a[static_cast<size_t>(uv.y * n) * n + static_cast<size_t>(uv.x * n)];
+                    if (a.w > 1e-3f) *flow = glm::mix(still_flow, glm::vec2(a.y, a.z) / a.w, std::min(1.0f, a.w));
+                }
+            }
+        }
+    }
     return std::max(still, river);
 }
 

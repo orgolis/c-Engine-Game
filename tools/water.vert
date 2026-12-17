@@ -15,7 +15,15 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 sun_dir;      // xyz = direction light->scene
     vec4 sun_color;    // xyz
     vec4 resolution;   // xy = render target size
+    mat4 inv_view_proj;
+    vec4 ripples[24];
+    vec4 map_rect;     // the water map: xy = corner, zw = 1 / extent (z = 0: none)
+    vec4 field_rect;   // the water field (0.9.28)
+    vec4 debug_view;
 } u;
+
+layout(set = 0, binding = 4) uniform sampler2DArray waterMap;
+#include "water_map.glsl"
 
 layout(push_constant) uniform WaterPC {
     vec4 center_sx;    // xyz = surface center (world), w = size.x
@@ -48,7 +56,8 @@ void main() {
 
     vec2 size = vec2(pc.center_sx.w, pc.p0.x);
     vec2 xz   = pc.center_sx.xz + uv * size;
-    float y   = pc.center_sx.y + wave_h(xz, u.cam_time.w);
+    // Calm where a river runs in (the water map): it carries the river on.
+    float y   = pc.center_sx.y + wave_h(xz, u.cam_time.w) * (1.0 - map_w(xz));
 
     outWorldPos = vec3(xz.x, y, xz.y);
     outFlow     = vec2(0.10, 0.04) * pc.p0.z;   // still water: a slow drift

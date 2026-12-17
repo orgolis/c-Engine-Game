@@ -20,6 +20,7 @@
 #include "world_preset.h"
 #include "tree_mesh.h"
 #include "water_shape.h"
+#include "water_map.h"
 #include "scene.h"
 
 #include <algorithm>
@@ -1051,6 +1052,58 @@ int main() {
         set.ground = [](float, float, float& g) { g = 20.0f; return true; };
         sw::ShapedRiver d = sw::shape_river(set, rl, 0, sw::link_rivers(set, rl)[0]);
         check(!d.joined_end, "open water over higher ground is not joined");
+
+        // The water map (W2.0): the lake takes on the river where it runs in.
+        sw::WaterMap m = sw::build_water_map({l}, {sw::RiverLook{glm::vec3(0.1f, 0.2f, 0.3f), 4.0f, glm::vec3(0.5f), 2.0f}});
+        auto at = [&](float x, float z) {
+            const int ix = static_cast<int>((x - m.origin.x) / m.extent.x * sw::WaterMap::kSize);
+            const int iz = static_cast<int>((z - m.origin.y) / m.extent.y * sw::WaterMap::kSize);
+            if (ix < 0 || iz < 0 || ix >= sw::WaterMap::kSize || iz >= sw::WaterMap::kSize) return glm::vec4(0.0f);
+            return m.a[static_cast<size_t>(iz) * sw::WaterMap::kSize + ix];
+        };
+        const glm::vec4 mouth = at(49.0f, 0.0f), past = at(l.path.back().x - 0.5f, 0.0f), side = at(49.0f, 1.9f);
+        check(!m.empty() && mouth.w > 0.95f && mouth.y / mouth.w > 0.0f,
+              "water map: all river at the mouth, with its current");
+        check(past.w < 0.2f && side.w < mouth.w && at(49.0f, 6.0f).w == 0.0f,
+              "water map: it fades out past the end and towards its banks, none beside");
+        check(sw::build_water_map({r}, {}).empty(), "water map: a river joining nothing leaves it empty");
+    }
+
+    // The water field (W2.1-W2.5): every body in one grid.
+    {
+        namespace sw = schizo::scene::water;
+        sw::WaterSet set;
+        set.ground = [](float, float, float& g) { g = 0.0f; return true; };   // flat ground at 0
+        // Two open waters overlapping in x 0..20: B is higher, A has priority.
+        set.still.push_back({glm::vec3(-10.0f, 2.0f, 0.0f), glm::vec2(40.0f, 40.0f), 0, 0, {}, 1});   // A
+        set.still.push_back({glm::vec3(10.0f, 3.0f, 0.0f), glm::vec2(40.0f, 40.0f), 0, 0, {}, 0});    // B
+        const glm::vec4 rect(-40.0f, -30.0f, 40.0f, 30.0f);
+        sw::WaterField f = sw::build_water_field(set, {}, rect);
+        auto I = [&](float x, float z) { return static_cast<size_t>(f.index(glm::vec2(x, z))); };
+        check(f.body[I(0.0f, 0.0f)] == 1 && f.body[I(25.0f, 0.0f)] == 2 && f.body[I(-35.0f, 25.0f)] == 0,
+              "water field: the higher priority is the water where two overlap");
+        set.still[0].priority = 0;
+        f = sw::build_water_field(set, {}, rect);
+        check(f.body[I(0.0f, 0.0f)] == 2 && std::abs(f.level[I(0.0f, 0.0f)] - 3.0f) < 1e-4f,
+              "water field: equal priority, the higher surface");
+        check(std::abs(f.depth[I(25.0f, 0.0f)] - 3.0f) < 1e-3f && f.shore[I(5.0f, 0.0f)] > 15.0f &&
+              f.shore[I(29.0f, 0.0f)] < 2.0f, "water field: depth over the ground, distance to the shore");
+
+        // A lake with a river in at the west and out at the east: its current runs east.
+        sw::WaterSet lk;
+        lk.ground = [](float, float, float& g) { g = 0.0f; return true; };
+        lk.still.push_back({glm::vec3(0.0f, 5.0f, 0.0f), glm::vec2(30.0f, 20.0f), 0, 0, {}, 0});
+        std::vector<sw::RiverIn> rv(2);
+        for (int i = 0; i <= 10; ++i) rv[0].path.push_back(glm::vec4(-40.0f + i * 3.0f, 5.5f - i * 0.05f, 0.0f, 2.0f));   // in
+        for (int i = 0; i <= 10; ++i) rv[1].path.push_back(glm::vec4(10.0f + i * 3.0f, 5.0f - i * 0.05f, 0.0f, 2.0f));    // out
+        lk.ground = [](float x, float, float& g) { g = std::abs(x) < 15.0f ? 0.0f : 6.0f; return true; };
+        const auto lks = sw::link_rivers(lk, rv);
+        std::vector<sw::ShapedRiver> sh = {sw::shape_river(lk, rv, 0, lks[0]), sw::shape_river(lk, rv, 1, lks[1])};
+        check(sh[0].joined_end && sh[1].joined_start, "a river into the lake and one out of it join it");
+        sw::WaterField lf = sw::build_water_field(lk, sh, glm::vec4(-45.0f, -15.0f, 45.0f, 15.0f));
+        const long c = lf.index(glm::vec2(0.0f, 0.0f));
+        check(c >= 0 && lf.flow[static_cast<size_t>(c)].x > 0.05f && std::abs(lf.flow[static_cast<size_t>(c)].y) < lf.flow[static_cast<size_t>(c)].x,
+              "lake current: from the river in to the river out");
     }
 
     if (g_fail) {

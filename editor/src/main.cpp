@@ -6843,6 +6843,15 @@ void ShowInspector(EditorState& editor_state) {
                 if (ImGui::SliderFloat("Reflectivity##water", &rf, 0.0f, 1.0f)) {
                     water_comp->SetReflectivity(rf); editor_state.editor_scene->MarkModified();
                 }
+                if (!water_comp->IsRiver()) {
+                    int pr = water_comp->GetPriority();
+                    if (ImGui::SliderInt("Priority##water", &pr, -10, 10)) {
+                        water_comp->SetPriority(pr); editor_state.editor_scene->MarkModified();
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Where this water overlaps other still water (a lake, the sea),\n"
+                                          "the higher priority is the water there. Equal: the higher surface.");
+                }
                 ImGui::TreePop();
             }
         }
@@ -19741,6 +19750,30 @@ int main(int argc, char** argv) {
                                 }
                                 return any;
                             });
+                        // The ground's extent and version: the water field covers it
+                        // and is rebuilt when it changes (0.9.28).
+                        {
+                            glm::vec4 rect(1e30f, 1e30f, -1e30f, -1e30f);
+                            uint64_t version = 1469598103934665603ull;
+                            for (const auto& e : wscene->EntitiesWithAny<schizo::scene::TerrainComponent>()) {
+                                auto tc = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+                                if (!tc || !e->IsActiveInHierarchy()) continue;
+                                const glm::vec3 o = e->GetTransform()->GetWorldPosition();
+                                const float half = tc->GetSize() * 0.5f;
+                                rect = glm::vec4(std::min(rect.x, o.x - half), std::min(rect.y, o.z - half),
+                                                 std::max(rect.z, o.x + half), std::max(rect.w, o.z + half));
+                                const float pos[3] = {o.x, o.y, o.z};
+                                uint64_t bits[2] = {tc->Version(), 0};
+                                std::memcpy(&bits[1], pos, sizeof(float) * 2);
+                                version = (version ^ bits[0] ^ (bits[1] * 31u) ^ static_cast<uint64_t>(std::hash<float>{}(pos[2]))) * 1099511628211ull;
+                            }
+                            if (rect.z > rect.x) water_pass->set_ground_extent(rect, version);
+                            static const int water_debug = [] {
+                                const char* v = std::getenv("GWS_WATER_DEBUG");
+                                return v ? std::atoi(v) : 0;
+                            }();
+                            water_pass->set_debug_view(water_debug);
+                        }
                         // Entities with water or terrain only, in scene order -- the
                         // union, so an entity with both still adds its standalone
                         // surface before its terrain water, as the full scan did.
@@ -19766,13 +19799,13 @@ int main(int argc, char** argv) {
                                         wc->GetSize(), wc->GetMaskNx(), wc->GetMaskNz(), wc->GetMask(),
                                         wc->GetDeepColor(), wc->GetShallowColor(),
                                         wc->GetWaveHeight(), wc->GetWaveSpeed(), wc->GetWaveScale(),
-                                        wc->GetClarity(), wc->GetReflectivity());
+                                        wc->GetClarity(), wc->GetReflectivity(), wc->GetPriority());
                                 } else {
                                     water_pass->add_water(
                                         went->GetTransform()->GetWorldPosition(),
                                         wc->GetSize(), wc->GetDeepColor(), wc->GetShallowColor(),
                                         wc->GetWaveHeight(), wc->GetWaveSpeed(), wc->GetWaveScale(),
-                                        wc->GetClarity(), wc->GetReflectivity());
+                                        wc->GetClarity(), wc->GetReflectivity(), wc->GetPriority());
                                 }
                             }
                             // Terrain-integrated water: one surface covering the

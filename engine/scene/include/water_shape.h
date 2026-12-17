@@ -30,6 +30,8 @@ struct StillWater {
     glm::vec2 size{0.0f};
     int nx = 0, nz = 0;
     std::vector<uint8_t> mask;
+    int  priority = 0;        // overlapping still water: the higher one is the water there
+    bool physical = true;     // swum in, floated on (play)
 
     /// Its rect / shape within `reach` of p (xz).
     bool near(const glm::vec2& p, float reach) const {

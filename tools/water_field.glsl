@@ -1,0 +1,40 @@
+// ============================================================================
+// water_field.glsl -- the water field (0.9.28, engine/scene/include/water_map.h):
+// every body over the terrains in one grid. Layer 0: level, current x,
+// current z, shore distance (m); layer 1: depth (m), body (still body + 1, 0:
+// none), river (1), unused.
+//
+// The includer declares, before including this:
+//   uniform FrameUBO { ... vec4 field_rect; ... } u;   // xy = corner, zw = 1 / extent (z = 0: none)
+//   layout(set = 0, binding = 5) uniform sampler2DArray waterField;
+// ============================================================================
+#ifndef WATER_FIELD_GLSL
+#define WATER_FIELD_GLSL
+
+struct FieldTap {
+    bool  inside;
+    float level;
+    vec2  flow;
+    float shore;
+    float depth;
+    float body;     // the still body there (nearest texel): 0 none
+    float river;
+};
+
+FieldTap field_tap(vec2 xz) {
+    FieldTap f;
+    f.inside = false; f.level = -1e30; f.flow = vec2(0.0); f.shore = 0.0; f.depth = 0.0; f.body = 0.0; f.river = 0.0;
+    if (u.field_rect.z <= 0.0) return f;
+    vec2 uv = (xz - u.field_rect.xy) * u.field_rect.zw;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) return f;
+    f.inside = true;
+    vec4 a = textureLod(waterField, vec3(uv, 0.0), 0.0);
+    vec2 sz = vec2(textureSize(waterField, 0).xy);
+    vec4 b = texelFetch(waterField, ivec3(ivec2(uv * sz), 1), 0);
+    vec4 bl = textureLod(waterField, vec3(uv, 1.0), 0.0);
+    f.level = a.x; f.flow = a.yz; f.shore = a.w;
+    f.depth = bl.x; f.body = b.y; f.river = b.z;
+    return f;
+}
+
+#endif // WATER_FIELD_GLSL

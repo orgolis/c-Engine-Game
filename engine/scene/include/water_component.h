@@ -64,6 +64,10 @@ public:
     /// Physical water is a gameplay volume in Play mode: dynamic bodies get
     /// buoyancy + drag, the player swims. Visual water only renders.
     bool IsPhysical() const { return physical_; }
+    /// Where two still waters overlap at one place, the higher priority is
+    /// the water there (0.9.28; equal: the higher surface).
+    int  GetPriority() const { return priority_; }
+    void SetPriority(int p) { MarkChanged(); priority_ = std::clamp(p, -100, 100); }
     void SetPhysical(bool p) { MarkChanged(); physical_ = p; }
 
     // ---- River ----
@@ -105,6 +109,7 @@ private:
     int       mask_nx_       = 0;
     int       mask_nz_       = 0;
     bool      physical_      = true;
+    int       priority_      = 0;
     glm::vec2 size_          = glm::vec2(60.0f, 60.0f);
     glm::vec3 deep_color_    = glm::vec3(0.02f, 0.12f, 0.18f);
     glm::vec3 shallow_color_ = glm::vec3(0.10f, 0.45f, 0.50f);

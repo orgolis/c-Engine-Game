@@ -21,6 +21,7 @@
 #include <functional>
 
 #include "water_shape.h"
+#include "water_map.h"
 #include <memory>
 #include <vector>
 #include <cstdint>
@@ -53,15 +54,15 @@ public:
     void add_water(const glm::vec3& center, const glm::vec2& size,
                    const glm::vec3& deep_color, const glm::vec3& shallow_color,
                    float wave_height, float wave_speed, float wave_scale,
-                   float clarity, float reflectivity) {
+                   float clarity, float reflectivity, int priority = 0) {
         WaterDraw d;
         d.center_sx    = glm::vec4(center, size.x);
         d.p0           = glm::vec4(size.y, wave_height, wave_speed, wave_scale);
         d.deep_clarity = glm::vec4(deep_color, clarity);
         d.shallow_refl = glm::vec4(shallow_color, reflectivity);
-        d.river        = glm::vec4(0.0f);
+        lake_refs_.push_back({center, size, 0, 0, {}, priority});   // a river may end in it
+        d.river        = glm::vec4(0.0f, 0.0f, 0.0f, static_cast<float>(lake_refs_.size()));   // w: its body in the field
         draws_.push_back(d);
-        lake_refs_.push_back({center, size, 0, 0, {}});   // a river may end in it
     }
 
     /// A river: one continuous ribbon along `path` -- world (x, level, z,
@@ -83,7 +84,7 @@ public:
     void add_lake(const glm::vec3& center, const glm::vec2& size, int nx, int nz, const std::vector<uint8_t>& mask,
                   const glm::vec3& deep_color, const glm::vec3& shallow_color,
                   float wave_height, float wave_speed, float wave_scale,
-                  float clarity, float reflectivity);
+                  float clarity, float reflectivity, int priority = 0);
     /// A ring spreading on the water from `at` (a step, a round going in, a
     /// blast): `strength` about 0.2 to 2. The latest few dozen show at once.
     void add_ripple(const glm::vec3& at, float strength) {
@@ -108,6 +109,12 @@ public:
     /// water where the ground lies below it; without this a river anywhere near
     /// the sea's level counted as "in the sea" over the whole rect (0.9.27).
     void set_ground_height(std::function<bool(float, float, float&)> f) { ground_height_ = std::move(f); }
+    /// The ground's extent (world x0, z0, x1, z1) and a number that changes
+    /// whenever it does: the water field (0.9.28) covers it and is rebuilt
+    /// when it or the water changes.
+    void set_ground_extent(const glm::vec4& rect, uint64_t version) { ground_rect_ = rect; ground_version_ = version; }
+    /// GWS_WATER_DEBUG / a view mode: 0 off, 1 current, 2 shore distance, 3 depth, 4 which body.
+    void set_debug_view(int mode) { debug_view_ = mode; }
 
     // ---- Water as a caustic caster (0.9.3) ----
     /// The world box around this frame's water; false when there is none.
@@ -217,6 +224,9 @@ private:
         glm::vec4 resolution;
         glm::mat4 inv_view_proj;   // scene position from depth (F5)
         glm::vec4 ripples[kRipples];   // x, z, start time, strength (0: none)
+        glm::vec4 map_rect;            // the water map: xy = world corner, zw = 1 / extent (z = 0: none)
+        glm::vec4 field_rect;          // the water field: the same (0.9.28)
+        glm::vec4 debug;               // x = debug view (0 off)
     };
 
     bool initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
@@ -263,6 +273,39 @@ private:
     VkImageView           copy_view_    = VK_NULL_HANDLE;
     VkSampler             linear_sampler_ = VK_NULL_HANDLE;
     bool                  copy_ready_   = false;            // in SHADER_READ_ONLY at least once
+    // GPU grids from the CPU (0.9.28): a fixed-size layered RGBA16F image,
+    // written from a ring of staging buffers when it changes.
+    struct GpuGrid {
+        uint32_t       n = 0, layers = 0;
+        VkImage        image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView    view = VK_NULL_HANDLE;
+        VkBuffer       stage[3] = {};
+        VkDeviceMemory stage_mem[3] = {};
+        void*          stage_ptr[3] = {};
+        uint32_t       next = 0;
+        int            pending = -1;   // the staging slot to copy from, -1: none
+        bool           ready = false;
+        uint16_t* begin_write() { const uint32_t s = next++ % 3; pending = static_cast<int>(s); return static_cast<uint16_t*>(stage_ptr[s]); }
+    };
+    bool create_grid(GpuGrid& g, uint32_t n, uint32_t layers);
+    void flush_grid(VkCommandBuffer cmd, GpuGrid& g);
+    void destroy_grid(GpuGrid& g);
+    // The water map (W2.0, water_map.h): where rivers run into still water,
+    // their current and look, for the still water to take on.
+    GpuGrid   map_grid_;
+    uint64_t  map_key_ = 0;
+    glm::vec4 map_rect_{0.0f};
+    // The water field (W2.1, water_map.h): every body over the terrains --
+    // (level, current x, current z, shore distance), (depth, body, river, 0).
+    GpuGrid   field_grid_;
+    uint64_t  field_key_ = 0;
+    uint32_t  field_built_frame_ = 0;
+    uint32_t  river_frame_count_ = 0;
+    glm::vec4 field_rect_{0.0f};
+    glm::vec4 ground_rect_{0.0f};
+    uint64_t  ground_version_ = 0;
+    int       debug_view_ = 0;
     bool create_copy(uint32_t width, uint32_t height);
     void destroy_copy();
     void write_copy_descriptor();

@@ -496,6 +496,7 @@ void write_entity_block(std::ofstream& file,
         file << "WATER_WAVES="   << wc->GetWaveHeight() << "," << wc->GetWaveSpeed()
              << "," << wc->GetWaveScale() << "\n";
         file << "WATER_LOOK="    << wc->GetClarity() << "," << wc->GetReflectivity() << "\n";
+        if (wc->GetPriority() != 0) file << "WATER_PRIORITY=" << wc->GetPriority() << "\n";
         if (wc->HasMask()) {
             // nx,nz, then run lengths: water-free, water, water-free, ... row by row
             file << "WATER_MASK=" << wc->GetMaskNx() << "," << wc->GetMaskNz() << ",";
@@ -818,6 +819,7 @@ struct ParsedEntity {
     glm::vec3 water_shallow   = glm::vec3(0.10f, 0.45f, 0.50f);
     glm::vec3 water_waves     = glm::vec3(0.18f, 1.0f, 14.0f);   // height, speed, scale
     glm::vec2 water_look      = glm::vec2(4.0f, 0.8f);           // clarity, reflectivity
+    int       water_priority  = 0;                               // 0.9.28
     std::vector<glm::vec4> water_path;                          // a river (x, z, level, half width)
     int water_mask_nx = 0, water_mask_nz = 0;                   // a lake's shape
     std::vector<uint8_t> water_mask;
@@ -1202,6 +1204,7 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     if (starts_with(line, "WATER_DEEP", v))    { std::sscanf(v.c_str(), "%f,%f,%f", &p.water_deep.r, &p.water_deep.g, &p.water_deep.b); return; }
     if (starts_with(line, "WATER_SHALLOW", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &p.water_shallow.r, &p.water_shallow.g, &p.water_shallow.b); return; }
     if (starts_with(line, "WATER_WAVES", v))   { std::sscanf(v.c_str(), "%f,%f,%f", &p.water_waves.x, &p.water_waves.y, &p.water_waves.z); return; }
+    if (starts_with(line, "WATER_PRIORITY", v)) { p.water_priority = std::atoi(v.c_str()); return; }
     if (starts_with(line, "WATER_LOOK", v))    { std::sscanf(v.c_str(), "%f,%f", &p.water_look.x, &p.water_look.y); return; }
     if (starts_with(line, "WATER_MASK", v)) {
         p.water_mask.clear();
@@ -1556,6 +1559,7 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
             wc->SetWaveScale(p.water_waves.z);
             wc->SetClarity(p.water_look.x);
             wc->SetReflectivity(p.water_look.y);
+            wc->SetPriority(p.water_priority);
             if (p.water_path.size() >= 2) wc->SetPath(p.water_path);
             if (p.water_mask_nx > 0) wc->SetMask(p.water_mask_nx, p.water_mask_nz, p.water_mask);
         }
