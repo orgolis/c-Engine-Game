@@ -13,6 +13,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include "water_shape.h"          // rivers as drawn (shared with the renderer)
 #include "water_map.h"            // rivers carried on into still water
+#include "dry_volume_component.h" // water stays out of hulls and caves (W6.2)
 
 namespace engine::character {
     class CharacterController;
@@ -148,6 +149,10 @@ public:
     /// The same, and the water's current there (world xz, m/s; zero in still
     /// water) when `flow` is given.
     float WaterAt(const glm::vec3& pos, glm::vec2* flow) const;
+    /// How far the drawn waves lift still water at an xz above its level
+    /// (W5.2: the renderer's surface), so things float and swim on the waves
+    /// as drawn. Empty: a flat surface.
+    void SetWaveOffset(std::function<float(const glm::vec2&)> f) { wave_offset_ = std::move(f); }
     /// Where the segment a -> b first goes from above physical water into it
     /// (`at` on the surface). False when it never does.
     bool WaterCrossing(const glm::vec3& a, const glm::vec3& b, glm::vec3& at) const;
@@ -336,6 +341,9 @@ private:
     std::vector<WaterVolume>               water_volumes_;        // physical water (play-time)
     schizo::scene::water::WaterMap         water_map_;            // where rivers run into still water
     schizo::scene::water::WaterField       water_field_;          // all the still water over the terrains (0.9.28)
+    std::vector<schizo::scene::water::DryShape> dry_shapes_;      // dry volumes, where they are this frame (W6.2)
+    std::function<float(const glm::vec2&)> wave_offset_;          // the drawn waves (W5.2)
+    void UpdateDryShapes();
     uint32_t                               player_char_id_ = 0xFFFFFFFFu;
     float                                  player_radius_ = 0.3f;
     float                                  player_standing_cyl_ = 1.2f;   // cylinder height standing

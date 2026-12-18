@@ -30,4 +30,47 @@ float swell_shoal(float depth) {
     return smoothstep(0.0, 0.35, depth) * mix(0.45, 1.0, smoothstep(0.0, 0.5 * max(pc.p0.w, 0.1), depth));
 }
 
+// ---- FFT waves (W5.2): the sea and big lakes ---------------------------------
+// The includer declares `u` (FrameUBO with `waves`: metres per patch, w = 1
+// when they are there) and `waveDisp` / `waveSlope` (bindings 6 and 7). Three
+// patches tile the water; the finer ones fade with distance (they would only
+// shimmer). Looked up at the water's rest position, so the shape, its light
+// and the caustic it throws agree. Ponds keep wave_h's three sines.
+bool fft_on() { return pc.river.z > 0.5 && u.waves.w > 0.5; }
+// The look's wave scale (14 m: as drawn) stretches the patches.
+float fft_size() { return clamp(pc.p0.w / 14.0, 0.25, 4.0); }
+vec3 fft_weights(float dist) {
+    return vec3(1.0, 1.0 - smoothstep(400.0, 1200.0, dist), 1.0 - smoothstep(40.0, 160.0, dist));
+}
+// Shift of the surface at rest position `xz` (x, height, z), in metres.
+vec3 fft_shift(vec2 xz, float dist) {
+    float s = fft_size();
+    vec3 w = fft_weights(dist);
+    vec3 d = vec3(0.0);
+    for (int c = 0; c < 3; ++c) {
+        if (w[c] <= 0.0) continue;
+        d += textureLod(waveDisp, vec3(xz / (u.waves[c] * s), float(c)), 0.0).xyz * w[c];
+    }
+    return d * 2.0 * pc.p0.y;
+}
+// Slope (dh/dx, dh/dz) at rest position `xz`. `dx`, `dy`: how `xz` changes
+// to the next pixel (the fragment stage's dFdx / dFdy, taken where every
+// pixel runs them): the patches' mip by them, not by derivatives taken in
+// branches that differ from pixel to pixel (they sparkled at shores and at
+// the fade distances).
+vec2 fft_slope(vec2 xz, float dist, vec2 dx, vec2 dy) {
+    float s = fft_size();
+    vec3 w = fft_weights(dist);
+    vec2 g = vec2(0.0);
+    for (int c = 0; c < 3; ++c) {
+        if (w[c] <= 0.0) continue;
+        float k = 1.0 / (u.waves[c] * s);
+        g += textureGrad(waveSlope, vec3(xz * k, float(c)), dx * k, dy * k).xy * w[c];
+    }
+    return g * 2.0 * pc.p0.y / s;
+}
+// The rest position the fragment shader looks the waves up at (water.frag
+// sets it from the vertex's; 1e30: use the shaded point).
+vec2 g_wave_xz = vec2(1e30);
+
 #endif // WATER_SWELL_GLSL

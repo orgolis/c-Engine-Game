@@ -147,7 +147,8 @@ in metres, so it is the same from any view:
 
 `GWS_WATER_DEBUG` also has 5 (the ripples' tilt), 6 (depth along the view),
 7 (only what is seen through the water), 8 (only the reflection), 9 (the
-swell alone) and 10 (the ripples alone).
+swell alone), 10 (the ripples alone) and 13 (under the water: where the
+sun reaches, white, and where it is shaded, red).
 
 Test switches: `GWS_WATER_LOG=1` logs what each river joined, how long the
 water field took, and in play the
@@ -218,6 +219,15 @@ chosen handle.
   against what was settled -- flipped, say -- its drawn current is used
   until then). MyGame's River 3 settles in about 10 ms.
 
+**Bed shape** (next to Width and Bed in the Water tool, and in a river's
+Inspector): the shape the bed is cut across the river, wherever it is cut --
+drawing it, dragging its handles, extending it. *Round* (the default, deepest
+in the middle), *V* (a narrow mountain stream), *Flat* (a wide or braided
+river: a flat floor and steep sides), *Meander* (a lowland river: a deep pool
+at the outside of each bend and a shallow bar on the inside; straight runs as
+Round). Saved per river as `WATER_BED=0..3`. Changing it in the Inspector
+does not re-cut what is already there; it is used for the next cut.
+
 ### Water
 
 | | |
@@ -242,6 +252,43 @@ water), calmer in the distance; foam where water meets the bank. The pass costs
 about 0.3 ms at 1080p. A scene saves a river's path as `WATER_PATH=x,z,level,half width;...` and
 a lake's shape as `WATER_MASK=nx,nz,runs...` -- `nx` x `nz` cells over its
 rectangle, row by row, as run lengths starting with dry (dry, water, dry, ...).
+
+**Big water** (0.9.31). Open water -- a terrain's sea, a lake drawn as a
+rectangle -- is drawn as a grid that is fine near the camera and coarser far
+off, sliding smoothly from one step to the next (no cracks, no popping), and
+only where it is wet. The terrain's **Sea to the horizon** option (Water
+section) carries its sea on past the terrain's edge to the horizon (40 km;
+the water has its own far plane). The sea and lakes 150 m or more across
+get ocean waves: a wind-sea spectrum (JONSWAP) worked out on the GPU every
+frame (an FFT, three patches of 250, 37 and 5.3 m), with sharper crests;
+*Wave height* scales them and *Wave scale* stretches them (14 m: as they
+come); *Wave speed* runs them faster or slower (the biggest such water's
+sets it for all). Smaller water keeps its three swells. Lakes that big
+are drawn on the same grid, clipped to their shore. In Play things float
+and swim on the waves as drawn, and the sea to the horizon goes on past
+the terrain.
+
+**Under the water** (0.9.31). With the camera in a lake, river or the sea,
+everything is seen through that water: dimmed and tinted by it (red goes
+first) and lit with its own colour from above, by its *Clarity*. Looking up,
+the sky and what stands above show only through a circle straight overhead
+(Snell's window); past it the surface mirrors the water below. Where the
+camera is half in, the waterline runs across the view with the waves.
+Sunlight comes down in slanting shafts, moving with the surface; what stands
+between them and the sun (a bank, a rock, a pier) shades them -- plain in
+deep water and the sea, faint in a shallow pond, where the shafts are short.
+The clouds, the air's light shafts and its fog stop at the waterline: where
+the camera is half in, they show above the line and not below it (glass,
+smoke and other see-through things just under the surface still take the
+air's fog).
+
+**Dry Volume** (Create > Dry Volume, or Add Component on any object): a box
+or an ellipsoid that water stays out of -- a boat's hull, a cave under a
+lake, a diving bell. The surface is not drawn inside it, it throws no
+caustic there, and in Play there is no water inside it (no swimming or
+floating). Parent it to a boat and it moves with it. *Size* is the box's
+extent, or the ellipsoid's diameters, before the object's scale. The 8
+nearest the camera are drawn. Saved as `DRY_VOLUME=shape,x,y,z`.
 
 **In Play** water answers what touches it: a round, a beam or something thrown
 that goes into it throws up a **splash** (`<gun>_splash`, else the built-in

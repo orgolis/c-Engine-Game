@@ -177,6 +177,7 @@
 #endif
 #include "water_component.h"     // terrain expansion: water surfaces
 #include "fog_volume_component.h" // 0.9.3: boxes and spheres of fog
+#include "dry_volume_component.h" // W6.2: water stays out (hulls, caves)
 #include "terminal_panel.h"
 #include "console_panel.h"
 #include "editor_audio_driver.h"
@@ -316,6 +317,7 @@ struct EditorState {
     bool  terrain_water_active   = false;  // a click on the terrain lets water out there
     float terrain_river_width    = 3.0f;
     float terrain_river_depth    = 1.5f;
+    int   terrain_river_bed      = 0;      // W6.3: the bed's shape across (RiverBed)
     bool  terrain_river_carve    = true;
     int   terrain_river_count    = 0;      // for naming them
     // Water tool (0.9.25): 0 draw a river point by point, 1 a lake to a chosen
@@ -1796,6 +1798,7 @@ static void CopyWaterLook(const schizo::scene::WaterComponent& a, schizo::scene:
     b.SetClarity(a.GetClarity());
     b.SetReflectivity(a.GetReflectivity());
     b.SetPriority(a.GetPriority());
+    b.SetRiverBed(a.GetRiverBed());
     b.SetPhysical(a.IsPhysical());
     if (a.HasMask()) b.SetMask(a.GetMaskNx(), a.GetMaskNz(), a.GetMask());
     b.SetPath(a.GetPath());
@@ -1957,6 +1960,9 @@ static int BakeSettled(EditorState& editor_state, const std::shared_ptr<schizo::
 // `start_level` / `end_level` (terrain-local; NaN: free): the water the
 // river's ends were placed in (W4.1) -- its first and last stretch are matched
 // to it (match_river_ends).
+// The river bed shapes for a combo (W6.3: terrain_hydrology.h RiverBed, river_bed_name).
+static const char* const kRiverBedItems = "Round\0V (mountain stream)\0Flat (wide, braided)\0Meander (pools in bends)\0";
+
 static uint32_t MakeWaterFromRun(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
                                  uint32_t terrain_id, schizo::scene::WaterRun run, const std::string& name, bool carve,
                                  float width, float depth, const char* what,
@@ -2016,7 +2022,7 @@ static uint32_t MakeWaterFromRun(EditorState& editor_state, const std::shared_pt
                     if (wc->IsWaterAt(wx - wp.x, wz - wp.z) && ground(x, z) < wp.y) keep[static_cast<size_t>(z) * n + x] = 1;
                 }
         }
-        schizo::scene::carve_river(*tc, run, width, depth, &keep);
+        schizo::scene::carve_river(*tc, run, width, depth, &keep, schizo::scene::river_bed_from_int(editor_state.terrain_river_bed));
     }
     const std::vector<float> after = tc->Heights();
     const float fill = carve ? depth * 0.7f : 0.15f;
@@ -2068,6 +2074,7 @@ static uint32_t MakeWaterFromRun(EditorState& editor_state, const std::shared_pt
             w->GetTransform()->SetWorldPosition(base);
             if (auto wc = w->AddComponent<schizo::scene::WaterComponent>()) {
                 wc->SetPath(wp.points);
+                wc->SetRiverBed(editor_state.terrain_river_bed);
                 wc->SetWaveHeight(0.02f);
                 wc->SetWaveSpeed(1.0f);
                 wc->SetWaveScale(3.0f);
@@ -4089,6 +4096,29 @@ void ShowSceneHierarchy(EditorState& editor_state) {
                 ImGui::CloseCurrentPopup();
             }
 
+            if (ImGui::MenuItem("Dry Volume")) {
+                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
+                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
+                    [scene, &editor_state, created_id]() {
+                        auto ent = scene->CreateEntity("Dry Volume");
+                        *created_id = ent ? ent->GetId() : 0;
+                        if (ent) {
+                            ent->AddComponent<schizo::scene::DryVolumeComponent>();
+                            ent->GetTransform()->SetLocalPosition(glm::vec3(0.0f, 0.0f, 0.0f));
+                        }
+                        editor_state.editor_scene->MarkModified();
+                    },
+                    [scene, &editor_state, created_id]() {
+                        auto ent = FindEntityById(scene, *created_id);
+                        if (ent) scene->RemoveEntity(ent);
+                    },
+                    "Create Dry Volume"
+                );
+                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
+                editor_state.set_status("Dry Volume created: water stays out of it (a hull, a cave). Parent it to a boat to move with it.");
+                ImGui::CloseCurrentPopup();
+            }
+
             if (editor_state.feature_on(schizo::project::Feature::Terrain) &&
                 ImGui::BeginMenu("World from a preset")) {
                 // A whole landscape in one step: ground, rivers, biomes,
@@ -5441,6 +5471,21 @@ void ShowInspector(EditorState& editor_state) {
                     ImGui::EndDisabled();
                 }
 
+                // Dry Volume (W6.2) -- water stays out of it (a boat's hull, a cave).
+                {
+                    const bool has_dry =
+                        selected_entity->GetComponent<schizo::scene::DryVolumeComponent>() != nullptr;
+                    ImGui::BeginDisabled(has_dry);
+                    if (ImGui::MenuItem("Dry Volume")) {
+                        selected_entity->AddComponent<schizo::scene::DryVolumeComponent>();
+                        editor_state.editor_scene->MarkModified();
+                        ImGui::CloseCurrentPopup();
+                    }
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        ImGui::SetTooltip("A box or ellipsoid the water stays out of: a boat's hull, a cave.");
+                    ImGui::EndDisabled();
+                }
+
                 // Biomes -- regions of this entity's terrain.
                 {
                     const bool has_terrain = selected_entity->GetComponent<schizo::scene::TerrainComponent>() != nullptr;
@@ -6180,6 +6225,7 @@ void ShowInspector(EditorState& editor_state) {
                                         "their rim, and runs on to the sea or the edge of the land.");
                     ImGui::SliderFloat("River width##terrainwater", &editor_state.terrain_river_width, 0.5f, 20.0f);
                     ImGui::SliderFloat("Bed depth##terrainwater", &editor_state.terrain_river_depth, 0.1f, 10.0f);
+                    ImGui::Combo("Bed shape##terrainwater", &editor_state.terrain_river_bed, kRiverBedItems);
                     ImGui::Checkbox("Cut the bed into the terrain##terrainwater", &editor_state.terrain_river_carve);
                 }
 
@@ -6864,6 +6910,13 @@ void ShowInspector(EditorState& editor_state) {
                         terrain_comp->SetWaterReflectivity(trf);
                         editor_state.editor_scene->MarkModified();
                     }
+                    bool thz = terrain_comp->IsWaterToHorizon();
+                    if (ImGui::Checkbox("Sea to the horizon##terrainwater", &thz)) {
+                        terrain_comp->SetWaterToHorizon(thz);
+                        editor_state.editor_scene->MarkModified();
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("The sea goes on past the terrain's edge as far as the eye can see\n(an island in an ocean); off, it stops at the terrain's square.");
                 }
                 ImGui::TreePop();
             }
@@ -7404,6 +7457,15 @@ void ShowInspector(EditorState& editor_state) {
                 if (ImGui::SliderFloat("Reflectivity##water", &rf, 0.0f, 1.0f)) {
                     water_comp->SetReflectivity(rf); editor_state.editor_scene->MarkModified();
                 }
+                if (water_comp->IsRiver()) {
+                    int bed = water_comp->GetRiverBed();
+                    if (ImGui::Combo("Bed shape##water", &bed, kRiverBedItems)) {
+                        water_comp->SetRiverBed(bed); editor_state.editor_scene->MarkModified();
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("The shape of the bed across the river (W6.3), used wherever its bed\n"
+                                          "is cut from now on: dragging its handles, extending it.");
+                }
                 if (!water_comp->IsRiver()) {
                     int pr = water_comp->GetPriority();
                     if (ImGui::SliderInt("Priority##water", &pr, -10, 10)) {
@@ -7455,6 +7517,27 @@ void ShowInspector(EditorState& editor_state) {
                 }
                 if (ImGui::Button("Remove Fog Volume##fogvol")) {
                     selected_entity->RemoveComponent(fog_comp);
+                    editor_state.editor_scene->MarkModified();
+                }
+                ImGui::TreePop();
+            }
+        }
+
+        if (auto dry_comp = selected_entity->GetComponent<schizo::scene::DryVolumeComponent>()) {
+            ImGui::Separator();
+            if (ImGui::TreeNodeEx("Dry Volume", ImGuiTreeNodeFlags_DefaultOpen)) {
+                using DryShape = schizo::scene::DryVolumeComponent::Shape;
+                ImGui::TextDisabled("Water stays out of it: no surface drawn inside,\nno swimming or floating inside in Play.");
+                int shape = static_cast<int>(dry_comp->GetShape());
+                if (ImGui::Combo("Shape##dryvol", &shape, "Box\0Ellipsoid\0")) {
+                    dry_comp->SetShape(static_cast<DryShape>(shape)); editor_state.editor_scene->MarkModified();
+                }
+                glm::vec3 sz = dry_comp->GetSize();
+                if (ImGui::DragFloat3(shape == 1 ? "Diameter##dryvol" : "Size##dryvol", &sz.x, 0.05f, 0.05f, 1000.0f, "%.2f")) {
+                    dry_comp->SetSize(sz); editor_state.editor_scene->MarkModified();
+                }
+                if (ImGui::Button("Remove Dry Volume##dryvol")) {
+                    selected_entity->RemoveComponent(dry_comp);
                     editor_state.editor_scene->MarkModified();
                 }
                 ImGui::TreePop();
@@ -8940,6 +9023,16 @@ void ShowViewport(EditorState& editor_state) {
                         ImGui::SetNextItemWidth(120.0f);
                         ImGui::SliderFloat("##twdepth", &editor_state.terrain_river_depth, 0.1f, 10.0f, "Bed %.1f m");
                         ImGui::SameLine();
+                        ImGui::SetNextItemWidth(150.0f);
+                        ImGui::Combo("##twbed", &editor_state.terrain_river_bed, kRiverBedItems);
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("The bed's shape across the river (when the bed is cut):\n"
+                                              "Round -- deepest in the middle.\n"
+                                              "V -- a narrow mountain stream.\n"
+                                              "Flat -- a wide or braided river: a flat floor, steep sides.\n"
+                                              "Meander -- a deep pool at the outside of each bend,\n"
+                                              "a shallow bar on the inside.");
+                        ImGui::SameLine();
                         ImGui::Checkbox("Cut the bed##twcarve", &editor_state.terrain_river_carve);
                     } else {
                         ImGui::Checkbox("Up to the rim##twrim", &editor_state.water_lake_to_rim);
@@ -10141,7 +10234,8 @@ void ShowViewport(EditorState& editor_state) {
                                     for (size_t i = a0; i < a1; ++i)
                                         cut.push_back(glm::vec4(rbase.x + np[i].x - tb.x, rbase.z + np[i].y - tb.z,
                                                                 rbase.y + np[i].z - tb.y, np[i].w));
-                                    schizo::scene::carve_path(*xtc, cut, 0.7f * depth, 0.3f * depth);
+                                    schizo::scene::carve_path(*xtc, cut, 0.7f * depth, 0.3f * depth,
+                                                              schizo::scene::river_bed_from_int(rwc->GetRiverBed()));
                                 }
                                 const std::vector<float> h_after = h_before.empty() ? std::vector<float>{} : xtc->Heights();
                                 rwc->SetPath(np);
@@ -10281,7 +10375,8 @@ void ShowViewport(EditorState& editor_state) {
                                                             rbase.y + np[i].z - tbase.y, np[i].w));
                             rwc->SetPath(np);
                             if (rtc && editor_state.river_carve_on_edit && !editor_state.river_heights_before.empty())
-                                schizo::scene::carve_path(*rtc, cut, 0.7f * depth, 0.3f * depth);
+                                schizo::scene::carve_path(*rtc, cut, 0.7f * depth, 0.3f * depth,
+                                                          schizo::scene::river_bed_from_int(rwc->GetRiverBed()));
                             const uint32_t rid = rsel->GetId(), tid = editor_state.river_drag_terrain;
                             const std::vector<float> h_before = editor_state.river_heights_before;
                             const std::vector<float> h_after  = rtc && !h_before.empty() ? rtc->Heights() : std::vector<float>{};
@@ -12371,6 +12466,7 @@ int main(int argc, char** argv) {
                   kW, kH)
             : nullptr;
         if (water_pass) water_pass->set_scene_image(lighting->get_output_image());   // refraction, reflection
+        if (water_pass && shadow_map) water_pass->set_sun_shadow(shadow_map->get_shadow_view());   // shafts under the water
 
         // Hand the IBL textures + env cubemap to the deferred lighting
         // pass. Lighting now samples envCubemap directly at empty-depth
@@ -13149,6 +13245,10 @@ int main(int argc, char** argv) {
         editor_state.material_editor = std::make_unique<schizo::editor::MaterialEditorPanel>();
         editor_state.asset_import_dialog = std::make_unique<schizo::editor::AssetImportDialog>();
         editor_state.scene_playback_manager = std::make_unique<schizo::editor::ScenePlaybackManager>();
+        // Play floats and swims on the waves as drawn (W5.2).
+        if (water_pass)
+            editor_state.scene_playback_manager->SetWaveOffset(
+                [wp = water_pass.get()](const glm::vec2& p) { return wp->surface_offset(p); });
         editor_state.character_panel = std::make_unique<schizo::editor::CharacterControllerPanel>();
         editor_state.ability_panel   = std::make_unique<schizo::editor::AbilitySystemPanel>();
         editor_state.network_panel   = std::make_unique<schizo::editor::NetworkSystemPanel>();
@@ -15939,7 +16039,9 @@ int main(int argc, char** argv) {
                 if (++lp % 60 == 0)
                     if (auto* pl = editor_state.scene_playback_manager->GetPlayerEntity()) {
                         const glm::vec3 pp = pl->GetTransform()->GetWorldPosition();
-                        spdlog::info("[test] player at ({:.3f}, {:.3f}, {:.3f}) after {} play frames", pp.x, pp.y, pp.z, lp);
+                        const float wl = editor_state.scene_playback_manager->WaterLevelAt(pp);
+                        spdlog::info("[test] player at ({:.3f}, {:.3f}, {:.3f}) after {} play frames, water there {:.3f}",
+                                     pp.x, pp.y, pp.z, lp, wl > -1e9f ? wl : -9999.0f);
                     }
             }
             // GWS_TEST_CAMERA=x,y,z,tx,ty,tz: the editor camera at x,y,z looking
@@ -20694,6 +20796,24 @@ int main(int argc, char** argv) {
                             // The editor's depth view (W4.5) when the env does not pick one.
                             water_pass->set_debug_view(water_debug ? water_debug
                                                        : (editor_state.terrain_water_active && editor_state.water_show_depth ? 11 : 0));
+                            // Dry volumes (W6.2): the nearest few to the camera.
+                            {
+                                struct Dry { glm::mat4 to_unit; bool ell; float dist; };
+                                std::vector<Dry> dry;
+                                for (const auto& e : wscene->EntitiesWithAny<schizo::scene::DryVolumeComponent>()) {
+                                    if (!e || !e->IsActiveInHierarchy() || !e->GetTransform()) continue;
+                                    const auto dv = e->GetComponent<schizo::scene::DryVolumeComponent>();
+                                    const glm::mat4 m = e->GetTransform()->GetWorldMatrix();
+                                    const bool ell = dv->GetShape() == schizo::scene::DryVolumeComponent::Shape::Ellipsoid;
+                                    const auto d = schizo::scene::water::make_dry_shape(m, dv->GetSize(), ell);
+                                    dry.push_back({d.to_unit, ell, glm::length(glm::vec3(m[3]) - cam.position)});
+                                }
+                                std::sort(dry.begin(), dry.end(), [](const Dry& a, const Dry& b) { return a.dist < b.dist; });
+                                std::vector<glm::mat4> mats;
+                                std::vector<bool> ells;
+                                for (const Dry& d : dry) { mats.push_back(d.to_unit); ells.push_back(d.ell); }
+                                water_pass->set_dry_volumes(mats, ells);
+                            }
                             // Settle water's current (W4.6), baked into the terrains.
                             {
                                 std::vector<std::pair<glm::vec3, std::shared_ptr<schizo::scene::TerrainComponent>>> st;
@@ -20785,7 +20905,7 @@ int main(int argc, char** argv) {
                                         twc->GetWaterDeepColor(), twc->GetWaterShallowColor(),
                                         twc->GetWaterWaveHeight(), twc->GetWaterWaveSpeed(),
                                         twc->GetWaterWaveScale(), twc->GetWaterClarity(),
-                                        twc->GetWaterReflectivity());
+                                        twc->GetWaterReflectivity(), 0, twc->IsWaterToHorizon());
                                 }
                             }
                         }
@@ -20917,6 +21037,12 @@ int main(int argc, char** argv) {
                     }); }
                 { GWS_PROFILE_ZONE("stage_geometry");
                   graph->execute_stage(cmd, RenderGraphStage::Geometry,   {}); }
+                // The sea's FFT waves (W5.2), once a frame before anything draws the
+                // water (the caustics' casters, then the water pass); its own zone.
+                if (water_pass && !g_no_water) {
+                    engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "WaterWaves");
+                    water_pass->update_waves(cmd, water_time);
+                }
                 // Caustics (0.9.3): after the G-buffer (the photons thrown where the sun
                 // cannot see walk its depth), before the lighting that reads them.
                 if (caustics) {
@@ -21007,13 +21133,19 @@ int main(int argc, char** argv) {
                 // layer on top of the water).
                 if (water_pass && !g_no_water) {
                     water_pass->set_sun(sun_dir_for_rt, sun_color_for_rt);
+                    water_pass->set_sun_shadow_matrix(shadow_view_proj, shadow_active);
                     { engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "Water");
                     water_pass->execute(cmd, cam.view, cam.proj, cam.position, water_time); }
                 }
 
+                // Under the water (W6.1): deep enough that no wave reaches the lens,
+                // the air's clouds, shafts and fog show nowhere and are skipped.
+                // Nearer the surface they run, and the water pass puts the water
+                // back over them below the waterline (execute_under, after the fog).
+                const bool eye_under_water = water_pass && !g_no_water && water_pass->air_hidden();
                 // Volumetric clouds — distant sky layer; composite before the
                 // light shafts so shafts scatter in front of the clouds.
-                if (clouds) {
+                if (clouds && !eye_under_water) {
                     clouds->set_sun(sun_dir_for_rt, sun_color_for_rt * (1.0f - 0.9f * editor_state.script_ctx.environment_darkness));
                     clouds->set_ambient(l_cfg.ambient_color * (1.0f - 0.9f * editor_state.script_ctx.environment_darkness));
                     { engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "Clouds");
@@ -21024,7 +21156,7 @@ int main(int argc, char** argv) {
                 if (auto ascene = editor_state.editor_scene->GetScene()) atmosphere = ascene->GetAtmosphere();
                 // Volumetric sun lighting / light shafts — feed it the same sun +
                 // shadow VP the deferred lighting/shadow stage used, then march.
-                if (volumetric_light) {
+                if (volumetric_light && !eye_under_water) {
                     volumetric_light->set_sun(sun_dir_for_rt, sun_color_for_rt * (1.0f - 0.9f * editor_state.script_ctx.environment_darkness));
                     volumetric_light->set_shadow_matrix(shadow_view_proj);
                     if (clouds) volumetric_light->set_cloud_shadow_params(clouds->get_shadow_params());
@@ -21121,10 +21253,15 @@ int main(int argc, char** argv) {
                         if (biome_fog_weight > 0.0f)
                             fcfg.ambient = glm::mix(fcfg.ambient, biome_fog_color * dark, std::min(1.0f, biome_fog_weight));
                     }
-                    { engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "FroxelFog");
+                    if (eye_under_water) froxel_fog->prime(cmd);   // the transparent pass still reads its volume
+                    else { engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "FroxelFog");
                     froxel_fog->execute(cmd, cam.view, cam.proj, cam.position); }
                 } else if (froxel_fog) {
                     froxel_fog->prime(cmd);   // the transparent pass still reads its (empty) volume
+                }
+                if (water_pass && !g_no_water && water_pass->camera_depth() > -1e29f) {
+                    engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "WaterUnder");
+                    water_pass->execute_under(cmd);
                 }
                 // Transparent stage uses a custom recorder so we can feed it
                 // the back-to-front-sorted transparent draw list directly,
@@ -21582,6 +21719,7 @@ int main(int argc, char** argv) {
         occlusion_culler.reset();
         rt_scene.reset();
         caustics.reset();
+        if (editor_state.scene_playback_manager) editor_state.scene_playback_manager->SetWaveOffset({});
         water_pass.reset();
         froxel_fog.reset();
         ddgi.reset();

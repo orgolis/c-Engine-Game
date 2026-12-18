@@ -24,6 +24,9 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 map_rect;      // the water map: xy = corner, zw = 1 / extent (z = 0: none)
     vec4 field_rect;    // the water field: the same (0.9.28)
     vec4 debug_view;    // x: 0 off, 1 current, 2 shore distance, 3 depth, 4 which body, 5 normal, 6 view depth
+    vec4 waves;         // FFT waves (W5.2): metres per patch, w = 1 when there
+    vec4 dry_count;     // x = dry volumes (W6.2)
+    vec4 dry[32];       // 8 volumes: 3 rows of world -> unit shape, then x = 1 an ellipsoid
 } u;
 
 layout(set = 0, binding = 1) uniform sampler2D depthTex;     // G-buffer depth (1.0 = sky)
@@ -31,6 +34,8 @@ layout(set = 0, binding = 2) uniform samplerCube envMap;
 layout(set = 0, binding = 3) uniform sampler2D sceneTex;     // the lit scene before the water (0.9.22)
 layout(set = 0, binding = 4) uniform sampler2DArray waterMap;   // rivers running into still water (W2.0)
 layout(set = 0, binding = 5) uniform sampler2DArray waterField; // every body over the terrains (0.9.28)
+layout(set = 0, binding = 6) uniform sampler2DArray waveDisp;    // FFT waves (W5.2): shift x, height, z per patch
+layout(set = 0, binding = 7) uniform sampler2DArray waveSlope;   // slope x, z
 
 layout(push_constant) uniform WaterPC {
     vec4 center_sx;    // xyz = surface center (world), w = size.x
@@ -38,6 +43,8 @@ layout(push_constant) uniform WaterPC {
     vec4 deep_clarity; // rgb = deep color, w = clarity
     vec4 shallow_refl; // rgb = shallow color, w = reflectivity
     vec4 river;        // x = 1 for a river, y = flow speed
+    vec4 node;         // open water's grid node (W5.1): xz = corner, z = quad size, w = quads per side
+    vec4 lod;          // x, y = slide from / to (distance), z = 1: on to the horizon, w = level
 } pc;
 
 layout(location = 0) in vec3 inWorldPos;
@@ -72,8 +79,21 @@ void main() {
     // Still water where another body is the water (the field: priority, then
     // the higher surface) does not show: no ragged mix where two overlap.
     // Before anything else, so the depth pass agrees.
-    FieldTap fld = field_tap(inWorldPos.xz);
+    // Still water's rest position (W5.2: the FFT waves move it sideways): the
+    // maps and the waves are looked up there.
+    const vec2 rest = is_river ? inWorldPos.xz : inAlong;
+    if (!is_river) g_wave_xz = inAlong;
+    FieldTap fld = field_tap(rest);
     if (!is_river && pc.river.w > 0.5 && fld.body > 0.5 && abs(fld.body - pc.river.w) > 0.5) discard;
+    // A big lake drawn as the grid (W5.1, river.y = -1): only within its shore,
+    // the field's signed shore distance (smooth between texels).
+    if (!is_river && pc.river.y < -0.5 && (!fld.inside || fld.shore < 0.0)) discard;
+    // Dry volumes (W6.2): a boat's hull, a cave -- no water inside.
+    for (int i = 0; i < int(u.dry_count.x + 0.5); ++i) {
+        vec4 P = vec4(inWorldPos, 1.0);
+        vec3 q = vec3(dot(u.dry[i * 4], P), dot(u.dry[i * 4 + 1], P), dot(u.dry[i * 4 + 2], P));
+        if (u.dry[i * 4 + 3].x > 0.5 ? dot(q, q) < 1.0 : all(lessThan(abs(q), vec3(1.0)))) discard;
+    }
 
     vec3 V = normalize(cam - inWorldPos);
 
@@ -97,7 +117,7 @@ void main() {
         float sp = mix(length(inFlow), length(fld.flow), 0.5);
         flow = normalize(fld.flow) * sp;
     }
-    MapTap m = map_tap(inWorldPos.xz);
+    MapTap m = map_tap(rest);
     if (m.w > 0.0) {
         flow        = mix(flow, m.flow, m.w);
         deep_col    = mix(deep_col, m.deep, m.w);
@@ -116,6 +136,35 @@ void main() {
     const float own_wind = is_river ? kRiverWind : body_wind();
     vec3  N = water_normal_at(inWorldPos, flow, t, fade, riverness, pc.p0.w, own_wind, m.wave_scale, m.w, swell, calm, rfoam);
     if (V.y < 0.0) N = -N;                             // looking up from below
+    // ---- the surface from below (W6.1) ----
+    // Light leaves the water only within Snell's window, a cone about 48.6
+    // degrees from straight up: the sky and what stands above, squeezed into
+    // it, the edge brightest with the reflection. Past it the surface is a
+    // mirror of the water below (total internal reflection). The water
+    // between the eye and here is the underwater pass's (water_under.frag).
+    if (V.y < 0.0) {
+        vec3  L  = normalize(-u.sun_dir.xyz);
+        vec3  I  = -V;                                  // from the eye up to the surface
+        // The ripples tip the window's edge in and out pixel by pixel: half
+        // their tilt (and less far off) keeps it a soft, moving rim.
+        vec3  Nw = normalize(vec3(N.x * 0.5 * fade, N.y, N.z * 0.5 * fade));
+        vec3  Rt = refract(I, Nw, 1.333);               // Nw faces the eye
+        vec3  ambient = textureLod(envMap, vec3(0.0, 1.0, 0.0), 6.0).rgb;
+        vec3  light   = ambient * 0.6 + u.sun_color.xyz * max(L.y, 0.0) * 0.35;
+        vec3  inner   = mix(deep_col, shallow_col, 0.35) * light;   // the water below, mirrored
+        vec3  col     = inner;
+        if (dot(Rt, Rt) > 1e-6) {
+            float cos_t = clamp(dot(Rt, -Nw), 0.0, 1.0);
+            float F     = 0.02 + 0.98 * pow(1.0 - cos_t, 5.0);
+            vec3  above = textureLod(envMap, Rt, 0.5).rgb;
+            if (u.resolution.z > 0.5 && scene_dist < 1e8)   // something stands above: the scene behind, bent a little
+                above = texture(sceneTex, clamp(suv + Nw.xz * 0.03, vec2(0.001), vec2(0.999))).rgb;
+            above += u.sun_color.xyz * pow(max(dot(Rt, L), 0.0), 600.0) * 6.0;   // the sun through the window
+            col = mix(above, inner, F);
+        }
+        outColor = vec4(col, 1.0);
+        return;
+    }
 
     vec3 L = normalize(-u.sun_dir.xyz);
     const bool have_scene = u.resolution.z > 0.5;
@@ -254,6 +303,14 @@ void main() {
     outColor = vec4(color, alpha);
     // GWS_WATER_DEBUG: the field's channels.
     int dv = int(u.debug_view.x + 0.5);
+    // GWS_WATER_DEBUG=12: open water's grid level (W5.1), its quads' edges dark.
+    if (dv == 12 && pc.node.w > 0.5) {
+        vec3 lc = fract(vec3(0.13, 0.47, 0.71) * (pc.lod.w + 1.0) * 3.1) * 0.75 + 0.25;
+        vec2 q = fract((inWorldPos.xz - pc.node.xy) / pc.node.z);
+        vec2 e = smoothstep(vec2(0.0), fwidth(q) * 1.5, min(q, 1.0 - q));
+        outColor = vec4(lc * mix(0.45, 1.0, min(e.x, e.y)), 1.0);
+        return;
+    }
     // The editor's depth view (W4.5): shallow light, deep dark, a line every
     // metre (bolder every 5 m), over the water as it looks.
     if (dv == 11 && fld.inside && fld.level > -1e4) {

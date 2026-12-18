@@ -544,6 +544,146 @@ Settle with the flow arrows, the surface after Settle):
 | W6.3 | Riverbed cross-sections by river type (Peytavie / Rosgen) |
 | W6.4 | Cache river builds; grid for joins (only if W5.1 has not retired them) |
 
+W5 done (0.9.31) -- the sea in [18](water_report/18_w5_sea.jpg) (v0.9.30's
+sines, the FFT waves to the horizon, close up):
+- **W5.1** `water_lod.h`: `select_water_lod` -- roots on a world-aligned
+  lattice, a node split while the camera is within `range(level - 1)`
+  (3 sqrt2 node sizes, doubling a level), 32 x 32 quads a node, 0.5 m
+  quads at level 0, 10 levels; `lod_vertex` slides odd vertices onto the
+  coarser grid from 70 % of a level's range (CDLOD). Nodes the field says
+  are dry (prefix sums of its wet texels) and those out of view (four
+  frustum planes) are left out. The vertex shader builds the grid from the
+  node (no vertex buffer). Rect water and the sea use it; **lakes keep their
+  marching-squares meshes** (their shoreline is exact; a CDLOD lake would
+  need its edge clipped per pixel against the shape -- not done, no A/B
+  showed it better) and rivers their ribbons. terrainbrush_check: every
+  place covered once over 8 km, neighbours at most one level apart, no
+  cracks (fine edge vertices land on coarse ones: 487 nodes, levels 0-7,
+  236 level edges), dry nodes left out. MyGame: water 0.32 ms before and
+  after; the 4 km test scene with the whole screen sea: 1.8 ms.
+- **W5.2** `water_fft.h` (spectrum: JONSWAP, cos^2 spreading downwind,
+  wind 10 m/s, fetch 100 km, 256^2 per patch, patches 250 / 37 / 5.3 m, each
+  taking one band of wavelengths), `VulkanWaterWaves` (three compute
+  passes a frame: spectrum at time t from a fixed Gaussian draw; radix-2
+  inverse FFT in shared memory, rows then columns; sign and pack into
+  displacement (x, height, z) and slope (x, z), rgba16f arrays, bindings 6
+  and 7). Units: significant height 1 m, times 2 x *Wave height*; *Wave
+  scale* / 14 stretches the patches. Used where `big_water` (the sea, or
+  150 m+ both ways): `water.vert` / `water_river.vert` move each vertex
+  (height and sideways), the fragment stage takes the slope at the rest
+  position (passed as `inAlong`, also used for the field and map lookups,
+  so they stay put under the sideways shift); the finer patches fade by
+  distance (37 m at 400-1200 m, 5.3 m at 40-160 m). The caustic casters
+  see the eye's position (last frame's) so they fade the same. Play keeps
+  the flat level. terrainbrush_check: the spectrum's peak at the JONSWAP
+  peak frequency (62 m waves), nothing upwind, bands within each patch's
+  resolution. The compute runs once a frame in its own GPU zone
+  (*WaterWaves*: 0.12 ms), only when some water has the waves
+  (`GWS_WATER_FFT=0` turns them off); MyGame's water and caustics passes the
+  same within noise (900-frame medians: water 0.33 / 0.31 ms, caustics
+  2.58 / 2.75 ms with / without).
+- **W5.3** `TerrainComponent` *Sea to the horizon* (`TERRAIN_WATER_HORIZON=1`,
+  sceneio round trip): the grid runs 40 km round the camera; the water pass
+  draws with its own projection, far plane 60 km (`extend_far`), and keeps
+  the scene's for reading depth (SSR uses only xy). The caustics see 250 m
+  of it round the camera.
+
+W6 done (0.9.31) -- [19](water_report/19_w6_underwater.jpg) (under Lake 2
+across and up, the waterline, under the sea),
+[20](water_report/20_w6_dry_volume.jpg) (a dry volume in Lake 2):
+- **W6.1** `VulkanWaterPass::find_camera_water`: over the terrains the
+  field (the still body there, or the river whose ribbon holds the camera,
+  and the level), off them open water whose rect or horizon holds it over
+  ground below it. Then, at the end of the water pass, `water_under.frag`
+  over the screen twice (the scene x what gets through, then + what
+  scatters in): per pixel the near-plane point against the waves there
+  (the waterline, with a thin dark line), the water to the scene or to the
+  surface plane, water.frag's absorption (1.6, 0.85, 0.55) / clarity, its
+  deep-to-shallow colour lit by sky and sun, dimmer with depth, brighter
+  toward the sun. `water.frag` from below: refract out (1.333) with half
+  the ripples' tilt; inside Snell's window the sky (or the scene above) and
+  the sun, Fresnel toward the mirror at the edge; past it the water below.
+  The editor skips clouds, shafts and froxel fog while no wave can reach
+  the lens (`air_hidden()`: more than twice the wave height + 0.3 m under).
+  Validation clean.
+- **W6.2** `DryVolumeComponent` (box / ellipsoid, size; `DRY_VOLUME=`,
+  sceneio round trip; Create menu, Add Component, Inspector). The 8
+  nearest the camera go to the water pass as world-to-unit rows in the UBO;
+  `water.frag` (both phases) and `water_caustic.frag` discard inside, and a
+  camera inside one is not under the water. Play's
+  `WaterAt` answers "no water" inside one (`UpdateDryShapes` each frame).
+  Not in the map or the field (shores and currents stay). terrainbrush_check:
+  a turned, scaled box and an ellipsoid.
+- **W6.3** `RiverBed` (`terrain_hydrology.h`): Round / V / Flat / Meander
+  after Rosgen's A-B, D-F, C-E types and Peytavie et al.'s cross-sections.
+  `river_bed_depth(shape, across, bend)`, `path_bend` (turn over a reach,
+  times the half width), `river_bed_at` (the section, rounded off ahead and
+  behind so the points' cuts join; Round stays the exact old disc). Both
+  `carve_river` and `carve_path` take it; `WaterComponent::river_bed`
+  (`WATER_BED=`), the tool's choice for new rivers, the Inspector for
+  later cuts. terrainbrush_check: in the middle every shape is its depth;
+  half way out Round 3/4, V 1/2, Flat 1; in a 12 m bend Meander 0.66 m deeper
+  outside and 0.24 m shallower inside than Round.
+- **W6.4** `upload_rivers` keeps its last build (shaped rivers, their
+  vertices and draws) and reuses it while a key of everything it reads is
+  the same (the rivers' paths and looks, the still water and its masks, the
+  ground's version). Timed first: joining and shaping is ~0.04 ms for
+  MyGame's one river, 3.6 ms for 40 rivers of 200 points; with the cache
+  0.014 ms (the key). `GWS_WATER_LOG=1` prints it every 120 frames. The grid
+  for joins is not done: with the cache, linking runs only on an edit.
+
+The rest of W5/W6 (0.9.31) -- [21](water_report/21_w5_w6_rest.jpg) (shafts
+under the sea; Play under the sea; Lake 2 as its mesh and on the grid):
+- **Big lakes on the grid.** `add_lake` draws a lake 150 m or more across
+  over the terrains as open water (the LOD grid) with `river.y = -1`:
+  `water.frag` and `water_caustic.frag` keep only where the field's signed
+  shore distance (bilinear: a smooth line between texels) is in the water
+  and the body is this lake. Smaller lakes keep their mesh (an exact shore
+  however coarse the field). `GWS_WATER_GRID_LAKES=1` puts every lake on
+  the terrains on the grid, 0 none: Lake 2 both ways matches (water
+  0.44 / 0.48 ms grid / mesh).
+- **Play on the waves.** `VulkanWaterWaves` copies the shift images back
+  each run (a ring of 3 host buffers, 1.5 MB, read two runs back: two frames
+  in flight); `VulkanWaterPass::surface_offset(xz)` finds the still water
+  there (as `find_camera_water`) and gives the height the waves lift it --
+  the FFT waves (one step back to the rest position, the patches weighted
+  by distance as drawn) or a pond's three sines, by the field's depth as
+  `swell_shoal`. Play's `WaterAt` adds it to still water (`SetWaveOffset`),
+  so swimming, floating, splashes and crossings follow the drawn surface.
+  The terrain's sea to the horizon goes on past the terrain in Play too
+  (it stopped at the terrain's edge). The 4 km test scene, Play, the sea at -0.81:
+  the water at the player -0.67 .. -0.93 over 7 s (`GWS_TEST_LOG_PLAYER`
+  prints it).
+- **Wave speed.** The FFT waves run on their own clock: the frame's time
+  stepped at the *Wave speed* of the biggest water that has them (one set
+  of waves serves all of it; a change carries on from where they are).
+- **Light shafts under the water** (`water_under.frag`): 20 steps along the
+  view, the first 30 m; at each the sunlight let down through a moving
+  focus pattern where it came in, dimmed down from the surface and on to
+  the eye; brighter toward the sun. Interleaved-gradient offsets. Under
+  the sea full screen the water pass is 1.07 ms (0.72 without). Each step
+  tests the sun's shadow map (binding 8, the matrix in the UBO): a bank, a
+  rock or a swimmer between it and the sun cuts the shaft.
+  `GWS_WATER_DEBUG=13` shows that test on what the eye sees under the water
+  (lit white, shade red); it matches the bed's own shadows. A 3 x 12 x 6 m
+  pillar in the sea, sun 25 degrees: behind it the shafts drop by up to
+  27/255 over 13% of the view; in Lake 2 (1.5 m deep) under 1/255.
+  [22](water_report/22_w6_shade_waterline.jpg)
+- **No sparkle in the waves' slope:** `fft_slope` reads with `textureGrad`
+  from derivatives taken where every pixel runs them.
+- **Play under the water** seen: `GWS_TEST_PLAY` + `GWS_TEST_PLAY_CAMERA`
+  under the sea -- Snell's window, the shafts, the player swimming.
+- **The air's effects stop at the waterline.** The under-water view is its
+  own pass (`execute_under`) after the clouds, air shafts and froxel fog:
+  right after the water draws, the view is copied into the scene copy, and
+  below the waterline the pass writes that copy seen through the water
+  (no blending; above it, it discards). A straddling camera in thick fog:
+  above the line fogged, below it the same as with the fog off but for
+  exposure (one ratio, 1.10-1.15, spread under 0.01). Under the sea full
+  screen: water 0.70 ms + under 0.42 ms. The transparent pass still draws
+  after it, so glass and particles within wave reach of the surface keep
+  the air's fog (as within 0.5 m before).
+
 **Order.** W0 now (one release; each step small and visible). W1 next, since
 it fixes behaviour with no renderer risk. W2.0 decides whether W2-W3 go
 ahead as written. W2 before W3 -- the map must exist before the look can come

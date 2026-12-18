@@ -1,0 +1,43 @@
+#version 450
+// The inverse FFT of the sea's spectrum (W5.2): one row (or column) of one
+// patch per workgroup, radix 2 in shared memory, in place. Run over the rows,
+// then the columns.
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, rgba32f) uniform image2DArray specA;
+layout(set = 0, binding = 1, rgba32f) uniform image2DArray specB;
+layout(push_constant) uniform P { vec4 a; } p;   // x = 0: rows, 1: columns
+const int N = 256;
+shared vec2 buf[3][N];
+
+int rev8(int i) { return int(bitfieldReverse(uint(i)) >> 24u); }
+vec2 cmul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+
+void main() {
+    int line = int(gl_WorkGroupID.x), c = int(gl_WorkGroupID.y), t = int(gl_LocalInvocationID.x);
+    bool cols = p.a.x > 0.5;
+    for (int i = t; i < N; i += 128) {
+        ivec3 at = cols ? ivec3(line, i, c) : ivec3(i, line, c);
+        vec4 A = imageLoad(specA, at), B = imageLoad(specB, at);
+        int r = rev8(i);
+        buf[0][r] = A.xy; buf[1][r] = A.zw; buf[2][r] = B.xy;
+    }
+    barrier();
+    for (int s = 1; s <= 8; ++s) {
+        int m = 1 << s, half_m = m >> 1;
+        int j = t % half_m;
+        int i0 = (t / half_m) * m + j, i1 = i0 + half_m;
+        float ang = 6.2831853 * float(j) / float(m);   // + : the inverse
+        vec2 w = vec2(cos(ang), sin(ang));
+        for (int ch = 0; ch < 3; ++ch) {
+            vec2 u = buf[ch][i0], v = cmul(w, buf[ch][i1]);
+            buf[ch][i0] = u + v;
+            buf[ch][i1] = u - v;
+        }
+        barrier();
+    }
+    for (int i = t; i < N; i += 128) {
+        ivec3 at = cols ? ivec3(line, i, c) : ivec3(i, line, c);
+        imageStore(specA, at, vec4(buf[0][i], buf[1][i]));
+        imageStore(specB, at, vec4(buf[2][i], 0.0, 0.0));
+    }
+}

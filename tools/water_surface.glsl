@@ -99,12 +99,20 @@ vec3 water_normal_at(vec3 wp, vec2 flow, float t, float fade, float riverness,
                      float swell, float calm, out float rfoam) {
     // Big swell (lakes, the sea): from the displaced wave field.
     vec3 N = vec3(0.0, 1.0, 0.0);
+    const vec2 wq  = g_wave_xz.x < 1e29 ? g_wave_xz : wp.xz;   // the FFT waves' rest position (W5.2)
+    const vec2 wdx = dFdx(wq), wdy = dFdy(wq);                 // here, where every pixel runs it
     const float sw = (1.0 - riverness) * swell;
     if (sw > 0.001 && pc.p0.y > 0.001) {
-        const float e = 0.18;
-        float hx = wave_h(wp.xz + vec2(e, 0), t) - wave_h(wp.xz - vec2(e, 0), t);
-        float hz = wave_h(wp.xz + vec2(0, e), t) - wave_h(wp.xz - vec2(0, e), t);
-        N = normalize(vec3(-hx / (2.0 * e) * sw, 1.0, -hz / (2.0 * e) * sw));
+        vec2 g;
+        if (fft_on()) {
+            // The FFT waves' slope (W5.2), at the rest position the vertex was moved from.
+            g = fft_slope(wq, length(wp - u.cam_time.xyz), wdx, wdy);
+        } else {
+            const float e = 0.18;
+            g = vec2(wave_h(wp.xz + vec2(e, 0), t) - wave_h(wp.xz - vec2(e, 0), t),
+                     wave_h(wp.xz + vec2(0, e), t) - wave_h(wp.xz - vec2(0, e), t)) / (2.0 * e);
+        }
+        N = normalize(vec3(-g.x * sw, 1.0, -g.y * sw));
     }
     // Slow patches over still water: some calmer, some rougher, drifting downwind.
     vec2  wdir     = vec2(cos(own_wind), sin(own_wind));

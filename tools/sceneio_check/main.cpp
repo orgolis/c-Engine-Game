@@ -29,6 +29,7 @@
 #include "transform.h"
 #include "water_component.h"
 #include "fog_volume_component.h"
+#include "dry_volume_component.h"
 
 #include "mesh_renderer_component.h"
 #include "terrain_component.h"
@@ -94,8 +95,10 @@ int main() {
         // default and the assertion catches it.
         // A river: one continuous surface along a path.
         auto river = scn->CreateEntity("River");
-        if (auto wc = river->AddComponent<scene::WaterComponent>())
+        if (auto wc = river->AddComponent<scene::WaterComponent>()) {
             wc->SetPath({glm::vec4(-10.0f, 4.0f, 2.5f, 3.3f), glm::vec4(0.0f, 5.0f, 2.25f, 3.3f), glm::vec4(12.5f, 6.0f, 1.75f, 3.6f)});
+            wc->SetRiverBed(3);   // Meander (W6.3)
+        }
         // A lake with a shape: water in an L, starting and ending dry.
         auto lake = scn->CreateEntity("Lake");
         if (auto wc = lake->AddComponent<scene::WaterComponent>()) {
@@ -117,6 +120,12 @@ int main() {
             fv->SetGlow(glm::vec3(1.5f, 0.0f, 3.25f));
             fv->SetEdge(0.875f);
         }
+        // A dry volume (W6.2): an ellipsoid hull, not the default size.
+        auto hull = scn->CreateEntity("Hull");
+        if (auto dv = hull->AddComponent<scene::DryVolumeComponent>()) {
+            dv->SetShape(scene::DryVolumeComponent::Shape::Ellipsoid);
+            dv->SetSize(glm::vec3(2.5f, 1.25f, 7.5f));
+        }
 
         auto ground = scn->CreateEntity("Ground");
         ground->AddComponent<scene::TerrainComponent>();
@@ -131,6 +140,9 @@ int main() {
             fl[5] = glm::vec2(1.25f, -0.5f);
             tc->SetSettledFlow(4, fl);
         }
+        tc->SetWaterEnabled(true);        // the sea, on to the horizon (W5.3)
+        tc->SetWaterLevel(-1.5f);
+        tc->SetWaterToHorizon(true);
         // Layers 4-7 (0.9.23): a painted upper layer goes to the .splat2
         // sidecar, and its surface keys use the same names as layers 0-3.
         tc->PaintSplatLocal(0.0f, 0.0f, 20.0f, 6, 1.0f, 0.0f);
@@ -390,6 +402,8 @@ int main() {
             check(tc->SettledFlowRes() == 4 && tc->SettledFlow().size() == 16 && tc->SettledFlow()[5] == glm::vec2(1.25f, -0.5f) &&
                       std::isnan(tc->SettledFlow()[0].x),
                   "settled water's current survives the round trip (W4.6)");
+            check(tc->IsWaterEnabled() && std::fabs(tc->GetWaterLevel() + 1.5f) < 1e-4f && tc->IsWaterToHorizon(),
+                  "a terrain's sea and Sea to the horizon survive the round trip (W5.3)");
             {
                 const schizo::scene::TerrainLayerRule& lr = tc->GetLayerRule(2);
                 check(lr.enabled && std::fabs(lr.min_height - 12.5f) < 1e-3f && std::fabs(lr.max_height - 80.25f) < 1e-3f &&
@@ -503,6 +517,15 @@ int main() {
               "a river keeps its path: every point, its level and its width");
     }
 
+    // ---- the dry volume came back (W6.2) ----------------------------------------
+    {
+        auto hull = loaded->GetEntityByName("Hull");
+        auto dv = hull ? hull->GetComponent<scene::DryVolumeComponent>() : nullptr;
+        check(dv && dv->GetShape() == scene::DryVolumeComponent::Shape::Ellipsoid &&
+                  glm::length(dv->GetSize() - glm::vec3(2.5f, 1.25f, 7.5f)) < 1e-4f,
+              "a dry volume keeps its shape and size");
+    }
+
     // ---- the fog volume came back ----------------------------------------------
     {
         auto haze = loaded->GetEntityByName("Haze");
@@ -535,6 +558,8 @@ int main() {
         auto river = loaded->GetEntityByName("River");
         auto rwc = river ? river->GetComponent<scene::WaterComponent>() : nullptr;
         check(rwc && !rwc->HasSeed(), "water without a fill spot gets none");
+        check(rwc && rwc->GetRiverBed() == 3 && wc && wc->GetRiverBed() == 0,
+              "a river keeps its bed shape (W6.3); a lake has the default");
     }
 
     // ---- the agent came back -------------------------------------------------

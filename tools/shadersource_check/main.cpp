@@ -79,6 +79,7 @@
 #include "transmission_back_spirv.h"
 #include "caustics_spirv.h"
 #include "water_spirv.h"
+#include "water_fft_spirv.h"
 #include "volumetric_light_spirv.h"
 #include "froxel_fog_spirv.h"
 
@@ -278,6 +279,10 @@ int main(int argc, char** argv) {
         {"water_caustic.frag",         kWaterCausticFragSpv,         kWaterCausticFragSpv_size},
         {"water_wet.vert",             kWaterWetVertSpv,             kWaterWetVertSpv_size},
         {"water_wet.frag",             kWaterWetFragSpv,             kWaterWetFragSpv_size},
+        {"water_under.frag",           kWaterUnderFragSpv,           kWaterUnderFragSpv_size},
+        {"water_fft_spectrum.comp",    kWaterFftSpectrumSpv,         kWaterFftSpectrumSpv_size},
+        {"water_fft_ifft.comp",        kWaterFftIfftSpv,             kWaterFftIfftSpv_size},
+        {"water_fft_final.comp",       kWaterFftFinalSpv,            kWaterFftFinalSpv_size},
         {"volumetric_light.comp",      kVolLightComputeSpv,          kVolLightComputeSpv_size},
         {"volumetric_composite.vert",  kVolCompositeVertSpv,         kVolCompositeVertSpv_size},
         {"volumetric_composite.frag",  kVolCompositeFragSpv,         kVolCompositeFragSpv_size},

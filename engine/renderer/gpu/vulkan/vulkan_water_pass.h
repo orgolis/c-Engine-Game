@@ -18,10 +18,14 @@
 
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
+#include <algorithm>
+#include <cmath>
 #include <functional>
 
 #include "water_shape.h"
 #include "water_map.h"
+#include "water_lod.h"
+#include "vulkan_water_waves.h"
 #include <memory>
 #include <vector>
 #include <cstdint>
@@ -48,13 +52,13 @@ public:
     VulkanWaterPass& operator=(const VulkanWaterPass&) = delete;
 
     /// Reset the per-frame surface list (call once per frame before add_water).
-    void begin_frame() { draws_.clear(); rivers_.clear(); river_verts_.clear(); pending_rivers_.clear(); lake_refs_.clear(); rivers_uploaded_ = false; }
+    void begin_frame() { draws_.clear(); rivers_.clear(); river_verts_.clear(); pending_rivers_.clear(); lake_refs_.clear(); river_refs_.clear(); rivers_uploaded_ = false; }
 
     /// Register one water surface for this frame.
     void add_water(const glm::vec3& center, const glm::vec2& size,
                    const glm::vec3& deep_color, const glm::vec3& shallow_color,
                    float wave_height, float wave_speed, float wave_scale,
-                   float clarity, float reflectivity, int priority = 0) {
+                   float clarity, float reflectivity, int priority = 0, bool horizon = false) {
         WaterDraw d;
         d.center_sx    = glm::vec4(center, size.x);
         d.p0           = glm::vec4(size.y, wave_height, wave_speed, wave_scale);
@@ -62,6 +66,8 @@ public:
         d.shallow_refl = glm::vec4(shallow_color, reflectivity);
         lake_refs_.push_back({center, size, 0, 0, {}, priority});   // a river may end in it
         d.river        = glm::vec4(0.0f, 0.0f, 0.0f, static_cast<float>(lake_refs_.size()));   // w: its body in the field
+        d.lod          = glm::vec4(0.0f, 0.0f, horizon ? 1.0f : 0.0f, 0.0f);   // z: on to the horizon (W5.3)
+        d.river.z      = big_water(size, horizon) ? 1.0f : 0.0f;              // the sea's waves (W5.2)
         draws_.push_back(d);
     }
 
@@ -115,6 +121,48 @@ public:
     void set_ground_extent(const glm::vec4& rect, uint64_t version) { ground_rect_ = rect; ground_version_ = version; }
     /// GWS_WATER_DEBUG / a view mode: 0 off, 1 current, 2 shore distance, 3 depth, 4 which body.
     void set_debug_view(int mode) { debug_view_ = mode; }
+    /// Dry volumes (W6.2: a boat's hull, a cave): each a world -> unit-shape
+    /// matrix (box -1..1, or the unit sphere); the surface is not drawn inside.
+    /// The first kMaxDry (the caller sends the nearest).
+    void set_dry_volumes(const std::vector<glm::mat4>& to_unit, const std::vector<bool>& ellipsoid) {
+        dry_count_ = static_cast<uint32_t>(std::min<size_t>({to_unit.size(), ellipsoid.size(), kMaxDry}));
+        for (uint32_t i = 0; i < dry_count_; ++i) {
+            const glm::mat4& m = to_unit[i];
+            for (int r = 0; r < 3; ++r) dry_[i * 4 + r] = glm::vec4(m[0][r], m[1][r], m[2][r], m[3][r]);
+            dry_[i * 4 + 3] = glm::vec4(ellipsoid[i] ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+        }
+    }
+    static constexpr uint32_t kMaxDry = 8;   // must match water.frag
+    /// How far under the water the camera was at the last execute (W6.1): its
+    /// metres below the level of the body it is in; < 0 above (or in none).
+    /// Air effects (clouds, shafts, fog) are for above it.
+    float camera_depth() const { return under_ ? under_depth_ : -1e30f; }
+    /// The eye is so far under that no wave reaches the lens: the air's
+    /// clouds, shafts and fog would not show anywhere, so they can be skipped.
+    /// Nearer the surface they run, and execute_under puts the water back
+    /// over them below the waterline.
+    bool air_hidden() const { return under_ && under_depth_ > 2.0f * std::abs(under_pc_.p0.y) + 0.3f; }
+    /// Under the water (W6.1): below the waterline, the view as it was when
+    /// the water was drawn (no clouds, air shafts or air fog), seen through
+    /// the water. After the air's effects, before the transparent pass. A
+    /// no-op unless the eye was under at the last execute.
+    void execute_under(VkCommandBuffer cmd);
+    /// The sun's shadow map (2D array, layer 0) and its view-projection: the
+    /// light shafts under the water are cut off where a bank, a rock or a
+    /// swimmer stands between them and the sun.
+    void set_sun_shadow(VkImageView view);
+    void set_sun_shadow_matrix(const glm::mat4& m, bool active) { shadow_vp_ = m; shadow_on_ = active && shadow_bound_; }
+    /// Play's surface (W5.2): how far the drawn waves lift still water at
+    /// `xz` above its level -- the FFT waves (as the GPU drew them two frames
+    /// ago) or a pond's swell, smaller in the shallows, as water.vert moves
+    /// it. 0 for rivers, dry places and before the first frame.
+    float surface_offset(const glm::vec2& xz) const;
+    /// The FFT waves for this time (W5.2), if any water this frame has them:
+    /// call after the frame's water is added, before anything draws it (the
+    /// draws run it themselves otherwise; once per time either way).
+    void update_waves(VkCommandBuffer cmd, float time_seconds) {
+        if (enabled_ && fft_wanted()) waves_.update(cmd, fft_clock(time_seconds));
+    }
     /// A Settle water run's current (W4.6), baked into the terrains, and a
     /// number that changes when it does: the field takes it where there is water.
     void set_settled_flow(schizo::scene::water::SettledAt f, uint64_t version) {
@@ -152,13 +200,16 @@ public:
     size_t surface_count() const { return draws_.size(); }
 
 private:
-    // Must match the shader's push-constant block (64 bytes).
+    // Must match the shaders' push-constant block (112 bytes).
     struct WaterDraw {
         glm::vec4 center_sx;     // center.xyz, size.x
         glm::vec4 p0;            // size.y, wave_height, wave_speed, wave_scale
         glm::vec4 deep_clarity;  // deep rgb, clarity
         glm::vec4 shallow_refl;  // shallow rgb, reflectivity
         glm::vec4 river;         // x = 1 for a river, y = flow speed
+        // Open water's grid (W5.1, water_lod.h): one node of it per draw.
+        glm::vec4 node{0.0f};    // xz = corner, z = quad size, w = quads per side
+        glm::vec4 lod{0.0f};     // x, y = slide from / to (distance), z = 1: on to the horizon, w = level
     };
     struct RiverVertex {
         glm::vec3 pos;           // world position on the surface
@@ -188,6 +239,41 @@ private:
         WaterDraw pc;
     };
     std::vector<PendingRiver> pending_rivers_;
+    // This frame's rivers as drawn (world x, level, z, half width) with their
+    // look: which one the camera is in (W6.1).
+    struct RiverRef {
+        std::vector<glm::vec4> path;
+        WaterDraw pc;
+    };
+    std::vector<RiverRef> river_refs_;
+    // The rivers as last built (W6.4): joining and shaping them costs ~0.1 ms
+    // a river a frame (3.6 ms for 40), so while nothing they depend on
+    // changes (their paths and looks, the still water, the ground) the last
+    // build is drawn again.
+    uint64_t river_cache_key_ = 0;
+    std::vector<schizo::scene::water::ShapedRiver> cached_shaped_;
+    std::vector<RiverDraw>   cached_river_draws_;    // `first` from the start of cached_river_verts_
+    std::vector<RiverVertex> cached_river_verts_;
+    uint64_t river_build_key() const;
+    bool fft_wanted() const;   // some water this frame has the FFT waves (W5.2)
+    // The FFT waves' own clock: the frame's time, run at the Wave speed of
+    // the biggest water that has them (one set of waves serves all of it).
+    float fft_clock(float time_seconds);
+    float fft_in_ = -1.0f, fft_t_ = 0.0f;
+    float last_time_ = 0.0f;     // the last frame's time (the ponds' swell for Play)
+    bool  waves_on_ = false;     // the last frame drew the FFT waves
+    // Under the water (W6.1): the body the eye is in, its look and level.
+    bool      under_ = false;
+    float     under_depth_ = 0.0f;
+    WaterDraw under_pc_{};
+    VkPipeline under_pipeline_ = VK_NULL_HANDLE;
+    // Its own pass over the HDR target alone (the water's depth is not kept).
+    VkRenderPass  under_rp_ = VK_NULL_HANDLE;
+    VkFramebuffer under_fb_ = VK_NULL_HANDLE;
+    bool create_under_framebuffer(VkImageView hdr_color_view);
+    glm::mat4 shadow_vp_{1.0f};
+    bool      shadow_on_ = false, shadow_bound_ = false;
+    bool find_camera_water(const glm::vec3& cam, WaterDraw& pc, float& level) const;
     // This frame's still water a river can end in: a shaped lake (mask) or a
     // whole rect (an open surface, mask empty).
     std::vector<schizo::scene::water::StillWater> lake_refs_;
@@ -235,6 +321,11 @@ private:
         glm::vec4 map_rect;            // the water map: xy = world corner, zw = 1 / extent (z = 0: none)
         glm::vec4 field_rect;          // the water field: the same (0.9.28)
         glm::vec4 debug;               // x = debug view (0 off)
+        glm::vec4 waves;               // the FFT waves (W5.2): metres per patch, w = 1 when they are there
+        glm::vec4 dry_count;           // x = dry volumes (W6.2)
+        glm::vec4 dry[kMaxDry * 4];    // per volume: 3 rows of world -> unit shape, then x = 1 an ellipsoid
+        glm::mat4 shadow_vp;           // the sun's shadow map (water_under.frag's shafts)
+        glm::vec4 shadow_on;           // x = 1 when it is there
     };
 
     bool initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
@@ -314,10 +405,24 @@ private:
     glm::vec4 ground_rect_{0.0f};
     uint64_t  ground_version_ = 0;
     int       debug_view_ = 0;
+    uint32_t  dry_count_ = 0;
+    glm::vec4 dry_[kMaxDry * 4] = {};
     schizo::scene::water::SettledAt settled_at_;
     uint64_t  settled_version_ = 0;
     std::shared_ptr<const schizo::scene::water::WaterField> field_copy_;
     uint64_t  field_serial_ = 0;
+    // Open water as morphing grids (W5.1): the nodes drawn this frame (each a
+    // body's push constants with its node), and the field's wet texels summed
+    // (an (N+1)^2 table) to skip dry nodes.
+    std::vector<WaterDraw> node_draws_;
+    /// The sea and big water (150 m both ways, or on to the horizon) take the
+    /// FFT waves (W5.2); ponds keep the swell's three sines.
+    static bool big_water(const glm::vec2& size, bool horizon) { return horizon || (size.x >= 150.0f && size.y >= 150.0f); }
+    VulkanWaterWaves waves_;
+    std::vector<uint32_t>  field_wet_sum_;
+    glm::vec2 field_wet_origin_{0.0f}, field_wet_extent_{0.0f};
+    glm::vec3 last_cam_{0.0f};
+    bool field_wet(const glm::vec2& lo, const glm::vec2& hi) const;
     bool create_copy(uint32_t width, uint32_t height);
     void destroy_copy();
     void write_copy_descriptor();

@@ -1,0 +1,77 @@
+#version 450
+// The sea's spectrum at time t (W5.2, water_fft.h): every wave of the three
+// patches -- its amplitude from the JONSWAP spectrum and a fixed random draw,
+// its phase turned by w t (deep water) -- and from it what the inverse FFT
+// sums into height, sideways shift (choppy crests) and slope. Two complex
+// signals per channel (both real in space): (height + i shift x),
+// (shift z + i slope x), (slope z).
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, rgba32f) uniform writeonly image2DArray specA;
+layout(set = 0, binding = 1, rgba32f) uniform writeonly image2DArray specB;
+layout(push_constant) uniform P {
+    vec4 a;       // x = time, y = choppiness, z = unit scale (Hs 1 m), w = wind direction
+    vec4 patch_m; // metres per patch, cascades 0..2
+    vec4 b;       // x = wind speed, y = fetch, z = gamma
+} p;
+const int N = 256;
+const float G = 9.81;
+
+float hash13(uvec3 v) {
+    v = v * uvec3(1664525u, 1013904223u, 2654435761u) + uvec3(1013904223u, 1664525u, 97u);
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    return float(v.x & 0x00FFFFFFu) / 16777216.0;
+}
+vec2 gauss(ivec2 idx, int c) {
+    float u1 = max(hash13(uvec3(idx, c * 2)), 1e-7), u2 = hash13(uvec3(idx, c * 2 + 1));
+    float r = sqrt(-2.0 * log(u1));
+    return r * vec2(cos(6.2831853 * u2), sin(6.2831853 * u2));
+}
+float cut(int c) { return c <= 0 ? 0.0 : (c >= 3 ? 1e30 : 6.0 * 6.2831853 / p.patch_m[c]); }
+float energy(vec2 k) {
+    float kl = length(k);
+    if (kl < 1e-6) return 0.0;
+    float w = sqrt(G * kl);
+    float U = p.b.x, F = p.b.y;
+    float wp = 22.0 * pow(G * G / (U * F), 1.0 / 3.0);
+    float alpha = 0.076 * pow(U * U / (F * G), 0.22);
+    float sigma = w <= wp ? 0.07 : 0.09;
+    float r = exp(-(w - wp) * (w - wp) / (2.0 * sigma * sigma * wp * wp));
+    float s = alpha * G * G / pow(w, 5.0) * exp(-1.25 * pow(wp / w, 4.0)) * pow(p.b.z, r);
+    float c = cos(atan(k.y, k.x) - p.a.w);
+    float spread = c > 0.0 ? 2.0 / 3.14159265 * c * c : 0.0;
+    return s * spread * (G / (2.0 * w)) / kl * exp(-kl * kl * 1e-4);
+}
+vec2 h0(ivec2 idx, int c) {
+    float dk = 6.2831853 / p.patch_m[c];
+    vec2 k = vec2(idx - N / 2) * dk;
+    float kl = length(k);
+    if (kl < cut(c) || kl >= cut(c + 1)) return vec2(0.0);
+    return gauss(idx, c) * sqrt(energy(k) * dk * dk * 0.5) * p.a.z;
+}
+vec2 cmul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+
+void main() {
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    if (id.x >= N || id.y >= N || id.z >= 3) return;
+    int c = id.z;
+    float dk = 6.2831853 / p.patch_m[c];
+    vec2 k = vec2(id.xy - N / 2) * dk;
+    float kl = length(k);
+    vec2 hk = h0(id.xy, c);
+    vec2 hm = h0((N - id.xy) % N, c);             // the wave at -k
+    float w = sqrt(G * kl);
+    vec2 e = vec2(cos(w * p.a.x), sin(w * p.a.x));
+    vec2 h = cmul(hk, e) + cmul(vec2(hm.x, -hm.y), vec2(e.x, -e.y));
+    vec2 kn = kl > 1e-6 ? k / kl : vec2(0.0);
+    vec2 dx = cmul(vec2(0.0, -kn.x), h) * p.a.y;   // sideways: toward the crest
+    vec2 dz = cmul(vec2(0.0, -kn.y), h) * p.a.y;
+    vec2 sx = cmul(vec2(0.0, k.x), h);              // slope
+    vec2 sz = cmul(vec2(0.0, k.y), h);
+    // a + i b for two signals real in space.
+    vec2 c0 = h + vec2(-dx.y, dx.x);
+    vec2 c1 = dz + vec2(-sx.y, sx.x);
+    imageStore(specA, id, vec4(c0, c1));
+    imageStore(specB, id, vec4(sz, 0.0, 0.0));
+}

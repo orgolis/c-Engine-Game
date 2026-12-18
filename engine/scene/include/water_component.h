@@ -68,6 +68,10 @@ public:
     /// the water there (0.9.28; equal: the higher surface).
     int  GetPriority() const { return priority_; }
     void SetPriority(int p) { MarkChanged(); priority_ = std::clamp(p, -100, 100); }
+    /// A river's bed shape across it (W6.3): 0 Round, 1 V, 2 Flat, 3 Meander
+    /// (terrain_hydrology.h RiverBed) -- used wherever its bed is cut.
+    int  GetRiverBed() const { return river_bed_; }
+    void SetRiverBed(int b) { MarkChanged(); river_bed_ = std::clamp(b, 0, 3); }
     void SetPhysical(bool p) { MarkChanged(); physical_ = p; }
 
     // ---- River ----
@@ -119,6 +123,7 @@ private:
     int       mask_nz_       = 0;
     bool      physical_      = true;
     int       priority_      = 0;
+    int       river_bed_     = 0;
     glm::vec2 seed_{0.0f};
     bool      has_seed_      = false;
     glm::vec2 size_          = glm::vec2(60.0f, 60.0f);

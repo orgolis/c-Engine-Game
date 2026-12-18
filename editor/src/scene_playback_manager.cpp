@@ -368,6 +368,7 @@ void ScenePlaybackManager::Update(float delta_time) {
     playback_time_ += delta_time;
 
     UpdateMouseLook();
+    UpdateDryShapes();
     DriveCharacterController(delta_time);
     // Physics runs after the player is integrated so any future Kinematic
     // player body (Phase 3) gets to update its target position before the
@@ -1054,7 +1055,8 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                     WaterVolume v;
                     const glm::vec3 wp = tt->GetWorldPosition();
                     v.center_xz = glm::vec2(wp.x, wp.z);
-                    v.half_size = glm::vec2(terr->GetSize() * 0.5f);
+                    // The sea to the horizon (W5.3) goes on past the terrain, as drawn.
+                    v.half_size = glm::vec2(terr->IsWaterToHorizon() ? 40000.0f : terr->GetSize() * 0.5f);
                     v.level     = wp.y + terr->GetWaterLevel();
                     water_volumes_.push_back(v);
                     if (logger) logger->info("  +terrain water volume '{}' (level {:.2f})",
@@ -1254,7 +1256,25 @@ void ScenePlaybackManager::TearDownPhysicsWorld() {
     physics_world_.reset();   // PhysicsWorld dtor frees all Jolt bodies/characters
 }
 
+void ScenePlaybackManager::UpdateDryShapes() {
+    dry_shapes_.clear();
+    if (!scene_) return;
+    for (const auto& e : scene_->EntitiesWithAny<schizo::scene::DryVolumeComponent>()) {
+        if (!e || !e->IsActiveInHierarchy() || !e->GetTransform()) continue;
+        const auto dv = e->GetComponent<schizo::scene::DryVolumeComponent>();
+        dry_shapes_.push_back(schizo::scene::water::make_dry_shape(
+            e->GetTransform()->GetWorldMatrix(), dv->GetSize(),
+            dv->GetShape() == schizo::scene::DryVolumeComponent::Shape::Ellipsoid));
+    }
+}
+
 float ScenePlaybackManager::WaterAt(const glm::vec3& pos, glm::vec2* flow) const {
+    // Inside a dry volume (W6.2: a hull, a cave) there is no water.
+    for (const auto& d : dry_shapes_)
+        if (schizo::scene::water::dry_contains(d, pos)) {
+            if (flow) *flow = glm::vec2(0.0f);
+            return -FLT_MAX;
+        }
     float still = -FLT_MAX, river = -FLT_MAX;
     glm::vec2 river_flow(0.0f), still_flow(0.0f);
     const glm::vec2 p(pos.x, pos.z);
@@ -1291,6 +1311,8 @@ float ScenePlaybackManager::WaterAt(const glm::vec3& pos, glm::vec2* flow) const
         }
         still = std::max(still, v.level);
     }
+    // Still water rises and falls with the waves as they are drawn (W5.2).
+    if (still > -FLT_MAX && wave_offset_) still += wave_offset_(p);
     // A river running into still water is just under its level there: its
     // current carries on.
     if (flow) {

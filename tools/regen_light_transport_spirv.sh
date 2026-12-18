@@ -44,13 +44,23 @@ build vert water_river.vert    water_river.vert.spv
 build frag water_caustic.frag  water_caustic.frag.spv
 build vert water_wet.vert      water_wet.vert.spv
 build frag water_wet.frag      water_wet.frag.spv
+build frag water_under.frag    water_under.frag.spv
 python spv_to_header.py --multi ../engine/renderer/gpu/vulkan/water_spirv.h \
     water.vert.spv         kWaterVertSpv \
     water.frag.spv         kWaterFragSpv \
     water_river.vert.spv   kWaterRiverVertSpv \
     water_caustic.frag.spv kWaterCausticFragSpv \
     water_wet.vert.spv     kWaterWetVertSpv \
-    water_wet.frag.spv     kWaterWetFragSpv
+    water_wet.frag.spv     kWaterWetFragSpv \
+    water_under.frag.spv   kWaterUnderFragSpv
+# The sea's FFT waves (W5.2): spectrum, inverse FFT, final shift and slope.
+build comp water_fft_spectrum.comp water_fft_spectrum.comp.spv
+build comp water_fft_ifft.comp     water_fft_ifft.comp.spv
+build comp water_fft_final.comp    water_fft_final.comp.spv
+python spv_to_header.py --multi ../engine/renderer/gpu/vulkan/water_fft_spirv.h \
+    water_fft_spectrum.comp.spv kWaterFftSpectrumSpv \
+    water_fft_ifft.comp.spv     kWaterFftIfftSpv \
+    water_fft_final.comp.spv    kWaterFftFinalSpv
 
 # The light shafts (0.9.3: coloured and focused by glass and water, caustics.glsl).
 build comp volumetric_light.comp      volumetric_light.comp.spv

@@ -22,6 +22,10 @@
 #include "water_shape.h"
 #include "water_map.h"
 #include "water_settle.h"
+#include "water_lod.h"
+#include "water_fft.h"
+#include "dry_volume_component.h"
+#include <glm/gtc/matrix_transform.hpp>
 #include "scene.h"
 
 #include <algorithm>
@@ -883,6 +887,65 @@ int main() {
     }
 
     {
+        // Bed shapes across a river (W6.3): a straight river 4 m half width,
+        // 2 m deep, sampled in the middle and half way to the bank.
+        auto across = [&](RiverBed b, float& mid, float& half_way) {
+            TerrainComponent t(64, 64.0f);
+            for (float& h : t.MutableHeights()) h = 10.0f;
+            std::vector<glm::vec4> path;
+            for (float x = -24.0f; x <= 24.0f; x += 2.0f) path.push_back({x, 0.0f, 9.0f, 4.0f});
+            carve_path(t, path, 2.0f, 0.5f, b);
+            mid = t.SampleHeightLocal(0.0f, 0.0f);
+            half_way = t.SampleHeightLocal(0.0f, 2.0f);
+        };
+        float rm, rh, vm, vh, fm, fh, mm, mh;
+        across(RiverBed::Round, rm, rh);
+        across(RiverBed::Vee, vm, vh);
+        across(RiverBed::Flat, fm, fh);
+        across(RiverBed::Meander, mm, mh);
+        check(std::fabs(rm - 7.0f) < 0.05f && std::fabs(vm - 7.0f) < 0.05f && std::fabs(fm - 7.0f) < 0.05f && std::fabs(mm - 7.0f) < 0.05f,
+              "bed shapes: every shape is its depth deep in the middle of a straight river");
+        check(std::fabs(rh - 7.5f) < 0.05f && std::fabs(vh - 8.0f) < 0.05f && std::fabs(fh - 7.0f) < 0.05f && std::fabs(mh - rh) < 0.05f,
+              "bed shapes: half way to the bank Round is 3/4 deep, V half, Flat its whole depth, Meander (straight) as Round");
+        // A bend (a half circle 12 m round): Meander is deep at the outside, shallow on the inside.
+        auto bend = [&](RiverBed b, float& outside, float& inside) {
+            TerrainComponent t(64, 64.0f);
+            for (float& h : t.MutableHeights()) h = 10.0f;
+            std::vector<glm::vec4> path;
+            for (int i = 0; i <= 18; ++i) {
+                const float a = 3.14159265f * i / 18.0f;
+                path.push_back({12.0f * std::cos(a), 12.0f * std::sin(a), 9.0f, 3.0f});
+            }
+            carve_path(t, path, 2.0f, 0.5f, b);
+            outside = t.SampleHeightLocal(0.0f, 13.5f);
+            inside = t.SampleHeightLocal(0.0f, 10.5f);
+        };
+        float ro, ri, mo, mi;
+        bend(RiverBed::Round, ro, ri);
+        bend(RiverBed::Meander, mo, mi);
+        check(std::fabs(ro - ri) < 0.05f && mo < ro - 0.2f && mi > ri + 0.2f,
+              "bed shapes: in a bend Meander has a pool at the outside and a bar on the inside (Round is even)");
+        std::printf("    (bed across at half way: round %.2f, V %.2f, flat %.2f; bend outside/inside: round %.2f/%.2f, meander %.2f/%.2f)\n",
+                    rh, vh, fh, ro, ri, mo, mi);
+        // The same through carve_river (a river drawn or followed downhill):
+        // 4 m half width, 2 m deep, on flat ground at 10.
+        auto run_across = [&](RiverBed b, float& mid, float& half_way) {
+            TerrainComponent t(64, 64.0f);
+            for (float& h : t.MutableHeights()) h = 10.0f;
+            WaterRun run;
+            for (float x = -24.0f; x <= 24.0f; x += 1.0f) run.river.push_back({x, 0.0f, 10.0f});
+            carve_river(t, run, 4.0f, 2.0f, nullptr, b);
+            mid = t.SampleHeightLocal(0.0f, 0.0f);
+            half_way = t.SampleHeightLocal(0.0f, 2.0f);
+        };
+        float qrm, qrh, qvm, qvh;
+        run_across(RiverBed::Round, qrm, qrh);
+        run_across(RiverBed::Vee, qvm, qvh);
+        check(std::fabs(qrm - 8.0f) < 0.05f && std::fabs(qvm - 8.0f) < 0.05f && std::fabs(qrh - 8.5f) < 0.05f && std::fabs(qvh - 9.0f) < 0.05f,
+              "bed shapes: a carved run (carve_river) is shaped the same -- Round 3/4 deep half way out, V half");
+    }
+
+    {
         // A river's bed has banks (0.9.27): across a slope the cut used to stop at
         // the half width and leave a wall on the uphill side.
         TerrainComponent t(64, 64.0f);   // 1 m cells, vertex 32 = local 0
@@ -1239,6 +1302,136 @@ int main() {
             std::printf("    (settle: %d steps, %zu cells, upstream %.2f m/s, beside the rock %.2f, aside %.2f)\n",
                         st.steps, st.cells, v_up.x, v_side.x, v_before.y);
         }
+    }
+
+    // Open water as morphing grids (W5.1): over 8 km, the camera 20 m up.
+    {
+        namespace sw = schizo::scene::water;
+        sw::LodParams prm;
+        const glm::vec3 cam(13.0f, 20.0f, -7.0f);
+        const auto nodes = sw::select_water_lod(prm, glm::vec2(-4000.0f), glm::vec2(4000.0f), cam, 0.0f, 1.0f);
+        // Every place covered once: the areas add up.
+        double area = 0.0;
+        int finest = 99, coarsest = -1;
+        for (const auto& n : nodes) {
+            area += static_cast<double>(n.size()) * n.size();
+            finest = std::min(finest, n.level); coarsest = std::max(coarsest, n.level);
+        }
+        // Points over the 8 km: each in exactly one node.
+        bool ok_area = true;
+        for (int k = 0; k < 4000 && ok_area; ++k) {
+            const glm::vec2 p(-3999.0f + std::fmod(k * 977.31f, 7998.0f), -3999.0f + std::fmod(k * 613.77f + k * k * 0.37f, 7998.0f));
+            int in = 0;
+            for (const auto& n : nodes)
+                if (p.x >= n.origin.x && p.y >= n.origin.y && p.x < n.origin.x + n.size() && p.y < n.origin.y + n.size()) ++in;
+            ok_area = in == 1;
+        }
+        (void)area;
+        check(!nodes.empty() && finest == 0 && coarsest >= 6 && nodes.size() < 600 && ok_area,
+              "water LOD: fine near the camera, coarse far, every place once");
+        // Neighbours differ by one level at most, and where they differ the
+        // fine side's edge vertices land on the coarse side's: no cracks.
+        int jumps = 0, cracks = 0, edges = 0;
+        for (size_t i = 0; i < nodes.size(); ++i)
+            for (size_t j = 0; j < nodes.size(); ++j) {
+                const auto& a = nodes[i];
+                const auto& b = nodes[j];
+                if (a.level >= b.level && i != j && !(a.level == b.level)) continue;
+                if (a.level != b.level - 1) {
+                    if (a.level < b.level - 1) {
+                        // touching?
+                        const glm::vec2 alo = a.origin, ahi = a.origin + glm::vec2(a.size());
+                        const glm::vec2 blo = b.origin, bhi = b.origin + glm::vec2(b.size());
+                        const bool touch = alo.x <= bhi.x + 1e-3f && blo.x <= ahi.x + 1e-3f && alo.y <= bhi.y + 1e-3f &&
+                                           blo.y <= ahi.y + 1e-3f &&
+                                           (std::min(ahi.x, bhi.x) - std::max(alo.x, blo.x) > 1e-3f ||
+                                            std::min(ahi.y, bhi.y) - std::max(alo.y, blo.y) > 1e-3f);
+                        if (touch) ++jumps;
+                    }
+                    continue;
+                }
+                // a is one level finer than b: the edges they share.
+                for (int side = 0; side < 4; ++side) {
+                    const float as = a.size(), bs = b.size();
+                    bool shared = false;
+                    if (side == 0) shared = std::abs(a.origin.x - (b.origin.x + bs)) < 1e-3f;   // a's west = b's east
+                    if (side == 1) shared = std::abs(a.origin.x + as - b.origin.x) < 1e-3f;   // a's east = b's west
+                    if (side == 2) shared = std::abs(a.origin.y - (b.origin.y + bs)) < 1e-3f;
+                    if (side == 3) shared = std::abs(a.origin.y + as - b.origin.y) < 1e-3f;
+                    if (!shared) continue;
+                    const bool along_z = side < 2;
+                    const float a0 = along_z ? a.origin.y : a.origin.x, b0 = along_z ? b.origin.y : b.origin.x;
+                    if (a0 + as <= b0 + 1e-3f || b0 + bs <= a0 + 1e-3f) continue;   // only a corner
+                    ++edges;
+                    const int ga = side == 0 || side == 2 ? 0 : a.cells, gb = side == 0 || side == 2 ? b.cells : 0;
+                    std::vector<glm::vec2> bv;
+                    for (int k = 0; k <= b.cells; ++k)
+                        bv.push_back(along_z ? sw::lod_vertex(b, gb, k, cam, 0.0f) : sw::lod_vertex(b, k, gb, cam, 0.0f));
+                    for (int k = 0; k <= a.cells; ++k) {
+                        const glm::vec2 v = along_z ? sw::lod_vertex(a, ga, k, cam, 0.0f) : sw::lod_vertex(a, k, ga, cam, 0.0f);
+                        const float t = along_z ? v.y : v.x;
+                        if (t < b0 - 1e-3f || t > b0 + bs + 1e-3f) continue;   // past b's edge
+                        bool on = false;
+                        for (const glm::vec2& w : bv) on = on || glm::length(v - w) < 1e-3f;
+                        if (!on) ++cracks;
+                    }
+                }
+            }
+        check(jumps == 0, "water LOD: neighbours differ by one level at most");
+        check(edges > 4 && cracks == 0, "water LOD: where levels meet, the fine edge lands on the coarse one (no cracks)");
+        std::printf("    (water LOD: %zu nodes, levels %d-%d, %d level edges, %d cracks)\n", nodes.size(), finest, coarsest, edges, cracks);
+        // Dry places and places out of view are left out.
+        const auto wetonly = sw::select_water_lod(prm, glm::vec2(-4000.0f), glm::vec2(4000.0f), cam, 0.0f, 1.0f,
+                                                  [](const glm::vec2& a, const glm::vec2&) { return a.x < 0.0f; });
+        bool west = true;
+        for (const auto& n : wetonly) west = west && n.origin.x < 0.0f;
+        check(!wetonly.empty() && west && wetonly.size() < nodes.size(), "water LOD: no nodes where it is dry");
+    }
+
+    // ---- The sea's FFT waves (W5.2): the spectrum the GPU draws from ----------
+    {
+        namespace sw = schizo::scene::water;
+        const sw::WaveSpectrum spec;
+        const float us = spec.unit_scale();
+        check(std::isfinite(us) && us > 0.0f, "water FFT: the spectrum holds energy (a finite unit scale)");
+        // Along the wind, energy peaks at the JONSWAP peak frequency.
+        const glm::vec2 wd(std::cos(spec.wind_dir), std::sin(spec.wind_dir));
+        float best_k = 0.0f, best_e = 0.0f;
+        for (float k = 0.005f; k < 5.0f; k *= 1.01f) {
+            const float e = spec.energy(wd * k);
+            if (e > best_e) { best_e = e; best_k = k; }
+        }
+        const float w_at = std::sqrt(9.81f * best_k);
+        check(std::abs(w_at - spec.peak_omega()) < 0.15f * spec.peak_omega(), "water FFT: the energy peaks at the peak frequency");
+        check(spec.energy(-wd * best_k) == 0.0f, "water FFT: no waves running upwind");
+        // The cascades split the wavelengths between them, each band within what
+        // its patch resolves.
+        bool bands = spec.cut(0) == 0.0f;
+        for (int c = 0; c < sw::WaveSpectrum::kCascades; ++c) {
+            const float nyquist = 3.14159265f * sw::WaveSpectrum::kN / spec.patch[c];
+            bands = bands && spec.cut(c) < spec.cut(c + 1) && (c + 1 == sw::WaveSpectrum::kCascades || spec.cut(c + 1) < nyquist);
+        }
+        check(bands, "water FFT: the three patches take one band of wavelengths each");
+        std::printf("    (water FFT: peak at %.1f m waves, unit scale %.3g)\n", 6.2831853f / best_k, us);
+    }
+
+    // ---- Dry volumes (W6.2): where the water stays out ----------------------
+    {
+        namespace sw = schizo::scene::water;
+        // A hull 4 x 2 x 10 m, turned 90 degrees (its length along x), at (10, 0, 5), scaled 2 along its own x.
+        glm::mat4 m = glm::translate(glm::mat4(1.0f), glm::vec3(10.0f, 0.0f, 5.0f));
+        m = glm::rotate(m, 1.5707963f, glm::vec3(0.0f, 1.0f, 0.0f));
+        m = glm::scale(m, glm::vec3(2.0f, 1.0f, 1.0f));
+        const sw::DryShape box = sw::make_dry_shape(m, glm::vec3(4.0f, 2.0f, 10.0f), false);
+        const sw::DryShape ell = sw::make_dry_shape(m, glm::vec3(4.0f, 2.0f, 10.0f), true);
+        // Turned: its 10 m length runs along world x, its 4 m (x2 = 8 m) width along z.
+        check(sw::dry_contains(box, {14.5f, 0.0f, 5.0f}) && !sw::dry_contains(box, {15.5f, 0.0f, 5.0f}) &&
+                  sw::dry_contains(box, {10.0f, 0.0f, 8.5f}) && !sw::dry_contains(box, {10.0f, 0.0f, 9.5f}) &&
+                  sw::dry_contains(box, {10.0f, 0.9f, 5.0f}) && !sw::dry_contains(box, {10.0f, 1.1f, 5.0f}),
+              "dry volume: a turned, scaled box holds what it covers and not past its faces");
+        check(sw::dry_contains(ell, {10.0f, 0.0f, 5.0f}) && sw::dry_contains(ell, {14.5f, 0.0f, 5.0f}) &&
+                  !sw::dry_contains(ell, {14.0f, 0.0f, 8.0f}) && sw::dry_contains(box, {14.0f, 0.0f, 8.0f}),
+              "dry volume: an ellipsoid leaves the box's corners wet");
     }
 
     if (g_fail) {

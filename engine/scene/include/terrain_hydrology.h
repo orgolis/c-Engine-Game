@@ -318,12 +318,83 @@ inline WaterRun trace_water_routed(const TerrainComponent& tc, float lx, float l
     return run;
 }
 
+/// The shape of a river's bed across it (W6.3), after Rosgen's stream types
+/// (1994) and the river cross-sections of Peytavie et al. (2019):
+/// Round  -- the default: rounded, deepest in the middle.
+/// Vee    -- a mountain stream (Rosgen A/B): narrow, a V.
+/// Flat   -- a wide or braided river (Rosgen D/F): a flat floor, steep sides.
+/// Meander -- a lowland river (Rosgen C/E): a pool at the outside of each
+///           bend, a point bar on the inside; straight runs as Round.
+enum class RiverBed : int { Round = 0, Vee = 1, Flat = 2, Meander = 3 };
+constexpr int kRiverBeds = 4;
+inline const char* river_bed_name(RiverBed b) {
+    switch (b) {
+    case RiverBed::Vee:     return "V (mountain stream)";
+    case RiverBed::Flat:    return "Flat (wide, braided)";
+    case RiverBed::Meander: return "Meander (pools in bends)";
+    default:                return "Round";
+    }
+}
+inline RiverBed river_bed_from_int(int i) { return i >= 0 && i < kRiverBeds ? static_cast<RiverBed>(i) : RiverBed::Round; }
+
+/// How deep the bed is, as a fraction of the depth, at `s` across it (-1..1
+/// of the half width; + is the left bank looking downstream), where the river
+/// turns by `bend` (-1..1, + to the left; see path_bend). A Meander pool goes
+/// up to 1.3 deep.
+inline float river_bed_depth(RiverBed b, float s, float bend) {
+    const float t = std::min(std::abs(s), 1.0f);
+    switch (b) {
+    case RiverBed::Vee: return 1.0f - t;
+    case RiverBed::Flat: {
+        const float u = std::clamp((t - 0.55f) / 0.45f, 0.0f, 1.0f);
+        return 1.0f - u * u * (3.0f - 2.0f * u);
+    }
+    case RiverBed::Meander: {
+        const float c = std::clamp(-0.7f * bend, -0.65f, 0.65f);   // the deepest line: toward the outside of the bend
+        const float sc = std::clamp(s, -1.0f, 1.0f);
+        const float q = (sc - c) / (sc > c ? 1.0f - c : 1.0f + c);
+        return (1.0f - q * q) * (1.0f + 0.3f * std::abs(bend) * (1.0f - std::abs(q)));   // the pool deeper
+    }
+    default: return 1.0f - t * t;
+    }
+}
+
+/// How hard a line of points (x, z) turns at `i`, over about `reach` metres
+/// either side: 1 for a bend of about 2.5 half widths radius, + turning left
+/// (toward (-dir.y, dir.x)). `dir` gets the line's direction there.
+inline float path_bend(const std::vector<glm::vec2>& p, size_t i, float reach, float half_width, glm::vec2& dir) {
+    dir = glm::vec2(1.0f, 0.0f);
+    if (p.size() < 2 || i >= p.size()) return 0.0f;
+    size_t a = i, b = i;
+    while (a > 0 && glm::length(p[i] - p[a]) < reach) --a;
+    while (b + 1 < p.size() && glm::length(p[b] - p[i]) < reach) ++b;
+    const glm::vec2 span = p[b] - p[a];
+    if (glm::dot(span, span) > 1e-10f) dir = glm::normalize(span);
+    const glm::vec2 d1 = p[i] - p[a], d2 = p[b] - p[i];
+    const float l1 = glm::length(d1), l2 = glm::length(d2);
+    if (l1 < 1e-4f || l2 < 1e-4f) return 0.0f;
+    const float turn = std::atan2(d1.x * d2.y - d1.y * d2.x, glm::dot(d1, d2));
+    return std::clamp(2.5f * turn / (0.5f * (l1 + l2)) * half_width, -1.0f, 1.0f);
+}
+
+/// The bed's depth fraction at `off` from a point of the line, within the half
+/// width `w`: the cross-section there, rounded off ahead and behind, so the
+/// cuts of the points along the line join into the channel (for Round, the
+/// 1 - d^2 / w^2 disc the beds were cut with before).
+inline float river_bed_at(RiverBed b, const glm::vec2& off, const glm::vec2& dir, float w, float bend) {
+    const glm::vec2 nrm(-dir.y, dir.x);
+    const float a = glm::dot(off, dir) / w, s = glm::dot(off, nrm) / w;
+    const float chord = 1.0f - a * a;
+    if (chord <= 0.0f) return 0.0f;
+    return std::max(river_bed_depth(b, s / std::sqrt(chord), bend), 0.0f) * chord;
+}
+
 /// Cut the river's bed into the terrain: along each stretch the bed is made to
 /// go steadily downhill (never up), `depth` below the ground it ran over at
 /// the middle and rising to the banks over `width`. Returns true when the
 /// terrain changed.
 inline bool carve_river(TerrainComponent& tc, WaterRun& run, float width, float depth,
-                        const std::vector<uint8_t>* keep = nullptr) {
+                        const std::vector<uint8_t>* keep = nullptr, RiverBed shape = RiverBed::Round) {
     if (run.river.size() < 2 || width <= 0.0f || depth <= 0.0f) return false;
     const int   res = tc.GetResolution(), n = tc.VertsPerSide();
     const float half = tc.GetSize() * 0.5f, cell = tc.CellSize();
@@ -378,7 +449,16 @@ inline bool carve_river(TerrainComponent& tc, WaterRun& run, float width, float 
     }
     if (!started) return false;   // all of it in water: nothing to cut
     const int r = static_cast<int>(std::ceil(outer / cell)) + 1;
-    for (const WaterRun::Point& p : run.river) {
+    // Each point's direction and bend (W6.3): the run steps cell by cell, so
+    // over a reach of a few cells.
+    std::vector<glm::vec2> line;
+    line.reserve(run.river.size());
+    for (const WaterRun::Point& p : run.river) line.push_back(glm::vec2(p.x, p.z));
+    const float reach = std::max(2.0f * width, 4.0f * cell);
+    for (size_t pi = 0; pi < run.river.size(); ++pi) {
+        const WaterRun::Point& p = run.river[pi];
+        glm::vec2 dir(1.0f, 0.0f);
+        const float bend = shape == RiverBed::Round ? 0.0f : path_bend(line, pi, reach, width, dir);
         const int vx = static_cast<int>(std::lround((p.x + half) / cell)), vz = static_cast<int>(std::lround((p.z + half) / cell));
         for (int z = std::max(0, vz - r); z <= std::min(res, vz + r); ++z)
             for (int x = std::max(0, vx - r); x <= std::min(res, vx + r); ++x) {
@@ -387,7 +467,8 @@ inline bool carve_river(TerrainComponent& tc, WaterRun& run, float width, float 
                 const float d = std::sqrt(dx * dx + dz * dz);
                 if (d > outer) continue;
                 float want;
-                if (d <= width) { const float t = d / width; want = p.bed + depth * t * t; }   // a rounded bed
+                if (d <= width) want = shape == RiverBed::Round ? p.bed + depth * (d / width) * (d / width)   // a rounded bed
+                                                                : p.bed + depth * (1.0f - river_bed_at(shape, glm::vec2(dx, dz), dir, width, bend));
                 else want = p.bed + depth + (d - width) * kBankSlope;                          // the bank
                 want /= scale;
                 float& hh = H[vi];
@@ -410,7 +491,8 @@ inline bool carve_river(TerrainComponent& tc, WaterRun& run, float width, float 
 /// width again -- so the water lies in a channel wherever the path goes. Only
 /// lowers the ground (an old bed the path left stays). Returns true when the
 /// terrain changed.
-inline bool carve_path(TerrainComponent& tc, const std::vector<glm::vec4>& points, float depth, float bank) {
+inline bool carve_path(TerrainComponent& tc, const std::vector<glm::vec4>& points, float depth, float bank,
+                       RiverBed shape = RiverBed::Round) {
     if (points.empty() || depth <= 0.0f) return false;
     const int   res = tc.GetResolution(), n = tc.VertsPerSide();
     const float half = tc.GetSize() * 0.5f, cell = tc.CellSize();
@@ -418,7 +500,10 @@ inline bool carve_path(TerrainComponent& tc, const std::vector<glm::vec4>& point
     std::vector<float>& H = tc.MutableHeights();
     bool changed = false;
     int  rx0 = res, rz0 = res, rx1 = 0, rz1 = 0;
-    auto cut = [&](const glm::vec4& p) {
+    // Each point's direction and bend, for a bed shape other than Round (W6.3).
+    std::vector<glm::vec2> line;
+    for (const glm::vec4& p : points) line.push_back(glm::vec2(p.x, p.y));
+    auto cut = [&](const glm::vec4& p, const glm::vec2& dir, float bend) {
         const float w = std::max(p.w, cell * 0.5f), outer = w * 1.5f;
         const int r = static_cast<int>(std::ceil(outer / cell)) + 1;
         const int vx = static_cast<int>(std::lround((p.x + half) / cell)), vz = static_cast<int>(std::lround((p.y + half) / cell));
@@ -428,7 +513,8 @@ inline bool carve_path(TerrainComponent& tc, const std::vector<glm::vec4>& point
                 const float d = std::sqrt(dx * dx + dz * dz);
                 if (d > outer) continue;
                 float want;
-                if (d <= w) { const float t = d / w; want = p.z - depth * (1.0f - t * t); }
+                if (d <= w) want = shape == RiverBed::Round ? p.z - depth * (1.0f - (d / w) * (d / w))
+                                                            : p.z - depth * river_bed_at(shape, glm::vec2(dx, dz), dir, w, bend);
                 else want = p.z + bank * (d - w) / (outer - w);
                 float& hh = H[static_cast<size_t>(z) * n + x];
                 if (want / scale < hh) {
@@ -439,12 +525,22 @@ inline bool carve_path(TerrainComponent& tc, const std::vector<glm::vec4>& point
                 }
             }
     };
+    std::vector<glm::vec2> dirs(points.size(), glm::vec2(1.0f, 0.0f));
+    std::vector<float> bends(points.size(), 0.0f);
+    if (shape != RiverBed::Round)
+        for (size_t i = 0; i < points.size(); ++i)
+            bends[i] = path_bend(line, i, std::max(1.5f * points[i].w, 2.0f), points[i].w, dirs[i]);
     for (size_t i = 0; i < points.size(); ++i) {
-        cut(points[i]);
+        cut(points[i], dirs[i], bends[i]);
         if (i + 1 < points.size()) {   // fill long gaps, so the bed is unbroken
             const float len = glm::length(glm::vec2(points[i + 1] - points[i]));
             const int k = static_cast<int>(len / std::max(cell, 0.5f));
-            for (int j = 1; j < k; ++j) cut(glm::mix(points[i], points[i + 1], static_cast<float>(j) / k));
+            for (int j = 1; j < k; ++j) {
+                const float f = static_cast<float>(j) / k;
+                glm::vec2 dm = glm::mix(dirs[i], dirs[i + 1], f);
+                dm = glm::dot(dm, dm) > 1e-8f ? glm::normalize(dm) : dirs[i];
+                cut(glm::mix(points[i], points[i + 1], f), dm, glm::mix(bends[i], bends[i + 1], f));
+            }
         }
     }
     if (changed) tc.MarkDirtyRect(rx0 - 1, rz0 - 1, rx1 + 1, rz1 + 1);

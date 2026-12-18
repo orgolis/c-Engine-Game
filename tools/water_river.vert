@@ -19,9 +19,12 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 map_rect;     // the water map: xy = corner, zw = 1 / extent (z = 0: none)
     vec4 field_rect;   // the water field (0.9.28)
     vec4 debug_view;
+    vec4 waves;        // FFT waves (W5.2)
 } u;
 
 layout(set = 0, binding = 4) uniform sampler2DArray waterMap;
+layout(set = 0, binding = 6) uniform sampler2DArray waveDisp;    // FFT waves (W5.2): shift x, height, z per patch
+layout(set = 0, binding = 7) uniform sampler2DArray waveSlope;   // slope x, z
 #include "water_map.glsl"
 
 layout(push_constant) uniform WaterPC {
@@ -30,6 +33,8 @@ layout(push_constant) uniform WaterPC {
     vec4 deep_clarity;
     vec4 shallow_refl;
     vec4 river;        // x = 1 for a river, y = flow speed
+    vec4 node;         // open water's grid node (W5.1): xz = corner, z = quad size, w = quads per side
+    vec4 lod;          // x, y = slide from / to (distance), z = 1: on to the horizon, w = level
 } pc;
 
 layout(location = 0) in vec3 inPos;     // world position on the surface
@@ -58,7 +63,9 @@ void main() {
         p = inPos + vec3(0.0, h * pc.p0.y * (1.0 - inAlong.y * inAlong.y) * calm, 0.0);
     } else {
         // A lake from its shape (VulkanWaterPass::add_lake).
-        p = inPos + vec3(0.0, wave_h(inPos.xz, t) * (1.0 - map_w(inPos.xz)), 0.0);
+        float calm = 1.0 - map_w(inPos.xz);
+        if (fft_on()) p = inPos + fft_shift(inPos.xz, length(u.cam_time.xyz - inPos)) * calm;   // a big lake: the FFT waves (W5.2)
+        else          p = inPos + vec3(0.0, wave_h(inPos.xz, t) * calm, 0.0);
     }
     outWorldPos = p;
     outFlow     = inFlow;

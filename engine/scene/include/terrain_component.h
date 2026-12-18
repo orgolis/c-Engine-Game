@@ -256,6 +256,10 @@ public:
     void  SetWaterClarity(float c) { MarkChanged(); water_clarity_ = std::clamp(c, 0.05f, 50.0f); }
     float GetWaterReflectivity() const { return water_reflectivity_; }
     void  SetWaterReflectivity(float r) { MarkChanged(); water_reflectivity_ = std::clamp(r, 0.0f, 1.0f); }
+    /// The sea goes on past the terrain's edge to the horizon (W5.3): an
+    /// island in an ocean. Off: it stops at the terrain's square.
+    bool  IsWaterToHorizon() const { return water_horizon_; }
+    void  SetWaterToHorizon(bool h) { MarkChanged(); water_horizon_ = h; }
 
     // ========================================================================
     // Texture splat painting (Phase C)
@@ -495,6 +499,7 @@ private:
     float     water_wave_height_  = 0.18f;
     float     water_wave_speed_   = 1.0f;
     float     water_wave_scale_   = 14.0f;
+    bool      water_horizon_      = false;   // W5.3
     float     water_clarity_      = 4.0f;
     float     water_reflectivity_ = 0.8f;
 

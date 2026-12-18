@@ -1,0 +1,18 @@
+#version 450
+// The sea's waves after the inverse FFT (W5.2): undo the centred spectrum's
+// checkerboard and write, per patch, the shift (x, height, z) and the slope
+// (x, z) the water samples, tiled.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, rgba32f) uniform readonly image2DArray specA;
+layout(set = 0, binding = 1, rgba32f) uniform readonly image2DArray specB;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2DArray waveDisp;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2DArray waveSlope;
+const int N = 256;
+void main() {
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    if (id.x >= N || id.y >= N || id.z >= 3) return;
+    float s = ((id.x + id.y) & 1) == 1 ? -1.0 : 1.0;
+    vec4 A = imageLoad(specA, id) * s, B = imageLoad(specB, id) * s;
+    imageStore(waveDisp, id, vec4(A.y, A.x, A.z, 0.0));
+    imageStore(waveSlope, id, vec4(A.w, B.x, 0.0, 0.0));
+}

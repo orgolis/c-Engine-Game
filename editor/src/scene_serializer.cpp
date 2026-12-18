@@ -15,6 +15,7 @@
 #include "script_component.h"
 #include "water_component.h"
 #include "fog_volume_component.h"
+#include "dry_volume_component.h"
 #include "particle_emitter_component.h"
 #include "npc_agent_component.h"
 #include "scene_component_reflect.h"   // registers the reflected scene components
@@ -486,6 +487,7 @@ void write_entity_block(std::ofstream& file,
             file << "TERRAIN_WATER_SHALLOW=" << ws.r << "," << ws.g << "," << ws.b << "\n";
             file << "TERRAIN_WATER_WAVES=" << tc->GetWaterWaveHeight() << ","
                  << tc->GetWaterWaveSpeed() << "," << tc->GetWaterWaveScale() << "\n";
+            if (tc->IsWaterToHorizon()) file << "TERRAIN_WATER_HORIZON=1\n";
             file << "TERRAIN_WATER_LOOK=" << tc->GetWaterClarity() << ","
                  << tc->GetWaterReflectivity() << "\n";
         }
@@ -512,6 +514,7 @@ void write_entity_block(std::ofstream& file,
              << "," << wc->GetWaveScale() << "\n";
         file << "WATER_LOOK="    << wc->GetClarity() << "," << wc->GetReflectivity() << "\n";
         if (wc->GetPriority() != 0) file << "WATER_PRIORITY=" << wc->GetPriority() << "\n";
+        if (wc->GetRiverBed() != 0) file << "WATER_BED=" << wc->GetRiverBed() << "\n";
         if (wc->HasSeed()) file << "WATER_SEED=" << wc->GetSeed().x << "," << wc->GetSeed().y << "\n";
         if (wc->HasMask()) {
             // nx,nz, then run lengths: water-free, water, water-free, ... row by row
@@ -549,6 +552,12 @@ void write_entity_block(std::ofstream& file,
         file << "FOG_VOLUME=" << static_cast<int>(fv->GetShape()) << "," << sz.x << "," << sz.y << "," << sz.z << "\n";
         file << "FOG_VOLUME_LOOK=" << c.r << "," << c.g << "," << c.b << "," << fv->GetDensity() << "\n";
         file << "FOG_VOLUME_GLOW=" << g.r << "," << g.g << "," << g.b << "," << fv->GetEdge() << "\n";
+    }
+
+    // Dry volume (W6.2): shape + size -- water stays out of it.
+    if (auto dv = entity->GetComponent<schizo::scene::DryVolumeComponent>()) {
+        const auto& sz = dv->GetSize();
+        file << "DRY_VOLUME=" << static_cast<int>(dv->GetShape()) << "," << sz.x << "," << sz.y << "," << sz.z << "\n";
     }
 
     file << "\n";
@@ -823,6 +832,7 @@ struct ParsedEntity {
     glm::vec3   terrain_water_shallow  = glm::vec3(0.10f, 0.45f, 0.50f);
     glm::vec3   terrain_water_waves    = glm::vec3(0.18f, 1.0f, 14.0f);
     glm::vec2   terrain_water_look     = glm::vec2(4.0f, 0.8f);
+    bool        terrain_water_horizon  = false;   // W5.3
 
     bool        has_script     = false;
     std::string script_path;
@@ -837,6 +847,7 @@ struct ParsedEntity {
     glm::vec3 water_waves     = glm::vec3(0.18f, 1.0f, 14.0f);   // height, speed, scale
     glm::vec2 water_look      = glm::vec2(4.0f, 0.8f);           // clarity, reflectivity
     int       water_priority  = 0;                               // 0.9.28
+    int       water_bed       = 0;                               // W6.3: a river's bed shape
     bool      has_water_seed  = false;                           // 0.9.30: where a lake was filled from
     glm::vec2 water_seed      = glm::vec2(0.0f);
     std::vector<glm::vec4> water_path;                          // a river (x, z, level, half width)
@@ -848,6 +859,10 @@ struct ParsedEntity {
     glm::vec3 fog_size       = glm::vec3(8.0f, 3.0f, 8.0f);
     glm::vec4 fog_look       = glm::vec4(1.0f, 1.0f, 1.0f, 0.15f);  // colour, density
     glm::vec4 fog_glow       = glm::vec4(0.0f, 0.0f, 0.0f, 0.3f);   // glow, edge
+
+    bool      has_dry_volume = false;                            // W6.2
+    int       dry_shape      = 0;
+    glm::vec3 dry_size       = glm::vec3(4.0f, 2.0f, 8.0f);
 };
 
 // Helper: does `line` start with `key=`? If so, return the value portion.
@@ -1203,6 +1218,7 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     if (starts_with(line, "TERRAIN_WATER_DEEP", v))    { std::sscanf(v.c_str(), "%f,%f,%f", &p.terrain_water_deep.r, &p.terrain_water_deep.g, &p.terrain_water_deep.b); return; }
     if (starts_with(line, "TERRAIN_WATER_SHALLOW", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &p.terrain_water_shallow.r, &p.terrain_water_shallow.g, &p.terrain_water_shallow.b); return; }
     if (starts_with(line, "TERRAIN_WATER_WAVES", v))   { std::sscanf(v.c_str(), "%f,%f,%f", &p.terrain_water_waves.x, &p.terrain_water_waves.y, &p.terrain_water_waves.z); return; }
+    if (starts_with(line, "TERRAIN_WATER_HORIZON", v)) { p.terrain_water_horizon = v == "1"; return; }
     if (starts_with(line, "TERRAIN_WATER_LOOK", v))    { std::sscanf(v.c_str(), "%f,%f", &p.terrain_water_look.x, &p.terrain_water_look.y); return; }
     if (starts_with(line, "TERRAIN_WATER", v)) {
         int phys = 1; float lvl = 0.5f;
@@ -1225,6 +1241,7 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     if (starts_with(line, "WATER_SHALLOW", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &p.water_shallow.r, &p.water_shallow.g, &p.water_shallow.b); return; }
     if (starts_with(line, "WATER_WAVES", v))   { std::sscanf(v.c_str(), "%f,%f,%f", &p.water_waves.x, &p.water_waves.y, &p.water_waves.z); return; }
     if (starts_with(line, "WATER_PRIORITY", v)) { p.water_priority = std::atoi(v.c_str()); return; }
+    if (starts_with(line, "WATER_BED", v)) { p.water_bed = std::atoi(v.c_str()); return; }
     if (starts_with(line, "WATER_SEED", v)) {
         p.has_water_seed = std::sscanf(v.c_str(), "%f,%f", &p.water_seed.x, &p.water_seed.y) == 2;
         return;
@@ -1267,6 +1284,11 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         return;
     }
     if (starts_with(line, "FOG_VOLUME_LOOK", v)) { std::sscanf(v.c_str(), "%f,%f,%f,%f", &p.fog_look.x, &p.fog_look.y, &p.fog_look.z, &p.fog_look.w); return; }
+    if (starts_with(line, "DRY_VOLUME", v)) {
+        p.has_dry_volume = true;
+        std::sscanf(v.c_str(), "%d,%f,%f,%f", &p.dry_shape, &p.dry_size.x, &p.dry_size.y, &p.dry_size.z);
+        return;
+    }
     if (starts_with(line, "FOG_VOLUME_GLOW", v)) { std::sscanf(v.c_str(), "%f,%f,%f,%f", &p.fog_glow.x, &p.fog_glow.y, &p.fog_glow.z, &p.fog_glow.w); return; }
 
     // Unknown key — silently ignore for forward compatibility.
@@ -1521,6 +1543,7 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
                 tc->SetWaterWaveScale(p.terrain_water_waves.z);
                 tc->SetWaterClarity(p.terrain_water_look.x);
                 tc->SetWaterReflectivity(p.terrain_water_look.y);
+                tc->SetWaterToHorizon(p.terrain_water_horizon);
             }
             if (!p.terrain_splat_file.empty()) {
                 std::ifstream sb(scene_dir + p.terrain_splat_file, std::ios::binary);
@@ -1593,6 +1616,7 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
             wc->SetClarity(p.water_look.x);
             wc->SetReflectivity(p.water_look.y);
             wc->SetPriority(p.water_priority);
+            wc->SetRiverBed(p.water_bed);
             if (p.has_water_seed) wc->SetSeed(p.water_seed);
             if (p.water_path.size() >= 2) wc->SetPath(p.water_path);
             if (p.water_mask_nx > 0) wc->SetMask(p.water_mask_nx, p.water_mask_nz, p.water_mask);
@@ -1607,6 +1631,13 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
             fv->SetDensity(p.fog_look.w);
             fv->SetGlow(glm::vec3(p.fog_glow));
             fv->SetEdge(p.fog_glow.w);
+        }
+    }
+
+    if (p.has_dry_volume) {
+        if (auto dv = e->AddComponent<DryVolumeComponent>()) {
+            dv->SetShape(p.dry_shape == 1 ? DryVolumeComponent::Shape::Ellipsoid : DryVolumeComponent::Shape::Box);
+            dv->SetSize(p.dry_size);
         }
     }
 

@@ -101,6 +101,7 @@ target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_ssr_pass.cpp
     gpu/vulkan/vulkan_volumetric_light_pass.cpp
     gpu/vulkan/vulkan_water_pass.cpp
+    gpu/vulkan/vulkan_water_waves.cpp
     gpu/vulkan/vulkan_froxel_fog_pass.cpp
     gpu/vulkan/vulkan_cloud_pass.cpp
     gpu/vulkan/vulkan_ddgi_pass.cpp
