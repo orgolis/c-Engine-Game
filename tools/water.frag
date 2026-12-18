@@ -89,6 +89,14 @@ void main() {
     float riverness = is_river ? 1.0 : 0.0;
     // A lake's current (the field): from where rivers run in to where they run out.
     if (!is_river && fld.body > 0.5 && abs(fld.body - pc.river.w) < 0.5 && dot(fld.flow, fld.flow) > 1e-4) flow = fld.flow;
+    // A river where Settle water ran (W4.6, river 2): the way the current it
+    // settled on goes, round rocks and through confluences -- with half its
+    // change of speed: fast mid-stream against slow banks shears the carried
+    // ripples into streaks.
+    if (is_river && fld.inside && fld.river > 1.5 && dot(fld.flow, fld.flow) > 1e-6) {
+        float sp = mix(length(inFlow), length(fld.flow), 0.5);
+        flow = normalize(fld.flow) * sp;
+    }
     MapTap m = map_tap(inWorldPos.xz);
     if (m.w > 0.0) {
         flow        = mix(flow, m.flow, m.w);
@@ -246,6 +254,20 @@ void main() {
     outColor = vec4(color, alpha);
     // GWS_WATER_DEBUG: the field's channels.
     int dv = int(u.debug_view.x + 0.5);
+    // The editor's depth view (W4.5): shallow light, deep dark, a line every
+    // metre (bolder every 5 m), over the water as it looks.
+    if (dv == 11 && fld.inside && fld.level > -1e4) {
+        float dd = max(fld.depth, 0.0);
+        vec3 ramp = mix(vec3(0.62, 0.96, 0.80), vec3(0.12, 0.52, 0.90), smoothstep(0.0, 3.0, dd));
+        ramp = mix(ramp, vec3(0.06, 0.08, 0.38), smoothstep(3.0, 15.0, dd));
+        float aa = max(fwidth(dd), 1e-3);
+        float line1 = 1.0 - smoothstep(aa * 0.6, aa * 1.6, abs(fract(dd + 0.5) - 0.5));
+        float line5 = 1.0 - smoothstep(aa * 0.9, aa * 2.4, abs(fract(dd / 5.0 + 0.5) - 0.5) * 5.0);
+        vec3 c = mix(color, ramp, 0.8);
+        c = mix(c, vec3(1.0), max(line1 * 0.45, line5 * 0.85));
+        outColor = vec4(c, max(alpha, 0.9));
+        return;
+    }
     if (dv == 9 || dv == 10) {   // the swell alone, the ripples alone
         float rf2;
         vec3 Nd = dv == 9 ? water_normal_at(inWorldPos, flow, t, fade, riverness, pc.p0.w, own_wind, m.wave_scale, m.w, swell, 0.0, rf2)

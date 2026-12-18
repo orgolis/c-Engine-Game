@@ -124,6 +124,8 @@
 #include "asset_drop.h"        // one rule table for every drop site
 #include "terrain_brush.h"        // what each sculpting brush does to a heightmap
 #include "terrain_hydrology.h"    // water let out on a terrain: rivers and lakes
+#include "water_shape.h"           // joining water: snap a river end, match its level (W4.1)
+#include "water_settle.h"          // Settle water: a shallow-water run baked into the terrains (W4.6)
 #include "terrain_stamps.h"       // non-destructive stamps and splines (0.9.24)
 #include "foliage.h"              // trees, bushes, grass and rocks scattered over a terrain
 #include "foliage_render.h"       // ... and drawn: visible cells only, instanced
@@ -206,6 +208,7 @@
 #include <fstream>
 #include <cctype>
 #include <chrono>
+#include <atomic>
 #include <thread>
 #include <cstdio>
 #include <cfloat>
@@ -329,6 +332,27 @@ struct EditorState {
     float water_lake_level_before = 0.0f;
     bool  water_draw_finish      = false;   // the toolbar's Finish, done in the viewport code
     bool  water_lake_level_commit = false;  // the level slider let go: one undo step
+    // Ends placed in water (W4.1): per drawn point, the level of the water it
+    // was snapped into (world; NaN: on land) and that water's name.
+    std::vector<float>       water_draw_snap_level;
+    std::vector<std::string> water_draw_snap_name;
+    std::vector<glm::vec2>   water_draw_snap_pt;   // ...and where it went in (terrain-local); only the ends use it
+    float river_drag_snap_level  = std::numeric_limits<float>::quiet_NaN();   // an end handle dragged into water
+    std::string river_drag_snap_name;
+    int   river_drag_snap_still  = -1, river_drag_snap_river = -1;   // which (CollectSnapWater order)
+    // Water tool overlays (W4.5): current arrows, depth colours, where rivers join.
+    bool  water_show_flow  = false;
+    bool  water_show_depth = false;
+    bool  water_show_joins = true;
+    // Settle water (W4.6): a run in the background, baked when it ends.
+    struct SettleJob {
+        std::atomic<float> progress{0.0f};
+        std::atomic<bool>  stop{false}, done{false};
+        schizo::scene::water::SettledFlow result;
+        double ms = 0.0;
+        const void* scene = nullptr;   // the scene it ran on: another one loaded since gets nothing
+    };
+    std::shared_ptr<SettleJob> settle_job;
     // Editing a river's path in the viewport (0.9.22): round handles on the
     // selected river; a drag moves the path around the handle with a soft
     // falloff, and on release the bed is cut along where it moved.
@@ -831,6 +855,8 @@ static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Sc
 // ============================================================================
 
 static EditorState* g_editor_state = nullptr;
+// The water field as the renderer last built it (W4.5 overlays, W4.6 Settle water).
+static std::shared_ptr<const schizo::scene::water::WaterField> g_water_field;
 
 // GLFW drop callback for drag-and-drop file support
 // The mouse wheel for the game's controls (Wheel Up / Wheel Down), passed on
@@ -1665,9 +1691,277 @@ static bool ApplyLakeShape(schizo::scene::Entity& w, const schizo::scene::Terrai
     wc->SetMask(shape.nx, shape.nz, shape.mask);
     return true;
 }
+// The water a river end can join (W4.1): the scene's still water and rivers
+// as water_shape.h sees them, each with the name to show ("joins Lake 2") --
+// the parent's when the entity is one of its parts ("Lake 2 lake 1"). The
+// terrain's sea is open water over it. `skip`: a river left out (the one
+// whose end is being dragged).
+struct SnapWater {
+    schizo::scene::water::WaterSet set;
+    std::vector<schizo::scene::water::RiverIn> rivers;
+    std::vector<std::string> still_names, river_names;
+    std::vector<uint32_t> still_ids, river_ids;   // the entities (0: a terrain's sea)
+    std::vector<uint32_t> still_terrain;           // a sea's terrain (0: not a sea)
+    std::string name(const schizo::scene::water::SnapHit& h) const {
+        if (h.still >= 0 && static_cast<size_t>(h.still) < still_names.size()) return still_names[static_cast<size_t>(h.still)];
+        if (h.river >= 0 && static_cast<size_t>(h.river) < river_names.size()) return river_names[static_cast<size_t>(h.river)];
+        return "the water";
+    }
+};
+static SnapWater CollectSnapWater(const std::shared_ptr<schizo::scene::Scene>& scene, uint32_t skip = 0) {
+    SnapWater out;
+    if (!scene) return out;
+    auto label = [](const schizo::scene::Entity& e) {
+        const auto p = e.GetParent();
+        if (p && !p->GetName().empty() && e.GetName().rfind(p->GetName(), 0) == 0) return p->GetName();
+        return e.GetName();
+    };
+    std::vector<std::pair<glm::vec3, std::shared_ptr<schizo::scene::TerrainComponent>>> grounds;
+    for (const auto& te : scene->EntitiesWithAny<schizo::scene::TerrainComponent>()) {
+        if (!te || !te->IsActiveInHierarchy()) continue;
+        auto tc = te->GetComponent<schizo::scene::TerrainComponent>();
+        const glm::vec3 b = te->GetTransform()->GetWorldPosition();
+        grounds.push_back({b, tc});
+        if (tc->IsWaterEnabled()) {
+            out.set.still.push_back({b + glm::vec3(0.0f, tc->GetWaterLevel(), 0.0f), glm::vec2(tc->GetSize()), 0, 0, {}, 0, true});
+            out.still_names.push_back("the sea");
+            out.still_ids.push_back(0);
+            out.still_terrain.push_back(te->GetId());
+        }
+    }
+    out.set.ground = [grounds](float x, float z, float& h) {
+        for (const auto& [b, tc] : grounds) {
+            const float half = tc->GetSize() * 0.5f, lx = x - b.x, lz = z - b.z;
+            if (lx < -half || lz < -half || lx > half || lz > half) continue;
+            h = b.y + tc->SampleHeightLocal(lx, lz);
+            return true;
+        }
+        return false;
+    };
+    for (const auto& we : scene->EntitiesWithAny<schizo::scene::WaterComponent>()) {
+        auto wc = we ? we->GetComponent<schizo::scene::WaterComponent>() : nullptr;
+        if (!wc || !we->IsActiveInHierarchy() || we->GetId() == skip) continue;
+        const glm::vec3 wp = we->GetTransform()->GetWorldPosition();
+        if (wc->IsRiver()) {
+            out.rivers.push_back({{}, wc->GetWaveSpeed()});
+            for (const glm::vec4& q : wc->GetPath()) out.rivers.back().path.push_back(glm::vec4(wp.x + q.x, wp.y + q.z, wp.z + q.y, q.w));
+            out.river_names.push_back(label(*we));
+            out.river_ids.push_back(we->GetId());
+        } else {
+            if (wc->HasMask())
+                out.set.still.push_back({wp, wc->GetSize(), wc->GetMaskNx(), wc->GetMaskNz(), wc->GetMask(), wc->GetPriority(), wc->IsPhysical()});
+            else
+                out.set.still.push_back({wp, wc->GetSize(), 0, 0, {}, wc->GetPriority(), wc->IsPhysical()});
+            out.still_names.push_back(label(*we));
+            out.still_ids.push_back(we->GetId());
+            out.still_terrain.push_back(0);
+        }
+    }
+    return out;
+}
+
+// A water's look only: colours, waves, clarity, reflections (W4.4).
+static void CopyWaterLookOnly(const schizo::scene::WaterComponent& a, schizo::scene::WaterComponent& b) {
+    b.SetDeepColor(a.GetDeepColor());
+    b.SetShallowColor(a.GetShallowColor());
+    b.SetWaveHeight(a.GetWaveHeight());
+    b.SetWaveSpeed(a.GetWaveSpeed());
+    b.SetWaveScale(a.GetWaveScale());
+    b.SetClarity(a.GetClarity());
+    b.SetReflectivity(a.GetReflectivity());
+}
+// Looks to start from (W4.4): name, deep, shallow, wave height, speed (a
+// river's flow), length, clarity, reflectivity.
+struct WaterPreset {
+    const char* name;
+    glm::vec3 deep, shallow;
+    float height, speed, length, clarity, reflect;
+};
+static const WaterPreset kWaterPresets[] = {
+    {"Stream",       {0.03f, 0.10f, 0.09f}, {0.20f, 0.32f, 0.24f}, 0.02f,  1.6f, 2.0f,  2.0f,  0.70f},
+    {"Muddy river",  {0.10f, 0.08f, 0.04f}, {0.32f, 0.26f, 0.15f}, 0.02f,  0.9f, 3.5f,  0.35f, 0.60f},
+    {"Swamp",        {0.03f, 0.05f, 0.02f}, {0.14f, 0.17f, 0.07f}, 0.005f, 0.2f, 6.0f,  0.6f,  0.50f},
+    {"Alpine lake",  {0.01f, 0.07f, 0.12f}, {0.08f, 0.33f, 0.36f}, 0.03f,  0.8f, 8.0f,  7.0f,  0.85f},
+    {"Tropical sea", {0.00f, 0.12f, 0.22f}, {0.10f, 0.55f, 0.55f}, 0.18f,  1.0f, 14.0f, 12.0f, 0.80f},
+};
+
+// A water entity as it is, to put back (W4.2: undo of a split or a merge).
+static void CopyWaterLook(const schizo::scene::WaterComponent& a, schizo::scene::WaterComponent& b) {
+    b.SetSize(a.GetSize());
+    b.SetDeepColor(a.GetDeepColor());
+    b.SetShallowColor(a.GetShallowColor());
+    b.SetWaveHeight(a.GetWaveHeight());
+    b.SetWaveSpeed(a.GetWaveSpeed());
+    b.SetWaveScale(a.GetWaveScale());
+    b.SetClarity(a.GetClarity());
+    b.SetReflectivity(a.GetReflectivity());
+    b.SetPriority(a.GetPriority());
+    b.SetPhysical(a.IsPhysical());
+    if (a.HasMask()) b.SetMask(a.GetMaskNx(), a.GetMaskNz(), a.GetMask());
+    b.SetPath(a.GetPath());
+}
+struct WaterSnapshot {
+    std::string name;
+    uint32_t parent = 0;
+    glm::vec3 pos{0.0f};
+    std::shared_ptr<schizo::scene::WaterComponent> water;
+};
+static WaterSnapshot SnapshotWater(schizo::scene::Entity& e) {
+    WaterSnapshot s;
+    s.name = e.GetName();
+    s.parent = e.GetParent() ? e.GetParent()->GetId() : 0;
+    s.pos = e.GetTransform()->GetWorldPosition();
+    s.water = std::make_shared<schizo::scene::WaterComponent>();
+    if (auto wc = e.GetComponent<schizo::scene::WaterComponent>()) CopyWaterLook(*wc, *s.water);
+    return s;
+}
+static uint32_t RestoreWater(const std::shared_ptr<schizo::scene::Scene>& scene, const WaterSnapshot& s) {
+    auto e = scene ? scene->CreateEntity(s.name) : nullptr;
+    if (!e) return 0;
+    if (auto p = s.parent ? FindEntityById(scene, s.parent) : nullptr) p->AddChild(e);
+    e->GetTransform()->SetWorldPosition(s.pos);
+    if (auto wc = e->AddComponent<schizo::scene::WaterComponent>()) CopyWaterLook(*s.water, *wc);
+    return e->GetId();
+}
+
+// Is a point (world x, z less `offset`) in the snapped water `still` / `river`?
+static schizo::scene::water::InWater InSnapWater(const SnapWater& sw, int still, int river, const glm::vec2& offset) {
+    namespace swn = schizo::scene::water;
+    if (still >= 0 && static_cast<size_t>(still) < sw.set.still.size()) {
+        auto set = std::make_shared<swn::WaterSet>(sw.set);
+        return [set, still, offset](const glm::vec2& p) { return set->has_water(set->still[static_cast<size_t>(still)], p + offset, 0.0f); };
+    }
+    if (river >= 0 && static_cast<size_t>(river) < sw.rivers.size()) {
+        auto path = std::make_shared<std::vector<glm::vec4>>(sw.rivers[static_cast<size_t>(river)].path);
+        return [path, offset](const glm::vec2& p) {
+            const auto h = swn::nearest_on_path(*path, p + offset);
+            return h.dist <= h.half;
+        };
+    }
+    return {};
+}
+
+// Settle water (W4.6): what the run holds and where water comes and goes.
+// A river end that joins water needs nothing; one that starts from nothing is
+// a spring (held at its level), one that ends in nothing a sink. Still water
+// no river runs into (a spring lake) and the sea hold their level -- the run
+// leaves them be (their own current stays).
+struct SettleSetup {
+    std::vector<schizo::scene::water::SettleHead> heads;
+    std::vector<uint8_t> fixed_body;   // by field body - 1
+    int rivers = 0, springs = 0, sinks = 0, held = 0;
+};
+static SettleSetup SetupSettle(const std::shared_ptr<schizo::scene::Scene>& scene,
+                               const schizo::scene::water::WaterField& f) {
+    namespace swn = schizo::scene::water;
+    SettleSetup out;
+    const SnapWater w = CollectSnapWater(scene);
+    // Which still water each of the field's bodies is: one with its level there.
+    int maxb = 0;
+    for (const int16_t b : f.body) maxb = std::max(maxb, static_cast<int>(b));
+    std::vector<int> still_of(static_cast<size_t>(maxb) + 1, -1);
+    std::vector<uint8_t> tried(static_cast<size_t>(maxb) + 1, 0);
+    const glm::vec2 tx = f.texel();
+    constexpr int N = swn::WaterField::kSize;
+    for (int z = 0; z < N; ++z)
+        for (int x = 0; x < N; ++x) {
+            const size_t i = static_cast<size_t>(z) * N + x;
+            const int b = f.body[i];
+            if (b <= 0 || still_of[static_cast<size_t>(b)] >= 0 || tried[static_cast<size_t>(b)] > 16) continue;
+            ++tried[static_cast<size_t>(b)];
+            const glm::vec2 p = f.origin + (glm::vec2(x, z) + 0.5f) * tx;
+            for (size_t k = 0; k < w.set.still.size(); ++k)
+                if (std::abs(w.set.still[k].center.y - f.level[i]) < 1e-3f && w.set.has_water(w.set.still[k], p, 0.0f)) {
+                    still_of[static_cast<size_t>(b)] = static_cast<int>(k);
+                    break;
+                }
+        }
+    std::vector<uint8_t> inflow(w.set.still.size(), 0);
+    const float pad = 1.5f * std::max(tx.x, tx.y);
+    for (size_t r = 0; r < w.rivers.size(); ++r) {
+        const auto& path = w.rivers[r].path;   // world (x, level, z, half width)
+        if (path.size() < 2) continue;
+        ++out.rivers;
+        std::vector<swn::RiverIn> others;
+        for (size_t j = 0; j < w.rivers.size(); ++j)
+            if (j != r) others.push_back(w.rivers[j]);
+        for (const bool front : {true, false}) {
+            const glm::vec4 q = front ? path.front() : path.back();
+            const glm::vec2 p(q.x, q.z);
+            const auto hit = swn::snap_to_water(w.set, others, p, 1.0f + q.w * 0.5f, 0.0f);
+            if (hit.hit) {
+                if (!front && hit.still >= 0) inflow[static_cast<size_t>(hit.still)] = 1;
+                continue;
+            }
+            out.heads.push_back({p, q.w + pad, q.y});
+            ++(front ? out.springs : out.sinks);
+        }
+    }
+    out.fixed_body.assign(static_cast<size_t>(maxb), 0);
+    for (int b = 1; b <= maxb; ++b) {
+        const int k = still_of[static_cast<size_t>(b)];
+        if (k < 0) continue;
+        if (w.still_terrain[static_cast<size_t>(k)] != 0 || !inflow[static_cast<size_t>(k)]) {
+            out.fixed_body[static_cast<size_t>(b - 1)] = 1;
+            ++out.held;
+        }
+    }
+    return out;
+}
+// Bake a run into the terrains under it (512 x 512 each), one undo step; an
+// empty run clears them.
+static int BakeSettled(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
+                       const schizo::scene::water::SettledFlow& st, const char* what) {
+    struct Change {
+        std::shared_ptr<schizo::scene::TerrainComponent> tc;
+        int res0 = 0, res1 = 0;
+        std::vector<glm::vec2> before, after;
+    };
+    auto changes = std::make_shared<std::vector<Change>>();
+    int baked = 0;
+    constexpr int R = 512;
+    for (const auto& te : scene->EntitiesWithAny<schizo::scene::TerrainComponent>()) {
+        auto tc = te ? te->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+        if (!tc || !te->IsActiveInHierarchy()) continue;
+        Change c;
+        c.tc = tc;
+        c.res0 = tc->SettledFlowRes();
+        c.before = tc->SettledFlow();
+        if (!st.empty()) {
+            const glm::vec3 o = te->GetTransform()->GetWorldPosition();
+            const float size = tc->GetSize();
+            std::vector<glm::vec2> F(static_cast<size_t>(R) * R, glm::vec2(std::numeric_limits<float>::quiet_NaN()));
+            bool any = false;
+            for (int z = 0; z < R; ++z)
+                for (int x = 0; x < R; ++x) {
+                    const glm::vec2 p(o.x + ((x + 0.5f) / R - 0.5f) * size, o.z + ((z + 0.5f) / R - 0.5f) * size);
+                    glm::vec2 v;
+                    if (st.at(p, v)) { F[static_cast<size_t>(z) * R + x] = v; any = true; }
+                }
+            if (any) { c.res1 = R; c.after = std::move(F); ++baked; }
+        }
+        if (c.res0 == 0 && c.res1 == 0) continue;
+        changes->push_back(std::move(c));
+    }
+    if (changes->empty()) return 0;
+    auto put = [changes](bool after) {
+        for (const Change& c : *changes) c.tc->SetSettledFlow(after ? c.res1 : c.res0, after ? c.after : c.before);
+    };
+    put(true);
+    editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
+        [put] { put(true); }, [put] { put(false); }, what));
+    if (editor_state.editor_scene) editor_state.editor_scene->MarkModified();
+    return baked;
+}
+
+// `start_level` / `end_level` (terrain-local; NaN: free): the water the
+// river's ends were placed in (W4.1) -- its first and last stretch are matched
+// to it (match_river_ends).
 static uint32_t MakeWaterFromRun(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
                                  uint32_t terrain_id, schizo::scene::WaterRun run, const std::string& name, bool carve,
-                                 float width, float depth, const char* what) {
+                                 float width, float depth, const char* what,
+                                 float start_level = std::numeric_limits<float>::quiet_NaN(),
+                                 float end_level = std::numeric_limits<float>::quiet_NaN()) {
     auto te = FindEntityById(scene, terrain_id);
     auto tc = te ? te->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
     if (!tc) return 0;
@@ -1686,8 +1980,31 @@ static uint32_t MakeWaterFromRun(EditorState& editor_state, const std::shared_pt
                     if (ground(x, z) < base.y + tc->GetWaterLevel()) keep[static_cast<size_t>(z) * n + x] = 1;
         for (const auto& we : scene->EntitiesWithAny<schizo::scene::WaterComponent>()) {
             auto wc = we ? we->GetComponent<schizo::scene::WaterComponent>() : nullptr;
-            if (!wc || wc->IsRiver() || !we->IsActiveInHierarchy()) continue;
+            if (!wc || !we->IsActiveInHierarchy()) continue;
             const glm::vec3 wp = we->GetTransform()->GetWorldPosition();
+            if (wc->IsRiver()) {
+                // A river's own channel (0.9.30): a tributary joined to it must
+                // not dig a pit in the main river's bed.
+                std::vector<glm::vec4> path;   // world (x, level, z, half width)
+                glm::vec2 lo(1e30f), hi(-1e30f);
+                for (const glm::vec4& q : wc->GetPath()) {
+                    path.push_back(glm::vec4(wp.x + q.x, wp.y + q.z, wp.z + q.y, q.w));
+                    lo = glm::min(lo, glm::vec2(wp.x + q.x, wp.z + q.y) - glm::vec2(q.w));
+                    hi = glm::max(hi, glm::vec2(wp.x + q.x, wp.z + q.y) + glm::vec2(q.w));
+                }
+                if (path.size() < 2) continue;
+                const int x0 = std::max(0, static_cast<int>(std::floor((lo.x - base.x + half) / cell)));
+                const int x1 = std::min(n - 1, static_cast<int>(std::ceil((hi.x - base.x + half) / cell)));
+                const int z0 = std::max(0, static_cast<int>(std::floor((lo.y - base.z + half) / cell)));
+                const int z1 = std::min(n - 1, static_cast<int>(std::ceil((hi.y - base.z + half) / cell)));
+                for (int z = z0; z <= z1; ++z)
+                    for (int x = x0; x <= x1; ++x) {
+                        const glm::vec2 q(base.x - half + x * cell, base.z - half + z * cell);
+                        const auto h = schizo::scene::water::nearest_on_path(path, q);
+                        if (h.dist <= h.half && ground(x, z) < h.level) keep[static_cast<size_t>(z) * n + x] = 1;
+                    }
+                continue;
+            }
             const glm::vec2 hs = wc->GetSize() * 0.5f;
             const int x0 = std::max(0, static_cast<int>(std::floor((wp.x - hs.x - base.x + half) / cell)));
             const int x1 = std::min(n - 1, static_cast<int>(std::ceil((wp.x + hs.x - base.x + half) / cell)));
@@ -1703,7 +2020,12 @@ static uint32_t MakeWaterFromRun(EditorState& editor_state, const std::shared_pt
     }
     const std::vector<float> after = tc->Heights();
     const float fill = carve ? depth * 0.7f : 0.15f;
-    const auto paths = schizo::scene::river_paths(run, width, fill);
+    auto paths = schizo::scene::river_paths(run, width, fill);
+    if (!paths.empty()) {
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        schizo::scene::water::match_river_ends(paths.front().points, start_level, paths.size() == 1 ? end_level : nan);
+        if (paths.size() > 1) schizo::scene::water::match_river_ends(paths.back().points, nan, end_level);
+    }
     std::vector<schizo::scene::WaterRun::Lake> lakes;
     for (const auto& lk : run.lakes) if (lk.cells >= 8) lakes.push_back(lk);
     if (paths.empty() && lakes.empty()) return 0;
@@ -1732,7 +2054,10 @@ static uint32_t MakeWaterFromRun(EditorState& editor_state, const std::shared_pt
             auto w = sc->CreateEntity(name + " lake " + std::to_string(++k));
             if (!w) continue;
             parent->AddChild(w);
-            if (auto wc = w->AddComponent<schizo::scene::WaterComponent>()) LakeWaterLook(*wc);
+            if (auto wc = w->AddComponent<schizo::scene::WaterComponent>()) {
+                LakeWaterLook(*wc);
+                wc->SetSeed(glm::vec2(base.x + lk.deepest_x, base.z + lk.deepest_z));   // its level can change later (W4.3)
+            }
             ApplyLakeShape(*w, *tc2, base, lk);
             made->push_back(w->GetId());
         }
@@ -6800,8 +7125,169 @@ void ShowInspector(EditorState& editor_state) {
                             editor_state.editor_scene->MarkModified();
                         }
                     }
+                    // Path edits (W4.2): each one undo step.
+                    namespace swn = schizo::scene::water;
+                    auto rscene = editor_state.editor_scene ? editor_state.editor_scene->GetScene() : nullptr;
+                    const uint32_t rid = selected_entity->GetId();
+                    if (rscene && FindEntityById(rscene, rid)) {
+                        ImGui::TextDisabled("Shift+click the ground: the river goes on to there");
+                        auto set_path = [rscene, &editor_state](uint32_t id, const std::vector<glm::vec4>& p) {
+                            if (auto e = FindEntityById(rscene, id))
+                                if (auto w = e->GetComponent<schizo::scene::WaterComponent>()) w->SetPath(p);
+                            editor_state.editor_scene->MarkModified();
+                        };
+                        if (ImGui::Button("Flip direction##water")) {
+                            float drop = 0.0f;
+                            const std::vector<glm::vec4> before = wpath, after = swn::flip_river(wpath, &drop);
+                            set_path(rid, after);
+                            editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
+                                [set_path, rid, after] { set_path(rid, after); }, [set_path, rid, before] { set_path(rid, before); },
+                                "Flip a river"));
+                            char msg[160];
+                            std::snprintf(msg, sizeof msg, drop < 0.05f && before.front().z - before.back().z > 0.5f
+                                                               ? "Flipped: it now runs uphill, so it stands level at %.1f m"
+                                                               : "Flipped: it falls %.1f m the other way",
+                                          drop < 0.05f ? after.back().z : drop);
+                            editor_state.set_status(msg);
+                        }
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The water runs the other way (it never runs uphill:\non a slope it stands level at its lowest point)");
+                        ImGui::SameLine();
+                        const bool can_split = hp > 0 && hp + 1 < static_cast<int>(wpath.size());
+                        ImGui::BeginDisabled(!can_split);
+                        if (ImGui::Button("Split at handle##water")) {
+                            auto parts = swn::split_river(wpath, static_cast<size_t>(hp));
+                            const std::vector<glm::vec4> before = wpath;
+                            WaterSnapshot second = SnapshotWater(*selected_entity);
+                            second.water->SetPath(parts.second);
+                            const auto par = selected_entity->GetParent();
+                            second.name = par ? par->GetName() + " water " + std::to_string(par->GetChildren().size() + 1)
+                                              : selected_entity->GetName() + " 2";
+                            auto made = std::make_shared<uint32_t>(0);
+                            auto first = parts.first;
+                            auto redo = [rscene, set_path, rid, first, second, made, &editor_state] {
+                                set_path(rid, first);
+                                *made = RestoreWater(rscene, second);
+                                editor_state.editor_scene->MarkModified();
+                            };
+                            auto undo = [rscene, set_path, rid, before, made, &editor_state] {
+                                if (auto e = *made ? FindEntityById(rscene, *made) : nullptr) rscene->RemoveEntity(e);
+                                *made = 0;
+                                set_path(rid, before);
+                            };
+                            redo();
+                            editor_state.undo_redo_manager.PushExecuted(
+                                std::make_unique<schizo::editor::FunctionCommand>(redo, undo, "Split a river"));
+                            editor_state.river_edit_point = -1;
+                            editor_state.set_status("Split in two: " + second.name + " runs on from the handle");
+                        }
+                        ImGui::EndDisabled();
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                            ImGui::SetTooltip(can_split ? "Two rivers, cut at the chosen handle" : "Click a handle in the viewport first (not an end)");
+                        // Merge: this one ends where another starts, or the other way round.
+                        const glm::vec3 mypos = selected_entity->GetTransform()->GetWorldPosition();
+                        for (const auto& oe : rscene->EntitiesWithAny<schizo::scene::WaterComponent>()) {
+                            auto owc = oe ? oe->GetComponent<schizo::scene::WaterComponent>() : nullptr;
+                            if (!owc || !owc->IsRiver() || oe->GetId() == rid || !oe->IsActiveInHierarchy()) continue;
+                            const glm::vec3 d = oe->GetTransform()->GetWorldPosition() - mypos;
+                            std::vector<glm::vec4> other;   // in this river's coordinates
+                            for (const glm::vec4& q : owc->GetPath()) other.push_back(q + glm::vec4(d.x, d.z, d.y, 0.0f));
+                            const bool into = swn::runs_into_start(wpath, other), from = swn::runs_into_start(other, wpath);
+                            if (!into && !from) continue;
+                            const std::string label = "Merge with " + oe->GetName() + "##merge" + std::to_string(oe->GetId());
+                            if (ImGui::Button(label.c_str())) {
+                                const std::vector<glm::vec4> before = wpath;
+                                const std::vector<glm::vec4> after = into ? swn::merge_rivers(wpath, other) : swn::merge_rivers(other, wpath);
+                                const WaterSnapshot gone = SnapshotWater(*oe);
+                                auto gone_id = std::make_shared<uint32_t>(oe->GetId());
+                                auto redo = [rscene, set_path, rid, after, gone_id, &editor_state] {
+                                    if (auto e = FindEntityById(rscene, *gone_id)) rscene->RemoveEntity(e);
+                                    set_path(rid, after);
+                                    editor_state.editor_scene->MarkModified();
+                                };
+                                auto undo = [rscene, set_path, rid, before, gone, gone_id] {
+                                    *gone_id = RestoreWater(rscene, gone);
+                                    set_path(rid, before);
+                                };
+                                redo();
+                                editor_state.undo_redo_manager.PushExecuted(
+                                    std::make_unique<schizo::editor::FunctionCommand>(redo, undo, "Merge two rivers"));
+                                editor_state.set_status("Merged: " + gone.name + " is now part of " + selected_entity->GetName());
+                                break;   // the scene's list changed
+                            }
+                            if (ImGui::IsItemHovered())
+                                ImGui::SetTooltip(into ? "This river runs on into it: one river" : "It runs on into this river: one river");
+                        }
+                    }
                 } else {
                     ImGui::TextDisabled("Entity Y position = water level");
+                    // A lake's level (W4.3): the basin re-fills from where it was
+                    // filled -- higher spreads it over the land, lower shrinks it.
+                    auto lscene = editor_state.editor_scene ? editor_state.editor_scene->GetScene() : nullptr;
+                    const uint32_t lid = selected_entity->GetId();
+                    if (lscene && FindEntityById(lscene, lid) && water_comp->HasMask()) {
+                        // The terrain under it, and (lakes from before 0.9.30) its deepest water as the seed.
+                        const glm::vec3 lp = selected_entity->GetTransform()->GetWorldPosition();
+                        std::shared_ptr<schizo::scene::Entity> lte;
+                        for (const auto& te : lscene->EntitiesWithAny<schizo::scene::TerrainComponent>()) {
+                            if (!te || !te->IsActiveInHierarchy()) continue;
+                            const glm::vec3 tb = te->GetTransform()->GetWorldPosition();
+                            const float th = te->GetComponent<schizo::scene::TerrainComponent>()->GetSize() * 0.5f;
+                            if (std::abs(lp.x - tb.x) <= th && std::abs(lp.z - tb.z) <= th) { lte = te; break; }
+                        }
+                        auto ltc = lte ? lte->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+                        if (ltc) {
+                            const glm::vec3 tb = lte->GetTransform()->GetWorldPosition();
+                            float lv = lp.y;
+                            ImGui::SetNextItemWidth(160.0f);
+                            const bool moved = ImGui::DragFloat("Level (m)##lake", &lv, 0.02f, -1000.0f, 10000.0f, "%.2f");
+                            static float s_before = 0.0f;
+                            if (ImGui::IsItemActivated()) {
+                                s_before = lp.y;
+                                if (!water_comp->HasSeed()) {
+                                    const glm::vec2 sz = water_comp->GetSize();
+                                    const int nx = water_comp->GetMaskNx(), nz = water_comp->GetMaskNz();
+                                    float low = 1e30f;
+                                    glm::vec2 seed(lp.x, lp.z);
+                                    for (int z = 0; z < nz; ++z)
+                                        for (int x = 0; x < nx; ++x) {
+                                            if (!water_comp->GetMask()[static_cast<size_t>(z) * nx + x]) continue;
+                                            const float wx = lp.x - sz.x * 0.5f + (x + 0.5f) * sz.x / nx;
+                                            const float wz = lp.z - sz.y * 0.5f + (z + 0.5f) * sz.y / nz;
+                                            const float g = ltc->SampleHeightLocal(wx - tb.x, wz - tb.z);
+                                            if (g < low) { low = g; seed = glm::vec2(wx, wz); }
+                                        }
+                                    water_comp->SetSeed(seed);
+                                }
+                            }
+                            if (ImGui::IsItemHovered())
+                                ImGui::SetTooltip("Its surface: the hollow it fills re-fills to the new level");
+                            const uint32_t ltid = lte->GetId();
+                            auto set_level = [lscene, lid, ltid, &editor_state](float level, bool* spilled) {
+                                auto te = FindEntityById(lscene, ltid);
+                                auto t2 = te ? te->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+                                auto we = FindEntityById(lscene, lid);
+                                auto w2 = we ? we->GetComponent<schizo::scene::WaterComponent>() : nullptr;
+                                if (!t2 || !w2 || !w2->HasSeed()) return false;
+                                const glm::vec3 b = te->GetTransform()->GetWorldPosition();
+                                const glm::vec2 sd = w2->GetSeed();
+                                const auto lk = schizo::scene::lake_at(*t2, sd.x - b.x, sd.y - b.z, level - b.y, spilled, 400000);
+                                if (lk.cells < 8 || !ApplyLakeShape(*we, *t2, b, lk)) return false;
+                                editor_state.editor_scene->MarkModified();
+                                return true;
+                            };
+                            static bool s_spilled = false;
+                            if (moved && !set_level(lv, &s_spilled)) s_spilled = false;
+                            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                                const float from = s_before, to = selected_entity->GetTransform()->GetWorldPosition().y;
+                                if (from != to)
+                                    editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
+                                        [set_level, to] { set_level(to, nullptr); }, [set_level, from] { set_level(from, nullptr); },
+                                        "Change a lake's level"));
+                            }
+                            ImGui::SameLine();
+                            ImGui::TextDisabled(s_spilled ? "(spills: reaches the edge)" : "");
+                        }
+                    }
                 }
                 bool wphys = water_comp->IsPhysical();
                 if (ImGui::Checkbox("Physical##water", &wphys)) {
@@ -6814,6 +7300,81 @@ void ShowInspector(EditorState& editor_state) {
                 glm::vec2 wsz = water_comp->GetSize();
                 if (!water_comp->IsRiver() && ImGui::DragFloat2("Size (m)##water", &wsz.x, 1.0f, 1.0f, 4000.0f)) {
                     water_comp->SetSize(wsz); editor_state.editor_scene->MarkModified();
+                }
+                // Look presets, and a river taking the look of what it runs into (W4.4).
+                {
+                    auto pscene = editor_state.editor_scene ? editor_state.editor_scene->GetScene() : nullptr;
+                    const uint32_t pid = selected_entity->GetId();
+                    auto apply_look = [pscene, pid, &editor_state](const schizo::scene::WaterComponent& look) {
+                        if (auto e = FindEntityById(pscene, pid))
+                            if (auto w = e->GetComponent<schizo::scene::WaterComponent>()) CopyWaterLookOnly(look, *w);
+                        editor_state.editor_scene->MarkModified();
+                    };
+                    auto push_look = [&](const std::shared_ptr<schizo::scene::WaterComponent>& after, const char* what) {
+                        auto before = std::make_shared<schizo::scene::WaterComponent>();
+                        CopyWaterLookOnly(*water_comp, *before);
+                        apply_look(*after);
+                        editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
+                            [apply_look, after] { apply_look(*after); }, [apply_look, before] { apply_look(*before); }, what));
+                    };
+                    ImGui::SetNextItemWidth(150.0f);
+                    if (pscene && FindEntityById(pscene, pid) && ImGui::BeginCombo("##waterpreset", "Look like...")) {
+                        for (const WaterPreset& wp : kWaterPresets)
+                            if (ImGui::Selectable(wp.name)) {
+                                auto after = std::make_shared<schizo::scene::WaterComponent>();
+                                after->SetDeepColor(wp.deep);
+                                after->SetShallowColor(wp.shallow);
+                                after->SetWaveHeight(wp.height);
+                                after->SetWaveSpeed(water_comp->IsRiver() ? wp.speed : water_comp->GetWaveSpeed());
+                                after->SetWaveScale(wp.length);
+                                after->SetClarity(wp.clarity);
+                                after->SetReflectivity(wp.reflect);
+                                push_look(after, "Water look preset");
+                                editor_state.set_status(std::string("Looks like: ") + wp.name);
+                            }
+                        ImGui::EndCombo();
+                    }
+                    if (water_comp->IsRiver() && pscene && FindEntityById(pscene, pid)) {
+                        // What its end runs into: the still water or river there.
+                        const glm::vec3 rp = selected_entity->GetTransform()->GetWorldPosition();
+                        const glm::vec4 e = water_comp->GetPath().back();
+                        const SnapWater sw = CollectSnapWater(pscene, pid);
+                        const auto sh = schizo::scene::water::snap_to_water(sw.set, sw.rivers, glm::vec2(rp.x + e.x, rp.z + e.y),
+                                                                            std::max(1.0f, e.w), 0.0f, 0.5f);
+                        // The look of the water behind it: an entity's, or a terrain's sea.
+                        std::shared_ptr<schizo::scene::WaterComponent> target;
+                        if (sh.hit) {
+                            const size_t k = static_cast<size_t>(sh.still >= 0 ? sh.still : sh.river);
+                            const uint32_t tid = sh.still >= 0 ? sw.still_ids[k] : sw.river_ids[k];
+                            const uint32_t sea = sh.still >= 0 ? sw.still_terrain[k] : 0;
+                            if (auto te = tid ? FindEntityById(pscene, tid) : nullptr) {
+                                target = std::make_shared<schizo::scene::WaterComponent>();
+                                CopyWaterLookOnly(*te->GetComponent<schizo::scene::WaterComponent>(), *target);
+                            } else if (auto se = sea ? FindEntityById(pscene, sea) : nullptr) {
+                                const auto st = se->GetComponent<schizo::scene::TerrainComponent>();
+                                target = std::make_shared<schizo::scene::WaterComponent>();
+                                target->SetDeepColor(st->GetWaterDeepColor());
+                                target->SetShallowColor(st->GetWaterShallowColor());
+                                target->SetWaveScale(st->GetWaterWaveScale());
+                                target->SetClarity(st->GetWaterClarity());
+                                target->SetReflectivity(st->GetWaterReflectivity());
+                            }
+                        }
+                        ImGui::SameLine();
+                        ImGui::BeginDisabled(!target);
+                        if (ImGui::Button("Match what it joins##water") && target) {
+                            auto after = std::make_shared<schizo::scene::WaterComponent>();
+                            CopyWaterLookOnly(*target, *after);
+                            after->SetWaveSpeed(water_comp->GetWaveSpeed());   // its own flow
+                            after->SetWaveHeight(water_comp->GetWaveHeight());
+                            push_look(after, "Match the water a river joins");
+                            editor_state.set_status("Looks like " + sw.name(sh) + " now");
+                        }
+                        ImGui::EndDisabled();
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                            ImGui::SetTooltip(target ? ("Colours and clarity of " + sw.name(sh) + ", its own flow kept").c_str()
+                                                     : "Its end is not in other water");
+                    }
                 }
                 glm::vec3 dc = water_comp->GetDeepColor();
                 if (ImGui::ColorEdit3("Deep Color##water", &dc.x)) {
@@ -8364,7 +8925,8 @@ void ShowViewport(EditorState& editor_state) {
                     ImGui::SetCursorScreenPos(ImVec2(image_min.x + 8.0f, ImGui::GetCursorScreenPos().y + 2.0f));
                     int& wm = editor_state.water_mode;
                     if (tool("Draw river", wm == 0, "Click points along the ground, double-click or Enter to finish.\n"
-                                                    "Backspace removes the last point, Esc cancels.\nThe water flows from the higher end."))
+                                                    "Backspace removes the last point, Esc cancels.\nThe water flows from the higher end.\n"
+                                                    "An end near a lake, the sea or a river joins it at its level\n(hold Ctrl to place it as clicked)."))
                         { wm = 0; editor_state.water_draw_pts.clear(); }
                     if (tool("Lake", wm == 1, "Click in a hollow: it fills with water up to its rim\n(or a depth you set), never over it"))
                         { wm = 1; editor_state.water_draw_pts.clear(); }
@@ -8427,6 +8989,68 @@ void ShowViewport(EditorState& editor_state) {
                         }
                     } else {
                         ImGui::TextDisabled("click where the water comes out");
+                    }
+                    ImGui::NewLine();
+                    // What the water does (W4.5): its current, how deep it is, where
+                    // rivers join; and Settle water (W4.6).
+                    ImGui::SetCursorScreenPos(ImVec2(image_min.x + 8.0f, ImGui::GetCursorScreenPos().y + 2.0f));
+                    static bool test_view_once = [&] {
+                        if (const char* v = std::getenv("GWS_TEST_WATER_VIEW")) {
+                            const std::string t = v;
+                            editor_state.water_show_flow  = t.find("flow") != std::string::npos;
+                            editor_state.water_show_depth = t.find("depth") != std::string::npos;
+                            editor_state.water_show_joins = t.find("joins") != std::string::npos;
+                        }
+                        return true;
+                    }();
+                    (void)test_view_once;
+                    if (tool("Flow", editor_state.water_show_flow, "Arrows along the water's current: longer and warmer where it runs faster"))
+                        editor_state.water_show_flow = !editor_state.water_show_flow;
+                    if (tool("Depth", editor_state.water_show_depth, "Colour the water by its depth: light shallow, dark deep,\na line every metre (bolder every 5 m)"))
+                        editor_state.water_show_depth = !editor_state.water_show_depth;
+                    if (tool("Joins", editor_state.water_show_joins, "Where each river comes from and runs into"))
+                        editor_state.water_show_joins = !editor_state.water_show_joins;
+                    ImGui::SameLine(0.0f, 14.0f);
+                    auto& job = editor_state.settle_job;
+                    static int test_settle_at = [] { const char* v = std::getenv("GWS_TEST_SETTLE"); return v ? std::atoi(v) : -1; }();
+                    static int test_settle_frame = 0;
+                    const bool test_settle = test_settle_at >= 0 && ++test_settle_frame == test_settle_at;
+                    if (job) {
+                        ImGui::TextDisabled("settling the water... %d%%", static_cast<int>(job->progress.load() * 100.0f));
+                        ImGui::SameLine();
+                        if (tool("Stop", false, "Stop the run; nothing changes")) job->stop = true;
+                    } else {
+                        const bool go = tool("Settle water", false,
+                                             "Let the water run for a while over the ground as it is, and keep\n"
+                                             "the current it settles on: round rocks, through where rivers meet.\n"
+                                             "Run it again after changing the water or the ground.") || test_settle;
+                        if (go) {
+                            auto field = g_water_field;
+                            if (!field || field->empty()) {
+                                editor_state.set_status("No water to settle yet");
+                            } else {
+                                const SettleSetup setup = SetupSettle(scene, *field);
+                                spdlog::info("[water] settle: {} rivers, {} springs, {} ends held, {} still waters held",
+                                             setup.rivers, setup.springs, setup.sinks, setup.held);
+                                job = std::make_shared<EditorState::SettleJob>();
+                                job->scene = scene.get();
+                                std::thread([j = job, field, setup] {
+                                    const auto t0 = std::chrono::steady_clock::now();
+                                    j->result = schizo::scene::water::settle_water(
+                                        *field, setup.heads, setup.fixed_body, {},
+                                        [j](float t) { j->progress = t; return !j->stop.load(); });
+                                    j->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                                    j->done = true;
+                                }).detach();
+                            }
+                        }
+                        bool any = false;
+                        for (const auto& te : scene->EntitiesWithAny<schizo::scene::TerrainComponent>())
+                            if (auto stc = te ? te->GetComponent<schizo::scene::TerrainComponent>() : nullptr; stc && stc->HasSettledFlow()) any = true;
+                        if (any && tool("Clear settled", false, "Forget the settled current: the water runs as drawn again")) {
+                            BakeSettled(editor_state, scene, {}, "Clear settled water");
+                            editor_state.set_status("The water runs as drawn again");
+                        }
                     }
                     ImGui::NewLine();
                 }
@@ -8892,24 +9516,167 @@ void ShowViewport(EditorState& editor_state) {
                     ImDrawList* wdl = ImGui::GetWindowDrawList();
                     wdl->PushClipRect(image_min, ImVec2(image_min.x + viewport_size.x, image_min.y + viewport_size.y), true);
 
+                    // ---- What the water does (W4.5) ----
+                    auto to_scr_w = [&](const glm::vec3& w, ImVec2& sc) {
+                        const glm::vec4 c = vp * glm::vec4(w, 1.0f);
+                        if (c.w <= 0.01f) return false;
+                        sc = ImVec2(image_min.x + (c.x / c.w * 0.5f + 0.5f) * viewport_size.x,
+                                    image_min.y + (c.y / c.w * 0.5f + 0.5f) * viewport_size.y);
+                        return sc.x > image_min.x - 40.0f && sc.y > image_min.y - 40.0f &&
+                               sc.x < image_min.x + viewport_size.x + 40.0f && sc.y < image_min.y + viewport_size.y + 40.0f;
+                    };
+                    if (const auto field = g_water_field; editor_state.water_show_flow && field && !field->empty()) {
+                        // Arrows along the current, about 30 px apart where the view looks.
+                        const glm::vec3 cam = editor_state.viewport_camera.GetPosition();
+                        glm::vec2 mid(0.0f);
+                        float dist = std::max(10.0f, cam.y - base.y);
+                        if (pick(viewport_size.x * 0.5f, viewport_size.y * 0.5f, mid))
+                            dist = glm::length(cam - (base + glm::vec3(mid.x, tc->SampleHeightLocal(mid.x, mid.y), mid.y)));
+                        const float px = 2.0f * std::tan(glm::radians(editor_state.viewport_camera.GetFovDegrees()) * 0.5f) * dist /
+                                         std::max(1.0f, viewport_size.y);   // metres per pixel there
+                        const glm::vec2 tx = field->texel();
+                        const float spacing = std::max(tx.x, px * 30.0f);
+                        const int k = std::max(1, static_cast<int>(std::lround(spacing / tx.x)));
+                        constexpr int N = schizo::scene::water::WaterField::kSize;
+                        int drawn = 0;
+                        for (int z = k / 2; z < N && drawn < 6000; z += k)
+                            for (int x = k / 2; x < N && drawn < 6000; x += k) {
+                                const size_t i = static_cast<size_t>(z) * N + x;
+                                if (field->level[i] <= -1e29f) continue;
+                                const glm::vec2 v = field->flow[i];
+                                const float sp = glm::length(v);
+                                const glm::vec2 c = field->origin + (glm::vec2(x, z) + 0.5f) * tx;
+                                const glm::vec3 at3(c.x, field->level[i] + 0.05f, c.y);
+                                ImVec2 a0;
+                                if (!to_scr_w(at3, a0)) continue;
+                                ++drawn;
+                                if (sp < 0.02f) {   // still: a dot
+                                    wdl->AddCircleFilled(a0, 1.5f, IM_COL32(200, 225, 255, 110), 6);
+                                    continue;
+                                }
+                                const float len = spacing * (0.3f + 0.6f * std::min(1.0f, sp / 2.0f));
+                                const glm::vec2 d = v / sp;
+                                ImVec2 a1;
+                                if (!to_scr_w(at3 + glm::vec3(d.x, 0.0f, d.y) * len, a1)) continue;
+                                const float u = std::min(1.0f, sp / 2.5f);
+                                const ImU32 col = IM_COL32(static_cast<int>(160 + 95 * u), static_cast<int>(225 - 70 * u),
+                                                           static_cast<int>(255 - 200 * u), 230);
+                                const ImVec2 sd(a1.x - a0.x, a1.y - a0.y);
+                                const float sl = std::sqrt(sd.x * sd.x + sd.y * sd.y);
+                                if (sl < 2.0f) continue;
+                                const ImVec2 n(sd.x / sl, sd.y / sl), o(-n.y, n.x);
+                                const float hl = std::min(7.0f, sl * 0.45f);
+                                wdl->AddLine(a0, a1, IM_COL32(0, 0, 0, 120), 3.0f);
+                                wdl->AddLine(a0, a1, col, 1.5f);
+                                wdl->AddTriangleFilled(a1, ImVec2(a1.x - n.x * hl + o.x * hl * 0.5f, a1.y - n.y * hl + o.y * hl * 0.5f),
+                                                       ImVec2(a1.x - n.x * hl - o.x * hl * 0.5f, a1.y - n.y * hl - o.y * hl * 0.5f), col);
+                            }
+                    }
+                    if (editor_state.water_show_joins) {
+                        // Where each river comes from and runs into (refreshed every half second).
+                        struct JoinMark { glm::vec3 p; std::string text; bool joined; };
+                        static std::vector<JoinMark> marks;
+                        static int marks_age = 1 << 20;
+                        if (++marks_age > 30) {
+                            marks_age = 0;
+                            marks.clear();
+                            const SnapWater w = CollectSnapWater(scene);
+                            for (size_t r = 0; r < w.rivers.size(); ++r) {
+                                const auto& path = w.rivers[r].path;
+                                if (path.size() < 2) continue;
+                                std::vector<schizo::scene::water::RiverIn> others;
+                                for (size_t j = 0; j < w.rivers.size(); ++j)
+                                    if (j != r) others.push_back(w.rivers[j]);
+                                for (const bool front : {true, false}) {
+                                    const glm::vec4 q = front ? path.front() : path.back();
+                                    const auto hit = schizo::scene::water::snap_to_water(w.set, others, glm::vec2(q.x, q.z),
+                                                                                         1.0f + q.w * 0.5f, 0.0f);
+                                    std::string t = w.river_names[r] + (front ? (hit.hit ? ": from " + w.name(hit) : ": starts here")
+                                                                              : (hit.hit ? ": into " + w.name(hit) : ": ends here"));
+                                    marks.push_back({glm::vec3(q.x, q.y + 0.1f, q.z), std::move(t), hit.hit});
+                                }
+                            }
+                        }
+                        for (const JoinMark& m : marks) {
+                            ImVec2 sc;
+                            if (!to_scr_w(m.p, sc)) continue;
+                            const ImU32 col = m.joined ? IM_COL32(150, 235, 255, 255) : IM_COL32(215, 215, 215, 220);
+                            wdl->AddCircle(sc, 8.0f, IM_COL32(0, 0, 0, 150), 20, 3.5f);
+                            wdl->AddCircle(sc, 8.0f, col, 20, 2.0f);
+                            const ImVec2 ts = ImGui::CalcTextSize(m.text.c_str());
+                            const ImVec2 p0(sc.x + 11.0f, sc.y - ts.y * 0.5f);
+                            wdl->AddRectFilled(ImVec2(p0.x - 4.0f, p0.y - 2.0f), ImVec2(p0.x + ts.x + 4.0f, p0.y + ts.y + 2.0f),
+                                               IM_COL32(0, 0, 0, 160), 3.0f);
+                            wdl->AddText(p0, col, m.text.c_str());
+                        }
+                    }
+
                     if (mode == 0) {
                         // Click to place points; double-click, Enter or Finish lets the water in.
                         bool finish = editor_state.water_draw_finish;
                         editor_state.water_draw_finish = false;
+                        auto& snap_lv = editor_state.water_draw_snap_level;
+                        auto& snap_nm = editor_state.water_draw_snap_name;
+                        const float nan = std::numeric_limits<float>::quiet_NaN();
+                        auto& snap_pt = editor_state.water_draw_snap_pt;
+                        snap_lv.resize(pts.size(), nan);   // points dropped elsewhere (Undo point, Esc, ...)
+                        snap_nm.resize(pts.size());
+                        snap_pt.resize(pts.size());
+                        // Near water (W4.1): an end placed there goes into it, and
+                        // the river meets it at its level -- the first point when
+                        // placed, the last one on Finish (a point in between stays
+                        // where clicked). Ctrl places it as clicked.
+                        schizo::scene::water::SnapHit snap;
+                        SnapWater sw;
+                        if (over && !io.KeyCtrl) {
+                            sw = CollectSnapWater(scene);
+                            const float reach = 3.0f;
+                            const float into = std::min(2.5f, 0.5f + width * 0.5f);
+                            snap = schizo::scene::water::snap_to_water(sw.set, sw.rivers, glm::vec2(base.x + at.x, base.z + at.y),
+                                                                       reach, into, std::max(0.2f, tc->CellSize() * 0.5f));
+                        }
                         if (clicked) {
                             if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) finish = true;
-                            else if (pts.empty() || glm::length(pts.back() - at) > tc->CellSize()) pts.push_back(at);
+                            else {
+                                const glm::vec2 into_pt = snap.hit ? glm::vec2(snap.point.x - base.x, snap.point.y - base.z) : at;
+                                const glm::vec2 put = pts.empty() ? into_pt : at;
+                                if (pts.empty() || glm::length(pts.back() - put) > tc->CellSize()) {
+                                    pts.push_back(put);
+                                    snap_lv.push_back(snap.hit ? snap.level : nan);
+                                    snap_nm.push_back(snap.hit ? sw.name(snap) : std::string());
+                                    snap_pt.push_back(into_pt);
+                                    if (snap.hit)
+                                        spdlog::info("[water] point {} by {} (level {:.2f}, {:.1f} m from it)", pts.size(),
+                                                     snap_nm.back(), snap.level, snap.gap);
+                                }
+                            }
                         }
                         if (!pts.empty() && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !io.WantTextInput) {
                             if (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) finish = true;
-                            if (ImGui::IsKeyPressed(ImGuiKey_Backspace)) pts.pop_back();
+                            if (ImGui::IsKeyPressed(ImGuiKey_Backspace)) { pts.pop_back(); snap_lv.pop_back(); snap_nm.pop_back(); snap_pt.pop_back(); }
                         }
                         if (finish && pts.size() >= 2) {
-                            schizo::scene::WaterRun run = schizo::scene::water_run_along(*tc, pts);
+                            // Ends in water count at its level (terrain-local) -- for
+                            // which way it runs, and to meet that water.
+                            if (!std::isnan(snap_lv.back())) pts.back() = snap_pt.back();   // the last point goes in
+                            float lf = std::isnan(snap_lv.front()) ? nan : snap_lv.front() - base.y;
+                            float lb = std::isnan(snap_lv.back()) ? nan : snap_lv.back() - base.y;
+                            std::string nf = snap_nm.front(), nb = snap_nm.back();
+                            bool rev = false;
+                            schizo::scene::WaterRun run = schizo::scene::water_run_along(*tc, pts, lf, lb, &rev);
+                            if (rev) { std::swap(lf, lb); std::swap(nf, nb); }
                             const std::string name = "River " + std::to_string(++editor_state.terrain_river_count);
-                            MakeWaterFromRun(editor_state, scene, tid, std::move(run), name, carve, width, depth, "Draw a river");
-                            editor_state.set_status(name + ": drawn through " + std::to_string(pts.size()) + " points");
+                            MakeWaterFromRun(editor_state, scene, tid, std::move(run), name, carve, width, depth, "Draw a river",
+                                             lf, lb);
+                            std::string msg = name + ": drawn through " + std::to_string(pts.size()) + " points";
+                            if (!nf.empty()) msg += ", out of " + nf;
+                            if (!nb.empty()) msg += ", into " + nb;
+                            editor_state.set_status(msg);
+                            spdlog::info("[water] {}", msg);
                             pts.clear();
+                            snap_lv.clear();
+                            snap_nm.clear();
+                            snap_pt.clear();
                         } else if (finish) {
                             editor_state.set_status("A river needs at least two points");
                         }
@@ -8927,10 +9694,36 @@ void ShowViewport(EditorState& editor_state) {
                             wdl->AddCircleFilled(s, 4.0f, i == 0 ? IM_COL32(255, 255, 255, 255) : line);
                             prev = s; have_prev = true;
                         }
+                        // Points placed in water: a ring and the water's name.
+                        auto join_label = [&](const ImVec2& at_s, const std::string& txt) {
+                            const ImVec2 ts = ImGui::CalcTextSize(txt.c_str());
+                            const ImVec2 p0(at_s.x + 10.0f, at_s.y - ts.y - 8.0f);
+                            wdl->AddRectFilled(ImVec2(p0.x - 4.0f, p0.y - 2.0f), ImVec2(p0.x + ts.x + 4.0f, p0.y + ts.y + 2.0f),
+                                               IM_COL32(0, 0, 0, 170), 3.0f);
+                            wdl->AddText(p0, IM_COL32(150, 235, 255, 255), txt.c_str());
+                        };
+                        for (size_t i = 0; i < pts.size(); ++i) {
+                            ImVec2 s, s_in;
+                            if (i < snap_nm.size() && !snap_nm[i].empty() && (i == 0 || i + 1 == pts.size()) && to_scr(pts[i], s) &&
+                                to_scr(snap_pt[i], s_in)) {
+                                if (i > 0) wdl->AddLine(s, s_in, IM_COL32(150, 235, 255, 160), 1.5f);
+                                wdl->AddCircle(s_in, 9.0f, IM_COL32(150, 235, 255, 255), 20, 2.0f);
+                                join_label(s_in, (i == 0 && pts.size() > 1 ? "from " : "joins ") + snap_nm[i] +
+                                                     (i > 0 ? "  (if the river ends here)" : ""));
+                            }
+                        }
                         ImVec2 m;
                         if (over && to_scr(at, m)) {
-                            if (have_prev) wdl->AddLine(prev, m, IM_COL32(90, 190, 255, 120), 2.0f);
-                            wdl->AddCircle(m, std::max(4.0f, 0.0f), IM_COL32(90, 190, 255, 200), 16, 2.0f);
+                            ImVec2 sm = m;
+                            if (snap.hit) to_scr(glm::vec2(snap.point.x - base.x, snap.point.y - base.z), sm);
+                            if (have_prev) wdl->AddLine(prev, sm, IM_COL32(90, 190, 255, 120), 2.0f);
+                            wdl->AddCircle(m, 4.0f, IM_COL32(90, 190, 255, 200), 16, 2.0f);
+                            if (snap.hit) {
+                                wdl->AddLine(m, sm, IM_COL32(150, 235, 255, 160), 1.5f);
+                                wdl->AddCircle(sm, 9.0f, IM_COL32(150, 235, 255, 255), 20, 2.0f);
+                                join_label(sm, pts.empty() ? "from " + sw.name(snap) + "  (Ctrl: as clicked)"
+                                                          : "joins " + sw.name(snap) + " if the river ends here  (Ctrl: as clicked)");
+                            }
                         }
                     } else if (mode == 1 && clicked) {
                         // A lake: up to where the hollow spills, or a set depth above the ground clicked.
@@ -9291,6 +10084,89 @@ void ShowViewport(EditorState& editor_state) {
                     }
                     const float mvx = io.MousePos.x - image_min.x, mvy = io.MousePos.y - image_min.y;
                     const bool in_view = mvx >= 0 && mvy >= 0 && mvx < viewport_size.x && mvy < viewport_size.y;
+                    // Shift+click the ground (W4.2): the river goes on to there from
+                    // its nearer end; near water, that end joins it (Ctrl: as clicked).
+                    if (!editor_state.river_dragging && hover < 0 && in_view && io.KeyShift &&
+                        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                        river_took_click = true;
+                        std::shared_ptr<schizo::scene::Entity> xte;
+                        for (const auto& te : scene->EntitiesWithAny<schizo::scene::TerrainComponent>())
+                            if (te && te->IsActiveInHierarchy()) { xte = te; break; }
+                        auto xtc = xte ? xte->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+                        if (xtc) {
+                            const glm::vec3 tb = xte->GetTransform()->GetWorldPosition();
+                            const float half = xtc->GetSize() * 0.5f, step = std::max(0.2f, xtc->CellSize() * 0.5f);
+                            auto [ro, rd] = editor_state.viewport_camera.GetPickingRay(mvx, mvy, viewport_size.x, viewport_size.y);
+                            bool hit = false;
+                            glm::vec3 target(0.0f);
+                            for (float t = 0.0f; t < xtc->GetSize() * 4.0f + 200.0f && !hit; t += step) {
+                                const glm::vec3 lp = ro + rd * t - tb;
+                                if (lp.x < -half || lp.x > half || lp.z < -half || lp.z > half) continue;
+                                if (lp.y <= xtc->SampleHeightLocal(lp.x, lp.z)) { hit = true; target = ro + rd * t; }
+                            }
+                            if (hit) {
+                                namespace swn = schizo::scene::water;
+                                const std::vector<glm::vec4> before = rwc->GetPath();
+                                glm::vec2 to(target.x - rbase.x, target.z - rbase.z);
+                                const bool at_start = glm::length(to - glm::vec2(before.front().x, before.front().y)) <
+                                                      glm::length(to - glm::vec2(before.back().x, before.back().y));
+                                const float nan = std::numeric_limits<float>::quiet_NaN();
+                                float snap_lv = nan;
+                                std::string snap_nm;
+                                if (!io.KeyCtrl) {
+                                    const SnapWater sw = CollectSnapWater(scene, rsel->GetId());
+                                    const float wdt = (at_start ? before.front().w : before.back().w) * 2.0f;
+                                    const auto sh = swn::snap_to_water(sw.set, sw.rivers, glm::vec2(target.x, target.z), 3.0f,
+                                                                       std::min(2.5f, 0.5f + wdt * 0.5f), step);
+                                    if (sh.hit) {
+                                        to = glm::vec2(sh.point.x - rbase.x, sh.point.y - rbase.z);
+                                        snap_lv = sh.level - rbase.y;
+                                        snap_nm = sw.name(sh);
+                                    }
+                                }
+                                const float depth = editor_state.terrain_river_depth;
+                                auto ground = [&](const glm::vec2& q) {
+                                    const float lx = q.x + rbase.x - tb.x, lz = q.y + rbase.z - tb.z;
+                                    if (lx < -half || lz < -half || lx > half || lz > half) return nan;
+                                    return xtc->SampleHeightLocal(lx, lz) + tb.y - rbase.y;
+                                };
+                                std::vector<glm::vec4> np = swn::extend_river(before, to, at_start, std::max(spacing, 0.5f), ground,
+                                                                              0.3f * depth);
+                                if (!snap_nm.empty()) swn::match_river_ends(np, at_start ? snap_lv : nan, at_start ? nan : snap_lv);
+                                const size_t added = np.size() - before.size();
+                                const std::vector<float> h_before = editor_state.river_carve_on_edit ? xtc->Heights() : std::vector<float>{};
+                                if (editor_state.river_carve_on_edit && added > 0) {
+                                    std::vector<glm::vec4> cut;
+                                    const size_t a0 = at_start ? 0 : before.size(), a1 = at_start ? added : np.size();
+                                    for (size_t i = a0; i < a1; ++i)
+                                        cut.push_back(glm::vec4(rbase.x + np[i].x - tb.x, rbase.z + np[i].y - tb.z,
+                                                                rbase.y + np[i].z - tb.y, np[i].w));
+                                    schizo::scene::carve_path(*xtc, cut, 0.7f * depth, 0.3f * depth);
+                                }
+                                const std::vector<float> h_after = h_before.empty() ? std::vector<float>{} : xtc->Heights();
+                                rwc->SetPath(np);
+                                const uint32_t rid = rsel->GetId(), tid = xte->GetId();
+                                auto apply = [scene, rid, tid, &editor_state](const std::vector<glm::vec4>& path, const std::vector<float>& h) {
+                                    if (auto e = FindEntityById(scene, rid))
+                                        if (auto w = e->GetComponent<schizo::scene::WaterComponent>()) w->SetPath(path);
+                                    if (!h.empty())
+                                        if (auto e = FindEntityById(scene, tid))
+                                            if (auto t = e->GetComponent<schizo::scene::TerrainComponent>(); t && t->Heights().size() == h.size()) {
+                                                t->MutableHeights() = h;
+                                                t->MarkAllDirty();
+                                            }
+                                    editor_state.editor_scene->MarkModified();
+                                };
+                                editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
+                                    [apply, np, h_after] { apply(np, h_after); }, [apply, before, h_before] { apply(before, h_before); },
+                                    "Extend a river"));
+                                editor_state.editor_scene->MarkModified();
+                                editor_state.set_status(std::string("The river goes on from its ") + (at_start ? "start" : "end") +
+                                                        (snap_nm.empty() ? std::string() : (at_start ? ", out of " : ", into ") + snap_nm));
+                                spdlog::info("[water] extended by {} points{}{}", added, snap_nm.empty() ? "" : " into ", snap_nm);
+                            }
+                        }
+                    }
                     if (!editor_state.river_dragging && hover >= 0 && in_view && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                         editor_state.river_dragging   = true;
                         editor_state.river_edit_point = hover;
@@ -9332,6 +10208,32 @@ void ShowViewport(EditorState& editor_state) {
                                 const float t = (rbase.y + before[ci].z - ro.y) / rd.y;
                                 if (t > 0.0f) { hit = true; target = ro + rd * t; }
                             }
+                            // An end dragged near water joins it (W4.1); Ctrl: as dragged.
+                            editor_state.river_drag_snap_level = std::numeric_limits<float>::quiet_NaN();
+                            editor_state.river_drag_snap_name.clear();
+                            editor_state.river_drag_snap_still = editor_state.river_drag_snap_river = -1;
+                            const bool end_handle = ci == 0 || ci + 1 == before.size();
+                            if (hit && end_handle && !io.KeyCtrl) {
+                                const SnapWater sw = CollectSnapWater(scene, rsel->GetId());
+                                const float wdt = before[ci].w * 2.0f;
+                                const auto sh = schizo::scene::water::snap_to_water(
+                                    sw.set, sw.rivers, glm::vec2(target.x, target.z), 3.0f,
+                                    std::min(2.5f, 0.5f + wdt * 0.5f), rtc ? std::max(0.2f, rtc->CellSize() * 0.5f) : 0.25f);
+                                if (sh.hit) {
+                                    target.x = sh.point.x;
+                                    target.z = sh.point.y;
+                                    editor_state.river_drag_snap_level = sh.level;
+                                    editor_state.river_drag_snap_name  = sw.name(sh);
+                                    editor_state.river_drag_snap_still = sh.still;
+                                    editor_state.river_drag_snap_river = sh.river;
+                                    ImVec2 sp;
+                                    if (rscreen(glm::vec4(target.x - rbase.x, target.z - rbase.z, sh.level - rbase.y, 0.0f), sp)) {
+                                        rdl->AddCircle(sp, 9.0f, schizo::editor::hud32(150, 235, 255, 255), 20, 2.0f);
+                                        ImGui::SetTooltip("%s %s  (Ctrl: as dragged)", ci == 0 ? "from" : "joins",
+                                                          editor_state.river_drag_snap_name.c_str());
+                                    }
+                                }
+                            }
                             if (hit) {
                                 const glm::vec2 delta = glm::vec2(target.x - rbase.x, target.z - rbase.z) - editor_state.river_drag_from;
                                 std::vector<glm::vec4> np = before;
@@ -9350,13 +10252,29 @@ void ShowViewport(EditorState& editor_state) {
                             std::vector<glm::vec4> np = rwc->GetPath();
                             const float depth = editor_state.terrain_river_depth;
                             std::vector<glm::vec4> cut;
+                            std::vector<float> ground(np.size(), std::numeric_limits<float>::quiet_NaN()), moved(np.size(), 0.0f);
                             for (size_t i = 0; i < np.size() && i < before.size(); ++i) {
-                                if (weight(i) <= 0.0f || !rtc) continue;
+                                moved[i] = weight(i);
+                                if (!rtc) continue;
                                 const glm::vec3 wp = rbase + glm::vec3(np[i].x, np[i].z, np[i].y);
-                                const float ground = rtc->SampleHeightLocal(wp.x - tbase.x, wp.z - tbase.z) + tbase.y;
-                                np[i].z = std::min(np[i].z, ground - 0.3f * depth - rbase.y);
+                                ground[i] = rtc->SampleHeightLocal(wp.x - tbase.x, wp.z - tbase.z) + tbase.y - rbase.y;
                             }
-                            for (size_t i = 1; i < np.size(); ++i) np[i].z = std::min(np[i].z, np[i - 1].z);
+                            // An end let go in water meets it at its level (W4.1); the
+                            // points in that water are not sunk to its floor.
+                            const float nan = std::numeric_limits<float>::quiet_NaN();
+                            float sl = nan, el = nan;
+                            schizo::scene::water::InWater in_s, in_e;
+                            if (!std::isnan(editor_state.river_drag_snap_level)) {
+                                const SnapWater sw = CollectSnapWater(scene, rsel->GetId());
+                                auto in = InSnapWater(sw, editor_state.river_drag_snap_still, editor_state.river_drag_snap_river,
+                                                      glm::vec2(rbase.x, rbase.z));
+                                const float lv = editor_state.river_drag_snap_level - rbase.y;
+                                if (ci == 0) { sl = lv; in_s = in; } else { el = lv; in_e = in; }
+                                editor_state.set_status(std::string(ci == 0 ? "The river now comes out of " : "The river now joins ") +
+                                                        editor_state.river_drag_snap_name);
+                                editor_state.river_drag_snap_level = nan;
+                            }
+                            schizo::scene::water::settle_river_levels(np, ground, moved, 0.3f * depth, sl, in_s, el, in_e);
                             for (size_t i = 0; i < np.size() && i < before.size(); ++i)
                                 if (weight(i) > 0.0f)
                                     cut.push_back(glm::vec4(rbase.x + np[i].x - tbase.x, rbase.z + np[i].y - tbase.z,
@@ -9388,7 +10306,8 @@ void ShowViewport(EditorState& editor_state) {
                         }
                     }
                     if (hover >= 0 && !editor_state.river_dragging)
-                        ImGui::SetTooltip("Drag to move the river here%s", editor_state.river_carve_on_edit ? " (its bed is cut on release)" : "");
+                        ImGui::SetTooltip("Drag to move the river here%s\nShift+click the ground: the river goes on to there",
+                                          editor_state.river_carve_on_edit ? " (its bed is cut on release)" : "");
                 }
             }
 
@@ -19772,7 +20691,54 @@ int main(int argc, char** argv) {
                                 const char* v = std::getenv("GWS_WATER_DEBUG");
                                 return v ? std::atoi(v) : 0;
                             }();
-                            water_pass->set_debug_view(water_debug);
+                            // The editor's depth view (W4.5) when the env does not pick one.
+                            water_pass->set_debug_view(water_debug ? water_debug
+                                                       : (editor_state.terrain_water_active && editor_state.water_show_depth ? 11 : 0));
+                            // Settle water's current (W4.6), baked into the terrains.
+                            {
+                                std::vector<std::pair<glm::vec3, std::shared_ptr<schizo::scene::TerrainComponent>>> st;
+                                uint64_t sv = 0;
+                                for (const auto& e : wscene->EntitiesWithAny<schizo::scene::TerrainComponent>()) {
+                                    auto tc = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+                                    if (!tc || !e->IsActiveInHierarchy() || !tc->HasSettledFlow()) continue;
+                                    st.push_back({e->GetTransform()->GetWorldPosition(), tc});
+                                    sv = (sv ^ tc->SettledFlowVersion() ^ (static_cast<uint64_t>(e->GetId()) << 40)) * 1099511628211ull;
+                                }
+                                if (st.empty()) water_pass->set_settled_flow({}, 0);
+                                else
+                                    water_pass->set_settled_flow([st](const glm::vec2& p, glm::vec2& v) {
+                                        for (const auto& [o, tc] : st)
+                                            if (tc->SettledFlowAt(p.x - o.x, p.y - o.z, v)) return true;
+                                        return false;
+                                    }, sv);
+                            }
+                            g_water_field = water_pass->field();
+                            // A Settle water run that has ended (W4.6): bake it.
+                            if (auto& job = editor_state.settle_job; job && job->done) {
+                                if (job->stop) {
+                                    editor_state.set_status("Settle water stopped; nothing changed");
+                                } else if (job->scene != wscene.get()) {
+                                    editor_state.set_status("Settle water ran on the scene before: nothing changed");
+                                } else if (job->result.empty()) {
+                                    editor_state.set_status("Settle water: no water that moves");
+                                } else {
+                                    const int n = BakeSettled(editor_state, wscene, job->result, "Settle water");
+                                    char msg[200];
+                                    std::snprintf(msg, sizeof(msg), "Water settled: %zu places, up to %.1f m/s (%.1f s)",
+                                                  job->result.cells, job->result.max_speed, job->ms / 1000.0);
+                                    editor_state.set_status(msg);
+                                    std::vector<float> sp;
+                                    for (const glm::vec2& v : job->result.flow)
+                                        if (!std::isnan(v.x)) sp.push_back(glm::length(v));
+                                    std::sort(sp.begin(), sp.end());
+                                    auto pct = [&](float q) { return sp.empty() ? 0.0f : sp[static_cast<size_t>(q * (sp.size() - 1))]; };
+                                    spdlog::info("[water] settle: {} steps, {} cells, scale {:.2f}, speed median {:.2f} / 95% {:.2f} / max {:.2f} m/s "
+                                                 "(drawn: mean {:.2f}, max {:.2f}), {:.0f} ms, baked into {} terrain(s)",
+                                                 job->result.steps, job->result.cells, job->result.scale, pct(0.5f), pct(0.95f),
+                                                 job->result.max_speed, job->result.drawn_mean, job->result.drawn_max, job->ms, n);
+                                }
+                                job.reset();
+                            }
                         }
                         // Entities with water or terrain only, in scene order -- the
                         // union, so an entity with both still adds its standalone

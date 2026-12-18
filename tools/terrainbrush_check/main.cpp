@@ -21,6 +21,7 @@
 #include "tree_mesh.h"
 #include "water_shape.h"
 #include "water_map.h"
+#include "water_settle.h"
 #include "scene.h"
 
 #include <algorithm>
@@ -1108,6 +1109,136 @@ int main() {
         const long c = lf.index(glm::vec2(0.0f, 0.0f));
         check(c >= 0 && lf.flow[static_cast<size_t>(c)].x > 0.05f && std::abs(lf.flow[static_cast<size_t>(c)].y) < lf.flow[static_cast<size_t>(c)].x,
               "lake current: from the river in to the river out");
+
+        // Joining water with the tools (W4.1): an end 2 m short of the lake
+        // (x 15..) goes 1 m into it; 2 m short of the out-river's side, into
+        // that river; 6 m off, nothing (reach 3 m).
+        auto sn = sw::snap_to_water(lk, {rv[1]}, glm::vec2(-17.0f, 2.0f), 3.0f, 1.0f);
+        check(sn.hit && sn.still == 0 && std::abs(sn.gap - 2.0f) < 0.3f && sn.point.x > -15.0f && sn.point.x < -13.5f &&
+                  std::abs(sn.level - 5.0f) < 1e-4f,
+              "snap: an end 2 m short of a lake goes into it, at its level");
+        sn = sw::snap_to_water(lk, {rv[1]}, glm::vec2(25.0f, 4.0f), 3.0f, 1.0f);
+        check(sn.hit && sn.river == 0 && std::abs(sn.gap - 2.0f) < 0.05f && std::abs(sn.point.y - 1.0f) < 0.05f,
+              "snap: an end 2 m off a river's side goes 1 m inside its edge");
+        check(!sw::snap_to_water(lk, {rv[1]}, glm::vec2(-21.0f, 8.0f), 3.0f, 1.0f).hit, "snap: too far, nothing");
+        // Levels (x, z, level, w): a river ending under the lake's level 5 is
+        // raised to it at its end; one leaving the lake never stands above it.
+        std::vector<glm::vec4> mp = {{0, 0, 8.0f, 1}, {1, 0, 6.0f, 1}, {2, 0, 4.0f, 1}, {3, 0, 3.0f, 1}};
+        sw::match_river_ends(mp, std::numeric_limits<float>::quiet_NaN(), 5.0f);
+        check(mp[0].z == 8.0f && mp[1].z == 6.0f && mp[2].z == 5.0f && mp[3].z == 5.0f, "match: an end below the lake rises to it");
+        mp = {{0, 0, 7.0f, 1}, {1, 0, 6.0f, 1}, {2, 0, 4.0f, 1}};
+        sw::match_river_ends(mp, 5.0f, std::numeric_limits<float>::quiet_NaN());
+        check(mp[0].z == 5.0f && mp[1].z == 5.0f && mp[2].z == 4.0f, "match: a start above the lake comes down to it");
+        mp = {{0, 0, 4.0f, 1}, {1, 0, 3.5f, 1}};
+        sw::match_river_ends(mp, 5.0f, std::numeric_limits<float>::quiet_NaN());
+        check(mp[0].z == 5.0f && mp[1].z == 3.5f, "match: a start below the lake leaves at its level");
+        // A start handle dragged into the lake (x < -15, floor 0, level 5; land
+        // 6): the points in it take its level, not the floor less the sink.
+        {
+            std::vector<glm::vec4> dp;
+            std::vector<float> gr, mv;
+            for (int i = 0; i < 10; ++i) {
+                const float x = -20.0f + i * 2.0f;
+                dp.push_back(glm::vec4(x, 0.0f, 5.6f - i * 0.05f, 1.0f));
+                gr.push_back(x < -15.0f ? 0.0f : 6.0f);
+                mv.push_back(i < 5 ? 1.0f : 0.0f);
+            }
+            sw::InWater in_lake = [](const glm::vec2& q) { return q.x < -15.0f; };
+            sw::settle_river_levels(dp, gr, mv, 0.45f, 5.0f, in_lake, std::numeric_limits<float>::quiet_NaN(), {});
+            bool ok = dp[0].z == 5.0f && dp[2].z == 5.0f;
+            for (size_t i = 1; i < dp.size(); ++i) ok = ok && dp[i].z <= dp[i - 1].z && dp[i].z > 4.5f;
+            check(ok, "settle: a start dragged into a lake stays at its level, never sunk to the floor");
+        }
+
+        // Path edits (W4.2). Points (x, z, level, half width).
+        {
+            const std::vector<glm::vec4> rp = {{0, 0, 10, 1}, {2, 0, 9, 1}, {4, 0, 8, 1}};
+            float drop = 1.0f;
+            const auto fl = sw::flip_river(rp, &drop);
+            check(fl.front().x == 4.0f && fl.back().x == 0.0f && fl[1].z == 8.0f && fl[2].z == 8.0f && drop == 0.0f,
+                  "flip: turned round; uphill it stands level at its lowest");
+            auto g6 = [](const glm::vec2&) { return 6.0f; };
+            auto ex = sw::extend_river(rp, glm::vec2(10, 0), false, 2.0f, g6, 0.5f);
+            check(ex.size() == 6 && ex.back().x == 10.0f && ex.back().z == 5.5f && ex[3].z <= ex[2].z,
+                  "extend: on from the end, the level falls to the ground less the sink");
+            auto g20 = [](const glm::vec2&) { return 20.0f; };
+            ex = sw::extend_river(rp, glm::vec2(-4, 0), true, 2.0f, g20, 0.5f);
+            bool down = true;
+            for (size_t i = 1; i < ex.size(); ++i) down = down && ex[i].z <= ex[i - 1].z;
+            check(ex.size() == 5 && ex.front().x == -4.0f && ex.front().z == 19.5f && down,
+                  "extend: back from the start, uphill, never rising downstream");
+            const auto sp = sw::split_river(rp, 1);
+            check(sp.first.size() == 2 && sp.second.size() == 2 && sp.first.back() == sp.second.front() &&
+                      sw::split_river(rp, 0).first.empty() && sw::split_river(rp, 2).first.empty(),
+                  "split: two rivers sharing the point; never at an end");
+            const std::vector<glm::vec4> nb = {{4.3f, 0, 8.5f, 1}, {6, 0, 7, 1}, {8, 0, 6, 1}};
+            const auto mg = sw::merge_rivers(rp, nb);
+            check(sw::runs_into_start(rp, nb) && !sw::runs_into_start(nb, rp) && mg.size() == 5 && mg[3].x == 6.0f &&
+                      mg[3].z == 7.0f && mg.back().z == 6.0f,
+                  "merge: a river ending where another starts becomes one");
+        }
+
+        // Settle water (W4.6): a channel 40 m long (x -20..20), 8 m wide, 1 m
+        // deep, held at 10.2 where it comes in and 9.8 where it goes out, with
+        // a rock standing out of it in the middle: the water goes round.
+        {
+            sw::WaterField cf;
+            cf.origin = glm::vec2(-102.4f, -102.4f);
+            cf.extent = glm::vec2(204.8f);   // 0.4 m texels
+            const size_t cn = static_cast<size_t>(sw::WaterField::kSize) * sw::WaterField::kSize;
+            cf.level.assign(cn, -1e30f); cf.flow.assign(cn, glm::vec2(0.0f)); cf.body.assign(cn, 0);
+            cf.river.assign(cn, 0); cf.depth.assign(cn, 0.0f); cf.shore.assign(cn, 0.0f);
+            const glm::vec2 tx = cf.texel();
+            for (int z = 0; z < sw::WaterField::kSize; ++z)
+                for (int x = 0; x < sw::WaterField::kSize; ++x) {
+                    const glm::vec2 p = cf.origin + (glm::vec2(x, z) + 0.5f) * tx;
+                    if (std::abs(p.x) > 22.0f || std::abs(p.y) > 4.0f) continue;
+                    const size_t i = static_cast<size_t>(z) * sw::WaterField::kSize + x;
+                    cf.level[i] = 10.0f;
+                    cf.depth[i] = glm::length(p) < 1.5f ? 0.0f : 1.0f;   // the rock: dry
+                }
+            const std::vector<sw::SettleHead> heads = {{glm::vec2(-21.0f, 0.0f), 5.0f, 10.2f},
+                                                       {glm::vec2(21.0f, 0.0f), 5.0f, 9.8f}};
+            const sw::SettledFlow st = sw::settle_water(cf, heads, {});
+            glm::vec2 v_up(0.0f), v_side(0.0f), v_rock(0.0f), v_before(0.0f);
+            const bool got = st.at(glm::vec2(-10.0f, 2.8f), v_up) && st.at(glm::vec2(0.0f, 2.8f), v_side) &&
+                             st.at(glm::vec2(-2.2f, 1.0f), v_before);
+            check(got && !st.at(glm::vec2(0.0f, 0.0f), v_rock) && st.cells > 1000,
+                  "settle: the water moves everywhere but on the rock");
+            bool down = true, finite = true;
+            for (const glm::vec2& v : st.flow) {
+                if (std::isnan(v.x)) continue;
+                finite = finite && std::isfinite(v.x) && std::isfinite(v.y);
+                down = down && v.x > -0.02f;
+            }
+            check(finite && down && v_up.x > 0.05f, "settle: it runs downstream everywhere");
+            check(v_side.x > v_up.x * 1.15f, "settle: faster beside the rock than upstream");
+            check(v_before.y > 0.01f, "settle: just before the rock it turns aside");
+            // A river flipped after Settle: its drawn current runs +x, the bake
+            // -x. The field keeps the drawn one there (and takes a bake that
+            // runs across it, an eddy).
+            {
+                sw::WaterSet fs;
+                fs.ground = [](float, float, float& g) { g = 0.0f; return true; };
+                std::vector<sw::RiverIn> fr(1);
+                for (int i = 0; i <= 10; ++i) fr[0].path.push_back(glm::vec4(-20.0f + i * 4.0f, 1.0f, 0.0f, 3.0f));
+                fr[0].flow_speed = 1.5f;
+                const auto fl = sw::link_rivers(fs, fr);
+                const std::vector<sw::ShapedRiver> fsh = {sw::shape_river(fs, fr, 0, fl[0])};
+                const glm::vec4 rr(-30.0f, -10.0f, 30.0f, 10.0f);
+                const sw::WaterField back = sw::build_water_field(fs, fsh, rr, {},
+                    [](const glm::vec2&, glm::vec2& v) { v = glm::vec2(-1.0f, 0.0f); return true; });
+                const sw::WaterField across = sw::build_water_field(fs, fsh, rr, {},
+                    [](const glm::vec2&, glm::vec2& v) { v = glm::vec2(0.2f, 0.8f); return true; });
+                const long c0 = back.index(glm::vec2(0.0f, 0.0f));
+                check(c0 >= 0 && back.river[static_cast<size_t>(c0)] && back.flow[static_cast<size_t>(c0)].x > 0.05f &&
+                          !back.settled[static_cast<size_t>(c0)] && across.settled[static_cast<size_t>(c0)] &&
+                          across.flow[static_cast<size_t>(c0)].y > 0.5f,
+                      "settled: a bake running against the river (flipped since) gives way; one across it stays");
+            }
+            std::printf("    (settle: %d steps, %zu cells, upstream %.2f m/s, beside the rock %.2f, aside %.2f)\n",
+                        st.steps, st.cells, v_up.x, v_side.x, v_before.y);
+        }
     }
 
     if (g_fail) {

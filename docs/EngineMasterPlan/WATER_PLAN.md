@@ -472,6 +472,61 @@ tributary into River 3, 0.9.28 top-left), [15](water_report/15_w3_wet_shore.jpg)
 | W4.5 | Editor overlays: flow arrows, depth colours, join markers (from the map) | |
 | W4.6 | Optional *Settle water*: a pipe-model shallow-water run on the terrain, baking flow (around rocks, through confluences) into the map | flow overlay around a stamp hill in a river |
 
+W4.1-W4.4 done (0.9.30):
+- **W4.1** `snap_to_water` (`water_shape.h`): the nearest still water (its
+  shape; open water where the ground is below it) or river within 3 m, and
+  a point a little inside it. Only ends snap: the first point when placed,
+  the last on Finish, a dragged end handle; Ctrl = as clicked; a ring and a
+  "joins Lake 2" label first. `match_river_ends` meets that water's level
+  (an end raised to it, a start brought to it); `settle_river_levels` is the
+  drag release (in-water end points take the level instead of being sunk to
+  the floor). `water_run_along` counts a snapped end at the water's level for
+  the direction. `MakeWaterFromRun` keeps other rivers' channels from being
+  carved. Tested: a tributary ending 2.0 m short of River 3 and an outlet
+  starting 2.2 m outside Lake 2 both join (`GWS_TEST_WATER_CLICKS`).
+- **W4.2** Flip, extend (Shift+click from the nearer end, snapping), split
+  at a handle, merge (one river's end at another's start): pure functions in
+  `water_shape.h`, one undo step each. Inserting or removing single points
+  was left out: the path is resampled every 2 m and the handles are every
+  Nth point, so the drag already does that job. Depth per point is left for
+  a later scene-format change.
+- **W4.3** `WaterComponent` seed (`WATER_SEED`, sceneio round trip); the
+  Inspector's Level re-fills the basin through `lake_at`, as one undo step.
+- **W4.4** Five look presets, and Match what it joins (sea included).
+- 12 more terrainbrush_check cases (147), 2 more in sceneio_check (79).
+
+W4.5-W4.6 done (0.9.30) -- views in
+[16](water_report/16_w45_overlays.jpg) (depth + joins; flow after Settle) and
+[17](water_report/17_w46_settle.jpg) (a rock in River 3: the drawn current,
+Settle with the flow arrows, the surface after Settle):
+- **W4.5** The renderer keeps the field it last built (`VulkanWaterPass::field()`);
+  the Water tool's Flow / Depth / Joins draw from it: arrows at ~30 px over
+  wet texels, a depth ramp with metre lines (water view 11, blended over the
+  shaded water), and each river end's join from `snap_to_water`.
+- **W4.6** `settle_water` (`water_settle.h`): pipe model over the field's wet
+  texels (dry = walls, wet but < 3 cm deep = walls), damped flux, CFL step,
+  120 s of water time, the last fifth averaged and smoothed one 3x3 pass.
+  Held: river ends that join nothing (at their level), the sea and still
+  water no river runs into (whole). Speeds scaled to the rivers' drawn mean,
+  capped at 2.5x the drawn maximum. The editor runs it on a thread, bakes the
+  result per terrain (`TerrainComponent` settled flow, `TERRAIN_FLOW`
+  sidecar, sceneio round trip), one undo step. `build_water_field` takes it
+  (`SettledAt`); the field marks those texels (river = 2 on the GPU) and the
+  river shader takes their direction and half their change of speed (fast
+  mid-stream against slow banks sheared the ripples into streaks); Play's
+  `WaterAt` takes it too. A baked value running against the drawn current
+  (cos < -0.5: a river flipped or redrawn since) is left out, so a stale bake
+  never runs a river backwards. MyGame: River 3, 378 cells, 1849 steps,
+  10 ms; settled median 3.4 m/s, max 6.4 (drawn mean 3.7, max 4.6). A run
+  that ends after another scene was loaded is dropped.
+- 5 more terrainbrush_check cases (152: a channel with a rock -- dry on it,
+  downstream everywhere, faster beside it, aside just before it; a bake
+  against a flipped river gives way, one across it stays), 1 more in
+  sceneio_check (80).
+- Left for later: Settle is not re-run by itself after the water or the
+  ground changes; the bake is on the field's grid (0.8 m texels in MyGame),
+  so streams under ~2 m wide get little detail.
+
 ### W5. Big water
 
 | Step | What | Verify |

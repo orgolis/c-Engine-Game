@@ -616,11 +616,22 @@ inline std::vector<WaterSurface> river_surfaces(const WaterRun& run, float width
 /// half cell with the ground's height as its bed. Drawn uphill, it is turned
 /// round: water runs from the higher end. carve_river() then cuts a bed that
 /// only ever falls, so the water follows the line drawn, not the slope.
-inline WaterRun water_run_along(const TerrainComponent& tc, std::vector<glm::vec2> pts) {
+/// An end placed in water (W4.1) counts at that water's level (`front_level`,
+/// `back_level`; NaN: the ground there) -- an outlet drawn from a deep lake
+/// down to a valley must not turn round because the lake's floor is lower.
+/// `reversed` tells whether it was turned.
+inline WaterRun water_run_along(const TerrainComponent& tc, std::vector<glm::vec2> pts,
+                                float front_level = std::numeric_limits<float>::quiet_NaN(),
+                                float back_level = std::numeric_limits<float>::quiet_NaN(), bool* reversed = nullptr) {
     WaterRun run;
+    if (reversed) *reversed = false;
     if (pts.size() < 2) return run;
-    if (tc.SampleHeightLocal(pts.back().x, pts.back().y) > tc.SampleHeightLocal(pts.front().x, pts.front().y))
+    const float hb = std::isnan(back_level) ? tc.SampleHeightLocal(pts.back().x, pts.back().y) : back_level;
+    const float hf = std::isnan(front_level) ? tc.SampleHeightLocal(pts.front().x, pts.front().y) : front_level;
+    if (hb > hf) {
         std::reverse(pts.begin(), pts.end());
+        if (reversed) *reversed = true;
+    }
     const float half = tc.GetSize() * 0.5f;
     const float step = std::max(0.25f, tc.CellSize() * 0.5f);
     auto add = [&](glm::vec2 q) {

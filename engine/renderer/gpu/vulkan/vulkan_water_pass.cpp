@@ -895,12 +895,14 @@ void VulkanWaterPass::upload_rivers() {
     // water or the ground changes, at most every ten frames (sculpting).
     ++river_frame_count_;
     if (field_grid_.image && ground_rect_.z > ground_rect_.x) {
-        const uint64_t key = sw::water_field_key(set, shaped, ground_rect_, ground_version_);
+        const uint64_t key = sw::water_field_key(set, shaped, ground_rect_, ground_version_) ^
+                             (settled_version_ * 0xC2B2AE3D27D4EB4Full);
         if (key != field_key_ && (field_key_ == 0 || river_frame_count_ - field_built_frame_ >= 10)) {
             field_key_ = key;
             field_built_frame_ = river_frame_count_;
             const auto t0 = std::chrono::steady_clock::now();
-            const sw::WaterField f = sw::build_water_field(set, shaped, ground_rect_);
+            auto built = std::make_shared<sw::WaterField>(sw::build_water_field(set, shaped, ground_rect_, {}, settled_at_));
+            const sw::WaterField& f = *built;
             static const bool log_field = std::getenv("GWS_WATER_LOG") != nullptr;
             if (log_field)
                 spdlog::info("[water] field rebuilt over {:.0f} x {:.0f} m in {:.1f} ms",
@@ -914,13 +916,17 @@ void VulkanWaterPass::upload_rivers() {
                 const float a[4] = {wet ? f.level[i] : -60000.0f, f.flow[i].x, f.flow[i].y,
                                     wet ? f.shore[i] : -std::min(f.land[i], 60000.0f)};
                 const float near = f.near_level[i] > -1e29f ? f.near_level[i] : -60000.0f;   // the nearest water's level
-                const float b[4] = {f.depth[i], static_cast<float>(f.body[i]), static_cast<float>(f.river[i]), near};
+                // River: 1, 2 where its current is a Settle water run's (W4.6).
+                const float rv = f.river[i] ? (f.settled[i] ? 2.0f : 1.0f) : 0.0f;
+                const float b[4] = {f.depth[i], static_cast<float>(f.body[i]), rv, near};
                 for (int k = 0; k < 4; ++k) {
                     dst[i * 4 + k] = glm::packHalf1x16(a[k]);
                     dst[(layer + i) * 4 + k] = glm::packHalf1x16(b[k]);
                 }
             }
             field_rect_ = glm::vec4(f.origin, 1.0f / f.extent.x, 1.0f / f.extent.y);
+            field_copy_ = std::move(built);
+            ++field_serial_;
         }
     }
     pending_rivers_.clear();

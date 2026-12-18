@@ -1212,8 +1212,14 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
             rect = glm::vec4(std::min(rect.x, o.x - half), std::min(rect.y, o.z - half),
                              std::max(rect.z, o.x + half), std::max(rect.w, o.z + half));
         }
+        // A Settle water run's current (W4.6), baked into the terrains.
+        const sw::SettledAt settled = [&](const glm::vec2& p, glm::vec2& v) {
+            for (const auto& [o, tc] : ground_terrains)
+                if (tc->HasSettledFlow() && tc->SettledFlowAt(p.x - o.x, p.y - o.z, v)) return true;
+            return false;
+        };
         water_field_ = sw::build_water_field(water_set, all_shaped, rect,
-                                             [&](size_t i) { return water_set.still[i].physical; });
+                                             [&](size_t i) { return water_set.still[i].physical; }, settled);
         if (std::getenv("GWS_WATER_LOG"))
             for (size_t i = 0; i < water_set.still.size(); ++i) {
                 const glm::vec3 cpos = water_set.still[i].center;
@@ -1302,6 +1308,10 @@ float ScenePlaybackManager::WaterAt(const glm::vec3& pos, glm::vec2* flow) const
                 }
             }
         }
+        // Where Settle water ran (W4.6), rivers too: the current it settled on.
+        if (in_field && (river > -FLT_MAX || still > -FLT_MAX) && !water_field_.settled.empty() &&
+            water_field_.settled[static_cast<size_t>(fi)])
+            *flow = water_field_.flow[static_cast<size_t>(fi)];
     }
     return std::max(still, river);
 }

@@ -42,11 +42,15 @@ build vert water.vert          water.vert.spv
 build frag water.frag          water.frag.spv
 build vert water_river.vert    water_river.vert.spv
 build frag water_caustic.frag  water_caustic.frag.spv
+build vert water_wet.vert      water_wet.vert.spv
+build frag water_wet.frag      water_wet.frag.spv
 python spv_to_header.py --multi ../engine/renderer/gpu/vulkan/water_spirv.h \
     water.vert.spv         kWaterVertSpv \
     water.frag.spv         kWaterFragSpv \
     water_river.vert.spv   kWaterRiverVertSpv \
-    water_caustic.frag.spv kWaterCausticFragSpv
+    water_caustic.frag.spv kWaterCausticFragSpv \
+    water_wet.vert.spv     kWaterWetVertSpv \
+    water_wet.frag.spv     kWaterWetFragSpv
 
 # The light shafts (0.9.3: coloured and focused by glass and water, caustics.glsl).
 build comp volumetric_light.comp      volumetric_light.comp.spv

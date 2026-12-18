@@ -206,6 +206,32 @@ public:
     const std::vector<uint8_t>& Holes() const { return holes_; }
     std::vector<uint8_t>&       MutableHoles() { MarkChanged(); return holes_; }
 
+    // ---- Settled water (W4.6): the current a Settle water run found, baked
+    // over this terrain's square (res x res, local xz from -size/2; NaN where
+    // it has none). The water field takes it where there is water, so it
+    // bends around rocks and through confluences; re-run Settle after the
+    // water or the ground changes. Saved in a sidecar (terrain_<id>.flow).
+    bool HasSettledFlow() const { return settled_res_ > 0; }
+    int  SettledFlowRes() const { return settled_res_; }
+    const std::vector<glm::vec2>& SettledFlow() const { return settled_flow_; }
+    void SetSettledFlow(int res, std::vector<glm::vec2> flow) {
+        MarkChanged();
+        if (res <= 0 || flow.size() != static_cast<size_t>(res) * res) { res = 0; flow.clear(); }
+        settled_res_ = res; settled_flow_ = std::move(flow); ++settled_version_;
+    }
+    void ClearSettledFlow() { MarkChanged(); SetSettledFlow(0, {}); }
+    uint64_t SettledFlowVersion() const { return settled_version_; }
+    /// The settled current at local (x, z), nearest sample; false where none.
+    bool SettledFlowAt(float lx, float lz, glm::vec2& out) const {
+        if (settled_res_ <= 0) return false;
+        const float u = (lx / size_ + 0.5f) * settled_res_, v = (lz / size_ + 0.5f) * settled_res_;
+        if (!(u >= 0.0f && v >= 0.0f && u < settled_res_ && v < settled_res_)) return false;
+        const glm::vec2 f = settled_flow_[static_cast<size_t>(v) * settled_res_ + static_cast<size_t>(u)];
+        if (std::isnan(f.x)) return false;
+        out = f;
+        return true;
+    }
+
     // ---- Integrated water (Unreal-style: water is part of the terrain) ----
     // One water level per terrain, covering the full terrain rect at
     // origin.y + water_level. `water_physical_` splits PHYSICAL water
@@ -456,6 +482,9 @@ private:
     int dirty_max_x_ = 1 << 20, dirty_max_z_ = 1 << 20;   // "everything" initially
 
     std::vector<uint8_t> holes_;            // per-cell, 1 = carved out
+    int                    settled_res_ = 0;       // W4.6: 0 none
+    std::vector<glm::vec2> settled_flow_;
+    uint64_t               settled_version_ = 1;
 
     // Integrated water.
     bool      water_enabled_      = false;

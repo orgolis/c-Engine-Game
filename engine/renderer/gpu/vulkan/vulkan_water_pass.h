@@ -115,6 +115,15 @@ public:
     void set_ground_extent(const glm::vec4& rect, uint64_t version) { ground_rect_ = rect; ground_version_ = version; }
     /// GWS_WATER_DEBUG / a view mode: 0 off, 1 current, 2 shore distance, 3 depth, 4 which body.
     void set_debug_view(int mode) { debug_view_ = mode; }
+    /// A Settle water run's current (W4.6), baked into the terrains, and a
+    /// number that changes when it does: the field takes it where there is water.
+    void set_settled_flow(schizo::scene::water::SettledAt f, uint64_t version) {
+        settled_at_ = std::move(f); settled_version_ = version;
+    }
+    /// The field as last built (the editor's overlays and Settle water read
+    /// it, W4.5); null before the first build. Bumps `field_serial()`.
+    std::shared_ptr<const schizo::scene::water::WaterField> field() const { return field_copy_; }
+    uint64_t field_serial() const { return field_serial_; }
 
     // ---- Water as a caustic caster (0.9.3) ----
     /// The world box around this frame's water; false when there is none.
@@ -305,6 +314,10 @@ private:
     glm::vec4 ground_rect_{0.0f};
     uint64_t  ground_version_ = 0;
     int       debug_view_ = 0;
+    schizo::scene::water::SettledAt settled_at_;
+    uint64_t  settled_version_ = 0;
+    std::shared_ptr<const schizo::scene::water::WaterField> field_copy_;
+    uint64_t  field_serial_ = 0;
     bool create_copy(uint32_t width, uint32_t height);
     void destroy_copy();
     void write_copy_descriptor();

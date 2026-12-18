@@ -163,6 +163,61 @@ where it moves* on, a bed is cut along where it now runs (`carve_path` in
 path and the ground. *Width at handle* widens or narrows the river around the
 chosen handle.
 
+**Joining and editing rivers** (0.9.30):
+- An end placed within 3 m of a lake, the sea or another river joins it. In
+  Draw river that is the first point and, on Finish, the last one (a point
+  in between stays where it was clicked); a dragged end handle joins the
+  same way. A ring and "joins Lake 2" show where it goes in. The end goes a
+  little way into that water, and the river meets it at its level: an end
+  under it is raised to it, a start over it comes down to it
+  (`snap_to_water`, `match_river_ends`, `settle_river_levels` in
+  `water_shape.h`). Hold Ctrl to place an end exactly as clicked. Which way
+  the water runs counts an end in water at that water's level, so an outlet
+  drawn from a deep lake down to a valley no longer turns round. Cutting
+  the bed leaves other rivers' channels alone, so a tributary does not dig a
+  pit in the river it joins.
+- **Shift+click** the ground with a river selected: it goes on to there from
+  its nearer end (into water near the click, as above).
+- In the Inspector, each of these is one undo step:
+  - **Flip direction** (on a slope the turned river stands level at its
+    lowest point; water never runs uphill);
+  - **Split at handle** (two rivers under the same parent, cut at the chosen
+    handle);
+  - **Merge with ...** (offered when this river ends where another starts,
+    or the other way round).
+- Any lake made since 0.9.30 remembers where it was filled from (`WATER_SEED`
+  in the scene). Its **Level** in the Inspector re-fills the hollow to the
+  new level. Older lakes take their deepest water as that spot the first
+  time.
+- **Look like...** offers Stream, Muddy river, Swamp, Alpine lake and
+  Tropical sea (colours, waves, clarity; a lake keeps its own wave speed).
+  **Match what it joins** gives a river the colours and clarity of the
+  water its end is in, the sea included, and keeps its own flow.
+
+**Seeing the water, and Settle water** (0.9.30). The Water tool's third row:
+- **Flow**: arrows along the current, about 30 px apart wherever the view
+  looks; longer and warmer where it runs faster, a dot where the water is
+  still. They read the water map the renderer builds (`WaterField`), so they
+  show what the surface and Play use.
+- **Depth**: the water coloured by its depth, light where shallow, dark where
+  deep, with a line every metre and a bolder one every 5 m (water view 11).
+- **Joins**: a ring at each river end, with where it comes from and runs
+  into ("River 3: from Lake 2", "River 3: into the sea"; grey "starts here"
+  / "ends here" where it joins nothing).
+- **Settle water** lets the water run for a while over the ground as it is
+  (a shallow-water "pipe model", `water_settle.h`), in the background with a
+  progress count and **Stop**. Where it ends, the current it settled on is
+  kept: round a rock standing out of a river, through where rivers meet.
+  River ends that join nothing are held at their level (a spring, a sink);
+  the sea and lakes no river runs into keep their level and their own
+  current. Speeds are scaled so the rivers run as fast on average as drawn.
+  It is baked into the terrains (`terrain_<id>.flow` next to the scene,
+  512 x 512 each) and used where there is water -- by the surface and by
+  Play. One undo step; **Clear settled** goes back to the drawn current.
+  Run it again after editing rivers or the ground (where a river now runs
+  against what was settled -- flipped, say -- its drawn current is used
+  until then). MyGame's River 3 settles in about 10 ms.
+
 ### Water
 
 | | |
@@ -259,6 +314,7 @@ sculpting-sized brush grew none), and the hint says about how many grow under it
   **Finish** lets the water in along them, running from the higher end; the
   bed is cut when **Cut the bed** is on. Backspace drops the last point, Esc
   the whole line. The result is the usual river with draggable path points.
+  An end near water joins it (see *Joining and editing rivers* above).
 - **Lake**: click inside a hollow. It fills up to where the hollow would spill
   (**Up to the rim**), or to a set **Depth** above the spot. Afterwards the
   **Depth** slider raises or lowers that lake, as one undo step.

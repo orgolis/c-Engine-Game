@@ -77,6 +77,15 @@ public:
     void SetPath(std::vector<glm::vec4> p) { MarkChanged(); path_ = std::move(p); }
     bool IsRiver() const { return path_.size() >= 2; }
 
+    // ---- Where a lake was filled from (W4.3, 0.9.30) ----
+    /// World (x, z) of the spot its water was let in at: a new level re-fills
+    /// the basin from there (Inspector). Lakes from before 0.9.30 have none
+    /// until their level is first changed (the deepest water is taken).
+    bool HasSeed() const { return has_seed_; }
+    const glm::vec2& GetSeed() const { return seed_; }
+    void SetSeed(const glm::vec2& s) { MarkChanged(); seed_ = s; has_seed_ = true; }
+    void ClearSeed() { MarkChanged(); has_seed_ = false; }
+
     // ---- Lake shape ----
     /// Which parts of the rect are water: `nx` x `nz` cells over it, row by
     /// row (z, then x), nonzero = water. Without one the whole rect is. A lake
@@ -110,6 +119,8 @@ private:
     int       mask_nz_       = 0;
     bool      physical_      = true;
     int       priority_      = 0;
+    glm::vec2 seed_{0.0f};
+    bool      has_seed_      = false;
     glm::vec2 size_          = glm::vec2(60.0f, 60.0f);
     glm::vec3 deep_color_    = glm::vec3(0.02f, 0.12f, 0.18f);
     glm::vec3 shallow_color_ = glm::vec3(0.10f, 0.45f, 0.50f);

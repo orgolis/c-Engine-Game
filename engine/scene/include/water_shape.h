@@ -18,6 +18,8 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
+#include <utility>
 #include <vector>
 
 namespace schizo::scene::water {
@@ -445,6 +447,191 @@ inline bool river_at(const ShapedRiver& r, const glm::vec2& p, RiverHit& hit) {
     hit.half  = h.half;
     hit.dist  = h.dist;
     return true;
+}
+
+// ---- Joining water with the tools (W4.1, 0.9.30) ----------------------------
+
+/// Where a river end placed at p would join water: the nearest still water
+/// (its shape; open water where the ground is below it) or river (its width)
+/// within `reach` of p's edge, the point to put the end at -- `into` metres
+/// inside the edge, so it lies in that water -- and the level there.
+struct SnapHit {
+    bool hit = false;
+    glm::vec2 point{0.0f};   // world xz
+    float level = 0.0f;
+    int still = -1;          // index into set.still, or
+    int river = -1;          // into the rivers
+    float gap = 0.0f;        // how far p was from the water (0: already in it)
+};
+inline SnapHit snap_to_water(const WaterSet& set, const std::vector<RiverIn>& rivers, const glm::vec2& p, float reach,
+                             float into, float step = 0.25f) {
+    SnapHit best;
+    best.gap = 1e9f;
+    constexpr float kTau = 6.2831853f;
+    for (size_t i = 0; i < set.still.size(); ++i) {
+        const StillWater& l = set.still[i];
+        if (!l.near(p, reach)) continue;
+        auto wet = [&](const glm::vec2& q) { return set.has_water(l, q, 0.0f); };
+        glm::vec2 q = p;
+        float gap = 0.0f;
+        bool found = wet(p);
+        // Rings outward: the first wet sample is (about) the nearest water.
+        for (float r = step; !found && r <= reach + 1e-4f; r += step) {
+            const int k = std::max(8, static_cast<int>(std::ceil(kTau * r / step)));
+            for (int a = 0; a < k && !found; ++a) {
+                const float ang = kTau * static_cast<float>(a) / static_cast<float>(k);
+                const glm::vec2 c = p + r * glm::vec2(std::cos(ang), std::sin(ang));
+                if (wet(c)) { q = c; gap = r; found = true; }
+            }
+        }
+        if (!found || gap >= best.gap) continue;
+        glm::vec2 at = q;
+        if (gap > 0.0f) {   // on in, while it stays water
+            const glm::vec2 dir = (q - p) / gap;
+            for (float s = into; s > 0.0f; s -= step)
+                if (wet(q + dir * s)) { at = q + dir * s; break; }
+        }
+        best.hit = true;
+        best.point = at;
+        best.level = l.center.y;
+        best.still = static_cast<int>(i);
+        best.river = -1;
+        best.gap = gap;
+    }
+    for (size_t j = 0; j < rivers.size(); ++j) {
+        if (rivers[j].path.size() < 2) continue;
+        const PathHit h = nearest_on_path(rivers[j].path, p);
+        const float gap = std::max(0.0f, h.dist - h.half);
+        if (gap > reach || gap >= best.gap) continue;
+        const glm::vec2 out = h.dist > 1e-4f ? (p - h.point) / h.dist : glm::vec2(0.0f);
+        best.hit = true;
+        best.point = h.point + out * std::min(h.dist, std::max(0.0f, h.half - into));
+        best.level = h.level;
+        best.still = -1;
+        best.river = static_cast<int>(j);
+        best.gap = gap;
+    }
+    if (!best.hit) best.gap = 0.0f;
+    return best;
+}
+
+/// Match a river's ends to the water they join (W4.1). Points are
+/// (x, z, level, half width), downstream. From the end back, the points under
+/// `end_level` are raised to it and the last one set to it: the river runs
+/// into that water at its level, not under it. From the start on, the points
+/// over `start_level` are lowered to it and the first one set to it: a river
+/// out of a lake leaves at the lake's level and never stands above it. NaN:
+/// that end joins nothing. Levels never rise downstream.
+inline void match_river_ends(std::vector<glm::vec4>& path, float start_level, float end_level) {
+    if (path.empty()) return;
+    if (!std::isnan(start_level)) {
+        for (size_t i = 0; i < path.size() && path[i].z > start_level; ++i) path[i].z = start_level;
+        path.front().z = start_level;
+    }
+    if (!std::isnan(end_level)) {
+        for (size_t i = path.size(); i-- > 0 && path[i].z < end_level;) path[i].z = end_level;
+        path.back().z = end_level;
+    }
+    for (size_t i = 1; i < path.size(); ++i) path[i].z = std::min(path[i].z, path[i - 1].z);
+}
+
+/// Is a path point (its x, z) in some water? (W4.1: the water an end was put in.)
+using InWater = std::function<bool(const glm::vec2&)>;
+
+/// A river path's levels after some of its points moved (handles dragged).
+/// Each moved point (`moved` > 0) lies no higher than its ground less `sink`
+/// -- the water stands in its bed -- except the points at either end that are
+/// in the water that end was put in (`in_start` / `in_end`; their ground is
+/// that water's floor): those take its level. Then never rising downstream,
+/// and the ends matched (match_river_ends). `ground` NaN: unknown, not capped.
+inline void settle_river_levels(std::vector<glm::vec4>& path, const std::vector<float>& ground,
+                                const std::vector<float>& moved, float sink, float start_level, const InWater& in_start,
+                                float end_level, const InWater& in_end) {
+    const size_t n = path.size();
+    if (n == 0) return;
+    auto at = [&](size_t i) { return glm::vec2(path[i].x, path[i].y); };
+    size_t lead = 0, trail = n;
+    if (!std::isnan(start_level) && in_start)
+        while (lead < n && in_start(at(lead))) ++lead;
+    if (!std::isnan(end_level) && in_end)
+        while (trail > lead && in_end(at(trail - 1))) --trail;
+    for (size_t i = 0; i < n; ++i) {
+        if (i < lead) path[i].z = start_level;
+        else if (i >= trail) path[i].z = end_level;
+        else if (i < moved.size() && moved[i] > 0.0f && i < ground.size() && !std::isnan(ground[i]))
+            path[i].z = std::min(path[i].z, ground[i] - sink);
+    }
+    for (size_t i = 1; i < n; ++i) path[i].z = std::min(path[i].z, path[i - 1].z);
+    match_river_ends(path, start_level, end_level);
+}
+
+// ---- Editing a river's path (W4.2, 0.9.30) ---------------------------------
+// Points (x, z, level, half width), downstream, as WaterComponent keeps them.
+
+/// Turned round: the water runs the other way. Its level never rises
+/// downstream, so on a slope the turned river stands level at its lowest
+/// point (what water would do in that channel) -- `drop` tells how far it
+/// still falls.
+inline std::vector<glm::vec4> flip_river(std::vector<glm::vec4> path, float* drop = nullptr) {
+    std::reverse(path.begin(), path.end());
+    for (size_t i = 1; i < path.size(); ++i) path[i].z = std::min(path[i].z, path[i - 1].z);
+    if (drop) *drop = path.size() >= 2 ? path.front().z - path.back().z : 0.0f;
+    return path;
+}
+
+/// Longer, out to `to` (x, z) from its end (or its start): points every
+/// `step` metres along the straight line there, as wide as that end. Their
+/// level follows `ground` (NaN: unknown) less `sink`, and never rises
+/// downstream -- going on from the end it only falls, going back from the
+/// start it only rises.
+inline std::vector<glm::vec4> extend_river(std::vector<glm::vec4> path, const glm::vec2& to, bool at_start, float step,
+                                           const std::function<float(const glm::vec2&)>& ground, float sink) {
+    if (path.empty() || step <= 0.0f) return path;
+    const glm::vec4 e = at_start ? path.front() : path.back();
+    const glm::vec2 from(e.x, e.y);
+    const float len = glm::length(to - from);
+    const int n = static_cast<int>(std::ceil(len / step));
+    if (n < 1) return path;
+    std::vector<glm::vec4> add;
+    float lv = e.z;
+    for (int k = 1; k <= n; ++k) {
+        const glm::vec2 q = glm::mix(from, to, static_cast<float>(k) / n);
+        const float g = ground ? ground(q) : std::numeric_limits<float>::quiet_NaN();
+        if (!std::isnan(g)) lv = at_start ? std::max(lv, g - sink) : std::min(lv, g - sink);
+        add.push_back(glm::vec4(q.x, q.y, lv, e.w));
+    }
+    if (at_start) {
+        std::reverse(add.begin(), add.end());
+        path.insert(path.begin(), add.begin(), add.end());
+    } else {
+        path.insert(path.end(), add.begin(), add.end());
+    }
+    return path;
+}
+
+/// Cut in two at point `at` (both keep it): the part above and the part below.
+/// Empty when `at` is an end (nothing would be left on one side).
+inline std::pair<std::vector<glm::vec4>, std::vector<glm::vec4>> split_river(const std::vector<glm::vec4>& path, size_t at) {
+    if (at == 0 || at + 1 >= path.size()) return {};
+    return {std::vector<glm::vec4>(path.begin(), path.begin() + static_cast<long>(at) + 1),
+            std::vector<glm::vec4>(path.begin() + static_cast<long>(at), path.end())};
+}
+
+/// Does river `a` end where `b` starts (within `b`'s width, at least a metre)?
+inline bool runs_into_start(const std::vector<glm::vec4>& a, const std::vector<glm::vec4>& b) {
+    if (a.size() < 2 || b.size() < 2) return false;
+    return glm::length(glm::vec2(a.back().x - b.front().x, a.back().y - b.front().y)) <= std::max(1.0f, b.front().w);
+}
+
+/// One river: `a` then `b` (b's points in a's coordinates), b's first points
+/// within half a step of a's end dropped; levels never rising downstream.
+inline std::vector<glm::vec4> merge_rivers(std::vector<glm::vec4> a, const std::vector<glm::vec4>& b, float step = 2.0f) {
+    if (a.empty()) return b;
+    size_t k = 0;
+    while (k < b.size() && glm::length(glm::vec2(b[k].x - a.back().x, b[k].y - a.back().y)) < step * 0.5f) ++k;
+    for (; k < b.size(); ++k) a.push_back(b[k]);
+    for (size_t i = 1; i < a.size(); ++i) a[i].z = std::min(a[i].z, a[i - 1].z);
+    return a;
 }
 
 }  // namespace schizo::scene::water

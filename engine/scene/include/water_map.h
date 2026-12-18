@@ -178,6 +178,7 @@ struct WaterField {
     std::vector<float>     shore;       // metres to the nearest dry texel
     std::vector<float>     land;        // dry texels: metres to the nearest water (W3.4), 0 where wet
     std::vector<float>     near_level;  // dry texels: that water's level; wet: their own
+    std::vector<uint8_t>   settled;     // 1: the current is a Settle water run's (W4.6)
     bool empty() const { return extent.x <= 0.0f || extent.y <= 0.0f; }
     glm::vec2 texel() const { return extent / static_cast<float>(kSize); }
     /// The texel at world xz, or -1 outside.
@@ -188,6 +189,9 @@ struct WaterField {
         return static_cast<long>(static_cast<int>(uv.y * kSize)) * kSize + static_cast<int>(uv.x * kSize);
     }
 };
+
+/// The settled current at world xz (W4.6), or false where there is none.
+using SettledAt = std::function<bool(const glm::vec2&, glm::vec2&)>;
 
 /// What a field is built from, hashed (with the ground's version from the caller).
 inline uint64_t water_field_key(const WaterSet& set, const std::vector<ShapedRiver>& rivers,
@@ -209,10 +213,12 @@ inline uint64_t water_field_key(const WaterSet& set, const std::vector<ShapedRiv
 }
 
 /// Build the field over `rect` (world x0, z0, x1, z1). `still_ok(i)`: which
-/// still bodies take part (all when empty).
+/// still bodies take part (all when empty). `settled`: a Settle water run's
+/// current (W4.6), taken wherever there is water and it has one.
 inline WaterField build_water_field(const WaterSet& set, const std::vector<ShapedRiver>& rivers,
                                     const glm::vec4& rect,
-                                    const std::function<bool(size_t)>& still_ok = {}) {
+                                    const std::function<bool(size_t)>& still_ok = {},
+                                    const SettledAt& settled = {}) {
     WaterField f;
     if (rect.z <= rect.x || rect.w <= rect.y) return f;
     constexpr int N = WaterField::kSize;
@@ -472,6 +478,23 @@ inline WaterField build_water_field(const WaterSet& set, const std::vector<Shape
                 f.flow[i] = v;
             }
     }
+    // A Settle water run's current (W4.6) over the drawn and solved ones --
+    // not where it runs against them (a river flipped or redrawn since: its
+    // drawn current wins until Settle runs again). Eddies beside a rock run
+    // across the drawn current, not against it, and stay.
+    f.settled.assign(count, 0);
+    if (settled)
+        for (int z = 0; z < N; ++z)
+            for (int x = 0; x < N; ++x) {
+                const size_t i = static_cast<size_t>(z) * N + x;
+                glm::vec2 v;
+                if (f.level[i] <= -1e29f || !settled(centre(x, z), v)) continue;
+                const glm::vec2 d = f.flow[i];
+                const float dl = glm::length(d), vl = glm::length(v);
+                if (dl > 0.05f && vl > 1e-4f && glm::dot(d, v) < -0.5f * dl * vl) continue;
+                f.flow[i] = v;
+                f.settled[i] = 1;
+            }
     return f;
 }
 

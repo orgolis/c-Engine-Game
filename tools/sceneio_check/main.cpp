@@ -36,6 +36,7 @@
 
 #include <cstdint>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -103,6 +104,7 @@ int main() {
             for (int x = 1; x < 4; ++x) m[1 * 5 + x] = 1;
             for (int z = 1; z < 4; ++z) m[z * 5 + 1] = 1;
             wc->SetMask(5, 4, m);
+            wc->SetSeed(glm::vec2(-3.25f, 1.5f));
         }
 
         // A fog volume (0.9.3): a glowing sphere of tinted haze, nothing like the defaults.
@@ -124,6 +126,11 @@ int main() {
         tc->SetLayerRoughness(0, 0.15f);
         tc->SetLayerNormalScale(0, 2.50f);
         tc->SetTilingVariation(0.35f);   // 0.9.4
+        {   // Settled water (W4.6): a 4x4 current, NaN where none.
+            std::vector<glm::vec2> fl(16, glm::vec2(std::numeric_limits<float>::quiet_NaN()));
+            fl[5] = glm::vec2(1.25f, -0.5f);
+            tc->SetSettledFlow(4, fl);
+        }
         // Layers 4-7 (0.9.23): a painted upper layer goes to the .splat2
         // sidecar, and its surface keys use the same names as layers 0-3.
         tc->PaintSplatLocal(0.0f, 0.0f, 20.0f, 6, 1.0f, 0.0f);
@@ -380,6 +387,9 @@ int main() {
             check(std::fabs(tc->GetLayerRoughness(0)   - 0.15f) < 1e-3f, "layer 0 roughness survives");
             check(std::fabs(tc->GetLayerNormalScale(0) - 2.50f) < 1e-3f, "layer 0 normal scale survives");
             check(std::fabs(tc->GetTilingVariation() - 0.35f) < 1e-3f, "the tiling's variation survives (0.9.4)");
+            check(tc->SettledFlowRes() == 4 && tc->SettledFlow().size() == 16 && tc->SettledFlow()[5] == glm::vec2(1.25f, -0.5f) &&
+                      std::isnan(tc->SettledFlow()[0].x),
+                  "settled water's current survives the round trip (W4.6)");
             {
                 const schizo::scene::TerrainLayerRule& lr = tc->GetLayerRule(2);
                 check(lr.enabled && std::fabs(lr.min_height - 12.5f) < 1e-3f && std::fabs(lr.max_height - 80.25f) < 1e-3f &&
@@ -520,6 +530,11 @@ int main() {
         // cell (3, 1) is water, (3, 3) is not: x 1..2 m right, z 0..2 m forward of the centre... per 2 m cells
         check(same && wc->IsWaterAt(2.0f, -2.0f) && !wc->IsWaterAt(2.0f, 3.0f) && !wc->IsWaterAt(6.0f, 0.0f),
               "a lake keeps its shape: water where it was, dry where it was not");
+        check(wc && wc->HasSeed() && wc->GetSeed() == glm::vec2(-3.25f, 1.5f),
+              "a lake keeps where it was filled from (its level can be changed later)");
+        auto river = loaded->GetEntityByName("River");
+        auto rwc = river ? river->GetComponent<scene::WaterComponent>() : nullptr;
+        check(rwc && !rwc->HasSeed(), "water without a fill spot gets none");
     }
 
     // ---- the agent came back -------------------------------------------------

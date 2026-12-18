@@ -461,6 +461,21 @@ void write_entity_block(std::ofstream& file,
             }
         }
 
+        // Settled water (W4.6): the current a Settle water run found --
+        // sidecar of an int32 res, then res*res (x, z) floats (NaN: none).
+        if (tc->HasSettledFlow()) {
+            const std::string ff = "terrain_" + std::to_string(entity->GetId()) + ".flow";
+            std::ofstream fb(scene_dir + ff, std::ios::binary);
+            if (fb) {
+                const int32_t res = tc->SettledFlowRes();
+                fb.write(reinterpret_cast<const char*>(&res), sizeof(res));
+                const auto& F = tc->SettledFlow();
+                fb.write(reinterpret_cast<const char*>(F.data()),
+                         static_cast<std::streamsize>(F.size() * sizeof(glm::vec2)));
+                file << "TERRAIN_FLOW=" << ff << "\n";
+            }
+        }
+
         // Integrated water.
         if (tc->IsWaterEnabled()) {
             const auto& wd = tc->GetWaterDeepColor();
@@ -497,6 +512,7 @@ void write_entity_block(std::ofstream& file,
              << "," << wc->GetWaveScale() << "\n";
         file << "WATER_LOOK="    << wc->GetClarity() << "," << wc->GetReflectivity() << "\n";
         if (wc->GetPriority() != 0) file << "WATER_PRIORITY=" << wc->GetPriority() << "\n";
+        if (wc->HasSeed()) file << "WATER_SEED=" << wc->GetSeed().x << "," << wc->GetSeed().y << "\n";
         if (wc->HasMask()) {
             // nx,nz, then run lengths: water-free, water, water-free, ... row by row
             file << "WATER_MASK=" << wc->GetMaskNx() << "," << wc->GetMaskNz() << ",";
@@ -793,6 +809,7 @@ struct ParsedEntity {
     std::vector<schizo::scene::TerrainSpline> terrain_splines;
     std::string terrain_stack_file;
     std::string terrain_holes_file;
+    std::string terrain_flow_file;   // W4.6
     std::vector<schizo::scene::Biome>        biomes;
     std::vector<std::string>                 biome_paints;
     bool                                     has_biomes = false;
@@ -820,6 +837,8 @@ struct ParsedEntity {
     glm::vec3 water_waves     = glm::vec3(0.18f, 1.0f, 14.0f);   // height, speed, scale
     glm::vec2 water_look      = glm::vec2(4.0f, 0.8f);           // clarity, reflectivity
     int       water_priority  = 0;                               // 0.9.28
+    bool      has_water_seed  = false;                           // 0.9.30: where a lake was filled from
+    glm::vec2 water_seed      = glm::vec2(0.0f);
     std::vector<glm::vec4> water_path;                          // a river (x, z, level, half width)
     int water_mask_nx = 0, water_mask_nz = 0;                   // a lake's shape
     std::vector<uint8_t> water_mask;
@@ -1095,6 +1114,7 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     if (starts_with(line, "TERRAIN_STACK", v))        { p.terrain_stack_file = v; return; }
     if (starts_with(line, "TERRAIN_SPLAT", v))        { p.terrain_splat_file = v; return; }
     if (starts_with(line, "TERRAIN_HOLES", v))        { p.terrain_holes_file = v; return; }
+    if (starts_with(line, "TERRAIN_FLOW", v))         { p.terrain_flow_file = v; return; }
     if (starts_with(line, "BIOME_MOISTURE", v)) {
         std::istringstream ms(v);
         auto& m = p.biome_moisture;
@@ -1205,6 +1225,10 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     if (starts_with(line, "WATER_SHALLOW", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &p.water_shallow.r, &p.water_shallow.g, &p.water_shallow.b); return; }
     if (starts_with(line, "WATER_WAVES", v))   { std::sscanf(v.c_str(), "%f,%f,%f", &p.water_waves.x, &p.water_waves.y, &p.water_waves.z); return; }
     if (starts_with(line, "WATER_PRIORITY", v)) { p.water_priority = std::atoi(v.c_str()); return; }
+    if (starts_with(line, "WATER_SEED", v)) {
+        p.has_water_seed = std::sscanf(v.c_str(), "%f,%f", &p.water_seed.x, &p.water_seed.y) == 2;
+        return;
+    }
     if (starts_with(line, "WATER_LOOK", v))    { std::sscanf(v.c_str(), "%f,%f", &p.water_look.x, &p.water_look.y); return; }
     if (starts_with(line, "WATER_MASK", v)) {
         p.water_mask.clear();
@@ -1476,6 +1500,15 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
                     tc->MarkDirty();
                 }
             }
+            if (!p.terrain_flow_file.empty()) {   // settled water (W4.6)
+                std::ifstream fb(scene_dir + p.terrain_flow_file, std::ios::binary);
+                int32_t res = 0;
+                if (fb && fb.read(reinterpret_cast<char*>(&res), sizeof(res)) && res > 0 && res <= 4096) {
+                    std::vector<glm::vec2> F(static_cast<size_t>(res) * res);
+                    if (fb.read(reinterpret_cast<char*>(F.data()), static_cast<std::streamsize>(F.size() * sizeof(glm::vec2))))
+                        tc->SetSettledFlow(res, std::move(F));
+                }
+            }
             // Integrated water.
             if (p.terrain_water) {
                 tc->SetWaterEnabled(true);
@@ -1560,6 +1593,7 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
             wc->SetClarity(p.water_look.x);
             wc->SetReflectivity(p.water_look.y);
             wc->SetPriority(p.water_priority);
+            if (p.has_water_seed) wc->SetSeed(p.water_seed);
             if (p.water_path.size() >= 2) wc->SetPath(p.water_path);
             if (p.water_mask_nx > 0) wc->SetMask(p.water_mask_nx, p.water_mask_nz, p.water_mask);
         }
