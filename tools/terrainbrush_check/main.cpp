@@ -1088,6 +1088,10 @@ int main() {
               "water field: equal priority, the higher surface");
         check(std::abs(f.depth[I(25.0f, 0.0f)] - 3.0f) < 1e-3f && f.shore[I(5.0f, 0.0f)] > 15.0f &&
               f.shore[I(29.0f, 0.0f)] < 2.0f, "water field: depth over the ground, distance to the shore");
+        // Dry ground 5 m off B's edge (z 20): how far to the water and its level (W3.4).
+        check(f.land[I(25.0f, 25.0f)] > 4.0f && f.land[I(25.0f, 25.0f)] < 6.0f &&
+              std::abs(f.near_level[I(25.0f, 25.0f)] - 3.0f) < 1e-4f && f.land[I(25.0f, 0.0f)] == 0.0f,
+              "water field: on land, the distance to the nearest water and its level");
 
         // A lake with a river in at the west and out at the east: its current runs east.
         sw::WaterSet lk;

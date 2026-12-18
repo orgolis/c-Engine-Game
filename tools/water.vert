@@ -23,6 +23,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
 } u;
 
 layout(set = 0, binding = 4) uniform sampler2DArray waterMap;
+layout(set = 0, binding = 5) uniform sampler2DArray waterField;
 #include "water_map.glsl"
 
 layout(push_constant) uniform WaterPC {
@@ -41,6 +42,7 @@ layout(location = 3) out vec2 outBlend;    // a rect shows whole (a river's join
 const int GRID = 128;   // cells per side; 2 triangles per cell
 
 #include "water_swell.glsl"
+#include "water_field.glsl"
 
 void main() {
     // Decode grid cell + corner from the vertex index (6 verts per cell).
@@ -57,7 +59,8 @@ void main() {
     vec2 size = vec2(pc.center_sx.w, pc.p0.x);
     vec2 xz   = pc.center_sx.xz + uv * size;
     // Calm where a river runs in (the water map): it carries the river on.
-    float y   = pc.center_sx.y + wave_h(xz, u.cam_time.w) * (1.0 - map_w(xz));
+    // Smaller in the shallows, flat at the shore (the field's depth, W3.2).
+    float y   = pc.center_sx.y + wave_h(xz, u.cam_time.w) * (1.0 - map_w(xz)) * field_swell(xz);
 
     outWorldPos = vec3(xz.x, y, xz.y);
     outFlow     = vec2(0.10, 0.04) * pc.p0.z;   // still water: a slow drift

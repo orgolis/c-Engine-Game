@@ -176,6 +176,8 @@ struct WaterField {
     std::vector<uint8_t>   river;       // 1: a river is the water here
     std::vector<float>     depth;       // level - ground (m), 0 where dry or unknown
     std::vector<float>     shore;       // metres to the nearest dry texel
+    std::vector<float>     land;        // dry texels: metres to the nearest water (W3.4), 0 where wet
+    std::vector<float>     near_level;  // dry texels: that water's level; wet: their own
     bool empty() const { return extent.x <= 0.0f || extent.y <= 0.0f; }
     glm::vec2 texel() const { return extent / static_cast<float>(kSize); }
     /// The texel at world xz, or -1 outside.
@@ -313,6 +315,33 @@ inline WaterField build_water_field(const WaterSet& set, const std::vector<Shape
                 relax(x, z, 1, 0, dx); relax(x, z, 0, 1, dz); relax(x, z, 1, 1, dd); relax(x, z, -1, 1, dd);
             }
         for (float& d : f.shore) d = std::min(d, 1e4f);
+    }
+    // The other way for dry ground (W3.4, the wet shore): how far to the
+    // nearest water, and its level -- carried along the same chamfer.
+    f.land.assign(count, 0.0f);
+    f.near_level.assign(count, -1e30f);
+    for (size_t i = 0; i < count; ++i) {
+        const bool wet = f.level[i] > -1e29f;
+        f.land[i] = wet ? 0.0f : big;
+        if (wet) f.near_level[i] = f.level[i];
+    }
+    {
+        const float dx = tx.x, dz = tx.y, dd = std::sqrt(dx * dx + dz * dz);
+        auto relax = [&](int x, int z, int ox, int oz, float c) {
+            const int nx = x + ox, nz = z + oz;
+            if (nx < 0 || nz < 0 || nx >= N || nz >= N) return;
+            const size_t i = static_cast<size_t>(z) * N + x, j = static_cast<size_t>(nz) * N + nx;
+            if (f.land[j] + c < f.land[i]) { f.land[i] = f.land[j] + c; f.near_level[i] = f.near_level[j]; }
+        };
+        for (int z = 0; z < N; ++z)
+            for (int x = 0; x < N; ++x) {
+                relax(x, z, -1, 0, dx); relax(x, z, 0, -1, dz); relax(x, z, -1, -1, dd); relax(x, z, 1, -1, dd);
+            }
+        for (int z = N - 1; z >= 0; --z)
+            for (int x = N - 1; x >= 0; --x) {
+                relax(x, z, 1, 0, dx); relax(x, z, 0, 1, dz); relax(x, z, 1, 1, dd); relax(x, z, -1, 1, dd);
+            }
+        for (float& d : f.land) d = std::min(d, 1e4f);
     }
 
     // Lake currents (W2.3): in each still body, from where rivers run in

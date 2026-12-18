@@ -39,6 +39,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <set>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -484,6 +485,7 @@ public:
         tuft_.reset();
         clump_.reset();
         clump_far_.reset();
+        voxel_cube_.reset();   // missed before 0.9.29: freed after the device, a crash on every exit
         for (auto* set : {&rocks_, &bushes_})
             for (auto& v : *set)
                 for (auto& d : v) { d.bark.reset(); d.leaves.reset(); }

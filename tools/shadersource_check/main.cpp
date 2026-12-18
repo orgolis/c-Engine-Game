@@ -276,6 +276,8 @@ int main(int argc, char** argv) {
         {"water.frag",                 kWaterFragSpv,                kWaterFragSpv_size},
         {"water_river.vert",           kWaterRiverVertSpv,           kWaterRiverVertSpv_size},
         {"water_caustic.frag",         kWaterCausticFragSpv,         kWaterCausticFragSpv_size},
+        {"water_wet.vert",             kWaterWetVertSpv,             kWaterWetVertSpv_size},
+        {"water_wet.frag",             kWaterWetFragSpv,             kWaterWetFragSpv_size},
         {"volumetric_light.comp",      kVolLightComputeSpv,          kVolLightComputeSpv_size},
         {"volumetric_composite.vert",  kVolCompositeVertSpv,         kVolCompositeVertSpv_size},
         {"volumetric_composite.frag",  kVolCompositeFragSpv,         kVolCompositeFragSpv_size},

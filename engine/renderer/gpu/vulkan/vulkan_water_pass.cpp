@@ -383,6 +383,36 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
             gd.pColorBlendState   = &cb_depth;
             r = vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gd, nullptr, &depth_pipeline_);
         }
+        // The wet shore (W3.4): one triangle over the screen, no depth test,
+        // blended as colour + scene * (1 - alpha) -- alpha darkens the ground,
+        // colour is its shine.
+        if (r == VK_SUCCESS) {
+            VkShaderModule wvs = make_module(vk, kWaterWetVertSpv, kWaterWetVertSpv_size);
+            VkShaderModule wfs = make_module(vk, kWaterWetFragSpv, kWaterWetFragSpv_size);
+            if (wvs && wfs) {
+                std::array<VkPipelineShaderStageCreateInfo, 2> wst = st;
+                wst[0].module = wvs;
+                wst[1].module = wfs;
+                VkPipelineDepthStencilStateCreateInfo wds = ds;
+                wds.depthTestEnable  = VK_FALSE;
+                wds.depthWriteEnable = VK_FALSE;
+                VkPipelineColorBlendAttachmentState wba = cba;
+                wba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+                wba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                wba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+                wba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                VkPipelineColorBlendStateCreateInfo wcb = cb;
+                wcb.pAttachments = &wba;
+                VkGraphicsPipelineCreateInfo gw = gp;
+                gw.pStages            = wst.data();
+                gw.pDepthStencilState = &wds;
+                gw.pColorBlendState   = &wcb;
+                if (vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gw, nullptr, &wet_pipeline_) != VK_SUCCESS)
+                    wet_pipeline_ = VK_NULL_HANDLE;   // no wet shore; the water draws as before
+            }
+            if (wvs) vkDestroyShaderModule(vk, wvs, nullptr);
+            if (wfs) vkDestroyShaderModule(vk, wfs, nullptr);
+        }
         // Rivers: the same fragment stage over a ribbon from a vertex buffer.
         VkShaderModule rvs = make_module(vk, kWaterRiverVertSpv, kWaterRiverVertSpv_size);
         if (r == VK_SUCCESS && rvs != VK_NULL_HANDLE) {
@@ -409,16 +439,6 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
                 if (river_pipeline_) vkDestroyPipeline(vk, river_pipeline_, nullptr);
                 river_pipeline_ = VK_NULL_HANDLE;
                 river_depth_pipeline_ = VK_NULL_HANDLE;
-            } else {
-                // A river's joined end (0.9.26): over the shaded water, blended,
-                // no depth test (the fragment stage still tests the scene).
-                VkPipelineDepthStencilStateCreateInfo dso = ds;
-                dso.depthTestEnable  = VK_FALSE;
-                dso.depthWriteEnable = VK_FALSE;
-                VkGraphicsPipelineCreateInfo go = gp;
-                go.pDepthStencilState = &dso;
-                if (vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &go, nullptr, &river_overlay_pipeline_) != VK_SUCCESS)
-                    river_overlay_pipeline_ = VK_NULL_HANDLE;   // the ends then draw as the rest
             }
         }
         if (rvs) vkDestroyShaderModule(vk, rvs, nullptr);
@@ -445,13 +465,13 @@ void VulkanWaterPass::add_river(const std::vector<glm::vec4>& path,
 }
 
 // A river's ribbon, from its shape (scene/water_shape.h, shared with play):
-// an end in other water eases into it and runs on, drawn after the water is
-// shaded (RiverDraw::overlay), fading out over the run-on and at its sides.
+// an end in other water eases into it and stops where it has reached that
+// water's level; the other water carries its look and current on from the
+// water map (W3.1: lakes, the sea and rivers alike).
 void VulkanWaterPass::build_river(const PendingRiver& r, const schizo::scene::water::ShapedRiver& s) {
     const std::vector<glm::vec4>& path = s.path;
     const std::vector<float>& calm = s.calm;
     const std::vector<float>& fade = s.fade;
-    const std::vector<float>& soft = s.soft;
     // GWS_WATER_LOG=1: what each river joined and over which points (the
     // first frames only) -- to check joins without reading pixels.
     static const bool water_log = std::getenv("GWS_WATER_LOG") != nullptr;
@@ -468,13 +488,12 @@ void VulkanWaterPass::build_river(const PendingRiver& r, const schizo::scene::wa
                      s.joined_start ? (s.start_kind ? s.start_kind : "?") : "free", c0, c1, f0, f1);
     }
     if (path.size() < 2) return;
-    // An end in still water (a lake, the sea) stops just inside it (W2.0): the
-    // still water carries on with the river's current and look from the
-    // water map. An end in another river still fades over it (overlay).
+    // An end in other water (a lake, the sea, another river) stops just inside
+    // it (W2.0, rivers W3.1): that water carries on with this river's current
+    // and look from the water map.
     const size_t np = path.size();
-    auto still_kind = [](const char* k) { return k && std::strcmp(k, "river") != 0; };
-    const bool still_start = s.joined_start && still_kind(s.start_kind);
-    const bool still_end = s.joined_end && still_kind(s.end_kind);
+    const bool still_start = s.joined_start;
+    const bool still_end = s.joined_end;
     size_t keep_lo = 0, keep_hi = np - 1;
     // Kept until it has eased all the way to that water's level (calm 0), so
     // the two meet at one height and one look: no step where it stops.
@@ -489,7 +508,6 @@ void VulkanWaterPass::build_river(const PendingRiver& r, const schizo::scene::wa
         keep_hi = std::min(np - 1, i + 1);
     }
     if (keep_hi <= keep_lo) { keep_lo = 0; keep_hi = np - 1; }
-    auto still_side = [&](size_t i) { return i < np / 2 ? still_start : still_end; };
 
     const size_t n = path.size();
     constexpr int kAcross = 4;   // strips across the river
@@ -506,36 +524,28 @@ void VulkanWaterPass::build_river(const PendingRiver& r, const schizo::scene::wa
         if (i > 0) along += glm::length(c - glm::vec2(path[i - 1].x, path[i - 1].z));
         const glm::vec2 v = s.flow[i];   // downstream, rapids, falls, joined water's drift
         const glm::vec2 side(-dir.y, dir.x);
-        // Fades into a river it joins; shows whole up to still water.
-        const glm::vec2 blend = still_side(i) ? glm::vec2(1.0f, 0.0f) : glm::vec2(fade[i], soft[i]);
+        const glm::vec2 blend(1.0f, 0.0f);   // shows whole up to where it stops
         for (int k = 0; k <= kAcross; ++k) {
             const float s = -1.0f + 2.0f * static_cast<float>(k) / kAcross;
             const glm::vec2 p = c + side * (path[i].w * s);
             rows.push_back({glm::vec3(p.x, path[i].y, p.y), v, glm::vec2(along, s), blend});
         }
     }
-    // The river itself, then its joined ends (drawn over what they join).
-    for (int pass = 0; pass < 2; ++pass) {
-        const bool over = pass == 1;
-        RiverDraw rd;
-        rd.pc = r.pc;
-        rd.overlay = over;
-        rd.first = static_cast<uint32_t>(river_verts_.size());
-        for (size_t i = 0; i + 1 < n; ++i) {
-            if (i < keep_lo || i + 1 > keep_hi) continue;   // in still water: the map carries it on
-            const bool joined = (calm[i] < 0.999f || calm[i + 1] < 0.999f) && !still_side(i);
-            if (joined != over) continue;
-            for (int k = 0; k < kAcross; ++k) {
-                const RiverVertex& a = rows[i * (kAcross + 1) + k];
-                const RiverVertex& b = rows[i * (kAcross + 1) + k + 1];
-                const RiverVertex& c = rows[(i + 1) * (kAcross + 1) + k];
-                const RiverVertex& d = rows[(i + 1) * (kAcross + 1) + k + 1];
-                river_verts_.insert(river_verts_.end(), {a, c, b, b, c, d});
-            }
+    RiverDraw rd;
+    rd.pc = r.pc;
+    rd.first = static_cast<uint32_t>(river_verts_.size());
+    for (size_t i = 0; i + 1 < n; ++i) {
+        if (i < keep_lo || i + 1 > keep_hi) continue;   // in other water: the map carries it on
+        for (int k = 0; k < kAcross; ++k) {
+            const RiverVertex& a = rows[i * (kAcross + 1) + k];
+            const RiverVertex& b = rows[i * (kAcross + 1) + k + 1];
+            const RiverVertex& c = rows[(i + 1) * (kAcross + 1) + k];
+            const RiverVertex& d = rows[(i + 1) * (kAcross + 1) + k + 1];
+            river_verts_.insert(river_verts_.end(), {a, c, b, b, c, d});
         }
-        rd.count = static_cast<uint32_t>(river_verts_.size()) - rd.first;
-        if (rd.count) rivers_.push_back(rd);
     }
+    rd.count = static_cast<uint32_t>(river_verts_.size()) - rd.first;
+    if (rd.count) rivers_.push_back(rd);
 }
 
 void VulkanWaterPass::add_lake(const glm::vec3& center, const glm::vec2& size, int nx, int nz,
@@ -813,6 +823,11 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
     // it is that nearest one.
     for (int phase = 0; phase < 2; ++phase) {
         const bool depth_only = phase == 0;
+        // The wet shore first, under the water drawn over it (W3.4).
+        if (!depth_only && wet_pipeline_ && field_grid_.ready) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wet_pipeline_);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+        }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_only ? depth_pipeline_ : pipeline_);
         for (const WaterDraw& d : draws_) {
             vkCmdPushConstants(cmd, layout_,
@@ -823,22 +838,10 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
         if (rivers_ok) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_only ? river_depth_pipeline_ : river_pipeline_);
             for (const RiverDraw& r : rivers_) {
-                if (r.overlay && river_overlay_pipeline_) continue;   // drawn below, over the rest
                 vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                    0, sizeof(WaterDraw), &r.pc);
                 vkCmdDraw(cmd, r.count, 1, r.first, 0);
             }
-        }
-    }
-    // Rivers' joined ends, faded over the water they run into (0.9.26).
-    if (rivers_ok && river_overlay_pipeline_) {
-        bool bound = false;
-        for (const RiverDraw& r : rivers_) {
-            if (!r.overlay) continue;
-            if (!bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, river_overlay_pipeline_); bound = true; }
-            vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                               0, sizeof(WaterDraw), &r.pc);
-            vkCmdDraw(cmd, r.count, 1, r.first, 0);
         }
     }
     vkCmdEndRenderPass(cmd);
@@ -907,8 +910,11 @@ void VulkanWaterPass::upload_rivers() {
             const size_t layer = static_cast<size_t>(sw::WaterField::kSize) * sw::WaterField::kSize;
             for (size_t i = 0; i < layer; ++i) {
                 const bool wet = f.level[i] > -1e29f;
-                const float a[4] = {wet ? f.level[i] : -60000.0f, f.flow[i].x, f.flow[i].y, f.shore[i]};
-                const float b[4] = {f.depth[i], static_cast<float>(f.body[i]), static_cast<float>(f.river[i]), 0.0f};
+                // Shore: metres to the shore, signed -- in the water +, on land - (W3.4).
+                const float a[4] = {wet ? f.level[i] : -60000.0f, f.flow[i].x, f.flow[i].y,
+                                    wet ? f.shore[i] : -std::min(f.land[i], 60000.0f)};
+                const float near = f.near_level[i] > -1e29f ? f.near_level[i] : -60000.0f;   // the nearest water's level
+                const float b[4] = {f.depth[i], static_cast<float>(f.body[i]), static_cast<float>(f.river[i]), near};
                 for (int k = 0; k < 4; ++k) {
                     dst[i * 4 + k] = glm::packHalf1x16(a[k]);
                     dst[(layer + i) * 4 + k] = glm::packHalf1x16(b[k]);
@@ -1297,7 +1303,7 @@ void VulkanWaterPass::destroy() {
     }
     if (river_pipeline_) { vkDestroyPipeline(vk, river_pipeline_, nullptr); river_pipeline_ = VK_NULL_HANDLE; }
     if (river_depth_pipeline_) { vkDestroyPipeline(vk, river_depth_pipeline_, nullptr); river_depth_pipeline_ = VK_NULL_HANDLE; }
-    if (river_overlay_pipeline_) { vkDestroyPipeline(vk, river_overlay_pipeline_, nullptr); river_overlay_pipeline_ = VK_NULL_HANDLE; }
+    if (wet_pipeline_) { vkDestroyPipeline(vk, wet_pipeline_, nullptr); wet_pipeline_ = VK_NULL_HANDLE; }
     if (depth_pipeline_) { vkDestroyPipeline(vk, depth_pipeline_, nullptr); depth_pipeline_ = VK_NULL_HANDLE; }
     if (caster_pipeline_) { vkDestroyPipeline(vk, caster_pipeline_, nullptr); caster_pipeline_ = VK_NULL_HANDLE; }
     if (caster_river_pipeline_) { vkDestroyPipeline(vk, caster_river_pipeline_, nullptr); caster_river_pipeline_ = VK_NULL_HANDLE; }

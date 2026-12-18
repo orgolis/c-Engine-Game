@@ -107,9 +107,12 @@ or the sea.
 the river on: near the mouth it has the river's current, colour and ripples
 and no swell, fading back to its own look over a few river widths. The river
 itself stops where it has dropped to that water's level, so there is one
-surface, not a river drawn over a lake. (A river into another river still
-fades over it.) The data is a small top-down "water map" built from the
-rivers (`water_map.h`); play reads its current too.
+surface, not a river drawn over a lake. Since 0.9.29 a river running into
+another river does the same: it stops where it meets the other's level, and
+the bigger river carries its colour and current on downstream as a plume
+fading over a few widths (it was drawn over the other, fading out). The data
+is a small top-down "water map" built from the rivers (`water_map.h`); play
+reads its current too.
 
 **Lake currents, priority and the water field** (0.9.28). All the water over
 the terrains is gathered into one top-down grid: which body is where, its
@@ -122,6 +125,29 @@ water component; equal: the higher surface) is the water there, and the
 other does not draw there -- one clean surface instead of a ragged mix.
 `GWS_WATER_DEBUG=1..4` shows the grid: current, shore distance, depth, which
 body.
+
+**Shores, ripples and wet ground** (0.9.29). The look reads the water field
+in metres, so it is the same from any view:
+- *Foam* lies in a band where the water is shallow and near the shore, and on
+  lakes and the sea lines of foam wash in toward it, stronger with more swell.
+  The very edge fades out over its first centimetres of depth.
+- *Swell* shrinks where the water is shallower than half its wave length and
+  goes flat at the waterline.
+- *Ripples* calm down near a shore. Each lake has its own wind direction,
+  some patches of the surface are calmer than others and drift downwind, and
+  the waves are spread over two directions so they no longer line up into
+  corduroy. Ripples too fine for a pixel fade out instead of shimmering into
+  bands. The ripples' size (*Wave scale*) no longer stretches the pattern:
+  where a river's look met a lake that stretching drew rings, now gone. Seen
+  low, the sky reflection averages the ripples instead of tracing bright arcs
+  across the horizon.
+- *Wet shore*: the ground just above a waterline is darker and catches a
+  little sun, in a band that laps slowly up and down (flat ground only, not
+  walls or trunks).
+
+`GWS_WATER_DEBUG` also has 5 (the ripples' tilt), 6 (depth along the view),
+7 (only what is seen through the water), 8 (only the reflection), 9 (the
+swell alone) and 10 (the ripples alone).
 
 Test switches: `GWS_WATER_LOG=1` logs what each river joined, how long the
 water field took, and in play the

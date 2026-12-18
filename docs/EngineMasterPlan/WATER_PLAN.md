@@ -423,6 +423,44 @@ W2.1-W2.5 done (0.9.28):
 | W3.3 | Ripples: wind per body, two scales, slow variation over the surface, calm near shore, flow-carried | lake + river close-ups: no corduroy |
 | W3.4 | Wet shore: ground darkens and shines in a band above the waterline (terrain shader reads the map) | shore view |
 
+W3 done (0.9.29) -- views in [13](water_report/13_w3_lake_before_after.jpg)
+(0.9.28 left), [14](water_report/14_w3_tributary_before_after.jpg) (a test
+tributary into River 3, 0.9.28 top-left), [15](water_report/15_w3_wet_shore.jpg):
+- **W3.1** every draw, rivers too, takes the map's look and current the same
+  way, so where two overlap both show one surface; a river into a river now
+  stops at the other's level like one into a lake, and the bigger river
+  carries its plume. The river-end overlay pipeline and its fade are gone.
+  The ease itself stays (it is the shape, not a special case of the look).
+- **W3.2** foam band by the field's depth (< 0.4 m) and shore distance
+  (< 1.8 m), lines washing in on still water; the edge fades over 8 cm of
+  vertical depth (was depth along the view: hard at a grazing look); swell
+  x `swell_shoal(depth)` in both water.vert (from the field, per body) and the
+  normal.
+- **W3.3** two wave sets (the short ones turned 0.8 rad off the wind), each
+  wave length jittered, a slow warp, calm and rough patches; still water's
+  wind per body (rivers one shared wind); ripples calm toward a shore; each
+  wave faded as it nears a pixel. Two fixes found on the way: (1) the rings
+  in Lake 2 (also in 0.9.26, stronger since the map) were p = xz * scale with
+  a scale blended over the surface -- 50 m from the origin a 1 % change moves
+  the pattern half a metre. Now p is xz at one scale and the wave scale shifts
+  the strength along the octaves; where two winds meet, both sets are
+  evaluated and blended. (2) the ripple cycle must be one constant: the phase
+  is t / cycle, so a cycle varying over the surface shears more the longer
+  the editor runs. And seen low, the sky reflection takes a toned-down
+  normal (a pixel's footprint averages ripples) and a softly folded,
+  blurred horizon -- bright arcs before.
+- **W3.4** wet shore as a full-screen step at the start of the shaded water
+  pass (water_wet.vert/.frag), not in the terrain shader: the field gives
+  dry texels their distance to the nearest water and its level (`land`,
+  `near_level`, a second chamfer); the shore channel is uploaded signed (+ in
+  the water, - on land). Darkens upward-facing ground up to ~0.4 m over the
+  water and ~3 m in, with a little sun and sky shine.
+- Debug views 5-10 (normal tilt, view depth, refraction only, reflection
+  only, swell only, ripples only). One more terrainbrush_check case (135).
+- Left: the dark end where River 3's carved channel meets the shallow sea is
+  real depth (the channel is deeper than the beach) -- bed shaping (W6.3)
+  would soften it.
+
 ### W4. Tools
 
 | Step | What | Verify |

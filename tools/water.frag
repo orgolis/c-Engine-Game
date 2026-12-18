@@ -23,7 +23,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 ripples[24];   // rings: x, z, start time, strength (0: none)
     vec4 map_rect;      // the water map: xy = corner, zw = 1 / extent (z = 0: none)
     vec4 field_rect;    // the water field: the same (0.9.28)
-    vec4 debug_view;    // x: 0 off, 1 current, 2 shore distance, 3 depth, 4 which body
+    vec4 debug_view;    // x: 0 off, 1 current, 2 shore distance, 3 depth, 4 which body, 5 normal, 6 view depth
 } u;
 
 layout(set = 0, binding = 1) uniform sampler2D depthTex;     // G-buffer depth (1.0 = sky)
@@ -43,7 +43,7 @@ layout(push_constant) uniform WaterPC {
 layout(location = 0) in vec3 inWorldPos;
 layout(location = 1) in vec2 inFlow;
 layout(location = 2) in vec2 inAlong;
-layout(location = 3) in vec2 inBlend;   // a river's joined end: x = how much shows, y = side softness
+layout(location = 3) in vec2 inBlend;   // unused since W3.1 (was a river's joined end fade)
 
 layout(location = 0) out vec4 outColor;
 
@@ -80,26 +80,33 @@ void main() {
     // ---- surface normal (water_surface.glsl) ----
     float fade = 1.0 / (1.0 + frag_dist * 0.035);      // far away: calmer, no aliasing
     vec2  flow = inFlow;
-    // The look: its own, or still water taking on a river that runs into it
-    // (the water map, W2.0) -- its current, colour and ripples.
+    // The look: its own, or the water map's where a river runs into other
+    // water -- its current, colour and ripples. Every draw takes it the same
+    // way (W3.1), so where two overlap (a river's last metres over the lake or
+    // river it joins) both show one surface.
     vec3  deep_col = pc.deep_clarity.rgb, shallow_col = pc.shallow_refl.rgb;
-    float clarity0 = pc.deep_clarity.w, wave_scale = pc.p0.w;
+    float clarity0 = pc.deep_clarity.w;
     float riverness = is_river ? 1.0 : 0.0;
-    if (!is_river) {
-        // A lake's current (the field): from where rivers run in to where they run out.
-        if (fld.body > 0.5 && abs(fld.body - pc.river.w) < 0.5 && dot(fld.flow, fld.flow) > 1e-4) flow = fld.flow;
-        MapTap m = map_tap(inWorldPos.xz);
-        if (m.w > 0.0) {
-            flow        = mix(flow, m.flow, m.w);
-            deep_col    = mix(deep_col, m.deep, m.w);
-            shallow_col = mix(shallow_col, m.shallow, m.w);
-            clarity0    = mix(clarity0, m.clarity, m.w);
-            wave_scale  = mix(wave_scale, m.wave_scale, m.w);
-            riverness   = m.w;
-        }
+    // A lake's current (the field): from where rivers run in to where they run out.
+    if (!is_river && fld.body > 0.5 && abs(fld.body - pc.river.w) < 0.5 && dot(fld.flow, fld.flow) > 1e-4) flow = fld.flow;
+    MapTap m = map_tap(inWorldPos.xz);
+    if (m.w > 0.0) {
+        flow        = mix(flow, m.flow, m.w);
+        deep_col    = mix(deep_col, m.deep, m.w);
+        shallow_col = mix(shallow_col, m.shallow, m.w);
+        clarity0    = mix(clarity0, m.clarity, m.w);
+        riverness   = max(riverness, m.w);
     }
+    // How deep and how near the shore, in metres (the water field, W3.2): the
+    // same from any view. Where the field does not cover this draw (off the
+    // terrains, a river's ragged edge), depth along the view stands in.
+    const bool own = fld.inside && (is_river ? fld.river > 0.5
+                                             : (pc.river.w > 0.5 && abs(fld.body - pc.river.w) < 0.5));
+    float swell = own ? swell_shoal(fld.depth) : 1.0;               // as water.vert moves it
+    float calm  = own && !is_river ? mix(0.45, 1.0, smoothstep(0.3, 4.0, fld.shore)) : 1.0;   // ripples die down at a shore (not across a narrow river)
     float rfoam;
-    vec3  N = water_normal_at(inWorldPos, flow, t, fade, riverness, wave_scale, rfoam);
+    const float own_wind = is_river ? kRiverWind : body_wind();
+    vec3  N = water_normal_at(inWorldPos, flow, t, fade, riverness, pc.p0.w, own_wind, m.wave_scale, m.w, swell, calm, rfoam);
     if (V.y < 0.0) N = -N;                             // looking up from below
 
     vec3 L = normalize(-u.sun_dir.xyz);
@@ -111,9 +118,15 @@ void main() {
     float rk      = clamp(fresnel * pc.shallow_refl.w, 0.0, 1.0);
 
     // ---- sky reflection (the fallback where the scene has nothing) ----
-    vec3  R    = reflect(-V, N);
-    R.y = abs(R.y);                                   // never the ground under the horizon
-    vec3  refl = textureLod(envMap, R, 1.5).rgb;
+    // Seen low, a pixel covers a long stretch of ripples and the reflection
+    // averages them: their tilt counts for less (W3.3). Without that, ripples
+    // tipping the reflection back and forth across the bright horizon drew
+    // thin rings along their contours.
+    float graze = smoothstep(0.04, 0.45, abs(V.y));
+    vec3  Ne   = normalize(vec3(N.x * mix(0.4, 1.0, graze), N.y, N.z * mix(0.4, 1.0, graze)));
+    vec3  R    = reflect(-V, Ne);
+    R.y = sqrt(R.y * R.y + 0.0025);                   // never the ground under the horizon; folded softly
+    vec3  refl = textureLod(envMap, R, mix(3.0, 1.5, smoothstep(0.05, 0.3, R.y))).rgb;   // the horizon band blurred
     refl = refl / (1.0 + max(max(refl.r, refl.g), refl.b) * 0.15);   // soften the hot sky
 
     vec3  color;
@@ -192,6 +205,8 @@ void main() {
         refl = mix(refl, srefl, hit);
 
         color = mix(body, refl, rk);
+        if (int(u.debug_view.x + 0.5) == 7) color = body;          // GWS_WATER_DEBUG=7: through the water only
+        if (int(u.debug_view.x + 0.5) == 8) color = refl * rk;      // 8: the reflection only
         alpha = 1.0;                                    // the copy is the scene: replace it
     } else {
         vec3 body = mix(deep_col, shallow_col, trans);
@@ -203,29 +218,43 @@ void main() {
     float spec = pow(max(dot(N, H), 0.0), 320.0) * (0.3 + 0.7 * fresnel);
     color += u.sun_color.xyz * spec * 3.0;
 
-    // ---- foam: at the banks, and where a river runs fast ----
+    // ---- foam: along the shore, and where a river runs fast ----
     vec2  fp     = inWorldPos.xz * 2.2 - flow * t * 2.2;
     float fn     = ripples(fp) * 0.65 + ripples(fp * 2.7 + vec2(1.3, 4.1)) * 0.35;
-    float shore  = 1.0 - smoothstep(0.0, 0.45, thickness * max(abs(V.y), 0.25));
+    // The shore band by depth and by distance to the shore (W3.2), in metres:
+    // the same width from any view (by the view's depth it widened at a
+    // grazing look and all but went from above).
+    float shore  = own ? max(1.0 - smoothstep(0.04, 0.4, fld.depth), 1.0 - smoothstep(0.5, 1.8, fld.shore))
+                       : 1.0 - smoothstep(0.0, 0.45, thickness * max(abs(V.y), 0.25));
+    // Lines of foam washing in on still water, broken up, stronger with the swell.
+    float wash = 0.0;
+    if (own && !is_river) {
+        float crest = sin(fld.shore * 2.6 - t * 1.2 + fn * 2.2) * 0.5 + 0.5;
+        wash = smoothstep(0.86, 0.98, crest) * (1.0 - smoothstep(0.8, 4.0, fld.shore)) * smoothstep(0.35, 0.6, fn)
+             * clamp(0.35 + pc.p0.y * 8.0, 0.35, 1.0) * (1.0 - riverness);
+    }
     float rapids = smoothstep(1.4, 3.0, length(flow)) * (is_river ? 0.35 + 0.65 * abs(inAlong.y) : 0.35 * riverness);
-    float foam   = clamp(smoothstep(0.52, 0.72, fn) * shore + smoothstep(0.55, 0.75, fn) * rapids, 0.0, 1.0) * fade;
+    float foam   = clamp(smoothstep(0.52, 0.72, fn) * shore + wash + smoothstep(0.55, 0.75, fn) * rapids, 0.0, 1.0) * fade;
     foam = max(foam, clamp(rfoam * (0.55 + 0.45 * fn), 0.0, 0.85));   // the white of a fresh ring
     color = mix(color, vec3(0.85, 0.88, 0.88) * (0.35 + 0.65 * max(dot(vec3(0.0, 1.0, 0.0), L), 0.0)), foam * 0.85);
     alpha = max(alpha, foam * 0.9);
 
-    // The very edge of thin water fades out, so banks do not show a seam: by
-    // depth along the view, a little wider when looking down on it.
-    alpha *= smoothstep(0.0, 0.06 + 0.10 * abs(V.y), thickness);
-    // Where a river runs into other water (0.9.26) its end is drawn over that
-    // water and fades into it: along the run-on, and in from its sides.
-    if (is_river) {
-        float side = 1.0 - clamp(inBlend.y, 0.0, 1.0) * smoothstep(0.35, 1.0, abs(inAlong.y));
-        alpha *= clamp(inBlend.x, 0.0, 1.0) * side;
-    }
+    // The very edge of thin water fades out, so banks do not show a seam: over
+    // the first centimetres of vertical depth (W3.2; was depth along the view,
+    // a hard line at a grazing look).
+    alpha *= smoothstep(0.0, 0.08, thickness * max(abs(V.y), 0.05));
     outColor = vec4(color, alpha);
     // GWS_WATER_DEBUG: the field's channels.
     int dv = int(u.debug_view.x + 0.5);
-    if (dv > 0 && fld.inside) {
+    if (dv == 9 || dv == 10) {   // the swell alone, the ripples alone
+        float rf2;
+        vec3 Nd = dv == 9 ? water_normal_at(inWorldPos, flow, t, fade, riverness, pc.p0.w, own_wind, m.wave_scale, m.w, swell, 0.0, rf2)
+                          : water_normal_at(inWorldPos, flow, t, fade, riverness, pc.p0.w, own_wind, m.wave_scale, m.w, 0.0, calm, rf2);
+        outColor = vec4(clamp(0.5 + Nd.x * 4.0, 0.0, 1.0), 0.0, clamp(0.5 + Nd.z * 4.0, 0.0, 1.0), 1.0); return;
+    }
+    if (dv == 5) { outColor = vec4(clamp(0.5 + N.x * 4.0, 0.0, 1.0), 0.0, clamp(0.5 + N.z * 4.0, 0.0, 1.0), 1.0); return; }   // the normal's tilt, x4
+    if (dv == 6) { outColor = vec4(fract(thickness), clamp(thickness / 20.0, 0.0, 1.0), 0.3, 1.0); return; }   // depth along the view
+    if (dv >= 1 && dv <= 4 && fld.inside) {
         vec3 dc;
         if (dv == 1)      dc = vec3(0.5 + 0.5 * clamp(flow / 2.0, -1.0, 1.0), clamp(length(flow) / 3.0, 0.0, 1.0)).xzy;
         else if (dv == 2) dc = vec3(fract(fld.shore / 5.0), clamp(fld.shore / 50.0, 0.0, 1.0), 0.2);

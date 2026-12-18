@@ -23,4 +23,11 @@ float wave_h(vec2 p, float t) {
     return h * pc.p0.y;
 }
 
+// How much of the swell there is at a vertical depth (W3.2): waves shrink
+// where the water is shallower than half their length, and go flat at the
+// waterline (they would lift through the shore).
+float swell_shoal(float depth) {
+    return smoothstep(0.0, 0.35, depth) * mix(0.45, 1.0, smoothstep(0.0, 0.5 * max(pc.p0.w, 0.1), depth));
+}
+
 #endif // WATER_SWELL_GLSL

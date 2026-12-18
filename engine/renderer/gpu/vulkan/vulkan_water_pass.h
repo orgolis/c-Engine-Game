@@ -163,7 +163,6 @@ private:
         // Where a river runs into other water (0.9.26): its last metres are
         // drawn after all the water is shaded, faded into what it joins,
         // instead of fighting the lake's swell for the nearest-water depth.
-        bool      overlay = false;
     };
     std::vector<RiverDraw>   rivers_;
     std::vector<RiverVertex> river_verts_;
@@ -262,7 +261,7 @@ private:
     VkImageView           depth_view_   = VK_NULL_HANDLE;
     VkPipeline            depth_pipeline_       = VK_NULL_HANDLE;   // the grid, depth only
     VkPipeline            river_depth_pipeline_ = VK_NULL_HANDLE;   // rivers and shaped lakes, depth only
-    VkPipeline            river_overlay_pipeline_ = VK_NULL_HANDLE; // a river's end over what it joins (no depth test)
+    VkPipeline            wet_pipeline_ = VK_NULL_HANDLE;   // the wet shore over the ground (W3.4)
     bool create_depth(uint32_t width, uint32_t height);
     void destroy_depth();
     // The scene as it was before the water (0.9.22): copied from scene_src_
