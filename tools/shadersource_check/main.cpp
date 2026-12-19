@@ -57,31 +57,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
 
-// The arrays that actually ship.
-#include "gbuffer_demo_spirv.h"
-#include "gbuffer_scene_spirv.h"
-#include "gbuffer_scene_instanced_spirv.h"
-#include "gbuffer_scene_gpu_instances_spirv.h"
-#include "gpu_instances_cull_spirv.h"
-#include "shadow_caster_instances_spirv.h"
-#include "foliage_voxel_spirv.h"
-#include "lighting_pass_spirv.h"
-#include "lighting_pass_nort_spirv.h"
-#include "lighting_pass_rt_novote_spirv.h"
-#include "shadow_caster_spirv.h"
-#include "transparent_pass_spirv.h"
-#include "transparent_composite_spirv.h"
-#include "transmission_back_spirv.h"
-#include "caustics_spirv.h"
-#include "water_spirv.h"
-#include "water_fft_spirv.h"
-#include "volumetric_light_spirv.h"
-#include "froxel_fog_spirv.h"
+// The arrays that actually ship, each with its source (shared with the
+// editor's shader hot reload).
+#include "shader_table.h"
 
 namespace fs = std::filesystem;
 using namespace gws::renderer::gpu;   // the generated SPIR-V arrays live here
@@ -236,73 +220,35 @@ int main(int argc, char** argv) {
     }
 
     check_no_duplicate_sources(root);
+
+    // Shader hot reload tells which shipped shader a module was made from by
+    // its words. Rows that ship the very same words from different sources
+    // cannot be told apart: an edit of one reloads them all (it says so).
+    // Listed here so that is known, not a surprise.
+    {
+        struct Row { const char* file; const char* flags; const uint32_t* w; uint32_t n; };
+        const Row rows[] = {
+#define GWS_ROW(file, flags, words, bytes) {file, flags, words, bytes},
+            GWS_SHADER_TABLE(GWS_ROW)
+#undef GWS_ROW
+        };
+        std::string clash;
+        const size_t count = sizeof rows / sizeof rows[0];
+        for (size_t i = 0; i < count; ++i)
+            for (size_t k = i + 1; k < count; ++k)
+                if (rows[i].n == rows[k].n && std::memcmp(rows[i].w, rows[k].w, rows[i].n) == 0 &&
+                    (std::strcmp(rows[i].file, rows[k].file) != 0 || std::strcmp(rows[i].flags, rows[k].flags) != 0))
+                    clash += std::string("\n         ") + rows[i].file + " [" + rows[i].flags + "] = " + rows[k].file +
+                             " [" + rows[k].flags + "]";
+        if (!clash.empty())
+            std::printf("  NOTE shipped shaders with the same words (hot reload reloads them together):%s\n", clash.c_str());
+    }
     const int dup_fail = g_fail;   // everything after this is drift
 
     const Case cases[] = {
-        {"gbuffer_demo.vert",          kGBufferDemoVertSpv,          kGBufferDemoVertSpv_size},
-        {"gbuffer_demo.frag",          kGBufferDemoFragSpv,          kGBufferDemoFragSpv_size},
-        {"gbuffer_scene.vert",         kGBufferSceneVertSpv,         kGBufferSceneVertSpv_size},
-        {"gbuffer_scene.frag",         kGBufferSceneFragSpv,         kGBufferSceneFragSpv_size},
-        {"gbuffer_scene_instanced.vert", kGBufferSceneInstancedVertSpv, kGBufferSceneInstancedVertSpv_size},
-        // GPU-culled instances (0.9.14): the cull, and the two vertex stages that read its list.
-        {"gbuffer_scene_instanced.vert", kGBufferSceneGpuInstancesVertSpv, kGBufferSceneGpuInstancesVertSpv_size,
-                                       "-DGWS_GPU_INSTANCES"},
-        {"gbuffer_scene.frag",         kGBufferSceneGpuInstancesFragSpv, kGBufferSceneGpuInstancesFragSpv_size,
-                                       "-DGWS_GPU_INSTANCES"},   // LOD fade (0.9.15)
-        {"gpu_instances_cull.comp",    kGpuInstancesCullCompSpv,     kGpuInstancesCullCompSpv_size},
-        {"shadow_caster_instances.vert", kShadowCasterInstancesVertSpv, kShadowCasterInstancesVertSpv_size},
-        // Far trees as voxel bricks (0.9.15): G-buffer and shadow variants.
-        {"foliage_voxel.vert",         kFoliageVoxelVertSpv,         kFoliageVoxelVertSpv_size},
-        {"foliage_voxel.frag",         kFoliageVoxelFragSpv,         kFoliageVoxelFragSpv_size},
-        {"foliage_voxel.vert",         kFoliageVoxelShadowVertSpv,   kFoliageVoxelShadowVertSpv_size, "-DGWS_VOXEL_SHADOW"},
-        {"foliage_voxel.frag",         kFoliageVoxelShadowFragSpv,   kFoliageVoxelShadowFragSpv_size, "-DGWS_VOXEL_SHADOW"},
-        {"shadow_caster.vert",         kShadowCasterVertSpv,         kShadowCasterVertSpv_size},
-        {"shadow_caster.frag",         kShadowCasterFragSpv,         kShadowCasterFragSpv_size},
-        // The transparent pass (0.9.3): its sources are tools/transparent_pass.*. The
-        // check used to read a frozen copy of the vertex stage (shaders/transparent.vert)
-        // and never compiled the fragment stage at all.
-        {"transparent_pass.vert",      kTransparentVertSpv,          kTransparentVertSpv_size},
-        {"transparent_pass.frag",      kTransparentFragSpv,          kTransparentFragSpv_size},
-        {"transmission_back.frag",     kTransmissionBackFragSpv,     kTransmissionBackFragSpv_size},
-        {"transparent_composite.vert", kTransparentCompositeVertSpv, kTransparentCompositeVertSpv_size},
-        {"transparent_composite.frag", kTransparentCompositeFragSpv, kTransparentCompositeFragSpv_size},
-        // Light through things (0.9.3, tools/regen_light_transport_spirv.sh): the caustics,
-        // the water that throws them, the light shafts and the fog that read them.
-        {"caustic_caster.frag",        kCausticCasterFragSpv,        kCausticCasterFragSpv_size},
-        {"caustic_back.frag",          kCausticBackFragSpv,          kCausticBackFragSpv_size},
-        {"caustic_splat.vert",         kCausticSplatVertSpv,         kCausticSplatVertSpv_size},
-        {"caustic_splat.frag",         kCausticSplatFragSpv,         kCausticSplatFragSpv_size},
-        {"caustic_photons.comp",       kCausticPhotonsCompSpv,       kCausticPhotonsCompSpv_size},
-        {"water.vert",                 kWaterVertSpv,                kWaterVertSpv_size},
-        {"water.frag",                 kWaterFragSpv,                kWaterFragSpv_size},
-        {"water_river.vert",           kWaterRiverVertSpv,           kWaterRiverVertSpv_size},
-        {"water_caustic.frag",         kWaterCausticFragSpv,         kWaterCausticFragSpv_size},
-        {"water_wet.vert",             kWaterWetVertSpv,             kWaterWetVertSpv_size},
-        {"water_wet.frag",             kWaterWetFragSpv,             kWaterWetFragSpv_size},
-        {"water_under.frag",           kWaterUnderFragSpv,           kWaterUnderFragSpv_size},
-        {"water_fft_spectrum.comp",    kWaterFftSpectrumSpv,         kWaterFftSpectrumSpv_size},
-        {"water_fft_ifft.comp",        kWaterFftIfftSpv,             kWaterFftIfftSpv_size},
-        {"water_fft_final.comp",       kWaterFftFinalSpv,            kWaterFftFinalSpv_size},
-        {"volumetric_light.comp",      kVolLightComputeSpv,          kVolLightComputeSpv_size},
-        {"volumetric_composite.vert",  kVolCompositeVertSpv,         kVolCompositeVertSpv_size},
-        {"volumetric_composite.frag",  kVolCompositeFragSpv,         kVolCompositeFragSpv_size},
-        {"froxel_scatter.comp",        kFroxelScatterSpv,            kFroxelScatterSpv_size},
-        {"froxel_integrate.comp",      kFroxelIntegrateSpv,          kFroxelIntegrateSpv_size},
-        {"froxel_composite.vert",      kFroxelCompositeVertSpv,      kFroxelCompositeVertSpv_size},
-        {"froxel_composite.frag",      kFroxelCompositeFragSpv,      kFroxelCompositeFragSpv_size},
-        // The lighting pass: the most expensive shader in the engine, the one
-        // whose source was once in the tree not even compiling, and — until
-        // tools/ became resolvable above — the one case this check could not
-        // cover at all. All three variants come from the ONE source and must be
-        // regenerated together (tools/regen_lighting_spirv.sh); covering only
-        // the ray-query one would miss exactly the drift that script exists to
-        // prevent, which shows up solely on machines without ray tracing.
-        {"lighting_pass.vert",         kLightingPassVertSpv,         kLightingPassVertSpv_size},
-        {"lighting_pass.frag",         kLightingPassFragSpv,         kLightingPassFragSpv_size,
-                                       "-DGWS_RAY_QUERY -DGWS_SUBGROUP_VOTE"},
-        {"lighting_pass.frag",         kLightingPassFragRtNoVoteSpv, kLightingPassFragRtNoVoteSpv_size,
-                                       "-DGWS_RAY_QUERY"},
-        {"lighting_pass.frag",         kLightingPassFragNoRtSpv,     kLightingPassFragNoRtSpv_size},
+#define GWS_CASE(file, defines, words, bytes) {file, words, bytes, defines},
+        GWS_SHADER_TABLE(GWS_CASE)
+#undef GWS_CASE
     };
 
     std::error_code ec;
@@ -330,7 +276,8 @@ int main(int argc, char** argv) {
         // it too, so this matches how the shipped array was actually built.
         const std::string stage = fs::path(c.file).extension().string().substr(1);
         const fs::path out = tmp / (label + ".spv");
-        const std::string cmd = "\"\"" + glslang.string() + "\" -V --target-env vulkan1.2 " +
+        const std::string cmd = "\"\"" + glslang.string() + "\" -V " +
+                                (std::string(c.defines).find("--target-env") == std::string::npos ? "--target-env vulkan1.2 " : "") +
                                 (*c.defines ? std::string(c.defines) + " " : std::string()) +
                                 "-S " + stage + " \"" +
                                 src.string() + "\" -o \"" + out.string() + "\" >nul 2>&1\"";

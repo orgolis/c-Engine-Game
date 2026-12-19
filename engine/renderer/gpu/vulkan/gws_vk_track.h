@@ -24,6 +24,7 @@
 // own setup (a Windows version pinned before <windows.h>).
 
 #include <vulkan/vulkan_core.h>
+#include <cstdint>
 
 struct VkPhysicalDevice_T;
 struct VkDevice_T;
@@ -72,6 +73,27 @@ void cmd_pipeline_barrier(VkCommandBuffer_T* cb, unsigned src, unsigned dst, uns
 
 }  // namespace gws::vktrack
 
+// Shader hot reload (shader_hot_reload.h): modules made from a shipped SPIR-V
+// array get its recompiled source instead once there is one, every pipeline
+// made from such modules is remembered so it can be made again, and a bind of
+// it binds the remade one.
+namespace gws::shaderhot {
+VkResult create_shader_module(VkDevice device, const VkShaderModuleCreateInfo* info,
+                              const VkAllocationCallbacks* cb, VkShaderModule* module);
+void destroy_shader_module(VkDevice device, VkShaderModule module, const VkAllocationCallbacks* cb);
+VkResult create_graphics_pipelines(VkDevice device, VkPipelineCache cache, uint32_t n,
+                                   const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks* cb,
+                                   VkPipeline* out);
+VkResult create_compute_pipelines(VkDevice device, VkPipelineCache cache, uint32_t n,
+                                  const VkComputePipelineCreateInfo* infos, const VkAllocationCallbacks* cb,
+                                  VkPipeline* out);
+void destroy_pipeline(VkDevice device, VkPipeline pipeline, const VkAllocationCallbacks* cb);
+void destroy_render_pass(VkDevice device, VkRenderPass pass, const VkAllocationCallbacks* cb);
+void destroy_pipeline_layout(VkDevice device, VkPipelineLayout layout, const VkAllocationCallbacks* cb);
+/// The pipeline to bind for this one: its remade version, or itself.
+VkPipeline bound(VkPipeline pipeline);
+}  // namespace gws::shaderhot
+
 #define GWS_VK_STR2(x) #x
 #define GWS_VK_STR(x) GWS_VK_STR2(x)
 #define GWS_VK_BUMP(counter, call) (::gws::vktrack::count(::gws::vktrack::counter), call)
@@ -102,8 +124,17 @@ void cmd_pipeline_barrier(VkCommandBuffer_T* cb, unsigned src, unsigned dst, uns
 #define vkCmdClearAttachments(...) GWS_VK_BUMP(kClears, vkCmdClearAttachments(__VA_ARGS__))
 // Synchronisation, state, passes.
 #define vkCmdPipelineBarrier(...) ::gws::vktrack::cmd_pipeline_barrier(__VA_ARGS__)
-#define vkCmdBindPipeline(...) GWS_VK_BUMP(kPipelineBinds, vkCmdBindPipeline(__VA_ARGS__))
+#define vkCmdBindPipeline(cb, point, pipeline) \
+    GWS_VK_BUMP(kPipelineBinds, vkCmdBindPipeline(cb, point, ::gws::shaderhot::bound(pipeline)))
 #define vkCmdBindDescriptorSets(...) GWS_VK_BUMP(kDescriptorBinds, vkCmdBindDescriptorSets(__VA_ARGS__))
 #define vkCmdPushConstants(...) GWS_VK_BUMP(kPushConstants, vkCmdPushConstants(__VA_ARGS__))
 #define vkCmdBeginRenderPass(...) GWS_VK_BUMP(kRenderPasses, vkCmdBeginRenderPass(__VA_ARGS__))
 #define vkCmdBeginRendering(...) GWS_VK_BUMP(kRenderPasses, vkCmdBeginRendering(__VA_ARGS__))
+// Shaders and pipelines (hot reload).
+#define vkCreateShaderModule(...) ::gws::shaderhot::create_shader_module(__VA_ARGS__)
+#define vkDestroyShaderModule(...) ::gws::shaderhot::destroy_shader_module(__VA_ARGS__)
+#define vkCreateGraphicsPipelines(...) ::gws::shaderhot::create_graphics_pipelines(__VA_ARGS__)
+#define vkCreateComputePipelines(...) ::gws::shaderhot::create_compute_pipelines(__VA_ARGS__)
+#define vkDestroyPipeline(...) ::gws::shaderhot::destroy_pipeline(__VA_ARGS__)
+#define vkDestroyRenderPass(...) ::gws::shaderhot::destroy_render_pass(__VA_ARGS__)
+#define vkDestroyPipelineLayout(...) ::gws::shaderhot::destroy_pipeline_layout(__VA_ARGS__)

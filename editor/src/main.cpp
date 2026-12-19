@@ -66,6 +66,7 @@
 #include "profiler/gpumem.h"   // ... and GPU memory and commands (gws_vk_track.h)
 #include "profiler/frame_capture.h" // N5: one-frame draw-list snapshot
 #include "memory/memory_snapshot.h" // N3: per-tag live bytes + allocator registry
+#include "vulkan/shader_hot_reload.h"   // edit a shader in tools/, see it in the running editor
 #include "vulkan/gpu_zones.h"        // perf F2: per-pass GPU timestamps for EVERY pass
 #include "vulkan/gpu_checkpoints.h"  // GWS_GPU_CHECKPOINTS: which pass a GPU hang was in
 #include "render_settings.h"        // perf F1/F7: render scale + quality presets
@@ -579,6 +580,9 @@ struct EditorState {
     bool show_playback_controls = true;
     bool show_debug_panels = true;
     bool show_performance = true;   // Stage 14 unified profiler overlay
+    bool show_shaders = false;      // shader hot reload: what reloaded, compile errors
+    gws::shaderhot::Report shader_report;   // the last reload
+    double shader_report_time = -1.0;
     bool show_tracking = false;     // the tracking tool: timeline, issues, captures compared (T5)
 
     // Debug Panels
@@ -3397,6 +3401,7 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             ImGui::MenuItem("Items and Weapons", nullptr, &editor_state.show_items);
             ImGui::MenuItem("Performance (Stage 14)", nullptr, &editor_state.show_performance);
             ImGui::MenuItem("Tracking (timeline, compare)", nullptr, &editor_state.show_tracking);
+            ImGui::MenuItem("Shaders (hot reload)", nullptr, &editor_state.show_shaders);
             // A scenario (scenario_run) renders a view the same way every time;
             // this is the view's line for its file, from where the camera is now.
             if (ImGui::MenuItem("Copy camera for a scenario")) {
@@ -11122,6 +11127,54 @@ void ShowNetworkPanel(EditorState& editor_state) {
     ImGui::End();
 }
 
+// View > Shaders: shader hot reload -- where the sources are, the last
+// reload, and a compile error in full (the running shader is kept).
+void ShowShadersWindow(EditorState& editor_state) {
+    ImGui::SetNextWindowSize(ImVec2(620, 380), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Shaders", &editor_state.show_shaders)) { ImGui::End(); return; }
+    if (!gws::shaderhot::active()) {
+        ImGui::TextWrapped("Hot reload is off: it needs the GLSL sources (a source checkout, tools/*.frag ...) "
+                           "and glslangValidator (the Vulkan SDK). GWS_SHADER_SOURCE names the folder.");
+        ImGui::End();
+        return;
+    }
+    const gws::shaderhot::Status st = gws::shaderhot::status();
+    ImGui::TextWrapped("Save a shader in %s and it runs here: %zu shaders, %zu files watched, "
+                       "%zu pipelines that can be remade.", st.source_dir.c_str(), st.shaders, st.files, st.pipelines);
+    ImGui::TextDisabled("Changes to bindings, push constants or inputs still need a rebuild. "
+                        "To ship an edit, regenerate its *_spirv.h (tools/spv_to_header.py).");
+    if (st.replaced_shaders)
+        ImGui::Text("Running recompiled: %zu shader(s), %zu pipeline(s) remade.", st.replaced_shaders, st.remade);
+    if (gws::shaderhot::busy()) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.3f, 1), "compiling..."); }
+    if (ImGui::Button("Recompile all")) gws::shaderhot::reload_all();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(st.replaced_shaders == 0);
+    if (ImGui::Button("Back to the shipped shaders")) gws::shaderhot::revert_all();
+    ImGui::EndDisabled();
+    ImGui::Separator();
+    const auto& r = editor_state.shader_report;
+    if (editor_state.shader_report_time < 0.0) {
+        ImGui::TextDisabled("Nothing reloaded yet.");
+    } else {
+        std::string files;
+        for (const auto& f : r.sources) files += (files.empty() ? "" : ", ") + f;
+        ImGui::Text("Last: %s -- %.0f s ago", files.c_str(), ImGui::GetTime() - editor_state.shader_report_time);
+        ImGui::Text("%zu shader(s) compiled in %.0f ms, %d pipeline(s) remade in %.0f ms",
+                    r.shaders.size() - static_cast<size_t>(r.failed), r.compile_ms, r.pipelines, r.apply_ms);
+        if (r.pipelines_failed)
+            ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%d pipeline(s) could not be remade (the old ones run)", r.pipelines_failed);
+        if (r.pipelines_stale)
+            ImGui::TextDisabled("%d pipeline(s) not remade: their render pass or layout is gone since; "
+                                "they get the new code when their pass makes them again.", r.pipelines_stale);
+        if (r.failed) {
+            ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%d shader(s) did not compile -- the running code is kept:", r.failed);
+            ImGui::InputTextMultiline("##shader_errors", const_cast<char*>(r.errors.c_str()), r.errors.size() + 1,
+                                      ImVec2(-1, -1), ImGuiInputTextFlags_ReadOnly);
+        }
+    }
+    ImGui::End();
+}
+
 void ShowPerformanceOverlay(EditorState& editor_state) {
     if (!editor_state.show_performance) return;
 
@@ -12010,6 +12063,10 @@ int main(int argc, char** argv) {
         spdlog::info("[vk] validation layers {}",
                      render_cfg.enable_validation ? "ON" : "off");
         render_cfg.app_name          = "ProjectSchizoEditor";
+        // Shader hot reload: on when the GLSL sources are at hand (a source
+        // checkout above the editor). Before the device and the passes, so
+        // every pipeline they make is remembered and can be remade.
+        if (!game_window_mode) gws::shaderhot::start(schizo::editor::executable_dir().string());
         device.initialize(render_cfg);
         {
             VkPhysicalDeviceProperties props{};
@@ -18247,6 +18304,7 @@ int main(int argc, char** argv) {
                 }();
                 schizo::editor::ShowTrackingWindow(&editor_state.show_tracking, captures_dir);
             }
+            if (editor_state.show_shaders) ShowShadersWindow(editor_state);
             if (editor_state.show_vfx_stack) {
                 GWS_PROFILE_ZONE("ui_vfxstack");
                 editor_state.vfx_stack.draw(&editor_state.show_vfx_stack);
@@ -19082,6 +19140,34 @@ int main(int argc, char** argv) {
             }
             if (async_caps[current_frame].buf != VK_NULL_HANDLE)
                 hold_swapchain_capture(device, async_caps[current_frame], async_cap_frame[current_frame], held_shots);
+            // Shader hot reload: a saved shader, compiled, swapped in here --
+            // before this frame records anything (it waits for the GPU).
+            if (gws::shaderhot::active()) {
+                GWS_PROFILE_ZONE("shader_hot_reload");
+                // GWS_TEST_SHADER_RELOAD=<frame> (automation): recompile every
+                // shader at that frame -- every pipeline remade from its copy,
+                // which must then draw exactly as before.
+                static const int test_reload = [] {
+                    const char* e = std::getenv("GWS_TEST_SHADER_RELOAD");
+                    return e ? std::atoi(e) : -1;
+                }();
+                if (test_reload >= 0 && static_cast<int>(frame_count) == test_reload) gws::shaderhot::reload_all();
+                gws::shaderhot::Report rep;
+                if (gws::shaderhot::update(device.get_device(), rep)) {
+                    char msg[256];
+                    if (rep.failed)
+                        std::snprintf(msg, sizeof msg, "Shader error in %s -- the running shader is kept (View > Shaders)",
+                                      rep.sources.empty() ? "?" : rep.sources.front().c_str());
+                    else
+                        std::snprintf(msg, sizeof msg, "Shaders reloaded: %s (%zu shader(s), %d pipeline(s), %.0f ms)",
+                                      rep.sources.empty() ? "" : rep.sources.front().c_str(), rep.shaders.size(),
+                                      rep.pipelines, rep.compile_ms + rep.apply_ms);
+                    editor_state.set_status(msg);
+                    if (rep.failed) editor_state.show_shaders = true;
+                    editor_state.shader_report = std::move(rep);
+                    editor_state.shader_report_time = ImGui::GetTime();
+                }
+            }
             if (flicker.enabled()) {
                 flicker.take(device, flicker.slots[current_frame]);
                 const bool f10 = glfwGetKey(glfw_window, GLFW_KEY_F10) == GLFW_PRESS;

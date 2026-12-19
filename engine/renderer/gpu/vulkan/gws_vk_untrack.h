@@ -28,3 +28,10 @@
 #undef vkCmdPushConstants
 #undef vkCmdBeginRenderPass
 #undef vkCmdBeginRendering
+#undef vkCreateShaderModule
+#undef vkDestroyShaderModule
+#undef vkCreateGraphicsPipelines
+#undef vkCreateComputePipelines
+#undef vkDestroyPipeline
+#undef vkDestroyRenderPass
+#undef vkDestroyPipelineLayout

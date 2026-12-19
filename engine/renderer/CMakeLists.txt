@@ -143,6 +143,9 @@ target_sources(renderer PRIVATE gpu/vulkan/gpu_zones.cpp)
 # renderer sees vkAllocateMemory / vkFreeMemory / vkCmd* through the counting
 # macros of gws_vk_track.h (force-included; VMA's implementation opts out).
 target_sources(renderer PRIVATE gpu/vulkan/gws_vk_track.cpp)
+# Shader hot reload: the pipelines remembered as they are made (through the
+# same macros), the shaders recompiled from tools/ when saved.
+target_sources(renderer PRIVATE gpu/vulkan/shader_hot_reload.cpp)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(renderer PRIVATE
         "$<$<COMPILE_LANGUAGE:CXX>:-include${CMAKE_CURRENT_SOURCE_DIR}/gpu/vulkan/gws_vk_track.h>")
