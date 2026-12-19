@@ -505,6 +505,7 @@ struct EditorState {
     // Screen-space top-left of the rendered viewport image, so synthetic input
     // (--stress-viewport-click) can aim at it.
     glm::vec2 viewport_image_min  = glm::vec2(0.0f);
+    glm::vec2 viewport_image_max  = glm::vec2(0.0f);   // and bottom-right (screenshots crop to it)
 
     // Viewport display options
     bool show_grid = true;
@@ -3396,6 +3397,18 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             ImGui::MenuItem("Items and Weapons", nullptr, &editor_state.show_items);
             ImGui::MenuItem("Performance (Stage 14)", nullptr, &editor_state.show_performance);
             ImGui::MenuItem("Tracking (timeline, compare)", nullptr, &editor_state.show_tracking);
+            // A scenario (scenario_run) renders a view the same way every time;
+            // this is the view's line for its file, from where the camera is now.
+            if (ImGui::MenuItem("Copy camera for a scenario")) {
+                const glm::vec3 p = editor_state.viewport_camera.GetPosition();
+                const glm::vec3 t = p + editor_state.viewport_camera.GetForward() * 10.0f;
+                char line[200];
+                std::snprintf(line, sizeof line, "camera = %.2f,%.2f,%.2f, %.2f,%.2f,%.2f", p.x, p.y, p.z, t.x, t.y, t.z);
+                ImGui::SetClipboardText(line);
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Puts \"camera = eye, target\" for a .scenario file on the clipboard\n"
+                                  "(<project>/scenarios/*.scenario, run with scenario_run).");
             ImGui::MenuItem("Debug Panels (Phase 6)", nullptr, &editor_state.show_debug_panels);
             ImGui::MenuItem("Audio Mixer", nullptr, &editor_state.show_audio_mixer);
             ImGui::MenuItem("Extensions", nullptr, &editor_state.show_extensions);
@@ -8717,6 +8730,7 @@ void ShowViewport(EditorState& editor_state) {
                 image_max = ImGui::GetItemRectMax();
                 image_drawn = true;
                 editor_state.viewport_image_min = glm::vec2(image_min.x, image_min.y);
+                editor_state.viewport_image_max = glm::vec2(image_max.x, image_max.y);
 
                 // Escape deliberately releases mouse-look without ending play.
                 // A click on the running image is the explicit way back in.
@@ -11806,6 +11820,13 @@ int main(int argc, char** argv) {
         // the device rather than making someone find the settings menu to get a
         // usable first run.
         schizo::editor::RenderSettings render_settings;
+        // GWS_RENDER_SETTINGS_FILE=<file> (scenario_run): read the settings from
+        // this file, not the machine's, so a scenario renders with the settings
+        // its baseline did. A file that is not there yet gets the machine's
+        // settings written to it (below). The run never saves to either.
+        const char* const rs_file = std::getenv("GWS_RENDER_SETTINGS_FILE");
+        const bool rs_seed = rs_file && *rs_file && !std::filesystem::exists(rs_file);
+        if (rs_file && *rs_file && !rs_seed) schizo::editor::set_render_settings_file(rs_file);
         const bool had_settings = schizo::editor::load_render_settings(render_settings);
 
         // First launch: decide the preset HERE, before anything below reads
@@ -11862,6 +11883,14 @@ int main(int argc, char** argv) {
         // for this process only. Saving is blocked while it is active, so an
         // override can never end up in the user's per-machine file -- which is
         // how a test run can exercise an effect the user has switched off.
+        if (rs_file && *rs_file) {
+            if (rs_seed) {
+                schizo::editor::set_render_settings_file(rs_file);
+                schizo::editor::save_render_settings(render_settings);
+            }
+            schizo::editor::block_render_settings_saves();
+            spdlog::info("[perf] render settings from {}{}", rs_file, rs_seed ? " (written from this machine's)" : "");
+        }
         if (const char* ov = std::getenv("GWS_RENDER_SETTINGS_OVERRIDE"); ov && *ov) {
             std::string text = schizo::editor::render_settings_to_text(render_settings);
             text += "\n";
@@ -13050,7 +13079,19 @@ int main(int argc, char** argv) {
         // never writes it back. It used to save editor.ini on every exit --
         // into the project folder of whoever ran a benchmark against it.
         if (frame_limit > 0 && !game_window_mode) {
-            ImGui::LoadIniSettingsFromDisk("editor.ini");
+            // GWS_EDITOR_INI=<file> (scenario_run): the layout from this copy,
+            // so a panel the user moves since does not change the viewport a
+            // scenario's baseline was taken at. A copy not there yet is made
+            // from the project's editor.ini first.
+            if (const char* ini = std::getenv("GWS_EDITOR_INI"); ini && *ini) {
+                std::error_code iec;
+                if (!std::filesystem::exists(ini) && std::filesystem::exists("editor.ini"))
+                    std::filesystem::copy_file("editor.ini", ini, iec);
+                ImGui::LoadIniSettingsFromDisk(ini);
+                spdlog::info("[perf] layout from {}", ini);
+            } else {
+                ImGui::LoadIniSettingsFromDisk("editor.ini");
+            }
             ImGui::GetIO().IniFilename = nullptr;
         }
         spdlog::info("ImGuiVulkan initialized");
@@ -21684,6 +21725,17 @@ int main(int argc, char** argv) {
                     shot_path.insert(dot == std::string::npos ? shot_path.size() : dot, "_" + std::to_string(frame_count));
                 }
                 write_swapchain_capture(device, capture, shot_path);
+                // Beside it, <shot>.rect: where the viewport's image sits in it,
+                // in pixels (x y w h) -- scenario_run compares that part only,
+                // not the panels, menus and timings around it.
+                if (std::ofstream rect(shot_path + ".rect"); rect) {
+                    const ImVec2 fbs = ImGui::GetIO().DisplayFramebufferScale;
+                    const float sx = fbs.x > 0.0f ? fbs.x : 1.0f, sy = fbs.y > 0.0f ? fbs.y : 1.0f;
+                    rect << static_cast<int>(editor_state.viewport_image_min.x * sx + 0.5f) << ' '
+                         << static_cast<int>(editor_state.viewport_image_min.y * sy + 0.5f) << ' '
+                         << static_cast<int>((editor_state.viewport_image_max.x - editor_state.viewport_image_min.x) * sx + 0.5f) << ' '
+                         << static_cast<int>((editor_state.viewport_image_max.y - editor_state.viewport_image_min.y) * sy + 0.5f) << '\n';
+                }
             }
             if (frame_limit > 0 && frame_count >= frame_limit) {
                 if (shots_async) {

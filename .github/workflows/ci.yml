@@ -101,7 +101,7 @@ jobs:
             shadergraph_check snap_check taskrunner_check terrainbrush_check foliage_check movement_check uidoc_check controls_check texgen_check undo_check \
             vehiclemove_check \
             audiobus_check extension_check docio_check gpuzones_check \
-            rendersettings_check userdirs_check gbuffer_reconstruct_check             shadersource_check terrainmat_check             componentlookup_check ecssync_check scenehooks_check draworder_check assetbrowserpaths_check             primitivelod_check shadowskip_check shadowvote_check rtsync_check presentsync_check hierarchygen_check hzbstreak_check ecsincremental_check componentstamp_check gbufferresize_check \
+            rendersettings_check userdirs_check gbuffer_reconstruct_check             shadersource_check terrainmat_check             componentlookup_check ecssync_check scenehooks_check draworder_check assetbrowserpaths_check             primitivelod_check shadowskip_check shadowvote_check rtsync_check presentsync_check hierarchygen_check hzbstreak_check ecsincremental_check componentstamp_check gbufferresize_check scenario_check scenario_run \
             script_check assetcook dedicated_server editor gws headless docgen projectctl worldgen innerloop_check \
             export_check lobby_check lobby_server
 
@@ -235,7 +235,7 @@ jobs:
             shadergraph_check snap_check taskrunner_check terrainbrush_check foliage_check movement_check uidoc_check controls_check texgen_check undo_check \
             vehiclemove_check \
             audiobus_check extension_check docio_check gpuzones_check \
-            rendersettings_check userdirs_check gbuffer_reconstruct_check             shadersource_check terrainmat_check             componentlookup_check ecssync_check scenehooks_check draworder_check assetbrowserpaths_check             primitivelod_check shadowskip_check shadowvote_check rtsync_check presentsync_check hierarchygen_check hzbstreak_check ecsincremental_check componentstamp_check gbufferresize_check \
+            rendersettings_check userdirs_check gbuffer_reconstruct_check             shadersource_check terrainmat_check             componentlookup_check ecssync_check scenehooks_check draworder_check assetbrowserpaths_check             primitivelod_check shadowskip_check shadowvote_check rtsync_check presentsync_check hierarchygen_check hzbstreak_check ecsincremental_check componentstamp_check gbufferresize_check scenario_check scenario_run \
             script_check assetcook dedicated_server editor gws headless docgen projectctl worldgen \
             innerloop_check gws_tests export_check lobby_check lobby_server
 

@@ -354,6 +354,24 @@ if(MINGW)
     target_link_options(trace_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
+# scenario_run: render a project's scenarios (scenarios/*.scenario: a scene, a
+# camera, frames, switches) with the editor and compare each to its baseline --
+# the viewport pixel by pixel, every zone's cost, the errors in the log -- with
+# a text and an HTML report. scenario_check tests the comparing half on made-up
+# inputs (no editor, no GPU), so CI can run it.
+add_library(gws_scenario STATIC scenario_run/scenario.cpp)
+target_include_directories(gws_scenario PUBLIC scenario_run)
+target_link_libraries(gws_scenario PUBLIC gws_trace)
+target_compile_features(gws_scenario PUBLIC cxx_std_20)
+add_executable(scenario_run scenario_run/main.cpp)
+target_link_libraries(scenario_run PRIVATE gws_scenario gws_memhook gws_jobs)
+add_executable(scenario_check scenario_check/main.cpp)
+target_link_libraries(scenario_check PRIVATE gws_scenario gws_memhook gws_jobs)
+if(MINGW)
+    target_link_options(scenario_run PRIVATE -static -static-libgcc -static-libstdc++)
+    target_link_options(scenario_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
 # includes_check: a file naming a fixed-width type must include <cstdint>. This
 # is the lint for the bug that broke the v0.6.0 release. Compiling headers alone
 # does NOT catch it -- verified, not assumed: on this toolchain <memory> pulls
@@ -1207,7 +1225,7 @@ endif()
 # docgen, `world` needs worldgen.
 #
 # CPACK_STRIP_FILES strips these in the package, so the download cost is small.
-install(TARGETS gws headless projectctl docgen assetcook worldgen lobby_server
+install(TARGETS gws headless projectctl docgen assetcook worldgen lobby_server scenario_run
         RUNTIME DESTINATION "${GWS_ENGINE_DEST}" COMPONENT engine)
 
 # innerloop_check: measure the inner loop so it can be defended (issue #13).
