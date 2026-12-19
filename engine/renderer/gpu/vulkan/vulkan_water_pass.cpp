@@ -19,6 +19,7 @@
 #include <cstring>
 #include <glm/gtc/packing.hpp>
 #include <cstdint>
+#include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace gws::renderer::gpu {
 
@@ -557,7 +558,7 @@ void VulkanWaterPass::build_river(const PendingRiver& r, const schizo::scene::wa
     const std::vector<float>& fade = s.fade;
     // GWS_WATER_LOG=1: what each river joined and over which points (the
     // first frames only) -- to check joins without reading pixels.
-    static const bool water_log = std::getenv("GWS_WATER_LOG") != nullptr;
+    const bool water_log = ::gws::live::on(::gws::live::WaterLog);
     static int logged = 0;
     if (water_log && logged < 16) {
         ++logged;
@@ -1118,7 +1119,7 @@ void VulkanWaterPass::set_sun_shadow(VkImageView view) {
 }
 
 bool VulkanWaterPass::fft_wanted() const {
-    static const bool off = [] { const char* v = std::getenv("GWS_WATER_FFT"); return v && v[0] == '0'; }();
+    const bool off = ::gws::live::on(::gws::live::WaterFftOff);
     if (off) return false;
     for (const WaterDraw& d : draws_) if (d.river.z > 0.5f) return true;
     for (const RiverDraw& r : rivers_) if (r.pc.river.x < 0.5f && r.pc.river.z > 0.5f) return true;
@@ -1298,7 +1299,7 @@ void VulkanWaterPass::upload_rivers() {
         for (RiverDraw& d : cached_river_draws_) d.first -= static_cast<uint32_t>(vert_base);
     }
     {   // GWS_WATER_LOG=1: what joining and shaping the rivers costs a frame (W6.4).
-        static const bool log_build = std::getenv("GWS_WATER_LOG") != nullptr;
+        const bool log_build = ::gws::live::on(::gws::live::WaterLog);
         static double sum_ms = 0.0;
         static int frames = 0;
         if (log_build) {
@@ -1341,7 +1342,7 @@ void VulkanWaterPass::upload_rivers() {
             const auto t0 = std::chrono::steady_clock::now();
             auto built = std::make_shared<sw::WaterField>(sw::build_water_field(set, shaped, ground_rect_, {}, settled_at_));
             const sw::WaterField& f = *built;
-            static const bool log_field = std::getenv("GWS_WATER_LOG") != nullptr;
+            const bool log_field = ::gws::live::on(::gws::live::WaterLog);
             if (log_field)
                 spdlog::info("[water] field rebuilt over {:.0f} x {:.0f} m in {:.1f} ms",
                              f.extent.x, f.extent.y,

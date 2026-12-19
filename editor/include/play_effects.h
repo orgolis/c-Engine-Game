@@ -34,6 +34,7 @@
 #include <functional>
 #include <string>
 #include <vector>
+#include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace schizo::editor {
 
@@ -66,7 +67,7 @@ public:
     bool splash_along(const glm::vec3& a, const glm::vec3& b, float strength, const std::string& own = std::string()) {
         glm::vec3 w;
         const bool hit = water_crossing && water_crossing(a, b, w);
-        static const bool log_water = std::getenv("GWS_TEST_WATER_LOG") != nullptr;
+        const bool log_water = ::gws::live::on(::gws::live::LogWaterPlay);
         if (log_water)
             spdlog::info("[test] water: ({:.1f}, {:.2f}, {:.1f}) -> ({:.1f}, {:.2f}, {:.1f}): {}", a.x, a.y, a.z, b.x, b.y, b.z,
                          !water_crossing ? "no test" : hit ? "goes in" : "stays out");

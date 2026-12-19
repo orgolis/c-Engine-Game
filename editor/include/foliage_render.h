@@ -43,6 +43,7 @@
 #include <thread>
 #include <tuple>
 #include <vector>
+#include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace schizo::editor {
 
@@ -598,7 +599,7 @@ public:
                     // Leaves are cards whose normals lean up for even light: little of their
                     // sheen survives the leaves around them (pbr_brdf.glsl's F90 fades with it).
                     ld.reflectance = 0.25f;
-                    static const bool no_fade = std::getenv("GWS_TEST_NO_NEAR_FADE") != nullptr;   // A/B
+                    const bool no_fade = ::gws::live::on(::gws::live::NoNearFade);   // A/B
                     // Walked through: not a wall of leaves in the eye, nor through the gun. A
                     // bush is lower and smaller: it goes when the camera is in it.
                     ld.near_fade = no_fade ? 0.0f : bush ? 1.1f : 2.0f;

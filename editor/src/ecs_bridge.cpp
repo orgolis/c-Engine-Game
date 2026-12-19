@@ -73,6 +73,7 @@
 #include <unordered_map>
 #include <vector>
 #include <cstdint>
+#include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace schizo::editor {
 
@@ -1014,7 +1015,7 @@ void EcsSceneBridge::sync_and_run(
                            std::equal(oop_tf.begin(), oop_tf.end(), impl_->prev_tf.begin());
     auto& created_at = impl_->created_at;   // 1 = slot made by this sync
     created_at.assign(oop_tf.size(), 0);
-    static const bool force_full_reconcile = std::getenv("GWS_ECS_FULL_RECONCILE") != nullptr;
+    const bool force_full_reconcile = ::gws::live::on(::gws::live::EcsFullReconcile);
     bool reconciled = false;
     if (same_list) {
         reused_ = oop_tf.size();
@@ -1150,7 +1151,7 @@ void EcsSceneBridge::sync_and_run(
             // skipped without touching its components: at 20k entities the
             // per-entity misses are the whole cost of this pass. ECS-
             // authoritative entities always take the serial path.
-            static const bool force_full_mirror = std::getenv("GWS_ECS_FULL_MIRROR") != nullptr;
+            const bool force_full_mirror = ::gws::live::on(::gws::live::EcsFullMirror);
             // Per entity, so a frame where the list changed still skips every
             // entity that kept its slot: a reused slot was mirrored by the
             // last sync, and its ECS entity and components persisted.
@@ -1276,7 +1277,7 @@ void EcsSceneBridge::sync_and_run(
     // GWS_ECS_FULL_TRANSFORMS=1 forces the full path (A/B, bisecting). The
     // verify pass below compares the result with the scene's own matrices
     // every frame for a rotating slice (GWS_ECS_VERIFY_ALL=1: all of them).
-    static const bool force_full_tf = std::getenv("GWS_ECS_FULL_TRANSFORMS") != nullptr;
+    const bool force_full_tf = ::gws::live::on(::gws::live::EcsFullTransforms);
     // Every world matrix (re)computed by this sync is marked with one stamp
     // on its Transform, for world-space caches downstream (draw records).
     const uint64_t world_stamp = scene::Transform::NextChangeStamp();
@@ -1494,7 +1495,7 @@ void EcsSceneBridge::sync_and_run(
     // frame used to re-verify all of it every frame -- 1.2-2.7 ms at 20k --
     // for a few new entities; a small change checks those new entities on
     // top of the usual slice.
-    static const bool verify_all = std::getenv("GWS_ECS_VERIFY_ALL") != nullptr;
+    const bool verify_all = ::gws::live::on(::gws::live::EcsVerifyAll);
     const size_t n_ent  = shadow.size();
     const size_t churn  = created_ + destroyed_;
     const bool   full   = churn > 0 && churn * 8 >= n_ent;

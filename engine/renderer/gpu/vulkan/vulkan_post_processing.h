@@ -162,6 +162,8 @@ public:
      * @brief Get the underlying output VkImage — for blits / transfers.
      */
     VkImage get_output_vk_image() const { return output_image_; }
+    uint32_t output_width() const { return config_.width; }
+    uint32_t output_height() const { return config_.height; }
     
     /**
      * @brief Execute bloom effect

@@ -31,6 +31,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstdint>
+#include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace gws::renderer::gpu {
 
@@ -1499,7 +1500,7 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
     // GWS_NO_INSTANCING=1 draws everything per object, like the editor's other
     // GWS_NO_* switches: an A/B of the two paths in ONE binary, and a way out
     // if a driver ever disagrees with the instanced pipeline.
-    static const bool no_instancing = std::getenv("GWS_NO_INSTANCING") != nullptr;
+    const bool no_instancing = ::gws::live::on(::gws::live::NoInstancing);
     InstanceSlot* islot = nullptr;
     bool instancing = !no_instancing &&
                       instanced_pipeline_back_ != VK_NULL_HANDLE &&

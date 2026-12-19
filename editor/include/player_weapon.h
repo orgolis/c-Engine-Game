@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <deque>
 #include <vector>
+#include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace schizo::editor {
 
@@ -287,7 +288,7 @@ public:
         // (motion warping) and the swing goes off as the lunge lands, at them.
         // GWS_NO_LUNGE=1: no lunge.
         bool press = in.fire_pressed, held = in.fire_held;
-        static const bool no_lunge = std::getenv("GWS_NO_LUNGE") != nullptr;
+        const bool no_lunge = ::gws::live::on(::gws::live::NoLunge);
         if (lunge_left_ > 0.0f) {
             lunge_left_ -= dt;
             press = held = false;
@@ -308,9 +309,9 @@ public:
                     lunge_left_ = 0.16f;
                     lunge_at_ = at;
                     press = false;
-                    if (std::getenv("GWS_TEST_LOG_ANIM")) spdlog::info("[test] lunge: {:.2f} m onto a target {:.2f} m out of reach", travel, gap - wd->melee_reach);
+                    if (::gws::live::on(::gws::live::LogAnim)) spdlog::info("[test] lunge: {:.2f} m onto a target {:.2f} m out of reach", travel, gap - wd->melee_reach);
                 }
-            } else if (std::getenv("GWS_TEST_LOG_ANIM")) {
+            } else if (::gws::live::on(::gws::live::LogAnim)) {
                 // (why not: the nearest few, how far past the reach, how far round, their health)
                 std::string seen;
                 int listed = 0;

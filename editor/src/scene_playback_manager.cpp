@@ -34,6 +34,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtx/quaternion.hpp>
 #include <cstdint>
+#include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace schizo::editor {
 
@@ -1303,7 +1304,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                                      v.river.joined_start ? v.river.start_kind : "free");
         }
         // GWS_WATER_LOG=1: the water play finds along each river as drawn.
-        if (std::getenv("GWS_WATER_LOG"))
+        if (::gws::live::on(::gws::live::WaterLog))
             for (size_t i = 0; i < shape_rivers.size(); ++i) {
                 const auto& path = shape_rivers[i].path;
                 for (size_t k : {size_t(0), path.size() / 2, path.size() - 1}) {
@@ -1333,7 +1334,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
         };
         water_field_ = sw::build_water_field(water_set, all_shaped, rect,
                                              [&](size_t i) { return water_set.still[i].physical; }, settled);
-        if (std::getenv("GWS_WATER_LOG"))
+        if (::gws::live::on(::gws::live::WaterLog))
             for (size_t i = 0; i < water_set.still.size(); ++i) {
                 const glm::vec3 cpos = water_set.still[i].center;
                 glm::vec2 f(0.0f);

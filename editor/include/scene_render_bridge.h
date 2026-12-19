@@ -45,6 +45,7 @@
 #include <vector>
 #include <spdlog/spdlog.h>
 #include <cstdint>
+#include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace schizo::editor {
 
@@ -1347,8 +1348,8 @@ inline void build_draw_items(
     static uint64_t last_build_begin = 0;
     static uint64_t last_hierarchy_gen = 0;
     static bool     have_records = false;
-    static const bool draw_full   = std::getenv("GWS_DRAW_FULL") != nullptr;
-    static const bool draw_verify = std::getenv("GWS_DRAW_VERIFY") != nullptr;
+    const bool draw_full = ::gws::live::on(::gws::live::DrawFull);
+    const bool draw_verify = ::gws::live::on(::gws::live::DrawVerify);
     const uint64_t build_begin = schizo::scene::Transform::ChangeStampCounter();
     // Any re-parent anywhere invalidates every record: moving an ancestor under
     // an inactive entity deactivates its whole subtree while stamping only the

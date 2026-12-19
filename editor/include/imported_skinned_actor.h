@@ -53,6 +53,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace schizo::editor {
 
@@ -409,7 +410,7 @@ public:
         if (!feet_resolved_ && skeleton_) {
             feet_resolved_ = true;
             rig_ = schizo::renderer::find_foot_rig(*skeleton_, bind_);
-            static const bool log_feet = std::getenv("GWS_TEST_LOG_ANIM") != nullptr;
+            const bool log_feet = ::gws::live::on(::gws::live::LogAnim);
             if (log_feet && rig_.valid())
                 spdlog::info("[anim] feet: {} > {} > {} and {} > {} > {} (standing {:.3f} / {:.3f} m), pelvis {}", bone_name(rig_.legs[0].hip),
                              bone_name(rig_.legs[0].knee), bone_name(rig_.legs[0].ankle), bone_name(rig_.legs[1].hip),
@@ -436,7 +437,7 @@ public:
     // whether it is held (foot locking), how fast the model goes and how fast its
     // planted feet slide over the ground.
     void report_feet(const GroundFn& ground, const glm::mat4& M, const glm::vec3& up_w, float unit, float dt) {
-        static const bool log_feet = std::getenv("GWS_TEST_LOG_FEET") != nullptr;
+        const bool log_feet = ::gws::live::on(::gws::live::LogFeet);
         if (!log_feet) return;
         // The character marked to report (set_report_feet: the player's body), else the
         // first one standing on a slope.
@@ -599,7 +600,7 @@ public:
         if (!sa.loco_done[static_cast<size_t>(clip)]) {
             sa.loco_done[static_cast<size_t>(clip)] = 1;
             sa.loco[static_cast<size_t>(clip)] = schizo::renderer::measure_loco_clip(*skeleton_, bind_, rig_, *clips_[static_cast<size_t>(clip)]);
-            static const bool log_loco = std::getenv("GWS_TEST_LOG_ANIM") != nullptr;
+            const bool log_loco = ::gws::live::on(::gws::live::LogAnim);
             const auto& li = sa.loco[static_cast<size_t>(clip)];
             if (log_loco && !li.valid && li.duration > 0.0f && !li.contact[0].empty() && !li.contact[1].empty())
                 spdlog::info("[anim] not locomotion '{}': feet down {} / {} times, {} planted frames, ankle heights {:.3f}..{:.3f} / {:.3f}..{:.3f}",

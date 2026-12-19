@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace gws::renderer::gpu {
 
@@ -504,10 +505,7 @@ bool VulkanCausticsPass::fit(const std::vector<DrawItem>& casters, const std::ve
     const glm::mat4 vp = caster_proj_ * caster_view_;
     const float depth_m = sun.far_z - sun.near_z;
     // w: GWS_CAUSTICS_DEBUG (1 the screen's caustics, 2 the sun's through the casters).
-    static const float debug_view = [] {
-        const char* e = std::getenv("GWS_CAUSTICS_DEBUG");
-        return e ? static_cast<float>(std::atoi(e)) : 0.0f;
-    }();
+    const float debug_view = static_cast<float>(::gws::live::int_or(::gws::live::CausticsDebug, 0));
     uniforms_.caster_vp     = vp;
     uniforms_.caster_inv_vp = glm::inverse(vp);
     uniforms_.shadow_vp     = sun.view_proj;

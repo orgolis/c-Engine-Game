@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include "profiler/live_switches.h"
 
 namespace schizo::editor {
 namespace ecs=schizo::ecs;namespace wire=engine::network::game;
@@ -570,7 +571,7 @@ void OnlineGame::Impl::snapshot_read(Reader& in){
   auto na=in.pod<uint32_t>();if(na>4096)throw std::runtime_error("too many animated actors");remote_anims.clear();
   for(uint32_t i=0;i<na;++i){auto id=in.pod<uint32_t>();auto look=vec(in)+net->origin_offset();float weight=in.number();auto flags=in.pod<uint32_t>();if(auto local=map_id(id))remote_anims[local]={look,weight,flags};}
   // GWS_TEST_LOG_ANIM=1: now and then, what came for the NPCs' animation.
-  if(static const bool log_anim=std::getenv("GWS_TEST_LOG_ANIM")!=nullptr;log_anim&&(++anim_logs)%120==1){int looking=0,aiming=0;for(auto& [id,a]:remote_anims){looking+=a.look_weight>0;aiming+=(a.flags&1u)!=0;}spdlog::info("[test] online: animation of {} actors from the host ({} looking at something, {} aiming), {} montages, {} parameters",remote_anims.size(),looking,aiming,nm,np);}
+  if(const bool log_anim=::gws::live::on(::gws::live::LogAnim);log_anim&&(++anim_logs)%120==1){int looking=0,aiming=0;for(auto& [id,a]:remote_anims){looking+=a.look_weight>0;aiming+=(a.flags&1u)!=0;}spdlog::info("[test] online: animation of {} actors from the host ({} looking at something, {} aiming), {} montages, {} parameters",remote_anims.size(),looking,aiming,nm,np);}
  }
  if(!in.done())read_ability_objects(in,scene,*bridge,*play,net->origin_offset(),replica);
  if(first_state)spdlog::info("[online] client synchronized scene: {} actors, epoch {}",count,epoch);

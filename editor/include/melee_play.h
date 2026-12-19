@@ -45,6 +45,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace schizo::editor {
 
@@ -291,7 +292,7 @@ public:
             } else if (!f->clip.empty() && missing_.insert(actor.name() + "|" + f->clip).second) {
                 spdlog::warn("[melee] '{}' has no clip '{}' (its moveset '{}')", actor.name(), f->clip, f->moveset);
             }
-            static const bool log_bodies = std::getenv("GWS_TEST_LOG_MELEE") != nullptr;
+            const bool log_bodies = ::gws::live::on(::gws::live::LogMelee);
             if (log_bodies)
                 spdlog::info("[test] melee body {}: '{}' (clip {}) on {}{}{}", body_id, f->clip, c, upper ? "upper (looping)" : "full",
                              f->root_motion && !upper ? ", root motion" : "", actor.has_graph() ? "" : " -- no graph");

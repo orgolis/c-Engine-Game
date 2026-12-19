@@ -58,6 +58,7 @@
 // migration is a separate pass.)
 #include "jobs/job_system.h"
 #include "tracking_panel.h"
+#include "live_panel.h"      // View > Debug switches: the live switches and a before/after split
 #include "memory/memory.h"
 #include "vulkan/hzb_streak.h"   // HZB hysteresis table
 #include "profiler/profiler.h" // scoped CPU zones, per-thread (Stage 0.6)
@@ -225,6 +226,7 @@
 // GLM headers
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtx/euler_angles.hpp>
+#include "profiler/live_switches.h"   // debug switches, changeable live
 
 using namespace gws::renderer::gpu;
 
@@ -581,6 +583,7 @@ struct EditorState {
     bool show_debug_panels = true;
     bool show_performance = true;   // Stage 14 unified profiler overlay
     bool show_shaders = false;      // shader hot reload: what reloaded, compile errors
+    bool show_live = false;         // View > Debug switches (live_panel.h)
     gws::shaderhot::Report shader_report;   // the last reload
     double shader_report_time = -1.0;
     bool show_tracking = false;     // the tracking tool: timeline, issues, captures compared (T5)
@@ -1497,13 +1500,8 @@ struct FlickerRecorder {
 // GPU identity for crash/hang reports. A graphics freeze that does not say
 // which GPU and driver it happened on is hard to act on, and the report is
 // written long after this becomes known.
-static const bool g_no_fx     = std::getenv("GWS_NO_FX") != nullptr;
-static const bool g_no_ddgi   = g_no_fx || std::getenv("GWS_NO_DDGI") != nullptr;
-static const bool g_no_ssr    = g_no_fx || std::getenv("GWS_NO_SSR") != nullptr;
-static const bool g_no_water  = g_no_fx || std::getenv("GWS_NO_WATER") != nullptr;
-static const bool g_no_clouds = g_no_fx || std::getenv("GWS_NO_CLOUDS") != nullptr;
-static const bool g_no_vol    = g_no_fx || std::getenv("GWS_NO_VOLUMETRIC") != nullptr;
-static const bool g_no_froxel = g_no_fx || std::getenv("GWS_NO_FROXEL") != nullptr;
+// The effects' off switches, live (View > Debug switches; GWS_NO_FX=1 ... at start).
+static bool fx_off(::gws::live::Id id) { return ::gws::live::on(::gws::live::NoFx) || ::gws::live::on(id); }
 // Is the volumetric fog running (the Inspector tells a fog volume's author when it is not)?
 static bool g_froxel_fog_on = false;
 // Does the player's quality allow it (the scene decides whether there is fog to show)?
@@ -1559,6 +1557,15 @@ static FrameCheckpoints g_cp;
 // draw-list build this frame; written with the GPU stage times by
 // GWS_TEST_FOLIAGE_STATS.
 static double g_foliage_cpu_ms = 0.0;
+// The last frame's own work on the main thread: its wall time less what it spent
+// waiting -- for the GPU (fence), a swapchain image, and present (vsync). Shown
+// by View > Debug switches; meaningful with vsync on too.
+static double g_frame_wait_ms = 0.0;
+static double g_frame_work_ms = 0.0;
+struct FrameWait {
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    ~FrameWait() { g_frame_wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
+};
 static double g_gpu_shadow_ms = 0.0, g_gpu_geometry_ms = 0.0, g_gpu_lighting_ms = 0.0,
               g_gpu_transparent_ms = 0.0, g_gpu_post_ms = 0.0;
 
@@ -3402,6 +3409,7 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             ImGui::MenuItem("Performance (Stage 14)", nullptr, &editor_state.show_performance);
             ImGui::MenuItem("Tracking (timeline, compare)", nullptr, &editor_state.show_tracking);
             ImGui::MenuItem("Shaders (hot reload)", nullptr, &editor_state.show_shaders);
+            ImGui::MenuItem("Debug switches", nullptr, &editor_state.show_live);
             // A scenario (scenario_run) renders a view the same way every time;
             // this is the view's line for its file, from where the camera is now.
             if (ImGui::MenuItem("Copy camera for a scenario")) {
@@ -8733,6 +8741,9 @@ void ShowViewport(EditorState& editor_state) {
                 ImGui::Image((ImTextureID)(void*)editor_state.viewport_texture_id, viewport_size);
                 image_min = ImGui::GetItemRectMin();
                 image_max = ImGui::GetItemRectMax();
+                // View > Debug switches: the kept picture left of its divider.
+                schizo::editor::live_panel().draw_viewport_overlay(ImGui::GetWindowDrawList(), image_min, image_max,
+                                                                   ImGui::IsItemHovered());
                 image_drawn = true;
                 editor_state.viewport_image_min = glm::vec2(image_min.x, image_min.y);
                 editor_state.viewport_image_max = glm::vec2(image_max.x, image_max.y);
@@ -9242,7 +9253,8 @@ void ShowViewport(EditorState& editor_state) {
                                  ImGui::GetActiveID(), editor_state.terrain_brush_valid, editor_state.terrain_brush_hit.y);
             }
         }
-        if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) || test_vp_hover) {
+        if ((ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) || test_vp_hover) &&
+            !schizo::editor::live_panel().blocks_viewport_input()) {   // not while the compare divider is dragged
             ImGuiIO& io = ImGui::GetIO();
 
             // ---- Terrain tools in the viewport (0.9.22) ----
@@ -12878,9 +12890,11 @@ int main(int argc, char** argv) {
         gws::renderer::gpu::GpuInstances::Occlusion gpu_occlusion;   // this frame's HZB for the GPU cull (depth null: none)
         // Far grown trees as voxel bricks (0.9.15, GPU path): GWS_FOLIAGE_FAR=voxel/crown.
         if (const char* e = std::getenv("GWS_FOLIAGE_FAR")) foliage_renderer.voxel_far = std::string(e) != "crown";
-        if (const char* e = std::getenv("GWS_FOLIAGE_VOXEL_PX")) foliage_renderer.voxel_switch_px = static_cast<float>(std::atof(e));
-        if (const char* e = std::getenv("GWS_FOLIAGE_VOXEL_START")) foliage_renderer.voxel_start_scale = static_cast<float>(std::atof(e));
-        if (const char* e = std::getenv("GWS_FOLIAGE_NEAR_PX")) foliage_renderer.near_detail_px = static_cast<float>(std::atof(e));
+        // GWS_FOLIAGE_VOXEL_PX / _VOXEL_START / _NEAR_PX: live switches, applied every frame
+        // over these defaults (View > Debug switches).
+        const float foliage_voxel_px_default    = foliage_renderer.voxel_switch_px;
+        const float foliage_voxel_start_default = foliage_renderer.voxel_start_scale;
+        const float foliage_near_px_default     = foliage_renderer.near_detail_px;
         {
             bool want = render_settings.foliage_gpu;
             if (const char* e = std::getenv("GWS_FOLIAGE_GPU")) want = e[0] == '1';
@@ -13247,6 +13261,7 @@ int main(int argc, char** argv) {
         EditorState editor_state;
         editor_state.editor_scene       = &editor_scene;
         editor_state.viewport_texture_id = viewport_ds;
+        schizo::editor::live_panel().init(&device);
 
         // ----------------------------------------------------------------
         // Scene render size follows the Viewport panel (F1)
@@ -13263,6 +13278,7 @@ int main(int argc, char** argv) {
         auto resize_scene = [&](uint32_t w, uint32_t h) {
             const auto t0 = std::chrono::steady_clock::now();
             vkDeviceWaitIdle(device.get_device());
+            schizo::editor::live_panel().on_resize();  // its before picture no longer fits
             graph->resize(w, h);                       // G-buffer, lighting, post-processing
             if (ssao) ssao->resize(w, h);
             if (vxao) vxao->resize(w, h);
@@ -14503,6 +14519,8 @@ int main(int argc, char** argv) {
             g_cp.mark("frame_begin");
 
             double now_wall = glfwGetTime();
+            g_frame_work_ms = std::max(0.0, (now_wall - last_frame_wall) * 1000.0 - g_frame_wait_ms);
+            g_frame_wait_ms = 0.0;
             float delta_time = static_cast<float>(now_wall - last_frame_wall);
             last_frame_wall = now_wall;
             if (delta_time > kMaxFrameDt) delta_time = kMaxFrameDt;
@@ -14719,7 +14737,7 @@ int main(int argc, char** argv) {
                 // frame, farther ones every 2nd or 4th, ones well out of view every 8th,
                 // each turn with the time it skipped: posing scales with how many
                 // are near, not with how many there are. GWS_NO_ANIM_LOD: all.
-                static const bool no_anim_lod_cpu = std::getenv("GWS_NO_ANIM_LOD") != nullptr;
+                const bool no_anim_lod_cpu = ::gws::live::on(::gws::live::NoAnimLod);
                 glm::vec3 alod_eye(0.0f), alod_fwd(0.0f, 0.0f, -1.0f);
                 bool alod_on = false;
                 if (!no_anim_lod_cpu && sk_playing)
@@ -14838,10 +14856,10 @@ int main(int argc, char** argv) {
                         return true;
                     };
                 // GWS_NO_FOOT_IK=1 / GWS_NO_FOOT_LOCK=1 / GWS_NO_LEAN=1: without (to compare).
-                static const bool no_foot_ik = std::getenv("GWS_NO_FOOT_IK") != nullptr;
-                static const bool no_foot_lock = std::getenv("GWS_NO_FOOT_LOCK") != nullptr;
-                static const bool no_springs = std::getenv("GWS_NO_SPRINGS") != nullptr;
-                static const bool no_lean = std::getenv("GWS_NO_LEAN") != nullptr;
+                const bool no_foot_ik = ::gws::live::on(::gws::live::NoFootIk);
+                const bool no_foot_lock = ::gws::live::on(::gws::live::NoFootLock);
+                const bool no_springs = ::gws::live::on(::gws::live::NoSprings);
+                const bool no_lean = ::gws::live::on(::gws::live::NoLean);
                 std::vector<PoseJob> pose_jobs;
                 // Melee fighters' bodies: their blades and root motion read once they are posed.
                 struct MeleeBody { schizo::ecs::Entity e; schizo::editor::ImportedSkinnedActor* actor; uint32_t who; bool player; };
@@ -14863,12 +14881,12 @@ int main(int argc, char** argv) {
                         const uint32_t eid = ecs_bridge.ecs_entity_id(who->GetTransform());
                         if (eid != schizo::editor::kNoEcsEntity) ev.instigator = static_cast<schizo::ecs::Entity>(eid);
                         ecs_bridge.events().publish(ev);
-                        static const bool log_events = std::getenv("GWS_TEST_LOG_ANIM_EVENTS") != nullptr;
+                        const bool log_events = ::gws::live::on(::gws::live::LogAnimEvents);
                         if (log_events) spdlog::info("[test] anim event {} ({} at {:.2f} s) on '{}'", ev.name, fe.clip, fe.time, who->GetName());
                     }
                 };
                 // GWS_ANIM_SERIAL=1: pose on this thread (to compare).
-                static const bool anim_serial = std::getenv("GWS_ANIM_SERIAL") != nullptr;
+                const bool anim_serial = ::gws::live::on(::gws::live::AnimSerial);
                 auto flush_poses = [&]() {
                     if (pose_jobs.empty()) return;
                     auto pose_one = [&](size_t i) {
@@ -15047,8 +15065,8 @@ int main(int argc, char** argv) {
                         const int* C = ca.clip;
                         auto clip_or = [&](int a, int b) { return a >= 0 ? a : b; };
                         const bool upper = !smc->upper_body.empty();
-                        static const bool anim_legacy = std::getenv("GWS_ANIM_LEGACY") != nullptr;
-                        static const bool no_loco_warp_g = std::getenv("GWS_NO_LOCO_WARP") != nullptr;
+                        const bool anim_legacy = ::gws::live::on(::gws::live::AnimLegacy);
+                        const bool no_loco_warp_g = ::gws::live::on(::gws::live::NoLocoWarp);
                         if (!anim_legacy) {
                             // ---- its animation graph -----------------------------------------
                             // Its own .animgraph (Graph), else the humanoid graph built from its
@@ -15174,7 +15192,7 @@ int main(int argc, char** argv) {
                                         ca.warp_stride = stride;
                                         ca.warp_turn = turn;
                                     }
-                                    if (static const bool log_warp = std::getenv("GWS_TEST_LOG_ANIM") != nullptr; log_warp && is_player && frame_count % 20 == 0) {
+                                    if (const bool log_warp = ::gws::live::on(::gws::live::LogAnim); log_warp && is_player && frame_count % 20 == 0) {
                                         std::string ws;
                                         for (const auto& x : w) {
                                             const int cl = sd.space.samples[static_cast<size_t>(x.sample)].clip;
@@ -15218,7 +15236,7 @@ int main(int argc, char** argv) {
                             }
                             ca.dead = dead;
                             // GWS_TEST_LOG_ANIM=1: the player's graph, when its states change.
-                            if (static const bool log_graph = std::getenv("GWS_TEST_LOG_ANIM") != nullptr; log_graph && is_player) {
+                            if (const bool log_graph = ::gws::live::on(::gws::live::LogAnim); log_graph && is_player) {
                                 std::string said;
                                 for (size_t l = 0; l < gdef.layers.size(); ++l) said += (l ? " / " : "") + g.state_name(static_cast<int>(l));
                                 if (said != ca.graph_said) {
@@ -15251,7 +15269,7 @@ int main(int argc, char** argv) {
                                     const int want = along < -0.45f ? 1 : across > 0.75f ? 3 : across < -0.75f ? 2 : along > 0.3f ? 0 : ca.dir;
                                     ca.dir = want;
                                     // GWS_TEST_LOG_ANIM=1: the player's body -- the way it goes relative to where it faces.
-                                    if (static const bool log_anim = std::getenv("GWS_TEST_LOG_ANIM") != nullptr; log_anim && is_player && frame_count % 20 == 0)
+                                    if (const bool log_anim = ::gws::live::on(::gws::live::LogAnim); log_anim && is_player && frame_count % 20 == 0)
                                         spdlog::info("[test] anim: player speed {:.1f} along {:.2f} across {:.2f} -> way {} (0 ahead 1 back 2 left 3 right)",
                                                      speed, along, across, ca.dir);
                                 }
@@ -15314,7 +15332,7 @@ int main(int argc, char** argv) {
                             // a quicker (or slower) cadence -- a little of each looks natural where a
                             // lot of either does not -- and the legs turned toward where it really
                             // goes (up to 50 degrees off the clip's way). GWS_NO_LOCO_WARP=1: off.
-                            static const bool no_loco_warp = std::getenv("GWS_NO_LOCO_WARP") != nullptr;
+                            const bool no_loco_warp = ::gws::live::on(::gws::live::NoLocoWarp);
                             const bool loco_clip = legs_loop && legs >= 0 && legs != C[CharAnim::Idle] && legs != C[CharAnim::Crouch] && legs != C[CharAnim::Fall];
                             ca.warp = false;
                             if (!no_loco_warp && loco_clip && moving && grounded && !ca.airborne) {
@@ -15335,7 +15353,7 @@ int main(int argc, char** argv) {
                                         ca.warp_turn = std::clamp(std::atan2(li.dir.y * v.x - li.dir.x * v.z, li.dir.x * v.x + li.dir.y * v.z),
                                                                   glm::radians(-50.0f), glm::radians(50.0f));
                                     }
-                                    if (static const bool log_warp = std::getenv("GWS_TEST_LOG_ANIM") != nullptr; log_warp && is_player && frame_count % 20 == 0)
+                                    if (const bool log_warp = ::gws::live::on(::gws::live::LogAnim); log_warp && is_player && frame_count % 20 == 0)
                                         spdlog::info("[test] warp: player at {:.2f} m/s (in the model toward {:.2f}, {:.2f}), its clip made for {:.2f} toward {:.2f}, {:.2f}: stride x{:.2f}, rate x{:.2f}, legs turned {:.1f} degrees",
                                                      speed, v.x, v.z, li.speed, li.dir.x, li.dir.y, ca.warp_stride, rate, glm::degrees(ca.warp_turn));
                                 }
@@ -15383,8 +15401,8 @@ int main(int argc, char** argv) {
                         // and the pose stays. Alive again (a respawn): its clips again.
                         // GWS_NO_RAGDOLL=1: the death clip instead.
                         {
-                            static const bool no_ragdoll = std::getenv("GWS_NO_RAGDOLL") != nullptr;
-                            static const bool no_knockdown = std::getenv("GWS_NO_KNOCKDOWN") != nullptr;
+                            const bool no_ragdoll = ::gws::live::on(::gws::live::NoRagdoll);
+                            const bool no_knockdown = ::gws::live::on(::gws::live::NoKnockdown);
                             const uint64_t serial = feet_pw ? feet_pw->instance_serial() : 0;
                             if (ca.ragdoll_world != serial) { ca.ragdoll = 0; ca.limp = false; ca.ragdoll_failed = false; ca.ragdoll_world = serial; ca.knocked = false; }
                             // A blast this frame within its reach: dead, it is thrown away from it;
@@ -15406,7 +15424,7 @@ int main(int argc, char** argv) {
                                 ca.knock_t = 0.0f;
                                 ca.limp = false;
                                 ca.ragdoll_failed = false;
-                                if (static const bool log_knock = std::getenv("GWS_TEST_LOG_ANIM") != nullptr; log_knock)
+                                if (const bool log_knock = ::gws::live::on(::gws::live::LogAnim); log_knock)
                                     spdlog::info("[test] knockdown: '{}' thrown by a blast {:.1f} m away", who->GetName(), glm::length(sk_tf->GetWorldPosition() - ca.blast_at));
                             }
                             if (ca.knocked || ca.getting_up) editor_state.npc_agents.knock_down(who->GetId(), 0.5f);   // (it lies, then gets up: no AI)
@@ -15497,7 +15515,7 @@ int main(int argc, char** argv) {
                                             ca.getting_up = true;
                                             ca.getup_left = actor->clip_duration(static_cast<size_t>(clip));
                                         }
-                                        if (static const bool log_knock = std::getenv("GWS_TEST_LOG_ANIM") != nullptr; log_knock)
+                                        if (const bool log_knock = ::gws::live::on(::gws::live::LogAnim); log_knock)
                                             spdlog::info("[test] knockdown: '{}' gets up {} after {:.1f} s", who->GetName(), face_up ? "from its back" : "face down", ca.knock_t);
                                     }
                                     feet_pw->remove_ragdoll(ca.ragdoll);
@@ -15551,7 +15569,7 @@ int main(int argc, char** argv) {
                                 job.look_aim = aiming ? 1.0f : 0.0f;
                                 job.look_dt = adt;
                                 // GWS_TEST_LOG_ANIM=1: what an agent looks at, now and then.
-                                if (static const bool log_look = std::getenv("GWS_TEST_LOG_ANIM") != nullptr; log_look && look_weight > 0.0f && frame_count % 60 == 0)
+                                if (const bool log_look = ::gws::live::on(::gws::live::LogAnim); log_look && look_weight > 0.0f && frame_count % 60 == 0)
                                     spdlog::info("[test] look: '{}' at {:.1f} {:.1f} {:.1f} weight {:.1f}{} (it is at {:.1f} {:.1f} {:.1f})", who->GetName(), look_point.x,
                                                  look_point.y, look_point.z, look_weight, aiming ? " aiming" : "", sk_tf->GetWorldPosition().x,
                                                  sk_tf->GetWorldPosition().y, sk_tf->GetWorldPosition().z);
@@ -15621,7 +15639,7 @@ int main(int argc, char** argv) {
                 // its way, the hand its turn), whatever the aim, a lean or the clip did to
                 // the arms. Eased out while the clip needs the hands (a reload, a blade, a
                 // death). GWS_NO_SUPPORT_HAND=1: the clip's hand (to compare).
-                static const bool no_support_hand = std::getenv("GWS_NO_SUPPORT_HAND") != nullptr;
+                const bool no_support_hand = ::gws::live::on(::gws::live::NoSupportHand);
                 if (sk_playing)
                     for (const auto& gun_ent : sk_scene->GetEntities()) {
                         if (!gun_ent || !gun_ent->GetParent()) continue;
@@ -15655,7 +15673,7 @@ int main(int argc, char** argv) {
                         const glm::mat4 hand = holder->bone_world(hc.arm_l[2]);
                         const glm::vec3 hand_p(hand[3]), grip_p(gun->bone_world(grip)[3]);
                         // GWS_TEST_LOG_ANIM=1: how far the clip had the hand from the grip.
-                        if (static const bool log_hand = std::getenv("GWS_TEST_LOG_ANIM") != nullptr; log_hand && frame_count % 120 == 0)
+                        if (const bool log_hand = ::gws::live::on(::gws::live::LogAnim); log_hand && frame_count % 120 == 0)
                             spdlog::info("[test] support hand: '{}' {:.3f} m from its gun's grip as the clip has it (on it: {:.2f})",
                                          holder_ent->GetName(), glm::distance(hand_p, grip_p), hc.support_w);
                         if (hc.support_w < 1e-3f) continue;
@@ -15821,7 +15839,7 @@ int main(int argc, char** argv) {
                         vm_state.pull += (obstruct - vm_state.pull) * std::min(1.0f, delta_time * 10.0f);
                         // A melee weapon is not aimed down: it stays where it is held.
                         if (vwd->melee) vm_state.aim = 0.0f;
-                        static const bool log_pull = std::getenv("GWS_TEST_LOG_PULL") != nullptr;
+                        const bool log_pull = ::gws::live::on(::gws::live::LogPull);
                         if (log_pull && obstruct > 0.0f) spdlog::info("[test] gun: something {:.2f} m ahead, pulled back {:.2f}", 1.1f - obstruct * 0.6f, vm_state.pull);
                         off.z -= 0.25f * vm_state.pull;
                         off.y -= 0.08f * vm_state.pull;
@@ -15840,7 +15858,7 @@ int main(int argc, char** argv) {
                         va->set_model(vm);
                         const int mb = va->find_bone("muzzle");
                         if (mb >= 0) editor_state.player_weapon.set_view_muzzle(glm::vec3(va->bone_world(mb)[3]));
-                        static const bool no_vm = std::getenv("GWS_TEST_NO_VIEWMODEL") != nullptr;   // A/B: the frame without it
+                        const bool no_vm = ::gws::live::on(::gws::live::NoViewmodel);   // A/B: the frame without it
                         if (!no_vm) extra_skinned.push_back(va);
                         no_shadow_actors.insert(va);
                         view_actors.insert(va);
@@ -15848,7 +15866,7 @@ int main(int argc, char** argv) {
                         vm_follow = va;
                         // The arms: the player's model, posed by its clips for this gun
                         // (<state>_<weapon id>, then <state>_<hold>, then <state>).
-                        static const bool no_arms = std::getenv("GWS_TEST_NO_ARMS") != nullptr;   // A/B: the gun alone
+                        const bool no_arms = ::gws::live::on(::gws::live::NoArms);   // A/B: the gun alone
                         if (!no_arms && !fp_src_path.empty()) {
                             if (fp_body.path != fp_src_path) { fp_body.actor.reset(); fp_body = FpBody{}; fp_body.path = fp_src_path; }
                             if (!fp_body.tried) {
@@ -16335,8 +16353,9 @@ int main(int argc, char** argv) {
                         return pmp && pmp->IsPlaying() && pmp->WaterCrossing(a, b, at);
                     };
                     auto* wpp = water_pass.get();
-                    static const bool no_rings = std::getenv("GWS_TEST_NO_RIPPLES") != nullptr;   // A/B
-                    editor_state.play_effects.on_ripple = [wpp](const glm::vec3& at, float s) { if (wpp && !no_rings) wpp->add_ripple(at, s); };
+                    editor_state.play_effects.on_ripple = [wpp](const glm::vec3& at, float s) {
+                        if (wpp && !::gws::live::on(::gws::live::NoRipples)) wpp->add_ripple(at, s);   // A/B, live
+                    };
                 }
                 // The controls, once a frame, by action.
                 auto& ps = schizo::editor::play_settings();
@@ -18305,6 +18324,10 @@ int main(int argc, char** argv) {
                 schizo::editor::ShowTrackingWindow(&editor_state.show_tracking, captures_dir);
             }
             if (editor_state.show_shaders) ShowShadersWindow(editor_state);
+            // Every frame, open or not: flips waiting for their before picture go through here.
+            schizo::editor::live_panel().test_step(frame_count, &editor_state.show_live);
+            schizo::editor::live_panel().draw(&editor_state.show_live, static_cast<float>(g_frame_work_ms),
+                                              engine::vulkan::GPUProfiler::instance().get_total_gpu_time_ms());
             if (editor_state.show_vfx_stack) {
                 GWS_PROFILE_ZONE("ui_vfxstack");
                 editor_state.vfx_stack.draw(&editor_state.show_vfx_stack);
@@ -18783,7 +18806,7 @@ int main(int argc, char** argv) {
                     }
 
                     // Volumetric sun lighting / light shafts (god rays).
-                    if (volumetric_light && !g_no_vol) {
+                    if (volumetric_light && !fx_off(::gws::live::NoVolumetric)) {
                         ImGui::Separator();
                         ImGui::TextUnformatted("Volumetric Light (god rays)");
                         bool vol = volumetric_light->is_enabled();
@@ -18968,7 +18991,7 @@ int main(int argc, char** argv) {
                     }
 
                     // Volumetric clouds.
-                    if (clouds && !g_no_clouds) {
+                    if (clouds && !fx_off(::gws::live::NoClouds)) {
                         ImGui::Separator();
                         ImGui::TextUnformatted("Volumetric Clouds");
                         bool con = clouds->is_enabled();
@@ -19134,6 +19157,7 @@ int main(int argc, char** argv) {
             // and that is the only question worth asking here. Same defect as
             // the four scope bugs in F12, one layer in.
             { GWS_PROFILE_ZONE("wait_prev_frame_fence");
+            FrameWait fw_;
             if (vkWaitForFences(device.get_device(), 1, &frame_fences[current_frame],
                                 VK_TRUE, UINT64_MAX) == VK_ERROR_DEVICE_LOST)
                 GpuDeviceLost("waiting for a frame", game_info.title, standalone_game_mode);
@@ -19255,6 +19279,7 @@ int main(int argc, char** argv) {
             uint32_t image_index = UINT32_MAX;
             {
             GWS_PROFILE_ZONE("acquire_swapchain_image");
+            FrameWait fw_;
             image_index = swapchain->acquire_next_image(
                 acquire_sems[current_frame]);
             if (image_index == UINT32_MAX) {
@@ -19304,7 +19329,7 @@ int main(int argc, char** argv) {
             // The first-person gun in front of the camera as it is drawn this frame
             // (Play has moved the player since it was placed: a frame behind, it
             // shook while moving -- 14 mm a frame at a run, its bob is 10).
-            if (static const bool vm_lag = std::getenv("GWS_TEST_VM_LAG") != nullptr; vm_follow && !vm_lag &&
+            if (const bool vm_lag = ::gws::live::on(::gws::live::VmLag); vm_follow && !vm_lag &&
                 editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying())
                 if (auto* fcam = editor_state.scene_playback_manager->GetPlaybackCamera(); fcam && fcam->GetTransform()) {
                     const glm::mat4 fcw = fcam->GetTransform()->GetWorldMatrix();
@@ -19369,7 +19394,7 @@ int main(int argc, char** argv) {
                         }
                         fa->pose_first_person({fp_body.head}, arms, n_arms);
                         // GWS_TEST_LOG_ARMS=1: the arms in the eye's space (x right, y up, -z ahead), once a second.
-                        if (static const bool log_arms = std::getenv("GWS_TEST_LOG_ARMS") != nullptr; log_arms && frame_count % 60 == 0) {
+                        if (const bool log_arms = ::gws::live::on(::gws::live::LogArms); log_arms && frame_count % 60 == 0) {
                             const glm::mat4 ie = glm::inverse(fcw);
                             auto at = [&](const glm::vec3& w) { return glm::vec3(ie * glm::vec4(w, 1.0f)); };
                             const glm::vec3 sh = at(glm::vec3(fa->bone_world(fp_body.upper_r)[3]));
@@ -19420,7 +19445,7 @@ int main(int argc, char** argv) {
                 // 4th frame, ones well out of view every 8th -- drawn meanwhile with
                 // the pose they have. 24 characters skinned every frame were 1.5 ms of
                 // GPU time; more enemies would have made it more. GWS_NO_ANIM_LOD: all.
-                static const bool no_anim_lod = std::getenv("GWS_NO_ANIM_LOD") != nullptr;
+                const bool no_anim_lod = ::gws::live::on(::gws::live::NoAnimLod);
                 glm::vec3 lod_eye(0.0f), lod_fwd(0.0f, 0.0f, -1.0f);
                 bool lod_on = false;
                 if (!no_anim_lod && editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying())
@@ -20392,6 +20417,9 @@ int main(int argc, char** argv) {
                 { GWS_PROFILE_ZONE("foliage_draws");
                   const auto fol_t0 = std::chrono::steady_clock::now();
                   foliage_renderer.distance_scale = render_settings.detail_distance;   // 0.9.5
+                  foliage_renderer.voxel_switch_px   = ::gws::live::float_or(::gws::live::FoliageVoxelPx, foliage_voxel_px_default);
+                  foliage_renderer.voxel_start_scale = ::gws::live::float_or(::gws::live::FoliageVoxelStart, foliage_voxel_start_default);
+                  foliage_renderer.near_detail_px    = ::gws::live::float_or(::gws::live::FoliageNearPx, foliage_near_px_default);
                   if (gpu_instances) gpu_instances->begin_frame(current_frame);
                   foliage_renderer.set_gpu(gpu_instances.get());
                   gpu_foliage_frame = gpu_instances != nullptr;
@@ -20437,7 +20465,7 @@ int main(int argc, char** argv) {
                 if (no_shadow_actors.count(a)) d.casts_shadow = false;
                 // The gun held up to the eye: a part nearer than the near plane is
                 // drawn, not cut off (depth clamping, G-buffer).
-                static const bool keep_near_clip = std::getenv("GWS_TEST_NEAR_CLIP") != nullptr;   // A/B
+                const bool keep_near_clip = ::gws::live::on(::gws::live::KeepNearClip);   // A/B
                 if (view_actors.count(a) && !keep_near_clip) d.no_near_clip = true;
                 opaque_draws.push_back(d);
             }
@@ -20665,7 +20693,7 @@ int main(int argc, char** argv) {
                 fc_false = -1;
                 fc_total = 0;
                 for (int& v : fc_false_why) v = 0;
-                if (std::getenv("GWS_CULL_LOG") && use_slot >= 0) {
+                if (::gws::live::on(::gws::live::CullLog) && use_slot >= 0) {
                     auto& mn = fc_min[use_slot];
                     auto& mx = fc_max[use_slot];
                     fc_total = static_cast<int>(mn.size());
@@ -20768,7 +20796,7 @@ int main(int argc, char** argv) {
                 // GWS_CULL_LOG=1: each frame's occlusion decision, one line (what
                 // a flicker hunt needs without capturing frames, which waits
                 // for the GPU and so hides anything timing-dependent).
-                static const bool cull_log = std::getenv("GWS_CULL_LOG") != nullptr;
+                const bool cull_log = ::gws::live::on(::gws::live::CullLog);
                 rec_now.draws = static_cast<uint32_t>(draw_n);
                 rec_now.drawn = static_cast<uint32_t>(hzb_did_filter ? geometry_draws.size() : draw_n);
                 rec_now.pyramid = use_slot;
@@ -20897,7 +20925,7 @@ int main(int argc, char** argv) {
             // G-Buffer, or clear the hook so it takes the direct path. Set every
             // frame so the toggle takes effect immediately rather than at the
             // next restart -- comparing the two paths is the point.
-            static const bool no_indirect = std::getenv("GWS_NO_INDIRECT") != nullptr;   // A/B: every draw direct
+            const bool no_indirect = ::gws::live::on(::gws::live::NoIndirect);   // A/B: every draw direct
             if (indirect_draws && editor_state.use_indirect_draws && !no_indirect) {
                 indirect_draws->begin_frame();
                 g_buffer->set_indirect_draws(indirect_draws.get());
@@ -20910,7 +20938,7 @@ int main(int argc, char** argv) {
             gpu_zones.begin_frame(cmd, gpu_frame++);
             // GWS_GPU_FRAME_ZONE=1: one zone round everything below -- the GPU's
             // whole frame, to tell untimed GPU work from the GPU waiting idle.
-            static const bool frame_zone = std::getenv("GWS_GPU_FRAME_ZONE") != nullptr;
+            const bool frame_zone = ::gws::live::on(::gws::live::GpuFrameZone);
             if (frame_zone) gpu_zones.begin_zone(cmd, "Frame (all)");
             graph->begin_frame(cmd);
             // F8: skipped entirely when nothing displays the scene (see
@@ -21037,7 +21065,7 @@ int main(int argc, char** argv) {
                 // the caustics (0.9.3) are fitted around them; drawn after SSR as before.
                 static float water_time = 0.0f;
                 water_time += delta_time;
-                if (water_pass && !g_no_water) {
+                if (water_pass && !fx_off(::gws::live::NoWater)) {
                     water_pass->begin_frame();
                     if (auto wscene = editor_state.editor_scene->GetScene()) {
                         // The ground under open water (0.9.27): the sea is water only
@@ -21077,10 +21105,7 @@ int main(int argc, char** argv) {
                                 version = (version ^ bits[0] ^ (bits[1] * 31u) ^ static_cast<uint64_t>(std::hash<float>{}(pos[2]))) * 1099511628211ull;
                             }
                             if (rect.z > rect.x) water_pass->set_ground_extent(rect, version);
-                            static const int water_debug = [] {
-                                const char* v = std::getenv("GWS_WATER_DEBUG");
-                                return v ? std::atoi(v) : 0;
-                            }();
+                            const int water_debug = ::gws::live::int_or(::gws::live::WaterDebug, 0);
                             // The editor's depth view (W4.5) when the env does not pick one.
                             water_pass->set_debug_view(water_debug ? water_debug
                                                        : (editor_state.terrain_water_active && editor_state.water_show_depth ? 11 : 0));
@@ -21244,13 +21269,13 @@ int main(int argc, char** argv) {
                 caustic_casters.clear();
                 caustic_extra.clear();
                 bool caustics_on = false;
-                if (caustics && shadow_active && caustics_quality > 0 && !g_no_fx) {
+                if (caustics && shadow_active && caustics_quality > 0 && !::gws::live::on(::gws::live::NoFx)) {
                     for (const auto* list : {&opaque_draws, &transparent_draws})
                         for (const auto& d : *list)
                             if (d.mesh && d.material && d.material->params().casts_caustics())
                                 caustic_casters.push_back(d);
                     glm::vec3 wlo, whi;
-                    if (water_pass && !g_no_water && water_pass->water_bounds(wlo, whi))
+                    if (water_pass && !fx_off(::gws::live::NoWater) && water_pass->water_bounds(wlo, whi))
                         caustic_extra.emplace_back(wlo, whi);
                     VulkanCausticsPass::SunSpace sun;
                     sun.view = shadow_light_view;
@@ -21328,7 +21353,7 @@ int main(int argc, char** argv) {
                   graph->execute_stage(cmd, RenderGraphStage::Geometry,   {}); }
                 // The sea's FFT waves (W5.2), once a frame before anything draws the
                 // water (the caustics' casters, then the water pass); its own zone.
-                if (water_pass && !g_no_water) {
+                if (water_pass && !fx_off(::gws::live::NoWater)) {
                     engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "WaterWaves");
                     water_pass->update_waves(cmd, water_time);
                 }
@@ -21337,13 +21362,13 @@ int main(int argc, char** argv) {
                 if (caustics) {
                     GWS_PROFILE_ZONE("caustics");
                     engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "Caustics");
-                    if (caustics_on && water_pass && !g_no_water)
+                    if (caustics_on && water_pass && !fx_off(::gws::live::NoWater))
                         water_pass->prepare_casters(cmd, caustics->caster_view(), caustics->caster_proj(), water_time);
                     // The photons land on what casts the sun's shadow (glass and water are
                     // already out of that list): the opaque scene.
                     caustics->record(cmd, caustic_casters, shadow_draws,
                                      [&](VkCommandBuffer c) {
-                                         if (water_pass && !g_no_water)
+                                         if (water_pass && !fx_off(::gws::live::NoWater))
                                              water_pass->record_casters(c, caustics->caster_render_pass());
                                      });
                 }
@@ -21377,7 +21402,7 @@ int main(int argc, char** argv) {
                 // recorded before Lighting so the composite right after it adds
                 // up-to-date bounce light. The pass itself no-ops until the TLAS
                 // + instance buffer are bound and DDGI is enabled in the panel.
-                if (ddgi && !g_no_ddgi) {
+                if (ddgi && !fx_off(::gws::live::NoDdgi)) {
                     engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "DDGI.Trace");
                     ddgi->set_view_proj(cam.proj * cam.view);   // composite reads depth (F5)
                     ddgi->execute_trace(cmd);
@@ -21388,14 +21413,14 @@ int main(int argc, char** argv) {
                     const float sky = scene ? scene->GetSkyIntensity() : 1.0f;
                     lighting->set_sky_intensity(sky * (1.0f - 0.92f * editor_state.script_ctx.environment_darkness));
                     if (post_processing) post_processing->set_sky_exposure(scene && scene->GetSkyFixedExposure() ? 1.0f : 0.0f);
-                    if (static const bool log_env = std::getenv("GWS_TEST_LOG_ENVIRONMENT") != nullptr; log_env && frame_count % 120 == 0)
+                    if (const bool log_env = ::gws::live::on(::gws::live::LogEnvironment); log_env && frame_count % 120 == 0)
                         spdlog::info("[encounter] darkness {:.3f}, sky intensity {:.4f}", editor_state.script_ctx.environment_darkness, sky * (1.0f - 0.92f * editor_state.script_ctx.environment_darkness));
                 }
                 { GWS_PROFILE_ZONE("stage_lighting");
                   graph->execute_stage(cmd, RenderGraphStage::Lighting,   {}); }
                 // DDGI composite — adds probe irradiance (indirect diffuse) onto
                 // the freshly lit HDR before SSR/clouds/shafts/fog layer over it.
-                if (ddgi && !g_no_ddgi) {
+                if (ddgi && !fx_off(::gws::live::NoDdgi)) {
                     engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "DDGI.Composite");
                     ddgi->execute_composite(cmd);
                 }
@@ -21403,7 +21428,7 @@ int main(int argc, char** argv) {
                 // transparent fragments are drawn. Runs outside the render
                 // graph because the graph models only render-pass stages and
                 // SSR is a compute + render-pass pair owned by its own class.
-                if (ssr && !g_no_ssr) {
+                if (ssr && !fx_off(::gws::live::NoSsr)) {
                     ssr->set_cloud_sky_enabled(clouds && clouds->clouds_visible());
                     // The image light the lighting pass gave each surface: the reflection a
                     // ray finds is swapped in for it, with the same weight (0.9.2).
@@ -21420,7 +21445,7 @@ int main(int argc, char** argv) {
                 // Water surfaces — collect every active WaterComponent and render
                 // them into the HDR target (before clouds/shafts so atmospherics
                 // layer on top of the water).
-                if (water_pass && !g_no_water) {
+                if (water_pass && !fx_off(::gws::live::NoWater)) {
                     water_pass->set_sun(sun_dir_for_rt, sun_color_for_rt);
                     water_pass->set_sun_shadow_matrix(shadow_view_proj, shadow_active);
                     { engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "Water");
@@ -21431,7 +21456,7 @@ int main(int argc, char** argv) {
                 // the air's clouds, shafts and fog show nowhere and are skipped.
                 // Nearer the surface they run, and the water pass puts the water
                 // back over them below the waterline (execute_under, after the fog).
-                const bool eye_under_water = water_pass && !g_no_water && water_pass->air_hidden();
+                const bool eye_under_water = water_pass && !fx_off(::gws::live::NoWater) && water_pass->air_hidden();
                 // Volumetric clouds — distant sky layer; composite before the
                 // light shafts so shafts scatter in front of the clouds.
                 if (clouds && !eye_under_water) {
@@ -21469,7 +21494,7 @@ int main(int argc, char** argv) {
                 // The scene's air (0.9.4): its fog and its fog volumes. The volumetric fog runs
                 // where the quality allows it AND the scene has some -- a scene without fog
                 // costs nothing and looks as it did.
-                g_froxel_fog_allowed = froxel_fog && froxel_fog->is_enabled() && !g_no_froxel;
+                g_froxel_fog_allowed = froxel_fog && froxel_fog->is_enabled() && !fx_off(::gws::live::NoFroxel);
                 // Fog volumes (FogVolumeComponent): those within the fog's range, the 16
                 // nearest the camera.
                 static std::vector<FroxelFogVolume> fog_volumes;
@@ -21548,7 +21573,7 @@ int main(int argc, char** argv) {
                 } else if (froxel_fog) {
                     froxel_fog->prime(cmd);   // the transparent pass still reads its (empty) volume
                 }
-                if (water_pass && !g_no_water && water_pass->camera_depth() > -1e29f) {
+                if (water_pass && !fx_off(::gws::live::NoWater) && water_pass->camera_depth() > -1e29f) {
                     engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "WaterUnder");
                     water_pass->execute_under(cmd);
                 }
@@ -21661,6 +21686,11 @@ int main(int argc, char** argv) {
                               prof.get_total_gpu_time_ms(), ps.size(), line);
             }
 
+            // View > Debug switches: the before picture, if one was asked for.
+            if (render_scene && post_processing)
+                schizo::editor::live_panel().record(cmd, post_processing->get_output_vk_image(),
+                                                    post_processing->output_width(), post_processing->output_height());
+
             // ImGui render pass — clears swapchain to dark gray, then draws UI on top.
             // The 3D scene is shown inside the Viewport panel via ImGui::Image().
             VkClearValue imgui_clear{};
@@ -21754,6 +21784,7 @@ int main(int argc, char** argv) {
 
             g_cp.mark("pre_present");
             { GWS_PROFILE_ZONE("present");
+              FrameWait fw_;
               swapchain->present_image(image_index, present_sems[image_index]); }
             current_frame = (current_frame + 1) % kMaxFrames;
             ++frame_count;
@@ -21896,7 +21927,7 @@ int main(int argc, char** argv) {
                         return a->duration_ms > b->duration_ms;
                     });
                     std::string worst;
-                    static const size_t gpu_listed = std::getenv("GWS_HEALTH_ALL_GPU") ? 64 : 3;   // every timed pass
+                    const size_t gpu_listed = ::gws::live::on(::gws::live::HealthAllGpu) ? 64 : 3;   // every timed pass
                     for (size_t i = 0; i < top.size() && i < gpu_listed; ++i) {
                         if (top[i]->duration_ms < 0.005f) break;
                         char b[64];
@@ -21951,6 +21982,7 @@ int main(int argc, char** argv) {
 
         if (viewport_ds != VK_NULL_HANDLE)
             ImGui_ImplVulkan_RemoveTexture(viewport_ds);
+        schizo::editor::live_panel().shutdown();
 
         imgui.reset();  // ImGui::DestroyContext + backends shutdown
 

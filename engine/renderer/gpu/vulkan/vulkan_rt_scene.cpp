@@ -33,6 +33,7 @@
 #include <cstdlib>
 #include "jobs/job_system.h"
 #include <cstdint>
+#include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace gws::renderer::gpu {
 
@@ -655,7 +656,7 @@ void VulkanRtScene::update(VkCommandBuffer cmd, const DrawItem* items, size_t co
     // none of it is redone (the editor passes the draws in a stable order, so
     // a moving camera alone does not count as a change). GWS_RT_FULL=1
     // rebuilds every frame regardless.
-    static const bool rt_full = std::getenv("GWS_RT_FULL") != nullptr;
+    const bool rt_full = ::gws::live::on(::gws::live::RtFull);
     last_skipped_ = false;
     if (!rt_full && have_built_ && tlas_.handle != VK_NULL_HANDLE &&
         built_from_.size() == count) {

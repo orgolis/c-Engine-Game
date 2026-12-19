@@ -1,6 +1,7 @@
 # The CPU profiler: scoped zones per thread (profiler.h); profiler.cpp holds
 # each thread's buffer and zone stack (fiber-local on MinGW, see there).
-add_library(gws_profiler STATIC profiler.cpp)
+# live_switches.cpp: the debug switches, set by their variables and changeable live.
+add_library(gws_profiler STATIC profiler.cpp live_switches.cpp)
 
 target_include_directories(gws_profiler
     PUBLIC

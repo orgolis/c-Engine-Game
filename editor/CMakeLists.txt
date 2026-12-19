@@ -122,6 +122,7 @@ target_sources(editor
         src/script_params.cpp
         src/scene_playback_manager.cpp
         src/tracking_panel.cpp
+        src/live_panel.cpp
         src/console_panel.cpp
         # ImGui core
         ${CMAKE_SOURCE_DIR}/third_party/imgui/imgui.cpp
