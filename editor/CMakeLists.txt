@@ -32,6 +32,8 @@ target_link_libraries(editor
         stb_image          # game export: icons (the decoder is built in the renderer)
         gws_jobs           # work-stealing job system (Stage 0.3)
         gws_profiler       # core CPU profiler - scoped zones (Stage 0.6)
+        gws_trace          # the tracking tool: raw timeline, written for ui.perfetto.dev
+        gws_memhook        # ... and every C++ allocation counted (memtrack.h)
         gws_ecs            # ECS World + components (Stage 1)
         gws_serialization  # reflection-driven archive (net snapshots, Stage 7)
         gws_asset_pipeline # cooked-asset bundles (Stage 2)
@@ -43,6 +45,22 @@ target_link_libraries(editor
         gws_ui             # runtime game-UI framework (HUD/menus) — Game-UI pillar
         gws_diagnostics    # crash handler + persistent/ring-buffer logging
 )
+
+# The memory tracking (gws_memhook) replaces operator new / delete: there must
+# be one pair in the process, so the C++ runtime is linked in, not loaded as
+# libstdc++-6.dll (whose own delete would free tracked blocks wrongly).
+if(MINGW)
+    target_link_options(editor PRIVATE -static-libgcc -static-libstdc++)
+endif()
+
+# GPU memory and command tracking: the editor's own Vulkan calls (and the
+# ImGui Vulkan backend it compiles) counted like the renderer's.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_property(SOURCE src/main.cpp
+                        ${CMAKE_SOURCE_DIR}/third_party/imgui/backends/imgui_impl_vulkan.cpp
+        TARGET_DIRECTORY editor APPEND PROPERTY COMPILE_OPTIONS
+        "-include${CMAKE_SOURCE_DIR}/engine/renderer/gpu/vulkan/gws_vk_track.h")
+endif()
 
 # Engine version string, for the crash-report header / diagnostics.
 target_compile_definitions(editor PRIVATE GWS_ENGINE_VERSION="${PROJECT_VERSION}")
@@ -103,6 +121,7 @@ target_sources(editor
         src/script_api_editor.cpp
         src/script_params.cpp
         src/scene_playback_manager.cpp
+        src/tracking_panel.cpp
         src/console_panel.cpp
         # ImGui core
         ${CMAKE_SOURCE_DIR}/third_party/imgui/imgui.cpp

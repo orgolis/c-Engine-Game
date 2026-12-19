@@ -19,6 +19,7 @@
 
 #include "world.h"
 #include "jobs/job_system.h"
+#include "profiler/profiler.h"   // each system a zone (its name)
 #include "reflection/reflection.h"
 
 #include <algorithm>
@@ -97,6 +98,7 @@ public:
 
     // Execute all systems for one frame: dependency waves + command playback.
     void run(World& world) {
+        GWS_PROFILE_ZONE("ecs.systems");
         const size_t n = systems_.size();
         if (n == 0) return;
 
@@ -122,6 +124,7 @@ public:
             // concurrently. Each gets its own command buffer.
             std::vector<EntityCommandBuffer> cmds(ready.size());
             auto run_one = [&](size_t k) {
+                GWS_PROFILE_ZONE(systems_[ready[k]].name);
                 systems_[ready[k]].fn(world, cmds[k]);
             };
             if (js.initialized() && ready.size() > 1) {

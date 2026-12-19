@@ -13,6 +13,7 @@ target_link_libraries(gws_ecs INTERFACE
     gws_reflection
     gws_serialization
     gws_jobs
+    gws_profiler   # each system a zone (system_scheduler.h)
 )
 
 target_compile_features(gws_ecs INTERFACE cxx_std_20)

@@ -314,6 +314,11 @@ bool VulkanRenderGraph::resolve_timings() {
             return previous;
         }
         if (pair[1] <= pair[0]) return previous;
+        const uint32_t si = static_cast<uint32_t>(stage);
+        if (si < 8 && last_traced_begin_[si] != pair[0]) {
+            last_traced_begin_[si] = pair[0];
+            stage_ticks_.push_back({stage_name(stage), pair[0], pair[1]});
+        }
         const double ns = static_cast<double>(pair[1] - pair[0]) * timestamp_period_ns_;
         return ns / 1000.0; // ns → µs
     };
@@ -332,6 +337,12 @@ bool VulkanRenderGraph::resolve_timings() {
     last_transparent_us_  = stats_.transparent_us;
     last_post_process_us_ = stats_.post_process_us;
     return true;
+}
+
+std::vector<VulkanRenderGraph::StageTicks> VulkanRenderGraph::take_stage_ticks() {
+    std::vector<StageTicks> out;
+    out.swap(stage_ticks_);
+    return out;
 }
 
 void VulkanRenderGraph::update_gpu_profiler() {

@@ -20,6 +20,7 @@
 // Zero-cost when GWS_PROFILE_ENABLED == 0 (macros expand to nothing).
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -41,11 +42,56 @@ namespace gws::profile {
 
 using profile_clock = std::chrono::steady_clock;
 
-inline uint64_t now_ns() {
+inline uint64_t steady_ns() {
     return static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             profile_clock::now().time_since_epoch()).count());
 }
+
+// The profiler's clock. On x86 with an invariant TSC: the CPU's cycle counter,
+// scaled to nanoseconds by a 10 ms measurement against steady_clock at first
+// use -- ~9 ns a read and sub-nanosecond steps, where steady_clock on Windows
+// is ~36 ns and steps in 100 ns (QPC at 10 MHz). Elsewhere steady_clock.
+// Same epoch as steady_clock (to within that measurement); durations are good
+// to ~1e-5 of their length. GWS_PROFILE_STEADY_CLOCK=1 forces steady_clock.
+struct Clock {
+    bool     tsc = false;
+    uint64_t base_tsc = 0, base_ns = 0;
+    double   ns_per_tick = 0.0;
+    Clock() {
+#if defined(__x86_64__) && defined(__GNUC__)
+        if (std::getenv("GWS_PROFILE_STEADY_CLOCK")) return;
+        unsigned int a = 0, b = 0, c = 0, d = 0;
+        __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000000u));
+        if (a < 0x80000007u) return;
+        __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000007u));
+        if (!(d & (1u << 8))) return;                      // not invariant: varies with power states
+        const uint64_t n0 = steady_ns(), t0 = __builtin_ia32_rdtsc();
+        uint64_t n1 = n0, t1 = t0;
+        while (n1 - n0 < 10000000ull) { n1 = steady_ns(); t1 = __builtin_ia32_rdtsc(); }
+        if (t1 <= t0) return;
+        ns_per_tick = double(n1 - n0) / double(t1 - t0);
+        base_tsc = t1;
+        base_ns  = n1;
+        tsc = true;
+#endif
+    }
+    static const Clock& get() { static const Clock c; return c; }
+};
+
+inline uint64_t now_ns() {
+#if defined(__x86_64__) && defined(__GNUC__)
+    const Clock& c = Clock::get();
+    if (c.tsc) {
+        const int64_t dt = static_cast<int64_t>(__builtin_ia32_rdtsc() - c.base_tsc);
+        return c.base_ns + static_cast<uint64_t>(static_cast<int64_t>(double(dt) * c.ns_per_tick));
+    }
+#endif
+    return steady_ns();
+}
+/// What the clock is: "tsc" (with its ns per tick) or "steady".
+inline bool clock_is_tsc() { return Clock::get().tsc; }
+inline double clock_ns_per_tick() { return Clock::get().ns_per_tick; }
 
 // One completed zone. `tag` is a string literal (stable address); we only
 // build std::strings at aggregation time, never on the hot path.
@@ -57,16 +103,56 @@ struct Event {
     uint32_t    depth;       // nesting level within this thread (for flame UI)
 };
 
+// The zones open on a thread, innermost last: the memory hook charges an
+// allocation to the innermost (memtrack.h).
+struct ZoneStack {
+    static constexpr uint32_t kMax = 64;
+    const char* tags[kMax] = {};
+    uint32_t    depth = 0;
+    const char* phase = nullptr;   // set_phase(): the charge outside any zone
+};
+
+/// Names what this thread is doing outside any zone ("startup.device",
+/// "teardown", ...): an allocation made with no zone open is charged to it.
+/// A string literal (kept by pointer); nullptr clears it.
+void set_phase(const char* phase);
+
+/// The innermost zone open on this thread ("(no zone)" outside any, or on a
+/// thread that never opened one). Never allocates: safe from operator new,
+/// and while a thread is being torn down (profiler.cpp).
+const char* current_zone();
+/// The innermost zone open on this thread, or nullptr (no phase fallback).
+const char* current_zone_tag();
+
+/// Names this thread in traces ("job worker 3"). Copied.
+void set_thread_name(const char* name);
+/// Every named thread, by the profiler's thread id.
+std::unordered_map<uint32_t, std::string> thread_names();
+/// A zone tag that is not a literal ("task: Import rock.obj"): one stored copy
+/// per distinct text, kept for the program's life. For names made at run time
+/// that repeat (tasks, asset kinds) -- not one per frame.
+const char* intern(const std::string& text);
+
 struct ThreadBuffer {
     std::vector<Event> events;
     uint32_t           depth     = 0;
     uint32_t           thread_id = 0;
+    ZoneStack*         zones     = nullptr;   // this thread's t_zones
+    // Held while this thread appends an event and while end_frame (another
+    // thread) collects and clears them: a worker's zone -- a task, a job --
+    // can close at any moment, also during end_frame. Uncontended almost
+    // always: a few ns.
+    std::atomic_flag   busy = ATOMIC_FLAG_INIT;
+    void lock()   { while (busy.test_and_set(std::memory_order_acquire)) {} }
+    void unlock() { busy.clear(std::memory_order_release); }
     ~ThreadBuffer();             // unregisters from the profiler (defined below)
 };
 
 class Profiler {
 public:
-    static Profiler& instance() { static Profiler p; return p; }
+    // Never destroyed: threads that end during process exit still hand their
+    // buffers back to it.
+    static Profiler& instance() { static Profiler* p = new Profiler; return *p; }
 
     struct TagStat {
         uint64_t total_ns = 0;   // summed across ALL threads (total CPU work)
@@ -85,10 +171,38 @@ public:
 
     void begin_frame() { frame_begin_ns_ = now_ns(); }
 
+    // The raw timeline, for the trace recorder (trace.h): when set, each
+    // end_frame hands it every event of the frame (all threads) before they
+    // are folded into totals and cleared -- outside the profiler's lock.
+    using FrameSink = void (*)(uint64_t begin_ns, uint64_t end_ns, std::vector<Event>& events, bool slow);
+    void set_frame_sink(FrameSink s) { sink_.store(s, std::memory_order_relaxed); }
+    // Run first in every end_frame, before the sink (the memory tracker rolls
+    // its per-frame numbers here, so the trace records this frame's).
+    using FrameHook = void (*)();
+    void set_frame_hook(FrameHook h) { hook_.store(h, std::memory_order_relaxed); }
+
     // Call from the main thread when no worker is running profiled code.
     void end_frame() {
-        const uint64_t end = now_ns();
+        if (const FrameHook h = hook_.load(std::memory_order_relaxed)) h();
+        const FrameSink sink = sink_.load(std::memory_order_relaxed);
+        bool slow = false;
+        uint64_t begin = 0, end = 0;
+        {
+        end = now_ns();
         std::lock_guard<std::mutex> lk(mutex_);
+        begin = frame_begin_ns_;
+        // Each thread's events, taken under its lock (it may be appending).
+        frame_events_.clear();
+        for (ThreadBuffer* b : buffers_) {
+            b->lock();
+            frame_events_.insert(frame_events_.end(), b->events.begin(), b->events.end());
+            b->events.clear();
+            // The zones still open on it stay open: its depth is theirs.
+            b->depth = b->zones ? b->zones->depth : 0;
+            b->unlock();
+        }
+        frame_events_.insert(frame_events_.end(), retired_.begin(), retired_.end());   // threads that exited
+        retired_.clear();
         last_.clear();
         last_frame_ns_ = end - frame_begin_ns_;
         auto accumulate = [this](const Event& e) {
@@ -98,13 +212,8 @@ public:
             s.calls    += 1;
             if (d > s.max_ns) s.max_ns = d;
         };
-        for (ThreadBuffer* b : buffers_) {
-            for (const Event& e : b->events) accumulate(e);
-            b->events.clear();
-            b->depth = 0;
-        }
-        for (const Event& e : retired_) accumulate(e);   // threads that exited
-        retired_.clear();
+        for (const Event& e : frame_events_) accumulate(e);
+        if (sink) sink_events_.swap(frame_events_);
 
         // A frame that took absurdly long is the single most useful thing this
         // profiler knows, and until now it only showed it in an on-screen
@@ -119,6 +228,7 @@ public:
         }();
         const double frame_ms = double(last_frame_ns_) / 1.0e6;
         if (frame_ms >= slow_ms) {
+            slow = true;
             ++slow_frames_;
             // Unbounded logging would itself stall a machine that is already
             // stalling; the first 40 are plenty to find a culprit.
@@ -135,6 +245,8 @@ public:
                 spdlog::warn("[slow-frame] {}", format_report());
             }
         }
+        }
+        if (sink) sink(begin, end, sink_events_, slow);
     }
 
     uint64_t slow_frame_count() const { return slow_frames_; }
@@ -162,6 +274,10 @@ private:
     std::mutex                                mutex_;
     std::vector<ThreadBuffer*>                buffers_;
     std::vector<Event>                        retired_;   // from exited threads
+    std::vector<Event>                        sink_events_;   // this frame's, for the sink
+    std::vector<Event>                        frame_events_;  // this frame's, every thread
+    std::atomic<FrameSink>                    sink_{nullptr};
+    std::atomic<FrameHook>                    hook_{nullptr};
     std::unordered_map<std::string, TagStat>  last_;
     uint64_t                                  slow_frames_    = 0;
     uint64_t                                  frame_begin_ns_ = 0;
@@ -170,7 +286,9 @@ private:
 
 inline void Profiler::retire_buffer(ThreadBuffer* b) {
     std::lock_guard<std::mutex> lk(mutex_);
+    b->lock();
     retired_.insert(retired_.end(), b->events.begin(), b->events.end());
+    b->unlock();
     buffers_.erase(std::remove(buffers_.begin(), buffers_.end(), b),
                    buffers_.end());
 }
@@ -179,39 +297,39 @@ inline ThreadBuffer::~ThreadBuffer() {
     Profiler::instance().retire_buffer(this);
 }
 
-// The calling thread's buffer (registered once, on first use).
-inline ThreadBuffer& thread_buffer() {
-    thread_local ThreadBuffer tb;
-    thread_local bool registered = [](ThreadBuffer* p) {
-        p->thread_id = static_cast<uint32_t>(
-            std::hash<std::thread::id>{}(std::this_thread::get_id()));
-        Profiler::instance().register_buffer(p);
-        return true;
-    }(&tb);
-    (void)registered;
-    return tb;
-}
+// The calling thread's buffer (registered once, on first use). In
+// profiler.cpp: on MinGW a C++ thread_local's storage is freed before its
+// destructor runs at thread exit, so the buffer lives in fiber-local storage
+// there, handed back to the profiler by the slot's exit callback.
+ThreadBuffer& thread_buffer();
 
 // RAII zone: records a {tag,thread,start,end} event for its lifetime.
 class ScopedZone {
 public:
-    explicit ScopedZone(const char* tag) : tag_(tag) {
-        ThreadBuffer& tb = thread_buffer();
-        depth_ = tb.depth++;
+    // The thread's buffer is looked up once (thread_local access is a call on
+    // this toolchain) and kept for the destructor.
+    explicit ScopedZone(const char* tag) : tag_(tag), tb_(&thread_buffer()) {
+        depth_ = tb_->depth++;
+        ZoneStack& z = *tb_->zones;
+        if (z.depth < ZoneStack::kMax) z.tags[z.depth] = tag;
+        ++z.depth;
         start_ = now_ns();
     }
     ~ScopedZone() {
         const uint64_t end = now_ns();
-        ThreadBuffer& tb = thread_buffer();
-        if (tb.depth) --tb.depth;
-        tb.events.push_back(Event{ tag_, start_, end, tb.thread_id, depth_ });
+        if (tb_->depth) --tb_->depth;
+        if (tb_->zones->depth) --tb_->zones->depth;
+        tb_->lock();
+        tb_->events.push_back(Event{ tag_, start_, end, tb_->thread_id, depth_ });
+        tb_->unlock();
     }
     ScopedZone(const ScopedZone&) = delete;
     ScopedZone& operator=(const ScopedZone&) = delete;
 private:
-    const char* tag_;
-    uint64_t    start_;
-    uint32_t    depth_;
+    const char*   tag_;
+    ThreadBuffer* tb_;
+    uint64_t      start_;
+    uint32_t      depth_;
 };
 
 }  // namespace gws::profile

@@ -1,6 +1,8 @@
 #include "job_system.h"
 #include "work_stealing_queue.h"
 #include "memory/alloc_worker.h"  // set this thread's per-worker allocator slot
+#include "profiler/profiler.h"     // each job a zone, each worker named (the tracking tool)
+#include <string>
 
 #include <chrono>
 #include <condition_variable>
@@ -104,6 +106,7 @@ Job* JobSystem::allocate_job() {
     Job* j = &t_job_ring[(t_job_head++) & (kJobRingSize - 1)];
     j->function = nullptr;
     j->parent   = nullptr;
+    j->zone     = gws::profile::current_zone_tag();   // null outside any zone: "job"
     j->unfinished.store(0, std::memory_order_relaxed);
     return j;
 }
@@ -143,7 +146,10 @@ Job* JobSystem::get_job() {
 }
 
 void JobSystem::execute(Job* job) {
-    if (job->function) job->function(job);
+    if (job->function) {
+        GWS_PROFILE_ZONE(job->zone ? job->zone : "job");
+        job->function(job);
+    }
     finish(job);
 }
 
@@ -166,6 +172,7 @@ void JobSystem::worker_loop(unsigned index) {
     t_worker_index = index;
     t_rng          = index * 2654435761u + 1u;
     gws::memory::alloc_worker_index() = index;  // per-worker frame-allocator slot
+    gws::profile::set_thread_name(("job worker " + std::to_string(index)).c_str());
 
     while (impl_->running.load(std::memory_order_acquire)) {
         if (Job* j = get_job()) {

@@ -1,4 +1,5 @@
 #include "task_runner.h"
+#include "profiler/profiler.h"   // each task a zone, the workers named (the tracking tool)
 
 #include <algorithm>
 #include <memory>
@@ -83,6 +84,7 @@ void TaskRunner::cancel_all() {
 }
 
 void TaskRunner::worker_loop() {
+    gws::profile::set_thread_name("task worker");
     for (;;) {
         std::shared_ptr<Entry> e;
         {
@@ -120,6 +122,7 @@ void TaskRunner::worker_loop() {
         std::string error;
         try {
             TaskContext ctx(&e->cancelled, &mutex_, &e->info);
+            GWS_PROFILE_ZONE(gws::profile::intern("task: " + e->info.label));
             e->fn(ctx);
             if (e->cancelled.load(std::memory_order_relaxed)) result = TaskState::Cancelled;
         } catch (const std::exception& ex) {
@@ -153,6 +156,8 @@ size_t TaskRunner::poll() {
     for (auto& e : done) {
         if (!e->on_complete) continue;
         try {
+            // Its completion (an asset's upload, say) a zone on this thread too.
+            GWS_PROFILE_ZONE(gws::profile::intern("done: " + e->info.label));
             e->on_complete(e->info);
         } catch (...) {
             // A failing completion handler must not take the editor with it,

@@ -1,0 +1,613 @@
+#include "tracking_panel.h"
+
+#include "profiler/capture.h"
+#include "profiler/gpumem.h"
+#include "profiler/memtrack.h"
+#include "profiler/profiler.h"
+#include "profiler/trace.h"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+#include <cstdint>
+
+namespace schizo::editor {
+namespace {
+
+namespace tr = gws::trace;
+
+struct Loaded {
+    tr::Capture cap;
+    tr::Summary sum;
+    std::string label;
+    bool        ok = false;
+    void set(tr::Capture c, std::string l) {
+        cap = std::move(c);
+        sum = tr::summarize(cap);
+        label = std::move(l);
+        ok = !cap.empty();
+    }
+};
+
+struct State {
+    Loaded a, b;
+    tr::Comparison cmp;
+    bool   cmp_dirty = true;
+    bool   follow = false;
+    double follow_next = 0.0;
+    int    sel_frame = -1;
+    double v0 = 0.0, v1 = 0.0;           // the timeline's view (us)
+    std::string highlight;                // a zone picked in the timeline or the table
+    char   filter[64] = "";
+    char   cmp_filter[64] = "";
+    std::vector<std::filesystem::path> files;
+    double files_at = -1e9;
+    int    file_sel = 0;
+    std::string status;
+    std::string saving;                   // the file being written
+    bool   goto_timeline = false;
+    int    zone_sort = 2;                 // the Zones table's sort column
+    bool   zone_asc = false;
+};
+
+State& st() { static State s; return s; }
+
+std::string now_label() {
+    const auto t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    char b[32];
+    std::strftime(b, sizeof b, "%H:%M:%S", std::localtime(&t));
+    return b;
+}
+
+ImU32 zone_color(const char* name, bool gpu, bool lit) {
+    const size_t h = std::hash<std::string_view>{}(name);
+    const float hue = float(h % 1000) / 1000.0f;
+    const float sat = gpu ? 0.45f : 0.55f, val = lit ? 1.0f : 0.78f;
+    float r, g, b;
+    ImGui::ColorConvertHSVtoRGB(hue, sat, val, r, g, b);
+    return ImGui::GetColorU32(ImVec4(r, g, b, 1.0f));
+}
+
+void select_frame(State& s, int fi) {
+    const auto& fr = s.a.cap.frames;
+    if (fi < 0 || fi >= int(fr.size())) return;
+    s.sel_frame = fi;
+    const double pad = fr[fi].dur_us * 0.04;
+    s.v0 = fr[fi].begin_us - pad;
+    s.v1 = fr[fi].begin_us + fr[fi].dur_us + pad;
+}
+
+void set_a(State& s, tr::Capture c, std::string label) {
+    s.a.set(std::move(c), std::move(label));
+    s.cmp_dirty = true;
+    if (!s.a.ok) { s.sel_frame = -1; return; }
+    // The slowest frame first: that is usually the question.
+    int worst = 0;
+    for (int i = 0; i < int(s.a.cap.frames.size()); ++i)
+        if (s.a.cap.frames[i].dur_us > s.a.cap.frames[worst].dur_us) worst = i;
+    if (s.sel_frame < 0 || s.sel_frame >= int(s.a.cap.frames.size()) || !s.follow) select_frame(s, worst);
+}
+
+void refresh_files(State& s, const std::string& dir) {
+    s.files.clear();
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(dir, ec))
+        if (e.is_regular_file(ec) && e.path().extension() == ".json") s.files.push_back(e.path());
+    std::sort(s.files.begin(), s.files.end(), [](const auto& x, const auto& y) {
+        std::error_code e1, e2;
+        return std::filesystem::last_write_time(x, e1) > std::filesystem::last_write_time(y, e2);
+    });
+    s.file_sel = std::clamp(s.file_sel, 0, std::max(0, int(s.files.size()) - 1));
+}
+
+bool load_into(Loaded& l, const std::filesystem::path& p, std::string& status) {
+    tr::Capture c;
+    std::string err;
+    const auto u8 = p.u8string();
+    const std::string path(reinterpret_cast<const char*>(u8.data()), u8.size());
+    if (!tr::load(path, c, &err)) { status = "Could not read: " + err; return false; }
+    const auto n = p.filename().u8string();
+    l.set(std::move(c), std::string(reinterpret_cast<const char*>(n.data()), n.size()));
+    status.clear();
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Timeline
+// ---------------------------------------------------------------------------
+void draw_frame_strip(State& s) {
+    const auto& fr = s.a.cap.frames;
+    if (fr.empty()) return;
+    const float h = 46.0f;
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const float w = std::max(50.0f, ImGui::GetContentRegionAvail().x);
+    ImGui::InvisibleButton("##frames", ImVec2(w, h));
+    const bool hovered = ImGui::IsItemHovered();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), ImGui::GetColorU32(ImGuiCol_FrameBg));
+    double top = 0.0;
+    for (const auto& f : fr) top = std::max(top, f.dur_us);
+    top = std::max(top, 1.0);
+    const double med = s.a.sum.frame_p50 * 1000.0;
+    const float bw = w / float(fr.size());
+    // 16.7 and 33.3 ms lines.
+    for (double ms : {16.667, 33.333}) {
+        if (ms * 1000.0 > top) continue;
+        const float y = p0.y + h - float(ms * 1000.0 / top) * h;
+        dl->AddLine(ImVec2(p0.x, y), ImVec2(p0.x + w, y), IM_COL32(255, 255, 255, 40));
+    }
+    for (size_t i = 0; i < fr.size(); ++i) {
+        const float x0 = p0.x + float(i) * bw, x1 = x0 + std::max(1.0f, bw - 1.0f);
+        const float y0 = p0.y + h - float(fr[i].dur_us / top) * h;
+        const double d = fr[i].dur_us;
+        const ImU32 col = d > std::max(2.0 * med, med + 5000.0) ? IM_COL32(230, 70, 60, 255)
+                        : d > 1.25 * med                         ? IM_COL32(230, 190, 60, 255)
+                                                                  : IM_COL32(90, 180, 110, 255);
+        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, p0.y + h), col);
+        if (int(i) == s.sel_frame) dl->AddRect(ImVec2(x0 - 1, p0.y), ImVec2(x1 + 1, p0.y + h), IM_COL32(255, 255, 255, 255));
+    }
+    if (hovered) {
+        const int i = std::clamp(int((ImGui::GetIO().MousePos.x - p0.x) / bw), 0, int(fr.size()) - 1);
+        ImGui::SetTooltip("frame %llu: %.3f ms", static_cast<unsigned long long>(fr[i].index), fr[i].dur_us / 1000.0);
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) select_frame(s, i);
+    }
+}
+
+void draw_timeline(State& s) {
+    const tr::Capture& c = s.a.cap;
+    if (s.v1 <= s.v0) { s.v0 = 0; s.v1 = c.frames.back().begin_us + c.frames.back().dur_us; }
+    constexpr float kName = 150.0f, kRow = 17.0f, kRuler = 18.0f;
+    constexpr uint32_t kMaxDepth = 14;
+    // Lanes.
+    float total_h = kRuler;
+    for (const auto& t : c.tracks) total_h += kRow * float(std::min(t.max_depth, kMaxDepth) + 1) + 4.0f;
+
+    ImGui::BeginChild("##timeline", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoMove);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float width = std::max(100.0f, ImGui::GetContentRegionAvail().x);
+    const float plot_w = width - kName;
+    ImGui::InvisibleButton("##tl_area", ImVec2(width, std::max(total_h, ImGui::GetContentRegionAvail().y)));
+    const bool hovered = ImGui::IsItemHovered();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImGuiIO& io = ImGui::GetIO();
+    const double span = s.v1 - s.v0;
+    auto to_x = [&](double us) { return origin.x + kName + float((us - s.v0) / span) * plot_w; };
+    auto to_us = [&](float x) { return s.v0 + double(x - origin.x - kName) / plot_w * span; };
+
+    // Zoom (wheel, about the cursor) and pan (drag).
+    if (hovered && io.MouseWheel != 0.0f && io.MousePos.x > origin.x + kName) {
+        const double at = to_us(io.MousePos.x);
+        const double f = io.MouseWheel > 0 ? 0.8 : 1.25;
+        s.v0 = at - (at - s.v0) * f;
+        s.v1 = at + (s.v1 - at) * f;
+        if (s.v1 - s.v0 < 1.0) s.v1 = s.v0 + 1.0;   // 1 us at the closest
+    }
+    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
+        const double d = double(io.MouseDelta.x) / plot_w * (s.v1 - s.v0);
+        s.v0 -= d; s.v1 -= d;
+    }
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) select_frame(s, s.sel_frame);
+
+    const ImVec2 clip0(origin.x + kName, origin.y), clip1(origin.x + width, origin.y + total_h);
+    // Ruler: ticks at a round step.
+    {
+        // 1, 2, 5 x 10^n: about ten ticks across.
+        const double raw = span / 10.0, p10 = std::pow(10.0, std::floor(std::log10(std::max(raw, 1e-3))));
+        const double m = raw / p10;
+        const double step = (m < 2.0 ? 2.0 : m < 5.0 ? 5.0 : 10.0) * p10;
+        const double frame0 = s.sel_frame >= 0 ? c.frames[s.sel_frame].begin_us : 0.0;
+        dl->PushClipRect(clip0, clip1, true);
+        for (double t = std::ceil((s.v0 - frame0) / step) * step + frame0; t < s.v1; t += step) {
+            const float x = to_x(t);
+            dl->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + total_h), IM_COL32(255, 255, 255, 18));
+            char b[32];
+            const double rel = (t - frame0) / 1000.0;
+            std::snprintf(b, sizeof b, step >= 1000.0 ? "%.0f ms" : step >= 100.0 ? "%.1f ms" : "%.3f ms", rel);
+            dl->AddText(ImVec2(x + 2, origin.y + 1), IM_COL32(200, 200, 200, 200), b);
+        }
+        // Frame boundaries.
+        for (const auto& f : c.frames) {
+            if (f.begin_us < s.v0 || f.begin_us > s.v1) continue;
+            const float x = to_x(f.begin_us);
+            dl->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + total_h), IM_COL32(255, 255, 255, 70));
+        }
+        dl->PopClipRect();
+    }
+
+    const tr::CapZone* hover_zone = nullptr;
+    const tr::CapTrack* hover_track = nullptr;
+    float y = origin.y + kRuler;
+    for (const auto& t : c.tracks) {
+        const uint32_t depth = std::min(t.max_depth, kMaxDepth);
+        const float lane_h = kRow * float(depth + 1);
+        dl->AddRectFilled(ImVec2(origin.x, y), ImVec2(origin.x + width, y + lane_h + 2), IM_COL32(255, 255, 255, t.gpu ? 10 : 6));
+        dl->AddText(ImVec2(origin.x + 4, y + 1), t.gpu ? IM_COL32(170, 200, 255, 255) : IM_COL32(220, 220, 220, 255), t.name.c_str());
+        dl->PushClipRect(ImVec2(clip0.x, y), ImVec2(clip1.x, y + lane_h + 2), true);
+        for (const auto& z : t.zones) {
+            if (z.start_us > s.v1) break;
+            if (z.start_us + z.dur_us < s.v0 || z.depth > kMaxDepth) continue;
+            const float x0 = to_x(z.start_us), x1 = to_x(z.start_us + z.dur_us);
+            if (x1 - x0 < 0.35f) continue;
+            const float zy = y + kRow * float(z.depth);
+            const bool lit = !s.highlight.empty() && s.highlight == z.name;
+            dl->AddRectFilled(ImVec2(x0, zy + 1), ImVec2(std::max(x1, x0 + 1.0f), zy + kRow - 1), zone_color(z.name, t.gpu, lit));
+            if (lit) dl->AddRect(ImVec2(x0, zy + 1), ImVec2(std::max(x1, x0 + 1.0f), zy + kRow - 1), IM_COL32(255, 255, 255, 255));
+            if (x1 - x0 > 28.0f) {
+                char b[160];
+                std::snprintf(b, sizeof b, "%s %.3f", z.name, z.dur_us / 1000.0);
+                const float tx = std::max(x0, clip0.x) + 2.0f;
+                dl->PushClipRect(ImVec2(std::max(x0, clip0.x), zy), ImVec2(std::min(x1, clip1.x), zy + kRow), true);
+                dl->AddText(ImVec2(tx, zy + 1), IM_COL32(15, 15, 15, 255), b);
+                dl->PopClipRect();
+            }
+            if (hovered && io.MousePos.x >= x0 && io.MousePos.x <= std::max(x1, x0 + 1.0f) && io.MousePos.y >= zy &&
+                io.MousePos.y < zy + kRow)
+                { hover_zone = &z; hover_track = &t; }
+        }
+        // Warnings and errors on the main thread's lane.
+        if (&t == &c.tracks.front())
+            for (const auto& in : c.instants) {
+                if (in.level < 1 || in.ts_us < s.v0 || in.ts_us > s.v1) continue;
+                const float x = to_x(in.ts_us);
+                dl->AddTriangleFilled(ImVec2(x - 4, y), ImVec2(x + 4, y), ImVec2(x, y + 7),
+                                      in.level >= 2 ? IM_COL32(255, 60, 50, 255) : IM_COL32(255, 200, 40, 255));
+                if (hovered && std::fabs(io.MousePos.x - x) < 4 && io.MousePos.y >= y && io.MousePos.y < y + 8)
+                    ImGui::SetTooltip("%s", in.message.c_str());
+            }
+        dl->PopClipRect();
+        y += lane_h + 4.0f;
+    }
+    if (hover_zone) {
+        const int fi = c.frame_at(hover_zone->start_us);
+        ImGui::BeginTooltip();
+        ImGui::Text("%s", hover_zone->name);
+        ImGui::Text("%.3f ms", hover_zone->dur_us / 1000.0);
+        if (fi >= 0)
+            ImGui::TextDisabled("%s, frame %llu, at %.3f ms", hover_track->name.c_str(),
+                                static_cast<unsigned long long>(c.frames[fi].index),
+                                (hover_zone->start_us - c.frames[fi].begin_us) / 1000.0);
+        for (const auto& z : s.a.sum.zones)
+            if (z.gpu == hover_track->gpu && z.name == hover_zone->name) {
+                ImGui::TextDisabled("over the capture: %.3f ms a frame, x%.1f, p95 %.3f ms, longest %.3f ms", z.ms_per_frame,
+                                    z.calls_per_frame, z.p95_frame_ms, z.max_call_ms);
+                break;
+            }
+        ImGui::EndTooltip();
+        if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && io.MouseDragMaxDistanceSqr[0] < 16.0f)
+            s.highlight = hover_zone->name;
+    }
+    ImGui::EndChild();
+}
+
+// ---------------------------------------------------------------------------
+// Zones, memory, issues, compare
+// ---------------------------------------------------------------------------
+void draw_zones(State& s) {
+    ImGui::SetNextItemWidth(220);
+    ImGui::InputTextWithHint("##zf", "filter zones", s.filter, sizeof s.filter);
+    ImGui::SameLine();
+    ImGui::TextDisabled("%zu zones; ms a frame are every thread's time summed, nested zones counted in their parents too",
+                        s.a.sum.zones.size());
+    int& sort_col = s.zone_sort;
+    bool& asc = s.zone_asc;
+    if (!ImGui::BeginTable("##zones", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Sortable |
+                                             ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV))
+        return;
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn("Zone", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("Where", ImGuiTableColumnFlags_WidthFixed, 50);
+    ImGui::TableSetupColumn("ms / frame", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_PreferSortDescending, 90);
+    ImGui::TableSetupColumn("calls / frame", ImGuiTableColumnFlags_WidthFixed, 90);
+    ImGui::TableSetupColumn("p95 ms", ImGuiTableColumnFlags_WidthFixed, 80);
+    ImGui::TableSetupColumn("longest ms", ImGuiTableColumnFlags_WidthFixed, 80);
+    ImGui::TableHeadersRow();
+    if (ImGuiTableSortSpecs* ss = ImGui::TableGetSortSpecs(); ss && ss->SpecsDirty && ss->SpecsCount > 0) {
+        sort_col = ss->Specs[0].ColumnIndex;
+        asc = ss->Specs[0].SortDirection == ImGuiSortDirection_Ascending;
+        ss->SpecsDirty = false;
+    }
+    std::vector<const tr::ZoneStat*> rows;
+    const std::string f = s.filter;
+    for (const auto& z : s.a.sum.zones)
+        if (f.empty() || z.name.find(f) != std::string::npos) rows.push_back(&z);
+    auto key = [&](const tr::ZoneStat* z) -> double {
+        switch (sort_col) {
+            case 3: return z->calls_per_frame;
+            case 4: return z->p95_frame_ms;
+            case 5: return z->max_call_ms;
+            default: return z->ms_per_frame;
+        }
+    };
+    if (sort_col == 0) std::sort(rows.begin(), rows.end(), [&](auto x, auto y) { return asc ? x->name < y->name : x->name > y->name; });
+    else if (sort_col == 1) std::sort(rows.begin(), rows.end(), [&](auto x, auto y) { return asc ? x->gpu < y->gpu : x->gpu > y->gpu; });
+    else std::sort(rows.begin(), rows.end(), [&](auto x, auto y) { return asc ? key(x) < key(y) : key(x) > key(y); });
+    ImGuiListClipper clip;
+    clip.Begin(int(rows.size()));
+    while (clip.Step())
+        for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+            const tr::ZoneStat& z = *rows[i];
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::PushID(i);
+            if (ImGui::Selectable(z.name.c_str(), s.highlight == z.name, ImGuiSelectableFlags_SpanAllColumns)) s.highlight = z.name;
+            ImGui::PopID();
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(z.gpu ? "GPU" : "CPU");
+            ImGui::TableNextColumn(); ImGui::Text("%.3f", z.ms_per_frame);
+            ImGui::TableNextColumn(); ImGui::Text("%.1f", z.calls_per_frame);
+            ImGui::TableNextColumn(); ImGui::Text("%.3f", z.p95_frame_ms);
+            ImGui::TableNextColumn(); ImGui::Text("%.3f", z.max_call_ms);
+        }
+    ImGui::EndTable();
+}
+
+void plot_counter(const tr::Capture& c, const char* name, const char* label) {
+    auto it = c.counters.find(name);
+    if (it == c.counters.end()) return;
+    std::vector<float> v;
+    v.reserve(it->second.size());
+    float last = 0.0f, lo = 1e30f, hi = -1e30f;
+    bool any = false;
+    for (double x : it->second) {
+        if (!std::isnan(x)) { last = float(x); any = true; }
+        v.push_back(last);
+        if (any) { lo = std::min(lo, last); hi = std::max(hi, last); }
+    }
+    if (!any) return;
+    char ov[160];
+    std::snprintf(ov, sizeof ov, "%s  %.4g (min %.4g, max %.4g)", label, double(v.back()), double(lo), double(hi));
+    const float pad = (hi - lo) * 0.1f + 1e-3f;
+    ImGui::PlotLines((std::string("##") + name).c_str(), v.data(), int(v.size()), 0, ov, lo - pad, hi + pad,
+                     ImVec2(ImGui::GetContentRegionAvail().x, 48));
+}
+
+void draw_memory(State& s) {
+    const tr::Capture& c = s.a.cap;
+    ImGui::SeparatorText("Over the capture");
+    plot_counter(c, "frame_ms", "frame ms");
+    plot_counter(c, "mem.heap_live_MB", "heap MB");
+    plot_counter(c, "proc.private_MB", "process private MB");
+    plot_counter(c, "mem.allocs", "heap allocations a frame");
+    plot_counter(c, "mem.alloc_KB", "KB allocated a frame");
+    plot_counter(c, "gpu.mem_live_MB", "GPU memory MB (tracked)");
+    plot_counter(c, "gpu.driver_usage_MB", "GPU memory MB (the driver's)");
+    plot_counter(c, "cmd.draws", "draws a frame");
+    plot_counter(c, "cmd.barriers", "barriers a frame");
+    plot_counter(c, "cmd.copy_KB", "KB copied on the GPU a frame");
+
+    ImGui::SeparatorText("Live now: who holds the memory");
+    constexpr double MB = 1024.0 * 1024.0;
+    if (ImGui::BeginTable("##live", 2, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextColumn();
+        if (gws::mem::active()) {
+            auto zs = gws::mem::zones();
+            std::sort(zs.begin(), zs.end(), [](const auto& x, const auto& y) { return x.live_bytes > y.live_bytes; });
+            ImGui::TextDisabled("CPU heap, by the zone that allocated");
+            for (size_t i = 0; i < zs.size() && i < 14; ++i)
+                ImGui::Text("%8.2f MB  x%-7lld %s", double(zs[i].live_bytes) / MB, static_cast<long long>(zs[i].live_count), zs[i].zone);
+        } else {
+            ImGui::TextDisabled("The memory hook is off (GWS_MEMTRACK=0, or a shared C++ runtime).");
+        }
+        ImGui::TableNextColumn();
+        if (gws::gpumem::active()) {
+            auto ss = gws::gpumem::sites();
+            std::sort(ss.begin(), ss.end(), [](const auto& x, const auto& y) { return x.live_bytes > y.live_bytes; });
+            ImGui::TextDisabled("GPU memory, by the file:line that allocated");
+            for (size_t i = 0; i < ss.size() && i < 14; ++i) {
+                if (ss[i].live_bytes <= 0) break;
+                ImGui::Text("%8.2f MB  x%-5lld %s", double(ss[i].live_bytes) / MB, static_cast<long long>(ss[i].live_count), ss[i].site);
+            }
+        }
+        ImGui::EndTable();
+    }
+}
+
+void draw_issues(State& s) {
+    if (s.a.sum.issues.empty()) { ImGui::TextDisabled("Nothing found."); return; }
+    for (size_t i = 0; i < s.a.sum.issues.size(); ++i) {
+        const tr::Issue& is = s.a.sum.issues[i];
+        const ImVec4 col = is.level >= 2 ? ImVec4(1.0f, 0.4f, 0.35f, 1) : is.level == 1 ? ImVec4(1.0f, 0.8f, 0.3f, 1) : ImVec4(0.7f, 0.75f, 0.8f, 1);
+        ImGui::PushID(int(i));
+        ImGui::TextColored(col, "%s", is.level >= 2 ? "[!!]" : is.level == 1 ? "[! ]" : "[  ]");
+        ImGui::SameLine();
+        if (is.ts_us >= 0.0) {
+            if (ImGui::Selectable(is.text.c_str())) {
+                select_frame(s, s.a.cap.frame_at(is.ts_us));
+                s.goto_timeline = true;
+            }
+            ImGui::SetItemTooltip("Show it in the timeline");
+        } else {
+            ImGui::TextWrapped("%s", is.text.c_str());
+        }
+        ImGui::PopID();
+    }
+}
+
+void draw_compare(State& s) {
+    if (!s.a.ok || !s.b.ok) {
+        ImGui::TextWrapped("Two captures: A is the one shown, B the one to compare it with. Take or open a capture, "
+                           "\"Keep as B\", change something (a setting, a scene, a build), take or open another.");
+        return;
+    }
+    if (s.cmp_dirty) { s.cmp = tr::compare(s.a.cap, s.b.cap); s.cmp_dirty = false; }
+    const auto& c = s.cmp;
+    ImGui::Text("A  %s: median %.3f ms, p95 %.3f, p99 %.3f, max %.3f; GPU busy %.3f ms", s.a.label.c_str(), c.a.frame_p50,
+                c.a.frame_p95, c.a.frame_p99, c.a.frame_max, c.a.gpu_busy_ms);
+    ImGui::Text("B  %s: median %.3f ms, p95 %.3f, p99 %.3f, max %.3f; GPU busy %.3f ms", s.b.label.c_str(), c.b.frame_p50,
+                c.b.frame_p95, c.b.frame_p99, c.b.frame_max, c.b.gpu_busy_ms);
+    const double dm = c.b.frame_p50 - c.a.frame_p50;
+    ImGui::TextColored(dm > 0 ? ImVec4(1, 0.5f, 0.4f, 1) : ImVec4(0.5f, 1, 0.6f, 1), "B - A: median %+.3f ms (%+.1f%%)", dm,
+                       c.a.frame_p50 > 0 ? 100.0 * dm / c.a.frame_p50 : 0.0);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Copy as text")) ImGui::SetClipboardText(tr::format_comparison(c, 200).c_str());
+    ImGui::SetNextItemWidth(220);
+    ImGui::InputTextWithHint("##cf", "filter zones", s.cmp_filter, sizeof s.cmp_filter);
+    if (ImGui::BeginTable("##cmp", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable |
+                                         ImGuiTableFlags_BordersInnerV, ImVec2(0, ImGui::GetContentRegionAvail().y * 0.7f))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Zone (ms a frame)", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("A", ImGuiTableColumnFlags_WidthFixed, 80);
+        ImGui::TableSetupColumn("B", ImGuiTableColumnFlags_WidthFixed, 80);
+        ImGui::TableSetupColumn("B - A", ImGuiTableColumnFlags_WidthFixed, 80);
+        ImGui::TableSetupColumn("%", ImGuiTableColumnFlags_WidthFixed, 70);
+        ImGui::TableSetupColumn("calls A -> B", ImGuiTableColumnFlags_WidthFixed, 100);
+        ImGui::TableHeadersRow();
+        const std::string f = s.cmp_filter;
+        for (const auto& z : c.zones) {
+            if (!f.empty() && z.name.find(f) == std::string::npos) continue;
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::Text("%s%s", z.gpu ? "[GPU] " : "", z.name.c_str());
+            ImGui::TableNextColumn(); ImGui::Text("%.3f", z.a_ms);
+            ImGui::TableNextColumn(); ImGui::Text("%.3f", z.b_ms);
+            ImGui::TableNextColumn();
+            const double d = z.delta();
+            const ImVec4 col = std::fabs(d) < 0.005 ? ImVec4(0.7f, 0.7f, 0.7f, 1) : d > 0 ? ImVec4(1, 0.5f, 0.4f, 1) : ImVec4(0.5f, 1, 0.6f, 1);
+            ImGui::TextColored(col, "%+.3f", d);
+            ImGui::TableNextColumn();
+            if (z.a_ms > 1e-6) ImGui::TextColored(col, "%+.1f%%", 100.0 * d / z.a_ms);
+            else ImGui::TextDisabled(z.b_ms > 0 ? "new" : "");
+            ImGui::TableNextColumn(); ImGui::Text("%.1f -> %.1f", z.a_calls, z.b_calls);
+        }
+        ImGui::EndTable();
+    }
+    if (ImGui::TreeNode("Counters that changed (mean)")) {
+        for (const auto& d : c.counters)
+            if (d.a != d.b) ImGui::Text("%-32s %10.4g -> %10.4g", d.name.c_str(), d.a, d.b);
+        ImGui::TreePop();
+    }
+}
+
+}  // namespace
+
+void ShowTrackingWindow(bool* open, const std::string& captures_dir) {
+    if (!*open) return;
+    State& s = st();
+    ImGui::SetNextWindowSize(ImVec2(1100, 640), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Tracking", open)) { ImGui::End(); return; }
+
+    // ---- What is shown: the recorder's frames, or a capture from disk ----
+    bool rec = tr::enabled();
+    if (ImGui::Checkbox("Record", &rec)) tr::set_enabled(rec);
+    ImGui::SetItemTooltip("Keep the last %zu frames: every thread's zones, the GPU's, counters, warnings.\n"
+                          "One zone costs %.0f ns while recording; off, nothing.", tr::capacity(), tr::zone_cost_ns());
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!rec);
+    if (ImGui::Button("Capture")) {
+        GWS_PROFILE_ZONE("tracking.snapshot");
+        set_a(s, tr::snapshot(), "live " + now_label());
+        s.status = s.a.ok ? "" : "Nothing recorded yet.";
+    }
+    ImGui::SetItemTooltip("The recorder's frames, now (A).");
+    ImGui::SameLine();
+    ImGui::Checkbox("Follow", &s.follow);
+    ImGui::SetItemTooltip("Take a capture every second.");
+    ImGui::SameLine();
+    if (ImGui::Button("Save")) {
+        char name[64];
+        std::snprintf(name, sizeof name, "capture_%lld.json",
+                      static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(
+                          std::chrono::system_clock::now().time_since_epoch()).count()));
+        tr::request_write((std::filesystem::path(captures_dir) / name).string());
+        s.files_at = -1e9;
+        s.status = std::string("Saving ") + name + " (the recorder's frames)";
+        s.saving = name;
+    }
+    ImGui::SetItemTooltip("Write the recorder's frames to %s\n(Chrome trace JSON: also opens in ui.perfetto.dev).", captures_dir.c_str());
+    ImGui::EndDisabled();
+    // GWS_TEST_TRACKING=<timeline|zones|memory|issues|compare> (automation):
+    // capture the last 100 frames at frame 350 (for compare: keep that as B
+    // and capture again at 450), and show that tab.
+    static const char* test_tab = std::getenv("GWS_TEST_TRACKING");
+    static int test_step = 0;
+    if (test_tab && rec) {
+        const std::string tab = test_tab;
+        if (test_step == 0 && ImGui::GetFrameCount() >= 350) {
+            set_a(s, tr::snapshot(100), "test A");
+            if (tab == "compare") { s.b = s.a; s.b.label = "test B (earlier)"; s.cmp_dirty = true; }
+            ++test_step;
+        } else if (test_step == 1 && tab == "compare" && ImGui::GetFrameCount() >= 450) {
+            set_a(s, tr::snapshot(100), "test A (later)");
+            ++test_step;
+        }
+    }
+    if (s.follow && rec && ImGui::GetTime() >= s.follow_next) {
+        GWS_PROFILE_ZONE("tracking.snapshot");
+        s.follow_next = ImGui::GetTime() + 1.0;
+        set_a(s, tr::snapshot(), "live " + now_label());
+    }
+
+    ImGui::SameLine();
+    ImGui::TextDisabled("|");
+    ImGui::SameLine();
+    if (ImGui::GetTime() - s.files_at > 3.0) { refresh_files(s, captures_dir); s.files_at = ImGui::GetTime(); }
+    ImGui::SetNextItemWidth(260);
+    std::string preview = s.files.empty() ? "(no saved captures)" : s.files[s.file_sel].filename().string();
+    if (ImGui::BeginCombo("##files", preview.c_str())) {
+        for (int i = 0; i < int(s.files.size()); ++i)
+            if (ImGui::Selectable(s.files[i].filename().string().c_str(), i == s.file_sel)) s.file_sel = i;
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(s.files.empty());
+    if (ImGui::Button("Open as A")) {
+        Loaded l;
+        if (load_into(l, s.files[s.file_sel], s.status)) { s.follow = false; set_a(s, std::move(l.cap), l.label); }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Open as B")) { if (load_into(s.b, s.files[s.file_sel], s.status)) s.cmp_dirty = true; }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!s.a.ok);
+    if (ImGui::Button("Keep as B")) { s.b = s.a; s.b.label += " (kept)"; s.cmp_dirty = true; }
+    ImGui::SetItemTooltip("Hold what is shown as B, to compare the next capture with.");
+    ImGui::EndDisabled();
+
+    if (s.a.ok)
+        ImGui::Text("A: %s -- %zu frames, median %.2f ms, p95 %.2f, max %.2f%s%s", s.a.label.c_str(), s.a.sum.frames,
+                    s.a.sum.frame_p50, s.a.sum.frame_p95, s.a.sum.frame_max, s.b.ok ? "   B: " : "",
+                    s.b.ok ? s.b.label.c_str() : "");
+    else
+        ImGui::TextDisabled(rec ? "Recording (%zu frames). Capture to look at them." : "Record, then Capture -- or open a saved capture.",
+                            tr::frames_recorded());
+    if (!s.status.empty()) { ImGui::SameLine(); ImGui::TextDisabled("  %s", s.status.c_str()); }
+    if (!s.saving.empty()) {
+        const std::string last = tr::last_written();
+        if (last.size() >= s.saving.size() && last.compare(last.size() - s.saving.size(), s.saving.size(), s.saving) == 0) {
+            s.status = "Saved " + last;
+            s.saving.clear();
+            s.files_at = -1e9;
+        }
+    }
+
+    if (ImGui::BeginTabBar("##tracking")) {
+        if (ImGui::BeginTabItem("Timeline", nullptr, s.goto_timeline ? ImGuiTabItemFlags_SetSelected : 0)) {
+            s.goto_timeline = false;
+            if (s.a.ok) {
+                draw_frame_strip(s);
+                ImGui::TextDisabled("Click a frame; wheel zooms, drag pans, double-click fits the frame, click a zone to mark it everywhere.");
+                draw_timeline(s);
+            }
+            ImGui::EndTabItem();
+        }
+        auto test_sel = [&](const char* t) { return test_tab && std::string(test_tab) == t && test_step > 0 ? ImGuiTabItemFlags_SetSelected : 0; };
+        if (ImGui::BeginTabItem("Zones", nullptr, test_sel("zones"))) { if (s.a.ok) draw_zones(s); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("Memory", nullptr, test_sel("memory"))) { draw_memory(s); ImGui::EndTabItem(); }
+        char issues[48];
+        std::snprintf(issues, sizeof issues, "Issues (%zu)###issues", s.a.sum.issues.size());
+        if (ImGui::BeginTabItem(issues, nullptr, test_sel("issues"))) { if (s.a.ok) draw_issues(s); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("Compare", nullptr, test_sel("compare"))) { draw_compare(s); ImGui::EndTabItem(); }
+        ImGui::EndTabBar();
+    }
+    ImGui::End();
+}
+
+}  // namespace schizo::editor

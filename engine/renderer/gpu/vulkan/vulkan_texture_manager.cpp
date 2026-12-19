@@ -4,6 +4,7 @@
  *        `.ctex` consumption, stb fallback, and in-place hot reload.
  */
 
+#include "profiler/profiler.h"   // asset.texture as a zone (the tracking tool)
 #include "vulkan_texture_manager.h"
 #include "vulkan_texture.h"
 #include "vulkan_device.h"
@@ -147,6 +148,7 @@ std::shared_ptr<Texture> TextureManager::load_cooked(const std::string& ctex_pat
 
 std::shared_ptr<Texture> TextureManager::load(const std::string& path,
                                               const TextureImportSettings& settings) {
+    GWS_PROFILE_ZONE("asset.texture");
     const uint64_t id = id_for(path);
 
     std::lock_guard<std::mutex> lk(mutex_);

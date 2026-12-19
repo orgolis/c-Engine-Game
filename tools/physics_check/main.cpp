@@ -7,6 +7,8 @@
 // deterministic — identical results across two runs with the same inputs;
 // (3) 1000 dynamic bodies stay stable at 66 Hz within frame budget.
 
+#include <algorithm>
+#include <cmath>
 #include "physics/jolt_physics.h"
 #include "physics/physics_scene.h"
 
@@ -219,6 +221,89 @@ int main() {
         std::printf("  [6] convex-hull (dynamic mesh): created=%d, y %.2f -> %.3f, vy %.4f -> %s\n",
                     id != kInvalidBody, y0, st.position.y, st.linear_velocity.y, ok ? "OK" : "FAIL");
         failures += ok ? 0 : 1;
+    }
+
+    // (7) Terrain as a height field (add_terrain_body) against the same terrain
+    //     as a triangle mesh: every downward ray hits the same surface (within
+    //     the field's compression error), holes exact -- carved cells empty,
+    //     the cells round them solid -- and the field builds far faster.
+    {
+        auto make_grid = [](int res) {
+            PhysicsWorld::TerrainGrid g;
+            g.res = res; g.cell = 1.5f; g.height_scale = 2.0f;
+            g.height = [res](int ix, int iz) {
+                float h = 3.0f * std::sin(ix * 0.21f) * std::cos(iz * 0.17f) + 0.05f * float((ix * 7 + iz * 13) % 11);
+                if (ix > res / 2) h += 6.0f;                     // a cliff
+                return h;
+            };
+            g.hole = [res](int x, int z) {
+                return (x >= 10 && x < 13 && z >= 20 && z < 23) ||   // a 3x3 cave mouth
+                       (x == res / 3 && z == res / 4);                 // one carved cell
+            };
+            return g;
+        };
+        auto soup = [](const PhysicsWorld::TerrainGrid& g) {
+            std::vector<glm::vec3> out;
+            const float half = 0.5f * g.res * g.cell;
+            auto v = [&](int ix, int iz) { return glm::vec3(-half + ix * g.cell, g.height(ix, iz) * g.height_scale, -half + iz * g.cell); };
+            for (int z = 0; z < g.res; ++z)
+                for (int x = 0; x < g.res; ++x) {
+                    if (g.hole && g.hole(x, z)) continue;
+                    out.push_back(v(x, z)); out.push_back(v(x, z + 1)); out.push_back(v(x + 1, z));
+                    out.push_back(v(x + 1, z)); out.push_back(v(x, z + 1)); out.push_back(v(x + 1, z + 1));
+                }
+            return out;
+        };
+        const glm::vec3 center(12.0f, -3.0f, -7.0f);
+        const PhysicsWorld::TerrainGrid g = make_grid(64);
+        PhysicsWorld wm; wm.init(); wm.add_mesh_body(soup(g), center);
+        PhysicsWorld wh; wh.init();
+        BodyId patch = kInvalidBody;
+        const BodyId hf = wh.add_terrain_body(g, center, &patch);
+        const float half = 0.5f * g.res * g.cell;
+        int rays = 0, agree = 0, holes_seen = 0;
+        float worst = 0.0f;
+        uint32_t rs = 12345u;
+        auto rnd = [&rs] { rs = rs * 1664525u + 1013904223u; return float(rs >> 8) / float(1u << 24); };
+        auto probe = [&](float x, float z) {
+            const glm::vec3 o(center.x + x, 100.0f, center.z + z);
+            const RayHit a = wm.raycast_static(o, glm::vec3(0, -1, 0), 500.0f);
+            const RayHit b = wh.raycast_static(o, glm::vec3(0, -1, 0), 500.0f);
+            ++rays;
+            if (!a.hit) ++holes_seen;
+            const float d = (a.hit && b.hit) ? std::fabs(a.position.y - b.position.y) : 0.0f;
+            if (a.hit == b.hit && d < 0.02f) ++agree;
+            else std::printf("      ray at cell (%.2f, %.2f): mesh %s %.3f, field %s %.3f\n", (x + half) / g.cell, (z + half) / g.cell,
+                             a.hit ? "hit" : "miss", a.position.y, b.hit ? "hit" : "miss", b.position.y);
+            worst = std::max(worst, d);
+        };
+        for (int i = 0; i < 4000; ++i) probe((rnd() * 2.0f - 1.0f) * (half - 0.01f), (rnd() * 2.0f - 1.0f) * (half - 0.01f));
+        // Every cell round the cave mouth and the carved cell, densely.
+        for (int z = 18; z < 25; ++z) for (int x = 8; x < 15; ++x)
+            for (int k = 0; k < 9; ++k) probe(-half + (x + 0.1f + 0.4f * (k % 3)) * g.cell, -half + (z + 0.1f + 0.4f * (k / 3)) * g.cell);
+        for (int k = 0; k < 25; ++k)
+            probe(-half + (g.res / 3 - 1 + 0.12f * k) * g.cell, -half + (g.res / 4 + 0.5f) * g.cell);
+        const bool same = hf != kInvalidBody && patch != kInvalidBody && agree == rays && holes_seen > 0;
+        std::printf("  [7] terrain height field vs triangle mesh: %d/%d rays agree (worst %.4f m), %d through holes -> %s\n",
+                    agree, rays, worst, holes_seen, same ? "OK" : "FAIL");
+        failures += same ? 0 : 1;
+
+        // Build time, a 512 x 512 terrain: the field against the mesh.
+        const PhysicsWorld::TerrainGrid big = make_grid(512);
+        const std::vector<glm::vec3> big_soup = soup(big);
+        PhysicsWorld wb1; wb1.init();
+        auto t0 = std::chrono::steady_clock::now();
+        wb1.add_mesh_body(big_soup, center);
+        auto t1 = std::chrono::steady_clock::now();
+        PhysicsWorld wb2; wb2.init();
+        wb2.add_terrain_body(big, center);
+        auto t2 = std::chrono::steady_clock::now();
+        const double mesh_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        const double field_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+        const bool fast = field_ms * 5.0 < mesh_ms;
+        std::printf("  [8] 512x512 terrain build: triangle mesh %.1f ms, height field %.1f ms -> %s\n",
+                    mesh_ms, field_ms, fast ? "OK" : "FAIL");
+        failures += fast ? 0 : 1;
     }
 
     std::printf("physics_check: %s\n", failures == 0 ? "ALL OK" : "FAILURES");

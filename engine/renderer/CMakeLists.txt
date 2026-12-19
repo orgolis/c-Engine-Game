@@ -139,6 +139,14 @@ target_sources(renderer PRIVATE gpu/vulkan/gpu_profiler.cpp)
 # the same file with GWS_ZONES_NO_VULKAN so the bookkeeping is testable with no
 # device; here the Vulkan half compiles normally.
 target_sources(renderer PRIVATE gpu/vulkan/gpu_zones.cpp)
+# GPU memory and command tracking (tracking tool T3): every C++ file of the
+# renderer sees vkAllocateMemory / vkFreeMemory / vkCmd* through the counting
+# macros of gws_vk_track.h (force-included; VMA's implementation opts out).
+target_sources(renderer PRIVATE gpu/vulkan/gws_vk_track.cpp)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(renderer PRIVATE
+        "$<$<COMPILE_LANGUAGE:CXX>:-include${CMAKE_CURRENT_SOURCE_DIR}/gpu/vulkan/gws_vk_track.h>")
+endif()
 
 # Header files - Core Graphics Abstraction
 target_sources(renderer PRIVATE
@@ -344,6 +352,7 @@ if(GWS_GRAPHICS_API STREQUAL "vulkan")
         Vulkan::Vulkan
         vma
         glslang_wrapper
+        gws_trace       # GPU zones into the trace (gpu_zones.cpp)
     )
     target_link_libraries(renderer PRIVATE
         gws_platform    # per-user cache directory (pipeline cache)

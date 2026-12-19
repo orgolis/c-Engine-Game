@@ -4,6 +4,7 @@
 #include "ecs/gameplay_movement.h"   // the player's moves (C4)
 #include "ecs/gameplay_camera.h"     // third-person camera rig (C4)
 #include "input/action_map.h"         // the player's controls, by action
+#include <filesystem>
 #include <functional>
 #include <cstdint>
 #include <unordered_map>
@@ -336,6 +337,12 @@ private:
     glm::vec3 fp_cam_local_{0.0f};                          // the camera's place on the player as authored
     bool      fp_cam_known_ = false, rig_was_third_ = false;
     std::unordered_map<uint32_t, uint32_t> entity_bodies_;   // entity id -> BodyId
+    std::unordered_map<uint32_t, uint32_t> extra_bodies_;    // BodyId -> entity id: an entity's second body (a terrain's hole patch)
+    // Collider triangles per mesh file, kept from one Play to the next (the
+    // renderer keeps no CPU copy of what it loads): parsed again only when
+    // the file changes.
+    struct ColliderMesh { std::filesystem::file_time_type stamp{}; std::vector<glm::vec3> tris; };
+    std::unordered_map<std::string, ColliderMesh> collider_meshes_;
     std::vector<uint32_t>                  dynamic_entities_; // entity ids w/ dynamic body
     std::vector<uint32_t>                  remote_player_bodies_; // ghost kinematic capsules (BodyIds)
     std::vector<WaterVolume>               water_volumes_;        // physical water (play-time)

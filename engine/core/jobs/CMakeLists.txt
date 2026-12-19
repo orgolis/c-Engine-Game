@@ -13,5 +13,7 @@ target_include_directories(gws_jobs PUBLIC
 # memory/alloc_worker.h to set each worker's per-worker frame-allocator slot.
 find_package(Threads REQUIRED)
 target_link_libraries(gws_jobs PUBLIC Threads::Threads memory)
+# Each job and task a profiler zone, the workers named (the tracking tool).
+target_link_libraries(gws_jobs PRIVATE gws_profiler)
 
 target_compile_features(gws_jobs PUBLIC cxx_std_20)

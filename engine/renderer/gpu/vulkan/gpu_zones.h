@@ -39,6 +39,7 @@
 
 #ifndef GWS_ZONES_NO_VULKAN
 #include <vulkan/vulkan.h>
+#include "profiler/trace.h"   // GpuEvent (trace_ticks)
 #endif
 
 namespace engine::vulkan {
@@ -100,6 +101,10 @@ public:
     bool init(VkPhysicalDevice phys, VkDevice device, uint32_t graphics_queue_family);
     void shutdown(VkDevice device);
     bool supported() const { return supported_; }
+    /// The tracking tool (trace.h): with VK_KHR/EXT_calibrated_timestamps
+    /// enabled on `device`, the zones handed to the trace sit exactly on the
+    /// CPU's clock; without, each frame's are anchored to when it was recorded.
+    void enable_calibration(VkDevice device, bool extension_enabled);
 
     /// Reset this frame's slots. MUST be called outside an active render pass
     /// (Vulkan forbids vkCmdResetQueryPool inside one) and before any zone.
@@ -113,6 +118,12 @@ public:
 
     /// Read back whatever ring has completed and push it to GPUProfiler.
     void end_frame(VkDevice device);
+
+    /// The trace: other GPU timestamps of the same queue (the render graph's
+    /// stages), given in ticks in start_ns / end_ns, put on the CPU's clock
+    /// and on their own track. Only with calibrated timestamps (an anchor
+    /// guessed per query pool would place them against the zones wrongly).
+    void trace_ticks(std::vector<gws::trace::GpuEvent> events, uint32_t track);
 
     const ZoneRegistry& registry() const { return zones_; }
 
@@ -137,6 +148,18 @@ private:
     uint64_t     frame_index_       = 0;
     uint32_t     open_zone_         = ZoneRegistry::kInvalid;
     bool         ring_written_[kRings] = {};
+    // The trace: when each ring was recorded (CPU ns), and the GPU clock against
+    // the CPU's (calibrated timestamps, refreshed every frame while tracing).
+    uint64_t     ring_cpu_ns_[kRings] = {};
+    uint64_t     last_traced_ring_ns_ = 0;
+    PFN_vkGetCalibratedTimestampsKHR get_calibrated_ = nullptr;
+    VkDevice     cal_device_    = VK_NULL_HANDLE;
+    bool         calibrated_    = false;
+    uint64_t     cal_gpu_ticks_ = 0;
+    uint64_t     cal_cpu_ns_    = 0;
+    uint64_t     ts_mask_       = ~0ull;
+    void calibrate();
+    void trace_ring(VkDevice device, uint32_t ring);   // that ring's zones into the trace
 };
 
 /// A zone that closes itself. The manual pair is easy to leave unbalanced on an

@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <functional>
 #include <vector>
 
 namespace schizo::physics {
@@ -106,6 +107,28 @@ public:
     // to give a DYNAMIC object a custom mesh shape (Jolt triangle meshes can
     // only be static). `desc.shape` is ignored; motion/mass/friction/etc. apply.
     BodyId add_convex_body(const std::vector<glm::vec3>& points, const BodyDesc& desc);
+
+    // A terrain grid: res x res cells of `cell` metres, (res+1)^2 vertex
+    // heights (raw, times height_scale), and carved cells (holes).
+    struct TerrainGrid {
+        int   res = 0;
+        float cell = 1.0f;
+        float height_scale = 1.0f;
+        std::function<float(int ix, int iz)> height;   // vertex height
+        std::function<bool(int x, int z)>    hole;     // carved cell; empty: none
+        float max_error = 0.005f;                      // metres, after compression
+    };
+    // A STATIC terrain collider centred on `center` (vertex (0,0) at
+    // center + (-res*cell/2, 0, -res*cell/2)), the same surface as the triangle
+    // soup (x,z),(x,z+1),(x+1,z) / (x+1,z),(x,z+1),(x+1,z+1) per cell -- but a
+    // Jolt height field: built in milliseconds where the triangle mesh of a
+    // large terrain took seconds. Jolt splits a quad along the other diagonal,
+    // so the field is turned 90 degrees about Y to put its diagonal on ours.
+    // Its holes are per sample: a carved cell takes the triangles round its
+    // corners with it, and a small triangle mesh gives back the ones that are
+    // not carved, overlapping the field by a ring of cells so no edge between
+    // the two is a seam (`patch`, kInvalidBody when there are no holes).
+    BodyId add_terrain_body(const TerrainGrid& grid, const glm::vec3& center, BodyId* patch = nullptr);
     void   remove_body(BodyId id);
 
     // Advance the simulation by `dt`. Call at a fixed timestep for determinism.

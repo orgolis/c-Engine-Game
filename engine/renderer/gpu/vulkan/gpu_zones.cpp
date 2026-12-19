@@ -9,7 +9,20 @@
 
 #ifndef GWS_ZONES_NO_VULKAN
 #include "gpu_profiler.h"
+#include "profiler/profiler.h"
+#include "profiler/trace.h"
 #include <spdlog/spdlog.h>
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <time.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -79,6 +92,8 @@ bool GpuZones::init(VkPhysicalDevice phys, VkDevice device, uint32_t graphics_qu
 
     const bool valid_bits = graphics_queue_family < qfs.size() &&
                             qfs[graphics_queue_family].timestampValidBits > 0;
+    if (valid_bits && qfs[graphics_queue_family].timestampValidBits < 64)
+        ts_mask_ = (1ull << qfs[graphics_queue_family].timestampValidBits) - 1ull;
     supported_ = (period_ns_ > 0.0) && valid_bits;
     if (!supported_) {
         spdlog::warn("[gpu-zones] device reports no usable timestamps - GPU profiling disabled");
@@ -107,6 +122,51 @@ void GpuZones::shutdown(VkDevice device) {
     supported_ = false;
 }
 
+void GpuZones::enable_calibration(VkDevice device, bool extension_enabled) {
+    if (!extension_enabled || device == VK_NULL_HANDLE) return;
+    get_calibrated_ = reinterpret_cast<PFN_vkGetCalibratedTimestampsKHR>(
+        vkGetDeviceProcAddr(device, "vkGetCalibratedTimestampsKHR"));
+    if (!get_calibrated_)
+        get_calibrated_ = reinterpret_cast<PFN_vkGetCalibratedTimestampsKHR>(
+            vkGetDeviceProcAddr(device, "vkGetCalibratedTimestampsEXT"));
+    cal_device_ = device;
+    calibrate();
+    spdlog::info("[gpu-zones] GPU clock {} the CPU's", calibrated_ ? "calibrated against" : "could not be calibrated against");
+}
+
+// One GPU tick count and the CPU's steady clock at the same moment: the
+// driver reads the GPU and the OS clock together; the OS clock is then put on
+// the profiler's clock (now_ns) by reading both here, back to back.
+void GpuZones::calibrate() {
+    if (!get_calibrated_ || cal_device_ == VK_NULL_HANDLE) return;
+    VkCalibratedTimestampInfoKHR info[2]{};
+    info[0].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
+    info[0].timeDomain = VK_TIME_DOMAIN_DEVICE_KHR;
+    info[1].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
+#if defined(_WIN32)
+    info[1].timeDomain = VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_KHR;
+#else
+    info[1].timeDomain = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR;
+#endif
+    uint64_t ts[2] = {0, 0}, deviation = 0;
+    if (get_calibrated_(cal_device_, 2, info, ts, &deviation) != VK_SUCCESS) { calibrated_ = false; return; }
+    const uint64_t mine_ns = gws::profile::now_ns();
+#if defined(_WIN32)
+    LARGE_INTEGER pc{}, freq{};
+    QueryPerformanceCounter(&pc);
+    QueryPerformanceFrequency(&freq);
+    const double host_ns_ago = double(static_cast<int64_t>(pc.QuadPart) - static_cast<int64_t>(ts[1])) * 1.0e9 /
+                               double(freq.QuadPart);
+#else
+    timespec tsp{};
+    clock_gettime(CLOCK_MONOTONIC, &tsp);
+    const double host_ns_ago = double(int64_t(tsp.tv_sec) * 1000000000ll + tsp.tv_nsec - static_cast<int64_t>(ts[1]));
+#endif
+    cal_gpu_ticks_ = ts[0];
+    cal_cpu_ns_    = mine_ns - static_cast<uint64_t>(std::max(0.0, host_ns_ago));
+    calibrated_    = true;
+}
+
 void GpuZones::begin_frame(VkCommandBuffer cmd, uint64_t frame_index) {
     zones_.begin_frame();
     open_zone_ = ZoneRegistry::kInvalid;
@@ -114,6 +174,9 @@ void GpuZones::begin_frame(VkCommandBuffer cmd, uint64_t frame_index) {
 
     frame_index_ = frame_index;
     write_ring_  = static_cast<uint32_t>(frame_index % kRings);
+    ring_cpu_ns_[write_ring_] = gws::profile::now_ns();
+    // Every frame while tracing: the GPU clock and the CPU's drift apart by some ppm.
+    if (get_calibrated_ && gws::trace::enabled()) calibrate();
 
     // Reset the whole ring, not just the zones used last frame: a slot left
     // unreset from an older frame would return a stale result that looks valid.
@@ -176,27 +239,45 @@ void GpuZones::end_frame(VkDevice device) {
     // frames: VUID-vkGetQueryPoolResults-None-09401) or, later, results left
     // there kRings frames ago -- which succeeded, and reported stale timings
     // as the newest.
+    // Each in-flight ring (but this frame's): complete when every zone that
+    // ran in it is back -- not only the first: a ring whose early zones are
+    // done while the GPU still runs that frame's later ones would drop those.
+    bool complete[kRings] = {};
+    for (uint32_t back = 1; back < kRings; ++back) {
+        const uint32_t ring = (write_ring_ + kRings - back) % kRings;
+        if (!ring_written_[ring]) continue;
+        bool any = false, all = true;
+        for (uint32_t z = 0; z < zones_.count() && all; ++z) {
+            if (!ran_in_ring_[ring][z]) continue;
+            any = true;
+            uint64_t probe[2] = {0, 0};
+            all = vkGetQueryPoolResults(device, pool_, begin_slot(z, ring), 2,
+                                        sizeof(probe), probe, sizeof(uint64_t),
+                                        VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
+        }
+        complete[ring] = any && all;
+    }
+    // The trace: every complete ring not traced yet, oldest first. Taking only
+    // the newest skipped a frame whenever the next frame found no newer one.
+    if (gws::trace::enabled())
+        for (uint32_t back = kRings - 1; back >= 1; --back) {
+            const uint32_t ring = (write_ring_ + kRings - back) % kRings;
+            if (complete[ring] && ring_cpu_ns_[ring] > last_traced_ring_ns_) {
+                trace_ring(device, ring);
+                last_traced_ring_ns_ = ring_cpu_ns_[ring];
+            }
+        }
+    // The panel: the newest complete ring.
     uint32_t read_ring = write_ring_;
     bool     found     = false;
     for (uint32_t back = 1; back < kRings && !found; ++back) {
         const uint32_t ring = (write_ring_ + kRings - back) % kRings;
-        if (!ring_written_[ring]) continue;
-        for (uint32_t z = 0; z < zones_.count() && !found; ++z) {
-            if (!ran_in_ring_[ring][z]) continue;
-            uint64_t probe[2] = {0, 0};
-            if (vkGetQueryPoolResults(device, pool_, begin_slot(z, ring), 2,
-                                      sizeof(probe), probe, sizeof(uint64_t),
-                                      VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
-                read_ring = ring;
-                found     = true;
-            }
-        }
+        if (complete[ring]) { read_ring = ring; found = true; }
     }
     if (!found) return;   // nothing complete yet; leave the last frame's numbers up
 
     std::vector<std::pair<std::string, float>> out;
     out.reserve(zones_.count());
-
     for (uint32_t z = 0; z < zones_.count(); ++z) {
         // Did not run in that frame: report 0. This is the whole point -- an
         // effect the user just switched off must stop showing a cost.
@@ -230,6 +311,53 @@ void GpuZones::end_frame(VkDevice device) {
     // additive call loses nothing: "this pass stopped" is still reported, by
     // the only producer that knows it.
     GPUProfiler::instance().submit_partial(out);
+}
+
+void GpuZones::trace_ring(VkDevice device, uint32_t ring) {
+    std::vector<gws::trace::GpuEvent> traced;
+    uint64_t first_tick = ~0ull;
+    for (uint32_t z = 0; z < zones_.count(); ++z) {
+        if (!ran_in_ring_[ring][z]) continue;
+        uint64_t ts[2] = {0, 0};
+        if (vkGetQueryPoolResults(device, pool_, begin_slot(z, ring), 2, sizeof(ts), ts, sizeof(uint64_t),
+                                  VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && ts[1] > ts[0]) {
+            traced.push_back({zones_.name_at(z), ts[0], ts[1]});   // ticks for now
+            first_tick = std::min(first_tick, ts[0]);
+        }
+    }
+    if (traced.empty()) return;
+    auto to_ns = [&](uint64_t tick) -> uint64_t {
+        if (calibrated_) {
+            // Ticks since the calibration, signed (a zone can predate it),
+            // within the queue's valid timestamp bits.
+            const uint64_t raw = (tick - cal_gpu_ticks_) & ts_mask_;
+            int64_t d = static_cast<int64_t>(raw);
+            if (ts_mask_ != ~0ull && raw > (ts_mask_ >> 1)) d -= static_cast<int64_t>(ts_mask_ + 1ull);
+            return cal_cpu_ns_ + static_cast<uint64_t>(static_cast<double>(d) * period_ns_);
+        }
+        return ring_cpu_ns_[ring] + static_cast<uint64_t>(static_cast<double>(tick - first_tick) * period_ns_);
+    };
+    for (gws::trace::GpuEvent& e : traced) {
+        e.start_ns = to_ns(e.start_ns);
+        e.end_ns   = to_ns(e.end_ns);
+    }
+    gws::trace::gpu_frame(std::move(traced), calibrated_);
+}
+
+void GpuZones::trace_ticks(std::vector<gws::trace::GpuEvent> events, uint32_t track) {
+    if (!calibrated_ || events.empty() || !gws::trace::enabled()) return;
+    auto to_ns = [&](uint64_t tick) -> uint64_t {
+        const uint64_t raw = (tick - cal_gpu_ticks_) & ts_mask_;
+        int64_t d = static_cast<int64_t>(raw);
+        if (ts_mask_ != ~0ull && raw > (ts_mask_ >> 1)) d -= static_cast<int64_t>(ts_mask_ + 1ull);
+        return cal_cpu_ns_ + static_cast<uint64_t>(static_cast<double>(d) * period_ns_);
+    };
+    for (gws::trace::GpuEvent& e : events) {
+        e.start_ns = to_ns(e.start_ns);
+        e.end_ns   = to_ns(e.end_ns);
+        e.track    = track;
+    }
+    gws::trace::gpu_frame(std::move(events), true);
 }
 #endif  // !GWS_ZONES_NO_VULKAN
 

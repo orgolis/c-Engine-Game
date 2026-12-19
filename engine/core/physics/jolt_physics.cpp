@@ -1,6 +1,8 @@
 // PhysicsWorld implementation over Jolt (Master Plan Stage 4). The only place
 // Jolt headers appear — the engine-facing API (jolt_physics.h) is Jolt-free.
 
+#include "profiler/profiler.h"
+#include <string>   // the step as a zone (the tracking tool)
 #include "jolt_physics.h"
 
 #include <Jolt/Jolt.h>
@@ -15,6 +17,7 @@
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/ObjectLayerPairFilterTable.h>
@@ -117,7 +120,12 @@ bool PhysicsWorld::init(glm::vec3 gravity, uint32_t max_bodies) {
 
     m.temp_alloc = std::make_unique<TempAllocatorImpl>(16 * 1024 * 1024);
     const int threads = std::max(1, (int)std::thread::hardware_concurrency() - 1);
-    m.jobs = std::make_unique<JobSystemThreadPool>(cMaxPhysicsJobs, cMaxPhysicsBarriers, threads);
+    m.jobs = std::make_unique<JobSystemThreadPool>();
+    // Jolt's workers named in traces (the tracking tool).
+    m.jobs->SetThreadInitFunction([](int i) {
+        gws::profile::set_thread_name(("physics worker " + std::to_string(i)).c_str());
+    });
+    m.jobs->Init(cMaxPhysicsJobs, cMaxPhysicsBarriers, threads);
 
     m.bp_interface.MapObjectToBroadPhaseLayer(LAYER_STATIC, BP_STATIC);
     m.bp_interface.MapObjectToBroadPhaseLayer(LAYER_MOVING, BP_MOVING);
@@ -211,6 +219,81 @@ BodyId PhysicsWorld::add_mesh_body(const std::vector<glm::vec3>& tris,
     return id.GetIndexAndSequenceNumber();
 }
 
+BodyId PhysicsWorld::add_terrain_body(const TerrainGrid& g, const glm::vec3& center, BodyId* patch) {
+    GWS_PROFILE_ZONE("physics.terrain_heightfield");
+    Impl& m = *impl_;
+    if (patch) *patch = kInvalidBody;
+    if (g.res < 1 || !g.height) return kInvalidBody;
+    const int   res  = g.res;
+    const uint32 n   = static_cast<uint32>(res + 1);
+    const float half = 0.5f * static_cast<float>(res) * g.cell;
+    auto carved = [&](int x, int z) { return g.hole && x >= 0 && z >= 0 && x < res && z < res && g.hole(x, z); };
+    // A vertex is in the field when no carved cell touches it.
+    auto valid = [&](int ix, int iz) {
+        return !(carved(ix - 1, iz - 1) || carved(ix, iz - 1) || carved(ix - 1, iz) || carved(ix, iz));
+    };
+    // Turned +90 degrees about Y, field sample (a, b) -- local (a*cell, h, b*cell)
+    // -- lands at world (b*cell, -a*cell) + (-half, +half): terrain vertex
+    // (ix = b, iz = res - a). Its quad diagonal (a,b)-(a+1,b+1) is then ours,
+    // (x+1,z)-(x,z+1).
+    std::vector<float> samples(static_cast<size_t>(n) * n);
+    bool any_hole = false;
+    for (int b = 0; b <= res; ++b)
+        for (int a = 0; a <= res; ++a) {
+            const int ix = b, iz = res - a;
+            const bool ok = valid(ix, iz);
+            any_hole = any_hole || !ok;
+            samples[static_cast<size_t>(b) * n + a] = ok ? g.height(ix, iz) : HeightFieldShapeConstants::cNoCollisionValue;
+        }
+    HeightFieldShapeSettings hs(samples.data(), Vec3::sZero(), Vec3(g.cell, g.height_scale, g.cell), n);
+    if (g.height_scale > 0.0f)
+        hs.mBitsPerSample = hs.CalculateBitsPerSampleForError(g.max_error / g.height_scale);
+    ShapeSettings::ShapeResult r = hs.Create();
+    if (r.HasError()) return kInvalidBody;
+    m.shapes.push_back(r.Get());
+    const Quat rot = Quat::sRotation(Vec3::sAxisY(), 0.5f * JPH_PI);
+    BodyCreationSettings bcs(r.Get(), RVec3(center.x - half, center.y, center.z + half), rot,
+                             EMotionType::Static, LAYER_STATIC);
+    BodyID id = m.system.GetBodyInterface().CreateAndAddBody(bcs, EActivation::DontActivate);
+    if (id.IsInvalid()) return kInvalidBody;
+    ++m.n_bodies;
+    // What the per-sample holes took that is not carved: the uncarved cells
+    // with a corner out of the field -- and one ring of cells round them, so
+    // that no edge between the field and the patch is a seam a ray (or a
+    // fast contact) can slip through: the patch's outer edges lie inside the
+    // field, where it is whole. The ring overlaps the field (the same
+    // triangles, within its compression error).
+    if (any_hole) {
+        std::vector<uint8_t> want(static_cast<size_t>(res) * res, 0);
+        for (int z = 0; z < res; ++z)
+            for (int x = 0; x < res; ++x) {
+                if (carved(x, z)) continue;
+                if (valid(x, z) && valid(x + 1, z) && valid(x, z + 1) && valid(x + 1, z + 1)) continue;
+                for (int dz = -1; dz <= 1; ++dz)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int cx = x + dx, cz = z + dz;
+                        if (cx >= 0 && cz >= 0 && cx < res && cz < res && !carved(cx, cz))
+                            want[static_cast<size_t>(cz) * res + cx] = 1;
+                    }
+            }
+        std::vector<glm::vec3> tris;
+        auto vert = [&](int ix, int iz) {
+            return glm::vec3(-half + ix * g.cell, g.height(ix, iz) * g.height_scale, -half + iz * g.cell);
+        };
+        for (int z = 0; z < res; ++z)
+            for (int x = 0; x < res; ++x) {
+                if (!want[static_cast<size_t>(z) * res + x]) continue;
+                tris.push_back(vert(x, z));     tris.push_back(vert(x, z + 1)); tris.push_back(vert(x + 1, z));
+                tris.push_back(vert(x + 1, z)); tris.push_back(vert(x, z + 1)); tris.push_back(vert(x + 1, z + 1));
+            }
+        if (!tris.empty()) {
+            const BodyId p = add_mesh_body(tris, center);
+            if (patch) *patch = p;
+        }
+    }
+    return id.GetIndexAndSequenceNumber();
+}
+
 BodyId PhysicsWorld::add_convex_body(const std::vector<glm::vec3>& points, const BodyDesc& d) {
     Impl& m = *impl_;
     if (points.size() < 4) return kInvalidBody;   // need a non-degenerate 3D hull
@@ -251,6 +334,7 @@ void PhysicsWorld::remove_body(BodyId id) {
 }
 
 void PhysicsWorld::step(float dt, int collision_steps) {
+    GWS_PROFILE_ZONE("physics.step");
     impl_->system.Update(dt, collision_steps, impl_->temp_alloc.get(), impl_->jobs.get());
 }
 

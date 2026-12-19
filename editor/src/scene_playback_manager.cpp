@@ -1,3 +1,5 @@
+#include "profiler/profiler.h"
+#include <optional>   // play-start steps as zones (the tracking tool)
 #include "scene_playback_manager.h"
 #include "character_controller.h"
 #include "input_buffer.h"
@@ -11,9 +13,12 @@
 #include "terrain_component.h"
 #include "foliage.h"                 // solid trees and rocks in Play
 #include "water_component.h"
+#include "jobs/job_system.h"        // collider meshes parsed side by side
+#include "asset_manager.h"
 #include "physics/jolt_physics.h"   // Stage 4 â€” Jolt-backed PhysicsWorld
 #include "tinygltf.hpp"
 #include <algorithm>
+#include <charconv>
 #include <cctype>
 #include <cfloat>
 #include <cstdlib>
@@ -44,38 +49,72 @@ namespace {
 
 bool LoadMeshTriangles_OBJ(const std::string& path, std::vector<glm::vec3>& out) {
     // utf8_path: non-ASCII filenames (Cyrillic etc.) fail with a narrow ifstream.
-    std::ifstream f(utf8_path(path));
+    // The whole file in one read, then parsed in place with from_chars: no
+    // stream or string per line (a per-line istringstream made a 30 MB model
+    // take 100+ ms, and far longer when several files parse side by side --
+    // they all queue on the locale and the heap).
+    std::ifstream f(utf8_path(path), std::ios::binary);
     if (!f.is_open()) return false;
+    std::string buf;
+    f.seekg(0, std::ios::end);
+    const std::streamoff size = f.tellg();
+    if (size <= 0) return false;
+    buf.resize(static_cast<size_t>(size));
+    f.seekg(0, std::ios::beg);
+    f.read(buf.data(), size);
+    buf.resize(static_cast<size_t>(f.gcount()));
+
+    const char* p   = buf.data();
+    const char* end = p + buf.size();
+    auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
+    auto skip_blank = [&](const char* q) { while (q < end && blank(*q)) ++q; return q; };
+    auto read_float = [&](const char*& q) {
+        q = skip_blank(q);
+        if (q < end && *q == '+') ++q;
+        float v = 0.0f;
+        auto r = std::from_chars(q, end, v);
+        if (r.ec == std::errc()) q = r.ptr;
+        return v;
+    };
 
     std::vector<glm::vec3> positions;
-    std::string line;
-    while (std::getline(f, line)) {
-        if (line.size() < 2) continue;
-        if (line[0] == 'v' && line[1] == ' ') {
-            glm::vec3 p;
-            std::istringstream ls(line.substr(2));
-            ls >> p.x >> p.y >> p.z;
-            positions.push_back(p);
-        } else if (line[0] == 'f' && line[1] == ' ') {
-            // Face line â€” collect all "vertex/uv/normal" specs, take just
-            // the position index, fan-triangulate.
-            std::istringstream ls(line.substr(2));
-            std::vector<int> verts;
-            std::string spec;
-            while (ls >> spec) {
-                int vi = std::atoi(spec.c_str());
-                if (vi > 0) vi -= 1;
-                else if (vi < 0) vi += static_cast<int>(positions.size());
-                else continue;
-                if (vi < 0 || vi >= static_cast<int>(positions.size())) continue;
-                verts.push_back(vi);
-            }
-            for (size_t i = 1; i + 1 < verts.size(); ++i) {
-                out.push_back(positions[verts[0]]);
-                out.push_back(positions[verts[i]]);
-                out.push_back(positions[verts[i + 1]]);
+    std::vector<int> verts;
+    while (p < end) {
+        const char* eol = static_cast<const char*>(std::memchr(p, '\n', static_cast<size_t>(end - p)));
+        if (!eol) eol = end;
+        if (eol - p >= 2 && p[1] == ' ' && (p[0] == 'v' || p[0] == 'f')) {
+            const char* q = p + 2;
+            if (p[0] == 'v') {
+                glm::vec3 v;
+                v.x = read_float(q); v.y = read_float(q); v.z = read_float(q);
+                positions.push_back(v);
+            } else {
+                // Face: each "vertex/uv/normal" spec, just the position
+                // index, fan-triangulated.
+                verts.clear();
+                while (true) {
+                    while (q < eol && blank(*q)) ++q;
+                    if (q >= eol) break;
+                    const char* spec_end = q;
+                    while (spec_end < eol && !blank(*spec_end)) ++spec_end;
+                    int vi = 0;
+                    const char* num = (*q == '+') ? q + 1 : q;
+                    std::from_chars(num, spec_end, vi);   // stops at the '/' (0 when it is not a number)
+                    q = spec_end;
+                    if (vi > 0) vi -= 1;
+                    else if (vi < 0) vi += static_cast<int>(positions.size());
+                    else continue;
+                    if (vi < 0 || vi >= static_cast<int>(positions.size())) continue;
+                    verts.push_back(vi);
+                }
+                for (size_t i = 1; i + 1 < verts.size(); ++i) {
+                    out.push_back(positions[verts[0]]);
+                    out.push_back(positions[verts[i]]);
+                    out.push_back(positions[verts[i + 1]]);
+                }
             }
         }
+        p = eol + 1;
     }
     return !out.empty();
 }
@@ -205,12 +244,17 @@ bool LoadMeshTriangles(const std::string& path, std::vector<glm::vec3>& out) {
 // UI problem for six releases. The published play_mode_entry metric says 7 ms
 // because the headless probe scene has no mesh colliders.
 //
-// The renderer has already parsed these meshes; MeshAsset holds the vertices
-// and indices. Using them costs a walk instead of a file read.
+// A MeshAsset already in memory is used when there is one (a walk instead of
+// a file read). Usually there is none: the renderer parses its models on a
+// worker and keeps no CPU copy, so the first Play reads the files -- all of
+// them at once on the job workers, with a parser that reads the file in one
+// go (building_04 206 -> 5 ms) -- and later Plays reuse those triangles until
+// a file changes (BuildPhysicsWorld, collider_meshes_).
 //
 // The RISK is that the two sources disagree on geometry -- a collider silently
-// in the wrong place is far worse than a slow one -- so physmesh_check asserts
-// they produce identical triangles, and the disk path stays as the fallback.
+// in the wrong place is far worse than a slow one: the OBJ reader was checked
+// against the per-line one it replaced on every model in MyGame (the same
+// triangles, bit for bit).
 // ----------------------------------------------------------------------------
 
 bool collider_triangles_from_disk(const std::string& path, std::vector<glm::vec3>& out) {
@@ -257,7 +301,7 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
 
     // Snapshot BEFORE finding the player. If the user has the player
     // selected and play setup fails, we still want a clean restore path.
-    CaptureSceneSnapshot();
+    { GWS_PROFILE_ZONE("play.snapshot"); CaptureSceneSnapshot(); }
 
     // Find and setup player entity
     if (!FindAndSetupPlayer()) {
@@ -280,7 +324,7 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
 
     // Resolve the authored camera used for playback. Playback does not choose
     // first-person, third-person, top-down, etc.; that is game code.
-    SetupPlaybackCamera();
+    { GWS_PROFILE_ZONE("play.camera"); SetupPlaybackCamera(); }
     if (!playback_camera_) {
         auto logger = spdlog::get("editor");
         if (logger) logger->error("Failed to set up player camera");
@@ -294,7 +338,7 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
     // Phase 2: build a fresh PhysicsWorld from any ColliderComponents in the
     // scene. The player entity is deliberately excluded â€” Phase 3 will give
     // it a Kinematic body of its own.
-    BuildPhysicsWorld();
+    { GWS_PROFILE_ZONE("play.physics_world"); BuildPhysicsWorld(); }
 
     is_playing_ = true;
     fp_cam_known_ = rig_was_third_ = orbit_active_ = false;
@@ -861,29 +905,6 @@ void ScenePlaybackManager::SetupPlaybackCamera() {
                              playback_camera_->GetName());
 }
 
-// Local-space triangle soup from a terrain heightmap (every 3 verts = 1 tri),
-// for a static Jolt mesh collider. Mirrors build_terrain_mesh's grid.
-static void BuildTerrainTriangles(const schizo::scene::TerrainComponent& tc,
-                                  std::vector<glm::vec3>& out) {
-    const int   res   = tc.GetResolution();
-    const float half  = tc.GetSize() * 0.5f;
-    const float cell  = tc.CellSize();
-    const float scale = tc.GetHeightScale();
-    out.clear();
-    out.reserve(static_cast<size_t>(res) * res * 6);
-    auto vert = [&](int ix, int iz) {
-        return glm::vec3(-half + ix * cell, tc.HeightAt(ix, iz) * scale, -half + iz * cell);
-    };
-    for (int z = 0; z < res; ++z)
-        for (int x = 0; x < res; ++x) {
-            if (tc.HasHole(x, z)) continue;   // carved cell â€” caves pass through
-            const glm::vec3 p0 = vert(x, z),     p1 = vert(x + 1, z);
-            const glm::vec3 p2 = vert(x, z + 1), p3 = vert(x + 1, z + 1);
-            out.push_back(p0); out.push_back(p2); out.push_back(p1);
-            out.push_back(p1); out.push_back(p2); out.push_back(p3);
-        }
-}
-
 static bool fill_collider_shape(const schizo::scene::ColliderComponent& c, const glm::vec3& world_scale,
                                 schizo::physics::BodyDesc& d) {
     using schizo::physics::ShapeType;
@@ -939,6 +960,60 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
 
     size_t built = 0;
     auto logger = spdlog::get("editor");
+
+    // Mesh colliders' triangles, before the bodies: from the last Play when
+    // the file has not changed, from a mesh asset already in memory, or else
+    // parsed from disk -- all the files at once, on the job workers, instead
+    // of one after another on this thread (the renderer parses its meshes on
+    // a worker and keeps no CPU copy, so this used to be a synchronous load
+    // per file in the frame that entered Play).
+    {
+        GWS_PROFILE_ZONE("physics.collider_meshes");
+        std::vector<std::string> to_parse;
+        for (const auto& ent : scene_->GetEntities()) {
+            if (!ent || !ent->IsActiveInHierarchy()) continue;
+            auto col = ent->GetComponent<schizo::scene::ColliderComponent>();
+            auto* mc = ent->GetMeshComponent();
+            if (!col || col->GetShape() != schizo::scene::ColliderShape::Mesh || !mc || mc->mesh_path.empty()) continue;
+            const std::string& path = mc->mesh_path;
+            if (tri_memo.count(path)) continue;
+            std::error_code ec;
+            const auto stamp = std::filesystem::last_write_time(utf8_path(resolve_asset_path(path)), ec);
+            if (auto it = collider_meshes_.find(path); it != collider_meshes_.end() && !ec && it->second.stamp == stamp) {
+                tri_memo.emplace(path, it->second.tris);
+                ++stats_from_memo;
+                continue;
+            }
+            if (mc->use_asset_mesh && schizo::assets::AssetManager::GetInstance().GetMesh(path)) {
+                std::vector<glm::vec3> tris;
+                if (collider_triangles_from_asset(*mc, tris) && !tris.empty()) {
+                    collider_meshes_[path] = {ec ? std::filesystem::file_time_type{} : stamp, tris};
+                    tri_memo.emplace(path, std::move(tris));
+                    ++stats_from_asset;
+                    continue;
+                }
+            }
+            if (std::find(to_parse.begin(), to_parse.end(), path) == to_parse.end()) to_parse.push_back(path);
+        }
+        std::vector<std::vector<glm::vec3>> parsed(to_parse.size());
+        auto parse = [&](size_t i) {
+            GWS_PROFILE_ZONE("physics.collider_parse");
+            if (!collider_triangles_from_disk(to_parse[i], parsed[i])) parsed[i].clear();
+        };
+        auto& js = gws::jobs::JobSystem::instance();
+        if (js.initialized() && to_parse.size() > 1)
+            js.parallel_for(0, to_parse.size(), parse, 1);
+        else
+            for (size_t i = 0; i < to_parse.size(); ++i) parse(i);
+        for (size_t i = 0; i < to_parse.size(); ++i) {
+            if (parsed[i].empty()) continue;   // the per-body path tries again, and says why it fails
+            std::error_code ec;
+            const auto stamp = std::filesystem::last_write_time(utf8_path(resolve_asset_path(to_parse[i])), ec);
+            collider_meshes_[to_parse[i]] = {ec ? std::filesystem::file_time_type{} : stamp, parsed[i]};
+            tri_memo.emplace(to_parse[i], std::move(parsed[i]));
+            ++stats_from_disk;
+        }
+    }
     // Rivers are shaped as the renderer shapes them (water_shape.h): from all
     // the scene's still water, rivers and ground.
     namespace sw = schizo::scene::water;
@@ -946,6 +1021,8 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
     std::vector<sw::RiverIn> shape_rivers;
     std::vector<int> shape_volume;   // the volume each river is (-1: not physical)
     std::vector<std::pair<glm::vec3, std::shared_ptr<schizo::scene::TerrainComponent>>> ground_terrains;
+    std::optional<gws::profile::ScopedZone> bodies_zone;
+    bodies_zone.emplace("physics.bodies");
     for (const auto& ent : scene_->GetEntities()) {
         if (!ent || !ent->IsActiveInHierarchy()) continue;
 
@@ -1008,16 +1085,44 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
         if (auto terr = ent->GetComponent<schizo::scene::TerrainComponent>()) {
             auto tt = ent->GetTransform();
             if (tt) {
-                std::vector<glm::vec3> tris;
-                BuildTerrainTriangles(*terr, tris);
-                if (!tris.empty()) {
-                    BodyId tid = physics_world_->add_mesh_body(
-                        tris, tt->GetWorldPosition(), glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+                // A height field (a few ms where a triangle mesh of the same
+                // ground took seconds); a small mesh patch gives back what its
+                // per-corner holes take round carved cells.
+                if (terr->GetResolution() > 0) {
+                    PhysicsWorld::TerrainGrid g;
+                    g.res = terr->GetResolution();
+                    g.cell = terr->CellSize();
+                    g.height_scale = terr->GetHeightScale();
+                    const schizo::scene::TerrainComponent* tcp = terr.get();
+                    g.height = [tcp](int ix, int iz) { return tcp->HeightAt(ix, iz); };
+                    g.hole   = [tcp](int cx, int cz) { return tcp->HasHole(cx, cz); };
+                    BodyId patch = kInvalidBody;
+                    const BodyId tid = physics_world_->add_terrain_body(g, tt->GetWorldPosition(), &patch);
                     if (tid != kInvalidBody) {
                         entity_bodies_.emplace(ent->GetId(), tid);
+                        if (patch != kInvalidBody) extra_bodies_.emplace(patch, ent->GetId());
                         ++built;
-                        if (logger) logger->info("  +terrain collider '{}' ({} tris)",
-                                                 ent->GetName(), tris.size() / 3);
+                        if (logger) logger->info("  +terrain collider '{}' ({}x{} height field{})",
+                                                 ent->GetName(), g.res, g.res, patch != kInvalidBody ? " + hole patch" : "");
+                        // Automated runs: the collider stands where the terrain is drawn
+                        // (down-rays at a few grid points against its heights).
+                        if (std::getenv("GWS_TEST_PLAY")) {
+                            const glm::vec3 o = tt->GetWorldPosition();
+                            const float half = 0.5f * g.res * g.cell;
+                            int hits = 0, tried = 0; float worst = 0.0f;
+                            for (int k = 1; k <= 7; ++k) {
+                                const int ix = g.res * k / 8, iz = g.res * (8 - k) / 9 + 1;
+                                if (terr->HasHole(ix, iz) || terr->HasHole(ix - 1, iz - 1)) continue;
+                                const glm::vec3 at(o.x - half + ix * g.cell, 0.0f, o.z - half + iz * g.cell);
+                                const float want = o.y + terr->HeightAt(ix, iz) * g.height_scale;
+                                const RayHit h = physics_world_->raycast_static(glm::vec3(at.x, want + 50.0f, at.z),
+                                                                                glm::vec3(0, -1, 0), 200.0f);
+                                ++tried;
+                                if (h.hit && EntityForBody(h.body) == ent->GetId()) { ++hits; worst = std::max(worst, std::fabs(h.position.y - want)); }
+                            }
+                            spdlog::info("[test] terrain collider '{}' {}x{}: {} of {} down-rays hit it, worst height off {:.4f} m",
+                                         ent->GetName(), g.res, g.res, hits, tried, worst);
+                        }
                     }
                 }
                 // Solid foliage: a static capsule per trunk, a sphere per rock.
@@ -1112,6 +1217,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
             } else {
                 // Cached asset first, disk only as the fallback. See the note
                 // above collider_triangles_from_asset.
+                GWS_PROFILE_ZONE("physics.collider_triangles");
                 if (collider_triangles_from_asset(*mc, tris) && !tris.empty()) {
                     ++stats_from_asset;
                 } else if (collider_triangles_from_disk(mc->mesh_path, tris) && !tris.empty()) {
@@ -1133,8 +1239,10 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                 // so the local player still collides with them where drawn.
                 d.motion = net_client_mode_ ? MotionType::Kinematic : MotionType::Dynamic;
                 d.mass = col->GetMass();
+                GWS_PROFILE_ZONE("physics.convex_body");
                 id = physics_world_->add_convex_body(tris, d);
             } else {
+                GWS_PROFILE_ZONE("physics.mesh_body");
                 id = physics_world_->add_mesh_body(tris, t->GetWorldPosition() + col->GetOffset(), wrot);
             }
         } else {
@@ -1158,6 +1266,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
         ++built;
     }
     // The physical rivers, shaped as they show: level, width and current.
+    bodies_zone.reset();
     water_set.ground = [ground_terrains](float x, float z, float& h) {
             bool any = false;
             for (const auto& [o, tc] : ground_terrains) {
@@ -1171,6 +1280,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
         };
     std::vector<sw::ShapedRiver> all_shaped(shape_rivers.size());
     {
+        GWS_PROFILE_ZONE("physics.rivers");
         const std::vector<sw::RiverLink> links = sw::link_rivers(water_set, shape_rivers);
         for (size_t i = 0; i < shape_rivers.size(); ++i) all_shaped[i] = sw::shape_river(water_set, shape_rivers, i, links[i]);
         // Still water carries a river's current on where it runs in (the map, W2.4).
@@ -1208,6 +1318,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
     // which body (priority, then level), its current (lake currents) -- as
     // the renderer has it.
     if (!ground_terrains.empty() && !water_set.still.empty()) {
+        GWS_PROFILE_ZONE("physics.water_map");
         glm::vec4 rect(1e30f, 1e30f, -1e30f, -1e30f);
         for (const auto& [o, tc] : ground_terrains) {
             const float half = tc->GetSize() * 0.5f;
@@ -1238,15 +1349,15 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                              built, dynamic_entities_.size(),
                              player_char_id_ != 0xFFFFFFFFu ? "yes" : "no");
     if (logger && (stats_from_asset || stats_from_disk || stats_from_memo)) {
-        // A non-zero disk count is the regression signal: it means a mesh
-        // collider parsed a file on the frame that entered play mode.
-        logger->info("  mesh colliders: {} from loaded asset, {} memoised, {} re-read from DISK",
+        // Read from disk: the first Play, or a file that changed since.
+        logger->info("  mesh colliders: {} from a loaded asset, {} kept from before or shared, {} read from disk",
                      stats_from_asset, stats_from_memo, stats_from_disk);
     }
 }
 
 void ScenePlaybackManager::TearDownPhysicsWorld() {
     entity_bodies_.clear();
+    extra_bodies_.clear();
     dynamic_entities_.clear();
     remote_player_bodies_.clear();
     water_volumes_.clear();
@@ -1392,7 +1503,8 @@ int ScenePlaybackManager::PushBodies(const glm::vec3& at, float radius, float fo
 uint32_t ScenePlaybackManager::EntityForBody(uint32_t body_id) const {
     for (const auto& [eid, bid] : entity_bodies_)
         if (bid == body_id) return eid;
-    return 0;
+    auto it = extra_bodies_.find(body_id);
+    return it != extra_bodies_.end() ? it->second : 0;
 }
 
 bool ScenePlaybackManager::AddRuntimeBody(const std::shared_ptr<schizo::scene::Entity>& ent) {

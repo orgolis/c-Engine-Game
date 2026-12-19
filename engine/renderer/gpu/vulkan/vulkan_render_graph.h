@@ -284,6 +284,12 @@ public:
     /// to the profiler. No-op if timestamps aren't supported.
     void update_gpu_profiler();
 
+    /// The tracking tool (trace.h): each stage's begin and end GPU timestamps
+    /// (ticks, not ns) from the last resolve_timings(), each frame once --
+    /// GpuZones::trace_ticks puts them on the CPU's clock. Empties the list.
+    struct StageTicks { const char* name; uint64_t begin, end; };
+    std::vector<StageTicks> take_stage_ticks();
+
     /// Resize all owned attachments. No-op if dimensions match.
     void resize(uint32_t width, uint32_t height);
 
@@ -360,6 +366,8 @@ private:
     double last_lighting_us_     = 0.0;
     double last_transparent_us_  = 0.0;
     double last_post_process_us_ = 0.0;
+    std::vector<StageTicks> stage_ticks_;
+    uint64_t last_traced_begin_[8] = {};   // per stage: a ring read twice is not traced twice
     double timestamp_period_ns_ = 0.0;
     bool timestamps_supported_ = false;
 };

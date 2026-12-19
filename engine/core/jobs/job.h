@@ -27,6 +27,9 @@ struct alignas(64) Job {
     Job*                 parent   = nullptr;
     std::atomic<int32_t> unfinished{0};
     int32_t              _pad      = 0;
+    // The profiler zone open where the job was made: its zone when it runs
+    // (the tracking tool), so a worker's time reads as "hzb.aabb", not "job".
+    const char*          zone      = nullptr;
 
     static constexpr size_t kPayloadSize = 96;
     char                 data[kPayloadSize];

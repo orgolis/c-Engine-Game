@@ -1,3 +1,4 @@
+#include "profiler/profiler.h"   // scene.load as a zone (the tracking tool)
 #include "editor_scene.h"
 #include "scene_serializer.h"
 #include "scene.h"
@@ -40,6 +41,7 @@ bool EditorScene::SaveScene(const std::string& filepath) {
 }
 
 bool EditorScene::LoadScene(const std::string& filepath) {
+    GWS_PROFILE_ZONE("scene.load");
     auto loaded_scene = SceneSerializer::LoadScene(filepath);
     if (loaded_scene) {
         scene_ = loaded_scene;

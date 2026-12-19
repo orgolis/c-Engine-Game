@@ -14,6 +14,8 @@
 #endif
 
 #include "vk_mem_alloc.h"
+#include "gws_vk_track.h"
+#include "profiler/gpumem.h"
 #include <atomic>
 #include <cstring>
 
@@ -121,6 +123,10 @@ void VulkanDevice::create_allocator() {
     ci.physicalDevice   = physical_device;
     ci.device           = device;
     ci.pVulkanFunctions = &fns;
+    // Every device allocation VMA makes or frees, into the GPU memory tracking
+    // (gws_vk_track.h); the heaps must be known first.
+    gws::vktrack::init(physical_device, memory_budget_);
+    ci.pDeviceMemoryCallbacks = static_cast<const VmaDeviceMemoryCallbacks*>(gws::vktrack::vma_callbacks());
     // Ray tracing enables bufferDeviceAddress, and its buffers are created
     // with SHADER_DEVICE_ADDRESS usage; their memory must be allocated with
     // the matching flag, which VMA then adds itself.
@@ -128,6 +134,7 @@ void VulkanDevice::create_allocator() {
     if (vmaCreateAllocator(&ci, &allocator_) != VK_SUCCESS) {
         throw std::runtime_error("vmaCreateAllocator failed");
     }
+    gws::vktrack::attach_vma(allocator_);
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(physical_device, &props);
     // Logged because it is the ceiling one-allocation-per-asset ran into, and
@@ -185,10 +192,15 @@ void VulkanDevice::shutdown() {
 
         // Every VMA allocation must be freed by now; vmaDestroyAllocator
         // asserts (and leaks the blocks) otherwise.
+        gws::vktrack::shutdown();   // no more polling of VMA or the driver
         if (allocator_ != nullptr) {
             vmaDestroyAllocator(allocator_);
             allocator_ = nullptr;
         }
+        // Device memory still allocated now was never freed: by the file:line
+        // that allocated it (gws_vk_track.h).
+        if (gws::gpumem::active())
+            GWS_LOG_INFO("[gpu-mem] before the device goes: {}", gws::gpumem::live_report());
 
         // Cleanup device
         vkDestroyDevice(device, nullptr);
@@ -990,6 +1002,19 @@ void VulkanDevice::create_logical_device() {
     // GPU hang happened in (gpu_checkpoints.h). NVIDIA only; off by default.
     const bool want_checkpoints = gws::gpu_ckpt::requested() && has_ext(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
     if (want_checkpoints) extensions.push_back(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
+    // The tracking tool (trace.h): GPU timestamps placed exactly on the CPU's
+    // clock, and the driver's own view of memory per heap (budget, in use).
+    if (has_ext(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) {
+        extensions.push_back(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+        calibrated_timestamps_ = true;
+    } else if (has_ext(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) {
+        extensions.push_back(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+        calibrated_timestamps_ = true;
+    }
+    if (has_ext(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
+        extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+        memory_budget_ = true;
+    }
 
     const bool rt_exts_present =
         has_ext(VK_KHR_RAY_QUERY_EXTENSION_NAME) &&

@@ -6,6 +6,8 @@
 // one allocation per asset was a ceiling on project size the engine did not
 // know it had (PERFORMANCE_AUDIT.md F9). Function pointers are fetched at run
 // time (VMA_DYNAMIC_VULKAN_FUNCTIONS, set by the vma target).
+// VMA calls Vulkan through its own function pointers: no counting macros here.
+#include "gws_vk_untrack.h"
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-variable"

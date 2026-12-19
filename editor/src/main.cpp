@@ -57,9 +57,13 @@
 // glm; the EnTT World is not pulled into this TU yet — the OOP-scene → ECS
 // migration is a separate pass.)
 #include "jobs/job_system.h"
+#include "tracking_panel.h"
 #include "memory/memory.h"
 #include "vulkan/hzb_streak.h"   // HZB hysteresis table
 #include "profiler/profiler.h" // scoped CPU zones, per-thread (Stage 0.6)
+#include "profiler/trace.h"    // the tracking tool: raw timeline for ui.perfetto.dev
+#include "profiler/memtrack.h" // ... and every C++ allocation by zone
+#include "profiler/gpumem.h"   // ... and GPU memory and commands (gws_vk_track.h)
 #include "profiler/frame_capture.h" // N5: one-frame draw-list snapshot
 #include "memory/memory_snapshot.h" // N3: per-tag live bytes + allocator registry
 #include "vulkan/gpu_zones.h"        // perf F2: per-pass GPU timestamps for EVERY pass
@@ -574,6 +578,7 @@ struct EditorState {
     bool show_playback_controls = true;
     bool show_debug_panels = true;
     bool show_performance = true;   // Stage 14 unified profiler overlay
+    bool show_tracking = false;     // the tracking tool: timeline, issues, captures compared (T5)
 
     // Debug Panels
     std::unique_ptr<schizo::editor::CharacterControllerPanel> character_panel;
@@ -764,6 +769,7 @@ struct EditorState {
 // cannot drift apart (they already had duplicated bodies).
 // ============================================================================
 static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
+    GWS_PROFILE_ZONE("play.begin");
     if (!st.scene_playback_manager || !scene) return;
     st.play_cursor_released_by_escape = false;
     st.game_pause_open = false;
@@ -772,7 +778,8 @@ static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::
     st.scene_playback_manager->SetUiHasInput(false);
     st.set_status(st.project.escape == "game" ? "Playing -- Esc is the game's; Shift+F1 frees the mouse for the editor"
                                               : "Playing -- Esc or Shift+F1 frees the mouse for the editor");
-    st.play_changes.Capture(scene, st.ecs_bridge);        // baseline BEFORE play mutates anything
+    { GWS_PROFILE_ZONE("play.capture");
+      st.play_changes.Capture(scene, st.ecs_bridge); }    // baseline BEFORE play mutates anything
     // Stop gives back what Play changes: the entities and the gameplay values.
     st.play_baseline_ids.clear();
     for (const auto& e : scene->GetEntities()) if (e) st.play_baseline_ids.push_back(e->GetId());
@@ -780,6 +787,7 @@ static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::
     if (st.ecs_bridge) {
         std::error_code ec;
         const auto snap = std::filesystem::temp_directory_path(ec) / ("gws_play_" + std::to_string(std::chrono::high_resolution_clock::now().time_since_epoch().count()) + ".gameplay");
+        GWS_PROFILE_ZONE("play.gameplay_snapshot");
         if (!ec && st.ecs_bridge->save_gameplay(scene, snap.string())) st.play_gameplay_snapshot = snap.string();
     }
     // Agents walk the navmesh: bake it now when there are agents and none.
@@ -788,17 +796,21 @@ static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::
         for (const auto& e : scene->GetEntities())
             if (e) if (const auto* ag = std::as_const(*e).GetNpcAgentComponent(); ag && ag->enabled) { agents = true; break; }
         if (agents) {
+            GWS_PROFILE_ZONE("play.navmesh_bake");
             st.nav_stats = schizo::editor::bake_navmesh_from_scene(scene, st.scene_navmesh);
             spdlog::info("Play: baked the navmesh for the scene's agents ({} triangles)", st.nav_stats.triangles);
         }
     }
-    if (!st.scene_playback_manager->StartPlayback(scene)) {
+    bool started = false;
+    { GWS_PROFILE_ZONE("play.start_playback"); started = st.scene_playback_manager->StartPlayback(scene); }
+    if (!started) {
         spdlog::warn("Failed to start scene playback (no entity named 'Player'?)");
         st.play_changes.Clear();
     }
 }
 
 static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
+    GWS_PROFILE_ZONE("play.end");
     if (!st.scene_playback_manager) return;
     st.online_game.end_play();
     st.play_cursor_released_by_escape = false;
@@ -3383,6 +3395,7 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             ImGui::MenuItem("Animation State Machine", nullptr, &editor_state.show_anim_graph);
             ImGui::MenuItem("Items and Weapons", nullptr, &editor_state.show_items);
             ImGui::MenuItem("Performance (Stage 14)", nullptr, &editor_state.show_performance);
+            ImGui::MenuItem("Tracking (timeline, compare)", nullptr, &editor_state.show_tracking);
             ImGui::MenuItem("Debug Panels (Phase 6)", nullptr, &editor_state.show_debug_panels);
             ImGui::MenuItem("Audio Mixer", nullptr, &editor_state.show_audio_mixer);
             ImGui::MenuItem("Extensions", nullptr, &editor_state.show_extensions);
@@ -11113,6 +11126,115 @@ void ShowPerformanceOverlay(EditorState& editor_state) {
     std::snprintf(overlay, sizeof overlay, "%.2f ms  (%.0f FPS)",
                   frame_ms, frame_ms > 0.0 ? 1000.0 / frame_ms : 0.0);
     ImGui::PlotLines("##frame", hist, IM_ARRAYSIZE(hist), hist_i, overlay, 0.0f, 33.0f, ImVec2(0.0f, 45.0f));
+    // ---- Trace (the tracking tool, trace.h): the raw timeline of the last frames ----
+    {
+        bool rec = gws::trace::enabled();
+        if (ImGui::Checkbox("Record trace", &rec)) gws::trace::set_enabled(rec);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!rec);
+        if (ImGui::Button("Save trace")) {
+            std::string dir = gws::platform::user_dir(gws::platform::UserDir::Diagnostics).string();
+            if (dir.empty()) dir = "diagnostics";
+            char name[64];
+            std::snprintf(name, sizeof name, "/traces/trace_%lld.json",
+                          static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(
+                              std::chrono::system_clock::now().time_since_epoch()).count()));
+            gws::trace::request_write(dir + name);
+        }
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("The last frames' zones on every thread, the GPU's, counters and warnings,\n"
+                              "as Chrome trace JSON: open it in ui.perfetto.dev.");
+        ImGui::SameLine();
+        if (ImGui::Button("Tracking...")) editor_state.show_tracking = true;
+        ImGui::SetItemTooltip("The timeline, each zone's cost, memory over time, the issues found,\n"
+                              "and two captures compared zone by zone.");
+        if (rec)
+            ImGui::TextDisabled("%zu / %zu frames, one zone %.0f ns", gws::trace::frames_recorded(),
+                                gws::trace::capacity(), gws::trace::zone_cost_ns());
+        const std::string last = gws::trace::last_written();
+        if (!last.empty()) ImGui::TextWrapped("Saved: %s", last.c_str());
+    }
+    // ---- Memory (memtrack.h): every C++ allocation, by the zone that made it ----
+    if (gws::mem::active() && ImGui::CollapsingHeader("Memory (CPU)")) {
+        const gws::mem::FrameMem m = gws::mem::last_frame();
+        constexpr double MB = 1024.0 * 1024.0;
+        ImGui::Text("Heap %.1f MB in %lld blocks (peak %.1f MB)", double(m.live_bytes) / MB,
+                    static_cast<long long>(m.live_count), double(m.peak_bytes) / MB);
+        ImGui::Text("This frame: %lld allocations (%.1f KB), %lld frees", static_cast<long long>(m.allocs),
+                    double(m.alloc_bytes) / 1024.0, static_cast<long long>(m.frees));
+        if (m.process_private)
+            ImGui::Text("Process %.1f MB private, %.1f MB in RAM; not seen here %.1f MB", double(m.process_private) / MB,
+                        double(m.process_working_set) / MB, double(m.untracked) / MB);
+        ImGui::SetItemTooltip("Not seen here: memory C libraries, the graphics driver and the OS took without\n"
+                              "operator new (the process's private bytes less the tracked heap).");
+        static bool by_frame = false;
+        ImGui::Checkbox("Sort by this frame's allocations", &by_frame);
+        auto zs = gws::mem::zones();
+        if (by_frame)
+            std::sort(zs.begin(), zs.end(), [](const auto& a, const auto& b) { return a.frame_alloc_bytes > b.frame_alloc_bytes; });
+        if (ImGui::BeginTable("##memzones", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("Zone");
+            ImGui::TableSetupColumn("Live MB");
+            ImGui::TableSetupColumn("Blocks");
+            ImGui::TableSetupColumn("Allocs/frame");
+            ImGui::TableHeadersRow();
+            for (size_t i = 0; i < zs.size() && i < 20; ++i) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(zs[i].zone);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", double(zs[i].live_bytes) / MB);
+                ImGui::TableNextColumn(); ImGui::Text("%lld", static_cast<long long>(zs[i].live_count));
+                ImGui::TableNextColumn(); ImGui::Text("%lld", static_cast<long long>(zs[i].frame_allocs));
+            }
+            ImGui::EndTable();
+        }
+    }
+    // ---- GPU memory and commands (gpumem.h, gws_vk_track.h) ----
+    if (gws::gpumem::active() && ImGui::CollapsingHeader("Memory and commands (GPU)")) {
+        const gws::gpumem::FrameGpu g = gws::gpumem::last_frame();
+        constexpr double MB = 1024.0 * 1024.0;
+        ImGui::Text("Device memory %.1f MB in %lld allocations (%.1f MB on the GPU's own heaps; peak %.1f MB)",
+                    double(g.live_bytes) / MB, static_cast<long long>(g.live_count),
+                    double(g.live_device_local) / MB, double(g.peak_bytes) / MB);
+        if (g.vma_blocks)
+            ImGui::Text("VMA: %.1f MB used of %.1f MB in its blocks", double(g.vma_used) / MB, double(g.vma_blocks) / MB);
+        if (g.budget_known) {
+            ImGui::Text("Driver: %.1f MB used of a %.1f MB budget; not seen here %.1f MB",
+                        double(g.usage_device_local) / MB, double(g.budget_device_local) / MB, double(g.untracked) / MB);
+            ImGui::SetItemTooltip("The driver's own count for this process on the GPU's heaps (VK_EXT_memory_budget),\n"
+                                  "less what the engine allocated: the swapchain, driver internals.");
+        }
+        const gws::gpumem::CmdFrame& c = g.cmd;
+        ImGui::Text("This frame: %llu draws (%llu indexed, %llu indirect), %llu dispatches",
+                    static_cast<unsigned long long>(c.draws + c.draws_indexed + c.draws_indirect),
+                    static_cast<unsigned long long>(c.draws_indexed), static_cast<unsigned long long>(c.draws_indirect),
+                    static_cast<unsigned long long>(c.dispatches));
+        ImGui::Text("  %llu copies (%.1f KB of buffers), %llu clears, %llu barriers (%llu items)",
+                    static_cast<unsigned long long>(c.copies), double(c.copy_bytes) / 1024.0,
+                    static_cast<unsigned long long>(c.clears), static_cast<unsigned long long>(c.barriers),
+                    static_cast<unsigned long long>(c.barrier_items));
+        ImGui::Text("  %llu render passes, %llu pipeline binds, %llu descriptor binds, %llu push constants",
+                    static_cast<unsigned long long>(c.render_passes), static_cast<unsigned long long>(c.pipeline_binds),
+                    static_cast<unsigned long long>(c.descriptor_binds), static_cast<unsigned long long>(c.push_constants));
+        auto sites = gws::gpumem::sites();
+        std::sort(sites.begin(), sites.end(), [](const auto& a, const auto& b) { return a.live_bytes > b.live_bytes; });
+        if (ImGui::BeginTable("##gpumemsites", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("Allocated at");
+            ImGui::TableSetupColumn("Live MB");
+            ImGui::TableSetupColumn("Allocations");
+            ImGui::TableHeadersRow();
+            for (size_t i = 0; i < sites.size() && i < 20; ++i) {
+                if (sites[i].live_count <= 0) break;
+                const char* site = sites[i].site;
+                for (const char* q = site; *q; ++q)
+                    if (*q == '/' || *q == '\\') site = q + 1;
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(site);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", double(sites[i].live_bytes) / MB);
+                ImGui::TableNextColumn(); ImGui::Text("%lld", static_cast<long long>(sites[i].live_count));
+            }
+            ImGui::EndTable();
+        }
+    }
     ImGui::Separator();
 
     // ---- N1 CPU (canonical scoped-zone profiler) ----
@@ -11573,6 +11695,8 @@ int main(int argc, char** argv) {
             gws::platform::user_dir(gws::platform::UserDir::Diagnostics).string();
         if (diag_dir.empty()) diag_dir = "diagnostics";
         gws::diag::init_logging(diag_dir, "editor");
+        gws::trace::init_from_env();   // GWS_TRACE / GWS_TRACE_SPIKES: the tracking tool
+        gws::profile::set_phase("startup");
         {
             gws::diag::CrashConfig cc;
             cc.app_name   = "editor";
@@ -11820,6 +11944,7 @@ int main(int argc, char** argv) {
         // ----------------------------------------------------------------
         // Vulkan device + surface + swapchain
         // ----------------------------------------------------------------
+        gws::profile::set_phase("startup.device");   // memory made outside zones is charged to it
         VulkanDevice device;
         RenderConfig render_cfg{};
         // Measured on an RTX 3060 with 18 draws: the lighting pass costs 10-12 ms
@@ -11875,6 +12000,7 @@ int main(int argc, char** argv) {
             spdlog::info("[diag] {}", g_gpu_info);
         }
         spdlog::info("VulkanDevice initialized: {}", device.get_device_name());
+        gws::profile::set_phase("startup.renderer");
 
         VkSurfaceKHR surface = VK_NULL_HANDLE;
         if (glfwCreateWindowSurface(device.get_vk_instance(), glfw_window,
@@ -12650,6 +12776,7 @@ int main(int argc, char** argv) {
         if (stress_draw_all)
             spdlog::warn("--stress-draw-all: frustum culling OFF (benchmark mode)");
         spdlog::info("Deferred pipeline + render graph ready (frustum culling ON)");
+        gws::profile::set_phase("startup.meshes");
 
         // ----------------------------------------------------------------
         // Primitive mesh cache (one GPU mesh per MeshType; reused by every
@@ -12686,6 +12813,7 @@ int main(int argc, char** argv) {
         std::vector<glm::vec4> foliage_pushers;   // this frame's grass pushers in Play (xyz feet, w radius; 0.9.13)
         glm::vec3 biome_fog_color(0.0f);
         spdlog::info("Primitive meshes initialized (cube/plane/sphere/cylinder/capsule/pyramid)");
+        gws::profile::set_phase("startup.ui");
 
         // Material assets (.mat) — path → MaterialDesc, hot-reloaded when the
         // file changes on disk (edited here, in a text editor, or by another
@@ -12926,6 +13054,7 @@ int main(int argc, char** argv) {
             ImGui::GetIO().IniFilename = nullptr;
         }
         spdlog::info("ImGuiVulkan initialized");
+        gws::profile::set_phase("startup.editor");
 
         // ----------------------------------------------------------------
         // Per-frame synchronisation (double-buffered)
@@ -13256,6 +13385,7 @@ int main(int argc, char** argv) {
         // and drains settled edits at the top of its own update().
         editor_state.particles.set_watcher(&editor_state.vfx_watcher);
         spdlog::info("Editor state and panels initialized");
+        gws::profile::set_phase("startup.scene");
 
         // Custom scripts (Stage 12): register language backends + bind the
         // engine API table (entity/transform, input, spawn, physics, render,
@@ -13530,6 +13660,7 @@ int main(int argc, char** argv) {
         engine::vulkan::GpuZones gpu_zones;
         gpu_zones.init(device.get_physical_device(), device.get_device(),
                        device.get_graphics_queue_family());
+        gpu_zones.enable_calibration(device.get_device(), device.has_calibrated_timestamps());
         uint64_t gpu_frame = 0;   // ring index for the timestamp pool
 
         gws::audio::AudioEngine audio;
@@ -13874,6 +14005,7 @@ int main(int argc, char** argv) {
         // synchronous for headless tools that have no runner.
         asset_cache.set_task_runner(&editor_state.tasks);
         spdlog::info("Entering editor loop...");
+        gws::profile::set_phase("frame (outside zones)");
         int frame_count = 0;
 
         // Persistent state for the play-mode cursor pipeline. We mirror the
@@ -16954,6 +17086,7 @@ int main(int argc, char** argv) {
             // The player's gun: left mouse fires, right aims, R reloads, while
             // the play input is captured. Fired from the play camera.
             {
+                GWS_PROFILE_ZONE("play_weapons");
                 auto& pm = *editor_state.scene_playback_manager;
                 static bool prev_lmb = false, prev_r = false;
                 const bool  focus = pm.IsPlaying() && pm.HasInputFocus();
@@ -17507,6 +17640,7 @@ int main(int argc, char** argv) {
             // scripts see settled transforms) and before net replication (so a
             // host script's changes replicate the same frame).
             {
+                GWS_PROFILE_ZONE("scripts");
                 const bool script_play = editor_state.scene_playback_manager &&
                                          editor_state.scene_playback_manager->IsPlaying();
                 if (!script_play) editor_state.script_play_time = 0.0;
@@ -17715,10 +17849,12 @@ int main(int argc, char** argv) {
                 }
                 editor_state.net_session.set_local_player(my_id, my_pos, my_yaw);
             }
+            { GWS_PROFILE_ZONE("net_tick");
             editor_state.net_session.tick_frame(
                 editor_state.editor_scene->GetScene(), delta_time);
             if(editor_state.scene_playback_manager)
                 editor_state.online_game.update(delta_time,editor_state.editor_scene->GetScene(),editor_state.editor_scene->GetSceneFilepath(),*editor_state.scene_playback_manager,ecs_bridge,editor_state.net_session,editor_state.script_ctx,editor_state.play_effects);
+            }
 
             // Host: ghost kinematic capsules for remote players, so clients
             // physically push dynamic props in the authoritative simulation
@@ -17749,7 +17885,7 @@ int main(int argc, char** argv) {
             // ------------------------------------------------------------
             // Build ImGui frame (no GPU commands yet)
             // ------------------------------------------------------------
-            imgui->begin_frame();
+            { GWS_PROFILE_ZONE("imgui_begin"); imgui->begin_frame(); }
 
             if (stress_click) {
                 // Park the cursor in the middle of the viewport image and press
@@ -17766,7 +17902,7 @@ int main(int argc, char** argv) {
 
             // Runtime game-UI HUD (gws_ui) — drawn to ImGui's foreground list
             // so it overlays the viewport. No-op unless enabled in the panel.
-            game_ui.update_and_render(delta_time);
+            { GWS_PROFILE_ZONE("game_ui"); game_ui.update_and_render(delta_time); }
 
             // ------------------------------------------------------------
             // Game-window mode (--net-game, spawned multiplayer clients):
@@ -17912,8 +18048,9 @@ int main(int argc, char** argv) {
             // so the user can only resize splitters or close panels; closing
             // a panel makes its neighbours expand to refill the window.
             // ------------------------------------------------------------
-            if (!editor_state.game_fullscreen) ShowMainMenuBar(editor_state, glfw_window);
+            if (!editor_state.game_fullscreen) { GWS_PROFILE_ZONE("ui_menubar"); ShowMainMenuBar(editor_state, glfw_window); }
             {
+                GWS_PROFILE_ZONE("ui_dockspace");
                 ImGuiID dockspace_id = ImGui::GetID("EditorDockSpace");
                 // Build the default layout on first run (no saved dock data in
                 // editor.ini yet) or when the user picks Window > Reset Layout.
@@ -18018,6 +18155,7 @@ int main(int argc, char** argv) {
             }
 
             // (ShowMainMenuBar is emitted above, before the dockspace.)
+            { GWS_PROFILE_ZONE("ui_dialogs");
             ShowSaveDialog(editor_state);
             ShowOpenDialog(editor_state);
             ShowRenameDialog(editor_state);
@@ -18025,7 +18163,7 @@ int main(int argc, char** argv) {
             ShowTaskPanel(editor_state);
             ShowSceneReloadPrompt(editor_state);
             if (editor_state.show_demo_window)
-                ImGui::ShowDemoWindow(&editor_state.show_demo_window);
+                ImGui::ShowDemoWindow(&editor_state.show_demo_window); }
             // Per-panel zones. Without these the editor's own UI is a blind
             // spot in its profiler: a panel that costs 30 ms shows up only as
             // frame time nobody can attribute, which is exactly the position
@@ -18056,6 +18194,18 @@ int main(int argc, char** argv) {
                                                     editor_state.extension_api);
             }
             { GWS_PROFILE_ZONE("ui_performance"); ShowPerformanceOverlay(editor_state); }
+            if (static bool test_open = std::getenv("GWS_TEST_TRACKING") != nullptr; test_open) {
+                editor_state.show_tracking = true;   // automation: the Tracking window open
+                test_open = false;
+            }
+            if (editor_state.show_tracking) {
+                GWS_PROFILE_ZONE("ui_tracking");
+                static const std::string captures_dir = [] {
+                    std::string d = gws::platform::user_dir(gws::platform::UserDir::Diagnostics).string();
+                    return (d.empty() ? std::string("diagnostics") : d) + "/traces";
+                }();
+                schizo::editor::ShowTrackingWindow(&editor_state.show_tracking, captures_dir);
+            }
             if (editor_state.show_vfx_stack) {
                 GWS_PROFILE_ZONE("ui_vfxstack");
                 editor_state.vfx_stack.draw(&editor_state.show_vfx_stack);
@@ -18920,6 +19070,14 @@ int main(int argc, char** argv) {
             GWS_PROFILE_ZONE("resolve_gpu_timings");
             engine::vulkan::GPUProfiler::instance().begin_gpu_frame();
             if (graph && graph->resolve_timings()) {
+                // The stages onto the trace's GPU timeline too (their own track).
+                if (gws::trace::enabled()) {
+                    std::vector<gws::trace::GpuEvent> st;
+                    for (const auto& t : graph->take_stage_ticks()) st.push_back({t.name, t.begin, t.end, 2});
+                    gpu_zones.trace_ticks(std::move(st), 2);
+                } else {
+                    (void)graph->take_stage_ticks();
+                }
                 graph->update_gpu_profiler();
                 {
                     const auto& rs = graph->get_stats();
@@ -19187,6 +19345,7 @@ int main(int argc, char** argv) {
 
             // Use playback camera if scene is playing, otherwise use editor viewport camera
             if (editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying()) {
+                GWS_PROFILE_ZONE("play_camera");
                 auto playback_camera = editor_state.scene_playback_manager->GetPlaybackCamera();
                 if (playback_camera) {
                     auto camera_transform = playback_camera->GetTransform();
@@ -19352,6 +19511,7 @@ int main(int argc, char** argv) {
             glm::vec3 sun_color_for_rt{1.0f, 0.95f, 0.85f};
             sun_color_for_rt *= 1.5f;
             {
+                GWS_PROFILE_ZONE("lights_setup");
                 // Camera-anchored ortho frustum. The shadow box follows
                 // the camera around so shadows exist where the player is
                 // looking, not just near the world origin. Anchor point
@@ -19558,14 +19718,14 @@ int main(int argc, char** argv) {
             // Build per-frame draw list from the editor scene's entities.
             // Entities with a MeshRendererComponent become DrawItems; others
             // (lights, empty parents) are skipped.
-            terrain_cache.prune(editor_scene.GetScene());
-            terrain_gpu_cache.prune(editor_scene.GetScene());
+            { GWS_PROFILE_ZONE("terrain_prune"); terrain_cache.prune(editor_scene.GetScene());
+            terrain_gpu_cache.prune(editor_scene.GetScene()); }
 
             // Materials edited on disk. A save that rewrites identical bytes
             // reports 0 and rebuilds nothing; a real edit invalidates the GPU
             // materials built from the old content, which the frame sweep below
             // then reclaims.
-            material_assets.poll_reload();
+            { GWS_PROFILE_ZONE("material_reload"); material_assets.poll_reload(); }
 
             // CRITICAL FIX #5: Validate render graph before setting draw items
             if (!graph) {
@@ -20693,6 +20853,7 @@ int main(int argc, char** argv) {
                     // the lighting descriptor pointing at a destroyed TLAS,
                     // which hung the editor on scene load).
                     { GWS_PROFILE_ZONE("rt_scene_update");
+                      engine::vulkan::ScopedGpuZone _gz(&gpu_zones, cmd, "RT.Build");
                       gws::gpu_ckpt::mark(cmd, "rt: acceleration structures");
                       rt_scene->update(cmd, build_order_draws.data(), build_order_draws.size());
                       gws::gpu_ckpt::mark(cmd, "rt: acceleration structures (done)"); }
@@ -21008,6 +21169,7 @@ int main(int argc, char** argv) {
                     : graph->get_camera().proj;
                 if (gpu_foliage_frame) {
                     GWS_PROFILE_ZONE("foliage_gpu_cull");
+                    engine::vulkan::ScopedGpuZone _gz(&gpu_zones, cmd, "Foliage.Cull");
                     gpu_instances->record_cull(cmd, graph->get_camera().proj * graph->get_camera().view,
                                                graph->get_camera().position, shadow_active ? &shadow_view_proj : nullptr,
                                                gpu_occlusion.depth ? &gpu_occlusion : nullptr);
@@ -21385,7 +21547,10 @@ int main(int argc, char** argv) {
             rp_begin.clearValueCount   = 1;
             rp_begin.pClearValues      = &imgui_clear;
             vkCmdBeginRenderPass(cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
-            imgui->end_frame(cmd);  // ImGui::Render + RenderDrawData
+            { GWS_PROFILE_ZONE("imgui_render");
+              // After gpu_zones.end_frame(): still this frame's ring (read back later).
+              engine::vulkan::ScopedGpuZone _gz(&gpu_zones, cmd, "ImGui");
+              imgui->end_frame(cmd); }  // ImGui::Render + RenderDrawData
             vkCmdEndRenderPass(cmd);
 
             // The last frame of a --frames run records the screenshot readback
@@ -21625,6 +21790,8 @@ int main(int argc, char** argv) {
         }
 
         spdlog::info("Editor closed after {} frames", frame_count);
+        gws::profile::set_phase("teardown");
+        gws::trace::shutdown();   // GWS_TRACE's file
 
         // ----------------------------------------------------------------
         // Cleanup
@@ -21761,6 +21928,9 @@ int main(int argc, char** argv) {
         spdlog::info("[exit] glfw teardown...");
         glfwDestroyWindow(glfw_window);
         glfwTerminate();
+        // What teardown did not free (main's own locals aside): leaks by the zone
+        // that made them (memtrack.h; GWS_MEMTRACK=0 turns the counting off).
+        if (gws::mem::active()) spdlog::info("[mem] after teardown: {}", gws::mem::live_report());
         spdlog::info("[exit] clean — running remaining destructors");
 
         return 0;

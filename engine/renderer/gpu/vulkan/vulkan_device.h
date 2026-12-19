@@ -328,6 +328,10 @@ public:
     uint32_t max_bindless_textures() const { return max_bindless_textures_; }
 
     bool has_ray_tracing() const { return ray_tracing_supported_; }
+    /// VK_KHR/EXT_calibrated_timestamps enabled (GPU zones on the CPU clock).
+    bool has_calibrated_timestamps() const { return calibrated_timestamps_; }
+    /// VK_EXT_memory_budget enabled (per-heap budget and usage).
+    bool has_memory_budget() const { return memory_budget_; }
 
     /// The device's memory allocator (VMA). Per-asset buffers come from here
     /// -- sub-allocated out of large blocks -- rather than from a
@@ -444,6 +448,8 @@ private:
     // were available and the rayQuery + accelerationStructure features
     // were enabled on the logical device. See `has_ray_tracing()`.
     bool ray_tracing_supported_ = false;
+    bool calibrated_timestamps_ = false;
+    bool memory_budget_ = false;
     VmaAllocator allocator_ = nullptr;
     void create_allocator();
     bool fragment_subgroup_vote_ = false;
