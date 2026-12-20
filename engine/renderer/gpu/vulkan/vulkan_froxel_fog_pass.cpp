@@ -14,6 +14,7 @@
 #include <array>
 #include <cstring>
 #include <cstdint>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -67,6 +68,7 @@ std::unique_ptr<VulkanFroxelFogPass> VulkanFroxelFogPass::create(
     VkImageView hdr_color_view, VkFormat hdr_format,
     VkImageView shadow_view, VkSampler shadow_sampler,
     VkBuffer light_buffer, uint32_t width, uint32_t height) {
+    GWS_PROFILE_ZONE("VulkanFroxelFogPass::create");
     auto pass = std::make_unique<VulkanFroxelFogPass>();
     if (!pass->initialize(device, g_buffer, hdr_color_view, hdr_format,
                           shadow_view, shadow_sampler, light_buffer, width, height)) {

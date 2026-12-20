@@ -41,6 +41,7 @@ VulkanGBuffer::~VulkanGBuffer() {
 
 std::unique_ptr<VulkanGBuffer> VulkanGBuffer::create(VulkanDevice* device, 
                                                      const GBufferConfig& config) {
+    GWS_PROFILE_ZONE("VulkanGBuffer::create");
     auto gbuffer = std::make_unique<VulkanGBuffer>();
     gbuffer->device_ = device;
     gbuffer->config_ = config;

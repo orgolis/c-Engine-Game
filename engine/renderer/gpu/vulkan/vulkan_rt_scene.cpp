@@ -21,6 +21,7 @@
 #include "vulkan_rt_scene.h"
 #include "vulkan_device.h"
 #include "vulkan_rt_functions.h"
+#include "vk_mem_alloc.h"
 #include "vulkan_scene_mesh.h"
 
 #include <vector>
@@ -33,6 +34,7 @@
 #include <cstdlib>
 #include "jobs/job_system.h"
 #include <cstdint>
+#include <optional>
 #include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace gws::renderer::gpu {
@@ -50,6 +52,11 @@ void AccelerationStructure::destroy(VkDevice device, const VulkanRtFunctions* fn
         fns->destroyAccelerationStructure(device, handle, nullptr);
         handle = VK_NULL_HANDLE;
     }
+    if (vma_alloc != nullptr) {
+        vmaDestroyBuffer(vma, buffer, vma_alloc);
+        buffer = VK_NULL_HANDLE;
+        vma_alloc = nullptr;
+    }
     if (buffer != VK_NULL_HANDLE) {
         vkDestroyBuffer(device, buffer, nullptr);
         buffer = VK_NULL_HANDLE;
@@ -64,6 +71,7 @@ void AccelerationStructure::destroy(VkDevice device, const VulkanRtFunctions* fn
 // ---- Construction ---------------------------------------------------------
 
 std::unique_ptr<VulkanRtScene> VulkanRtScene::create(VulkanDevice* device) {
+    GWS_PROFILE_ZONE("VulkanRtScene::create");
     if (device == nullptr) return nullptr;
     if (!device->has_ray_tracing()) {
         spdlog::warn("VulkanRtScene::create: device does not support ray tracing");
@@ -80,6 +88,14 @@ bool VulkanRtScene::initialize(VulkanDevice* device) {
     fns_    = device->get_rt_functions();
     if (fns_ == nullptr) return false;
     Mesh::set_destroy_listener(&VulkanRtScene::on_mesh_destroyed, this);
+    VkPhysicalDeviceAccelerationStructurePropertiesKHR asp{};
+    asp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR;
+    VkPhysicalDeviceProperties2 p2{};
+    p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    p2.pNext = &asp;
+    vkGetPhysicalDeviceProperties2(device->get_physical_device(), &p2);
+    if (asp.minAccelerationStructureScratchOffsetAlignment > 0)
+        scratch_align_ = asp.minAccelerationStructureScratchOffsetAlignment;
     return true;
 }
 
@@ -239,7 +255,71 @@ bool VulkanRtScene::ensure_scratch(VkDeviceSize size) {
 
 // ---- BLAS construction ----------------------------------------------------
 
+void VulkanRtScene::flush_blas_builds(VkCommandBuffer cmd) {
+    if (pending_blas_.empty()) return;
+    GWS_PROFILE_ZONE("rt.flush_blas_builds");
+    const auto aligned = [this](VkDeviceSize v) { return (v + scratch_align_ - 1) / scratch_align_ * scratch_align_; };
+    // Batches share the scratch buffer one after another; inside a batch every
+    // build has its own part of it, so the builds can run side by side. A batch
+    // stops at 64 MB of scratch (or one build, if that alone is larger).
+    constexpr VkDeviceSize kBatchScratch = 64ull << 20;
+    size_t first = 0;
+    while (first < pending_blas_.size()) {
+        size_t last = first;
+        VkDeviceSize total = 0;
+        while (last < pending_blas_.size()) {
+            const VkDeviceSize need = aligned(pending_blas_[last].scratch_size);
+            if (last > first && total + need > kBatchScratch) break;
+            total += need;
+            ++last;
+        }
+        if (!ensure_scratch(total)) {
+            spdlog::error("VulkanRtScene: no scratch for {} BLAS builds ({} bytes); they are skipped",
+                          pending_blas_.size() - first, total);
+            // Never built: out of the cache, so no TLAS points at them (and a
+            // later frame tries again).
+            for (size_t i = first; i < pending_blas_.size(); ++i) {
+                auto it = blas_cache_.find(pending_blas_[i].mesh);
+                if (it == blas_cache_.end()) continue;
+                it->second.destroy(device_->get_device(), fns_);
+                blas_cache_.erase(it);
+            }
+            break;
+        }
+        std::vector<VkAccelerationStructureBuildGeometryInfoKHR>     infos;
+        std::vector<const VkAccelerationStructureBuildRangeInfoKHR*> range_ptrs;
+        infos.reserve(last - first);
+        range_ptrs.reserve(last - first);
+        VkDeviceSize offset = 0;
+        for (size_t i = first; i < last; ++i) {
+            PendingBlas& pb = pending_blas_[i];
+            pb.build.pGeometries               = pb.geoms.data();
+            pb.build.geometryCount             = static_cast<uint32_t>(pb.geoms.size());
+            pb.build.scratchData.deviceAddress = scratch_address_ + offset;
+            offset += aligned(pb.scratch_size);
+            infos.push_back(pb.build);
+            range_ptrs.push_back(pb.ranges.data());
+        }
+        fns_->cmdBuildAccelerationStructures(cmd, static_cast<uint32_t>(infos.size()), infos.data(),
+                                             range_ptrs.data());
+        // Make these structures visible to the TLAS build -- and finish with the
+        // scratch buffer before the next batch (or the TLAS) writes it
+        // (SYNC-HAZARD-WRITE-AFTER-WRITE otherwise).
+        VkMemoryBarrier mb{};
+        mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+        mb.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+        vkCmdPipelineBarrier(cmd,
+                             VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                             VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                             0, 1, &mb, 0, nullptr, 0, nullptr);
+        first = last;
+    }
+    pending_blas_.clear();
+}
+
 bool VulkanRtScene::ensure_blas(VkCommandBuffer cmd, const Mesh* mesh) {
+    (void)cmd;   // the build is recorded by flush_blas_builds
     if (mesh == nullptr) return false;
     const VkBuffer current_vbo = mesh->get_vertex_buffer();
 
@@ -367,8 +447,31 @@ bool VulkanRtScene::ensure_blas(VkCommandBuffer cmd, const Mesh* mesh) {
         vk, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
         &build, max_prims.data(), &size_info);
 
+    GWS_PROFILE_ZONE("rt.build_blas");   // a mesh seen for the first time
     AccelerationStructure blas{};
-    if (!create_buffer(size_info.accelerationStructureSize,
+    {
+        // Sub-allocated (VMA): a dedicated vkAllocateMemory per BLAS was most of
+        // a scene's first frame. VMA aligns to the buffer's requirements, which
+        // for an AS-storage buffer include the 256-byte AS offset alignment.
+        VkBufferCreateInfo bi{};
+        bi.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bi.size        = size_info.accelerationStructureSize;
+        bi.usage       = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VmaAllocationCreateInfo ai{};
+        ai.usage         = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        ai.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        if (vmaCreateBufferWithAlignment(device_->allocator(), &bi, &ai, 256, &blas.buffer, &blas.vma_alloc,
+                                         nullptr) == VK_SUCCESS) {
+            blas.vma = device_->allocator();
+        } else {
+            blas.buffer = VK_NULL_HANDLE;
+            blas.vma_alloc = nullptr;
+        }
+    }
+    if (blas.buffer == VK_NULL_HANDLE &&
+        !create_buffer(size_info.accelerationStructureSize,
                        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
@@ -386,26 +489,15 @@ bool VulkanRtScene::ensure_blas(VkCommandBuffer cmd, const Mesh* mesh) {
         return false;
     }
 
-    if (!ensure_scratch(size_info.buildScratchSize)) { blas.destroy(vk, fns_); return false; }
-
-    build.dstAccelerationStructure   = blas.handle;
-    build.scratchData.deviceAddress  = scratch_address_;
-
-    const VkAccelerationStructureBuildRangeInfoKHR* p_range = ranges.data();
-    fns_->cmdBuildAccelerationStructures(cmd, 1, &build, &p_range);
-
-    // Make this BLAS visible to the upcoming TLAS build -- and finish with the
-    // scratch buffer before the next build writes it (every build shares it:
-    // without WRITE here two builds could overlap in it,
-    // SYNC-HAZARD-WRITE-AFTER-WRITE, and corrupt a structure).
-    VkMemoryBarrier mb{};
-    mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    mb.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
-    mb.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
-    vkCmdPipelineBarrier(cmd,
-                         VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-                         VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-                         0, 1, &mb, 0, nullptr, 0, nullptr);
+    build.dstAccelerationStructure = blas.handle;
+    // Recorded later, with the rest of this frame's new structures (flush_blas_builds).
+    PendingBlas pb;
+    pb.mesh         = mesh;
+    pb.geoms        = std::move(geoms);
+    pb.ranges       = std::move(ranges);
+    pb.build        = build;
+    pb.scratch_size = size_info.buildScratchSize;
+    pending_blas_.push_back(std::move(pb));
 
     VkAccelerationStructureDeviceAddressInfoKHR addr_info{};
     addr_info.sType                = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
@@ -717,6 +809,7 @@ void VulkanRtScene::update(VkCommandBuffer cmd, const DrawItem* items, size_t co
     for (size_t i = 0; i < count; ++i) {
         ensure_blas(cmd, items[i].mesh);
     }
+    flush_blas_builds(cmd);
     }
 
     // Rebuild the TLAS with this frame's instance list.

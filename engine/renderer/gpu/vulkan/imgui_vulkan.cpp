@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -199,6 +200,7 @@ std::unique_ptr<ImGuiVulkan> ImGuiVulkan::create(VulkanDevice* device,
                                                    uint32_t width,
                                                    uint32_t height,
                                                    VkRenderPass render_pass) {
+    GWS_PROFILE_ZONE("ImGuiVulkan::create");
     if (!device || !graph || !window) {
         spdlog::error("ImGuiVulkan::create: invalid device, graph, or window");
         return nullptr;

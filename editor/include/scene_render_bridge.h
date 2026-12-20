@@ -125,6 +125,7 @@ public:
             return nullptr;
         }
 
+        GWS_PROFILE_ZONE("asset.load");   // a miss: loaded (or its load started) now
         // Scene files carry repo-root-relative paths; resolve independent of
         // the launch CWD (build-editor/bin vs repo root). The CACHE stays
         // keyed on the original path so scene identity is stable.
@@ -685,14 +686,19 @@ inline constexpr int kTerrainMaxLods = 4;
 /// Cells flagged as HOLES are skipped; at a coarse tier a merged quad is skipped
 /// if ANY cell it covers is a hole, so caves never seal over with distance.
 /// Returns nullptr when every cell in the chunk is a hole.
-inline std::unique_ptr<gws::renderer::gpu::Mesh> build_terrain_chunk_mesh(
-    const schizo::scene::TerrainComponent* tc,
-    gws::renderer::gpu::VulkanDevice* device,
-    int cx0, int cz0, int cells,
-    gws::renderer::gpu::MeshUploadBatch* batch = nullptr,
-    bool has_holes = true)
+/// One chunk's geometry, built on the CPU (any thread: it only reads the
+/// terrain) -- uploaded by upload_terrain_chunk on the render thread.
+struct TerrainChunkGeometry {
+    std::vector<gws::renderer::gpu::SceneVertex> verts;
+    std::vector<uint32_t>                        idx;
+    std::vector<gws::renderer::gpu::MeshLod>     lods;   // empty: every cell a hole
+};
+
+inline TerrainChunkGeometry build_terrain_chunk_geometry(
+    const schizo::scene::TerrainComponent* tc, int cx0, int cz0, int cells)
 {
     using namespace gws::renderer::gpu;
+    TerrainChunkGeometry out;
     const int   res   = tc->GetResolution();
     const float half  = tc->GetSize() * 0.5f;
     const float cell  = tc->CellSize();
@@ -703,10 +709,15 @@ inline std::unique_ptr<gws::renderer::gpu::Mesh> build_terrain_chunk_mesh(
     const int   ncz   = cz1 - cz0;
     const int   nx    = ncx + 1;                      // verts per side (x)
     const int   nz    = ncz + 1;
-    if (ncx <= 0 || ncz <= 0) return nullptr;
+    if (ncx <= 0 || ncz <= 0) return out;
 
     // ---- Grid vertices (shared by every tier) ------------------------------
-    std::vector<SceneVertex> verts(static_cast<size_t>(nx) * nz);
+    std::vector<SceneVertex>& verts = out.verts;
+    // Room for the skirts too, and for every tier's indices (each a quarter of
+    // the one before, plus its skirt): no regrowing copies of either.
+    verts.reserve(static_cast<size_t>(nx) * nz + 2u * static_cast<size_t>(nx + nz));
+    verts.resize(static_cast<size_t>(nx) * nz);
+    out.idx.reserve(static_cast<size_t>(ncx) * ncz * 6u * 4u / 3u + 48u * static_cast<size_t>(ncx + ncz));
     float h_min = 1e30f, h_max = -1e30f;
     for (int z = 0; z < nz; ++z) {
         for (int x = 0; x < nx; ++x) {
@@ -753,8 +764,8 @@ inline std::unique_ptr<gws::renderer::gpu::Mesh> build_terrain_chunk_mesh(
     };
 
     // ---- Tiers -------------------------------------------------------------
-    std::vector<uint32_t> idx;
-    std::vector<MeshLod>  lods;
+    std::vector<uint32_t>& idx = out.idx;
+    std::vector<MeshLod>   lods;
     const float chunk_world = static_cast<float>(std::max(ncx, ncz)) * cell;
 
     for (int lod = 0; lod < kTerrainMaxLods; ++lod) {
@@ -818,7 +829,7 @@ inline std::unique_ptr<gws::renderer::gpu::Mesh> build_terrain_chunk_mesh(
 
         const uint32_t count = static_cast<uint32_t>(idx.size()) - first_index;
         if (count == 0) {
-            if (lod == 0) return nullptr;   // fully carved chunk
+            if (lod == 0) { out.idx.clear(); return out; }   // fully carved chunk
             break;
         }
         MeshLod tier{};
@@ -829,11 +840,22 @@ inline std::unique_ptr<gws::renderer::gpu::Mesh> build_terrain_chunk_mesh(
                        : chunk_world * kTerrainLodDistanceFactor * static_cast<float>(step);
         lods.push_back(tier);
     }
-    if (lods.empty()) return nullptr;
+    out.lods = std::move(lods);
+    return out;
+}
 
+/// A chunk's geometry as a GPU mesh (nullptr: every cell a hole).
+inline std::unique_ptr<gws::renderer::gpu::Mesh> upload_terrain_chunk(
+    const TerrainChunkGeometry& g,
+    gws::renderer::gpu::VulkanDevice* device,
+    gws::renderer::gpu::MeshUploadBatch* batch,
+    bool has_holes)
+{
+    using namespace gws::renderer::gpu;
+    if (g.lods.empty()) return nullptr;
     Submesh sm{};
     sm.material_index = 0;
-    sm.lods = std::move(lods);
+    sm.lods = g.lods;
     // Geometry is device-local now, so it arrives through a staging copy. The
     // batch matters here more than anywhere else in the engine: a full terrain
     // rebuild creates up to 256 of these, and one queue wait each would be far
@@ -842,7 +864,7 @@ inline std::unique_ptr<gws::renderer::gpu::Mesh> build_terrain_chunk_mesh(
     // mouse is held, and baking was the single largest cost in that loop. Terrain
     // already culls per chunk, and a flat 64-cell chunk gains little from
     // per-cluster culling inside it.
-    auto mesh = Mesh::create(device, verts, idx, {sm}, /*extra_vbo_usage=*/0, batch,
+    auto mesh = Mesh::create(device, g.verts, g.idx, {sm}, /*extra_vbo_usage=*/0, batch,
                              /*bake_meshlets=*/false);
     // Reuse the double-sided flag to pick the terrain pipeline variant. A
     // heightfield has no overhangs, so a terrain with no holes can only show its
@@ -851,6 +873,16 @@ inline std::unique_ptr<gws::renderer::gpu::Mesh> build_terrain_chunk_mesh(
     // what a cave is), so those keep cull-none.
     if (mesh) mesh->set_double_sided(has_holes);
     return mesh;
+}
+
+inline std::unique_ptr<gws::renderer::gpu::Mesh> build_terrain_chunk_mesh(
+    const schizo::scene::TerrainComponent* tc,
+    gws::renderer::gpu::VulkanDevice* device,
+    int cx0, int cz0, int cells,
+    gws::renderer::gpu::MeshUploadBatch* batch = nullptr,
+    bool has_holes = true)
+{
+    return upload_terrain_chunk(build_terrain_chunk_geometry(tc, cx0, cz0, cells), device, batch, has_holes);
 }
 
 /// Per-terrain-entity CHUNKED GPU mesh cache. On version change, rebuilds
@@ -885,6 +917,7 @@ public:
             e.chunks = chunks;
         }
         if (e.version != tc->Version() || layout_changed) {
+            GWS_PROFILE_ZONE("terrain.build_chunks");
             int x0, z0, x1, z1;
             const bool have_rect = tc->ConsumeDirtyRect(x0, z0, x1, z1);
             const bool full = layout_changed || !have_rect;
@@ -904,22 +937,44 @@ public:
                 // Computed once per rebuild, not per chunk: AnyHoles walks the
                 // whole cell mask.
                 const bool has_holes = tc->AnyHoles();
+                // The geometry of every touched chunk, on the job workers when
+                // there are several (a whole terrain's first build: 129 ms on
+                // one thread for 256 chunks); the uploads on this thread.
+                const int span_x = c_x1 - c_x0 + 1;
+                const size_t n_build = static_cast<size_t>(span_x) * static_cast<size_t>(c_z1 - c_z0 + 1);
+                std::vector<TerrainChunkGeometry> geo(n_build);
+                auto make = [&](size_t k) {
+                    const int cx = c_x0 + static_cast<int>(k % static_cast<size_t>(span_x));
+                    const int cz = c_z0 + static_cast<int>(k / static_cast<size_t>(span_x));
+                    geo[k] = build_terrain_chunk_geometry(tc, cx * kTerrainChunkCells, cz * kTerrainChunkCells,
+                                                          kTerrainChunkCells);
+                };
+                {
+                    GWS_PROFILE_ZONE("terrain.chunk_geometry");
+                    auto& js = gws::jobs::JobSystem::instance();
+                    if (js.initialized() && n_build >= 4) js.parallel_for(0, n_build, make, 1);
+                    else for (size_t k = 0; k < n_build; ++k) make(k);
+                }
+                GWS_PROFILE_ZONE("terrain.chunk_upload");
                 gws::renderer::gpu::MeshUploadBatch batch(device);
-                for (int cz = c_z0; cz <= c_z1; ++cz)
-                    for (int cx = c_x0; cx <= c_x1; ++cx) {
-                        auto& slot = e.meshes[static_cast<size_t>(cz) * chunks + cx];
-                        // Retire the outgoing chunk rather than letting the
-                        // assignment destroy it: during a sculpt stroke this
-                        // path runs every frame, on geometry the GPU is still
-                        // reading from the frames already submitted.
-                        retire(slot);
-                        slot = build_terrain_chunk_mesh(tc, device,
-                                                       cx * kTerrainChunkCells,
-                                                       cz * kTerrainChunkCells,
-                                                       kTerrainChunkCells, &batch,
-                                                       has_holes);
-                        ++rebuilt;
-                    }
+                {
+                    size_t bytes = 0;
+                    for (const auto& g : geo)
+                        bytes += g.verts.size() * sizeof(gws::renderer::gpu::SceneVertex) + g.idx.size() * sizeof(uint32_t);
+                    batch.reserve(bytes);
+                }
+                for (size_t k = 0; k < n_build; ++k) {
+                    const int cx = c_x0 + static_cast<int>(k % static_cast<size_t>(span_x));
+                    const int cz = c_z0 + static_cast<int>(k / static_cast<size_t>(span_x));
+                    auto& slot = e.meshes[static_cast<size_t>(cz) * chunks + cx];
+                    // Retire the outgoing chunk rather than letting the
+                    // assignment destroy it: during a sculpt stroke this
+                    // path runs every frame, on geometry the GPU is still
+                    // reading from the frames already submitted.
+                    retire(slot);
+                    slot = upload_terrain_chunk(geo[k], device, &batch, has_holes);
+                    ++rebuilt;
+                }
                 const double build_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t_begin).count();
                 // Report the LOD tiers of one rebuilt chunk. Terrain LOD is the
@@ -1107,6 +1162,7 @@ public:
             }
             return { e.terrain.get(), e.proxy.get() };
         }
+        GWS_PROFILE_ZONE("terrain.build_material");
 
         // Free the old descriptor set before allocating the new one, so peak set
         // count stays at one per terrain rather than two.

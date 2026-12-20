@@ -18,6 +18,7 @@
 #include <array>
 #include <glm/gtc/matrix_transform.hpp>
 #include <cstdint>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -27,6 +28,7 @@ VulkanShadowMap::~VulkanShadowMap() {
 
 std::unique_ptr<VulkanShadowMap> VulkanShadowMap::create(VulkanDevice* device, 
                                                          const ShadowMapConfig& config) {
+    GWS_PROFILE_ZONE("VulkanShadowMap::create");
     auto shadow_map = std::make_unique<VulkanShadowMap>();
     shadow_map->device_ = device;
     shadow_map->config_ = config;

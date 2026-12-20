@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -45,6 +46,7 @@ std::unique_ptr<VulkanSsaoPass> VulkanSsaoPass::create(VulkanDevice* device,
                                                         uint32_t width,
                                                         uint32_t height,
                                                         bool use_rt) {
+    GWS_PROFILE_ZONE("VulkanSsaoPass::create");
     if (device == nullptr || g_buffer == nullptr || width == 0 || height == 0) {
         spdlog::error("VulkanSsaoPass::create: bad args");
         return nullptr;

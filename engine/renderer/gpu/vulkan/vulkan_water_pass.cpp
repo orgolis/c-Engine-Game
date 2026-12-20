@@ -20,6 +20,7 @@
 #include <glm/gtc/packing.hpp>
 #include <cstdint>
 #include "profiler/live_switches.h"   // debug switches, changeable live
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -63,6 +64,7 @@ std::unique_ptr<VulkanWaterPass> VulkanWaterPass::create(
     VkImageView hdr_color_view, VkFormat hdr_format,
     VkImageView env_view, VkSampler env_sampler,
     uint32_t width, uint32_t height) {
+    GWS_PROFILE_ZONE("VulkanWaterPass::create");
     auto pass = std::make_unique<VulkanWaterPass>();
     if (!pass->initialize(device, g_buffer, hdr_color_view, hdr_format,
                           env_view, env_sampler, width, height)) {
@@ -124,7 +126,7 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
     {
         if (!create_grid(map_grid_, schizo::scene::water::WaterMap::kSize, 3) ||
             !create_grid(field_grid_, schizo::scene::water::WaterField::kSize, 2)) return false;
-        if (!waves_.initialize(device_)) spdlog::warn("[water] FFT waves unavailable: the sea keeps its sines");
+        if (![&] { GWS_PROFILE_ZONE("water.fft_init"); return waves_.initialize(device_); }()) spdlog::warn("[water] FFT waves unavailable: the sea keeps its sines");
         std::array<VkDescriptorSetLayoutBinding, 9> b{};
         b[8].binding = 8; b[8].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;   // the sun's shadow map
         b[8].descriptorCount = 1; b[8].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -1257,6 +1259,7 @@ bool VulkanWaterPass::find_camera_water(const glm::vec3& cam, WaterDraw& pc, flo
 void VulkanWaterPass::upload_rivers() {
     if (rivers_uploaded_) return;
     rivers_uploaded_ = true;
+    GWS_PROFILE_ZONE("water.rivers");   // joined and shaped (cached when nothing changed)
     const auto t_build = std::chrono::steady_clock::now();
     // Which river each runs into, then each shaped (scene/water_shape.h),
     // after the rivers it joins.
@@ -1284,6 +1287,7 @@ void VulkanWaterPass::upload_rivers() {
         }
         river_verts_.insert(river_verts_.end(), cached_river_verts_.begin(), cached_river_verts_.end());
     } else {
+        GWS_PROFILE_ZONE("water.rivers_shape");
         const std::vector<sw::RiverLink> links = sw::link_rivers(set, ins);
         std::vector<size_t> order(ins.size());
         for (size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -1313,6 +1317,7 @@ void VulkanWaterPass::upload_rivers() {
     // The water map (W2.0): rebuilt only when the rivers change.
     if (const uint64_t key = sw::water_map_key(shaped, looks); key != map_key_ && map_grid_.image) {
         map_key_ = key;
+        GWS_PROFILE_ZONE("water.map");
         const sw::WaterMap m = sw::build_water_map(shaped, looks);
         uint16_t* dst = map_grid_.begin_write();
         const size_t layer = static_cast<size_t>(sw::WaterMap::kSize) * sw::WaterMap::kSize;
@@ -1340,6 +1345,7 @@ void VulkanWaterPass::upload_rivers() {
             field_key_ = key;
             field_built_frame_ = river_frame_count_;
             const auto t0 = std::chrono::steady_clock::now();
+            GWS_PROFILE_ZONE("water.field");
             auto built = std::make_shared<sw::WaterField>(sw::build_water_field(set, shaped, ground_rect_, {}, settled_at_));
             const sw::WaterField& f = *built;
             const bool log_field = ::gws::live::on(::gws::live::WaterLog);

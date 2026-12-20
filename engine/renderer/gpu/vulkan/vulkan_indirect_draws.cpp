@@ -10,11 +10,13 @@
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
 std::unique_ptr<VulkanIndirectDrawBuffer> VulkanIndirectDrawBuffer::create(
     VulkanDevice* device, uint32_t initial_commands) {
+    GWS_PROFILE_ZONE("VulkanIndirectDrawBuffer::create");
     auto b = std::unique_ptr<VulkanIndirectDrawBuffer>(new VulkanIndirectDrawBuffer());
     if (!b->init(device, initial_commands)) return nullptr;
     return b;

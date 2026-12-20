@@ -26,6 +26,7 @@
 #include <cstring>
 #include <string>
 #include "profiler/live_switches.h"   // debug switches, changeable live
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -41,6 +42,7 @@ struct SplatPush  { int32_t branch; int32_t grid; float map_size; float pad; glm
 
 std::unique_ptr<VulkanCausticsPass> VulkanCausticsPass::create(VulkanDevice* device, uint32_t resolution,
                                                                VkDescriptorSetLayout material_layout) {
+    GWS_PROFILE_ZONE("VulkanCausticsPass::create");
     if (!device || resolution < 64 || material_layout == VK_NULL_HANDLE) return nullptr;
     auto pass = std::make_unique<VulkanCausticsPass>();
     if (!pass->initialize(device, resolution, material_layout)) {

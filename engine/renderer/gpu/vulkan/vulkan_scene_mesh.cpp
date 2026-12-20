@@ -25,6 +25,8 @@
 #include "vulkan_scene_mesh.h"
 #include "vulkan_device.h"
 #include "vk_mem_alloc.h"
+#include "profiler/profiler.h"
+#include <optional>
 #include "culling.h"
 
 #include <meshoptimizer.h>
@@ -100,6 +102,7 @@ void MeshUploadBatch::stage(VkBuffer dst, const void* src, VkDeviceSize size) {
 
 bool MeshUploadBatch::flush() {
     if (copies_.empty()) return true;
+    GWS_PROFILE_ZONE("mesh.upload_flush");
     if (!device_) { copies_.clear(); blob_.clear(); return false; }
 
     VkDevice vkdev = device_->get_device();
@@ -118,6 +121,7 @@ bool MeshUploadBatch::flush() {
     ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
     ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
     VmaAllocationInfo info{};
+    std::optional<gws::profile::ScopedZone> staging_zone(std::in_place, "mesh.upload_staging");
     if (vmaCreateBuffer(device_->allocator(), &bi, &ai, &staging, &staging_alloc, &info) != VK_SUCCESS ||
         info.pMappedData == nullptr) {
         ok = false;
@@ -127,6 +131,7 @@ bool MeshUploadBatch::flush() {
         vmaFlushAllocation(device_->allocator(), staging_alloc, 0, VK_WHOLE_SIZE);
     }
 
+    staging_zone.reset();
     // ---- One command buffer, one submit, one wait -------------------------
     if (ok) {
         VkCommandBufferAllocateInfo ca{};
@@ -176,7 +181,7 @@ bool MeshUploadBatch::flush() {
             // Waiting once per BATCH is the whole point. The alternative —
             // waiting per mesh — is what made a 256-chunk terrain rebuild
             // unacceptable.
-            vkQueueWaitIdle(device_->get_graphics_queue());
+            { GWS_PROFILE_ZONE("mesh.upload_wait"); vkQueueWaitIdle(device_->get_graphics_queue()); }
             vkFreeCommandBuffers(vkdev, device_->get_command_pool(), 1, &cmd);
         } else {
             ok = false;

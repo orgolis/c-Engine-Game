@@ -12,6 +12,7 @@
 #include <array>
 #include <cstring>
 #include <cstdint>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -62,6 +63,7 @@ std::unique_ptr<VulkanCloudPass> VulkanCloudPass::create(
     VulkanDevice* device, VulkanGBuffer* g_buffer,
     VkImageView hdr_color_view, VkFormat hdr_format,
     uint32_t width, uint32_t height) {
+    GWS_PROFILE_ZONE("VulkanCloudPass::create");
     if (device == nullptr || g_buffer == nullptr || hdr_color_view == VK_NULL_HANDLE) {
         spdlog::error("VulkanCloudPass::create: bad args"); return nullptr;
     }

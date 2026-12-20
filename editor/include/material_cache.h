@@ -53,6 +53,7 @@
 #include <vector>
 
 #include <spdlog/spdlog.h>
+#include "profiler/profiler.h"
 
 namespace schizo::editor {
 
@@ -113,6 +114,7 @@ public:
             return it->second.material.get();
         }
 
+        GWS_PROFILE_ZONE("material.create");   // a miss: its textures loaded now
         // ---- Load the five maps, each with the colour space its DATA needs.
         // Getting this wrong is silent: an sRGB-decoded normal map still
         // renders, just with every normal pulled toward the surface.

@@ -226,6 +226,7 @@
 // GLM headers
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtx/euler_angles.hpp>
+#include <optional>
 #include "profiler/live_switches.h"   // debug switches, changeable live
 
 using namespace gws::renderer::gpu;
@@ -11775,7 +11776,17 @@ int main(int argc, char** argv) {
         if (diag_dir.empty()) diag_dir = "diagnostics";
         gws::diag::init_logging(diag_dir, "editor");
         gws::trace::init_from_env();   // GWS_TRACE / GWS_TRACE_SPIKES: the tracking tool
-        gws::profile::set_phase("startup");
+        // The editor's start is a frame of its own in the trace ("startup", ended
+        // just before the loop), each step of it a zone: what the first second
+        // goes on is measured like any frame.
+        GWS_PROFILE_FRAME_BEGIN();
+        std::optional<gws::profile::ScopedZone> startup_step;
+        auto startup_phase = [&startup_step](const char* name) {
+            startup_step.reset();
+            gws::profile::set_phase(name);   // memory made outside zones is charged to it
+            startup_step.emplace(name);
+        };
+        startup_phase("startup");
         {
             gws::diag::CrashConfig cc;
             cc.app_name   = "editor";
@@ -11862,7 +11873,7 @@ int main(int argc, char** argv) {
         // ----------------------------------------------------------------
         // GLFW + window (Vulkan, no OpenGL context)
         // ----------------------------------------------------------------
-        if (!glfwInit()) {
+        if (![] { GWS_PROFILE_ZONE("glfw.init"); return glfwInit(); }()) {
             spdlog::error("glfwInit failed");
             return 1;
         }
@@ -11979,10 +11990,10 @@ int main(int argc, char** argv) {
             }
         }
 
-        GLFWwindow* glfw_window = glfwCreateWindow(static_cast<int>(win_w),
+        GLFWwindow* glfw_window = [&] { GWS_PROFILE_ZONE("glfw.create_window"); return glfwCreateWindow(static_cast<int>(win_w),
                                                     static_cast<int>(win_h),
                                                     "Project Schizo - Editor",
-                                                    nullptr, nullptr);
+                                                    nullptr, nullptr); }();
         if (!glfw_window) {
             spdlog::error("glfwCreateWindow failed");
             glfwTerminate();
@@ -12038,7 +12049,7 @@ int main(int argc, char** argv) {
         // ----------------------------------------------------------------
         // Vulkan device + surface + swapchain
         // ----------------------------------------------------------------
-        gws::profile::set_phase("startup.device");   // memory made outside zones is charged to it
+        startup_phase("startup.device");
         VulkanDevice device;
         RenderConfig render_cfg{};
         // Measured on an RTX 3060 with 18 draws: the lighting pass costs 10-12 ms
@@ -12078,7 +12089,7 @@ int main(int argc, char** argv) {
         // Shader hot reload: on when the GLSL sources are at hand (a source
         // checkout above the editor). Before the device and the passes, so
         // every pipeline they make is remembered and can be remade.
-        if (!game_window_mode) gws::shaderhot::start(schizo::editor::executable_dir().string());
+        if (!game_window_mode) { GWS_PROFILE_ZONE("shader_hot.start"); gws::shaderhot::start(schizo::editor::executable_dir().string()); }
         device.initialize(render_cfg);
         {
             VkPhysicalDeviceProperties props{};
@@ -12098,7 +12109,7 @@ int main(int argc, char** argv) {
             spdlog::info("[diag] {}", g_gpu_info);
         }
         spdlog::info("VulkanDevice initialized: {}", device.get_device_name());
-        gws::profile::set_phase("startup.renderer");
+        startup_phase("startup.renderer");
 
         VkSurfaceKHR surface = VK_NULL_HANDLE;
         if (glfwCreateWindowSurface(device.get_vk_instance(), glfw_window,
@@ -12168,7 +12179,7 @@ int main(int argc, char** argv) {
         auto bindless_textures =
             gws::renderer::gpu::VulkanBindlessTextures::create(&device);
 
-        auto texture_manager_holder = std::make_unique<TextureManager>(&device);
+        auto texture_manager_holder = [&] { GWS_PROFILE_ZONE("texture_manager.create"); return std::make_unique<TextureManager>(&device); }();
         TextureManager& texture_manager = *texture_manager_holder;
         {
             const char* cdirs[] = { "cooked", "bin/cooked", "../cooked", "assets/cooked" };
@@ -12874,16 +12885,16 @@ int main(int argc, char** argv) {
         if (stress_draw_all)
             spdlog::warn("--stress-draw-all: frustum culling OFF (benchmark mode)");
         spdlog::info("Deferred pipeline + render graph ready (frustum culling ON)");
-        gws::profile::set_phase("startup.meshes");
+        startup_phase("startup.meshes");
 
         // ----------------------------------------------------------------
         // Primitive mesh cache (one GPU mesh per MeshType; reused by every
         // entity that selects that primitive via MeshRendererComponent).
         // ----------------------------------------------------------------
         schizo::editor::PrimitiveMeshCache prim_cache;
-        prim_cache.initialize(&device);
+        { GWS_PROFILE_ZONE("primitive_meshes.init"); prim_cache.initialize(&device); }
         schizo::editor::FoliageRenderer foliage_renderer;
-        foliage_renderer.initialize(&device);
+        { GWS_PROFILE_ZONE("foliage.init"); foliage_renderer.initialize(&device); }
         // GPU-culled foliage (0.9.14): FOLIAGE_PATH=gpu, or GWS_FOLIAGE_GPU=1/0.
         std::unique_ptr<gws::renderer::gpu::GpuInstances> gpu_instances;
         bool gpu_foliage_frame = false;   // this frame's foliage went to gpu_instances
@@ -12899,6 +12910,7 @@ int main(int argc, char** argv) {
             bool want = render_settings.foliage_gpu;
             if (const char* e = std::getenv("GWS_FOLIAGE_GPU")) want = e[0] == '1';
             if (want) {
+                GWS_PROFILE_ZONE("foliage.gpu_instances");
                 gpu_instances = gws::renderer::gpu::GpuInstances::create(&device);
                 if (!gpu_instances || !g_buffer || !g_buffer->enable_gpu_instances(gpu_instances->draw_set_layout()) ||
                     (shadow_map && !shadow_map->enable_gpu_instances(gpu_instances->draw_set_layout()))) {
@@ -12913,7 +12925,7 @@ int main(int argc, char** argv) {
         std::vector<glm::vec4> foliage_pushers;   // this frame's grass pushers in Play (xyz feet, w radius; 0.9.13)
         glm::vec3 biome_fog_color(0.0f);
         spdlog::info("Primitive meshes initialized (cube/plane/sphere/cylinder/capsule/pyramid)");
-        gws::profile::set_phase("startup.ui");
+        startup_phase("startup.ui");
 
         // Material assets (.mat) — path → MaterialDesc, hot-reloaded when the
         // file changes on disk (edited here, in a text editor, or by another
@@ -13166,7 +13178,7 @@ int main(int argc, char** argv) {
             ImGui::GetIO().IniFilename = nullptr;
         }
         spdlog::info("ImGuiVulkan initialized");
-        gws::profile::set_phase("startup.editor");
+        startup_phase("startup.editor");
 
         // ----------------------------------------------------------------
         // Per-frame synchronisation (double-buffered)
@@ -13277,17 +13289,18 @@ int main(int argc, char** argv) {
         uint32_t scene_w = kW, scene_h = kH;
         auto resize_scene = [&](uint32_t w, uint32_t h) {
             const auto t0 = std::chrono::steady_clock::now();
-            vkDeviceWaitIdle(device.get_device());
+            { GWS_PROFILE_ZONE("resize.wait_idle"); vkDeviceWaitIdle(device.get_device()); }
             schizo::editor::live_panel().on_resize();  // its before picture no longer fits
-            graph->resize(w, h);                       // G-buffer, lighting, post-processing
-            if (ssao) ssao->resize(w, h);
-            if (vxao) vxao->resize(w, h);
+            { GWS_PROFILE_ZONE("resize.graph"); graph->resize(w, h); }   // G-buffer, lighting, post-processing
+            { GWS_PROFILE_ZONE("resize.ssao"); if (ssao) ssao->resize(w, h); }
+            { GWS_PROFILE_ZONE("resize.vxao"); if (vxao) vxao->resize(w, h); }
             const VkImageView hdr   = lighting->get_output_view();
             const VkImageView depth = g_buffer->get_depth_view();
             if (transparent) {
                 transparent->resize(hdr, depth, w, h);
                 transparent->set_scene_source(lighting->get_output_image());
             }
+            std::optional<gws::profile::ScopedZone> rz(std::in_place, "resize.passes");
             if (particles_pass)   particles_pass->resize(hdr, depth, w, h);
             if (ssr) {
                 const bool half = std::getenv("GWS_SSR_HALF") != nullptr;
@@ -13303,6 +13316,7 @@ int main(int argc, char** argv) {
             hzb_invalidate();                          // no pyramid at this size yet
 
             // Hand the new views on.
+            rz.reset();
             hand_on_ao();
             // The caustics' screen buffer follows the size -- remade only now, after the SSAO
             // hand-over (whose descriptor rewrite still names the old one), and told to the
@@ -13499,11 +13513,13 @@ int main(int argc, char** argv) {
         // and drains settled edits at the top of its own update().
         editor_state.particles.set_watcher(&editor_state.vfx_watcher);
         spdlog::info("Editor state and panels initialized");
-        gws::profile::set_phase("startup.scene");
+        startup_phase("startup.scene");
 
         // Custom scripts (Stage 12): register language backends + bind the
         // engine API table (entity/transform, input, spawn, physics, render,
         // audio) that every backend marshals onto.
+        {
+        GWS_PROFILE_ZONE("scripts.register_hosts");
         editor_state.script_system.register_host(".py",
             schizo::editor::make_python_host());
         if (auto cpp_host = schizo::editor::make_cpp_host()) {
@@ -13522,15 +13538,19 @@ int main(int argc, char** argv) {
         spdlog::info("[script] backends registered: .py (Python/pocketpy), "
                      ".cpp/.cc (native C++ via g++), .cs (C#/.NET), "
                      ".lgraph (Logic Graph)");
+        }
 
         // Editor extensions (Phase 4.8): the same three backends, separate
         // instances -- a VM shared with gameplay scripts would let one clobber
         // the other's globals.
+        {
+        GWS_PROFILE_ZONE("extensions.register_hosts");
         editor_state.extensions.register_host(".py", schizo::editor::make_python_host());
         if (auto ext_cpp = schizo::editor::make_cpp_host())
             editor_state.extensions.register_host(".cpp", std::move(ext_cpp));
         if (auto ext_cs = schizo::editor::make_cs_host())
             editor_state.extensions.register_host(".cs", std::move(ext_cs));
+        }
         {
             auto& ectx      = editor_state.extension_ctx;
             ectx.commands   = &editor_state.commands;
@@ -13552,6 +13572,7 @@ int main(int argc, char** argv) {
         // additional entities via the Scene Hierarchy "+ Add Entity" menu.
         // ----------------------------------------------------------------
         {
+            GWS_PROFILE_ZONE("scene.default_base");
             auto scene = editor_scene.GetScene();
             if (scene && !standalone_game_mode) {   // a game opens its own scene at once
                 schizo::scene::EntityFactory::CreateDirectionalLight(scene, "Directional Light",
@@ -13614,7 +13635,10 @@ int main(int argc, char** argv) {
                 // colliders + a CharacterVirtual player) and confirm a dynamic
                 // cube actually falls. StopPlayback restores the scene so the user
                 // presses Play on a clean state.
-                if (editor_state.scene_playback_manager) {
+                // GWS_SELF_CHECKS=1 only (0.9.36): it built and stepped a physics
+                // world in every start, for a scene the project's replaces.
+                if (editor_state.scene_playback_manager && ::gws::live::on(::gws::live::SelfChecks)) {
+                    GWS_PROFILE_ZONE("self_check.physics");
                     const float cy0 = parent_cube->GetTransform()->GetWorldPosition().y;
                     const float my0 = mesh_cube->GetTransform()->GetWorldPosition().y;
                     if (editor_state.scene_playback_manager->StartPlayback(scene)) {
@@ -13736,11 +13760,11 @@ int main(int argc, char** argv) {
         // Engine foundation online (Master Plan Stage 0/1)
         // ----------------------------------------------------------------
         // Work-stealing job system (idle workers park, so no CPU spin).
-        gws::jobs::JobSystem::instance().init();
+        { GWS_PROFILE_ZONE("jobs.init"); gws::jobs::JobSystem::instance().init(); }
         const unsigned kJobWorkers = gws::jobs::JobSystem::instance().worker_count();
         // Register the core POD components with reflection (so they're
         // serialisable / inspectable as the ECS migration proceeds).
-        schizo::ecs::register_core_components();
+        { GWS_PROFILE_ZONE("ecs.register_components"); schizo::ecs::register_core_components(); }
         // Per-frame transient allocator: double-buffered, one arena PER
         // worker (lock-free). reset() at the top of every frame.
         gws::memory::FrameAllocator frame_allocator(8u * 1024u * 1024u, kJobWorkers);
@@ -13772,13 +13796,16 @@ int main(int argc, char** argv) {
         // timed by nothing at all, and the profiler total was the sum of only what
         // it had been handed. One name-keyed system now covers the whole frame.
         engine::vulkan::GpuZones gpu_zones;
-        gpu_zones.init(device.get_physical_device(), device.get_device(),
-                       device.get_graphics_queue_family());
-        gpu_zones.enable_calibration(device.get_device(), device.has_calibrated_timestamps());
+        {
+            GWS_PROFILE_ZONE("gpu_zones.init");
+            gpu_zones.init(device.get_physical_device(), device.get_device(),
+                           device.get_graphics_queue_family());
+            gpu_zones.enable_calibration(device.get_device(), device.has_calibrated_timestamps());
+        }
         uint64_t gpu_frame = 0;   // ring index for the timestamp pool
 
         gws::audio::AudioEngine audio;
-        if (!audio.init())
+        if (![&] { GWS_PROFILE_ZONE("audio.init"); return audio.init(); }())
             spdlog::warn("[audio] no playback device available — audio disabled");
 
         // Drives every entity's AudioSource/AudioListener component from the OOP
@@ -13796,9 +13823,10 @@ int main(int argc, char** argv) {
                 spdlog::info("[audio] project bus layout applied");
         }
 
-        {
+        if (::gws::live::on(::gws::live::SelfChecks)) {
             // One-time live self-check that the parallel path works end-to-end
-            // in the real build (not just standalone tests).
+            // in the real build (not just standalone tests). GWS_SELF_CHECKS=1.
+            GWS_PROFILE_ZONE("self_check.parallel_for");
             constexpr size_t kSelfCheckN = 100000;
             std::atomic<long long> sum{0};
             gws::jobs::JobSystem::instance().parallel_for(0, kSelfCheckN, [&](size_t i) {
@@ -13818,7 +13846,7 @@ int main(int argc, char** argv) {
         schizo::editor::EcsSceneBridge ecs_bridge;
         editor_state.ecs_bridge = &ecs_bridge;   // inspector authors gameplay components on it
         editor_scene.SetEcsBridge(&ecs_bridge);  // scene save/load persist the .gameplay sidecar (F3)
-        ecs_bridge.seed_demo_content();          // so Inventory/Equipment have real items to test with
+        { GWS_PROFILE_ZONE("ecs.seed_demo_content"); ecs_bridge.seed_demo_content(); }   // so Inventory/Equipment have real items to test with
         {   // F5: load any author-written .items data files into the item catalog
             const int n = ecs_bridge.load_gameplay_data("assets/gameplay");
             if (n > 0) spdlog::info("Loaded {} item def(s) from assets/gameplay/*.items", n);
@@ -13919,6 +13947,7 @@ int main(int argc, char** argv) {
         // do. A command that only exists inside a menu callback is invisible to
         // it, and to anything else that wants to drive the editor by name.
         {
+            GWS_PROFILE_ZONE("commands.register");
             auto& cmds = editor_state.commands;
             auto& st   = editor_state;
 
@@ -14056,6 +14085,7 @@ int main(int argc, char** argv) {
         // Editor extensions load LAST, after every built-in command exists --
         // an extension may call run_command("Save Scene") from its on_start, and
         // loading first would make that depend on registration order.
+        GWS_PROFILE_ZONE("extensions.load_all");
         editor_state.extensions.load_all(
             schizo::editor::project_root() / "editor_scripts",
             editor_state.commands, editor_state.extension_api);
@@ -14067,6 +14097,7 @@ int main(int argc, char** argv) {
         // executable first -- that is the copy shipped with the editor -- so a
         // user without the Vulkan SDK still gets working material graphs.
         {
+            GWS_PROFILE_ZONE("material_graph.find_compiler");
             // The EXECUTABLE's directory, not the working directory. The two
             // differ -- the editor changes its cwd during startup -- and using
             // cwd found the Vulkan SDK's copy instead of the one shipped
@@ -14113,12 +14144,15 @@ int main(int argc, char** argv) {
         // ----------------------------------------------------------------
         // Background workers for import/copy/cook. Started here so they exist
         // for the whole loop and are joined in the shutdown block below.
-        editor_state.tasks.start();
+        { GWS_PROFILE_ZONE("tasks.start"); editor_state.tasks.start(); }
         // Parse OBJ meshes on a worker; the GPU upload still happens on this
         // thread when the parse completes. Opt-in, so the cache stays fully
         // synchronous for headless tools that have no runner.
         asset_cache.set_task_runner(&editor_state.tasks);
         spdlog::info("Entering editor loop...");
+        startup_step.reset();
+        gws::trace::label_next_frame("startup");
+        GWS_PROFILE_FRAME_END();
         gws::profile::set_phase("frame (outside zones)");
         int frame_count = 0;
 
@@ -14356,6 +14390,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (want_w != 0 && (want_w != scene_w || want_h != scene_h)) {
+                    GWS_PROFILE_ZONE("viewport_resize");   // the scene targets remade (the device idled)
                     resize_scene(want_w, want_h);
                     pending_frames = 0;
                 }
@@ -14370,8 +14405,9 @@ int main(int argc, char** argv) {
             // Every frame now: the shared AssetWatcher throttles its own scans,
             // so the old 60-frame gate only added up to a second of latency on
             // top of the settle window.
-            texture_manager.poll_hot_reload();
+            { GWS_PROFILE_ZONE("texture_hot_reload"); texture_manager.poll_hot_reload(); }
             if (textures_reloaded) {
+                GWS_PROFILE_ZONE("texture_reload_apply");
                 device.wait_idle();
                 asset_cache.rewrite_all_materials();
                 terrain_gpu_cache.rewrite_all_materials();   // terrain layer textures too
@@ -14390,6 +14426,7 @@ int main(int argc, char** argv) {
             // camera: applying it to entities but not the camera would make the
             // world appear to teleport.
             if (editor_state.world_streaming.enabled()) {
+                GWS_PROFILE_ZONE("world_streaming");
                 const glm::vec3 shift = editor_state.world_streaming.update(
                     editor_state.editor_scene->GetScene(),
                     editor_state.viewport_camera.GetPosition());
@@ -14431,6 +14468,7 @@ int main(int argc, char** argv) {
             // scene was just saved -- without the second case the editor's own
             // save would look like an external edit and prompt about itself.
             {
+                GWS_PROFILE_ZONE("scene_file_watch");
                 const std::string& spath = editor_state.editor_scene->GetSceneFilepath();
                 const bool dirty_now = editor_state.editor_scene->HasUnsavedChanges();
                 const bool just_saved = editor_state.watched_scene_dirty && !dirty_now;
@@ -14476,7 +14514,7 @@ int main(int argc, char** argv) {
             // Mesh hot reload: drop cache entries whose source file changed;
             // the next draw rebuilds them through the ordinary load path. Save
             // from Blender over a model the scene uses and the viewport follows.
-            asset_cache.poll_reload([&device]{ device.wait_idle(); });
+            { GWS_PROFILE_ZONE("asset_hot_reload"); asset_cache.poll_reload([&device]{ device.wait_idle(); }); }
 
             // Live sky hot-swap: rebuild the environment map in place when the
             // active scene's sky HDR changes (Inspector edit OR scene switch).
@@ -14484,8 +14522,10 @@ int main(int argc, char** argv) {
             // falls back to procedural isn't retried every frame.
             if (editor_state.editor_scene) {
                 if (auto sky_scene = editor_state.editor_scene->GetScene()) {
-                    if (sky_scene->GetSkyHdr() != applied_sky_hdr)
+                    if (sky_scene->GetSkyHdr() != applied_sky_hdr) {
+                        GWS_PROFILE_ZONE("sky_rebuild");
                         apply_sky(sky_scene->GetSkyHdr());
+                    }
                 }
             }
 
@@ -18358,10 +18398,14 @@ int main(int argc, char** argv) {
             }
 
             // Feature-gated panels: only shown if the project enables the system.
-            if (editor_state.feature_on(schizo::project::Feature::Networking))
+            if (editor_state.feature_on(schizo::project::Feature::Networking)) {
+                GWS_PROFILE_ZONE("ui_network");
                 ShowNetworkPanel(editor_state);
-            if (editor_state.feature_on(schizo::project::Feature::Combat))
+            }
+            if (editor_state.feature_on(schizo::project::Feature::Combat)) {
+                GWS_PROFILE_ZONE("ui_debug_panels");
                 ShowDebugPanels(editor_state);
+            }
             // Project Settings — add/remove features on the open project. Saving
             // the manifest persists the change for next launch.
             if (editor_state.show_project_settings) {
@@ -18378,6 +18422,7 @@ int main(int argc, char** argv) {
             }
             // "Output" — the editor's own log output mirrored into a panel.
             if (editor_state.show_output) {
+                GWS_PROFILE_ZONE("ui_output");
                 if (!editor_state.console)
                     editor_state.console =
                         std::make_unique<schizo::editor::ConsolePanel>();
@@ -18386,6 +18431,7 @@ int main(int argc, char** argv) {
             // Embedded OS shell terminal — created on first show so the shell
             // isn't spawned until the panel is opened; kept alive across hides.
             if (editor_state.show_terminal) {
+                GWS_PROFILE_ZONE("ui_terminal");
                 if (!editor_state.terminal)
                     editor_state.terminal =
                         std::make_unique<schizo::editor::TerminalPanel>();
@@ -18394,7 +18440,7 @@ int main(int argc, char** argv) {
             if (editor_state.asset_import_dialog &&
                 editor_state.asset_import_dialog->IsOpen())
                 editor_state.asset_import_dialog->RenderDialog();
-            ShowPreferences(editor_state);
+            { GWS_PROFILE_ZONE("ui_preferences"); ShowPreferences(editor_state); }
 
             // ---- authoring documents (4.10) ------------------------------
             // Dirty is a COMPARISON against what is on disk, not a flag raised
@@ -18403,6 +18449,7 @@ int main(int argc, char** argv) {
             // permanently clean -- which silently discards work on close, the
             // exact failure this item exists to end.
             {
+                GWS_PROFILE_ZONE("ui_documents_dirty");
                 using schizo::editor::DocumentFile;
                 const std::string mg_now = schizo::editor::material_graph_to_text(editor_state.material_graph);
                 const std::string ag_now = schizo::editor::anim_graph_to_text(editor_state.anim_graph);
@@ -18431,6 +18478,7 @@ int main(int argc, char** argv) {
                 }
             }
             if (editor_state.show_anim_graph) {
+                GWS_PROFILE_ZONE("ui_anim_graph");
                 bool changed = false;
                 schizo::editor::draw_anim_graph_panel(
                     editor_state.show_anim_graph, editor_state.anim_graph,
@@ -18461,6 +18509,7 @@ int main(int argc, char** argv) {
 
             // Timeline (4.4).
             if (editor_state.show_timeline) {
+                GWS_PROFILE_ZONE("ui_timeline");
                 schizo::editor::draw_timeline_panel(
                     editor_state.show_timeline,
                     editor_state.sequence,
@@ -18510,6 +18559,7 @@ int main(int argc, char** argv) {
 
             // Level tools (4.7).
             if (editor_state.show_level_tools) {
+                GWS_PROFILE_ZONE("ui_level_tools");
                 bool made = false;
                 schizo::editor::draw_level_tools_panel(
                     editor_state.show_level_tools,
@@ -18523,6 +18573,7 @@ int main(int argc, char** argv) {
 
             // Material graph (4.1).
             if (editor_state.show_material_graph) {
+                GWS_PROFILE_ZONE("ui_material_graph");
                 schizo::editor::draw_material_graph_panel(
                     editor_state.show_material_graph,
                     editor_state.material_graph,
@@ -18596,6 +18647,7 @@ int main(int argc, char** argv) {
             // lives in main()'s scope (the free Show* helpers only get
             // EditorState). Toggles + live sliders for every effect.
             if (post_processing && editor_state.show_post_processing) {
+                GWS_PROFILE_ZONE("ui_post_processing");
                 ImGui::Begin("Post-Processing", &editor_state.show_post_processing);  // docked window = child; End() must always run
 
                 // ---- Quality (performance audit F3/F4/F6/F7) ----------------
@@ -19135,7 +19187,7 @@ int main(int argc, char** argv) {
                 ImGui::End();
             }
             } // end of editor UI (skipped entirely in game-window mode)
-            if(editor_state.scene_playback_manager)editor_state.online_game.draw_ui(*editor_state.scene_playback_manager,editor_state.net_session);
+            if (editor_state.scene_playback_manager) { GWS_PROFILE_ZONE("ui_online"); editor_state.online_game.draw_ui(*editor_state.scene_playback_manager, editor_state.net_session); }
 
             // ------------------------------------------------------------
             // GPU frame
@@ -20524,7 +20576,10 @@ int main(int argc, char** argv) {
                              ecs_bridge.destroyed());
                 ecs_persist_logged = true;
             }
-            if (!ecs_snapshot_logged && ecs_bridge.entity_count() > 0) {
+            // GWS_SELF_CHECKS=1 only (0.9.36): with its 100,000-entity benchmark
+            // it was ~20 ms of every start's first frame.
+            if (!ecs_snapshot_logged && ecs_bridge.entity_count() > 0 && ::gws::live::on(::gws::live::SelfChecks)) {
+                GWS_PROFILE_ZONE("self_check.ecs");
                 size_t snap_bytes = 0, reloaded = 0;
                 const bool snap_ok = ecs_bridge.snapshot_selfcheck(snap_bytes, reloaded);
                 spdlog::info("ECS snapshot self-check: {} entities -> {} bytes -> "
@@ -21362,8 +21417,10 @@ int main(int argc, char** argv) {
                 if (caustics) {
                     GWS_PROFILE_ZONE("caustics");
                     engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "Caustics");
-                    if (caustics_on && water_pass && !fx_off(::gws::live::NoWater))
+                    if (caustics_on && water_pass && !fx_off(::gws::live::NoWater)) {
+                        GWS_PROFILE_ZONE("caustics.water_casters");
                         water_pass->prepare_casters(cmd, caustics->caster_view(), caustics->caster_proj(), water_time);
+                    }
                     // The photons land on what casts the sun's shadow (glass and water are
                     // already out of that list): the opaque scene.
                     caustics->record(cmd, caustic_casters, shadow_draws,

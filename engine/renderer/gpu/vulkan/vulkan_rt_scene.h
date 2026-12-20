@@ -24,6 +24,9 @@
 #include <vector>
 #include <cstdint>
 
+typedef struct VmaAllocator_T*  VmaAllocator;    // as vk_mem_alloc.h declares them
+typedef struct VmaAllocation_T* VmaAllocation;
+
 namespace gws::renderer::gpu {
 
 class VulkanDevice;
@@ -37,6 +40,11 @@ struct AccelerationStructure {
     VkAccelerationStructureKHR handle  = VK_NULL_HANDLE;
     VkBuffer                   buffer  = VK_NULL_HANDLE;
     VkDeviceMemory             memory  = VK_NULL_HANDLE;
+    // A BLAS's buffer is sub-allocated from the device's VMA (0.9.36): one
+    // vkAllocateMemory each cost ~0.45 ms, 118 ms for a scene's 260 meshes on
+    // its first frame. Then `memory` is null and these free it.
+    VmaAllocator               vma       = nullptr;
+    VmaAllocation              vma_alloc = nullptr;
     VkDeviceAddress            device_address = 0;
     // The source VBO this BLAS was built from. Used to validate cache
     // entries: if a Mesh* key gets reused (an old mesh destroyed and a
@@ -97,6 +105,20 @@ public:
 private:
     bool initialize(VulkanDevice* device);
     bool ensure_blas(VkCommandBuffer cmd, const Mesh* mesh);
+    /// Records every BLAS build ensure_blas queued this frame: side by side,
+    /// each in its own part of the scratch buffer, one barrier per batch.
+    /// One build at a time with a barrier after each was 74 ms of GPU for a
+    /// scene's first 260 structures.
+    void flush_blas_builds(VkCommandBuffer cmd);
+    struct PendingBlas {
+        const Mesh*                                           mesh = nullptr;
+        std::vector<VkAccelerationStructureGeometryKHR>       geoms;
+        std::vector<VkAccelerationStructureBuildRangeInfoKHR> ranges;
+        VkAccelerationStructureBuildGeometryInfoKHR           build{};
+        VkDeviceSize                                          scratch_size = 0;
+    };
+    std::vector<PendingBlas> pending_blas_;
+    VkDeviceSize scratch_align_ = 256;   // minAccelerationStructureScratchOffsetAlignment
     void rebuild_tlas(VkCommandBuffer cmd, const DrawItem* items, size_t count);
     std::vector<DrawItem> casting_;   // this frame's draws without the ones that cast no shadow
 

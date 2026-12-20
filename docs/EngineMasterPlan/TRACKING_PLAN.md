@@ -98,7 +98,16 @@ was put in; real traces checked and summarised).
   doing outside any zone, and memory made with no zone open is charged to it.
   The editor sets `startup`, `startup.device`, `startup.renderer`,
   `startup.meshes`, `startup.ui`, `startup.editor`, `startup.scene`,
-  `frame (outside zones)` and `teardown`.
+  `frame (outside zones)` and `teardown`. Each `startup.*` phase is also a
+  zone, and everything from `main` to the editor loop is one trace frame named
+  `startup` (`gws::trace::label_next_frame`); the loop's frames start at
+  `frame 1`. Every step of startup over a millisecond has a zone of its own
+  (the Vulkan instance and device, the swapchain, each pass's `create`, the
+  environment map and its IBL bakes, the water's FFT, audio, the job system
+  ...), so nothing in the startup frame goes unnamed.
+- `GWS_SELF_CHECKS=1` runs the startup self-checks (Play-mode physics,
+  `parallel_for`, the ECS snapshot and a 100,000-entity draw benchmark), which
+  every start ran before 0.9.36.
 - One `operator new` in the process: the editor now links libstdc++ and
   libgcc statically (`-static-libstdc++ -static-libgcc`). With
   `libstdc++-6.dll` loaded, code inside the DLL frees with the DLL's own

@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -236,6 +237,7 @@ void main() {
 std::unique_ptr<VulkanParticlePass> VulkanParticlePass::create(
     VulkanDevice* device, VkImageView hdr_color_view, VkFormat hdr_format,
     VkImageView depth_view, VkFormat depth_format, uint32_t width, uint32_t height) {
+    GWS_PROFILE_ZONE("VulkanParticlePass::create");
     auto p = std::unique_ptr<VulkanParticlePass>(new VulkanParticlePass());
     if (!p->init(device, hdr_color_view, hdr_format, depth_view, depth_format, width, height))
         return nullptr;

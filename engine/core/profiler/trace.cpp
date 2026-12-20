@@ -35,6 +35,7 @@ struct Instant {
 
 struct Frame {
     uint64_t index = 0, begin_ns = 0, end_ns = 0;
+    const char* label = nullptr;   // "startup" (label_next_frame); else "frame N"
     std::vector<profile::Event>                  cpu;
     std::vector<std::pair<const char*, double>>  counters;
     std::vector<Instant>                         instants;
@@ -65,6 +66,7 @@ public:
     uint64_t    spike_due = 0;          // frame index to write a spike at (0: none)
     uint64_t    spike_frame = 0;
     std::string requested_path;
+    const char* next_label = nullptr;   // label_next_frame()
     size_t      requested_frames = 0;
     double      zone_ns = 0.0;
     double      last_record_us = 0.0;
@@ -207,7 +209,8 @@ bool write_snapshot(const Snapshot& r, const std::string& path, size_t frames, s
     std::string e;
     for (size_t i = first; i < r.ring.size(); ++i) {
         const Frame& f = r.ring[i];
-        e = "{\"ph\":\"X\",\"pid\":1,\"tid\":0,\"name\":\"frame " + std::to_string(f.index) + "\",\"cat\":\"frame\",\"ts\":";
+        e = "{\"ph\":\"X\",\"pid\":1,\"tid\":0,\"name\":\"" +
+            (f.label ? std::string(f.label) : "frame " + std::to_string(f.index)) + "\",\"cat\":\"frame\",\"ts\":";
         put_us(e, f.begin_ns, base); e += ",\"dur\":"; put_us(e, f.end_ns, f.begin_ns);
         e += ",\"args\":{\"frame\":" + std::to_string(f.index) + "}}";
         ev(e);
@@ -350,6 +353,8 @@ void on_frame(uint64_t begin_ns, uint64_t end_ns, std::vector<profile::Event>& e
         std::lock_guard<std::mutex> lk(r.m);
         Frame f;
         f.index    = r.frames++;
+        f.label    = r.next_label;
+        r.next_label = nullptr;
         // From the previous frame's end: what runs between end_frame and the
         // next begin_frame (polling events, the swap) is in a frame too.
         // The first frame reaches back to its earliest event (on this thread:
@@ -406,6 +411,12 @@ void on_frame(uint64_t begin_ns, uint64_t end_ns, std::vector<profile::Event>& e
 void set_enabled(bool on) {
     detail::g_on.store(on, std::memory_order_relaxed);
     profile::Profiler::instance().set_frame_sink(on ? &on_frame : nullptr);
+}
+
+void label_next_frame(const char* label) {
+    Recorder& r = Recorder::get();
+    std::lock_guard<std::mutex> lk(r.m);
+    r.next_label = label;
 }
 
 void init_from_env() {

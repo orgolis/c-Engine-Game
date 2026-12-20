@@ -7,10 +7,12 @@
 
 #include <spdlog/spdlog.h>
 #include <cstdint>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
 std::unique_ptr<VulkanBindlessTextures> VulkanBindlessTextures::create(VulkanDevice* device) {
+    GWS_PROFILE_ZONE("VulkanBindlessTextures::create");
     if (device == nullptr || !device->bindless_supported()) return nullptr;
 
     std::unique_ptr<VulkanBindlessTextures> t(new VulkanBindlessTextures());

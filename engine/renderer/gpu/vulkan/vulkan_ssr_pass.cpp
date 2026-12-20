@@ -14,6 +14,7 @@
 #include <cstddef>   // offsetof — the push-constant layout contract
 #include <cstring>
 #include <cstdint>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -30,6 +31,7 @@ std::unique_ptr<VulkanSsrPass> VulkanSsrPass::create(VulkanDevice* device,
                                                      uint32_t    width,
                                                      uint32_t    height,
                                                      bool        use_rt) {
+    GWS_PROFILE_ZONE("VulkanSsrPass::create");
     if (device == nullptr || g_buffer == nullptr || hdr_color_view == VK_NULL_HANDLE) {
         spdlog::error("VulkanSsrPass::create: bad args"); return nullptr;
     }

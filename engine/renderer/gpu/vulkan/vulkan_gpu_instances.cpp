@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -77,6 +78,7 @@ void GpuInstances::set_placements(const std::vector<glm::mat4>& p, uint64_t vers
 }
 
 std::unique_ptr<GpuInstances> GpuInstances::create(VulkanDevice* device) {
+    GWS_PROFILE_ZONE("GpuInstances::create");
     if (!device) return nullptr;
     std::unique_ptr<GpuInstances> g(new GpuInstances(device));
     if (!g->init()) return nullptr;

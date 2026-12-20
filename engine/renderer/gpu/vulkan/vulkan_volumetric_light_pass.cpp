@@ -13,6 +13,7 @@
 #include <array>
 #include <cstring>
 #include <cstdint>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -37,6 +38,7 @@ std::unique_ptr<VulkanVolumetricLightPass> VulkanVolumetricLightPass::create(
     VkImageView hdr_color_view, VkFormat hdr_format,
     VkImageView shadow_view, VkSampler shadow_sampler,
     uint32_t width, uint32_t height) {
+    GWS_PROFILE_ZONE("VulkanVolumetricLightPass::create");
     if (device == nullptr || g_buffer == nullptr ||
         hdr_color_view == VK_NULL_HANDLE || shadow_view == VK_NULL_HANDLE) {
         spdlog::error("VulkanVolumetricLightPass::create: bad args");

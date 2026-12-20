@@ -15,6 +15,7 @@
 #include <stb_image.h>
 
 #include <spdlog/spdlog.h>
+#include "profiler/profiler.h"
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -108,6 +109,7 @@ glm::vec3 gradient_for_dir(const glm::vec3& d) {
 
 std::unique_ptr<VulkanEnvironmentMap>
 VulkanEnvironmentMap::create_procedural(VulkanDevice* device, uint32_t face_size) {
+    GWS_PROFILE_ZONE("env_map.procedural");
     if (device == nullptr || face_size == 0) return nullptr;
     auto em = std::unique_ptr<VulkanEnvironmentMap>(new VulkanEnvironmentMap());
     em->device_    = device;
@@ -123,6 +125,7 @@ std::unique_ptr<VulkanEnvironmentMap>
 VulkanEnvironmentMap::create_from_hdr(VulkanDevice* device,
                                        const std::string& path,
                                        uint32_t face_size) {
+    GWS_PROFILE_ZONE("env_map.load_hdr");
     if (device == nullptr || face_size == 0) return nullptr;
     int w = 0, h = 0, n = 0;
     float* data = stbi_loadf(path.c_str(), &w, &h, &n, 4);
@@ -176,6 +179,7 @@ void VulkanEnvironmentMap::destroy() {
 }
 
 bool VulkanEnvironmentMap::reload(const std::string& hdr_path) {
+    GWS_PROFILE_ZONE("env_map.reload");
     if (device_ == nullptr || cubemap_image_ == VK_NULL_HANDLE) return false;
     // No frame may be sampling the cubemap / IBL while we refill + rebuild them.
     device_->wait_idle();
@@ -354,6 +358,7 @@ void VulkanEnvironmentMap::upload_procedural_faces() {
 bool VulkanEnvironmentMap::build_from_equirect_buffer(const float* rgba_data,
                                                        int src_width,
                                                        int src_height) {
+    GWS_PROFILE_ZONE("env_map.equirect_to_cube");
     VkDevice vk = device_->get_device();
 
     // Stage the equirectangular texture as a 2D R32G32B32A32_SFLOAT image
@@ -811,6 +816,7 @@ bool VulkanEnvironmentMap::bake_ibl(uint32_t irradiance_size,
 }
 
 bool VulkanEnvironmentMap::bake_irradiance(uint32_t size) {
+    GWS_PROFILE_ZONE("env_map.ibl_irradiance");
     VkDevice vk = device_->get_device();
     CubeAlloc img;
     if (!create_cube_storage(device_, size, 1, kCubemapFormat, img)) return false;
@@ -873,6 +879,7 @@ bool VulkanEnvironmentMap::bake_irradiance(uint32_t size) {
 }
 
 bool VulkanEnvironmentMap::bake_prefiltered(uint32_t size, uint32_t mips) {
+    GWS_PROFILE_ZONE("env_map.ibl_prefilter");
     VkDevice vk = device_->get_device();
     CubeAlloc img;
     if (!create_cube_storage(device_, size, mips, kCubemapFormat, img)) return false;
@@ -954,6 +961,7 @@ bool VulkanEnvironmentMap::bake_prefiltered(uint32_t size, uint32_t mips) {
 }
 
 bool VulkanEnvironmentMap::bake_brdf_lut(uint32_t size) {
+    GWS_PROFILE_ZONE("env_map.ibl_brdf_lut");
     VkDevice vk = device_->get_device();
 
     // 2D image, R16G16B16A16_SFLOAT, storage + sampled.

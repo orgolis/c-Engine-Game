@@ -93,6 +93,7 @@ std::string VulkanRenderGraph::validate_config(const RenderGraphConfig& config) 
 }
 
 std::unique_ptr<VulkanRenderGraph> VulkanRenderGraph::create(const RenderGraphConfig& config) {
+    GWS_PROFILE_ZONE("VulkanRenderGraph::create");
     const std::string error = validate_config(config);
     if (!error.empty()) {
         spdlog::error("VulkanRenderGraph::create: {}", error);

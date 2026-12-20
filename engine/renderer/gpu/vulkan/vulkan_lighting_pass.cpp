@@ -20,6 +20,7 @@
 #include <array>
 #include <cstring>
 #include <cstdint>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -30,6 +31,7 @@ VulkanLightingPass::~VulkanLightingPass() {
 std::unique_ptr<VulkanLightingPass> VulkanLightingPass::create(VulkanDevice* device,
                                                                const LightingConfig& config,
                                                                VulkanGBuffer* gbuffer) {
+    GWS_PROFILE_ZONE("VulkanLightingPass::create");
     auto pass = std::make_unique<VulkanLightingPass>();
     pass->device_ = device;
     pass->gbuffer_ = gbuffer;

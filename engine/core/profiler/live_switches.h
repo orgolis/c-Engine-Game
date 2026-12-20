@@ -137,7 +137,10 @@ enum class When : uint8_t { Live, Start };
     X(NoPrimitiveLod,"GWS_NO_PRIMITIVE_LOD","Set at start", Flag, Start, 0, 1, "No primitive LODs", "", "")          \
     X(SkinHost,      "GWS_TEST_SKIN_HOST", "Set at start", Flag, Start, 0, 1, "Skinning input in host memory",      \
       "The old, slow way (A/B)", "")                                                                                \
-    X(ShaderHotOff,  "GWS_SHADER_HOT",     "Set at start", FlagZero, Start, 0, 1, "No shader hot reload", "", "")
+    X(ShaderHotOff,  "GWS_SHADER_HOT",     "Set at start", FlagZero, Start, 0, 1, "No shader hot reload", "", "")  \
+    X(SelfChecks,    "GWS_SELF_CHECKS",    "Set at start", Flag, Start, 0, 1, "Startup self-checks",                \
+      "Play-mode physics, parallel_for and the ECS snapshot checked at start, with a 100,000-entity draw "        \
+      "benchmark (every start before 0.9.36)", "")
 
 enum Id : uint16_t {
 #define GWS_LIVE_ID(id, ...) id,

@@ -55,6 +55,11 @@ void add_counter(const char* name, double value);
 /// level: 0 info, 1 warning, 2 error.
 void instant(const char* category, std::string message, int level);
 
+/// The next frame ended is named this in the trace ("startup": the editor's
+/// start, recorded as a frame of its own, before frame 1), not "frame N".
+/// A string literal (kept by pointer).
+void label_next_frame(const char* label);
+
 /// Name the calling thread in the trace ("main", "worker 3").
 void name_thread(const char* name);
 

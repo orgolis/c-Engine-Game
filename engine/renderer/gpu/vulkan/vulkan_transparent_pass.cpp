@@ -31,6 +31,7 @@
 #include <array>
 #include <cstring>
 #include <cstdint>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -131,6 +132,7 @@ std::unique_ptr<VulkanTransparentPass> VulkanTransparentPass::create(
     uint32_t      height,
     VkDescriptorSetLayout material_layout)
 {
+    GWS_PROFILE_ZONE("VulkanTransparentPass::create");
     if (device == nullptr) { spdlog::error("VulkanTransparentPass::create: null device"); return nullptr; }
     if (hdr_color_view == VK_NULL_HANDLE || depth_view == VK_NULL_HANDLE) {
         spdlog::error("VulkanTransparentPass::create: null view(s)"); return nullptr;

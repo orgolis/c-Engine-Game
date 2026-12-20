@@ -11,6 +11,7 @@
 #include <array>
 #include <cstring>
 #include <cstdint>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -25,6 +26,7 @@ std::unique_ptr<VulkanVxaoPass> VulkanVxaoPass::create(VulkanDevice* device,
                                                        VulkanGBuffer* g_buffer,
                                                        uint32_t width,
                                                        uint32_t height) {
+    GWS_PROFILE_ZONE("VulkanVxaoPass::create");
     if (!device || !g_buffer || width == 0 || height == 0) return nullptr;
     // voxelize.frag writes the voxel grid from the fragment stage, which needs
     // fragmentStoresAndAtomics; building the pipeline without it is invalid.

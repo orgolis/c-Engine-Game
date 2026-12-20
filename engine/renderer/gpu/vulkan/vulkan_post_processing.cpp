@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <array>
 #include <cstdint>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -24,6 +25,7 @@ VulkanPostProcessing::~VulkanPostProcessing() {
 
 std::unique_ptr<VulkanPostProcessing> VulkanPostProcessing::create(VulkanDevice* device,
                                                                    const PostProcessingConfig& config) {
+    GWS_PROFILE_ZONE("VulkanPostProcessing::create");
     auto post_proc = std::make_unique<VulkanPostProcessing>();
     post_proc->device_ = device;
     post_proc->config_ = config;

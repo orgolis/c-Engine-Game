@@ -106,6 +106,10 @@ public:
     /// The bytes are copied into the batch immediately, so `src` need not
     /// outlive this call.
     void stage(VkBuffer dst, const void* src, VkDeviceSize size);
+    /// Room for this many bytes of staged data more, at once: a caller that
+    /// knows the total (a terrain's chunks, ~90 MB) saves the growing buffer's
+    /// repeated copies.
+    void reserve(size_t more_bytes) { blob_.reserve(blob_.size() + more_bytes); }
 
     /// Upload everything queued and wait for it. Returns false if the staging
     /// buffer could not be created — callers should treat the meshes built

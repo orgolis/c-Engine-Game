@@ -16,6 +16,7 @@
 #include "vk_mem_alloc.h"
 #include "gws_vk_track.h"
 #include "profiler/gpumem.h"
+#include "profiler/profiler.h"
 #include <atomic>
 #include <cstring>
 
@@ -85,29 +86,29 @@ void VulkanDevice::initialize(const RenderConfig& config) {
 
     // Create Vulkan instance (may clear this->config.enable_validation if the
     // validation layer isn't installed on this machine).
-    create_instance(this->config);
+    { GWS_PROFILE_ZONE("vk.create_instance"); create_instance(this->config); }
 
     // Setup debug messenger only if validation actually ended up enabled.
     if (this->config.enable_validation) {
-        setup_debug_messenger();
+        { GWS_PROFILE_ZONE("vk.debug_messenger"); setup_debug_messenger(); }
     }
 
     // Select physical device
-    pick_physical_device();
+    { GWS_PROFILE_ZONE("vk.pick_physical_device"); pick_physical_device(); }
 
     // Create logical device
-    create_logical_device();
+    { GWS_PROFILE_ZONE("vk.create_logical_device"); create_logical_device(); }
 
     // Memory allocator -- needs the logical device, before anything allocates.
-    create_allocator();
+    { GWS_PROFILE_ZONE("vk.create_allocator"); create_allocator(); }
 
     // Create command pool
-    create_command_pool();
+    { GWS_PROFILE_ZONE("vk.create_command_pool"); create_command_pool(); }
 
     // Load (or start) the cross-run pipeline cache. Must come after the
     // logical device exists; every subsequent vkCreate*Pipelines call in the
     // renderer should pass get_pipeline_cache() instead of VK_NULL_HANDLE.
-    create_pipeline_cache();
+    { GWS_PROFILE_ZONE("vk.create_pipeline_cache"); create_pipeline_cache(); }
 
     GWS_LOG_INFO("✅ Vulkan device initialized successfully");
     GWS_LOG_INFO("   GPU: {}", get_device_name());
@@ -289,6 +290,7 @@ void VulkanDevice::wait_idle() {
 }
 
 bool VulkanDevice::attach_surface(VkSurfaceKHR new_surface) {
+    GWS_PROFILE_ZONE("vk.attach_surface");
     if (instance == VK_NULL_HANDLE || physical_device == VK_NULL_HANDLE) {
         GWS_LOG_ERROR("attach_surface called before VulkanDevice::initialize");
         return false;
@@ -318,6 +320,7 @@ bool VulkanDevice::attach_surface(VkSurfaceKHR new_surface) {
 }
 
 bool VulkanDevice::create_window_swapchain(uint32_t width, uint32_t height) {
+    GWS_PROFILE_ZONE("vk.create_swapchain");
     if (surface == VK_NULL_HANDLE) {
         GWS_LOG_ERROR("create_window_swapchain called before attach_surface");
         return false;

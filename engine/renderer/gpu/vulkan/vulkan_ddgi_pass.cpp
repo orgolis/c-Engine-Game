@@ -14,6 +14,7 @@
 #include <cstring>
 #include <vector>
 #include <cstdint>
+#include "profiler/profiler.h"
 
 namespace gws::renderer::gpu {
 
@@ -49,6 +50,7 @@ std::unique_ptr<VulkanDdgiPass> VulkanDdgiPass::create(
     VkImageView hdr_color_view, VkFormat hdr_format,
     VkImageView env_cubemap_view, VkSampler env_cubemap_sampler,
     uint32_t width, uint32_t height, const DdgiConfig& config) {
+    GWS_PROFILE_ZONE("VulkanDdgiPass::create");
     if (!device || !device->has_ray_tracing()) {
         spdlog::info("VulkanDdgiPass: hardware ray tracing unavailable — DDGI disabled");
         return nullptr;

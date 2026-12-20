@@ -110,6 +110,8 @@ struct TerminalPanel::Impl {
     std::thread        reader;
     std::atomic<bool>  running{false};
     std::atomic<bool>  child_exited{false};
+    bool               started = false;   // the shell was started (the first time the panel showed)
+    int                shown_frames = 0;  // frames in a row the panel was visible
 
     // raw bytes from the reader thread, drained on the main thread
     std::mutex  inbox_mtx;
@@ -410,9 +412,10 @@ namespace {
 int InputHistoryCallback(ImGuiInputTextCallbackData* data);
 }
 
-TerminalPanel::TerminalPanel() : impl_(std::make_unique<Impl>()) {
-    impl_->start(120, 30);   // corrected to the panel size on first Render()
-}
+// The shell starts the first time the panel is actually seen, not when it is
+// made: a Terminal tab docked behind another one cost ~30 ms of the editor's
+// first frame (starting PowerShell) for a shell nobody looked at.
+TerminalPanel::TerminalPanel() : impl_(std::make_unique<Impl>()) {}
 
 TerminalPanel::~TerminalPanel() = default;
 
@@ -424,7 +427,14 @@ void TerminalPanel::Render(bool* open) {
     Impl& t = *impl_;
     t.drain();
 
-    ImGui::Begin("Terminal", open);   // docked window = child; always End() below
+    const bool visible = ImGui::Begin("Terminal", open);   // docked window = child; always End() below
+    // Two frames in a row: on the editor's first frame every window reports
+    // visible, before the dock settles which tab is in front.
+    t.shown_frames = visible ? t.shown_frames + 1 : 0;
+    if (t.shown_frames >= 2 && !t.started) {
+        t.started = true;
+        t.start(120, 30);   // corrected to the panel size below
+    }
     t.input_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     {
         // ---- toolbar ----
