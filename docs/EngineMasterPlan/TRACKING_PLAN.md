@@ -315,5 +315,13 @@ pipeline-statistics query (`PassStats`, `gpu_zones.h`; the device enables
   fragment shader; only materials with an alpha cutoff keep the alpha test),
   13.4 M -> 0 pixel shader runs. The pass went 1.15 -> 1.12 ms: it is bound by
   geometry -- 1.19 M of its 1.25 M triangles are terrain at full detail (Detail
-  distance x2.5 keeps the first coarser terrain tier out to ~960 m). Next:
-  terrain tiers chosen by their error on screen rather than distance.
+  distance x2.5 keeps the first coarser terrain tier out to ~960 m).
+- Then (0.9.38): each terrain chunk tier measures its own error (the farthest a
+  full-density vertex lies from the tier's triangles; a hole's rim moving
+  counts) and switches in where that is under half a pixel from the chunk's
+  nearest point (primitive_lod's bound), capped at the old distance rule so no
+  chunk ever gets more triangles. Shadow / Geometry, before -> after (GPU ms,
+  primitives): overview 1.10 -> 0.46 ms (1.24 M -> 0.25 M) / 0.55 -> 0.29 ms;
+  river_lake 0.97 -> 0.65 / 0.28 -> 0.21; play 1.39 -> 0.71 / 0.43 -> 0.22. The
+  pictures: unchanged but for a ground plane's z-fighting with the terrain,
+  whose stripes moved (0.17 % of overview's view).

@@ -646,11 +646,17 @@ inline constexpr int kTerrainChunkCells = 64;
 /// terrain entity (same space as the old full-terrain mesh). Cells flagged as
 /// HOLES are skipped (carved out of the surface — caves go through here).
 /// Returns nullptr when every cell in the chunk is a hole.
-/// How far a chunk must be, in multiples of its own world size, before the next
-/// coarser LOD tier is used. 3.0 (0.9.5; was 2.0) means a 128 m chunk drops to half
-/// density at 384 m, quarter at 768 m -- the switch was visible on far hills as they
-/// popped while the camera moved. The player's detail distance scales it further
-/// (Mesh::set_lod_distance_scale); the skirts hide the seams.
+/// The FARTHEST a chunk's next coarser tier may switch in, in multiples of its own
+/// world size: 3.0 (0.9.5; was 2.0) means a 128 m chunk drops to half density at
+/// 384 m at the latest, quarter at 768 m. Since 0.9.38 this is only the cap: each
+/// tier switches in where its measured error on screen falls under half a pixel
+/// (primitive_lod's bound: 1440 px tall, 45 degree FOV), counted from the chunk's
+/// nearest point -- so a flat or gentle chunk goes coarse much sooner, and a rough
+/// one keeps exactly the distances it had. The rule used to be distance alone:
+/// from 170 m up with Detail distance x2.5, 1.19 M of the shadow pass's 1.25 M
+/// triangles were terrain at full density, flat ground included. The player's
+/// detail distance still scales both (Mesh::set_lod_distance_scale); the skirts
+/// hide the seams.
 inline constexpr float kTerrainLodDistanceFactor = 3.0f;
 
 /// Most LOD tiers a chunk may have, counting full density as tier 0. Four tiers
@@ -767,6 +773,14 @@ inline TerrainChunkGeometry build_terrain_chunk_geometry(
     std::vector<uint32_t>& idx = out.idx;
     std::vector<MeshLod>   lods;
     const float chunk_world = static_cast<float>(std::max(ncx, ncz)) * cell;
+    // Half the chunk box's diagonal, its height range included (thresholds are
+    // measured from the box's centre).
+    const float chunk_radius = 0.5f * std::sqrt(static_cast<float>(ncx * ncx + ncz * ncz) * cell * cell +
+                                                (h_max - h_min) * (h_max - h_min));
+    bool has_hole = false;
+    for (int z = 0; z < ncz && !has_hole; ++z)
+        for (int x = 0; x < ncx && !has_hole; ++x)
+            if (cell_is_hole(x, z)) has_hole = true;
 
     for (int lod = 0; lod < kTerrainMaxLods; ++lod) {
         const int step = 1 << lod;
@@ -778,6 +792,11 @@ inline TerrainChunkGeometry build_terrain_chunk_geometry(
         if (ncx / step < 1 || ncz / step < 1) break;
 
         const uint32_t first_index = static_cast<uint32_t>(idx.size());
+        // The tier's error: the farthest any full-density vertex lies from this
+        // tier's surface (on the triangle it is drawn with, the same diagonal).
+        // Tier vertices are full-density vertices, so checking those is exact up
+        // to where the two meshes' edges cross.
+        float tier_err = 0.0f;
 
         for (int z = 0; z < ncz; z += step) {
             for (int x = 0; x < ncx; x += step) {
@@ -801,6 +820,23 @@ inline TerrainChunkGeometry build_terrain_chunk_geometry(
                 const float d12 = std::abs(verts[i1].position.y - verts[i2].position.y);
                 if (d12 < d03) idx.insert(idx.end(), {i0, i2, i1, i1, i2, i3});
                 else           idx.insert(idx.end(), {i0, i3, i1, i0, i2, i3});
+                if (step > 1) {
+                    const float h0 = verts[i0].position.y, h1 = verts[i1].position.y;
+                    const float h2 = verts[i2].position.y, h3 = verts[i3].position.y;
+                    const float inv = 1.0f / static_cast<float>(step);
+                    for (int dz = 0; dz <= step; ++dz)
+                        for (int dx = 0; dx <= step; ++dx) {
+                            const float u = dx * inv, v = dz * inv;   // u along x (i0->i1), v along z (i0->i2)
+                            float h;
+                            if (d12 < d03)   // triangles i0 i2 i1 (u + v <= 1) and i1 i2 i3
+                                h = (u + v <= 1.0f) ? h0 + u * (h1 - h0) + v * (h2 - h0)
+                                                    : h3 + (1.0f - u) * (h2 - h3) + (1.0f - v) * (h1 - h3);
+                            else             // triangles i0 i3 i1 (u >= v) and i0 i2 i3
+                                h = (u >= v) ? h0 + u * (h1 - h0) + v * (h3 - h1)
+                                             : h0 + v * (h2 - h0) + u * (h3 - h2);
+                            tier_err = std::max(tier_err, std::abs(h - verts[grid_at(x + dx, z + dz)].position.y));
+                        }
+                }
             }
         }
 
@@ -835,9 +871,20 @@ inline TerrainChunkGeometry build_terrain_chunk_geometry(
         MeshLod tier{};
         tier.index_offset = first_index;
         tier.index_count  = count;
-        tier.distance_threshold =
-            (lod == 0) ? 0.0f
-                       : chunk_world * kTerrainLodDistanceFactor * static_cast<float>(step);
+        if (lod == 0) {
+            tier.distance_threshold = 0.0f;
+        } else {
+            // A coarse tier drops a whole quad when any cell under it is a hole:
+            // the hole's rim moves sideways by up to (step - 1) cells.
+            if (has_hole) tier_err = std::max(tier_err, static_cast<float>(step - 1) * cell);
+            // Where that error is under half a pixel, from the chunk's NEAREST
+            // point: every caller measures to the chunk's centre, so add the
+            // radius. Never later than the distance rule (a rough chunk keeps
+            // it), never before the tier above.
+            const float by_error = primitive_lod::switch_distance(tier_err) + chunk_radius;
+            const float by_size  = chunk_world * kTerrainLodDistanceFactor * static_cast<float>(step);
+            tier.distance_threshold = std::max(std::min(by_error, by_size), lods.back().distance_threshold);
+        }
         lods.push_back(tier);
     }
     out.lods = std::move(lods);
@@ -872,6 +919,9 @@ inline std::unique_ptr<gws::renderer::gpu::Mesh> upload_terrain_chunk(
     // Holes are the one case where being under the terrain is the point (that is
     // what a cave is), so those keep cull-none.
     if (mesh) mesh->set_double_sided(has_holes);
+    // The thresholds are in the terrain's own units (screen error, 0.9.38): a
+    // scaled terrain entity has its camera distance divided by the scale.
+    if (mesh) mesh->set_lod_error_bounded(true);
     return mesh;
 }
 
