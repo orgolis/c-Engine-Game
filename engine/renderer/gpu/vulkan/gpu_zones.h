@@ -90,6 +90,48 @@ private:
 
 #ifndef GWS_ZONES_NO_VULKAN
 // ---------------------------------------------------------------------------
+// PassStats — what each GPU pass did (GWS_GPU_STATS): a pipeline-statistics
+// query round a zone counts the vertices and primitives it fed in, the vertex,
+// pixel (fragment) and compute shader runs, and the primitives in and out of
+// clipping. Time says a pass is slow; these say why -- pixels shaded several
+// times over (overdraw), more vertices than the screen can show, a compute
+// pass run over more items than it needs.
+//
+// One per query user (GpuZones, the render graph), each with its own slots
+// and rings. Vulkan allows one active query of a type on a command buffer, so
+// the "a statistics query is open" state is shared by all of them: a zone
+// opened inside another counted one (the whole-frame zone round the graph's
+// stages) is timed but not counted.
+// ---------------------------------------------------------------------------
+class PassStats {
+public:
+    static constexpr int kCount = gws::trace::kGpuStatCount;
+    using Values = uint64_t[kCount];
+
+    bool init(VkDevice device, bool feature_enabled, uint32_t slots, uint32_t rings);
+    void shutdown(VkDevice device);
+    bool ready() const { return pool_ != VK_NULL_HANDLE; }
+
+    /// Outside a render pass: reset `ring`'s slots; counting this frame only
+    /// when `on` (and ready).
+    void begin_frame(VkCommandBuffer cmd, uint32_t ring, bool on);
+    /// Count `slot` until end(). False (and nothing recorded) when off, or when
+    /// another statistics query is open on the command buffer.
+    bool begin(VkCommandBuffer cmd, uint32_t slot);
+    void end(VkCommandBuffer cmd);
+    /// `slot`'s counts in `ring`, when it was counted there and is back.
+    bool read(VkDevice device, uint32_t ring, uint32_t slot, Values& out) const;
+
+private:
+    VkQueryPool            pool_  = VK_NULL_HANDLE;
+    uint32_t               slots_ = 0, rings_ = 0, ring_ = 0;
+    bool                   on_    = false;
+    uint32_t               open_  = ~0u;
+    std::vector<uint8_t>   counted_;   // [ring * slots + slot]: begun and ended that frame
+    static bool            s_open_;    // a statistics query is open (any PassStats)
+};
+
+// ---------------------------------------------------------------------------
 // GpuZones — the Vulkan shell.
 // ---------------------------------------------------------------------------
 class GpuZones {
@@ -105,6 +147,8 @@ public:
     /// enabled on `device`, the zones handed to the trace sit exactly on the
     /// CPU's clock; without, each frame's are anchored to when it was recorded.
     void enable_calibration(VkDevice device, bool extension_enabled);
+    /// Pipeline statistics per zone (PassStats), counted while GWS_GPU_STATS is on.
+    void enable_stats(VkDevice device, bool feature_enabled);
 
     /// Reset this frame's slots. MUST be called outside an active render pass
     /// (Vulkan forbids vkCmdResetQueryPool inside one) and before any zone.
@@ -113,7 +157,9 @@ public:
     /// Open a zone. Zones must not overlap on one command buffer -- this is a
     /// flat timeline, not a stack, because overlapping GPU zones on a single
     /// queue do not have a meaningful nesting to report.
-    void begin_zone(VkCommandBuffer cmd, const std::string& name);
+    /// `count`: also count its work (PassStats) -- not for a zone round other
+    /// zones (the whole frame), which would leave them uncounted.
+    void begin_zone(VkCommandBuffer cmd, const std::string& name, bool count = true);
     void end_zone(VkCommandBuffer cmd);
 
     /// Read back whatever ring has completed and push it to GPUProfiler.
@@ -160,6 +206,8 @@ private:
     uint64_t     ts_mask_       = ~0ull;
     void calibrate();
     void trace_ring(VkDevice device, uint32_t ring);   // that ring's zones into the trace
+    PassStats    stats_;
+    bool         stats_open_ = false;   // this zone is counted
 };
 
 /// A zone that closes itself. The manual pair is easy to leave unbalanced on an

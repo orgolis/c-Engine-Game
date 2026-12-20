@@ -13801,6 +13801,7 @@ int main(int argc, char** argv) {
             gpu_zones.init(device.get_physical_device(), device.get_device(),
                            device.get_graphics_queue_family());
             gpu_zones.enable_calibration(device.get_device(), device.has_calibrated_timestamps());
+            gpu_zones.enable_stats(device.get_device(), device.has_pipeline_statistics());
         }
         uint64_t gpu_frame = 0;   // ring index for the timestamp pool
 
@@ -19276,7 +19277,12 @@ int main(int argc, char** argv) {
                 // The stages onto the trace's GPU timeline too (their own track).
                 if (gws::trace::enabled()) {
                     std::vector<gws::trace::GpuEvent> st;
-                    for (const auto& t : graph->take_stage_ticks()) st.push_back({t.name, t.begin, t.end, 2});
+                    for (const auto& t : graph->take_stage_ticks()) {
+                        gws::trace::GpuEvent e{t.name, t.begin, t.end, 2};
+                        e.has_stats = t.has_stats;
+                        for (int k = 0; k < gws::trace::kGpuStatCount; ++k) e.stats[k] = t.stats[k];
+                        st.push_back(std::move(e));
+                    }
                     gpu_zones.trace_ticks(std::move(st), 2);
                 } else {
                     (void)graph->take_stage_ticks();
@@ -20991,10 +20997,13 @@ int main(int argc, char** argv) {
             g_cp.mark("pre_record");
             if (span_pool) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, span_pool, current_frame * 6 + 2);
             gpu_zones.begin_frame(cmd, gpu_frame++);
+            // The scene's pixels, for the tracking tool's overdraw (pixel shader runs per pixel).
+            if (::gws::live::on(::gws::live::GpuStats))
+                gws::trace::counter("gpu.scene_pixels", double(scene_w) * double(scene_h));
             // GWS_GPU_FRAME_ZONE=1: one zone round everything below -- the GPU's
             // whole frame, to tell untimed GPU work from the GPU waiting idle.
             const bool frame_zone = ::gws::live::on(::gws::live::GpuFrameZone);
-            if (frame_zone) gpu_zones.begin_zone(cmd, "Frame (all)");
+            if (frame_zone) gpu_zones.begin_zone(cmd, "Frame (all)", /*count=*/false);
             graph->begin_frame(cmd);
             // F8: skipped entirely when nothing displays the scene (see
             // render_scene). The occlusion pyramid is then not rebuilt, so the

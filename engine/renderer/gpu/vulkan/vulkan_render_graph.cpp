@@ -24,6 +24,8 @@
 
 #include <array>
 #include <cstdint>
+#include "gpu_zones.h"
+#include "profiler/live_switches.h"
 
 namespace gws::renderer::gpu {
 
@@ -133,6 +135,11 @@ std::unique_ptr<VulkanRenderGraph> VulkanRenderGraph::create(const RenderGraphCo
             graph->timestamps_supported_ = false;
             graph->timestamp_pool_ = VK_NULL_HANDLE;
         }
+        // Each stage's work too (GWS_GPU_STATS): one statistics query per stage.
+        auto ps = std::make_unique<engine::vulkan::PassStats>();
+        if (graph->timestamp_pool_ != VK_NULL_HANDLE &&
+            ps->init(config.device->get_device(), config.device->has_pipeline_statistics(), kStageCount, kTimestampRings))
+            graph->pass_stats_ = std::move(ps);
     } else {
         spdlog::info("VulkanRenderGraph: GPU timestamp queries unavailable on this "
                      "device/queue, profiling disabled");
@@ -202,6 +209,8 @@ VulkanRenderGraph::~VulkanRenderGraph() {
 }
 
 void VulkanRenderGraph::destroy_query_pool() {
+    if (pass_stats_ && config_.device != nullptr) pass_stats_->shutdown(config_.device->get_device());
+    pass_stats_.reset();
     if (timestamp_pool_ != VK_NULL_HANDLE && config_.device != nullptr) {
         vkDestroyQueryPool(config_.device->get_device(), timestamp_pool_, nullptr);
     }
@@ -233,6 +242,7 @@ void VulkanRenderGraph::begin_frame(VkCommandBuffer cmd) {
         vkCmdResetQueryPool(cmd, timestamp_pool_,
                             write_ring_ * kSlotsPerRing, kSlotsPerRing);
         ring_written_[write_ring_] = true;
+        if (pass_stats_) pass_stats_->begin_frame(cmd, write_ring_, ::gws::live::on(::gws::live::GpuStats));
     }
 }
 
@@ -318,7 +328,15 @@ bool VulkanRenderGraph::resolve_timings() {
         const uint32_t si = static_cast<uint32_t>(stage);
         if (si < 8 && last_traced_begin_[si] != pair[0]) {
             last_traced_begin_[si] = pair[0];
-            stage_ticks_.push_back({stage_name(stage), pair[0], pair[1]});
+            StageTicks t{stage_name(stage), pair[0], pair[1]};
+            if (pass_stats_) {
+                engine::vulkan::PassStats::Values v{};
+                if (pass_stats_->read(config_.device->get_device(), read_ring, to_index(stage), v)) {
+                    t.has_stats = true;
+                    for (int k = 0; k < engine::vulkan::PassStats::kCount; ++k) t.stats[k] = v[k];
+                }
+            }
+            stage_ticks_.push_back(t);
         }
         const double ns = static_cast<double>(pair[1] - pair[0]) * timestamp_period_ns_;
         return ns / 1000.0; // ns → µs
@@ -391,6 +409,8 @@ void VulkanRenderGraph::execute_stage(VkCommandBuffer cmd,
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                             timestamp_pool_, timestamp_begin_slot(stage, write_ring_));
     }
+    // Outside the stage's render passes, as Vulkan requires of a query that spans them.
+    const bool counted = emit_ts && pass_stats_ && pass_stats_->begin(cmd, to_index(stage));
 
     switch (stage) {
         case RenderGraphStage::Shadow:
@@ -423,6 +443,7 @@ void VulkanRenderGraph::execute_stage(VkCommandBuffer cmd,
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                             timestamp_pool_, timestamp_end_slot(stage, write_ring_));
     }
+    if (counted) pass_stats_->end(cmd);
 
     last_executed_ = stage;
 }

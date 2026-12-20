@@ -256,7 +256,11 @@ bool write_snapshot(const Snapshot& r, const std::string& path, size_t frames, s
             calibrated = calibrated || g.calibrated;
             e = "{\"ph\":\"X\",\"pid\":2,\"tid\":" + std::to_string(z.track) + ",\"name\":\"" + json_escape(z.name) + "\",\"ts\":";
             put_us(e, z.start_ns, base); e += ",\"dur\":"; put_us(e, z.end_ns, z.start_ns);
-            e += std::string(",\"args\":{\"placement\":\"") + (g.calibrated ? "calibrated" : "approximate") + "\"}}";
+            e += std::string(",\"args\":{\"placement\":\"") + (g.calibrated ? "calibrated" : "approximate") + "\"";
+            if (z.has_stats)
+                for (int k = 0; k < kGpuStatCount; ++k)
+                    e += std::string(",\"") + kGpuStatNames[k] + "\":" + std::to_string(z.stats[k]);
+            e += "}}";
             ev(e);
         }
     }
@@ -552,7 +556,14 @@ Capture snapshot(size_t frames) {
             if (z.end_ns < base || z.start_ns > last_end) continue;
             CapTrack& t = gt[z.track];
             t.gpu = true; t.id = z.track;
-            t.zones.push_back({profile::intern(z.name), us(z.start_ns), double(z.end_ns - z.start_ns) / 1000.0, 0});
+            CapZone cz{profile::intern(z.name), us(z.start_ns), double(z.end_ns - z.start_ns) / 1000.0, 0};
+            if (z.has_stats) {
+                cz.stats = static_cast<int32_t>(c.gpu_stats.size());
+                std::array<uint64_t, 7> st{};
+                for (int k = 0; k < kGpuStatCount; ++k) st[static_cast<size_t>(k)] = z.stats[k];
+                c.gpu_stats.push_back(st);
+            }
+            t.zones.push_back(cz);
         }
     auto finish = [](CapTrack& t) {
         std::sort(t.zones.begin(), t.zones.end(), [](const CapZone& a, const CapZone& b) {

@@ -276,10 +276,44 @@ was put in; real traces checked and summarised).
   who holds the CPU heap by zone and the GPU's by file:line, live), Issues
   (click one to see it in the timeline), Compare (A against B, zone by zone,
   "Copy as text").
-- `GWS_TEST_TRACKING=<timeline|zones|memory|issues|compare>` opens the window
+- `GWS_TEST_TRACKING=<timeline|zones|gpu_work|memory|issues|compare>` opens the window
   and captures at frame 350 (and again at 450 for compare) for screenshots.
 - `trace_check` (46): the ring and its file read back agree frame for frame,
   zone for zone, counter for counter, nesting included; compared with itself
   nothing differs; a hand-made capture: the spike is found with the zones in
   it, one error logged twice is one issue, a flat heap is no leak and a
   growing one is, the comparison orders zones by their change.
+
+## GPU work per pass (0.9.37)
+
+Time says a GPU pass is slow; its work says why. With **Count GPU work** ticked
+in the Tracking window (the live switch `GWS_GPU_STATS`, off by default: the
+queries can cost GPU time on some drivers, and scenario timings must not move),
+every GPU zone and every render-graph stage is wrapped in a Vulkan
+pipeline-statistics query (`PassStats`, `gpu_zones.h`; the device enables
+`pipelineStatisticsQuery` where it is offered).
+
+- Counted: vertices and primitives fed in, primitives left after clipping,
+  vertex, pixel (fragment) and compute shader runs. In the trace they are the
+  GPU zone's args (`ia_vertices`, `ia_primitives`, `clip_primitives`,
+  `vs_invocations`, `fs_invocations`, `cs_invocations`, ...); the counter
+  `gpu.scene_pixels` is the scene's size that frame.
+- The **GPU work** tab: each pass's counts a frame, and pixel shader runs per
+  scene pixel (over 1 for a full-screen pass is overdraw, or a target larger
+  than the scene: the shadow map, the window for ImGui). The timeline's
+  tooltip gives one zone's counts.
+- Vulkan allows one statistics query open at a time, so a zone opened inside
+  another counted one is timed but not counted; the whole-frame zone
+  (`GWS_GPU_FRAME_ZONE`) is never counted, so the passes inside it are.
+- `GWS_TEST_TRACKING=gpu_work` shows the tab for screenshots. `trace_check`
+  (48): a pass's counts are written, read back and averaged per frame, the
+  same from the file and the live capture.
+- First reading (scratch overview, 1169x454 scene): the shadow pass runs 13.4 M
+  pixel shader invocations a frame for a depth-only pass, ImGui 5.7 M for the
+  window, Caustics 3.4 M; Geometry shades 0.67 of the scene's pixels.
+- Acted on: opaque shadow casters now draw with a depth-only pipeline (no
+  fragment shader; only materials with an alpha cutoff keep the alpha test),
+  13.4 M -> 0 pixel shader runs. The pass went 1.15 -> 1.12 ms: it is bound by
+  geometry -- 1.19 M of its 1.25 M triangles are terrain at full detail (Detail
+  distance x2.5 keeps the first coarser terrain tier out to ~960 m). Next:
+  terrain tiers chosen by their error on screen rather than distance.

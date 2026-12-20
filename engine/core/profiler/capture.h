@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,7 @@ struct CapZone {
     const char* name = "";     // interned (profile::intern): compare by pointer within one process
     double      start_us = 0.0, dur_us = 0.0;
     uint32_t    depth = 0;     // nesting on its track
+    int32_t     stats = -1;    // a GPU zone's pipeline statistics: index into Capture::gpu_stats (-1: none)
 };
 
 struct CapTrack {
@@ -59,6 +61,9 @@ struct Capture {
     std::map<std::string, std::vector<double>> counters; // one value per frame (NaN: not set that frame)
     std::vector<CapInstant>                    instants;
     double                                     zone_cost_ns = 0.0;
+    /// GPU zones' pipeline statistics (GWS_GPU_STATS), kGpuStatCount each
+    /// (trace.h's order), pointed at by CapZone::stats.
+    std::vector<std::array<uint64_t, 7>>       gpu_stats;
     bool empty() const { return frames.empty(); }
     /// The frame a moment falls in (-1: none).
     int frame_at(double us) const;
@@ -81,6 +86,10 @@ struct ZoneStat {
     double      calls_per_frame = 0.0;
     double      p95_frame_ms = 0.0;     // its total in a frame, the 95th percentile
     double      max_call_ms = 0.0;      // the longest single call
+    /// GPU zones with pipeline statistics: each statistic a frame (trace.h's
+    /// kGpuStatNames order), averaged over the frames it ran in.
+    bool        has_stats = false;
+    double      stats_per_frame[7] = {};
 };
 
 struct Issue {

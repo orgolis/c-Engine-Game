@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+namespace engine::vulkan { class PassStats; }
+
 namespace gws::renderer::gpu {
 
 class VulkanDevice;
@@ -287,7 +289,10 @@ public:
     /// The tracking tool (trace.h): each stage's begin and end GPU timestamps
     /// (ticks, not ns) from the last resolve_timings(), each frame once --
     /// GpuZones::trace_ticks puts them on the CPU's clock. Empties the list.
-    struct StageTicks { const char* name; uint64_t begin, end; };
+    struct StageTicks {
+        const char* name; uint64_t begin, end;
+        bool has_stats = false; uint64_t stats[7] = {};   // pipeline statistics (GWS_GPU_STATS), trace.h's order
+    };
     std::vector<StageTicks> take_stage_ticks();
 
     /// Resize all owned attachments. No-op if dimensions match.
@@ -367,6 +372,7 @@ private:
     double last_transparent_us_  = 0.0;
     double last_post_process_us_ = 0.0;
     std::vector<StageTicks> stage_ticks_;
+    std::unique_ptr<engine::vulkan::PassStats> pass_stats_;   // each stage's work (GWS_GPU_STATS)
     uint64_t last_traced_begin_[8] = {};   // per stage: a ring read twice is not traced twice
     double timestamp_period_ns_ = 0.0;
     bool timestamps_supported_ = false;

@@ -2,6 +2,7 @@
 
 #include "profiler/capture.h"
 #include "profiler/gpumem.h"
+#include "profiler/live_switches.h"
 #include "profiler/memtrack.h"
 #include "profiler/profiler.h"
 #include "profiler/trace.h"
@@ -24,6 +25,7 @@ namespace schizo::editor {
 namespace {
 
 namespace tr = gws::trace;
+std::string count_str(double v);   // "1.25 M"
 
 struct Loaded {
     tr::Capture cap;
@@ -281,6 +283,16 @@ void draw_timeline(State& s) {
                                     z.calls_per_frame, z.p95_frame_ms, z.max_call_ms);
                 break;
             }
+        if (hover_zone->stats >= 0 && static_cast<size_t>(hover_zone->stats) < c.gpu_stats.size()) {
+            const auto& st = c.gpu_stats[static_cast<size_t>(hover_zone->stats)];
+            ImGui::Separator();
+            ImGui::Text("vertices %s, primitives %s (%s after clipping)", count_str(double(st[0])).c_str(),
+                        count_str(double(st[1])).c_str(), count_str(double(st[4])).c_str());
+            ImGui::Text("vertex shader %s, pixel shader %s, compute shader %s", count_str(double(st[2])).c_str(),
+                        count_str(double(st[5])).c_str(), count_str(double(st[6])).c_str());
+            if (const double px = s.a.sum.counter_mean.count("gpu.scene_pixels") ? s.a.sum.counter_mean.at("gpu.scene_pixels") : 0.0; px > 0)
+                ImGui::TextDisabled("pixel shader runs %.2f per scene pixel", double(st[5]) / px);
+        }
         ImGui::EndTooltip();
         if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && io.MouseDragMaxDistanceSqr[0] < 16.0f)
             s.highlight = hover_zone->name;
@@ -291,6 +303,68 @@ void draw_timeline(State& s) {
 // ---------------------------------------------------------------------------
 // Zones, memory, issues, compare
 // ---------------------------------------------------------------------------
+std::string count_str(double v) {
+    char b[32];
+    if (v >= 1e9)      std::snprintf(b, sizeof b, "%.2f G", v / 1e9);
+    else if (v >= 1e6) std::snprintf(b, sizeof b, "%.2f M", v / 1e6);
+    else if (v >= 1e3) std::snprintf(b, sizeof b, "%.1f k", v / 1e3);
+    else               std::snprintf(b, sizeof b, "%.0f", v);
+    return b;
+}
+
+// What each GPU pass did a frame (GWS_GPU_STATS): time says a pass is slow,
+// these say why -- pixels shaded over and over, more vertices than needed.
+void draw_gpu_work(State& s) {
+    std::vector<const tr::ZoneStat*> rows;
+    for (const auto& z : s.a.sum.zones)
+        if (z.gpu && z.has_stats) rows.push_back(&z);
+    const double px = s.a.sum.counter_mean.count("gpu.scene_pixels") ? s.a.sum.counter_mean.at("gpu.scene_pixels") : 0.0;
+    if (rows.empty()) {
+        ImGui::TextWrapped("No GPU pass was counted in this capture. Tick \"Count GPU work\" (GWS_GPU_STATS=1), record, "
+                           "and capture again: every GPU pass then carries its vertices, primitives and shader runs.");
+        return;
+    }
+    ImGui::TextDisabled("Each a frame, averaged over the frames the pass ran in.%s", px > 0 ? "" : " (No scene size recorded: no per-pixel column.)");
+    if (px > 0) { ImGui::SameLine(); ImGui::TextDisabled("Scene: %s pixels.", count_str(px).c_str()); }
+    if (!ImGui::BeginTable("##gpuwork", 9, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable |
+                                               ImGuiTableFlags_BordersInnerV))
+        return;
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn("Pass", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("ms / frame", ImGuiTableColumnFlags_WidthFixed, 80);
+    ImGui::TableSetupColumn("vertices", ImGuiTableColumnFlags_WidthFixed, 80);
+    ImGui::TableSetupColumn("primitives", ImGuiTableColumnFlags_WidthFixed, 80);
+    ImGui::TableSetupColumn("drawn", ImGuiTableColumnFlags_WidthFixed, 80);
+    ImGui::TableSetupColumn("vertex sh.", ImGuiTableColumnFlags_WidthFixed, 80);
+    ImGui::TableSetupColumn("pixel sh.", ImGuiTableColumnFlags_WidthFixed, 80);
+    ImGui::TableSetupColumn("per pixel", ImGuiTableColumnFlags_WidthFixed, 70);
+    ImGui::TableSetupColumn("compute sh.", ImGuiTableColumnFlags_WidthFixed, 80);
+    ImGui::TableHeadersRow();
+    const char* tips[9] = {"", "", "Vertices fed in (input assembly)", "Primitives fed in", "Primitives left after clipping",
+                           "Vertex shader runs", "Pixel (fragment) shader runs", "Pixel shader runs per pixel of the scene: "
+                           "over 1 for a full-screen pass means overdraw (or a target larger than the scene)", "Compute shader runs"};
+    for (int col = 2; col < 9; ++col) {
+        ImGui::TableSetColumnIndex(col);
+        if (ImGui::IsItemHovered() || (ImGui::TableGetColumnFlags(col) & ImGuiTableColumnFlags_IsHovered)) ImGui::SetTooltip("%s", tips[col]);
+    }
+    for (const tr::ZoneStat* z : rows) {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        if (ImGui::Selectable(z->name.c_str(), s.highlight == z->name, ImGuiSelectableFlags_SpanAllColumns)) s.highlight = z->name;
+        ImGui::TableNextColumn(); ImGui::Text("%.3f", z->ms_per_frame);
+        const double* v = z->stats_per_frame;
+        ImGui::TableNextColumn(); ImGui::TextUnformatted(count_str(v[0]).c_str());
+        ImGui::TableNextColumn(); ImGui::TextUnformatted(count_str(v[1]).c_str());
+        ImGui::TableNextColumn(); ImGui::TextUnformatted(count_str(v[4]).c_str());
+        ImGui::TableNextColumn(); ImGui::TextUnformatted(count_str(v[2]).c_str());
+        ImGui::TableNextColumn(); ImGui::TextUnformatted(count_str(v[5]).c_str());
+        ImGui::TableNextColumn();
+        if (px > 0 && v[5] > 0) ImGui::Text("%.2f", v[5] / px); else ImGui::TextDisabled("-");
+        ImGui::TableNextColumn(); ImGui::TextUnformatted(count_str(v[6]).c_str());
+    }
+    ImGui::EndTable();
+}
+
 void draw_zones(State& s) {
     ImGui::SetNextItemWidth(220);
     ImGui::InputTextWithHint("##zf", "filter zones", s.filter, sizeof s.filter);
@@ -508,6 +582,12 @@ void ShowTrackingWindow(bool* open, const std::string& captures_dir) {
     }
     ImGui::SetItemTooltip("The recorder's frames, now (A).");
     ImGui::SameLine();
+    bool count_gpu = ::gws::live::on(::gws::live::GpuStats);
+    if (ImGui::Checkbox("Count GPU work", &count_gpu)) ::gws::live::set(::gws::live::GpuStats, count_gpu);
+    ImGui::SetItemTooltip("Every GPU pass's vertices, primitives and vertex, pixel and compute shader runs\n"
+                          "(pipeline statistics, GWS_GPU_STATS), in the GPU work tab and the timeline.\n"
+                          "Off by default: the queries can cost GPU time on some drivers.");
+    ImGui::SameLine();
     ImGui::Checkbox("Follow", &s.follow);
     ImGui::SetItemTooltip("Take a capture every second.");
     ImGui::SameLine();
@@ -523,7 +603,7 @@ void ShowTrackingWindow(bool* open, const std::string& captures_dir) {
     }
     ImGui::SetItemTooltip("Write the recorder's frames to %s\n(Chrome trace JSON: also opens in ui.perfetto.dev).", captures_dir.c_str());
     ImGui::EndDisabled();
-    // GWS_TEST_TRACKING=<timeline|zones|memory|issues|compare> (automation):
+    // GWS_TEST_TRACKING=<timeline|zones|gpu_work|memory|issues|compare> (automation):
     // capture the last 100 frames at frame 350 (for compare: keep that as B
     // and capture again at 450), and show that tab.
     static const char* test_tab = std::getenv("GWS_TEST_TRACKING");
@@ -600,6 +680,7 @@ void ShowTrackingWindow(bool* open, const std::string& captures_dir) {
         }
         auto test_sel = [&](const char* t) { return test_tab && std::string(test_tab) == t && test_step > 0 ? ImGuiTabItemFlags_SetSelected : 0; };
         if (ImGui::BeginTabItem("Zones", nullptr, test_sel("zones"))) { if (s.a.ok) draw_zones(s); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("GPU work", nullptr, test_sel("gpu_work"))) { if (s.a.ok) draw_gpu_work(s); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Memory", nullptr, test_sel("memory"))) { draw_memory(s); ImGui::EndTabItem(); }
         char issues[48];
         std::snprintf(issues, sizeof issues, "Issues (%zu)###issues", s.a.sum.issues.size());

@@ -11,6 +11,7 @@
 #include "gpu_profiler.h"
 #include "profiler/profiler.h"
 #include "profiler/trace.h"
+#include "profiler/live_switches.h"
 #include <spdlog/spdlog.h>
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -80,6 +81,71 @@ uint32_t ZoneRegistry::ran_count() const {
 // GpuZones
 // ---------------------------------------------------------------------------
 
+// ---- PassStats ---------------------------------------------------------------
+
+bool PassStats::s_open_ = false;
+
+bool PassStats::init(VkDevice device, bool feature_enabled, uint32_t slots, uint32_t rings) {
+    if (!feature_enabled || device == VK_NULL_HANDLE || slots == 0 || rings == 0) return false;
+    VkQueryPoolCreateInfo qp{};
+    qp.sType      = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    qp.queryType  = VK_QUERY_TYPE_PIPELINE_STATISTICS;
+    qp.queryCount = slots * rings;
+    // Vulkan returns them in bit order: the order of kGpuStatNames.
+    qp.pipelineStatistics = VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_VERTICES_BIT |
+                            VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT |
+                            VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT |
+                            VK_QUERY_PIPELINE_STATISTIC_CLIPPING_INVOCATIONS_BIT |
+                            VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT |
+                            VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT |
+                            VK_QUERY_PIPELINE_STATISTIC_COMPUTE_SHADER_INVOCATIONS_BIT;
+    if (vkCreateQueryPool(device, &qp, nullptr, &pool_) != VK_SUCCESS) { pool_ = VK_NULL_HANDLE; return false; }
+    slots_ = slots; rings_ = rings;
+    counted_.assign(static_cast<size_t>(slots) * rings, 0);
+    return true;
+}
+
+void PassStats::shutdown(VkDevice device) {
+    if (pool_ != VK_NULL_HANDLE) vkDestroyQueryPool(device, pool_, nullptr);
+    pool_ = VK_NULL_HANDLE;
+}
+
+void PassStats::begin_frame(VkCommandBuffer cmd, uint32_t ring, bool on) {
+    if (open_ != ~0u) { s_open_ = false; open_ = ~0u; }   // a frame left one open: never ended in Vulkan's eyes either
+    ring_ = ring % (rings_ ? rings_ : 1);
+    on_   = on && pool_ != VK_NULL_HANDLE && cmd != VK_NULL_HANDLE;
+    if (pool_ == VK_NULL_HANDLE) return;
+    // Only this ring's slots are forgotten; another ring may still be read.
+    std::fill(counted_.begin() + static_cast<std::ptrdiff_t>(ring_ * slots_),
+              counted_.begin() + static_cast<std::ptrdiff_t>((ring_ + 1) * slots_), uint8_t{0});
+    if (on_) vkCmdResetQueryPool(cmd, pool_, ring_ * slots_, slots_);
+}
+
+bool PassStats::begin(VkCommandBuffer cmd, uint32_t slot) {
+    if (!on_ || s_open_ || slot >= slots_ || cmd == VK_NULL_HANDLE) return false;
+    vkCmdBeginQuery(cmd, pool_, ring_ * slots_ + slot, 0);
+    s_open_ = true;
+    open_   = slot;
+    return true;
+}
+
+void PassStats::end(VkCommandBuffer cmd) {
+    if (open_ == ~0u) return;
+    vkCmdEndQuery(cmd, pool_, ring_ * slots_ + open_);
+    counted_[static_cast<size_t>(ring_) * slots_ + open_] = 1;
+    s_open_ = false;
+    open_   = ~0u;
+}
+
+bool PassStats::read(VkDevice device, uint32_t ring, uint32_t slot, Values& out) const {
+    if (pool_ == VK_NULL_HANDLE || ring >= rings_ || slot >= slots_) return false;
+    if (!counted_[static_cast<size_t>(ring) * slots_ + slot]) return false;
+    return vkGetQueryPoolResults(device, pool_, ring * slots_ + slot, 1, sizeof(Values), out, sizeof(Values),
+                                 VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
+}
+
+// ---- GpuZones ------------------------------------------------------------------
+
 bool GpuZones::init(VkPhysicalDevice phys, VkDevice device, uint32_t graphics_queue_family) {
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(phys, &props);
@@ -114,7 +180,14 @@ bool GpuZones::init(VkPhysicalDevice phys, VkDevice device, uint32_t graphics_qu
     return true;
 }
 
+void GpuZones::enable_stats(VkDevice device, bool feature_enabled) {
+    if (!supported_) return;
+    if (stats_.init(device, feature_enabled, ZoneRegistry::kMaxZones, kRings))
+        spdlog::info("[gpu-zones] pipeline statistics available (GWS_GPU_STATS=1 counts each pass's work)");
+}
+
 void GpuZones::shutdown(VkDevice device) {
+    stats_.shutdown(device);
     if (pool_ != VK_NULL_HANDLE) {
         vkDestroyQueryPool(device, pool_, nullptr);
         pool_ = VK_NULL_HANDLE;
@@ -185,9 +258,11 @@ void GpuZones::begin_frame(VkCommandBuffer cmd, uint64_t frame_index) {
                         ZoneRegistry::kMaxZones * 2);
     ring_written_[write_ring_] = true;
     for (uint32_t i = 0; i < ZoneRegistry::kMaxZones; ++i) ran_in_ring_[write_ring_][i] = false;
+    stats_.begin_frame(cmd, write_ring_, ::gws::live::on(::gws::live::GpuStats));
+    stats_open_ = false;
 }
 
-void GpuZones::begin_zone(VkCommandBuffer cmd, const std::string& name) {
+void GpuZones::begin_zone(VkCommandBuffer cmd, const std::string& name, bool count) {
     if (!supported_ || cmd == VK_NULL_HANDLE) return;
     if (open_zone_ != ZoneRegistry::kInvalid) {
         // Overlapping zones would write two begins before an end and silently
@@ -205,12 +280,14 @@ void GpuZones::begin_zone(VkCommandBuffer cmd, const std::string& name) {
     open_zone_ = idx;
     vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                         pool_, begin_slot(idx, write_ring_));
+    stats_open_ = count && stats_.begin(cmd, idx);
     if (gws::gpu_ckpt::enabled()) gws::gpu_ckpt::mark(cmd, gws::gpu_ckpt::intern(name));
 }
 
 void GpuZones::end_zone(VkCommandBuffer cmd) {
     if (!supported_ || cmd == VK_NULL_HANDLE) return;
     if (open_zone_ == ZoneRegistry::kInvalid) return;   // unbalanced end; ignore
+    if (stats_open_) { stats_.end(cmd); stats_open_ = false; }
     vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                         pool_, end_slot(open_zone_, write_ring_));
     if (gws::gpu_ckpt::enabled()) gws::gpu_ckpt::mark(cmd, gws::gpu_ckpt::intern(zones_.name_at(open_zone_) + " (done)"));
@@ -321,7 +398,9 @@ void GpuZones::trace_ring(VkDevice device, uint32_t ring) {
         uint64_t ts[2] = {0, 0};
         if (vkGetQueryPoolResults(device, pool_, begin_slot(z, ring), 2, sizeof(ts), ts, sizeof(uint64_t),
                                   VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && ts[1] > ts[0]) {
-            traced.push_back({zones_.name_at(z), ts[0], ts[1]});   // ticks for now
+            gws::trace::GpuEvent ev{zones_.name_at(z), ts[0], ts[1]};   // ticks for now
+            ev.has_stats = stats_.read(device, ring, z, ev.stats);
+            traced.push_back(std::move(ev));
             first_tick = std::min(first_tick, ts[0]);
         }
     }

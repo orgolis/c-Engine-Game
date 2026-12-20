@@ -123,6 +123,8 @@ enum class When : uint8_t { Live, Start };
       "The periodic health line lists every timed pass, not the top 3", "")                                         \
     X(GpuFrameZone,  "GWS_GPU_FRAME_ZONE", "Logging", Flag, Live, 0, 1, "GPU frame zone",                           \
       "One GPU zone around the whole frame in the tracking tool", "")                                               \
+    X(GpuStats,      "GWS_GPU_STATS",      "Logging", Flag, Live, 0, 1, "GPU pass statistics",                      \
+      "Vertices, primitives, pixel and compute shader runs of every GPU pass, in the trace and the tracking tool", "") \
     /* ---- Set at start (read once; restart to change) ------------------------------------------------------ */  \
     X(Validation,    "GWS_VALIDATION",     "Set at start", Flag, Start, 0, 1, "Validation layers", "", "")           \
     X(Vsync,         "GWS_VSYNC",          "Set at start", Int,  Start, 0, 1, "Vsync", "", "off|on")                 \

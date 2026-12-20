@@ -413,7 +413,11 @@ int main(int argc, char** argv) {
         if (f == 5) spdlog::warn("test warning frame {}", f);
         // A GPU frame inside this one.
         const uint64_t now = gws::profile::now_ns();
-        gws::trace::gpu_frame({{"GpuPass", fb + (now - fb) / 4, fb + (now - fb) / 2}}, true);
+        // Its pipeline statistics (GWS_GPU_STATS): statistic k is (k + 1) * 100 + f.
+        gws::trace::GpuEvent gp{"GpuPass", fb + (now - fb) / 4, fb + (now - fb) / 2};
+        gp.has_stats = true;
+        for (int k = 0; k < gws::trace::kGpuStatCount; ++k) gp.stats[k] = uint64_t((k + 1) * 100 + f);
+        gws::trace::gpu_frame({gp}, true);
         prof.end_frame();
         if (f == kFrames - 1)
             for (const auto& [tag, s] : prof.last_frame()) last_frame_ns[tag] = s.total_ns;
@@ -457,6 +461,30 @@ int main(int argc, char** argv) {
     }
     const std::string path = (std::filesystem::temp_directory_path() / "gws_trace_check.json").string();
     check(gws::trace::write(path), "the ring is written to " + path);
+    {   // A GPU pass's pipeline statistics: in the file, read back, in the live capture, averaged in the summary.
+        auto stats_ok = [&](const gws::trace::Capture& cap) {
+            size_t n = 0; bool values = true;
+            for (const auto& t : cap.tracks)
+                for (const auto& z : t.zones)
+                    if (t.gpu && std::string(z.name) == "GpuPass") {
+                        if (z.stats < 0 || size_t(z.stats) >= cap.gpu_stats.size()) { values = false; continue; }
+                        const auto& st = cap.gpu_stats[size_t(z.stats)];
+                        const uint64_t f = st[0] - 100;
+                        for (int k = 0; k < gws::trace::kGpuStatCount; ++k) values = values && st[size_t(k)] == uint64_t((k + 1) * 100) + f;
+                        ++n;
+                    }
+            const gws::trace::Summary sm = gws::trace::summarize(cap);
+            bool mean = false;
+            for (const auto& z : sm.zones)
+                if (z.gpu && z.name == "GpuPass")   // frames 0..kFrames-1: the mean of f is (kFrames - 1) / 2
+                    mean = z.has_stats && std::abs(z.stats_per_frame[5] - (600.0 + (kFrames - 1) / 2.0)) < 1e-6;
+            return n == size_t(kFrames) && values && mean;
+        };
+        gws::trace::Capture from_file;
+        check(gws::trace::load(path, from_file) && stats_ok(from_file),
+              "a GPU pass's statistics are written, read back and averaged per frame");
+        check(stats_ok(gws::trace::snapshot()), "and the live capture carries them the same");
+    }
     check(gws::trace::zone_cost_ns() > 0.0 && gws::trace::zone_cost_ns() < 1000.0,
           "one empty zone costs " + std::to_string(gws::trace::zone_cost_ns()) + " ns");
 

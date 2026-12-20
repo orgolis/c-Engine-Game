@@ -1,5 +1,6 @@
 #include "profiler/capture.h"
 #include "profiler/profiler.h"
+#include "profiler/trace.h"
 
 #include <algorithm>
 #include <charconv>
@@ -208,7 +209,15 @@ bool load(const std::string& path, Capture& out, std::string* error) {
                     } else {
                         CapTrack& t = (pid == 2 ? gpu : cpu)[tid];
                         t.gpu = pid == 2; t.id = tid;
-                        t.zones.push_back({profile::intern(ev.str("name")), ts, dur, 0});
+                        CapZone cz{profile::intern(ev.str("name")), ts, dur, 0};
+                        if (pid == 2 && args && args->get(kGpuStatNames[0])) {
+                            std::array<uint64_t, 7> st{};
+                            for (int k = 0; k < kGpuStatCount; ++k)
+                                st[static_cast<size_t>(k)] = static_cast<uint64_t>(args->num(kGpuStatNames[k]));
+                            cz.stats = static_cast<int32_t>(out.gpu_stats.size());
+                            out.gpu_stats.push_back(st);
+                        }
+                        t.zones.push_back(cz);
                     }
                 } else if (ph == "C") {
                     if (args && args->get("value")) counters.push_back({ev.str("name"), {ev.num("ts"), args->num("value")}});
@@ -360,7 +369,8 @@ Summary summarize(const Capture& c) {
     s.frame_max = sorted.back();
 
     // Zones, per frame.
-    struct Acc { double total = 0, max = 0; size_t calls = 0; std::vector<double> per_frame; bool gpu = false; };
+    struct Acc { double total = 0, max = 0; size_t calls = 0; std::vector<double> per_frame; bool gpu = false;
+                 double stats[7] = {}; size_t stat_frames = 0; int last_stat_frame = -2; };
     std::unordered_map<std::string, Acc> acc;
     size_t zones_total = 0;
     for (const CapTrack& t : c.tracks) {
@@ -370,6 +380,10 @@ Summary summarize(const Capture& c) {
             a.total += z.dur_us; a.max = std::max(a.max, z.dur_us); ++a.calls;
             if (!t.gpu) ++zones_total;
             const int fi = c.frame_at(z.start_us);
+            if (z.stats >= 0 && static_cast<size_t>(z.stats) < c.gpu_stats.size()) {
+                for (size_t k = 0; k < 7; ++k) a.stats[k] += double(c.gpu_stats[static_cast<size_t>(z.stats)][k]);
+                if (fi != a.last_stat_frame) { ++a.stat_frames; a.last_stat_frame = fi; }
+            }
             if (fi >= 0) {
                 if (a.per_frame.empty()) a.per_frame.assign(s.frames, 0.0);
                 a.per_frame[static_cast<size_t>(fi)] += z.dur_us;
@@ -385,6 +399,10 @@ Summary summarize(const Capture& c) {
         z.max_call_ms = a.max / 1000.0;
         std::sort(a.per_frame.begin(), a.per_frame.end());
         z.p95_frame_ms = pct(a.per_frame, 0.95) / 1000.0;
+        if (a.stat_frames > 0) {
+            z.has_stats = true;
+            for (size_t k = 0; k < 7; ++k) z.stats_per_frame[k] = a.stats[k] / double(a.stat_frames);
+        }
         s.zones.push_back(std::move(z));
     }
     std::sort(s.zones.begin(), s.zones.end(), [](const ZoneStat& a, const ZoneStat& b) { return a.ms_per_frame > b.ms_per_frame; });

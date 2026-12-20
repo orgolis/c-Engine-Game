@@ -979,6 +979,17 @@ void VulkanDevice::create_logical_device() {
         }
     }
 
+    // pipelineStatisticsQuery (0.9.37): per-pass vertex, primitive, fragment and
+    // compute counts in the GPU zones (GWS_GPU_STATS). Universal on desktop.
+    {
+        VkPhysicalDeviceFeatures supported{};
+        vkGetPhysicalDeviceFeatures(physical_device, &supported);
+        if (supported.pipelineStatisticsQuery) {
+            device_features.pipelineStatisticsQuery = VK_TRUE;
+            pipeline_statistics_ = true;
+        }
+    }
+
     // Device extensions — swapchain is required; the four KHR ray-tracing
     // extensions are added if the physical device advertises all of them.
     // Not on a headless instance: VK_KHR_swapchain requires VK_KHR_surface on

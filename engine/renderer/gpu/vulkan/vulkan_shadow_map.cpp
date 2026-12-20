@@ -306,10 +306,13 @@ void VulkanShadowMap::update_cascade_splits(const std::vector<float>& splits) {
 
 namespace {
 
-// Caster shader now does an alpha test (cutoff packed into material's
-// emissive_factor.a, just like the G-Buffer fragment shader). Opaque
-// materials use cutoff=0 → discard branch never triggers → identical perf
-// to a pure depth-only pipeline modulo one extra texture sample. Cutout
+// The caster fragment shader does an alpha test (cutoff packed into the
+// material's emissive_factor.a, just like the G-Buffer fragment shader). Only
+// casters whose material has a cutoff use it; opaque ones (cutoff 0) draw with
+// caster_depth_pipeline_, which has no fragment stage. "Identical perf to a
+// depth-only pipeline" it was not: the pipeline statistics (GWS_GPU_STATS)
+// counted 13.4 M pixel shader runs a frame in the shadow pass, and a shader
+// that can discard keeps depth from being tested before it. Cutout
 // materials use the user's cutoff. Blend materials get cutoff=0.5 (set on
 // the CPU side) so transparent objects cast binarised shadows instead of
 // solid ones.
@@ -387,6 +390,8 @@ void VulkanShadowMap::create_caster_pipeline() {
     caster_frag_keepalive_ = std::static_pointer_cast<void>(frag);
     caster_pipeline_ = build_caster(vert->handle, frag->handle, caster_pipeline_layout_);
     if (caster_pipeline_ == VK_NULL_HANDLE) throw std::runtime_error("Failed to create shadow caster pipeline");
+    // Opaque casters: depth only. Without it every caster takes the alpha-test path.
+    caster_depth_pipeline_ = build_caster(vert->handle, VK_NULL_HANDLE, caster_pipeline_layout_);
 }
 
 VkPipeline VulkanShadowMap::build_caster(VkShaderModule vert_module, VkShaderModule frag_module,
@@ -401,6 +406,8 @@ VkPipeline VulkanShadowMap::build_caster(VkShaderModule vert_module, VkShaderMod
     stages[1].stage  = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = frag_module;
     stages[1].pName  = "main";
+    // No fragment module: a depth-only pipeline (the rasterizer writes depth by itself).
+    const uint32_t stage_count = frag_module != VK_NULL_HANDLE ? 2u : 1u;
 
     auto binding = Mesh::vertex_binding();
     auto attrs   = Mesh::vertex_attributes();
@@ -460,7 +467,7 @@ VkPipeline VulkanShadowMap::build_caster(VkShaderModule vert_module, VkShaderMod
 
     VkGraphicsPipelineCreateInfo info{};
     info.sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-    info.stageCount          = static_cast<uint32_t>(stages.size());
+    info.stageCount          = stage_count;
     info.pStages             = stages.data();
     info.pVertexInputState   = &vi;
     info.pInputAssemblyState = &ia;
@@ -497,6 +504,7 @@ bool VulkanShadowMap::enable_gpu_instances(VkDescriptorSetLayout draw_set_layout
     gpu_caster_vert_keepalive_ = std::static_pointer_cast<void>(vert);
     gpu_caster_pipeline_ = build_caster(vert->handle, caster_frag_module_, gpu_caster_layout_);
     if (!gpu_caster_pipeline_) return false;
+    gpu_depth_pipeline_ = build_caster(vert->handle, VK_NULL_HANDLE, gpu_caster_layout_);
     // Voxel bricks (0.9.15): depth-only stages that walk the brick.
     auto vvert = shader_registry_->create_from_spirv(kFoliageVoxelShadowVertSpv, kFoliageVoxelShadowVertSpv_size,
                                                      ShaderStage::Vertex, "foliage_voxel.vert (shadow)");
@@ -528,10 +536,13 @@ void VulkanShadowMap::draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances
         if (base == UINT32_MAX) continue;
         const auto& b = gi.bucket(i);
         if (!b.mesh || !b.material) continue;
-        VkPipeline pipe = b.voxel ? gpu_voxel_pipeline_ : gpu_caster_pipeline_;
+        const bool cutout = b.material->params().emissive_factor.a > 0.0f;
+        VkPipeline pipe = b.voxel ? gpu_voxel_pipeline_
+                        : (!cutout && gpu_depth_pipeline_ != VK_NULL_HANDLE) ? gpu_depth_pipeline_ : gpu_caster_pipeline_;
         if (pipe == VK_NULL_HANDLE) continue;
         if (pipe != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound = pipe; }
-        if (b.material != last_material) { b.material->bind(cmd, gpu_caster_layout_, 0); last_material = b.material; }
+        // Set 0 is read only by the alpha test (and the voxel walk); depth-only draws skip it.
+        if (pipe != gpu_depth_pipeline_ && b.material != last_material) { b.material->bind(cmd, gpu_caster_layout_, 0); last_material = b.material; }
         if (b.mesh != last_mesh) { b.mesh->bind(cmd); last_mesh = b.mesh; }
         glm::mat4 pcs[2];
         GpuInstances::push_constants(light_view_proj, b, base, pcs);
@@ -564,7 +575,7 @@ void VulkanShadowMap::draw_items(VkCommandBuffer cmd,
     scissor.extent = {config_.width, config_.height};
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, caster_pipeline_);
+    VkPipeline bound = VK_NULL_HANDLE;
 
     const bool   has_material_layout = (config_.material_set_layout != VK_NULL_HANDLE);
     const glm::mat4 view_proj         = proj * view;
@@ -575,11 +586,19 @@ void VulkanShadowMap::draw_items(VkCommandBuffer cmd,
         const DrawItem& d = draws[i];
         if (!d.mesh) continue;
 
+        // Only a material with an alpha cutoff needs the fragment shader; every
+        // other caster is drawn depth-only (no material set either).
+        const bool cutout = has_material_layout && d.material != nullptr &&
+                            d.material->params().emissive_factor.a > 0.0f;
+        const VkPipeline pipe = (!cutout && caster_depth_pipeline_ != VK_NULL_HANDLE) ? caster_depth_pipeline_
+                                                                                      : caster_pipeline_;
+        if (pipe != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound = pipe; }
+
         // Bind material descriptor set=0 so the alpha-test shader can read
         // base_color_factor + emissive_factor.a + sample albedoMap. Skip when
         // the pipeline layout doesn't include the material set (depth-only
         // fallback for callers that didn't pass a material_set_layout).
-        if (has_material_layout && d.material != nullptr && d.material != last_material) {
+        if (pipe == caster_pipeline_ && has_material_layout && d.material != nullptr && d.material != last_material) {
             d.material->bind(cmd, caster_pipeline_layout_, /*set=*/0);
             last_material = d.material;
         }
@@ -630,6 +649,10 @@ void VulkanShadowMap::cleanup() {
         vkDestroyPipeline(vk_device, caster_pipeline_, nullptr);
         caster_pipeline_ = VK_NULL_HANDLE;
     }
+    if (caster_depth_pipeline_ != VK_NULL_HANDLE) vkDestroyPipeline(vk_device, caster_depth_pipeline_, nullptr);
+    caster_depth_pipeline_ = VK_NULL_HANDLE;
+    if (gpu_depth_pipeline_ != VK_NULL_HANDLE) vkDestroyPipeline(vk_device, gpu_depth_pipeline_, nullptr);
+    gpu_depth_pipeline_ = VK_NULL_HANDLE;
     if (caster_pipeline_layout_ != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(vk_device, caster_pipeline_layout_, nullptr);
         caster_pipeline_layout_ = VK_NULL_HANDLE;

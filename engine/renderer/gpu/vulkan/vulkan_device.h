@@ -330,6 +330,8 @@ public:
     bool has_ray_tracing() const { return ray_tracing_supported_; }
     /// VK_KHR/EXT_calibrated_timestamps enabled (GPU zones on the CPU clock).
     bool has_calibrated_timestamps() const { return calibrated_timestamps_; }
+    /// pipelineStatisticsQuery enabled: GpuZones can count work per pass.
+    bool has_pipeline_statistics() const { return pipeline_statistics_; }
     /// VK_EXT_memory_budget enabled (per-heap budget and usage).
     bool has_memory_budget() const { return memory_budget_; }
 
@@ -449,6 +451,7 @@ private:
     // were enabled on the logical device. See `has_ray_tracing()`.
     bool ray_tracing_supported_ = false;
     bool calibrated_timestamps_ = false;
+    bool pipeline_statistics_ = false;
     bool memory_budget_ = false;
     VmaAllocator allocator_ = nullptr;
     void create_allocator();

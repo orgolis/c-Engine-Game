@@ -219,11 +219,17 @@ private:
     // Depth-only caster pipeline. Reuses the SceneVertex layout, binds no
     // descriptor sets, and pushes a single mat4 (light-space MVP).
     std::unique_ptr<VulkanShaderRegistry> shader_registry_;
-    VkPipeline       caster_pipeline_         = VK_NULL_HANDLE;
+    VkPipeline       caster_pipeline_         = VK_NULL_HANDLE;   // alpha-tested casters (a fragment shader that discards)
+    /// Opaque casters: no fragment shader at all. Every caster used to run the
+    /// alpha-test shader, opaque ones included -- 13.4 M pixel shader runs a
+    /// frame for nothing, and a shader that can discard also keeps the GPU from
+    /// testing depth before it.
+    VkPipeline       caster_depth_pipeline_   = VK_NULL_HANDLE;
     VkPipelineLayout caster_pipeline_layout_  = VK_NULL_HANDLE;
     VkShaderModule   caster_frag_module_      = VK_NULL_HANDLE;
     std::shared_ptr<void> caster_frag_keepalive_;
     VkPipeline       gpu_caster_pipeline_     = VK_NULL_HANDLE;
+    VkPipeline       gpu_depth_pipeline_      = VK_NULL_HANDLE;   // GPU instances, opaque materials
     VkPipeline       gpu_voxel_pipeline_      = VK_NULL_HANDLE;   // voxel bricks (Bucket::voxel)
     std::shared_ptr<void> gpu_voxel_keepalive_[2];
     VkPipelineLayout gpu_caster_layout_       = VK_NULL_HANDLE;

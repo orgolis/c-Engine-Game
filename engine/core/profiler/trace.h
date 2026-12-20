@@ -64,11 +64,23 @@ void label_next_frame(const char* label);
 void name_thread(const char* name);
 
 /// GPU zones, already on the host clock (steady_clock ns, as the profiler).
+/// What a GPU pass did, from a pipeline-statistics query (GWS_GPU_STATS), in
+/// Vulkan's order: input-assembly vertices and primitives, vertex shader runs,
+/// primitives into and out of clipping, fragment (pixel) shader runs, compute
+/// shader runs. In the trace they are the zone's args under these names.
+inline constexpr int kGpuStatCount = 7;
+inline constexpr const char* kGpuStatNames[kGpuStatCount] = {
+    "ia_vertices", "ia_primitives", "vs_invocations", "clip_invocations",
+    "clip_primitives", "fs_invocations", "cs_invocations"};
+enum GpuStat { IaVertices, IaPrimitives, VsInvocations, ClipInvocations, ClipPrimitives, FsInvocations, CsInvocations };
+
 struct GpuEvent {
     std::string name;
     uint64_t    start_ns = 0;
     uint64_t    end_ns   = 0;
     uint32_t    track    = 1;   // 1: the GPU zones (GpuZones), 2: the render graph's stages
+    bool        has_stats = false;
+    uint64_t    stats[kGpuStatCount] = {};
 };
 /// One GPU frame's zones. `calibrated`: placed by calibrated timestamps
 /// (exact); otherwise anchored to when the frame was recorded (durations
