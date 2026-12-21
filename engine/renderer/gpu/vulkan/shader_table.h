@@ -99,6 +99,7 @@
     GWS_SHADER_ROW(X, "caustic_splat_args.comp", "", kCausticSplatArgsCompSpv)                                \
     GWS_SHADER_ROW(X, "water.vert", "", kWaterVertSpv)                                                        \
     GWS_SHADER_ROW(X, "water.frag", "", kWaterFragSpv)                                                        \
+    GWS_SHADER_ROW(X, "water.frag", "-DWATER_DEPTH_ONLY", kWaterDepthFragSpv)                                 \
     GWS_SHADER_ROW(X, "water_river.vert", "", kWaterRiverVertSpv)                                             \
     GWS_SHADER_ROW(X, "water_caustic.frag", "", kWaterCausticFragSpv)                                         \
     GWS_SHADER_ROW(X, "water_wet.vert", "", kWaterWetVertSpv)                                                 \

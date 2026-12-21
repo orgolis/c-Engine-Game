@@ -107,7 +107,8 @@ public:
                  const glm::mat4& view,
                  const glm::mat4& proj,
                  const glm::vec3& camera_position,
-                 float time_seconds);
+                 float time_seconds,
+                 const std::function<void(const char*)>& step = {});   // "copy", "depth", "wet", "surface", "under"
 
     void set_enabled(bool e) { enabled_ = e; }
     /// The ground's height at world (x, z) -- false where none is known. Open
@@ -160,8 +161,12 @@ public:
     /// The FFT waves for this time (W5.2), if any water this frame has them:
     /// call after the frame's water is added, before anything draws it (the
     /// draws run it themselves otherwise; once per time either way).
-    void update_waves(VkCommandBuffer cmd, float time_seconds) {
-        if (enabled_ && fft_wanted()) waves_.update(cmd, fft_clock(time_seconds));
+    /// Play reads the waves back (surface_offset): copy them every run (0.9.40).
+    void set_wave_readback(bool on) { waves_.set_readback(on); }
+    /// `step`: VulkanWaterWaves::update's, for GPU zones per step.
+    void update_waves(VkCommandBuffer cmd, float time_seconds,
+                      const std::function<void(const char*)>& step = {}) {
+        if (enabled_ && fft_wanted()) waves_.update(cmd, fft_clock(time_seconds), step);
     }
     /// A Settle water run's current (W4.6), baked into the terrains, and a
     /// number that changes when it does: the field takes it where there is water.
@@ -286,6 +291,15 @@ private:
     // Vertex buffers for the rivers, a ring of three: the one written this
     // frame was last read three frames ago (two in flight), so it is free.
     static constexpr uint32_t kRiverRing = 3;
+    // The procedural grids' indices (0.9.40, water.vert): a grid of q x q quads as
+    // (q + 1)^2 lattice points, each shaded once and shared by its six triangles --
+    // drawn without indices every corner was shaded again (6 vertices a quad). One
+    // per grid size (the LOD nodes', the caustic casters'), made the first time.
+    struct GridIndices { int q = 0; VkBuffer buffer = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; uint32_t count = 0; };
+    std::vector<GridIndices> grid_indices_;
+    const GridIndices* grid_indices(int q);
+    /// Draw a q x q grid (water.vert) with its indices bound (`bound`: the size bound now).
+    void draw_grid(VkCommandBuffer cmd, int q, int& bound);
     VkBuffer       river_vbo_[kRiverRing]    = {};
     VkDeviceMemory river_mem_[kRiverRing]    = {};
     void*          river_mapped_[kRiverRing] = {};

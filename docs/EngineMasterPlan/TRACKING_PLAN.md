@@ -343,3 +343,20 @@ pipeline-statistics query (`PassStats`, `gpu_zones.h`; the device enables
   river_lake 2.38 -> 1.07, play 2.15 -> 0.64. Pictures unchanged in every
   scenario under validation. Still open: under the sea (Big's sea_under) the
   map is all water -- casters 1.2 ms and photons 1.15 ms are real work there.
+- Then (0.9.40), the water: its two GPU zones are now one per step --
+  `WaterWaves spectrum / ifft / final / readback` and `Water copy / depth / wet
+  / surface / under` (step callbacks on VulkanWaterWaves::update and
+  VulkanWaterPass::execute). The FFT itself is ~0.2 ms; copying its 1.5 MB
+  shift back to the CPU every frame was 0.27 ms, for Play's floating and
+  swimming only -- now copied while Play runs, or for 240 runs after
+  surface_offset last asked (a slot that was not copied is never read). The
+  water's depth phase ran the full water.frag with its colour masked off: it
+  now runs water.frag built with WATER_DEPTH_ONLY (its discards, then nothing;
+  a row of its own in the shader table, so hot reload keeps both in step) --
+  0.25 -> 0.07 ms at the river, 0.15 -> 0.07 ms from above. The procedural
+  grids (water.vert) draw indexed, each lattice point shaded once instead of
+  six times (vertex shader runs halved; the step was not vertex-bound). Water
+  and waves together (GPU ms, sums of the split zones, which read a little
+  high): overview 0.69 -> 0.44, river_lake 0.93 -> 0.66; play keeps its
+  readback (Play). Still open: the surface shading itself, ~2.4 ns a pixel
+  (0.28 ms for 0.12 M pixels at the river).

@@ -42,6 +42,7 @@ python spv_to_header.py --multi ../engine/renderer/gpu/vulkan/caustics_spirv.h \
 # Water (0.9.3: its surface shared with the caustics it throws, water_surface.glsl).
 build vert water.vert          water.vert.spv
 build frag water.frag          water.frag.spv
+"$GV" --target-env vulkan1.2 -DWATER_DEPTH_ONLY -S frag -o water_depth.frag.spv water.frag
 build vert water_river.vert    water_river.vert.spv
 build frag water_caustic.frag  water_caustic.frag.spv
 build vert water_wet.vert      water_wet.vert.spv
@@ -50,6 +51,7 @@ build frag water_under.frag    water_under.frag.spv
 python spv_to_header.py --multi ../engine/renderer/gpu/vulkan/water_spirv.h \
     water.vert.spv         kWaterVertSpv \
     water.frag.spv         kWaterFragSpv \
+    water_depth.frag.spv   kWaterDepthFragSpv \
     water_river.vert.spv   kWaterRiverVertSpv \
     water_caustic.frag.spv kWaterCausticFragSpv \
     water_wet.vert.spv     kWaterWetVertSpv \

@@ -21418,8 +21418,16 @@ int main(int argc, char** argv) {
                 // The sea's FFT waves (W5.2), once a frame before anything draws the
                 // water (the caustics' casters, then the water pass); its own zone.
                 if (water_pass && !fx_off(::gws::live::NoWater)) {
-                    engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "WaterWaves");
-                    water_pass->update_waves(cmd, water_time);
+                    // A GPU zone per step (0.9.40); the first holds only a skipped run.
+                    gpu_zones.begin_zone(cmd, "WaterWaves");
+                    // Play floats on the waves as drawn: read them back only then.
+                    water_pass->set_wave_readback(editor_state.scene_playback_manager &&
+                                                  editor_state.scene_playback_manager->IsPlaying());
+                    water_pass->update_waves(cmd, water_time, [&](const char* step) {
+                        gpu_zones.end_zone(cmd);
+                        gpu_zones.begin_zone(cmd, std::string("WaterWaves ") + step);
+                    });
+                    gpu_zones.end_zone(cmd);
                 }
                 // Caustics (0.9.3): after the G-buffer (the photons thrown where the sun
                 // cannot see walk its depth), before the lighting that reads them.
@@ -21521,8 +21529,15 @@ int main(int argc, char** argv) {
                 if (water_pass && !fx_off(::gws::live::NoWater)) {
                     water_pass->set_sun(sun_dir_for_rt, sun_color_for_rt);
                     water_pass->set_sun_shadow_matrix(shadow_view_proj, shadow_active);
-                    { engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "Water");
-                    water_pass->execute(cmd, cam.view, cam.proj, cam.position, water_time); }
+                    // A GPU zone per step (0.9.40): the scene copy, the water's depth, the
+                    // wet shore, the surfaces, the copy for under the water.
+                    gpu_zones.begin_zone(cmd, "Water");
+                    water_pass->execute(cmd, cam.view, cam.proj, cam.position, water_time,
+                                        [&](const char* step) {
+                                            gpu_zones.end_zone(cmd);
+                                            gpu_zones.begin_zone(cmd, std::string("Water ") + step);
+                                        });
+                    gpu_zones.end_zone(cmd);
                 }
 
                 // Under the water (W6.1): deep enough that no wave reaches the lens,

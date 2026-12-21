@@ -166,9 +166,11 @@ bool VulkanWaterWaves::initialize(VulkanDevice* device) {
     return true;
 }
 
-void VulkanWaterWaves::update(VkCommandBuffer cmd, float time) {
+void VulkanWaterWaves::update(VkCommandBuffer cmd, float time, const std::function<void(const char*)>& step) {
     if (!spectrum_ || time == last_time_) return;
     last_time_ = time;
+    auto next = [&](const char* name) { if (step) step(name); };
+    next("spectrum");
     const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, kLayers};
     auto barrier = [&](VkPipelineStageFlags src, VkAccessFlags sa, VkPipelineStageFlags dst, VkAccessFlags da,
                        std::initializer_list<VkImage> images, VkImageLayout from) {
@@ -211,6 +213,7 @@ void VulkanWaterWaves::update(VkCommandBuffer cmd, float time) {
         barrier(cs, VK_ACCESS_SHADER_WRITE_BIT, cs, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                 {a_.image, b_.image}, VK_IMAGE_LAYOUT_GENERAL);
     };
+    next("ifft");
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ifft_);
     for (int pass = 0; pass < 2; ++pass) {
         between();
@@ -220,14 +223,19 @@ void VulkanWaterWaves::update(VkCommandBuffer cmd, float time) {
         vkCmdDispatch(cmd, kN, kLayers, 1);
     }
     between();
+    next("final");
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, final_);
     vkCmdDispatch(cmd, kN / 16, kN / 16, kLayers);
     barrier(cs, VK_ACCESS_SHADER_WRITE_BIT, gfx | VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT, {disp_.image, slope_.image},
             VK_IMAGE_LAYOUT_GENERAL);
-    // The shift, back to the CPU (Play's surface, two frames on).
-    {
+    // The shift, back to the CPU (Play's surface, two frames on) -- only while
+    // something reads it (0.9.40).
+    const uint64_t asked = asked_.load(std::memory_order_relaxed);
+    if (readback_on_ || (asked != ~0ull && runs_ < asked + kKeepRuns)) {
+        next("readback");
         const int slot = static_cast<int>(runs_ % kReadback);
+        rb_run_[slot] = runs_;
         VkBufferImageCopy c{};
         c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, kLayers};
         c.imageExtent = {kN, kN, 1};
@@ -236,14 +244,17 @@ void VulkanWaterWaves::update(VkCommandBuffer cmd, float time) {
         mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
-        ++runs_;
     }
+    ++runs_;
     ready_ = true;
 }
 
 bool VulkanWaterWaves::shift_at(const glm::vec2& xz, float size, const glm::vec3& w, glm::vec3& out) const {
+    asked_.store(runs_, std::memory_order_relaxed);
     if (runs_ < 3) return false;
-    const int slot = static_cast<int>((runs_ - 3) % kReadback);   // finished: two frames in flight
+    const uint64_t run = runs_ - 3;                                // finished: two frames in flight
+    const int slot = static_cast<int>(run % kReadback);
+    if (rb_run_[slot] != run) return false;                        // not copied back (nothing asked)
     const auto* px = static_cast<const uint16_t*>(rb_ptr_[slot]);
     if (!px) return false;
     out = glm::vec3(0.0f);
@@ -282,6 +293,7 @@ void VulkanWaterWaves::destroy() {
         rb_ptr_[i] = nullptr;
     }
     runs_ = 0;
+    for (uint64_t& r : rb_run_) r = ~0ull;
     ready_ = laid_out_ = false;
     device_ = nullptr;
 }

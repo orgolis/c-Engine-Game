@@ -13,7 +13,9 @@
 
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
+#include <atomic>
 #include <cstdint>
+#include <functional>
 
 #include "water_fft.h"
 
@@ -30,8 +32,10 @@ public:
 
     bool initialize(VulkanDevice* device);
     void destroy();
-    /// The waves at `time` (s); nothing when this time was already done.
-    void update(VkCommandBuffer cmd, float time);
+    /// The waves at `time` (s); nothing when this time was already done. `step`
+    /// (optional) is called as each step begins -- "spectrum", "ifft", "final",
+    /// "readback" -- for the caller's GPU zones (main.cpp).
+    void update(VkCommandBuffer cmd, float time, const std::function<void(const char*)>& step = {});
     bool ready() const { return ready_; }
     VkImageView disp_view() const { return disp_.view; }
     VkImageView slope_view() const { return slope_.view; }
@@ -45,6 +49,10 @@ public:
     /// the patches stretched by `size` and weighted by `w` -- as the GPU drew
     /// them two frames ago (read back each frame). False until one is back.
     bool shift_at(const glm::vec2& xz, float size, const glm::vec3& w, glm::vec3& out) const;
+    /// Copy the shift back every run while `on` (Play: 0.9.40). Off, it is copied
+    /// only for a while after shift_at last asked -- it cost 0.27 ms of GPU a frame
+    /// (1.5 MB to the CPU) for nothing in the editor.
+    void set_readback(bool on) { readback_on_ = on; }
 
 private:
     struct Image { VkImage image = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
@@ -69,7 +77,11 @@ private:
     VkBuffer       rb_[kReadback] = {};
     VkDeviceMemory rb_mem_[kReadback] = {};
     const void*    rb_ptr_[kReadback] = {};
+    uint64_t       rb_run_[kReadback] = {~0ull, ~0ull, ~0ull};   // the run each slot holds
     uint64_t       runs_ = 0;
+    bool           readback_on_ = false;
+    static constexpr uint64_t kKeepRuns = 240;            // copied this long after an ask
+    mutable std::atomic<uint64_t> asked_{~0ull};          // the run shift_at last asked at
 };
 
 }  // namespace gws::renderer::gpu

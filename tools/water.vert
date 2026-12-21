@@ -52,17 +52,12 @@ layout(location = 3) out vec2 outBlend;    // a rect shows whole (a river's join
 #include "water_field.glsl"
 
 void main() {
-    // Decode grid cell + corner from the vertex index (6 verts per cell).
-    int quads  = int(pc.node.w + 0.5);
-    int vid    = gl_VertexIndex;
-    int cell   = vid / 6;
-    int corner = vid % 6;
-    int cx = cell % quads;
-    int cz = cell / quads;
-    // Two CCW triangles: (0,0)(0,1)(1,0) and (1,0)(0,1)(1,1).
-    ivec2 off[6] = ivec2[6](ivec2(0,0), ivec2(0,1), ivec2(1,0),
-                            ivec2(1,0), ivec2(0,1), ivec2(1,1));
-    ivec2 g = ivec2(cx, cz) + off[corner];
+    // The lattice point from the vertex index (0.9.40: drawn indexed, the grid's
+    // (quads + 1)^2 points each shaded once; VulkanWaterPass::grid_indices makes
+    // the two CCW triangles of each quad, (0,0)(0,1)(1,0) and (1,0)(0,1)(1,1)).
+    int quads = int(pc.node.w + 0.5);
+    int vid   = gl_VertexIndex;
+    ivec2 g = ivec2(vid % (quads + 1), vid / (quads + 1));
     // Slide onto the next level's grid with the distance (as lod_vertex).
     vec2 xz0 = pc.node.xy + vec2(g) * pc.node.z;
     float dist = length(u.cam_time.xyz - vec3(xz0.x, pc.center_sx.y, xz0.y));

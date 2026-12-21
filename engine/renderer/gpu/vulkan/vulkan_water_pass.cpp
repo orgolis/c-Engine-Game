@@ -26,7 +26,6 @@ namespace gws::renderer::gpu {
 
 namespace {
 constexpr int      kGrid     = 128;                      // quads per side of a caustic caster's grid
-constexpr uint32_t kVertices = kGrid * kGrid * 6;
 
 // The scene's projection with its far plane moved out (W5.3): the water is
 // drawn to the horizon although the scene stops at 1 km. Only the depth row
@@ -326,9 +325,13 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
     {
         VkShaderModule vs = make_module(vk, kWaterVertSpv, kWaterVertSpv_size);
         VkShaderModule fs = make_module(vk, kWaterFragSpv, kWaterFragSpv_size);
-        if (!vs || !fs) {
+        // The depth phase's (0.9.40): water.frag built with WATER_DEPTH_ONLY -- its
+        // discards, then nothing; the full shading ran there for colour no one kept.
+        VkShaderModule dfs = make_module(vk, kWaterDepthFragSpv, kWaterDepthFragSpv_size);
+        if (!vs || !fs || !dfs) {
             if (vs) vkDestroyShaderModule(vk, vs, nullptr);
             if (fs) vkDestroyShaderModule(vk, fs, nullptr);
+            if (dfs) vkDestroyShaderModule(vk, dfs, nullptr);
             return false;
         }
 
@@ -346,6 +349,7 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         if (vkCreatePipelineLayout(vk, &pli, nullptr, &layout_) != VK_SUCCESS) {
             vkDestroyShaderModule(vk, vs, nullptr);
             vkDestroyShaderModule(vk, fs, nullptr);
+            vkDestroyShaderModule(vk, dfs, nullptr);
             return false;
         }
 
@@ -439,6 +443,9 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
             VkGraphicsPipelineCreateInfo gd = gp;
             gd.pDepthStencilState = &dsd;
             gd.pColorBlendState   = &cb_depth;
+            auto dst = st;
+            dst[1].module = dfs;
+            gd.pStages = dst.data();
             r = vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gd, nullptr, &depth_pipeline_);
         }
         // The wet shore (W3.4): one triangle over the screen, no depth test,
@@ -519,6 +526,9 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
             VkGraphicsPipelineCreateInfo gd = gp;
             gd.pDepthStencilState = &dsd;
             gd.pColorBlendState   = &cb_depth;
+            auto rdst = st;
+            rdst[1].module = dfs;
+            gd.pStages = rdst.data();
             if (vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gp, nullptr, &river_pipeline_) != VK_SUCCESS ||
                 vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gd, nullptr, &river_depth_pipeline_) != VK_SUCCESS) {
                 spdlog::warn("VulkanWaterPass: river pipeline failed -- rivers will not draw");
@@ -530,6 +540,7 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         if (rvs) vkDestroyShaderModule(vk, rvs, nullptr);
         vkDestroyShaderModule(vk, vs, nullptr);
         vkDestroyShaderModule(vk, fs, nullptr);
+        vkDestroyShaderModule(vk, dfs, nullptr);
         if (r != VK_SUCCESS) return false;
     }
     return true;
@@ -822,11 +833,59 @@ bool VulkanWaterPass::ensure_river_buffer(uint32_t slot, VkDeviceSize bytes) {
     return true;
 }
 
+const VulkanWaterPass::GridIndices* VulkanWaterPass::grid_indices(int q) {
+    for (const GridIndices& g : grid_indices_) if (g.q == q) return &g;
+    if (q <= 0 || (q + 1) * (q + 1) > 65535) return nullptr;   // 16-bit indices
+    VkDevice vk = device_->get_device();
+    GridIndices g;
+    g.q = q;
+    g.count = static_cast<uint32_t>(q * q * 6);
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = g.count * sizeof(uint16_t);
+    bi.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(vk, &bi, nullptr, &g.buffer) != VK_SUCCESS) return nullptr;
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(vk, g.buffer, &req);
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = device_->find_memory_type(
+        req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    void* p = nullptr;
+    if (vkAllocateMemory(vk, &ai, nullptr, &g.memory) != VK_SUCCESS ||
+        vkBindBufferMemory(vk, g.buffer, g.memory, 0) != VK_SUCCESS ||
+        vkMapMemory(vk, g.memory, 0, bi.size, 0, &p) != VK_SUCCESS) {
+        if (g.memory) vkFreeMemory(vk, g.memory, nullptr);
+        vkDestroyBuffer(vk, g.buffer, nullptr);
+        return nullptr;
+    }
+    // The triangles the unindexed grid had, in its order: per quad (0,0)(0,1)(1,0)
+    // and (1,0)(0,1)(1,1) -- the same rasterisation to the bit.
+    auto* idx = static_cast<uint16_t*>(p);
+    const int w = q + 1;
+    static const int off[6][2] = {{0, 0}, {0, 1}, {1, 0}, {1, 0}, {0, 1}, {1, 1}};
+    for (int cz = 0; cz < q; ++cz)
+        for (int cx = 0; cx < q; ++cx)
+            for (const auto& o : off) *idx++ = static_cast<uint16_t>((cz + o[1]) * w + cx + o[0]);
+    vkUnmapMemory(vk, g.memory);
+    grid_indices_.push_back(g);
+    return &grid_indices_.back();
+}
+
+void VulkanWaterPass::draw_grid(VkCommandBuffer cmd, int q, int& bound) {
+    const GridIndices* g = grid_indices(q);
+    if (!g) return;
+    if (bound != q) { vkCmdBindIndexBuffer(cmd, g->buffer, 0, VK_INDEX_TYPE_UINT16); bound = q; }
+    vkCmdDrawIndexed(cmd, g->count, 1, 0, 0, 0);
+}
+
 void VulkanWaterPass::execute(VkCommandBuffer cmd,
                               const glm::mat4& view,
                               const glm::mat4& proj,
                               const glm::vec3& camera_position,
-                              float time_seconds) {
+                              float time_seconds,
+                              const std::function<void(const char*)>& step) {
+    auto next = [&](const char* name) { if (step) step(name); };
     // Lake meshes no lake has asked for in a while (a lake removed or changed).
     for (LakeMesh& m : lake_meshes_) ++m.used;
     lake_meshes_.erase(std::remove_if(lake_meshes_.begin(), lake_meshes_.end(),
@@ -911,6 +970,7 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
     // reflect it. Without the HDR image the copy is only made readable, and
     // resolution.z = 0 tells the shader to blend over the scene as before.
     const bool copy_scene = scene_src_ != VK_NULL_HANDLE && copy_image_ != VK_NULL_HANDLE;
+    next("copy");
     if (copy_image_ && (copy_scene || !copy_ready_)) {
         const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         VkImageMemoryBarrier b[2]{};
@@ -973,6 +1033,7 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
     u.shadow_on = glm::vec4(shadow_on_ ? 1.0f : 0.0f, 0.0015f, 0.0f, 0.0f);   // y = bias (the volumetric pass's)
     cmd_update_uniform(cmd, ubo_, &u, sizeof(u));   // not a memcpy: a frame in flight may read it
 
+    next("depth");
     VkClearValue clears[2]{};
     clears[1].depthStencil = {1.0f, 0};
     VkRenderPassBeginInfo rb{};
@@ -1000,20 +1061,22 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
     }
     // Twice: the depth of the nearest water, then each surface shaded where
     // it is that nearest one.
+    int grid_bound = 0;   // the grid indices bound (draw_grid)
     for (int phase = 0; phase < 2; ++phase) {
         const bool depth_only = phase == 0;
         // The wet shore first, under the water drawn over it (W3.4).
+        if (!depth_only) next("wet");
         if (!depth_only && wet_pipeline_ && field_grid_.ready) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wet_pipeline_);
             vkCmdDraw(cmd, 3, 1, 0, 0);
         }
+        if (!depth_only) next("surface");
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_only ? depth_pipeline_ : pipeline_);
         for (const WaterDraw& d : node_draws_) {
             vkCmdPushConstants(cmd, layout_,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                0, sizeof(WaterDraw), &d);
-            const uint32_t q = static_cast<uint32_t>(d.node.w + 0.5f);
-            vkCmdDraw(cmd, q * q * 6u, 1, 0, 0);
+            draw_grid(cmd, static_cast<int>(d.node.w + 0.5f), grid_bound);
         }
         if (rivers_ok) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_only ? river_depth_pipeline_ : river_pipeline_);
@@ -1025,6 +1088,7 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
         }
     }
     vkCmdEndRenderPass(cmd);
+    next("under");
     // Under the water (W6.1): the view now -- the scene and the water, before
     // the air's clouds, shafts and fog -- kept in the scene copy (its use for
     // the water's refraction is over) for execute_under.
@@ -1544,6 +1608,7 @@ void VulkanWaterPass::record_casters(VkCommandBuffer cmd, VkRenderPass caster_rp
     if (!caster_pipeline_) return;
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &caster_set_, 0, nullptr);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, caster_pipeline_);
+    int grid_bound = 0;
     for (const WaterDraw& d : draws_) {
         // One grid over the body (over the sea near the camera), not slid.
         WaterDraw cd = d;
@@ -1558,7 +1623,7 @@ void VulkanWaterPass::record_casters(VkCommandBuffer cmd, VkRenderPass caster_rp
         cd.lod  = glm::vec4(1e30f, 1e30f, d.lod.z, 0.0f);
         vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(WaterDraw), &cd);
-        vkCmdDraw(cmd, kVertices, 1, 0, 0);
+        draw_grid(cmd, kGrid, grid_bound);
     }
     if (rivers_ok_ && caster_river_pipeline_) {
         const VkDeviceSize off = 0;
@@ -1823,6 +1888,11 @@ void VulkanWaterPass::destroy() {
     if (linear_sampler_) { vkDestroySampler(vk, linear_sampler_, nullptr); linear_sampler_ = VK_NULL_HANDLE; }
     if (ubo_)             vkDestroyBuffer(vk, ubo_, nullptr);
     if (ubo_memory_)      vkFreeMemory(vk, ubo_memory_, nullptr);
+    for (GridIndices& g : grid_indices_) {
+        if (g.buffer) vkDestroyBuffer(vk, g.buffer, nullptr);
+        if (g.memory) vkFreeMemory(vk, g.memory, nullptr);
+    }
+    grid_indices_.clear();
     if (gbuffer_sampler_) vkDestroySampler(vk, gbuffer_sampler_, nullptr);
     pipeline_ = VK_NULL_HANDLE; layout_ = VK_NULL_HANDLE;
     pool_ = VK_NULL_HANDLE; dsl_ = VK_NULL_HANDLE;

@@ -94,6 +94,12 @@ void main() {
         vec3 q = vec3(dot(u.dry[i * 4], P), dot(u.dry[i * 4 + 1], P), dot(u.dry[i * 4 + 2], P));
         if (u.dry[i * 4 + 3].x > 0.5 ? dot(q, q) < 1.0 : all(lessThan(abs(q), vec3(1.0)))) discard;
     }
+#ifdef WATER_DEPTH_ONLY
+    // The depth phase (0.9.40): which water is nearest is settled by the tests
+    // above (every discard of this shader is above this line) -- no colour is kept.
+    outColor = vec4(0.0);
+    return;
+#endif
 
     vec3 V = normalize(cam - inWorldPos);
 
