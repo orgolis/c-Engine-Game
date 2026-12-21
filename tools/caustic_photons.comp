@@ -48,6 +48,15 @@ layout(set = 0, binding = 9,  rgba32f) uniform writeonly image2D refrHit;
 layout(set = 0, binding = 10, rgba16f) uniform writeonly image2D refrFlux;
 layout(set = 0, binding = 11, rgba32f) uniform writeonly image2D reflHit;
 layout(set = 0, binding = 12, rgba16f) uniform writeonly image2D reflFlux;
+// Where the photons of each branch landed (0.9.39): the smallest and largest cell,
+// for caustic_splat_args.comp -- the splats are drawn over that rectangle only, not
+// every photon of the casters' box (most land nowhere: under land, off the water).
+// lo/hi[2b], [2b + 1] = x, y of branch b (0 through, 1 reflected onto the sun's map,
+// 2 reflected onto the screen). Reset to (~0, 0) before the dispatch.
+layout(std430, set = 0, binding = 13) buffer Bounds {
+    uint lo[6];
+    uint hi[6];
+} bounds;
 
 layout(push_constant) uniform PC {
     int   grid;      // photons per side
@@ -146,17 +155,17 @@ bool find_screen_receiver(vec3 o, vec3 d, float range, out vec3 hit) {
     return false;
 }
 
-void main() {
-    ivec2 cell = ivec2(gl_GlobalInvocationID.xy) + pc.origin;
-    if (cell.x >= pc.grid || cell.y >= pc.grid) return;
+// One photon; returns the branches it landed in (bit b: branch b).
+uint send(ivec2 cell) {
+    uint got = 0u;
     vec2 uv = (vec2(cell) + 0.5) / float(pc.grid);
     imageStore(refrHit, cell, vec4(0.0));
     imageStore(reflHit, cell, vec4(0.0));
 
     float d = textureLod(casterDepth, uv, 0.0).r;
-    if (d >= 1.0) return;                                    // no caster here
+    if (d >= 1.0) return got;                                // no caster here
     // The sun must reach the caster: water in a bridge's shadow throws nothing.
-    if (textureLod(receiverDepth, uv, 0.0).r < d - 2.5 * cu.params2.y) return;
+    if (textureLod(receiverDepth, uv, 0.0).r < d - 2.5 * cu.params2.y) return got;
     vec4 n4   = textureLod(casterNormal, uv, 0.0);
     vec4 tint = textureLod(casterTint, uv, 0.0);
     vec4 ab   = textureLod(casterAbsorb, uv, 0.0);
@@ -214,6 +223,7 @@ void main() {
             if (water) flux *= exp(-ab.rgb * length(hit - start));   // absorbed on the way to the bed
             imageStore(refrHit, cell, vec4(hit, 1.0));
             imageStore(refrFlux, cell, vec4(flux, 0.0));
+            got |= 1u;
         }
     }
 
@@ -238,10 +248,36 @@ void main() {
             if (!water && find_receiver(start, dir, hit)) {
                 imageStore(reflHit, cell, vec4(hit, 1.0));
                 imageStore(reflFlux, cell, vec4(flux, 0.0));
+                got |= 2u;
             } else if (find_screen_receiver(start, dir, water ? 6.0 : 20.0, hit)) {
                 imageStore(reflHit, cell, vec4(hit, 2.0));
                 imageStore(reflFlux, cell, vec4(flux, 0.0));
+                got |= 4u;
             }
         }
+    }
+    return got;
+}
+
+// The bounds, gathered per workgroup first: one global atomic per branch and side
+// for 64 photons, not one per photon.
+shared uint s_lo[6];
+shared uint s_hi[6];
+
+void main() {
+    uint li = gl_LocalInvocationIndex;
+    if (li < 6u) { s_lo[li] = 0xFFFFFFFFu; s_hi[li] = 0u; }
+    barrier();
+    ivec2 cell = ivec2(gl_GlobalInvocationID.xy) + pc.origin;
+    uint got = (cell.x < pc.grid && cell.y < pc.grid) ? send(cell) : 0u;
+    for (uint b = 0u; b < 3u; ++b) {
+        if ((got & (1u << b)) == 0u) continue;
+        atomicMin(s_lo[2u * b], uint(cell.x)); atomicMin(s_lo[2u * b + 1u], uint(cell.y));
+        atomicMax(s_hi[2u * b], uint(cell.x)); atomicMax(s_hi[2u * b + 1u], uint(cell.y));
+    }
+    barrier();
+    if (li < 6u && s_lo[li] != 0xFFFFFFFFu) {
+        atomicMin(bounds.lo[li], s_lo[li]);
+        atomicMax(bounds.hi[li], s_hi[li]);
     }
 }

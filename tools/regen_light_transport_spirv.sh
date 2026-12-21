@@ -30,12 +30,14 @@ build comp caustic_photons.comp caustic_photons.comp.spv
 build frag caustic_back.frag   caustic_back.frag.spv
 build vert caustic_splat.vert  caustic_splat.vert.spv
 build frag caustic_splat.frag  caustic_splat.frag.spv
+build comp caustic_splat_args.comp caustic_splat_args.comp.spv
 python spv_to_header.py --multi ../engine/renderer/gpu/vulkan/caustics_spirv.h \
     caustic_caster.frag.spv kCausticCasterFragSpv \
     caustic_back.frag.spv   kCausticBackFragSpv \
     caustic_splat.vert.spv  kCausticSplatVertSpv \
     caustic_splat.frag.spv  kCausticSplatFragSpv \
-    caustic_photons.comp.spv kCausticPhotonsCompSpv
+    caustic_photons.comp.spv kCausticPhotonsCompSpv \
+    caustic_splat_args.comp.spv kCausticSplatArgsCompSpv
 
 # Water (0.9.3: its surface shared with the caustics it throws, water_surface.glsl).
 build vert water.vert          water.vert.spv

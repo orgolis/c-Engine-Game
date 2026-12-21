@@ -325,3 +325,21 @@ pipeline-statistics query (`PassStats`, `gpu_zones.h`; the device enables
   river_lake 0.97 -> 0.65 / 0.28 -> 0.21; play 1.39 -> 0.71 / 0.43 -> 0.22. The
   pictures: unchanged but for a ground plane's z-fighting with the terrain,
   whose stripes moved (0.17 % of overview's view).
+- Then (0.9.39), the caustics: the one "Caustics" GPU zone is now one per step
+  -- `Caustics water`, `casters`, `backs`, `receivers`, `photons`, `splats`
+  (`VulkanCausticsPass::record`'s step callback; main.cpp opens the zones). At
+  the scratch project's 2048 map the casters step was 0.5-1.4 ms for 30 K
+  triangles: the sea's plane (y -1) covers the whole box, and under the land
+  every texel ran the full wave normal. `water_caustic.frag` now discards still
+  water where the water field says land (shore distance under -2 m) -- the
+  photons skipped those texels already. The receivers ran the shadow caster's
+  alpha test 6-9 M times for surfaces that are never cut-outs: depth-only now.
+  The splats drew 2 M vertices per branch over the whole box even when no
+  photon landed; the photon pass now gathers where each branch's photons
+  landed (per workgroup, then one atomic each), `caustic_splat_args.comp`
+  writes the draw, and the splats are drawn indirectly over that rectangle
+  (only triangles of three landed photons were ever drawn, so the picture is
+  the same). Caustics total, before -> after (GPU ms): overview 1.18 -> 0.33,
+  river_lake 2.38 -> 1.07, play 2.15 -> 0.64. Pictures unchanged in every
+  scenario under validation. Still open: under the sea (Big's sea_under) the
+  map is all water -- casters 1.2 ms and photons 1.15 ms are real work there.

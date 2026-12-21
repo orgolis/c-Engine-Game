@@ -21425,7 +21425,9 @@ int main(int argc, char** argv) {
                 // cannot see walk its depth), before the lighting that reads them.
                 if (caustics) {
                     GWS_PROFILE_ZONE("caustics");
-                    engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "Caustics");
+                    // A GPU zone per step (0.9.39): the water's caster mesh, then the
+                    // pass's own five -- one "Caustics" zone said only that it cost.
+                    gpu_zones.begin_zone(cmd, "Caustics water");
                     if (caustics_on && water_pass && !fx_off(::gws::live::NoWater)) {
                         GWS_PROFILE_ZONE("caustics.water_casters");
                         water_pass->prepare_casters(cmd, caustics->caster_view(), caustics->caster_proj(), water_time);
@@ -21436,7 +21438,12 @@ int main(int argc, char** argv) {
                                      [&](VkCommandBuffer c) {
                                          if (water_pass && !fx_off(::gws::live::NoWater))
                                              water_pass->record_casters(c, caustics->caster_render_pass());
+                                     },
+                                     [&](const char* step) {
+                                         gpu_zones.end_zone(cmd);
+                                         gpu_zones.begin_zone(cmd, std::string("Caustics ") + step);
                                      });
+                    gpu_zones.end_zone(cmd);
                 }
                 // The HZB pyramid is built by the geometry stage itself
                 // (VulkanRenderGraph::record_geometry) into this frame's

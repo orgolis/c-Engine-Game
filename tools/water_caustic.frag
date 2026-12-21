@@ -55,10 +55,18 @@ void main() {
         vec3 q = vec3(dot(u.dry[i * 4], P), dot(u.dry[i * 4 + 1], P), dot(u.dry[i * 4 + 2], P));
         if (u.dry[i * 4 + 3].x > 0.5 ? dot(q, q) < 1.0 : all(lessThan(abs(q), vec3(1.0)))) discard;
     }
-    // A big lake drawn as the grid (W5.1): only within its shore, as water.frag.
-    if (pc.river.x < 0.5 && pc.river.y < -0.5) {
+    if (pc.river.x < 0.5) {
         FieldTap fld = field_tap(inAlong);
-        if (!fld.inside || fld.shore < 0.0 || (fld.body > 0.5 && abs(fld.body - pc.river.w) > 0.5)) discard;
+        // A big lake drawn as the grid (W5.1): only within its shore, as water.frag.
+        if (pc.river.y < -0.5) {
+            if (!fld.inside || fld.shore < 0.0 || (fld.body > 0.5 && abs(fld.body - pc.river.w) > 0.5)) discard;
+        }
+        // Still water under the land (0.9.39): the sea's plane runs on below the
+        // terrain, where the sun never reaches it -- most of the caster map when the
+        // eye is on land, each texel a full wave normal for nothing. The field is
+        // land there (its shore distance negative); a little within, so the
+        // waterline keeps its caster.
+        else if (fld.inside && fld.shore < -2.0) discard;
     }
     float rfoam;
     if (pc.river.x < 0.5) g_wave_xz = inAlong;     // still water: the waves at its rest position (W5.2)

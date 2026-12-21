@@ -1,0 +1,42 @@
+#version 450
+// Caustics (0.9.39): the splats' draws, from where the photons landed.
+//
+// caustic_photons.comp gathered, per branch, the smallest and largest cell whose
+// photon landed. Only triangles of three landed photons are drawn (caustic_splat.frag
+// discards the rest), so the splats need only that rectangle of the grid: one strip
+// of 2 vertices per column, one instance per row between two rows. Nothing landed:
+// an empty draw. drawIndirectFirstInstance is not required: the rectangle's corner
+// goes to `origin`, which caustic_splat.vert adds itself.
+
+layout(local_size_x = 4, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    ivec4 rect;      // the casters' rectangle in the grid (x0, y0, x1, y1): what was sent
+} pc;
+
+layout(std430, set = 0, binding = 13) buffer Bounds {
+    uint lo[6];
+    uint hi[6];
+    uint draw[12];   // 3 x VkDrawIndirectCommand: vertexCount, instanceCount, firstVertex, firstInstance
+    int  origin[6];  // the rectangle's corner per branch (x, y)
+} bounds;
+
+void main() {
+    uint b = gl_GlobalInvocationID.x;
+    if (b >= 3u) return;
+    int x0 = 0, y0 = 0, cols = 0, rows = 0;
+    if (bounds.lo[2u * b] != 0xFFFFFFFFu) {
+        x0 = max(int(bounds.lo[2u * b]), pc.rect.x);
+        y0 = max(int(bounds.lo[2u * b + 1u]), pc.rect.y);
+        int x1 = min(int(bounds.hi[2u * b]), pc.rect.z);
+        int y1 = min(int(bounds.hi[2u * b + 1u]), pc.rect.w);
+        cols = max(x1 - x0 + 1, 0);
+        rows = max(y1 - y0, 0);       // strips between two rows
+    }
+    bounds.draw[4u * b + 0u] = uint(2 * cols);
+    bounds.draw[4u * b + 1u] = uint(rows);
+    bounds.draw[4u * b + 2u] = 0u;
+    bounds.draw[4u * b + 3u] = 0u;
+    bounds.origin[2u * b] = x0;
+    bounds.origin[2u * b + 1u] = y0;
+}

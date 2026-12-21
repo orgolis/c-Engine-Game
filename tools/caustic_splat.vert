@@ -38,14 +38,23 @@ layout(push_constant) uniform PC {
     ivec4 rect;       // the casters' rectangle in the grid (x0, y0, x1, y1): the photons sent
 } pc;
 
+// The rectangle of landed photons this branch is drawn over (0.9.39,
+// caustic_splat_args.comp): its corner, per branch (x, y).
+layout(std430, set = 0, binding = 5) readonly buffer Bounds {
+    uint lo[6];
+    uint hi[6];
+    uint draw[12];
+    int  origin[6];
+} bounds;
+
 layout(location = 0) out vec2  outOld;     // where the photon left (grid uv)
 layout(location = 1) out vec3  outFlux;    // what it carries (1 = a texel of full sun)
 layout(location = 2) out float outValid;
 layout(location = 3) out vec3  outWorld;   // where it landed (the screen branch's area)
 
 void main() {
-    int col = gl_VertexIndex >> 1;
-    int row = gl_InstanceIndex + (gl_VertexIndex & 1);
+    int col = (gl_VertexIndex >> 1) + bounds.origin[2 * pc.branch];
+    int row = gl_InstanceIndex + bounds.origin[2 * pc.branch + 1] + (gl_VertexIndex & 1);
     ivec2 cell = ivec2(col, row);
     outOld = (vec2(cell) + 0.5) / float(pc.grid);
     vec4 hit  = pc.branch == 0 ? texelFetch(refrHit, cell, 0)  : texelFetch(reflHit, cell, 0);

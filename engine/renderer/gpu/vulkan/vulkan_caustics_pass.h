@@ -127,9 +127,13 @@ public:
     /// `extra` draws more casters inside the caster render pass (viewport set).
     /// `receivers`: the opaque draws photons may land on (the shadow casters; those
     /// outside the box are skipped). Without a fit it writes "off" for the readers.
+    /// `step` (optional) is called as each step begins -- "casters", "backs",
+    /// "receivers", "photons", "splats" -- outside any render pass: the caller times
+    /// them as GPU zones of their own (main.cpp).
     void record(VkCommandBuffer cmd, const std::vector<DrawItem>& casters,
                 const std::vector<DrawItem>& receivers,
-                const std::function<void(VkCommandBuffer)>& extra);
+                const std::function<void(VkCommandBuffer)>& extra,
+                const std::function<void(const char*)>& step = {});
 
     bool active() const { return active_; }
     uint32_t resolution() const { return resolution_; }
@@ -196,6 +200,10 @@ private:
 
     VkBuffer       ubo_ = VK_NULL_HANDLE;
     VkDeviceMemory ubo_memory_ = VK_NULL_HANDLE;
+    // Where each branch's photons landed and the splats' draws from it (0.9.39,
+    // caustic_photons.comp -> caustic_splat_args.comp -> vkCmdDrawIndirect).
+    VkBuffer       bounds_ = VK_NULL_HANDLE;
+    VkDeviceMemory bounds_memory_ = VK_NULL_HANDLE;
 
     VkDescriptorSetLayout ubo_layout_ = VK_NULL_HANDLE;      // casters: the block
     VkDescriptorSetLayout photon_layout_ = VK_NULL_HANDLE;   // photons: the block, 8 maps, 4 images
@@ -213,6 +221,7 @@ private:
     VkPipeline       back_pipeline_ = VK_NULL_HANDLE;
     VkPipeline       receiver_pipeline_ = VK_NULL_HANDLE;
     VkPipeline       photon_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline       args_pipeline_ = VK_NULL_HANDLE;      // the splats' draws (photon layout)
     VkPipeline       splat_pipeline_ = VK_NULL_HANDLE;
 
     std::unique_ptr<VulkanShaderRegistry> shaders_;

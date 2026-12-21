@@ -37,6 +37,9 @@ constexpr VkFormat kHit   = VK_FORMAT_R32G32B32A32_SFLOAT;
 constexpr uint32_t kMaxGrid = 1024;
 struct CasterPush { glm::mat4 mvp; glm::mat4 model; };              // transparent_pass.vert's
 struct PhotonPush { int32_t grid; int32_t pad; glm::ivec2 origin; };
+// The bounds buffer (caustic_photons.comp, caustic_splat_args.comp, caustic_splat.vert):
+// lo[6], hi[6], 3 draws of 4 uints, origin[6].
+constexpr VkDeviceSize kBoundsLo = 0, kBoundsHi = 24, kBoundsDraws = 48, kBoundsSize = 128;
 struct SplatPush  { int32_t branch; int32_t grid; float map_size; float pad; glm::ivec4 rect; };
 }  // namespace
 
@@ -83,7 +86,8 @@ void VulkanCausticsPass::free_target(Target& t) {
 void VulkanCausticsPass::destroy() {
     if (!device_) return;
     VkDevice vk = device_->get_device();
-    for (VkPipeline* p : {&caster_pipeline_, &back_pipeline_, &receiver_pipeline_, &photon_pipeline_, &splat_pipeline_})
+    for (VkPipeline* p : {&caster_pipeline_, &back_pipeline_, &receiver_pipeline_, &photon_pipeline_, &args_pipeline_,
+                          &splat_pipeline_})
         if (*p) { vkDestroyPipeline(vk, *p, nullptr); *p = VK_NULL_HANDLE; }
     for (VkPipelineLayout* l : {&caster_layout_, &receiver_layout_, &photon_pipeline_layout_, &splat_pipeline_layout_})
         if (*l) { vkDestroyPipelineLayout(vk, *l, nullptr); *l = VK_NULL_HANDLE; }
@@ -101,6 +105,8 @@ void VulkanCausticsPass::destroy() {
         if (*s) { vkDestroySampler(vk, *s, nullptr); *s = VK_NULL_HANDLE; }
     if (ubo_) { vkDestroyBuffer(vk, ubo_, nullptr); ubo_ = VK_NULL_HANDLE; }
     if (ubo_memory_) { vkFreeMemory(vk, ubo_memory_, nullptr); ubo_memory_ = VK_NULL_HANDLE; }
+    if (bounds_) { vkDestroyBuffer(vk, bounds_, nullptr); bounds_ = VK_NULL_HANDLE; }
+    if (bounds_memory_) { vkFreeMemory(vk, bounds_memory_, nullptr); bounds_memory_ = VK_NULL_HANDLE; }
     shaders_.reset();
     device_ = nullptr;
 }
@@ -169,6 +175,16 @@ bool VulkanCausticsPass::create_targets() {
     ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (vkAllocateMemory(vk, &ai, nullptr, &ubo_memory_) != VK_SUCCESS) return false;
     vkBindBufferMemory(vk, ubo_, ubo_memory_, 0);
+
+    bi.size  = kBoundsSize;
+    bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+               VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (vkCreateBuffer(vk, &bi, nullptr, &bounds_) != VK_SUCCESS) return false;
+    vkGetBufferMemoryRequirements(vk, bounds_, &req);
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(vk, &ai, nullptr, &bounds_memory_) != VK_SUCCESS) return false;
+    vkBindBufferMemory(vk, bounds_, bounds_memory_, 0);
     return true;
 }
 
@@ -252,27 +268,31 @@ bool VulkanCausticsPass::create_descriptors() {
     li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     li.bindingCount = 1; li.pBindings = &ub;
     if (vkCreateDescriptorSetLayout(vk, &li, nullptr, &ubo_layout_) != VK_SUCCESS) return false;
-    // Photons: the block, 8 maps (casters 4, backs 2, receivers, the eye's depth), 4 images out.
-    std::array<VkDescriptorSetLayoutBinding, 13> pb{};
+    // Photons: the block, 8 maps (casters 4, backs 2, receivers, the eye's depth), 4 images out,
+    // where they landed (also the splats' draws: caustic_splat_args.comp).
+    std::array<VkDescriptorSetLayoutBinding, 14> pb{};
     pb[0] = ub;
     for (uint32_t i = 1; i < 9; ++i)
         pb[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     for (uint32_t i = 9; i < 13; ++i)
         pb[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    pb[13] = {13, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     li.bindingCount = static_cast<uint32_t>(pb.size()); li.pBindings = pb.data();
     if (vkCreateDescriptorSetLayout(vk, &li, nullptr, &photon_layout_) != VK_SUCCESS) return false;
-    // Splats: the block and the photons' 4 images.
-    std::array<VkDescriptorSetLayoutBinding, 5> sb{};
+    // Splats: the block, the photons' 4 images, and the corner of what they are drawn over.
+    std::array<VkDescriptorSetLayoutBinding, 6> sb{};
     sb[0] = ub;
     for (uint32_t i = 1; i < 5; ++i)
         sb[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+    sb[5] = {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
     li.bindingCount = static_cast<uint32_t>(sb.size()); li.pBindings = sb.data();
     if (vkCreateDescriptorSetLayout(vk, &li, nullptr, &splat_layout_) != VK_SUCCESS) return false;
 
-    std::array<VkDescriptorPoolSize, 3> ps{};
+    std::array<VkDescriptorPoolSize, 4> ps{};
     ps[0] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3};
     ps[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 12};
     ps[2] = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4};
+    ps[3] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
     VkDescriptorPoolCreateInfo pi{};
     pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO; pi.maxSets = 3;
     pi.poolSizeCount = static_cast<uint32_t>(ps.size()); pi.pPoolSizes = ps.data();
@@ -320,6 +340,9 @@ bool VulkanCausticsPass::create_descriptors() {
     for (uint32_t i = 0; i < 4; ++i) write(photon_set_, 9 + i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &out[i], nullptr);
     write(splat_set_, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &bi);
     for (uint32_t i = 0; i < 4; ++i) write(splat_set_, 1 + i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &fetch[i], nullptr);
+    VkDescriptorBufferInfo bb{bounds_, 0, kBoundsSize};
+    write(photon_set_, 13, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bb);
+    write(splat_set_, 5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bb);
     vkUpdateDescriptorSets(vk, static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
     return true;
 }
@@ -334,7 +357,8 @@ bool VulkanCausticsPass::create_pipelines(VkDescriptorSetLayout material_layout)
     auto rvert  = shaders_->create_from_spirv(kShadowCasterVertSpv, kShadowCasterVertSpv_size, ShaderStage::Vertex, "caustic_receiver.vert");
     auto rfrag  = shaders_->create_from_spirv(kShadowCasterFragSpv, kShadowCasterFragSpv_size, ShaderStage::Fragment, "caustic_receiver.frag");
     auto comp   = shaders_->create_from_spirv(kCausticPhotonsCompSpv, kCausticPhotonsCompSpv_size, ShaderStage::Compute, "caustic_photons.comp");
-    if (!vert || !caster || !back || !svert || !sfrag || !rvert || !rfrag || !comp) return false;
+    auto args   = shaders_->create_from_spirv(kCausticSplatArgsCompSpv, kCausticSplatArgsCompSpv_size, ShaderStage::Compute, "caustic_splat_args.comp");
+    if (!vert || !caster || !back || !svert || !sfrag || !rvert || !rfrag || !comp || !args) return false;
 
     // Layouts: the casters (the block, the material), the receivers (the material, an mvp),
     // the photons (their set, the grid), the splats (their set, branch and sizes).
@@ -360,6 +384,8 @@ bool VulkanCausticsPass::create_pipelines(VkDescriptorSetLayout material_layout)
     cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; cpi.stage.module = comp->handle; cpi.stage.pName = "main";
     cpi.layout = photon_pipeline_layout_;
     if (vkCreateComputePipelines(vk, VK_NULL_HANDLE, 1, &cpi, nullptr, &photon_pipeline_) != VK_SUCCESS) return false;
+    cpi.stage.module = args->handle;   // the photons' set and push range (a rectangle: 16 bytes)
+    if (vkCreateComputePipelines(vk, VK_NULL_HANDLE, 1, &cpi, nullptr, &args_pipeline_) != VK_SUCCESS) return false;
 
     auto binding = Mesh::vertex_binding();
     auto attrs   = Mesh::vertex_attributes();
@@ -430,12 +456,17 @@ bool VulkanCausticsPass::create_pipelines(VkDescriptorSetLayout material_layout)
     gp.pStages = st.data(); gp.pColorBlendState = &cb1; gp.renderPass = back_rp_;
     if (vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gp, nullptr, &back_pipeline_) != VK_SUCCESS) return false;
 
-    // The receivers: the shadow caster's alpha-tested depth, no colour, and no depth
-    // bias -- the photons need where the surfaces ARE.
+    // The receivers: the shadow caster's depth, no colour, and no depth bias -- the
+    // photons need where the surfaces ARE. Depth only (0.9.39): no fragment shader --
+    // cut-out surfaces are never receivers (record), so its alpha test had nothing to
+    // test, and it ran 6-9 million times a frame at 2048.
     st = stages(rvert->handle, rfrag->handle);
+    gp.stageCount = 1;
     gp.pStages = st.data(); gp.pColorBlendState = &cb0;
     gp.layout = receiver_layout_; gp.renderPass = receiver_rp_;
-    if (vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gp, nullptr, &receiver_pipeline_) != VK_SUCCESS) return false;
+    const VkResult rr = vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gp, nullptr, &receiver_pipeline_);
+    gp.stageCount = 2;
+    if (rr != VK_SUCCESS) return false;
 
     st = stages(svert->handle, sfrag->handle);
     gp.pStages = st.data(); gp.pVertexInputState = &no_vi; gp.pInputAssemblyState = &strip;
@@ -561,7 +592,8 @@ void VulkanCausticsPass::set_screen(VkImageView scene_depth, uint32_t width, uin
 
 void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>& casters,
                                 const std::vector<DrawItem>& receivers,
-                                const std::function<void(VkCommandBuffer)>& extra) {
+                                const std::function<void(VkCommandBuffer)>& extra,
+                                const std::function<void(const char*)>& step) {
     if (!device_ || cmd == VK_NULL_HANDLE || screen_fb_ == VK_NULL_HANDLE) return;   // set_screen first
     const glm::mat4 vp = caster_proj_ * caster_view_;
 
@@ -655,7 +687,9 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
     const bool do_photons = skip.find("photons") == std::string::npos;
     const bool do_splats = skip.find("splats") == std::string::npos;
 
+    auto next = [&](const char* name) { if (step) step(name); };
     // 2. What the sun sees of the casters.
+    next("casters");
     begin(caster_rp_, caster_fb_, 3, true, R, R);
     if (active_ && do_casters) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, caster_pipeline_);
@@ -664,6 +698,7 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
     }
     vkCmdEndRenderPass(cmd);
     // 3. The backs of the volumes.
+    next("backs");
     begin(back_rp_, back_fb_, 1, true, R, R);
     if (active_) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, back_pipeline_);
@@ -672,14 +707,14 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
     vkCmdEndRenderPass(cmd);
     // 4. The receivers: the opaque scene in the box, from the sun -- each draw at the
     // G-buffer's LOD tier, so it is the surface the eye sees.
+    next("receivers");
     begin(receiver_rp_, receiver_fb_, 0, true, R, R);
     if (active_ && do_receivers) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, receiver_pipeline_);
-        const Material* last_mat = nullptr;
         const Mesh* last_mesh = nullptr;
         for (const DrawItem* dp : in_box) {
             const DrawItem& d = *dp;
-            if (d.material && d.material != last_mat) { d.material->bind(cmd, receiver_layout_, 0); last_mat = d.material; }
+            // No material: depth only (no fragment shader reads it).
             if (d.mesh != last_mesh) { d.mesh->bind(cmd); last_mesh = d.mesh; }
             const glm::mat4 mvp = vp * d.model;
             vkCmdPushConstants(cmd, receiver_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(mvp), &mvp);
@@ -694,6 +729,26 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
 
     // 5. The photons, once each. Their four images live in GENERAL: written here, read
     // by the splats' vertex stage. The eye's depth was written by the G-buffer.
+    next("photons");
+    {
+        // Where the photons land, reset: the last frame's splats read its draws first.
+        VkBufferMemoryBarrier war{};
+        war.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        war.srcAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+        war.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        war.srcQueueFamilyIndex = war.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        war.buffer = bounds_; war.offset = 0; war.size = VK_WHOLE_SIZE;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1, &war, 0, nullptr);
+        vkCmdFillBuffer(cmd, bounds_, kBoundsLo, 24, 0xFFFFFFFFu);
+        vkCmdFillBuffer(cmd, bounds_, kBoundsHi, 24, 0u);
+        VkBufferMemoryBarrier raw = war;
+        raw.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        raw.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 0, nullptr, 1, &raw, 0, nullptr);
+    }
     {
         std::array<VkImageMemoryBarrier, 4> ib{};
         const Target* photon_images[4] = {&refr_hit_, &refr_flux_, &refl_hit_, &refl_flux_};
@@ -725,39 +780,53 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
         vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
     }
     {
+        // The splats' draws from where the photons landed (empty when none did).
         VkMemoryBarrier mb{};
         mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
         mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 1, &mb, 0, nullptr, 0, nullptr);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, args_pipeline_);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, photon_pipeline_layout_, 0, 1, &photon_set_, 0, nullptr);
+        const glm::ivec4 rect = rect_;
+        vkCmdPushConstants(cmd, photon_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(rect), &rect);
+        vkCmdDispatch(cmd, 1, 1, 1);
+    }
+    {
+        VkMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
                              0, 1, &mb, 0, nullptr, 0, nullptr);
     }
 
     // 6. The splats: what passed through and what was reflected onto what the sun sees,
     // into the caustic map; what was reflected where it cannot see, onto the screen.
+    next("splats");
     auto splat = [&](VkFramebuffer fb, uint32_t w, uint32_t h, std::initializer_list<int32_t> branches, float size) {
         begin(splat_rp_, fb, 1, false, w, h);
         if (active_ && do_splats) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, splat_pipeline_);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, splat_pipeline_layout_, 0, 1, &splat_set_, 0, nullptr);
-            // A strip of 2 vertices per photon along each row of the casters' rectangle, one
-            // instance per row (gl_VertexIndex and gl_InstanceIndex start at its corner).
-            const uint32_t cols = static_cast<uint32_t>(rect_.z - rect_.x + 1);
-            const uint32_t rows = static_cast<uint32_t>(rect_.w - rect_.y);
+            // A strip of 2 vertices per photon along each row, one instance per row -- over
+            // the rectangle where this branch's photons landed (0.9.39: it was the whole
+            // casters' box, 2 million vertices a branch, most of them landing nowhere).
+            // caustic_splat_args.comp wrote the draw; the vertex shader adds its corner.
             for (int32_t branch : branches) {
                 SplatPush pc{branch, static_cast<int32_t>(grid_), size, 0.0f, rect_};
                 vkCmdPushConstants(cmd, splat_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                    0, sizeof(pc), &pc);
-                if (rows > 0) vkCmdDraw(cmd, 2u * cols, rows, 2u * static_cast<uint32_t>(rect_.x),
-                                        static_cast<uint32_t>(rect_.y));
+                vkCmdDrawIndirect(cmd, bounds_, kBoundsDraws + 16u * static_cast<VkDeviceSize>(branch), 1, 16);
             }
         }
         vkCmdEndRenderPass(cmd);
     };
     // Reflected onto what the sun sees: only something other than water does that (water's
     // reflection goes to the screen) -- skipped, it would run every photon for nothing.
-    bool other_reflects = false;
-    for (const DrawItem& d : casters) { other_reflects = true; break; }
+    const bool other_reflects = !casters.empty();
     if (other_reflects) splat(splat_fb_, R, R, {0, 1}, static_cast<float>(R));
     else                splat(splat_fb_, R, R, {0}, static_cast<float>(R));
     splat(screen_fb_, screen_w_, screen_h_, {2}, side_);

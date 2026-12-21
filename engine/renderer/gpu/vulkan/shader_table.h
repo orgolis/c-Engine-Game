@@ -96,6 +96,7 @@
     GWS_SHADER_ROW(X, "caustic_splat.vert", "", kCausticSplatVertSpv)                                         \
     GWS_SHADER_ROW(X, "caustic_splat.frag", "", kCausticSplatFragSpv)                                         \
     GWS_SHADER_ROW(X, "caustic_photons.comp", "", kCausticPhotonsCompSpv)                                     \
+    GWS_SHADER_ROW(X, "caustic_splat_args.comp", "", kCausticSplatArgsCompSpv)                                \
     GWS_SHADER_ROW(X, "water.vert", "", kWaterVertSpv)                                                        \
     GWS_SHADER_ROW(X, "water.frag", "", kWaterFragSpv)                                                        \
     GWS_SHADER_ROW(X, "water_river.vert", "", kWaterRiverVertSpv)                                             \
