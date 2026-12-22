@@ -18,13 +18,24 @@
 //   * the hierarchy resolve, now on persistent scratch arrays, keeps a stale
 //     parent matrix after the parent moves.
 //
+// Dropping goes wrong too. An object's gameplay components are on its ECS entity
+// and nowhere else, so when the mirror dropped the entity of an object that was
+// switched off, they were lost, and a scene saved meanwhile was saved without
+// them. They have to wait for the object, out of every system's sight, for as
+// long as it exists and not longer.
+//
 // And the verification pass, now sampled, must still check everything when
 // the set changes -- the editor's one-time "N/N match" log relies on it.
 // ============================================================================
 #include "ecs_bridge.h"
 
 #include "collider_component.h"
+#include "ecs/authorable_components.h"
 #include "ecs/components.h"
+#include "ecs/gameplay_attributes.h"
+#include "ecs/gameplay_effects.h"
+#include "ecs/gameplay_life.h"
+#include "ecs/gameplay_progression.h"
 #include "ecs/world.h"
 #include "entity.h"
 #include "jobs/job_system.h"
@@ -35,10 +46,14 @@
 
 #include <glm/glm.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -58,6 +73,29 @@ bool same(const glm::mat4& a, const glm::mat4& b) {
         for (int r = 0; r < 4; ++r)
             if (std::fabs(a[c][r] - b[c][r]) > 1e-4f) return false;
     return true;
+}
+
+// A component of `e`, wherever it is now; null when it has none.
+template <typename T>
+T* component(editor::EcsSceneBridge& br, const std::shared_ptr<scene::Entity>& e) {
+    const auto at = br.components_of(*e);
+    return at ? at.world->try_get<T>(static_cast<ecs::Entity>(at.entity)) : nullptr;
+}
+template <typename T>
+T& give(editor::EcsSceneBridge& br, const std::shared_ptr<scene::Entity>& e, T value) {
+    const auto at = br.components_of(*e, true);
+    return at.world->add<T>(static_cast<ecs::Entity>(at.entity), std::move(value));
+}
+ecs::Health health(float current) { ecs::Health h; h.current = current; return h; }
+// +5 Speed for a second, taken back when it ends.
+ecs::GameplayEffect haste() {
+    ecs::GameplayEffect fx;
+    fx.name = "Haste";
+    fx.duration_type = ecs::EffectDurationType::Duration;
+    fx.duration = 1.0f;
+    fx.revert_on_end = true;
+    fx.modifiers.push_back({"Speed", ecs::EffectOp::Add, 5.0f});
+    return fx;
 }
 
 // The mirror's answer for `e` matches the scene's own world matrix.
@@ -161,6 +199,161 @@ int main() {
     e->SetActive(true);
     br.sync_and_run(scn);
     check(mirrored(br, e), "active again -> mirrored again");
+
+    std::printf("\nSwitched off, an object keeps its gameplay components:\n");
+    {
+        auto s = std::make_shared<scene::Scene>("off");
+        auto boss = s->CreateEntity("Boss"), hand = s->CreateEntity("Hand"), rock = s->CreateEntity("Rock");
+        boss->AddChild(hand);
+        editor::EcsSceneBridge g;
+        auto in_world = [&] { return g.world().count<ecs::Health>(); };
+        auto off = [&](const std::shared_ptr<scene::Entity>& o) { o->SetActive(false); g.sync_and_run(s); };
+        auto on  = [&](const std::shared_ptr<scene::Entity>& o) { o->SetActive(true);  g.sync_and_run(s); };
+        g.sync_and_run(s);
+        give(g, boss, health(33.0f));
+        give(g, hand, health(7.0f));
+        ecs::Mortal m; m.dead = true; m.corpse_time = 9.0f;      // `dead` is not in the saved bytes
+        give(g, boss, m);
+
+        off(boss);
+        check(g.ecs_entity_id(boss->GetTransform()) == editor::kNoEcsEntity && in_world() == 0,
+              "off, the game does not find it, nor its child");
+        check(component<ecs::Health>(g, boss) && component<ecs::Health>(g, boss)->current == 33.0f &&
+              component<ecs::Health>(g, hand) && component<ecs::Health>(g, hand)->current == 7.0f, "both still have their components");
+        on(boss);
+        const auto* h = component<ecs::Health>(g, boss);
+        const auto* back = component<ecs::Mortal>(g, boss);
+        check(h && h->current == 33.0f && component<ecs::Health>(g, hand) && in_world() == 2, "on again, they are in the game as they were");
+        check(back && back->dead && back->corpse_time == 9.0f, "what is not saved included (a dead body does not die twice)");
+        check(g.waiting_count() == 0, "and nothing stays behind");
+
+        // The object's flag is ahead of the sync that moves its components.
+        boss->SetActive(false);
+        give(g, boss, health(44.0f));
+        g.sync_and_run(s);
+        check(component<ecs::Health>(g, boss) && component<ecs::Health>(g, boss)->current == 44.0f, "changed in the frame it is switched off: kept");
+        give(g, boss, health(45.0f));
+        boss->SetActive(true);
+        give(g, boss, health(46.0f));
+        g.sync_and_run(s);
+        check(component<ecs::Health>(g, boss) && component<ecs::Health>(g, boss)->current == 46.0f && g.waiting_count() == 0,
+              "changed in the frame it is switched on: kept");
+
+        // An object that had none gets one while it is off.
+        off(rock);
+        check(!g.components_of(*rock) && g.components_of(*rock, true), "off and without any, it gets a place when asked for one");
+        give(g, rock, health(5.0f));
+        on(rock);
+        check(in_world() == 3 && component<ecs::Health>(g, rock)->current == 5.0f, "added while off, it has it when switched on");
+
+        // Off, nothing happens to it. The effect takes its bonus back later: they stay together.
+        ecs::AttributeSet a; a.define("Speed", 10.0f, 0.0f, 100.0f); a.define("Health", 50.0f, 0.0f, 100.0f);
+        give(g, rock, a);
+        ecs::Regeneration r; r.entries.push_back({"Health", 10.0f});
+        give(g, rock, r);
+        ecs::apply_effect(g.world(), static_cast<ecs::Entity>(g.ecs_entity_id(rock->GetTransform())), haste());
+        auto stat = [&](const char* n) { const auto* t = component<ecs::AttributeSet>(g, rock); return t ? t->get(n) : -1.0f; };
+        auto seconds = [&](int n) { for (int i = 0; i < n * 60; ++i) g.tick_gameplay(1.0f / 60.0f); };
+        off(rock);
+        seconds(2);
+        check(stat("Speed") == 15.0f && stat("Health") == 50.0f, "off for two seconds, its effect and its regeneration wait");
+        on(rock);
+        seconds(2);
+        check(stat("Speed") == 10.0f, "on again, a one-second bonus ends (it does not stay for good)");
+        check(stat("Health") > 60.0f, "and it regenerates");
+    }
+
+    std::printf("\nSaved while an object is off:\n");
+    {
+        const std::string file = (std::filesystem::temp_directory_path() / "gws_ecssync_check.gameplay").string();
+        auto make = [](const char* name) {
+            auto s = std::make_shared<scene::Scene>(name);
+            for (const char* n : {"One", "Two", "Three"}) s->CreateEntity(n);
+            return s;
+        };
+        auto s = make("saved");
+        editor::EcsSceneBridge g;
+        g.sync_and_run(s);
+        for (int i = 0; i < 3; ++i) give(g, s->GetEntities()[i], health(10.0f * float(i + 1)));
+        give(g, s->GetEntities()[1], ecs::Mortal{}).corpse_time = 9.0f;   // the only one that has this
+        s->GetEntities()[1]->SetActive(false);
+        auto read = [&] { std::ifstream in(file); std::stringstream ss; ss << in.rdbuf(); return ss.str(); };
+        g.save_gameplay(s, file);
+        const std::string early = read();
+        g.sync_and_run(s);
+        check(g.save_gameplay(s, file), "the scene is saved");
+        const std::string text = read();
+        check(early == text, "and the same when it is saved in the frame it is switched off");
+        check(text.find("ENTITY 0\n") != std::string::npos && text.find("ENTITY 1 off\n") != std::string::npos,
+              "the file has the object, and says it is off");
+
+        auto t = make("opened");                      // the scene file opened again
+        t->GetEntities()[1]->SetActive(false);
+        editor::EcsSceneBridge o;
+        check(o.load_gameplay(t, file), "and is opened");
+        const auto two = t->GetEntities()[1];
+        check(component<ecs::Health>(o, two) && component<ecs::Health>(o, two)->current == 20.0f && o.world().count<ecs::Health>() == 2,
+              "it has its components, still off");
+        check(component<ecs::Mortal>(o, two) && component<ecs::Mortal>(o, two)->corpse_time == 9.0f, "the one that no other object has too");
+        two->SetActive(true);
+        check(o.save_gameplay(t, file), "switched on, and saved before the next frame");
+        o.sync_and_run(t);
+        check(component<ecs::Health>(o, two)->current == 20.0f && o.world().count<ecs::Health>() == 3, "on, it is in the game with it");
+        auto u = make("opened again");
+        editor::EcsSceneBridge p;
+        p.load_gameplay(u, file);
+        check(p.world().count<ecs::Health>() == 3, "and that save has it too");
+        check(!g.save_gameplay(s, (std::filesystem::temp_directory_path() / "gws_no_such_folder" / "x.gameplay").string()),
+              "a file that cannot be written is reported");
+        std::error_code ec;
+        std::filesystem::remove(file, ec);
+    }
+
+    std::printf("\nDeleted objects, and new ones in their place:\n");
+    {
+        auto s = std::make_shared<scene::Scene>("deleted");
+        editor::EcsSceneBridge g;
+        auto kept = s->CreateEntity("Kept");
+        g.sync_and_run(s);
+        give(g, kept, health(12.0f));
+        s->RemoveEntity(kept);                        // the undo history holds it
+        g.sync_and_run(s);
+        check(!g.components_of(*kept, true) && g.world().count<ecs::Health>() == 0, "deleted, there is nothing to show or write to");
+        s->AddEntity(kept);
+        g.sync_and_run(s);
+        check(component<ecs::Health>(g, kept) && component<ecs::Health>(g, kept)->current == 12.0f, "its deletion undone, it has its components");
+
+        // An object made in the frame another is freed often gets its memory.
+        int handed_on = 0;
+        for (int round = 0; round < 50; ++round) {
+            auto enemy = s->CreateEntity("Enemy");
+            g.sync_and_run(s);
+            give(g, enemy, health(0.0f));
+            s->RemoveEntity(enemy);
+            enemy.reset();
+            std::vector<std::shared_ptr<scene::Entity>> next;
+            for (int i = 0; i < 4; ++i) next.push_back(s->CreateEntity("Next"));
+            g.sync_and_run(s);
+            for (auto& n : next) { if (component<ecs::Health>(g, n)) ++handed_on; s->RemoveEntity(n); }
+        }
+        check(handed_on == 0, "an object made in the frame another is freed gets none of its components (" + std::to_string(handed_on) + ")");
+
+        // Off, then gone for good: what waited for them goes too.
+        size_t most = 0;
+        for (int round = 0; round < 20; ++round) {
+            std::vector<std::shared_ptr<scene::Entity>> wave;
+            for (int i = 0; i < 100; ++i) { wave.push_back(s->CreateEntity("Wave")); }
+            g.sync_and_run(s);
+            for (auto& w : wave) { give(g, w, health(1.0f)); w->SetActive(false); }
+            g.sync_and_run(s);
+            most = std::max(most, g.waiting_count());
+            for (auto& w : wave) s->RemoveEntity(w);
+        }
+        check(most >= 100 && most <= 300, "2,000 switched off and freed, never more than a few waves are kept (" + std::to_string(most) + ")");
+        g.sync_and_run(nullptr);
+        g.sync_and_run(s);
+        check(component<ecs::Health>(g, kept) && component<ecs::Health>(g, kept)->current == 12.0f, "and a scene that was closed and shown again has all of it");
+    }
 
     std::printf("\nSteady state verifies a slice, and the slices cover everything:\n");
     {

@@ -246,7 +246,7 @@ slots. Most have a page under [systems/](systems/). Much of it is set up through
 | [GAM-3] | Place a prefab while playing | Partial | an ability can. Scripts place simple shapes and models without collision, logic graphs only shapes. The **Spawner** component counts and asks, and nothing appears | S |
 | [GAM-4] | Dialogue | Missing | branches, conditions, choices, a screen, voice lines | M |
 | [GAM-5] | Cutscenes in a game | Partial | a `.seq` file has seven transform channels and plays only in the Timeline panel. Missing: a player for games, and tracks for cameras, events and sound | M |
-| [GAM-6] | Save more | Partial | the player and gameplay values are saved. Missing: where other objects are, what was spawned or destroyed, what scripts and logic graphs remember, autosave | M |
+| [GAM-6] | Save more | Partial | the player and gameplay values are saved. Missing: where other objects are, what is switched off when saving or loading, what was spawned or destroyed, what scripts and logic graphs remember, autosave | M |
 | [GAM-7] | Screens and HUD parts | Missing | map and minimap with markers, damage numbers, notices, shop, crafting and dialogue screens, comparing items | M |
 | [GAM-8] | More cameras | Partial | missing: fixed, top-down, isometric, side-on, on rails | M |
 | [GAM-9] | Guns | Partial | missing: less damage at a distance, mods that show on the model | S |

@@ -12,6 +12,10 @@
 // that flips the default the other way would silently corrupt scenes during
 // ordinary play-testing, and would be very hard to notice by hand. So the
 // keep == false path is tested as carefully as the keep == true path.
+//
+// The other half of it is Stop: what Play switched off, destroyed, killed or put
+// on an object must leave the scene's gameplay components exactly as they were
+// before Play. Section 10 does what BeginPlayMode and EndPlayMode in main.cpp do.
 // ============================================================================
 #include "play_mode_changes.h"
 #include "ecs_bridge.h"
@@ -23,12 +27,25 @@
 #include "ecs/world.h"
 #include "ecs/components.h"
 #include "ecs/authorable_components.h"
+#include "ecs/gameplay_abilities.h"
+#include "ecs/gameplay_ability_cast.h"
+#include "ecs/gameplay_attributes.h"
+#include "ecs/gameplay_effects.h"
+#include "ecs/gameplay_inventory.h"
+#include "ecs/gameplay_life.h"
+#include "ecs/gameplay_movement.h"
+#include "ecs/gameplay_status.h"
+#include "ecs/gameplay_tags.h"
+#include "ecs/gameplay_weapons.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <cstdint>
+#include <vector>
 
 using namespace schizo;
 
@@ -53,6 +70,42 @@ ecs::Health* health_of(editor::EcsSceneBridge& bridge, scene::Entity* e) {
     const uint32_t id = bridge.ecs_entity_id(e->GetTransform());
     if (id == editor::kNoEcsEntity) return nullptr;
     return bridge.world().try_get<ecs::Health>(static_cast<ecs::Entity>(id));
+}
+
+using Object = std::shared_ptr<scene::Entity>;
+
+// A component of `e`, switched off or not; null when it has none.
+template <typename T>
+T* component(editor::EcsSceneBridge& b, const Object& e) {
+    const auto at = b.components_of(*e);
+    return at ? at.world->try_get<T>(static_cast<ecs::Entity>(at.entity)) : nullptr;
+}
+template <typename T>
+T& give(editor::EcsSceneBridge& b, const Object& e, T value = T{}) {
+    const auto at = b.components_of(*e, true);
+    return at.world->add<T>(static_cast<ecs::Entity>(at.entity), std::move(value));
+}
+// The names of everything `e` has, in the registry's order.
+std::string names(editor::EcsSceneBridge& b, const Object& e) {
+    std::string s;
+    if (const auto at = b.components_of(*e))
+        for (const auto& ct : ecs::authorable_components())
+            if (ct.has(*at.world, static_cast<ecs::Entity>(at.entity))) s += (s.empty() ? "" : ", ") + std::string(ct.name);
+    return s.empty() ? "nothing" : s;
+}
+float attribute(editor::EcsSceneBridge& b, const Object& e, const char* name) {
+    const auto* a = component<ecs::AttributeSet>(b, e);
+    return a ? a->get(name) : -1.0f;
+}
+// +5 Speed for a second, taken back when it ends.
+ecs::GameplayEffect haste() {
+    ecs::GameplayEffect fx;
+    fx.name = "Haste";
+    fx.duration_type = ecs::EffectDurationType::Duration;
+    fx.duration = 1.0f;
+    fx.revert_on_end = true;
+    fx.modifiers.push_back({"Speed", ecs::EffectOp::Add, 5.0f});
+    return fx;
 }
 
 }  // namespace
@@ -239,6 +292,112 @@ int main() {
         const auto r = pc.Diff(scn, &bridge);
         check(r.empty(), "Diff without Capture returns an empty report");
         check(!pc.has_baseline(), "has_baseline() is false before Capture");
+    }
+
+    // ---- 10. Stop gives back exactly what was there before Play -------------
+    std::printf("\nStop:\n");
+    {
+        const std::string snapshot = (std::filesystem::temp_directory_path() / "gws_playchanges_check.gameplay").string();
+        auto s = std::make_shared<scene::Scene>("stop");
+        editor::EcsSceneBridge br;
+        ecs::GameplayEventBus& bus = br.events();
+        auto make = [&](const char* name) { return s->CreateEntity(name); };
+        auto id_of = [&](const Object& o) { return static_cast<ecs::Entity>(br.ecs_entity_id(o->GetTransform())); };
+        auto first = make("First"), enemy = make("Enemy"), resting = make("Resting"), hasty = make("Hasty"),
+             runner = make("Runner"), dummy = make("Dummy"), plain = make("Plain"), last = make("Last");
+        br.sync_and_run(s);
+
+        ecs::AttributeSet body; body.define("Health", 100.0f, 0.0f, 100.0f); body.define("Speed", 10.0f, 0.0f, 100.0f);
+        give<ecs::Health>(br, first).current = 1.0f;
+        give(br, enemy, body);                                       // no Tags of its own: death gives it some
+        give<ecs::Mortal>(br, enemy).corpse_time = 0.0f;
+        give<ecs::Health>(br, resting).current = 55.0f;
+        give(br, hasty, body);
+        give(br, runner, body);
+        ecs::Ability dash; dash.name = "Dash";
+        give<ecs::AbilitySet>(br, dummy).abilities.push_back({dash, 0.0f});
+        give(br, dummy, body);
+        give<ecs::Inventory>(br, last).max_slots = 6;
+        resting->SetActive(false);                                   // switched off by whoever built the scene
+        br.sync_and_run(s);
+        auto all = [&] {
+            std::string t;
+            for (const auto& o : {enemy, resting, hasty, runner, dummy, plain, last}) t += o->GetName() + ": " + names(br, o) + "\n";
+            return t;
+        };
+        const std::string before = all();
+
+        // Play begins.
+        editor::PlayModeChanges pc;
+        pc.Capture(s, &br);
+        check(br.save_gameplay(s, snapshot, /*for_play=*/true), "Play notes what is there");
+
+        // The enemy dies and is hidden; two get a one-second bonus, and one of them is hidden before it ends.
+        component<ecs::AttributeSet>(br, enemy)->set("Health", 0.0f);
+        ecs::Rng rng(1);
+        std::vector<ecs::LifeEvent> life;
+        for (int i = 0; i < 3; ++i) ecs::tick_life(br.world(), 0.1f, &bus, rng, life);
+        check(std::any_of(life.begin(), life.end(), [](const auto& e) { return e.kind == ecs::LifeEvent::Kind::Removed; }) &&
+              component<ecs::GameplayTags>(br, enemy) && component<ecs::GameplayTags>(br, enemy)->has("state.dead"), "(an enemy died in it)");
+        enemy->SetActive(false);
+        for (const auto& o : {hasty, runner}) ecs::apply_effect(br.world(), id_of(o), haste());
+        ecs::StatusDef slow; slow.id = "slow"; slow.duration = 1.0f; slow.mods.push_back({"Speed", -3.0f});
+        ecs::register_status_def(slow);
+        for (const auto& o : {hasty, runner}) ecs::apply_status(br.world(), id_of(o), "slow", 1);
+        check(attribute(br, hasty, "Speed") == 12.0f && attribute(br, runner, "Speed") == 12.0f, "(two are faster and slowed for a second)");
+        hasty->SetActive(false);
+        // One lays a fire that burns for half a minute, where everybody stands, and has a streak of hits.
+        ecs::AbilityDef fire; fire.id = "fire"; fire.damage = 10.0f; fire.radius = 5.0f; fire.zone_time = 30.0f; fire.zone_period = 0.5f;
+        ecs::register_ability_def(fire);
+        give<ecs::AbilityZones>(br, runner).zones.push_back({"fire", glm::vec3(0.0f), 30.0f, 0.0f});
+        give<ecs::GearMemory>(br, runner).windows["streak"].count = 3;
+        give<ecs::Movement>(br, plain);                              // a component is added to one that had none
+        resting->SetActive(true);                                    // one that was off is switched on
+        br.sync_and_run(s);
+
+        // What the "keep changes" list says about it.
+        auto report = pc.Diff(s, &br);
+        const auto lists = [&](const char* object, const char* comp) { return find(report, object, comp) != nullptr; };
+        check(!lists("Resting", "Health"), "switched on in Play is not \"added during play\"");
+        check(!lists("Enemy", "Attributes") && !lists("Enemy", "Tags"), "a hidden body is not offered as a change to keep");
+        check(lists("Plain", "Movement") && lists("Runner", "Attributes"), "real changes are");
+
+        // A script destroys the first object: every one after it moves up in the list.
+        s->RemoveEntity(first);
+        br.sync_and_run(s);
+
+        // Stop: what Play hid is shown again, then the components are put back.
+        enemy->SetActive(true);
+        hasty->SetActive(true);
+        resting->SetActive(false);
+        check(br.load_gameplay(s, snapshot), "Stop puts it back");
+        const std::string after = all();
+        check(after == before, "each object has its own components again, no more and no less");
+        if (after != before) std::printf("before:\n%safter:\n%s", before.c_str(), after.c_str());
+        check(attribute(br, enemy, "Health") == 100.0f && !component<ecs::Mortal>(br, enemy)->dead, "the enemy lives");
+        check(component<ecs::Health>(br, resting) && component<ecs::Health>(br, resting)->current == 55.0f, "the object that was off still has its Health");
+        check(component<ecs::Inventory>(br, last) && component<ecs::Inventory>(br, last)->max_slots == 6, "the last one its own Inventory, not its neighbour's");
+        check(component<ecs::AbilitySet>(br, dummy) && component<ecs::AbilitySet>(br, dummy)->abilities.size() == 1, "the test dummy its ability");
+
+        // The next Play: nothing of the last one is left running.
+        for (int i = 0; i < 120; ++i) br.tick_gameplay(1.0f / 60.0f);
+        check(attribute(br, hasty, "Speed") == 10.0f && attribute(br, runner, "Speed") == 10.0f,
+              "two seconds into the next Play the speeds are the scene's (" + std::to_string(attribute(br, hasty, "Speed")) + ", " +
+              std::to_string(attribute(br, runner, "Speed")) + ")");
+        check(attribute(br, enemy, "Health") == 100.0f && attribute(br, hasty, "Health") == 100.0f,
+              "the fire of the last Play hurts nobody (" + std::to_string(attribute(br, enemy, "Health")) + ")");
+        check(!component<ecs::GearMemory>(br, runner), "and the streak of hits starts afresh");
+
+        // Keeping a change, and undoing that, on an object that is switched off meanwhile.
+        for (auto& c : report.changes) c.keep = c.entity_name == "Plain" && c.component == "Movement";
+        plain->SetActive(false);
+        br.sync_and_run(s);
+        const auto undo = editor::PlayModeChanges::SnapshotCurrent(report.changes, s, &br);
+        check(editor::PlayModeChanges::Apply(report.changes, s, &br) == 1 && component<ecs::Movement>(br, plain), "a kept change reaches a switched-off object");
+        editor::PlayModeChanges::Apply(undo, s, &br);
+        check(!component<ecs::Movement>(br, plain), "and so does undoing it");
+        std::error_code ec;
+        std::filesystem::remove(snapshot, ec);
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

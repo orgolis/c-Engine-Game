@@ -86,7 +86,7 @@ struct Editor {
         undo.push_back(std::move(s));
     }
     bool apply(const Step& s, bool forward) {
-        return editor::apply_component_state(bridge, s.object->GetTransform(), forward ? s.after : s.before);
+        return editor::apply_component_state(bridge, *s.object, forward ? s.after : s.before);
     }
 
     void frame() {
@@ -139,8 +139,8 @@ struct Editor {
     }
 
     template <typename T> T* get(scene::Entity* o) {
-        const uint32_t id = bridge.ecs_entity_id(o->GetTransform());
-        return id == editor::kNoEcsEntity ? nullptr : bridge.world().try_get<T>(static_cast<ecs::Entity>(id));
+        const auto at = bridge.components_of(*o);
+        return at ? at.world->try_get<T>(static_cast<ecs::Entity>(at.entity)) : nullptr;
     }
 };
 
@@ -321,6 +321,8 @@ int main(int, char** argv) {
             scn->AddEntity(keep);
             bridge.sync_and_run(scn);
             check(bridge.ecs_entity_id(hero->GetTransform()) != id_was, "its deletion undone, the object has a new ECS entity");
+            const auto* bag = ed.get<ecs::Inventory>(hero);
+            check(bag && bag->max_slots == 77, "with the components it had");
             check(ed.apply(step, false) && ed.get<ecs::Health>(hero) && ed.get<ecs::Health>(hero)->max == was, "and the step is applied to that one");
         }
 
@@ -336,8 +338,45 @@ int main(int, char** argv) {
         ed.button(0, false);
     }
 
-    // ---- 6. every component ---------------------------------------------------
-    std::printf("[6] all %d components on one object\n", static_cast<int>(kinds.size()));
+    // ---- 6. the object is switched off ----------------------------------------
+    std::printf("[6] a switched-off object\n");
+    {
+        auto active = [&](bool on) { crate->SetActive(on); bridge.sync_and_run(scn); };
+        auto max = [&] { const auto* h = ed.get<ecs::Health>(crate); return h ? h->max : -1.0f; };
+        ed.selected = crate;
+        ed.undo.clear();
+        const float was = max();
+        active(false);
+        ed.away();
+        check(ed.find(ed.id_of({"Health", "max"}), at), "its components are shown");
+        ed.button(0, true);
+        for (int i = 1; i <= 5; ++i) ed.mouse(ImVec2(at.x + 6.0f * i, at.y));
+        ed.button(0, false);
+        ed.frame();
+        const float now = max();
+        check(now > was && ed.undo.size() == 1, "and can be changed, as one undo step");
+        if (!ed.undo.empty()) {
+            check(ed.apply(ed.undo.back(), false) && max() == was, "undone");
+            check(ed.apply(ed.undo.back(), true) && max() == now, "redone");
+        }
+        active(true);
+        check(bridge.ecs_entity_id(crate->GetTransform()) != editor::kNoEcsEntity && max() == now, "switched on, it is in the game with the new value");
+
+        // Without components, nothing waits for it when it is switched off: undo makes the place.
+        ed.undo.clear();
+        ed.away();
+        ed.find(ed.id_of({"Health", "Health"}), at);
+        ed.click(at, 1);
+        if (ed.find_in_popup("Remove Component", at)) ed.click(at);
+        check(!ed.get<ecs::Health>(crate) && ed.undo.size() == 1, "its only component removed");
+        active(false);
+        check(!ed.undo.empty() && ed.apply(ed.undo.back(), false) && max() == now, "and switched off: undo still brings it back");
+        active(true);
+        check(max() == now, "and it is there when it is switched on");
+    }
+
+    // ---- 7. every component ---------------------------------------------------
+    std::printf("[7] all %d components on one object\n", static_cast<int>(kinds.size()));
     {
         const auto ae = static_cast<ecs::Entity>(bridge.ecs_entity_id(all->GetTransform()));
         for (const auto& ct : kinds) ct.add(bridge.world(), ae);
@@ -374,7 +413,7 @@ int main(int, char** argv) {
         check(ed.undo.empty(), "looking at them changes nothing");
     }
 
-    // ---- 7. what it costs ------------------------------------------------------
+    // ---- 8. what it costs ------------------------------------------------------
     {
         ed.away();
         auto time = [&](scene::Entity* o, bool with_undo = true) {
@@ -389,8 +428,8 @@ int main(int, char** argv) {
         std::printf("  a frame of the panel: %.0f us empty, %.0f us with the test dummy (%.0f us without undo), %.0f us with all components\n", none, d, d0, a);
     }
 
-    // ---- 8. the Inspector draws it ---------------------------------------------
-    std::printf("[7] the editor's Inspector\n");
+    // ---- 9. the Inspector draws it ---------------------------------------------
+    std::printf("[8] the editor's Inspector\n");
     {
         const fs::path root = find_repo_root(fs::absolute(fs::path(argv[0])).parent_path());
         if (root.empty()) std::printf("  SKIP needs a source checkout\n");

@@ -301,6 +301,11 @@ if (player->IsActiveInHierarchy()) {
 }
 ```
 
+A switched-off object keeps its gameplay components (health, inventory, running
+effects). Nothing ticks them meanwhile, and they go on where they stopped when it is
+switched on again. The Inspector shows them and they can be edited, and the scene is
+saved with them.
+
 ### Scene Statistics
 
 ```cpp

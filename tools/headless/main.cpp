@@ -115,6 +115,14 @@ int main(int argc, char** argv) {
             loaded_from = guess.string();
     }
 
+    // Objects that are switched off in the scene take no part in the run;
+    // --save-to writes them as they were.
+    ecs::SaveGame switched_off = ecs::SaveGame::capture(world);
+    std::erase_if(switched_off.entries, [](const auto& en) { return !en.off; });
+    std::vector<ecs::Entity> off;
+    for (auto e : world.view<ecs::SwitchedOff>()) off.push_back(e);
+    for (auto e : off) world.destroy(e);
+
     const float dt = 1.0f / hz;
     for (int i = 0; i < frames; ++i)
         ecs::tick_all_gameplay(world, bus, timers, combat_accum, dt);
@@ -134,6 +142,7 @@ int main(int argc, char** argv) {
     // --save-to writes the final world, so a run can produce a fixture for
     // other tools (and for regression tests) rather than only reporting.
     if (const char* sp = opt(argc, argv, "--save-to")) {
+        switched_off.apply(world);
         if (!ecs::save_game_file(world, sp))
             std::fprintf(stderr, "headless: failed to write %s\n", sp);
     }

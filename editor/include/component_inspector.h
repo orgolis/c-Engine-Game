@@ -12,7 +12,7 @@
 
 #include "reflection/reflection.h"
 
-namespace schizo::scene { class Entity; class Transform; }
+namespace schizo::scene { class Entity; }
 
 namespace schizo::editor {
 
@@ -36,12 +36,12 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::E
 // ("Edit Health", "Add Movement", "Remove Weapon", "Edit Inventory, Equipment").
 std::string keep_changed_components(CoalescedEdit& edit);
 
-// Puts the components in `state` (a reported edit's before or after) back on the
-// object owning `tf`: those it names as absent are removed. The object is looked
-// up now, not when the edit was made: its ECS entity is another one after a
-// delete and its undo. False when it has none (deleted, switched off, or in a
-// scene no longer open). Lives here because main.cpp includes no ECS headers.
-bool apply_component_state(EcsSceneBridge& bridge, const schizo::scene::Transform* tf,
+// Puts the components in `state` (a reported edit's before or after) back on
+// `object`: those it names as absent are removed. Where they are is looked up
+// now, not when the edit was made: its ECS entity is another one after a delete
+// and its undo. False when the object is deleted or its scene no longer open.
+// Lives here because main.cpp includes no ECS headers.
+bool apply_component_state(EcsSceneBridge& bridge, const schizo::scene::Entity& object,
                            const std::vector<uint8_t>& state);
 
 // Draw a floating, interactable inventory window for every ECS entity that has an

@@ -58,7 +58,7 @@ given one by hand (they get Save Ids 2 and 1). Give an object a Save Id
 (3 or more, each its own) for its gameplay state to be saved too.
 
 Not saved yet: where other objects are, and anything that is not a gameplay
-component.
+component. Objects that are switched off when you save or load are left out.
 
 The format is `ecs::PlaySave` in `engine/core/ecs/gameplay_savegame.h`,
 checked by `tools/gameplay_check`.

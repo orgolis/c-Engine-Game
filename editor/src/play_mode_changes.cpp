@@ -111,10 +111,10 @@ void PlayModeChanges::Capture(const std::shared_ptr<schizo::scene::Scene>& scene
         b.scale       = t->GetLocalScale();
 
         if (bridge) {
-            const uint32_t eid = bridge->ecs_entity_id(t);
-            if (eid != kNoEcsEntity) {
-                auto& world = bridge->world();
-                const auto e = static_cast<schizo::ecs::Entity>(eid);
+            // A switched-off object's too: switched on in Play, it has not gained them.
+            if (const auto at = bridge->components_of(*ent)) {
+                auto& world = *at.world;
+                const auto e = static_cast<schizo::ecs::Entity>(at.entity);
                 for (const auto& ct : schizo::ecs::authorable_components()) {
                     if (!ct.has(world, e)) continue;
                     if (const void* comp = ct.get(world, e))
@@ -175,6 +175,8 @@ PlayChangeReport PlayModeChanges::Diff(
         }
 
         // --- authorable ECS components ---
+        // Active objects only: on the bodies and used pickups Play switched off,
+        // "Health 100 -> 0" would be a row for each, and nothing to keep.
         if (!bridge) continue;
         const uint32_t eid = bridge->ecs_entity_id(t);
         if (eid == kNoEcsEntity) continue;
@@ -257,10 +259,10 @@ std::vector<PlayChange> PlayModeChanges::SnapshotCurrent(
         } else if (bridge) {
             const auto* ct = schizo::ecs::find_authorable(r.component.c_str());
             if (!ct) continue;
-            const uint32_t eid = bridge->ecs_entity_id(t);
-            if (eid == kNoEcsEntity) continue;
-            auto& world = bridge->world();
-            const auto e = static_cast<schizo::ecs::Entity>(eid);
+            const auto at = bridge->components_of(*it->second, /*make=*/true);
+            if (!at) continue;
+            auto& world = *at.world;
+            const auto e = static_cast<schizo::ecs::Entity>(at.entity);
             // Absent now -> an empty payload, which Apply reads as "remove".
             // That is what correctly undoes a row that ADDS a component.
             cur.bytes.clear();
@@ -302,10 +304,10 @@ size_t PlayModeChanges::Apply(const std::vector<PlayChange>& changes,
         if (!bridge) continue;
         const auto* ct = schizo::ecs::find_authorable(c.component.c_str());
         if (!ct) continue;
-        const uint32_t eid = bridge->ecs_entity_id(t);
-        if (eid == kNoEcsEntity) continue;
-        auto& world = bridge->world();
-        const auto e = static_cast<schizo::ecs::Entity>(eid);
+        const auto at = bridge->components_of(*it->second, /*make=*/true);
+        if (!at) continue;
+        auto& world = *at.world;
+        const auto e = static_cast<schizo::ecs::Entity>(at.entity);
 
         if (c.bytes.empty()) {                    // the "removed during play" row
             if (ct->has(world, e)) { ct->remove(world, e); ++applied; }

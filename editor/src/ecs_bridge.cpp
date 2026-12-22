@@ -61,6 +61,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -445,6 +446,36 @@ bool mirror_in_place(MirrorPools& P, ecs::Entity e, scene::Entity* o,
 // Below this many entities, fanning out costs more than it spreads.
 constexpr size_t kParallelMirrorMin = 1024;
 
+// What an object can have besides its authorable components; no file holds it.
+//
+// `waits`: goes along when the object is switched off. Effects and statuses take
+// their bonus off the attributes again when they end, so they have to stay with
+// them: without its effect, a bonus is there for good.
+// `from_play`: the running game put it on, so Stop takes it off -- a fire still
+// burning would go on hurting the enemies Stop has just healed. (The ability set
+// is the test dummy's, made in the editor.)
+struct UnsavedComponent {
+    ecs::AuthorableComponent type;
+    bool                     waits;
+    bool                     from_play;
+};
+const std::vector<UnsavedComponent>& unsaved_components() {
+    static const std::vector<UnsavedComponent> list = {
+        {ecs::make_authorable_custom<ecs::ActiveEffects>("Active Effects", nullptr, nullptr), true, true},
+        {ecs::make_authorable_custom<ecs::Statuses>("Statuses", nullptr, nullptr), true, true},
+        {ecs::make_authorable_custom<ecs::TimedWeaponRatings>("Timed Weapon Ratings", nullptr, nullptr), true, true},
+        {ecs::make_authorable_custom<ecs::DamageReceiver>("Damage Receiver", nullptr, nullptr), true, true},
+        {ecs::make_authorable_custom<ecs::AbilityObjectPart>("Ability Object Part", nullptr, nullptr), true, true},
+        {ecs::make_authorable_custom<ecs::AbilitySet>("Ability Set", nullptr, nullptr), true, false},
+        {ecs::make_authorable_custom<ecs::AbilityZones>("Ability Zones", nullptr, nullptr), false, true},
+        {ecs::make_authorable_custom<ecs::AbilityShots>("Ability Shots", nullptr, nullptr), false, true},
+        {ecs::make_authorable_custom<ecs::AbilityRequests>("Ability Requests", nullptr, nullptr), false, true},
+        {ecs::make_authorable_custom<ecs::GearMemory>("Gear Memory", nullptr, nullptr), false, true},
+        {ecs::make_authorable_custom<ecs::DamageLog>("Damage Log", nullptr, nullptr), false, true},
+    };
+    return list;
+}
+
 }  // namespace
 
 
@@ -480,9 +511,94 @@ struct EcsSceneBridge::Impl {
         uint64_t    stamp  = 0;      // the last sync that saw it active
         glm::mat4   world{1.0f};     // ECS-computed world matrix, this sync
         glm::mat4   local{1.0f};     // its local matrix: both survive index shifts
+        // Whose slot this is. Also what makes the key safe: a Transform sits in
+        // its Entity, both places that make one use make_shared, and that block
+        // is not reused while anything still points at it. Without this, an
+        // object made in the frame another was freed could get its address, and
+        // with it that object's gameplay components.
+        std::weak_ptr<const scene::Entity> owner;
     };
     std::unordered_map<scene::Transform*, Slot> slots;
     uint64_t                                    sync_stamp = 0;
+
+    // The gameplay components of objects without a slot: switched off, or
+    // deleted while the undo history still holds them. An object's ECS entity is
+    // the only place that has them, and it goes when the object does -- which
+    // used to be the end of them: one click on Active, or a save meanwhile, and
+    // they were lost. So they are moved here, where no system runs, and back.
+    struct Waiting {
+        ecs::Entity                        entity = ecs::null_entity;   // in waiting_world
+        std::weak_ptr<const scene::Entity> owner;
+    };
+    ecs::World                                     waiting_world;
+    std::unordered_map<scene::Transform*, Waiting> waiting;
+    size_t                                         waiting_sweep_at = 64;
+    std::weak_ptr<scene::Scene>                    scene;   // the last one synced
+
+    Waiting& waiting_place(scene::Transform* tf, const std::weak_ptr<const scene::Entity>& owner) {
+        // Objects freed meanwhile: dropped once the table has doubled.
+        if (waiting.size() >= waiting_sweep_at) {
+            for (auto it = waiting.begin(); it != waiting.end();) {
+                if (it->second.owner.expired()) {
+                    waiting_world.destroy(it->second.entity);
+                    it = waiting.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            waiting_sweep_at = std::max<size_t>(64, waiting.size() * 2);
+        }
+        Waiting& w = waiting[tf];
+        if (w.entity == ecs::null_entity) w = {waiting_world.create(), owner};
+        return w;
+    }
+    bool in_use(const ecs::AuthorableComponent& ct) { return ct.in_use(world) || ct.in_use(waiting_world); }
+    // The authorable types some object has, in the registry's order.
+    std::vector<const ecs::AuthorableComponent*> types_in_use() {
+        std::vector<const ecs::AuthorableComponent*> types;
+        for (const auto& ct : ecs::authorable_components())
+            if (in_use(ct)) types.push_back(&ct);
+        return types;
+    }
+    template <typename Fn>
+    static void each_kept_type(Fn&& fn) {
+        for (const auto& ct : ecs::authorable_components()) fn(ct);
+        for (const auto& u : unsaved_components())
+            if (u.waits) fn(u.type);
+    }
+    // An object is active now: its ECS entity, with what waited for it.
+    void open_slot(Slot& sl, scene::Transform* tf, const scene::Entity* object) {
+        sl.entity = world.create();
+        world.add<ecs::LocalToWorld>(sl.entity, ecs::LocalToWorld{});
+        world.add<ShadowParent>(sl.entity, ShadowParent{});
+        sl.owner = object->weak_from_this();
+        if (waiting.empty()) return;
+        if (auto it = waiting.find(tf); it != waiting.end()) {
+            each_kept_type([&](const ecs::AuthorableComponent& ct) { ct.move(waiting_world, it->second.entity, world, sl.entity); });
+            waiting_world.destroy(it->second.entity);
+            waiting.erase(it);
+        }
+    }
+    // An object is not active any more: switched off, deleted, or freed.
+    void close_slot(Slot& sl, scene::Transform* tf) {
+        if (!sl.owner.expired()) {
+            ecs::Entity to = ecs::null_entity;
+            each_kept_type([&](const ecs::AuthorableComponent& ct) {
+                if (!ct.has(world, sl.entity)) return;
+                if (to == ecs::null_entity) to = waiting_place(tf, sl.owner).entity;
+                ct.move(world, sl.entity, waiting_world, to);
+            });
+        }
+        world.destroy(sl.entity);
+    }
+    // The slot first: the object's flag can be a frame ahead of the sync that
+    // moves its components.
+    Place find(const scene::Transform* tf) {
+        auto* key = const_cast<scene::Transform*>(tf);
+        if (auto it = slots.find(key); it != slots.end()) return {&world, entt::to_integral(it->second.entity)};
+        if (auto it = waiting.find(key); it != waiting.end()) return {&waiting_world, entt::to_integral(it->second.entity)};
+        return {};
+    }
 
     // Per-sync working arrays (active entities this sync, in iteration
     // order). Members rather than locals so their capacity survives: at scene
@@ -735,32 +851,52 @@ uint32_t EcsSceneBridge::ecs_entity_id(const schizo::scene::Transform* tf) const
     return entt::to_integral(it->second.entity);
 }
 
+EcsSceneBridge::Place EcsSceneBridge::components_of(const schizo::scene::Entity& object, bool make) {
+    const Place at = impl_->find(object.GetTransform());
+    if (at.world == &impl_->world) return at;
+    // Deleted, or its scene is closed: undo must not write to it unseen.
+    const auto scene = impl_->scene.lock();
+    if (!scene || scene->GetEntityById(object.GetId()).get() != &object) return {};
+    if (at || !make || object.IsActiveInHierarchy()) return at;
+    auto* tf = const_cast<scene::Transform*>(object.GetTransform());
+    return {&impl_->waiting_world, entt::to_integral(impl_->waiting_place(tf, object.weak_from_this()).entity)};
+}
+
+size_t EcsSceneBridge::waiting_count() const { return impl_->waiting.size(); }
+
 // Generic reflection-driven component (de)serialization lives in
 // ecs/component_serialize.h (shared with prefabs); used via ecs:: below.
 
 bool EcsSceneBridge::save_gameplay(
-    const std::shared_ptr<schizo::scene::Scene>& scene, const std::string& path) {
+    const std::shared_ptr<schizo::scene::Scene>& scene, const std::string& path, bool for_play) {
     if (!scene) return false;
     std::ofstream out(path, std::ios::trunc);
     if (!out) return false;
-    out << "# GameWorldshaper gameplay components (entity-index keyed)\n";
+    out << "# GameWorldshaper gameplay components (" << (for_play ? "Play's snapshot, object-id" : "entity-index") << " keyed)\n";
     const auto& ents = scene->GetEntities();
+    const auto types = impl_->types_in_use();
     for (size_t i = 0; i < ents.size(); ++i) {
         const auto& e = ents[i];
         if (!e) continue;
-        const uint32_t id = ecs_entity_id(e->GetTransform());
-        if (id == kNoEcsEntity) continue;
-        const ecs::Entity ee = static_cast<ecs::Entity>(id);
+        const Place at = impl_->find(e->GetTransform());
+        if (!at) continue;
+        const ecs::Entity ee = static_cast<ecs::Entity>(at.entity);
         bool header = false;
-        for (const auto& ct : ecs::authorable_components()) {
-            if (!ct.has(impl_->world, ee)) continue;
-            void* comp = ct.get(impl_->world, ee);
+        for (const auto* type : types) {
+            const auto& ct = *type;
+            if (!ct.has(*at.world, ee)) continue;
+            void* comp = ct.get(*at.world, ee);
             if (!comp) continue;
-            if (!header) { out << "ENTITY " << i << "\n"; header = true; }
+            if (!header) {
+                if (for_play) out << "ENTITY @" << e->GetId() << "\n";
+                else          out << "ENTITY " << i << (e->IsActiveInHierarchy() ? "\n" : " off\n");
+                header = true;
+            }
             out << ct.name << '\t' << ecs::to_hex(ecs::serialize_authorable(ct, comp)) << "\n";
         }
     }
-    return true;
+    out.flush();
+    return static_cast<bool>(out);
 }
 
 bool EcsSceneBridge::load_gameplay(
@@ -770,23 +906,44 @@ bool EcsSceneBridge::load_gameplay(
     if (!in) return true;             // no sidecar -> nothing to restore (not an error)
     sync_and_run(scene);              // create ECS entities for the freshly-loaded scene
     const auto& ents = scene->GetEntities();
+    // Only what the file says. Stop loads over what Play left: an enemy that
+    // died in Play has the tag state.dead, and an effect still running would
+    // take its bonus off the value from before Play.
+    auto old = impl_->types_in_use();
+    for (const auto& u : unsaved_components())
+        if (u.from_play && impl_->in_use(u.type)) old.push_back(&u.type);
+    for (const auto& e : ents) {
+        if (!e) continue;
+        const Place at = impl_->find(e->GetTransform());
+        if (!at) continue;
+        for (const auto* ct : old) ct->remove(*at.world, static_cast<ecs::Entity>(at.entity));
+    }
     std::string line;
-    int idx = -1;
+    const scene::Entity* object = nullptr;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line[0] == '#') continue;
-        if (line.compare(0, 7, "ENTITY ") == 0) { idx = std::atoi(line.c_str() + 7); continue; }
-        if (idx < 0 || idx >= static_cast<int>(ents.size()) || !ents[idx]) continue;
+        if (line.compare(0, 7, "ENTITY ") == 0) {
+            const char* key = line.c_str() + 7;
+            if (*key == '@') {      // Play's snapshot; an object Play destroyed is not there
+                object = scene->GetEntityById(static_cast<uint32_t>(std::strtoul(key + 1, nullptr, 10))).get();
+            } else {
+                const int idx = std::atoi(key);
+                object = idx >= 0 && idx < static_cast<int>(ents.size()) ? ents[idx].get() : nullptr;
+            }
+            continue;
+        }
+        if (!object) continue;
         const size_t tab = line.find('\t');
         if (tab == std::string::npos) continue;
         const std::string name = line.substr(0, tab);
         const ecs::AuthorableComponent* ct = ecs::find_authorable(name.c_str());
         if (!ct) continue;
-        const uint32_t id = ecs_entity_id(ents[idx]->GetTransform());
-        if (id == kNoEcsEntity) continue;
-        const ecs::Entity ee = static_cast<ecs::Entity>(id);
-        ct->add(impl_->world, ee);    // default-construct, then overwrite from bytes
-        if (void* comp = ct->get(impl_->world, ee)) {
+        const Place at = components_of(*object, /*make=*/true);
+        if (!at) continue;
+        const ecs::Entity ee = static_cast<ecs::Entity>(at.entity);
+        ct->add(*at.world, ee);       // default-construct, then overwrite from bytes
+        if (void* comp = ct->get(*at.world, ee)) {
             const std::vector<uint8_t> bytes = ecs::from_hex(line.substr(tab + 1));
             ecs::deserialize_authorable(*ct, comp, bytes.data(), bytes.size());
         }
@@ -794,15 +951,15 @@ bool EcsSceneBridge::load_gameplay(
     return true;
 }
 
-bool EcsSceneBridge::save_entity_prefab(const schizo::scene::Transform* tf, const std::string& path) {
-    const uint32_t id = ecs_entity_id(tf);
-    if (id == kNoEcsEntity) return false;
+bool EcsSceneBridge::save_entity_prefab(const schizo::scene::Entity& object, const std::string& path) {
+    const Place at = components_of(object);
+    if (!at) return false;
     // Name = the file's stem (after the last slash, before the last dot).
     std::string name = path;
     if (const size_t s = name.find_last_of("/\\"); s != std::string::npos) name = name.substr(s + 1);
     if (const size_t d = name.find_last_of('.');  d != std::string::npos) name = name.substr(0, d);
 
-    const ecs::Prefab p = ecs::Prefab::capture(impl_->world, static_cast<ecs::Entity>(id), name);
+    const ecs::Prefab p = ecs::Prefab::capture(*at.world, static_cast<ecs::Entity>(at.entity), name);
     if (p.empty()) return false;   // nothing to save (no gameplay components on it)
     std::ofstream out(path, std::ios::trunc);
     if (!out) return false;
@@ -907,6 +1064,7 @@ void EcsSceneBridge::sync_and_run(
     entity_count_ = matrices_written_ = checked_ = verified_ = 0;
     created_ = reused_ = destroyed_ = 0;
 
+    impl_->scene = scene;
     auto& world        = impl_->world;
     auto& slots        = impl_->slots;
     auto& shadow       = impl_->shadow;
@@ -940,7 +1098,7 @@ void EcsSceneBridge::sync_and_run(
         impl_->have_prev_matrices = false;
         impl_->have_prev_mirror   = false;
         // Scene gone: tear down all persistent shadow entities.
-        for (auto& kv : slots) world.destroy(kv.second.entity);
+        for (auto& kv : slots) impl_->close_slot(kv.second, kv.first);
         destroyed_ = slots.size();
         slots.clear();
         impl_->prev_tf.clear();      // nothing from before may be reused
@@ -1046,9 +1204,7 @@ void EcsSceneBridge::sync_and_run(
             auto [it, inserted] = slots.try_emplace(oop_tf[i]);
             Impl::Slot& sl = it->second;
             if (inserted) {
-                sl.entity = world.create();
-                world.add<ecs::LocalToWorld>(sl.entity, ecs::LocalToWorld{});
-                world.add<ShadowParent>(sl.entity, ShadowParent{});
+                impl_->open_slot(sl, oop_tf[i], oop_ent[i]);
                 created_at[i] = 1;
                 ++created_;
             } else {
@@ -1081,7 +1237,7 @@ void EcsSceneBridge::sync_and_run(
         for (scene::Transform* key : cand) {
             auto it = slots.find(key);
             if (it != slots.end() && it->second.stamp != stamp) {
-                world.destroy(it->second.entity);
+                impl_->close_slot(it->second, key);
                 slots.erase(it);
                 ++destroyed_;
             }
@@ -1094,9 +1250,7 @@ void EcsSceneBridge::sync_and_run(
         auto [it, inserted] = slots.try_emplace(oop_tf[i]);
         Impl::Slot& sl = it->second;
         if (inserted) {
-            sl.entity = world.create();
-            world.add<ecs::LocalToWorld>(sl.entity, ecs::LocalToWorld{});
-            world.add<ShadowParent>(sl.entity, ShadowParent{});
+            impl_->open_slot(sl, oop_tf[i], oop_ent[i]);
             created_at[i] = 1;
             ++created_;
         } else {
@@ -1115,7 +1269,7 @@ void EcsSceneBridge::sync_and_run(
     if (slots.size() != oop_tf.size()) {
         for (auto it = slots.begin(); it != slots.end();) {
             if (it->second.stamp != stamp) {
-                world.destroy(it->second.entity);
+                impl_->close_slot(it->second, it->first);
                 it = slots.erase(it);
                 ++destroyed_;
             } else {

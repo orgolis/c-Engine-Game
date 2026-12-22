@@ -22,7 +22,7 @@
 
 #include <glm/fwd.hpp>
 
-namespace schizo::scene { class Scene; class Transform; }
+namespace schizo::scene { class Scene; class Entity; class Transform; }
 namespace schizo::ecs   { class World; class GameplayEventBus; class TimerManager; struct SocialState; struct LogicGraph; }  // fwd (keeps EnTT out of includers)
 
 namespace schizo::editor {
@@ -100,23 +100,47 @@ public:
     // entity hasn't been synced yet. Calls seed_demo_content() first.
     bool make_gameplay_dummy(const schizo::scene::Transform* tf);
     // The stable ECS entity id for an OOP entity (keyed by its Transform, as used
-    // during sync), or kNoEcsEntity if it hasn't been synced yet. Returned as a
-    // raw uint32 so includers need no EnTT.
+    // during sync), or kNoEcsEntity if it hasn't been synced yet or is switched
+    // off. Returned as a raw uint32 so includers need no EnTT. This is what the
+    // running game asks; to show, edit or save an object use components_of().
     uint32_t ecs_entity_id(const schizo::scene::Transform* tf) const;
+
+    // Where an object's gameplay components are. An active object has them in
+    // world(), on ecs_entity_id(). A switched-off one has no entity there -- no
+    // system may find it -- so they wait in a second world, which nothing ticks,
+    // and go back when it is switched on. Nothing for an object that is not in
+    // the scene, and for a new one until the next sync.
+    // `make`: a switched-off object that has none yet gets a place to put one.
+    struct Place {
+        schizo::ecs::World* world  = nullptr;
+        uint32_t            entity = kNoEcsEntity;
+        explicit operator bool() const { return world != nullptr; }
+    };
+    Place components_of(const schizo::scene::Entity& object, bool make = false);
+    // How many objects have components waiting (switched off, or deleted but
+    // still in the undo history).
+    size_t waiting_count() const;
 
     // --- Gameplay-component persistence (F3) ---
     // Save/load every scene entity's AUTHORABLE ECS components to a sidecar file,
     // keyed by the entity's INDEX in scene->GetEntities() (stable across save/load,
     // like NetId). Generic over the authorable-components registry via reflection —
-    // no per-component code. save writes; load syncs first (to create ECS entities)
-    // then applies. This is F3 and the seed of game-save (G9).
-    bool save_gameplay(const std::shared_ptr<schizo::scene::Scene>& scene, const std::string& path);
+    // no per-component code. This is F3 and the seed of game-save (G9).
+    //
+    // Switched-off objects are in the file too ("ENTITY 5 off"). `for_play` keys
+    // it by object id instead, for the state Stop puts back: Play can destroy an
+    // object, and with indices every one after it got its neighbour's components.
+    // False if it could not be written completely.
+    bool save_gameplay(const std::shared_ptr<schizo::scene::Scene>& scene, const std::string& path, bool for_play = false);
+    // Syncs first (to create ECS entities). Afterwards the scene's objects have
+    // what the file says and nothing else: what Play put on them is gone, running
+    // effects included.
     bool load_gameplay(const std::shared_ptr<schizo::scene::Scene>& scene, const std::string& path);
 
     // --- Prefabs (F4) ---
-    // Capture an entity's authorable components into a `.prefab` file (a template).
-    // Returns false if the entity has no gameplay components / isn't synced.
-    bool save_entity_prefab(const schizo::scene::Transform* tf, const std::string& path);
+    // Capture an object's authorable components into a `.prefab` file (a template).
+    // Returns false if it has no gameplay components / isn't synced.
+    bool save_entity_prefab(const schizo::scene::Entity& object, const std::string& path);
     // Load a `.prefab` and apply its components onto an entity — the instantiate
     // step of spawning. The caller creates the OOP entity + syncs first.
     bool apply_prefab_file(const schizo::scene::Transform* tf, const std::string& path);

@@ -33,14 +33,19 @@ namespace schizo::ecs {
 // A stable, game-assigned key so a saved entity can be matched on load.
 struct SaveId { uint64_t value = 0; };
 
+// A scene's .gameplay file has its switched-off objects too ("ENTITY 5 off").
+// Read with load_game_file they get this tag: a run leaves them out, an edit of
+// the file writes them back as they were.
+struct SwitchedOff {};
+
 struct SaveGame {
-    struct Entry { uint64_t key; Prefab prefab; };
+    struct Entry { uint64_t key; Prefab prefab; bool off = false; };
     std::vector<Entry> entries;
 
     static SaveGame capture(World& w) {
         SaveGame sg;
         w.each<SaveId>([&](Entity e, SaveId& s) {
-            sg.entries.push_back({s.value, Prefab::capture(w, e, "Save")});
+            sg.entries.push_back({s.value, Prefab::capture(w, e, "Save"), w.has<SwitchedOff>(e)});
         });
         return sg;
     }
@@ -54,13 +59,14 @@ struct SaveGame {
             for (const auto& x : existing) if (x.first == en.key) { e = x.second; break; }
             if (e == null_entity) { e = w.create(); w.add<SaveId>(e, SaveId{en.key}); existing.push_back({en.key, e}); }
             en.prefab.apply(w, e);
+            if (en.off) w.tag<SwitchedOff>(e);
         }
     }
 
     std::string to_text() const {
         std::string s = "SAVEGAME " + std::to_string(entries.size()) + "\n";
         for (const auto& en : entries) {
-            s += "ENTITY " + std::to_string(en.key) + "\n";
+            s += "ENTITY " + std::to_string(en.key) + (en.off ? " off\n" : "\n");
             s += en.prefab.to_text();   // "PREFAB ...\n<comp>\t<hex>\n..."
         }
         return s;
@@ -69,14 +75,20 @@ struct SaveGame {
         SaveGame sg;
         std::istringstream in(text);
         std::string line, block;
-        uint64_t key = 0; bool have = false;
+        uint64_t key = 0; bool have = false, off = false;
         auto flush = [&] {
-            if (have) { Entry en; en.key = key; en.prefab = Prefab::from_text(block); sg.entries.push_back(std::move(en)); }
+            if (have) { Entry en; en.key = key; en.prefab = Prefab::from_text(block); en.off = off; sg.entries.push_back(std::move(en)); }
             block.clear(); have = false;
         };
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (line.compare(0, 7, "ENTITY ") == 0) { flush(); key = std::strtoull(line.c_str() + 7, nullptr, 10); have = true; }
+            if (line.compare(0, 7, "ENTITY ") == 0) {
+                flush();
+                char* end = nullptr;
+                key = std::strtoull(line.c_str() + 7, &end, 10);
+                off = std::string(end) == " off";
+                have = true;
+            }
             else if (line.compare(0, 9, "SAVEGAME ") == 0) continue;
             else if (have) { block += line; block += "\n"; }
         }

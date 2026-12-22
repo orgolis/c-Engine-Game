@@ -1847,6 +1847,24 @@ int main() {
               dst.has<ecs::Inventory>(restored) &&
               ecs::inventory_count(dst.get<ecs::Inventory>(restored), "g6_reward") == 3);
 
+        // A scene file's switched-off object: read as one, and written back as one.
+        ecs::World made;
+        const ecs::Entity o = made.create();
+        made.add<ecs::AttributeSet>(o, ecs::AttributeSet{});
+        const std::string parts = ecs::Prefab::capture(made, o, "Object").to_text();
+        const std::string scene_file = "# comment\nENTITY 0\n" + parts + "ENTITY 1 off\n" + parts;
+        ecs::World scn;
+        ecs::SaveGame::from_text(scene_file).apply(scn);
+        size_t off = 0, both = 0;
+        scn.each<ecs::SaveId>([&](ecs::Entity e, ecs::SaveId& s) {
+            both += scn.has<ecs::AttributeSet>(e);
+            off += scn.has<ecs::SwitchedOff>(e) && s.value == 1;
+        });
+        check("a switched-off object in a scene file is read with its components, and marked", both == 2 && off == 1);
+        const std::string again = ecs::SaveGame::capture(scn).to_text();
+        check("and stays switched off when the file is written back",
+              again.find("ENTITY 1 off\n") != std::string::npos && again.find("ENTITY 0\n") != std::string::npos);
+
         // world flags
         ecs::WorldFlags wf;
         ecs::set_world_flag(wf, "boss.dragon.killed", 1);

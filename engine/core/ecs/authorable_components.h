@@ -22,6 +22,7 @@
 #include "reflection/reflection.h"
 
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <cstdint>
 
@@ -45,7 +46,22 @@ struct AuthorableComponent {
     // beats documenting them as an anonymous blob.
     std::string_view cpp_type{};
     size_t           cpp_size = 0;
+    // Takes the component off `a` and puts it on `b`, in another world, as the
+    // object it is: what only counts while the game runs (Mortal::dead) comes
+    // along, which the saved bytes leave out.
+    void (*move)(World& from, Entity a, World& to, Entity b) = nullptr;
+    // Whether anything in `w` has it. A scene uses a few of these types; before
+    // asking thousands of objects for each of them, ask this.
+    bool (*in_use)(World& w) = nullptr;
 };
+
+template <typename T>
+inline void move_component(World& from, Entity a, World& to, Entity b) {
+    if (T* c = from.try_get<T>(a)) {
+        to.add<T>(b, std::move(*c));
+        from.remove<T>(a);
+    }
+}
 
 // Build an entry from a POD component type. Captureless lambdas decay to function
 // pointers; reflect<T>() registers the type so it is findable by name.
@@ -60,6 +76,8 @@ inline AuthorableComponent make_authorable(const char* name) {
         [](World& w, Entity e) -> void* { return static_cast<void*>(w.try_get<T>(e)); },
         nullptr, nullptr,
         gws::reflect::type_name<T>(), sizeof(T),
+        &move_component<T>,
+        [](World& w) { return !w.registry().view<T>().empty(); },
     };
 }
 
@@ -79,6 +97,8 @@ inline AuthorableComponent make_authorable_custom(
         [](World& w, Entity e) -> void* { return static_cast<void*>(w.try_get<T>(e)); },
         ser, deser,
         gws::reflect::type_name<T>(), sizeof(T),
+        &move_component<T>,
+        [](World& w) { return !w.registry().view<T>().empty(); },
     };
 }
 

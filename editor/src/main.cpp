@@ -800,7 +800,7 @@ static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::
         const auto snap = std::filesystem::temp_directory_path(ec) / ("gws_play_" + std::to_string(std::chrono::high_resolution_clock::now().time_since_epoch().count()) + ".gameplay");
         {
             GWS_PROFILE_ZONE("play.gameplay_snapshot");
-            if (!ec && st.ecs_bridge->save_gameplay(scene, snap.string())) st.play_gameplay_snapshot = snap.string();
+            if (!ec && st.ecs_bridge->save_gameplay(scene, snap.string(), /*for_play=*/true)) st.play_gameplay_snapshot = snap.string();
         }
     }
     // Agents walk the navmesh: bake it now when there are agents and none.
@@ -841,9 +841,9 @@ static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Sc
     st.melee_play.reset();
     st.scene_playback_manager->SetGamePaused(false);
     st.scene_playback_manager->SetUiHasInput(false);
-    // What Play hid comes back, what it made goes, the gameplay values are
-    // as they were (the entity list is back to its order, so the snapshot's
-    // index keys match).
+    // What Play hid comes back, what it made goes, the gameplay components are
+    // as they were (the snapshot names each object by its id: one that Play
+    // destroyed is not in the list any more, and must not shift the others).
     st.play_loop.end(scene);
     auto authored = scene;
     if (st.play_origin) {
@@ -2265,10 +2265,10 @@ static void PushComponentEditCommand(EditorState& editor_state, schizo::editor::
     const std::string what = schizo::editor::keep_changed_components(edit);
 
     auto apply = [&editor_state, object](const std::vector<uint8_t>& state) {
-        if (schizo::editor::apply_component_state(*editor_state.ecs_bridge, object->GetTransform(), state))
+        if (schizo::editor::apply_component_state(*editor_state.ecs_bridge, *object, state))
             editor_state.editor_scene->MarkModified();
         else
-            editor_state.set_status("Nothing changed: " + object->GetName() + " is not in this scene or is switched off");
+            editor_state.set_status("Nothing changed: " + object->GetName() + " is not in this scene");
     };
     // Already applied by the widget as the user dragged it. Routing this
     // through ExecuteCommand would re-apply it -- harmless for an idempotent
@@ -8012,7 +8012,7 @@ void ShowInspector(EditorState& editor_state) {
                     std::error_code ec;
                     std::filesystem::create_directories("prefabs", ec);
                     const std::string path = "prefabs/" + selected_entity->GetName() + ".prefab";
-                    editor_state.set_status(editor_state.ecs_bridge->save_entity_prefab(selected_entity->GetTransform(), path)
+                    editor_state.set_status(editor_state.ecs_bridge->save_entity_prefab(*selected_entity, path)
                                                 ? "Saved prefab: " + path
                                                 : "Not saved — add a gameplay component first");
                 }

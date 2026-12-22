@@ -936,12 +936,12 @@ std::string keep_changed_components(CoalescedEdit& edit) {
     return verb + names;
 }
 
-bool apply_component_state(EcsSceneBridge& bridge, const schizo::scene::Transform* tf,
+bool apply_component_state(EcsSceneBridge& bridge, const schizo::scene::Entity& object,
                            const std::vector<uint8_t>& state) {
-    const uint32_t id = bridge.ecs_entity_id(tf);
-    if (id == kNoEcsEntity) return false;
-    ecs::World& w = bridge.world();
-    const auto  e = static_cast<ecs::Entity>(id);
+    const auto at = bridge.components_of(object, /*make=*/true);
+    if (!at) return false;
+    ecs::World& w = *at.world;
+    const auto  e = static_cast<ecs::Entity>(at.entity);
     for (const auto& c : get_states(state)) {
         const auto* ct = ecs::find_authorable(c.name.c_str());
         if (!ct) continue;
@@ -956,15 +956,13 @@ bool apply_component_state(EcsSceneBridge& bridge, const schizo::scene::Transfor
 bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::Entity& object,
                                   EditCoalescer* coalescer,
                                   const std::function<void(const CoalescedEdit&)>& on_edit) {
-    const uint32_t id = bridge.ecs_entity_id(object.GetTransform());
-    if (id == kNoEcsEntity) {
-        // Only active objects have an ECS entity; a new one gets it with the next sync.
-        ImGui::TextDisabled(object.IsActiveInHierarchy() ? "(they appear in a moment)"
-                                                         : "(none while the object is switched off)");
+    const auto at = bridge.components_of(object, /*make=*/true);   // switched off: where they wait
+    if (!at) {
+        ImGui::TextDisabled("(they appear in a moment)");   // a new object: with the next sync
         return false;
     }
-    ecs::World&  w = bridge.world();
-    ecs::Entity  e = static_cast<ecs::Entity>(id);
+    ecs::World&  w = *at.world;
+    ecs::Entity  e = static_cast<ecs::Entity>(at.entity);
     bool changed = false;
 
     // Snapshot BEFORE the widgets run: ImGui edits in place, so once `changed`

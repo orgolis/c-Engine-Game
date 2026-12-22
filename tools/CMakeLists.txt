@@ -150,7 +150,8 @@ endif()
 # deactivation, a remove-and-add in one frame (counts stay equal), identity
 # kept across syncs, a moved parent, and sampled verification that still
 # covers everything -- the ways a persistent table goes quietly stale where
-# the old rebuild-every-frame maps could not.
+# the old rebuild-every-frame maps could not. And that a switched-off object
+# keeps its gameplay components, in the scene file too.
 add_executable(ecssync_check ecssync_check/main.cpp ../editor/src/ecs_bridge.cpp)
 target_include_directories(ecssync_check PRIVATE ../editor/include)
 target_link_libraries(ecssync_check PRIVATE gws_ecs gws_reflection gws_jobs scene gws_logging gws_profiler)
@@ -769,7 +770,8 @@ endif()
 # playchanges_check: play mode must not eat a tuning pass — and must never write
 # to the authored scene unless a change was explicitly ticked. Compiles the
 # editor's play_mode_changes.cpp + ecs_bridge.cpp directly; both are GPU-free, so
-# this whole feature is verifiable headless.
+# this whole feature is verifiable headless. And Stop gives every object back the
+# gameplay components it had before Play.
 add_executable(playchanges_check
     playchanges_check/main.cpp
     ../editor/src/play_mode_changes.cpp
