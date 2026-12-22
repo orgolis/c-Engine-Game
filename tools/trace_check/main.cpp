@@ -375,6 +375,56 @@ static void synthetic_captures() {
           "compare: zones by how much they changed (update +1 ms, inner +0.5 ms a frame)");
 }
 
+// The spike catcher (D2) on the live recorder: steady 0.5 ms frames, one of
+// 12 ms in a zone of its own; one file, as many frames before as after, its
+// verdict naming the zone.
+static void spike_catcher_live() {
+    namespace fs = std::filesystem;
+    auto& prof = gws::profile::Profiler::instance();
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "gws_trace_check_spikes";
+    fs::remove_all(dir, ec);
+    gws::trace::set_spike_catcher(dir.string(), true);
+    auto busy = [](double ms) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(int64_t(ms * 1000.0));
+        while (std::chrono::steady_clock::now() < until) {}
+    };
+    const size_t cap = gws::trace::capacity();
+    const size_t spike_at = cap / 2 + 20;   // the ring full when it is written
+    for (size_t f = 0; f < spike_at + cap / 2 + 5; ++f) {
+        prof.begin_frame();
+        { GWS_PROFILE_ZONE("steady"); busy(0.5); }
+        if (f == spike_at) { GWS_PROFILE_ZONE("spiky"); busy(12.0); }
+        prof.end_frame();
+
+    }
+    std::vector<std::string> notes;
+    for (int i = 0; i < 500 && notes.empty(); ++i) {
+        notes = gws::trace::take_spike_notices();
+        if (notes.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    gws::trace::set_spike_catcher("", false);
+    std::vector<fs::path> files;
+    for (const auto& de : fs::directory_iterator(dir, ec)) files.push_back(de.path());
+    check(files.size() == 1 && notes.size() == 1, "spike catcher: one spike, one file, one notice (" +
+                                                  std::to_string(files.size()) + " files)");
+    if (!notes.empty())
+        check(notes[0].find("CPU work 12") != std::string::npos && notes[0].find("spiky +12") != std::string::npos,
+              "spike catcher: the notice gives the cause and the zone (" + notes[0].substr(0, 160) + ")");
+    if (files.size() == 1) {
+        gws::trace::Capture c;
+        const bool ok = gws::trace::load(files[0].string(), c);
+        size_t at = 0;
+        for (const auto& t : c.tracks)
+            for (const auto& z : t.zones)
+                if (std::strcmp(z.name, "spiky") == 0 && c.frame_at(z.start_us) >= 0) at = size_t(c.frame_at(z.start_us));
+        check(ok && c.frames.size() == cap && at + 1 >= cap / 2 - 1 && at <= cap / 2 + 1,
+              "spike catcher: the whole ring, the spike in its middle (frame " + std::to_string(at) + " of " +
+                  std::to_string(c.frames.size()) + ")");
+    }
+    fs::remove_all(dir, ec);
+}
+
 int main(int argc, char** argv) {
     if (argc > 3 && std::string(argv[1]) == "--compare") return compare_files(argv[2], argv[3]);
     if (argc > 1) return summarise(argv[1]);
@@ -713,6 +763,7 @@ int main(int argc, char** argv) {
         check(warn_issue, "a logged warning is an issue in the summary");
     }
     synthetic_captures();
+    spike_catcher_live();
     gws::trace::set_enabled(false);
     std::printf("\ntrace_check: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

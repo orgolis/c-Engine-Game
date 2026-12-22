@@ -300,6 +300,7 @@ Outcome run_one(const fs::path& file, const Options& opt) {
     std::vector<std::pair<std::string, std::string>> env = {
         {"GWS_TEST_ASSUME_FOCUS", "1"},
         {"GWS_TRACE", (res / "trace.json").string()},
+        {"GWS_TRACE_SPIKES", (res / "spikes").string()},   // the catcher's files with the run's, not the user's
         {"GWS_RENDER_SETTINGS_FILE", (res / "render_settings.txt").string()},
         {"GWS_EDITOR_INI", (res / "editor.ini").string()},
     };

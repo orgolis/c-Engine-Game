@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -65,6 +66,15 @@ public:
     int         spikes_written = 0;
     uint64_t    spike_due = 0;          // frame index to write a spike at (0: none)
     uint64_t    spike_frame = 0;
+    // The spike catcher (D2 of DIAGNOSIS_PLAN.md): what triggers a write.
+    bool        catcher = false;        // set_spike_catcher / GWS_TRACE_SPIKES
+    bool        catcher_started_recording = false;
+    std::string spike_reason;
+    std::deque<double>   recent_ms;     // the last 120 frame times (the running median)
+    std::deque<uint64_t> hitches;       // frames over 1.5x the median in the last 120
+    uint64_t    cooldown_until = 0;     // no new trigger before this frame
+    double      last_heap_mb = -1.0, last_gpu_mb = -1.0;
+    std::vector<std::string> notices;   // spikes written, for the editor (take_spike_notices)
     std::string requested_path;
     const char* next_label = nullptr;   // label_next_frame()
     size_t      requested_frames = 0;
@@ -136,6 +146,7 @@ void put_us(std::string& o, uint64_t ns, uint64_t base) {
 }
 
 struct Snapshot {
+    std::string          meta;          // more otherData fields (",\"spike_frame\":12"), or empty
     std::deque<Frame>    ring;
     std::deque<GpuBatch> gpu;
     std::unordered_map<uint32_t, std::string> thread_names;
@@ -157,8 +168,41 @@ bool write_locked(Recorder& r, const std::string& path, size_t frames) {
     return ok;
 }
 
-void write_async(const std::string& path, size_t frames) {
+// After a spike's file is written: its verdict (capture.h diagnose) as the
+// editor's notice, and the oldest spike files beyond kKeep removed.
+void spike_written(const std::string& path, uint64_t frame, const std::string& reason) {
+    std::string text = reason;
+    Capture c;
+    if (load(path, c)) {
+        for (const FrameVerdict& v : diagnose(c))
+            if (c.frames[v.frame].index == frame) {
+                char b[96];   // the verdict's text starts with its cause
+                std::snprintf(b, sizeof b, "frame %llu, %.1f ms -- ", static_cast<unsigned long long>(frame), v.ms);
+                text = b + v.text;
+                break;
+            }
+    }
+    spdlog::info("[spike] {} -- {}", text, path);
+    constexpr size_t kKeep = 10;   // ~16 MB each in a large scene
+    std::error_code ec;
+    std::vector<std::filesystem::directory_entry> files;
+    for (const auto& de : std::filesystem::directory_iterator(std::filesystem::path(path).parent_path(), ec))
+        if (de.is_regular_file(ec) && de.path().filename().string().rfind("spike_", 0) == 0) files.push_back(de);
+    if (files.size() > kKeep) {
+        std::sort(files.begin(), files.end(), [&](const auto& a, const auto& b) {
+            return a.last_write_time(ec) < b.last_write_time(ec);
+        });
+        for (size_t i = 0; i + kKeep < files.size(); ++i) std::filesystem::remove(files[i].path(), ec);
+    }
+    Recorder& r = Recorder::get();
+    std::lock_guard<std::mutex> lk(r.m);
+    if (r.notices.size() < 16) r.notices.push_back(text);
+}
+
+void write_async(const std::string& path, size_t frames, std::string meta = {}, uint64_t spike_frame = ~0ull,
+                 std::string reason = {}) {
     auto snap = std::make_shared<Snapshot>();
+    snap->meta = std::move(meta);
     Recorder& r = Recorder::get();
     {
         std::lock_guard<std::mutex> lk(r.m);
@@ -169,13 +213,14 @@ void write_async(const std::string& path, size_t frames) {
         snap->zone_ns = r.zone_ns;
     }
     r.pending.fetch_add(1);
-    std::thread([snap, path] {
+    std::thread([snap, path, spike_frame, reason] {
         Recorder& rr = Recorder::get();
         std::lock_guard<std::mutex> wl(rr.write_m);
         std::string written;
         if (write_snapshot(*snap, path, 0, written)) {
             { std::lock_guard<std::mutex> lk(rr.m); rr.last_path = written; }
             spdlog::info("[trace] {} frames written to {}", snap->ring.size(), path);
+            if (spike_frame != ~0ull) spike_written(path, spike_frame, reason);
         } else {
             spdlog::warn("[trace] could not write {}", path);
         }
@@ -270,7 +315,9 @@ bool write_snapshot(const Snapshot& r, const std::string& path, size_t frames, s
                   "\"zone_cost_ns\":%.2f,\"gpu_calibrated\":%s,\"clock\":\"%s\",\"clock_ns_per_tick\":%.6f}}\n",
                   n, static_cast<unsigned long long>(r.ring[first].index), r.zone_ns, calibrated ? "true" : "false",
                   profile::clock_is_tsc() ? "tsc" : "steady", profile::clock_ns_per_tick());
-    o += meta;
+    std::string m = meta;
+    if (!r.meta.empty()) m.insert(m.size() - 3, r.meta);   // before the closing "}}\n"
+    o += m;
 
     std::error_code ec;
     const std::filesystem::path p(path);
@@ -353,6 +400,8 @@ void on_frame(uint64_t begin_ns, uint64_t end_ns, std::vector<profile::Event>& e
     }
     std::string write_path;
     size_t write_frames = 0;
+    std::string spike_meta, spike_reason;
+    uint64_t spike_frame = ~0ull;
     {
         std::lock_guard<std::mutex> lk(r.m);
         Frame f;
@@ -385,19 +434,59 @@ void on_frame(uint64_t begin_ns, uint64_t end_ns, std::vector<profile::Event>& e
         while (!r.gpu.empty() && (r.gpu.front().events.empty() || r.gpu.front().events.back().end_ns < oldest))
             r.gpu.pop_front();
 
-        // A spike: write the ring around it once 30 more frames are in.
+        // The spike catcher: a frame far over the running median, a stall, a
+        // run of hitches or a jump in memory; the ring written once half of it
+        // has passed, so the file holds as much before the trigger as after.
         const uint64_t idx = r.ring.back().index;
+        const double ms = double(end_ns - begin_ns) / 1.0e6;
+        double med = 0.0;
+        if (r.recent_ms.size() >= 30) {
+            std::vector<double> v(r.recent_ms.begin(), r.recent_ms.end());
+            std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
+            med = v[v.size() / 2];
+        }
+        char why[160] = "";
+        if (ms > 250.0 || slow)
+            std::snprintf(why, sizeof why, "stall: %.1f ms", ms);
+        else if (med > 0.0 && ms > std::max(2.0 * med, med + 8.0))
+            std::snprintf(why, sizeof why, "spike: %.1f ms against a median of %.1f ms", ms, med);
+        if (med > 0.0 && ms > 1.5 * med && ms - med > 2.0) r.hitches.push_back(idx);
+        while (!r.hitches.empty() && r.hitches.front() + 120 < idx) r.hitches.pop_front();
+        if (!*why && r.hitches.size() >= 6)
+            std::snprintf(why, sizeof why, "hitches: %zu frames over 1.5x the median (%.1f ms) in 120 frames",
+                          r.hitches.size(), med);
+        for (const auto& [name, val] : r.ring.back().counters) {
+            const bool heap = std::strcmp(name, "mem.heap_live_MB") == 0, gpu = std::strcmp(name, "gpu.mem_live_MB") == 0;
+            if (!heap && !gpu) continue;
+            double& last = heap ? r.last_heap_mb : r.last_gpu_mb;
+            if (!*why && last >= 0.0 && val - last > (heap ? 64.0 : 128.0))
+                std::snprintf(why, sizeof why, "memory: %s +%.0f MB in one frame", heap ? "CPU heap" : "GPU memory", val - last);
+            last = val;
+        }
+        r.recent_ms.push_back(ms);
+        if (r.recent_ms.size() > 120) r.recent_ms.pop_front();
         // Not the first 60 frames: starting up is slow by nature.
-        if (slow && idx >= 60 && !r.spike_dir.empty() && r.spikes_written < 5 && r.spike_due == 0) {
-            r.spike_due = idx + 30;
+        if (*why && r.catcher && !r.spike_dir.empty() && idx >= 60 && idx >= r.cooldown_until && r.spikes_written < 10 &&
+            r.spike_due == 0) {
+            r.spike_due = idx + r.cap / 2;
             r.spike_frame = idx;
+            r.spike_reason = why;
+            if (r.hitches.size() >= 6) r.hitches.clear();
         }
         if (r.spike_due != 0 && idx >= r.spike_due) {
+            const auto t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+            char stamp[32];
+            std::strftime(stamp, sizeof stamp, "%Y%m%d_%H%M%S", std::localtime(&t));
             write_path = (std::filesystem::path(r.spike_dir) /
-                          ("spike_" + std::to_string(r.spike_frame) + ".json")).string();
-            write_frames = 90;
+                          ("spike_" + std::string(stamp) + "_f" + std::to_string(r.spike_frame) + ".json")).string();
+            write_frames = r.cap;
+            spike_meta = ",\"spike_frame\":" + std::to_string(r.spike_frame) + ",\"spike_reason\":\"" +
+                         json_escape(r.spike_reason) + "\"";
+            spike_reason = r.spike_reason;
+            spike_frame = r.spike_frame;
             ++r.spikes_written;
             r.spike_due = 0;
+            r.cooldown_until = idx + r.cap / 2;
         } else if (!r.requested_path.empty()) {
             write_path.swap(r.requested_path);
             write_frames = r.requested_frames;
@@ -406,7 +495,7 @@ void on_frame(uint64_t begin_ns, uint64_t end_ns, std::vector<profile::Event>& e
     // Written off the frame: the ring's frames copied (a fraction of a ms),
     // formatted and saved on a thread of its own -- a 14 ms write inside the
     // frame was a spike of its own.
-    if (!write_path.empty()) write_async(write_path, write_frames);
+    if (!write_path.empty()) write_async(write_path, write_frames, std::move(spike_meta), spike_frame, std::move(spike_reason));
     Recorder::get().last_record_us = double(profile::now_ns() - t0) / 1000.0;
 }
 
@@ -415,6 +504,39 @@ void on_frame(uint64_t begin_ns, uint64_t end_ns, std::vector<profile::Event>& e
 void set_enabled(bool on) {
     detail::g_on.store(on, std::memory_order_relaxed);
     profile::Profiler::instance().set_frame_sink(on ? &on_frame : nullptr);
+}
+
+void set_spike_catcher(const std::string& dir, bool on) {
+    Recorder& r = Recorder::get();
+    {
+        std::lock_guard<std::mutex> lk(r.m);
+        if (!dir.empty()) r.spike_dir = dir;
+        if (on == r.catcher) return;
+        r.catcher = on;
+        r.spike_due = 0;
+    }
+    if (on && !enabled()) { set_enabled(true); r.catcher_started_recording = true; }
+    if (!on && r.catcher_started_recording && r.exit_path.empty()) { set_enabled(false); r.catcher_started_recording = false; }
+}
+
+bool spike_catcher_on() {
+    Recorder& r = Recorder::get();
+    std::lock_guard<std::mutex> lk(r.m);
+    return r.catcher && enabled();
+}
+
+std::string spike_dir() {
+    Recorder& r = Recorder::get();
+    std::lock_guard<std::mutex> lk(r.m);
+    return r.spike_dir;
+}
+
+std::vector<std::string> take_spike_notices() {
+    Recorder& r = Recorder::get();
+    std::lock_guard<std::mutex> lk(r.m);
+    std::vector<std::string> out;
+    out.swap(r.notices);
+    return out;
 }
 
 void label_next_frame(const char* label) {
@@ -432,7 +554,7 @@ void init_from_env() {
         const long n = std::atol(v);
         if (n > 0) r.cap = static_cast<size_t>(n);
     }
-    if (const char* v = std::getenv("GWS_TRACE_SPIKES"); v && *v) r.spike_dir = v;
+    if (const char* v = std::getenv("GWS_TRACE_SPIKES"); v && *v) { r.spike_dir = v; r.catcher = true; }
     if (auto lg = spdlog::default_logger()) lg->sinks().push_back(std::make_shared<LogSink>());
     mem::init();   // the memory tracker's frame roll (whether recording or not)
     r.zone_ns = measure_zone_cost();

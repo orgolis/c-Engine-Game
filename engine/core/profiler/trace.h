@@ -19,9 +19,7 @@
 // Environment:
 //   GWS_TRACE=path.json     record from the start; write the ring there at exit
 //   GWS_TRACE_FRAMES=n      ring size in frames (default 300)
-//   GWS_TRACE_SPIKES=dir    while recording, a frame over GWS_SLOW_FRAME_MS
-//                           (default 100) writes the ring around it to
-//                           dir/spike_<frame>.json (at most 5 a run)
+//   GWS_TRACE_SPIKES=dir    record, and catch spikes into dir (set_spike_catcher)
 
 #include <atomic>
 #include <cstddef>
@@ -86,6 +84,21 @@ struct GpuEvent {
 /// (exact); otherwise anchored to when the frame was recorded (durations
 /// exact, position approximate).
 void gpu_frame(std::vector<GpuEvent> events, bool calibrated);
+
+/// The spike catcher (D2 of DIAGNOSIS_PLAN.md): while on (recording is
+/// switched on with it), a frame over 2x the running median (and 8 ms over
+/// it), a stall over 250 ms, 6 hitches (1.5x the median) in 120 frames, or a
+/// jump in memory (CPU heap +64 MB, GPU +128 MB in a frame) writes the whole
+/// ring to dir/spike_<time>_f<frame>.json once half of it has passed: as much
+/// before the trigger as after. The trigger's frame and reason are in the
+/// file's otherData; at most 10 a run, a cooldown of half the ring between
+/// two, the 10 newest files kept. GWS_TRACE_SPIKES=dir switches it on too.
+void set_spike_catcher(const std::string& dir, bool on);
+bool spike_catcher_on();
+std::string spike_dir();
+/// Spikes written since the last call, each one line: its frame, its cause
+/// (capture.h diagnose) and where the file is.
+std::vector<std::string> take_spike_notices();
 
 /// Write the last `frames` frames (0: the whole ring) as Chrome trace JSON.
 bool write(const std::string& path, size_t frames = 0);

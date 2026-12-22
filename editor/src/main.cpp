@@ -11783,6 +11783,11 @@ int main(int argc, char** argv) {
         if (diag_dir.empty()) diag_dir = "diagnostics";
         gws::diag::init_logging(diag_dir, "editor");
         gws::trace::init_from_env();   // GWS_TRACE / GWS_TRACE_SPIKES: the tracking tool
+        // The spike catcher (D2 of DIAGNOSIS_PLAN.md): on in the editor unless
+        // GWS_NO_SPIKE_CATCHER; a game build only with GWS_TRACE_SPIKES.
+        if (!standalone_game_mode && !::gws::live::on(::gws::live::NoSpikeCatcher))
+            gws::trace::set_spike_catcher(gws::trace::spike_dir().empty()   // GWS_TRACE_SPIKES keeps its own
+                                              ? (std::filesystem::path(diag_dir) / "spikes").string() : std::string(), true);
         // The editor's start is a frame of its own in the trace ("startup", ended
         // just before the loop), each step of it a zone: what the first second
         // goes on is measured like any frame.
@@ -14591,6 +14596,29 @@ int main(int argc, char** argv) {
                 swapchain->wait_presented(frame_pacing == 2 ? 0 : 1, 100'000'000ull);
             }
 
+            {
+                // The spike catcher follows its switch; a spike saved says so
+                // in the status bar (its cause and its file).
+                static int was_catch = -1;
+                const int want_catch = !standalone_game_mode && !::gws::live::on(::gws::live::NoSpikeCatcher) ? 1 : 0;
+                if (was_catch >= 0 && want_catch != was_catch) gws::trace::set_spike_catcher("", want_catch != 0);
+                was_catch = want_catch;
+                for (const std::string& n : gws::trace::take_spike_notices()) editor_state.set_status("Spike saved: " + n);
+                // GWS_TEST_SPIKE=<frame>,<ms> (automation): that frame works
+                // <ms> longer inside the zone "test_spike" -- a spike of known
+                // cause, for the catcher and the verdicts to find.
+                static const std::pair<long, int> test_spike = [] {
+                    const char* v = std::getenv("GWS_TEST_SPIKE");
+                    if (!v) return std::pair<long, int>{-1, 0};
+                    const char* c = std::strchr(v, ',');
+                    return std::pair<long, int>{std::atol(v), c ? std::atoi(c + 1) : 30};
+                }();
+                if (test_spike.first >= 0 && static_cast<long>(frame_count) == test_spike.first) {
+                    GWS_PROFILE_ZONE("test_spike");
+                    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(test_spike.second);
+                    while (std::chrono::steady_clock::now() < until) {}   // busy: CPU work, not a sleep
+                }
+            }
             if (gws::trace::enabled()) {
                 // Transitions seen once a frame, so every path that causes
                 // them is covered: Play started or stopped, another scene,

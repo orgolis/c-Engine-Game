@@ -104,6 +104,10 @@ void refresh_files(State& s, const std::string& dir) {
     std::error_code ec;
     for (const auto& e : std::filesystem::directory_iterator(dir, ec))
         if (e.is_regular_file(ec) && e.path().extension() == ".json") s.files.push_back(e.path());
+    // The spike catcher's files too (newest first with the rest).
+    if (const std::string sd = tr::spike_dir(); !sd.empty())
+        for (const auto& e : std::filesystem::directory_iterator(sd, ec))
+            if (e.is_regular_file(ec) && e.path().extension() == ".json") s.files.push_back(e.path());
     std::sort(s.files.begin(), s.files.end(), [](const auto& x, const auto& y) {
         std::error_code e1, e2;
         return std::filesystem::last_write_time(x, e1) > std::filesystem::last_write_time(y, e2);
@@ -639,6 +643,13 @@ void ShowTrackingWindow(bool* open, const std::string& captures_dir) {
     ImGui::SetItemTooltip("Every GPU pass's vertices, primitives and vertex, pixel and compute shader runs\n"
                           "(pipeline statistics, GWS_GPU_STATS), in the GPU work tab and the timeline.\n"
                           "Off by default: the queries can cost GPU time on some drivers.");
+    ImGui::SameLine();
+    bool catching = !::gws::live::on(::gws::live::NoSpikeCatcher);
+    if (ImGui::Checkbox("Catch spikes", &catching)) ::gws::live::set(::gws::live::NoSpikeCatcher, !catching);
+    ImGui::SetItemTooltip("Save the recorder's frames by themselves when a frame spikes, stalls, a run of hitches\n"
+                          "or a memory jump happens: as many frames before as after, with why the frame was slow.\n"
+                          "Into %s (the 10 newest kept); listed below with the saved captures.",
+                          tr::spike_dir().empty() ? "diagnostics/spikes" : tr::spike_dir().c_str());
     ImGui::SameLine();
     ImGui::Checkbox("Follow", &s.follow);
     ImGui::SetItemTooltip("Take a capture every second.");

@@ -49,7 +49,7 @@ builds up over thousands of frames.
   its class; the pacing scenarios (vsync on with pacing off and on) are
   classified as display / steady.
 
-### D2 Spike catcher -- the moment is never missed
+### D2 Spike catcher -- the moment is never missed (done, 0.9.42)
 
 - The ring is there; what is missing is a trigger. A frame over budget, a run of
   hitches (k slow frames in 2 s), a stall over 250 ms or a memory jump writes
@@ -149,3 +149,30 @@ grows `trace_check` and gets a scenario, like T1-T5.
 - `trace_check` (56): a synthetic frame of each cause gets that cause and names
   the zone, the pass or the event; alternating 23 / 4 ms frames are reported as
   uneven pacing.
+
+## Done: D2 (0.9.42)
+
+- `trace.h` `set_spike_catcher(dir, on)`: on in the editor by default (Debug
+  switches > Tracking > No spike catcher, or "Catch spikes" in the Tracking
+  window; a game build only with `GWS_TRACE_SPIKES`), recording switched on
+  with it. Triggers: a frame over 2x the running median of the last 120 (and
+  8 ms over it), a stall over 250 ms (or the slow-frame limit), 6 hitches (1.5x
+  the median) in 120 frames, the CPU heap +64 MB or GPU memory +128 MB in one
+  frame. Not in the first 60 frames.
+- The whole ring is written once half of it has passed (150 frames before the
+  trigger, 149 after), on a thread of its own, to
+  `diagnostics/spikes/spike_<time>_f<frame>.json`, with `spike_frame` and
+  `spike_reason` in otherData. Then the file is read back, the trigger frame's
+  verdict (D1) found, and the line goes to the log (`[spike]`) and the editor's
+  status bar: "Spike saved: frame 251, 32.0 ms -- CPU work 31.8 ms (typical
+  1.6): test_spike +30.00 ms". At most 10 a run, half a ring between two, the
+  10 newest files kept (one is ~5-16 MB). The Tracking window lists them with
+  the saved captures.
+- Scenario runs keep theirs in `results/<name>/spikes`. Play's start in MyGame
+  is caught on every run: "stall: play.begin > play.start_playback >
+  play.physics_world > physics.bodies 110 ms" (D3 / a later fix).
+- `GWS_TEST_SPIKE=<frame>,<ms>`: that frame works <ms> longer in the zone
+  `test_spike`. `trace_check` (59): on the live recorder, one 12 ms frame among
+  0.5 ms ones gives one file, one notice naming `spiky +12.00 ms`, the whole
+  ring with the spike in its middle.
+- Cost: recording, ~60 us a frame (`trace.record_us`), on whenever the catcher is.
