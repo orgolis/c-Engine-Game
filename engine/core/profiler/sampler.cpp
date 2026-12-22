@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -196,7 +197,9 @@ std::unordered_map<uint64_t, Named> name_in_exe(const Module& exe, const std::ve
     if (!pref) { note = "could not read " + exe.path; return out; }
     std::error_code ec;
     const auto dir = std::filesystem::temp_directory_path(ec);
-    const std::string in = (dir / "gws_sampler_in.txt").string(), res = (dir / "gws_sampler_out.txt").string();
+    static std::atomic<unsigned> run_no{0};   // the sampler and memwatch may name at once
+    const std::string tag = std::to_string(GetCurrentProcessId()) + "_" + std::to_string(run_no.fetch_add(1));
+    const std::string in = (dir / ("gws_names_in_" + tag + ".txt")).string(), res = (dir / ("gws_names_out_" + tag + ".txt")).string();
     {
         std::ofstream f(in);
         char b[32];
@@ -373,6 +376,41 @@ bool start(const std::string& zone, double seconds, double interval_ms) {
     return true;
 }
 
+std::vector<Name> name_addresses(const std::vector<unsigned long long>& addrs, std::string& note) {
+    std::vector<Name> out(addrs.size());
+    const std::vector<Module> mods = list_modules();
+    const Module* exe = module_of(mods, reinterpret_cast<uint64_t>(GetModuleHandleA(nullptr)));
+    std::set<uint64_t> in_exe;
+    for (uint64_t a : addrs)
+        if (exe && a >= exe->base && a < exe->end) in_exe.insert(a);
+    std::unordered_map<uint64_t, Named> names;
+    if (exe && !in_exe.empty()) names = name_in_exe(*exe, std::vector<uint64_t>(in_exe.begin(), in_exe.end()), note);
+    for (size_t i = 0; i < addrs.size(); ++i) {
+        const uint64_t a = addrs[i];
+        const Module* m = module_of(mods, a);
+        char b[96];
+        if (m && m == exe) {
+            out[i].ours = true;
+            auto it = names.find(a);
+            // addr2line may know the line but not the function (code without
+            // a DWARF subprogram, the replaced operator new): keep the line.
+            if (it != names.end() && (it->second.func != "??" || it->second.where.rfind("??", 0) != 0)) {
+                out[i].where = it->second.where.rfind("??", 0) == 0 ? std::string() : it->second.where;
+                out[i].func = it->second.func != "??" ? it->second.func : out[i].where;
+                if (!out[i].where.empty()) continue;
+            }
+            std::snprintf(b, sizeof b, "%s+0x%llx", exe->name.c_str(), static_cast<unsigned long long>(a - exe->base));
+            out[i].func = out[i].where = b;
+            continue;
+        }
+        std::snprintf(b, sizeof b, "%s+0x%llx", m ? m->name.c_str() : "?", static_cast<unsigned long long>(m ? a - m->base : a));
+        out[i].func = m ? m->name : std::string("?");
+        out[i].where = b;
+    }
+    if (note.empty()) note = exe ? "no addresses in the executable" : "the executable was not found";
+    return out;
+}
+
 bool open_in_editor(const std::string& where) {
     // "C:/x/file.cpp:123" -> code -g "C:/x/file.cpp:123" (code is a .cmd: through cmd, no window)
     std::string cl = "cmd.exe /c code -g \"" + where + "\"";
@@ -391,6 +429,10 @@ bool open_in_editor(const std::string& where) {
 bool set_target_this_thread() { return false; }
 bool start(const std::string&, double, double) { return false; }
 bool open_in_editor(const std::string&) { return false; }
+std::vector<Name> name_addresses(const std::vector<unsigned long long>& addrs, std::string& note) {
+    note = "naming is Windows only";
+    return std::vector<Name>(addrs.size());
+}
 
 #endif
 

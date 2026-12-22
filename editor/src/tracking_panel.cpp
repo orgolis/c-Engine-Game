@@ -4,6 +4,7 @@
 #include "profiler/gpumem.h"
 #include "profiler/live_switches.h"
 #include "profiler/memtrack.h"
+#include "profiler/memwatch.h"
 #include "profiler/profiler.h"
 #include "profiler/sampler.h"
 #include "profiler/trace.h"
@@ -66,6 +67,12 @@ struct State {
     bool   sampling = false;              // this window started the run
     bool   have_sample = false;
     gws::sampler::Result sample;
+    // Memory over minutes (D5)
+    char   site_zone[96] = "";
+    float  site_secs = 10.0f;
+    bool   finding = false;               // this window started a site watch
+    bool   have_sites = false;
+    gws::memwatch::Sites sites;
 };
 
 State& st() { static State s; return s; }
@@ -506,6 +513,8 @@ void plot_counter(const tr::Capture& c, const char* name, const char* label) {
                      ImVec2(ImGui::GetContentRegionAvail().x, 48));
 }
 
+void draw_over_minutes(State& s);
+
 void draw_memory(State& s) {
     const tr::Capture& c = s.a.cap;
     ImGui::SeparatorText("Over the capture");
@@ -545,6 +554,113 @@ void draw_memory(State& s) {
         }
         ImGui::EndTable();
     }
+
+    ImGui::SeparatorText("Over minutes: what keeps growing");
+    draw_over_minutes(s);
+}
+
+// Memory over minutes (profiler/memwatch.h): what rises steadily, and where
+// a zone's memory is made.
+void draw_over_minutes(State& s) {
+    namespace mw = gws::memwatch;
+    const double per = mw::period_s();
+    const size_t n = mw::samples();
+    ImGui::TextDisabled("A sample every %.1f s, %.1f min so far (an hour kept). Judged over the last 10 min once 3 are seen.",
+                        per, double(std::min<size_t>(n, 3600)) * per / 60.0);
+    const std::vector<mw::Growth> gs = mw::growth();
+    const std::vector<mw::Series> ser = mw::snapshot(8);
+    auto plot = [&](const mw::Series& x, float height) {
+        float lo = 1e30f, hi = -1e30f;
+        for (float v : x.values) if (std::isfinite(v)) { lo = std::min(lo, v); hi = std::max(hi, v); }
+        if (lo > hi) return;
+        std::vector<float> v(x.values);
+        for (float& f : v) if (!std::isfinite(f)) f = lo;
+        char ov[160];
+        std::snprintf(ov, sizeof ov, "%s %s: %.1f %s", x.kind.c_str(), x.name.c_str(), v.back(), x.unit.c_str());
+        const float pad = std::max(0.01f, (hi - lo) * 0.1f);
+        ImGui::PlotLines((std::string("##mw") + x.kind + x.name).c_str(), v.data(), int(v.size()), 0, ov, lo - pad, hi + pad,
+                         ImVec2(ImGui::GetContentRegionAvail().x, height));
+    };
+    if (gs.empty()) {
+        ImGui::TextUnformatted("Nothing rises steadily.");
+    } else {
+        for (size_t i = 0; i < gs.size(); ++i) {
+            const mw::Growth& g = gs[i];
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s %s: %+.2f %s/min for %.1f min (%.1f -> %.1f)", g.kind.c_str(),
+                               g.name.c_str(), g.rate_per_min, g.unit.c_str(), g.minutes, g.from, g.to);
+            if (g.kind == "zone") {
+                ImGui::SameLine();
+                ImGui::BeginDisabled(mw::finding_sites());
+                if (ImGui::SmallButton("Find where")) {
+                    std::snprintf(s.site_zone, sizeof s.site_zone, "%s", g.name.c_str());
+                    s.finding = mw::find_alloc_sites(s.site_zone, s.site_secs);
+                }
+                ImGui::EndDisabled();
+                ImGui::SetItemTooltip("Record the call stacks of the zone's allocations for a while,\nand name the lines that keep what they allocate.");
+            }
+            for (const mw::Series& x : ser)
+                if (x.kind == g.kind && x.name == g.name) plot(x, 36);
+            ImGui::PopID();
+        }
+    }
+    if (ImGui::TreeNode("Totals and the largest")) {
+        for (const mw::Series& x : ser) plot(x, 32);
+        ImGui::TreePop();
+    }
+
+    ImGui::SeparatorText("Where a zone's memory is made");
+    ImGui::SetNextItemWidth(260);
+    ImGui::InputTextWithHint("Zone##sites", "the zone that allocates", s.site_zone, sizeof s.site_zone);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(120);
+    ImGui::SliderFloat("seconds##sites", &s.site_secs, 2.0f, 60.0f, "%.0f s");
+    ImGui::SameLine();
+    const bool busy = mw::finding_sites();
+    ImGui::BeginDisabled(busy || s.site_zone[0] == 0);
+    if (ImGui::Button(busy ? "Recording..." : "Find where")) s.finding = mw::find_alloc_sites(s.site_zone, s.site_secs);
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Record the call stack of one allocation in 16 made in this zone (the innermost zone open),\n"
+                          "then say which lines allocated what is still held -- the line a leak comes from.");
+    if (s.finding) {
+        mw::Sites r;
+        if (mw::take_alloc_sites(r)) { s.sites = std::move(r); s.have_sites = true; s.finding = false; }
+    }
+    if (!s.have_sites) return;
+    const mw::Sites& r = s.sites;
+    ImGui::TextDisabled("%s, %.0f s, 1 in %u: %zu allocations recorded -- %s", r.zone.c_str(), r.seconds, r.every, r.recorded, r.note.c_str());
+    if (r.recorded == 0) { ImGui::TextUnformatted("Nothing was allocated in that zone meanwhile."); return; }
+    if (ImGui::BeginTable("##sites", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
+                                            ImGuiTableFlags_Resizable, ImVec2(0, 220))) {
+        ImGui::TableSetupColumn("share", ImGuiTableColumnFlags_WidthFixed, 60);
+        ImGui::TableSetupColumn("held / made", ImGuiTableColumnFlags_WidthFixed, 140);
+        ImGui::TableSetupColumn("where", ImGuiTableColumnFlags_WidthFixed, 300);
+        ImGui::TableSetupColumn("function");
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < r.sites.size() && i < 100; ++i) {
+            const mw::Site& x = r.sites[i];
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::Text("%5.1f%%", x.pct);
+            ImGui::TableNextColumn();
+            ImGui::Text("%.0f / %.0f KB", double(x.held) / 1024.0, double(x.bytes) / 1024.0);
+            ImGui::TableNextColumn();
+            ImGui::PushID(static_cast<int>(i));
+            if (x.where.find(".cpp:") != std::string::npos || x.where.find(".h:") != std::string::npos) {
+                if (ImGui::SmallButton("open")) gws::sampler::open_in_editor(x.where);
+                ImGui::SameLine();
+            }
+            const size_t a = x.where.find_last_of("/\\");
+            ImGui::TextUnformatted(a == std::string::npos ? x.where.c_str() : x.where.c_str() + a + 1);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s%s%s", x.where.c_str(), x.callers.empty() ? "" : "\nfrom ", x.callers.c_str());
+            ImGui::PopID();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(x.func.c_str());
+        }
+        ImGui::EndTable();
+    }
+    if (ImGui::Button("Copy as text##sites")) ImGui::SetClipboardText(mw::format_sites(r, 40).c_str());
 }
 
 // Inside a zone, down to the line: the sampler (profiler/sampler.h).

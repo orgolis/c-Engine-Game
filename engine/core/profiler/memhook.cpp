@@ -31,6 +31,8 @@ namespace {
 
 constexpr uint64_t kMark     = 0xA11Cull << 48;
 constexpr uint64_t kMarkMask = 0xFFFFull << 48;
+// Below the mark: the size (36 bits, 64 GB) and an allocation-site tag (12).
+constexpr uint64_t kSizeMask = (1ull << gws::mem::kSizeBits) - 1;
 constexpr size_t   kHdr      = gws::mem::kHeader;
 
 struct Header {
@@ -75,6 +77,10 @@ void* alloc(size_t size, size_t align, bool nothrow) {
         if (!p && !nothrow) throw std::bad_alloc();
         return p;
     }
+    if (static_cast<uint64_t>(size) > kSizeMask) {   // does not fit the header (and no machine has it)
+        if (nothrow) return nullptr;
+        throw std::bad_alloc();
+    }
     const size_t pad = over ? (align > kHdr ? align : kHdr) : kHdr;
     void* raw = nullptr;
 #if defined(_WIN32)
@@ -91,7 +97,9 @@ void* alloc(size_t size, size_t align, bool nothrow) {
     Header* h = reinterpret_cast<Header*>(user - kHdr);
     const char* zone = gws::profile::current_zone();
     gws::mem::on_alloc(size, zone);
-    h->size_mark = static_cast<uint64_t>(size) | kMark;
+    uint64_t tag = 0;
+    if (gws::mem::g_site_watch.load(std::memory_order_relaxed)) tag = gws::mem::record_site(size, zone);
+    h->size_mark = static_cast<uint64_t>(size) | (tag << gws::mem::kSizeBits) | kMark;
     h->zone = zone;
     return user;
 }
@@ -118,7 +126,9 @@ void release(void* p, size_t align) {
 #endif
         return;
     }
-    const size_t size = static_cast<size_t>(h->size_mark & ~kMarkMask);
+    const size_t size = static_cast<size_t>(h->size_mark & kSizeMask);
+    if (const uint32_t tag = static_cast<uint32_t>((h->size_mark & ~kMarkMask) >> gws::mem::kSizeBits))
+        gws::mem::site_freed(tag);
     const char* zone = h->zone;
     h->size_mark = 0;   // a second delete of the same block is not counted twice
     gws::mem::on_free(size, zone);

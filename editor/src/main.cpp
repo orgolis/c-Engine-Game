@@ -64,6 +64,7 @@
 #include "profiler/profiler.h" // scoped CPU zones, per-thread (Stage 0.6)
 #include "profiler/trace.h"    // the tracking tool: raw timeline for ui.perfetto.dev
 #include "profiler/sampler.h"  // inside a zone, down to the line (D4)
+#include "profiler/memwatch.h" // memory over minutes: leaks (D5)
 #include "profiler/memtrack.h" // ... and every C++ allocation by zone
 #include "profiler/gpumem.h"   // ... and GPU memory and commands (gws_vk_track.h)
 #include "profiler/frame_capture.h" // N5: one-frame draw-list snapshot
@@ -14672,6 +14673,38 @@ int main(int argc, char** argv) {
                     GWS_PROFILE_ZONE("test_hang_inner");
                     std::this_thread::sleep_for(std::chrono::milliseconds(test_hang.second));
                 }
+                // Memory over minutes (memwatch.h): a sample a second; what
+                // rises steadily for minutes is reported in the log and the trace.
+                if (editor_state.editor_scene)
+                    if (const auto sc = editor_state.editor_scene->GetScene())
+                        gws::memwatch::set_count("entities", static_cast<double>(sc->GetEntities().size()));
+                gws::memwatch::tick();
+                // GWS_TEST_LEAK=<KB> (automation): each frame keeps <KB> more in
+                // the zone "test_leak" -- a leak of known size, for memwatch to find.
+                // GWS_TEST_SITES=<frame>,<seconds>,<zone>: record where that zone
+                // allocates from that frame, the result in the log ([memwatch] sites).
+                static const long test_leak_kb = [] { const char* v = std::getenv("GWS_TEST_LEAK"); return v ? std::atol(v) : 0L; }();
+                if (test_leak_kb > 0) {
+                    GWS_PROFILE_ZONE("test_leak");
+                    static std::vector<std::unique_ptr<char[]>> kept;
+                    kept.emplace_back(new char[static_cast<size_t>(test_leak_kb) * 1024]);
+                }
+                static bool test_sites = false;
+                if (const char* v = std::getenv("GWS_TEST_SITES"); v && !test_sites &&
+                    static_cast<long>(frame_count) == std::atol(v)) {
+                    const char* c1 = std::strchr(v, ',');
+                    const char* c2 = c1 ? std::strchr(c1 + 1, ',') : nullptr;
+                    const double secs = c1 ? std::atof(c1 + 1) : 2.0;
+                    test_sites = gws::memwatch::find_alloc_sites(c2 ? c2 + 1 : "", secs > 0 ? secs : 2.0, 4);
+                    spdlog::info("[memwatch] test sites started: {}", test_sites ? "yes" : "no");
+                }
+                if (test_sites) {
+                    gws::memwatch::Sites ms;
+                    if (gws::memwatch::take_alloc_sites(ms)) {
+                        spdlog::info("[memwatch] sites: {}", gws::memwatch::format_sites(ms, 8));
+                        test_sites = false;
+                    }
+                }
             }
             if (gws::trace::enabled()) {
                 // Transitions seen once a frame, so every path that causes
@@ -22363,6 +22396,8 @@ int main(int argc, char** argv) {
         // What teardown did not free (main's own locals aside): leaks by the zone
         // that made them (memtrack.h; GWS_MEMTRACK=0 turns the counting off).
         if (gws::mem::active()) spdlog::info("[mem] after teardown: {}", gws::mem::live_report());
+        if (const std::string g = gws::memwatch::growth_report(); !g.empty())
+            spdlog::warn("[memwatch] still growing at exit:\n{}", g);
         spdlog::info("[exit] clean — running remaining destructors");
 
         return 0;

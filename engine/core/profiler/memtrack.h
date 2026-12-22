@@ -19,6 +19,7 @@
 // GWS_MEMTRACK=0 at startup: operator new is plain malloc (no header, no
 // counting). The hook's own bookkeeping never calls operator new.
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -64,5 +65,30 @@ std::vector<ZoneMem> zones();
 void process_memory(uint64_t& private_bytes, uint64_t& working_set);
 /// "live at exit" lines: the zones still holding memory, largest first.
 std::string live_report(size_t top = 15);
+
+// ---- allocation sites (memwatch.h's find_alloc_sites) ----------------------
+// While a watch runs, the hook records the call stack of one allocation in N
+// made in the watched zone into fixed slots (nothing allocated), and puts the
+// slot's tag in the block's header, so its free is seen too.
+constexpr int      kSizeBits  = 36;   // the header: size in the low bits, then the tag, then the mark
+constexpr uint32_t kSiteSlots = 2047; // tags: 11 bits of slot + 1 of which watch
+constexpr int      kSiteDepth = 32;
+extern std::atomic<bool> g_site_watch;
+/// The hook, while g_site_watch: the tag (0: not recorded).
+uint32_t record_site(size_t bytes, const char* zone);
+/// The hook, freeing a block with a tag.
+void site_freed(uint32_t tag);
+struct SiteRecord {
+    uint64_t bytes = 0;
+    bool     freed = false;
+    int      n = 0;
+    void*    pc[kSiteDepth] = {};
+};
+/// Start recording one allocation in `every` in `zone` (false if one runs).
+bool site_watch_begin(const char* zone, uint32_t every);
+/// Stop recording (frees of the recorded blocks are still seen).
+void site_watch_stop();
+/// The recorded allocations, and whether each was freed since.
+std::vector<SiteRecord> site_records();
 
 }  // namespace gws::mem

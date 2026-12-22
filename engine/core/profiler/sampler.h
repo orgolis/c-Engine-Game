@@ -68,6 +68,12 @@ bool running();
 bool take_result(Result& out);
 /// As text: the lines, then the functions.
 std::string format(const Result& r, size_t top = 15);
+/// Names code addresses (return addresses already one byte back): in the
+/// executable function and file:line through addr2line, elsewhere the module
+/// and offset. Slow (addr2line reads the whole executable): off the main
+/// thread. `note` says what named them.
+struct Name { std::string func, where; bool ours = false; };
+std::vector<Name> name_addresses(const std::vector<unsigned long long>& addrs, std::string& note);
 /// Open a file at a line in VS Code (`code -g file:line`), if it is installed.
 bool open_in_editor(const std::string& where);
 

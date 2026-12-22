@@ -36,6 +36,7 @@
 #include <thread>
 #include <fstream>
 #include "profiler/sampler.h"
+#include "profiler/memwatch.h"
 #include <cstdlib>
 #include <vector>
 
@@ -469,6 +470,83 @@ static void sampler_live() {
 #endif
 }
 
+// D5: what rises steadily for minutes is a leak; noise, a jump, a cache that
+// fills and stops, memory given back now and then are not.
+static void memwatch_detector() {
+    namespace mw = gws::memwatch;
+    auto series = [](size_t n, auto f) { std::vector<float> v(n); for (size_t i = 0; i < n; ++i) v[i] = float(f(double(i))); return v; };
+    const double noise_amp = 0.4;
+    auto noise = [&](double i) { return noise_amp * std::sin(i * 1.7) * std::cos(i * 0.31); };
+    mw::Growth g;
+    const bool leak = mw::steady_rise(series(600, [&](double i) { return 100.0 + 0.05 * i + noise(i); }), 1.0, 600.0, 0.5, 2.0, g);
+    check(leak && std::fabs(g.rate_per_min - 3.0) < 0.3 && g.minutes > 9.0,
+          "memwatch: a steady leak (3 MB/min) is found, at its rate (" + std::to_string(g.rate_per_min) + ")");
+    check(!mw::steady_rise(series(600, [&](double i) { return 100.0 + noise(i); }), 1.0, 600.0, 0.5, 2.0, g),
+          "memwatch: a flat heap with noise is not");
+    check(!mw::steady_rise(series(600, [&](double i) { return 100.0 + (i > 300 ? 40.0 : 0.0) + noise(i); }), 1.0, 600.0, 0.5, 2.0, g),
+          "memwatch: one jump (a scene loaded) is not");
+    check(!mw::steady_rise(series(600, [&](double i) { return 100.0 + 50.0 * std::min(1.0, i / 180.0) + noise(i); }), 1.0, 600.0, 0.5, 2.0, g),
+          "memwatch: a cache that fills and stops is not");
+    check(!mw::steady_rise(series(600, [&](double i) { return 100.0 + 0.15 * std::fmod(i, 90.0) + 0.002 * i; }), 1.0, 600.0, 0.5, 2.0, g),
+          "memwatch: memory given back now and then (a sawtooth) is not");
+    check(mw::steady_rise(series(600, [&](double i) { return 1000.0 + std::floor(i / 10.0); }), 1.0, 600.0, 2.0, 10.0, g) &&
+              std::fabs(g.rate_per_min - 6.0) < 0.5,
+          "memwatch: a count that keeps rising (an entity every 10 s) is found (" + std::to_string(g.rate_per_min) + "/min)");
+    check(!mw::steady_rise(series(15, [&](double i) { return 100.0 + 5.0 * i; }), 1.0, 600.0, 0.5, 2.0, g),
+          "memwatch: too few samples are not judged");
+    std::vector<float> gaps = series(600, [&](double i) { return 100.0 + 0.05 * i + noise(i); });
+    for (size_t i = 0; i < 200; ++i) gaps[i] = NAN;   // the series began later (it was small)
+    check(mw::steady_rise(gaps, 1.0, 600.0, 0.5, 2.0, g), "memwatch: a series that began inside the window is judged on what it has");
+}
+
+// D5: where a zone's memory is made: each allocation's call stack, and
+// whether it was freed, named down to the line.
+__attribute__((noinline)) static char* memwatch_leak_once() {
+    char* volatile p = new char[4096];   // MEMWATCH_LEAK_LINE (volatile: not a tail call, so this frame is on the stack)
+    return p;
+}
+__attribute__((noinline)) static void memwatch_temp_once() {
+    char* volatile p = new char[1024];
+    delete[] p;
+}
+
+static void memwatch_sites_live() {
+#if defined(_WIN32)
+    namespace mw = gws::memwatch;
+    static char* leaked[4096];
+    size_t nleak = 0;
+    check(mw::find_alloc_sites("leaky_zone", 0.5, 1), "memwatch sites: a watch starts");
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+    while (std::chrono::steady_clock::now() < until) {
+        GWS_PROFILE_ZONE("leaky_zone");
+        if (nleak < 4096) leaked[nleak++] = memwatch_leak_once();
+        for (int i = 0; i < 4; ++i) memwatch_temp_once();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    mw::Sites r;
+    bool got = false;
+    for (int i = 0; i < 3000 && !(got = mw::take_alloc_sites(r)); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    check(got, "memwatch sites: the watch finishes and is named");
+    if (!got) return;
+    std::printf("%s\n", mw::format_sites(r, 6).c_str());
+    check(r.recorded > 20, "memwatch sites: allocations recorded (" + std::to_string(r.recorded) + ")");
+    bool line_ok = false, temp_ok = false;
+    if (!r.sites.empty() && r.sites[0].held > 0 && r.sites[0].where.find("trace_check/main.cpp:") != std::string::npos) {
+        const std::string& w = r.sites[0].where;
+        std::ifstream src(w.substr(0, w.rfind(':')));
+        const int want = std::atoi(w.c_str() + w.rfind(':') + 1);
+        std::string text;
+        for (int k = 1; std::getline(src, text) && k < want; ++k) {}
+        line_ok = text.find("MEMWATCH_LEAK_LINE") != std::string::npos;
+    }
+    for (const auto& s : r.sites)
+        if (s.func.find("memwatch_temp_once") != std::string::npos) temp_ok = s.held == 0 && s.allocs > 0;
+    check(line_ok, "memwatch sites: the most held is the leaking line (" + (r.sites.empty() ? std::string("none") : r.sites[0].where) + ")");
+    check(temp_ok, "memwatch sites: allocations freed again are seen as given back");
+    for (size_t i = 0; i < nleak; ++i) delete[] leaked[i];
+#endif
+}
+
 // D3: the zones open on a thread, read from another while they run.
 static void open_zones_live() {
     std::atomic<int> stage{0};
@@ -835,6 +913,8 @@ int main(int argc, char** argv) {
     spike_catcher_live();
     open_zones_live();
     sampler_live();
+    memwatch_detector();
+    memwatch_sites_live();
     gws::trace::set_enabled(false);
     std::printf("\ntrace_check: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

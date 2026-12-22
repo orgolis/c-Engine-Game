@@ -6,6 +6,7 @@
 #include <atomic>
 #include <mutex>
 #include <cstdio>
+#include <cstring>
 #include <cstdint>
 
 #if defined(_WIN32)
@@ -68,6 +69,76 @@ void on_alloc(size_t bytes, const char* zone) {
     Slot& s = slot_for(zone);
     s.allocs.fetch_add(1, std::memory_order_relaxed);
     s.alloc_bytes.fetch_add(static_cast<int64_t>(bytes), std::memory_order_relaxed);
+}
+
+std::atomic<bool> g_site_watch{false};
+
+namespace {
+struct SiteSlot {
+    std::atomic<uint32_t> state{0};   // 0 empty, 2 recorded, 3 recorded and freed
+    uint64_t bytes = 0;
+    uint16_t n = 0;
+    void*    pc[kSiteDepth];
+};
+SiteSlot              g_site_slots[kSiteSlots];
+char                  g_site_zone[128];
+std::atomic<uint32_t> g_site_every{16}, g_site_count{0}, g_site_next{0}, g_site_parity{0};
+}  // namespace
+
+uint32_t record_site(size_t bytes, const char* zone) {
+    if (!zone || std::strcmp(zone, g_site_zone) != 0) return 0;
+    const uint32_t every = g_site_every.load(std::memory_order_relaxed);
+    if (every > 1 && g_site_count.fetch_add(1, std::memory_order_relaxed) % every != 0) return 0;
+    const uint32_t i = g_site_next.fetch_add(1, std::memory_order_relaxed);
+    if (i >= kSiteSlots) return 0;
+    SiteSlot& s = g_site_slots[i];
+    s.bytes = bytes;
+#if defined(_WIN32)
+    s.n = RtlCaptureStackBackTrace(1, kSiteDepth, s.pc, nullptr);   // from the hook up; allocates nothing
+#else
+    s.n = 0;
+#endif
+    s.state.store(2, std::memory_order_release);
+    return ((g_site_parity.load(std::memory_order_relaxed) & 1u) << 11) | (i + 1);
+}
+
+void site_freed(uint32_t tag) {
+    const uint32_t i = (tag & 0x7FFu) - 1;
+    if (i >= kSiteSlots || ((tag >> 11) & 1u) != (g_site_parity.load(std::memory_order_relaxed) & 1u)) return;
+    uint32_t want = 2;
+    g_site_slots[i].state.compare_exchange_strong(want, 3, std::memory_order_acq_rel);
+}
+
+bool site_watch_begin(const char* zone, uint32_t every) {
+    if (g_site_watch.load() || !zone) return false;
+    g_site_parity.fetch_add(1);   // frees of an earlier watch's blocks no longer count
+    const uint32_t used = std::min(g_site_next.load(), kSiteSlots);
+    for (uint32_t i = 0; i < used; ++i) g_site_slots[i].state.store(0);
+    std::snprintf(g_site_zone, sizeof g_site_zone, "%s", zone);
+    g_site_every.store(every ? every : 1);
+    g_site_count.store(0);
+    g_site_next.store(0);
+    g_site_watch.store(true, std::memory_order_release);
+    return true;
+}
+
+void site_watch_stop() { g_site_watch.store(false, std::memory_order_release); }
+
+std::vector<SiteRecord> site_records() {
+    std::vector<SiteRecord> out;
+    const uint32_t used = std::min(g_site_next.load(), kSiteSlots);
+    out.reserve(used);
+    for (uint32_t i = 0; i < used; ++i) {
+        const uint32_t st = g_site_slots[i].state.load(std::memory_order_acquire);
+        if (st < 2) continue;
+        SiteRecord r;
+        r.bytes = g_site_slots[i].bytes;
+        r.freed = st == 3;
+        r.n = std::min<int>(g_site_slots[i].n, kSiteDepth);
+        for (int k = 0; k < r.n; ++k) r.pc[k] = g_site_slots[i].pc[k];
+        out.push_back(r);
+    }
+    return out;
 }
 
 void on_free(size_t bytes, const char* zone) {

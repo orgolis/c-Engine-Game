@@ -88,7 +88,7 @@ builds up over thousands of frames.
 - Check: a test function with a known hot loop; the sampler puts more than 80%
   of its samples on that line.
 
-### D5 Memory over minutes -- leaks
+### D5 Memory over minutes -- leaks (done, 0.9.45)
 
 - The ring holds 5 s; a leak needs minutes. A second, slow ring: once a second,
   live memory per zone, GPU memory per site, and counts (entities, textures,
@@ -228,3 +228,44 @@ grows `trace_check` and gets a scenario, like T1-T5.
 - `trace_check` (68): a hot loop in its zone, a cold one outside it: samples
   kept only in the zone, over 80% in the hot function, its hottest line the
   loop's (the source line is read back and checked).
+
+## Done: D5 (0.9.45)
+
+- `profiler/memwatch.h/.cpp` (gws_trace): a slow ring next to the trace's 5 s
+  one. Once a second (`GWS_MEMWATCH_MS`) it keeps, for an hour: every zone's
+  live heap (once it holds 256 KB), every GPU allocation site's live memory
+  (once 1 MB), the totals (heap tracked, untracked -- C allocations, driver,
+  OS --, process private, GPU tracked) and the app's counts (`set_count`;
+  the editor reports its entities). The editor calls `tick()` each frame.
+- A series grows when, over the last 10 min (`GWS_LEAK_WINDOW_S`; judged once
+  3 min are seen, the first minutes are loading): its least-squares rise is at
+  least 0.5 MB/min (2 a minute for counts), it rose by at least 2 MB and 2%,
+  of nine parts at most one is below the part before (memory given back now
+  and then is no leak), and every third of the window rises by itself (a
+  cache that fills and stops, or one jump such as a scene load, is flat in
+  some third). A new one goes to the log and the trace once:
+  `[memwatch] growing: zone test_leak: +262.21 MB/min for 0.2 min (2.3 -> 40.7 MB), held, not given back`;
+  what still grows is in the log again at exit.
+- Where: `find_alloc_sites(zone, seconds)` has the operator new hook record
+  the call stack (`RtlCaptureStackBackTrace`, into 2047 fixed slots: nothing
+  allocated) of one allocation in 16 made in that zone, and keeps a tag in
+  the block's header (the size field is now 36 bits, 64 GB, the tag 12), so
+  its free is seen too. A second after the recording the stacks are named
+  (sampler's addr2line path) and each is charged to its first line in our
+  code past the hook and the standard library's headers: bytes made, bytes
+  still held, the callers above it.
+- Tracking window > Memory > "Over minutes": what keeps growing, each with
+  its curve and "Find where" (zones); the totals and largest series as
+  curves; "Where a zone's memory is made" (any zone, seconds) with the sites
+  by bytes held, "open" in VS Code and "Copy as text".
+- In the editor (`GWS_TEST_LEAK=16`: 16 KB a frame kept in `test_leak`, ~285
+  fps, short window `GWS_MEMWATCH_MS=100 GWS_LEAK_WINDOW_S=10`): found as
+  zone test_leak +262 MB/min (16 KB x 285 fps = 267), and the heap and process
+  totals with it; nothing else. `GWS_TEST_SITES=300,3,test_leak`: 208
+  allocations, 100% of the held bytes on `main.cpp:14690`, the leaking line.
+  The same run without the leak reports nothing.
+- `trace_check` (81): the detector on a steady leak (at its rate), flat
+  noise, one jump, a cache that fills, a sawtooth, a rising count, too few
+  samples, a series that began late; and live: a leaking and a freeing
+  function in one zone -- the leaking line holds all, the freeing one is
+  seen as given back.
