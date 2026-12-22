@@ -28,7 +28,8 @@ line is an intention, not a fact.
 
 ## Order of work
 
-1. **Bugs and dead controls**: [BUG-1] to [BUG-10]. Small, and people run into them.
+1. **Bugs and dead controls**: [BUG-12] and [BUG-13] first, they change a scene without a
+   word. Then [BUG-1] to [BUG-10] and [BUG-14] to [BUG-19]. Small, and people run into them.
 2. **Small and certain**: [REN-8], [FND-1] to [FND-4], [FND-10], [AI-1], [EDI-1], [AUD-1].
 3. **Rendering speed**: [REN-1], then [REN-2] and [REN-3]. Then [REN-4], [REN-5], [REN-6] and
    [REN-9].
@@ -46,8 +47,9 @@ line is an intention, not a fact.
 
 ## Bugs and dead controls
 
-BUG-1 to BUG-4, BUG-9 and BUG-10 were found by reading the code for this plan and have not
-been tried out in the running editor. The others are older findings.
+BUG-1 to BUG-4, BUG-9, BUG-10 and BUG-19 were found by reading the code and have not been
+tried out in the running editor. BUG-5 to BUG-8 are older findings. BUG-12 to BUG-18 were
+tried out; each issue says how.
 
 | ID | What | Where | Size |
 |---|---|---|---|
@@ -61,6 +63,14 @@ been tried out in the running editor. The others are older findings.
 | [BUG-8] | The same run gives slightly different pictures while the GPU is the bottleneck | PERFORMANCE_AUDIT.md, F14 (o) | M |
 | [BUG-9] | A collider set to **Trigger** is still solid in Play. The navmesh leaves it out, so agents walk into it. The **Trigger Volume** component works | `BodyDesc` in `jolt_physics.h` has no such setting; the tick's tooltip names a function of the old physics, `main.cpp:7938` | S |
 | [BUG-10] | An FBX or USD file stays a cube in the editor. The asset browser lists both as meshes, and the loader knows only glTF, OBJ and `.pak` | `scene_render_bridge.h:256`; both importers exist and only `tools/assetcook` calls them | S |
+| [BUG-12] | **Stop** does not bring back an object that a script destroyed in Play, and the next save writes the scene without it. An object that was switched on or off in Play stays that way, and so does a colour that a script set | `RestoreSceneSnapshot` in `scene_playback_manager.cpp:854` puts back position, rotation and scale only | S |
+| [BUG-13] | The gameplay rules also run while editing. An object with a **Regeneration** changes its values while the scene is only open, and a save keeps them | `main.cpp` calls `tick_gameplay` in every frame, in Play or not | S |
+| [BUG-14] | Saving reports success when the gameplay components or the logic graph could not be written. The files then no longer fit together, and objects can load with their neighbour's components | `editor_scene.cpp:35` | S |
+| [BUG-15] | **World Streaming** changes the scene that is being edited: a save stores objects far from the camera as switched off, and those that were off on purpose as switched on | it uses the object's own **Active** state, `world_streaming.h:87` and `:114` | M |
+| [BUG-16] | Switching a parent off and on also switches on the children that were off on purpose | `scene.cpp:141`; the places that ask `IsActive` have to change with it | M |
+| [BUG-17] | `gws run --headless --project` looks for another file name than the editor writes, and runs an empty world. `gws project` puts an object with a Save Id in the wrong place of a scene's gameplay file | `tools/headless/main.cpp:113`; `SaveGame` in `gameplay_savegame.h` | S each |
+| [BUG-18] | Undo and redo of a created object lose what was done to it afterwards, because redo makes a new object with a new ID | the entries of **+ Add Entity** in `main.cpp`; deleting keeps the object and puts it back | S |
+| [BUG-19] | **Mortal**, **Building** and **Perks** can be added in the Inspector and have no fields there. So how long a body stays and what it drops cannot be set | end of the list in `component_inspector.cpp` | S |
 
 ## What there is and what is missing
 
@@ -565,6 +575,14 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [BUG-8]: https://github.com/orgolis/c-Engine-Game/issues/203
 [BUG-9]: https://github.com/orgolis/c-Engine-Game/issues/202
 [BUG-10]: https://github.com/orgolis/c-Engine-Game/issues/201
+[BUG-12]: https://github.com/orgolis/c-Engine-Game/issues/219
+[BUG-13]: https://github.com/orgolis/c-Engine-Game/issues/218
+[BUG-14]: https://github.com/orgolis/c-Engine-Game/issues/217
+[BUG-15]: https://github.com/orgolis/c-Engine-Game/issues/216
+[BUG-16]: https://github.com/orgolis/c-Engine-Game/issues/215
+[BUG-17]: https://github.com/orgolis/c-Engine-Game/issues/214
+[BUG-18]: https://github.com/orgolis/c-Engine-Game/issues/213
+[BUG-19]: https://github.com/orgolis/c-Engine-Game/issues/212
 [FND-1]: https://github.com/orgolis/c-Engine-Game/issues/200
 [FND-2]: https://github.com/orgolis/c-Engine-Game/issues/199
 [FND-3]: https://github.com/orgolis/c-Engine-Game/issues/198
