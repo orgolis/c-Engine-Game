@@ -752,8 +752,8 @@ struct EditorState {
     bool         scene_changed_on_disk = false; // set by the watcher callback
     bool         show_scene_reload_prompt = false;
 
-    // Coalesces inspector field edits so one drag is one undo entry rather than
-    // one per frame. See edit_coalescer.h.
+    // Coalesces edits of gameplay components in the Inspector so one drag is one
+    // undo entry rather than one per frame. See edit_coalescer.h.
     schizo::editor::EditCoalescer field_edits;
     // Separate coalescer: the logic graph is scene-scoped, and sharing one with
     // the inspector would make editing a node mid-drag look like "switched
@@ -2246,42 +2246,38 @@ static void PushGizmoTransformCommand(EditorState& editor_state,
 }
 
 // ============================================================================
-// Undo for an inspector field edit.
+// Undo for an edit in the Inspector's Gameplay Components.
 //
-// The value arrives already coalesced — one entry per drag, not one per frame
-// (edit_coalescer.h). Both directions are a deserialize of a stored blob, which
-// works for ANY authorable component with no per-component code, the same
-// property that made play-mode change keeping cheap.
+// The edit arrives already coalesced — one entry per drag, not one per frame
+// (edit_coalescer.h) — and holds the changed components before and after it.
+// Both directions put stored bytes back, which works for ANY authorable
+// component with no per-component code, the same property that made play-mode
+// change keeping cheap.
 //
-// The entity is looked up by id at apply time rather than captured: it may have
-// been deleted and restored by an undo of its own since this entry was pushed,
-// and holding a stale pointer would write into a detached object.
+// The step holds the OBJECT, as deleting does, and its components are looked up
+// when it is applied: a delete and its undo give the same object a new ECS
+// entity, so an id kept from before would write into nothing.
 // ============================================================================
-static void PushFieldEditCommand(EditorState& editor_state,
-                                 const schizo::editor::CoalescedEdit& edit) {
+static void PushComponentEditCommand(EditorState& editor_state, schizo::editor::CoalescedEdit edit) {
     if (!editor_state.ecs_bridge || !editor_state.editor_scene) return;
+    auto object = FindEntityById(editor_state.editor_scene->GetScene(), edit.entity_id);
+    if (!object) return;
+    const std::string what = schizo::editor::keep_changed_components(edit);
 
-    const std::string comp   = edit.component;
-    const uint32_t    ent_id = edit.entity_id;
-    auto              before = edit.before;
-    auto              after  = edit.after;
-    auto*             bridge = editor_state.ecs_bridge;
-
-    auto cmd = std::make_unique<schizo::editor::FunctionCommand>(
-        [bridge, comp, ent_id, after, &editor_state]() {
-            schizo::editor::apply_component_bytes(*bridge, ent_id, comp, after);
+    auto apply = [&editor_state, object](const std::vector<uint8_t>& state) {
+        if (schizo::editor::apply_component_state(*editor_state.ecs_bridge, object->GetTransform(), state))
             editor_state.editor_scene->MarkModified();
-        },
-        [bridge, comp, ent_id, before, &editor_state]() {
-            schizo::editor::apply_component_bytes(*bridge, ent_id, comp, before);
-            editor_state.editor_scene->MarkModified();
-        },
-        "Edit " + comp);
+        else
+            editor_state.set_status("Nothing changed: " + object->GetName() + " is not in this scene or is switched off");
+    };
     // Already applied by the widget as the user dragged it. Routing this
     // through ExecuteCommand would re-apply it -- harmless for an idempotent
     // write, wrong in principle, and wrong outright the moment a command is not
     // idempotent.
-    editor_state.undo_redo_manager.PushExecuted(std::move(cmd));
+    editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
+        [apply, after = edit.after]() { apply(after); },
+        [apply, before = edit.before]() { apply(before); },
+        what + " (" + object->GetName() + ")"));
 }
 
 // ============================================================================
@@ -4101,7 +4097,7 @@ void ShowSceneHierarchy(EditorState& editor_state) {
                     editor_state.ecs_bridge->sync_and_run(scene);   // create its ECS entity
                     editor_state.ecs_bridge->make_gameplay_dummy(ent->GetTransform());
                     editor_state.editor_scene->MarkModified();
-                    editor_state.set_status("Spawned Gameplay Test Dummy — select it, see Inspector > Gameplay Components (ECS)");
+                    editor_state.set_status("Spawned Gameplay Test Dummy — select it, see Inspector > Gameplay Components");
                 }
                 ImGui::CloseCurrentPopup();
             }
@@ -7985,13 +7981,54 @@ void ShowInspector(EditorState& editor_state) {
             }
         }
 
+        // Gameplay Components: everything registered as authorable (Movement,
+        // Health, Inventory, Save Id, …), drawn by component_inspector.cpp with
+        // no code here per component. This call went missing once, unnoticed for
+        // four months, when the block next to it was rewritten (issue #211);
+        // componentinspector_check looks for it.
+        static const bool test_gameplay_section = [] {   // test: GWS_TEST_SELECT shows this section, not Material
+            const char* s = std::getenv("GWS_TEST_SECTION");
+            return s && std::string(s) == "gameplay";
+        }();
+        ImGui::Separator();
+        if (ImGui::TreeNodeEx("Gameplay Components", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (test_gameplay_section) ImGui::SetScrollHereY(0.0f);
+            if (prefab_guard.active) {
+                ImGui::TextDisabled("(a prefab file does not hold them)");
+            } else if (editor_state.ecs_bridge) {
+                // Not undoable during Play: Stop gives every value back, and an
+                // undo after it would write one from Play into the scene.
+                const bool playing = editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying();
+                if (schizo::editor::draw_ecs_component_inspector(
+                        *editor_state.ecs_bridge, *selected_entity,
+                        playing ? nullptr : &editor_state.field_edits,
+                        [&editor_state](const schizo::editor::CoalescedEdit& edit) {
+                            PushComponentEditCommand(editor_state, edit);
+                        }))
+                    editor_state.editor_scene->MarkModified();
+
+                // For Create > From Prefab (F4): these components, without the object.
+                if (ImGui::Button("Save as Prefab")) {
+                    std::error_code ec;
+                    std::filesystem::create_directories("prefabs", ec);
+                    const std::string path = "prefabs/" + selected_entity->GetName() + ".prefab";
+                    editor_state.set_status(editor_state.ecs_bridge->save_entity_prefab(selected_entity->GetTransform(), path)
+                                                ? "Saved prefab: " + path
+                                                : "Not saved — add a gameplay component first");
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Saves these components for Create > From Prefab (a new cube that has them)");
+            }
+            ImGui::TreePop();
+        }
+
         // Material Editor Section. One UI: the panel edits what the renderer
         // reads. There used to be a second "Mesh Renderer (live)" block right
         // here, because the panel above it was decorative and its Apply button
         // was a TODO — two material UIs, one of which lied about doing anything.
         ImGui::Separator();
         if (ImGui::TreeNodeEx("Material##inspector", ImGuiTreeNodeFlags_DefaultOpen)) {
-            if (std::getenv("GWS_TEST_SELECT")) ImGui::SetScrollHereY(0.0f);   // test: show this section
+            if (std::getenv("GWS_TEST_SELECT") && !test_gameplay_section) ImGui::SetScrollHereY(0.0f);   // test: show this section
             if (editor_state.material_editor) {
                 if (editor_state.material_editor->Render(
                         selected_entity, editor_state.material_assets,
@@ -18603,7 +18640,9 @@ int main(int argc, char** argv) {
                 editor_state.show_viewport = frame_count >= test_hide_vp;
             { GWS_PROFILE_ZONE("ui_viewport");    ShowViewport(editor_state); }
             { GWS_PROFILE_ZONE("ui_hierarchy");   ShowSceneHierarchy(editor_state); }
-            { GWS_PROFILE_ZONE("ui_inspector");   ShowInspector(editor_state); }
+            { GWS_PROFILE_ZONE("ui_inspector");   ShowInspector(editor_state);
+              // An edit open on something the Inspector no longer shows is complete.
+              if (auto edit = editor_state.field_edits.end_frame()) PushComponentEditCommand(editor_state, std::move(*edit)); }
             { GWS_PROFILE_ZONE("ui_assetbrowser"); ShowAssetBrowser(editor_state); }
             { GWS_PROFILE_ZONE("ui_playback");    ShowPlaybackControls(editor_state); }
             if (editor_state.show_audio_mixer) {

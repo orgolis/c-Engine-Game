@@ -119,11 +119,33 @@ int main() {
         EditCoalescer c;
         c.observe(v(1));
         c.update(1, "Health", v(2), true, true);          // start editing Health
-        c.observe(v(2));
-        auto e = c.update(1, "Ability State", v(2), true, true);   // jump to another component
+        c.observe(v(70));
+        auto e = c.update(1, "Ability State", v(71), true, true);   // jump to another component
         check(e.has_value(), "switching component mid-gesture commits the first edit");
         check(e && e->component == "Health", "attributed to the component that was edited");
         check(e && e->before == v(1), "with the value it had before that edit");
+        // With the new component's value here, redo wrote its bytes into Health.
+        check(e && e->after == v(2), "and its own value after it, not the other component's");
+        c.observe(v(71));
+        auto e2 = c.update(1, "Ability State", v(71), false, false);
+        check(e2 && e2->component == "Ability State" && e2->before == v(70) && e2->after == v(71),
+              "the change that caused the switch is an edit of its own");
+    }
+
+    // ---- 5b. the switch is a single click ----------------------------------
+    // Both edits complete in the same call; the second goes out with the next.
+    {
+        EditCoalescer c;
+        c.observe(v(1));
+        c.update(1, "Health", v(2), true, true);
+        c.observe(v(0));
+        auto e = c.update(1, "Ability State", v(1), true, /*interacting=*/false);
+        check(e && e->component == "Health" && e->after == v(2), "a click elsewhere ends the edit that was open");
+        c.observe(v(1));
+        e = c.update(1, "Ability State", v(1), false, false);
+        check(e && e->component == "Ability State" && e->before == v(0) && e->after == v(1), "and is not lost itself");
+        c.observe(v(1));
+        check(!c.update(1, "Ability State", v(1), false, false), "each is reported once");
     }
 
     // ---- 6. switching ENTITY mid-gesture ------------------------------------
@@ -131,10 +153,12 @@ int main() {
         EditCoalescer c;
         c.observe(v(1));
         c.update(7, "Health", v(4), true, true);
-        c.observe(v(4));
-        auto e = c.update(8, "Health", v(4), true, true);
+        c.observe(v(90));
+        auto e = c.update(8, "Health", v(90), false, true);
         check(e.has_value(), "switching entity mid-gesture commits the first edit");
         check(e && e->entity_id == 7, "attributed to the entity that was edited");
+        check(e && e->before == v(1) && e->after == v(4), "with that entity's values, not the other's");
+        check(!c.in_progress(), "and nothing is open on the new one, which was not touched");
     }
 
     // ---- 7. the panel closing mid-drag --------------------------------------
@@ -143,17 +167,18 @@ int main() {
         EditCoalescer c;
         c.observe(v(3));
         c.update(1, "Health", v(8), true, true);
-        auto e = c.flush(v(8));
-        check(e.has_value(), "flush commits an edit interrupted by the panel closing");
+        check(!c.end_frame().has_value(), "a frame that drew the value leaves its gesture open");
+        auto e = c.end_frame();
+        check(e.has_value(), "a frame that did not commits it");
         check(e && e->before == v(3) && e->after == v(8), "with the full range of the gesture");
         check(!c.in_progress(), "and clears the in-progress state");
-        check(!c.flush(v(8)).has_value(), "a second flush commits nothing");
+        check(!c.end_frame().has_value() && !c.flush().has_value(), "once");
     }
 
     // ---- 8. flush with nothing in progress ----------------------------------
     {
         EditCoalescer c;
-        check(!c.flush(v(1)).has_value(), "flushing an idle coalescer is harmless");
+        check(!c.flush().has_value() && !c.end_frame().has_value(), "flushing an idle coalescer is harmless");
     }
 
     // ---- 9. cancel discards --------------------------------------------------
@@ -166,7 +191,7 @@ int main() {
         check(c.in_progress(), "gesture is open");
         c.cancel();
         check(!c.in_progress(), "cancel closes it");
-        check(!c.flush(v(2)).has_value(), "and nothing is committed afterwards");
+        check(!c.flush().has_value(), "and nothing is committed afterwards");
     }
 
     // ---- 10. back-to-back drags stay separate --------------------------------

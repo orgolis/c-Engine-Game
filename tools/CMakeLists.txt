@@ -596,6 +596,22 @@ if(MINGW)
     target_link_options(editcoalesce_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
+# componentinspector_check: the Inspector's Gameplay Components, driven with
+# mouse events and no window: adding, dragging, removing and equipping, each one
+# undo step that undoes exactly that; every registered component drawn; and that
+# main.cpp still calls the section, which went missing once for four months.
+add_executable(componentinspector_check
+    componentinspector_check/main.cpp
+    ../editor/src/component_inspector.cpp
+    ../editor/src/edit_coalescer.cpp
+    ../editor/src/ecs_bridge.cpp)
+target_include_directories(componentinspector_check PRIVATE ../editor/include)
+target_link_libraries(componentinspector_check PRIVATE imgui gws_ecs gws_reflection gws_jobs scene gws_logging gws_profiler)
+target_compile_features(componentinspector_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(componentinspector_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
 # presentmode_check: "vsync off" must pick a mode that does not cap. MAILBOX
 # was preferred and logged as "uncapped" -- it is neither, which made the
 # frame rate useless as a measure (75.1 fps vsync on, 75.3 off, on a 75 Hz

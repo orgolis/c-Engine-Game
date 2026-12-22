@@ -12,31 +12,37 @@
 
 #include "reflection/reflection.h"
 
-namespace schizo::scene { class Transform; }
+namespace schizo::scene { class Entity; class Transform; }
 
 namespace schizo::editor {
 
 class EcsSceneBridge;
 
-// Render an "ECS Components" section for the OOP entity that owns `tf`: lists its
-// authorable gameplay components (Health, Ability State, …), edits each one's
-// fields generically via core reflection, and offers Add / Remove. Returns true
-// if anything changed this frame.
-// Write a serialized component blob back onto an entity's ECS component.
-// Lives here rather than in main.cpp because main.cpp deliberately includes no
-// EnTT/ECS headers -- that separation is why this translation unit exists. Used
-// by the undo/redo path for inspector field edits.
-void apply_component_bytes(EcsSceneBridge& bridge, uint32_t entity_id,
-                           const std::string& component,
-                           const std::vector<uint8_t>& bytes);
-
-// `coalescer` and `on_edit` are optional. When supplied, field edits are
-// coalesced into ONE undo entry per drag (see edit_coalescer.h) and reported
-// through on_edit. Passing null keeps the old behaviour, which is what the
-// headless checks want -- they have no undo stack.
-bool draw_ecs_component_inspector(EcsSceneBridge& bridge, schizo::scene::Transform* tf,
+// The Inspector's "Gameplay Components" for `object`: lists its authorable ECS
+// components (Health, Movement, Inventory, …), edits their fields, and offers
+// Add / Remove. Returns true if anything changed this frame.
+//
+// `coalescer` and `on_edit` are optional. When supplied, an edit is reported
+// once per gesture (see edit_coalescer.h), with the state of ALL the object's
+// gameplay components before and after it: one click can change several -- Equip
+// takes an item from the Inventory, adds it to the Equipment and its bonuses to
+// the Attributes -- and undone one at a time the item would exist twice.
+bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::Entity& object,
                                   EditCoalescer* coalescer = nullptr,
                                   const std::function<void(const CoalescedEdit&)>& on_edit = {});
+
+// For the undo step: cuts a reported edit down to the components that differ,
+// so undoing it leaves the object's others alone, and names what happened
+// ("Edit Health", "Add Movement", "Remove Weapon", "Edit Inventory, Equipment").
+std::string keep_changed_components(CoalescedEdit& edit);
+
+// Puts the components in `state` (a reported edit's before or after) back on the
+// object owning `tf`: those it names as absent are removed. The object is looked
+// up now, not when the edit was made: its ECS entity is another one after a
+// delete and its undo. False when it has none (deleted, switched off, or in a
+// scene no longer open). Lives here because main.cpp includes no ECS headers.
+bool apply_component_state(EcsSceneBridge& bridge, const schizo::scene::Transform* tf,
+                           const std::vector<uint8_t>& state);
 
 // Draw a floating, interactable inventory window for every ECS entity that has an
 // Inventory AND the tag "ui.inventory_open" (a "UI intent" tag a gameplay script

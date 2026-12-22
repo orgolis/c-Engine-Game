@@ -1,6 +1,7 @@
 #include "component_inspector.h"
 
 #include "ecs_bridge.h"
+#include "entity.h"
 #include "ecs/world.h"
 #include "ecs/gameplay_movement.h"
 #include "ecs/gameplay_camera.h"
@@ -37,11 +38,13 @@
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace schizo::editor {
 namespace {
@@ -869,44 +872,104 @@ bool draw_stealth(void* comp) {
     return false;
 }
 
-}  // namespace
 
-void apply_component_bytes(EcsSceneBridge& bridge, uint32_t entity_id,
-                           const std::string& component,
-                           const std::vector<uint8_t>& bytes) {
-    const auto* ct = ecs::find_authorable(component.c_str());
-    if (!ct) return;
-    ecs::World& w = bridge.world();
-    const auto  e = static_cast<ecs::Entity>(entity_id);
-
-    // An EMPTY blob means "this component should not exist here". That is what
-    // lets one command shape cover all three cases -- edit (bytes -> bytes),
-    // add (empty -> bytes) and remove (bytes -> empty) -- instead of three
-    // command types that could disagree with each other.
-    if (bytes.empty()) {
-        if (ct->has(w, e)) ct->remove(w, e);
-        return;
+// ---- undo: an object's components as bytes ------------------------------------
+struct ComponentState {
+    std::string          name;
+    bool                 present = false;   // false: the object does not have it
+    std::vector<uint8_t> bytes;
+};
+void put_state(std::vector<uint8_t>& out, const ComponentState& c) {
+    ecs::detail::put_str(out, c.name);
+    ecs::detail::put_i32(out, c.present ? 1 : 0);
+    ecs::detail::put_i32(out, static_cast<int32_t>(c.bytes.size()));
+    ecs::detail::put_bytes(out, c.bytes.data(), c.bytes.size());
+}
+std::vector<ComponentState> get_states(const std::vector<uint8_t>& in) {
+    std::vector<ComponentState> out;
+    const uint8_t* p = in.data();
+    const uint8_t* e = p + in.size();
+    while (p < e) {
+        ComponentState c;
+        int32_t present = 0, n = 0;
+        if (!ecs::detail::get_str(p, e, c.name) || !ecs::detail::get_i32(p, e, present) ||
+            !ecs::detail::get_i32(p, e, n) || n < 0 || n > e - p) break;
+        c.present = present != 0;
+        c.bytes.assign(p, p + n);
+        p += n;
+        out.push_back(std::move(c));
     }
-
-    // Add it back if it is missing. Undoing a removal has to RECREATE the
-    // component, not quietly do nothing.
-    if (!ct->has(w, e)) ct->add(w, e);
-    if (void* comp = ct->get(w, e))
-        ecs::deserialize_authorable(*ct, comp, bytes.data(), bytes.size());
+    return out;
+}
+// Every authorable component the object has.
+std::vector<uint8_t> object_state(ecs::World& w, ecs::Entity e) {
+    std::vector<uint8_t> out;
+    for (const auto& ct : ecs::authorable_components())
+        if (ct.has(w, e))
+            if (const void* c = ct.get(w, e)) put_state(out, {ct.name, true, ecs::serialize_authorable(ct, c)});
+    return out;
 }
 
-bool draw_ecs_component_inspector(EcsSceneBridge& bridge, schizo::scene::Transform* tf,
+}  // namespace
+
+std::string keep_changed_components(CoalescedEdit& edit) {
+    const auto before = get_states(edit.before), after = get_states(edit.after);
+    auto in = [](const std::vector<ComponentState>& v, const std::string& name) -> const ComponentState* {
+        const auto it = std::find_if(v.begin(), v.end(), [&](const ComponentState& c) { return c.name == name; });
+        return it == v.end() ? nullptr : &*it;
+    };
+    std::vector<uint8_t> b, a;
+    std::string verb, names;
+    auto differs = [&](const std::string& name, const ComponentState* was, const ComponentState* is) {
+        put_state(b, was ? *was : ComponentState{name, false, {}});
+        put_state(a, is ? *is : ComponentState{name, false, {}});
+        const std::string v = !was ? "Add " : !is ? "Remove " : "Edit ";
+        verb = verb.empty() || verb == v ? v : "Edit ";
+        names += (names.empty() ? "" : ", ") + name;
+    };
+    for (const auto& c : before)
+        if (const auto* now = in(after, c.name); !now || now->bytes != c.bytes) differs(c.name, &c, now);
+    for (const auto& c : after)
+        if (!in(before, c.name)) differs(c.name, nullptr, &c);
+    edit.before = std::move(b);
+    edit.after  = std::move(a);
+    return verb + names;
+}
+
+bool apply_component_state(EcsSceneBridge& bridge, const schizo::scene::Transform* tf,
+                           const std::vector<uint8_t>& state) {
+    const uint32_t id = bridge.ecs_entity_id(tf);
+    if (id == kNoEcsEntity) return false;
+    ecs::World& w = bridge.world();
+    const auto  e = static_cast<ecs::Entity>(id);
+    for (const auto& c : get_states(state)) {
+        const auto* ct = ecs::find_authorable(c.name.c_str());
+        if (!ct) continue;
+        if (!c.present) { ct->remove(w, e); continue; }
+        if (!ct->has(w, e)) ct->add(w, e);
+        if (void* comp = ct->get(w, e))
+            ecs::deserialize_authorable(*ct, comp, c.bytes.data(), c.bytes.size());
+    }
+    return true;
+}
+
+bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::Entity& object,
                                   EditCoalescer* coalescer,
                                   const std::function<void(const CoalescedEdit&)>& on_edit) {
-    if (!tf) return false;
-    const uint32_t id = bridge.ecs_entity_id(tf);
+    const uint32_t id = bridge.ecs_entity_id(object.GetTransform());
     if (id == kNoEcsEntity) {
-        ImGui::TextDisabled("(ECS entity syncs next frame — components appear then)");
+        // Only active objects have an ECS entity; a new one gets it with the next sync.
+        ImGui::TextDisabled(object.IsActiveInHierarchy() ? "(they appear in a moment)"
+                                                         : "(none while the object is switched off)");
         return false;
     }
     ecs::World&  w = bridge.world();
     ecs::Entity  e = static_cast<ecs::Entity>(id);
     bool changed = false;
+
+    // Snapshot BEFORE the widgets run: ImGui edits in place, so once `changed`
+    // is known the original value is gone.
+    if (coalescer) coalescer->observe(object_state(w, e));
 
     for (const auto& ct : ecs::authorable_components()) {
         if (!ct.has(w, e)) continue;   // present-only; add absent ones via the search popup below
@@ -914,28 +977,13 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, schizo::scene::Transfo
         const bool ct_open = ImGui::CollapsingHeader(ct.name, ImGuiTreeNodeFlags_DefaultOpen);
         if (ImGui::BeginPopupContextItem("##comp_ctx")) {   // Unity-style per-component context menu
             if (ImGui::MenuItem("Remove Component")) {
-                // Capture the component BEFORE destroying it -- this is the only
-                // moment its data still exists. Without this, removing a
-                // component silently discarded everything configured on it.
-                std::vector<uint8_t> removed;
-                if (const void* c = ct.get(w, e)) removed = ecs::serialize_authorable(ct, c);
                 ct.remove(w, e);
                 changed = true;
-                // Drop any gesture still open on this component. Committing it
-                // later would re-add a component the user just deleted, because
-                // a value edit's undo path recreates a missing component.
-                if (coalescer) coalescer->cancel();
-                if (on_edit && !removed.empty())
-                    on_edit(CoalescedEdit{id, ct.name, std::move(removed), {}});
             }
             ImGui::EndPopup();
         }
         if (ct_open) {
                 if (void* comp = ct.get(w, e)) {
-                    // Snapshot BEFORE the widgets run: ImGui edits in place, so
-                    // once `changed` is known the original value is gone.
-                    if (coalescer) coalescer->observe(ecs::serialize_authorable(ct, comp));
-                    const bool changed_before_this_component = changed;
                     if (ct.type) {   // POD component -> generic reflection fields
                         gws::reflect::for_each_field(
                             comp, *ct.type,
@@ -1041,21 +1089,6 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, schizo::scene::Transfo
                     } else {
                         ImGui::TextDisabled("(no inspector for this component)");
                     }
-
-                    // One undo entry per gesture, not one per frame of a drag.
-                    // ImGui::IsAnyItemActive() is the "mouse is still down in a
-                    // widget" signal the coalescer needs to know a drag is
-                    // ongoing; see edit_coalescer.h for why this is a separate
-                    // testable rule rather than inline logic.
-                    if (coalescer && on_edit) {
-                        const bool this_component_changed = (changed != changed_before_this_component);
-                        if (auto edit = coalescer->update(id, ct.name,
-                                                          ecs::serialize_authorable(ct, comp),
-                                                          this_component_changed,
-                                                          ImGui::IsAnyItemActive())) {
-                            on_edit(*edit);
-                        }
-                    }
                 }
             }
         ImGui::PopID();
@@ -1063,7 +1096,7 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, schizo::scene::Transfo
 
     // Unity-style "Add Component" search popup (replaces the per-component Add buttons).
     ImGui::Dummy(ImVec2(0, 4));
-    if (ImGui::Button("Add Component", ImVec2(-1.0f, 0.0f))) ImGui::OpenPopup("##add_component");
+    if (ImGui::Button("+ Add Gameplay Component", ImVec2(-1.0f, 0.0f))) ImGui::OpenPopup("##add_component");
     if (ImGui::BeginPopup("##add_component")) {
         static char comp_filter[64] = "";
         ImGui::SetNextItemWidth(220);
@@ -1080,17 +1113,23 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, schizo::scene::Transfo
             if (ImGui::Selectable(ct.name)) {
                 ct.add(w, e);
                 changed = true;
-                if (on_edit) {
-                    std::vector<uint8_t> added;
-                    if (const void* c = ct.get(w, e)) added = ecs::serialize_authorable(ct, c);
-                    on_edit(CoalescedEdit{id, ct.name, {}, std::move(added)});
-                }
                 ImGui::CloseCurrentPopup();
             }
             ++shown;
         }
         if (shown == 0) ImGui::TextDisabled("(no matching components)");
         ImGui::EndPopup();
+    }
+
+    // One undo entry per gesture, not one per frame of a drag: IsAnyItemActive()
+    // is the "mouse is still down in a widget" signal that a drag is ongoing.
+    // The state after is taken only when there is an edit it could belong to.
+    if (coalescer) {
+        const bool editing = changed || coalescer->in_progress();
+        const auto edit = coalescer->update(object.GetId(), "Gameplay Components",
+                                            editing ? object_state(w, e) : std::vector<uint8_t>{},
+                                            changed, ImGui::IsAnyItemActive());
+        if (edit && on_edit) on_edit(*edit);
     }
 
     // Read-only view of the entity's abilities + live cooldowns (G0).

@@ -36,7 +36,7 @@ setting is grouped by move, and a move a game does not want can be turned off.
 - **Wall run** (off by default). Sprint, jump along a wall and keep holding
   forward: the player runs along it for a while. Jump to kick off it.
 - **Climb.** Walk into a surface whose entity has the gameplay tag
-  `surface.climbable` (Inspector > Gameplay Components > Gameplay Tags) —
+  `surface.climbable` (Inspector > Gameplay Components > Tags) —
   ladders, vines, climbing walls. Forward climbs, A/D move sideways, jump
   pushes off, and at the top the player climbs over onto the floor above.
 - **Swim.** In physical water: slower, Space swims up, Ctrl dives, otherwise

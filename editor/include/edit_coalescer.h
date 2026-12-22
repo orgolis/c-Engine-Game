@@ -33,8 +33,8 @@ namespace schizo::editor {
 
 // A completed edit, ready to become one undo command.
 struct CoalescedEdit {
-    uint32_t             entity_id = 0;
-    std::string          component;    // authorable component name, or "Transform"
+    uint32_t             entity_id = 0;   // the scene object's id (Entity::GetId), 0 for the scene itself
+    std::string          component;       // what was edited, as the caller named it
     std::vector<uint8_t> before;
     std::vector<uint8_t> after;
 };
@@ -56,17 +56,23 @@ public:
     //                           a widget, i.e. the gesture is still going
     //
     // Returns a CoalescedEdit exactly once per completed gesture, and only when
-    // the value actually differs from where it started.
+    // the value actually differs from where it started. Another target than the
+    // last call's completes the last one, with its own last value -- so one
+    // coalescer follows one value at a time, not several drawn in one frame.
     std::optional<CoalescedEdit> update(uint32_t entity_id,
                                         const std::string& component,
                                         const std::vector<uint8_t>& value,
                                         bool changed,
                                         bool interacting);
 
-    // The inspector stopped drawing this value (selection changed, panel
-    // closed, component removed). Commits whatever was in progress, because the
+    // Commits whatever is in progress, with the last value seen for it: the
     // edit really did happen — dropping it would silently lose work.
-    std::optional<CoalescedEdit> flush(const std::vector<uint8_t>& final_value);
+    std::optional<CoalescedEdit> flush();
+
+    // Once a frame, after the panel: an edit whose value was not drawn this
+    // frame (deselected, section folded, panel hidden) is complete. Without
+    // this it would stay open and land on the undo stack behind later edits.
+    std::optional<CoalescedEdit> end_frame();
 
     // Abandon without committing. For cases where the edit must not be kept,
     // such as the component being deleted out from under it.
@@ -76,9 +82,11 @@ public:
 
 private:
     bool                 active_ = false;
+    bool                 seen_ = false;   // update() ran since the last end_frame()
     uint32_t             entity_id_ = 0;
     std::string          component_;
     std::vector<uint8_t> before_;   // state when the gesture began
+    std::vector<uint8_t> last_;     // its state the last time it was drawn
     std::vector<uint8_t> pre_;      // state before THIS frame's widgets ran
 };
 
