@@ -46,6 +46,10 @@ struct CrashConfig {
     // Called at crash time to append app-specific context to the report. MUST be
     // crash-safe: read-only, no locking, no heavy allocation. May be empty.
     std::function<std::string()> context_provider;
+    // Called when a hang is detected, before the stacks are sampled: what the
+    // app was doing in its own terms (the profiler's open zones, the last
+    // events). Its text goes to the log at once and to the report. May be empty.
+    std::function<std::string()> hang_provider;
 };
 
 // Install the SEH filter, std::set_terminate handler, and signal handlers.

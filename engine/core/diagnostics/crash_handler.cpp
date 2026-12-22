@@ -586,6 +586,18 @@ void write_hang_report(double stalled_seconds) {
         if (!c.empty()) out << "\n--- app context ---\n" << c
                             << (c.back() == '\n' ? "" : "\n");
     }
+    // What was running, by name: the steps open on each thread and for how
+    // long. Readable without symbols, so it comes first -- and goes to the log
+    // now, since the stack samples take seconds and the user may kill it.
+    if (g_config.hang_provider) {
+        std::string h;
+        try { h = g_config.hang_provider(); } catch (...) {}
+        if (!h.empty()) {
+            out << "\n--- what was running ---\n" << h << (h.back() == '\n' ? "" : "\n");
+            spdlog::critical("[hang] what was running:\n{}", h);
+            if (auto l = spdlog::default_logger()) l->flush();
+        }
+    }
 
 #if defined(_WIN32)
     // Three samples: identical stacks mean a spin or a blocking wait; a moving

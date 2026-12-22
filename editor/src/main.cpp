@@ -11811,6 +11811,14 @@ int main(int argc, char** argv) {
                 if (!g_gpu_info.empty()) s += g_gpu_info;
                 return s;
             };
+            // D3 of DIAGNOSIS_PLAN.md: a freeze names what it was doing.
+            cc.hang_provider = []() {
+                std::string s = gws::profile::Profiler::instance().open_zones_report();
+                if (s.empty()) s = "(no zone open on any thread)\n";
+                if (const std::string ev = gws::trace::recent_events_report(8); !ev.empty())
+                    s += "last events:\n" + ev;
+                return s;
+            };
             gws::diag::install_crash_handler(cc);
             // Seconds before a stalled frame is treated as a hang. Override
             // with GWS_HANG_SECONDS to catch shorter stalls.
@@ -14617,6 +14625,21 @@ int main(int argc, char** argv) {
                     GWS_PROFILE_ZONE("test_spike");
                     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(test_spike.second);
                     while (std::chrono::steady_clock::now() < until) {}   // busy: CPU work, not a sleep
+                }
+                // GWS_TEST_HANG=<frame>,<ms> (automation): that frame stays in
+                // "test_hang > test_hang_inner" for <ms> -- a freeze for the hang
+                // report to name (with GWS_HANG_SECONDS under <ms>).
+                static const std::pair<long, int> test_hang = [] {
+                    const char* v = std::getenv("GWS_TEST_HANG");
+                    if (!v) return std::pair<long, int>{-1, 0};
+                    const char* c = std::strchr(v, ',');
+                    return std::pair<long, int>{std::atol(v), c ? std::atoi(c + 1) : 6000};
+                }();
+                if (test_hang.first >= 0 && static_cast<long>(frame_count) == test_hang.first) {
+                    trace_event("test hang begins");
+                    GWS_PROFILE_ZONE("test_hang");
+                    GWS_PROFILE_ZONE("test_hang_inner");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(test_hang.second));
                 }
             }
             if (gws::trace::enabled()) {

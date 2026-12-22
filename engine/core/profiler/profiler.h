@@ -108,6 +108,7 @@ struct Event {
 struct ZoneStack {
     static constexpr uint32_t kMax = 64;
     const char* tags[kMax] = {};
+    uint64_t    starts[kMax] = {};     // when each opened (now_ns): how long it has run, for a hang report
     uint32_t    depth = 0;
     const char* phase = nullptr;   // set_phase(): the charge outside any zone
 };
@@ -251,6 +252,14 @@ public:
 
     uint64_t slow_frame_count() const { return slow_frames_; }
 
+    /// The zones open on every thread right now, outermost first, each with
+    /// how long it has been open: "main: play.begin 5.21 s > physics.bodies
+    /// 4.90 s". For a hang report, read from another thread while the frame is
+    /// stuck: the stacks are read without their threads stopping (a torn read
+    /// can show a zone that just closed; the names are literals or interned).
+    /// Threads with nothing open are left out. Defined in profiler.cpp.
+    std::string open_zones_report();
+
     const std::unordered_map<std::string, TagStat>& last_frame() const { return last_; }
     uint64_t last_frame_ns() const { return last_frame_ns_; }
 
@@ -310,10 +319,10 @@ public:
     // this toolchain) and kept for the destructor.
     explicit ScopedZone(const char* tag) : tag_(tag), tb_(&thread_buffer()) {
         depth_ = tb_->depth++;
-        ZoneStack& z = *tb_->zones;
-        if (z.depth < ZoneStack::kMax) z.tags[z.depth] = tag;
-        ++z.depth;
         start_ = now_ns();
+        ZoneStack& z = *tb_->zones;
+        if (z.depth < ZoneStack::kMax) { z.tags[z.depth] = tag; z.starts[z.depth] = start_; }
+        ++z.depth;
     }
     ~ScopedZone() {
         const uint64_t end = now_ns();

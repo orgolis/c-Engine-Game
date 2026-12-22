@@ -62,7 +62,7 @@ builds up over thousands of frames.
 - Check: `GWS_TEST_SPIKE=<frame>` sleeps on one frame; the scenario expects one
   file with that frame classified as CPU work in the test zone.
 
-### D3 Stall naming -- a freeze says what it was doing
+### D3 Stall naming -- a freeze says what it was doing (done, 0.9.43)
 
 - The hang report (5 s) and every frame over 250 ms list the zones open on each
   thread at that moment (the zone stack is known: `current_zone`), how long each
@@ -176,3 +176,26 @@ grows `trace_check` and gets a scenario, like T1-T5.
   0.5 ms ones gives one file, one notice naming `spiky +12.00 ms`, the whole
   ring with the spike in its middle.
 - Cost: recording, ~60 us a frame (`trace.record_us`), on whenever the catcher is.
+
+## Done: D3 (0.9.43)
+
+- Every open zone now keeps when it opened (`ZoneStack::starts`, one store).
+  `Profiler::open_zones_report()` lists, for each thread with something open,
+  its zones outermost first with how long each has been open -- read from
+  another thread while the frame is stuck (under the profiler's lock if it can
+  be had within 50 ms, so a thread that ends meanwhile cannot be freed under it).
+- `trace::recent_events_report()`: the last 8 events, warnings and errors with
+  how long ago, from the frame still running and the ring.
+- The hang watchdog (`CrashConfig::hang_provider`, filled by the editor) puts
+  both first in the hang report, under "what was running", and in the log at
+  once -- before the stack samples, which take 4 s and need symbols:
+  "main: test_hang 2.05 s > test_hang_inner 2.05 s ... 2.05 s ago test hang begins".
+  The 5.2 s freeze of 2026-12-22 would have named its step instead of four
+  addresses.
+- A spike still waiting for its frames after is written when the editor
+  closes, so a freeze just before closing is caught too: "frame 201, 3001.6 ms
+  -- stall: test_hang 2999.60 ms > test_hang_inner | in this frame: test hang begins".
+- `GWS_TEST_HANG=<frame>,<ms>`: that frame sleeps <ms> in `test_hang >
+  test_hang_inner`. `trace_check` (62): a worker's open steps read from another
+  thread, by name and with their time; a thread with nothing open left out.
+- Stacks are still symbolised offline; the line-level view is D4.

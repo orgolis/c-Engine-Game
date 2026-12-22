@@ -96,6 +96,11 @@ void gpu_frame(std::vector<GpuEvent> events, bool calibrated);
 void set_spike_catcher(const std::string& dir, bool on);
 bool spike_catcher_on();
 std::string spike_dir();
+/// The last `n` events (instants of category "event", D6) and warnings or
+/// errors, newest last, each with how long ago: for a hang report, when the
+/// stuck frame never reaches the ring. Empty when not recording.
+std::string recent_events_report(size_t n = 8);
+
 /// Spikes written since the last call, each one line: its frame, its cause
 /// (capture.h diagnose) and where the file is.
 std::vector<std::string> take_spike_notices();

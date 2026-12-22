@@ -330,6 +330,20 @@ bool write_snapshot(const Snapshot& r, const std::string& path, size_t frames, s
     return ok;
 }
 
+// The spike waiting for its frames after: its file name and otherData. Under r.m.
+void take_due_spike(Recorder& r, std::string& path, std::string& meta, std::string& reason, uint64_t& frame) {
+    const auto t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    char stamp[32];
+    std::strftime(stamp, sizeof stamp, "%Y%m%d_%H%M%S", std::localtime(&t));
+    path = (std::filesystem::path(r.spike_dir) /
+            ("spike_" + std::string(stamp) + "_f" + std::to_string(r.spike_frame) + ".json")).string();
+    meta = ",\"spike_frame\":" + std::to_string(r.spike_frame) + ",\"spike_reason\":\"" + json_escape(r.spike_reason) + "\"";
+    reason = r.spike_reason;
+    frame = r.spike_frame;
+    ++r.spikes_written;
+    r.spike_due = 0;
+}
+
 void on_frame(uint64_t begin_ns, uint64_t end_ns, std::vector<profile::Event>& events, bool slow) {
     if (!enabled()) return;
     GWS_PROFILE_ZONE("trace.record");
@@ -474,18 +488,8 @@ void on_frame(uint64_t begin_ns, uint64_t end_ns, std::vector<profile::Event>& e
             if (r.hitches.size() >= 6) r.hitches.clear();
         }
         if (r.spike_due != 0 && idx >= r.spike_due) {
-            const auto t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-            char stamp[32];
-            std::strftime(stamp, sizeof stamp, "%Y%m%d_%H%M%S", std::localtime(&t));
-            write_path = (std::filesystem::path(r.spike_dir) /
-                          ("spike_" + std::string(stamp) + "_f" + std::to_string(r.spike_frame) + ".json")).string();
+            take_due_spike(r, write_path, spike_meta, spike_reason, spike_frame);
             write_frames = r.cap;
-            spike_meta = ",\"spike_frame\":" + std::to_string(r.spike_frame) + ",\"spike_reason\":\"" +
-                         json_escape(r.spike_reason) + "\"";
-            spike_reason = r.spike_reason;
-            spike_frame = r.spike_frame;
-            ++r.spikes_written;
-            r.spike_due = 0;
             r.cooldown_until = idx + r.cap / 2;
         } else if (!r.requested_path.empty()) {
             write_path.swap(r.requested_path);
@@ -531,6 +535,32 @@ std::string spike_dir() {
     return r.spike_dir;
 }
 
+std::string recent_events_report(size_t n) {
+    if (!enabled()) return {};
+    Recorder& r = Recorder::get();
+    // The frame may be stuck holding the lock: try briefly.
+    std::unique_lock<std::mutex> lk(r.m, std::defer_lock);
+    for (int i = 0; i < 50 && !lk.try_lock(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (!lk.owns_lock()) return "(the recorder is busy)\n";
+    std::vector<const Instant*> picked;
+    for (auto it = r.instants.rbegin(); it != r.instants.rend() && picked.size() < n; ++it) picked.push_back(&*it);
+    for (auto f = r.ring.rbegin(); f != r.ring.rend() && picked.size() < n; ++f)
+        for (auto it = f->instants.rbegin(); it != f->instants.rend() && picked.size() < n; ++it) picked.push_back(&*it);
+    const uint64_t now = profile::now_ns();
+    std::string out;
+    for (auto it = picked.rbegin(); it != picked.rend(); ++it) {
+        const Instant& in = **it;
+        char b[48];
+        const double ago = in.ts < now ? double(now - in.ts) / 1.0e9 : 0.0;
+        std::snprintf(b, sizeof b, "%8.2f s ago  ", ago);
+        out += b;
+        out += (in.level >= 2 ? "error: " : in.level == 1 ? "warning: " : "");
+        out += in.message.substr(0, 200);
+        out += "\n";
+    }
+    return out;
+}
+
 std::vector<std::string> take_spike_notices() {
     Recorder& r = Recorder::get();
     std::lock_guard<std::mutex> lk(r.m);
@@ -574,6 +604,17 @@ void shutdown() {
     Recorder& r = Recorder::get();
     if (mem::active()) spdlog::info("[mem] at close (before teardown): {}", mem::live_report(8));
     if (gpumem::active()) spdlog::info("[gpu-mem] at close (before teardown): {}", gpumem::live_report(8));
+    // A spike still waiting for its frames after (the editor closed, or a
+    // freeze that ended just before): written now, with the frames there are.
+    {
+        std::string path, meta, reason;
+        uint64_t frame = ~0ull;
+        {
+            std::lock_guard<std::mutex> lk(r.m);
+            if (r.spike_due != 0 && enabled()) take_due_spike(r, path, meta, reason, frame);
+        }
+        if (!path.empty()) write_async(path, 0, std::move(meta), frame, std::move(reason));
+    }
     // Writes still running (a spike, Save trace): let them finish (5 s at most).
     for (int i = 0; i < 500 && r.pending.load() > 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     std::string path;

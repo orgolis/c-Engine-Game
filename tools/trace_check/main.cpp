@@ -425,6 +425,31 @@ static void spike_catcher_live() {
     fs::remove_all(dir, ec);
 }
 
+// D3: the zones open on a thread, read from another while they run.
+static void open_zones_live() {
+    std::atomic<int> stage{0};
+    std::thread t([&stage] {
+        gws::trace::name_thread("stuck worker");
+        GWS_PROFILE_ZONE("outer_step");
+        GWS_PROFILE_ZONE("inner_step");
+        stage.store(1);
+        while (stage.load() < 2) std::this_thread::yield();
+    });
+    while (stage.load() < 1) std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    const std::string rep = gws::profile::Profiler::instance().open_zones_report();
+    stage.store(2);
+    t.join();
+    const size_t at = rep.find("stuck worker: outer_step ");
+    check(at != std::string::npos && rep.find(" > inner_step ", at) != std::string::npos,
+          "open zones: a thread's open steps by name, outermost first (" + rep.substr(0, 200) + ")");
+    double ms = 0;
+    if (at != std::string::npos) std::sscanf(rep.c_str() + at + std::strlen("stuck worker: outer_step "), "%lf", &ms);
+    check(ms >= 25.0 && ms < 5000.0, "open zones: with how long each has been open (" + std::to_string(ms) + " ms)");
+    check(gws::profile::Profiler::instance().open_zones_report().find("stuck worker") == std::string::npos,
+          "open zones: a thread with nothing open is left out");
+}
+
 int main(int argc, char** argv) {
     if (argc > 3 && std::string(argv[1]) == "--compare") return compare_files(argv[2], argv[3]);
     if (argc > 1) return summarise(argv[1]);
@@ -764,6 +789,7 @@ int main(int argc, char** argv) {
     }
     synthetic_captures();
     spike_catcher_live();
+    open_zones_live();
     gws::trace::set_enabled(false);
     std::printf("\ntrace_check: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

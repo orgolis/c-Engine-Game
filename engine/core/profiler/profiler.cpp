@@ -14,6 +14,11 @@
 #include "profiler/profiler.h"
 
 #include <mutex>
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <thread>
+#include <vector>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -156,6 +161,45 @@ void set_thread_name(const char* name) {
 std::unordered_map<uint32_t, std::string> thread_names() {
     std::lock_guard<std::mutex> lk(names_mutex());
     return names();
+}
+
+std::string Profiler::open_zones_report() {
+    // The main thread may be stuck holding the lock (inside end_frame):
+    // try for a while, then read without it -- this is a diagnostic.
+    bool locked = false;
+    for (int i = 0; i < 50 && !(locked = mutex_.try_lock()); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    // Held while reading: a thread that ends meanwhile retires its buffer
+    // under this lock, so none is freed under us (unless it could not be had).
+    const auto names = thread_names();
+    const std::vector<ThreadBuffer*>& bufs = buffers_;
+    const uint64_t now = now_ns();
+    std::vector<std::pair<std::string, std::string>> rows;
+    for (ThreadBuffer* b : bufs) {
+        if (!b || !b->zones) continue;
+        const ZoneStack& z = *b->zones;
+        const uint32_t d = std::min(z.depth, ZoneStack::kMax);
+        if (d == 0) continue;
+        std::string line;
+        for (uint32_t k = 0; k < d; ++k) {
+            const char* t = z.tags[k];
+            if (!t) continue;
+            const double s = z.starts[k] && z.starts[k] < now ? double(now - z.starts[k]) / 1.0e9 : 0.0;
+            char buf[64];
+            std::snprintf(buf, sizeof buf, s >= 1.0 ? " %.2f s" : " %.1f ms", s >= 1.0 ? s : s * 1000.0);
+            if (!line.empty()) line += " > ";
+            line += t;
+            line += buf;
+        }
+        const auto it = names.find(b->thread_id);
+        rows.push_back({it != names.end() ? it->second : "thread " + std::to_string(b->thread_id), line});
+    }
+    if (locked) mutex_.unlock();
+    std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.first == "main" && b.first != "main"; });
+    std::string out;
+    for (size_t i = 0; i < rows.size() && i < 24; ++i) out += rows[i].first + ": " + rows[i].second + "\n";
+    if (rows.size() > 24) out += "(" + std::to_string(rows.size() - 24) + " more threads)\n";
+    return out;
 }
 
 const char* intern(const std::string& text) {
