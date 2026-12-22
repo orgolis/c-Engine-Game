@@ -52,6 +52,7 @@ struct CapInstant {
     double      ts_us = 0.0;
     int         level = 0;            // 0 info, 1 warning, 2 error
     std::string message;
+    std::string category;             // "log" (a warning or error logged), "event" (scene loaded, Play, a reload ...)
 };
 
 struct Capture {
@@ -98,6 +99,31 @@ struct Issue {
     double      ts_us = -1.0;           // where to look (-1: the whole capture)
 };
 
+/// Why one slow frame was slow (D1 of DIAGNOSIS_PLAN.md). A frame's time is
+/// the main thread's work plus its waits (for the GPU, the swapchain, the
+/// display); the GPU's own zones and what was in the frame say which.
+enum class Cause : uint8_t {
+    CpuWork,    // the main thread worked longer: the zones that grew are named
+    GpuWork,    // it waited, and the GPU was running our passes meanwhile
+    Display,    // it waited, the GPU was idle: held until the screen took a frame (vsync)
+    Outside,    // it waited, the GPU was idle, no vsync: something outside the engine held our work up
+    Stall,      // one zone ran long (a load, a build, a wait inside it)
+};
+const char* cause_name(Cause c);
+
+struct FrameVerdict {
+    size_t   frame = 0;                 // index into Capture::frames
+    double   begin_us = 0, ms = 0;
+    Cause    cause = Cause::CpuWork;
+    double   work_ms = 0;               // the main thread outside its waits
+    double   wait_ms = 0;               // waiting for the GPU, the swapchain, the display
+    double   gpu_ms = 0;                // the GPU's zones (merged) while it waited
+    std::string text;                   // one line: what happened and where
+};
+
+/// Each frame over 1.5x the median (and 2 ms over it), with its cause.
+std::vector<FrameVerdict> diagnose(const Capture& c);
+
 struct Summary {
     size_t frames = 0;
     double frame_avg = 0, frame_p50 = 0, frame_p95 = 0, frame_p99 = 0, frame_max = 0;
@@ -106,6 +132,8 @@ struct Summary {
     std::vector<ZoneStat>         zones;          // costliest first
     std::map<std::string, double> counter_mean;
     std::vector<Issue>            issues;         // worst first
+    std::vector<FrameVerdict>     verdicts;       // the slow frames and why, in frame order
+    double frame_jitter_ms = 0;         // median change of the frame time from one frame to the next
 };
 
 Summary summarize(const Capture& c);

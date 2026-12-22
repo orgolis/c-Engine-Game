@@ -126,6 +126,24 @@ bool load_into(Loaded& l, const std::filesystem::path& p, std::string& status) {
 // ---------------------------------------------------------------------------
 // Timeline
 // ---------------------------------------------------------------------------
+// A slow frame's cause (capture.h diagnose), as a colour: the frame strip
+// says at a glance what kind of slow each slow frame was.
+ImU32 cause_color(tr::Cause c) {
+    switch (c) {
+        case tr::Cause::CpuWork: return IM_COL32(235, 150, 50, 255);    // orange
+        case tr::Cause::GpuWork: return IM_COL32(170, 90, 230, 255);    // purple
+        case tr::Cause::Display: return IM_COL32(70, 150, 235, 255);    // blue
+        case tr::Cause::Outside: return IM_COL32(150, 150, 150, 255);   // grey
+        case tr::Cause::Stall:   return IM_COL32(230, 60, 55, 255);     // red
+    }
+    return IM_COL32(255, 255, 255, 255);
+}
+
+const tr::FrameVerdict* verdict_of(const State& s, int frame) {
+    for (const auto& v : s.a.sum.verdicts) if (int(v.frame) == frame) return &v;
+    return nullptr;
+}
+
 void draw_frame_strip(State& s) {
     const auto& fr = s.a.cap.frames;
     if (fr.empty()) return;
@@ -151,16 +169,40 @@ void draw_frame_strip(State& s) {
         const float x0 = p0.x + float(i) * bw, x1 = x0 + std::max(1.0f, bw - 1.0f);
         const float y0 = p0.y + h - float(fr[i].dur_us / top) * h;
         const double d = fr[i].dur_us;
-        const ImU32 col = d > std::max(2.0 * med, med + 5000.0) ? IM_COL32(230, 70, 60, 255)
-                        : d > 1.25 * med                         ? IM_COL32(230, 190, 60, 255)
-                                                                  : IM_COL32(90, 180, 110, 255);
+        const tr::FrameVerdict* v = verdict_of(s, int(i));
+        const ImU32 col = v                    ? cause_color(v->cause)
+                        : d > 1.25 * med       ? IM_COL32(230, 190, 60, 255)
+                                               : IM_COL32(90, 180, 110, 255);
         dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, p0.y + h), col);
         if (int(i) == s.sel_frame) dl->AddRect(ImVec2(x0 - 1, p0.y), ImVec2(x1 + 1, p0.y + h), IM_COL32(255, 255, 255, 255));
     }
     if (hovered) {
         const int i = std::clamp(int((ImGui::GetIO().MousePos.x - p0.x) / bw), 0, int(fr.size()) - 1);
-        ImGui::SetTooltip("frame %llu: %.3f ms", static_cast<unsigned long long>(fr[i].index), fr[i].dur_us / 1000.0);
+        if (const tr::FrameVerdict* v = verdict_of(s, i))
+            ImGui::SetTooltip("frame %llu: %.3f ms -- %s\n%s", static_cast<unsigned long long>(fr[i].index),
+                              fr[i].dur_us / 1000.0, tr::cause_name(v->cause), v->text.c_str());
+        else
+            ImGui::SetTooltip("frame %llu: %.3f ms", static_cast<unsigned long long>(fr[i].index), fr[i].dur_us / 1000.0);
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) select_frame(s, i);
+    }
+    // The legend, and why the selected frame was slow.
+    if (!s.a.sum.verdicts.empty()) {
+        const tr::Cause all[] = {tr::Cause::CpuWork, tr::Cause::GpuWork, tr::Cause::Display, tr::Cause::Outside, tr::Cause::Stall};
+        for (tr::Cause c : all) {
+            ImGui::ColorButton(tr::cause_name(c), ImGui::ColorConvertU32ToFloat4(cause_color(c)),
+                               ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder, ImVec2(10, 10));
+            ImGui::SameLine(0, 4);
+            ImGui::TextDisabled("%s", tr::cause_name(c));
+            ImGui::SameLine(0, 12);
+        }
+        ImGui::NewLine();
+    }
+    if (const tr::FrameVerdict* v = s.sel_frame >= 0 ? verdict_of(s, s.sel_frame) : nullptr) {
+        ImGui::PushStyleColor(ImGuiCol_Text, cause_color(v->cause));
+        ImGui::TextUnformatted(tr::cause_name(v->cause));
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        ImGui::TextWrapped("%s", v->text.c_str());
     }
 }
 
@@ -255,10 +297,20 @@ void draw_timeline(State& s) {
                 io.MousePos.y < zy + kRow)
                 { hover_zone = &z; hover_track = &t; }
         }
-        // Warnings and errors on the main thread's lane.
+        // Warnings and errors on the main thread's lane; events (a scene
+        // loaded, Play, a reload, a switch flipped) as blue marks.
         if (&t == &c.tracks.front())
             for (const auto& in : c.instants) {
-                if (in.level < 1 || in.ts_us < s.v0 || in.ts_us > s.v1) continue;
+                if (in.ts_us < s.v0 || in.ts_us > s.v1) continue;
+                if (in.level < 1) {
+                    if (in.category != "event") continue;
+                    const float x = to_x(in.ts_us);
+                    dl->AddLine(ImVec2(x, y), ImVec2(x, y + lane_h), IM_COL32(90, 170, 255, 160));
+                    dl->AddCircleFilled(ImVec2(x, y + 4), 3.5f, IM_COL32(90, 170, 255, 255));
+                    if (hovered && std::fabs(io.MousePos.x - x) < 4 && io.MousePos.y >= y && io.MousePos.y < y + 9)
+                        ImGui::SetTooltip("%s", in.message.c_str());
+                    continue;
+                }
                 const float x = to_x(in.ts_us);
                 dl->AddTriangleFilled(ImVec2(x - 4, y), ImVec2(x + 4, y), ImVec2(x, y + 7),
                                       in.level >= 2 ? IM_COL32(255, 60, 50, 255) : IM_COL32(255, 200, 40, 255));

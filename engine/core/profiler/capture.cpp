@@ -227,6 +227,7 @@ bool load(const std::string& path, Capture& out, std::string* error) {
                     in.level = args && args->get("level") ? static_cast<int>(args->num("level"))
                                                           : (ev.str("name") == "error" ? 2 : ev.str("name") == "warning" ? 1 : 0);
                     in.message = args ? args->str("message") : std::string();
+                    in.category = ev.str("cat");
                     out.instants.push_back(std::move(in));
                 } else if (ph == "M" && ev.str("name") == "thread_name" && args) {
                     (pid == 2 ? gpu_names : cpu_names)[tid] = args->str("name");
@@ -354,6 +355,157 @@ std::string hot_path(const Capture& c, double t0, double t1, size_t depth) {
     return out;
 }
 
+const char* cause_name(Cause c) {
+    switch (c) {
+        case Cause::CpuWork: return "CPU work";
+        case Cause::GpuWork: return "GPU work";
+        case Cause::Display: return "display";
+        case Cause::Outside: return "outside the engine";
+        case Cause::Stall:   return "stall";
+    }
+    return "?";
+}
+
+namespace {
+// The main thread's waits: for an earlier frame's GPU work, for a swapchain
+// image, for the display (frame pacing), in the present call.
+bool is_wait_zone(const char* n) {
+    return std::strcmp(n, "wait_prev_frame_fence") == 0 || std::strcmp(n, "wait_for_display") == 0 ||
+           std::strcmp(n, "acquire_swapchain_image") == 0 || std::strcmp(n, "present") == 0;
+}
+double overlap(double a0, double a1, double b0, double b1) { return std::max(0.0, std::min(a1, b1) - std::max(a0, b0)); }
+}  // namespace
+
+std::vector<FrameVerdict> diagnose(const Capture& c) {
+    std::vector<FrameVerdict> out;
+    const CapTrack* mt = main_track(c);
+    const size_t nf = c.frames.size();
+    if (!mt || nf < 8) return out;
+
+    // Per frame: waits (clipped to the frame), work, and each zone's time.
+    std::vector<double> wait(nf, 0.0), work(nf, 0.0), dur(nf, 0.0);
+    std::vector<std::vector<std::pair<double, double>>> wait_iv(nf);
+    std::vector<std::unordered_map<const char*, double>> per(nf);
+    for (const CapZone& z : mt->zones) {
+        const int fi = c.frame_at(z.start_us);
+        if (fi < 0) continue;
+        const CapFrame& f = c.frames[static_cast<size_t>(fi)];
+        if (is_wait_zone(z.name)) {
+            const double a = std::max(z.start_us, f.begin_us), b = std::min(z.start_us + z.dur_us, f.begin_us + f.dur_us);
+            if (b > a) { wait[static_cast<size_t>(fi)] += b - a; wait_iv[static_cast<size_t>(fi)].push_back({a, b}); }
+        } else {
+            per[static_cast<size_t>(fi)][z.name] += z.dur_us;
+        }
+    }
+    for (size_t i = 0; i < nf; ++i) {
+        dur[i] = c.frames[i].dur_us;
+        work[i] = std::max(0.0, dur[i] - wait[i]);
+    }
+    auto median = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return pct(v, 0.5); };
+    const double med = median(dur), med_work = median(work);
+
+    // A typical frame, zone by zone: the mean over frames near the median.
+    std::unordered_map<const char*, double> typical;
+    size_t ntyp = 0;
+    for (size_t i = 0; i < nf; ++i) {
+        if (std::abs(dur[i] - med) > 0.2 * med) continue;
+        for (const auto& [n, t] : per[i]) typical[n] += t;
+        ++ntyp;
+    }
+    if (ntyp) for (auto& kv : typical) kv.second /= double(ntyp);
+
+    // The GPU's zones, all tracks, by start.
+    std::vector<std::pair<double, double>> gpu;
+    std::vector<const CapZone*> gpu_zones;
+    for (const CapTrack& t : c.tracks)
+        if (t.gpu)
+            for (const CapZone& z : t.zones) {
+                gpu.push_back({z.start_us, z.start_us + z.dur_us});
+                if (t.id == 1) gpu_zones.push_back(&z);
+            }
+    std::sort(gpu.begin(), gpu.end());
+    auto gpu_busy_in = [&](double a, double b) {
+        std::vector<std::pair<double, double>> iv;
+        for (const auto& g : gpu) {
+            if (g.first >= b) break;
+            if (g.second > a) iv.push_back({std::max(a, g.first), std::min(b, g.second)});
+        }
+        return merged(std::move(iv));
+    };
+    // vsync on in that frame (counter "frame.vsync"); unknown counts as on.
+    const auto vs = c.counters.find("frame.vsync");
+
+    for (size_t i = 0; i < nf; ++i) {
+        if (dur[i] <= 1.5 * med || dur[i] - med <= 2000.0) continue;
+        FrameVerdict v;
+        v.frame = i;
+        v.begin_us = c.frames[i].begin_us;
+        v.ms = dur[i] / 1000.0;
+        v.work_ms = work[i] / 1000.0;
+        v.wait_ms = wait[i] / 1000.0;
+        double gpu_in_wait = 0.0;
+        for (const auto& w : wait_iv[i]) gpu_in_wait += gpu_busy_in(w.first, w.second);
+        v.gpu_ms = gpu_in_wait / 1000.0;
+        const double f0 = c.frames[i].begin_us, f1 = f0 + dur[i];
+
+        // The longest zone at the top of the main thread that is not a wait.
+        const CapZone* longest = nullptr;
+        for (const CapZone& z : mt->zones) {
+            if (z.start_us >= f1) break;
+            if (z.depth != 0 || z.start_us < f0 || is_wait_zone(z.name)) continue;
+            if (!longest || z.dur_us > longest->dur_us) longest = &z;
+        }
+        const double extra = dur[i] - med;
+        const double extra_work = work[i] - med_work;
+        if (longest && longest->dur_us > 50000.0 && longest->dur_us > 0.5 * extra) {
+            v.cause = Cause::Stall;
+            v.text = fmt("stall: %s", hot_path(c, f0, f1).c_str());
+        } else if (extra_work >= 0.5 * extra) {
+            v.cause = Cause::CpuWork;
+            std::vector<std::pair<double, const char*>> grew;
+            for (const auto& [n, t] : per[i]) {
+                const auto it = typical.find(n);
+                const double d = t - (it == typical.end() ? 0.0 : it->second);
+                if (d > 100.0) grew.push_back({d, n});
+            }
+            std::sort(grew.begin(), grew.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            std::string g;
+            for (size_t k = 0; k < grew.size() && k < 3; ++k)
+                g += fmt("%s%s +%.2f ms", k ? ", " : "", grew[k].second, grew[k].first / 1000.0);
+            v.text = fmt("CPU work %.1f ms (typical %.1f): %s -- %s", work[i] / 1000.0, med_work / 1000.0,
+                         g.empty() ? "no zone grew (time outside zones)" : g.c_str(), hot_path(c, f0, f1).c_str());
+        } else if (gpu_in_wait >= 0.5 * wait[i]) {
+            v.cause = Cause::GpuWork;
+            std::unordered_map<const char*, double> in;
+            for (const auto& w : wait_iv[i])
+                for (const CapZone* z : gpu_zones) in[z->name] += overlap(z->start_us, z->start_us + z->dur_us, w.first, w.second);
+            std::vector<std::pair<double, const char*>> top;
+            for (const auto& [n, t] : in) if (t > 50.0) top.push_back({t, n});
+            std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            std::string g;
+            for (size_t k = 0; k < top.size() && k < 3; ++k) g += fmt("%s%s %.2f ms", k ? ", " : "", top[k].second, top[k].first / 1000.0);
+            v.text = fmt("GPU work: waited %.1f ms while the GPU ran our passes %.1f ms of it -- %s", wait[i] / 1000.0,
+                         gpu_in_wait / 1000.0, g.empty() ? "no pass named" : g.c_str());
+        } else {
+            bool vsync = true;
+            if (vs != c.counters.end() && i < vs->second.size() && !std::isnan(vs->second[i])) vsync = vs->second[i] > 0.5;
+            v.cause = vsync ? Cause::Display : Cause::Outside;
+            v.text = fmt(vsync ? "display: waited %.1f ms, the GPU ran our work only %.1f ms of it -- held until the screen "
+                                 "took a frame (vsync), not engine work"
+                               : "outside the engine: waited %.1f ms, the GPU ran our work only %.1f ms of it and vsync is "
+                                 "off -- another program, the driver or the OS held our work up",
+                         wait[i] / 1000.0, gpu_in_wait / 1000.0);
+        }
+        // What happened in the frame (D6 markers).
+        std::string ev;
+        for (const CapInstant& in : c.instants)
+            if (in.category == "event" && in.ts_us >= f0 && in.ts_us < f1) ev += (ev.empty() ? "" : ", ") + in.message;
+        if (!ev.empty()) v.text += " | in this frame: " + ev;
+        out.push_back(std::move(v));
+    }
+    return out;
+}
+
 Summary summarize(const Capture& c) {
     Summary s;
     s.frames = c.frames.size();
@@ -426,6 +578,14 @@ Summary summarize(const Capture& c) {
     }
     auto mean = [&](const char* n, double d = -1.0) { auto it = s.counter_mean.find(n); return it == s.counter_mean.end() ? d : it->second; };
 
+    s.verdicts = diagnose(c);
+    {
+        std::vector<double> jump;
+        for (size_t i = 1; i < ms.size(); ++i) jump.push_back(std::abs(ms[i] - ms[i - 1]));
+        std::sort(jump.begin(), jump.end());
+        s.frame_jitter_ms = pct(jump, 0.5);
+    }
+
     // ---- Issues ----
     auto& is = s.issues;
     {
@@ -440,12 +600,30 @@ Summary summarize(const Capture& c) {
                           c.frames[spikes[0]].begin_us});
             for (size_t k = 0; k < spikes.size() && k < 3; ++k) {
                 const CapFrame& f = c.frames[spikes[k]];
+                const FrameVerdict* v = nullptr;
+                for (const FrameVerdict& fv : s.verdicts) if (fv.frame == spikes[k]) v = &fv;
                 is.push_back({s.frame_max > 100.0 ? 2 : 1,
                               fmt("frame %llu: %.1f ms -- %s", static_cast<unsigned long long>(f.index), ms[spikes[k]],
-                                  hot_path(c, f.begin_us, f.begin_us + f.dur_us).c_str()),
+                                  v ? v->text.c_str() : hot_path(c, f.begin_us, f.begin_us + f.dur_us).c_str()),
                               f.begin_us});
             }
         }
+        // The slow frames by cause: one line, so "what kind of slow" is the first thing read.
+        if (!s.verdicts.empty()) {
+            size_t n[5] = {};
+            for (const FrameVerdict& v : s.verdicts) ++n[static_cast<int>(v.cause)];
+            std::string parts;
+            for (int k = 0; k < 5; ++k)
+                if (n[k]) parts += fmt("%s%zu %s", parts.empty() ? "" : ", ", n[k], cause_name(static_cast<Cause>(k)));
+            is.push_back({1, fmt("%zu slow frame%s (over 1.5x the median): %s", s.verdicts.size(),
+                                 s.verdicts.size() == 1 ? "" : "s", parts.c_str()), s.verdicts.front().begin_us});
+        }
+        // Frames that start unevenly: the time changes a lot from one frame to
+        // the next even when the average is fine (the 0.9.41 pacing judder:
+        // 23, 4, 22, 4 ms with vsync).
+        if (s.frame_jitter_ms > 2.0 && s.frame_jitter_ms > 0.3 * s.frame_p50)
+            is.push_back({1, fmt("uneven pacing: the frame time changes by %.1f ms from one frame to the next (median), "
+                                 "against a median frame of %.1f ms -- motion steps unevenly", s.frame_jitter_ms, s.frame_p50), -1});
         if (s.frame_p99 > 1.5 * s.frame_p50 && s.frame_p99 - s.frame_p50 > 2.0)
             is.push_back({1, fmt("uneven frames: p99 %.2f ms against a median of %.2f ms (stutter)", s.frame_p99, s.frame_p50), -1});
     }

@@ -332,6 +332,7 @@ bool VulkanDevice::create_window_swapchain(uint32_t width, uint32_t height) {
         device, physical_device, surface,
         graphics_queue, present_queue,
         graphics_queue_family, present_queue_family);
+    swapchain->set_present_wait(present_wait_);
     swapchain->initialize(width, height);
     return swapchain->get_vk_swapchain() != VK_NULL_HANDLE;
 }
@@ -1029,6 +1030,31 @@ void VulkanDevice::create_logical_device() {
         extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
         memory_budget_ = true;
     }
+    // Frame pacing (VulkanSwapchain::wait_presented): each present carries an
+    // id and the loop can wait until a given one is on screen. Without it a
+    // vsync'd loop that runs ahead of the display starts frames in uneven
+    // pairs (4 ms, 22 ms, 4 ms ... at 75 Hz) and the simulation steps judder.
+    VkPhysicalDevicePresentIdFeaturesKHR present_id_features{};
+    present_id_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+    VkPhysicalDevicePresentWaitFeaturesKHR present_wait_features{};
+    present_wait_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR;
+    // GWS_NO_PRESENT_WAIT=1: leave the extensions off (the smoothing fallback, or
+    // the old behaviour with GWS_FRAME_PACING=1 as well).
+    const bool no_present_wait = std::getenv("GWS_NO_PRESENT_WAIT") != nullptr;
+    if (!headless_ && !no_present_wait && has_ext(VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+        has_ext(VK_KHR_PRESENT_WAIT_EXTENSION_NAME)) {
+        VkPhysicalDeviceFeatures2 probe{};
+        probe.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        probe.pNext = &present_id_features;
+        present_id_features.pNext = &present_wait_features;
+        vkGetPhysicalDeviceFeatures2(physical_device, &probe);
+        present_id_features.pNext = nullptr;
+        if (present_id_features.presentId && present_wait_features.presentWait) {
+            extensions.push_back(VK_KHR_PRESENT_ID_EXTENSION_NAME);
+            extensions.push_back(VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+            present_wait_ = true;
+        }
+    }
 
     const bool rt_exts_present =
         has_ext(VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
@@ -1231,6 +1257,14 @@ void VulkanDevice::create_logical_device() {
         }
         v12_features.pNext = features2.pNext;     // in front of the RT chain, if any
         features2.pNext    = &v12_features;
+    }
+
+    if (present_wait_) {                          // in front of everything else
+        present_id_features.presentId     = VK_TRUE;
+        present_wait_features.presentWait = VK_TRUE;
+        present_id_features.pNext   = &present_wait_features;
+        present_wait_features.pNext = features2.pNext;
+        features2.pNext             = &present_id_features;
     }
 
     VkDeviceCreateInfo create_info{};

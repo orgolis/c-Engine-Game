@@ -226,7 +226,7 @@ static int summarise(const std::string& path) {
         for (double x : v) { lo = std::min(lo, x); hi = std::max(hi, x); sum += x; }
         std::printf("counter %-24s mean %.4g  min %.4g  max %.4g\n", name.c_str(), sum / double(v.size()), lo, hi);
     }
-    std::printf("%zu warnings/errors\n", p.instants.size());
+    std::printf("%zu instants (warnings, errors, events)\n", p.instants.size());
     for (size_t i = 0; i < p.instants.size() && i < 5; ++i)
         std::printf("  %s: %.150s\n", p.instants[i].first.c_str(), p.instants[i].second.c_str());
     if (!p.other.is_null()) std::printf("otherData %s\n", p.other.dump().c_str());
@@ -281,8 +281,8 @@ static void synthetic_captures() {
         }
         mt.max_depth = 1;
         c.tracks.push_back(mt);
-        c.instants.push_back({500.0, 2, "boom"});
-        c.instants.push_back({900.0, 2, "boom"});
+        c.instants.push_back({500.0, 2, "boom", "log"});
+        c.instants.push_back({900.0, 2, "boom", "log"});
         return c;
     };
     const Capture a = make(38.0, 2.0, 0.0), b = make(38.0, 3.0, 20.0);
@@ -303,6 +303,72 @@ static void synthetic_captures() {
     bool grows_b = false;
     for (const Issue& i : sb.issues) grows_b = grows_b || i.text.find("heap grows: 100.0 -> 120.0 MB") != std::string::npos;
     check(grows_b, "a heap that only grows is reported");
+    // Frame verdicts (D1): one frame of each cause among 10 ms frames of
+    // 6 ms work and a 4 ms wait, the GPU running 3 ms of passes in each.
+    {
+        Capture v;
+        CapTrack mt; mt.name = "main";
+        CapTrack g; g.name = "GPU queue"; g.gpu = true; g.id = 1;
+        double t = 0.0;
+        for (int i = 0; i < 80; ++i) {
+            double work = 6.0, wait = 4.0, gpu_ms = 3.0, stall = 0.0;
+            bool gpu_in_wait = false;
+            if (i == 20) work = 18.0;                               // CPU work
+            if (i == 30) { wait = 16.0; gpu_ms = 15.0; gpu_in_wait = true; }   // GPU work
+            if (i == 40 || i == 50) wait = 16.0;                     // display / outside
+            if (i == 60) stall = 60.0;                               // stall
+            const double dur = (work + stall + wait) * 1000.0;
+            v.frames.push_back({uint64_t(i), t, dur});
+            mt.zones.push_back({"update", t, work * 1000.0, 0});
+            if (i == 20) mt.zones.push_back({"physics", t + 1000.0, 12000.0, 1});
+            if (stall > 0) {
+                mt.zones.push_back({"load_scene", t + work * 1000.0, stall * 1000.0, 0});
+                v.instants.push_back({t + work * 1000.0 + 10.0, 0, "scene: test", "event"});
+            }
+            const double w0 = t + (work + stall) * 1000.0;
+            mt.zones.push_back({"wait_prev_frame_fence", w0, wait * 1000.0, 0});
+            g.zones.push_back({i == 30 ? "shadows" : "pass", gpu_in_wait ? w0 + 500.0 : t, gpu_ms * 1000.0, 0});
+            v.counters["frame.vsync"].push_back(i == 50 ? 0.0 : 1.0);
+            t += dur;
+        }
+        v.tracks.push_back(mt);
+        v.tracks.push_back(g);
+        const Summary sv = summarize(v);
+        auto cause_of = [&](size_t f, Cause want, const char* must) {
+            for (const FrameVerdict& fv : sv.verdicts)
+                if (fv.frame == f) return fv.cause == want && fv.text.find(must) != std::string::npos;
+            return false;
+        };
+        std::string all;
+        for (const FrameVerdict& fv : sv.verdicts) all += "\n  " + std::to_string(fv.frame) + ": " + fv.text;
+        check(sv.verdicts.size() == 5, "verdicts: exactly the five slow frames are judged" + all);
+        check(cause_of(20, Cause::CpuWork, "physics +12.00 ms"), "verdict: more main-thread work is CPU work, naming the zone that grew");
+        check(cause_of(30, Cause::GpuWork, "shadows"), "verdict: a wait while the GPU ran our passes is GPU work, naming the pass");
+        check(cause_of(40, Cause::Display, "vsync"), "verdict: a wait with the GPU idle and vsync on is the display");
+        check(cause_of(50, Cause::Outside, "outside"), "verdict: a wait with the GPU idle and vsync off is outside the engine");
+        check(cause_of(60, Cause::Stall, "load_scene") && cause_of(60, Cause::Stall, "in this frame: scene: test"),
+              "verdict: one long zone is a stall, with the event in that frame");
+        bool counted = false;
+        for (const Issue& i : sv.issues) counted = counted || i.text.find("5 slow frames") != std::string::npos;
+        check(counted, "the issues count the slow frames by cause");
+    }
+    {
+        // Pacing: 23, 4, 23, 4 ms -- fine on average, uneven frame to frame.
+        Capture p;
+        CapTrack mt; mt.name = "main";
+        double t = 0.0;
+        for (int i = 0; i < 60; ++i) {
+            const double dur = (i % 2 ? 4.0 : 23.0) * 1000.0;
+            p.frames.push_back({uint64_t(i), t, dur});
+            mt.zones.push_back({"update", t, 2000.0, 0});
+            t += dur;
+        }
+        p.tracks.push_back(mt);
+        const Summary sp = summarize(p);
+        bool uneven = false;
+        for (const Issue& i : sp.issues) uneven = uneven || i.text.find("uneven pacing") != std::string::npos;
+        check(uneven && std::abs(sp.frame_jitter_ms - 19.0) < 1e-6, "uneven pacing is reported (frame to frame 19 ms)");
+    }
     const Comparison cmp = compare(a, b);
     check(!cmp.zones.empty() && cmp.zones[0].name == "update" && std::abs(cmp.zones[0].delta() - 1.0) < 1e-9 &&
               std::abs(cmp.zones[1].delta() - 0.5) < 1e-9,

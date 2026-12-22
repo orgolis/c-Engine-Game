@@ -334,6 +334,8 @@ public:
     bool has_pipeline_statistics() const { return pipeline_statistics_; }
     /// VK_EXT_memory_budget enabled (per-heap budget and usage).
     bool has_memory_budget() const { return memory_budget_; }
+    /// VK_KHR_present_id + VK_KHR_present_wait enabled (frame pacing).
+    bool has_present_wait() const { return present_wait_; }
 
     /// The device's memory allocator (VMA). Per-asset buffers come from here
     /// -- sub-allocated out of large blocks -- rather than from a
@@ -453,6 +455,7 @@ private:
     bool calibrated_timestamps_ = false;
     bool pipeline_statistics_ = false;
     bool memory_budget_ = false;
+    bool present_wait_ = false;
     VmaAllocator allocator_ = nullptr;
     void create_allocator();
     bool fragment_subgroup_vote_ = false;

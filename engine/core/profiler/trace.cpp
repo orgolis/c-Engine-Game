@@ -549,7 +549,7 @@ Capture snapshot(size_t frames) {
             if (cv.empty()) cv.assign(ring.size(), std::numeric_limits<double>::quiet_NaN());
             cv[i] = v;
         }
-        for (const Instant& in : f.instants) c.instants.push_back({us(in.ts), in.level, in.message});
+        for (const Instant& in : f.instants) c.instants.push_back({us(in.ts), in.level, in.message, in.category ? in.category : ""});
     }
     for (const GpuBatch& g : gpu)
         for (const GpuEvent& z : g.events) {

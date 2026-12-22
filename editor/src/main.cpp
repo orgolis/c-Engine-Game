@@ -1563,6 +1563,13 @@ static double g_foliage_cpu_ms = 0.0;
 // by View > Debug switches; meaningful with vsync on too.
 static double g_frame_wait_ms = 0.0;
 static double g_frame_work_ms = 0.0;
+// Something that happened, as a marker on the trace's timeline (D6 of
+// DIAGNOSIS_PLAN.md): a spike then shows what coincided with it -- a scene
+// load, Play starting, a reload, a switch flipped, the window minimised.
+static void trace_event(const std::string& what) {
+    if (gws::trace::enabled()) gws::trace::instant("event", what, 0);
+}
+
 struct FrameWait {
     std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
     ~FrameWait() { g_frame_wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
@@ -12216,6 +12223,9 @@ int main(int argc, char** argv) {
                 textures_reloaded = true;
                 spdlog::info("Editor: texture {:016x} hot-reloaded (gen {})",
                              id, t ? t->generation() : 0u);
+                char b[64];
+                std::snprintf(b, sizeof b, "texture %016llx reloaded", static_cast<unsigned long long>(id));
+                trace_event(b);
             });
 
         // ----------------------------------------------------------------
@@ -14188,6 +14198,7 @@ int main(int argc, char** argv) {
             glfwGetFramebufferSize(glfw_window, &fbw, &fbh);
             if (fbw == 0 || fbh == 0) return;  // minimized — caller skips the frame
             vkDeviceWaitIdle(device.get_device());
+            trace_event("swapchain recreated " + std::to_string(fbw) + "x" + std::to_string(fbh));
             for (VkFramebuffer fb : imgui_framebuffers)
                 if (fb) vkDestroyFramebuffer(device.get_device(), fb, nullptr);
             swapchain->recreate(static_cast<uint32_t>(fbw),
@@ -14559,6 +14570,67 @@ int main(int argc, char** argv) {
             g_cp.reset();
             g_cp.mark("frame_begin");
 
+            // Frame pacing (vsync). Left alone, a loop that runs ahead of the
+            // display is held back by the fence and the swapchain in uneven
+            // pairs -- 23, 4, 22, 4 ms at 75 Hz, 13.3 on average -- and the
+            // simulation, which advances by the time between frames, judders
+            // while the screen still refreshes evenly. Waiting until the frame
+            // before last is on screen starts every frame one refresh after the
+            // one before. Low latency waits for the last frame instead: one
+            // frame less delay, but a frame that misses its refresh costs two.
+            // Before the time is read, so delta_time is the paced interval;
+            // FrameWait keeps the wait out of the frame's work.
+            const int frame_pacing = ::gws::live::int_or(::gws::live::FramePacing, 0);  // 0 steady, 1 off, 2 low latency
+            const bool paced = frame_pacing != 1 && swapchain && swapchain->pacing_available();
+            // For the frame verdicts (capture.h diagnose): a wait with the GPU
+            // idle is the display with vsync, something outside without it.
+            gws::trace::counter("frame.vsync", gws::renderer::gpu::VulkanSwapchain::vsync() ? 1.0 : 0.0);
+            if (paced) {
+                GWS_PROFILE_ZONE("wait_for_display");
+                FrameWait fw_;
+                swapchain->wait_presented(frame_pacing == 2 ? 0 : 1, 100'000'000ull);
+            }
+
+            if (gws::trace::enabled()) {
+                // Transitions seen once a frame, so every path that causes
+                // them is covered: Play started or stopped, another scene,
+                // the window minimised or out of focus, a debug switch flipped.
+                static int was_playing = -1, was_iconified = -1, was_focused = -1;
+                static const void* was_scene = nullptr;
+                static uint32_t was_gen = 0;
+                static float was_value[::gws::live::kCount] = {};
+                static bool was_set[::gws::live::kCount] = {};
+                const int playing = editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying() ? 1 : 0;
+                if (was_playing >= 0 && playing != was_playing) trace_event(playing ? "Play started" : "Play stopped");
+                was_playing = playing;
+                const auto scene_now = editor_state.editor_scene ? editor_state.editor_scene->GetScene() : nullptr;
+                if (scene_now.get() != was_scene) {
+                    if (scene_now)
+                        trace_event("scene: " + scene_now->GetName() + " (" + std::to_string(scene_now->GetEntities().size()) + " entities)");
+                    was_scene = scene_now.get();
+                }
+                const int iconified = glfwGetWindowAttrib(glfw_window, GLFW_ICONIFIED);
+                const int focused = glfwGetWindowAttrib(glfw_window, GLFW_FOCUSED);
+                if (was_iconified >= 0 && iconified != was_iconified) trace_event(iconified ? "window minimised" : "window restored");
+                if (was_focused >= 0 && focused != was_focused) trace_event(focused ? "window focused" : "window lost focus");
+                was_iconified = iconified; was_focused = focused;
+                if (const uint32_t gen = ::gws::live::generation(); gen != was_gen) {
+                    for (int i = 0; i < ::gws::live::kCount; ++i) {
+                        const auto id = static_cast<::gws::live::Id>(i);
+                        const bool st = ::gws::live::on(id);
+                        const float v = ::gws::live::value(id);
+                        if (was_gen != 0 && (st != was_set[i] || (st && v != was_value[i]))) {
+                            char b[160];
+                            std::snprintf(b, sizeof b, "switch %s %s", ::gws::live::info(id).env,
+                                          st ? ("= " + std::to_string(v)).c_str() : "off");
+                            trace_event(b);
+                        }
+                        was_set[i] = st; was_value[i] = v;
+                    }
+                    was_gen = gen;
+                }
+            }
+
             double now_wall = glfwGetTime();
             g_frame_work_ms = std::max(0.0, (now_wall - last_frame_wall) * 1000.0 - g_frame_wait_ms);
             g_frame_wait_ms = 0.0;
@@ -14566,6 +14638,19 @@ int main(int argc, char** argv) {
             last_frame_wall = now_wall;
             if (delta_time > kMaxFrameDt) delta_time = kMaxFrameDt;
             if (delta_time < 0.0f) delta_time = 0.0f;
+            // Vsync without VK_KHR_present_wait: the frames still start unevenly,
+            // so the simulation steps by the mean of the last four intervals,
+            // which is the refresh interval give or take.
+            if (frame_pacing != 1 && !paced && gws::renderer::gpu::VulkanSwapchain::vsync()) {
+                static float dt_hist[4] = {};
+                static int dt_n = 0, dt_k = 0;
+                dt_hist[dt_k] = delta_time;
+                dt_k = (dt_k + 1) & 3;
+                dt_n = std::min(dt_n + 1, 4);
+                float sum = 0.0f;
+                for (int i = 0; i < dt_n; ++i) sum += dt_hist[i];
+                delta_time = sum / static_cast<float>(dt_n);
+            }
             // GWS_FIXED_DT=<seconds>: every frame advances simulation time by
             // exactly this much, however long it took. For measurement only.
             // Without it, two builds that run at different speeds reach frame N
@@ -14603,7 +14688,7 @@ int main(int argc, char** argv) {
                     if(!editor_state.online_game.client()){bool agents=false;for(const auto& object:scene->GetEntities())if(object){const auto* npc=std::as_const(*object).GetNpcAgentComponent();if(npc&&npc->enabled){agents=true;break;}}if(agents)editor_state.nav_stats=schizo::editor::bake_navmesh_from_scene(scene,editor_state.scene_navmesh);}
                     editor_state.scene_playback_manager->StartPlayback(scene);editor_state.net_autoplay_started=false;editor_state.net_autoplay_failed=false;
                     editor_state.online_game.scene_ready(scene,path,*editor_state.scene_playback_manager,ecs_bridge,editor_state.net_session);
-                    spdlog::info("[online] scene travel completed: {}",path);
+                    spdlog::info("[online] scene travel completed: {}",path);trace_event("scene travel: "+path);
                 }else {
                     spdlog::error("[online] could not load scene {}",path);
                     EndPlayMode(editor_state,old);
@@ -19240,6 +19325,7 @@ int main(int argc, char** argv) {
                                       rep.sources.empty() ? "" : rep.sources.front().c_str(), rep.shaders.size(),
                                       rep.pipelines, rep.compile_ms + rep.apply_ms);
                     editor_state.set_status(msg);
+                    trace_event(msg);
                     if (rep.failed) editor_state.show_shaders = true;
                     editor_state.shader_report = std::move(rep);
                     editor_state.shader_report_time = ImGui::GetTime();
@@ -21421,8 +21507,14 @@ int main(int argc, char** argv) {
                     // A GPU zone per step (0.9.40); the first holds only a skipped run.
                     gpu_zones.begin_zone(cmd, "WaterWaves");
                     // Play floats on the waves as drawn: read them back only then.
-                    water_pass->set_wave_readback(editor_state.scene_playback_manager &&
-                                                  editor_state.scene_playback_manager->IsPlaying());
+                    {
+                        const bool rb = editor_state.scene_playback_manager &&
+                                        editor_state.scene_playback_manager->IsPlaying();
+                        static int was_rb = -1;
+                        if (was_rb >= 0 && int(rb) != was_rb) trace_event(rb ? "wave readback on" : "wave readback off");
+                        was_rb = int(rb);
+                        water_pass->set_wave_readback(rb);
+                    }
                     water_pass->update_waves(cmd, water_time, [&](const char* step) {
                         gpu_zones.end_zone(cmd);
                         gpu_zones.begin_zone(cmd, std::string("WaterWaves ") + step);

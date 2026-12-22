@@ -68,6 +68,10 @@ void VulkanSwapchain::initialize(uint32_t width, uint32_t height) {
                  present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR
                      ? "uncapped, may tear"
                      : "frame rate capped to the display refresh rate");
+    present_mode_ = present_mode;
+    present_id_   = 0;                    // ids count per swapchain
+    if (present_wait_ && !wait_fn_)
+        wait_fn_ = reinterpret_cast<PFN_vkWaitForPresentKHR>(vkGetDeviceProcAddr(device, "vkWaitForPresentKHR"));
     extent = choose_swap_extent(capabilities);
     
     image_format = surface_format.format;
@@ -190,7 +194,17 @@ void VulkanSwapchain::present_image(uint32_t image_index, VkSemaphore wait_semap
     present_info.swapchainCount = 1;
     present_info.pSwapchains = &swapchain;
     present_info.pImageIndices = &image_index;
-    
+    // Every present carries an id when pacing is possible, so wait_presented
+    // can name it; off pacing the ids still count up (it may be switched on).
+    VkPresentIdKHR present_id{VK_STRUCTURE_TYPE_PRESENT_ID_KHR};
+    uint64_t id = 0;
+    if (pacing_available()) {
+        id = ++present_id_;
+        present_id.swapchainCount = 1;
+        present_id.pPresentIds    = &id;
+        present_info.pNext        = &present_id;
+    }
+
     VkResult result = vkQueuePresentKHR(present_queue, &present_info);
     
     if (result != VK_SUCCESS) {
@@ -200,6 +214,14 @@ void VulkanSwapchain::present_image(uint32_t image_index, VkSemaphore wait_semap
             GWS_LOG_ERROR("Failed to present: {}", static_cast<int>(result));
         }
     }
+}
+
+bool VulkanSwapchain::wait_presented(uint64_t behind, uint64_t timeout_ns) {
+    if (!pacing_available() || present_id_ <= behind) return false;
+    // A timeout is not an error: a minimised or covered window may never show
+    // the frame, and the loop must go on (the fence wait still bounds it).
+    const VkResult r = wait_fn_(device, swapchain, present_id_ - behind, timeout_ns);
+    return r == VK_SUCCESS;
 }
 
 void VulkanSwapchain::recreate(uint32_t new_width, uint32_t new_height) {

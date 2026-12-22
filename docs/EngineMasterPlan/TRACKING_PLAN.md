@@ -360,3 +360,18 @@ pipeline-statistics query (`PassStats`, `gpu_zones.h`; the device enables
   high): overview 0.69 -> 0.44, river_lake 0.93 -> 0.66; play keeps its
   readback (Play). Still open: the surface shading itself, ~2.4 ns a pixel
   (0.28 ms for 0.12 M pixels at the river).
+
+## Frame pacing and frame verdicts (0.9.41)
+
+- With vsync on, a loop that runs ahead of the display was held back in uneven
+  pairs -- 23, 4, 22, 4 ms at 75 Hz (13.3 on average), in some runs and not
+  others -- and the simulation, stepping by the time between frames, moved
+  unevenly while the screen refreshed evenly. Each frame now starts once the
+  frame before last is on screen (`VK_KHR_present_id` + `VK_KHR_present_wait`,
+  zone `wait_for_display`): 7 runs of 7 steady (frame to frame 0.3-0.5 ms),
+  against 2 of 4 alternating without it (18.8 ms). Live switch Rendering >
+  Frame pacing: steady (default), off, low latency (waits for the last frame).
+  Without the extension the frame time is averaged over the last 4 frames.
+  `GWS_NO_PRESENT_WAIT=1` leaves the extension off.
+- The frame verdicts and the event markers: DIAGNOSIS_PLAN.md D1 and D6.
+

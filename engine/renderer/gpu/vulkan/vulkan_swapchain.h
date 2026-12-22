@@ -45,6 +45,20 @@ public:
     /// Present rendered image to display
     void present_image(uint32_t image_index, VkSemaphore wait_semaphore);
     
+    /// VK_KHR_present_wait is enabled on the device (set before initialize).
+    void set_present_wait(bool on) { present_wait_ = on; }
+    /// Presents carry ids and can be waited on: the extension is there and the
+    /// mode is FIFO (vsync). MAILBOX / IMMEDIATE never hold a frame back, so
+    /// there is nothing to pace to.
+    bool pacing_available() const {
+        return present_wait_ && wait_fn_ != nullptr && present_mode_ == VK_PRESENT_MODE_FIFO_KHR &&
+               swapchain != VK_NULL_HANDLE;
+    }
+    /// Block until the present `behind` presents before the latest is on
+    /// screen (0: the latest, 1: the one before it), or until timeout_ns.
+    /// Returns true if it waited for a frame that was shown.
+    bool wait_presented(uint64_t behind, uint64_t timeout_ns);
+
     /// Recreate swapchain (called on window resize)
     void recreate(uint32_t width, uint32_t height);
     
@@ -88,6 +102,12 @@ private:
     uint32_t width = 0;
     uint32_t height = 0;
     
+    // Frame pacing (VK_KHR_present_id / present_wait)
+    bool present_wait_ = false;
+    PFN_vkWaitForPresentKHR wait_fn_ = nullptr;
+    VkPresentModeKHR present_mode_ = VK_PRESENT_MODE_FIFO_KHR;
+    uint64_t present_id_ = 0;
+
     /// Frame index for triple buffering
     uint32_t current_frame = 0;
 };
