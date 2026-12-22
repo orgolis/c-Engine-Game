@@ -63,6 +63,7 @@
 #include "vulkan/hzb_streak.h"   // HZB hysteresis table
 #include "profiler/profiler.h" // scoped CPU zones, per-thread (Stage 0.6)
 #include "profiler/trace.h"    // the tracking tool: raw timeline for ui.perfetto.dev
+#include "profiler/sampler.h"  // inside a zone, down to the line (D4)
 #include "profiler/memtrack.h" // ... and every C++ allocation by zone
 #include "profiler/gpumem.h"   // ... and GPU memory and commands (gws_vk_track.h)
 #include "profiler/frame_capture.h" // N5: one-frame draw-list snapshot
@@ -1563,6 +1564,14 @@ static double g_foliage_cpu_ms = 0.0;
 // by View > Debug switches; meaningful with vsync on too.
 static double g_frame_wait_ms = 0.0;
 static double g_frame_work_ms = 0.0;
+// GWS_TEST_HOTLOOP=1 (automation): a known hot loop, its own function, for
+// the sampler (D4) to find down to the line. Not inlined, so it has a name.
+__attribute__((noinline)) static double test_hot_loop(int n) {
+    volatile double acc = 0.0;
+    for (int i = 1; i < n; ++i) acc = acc + std::sqrt(double(i)) * 1.0000001;   // the hot line
+    return acc;
+}
+
 // Something that happened, as a marker on the trace's timeline (D6 of
 // DIAGNOSIS_PLAN.md): a spike then shows what coincided with it -- a scene
 // load, Play starting, a reload, a switch flipped, the window minimised.
@@ -11783,6 +11792,7 @@ int main(int argc, char** argv) {
         if (diag_dir.empty()) diag_dir = "diagnostics";
         gws::diag::init_logging(diag_dir, "editor");
         gws::trace::init_from_env();   // GWS_TRACE / GWS_TRACE_SPIKES: the tracking tool
+        gws::sampler::set_target_this_thread();   // the sampler stops this thread (the main loop's) to read it
         // The spike catcher (D2 of DIAGNOSIS_PLAN.md): on in the editor unless
         // GWS_NO_SPIKE_CATCHER; a game build only with GWS_TRACE_SPIKES.
         if (!standalone_game_mode && !::gws::live::on(::gws::live::NoSpikeCatcher))
@@ -14625,6 +14635,27 @@ int main(int argc, char** argv) {
                     GWS_PROFILE_ZONE("test_spike");
                     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(test_spike.second);
                     while (std::chrono::steady_clock::now() < until) {}   // busy: CPU work, not a sleep
+                }
+                // GWS_TEST_HOTLOOP=1: ~2 ms a frame in the zone "test_hot";
+                // GWS_TEST_SAMPLE=<frame>,<seconds>,<zone>: sample from that
+                // frame, the result in the log ([sampler]).
+                static const bool test_hot = std::getenv("GWS_TEST_HOTLOOP") != nullptr;
+                if (test_hot) { GWS_PROFILE_ZONE("test_hot"); test_hot_loop(400000); }
+                static bool test_sampling = false;
+                if (const char* v = std::getenv("GWS_TEST_SAMPLE"); v && !test_sampling &&
+                    static_cast<long>(frame_count) == std::atol(v)) {
+                    const char* c1 = std::strchr(v, ',');
+                    const char* c2 = c1 ? std::strchr(c1 + 1, ',') : nullptr;
+                    const double secs = c1 ? std::atof(c1 + 1) : 2.0;
+                    test_sampling = gws::sampler::start(c2 ? c2 + 1 : "", secs > 0 ? secs : 2.0);
+                    spdlog::info("[sampler] test run started: {}", test_sampling ? "yes" : "no");
+                }
+                if (test_sampling) {
+                    gws::sampler::Result sr;
+                    if (gws::sampler::take_result(sr)) {
+                        spdlog::info("[sampler] {}", gws::sampler::format(sr, 12));
+                        test_sampling = false;
+                    }
                 }
                 // GWS_TEST_HANG=<frame>,<ms> (automation): that frame stays in
                 // "test_hang > test_hang_inner" for <ms> -- a freeze for the hang

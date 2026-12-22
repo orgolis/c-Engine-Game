@@ -73,7 +73,7 @@ builds up over thousands of frames.
   dev machine; the release zip keeps its separate symbols file).
 - Check: `GWS_TEST_STALL=<ms>` inside a named zone; the report names it.
 
-### D4 Inside a zone, down to the line
+### D4 Inside a zone, down to the line (done, 0.9.44)
 
 - A sampler on demand: a thread that takes the main thread's stack every
   0.5-1 ms (SuspendThread, GetThreadContext, unwind) while a chosen zone or a
@@ -199,3 +199,32 @@ grows `trace_check` and gets a scenario, like T1-T5.
   test_hang_inner`. `trace_check` (62): a worker's open steps read from another
   thread, by name and with their time; a thread with nothing open left out.
 - Stacks are still symbolised offline; the line-level view is D4.
+
+## Done: D4 (0.9.44)
+
+- `profiler/sampler.h/.cpp` (gws_trace, Windows): a thread of its own stops
+  the main thread about every 1.6 ms (a high-resolution waitable timer; Sleep's
+  15.6 ms tick gave 64 samples a second), reads its registers and walks its
+  stack with `RtlVirtualUnwind`, looking each function up in the image's own
+  `.pdata` by binary search -- not `RtlLookupFunctionEntry`, which can take the
+  loader's lock the stopped thread may hold. Nothing in the stopped window
+  allocates. Kept only while the chosen zone is open on it (its zone stack is
+  read in the same window).
+- Named afterwards from the build's line tables: Release is now built with
+  `-g1` (function names and file:line, no variables; GCC's code is the same
+  with or without it, the packages are stripped). addr2line (on PATH, a few
+  usual MinGW places, or `GWS_ADDR2LINE`) runs once per sample run, without a
+  window. Outside the executable: the DLL and offset.
+- Tracking window > Lines: a zone (filled from the one clicked), seconds,
+  Sample. Three tables: lines in our code (the line that ran, or the call it
+  was in when a DLL ran), the innermost frame (driver and OS included), and
+  functions (total and self). Each line has "open": `code -g file:line` in VS
+  Code. "Copy as text".
+- In the editor on the known loop (`GWS_TEST_HOTLOOP=1`, sampled with
+  `GWS_TEST_SAMPLE=120,2,test_hot`): 1254 samples in 2 s, 391 with the zone
+  open, 100% on `main.cpp:1571` -- the loop's line. Naming took 4.5 s
+  (addr2line reading the 136 MB executable); the button says "Sampling..."
+  until then.
+- `trace_check` (68): a hot loop in its zone, a cold one outside it: samples
+  kept only in the zone, over 80% in the hot function, its hottest line the
+  loop's (the source line is read back and checked).

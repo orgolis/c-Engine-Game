@@ -34,6 +34,8 @@
 #include <map>
 #include <string>
 #include <thread>
+#include <fstream>
+#include "profiler/sampler.h"
 #include <cstdlib>
 #include <vector>
 
@@ -425,6 +427,48 @@ static void spike_catcher_live() {
     fs::remove_all(dir, ec);
 }
 
+// D4: a known hot loop, in a function of its own.
+__attribute__((noinline)) static double sampler_hot_loop(int n) {
+    volatile double acc = 0.0;
+    for (int i = 1; i < n; ++i) acc = acc + std::sqrt(double(i)) * 1.0000001;   // SAMPLER_HOT_LINE
+    return acc;
+}
+
+// D4: the sampler finds that loop, down to its line, inside its zone only.
+static void sampler_live() {
+#if defined(_WIN32)
+    check(gws::sampler::set_target_this_thread(), "sampler: this thread is its target");
+    check(gws::sampler::start("hot_zone", 0.6), "sampler: a run starts");
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(700);
+    while (std::chrono::steady_clock::now() < until) {
+        { GWS_PROFILE_ZONE("hot_zone"); sampler_hot_loop(200000); }
+        { GWS_PROFILE_ZONE("cold_zone"); sampler_hot_loop(20000); }
+    }
+    gws::sampler::Result r;
+    bool got = false;
+    for (int i = 0; i < 3000 && !(got = gws::sampler::take_result(r)); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    check(got, "sampler: the run finishes and is named");
+    if (!got) return;
+    std::printf("%s", gws::sampler::format(r, 6).c_str());
+    double in_loop = 0;
+    for (const auto& f : r.funcs) if (f.func.find("sampler_hot_loop") != std::string::npos) in_loop = f.total_pct;
+    check(r.kept > 100 && r.kept < r.taken, "sampler: samples kept only with the zone open (" + std::to_string(r.kept) +
+                                                " of " + std::to_string(r.taken) + ")");
+    check(in_loop > 80.0, "sampler: over 80% of them in the hot function (" + std::to_string(in_loop) + "%)");
+    bool line_ok = false;
+    for (const auto& l : r.lines)
+        if (l.pct > 50.0 && l.where.find("trace_check/main.cpp:") != std::string::npos) {
+            // The line named must be the loop's (the one marked SAMPLER_HOT_LINE, or the loop header just above).
+            std::ifstream src(l.where.substr(0, l.where.rfind(':')));
+            const int want = std::atoi(l.where.c_str() + l.where.rfind(':') + 1);
+            std::string text;
+            for (int k = 1; std::getline(src, text) && k < want; ++k) {}
+            line_ok = text.find("SAMPLER_HOT_LINE") != std::string::npos;
+        }
+    check(line_ok, "sampler: the hottest line is the loop's (" + (r.lines.empty() ? std::string("none") : r.lines[0].where) + ")");
+#endif
+}
+
 // D3: the zones open on a thread, read from another while they run.
 static void open_zones_live() {
     std::atomic<int> stage{0};
@@ -790,6 +834,7 @@ int main(int argc, char** argv) {
     synthetic_captures();
     spike_catcher_live();
     open_zones_live();
+    sampler_live();
     gws::trace::set_enabled(false);
     std::printf("\ntrace_check: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

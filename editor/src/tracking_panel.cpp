@@ -5,6 +5,7 @@
 #include "profiler/live_switches.h"
 #include "profiler/memtrack.h"
 #include "profiler/profiler.h"
+#include "profiler/sampler.h"
 #include "profiler/trace.h"
 
 #include <imgui.h>
@@ -59,6 +60,12 @@ struct State {
     bool   goto_timeline = false;
     int    zone_sort = 2;                 // the Zones table's sort column
     bool   zone_asc = false;
+    // Lines (the sampler, D4)
+    char   sample_zone[96] = "";
+    float  sample_secs = 3.0f;
+    bool   sampling = false;              // this window started the run
+    bool   have_sample = false;
+    gws::sampler::Result sample;
 };
 
 State& st() { static State s; return s; }
@@ -540,6 +547,92 @@ void draw_memory(State& s) {
     }
 }
 
+// Inside a zone, down to the line: the sampler (profiler/sampler.h).
+void draw_lines(State& s) {
+    namespace sm = gws::sampler;
+    if (s.sample_zone[0] == 0 && !s.highlight.empty())
+        std::snprintf(s.sample_zone, sizeof s.sample_zone, "%s", s.highlight.c_str());
+    ImGui::SetNextItemWidth(260);
+    ImGui::InputTextWithHint("Zone", "empty: the whole main thread", s.sample_zone, sizeof s.sample_zone);
+    ImGui::SetItemTooltip("Keep the samples taken while this zone is open (at any depth).\n"
+                          "A zone clicked in the timeline or the Zones table is filled in here.");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(120);
+    ImGui::SliderFloat("seconds", &s.sample_secs, 1.0f, 15.0f, "%.0f s");
+    ImGui::SameLine();
+    const bool busy = sm::running();
+    ImGui::BeginDisabled(busy);
+    if (ImGui::Button(busy ? "Sampling..." : "Sample")) s.sampling = sm::start(s.sample_zone, s.sample_secs);
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Stop the main thread about every 1 ms for a few microseconds, read its call stack,\n"
+                          "and say which functions and lines the time went to -- at full speed.");
+    if (s.sampling) {
+        sm::Result r;
+        if (sm::take_result(r)) { s.sample = std::move(r); s.have_sample = true; s.sampling = false; }
+    }
+    if (!s.have_sample) {
+        ImGui::TextDisabled("Pick a zone (or none), then Sample. The result names functions and file:line from the build's line tables.");
+        return;
+    }
+    const sm::Result& r = s.sample;
+    ImGui::TextDisabled("%.0f s%s%s: %zu samples, %zu kept -- %s", r.seconds, r.zone.empty() ? "" : " in ", r.zone.c_str(),
+                        r.taken, r.kept, r.symbols.c_str());
+    if (r.kept == 0) { ImGui::TextUnformatted("No sample had the zone open: is it on the main thread, and running?"); return; }
+    auto short_where = [](const std::string& w) {
+        const size_t a = w.find_last_of("/\\");
+        if (a == std::string::npos || a == 0) return w;
+        const size_t b = w.find_last_of("/\\", a - 1);
+        return b == std::string::npos ? w : w.substr(b + 1);
+    };
+    auto table = [&](const char* id, const std::vector<sm::LineStat>& rows, bool openable) {
+        if (!ImGui::BeginTable(id, 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
+                                          ImGuiTableFlags_Resizable, ImVec2(0, 220))) return;
+        ImGui::TableSetupColumn("share", ImGuiTableColumnFlags_WidthFixed, 60);
+        ImGui::TableSetupColumn("where", ImGuiTableColumnFlags_WidthFixed, 300);
+        ImGui::TableSetupColumn("function");
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < rows.size() && i < 200; ++i) {
+            const auto& l = rows[i];
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::Text("%5.1f%%", l.pct);
+            ImGui::TableNextColumn();
+            ImGui::PushID(static_cast<int>(i));
+            const bool has_line = openable && (l.where.find(".cpp:") != std::string::npos ||
+                                  l.where.find(".h:") != std::string::npos);
+            if (has_line) {
+                if (ImGui::SmallButton("open")) sm::open_in_editor(l.where);
+                ImGui::SetItemTooltip("%s\nOpen in VS Code (code -g)", l.where.c_str());
+                ImGui::SameLine();
+            }
+            ImGui::TextUnformatted(short_where(l.where).c_str());
+            ImGui::PopID();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(l.func.c_str());
+        }
+        ImGui::EndTable();
+    };
+    ImGui::SeparatorText("Lines in our code (the line that ran, or the call it was in)");
+    table("##lines", r.lines, true);
+    ImGui::SeparatorText("Innermost frame (the driver or the OS included)");
+    table("##top", r.top, true);
+    ImGui::SeparatorText("Functions");
+    if (ImGui::BeginTable("##funcs", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable, ImVec2(0, 220))) {
+        ImGui::TableSetupColumn("total", ImGuiTableColumnFlags_WidthFixed, 60);
+        ImGui::TableSetupColumn("self", ImGuiTableColumnFlags_WidthFixed, 60);
+        ImGui::TableSetupColumn("function");
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < r.funcs.size() && i < 200; ++i) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn(); ImGui::Text("%5.1f%%", r.funcs[i].total_pct);
+            ImGui::TableNextColumn(); ImGui::Text("%5.1f%%", r.funcs[i].self_pct);
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(r.funcs[i].func.c_str());
+        }
+        ImGui::EndTable();
+    }
+    if (ImGui::Button("Copy as text")) ImGui::SetClipboardText(sm::format(r, 40).c_str());
+}
+
 void draw_issues(State& s) {
     if (s.a.sum.issues.empty()) { ImGui::TextDisabled("Nothing found."); return; }
     for (size_t i = 0; i < s.a.sum.issues.size(); ++i) {
@@ -749,6 +842,7 @@ void ShowTrackingWindow(bool* open, const std::string& captures_dir) {
         std::snprintf(issues, sizeof issues, "Issues (%zu)###issues", s.a.sum.issues.size());
         if (ImGui::BeginTabItem(issues, nullptr, test_sel("issues"))) { if (s.a.ok) draw_issues(s); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Compare", nullptr, test_sel("compare"))) { draw_compare(s); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("Lines", nullptr, test_sel("lines"))) { draw_lines(s); ImGui::EndTabItem(); }
         ImGui::EndTabBar();
     }
     ImGui::End();

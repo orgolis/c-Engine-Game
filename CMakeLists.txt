@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(GameWorldshaper
-    VERSION 0.9.43
+    VERSION 0.9.44
     DESCRIPTION "A custom 3D game engine for an open-world multiplayer action RPG"
     LANGUAGES C CXX)
 
@@ -32,6 +32,15 @@ endif()
 # for small objects, so applied to every target (incl. third_party subdirs).
 if(MINGW)
     add_compile_options(-Wa,-mbig-obj)
+endif()
+
+# Line tables in Release too (-g1: function names and file:line, no variables):
+# the sampler (profiler/sampler.h) names where the time goes down to the line,
+# and a crash or hang stack symbolises. Debug information never changes the
+# code GCC generates; the packaged binaries are stripped (CPACK_STRIP_FILES),
+# so the download does not grow -- the symbols archive does.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options($<$<CONFIG:Release>:-g1>)
 endif()
 
 # Set output directories
