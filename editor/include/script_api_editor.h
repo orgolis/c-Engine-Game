@@ -35,6 +35,7 @@ struct EditorScriptCtx {
     EcsSceneBridge*       bridge   = nullptr;   // ECS gameplay components (G0–G4)
     float dt = 0.0f;                            // this frame's delta time (s), for continuous gameplay calls
     float mouse_dx = 0.0f, mouse_dy = 0.0f;   // this frame's cursor delta (px)
+    bool  ignore_real_mouse = false;          // a --frames run: the person at the PC is not the player
     std::function<bool(uint32_t, const std::string&, bool, float, float, bool)> play_animation;
     std::function<bool(uint32_t, const std::string&, float*)> bone_position;
     std::function<bool(uint32_t, const std::string&, const float*, float*)> bone_point;

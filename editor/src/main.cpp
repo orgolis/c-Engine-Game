@@ -787,8 +787,6 @@ static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::
     schizo::editor::play_ui().reset();
     st.scene_playback_manager->SetGamePaused(false);
     st.scene_playback_manager->SetUiHasInput(false);
-    st.set_status(st.project.escape == "game" ? "Playing -- Esc is the game's; Shift+F1 frees the mouse for the editor"
-                                              : "Playing -- Esc or Shift+F1 frees the mouse for the editor");
     { GWS_PROFILE_ZONE("play.capture");
       st.play_changes.Capture(scene, st.ecs_bridge); }    // baseline BEFORE play mutates anything
     // Stop gives back what Play changes: the entities and the gameplay values.
@@ -817,9 +815,18 @@ static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::
     bool started = false;
     { GWS_PROFILE_ZONE("play.start_playback"); started = st.scene_playback_manager->StartPlayback(scene); }
     if (!started) {
-        spdlog::warn("Failed to start scene playback (no entity named 'Player'?)");
+        // Said where the person is looking: with only the log, Play just did nothing.
+        const bool no_player = !scene->GetEntityByName("Player");
+        const char* why = no_player
+            ? "Can't play: this scene has no entity named \"Player\". Add one in the Hierarchy: + Add Entity > Player"
+            : "Can't play: the player or its camera could not be set up (see the log)";
+        spdlog::warn("Failed to start scene playback -- {}", why);
+        st.set_status(why);
         st.play_changes.Clear();
+        return;
     }
+    st.set_status(st.project.escape == "game" ? "Playing -- Esc is the game's; Shift+F1 frees the mouse for the editor"
+                                              : "Playing -- Esc or Shift+F1 frees the mouse for the editor");
 }
 
 static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
@@ -11958,6 +11965,7 @@ int main(int argc, char** argv) {
         if (frame_limit > 0) {
             glfwWindowHint(GLFW_FOCUSED,       GLFW_FALSE);
             glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
+            glfwWindowHint(GLFW_VISIBLE,       GLFW_FALSE);   // shown once it is off-screen (below)
         }
 
         // Per-machine graphics settings (performance audit F1/F7). Loaded before
@@ -12076,11 +12084,20 @@ int main(int argc, char** argv) {
         // ...and off-screen. Not focusing it was not enough: it still opened on
         // top of the desktop, and a window someone minimises mid-run stalls the
         // run (a minimised window has no framebuffer, so the editor sleeps).
-        // Placed just left of the primary monitor it is still a real, restored
+        // Placed left of EVERY monitor (left of the primary one can be a second
+        // monitor, and a real mouse there reached the run) it is still a real, restored
         // window with its full-size framebuffer -- it renders, presents and
         // screenshots exactly as before -- but nobody has to look at it.
         if (frame_limit > 0) {
-            glfwSetWindowPos(glfw_window, -static_cast<int>(win_w) - 64, 32);
+            int desktop_left = 0, monitor_count = 0;
+            GLFWmonitor** monitors = glfwGetMonitors(&monitor_count);
+            for (int i = 0; i < monitor_count; ++i) {
+                int mx = 0, my = 0;
+                glfwGetMonitorPos(monitors[i], &mx, &my);
+                desktop_left = std::min(desktop_left, mx);
+            }
+            const int off_x = desktop_left - static_cast<int>(win_w) - 64;
+            glfwSetWindowPos(glfw_window, off_x, 32);
 #ifdef _WIN32
             // And never activatable. Off-screen was not enough either: when
             // another window closes, Windows hands focus to the next window in
@@ -12094,8 +12111,9 @@ int main(int argc, char** argv) {
                                   GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
             }
 #endif
-            spdlog::info("[frames] window placed off-screen (and unfocusable) for the "
-                         "{}-frame run", frame_limit);
+            glfwShowWindow(glfw_window);
+            spdlog::info("[frames] window placed off-screen (and unfocusable) at x {} for the "
+                         "{}-frame run", off_x, frame_limit);
         }
 
         // Size the offscreen 3D targets from the REAL framebuffer, not a
@@ -13440,6 +13458,21 @@ int main(int argc, char** argv) {
         g_editor_state = &editor_state;
         glfwSetDropCallback(glfw_window, DropCallback);
         g_prev_scroll_callback = glfwSetScrollCallback(glfw_window, ScrollCallback);
+        // A --frames run takes no real mouse: whoever is using the computer would
+        // change the run. Its own clicks go to ImGui directly (AddMousePosEvent),
+        // so they still arrive; what polls GLFW checks ignore_real_mouse.
+        const bool ignore_real_mouse = frame_limit > 0;
+        if (ignore_real_mouse) {
+            glfwSetCursorPosCallback(glfw_window, nullptr);
+            // ImGui polls the real cursor itself while the window has the focus and
+            // no mouse is "in" it: tell it the mouse is in, then that it is nowhere.
+            if (auto enter = glfwSetCursorEnterCallback(glfw_window, nullptr)) enter(glfw_window, GLFW_TRUE);
+            ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+            glfwSetMouseButtonCallback(glfw_window, nullptr);
+            glfwSetScrollCallback(glfw_window, nullptr);
+            glfwSetDropCallback(glfw_window, nullptr);
+        }
+        editor_state.script_ctx.ignore_real_mouse = ignore_real_mouse;
 
         // One-time dock-layout migration. editor.ini persists the dock layout,
         // but a layout saved before a panel existed (e.g. Terminal / Output)
@@ -16342,7 +16375,7 @@ int main(int argc, char** argv) {
                 const bool want_capture =
                     editor_state.scene_playback_manager->HasInputFocus();
                 if (want_capture != prev_cursor_captured) {
-                    if (!assume_focus)   // never lock the real cursor from an automated run
+                    if (!assume_focus && !ignore_real_mouse)   // never lock the real cursor from an automated run
                         glfwSetInputMode(glfw_window, GLFW_CURSOR,
                                          want_capture ? GLFW_CURSOR_DISABLED
                                                       : GLFW_CURSOR_NORMAL);
@@ -16361,7 +16394,7 @@ int main(int argc, char** argv) {
                     glfwGetCursorPos(glfw_window, &cx, &cy);
                     // An automated run never reads the real mouse: whoever is using
                     // the computer would turn its camera, and no two runs would match.
-                    if (cursor_delta_primed && !assume_focus) {
+                    if (cursor_delta_primed && !assume_focus && !ignore_real_mouse) {
                         editor_state.scene_playback_manager->OnMouseDelta(
                             static_cast<float>(cx - last_cursor_x),
                             static_cast<float>(cy - last_cursor_y));
@@ -16414,7 +16447,7 @@ int main(int argc, char** argv) {
             // Standalone game windows do not render ShowViewport, so their
             // equivalent re-entry gesture is a click anywhere in the window.
             {
-                const bool left_mouse_down =
+                const bool left_mouse_down = !ignore_real_mouse &&
                     glfwGetMouseButton(glfw_window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
                 if (game_window_mode && left_mouse_down && !prev_left_mouse_down && playing &&
                     editor_state.play_cursor_released_by_escape) {
@@ -16705,7 +16738,8 @@ int main(int argc, char** argv) {
                     if (code == schizo::input::kMouseWheelUp) return wheel_up_now;
                     if (code == schizo::input::kMouseWheelDown) return wheel_down_now;
                     if (code >= schizo::input::kMouseButton)
-                        return glfwGetMouseButton(glfw_window, code - schizo::input::kMouseButton) == GLFW_PRESS;
+                        return !ignore_real_mouse &&
+                               glfwGetMouseButton(glfw_window, code - schizo::input::kMouseButton) == GLFW_PRESS;
                     return code > 0 && glfwGetKey(glfw_window, code) == GLFW_PRESS;
                 };
                 // The key that just ended a rebinding is not the game's until it is let go.
@@ -18235,7 +18269,7 @@ int main(int argc, char** argv) {
                     static double last_sx = 0.0, last_sy = 0.0;
                     static bool   primed  = false;
                     double sx = 0.0, sy = 0.0;
-                    glfwGetCursorPos(glfw_window, &sx, &sy);
+                    if (!ignore_real_mouse) glfwGetCursorPos(glfw_window, &sx, &sy);
                     ctx.mouse_dx = primed ? static_cast<float>(sx - last_sx) : 0.0f;
                     ctx.mouse_dy = primed ? static_cast<float>(sy - last_sy) : 0.0f;
                     last_sx = sx; last_sy = sy; primed = true;

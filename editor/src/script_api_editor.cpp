@@ -152,7 +152,7 @@ bool api_key_down(void* ctx, int key) {
 }
 bool api_mouse_down(void* ctx, int button) {
     auto* c = C(ctx);
-    return accepts_gameplay_input(c) &&
+    return !c->ignore_real_mouse && accepts_gameplay_input(c) &&
            glfwGetMouseButton(c->window, button) == GLFW_PRESS;
 }
 void api_mouse_delta(void* ctx, float out[2]) {
