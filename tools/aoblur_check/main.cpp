@@ -87,6 +87,12 @@ int main() {
         check(p.radius >= 1, buf);
     }
 
+    // ssao_blur.comp reads each group's pixels plus a ring of kMaxRadius (3)
+    // into shared memory: a wider kernel would be cut to it, silently.
+    for (AoTechnique t : {AoTechnique::SSAO, AoTechnique::HBAO, AoTechnique::HDAO,
+                          AoTechnique::GTAO, AoTechnique::VXAO, AoTechnique::RT})
+        check(ao_blur_params_for(t).radius <= 3, "the kernel fits the shader's shared ring (radius at most 3)");
+
     std::printf("\nSigmas track the kernel, so a wide blur is also a tolerant one:\n");
     {
         const AoBlurParams g = ao_blur_params_for(AoTechnique::GTAO);

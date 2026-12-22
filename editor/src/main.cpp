@@ -798,8 +798,10 @@ static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::
     if (st.ecs_bridge) {
         std::error_code ec;
         const auto snap = std::filesystem::temp_directory_path(ec) / ("gws_play_" + std::to_string(std::chrono::high_resolution_clock::now().time_since_epoch().count()) + ".gameplay");
-        GWS_PROFILE_ZONE("play.gameplay_snapshot");
-        if (!ec && st.ecs_bridge->save_gameplay(scene, snap.string())) st.play_gameplay_snapshot = snap.string();
+        {
+            GWS_PROFILE_ZONE("play.gameplay_snapshot");
+            if (!ec && st.ecs_bridge->save_gameplay(scene, snap.string())) st.play_gameplay_snapshot = snap.string();
+        }
     }
     // Agents walk the navmesh: bake it now when there are agents and none.
     if (st.scene_navmesh.empty()) {
@@ -14120,10 +14122,12 @@ int main(int argc, char** argv) {
         // Editor extensions load LAST, after every built-in command exists --
         // an extension may call run_command("Save Scene") from its on_start, and
         // loading first would make that depend on registration order.
-        GWS_PROFILE_ZONE("extensions.load_all");
-        editor_state.extensions.load_all(
-            schizo::editor::project_root() / "editor_scripts",
-            editor_state.commands, editor_state.extension_api);
+        {
+            GWS_PROFILE_ZONE("extensions.load_all");
+            editor_state.extensions.load_all(
+                schizo::editor::project_root() / "editor_scripts",
+                editor_state.commands, editor_state.extension_api);
+        }
         if (!editor_state.extensions.extensions().empty())
             spdlog::info("[palette] {} commands after extensions", cmds.size());
         }
@@ -14669,9 +14673,13 @@ int main(int argc, char** argv) {
                 }();
                 if (test_hang.first >= 0 && static_cast<long>(frame_count) == test_hang.first) {
                     trace_event("test hang begins");
-                    GWS_PROFILE_ZONE("test_hang");
-                    GWS_PROFILE_ZONE("test_hang_inner");
-                    std::this_thread::sleep_for(std::chrono::milliseconds(test_hang.second));
+                    {
+                        GWS_PROFILE_ZONE("test_hang");
+                        {
+                            GWS_PROFILE_ZONE("test_hang_inner");
+                            std::this_thread::sleep_for(std::chrono::milliseconds(test_hang.second));
+                        }
+                    }
                 }
                 // Memory over minutes (memwatch.h): a sample a second; what
                 // rises steadily for minutes is reported in the log and the trace.
@@ -14679,6 +14687,35 @@ int main(int argc, char** argv) {
                     if (const auto sc = editor_state.editor_scene->GetScene())
                         gws::memwatch::set_count("entities", static_cast<double>(sc->GetEntities().size()));
                 gws::memwatch::tick();
+                // Play's colliders, ready before Play: once what they are made
+                // of has stood still for a second (0.2 s after loading), a background task builds them
+                // (GWS_NO_PLAY_PREPARE=1: Play builds them, as before).
+                static const bool no_prepare = std::getenv("GWS_NO_PLAY_PREPARE") != nullptr;
+                if (!no_prepare && frame_count % 15 == 0 && editor_state.editor_scene && editor_state.scene_playback_manager &&
+                    !editor_state.scene_playback_manager->IsPlaying()) {
+                    static uint64_t seen = 0, prepared = 0;
+                    static std::chrono::steady_clock::time_point since;
+                    static bool preparing = false;
+                    if (const auto sc = editor_state.editor_scene->GetScene(); sc && !preparing) {
+                        GWS_PROFILE_ZONE("play.prepare");
+                        using PM = schizo::editor::ScenePlaybackManager;
+                        const uint64_t sig = PM::PhysicsPrepareSignature(*sc);
+                        const auto t_now = std::chrono::steady_clock::now();
+                        if (sig != seen) { seen = sig; since = t_now; }
+                        else if (sig != prepared && t_now - since > (prepared ? std::chrono::milliseconds(1000) : std::chrono::milliseconds(200))) {
+                            prepared = sig;
+                            if (auto work = editor_state.scene_playback_manager->PreparePhysics(sc)) {
+                                preparing = true;
+                                editor_state.tasks.submit("Preparing Play",
+                                    [work = std::move(work)](gws::tasks::TaskContext&) { work(); },
+                                    [&editor_state](const gws::tasks::TaskInfo&) {
+                                        preparing = false;
+                                        if (editor_state.scene_playback_manager) editor_state.scene_playback_manager->MergePreparedColliders();
+                                    });
+                            }
+                        }
+                    }
+                }
                 // GWS_TEST_LEAK=<KB> (automation): each frame keeps <KB> more in
                 // the zone "test_leak" -- a leak of known size, for memwatch to find.
                 // GWS_TEST_SITES=<frame>,<seconds>,<zone>: record where that zone
@@ -17227,6 +17264,35 @@ int main(int argc, char** argv) {
                 }
                 ps.graphics["vsync"] = onoff(rs.vsync);
                 ps.graphics["fullscreen"] = onoff(editor_state.game_fullscreen);
+            }
+
+            // GWS_TEST_WALK=<turn rad/s> (automation, with a scenario's play = N):
+            // the player moves on its own -- sprinting forward, turning slowly
+            // through a wide circle (0.05 rad/s when no number is given), a
+            // jump every 4 s -- so a run crosses the map in Play: streaming,
+            // physics, foliage, water and the play camera under load.
+            if (static const char* test_walk = std::getenv("GWS_TEST_WALK"); test_walk &&
+                editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying()) {
+                static schizo::ecs::MoveInput wmi;
+                static double walk_t = 0.0;
+                static const float turn = std::atof(test_walk) > 0.0 ? static_cast<float>(std::atof(test_walk)) : 0.05f;
+                walk_t += std::min(0.1, static_cast<double>(delta_time));
+                const float a = static_cast<float>(walk_t) * turn;
+                // The movement takes its forward from the player's facing, so
+                // the turn is in the stick: a direction going round the circle.
+                wmi.move = glm::vec2(std::sin(a), std::cos(a));
+                wmi.sprint = true;
+                wmi.jump_pressed = wmi.jump_held = std::fmod(walk_t, 4.0) < 0.05;
+                editor_state.scene_playback_manager->SetScriptedMoveInput(&wmi);
+                static double walk_log = 0.0;
+                if (walk_t - walk_log >= 5.0) {
+                    walk_log = walk_t;
+                    if (auto* pl = editor_state.scene_playback_manager->GetPlayerEntity(); pl && pl->GetTransform()) {
+                        const glm::vec3 p = pl->GetTransform()->GetWorldPosition();
+                        spdlog::info("[test] walk {:.0f} s: player at ({:.1f}, {:.1f}, {:.1f})", walk_t, p.x, p.y, p.z);
+                        trace_event("walk " + std::to_string(static_cast<int>(walk_t)) + " s");
+                    }
+                }
             }
 
             // F6 saves the game in Play, F9 loads it (slot "quick").
@@ -20171,6 +20237,18 @@ int main(int argc, char** argv) {
                 !editor_state.scene_playback_manager->IsPlaying()) {
                 if (auto ps = editor_state.editor_scene->GetScene()) BeginPlayMode(editor_state, ps);
             }
+            // GWS_TEST_REPLAY=<stop frame>,<play frame>: Stop, then Play again.
+            static const auto test_replay = [] {
+                std::pair<int, int> r{-1, -1};
+                if (const char* v = std::getenv("GWS_TEST_REPLAY")) std::sscanf(v, "%d,%d", &r.first, &r.second);
+                return r;
+            }();
+            if (test_replay.first >= 0 && editor_state.scene_playback_manager) {
+                const bool on = editor_state.scene_playback_manager->IsPlaying();
+                if (frame_count == test_replay.first && on) EndPlayMode(editor_state, editor_state.editor_scene->GetScene());
+                if (frame_count == test_replay.second && !on)
+                    if (auto ps = editor_state.editor_scene->GetScene()) BeginPlayMode(editor_state, ps);
+            }
             static const int test_shake = [] {
                 const char* v = std::getenv("GWS_TEST_SHAKE");
                 return v ? std::atoi(v) : 0;
@@ -21780,8 +21858,12 @@ int main(int argc, char** argv) {
                         vc.anisotropy = atmosphere.anisotropy;
                         vc.intensity  = shafts_user.intensity * atmosphere.sun_scatter;
                     }
-                    { engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "VolumetricLight");
-                    volumetric_light->execute(cmd, cam.view, cam.proj, cam.position); }
+                    gpu_zones.begin_zone(cmd, "VolumetricLight march");
+                    volumetric_light->execute(cmd, cam.view, cam.proj, cam.position, [&] {
+                        gpu_zones.end_zone(cmd);
+                        gpu_zones.begin_zone(cmd, "VolumetricLight upsample");
+                    });
+                    gpu_zones.end_zone(cmd);
                     volumetric_light->mutable_config() = shafts_user;
                 }
                 // Froxel fog — nearest homogeneous medium; composite last (over the
@@ -22255,7 +22337,11 @@ int main(int argc, char** argv) {
 
         spdlog::info("Editor closed after {} frames", frame_count);
         gws::profile::set_phase("teardown");
-        gws::trace::shutdown();   // GWS_TRACE's file
+        // GWS_TRACE's file. A long ring (GWS_TRACE_FRAMES) takes seconds to
+        // write: the main thread is busy on purpose, not frozen -- no hang report.
+        gws::diag::hang_waiting_for_events(true);
+        gws::trace::shutdown();
+        gws::diag::hang_waiting_for_events(false);
 
         // ----------------------------------------------------------------
         // Cleanup

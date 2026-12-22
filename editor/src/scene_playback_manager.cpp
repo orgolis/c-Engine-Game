@@ -804,6 +804,8 @@ void ScenePlaybackManager::ApplyOriginShift(const glm::vec3& shift) {
     // 1) The simulation. Bodies AND the player character; the character is not
     //    a rigid body, so it is not in the body list.
     if (physics_world_) physics_world_->translate_world(shift);
+    last_ground_ += shift;
+    world_floor_ += shift.y;
 
     // 2) The restore snapshot. Roots only -- a child's local position is
     //    relative to its parent and the rebase never touched it. Shifting
@@ -1097,6 +1099,8 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                     const schizo::scene::TerrainComponent* tcp = terr.get();
                     g.height = [tcp](int ix, int iz) { return tcp->HeightAt(ix, iz); };
                     g.hole   = [tcp](int cx, int cz) { return tcp->HasHole(cx, cz); };
+                    g.heights = tcp->Heights().data();
+                    g.holes   = tcp->Holes().data();
                     BodyId patch = kInvalidBody;
                     const BodyId tid = physics_world_->add_terrain_body(g, tt->GetWorldPosition(), &patch);
                     if (tid != kInvalidBody) {
@@ -1332,8 +1336,24 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                 if (tc->HasSettledFlow() && tc->SettledFlowAt(p.x - o.x, p.y - o.z, v)) return true;
             return false;
         };
-        water_field_ = sw::build_water_field(water_set, all_shaped, rect,
-                                             [&](size_t i) { return water_set.still[i].physical; }, settled);
+        // The same water over the same ground as the last Play: the same field.
+        // By the ground's contents, not its version (another scene's terrain
+        // may have the same one).
+        ContentHash key;
+        key.value(sw::water_field_key(water_set, all_shaped, rect, 0));
+        for (const auto& [o, tc] : ground_terrains) {
+            key.value(o);
+            key.value(tc->GetSize());
+            key.value(tc->GetHeightScale());
+            key.add(tc->SettledFlow().data(), tc->SettledFlow().size() * sizeof(glm::vec2));
+            key.add(tc->Heights().data(), tc->Heights().size() * sizeof(float));
+        }
+        if (water_field_kept_.empty() || !(key == water_field_hash_)) {
+            water_field_kept_ = sw::build_water_field(water_set, all_shaped, rect,
+                                                      [&](size_t i) { return water_set.still[i].physical; }, settled);
+            water_field_hash_ = key;
+        }
+        water_field_ = water_field_kept_;
         if (::gws::live::on(::gws::live::WaterLog))
             for (size_t i = 0; i < water_set.still.size(); ++i) {
                 const glm::vec3 cpos = water_set.still[i].center;
@@ -1343,6 +1363,9 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                              i, cpos.x, cpos.z, lvl, cpos.y, f.x, f.y);
             }
     }
+    // Far enough under everything that nothing there can be stood on.
+    world_floor_ = built ? physics_world_->lowest_point() - 50.0f : -FLT_MAX;
+    if (player_entity_ && player_entity_->GetTransform()) last_ground_ = player_entity_->GetTransform()->GetWorldPosition();
     last_mesh_from_asset_ = stats_from_asset;
     last_mesh_from_disk_  = stats_from_disk;
     last_mesh_from_memo_  = stats_from_memo;
@@ -1354,6 +1377,93 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
         logger->info("  mesh colliders: {} from a loaded asset, {} kept from before or shared, {} read from disk",
                      stats_from_asset, stats_from_memo, stats_from_disk);
     }
+}
+
+uint64_t ScenePlaybackManager::PhysicsPrepareSignature(const schizo::scene::Scene& scene) {
+    physics::ContentHash h;
+    for (const auto& ent : scene.GetEntities()) {
+        if (!ent || !ent->IsActiveInHierarchy()) continue;
+        if (const auto terr = ent->GetComponent<schizo::scene::TerrainComponent>()) {
+            h.value(reinterpret_cast<uintptr_t>(terr.get()));
+            h.value(terr->Version());
+            h.value(terr->GetResolution());
+            h.value(terr->GetSize());
+            h.value(terr->GetHeightScale());
+            continue;
+        }
+        const auto col = ent->GetComponent<schizo::scene::ColliderComponent>();
+        const auto* mc = ent->GetMeshComponent();
+        if (!col || col->GetShape() != schizo::scene::ColliderShape::Mesh || !mc || mc->mesh_path.empty() || !ent->GetTransform()) continue;
+        h.add(mc->mesh_path.data(), mc->mesh_path.size());
+        h.value(ent->GetTransform()->GetWorldScale());
+        h.value(col->IsDynamic());
+    }
+    return h.a;
+}
+
+std::function<void()> ScenePlaybackManager::PreparePhysics(const std::shared_ptr<schizo::scene::Scene>& scene) {
+    struct Ground { physics::PhysicsWorld::TerrainGrid grid; std::vector<float> heights; std::vector<uint8_t> holes; };
+    struct MeshJob { std::string path; std::vector<std::pair<glm::vec3, bool>> uses; std::vector<glm::vec3> tris; };   // uses: scale, dynamic
+    auto grounds = std::make_shared<std::vector<Ground>>();
+    auto meshes  = std::make_shared<std::vector<MeshJob>>();
+    if (scene) for (const auto& ent : scene->GetEntities()) {
+        if (!ent || !ent->IsActiveInHierarchy()) continue;
+        if (const auto terr = ent->GetComponent<schizo::scene::TerrainComponent>()) {
+            Ground g;
+            g.grid.res = terr->GetResolution();
+            g.grid.cell = terr->CellSize();
+            g.grid.height_scale = terr->GetHeightScale();
+            g.heights = terr->Heights();
+            g.holes = terr->Holes();
+            grounds->push_back(std::move(g));
+            continue;
+        }
+        const auto col = ent->GetComponent<schizo::scene::ColliderComponent>();
+        const auto* mc = ent->GetMeshComponent();
+        if (!col || col->GetShape() != schizo::scene::ColliderShape::Mesh || !mc || mc->mesh_path.empty() || !ent->GetTransform()) continue;
+        // Meshes with an asset in memory take their triangles from it in Play
+        // (its contents may differ from the file's): left to Play.
+        if (mc->use_asset_mesh && schizo::assets::AssetManager::GetInstance().GetMesh(mc->mesh_path)) continue;
+        auto it = std::find_if(meshes->begin(), meshes->end(), [&](const MeshJob& j) { return j.path == mc->mesh_path; });
+        if (it == meshes->end()) { meshes->push_back({mc->mesh_path, {}, {}}); it = std::prev(meshes->end()); }
+        it->uses.push_back({ent->GetTransform()->GetWorldScale(), col->IsDynamic()});
+    }
+    if (grounds->empty() && meshes->empty()) return {};
+    prepared_ = std::make_shared<PreparedMeshes>();
+    return [grounds, meshes, out = prepared_] {
+        for (Ground& g : *grounds) {
+            g.grid.heights = g.heights.data();
+            g.grid.holes = g.holes.data();
+            physics::PhysicsWorld::prepare_terrain(g.grid);
+        }
+        for (MeshJob& j : *meshes) {
+            // The stamp first: a file saved while it is read is read again in Play.
+            std::error_code ec;
+            const auto stamp = std::filesystem::last_write_time(utf8_path(resolve_asset_path(j.path)), ec);
+            if (ec || !collider_triangles_from_disk(j.path, j.tris) || j.tris.empty()) continue;
+            for (const auto& [scale, dynamic] : j.uses) {
+                std::vector<glm::vec3> tris = j.tris;
+                for (auto& v : tris) v *= scale;   // as BuildPhysicsWorld bakes it
+                if (dynamic) physics::PhysicsWorld::prepare_convex(tris);
+                else         physics::PhysicsWorld::prepare_mesh(tris);
+            }
+            out->meshes.push_back({j.path, {stamp, std::move(j.tris)}});
+        }
+    };
+}
+
+void ScenePlaybackManager::MergePreparedColliders() {
+    if (!prepared_) return;
+    for (auto& [path, mesh] : prepared_->meshes) collider_meshes_[path] = std::move(mesh);
+    prepared_.reset();
+}
+
+void ScenePlaybackManager::ReturnPlayerToWorld() {
+    auto t = player_entity_->GetTransform();
+    const glm::vec3 from = t->GetWorldPosition();
+    spdlog::warn("[play] the player fell out of the world at ({:.1f}, {:.1f}, {:.1f}); back to where they last stood, ({:.1f}, {:.1f}, {:.1f})",
+                 from.x, from.y, from.z, last_ground_.x, last_ground_.y, last_ground_.z);
+    TeleportPlayer(last_ground_ + glm::vec3(0.0f, 0.1f, 0.0f), t->GetWorldRotation());
 }
 
 void ScenePlaybackManager::TearDownPhysicsWorld() {
@@ -1650,6 +1760,10 @@ void ScenePlaybackManager::StepPhysics(float delta_time) {
         if (auto t = player_entity_->GetTransform())
             t->SetWorldPosition(physics_world_->character_position(player_char_id_) - player_collider_offset_);
         is_on_ground_ = physics_world_->character_on_ground(player_char_id_);
+        if (auto t = player_entity_->GetTransform()) {
+            if (is_on_ground_) last_ground_ = t->GetWorldPosition();
+            else if (!net_client_mode_ && t->GetWorldPosition().y < world_floor_) ReturnPlayerToWorld();   // (a client's place is the host's to say)
+        }
     } else {
         is_on_ground_ = false;
     }

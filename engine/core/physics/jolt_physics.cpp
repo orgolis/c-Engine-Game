@@ -34,13 +34,19 @@
 #include <atomic>
 #include <unordered_map>
 #include <Jolt/Geometry/IndexedTriangle.h>
+#include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Math/Float3.h>
 
+#include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <thread>
 #include <vector>
 #include <cstdint>
+#include <cstring>
+#include <functional>
+#include <mutex>
 
 JPH_SUPPRESS_WARNINGS
 
@@ -59,14 +65,100 @@ constexpr uint            NUM_BP_LAYERS  = 2;
 
 // Jolt's process-global state (allocator hooks + the type factory) is set up
 // once, lazily, shared by every PhysicsWorld.
-bool g_jolt_inited = false;
+// (From any thread: shapes are also prepared on a background worker.)
 void ensure_jolt_globals() {
-    if (g_jolt_inited) return;
-    RegisterDefaultAllocator();
-    Factory::sInstance = new Factory();
-    RegisterTypes();
-    g_jolt_inited = true;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        RegisterDefaultAllocator();
+        Factory::sInstance = new Factory();
+        RegisterTypes();
+    });
 }
+
+// Finished shapes, kept by what they were made of. A shape never changes once
+// built and is counted by reference, so worlds share it: entering Play again
+// (or for the first time, prepared while editing) places the terrain instead
+// of compressing it anew (75 ms at 1024x1024).
+struct KeptShapes {
+    RefConst<Shape> shape;      // the field, the mesh, the hull
+    RefConst<Shape> patch;      // a terrain's hole patch
+};
+class ShapeStore {
+public:
+    static ShapeStore& get() { static ShapeStore* s = new ShapeStore(); return *s; }   // never destroyed: Jolt's allocator outlives it
+    KeptShapes find_or_build(const ContentHash& key, const std::function<KeptShapes()>& build) {
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            for (Entry& e : entries_)
+                if (e.key == key) { e.used = ++clock_; return e.shapes; }
+        }
+        KeptShapes s = build();   // outside the lock: two threads building the same one is only wasted work
+        if (!s.shape) return s;
+        size_t bytes = s.shape->GetStats().mSizeBytes + (s.patch ? s.patch->GetStats().mSizeBytes : 0);
+        std::lock_guard<std::mutex> lk(m_);
+        for (Entry& e : entries_)
+            if (e.key == key) { e.used = ++clock_; return e.shapes; }
+        entries_.push_back({key, s, bytes, ++clock_});
+        bytes_ += bytes;
+        while (entries_.size() > 1 && (entries_.size() > kMaxShapes || bytes_ > kMaxBytes)) {   // the longest unused goes
+            size_t old = 0;
+            for (size_t i = 1; i < entries_.size(); ++i)
+                if (entries_[i].used < entries_[old].used) old = i;
+            bytes_ -= entries_[old].bytes;
+            entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(old));
+        }
+        return s;
+    }
+private:
+    static constexpr size_t kMaxShapes = 128, kMaxBytes = 128u * 1024 * 1024;
+    struct Entry { ContentHash key; KeptShapes shapes; size_t bytes; uint64_t used; };
+    std::mutex m_;
+    std::vector<Entry> entries_;
+    size_t bytes_ = 0;
+    uint64_t clock_ = 0;
+};
+
+RefConst<Shape> mesh_shape(const std::vector<glm::vec3>& tris) {
+    ensure_jolt_globals();
+    ContentHash key;
+    key.value(uint32_t(1));
+    key.add(tris.data(), tris.size() * sizeof(glm::vec3));
+    return ShapeStore::get().find_or_build(key, [&] {
+        VertexList          verts;
+        IndexedTriangleList itris;
+        verts.reserve(tris.size());
+        itris.reserve(tris.size() / 3);
+        for (size_t i = 0; i + 2 < tris.size(); i += 3) {
+            const uint32 base = static_cast<uint32>(verts.size());
+            verts.push_back(Float3(tris[i + 0].x, tris[i + 0].y, tris[i + 0].z));
+            verts.push_back(Float3(tris[i + 1].x, tris[i + 1].y, tris[i + 1].z));
+            verts.push_back(Float3(tris[i + 2].x, tris[i + 2].y, tris[i + 2].z));
+            itris.push_back(IndexedTriangle(base, base + 1, base + 2, 0));
+        }
+        ShapeSettings::ShapeResult res = MeshShapeSettings(verts, itris).Create();
+        KeptShapes out;
+        if (!res.HasError()) out.shape = res.Get();
+        return out;
+    }).shape;
+}
+
+RefConst<Shape> convex_shape(const std::vector<glm::vec3>& points) {
+    ensure_jolt_globals();
+    ContentHash key;
+    key.value(uint32_t(2));
+    key.add(points.data(), points.size() * sizeof(glm::vec3));
+    return ShapeStore::get().find_or_build(key, [&] {
+        Array<Vec3> pts;
+        pts.reserve(points.size());
+        for (const glm::vec3& p : points) pts.push_back(Vec3(p.x, p.y, p.z));
+        ShapeSettings::ShapeResult res = ConvexHullShapeSettings(pts).Create();
+        KeptShapes out;
+        if (!res.HasError()) out.shape = res.Get();
+        return out;
+    }).shape;
+}
+
+KeptShapes terrain_shapes(const PhysicsWorld::TerrainGrid& g);
 
 EMotionType to_jph_motion(MotionType m) {
     switch (m) {
@@ -196,22 +288,11 @@ BodyId PhysicsWorld::add_mesh_body(const std::vector<glm::vec3>& tris,
                                    const glm::vec3& pos, const glm::quat& rot) {
     Impl& m = *impl_;
     if (tris.size() < 3) return kInvalidBody;
-    VertexList          verts;
-    IndexedTriangleList itris;
-    verts.reserve(tris.size());
-    itris.reserve(tris.size() / 3);
-    for (size_t i = 0; i + 2 < tris.size(); i += 3) {
-        const uint32 base = static_cast<uint32>(verts.size());
-        verts.push_back(Float3(tris[i + 0].x, tris[i + 0].y, tris[i + 0].z));
-        verts.push_back(Float3(tris[i + 1].x, tris[i + 1].y, tris[i + 1].z));
-        verts.push_back(Float3(tris[i + 2].x, tris[i + 2].y, tris[i + 2].z));
-        itris.push_back(IndexedTriangle(base, base + 1, base + 2, 0));
-    }
-    ShapeSettings::ShapeResult res = MeshShapeSettings(verts, itris).Create();
-    if (res.HasError()) return kInvalidBody;
-    m.shapes.push_back(res.Get());
+    const RefConst<Shape> shape = mesh_shape(tris);
+    if (!shape) return kInvalidBody;
+    m.shapes.push_back(shape);
 
-    BodyCreationSettings bcs(res.Get(), RVec3(pos.x, pos.y, pos.z),
+    BodyCreationSettings bcs(shape, RVec3(pos.x, pos.y, pos.z),
                              Quat(rot.x, rot.y, rot.z, rot.w), EMotionType::Static, LAYER_STATIC);
     BodyID id = m.system.GetBodyInterface().CreateAndAddBody(bcs, EActivation::DontActivate);
     if (id.IsInvalid()) return kInvalidBody;
@@ -219,18 +300,28 @@ BodyId PhysicsWorld::add_mesh_body(const std::vector<glm::vec3>& tris,
     return id.GetIndexAndSequenceNumber();
 }
 
-BodyId PhysicsWorld::add_terrain_body(const TerrainGrid& g, const glm::vec3& center, BodyId* patch) {
-    GWS_PROFILE_ZONE("physics.terrain_heightfield");
-    Impl& m = *impl_;
-    if (patch) *patch = kInvalidBody;
-    if (g.res < 1 || !g.height) return kInvalidBody;
+namespace {
+// A terrain's field and its hole patch, both about the terrain's centre.
+KeptShapes build_terrain_shapes(const PhysicsWorld::TerrainGrid& g) {
+    KeptShapes out;
     const int   res  = g.res;
     const uint32 n   = static_cast<uint32>(res + 1);
     const float half = 0.5f * static_cast<float>(res) * g.cell;
-    auto carved = [&](int x, int z) { return g.hole && x >= 0 && z >= 0 && x < res && z < res && g.hole(x, z); };
+    const bool  arrays = g.heights != nullptr;
+    auto height_at = [&](int ix, int iz) {
+        return arrays ? g.heights[static_cast<size_t>(iz) * n + static_cast<size_t>(ix)] : g.height(ix, iz);
+    };
+    auto carved = [&](int x, int z) {
+        if (x < 0 || z < 0 || x >= res || z >= res) return false;
+        if (arrays) return g.holes && g.holes[static_cast<size_t>(z) * res + x] != 0;
+        return g.hole && g.hole(x, z);
+    };
+    // Nothing carved anywhere (most terrains): no vertex needs its cells looked at.
+    const bool no_holes = arrays && (!g.holes || std::none_of(g.holes, g.holes + static_cast<size_t>(res) * res,
+                                                              [](uint8_t v) { return v != 0; }));
     // A vertex is in the field when no carved cell touches it.
     auto valid = [&](int ix, int iz) {
-        return !(carved(ix - 1, iz - 1) || carved(ix, iz - 1) || carved(ix - 1, iz) || carved(ix, iz));
+        return no_holes || !(carved(ix - 1, iz - 1) || carved(ix, iz - 1) || carved(ix - 1, iz) || carved(ix, iz));
     };
     // Turned +90 degrees about Y, field sample (a, b) -- local (a*cell, h, b*cell)
     // -- lands at world (b*cell, -a*cell) + (-half, +half): terrain vertex
@@ -243,20 +334,14 @@ BodyId PhysicsWorld::add_terrain_body(const TerrainGrid& g, const glm::vec3& cen
             const int ix = b, iz = res - a;
             const bool ok = valid(ix, iz);
             any_hole = any_hole || !ok;
-            samples[static_cast<size_t>(b) * n + a] = ok ? g.height(ix, iz) : HeightFieldShapeConstants::cNoCollisionValue;
+            samples[static_cast<size_t>(b) * n + a] = ok ? height_at(ix, iz) : HeightFieldShapeConstants::cNoCollisionValue;
         }
     HeightFieldShapeSettings hs(samples.data(), Vec3::sZero(), Vec3(g.cell, g.height_scale, g.cell), n);
     if (g.height_scale > 0.0f)
         hs.mBitsPerSample = hs.CalculateBitsPerSampleForError(g.max_error / g.height_scale);
     ShapeSettings::ShapeResult r = hs.Create();
-    if (r.HasError()) return kInvalidBody;
-    m.shapes.push_back(r.Get());
-    const Quat rot = Quat::sRotation(Vec3::sAxisY(), 0.5f * JPH_PI);
-    BodyCreationSettings bcs(r.Get(), RVec3(center.x - half, center.y, center.z + half), rot,
-                             EMotionType::Static, LAYER_STATIC);
-    BodyID id = m.system.GetBodyInterface().CreateAndAddBody(bcs, EActivation::DontActivate);
-    if (id.IsInvalid()) return kInvalidBody;
-    ++m.n_bodies;
+    if (r.HasError()) return out;
+    out.shape = r.Get();
     // What the per-sample holes took that is not carved: the uncarved cells
     // with a corner out of the field -- and one ring of cells round them, so
     // that no edge between the field and the patch is a seam a ray (or a
@@ -278,7 +363,7 @@ BodyId PhysicsWorld::add_terrain_body(const TerrainGrid& g, const glm::vec3& cen
             }
         std::vector<glm::vec3> tris;
         auto vert = [&](int ix, int iz) {
-            return glm::vec3(-half + ix * g.cell, g.height(ix, iz) * g.height_scale, -half + iz * g.cell);
+            return glm::vec3(-half + ix * g.cell, height_at(ix, iz) * g.height_scale, -half + iz * g.cell);
         };
         for (int z = 0; z < res; ++z)
             for (int x = 0; x < res; ++x) {
@@ -286,28 +371,111 @@ BodyId PhysicsWorld::add_terrain_body(const TerrainGrid& g, const glm::vec3& cen
                 tris.push_back(vert(x, z));     tris.push_back(vert(x, z + 1)); tris.push_back(vert(x + 1, z));
                 tris.push_back(vert(x + 1, z)); tris.push_back(vert(x, z + 1)); tris.push_back(vert(x + 1, z + 1));
             }
-        if (!tris.empty()) {
-            const BodyId p = add_mesh_body(tris, center);
-            if (patch) *patch = p;
+        if (!tris.empty()) out.patch = mesh_shape(tris);
+    }
+    return out;
+}
+
+KeptShapes terrain_shapes(const PhysicsWorld::TerrainGrid& g) {
+    ensure_jolt_globals();
+    if (!g.heights) return build_terrain_shapes(g);   // functions: nothing to know it by
+    ContentHash key;
+    key.value(uint32_t(3));
+    key.value(g.res);
+    key.value(g.cell);
+    key.value(g.height_scale);
+    key.value(g.max_error);
+    key.add(g.heights, static_cast<size_t>(g.res + 1) * static_cast<size_t>(g.res + 1) * sizeof(float));
+    if (g.holes) key.add(g.holes, static_cast<size_t>(g.res) * static_cast<size_t>(g.res));
+    return ShapeStore::get().find_or_build(key, [&] { return build_terrain_shapes(g); });
+}
+}  // namespace
+
+void ContentHash::add(const void* bytes, size_t n) {
+    auto mix = [this](uint64_t w) {
+        a = (a ^ w) * 0x9FB21C651E98DF25ull;
+        a ^= a >> 32;
+        b = (((b << 27) | (b >> 37)) + w) * 0xD6E8FEB86659FD93ull;
+    };
+    const unsigned char* p = static_cast<const unsigned char*>(bytes);
+    mix(static_cast<uint64_t>(n));
+    for (; n >= 8; p += 8, n -= 8) {
+        uint64_t w;
+        std::memcpy(&w, p, 8);
+        mix(w);
+    }
+    if (n) {
+        uint64_t w = 0;
+        std::memcpy(&w, p, n);
+        mix(w);
+    }
+}
+
+BodyId PhysicsWorld::add_terrain_body(const TerrainGrid& g, const glm::vec3& center, BodyId* patch) {
+    GWS_PROFILE_ZONE("physics.terrain_heightfield");
+    Impl& m = *impl_;
+    if (patch) *patch = kInvalidBody;
+    if (g.res < 1 || (!g.height && !g.heights)) return kInvalidBody;
+    const KeptShapes s = terrain_shapes(g);
+    if (!s.shape) return kInvalidBody;
+    m.shapes.push_back(s.shape);
+    const float half = 0.5f * static_cast<float>(g.res) * g.cell;
+    const Quat rot = Quat::sRotation(Vec3::sAxisY(), 0.5f * JPH_PI);
+    BodyCreationSettings bcs(s.shape, RVec3(center.x - half, center.y, center.z + half), rot,
+                             EMotionType::Static, LAYER_STATIC);
+    BodyInterface& bi = m.system.GetBodyInterface();
+    const BodyID id = bi.CreateAndAddBody(bcs, EActivation::DontActivate);
+    if (id.IsInvalid()) return kInvalidBody;
+    ++m.n_bodies;
+    if (s.patch) {
+        m.shapes.push_back(s.patch);
+        BodyCreationSettings pcs(s.patch, RVec3(center.x, center.y, center.z), Quat::sIdentity(),
+                                 EMotionType::Static, LAYER_STATIC);
+        const BodyID pid = bi.CreateAndAddBody(pcs, EActivation::DontActivate);
+        if (!pid.IsInvalid()) {
+            ++m.n_bodies;
+            if (patch) *patch = pid.GetIndexAndSequenceNumber();
         }
     }
     return id.GetIndexAndSequenceNumber();
 }
 
+void PhysicsWorld::prepare_terrain(const TerrainGrid& g) {
+    GWS_PROFILE_ZONE("physics.prepare_terrain");
+    if (g.res >= 1 && g.heights) terrain_shapes(g);
+}
+void PhysicsWorld::prepare_mesh(const std::vector<glm::vec3>& tris) {
+    GWS_PROFILE_ZONE("physics.prepare_mesh");
+    if (tris.size() >= 3) mesh_shape(tris);
+}
+void PhysicsWorld::prepare_convex(const std::vector<glm::vec3>& points) {
+    GWS_PROFILE_ZONE("physics.prepare_convex");
+    if (points.size() >= 4) convex_shape(points);
+}
+
+float PhysicsWorld::lowest_point() const {
+    // Body by body: the broad phase's own bounds are endless until its tree
+    // is rebuilt, so for a world just made they say nothing.
+    BodyIDVector ids;
+    impl_->system.GetBodies(ids);
+    float y = FLT_MAX;
+    for (const BodyID& id : ids) {
+        BodyLockRead lock(impl_->system.GetBodyLockInterface(), id);
+        if (lock.Succeeded()) y = std::min(y, lock.GetBody().GetWorldSpaceBounds().mMin.GetY());
+    }
+    return y < FLT_MAX ? y : 0.0f;
+}
+
 BodyId PhysicsWorld::add_convex_body(const std::vector<glm::vec3>& points, const BodyDesc& d) {
     Impl& m = *impl_;
     if (points.size() < 4) return kInvalidBody;   // need a non-degenerate 3D hull
-    Array<Vec3> pts;
-    pts.reserve(points.size());
-    for (const glm::vec3& p : points) pts.push_back(Vec3(p.x, p.y, p.z));
-
-    ShapeSettings::ShapeResult res = ConvexHullShapeSettings(pts).Create();
-    if (res.HasError()) return kInvalidBody;
-    m.shapes.push_back(res.Get());
+    const RefConst<Shape> shape = convex_shape(points);
+    if (!shape) return kInvalidBody;
+    m.shapes.push_back(shape);
 
     const bool is_static = (d.motion == MotionType::Static);
     const ObjectLayer layer = is_static ? LAYER_STATIC : LAYER_MOVING;
-    BodyCreationSettings bcs(res.Get(),
+    BodyCreationSettings bcs(shape,
                              RVec3(d.position.x, d.position.y, d.position.z),
                              Quat(d.rotation.x, d.rotation.y, d.rotation.z, d.rotation.w),
                              to_jph_motion(d.motion), layer);

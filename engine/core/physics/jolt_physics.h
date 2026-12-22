@@ -85,6 +85,15 @@ struct CharacterDesc {
     float     max_slope_deg = 50.0f;  // steeper than this = not walkable (slides)
 };
 
+// A hash of what a shape (or a water field) is built from: 128 bits over the
+// bytes themselves, so what is kept by it can never be out of date.
+struct ContentHash {
+    uint64_t a = 0x9E3779B97F4A7C15ull, b = 0xC2B2AE3D27D4EB4Full;
+    void add(const void* bytes, size_t n);
+    template <typename T> void value(const T& v) { add(&v, sizeof v); }
+    bool operator==(const ContentHash& o) const { return a == o.a && b == o.b; }
+};
+
 class PhysicsWorld {
 public:
     PhysicsWorld();
@@ -117,7 +126,20 @@ public:
         std::function<float(int ix, int iz)> height;   // vertex height
         std::function<bool(int x, int z)>    hole;     // carved cell; empty: none
         float max_error = 0.005f;                      // metres, after compression
+        // The same as arrays, row by row ((res+1)^2 heights, res^2 cells; no
+        // holes: null). Given, they are read instead of the functions, and the
+        // finished shape is kept for the next world with the same ground.
+        const float*   heights = nullptr;
+        const uint8_t* holes   = nullptr;
     };
+    // Build a shape before it is wanted, on any thread: the finished shapes of
+    // terrains, triangle meshes and hulls are kept (by what they are made of),
+    // so the add_* call with the same data only places it.
+    static void prepare_terrain(const TerrainGrid& grid);
+    static void prepare_mesh(const std::vector<glm::vec3>& triangles);
+    static void prepare_convex(const std::vector<glm::vec3>& points);
+    // The lowest point of any body now in the world (0 without bodies).
+    float  lowest_point() const;
     // A STATIC terrain collider centred on `center` (vertex (0,0) at
     // center + (-res*cell/2, 0, -res*cell/2)), the same surface as the triangle
     // soup (x,z),(x,z+1),(x+1,z) / (x+1,z),(x,z+1),(x+1,z+1) per cell -- but a

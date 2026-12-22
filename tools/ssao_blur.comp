@@ -1,16 +1,22 @@
 #version 450
-// Bilateral blur for the SSAO occlusion texture. A 5x5 Gaussian-weighted
-// kernel that down-weights taps whose depth or normal differ significantly
-// from the centre pixel, so edges are preserved (no halos across silhouettes,
-// no leak from a wall into the open space next to it).
+// Bilateral blur for the ambient-occlusion texture. A Gaussian-weighted square
+// kernel (5x5, 7x7 for ray-traced AO) that down-weights taps whose depth or
+// normal differ from the centre pixel, so edges are preserved (no halos across
+// silhouettes, no leak from a wall into the open space next to it).
 //
-// Reads the raw SSAO output + G-Buffer normal + depth; writes the smoothed
+// Reads the raw AO output + G-Buffer normal + depth; writes the smoothed
 // occlusion to a second R8 image. Lighting samples this output instead of
-// the raw SSAO.
+// the raw AO.
+//
+// Neighbouring pixels share almost all their taps, so each 16x16 group reads
+// its pixels and the ring round them once into shared memory (22x22 texels for
+// 256 pixels) and every kernel runs on that: about 6 texture reads a pixel
+// where 7x7 taps x 3 textures were 147. The weights are the full 2D kernel's --
+// not a separable approximation of it, which shows at edges.
 
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
-layout(set = 0, binding = 0) uniform sampler2D srcOcclusion;  // raw SSAO (R8)
+layout(set = 0, binding = 0) uniform sampler2D srcOcclusion;  // raw AO (R8)
 layout(set = 0, binding = 1) uniform sampler2D normalTex;     // G-Buffer normal
 layout(set = 0, binding = 2) uniform sampler2D depthTex;      // G-Buffer depth
 layout(set = 0, binding = 3, r8) uniform writeonly image2D dstOcclusion;
@@ -19,74 +25,64 @@ layout(push_constant) uniform PC {
     ivec2 output_size;
     float depth_sigma;   // depth difference falloff (NDC units)
     float normal_sigma;  // normal-dot-product falloff (1 - dot)
-    int   radius;        // kernel half-size in pixels (e.g. 2 = 5x5)
+    int   radius;        // kernel half-size in pixels (2 = 5x5), at most kMaxRadius
     float _pad0;
     float _pad1;
     float _pad2;
 } pc;
 
-// Gaussian weight by 2D pixel offset (sigma in pixels).
-float spatial_w(ivec2 offset, float sigma) {
-    float r2 = float(offset.x * offset.x + offset.y * offset.y);
-    return exp(-r2 / (2.0 * sigma * sigma));
-}
+const int kGroup     = 16;
+const int kMaxRadius = 3;                       // ao_blur_params.h's widest (aoblur_check holds it)
+const int kSide      = kGroup + 2 * kMaxRadius;
 
-// Bilateral weight by depth + normal similarity.
-float range_w(float center_depth, float tap_depth,
-              vec3 center_normal, vec3 tap_normal) {
-    float dd = (tap_depth - center_depth) / max(pc.depth_sigma, 1e-5);
-    float dw = exp(-0.5 * dd * dd);
+shared vec4  s_normal_depth[kSide * kSide];     // the unit normal, the depth
+shared float s_ao[kSide * kSide];               // the occlusion; -1: no tap (sky, or off the image)
 
-    float nd = (1.0 - clamp(dot(center_normal, tap_normal), 0.0, 1.0))
-             / max(pc.normal_sigma, 1e-5);
-    float nw = exp(-0.5 * nd * nd);
-
-    return dw * nw;
+void load_texel(int i) {
+    ivec2 px = ivec2(gl_WorkGroupID.xy) * kGroup - kMaxRadius + ivec2(i % kSide, i / kSide);
+    s_ao[i] = -1.0;
+    s_normal_depth[i] = vec4(0.0);
+    if (any(lessThan(px, ivec2(0))) || any(greaterThanEqual(px, pc.output_size))) return;
+    vec2 uv = (vec2(px) + 0.5) * (1.0 / vec2(pc.output_size));
+    vec3 n = textureLod(normalTex, uv, 0.0).xyz;
+    if (dot(n, n) < 0.01) return;               // sky
+    s_normal_depth[i] = vec4(normalize(n), textureLod(depthTex, uv, 0.0).r);
+    s_ao[i] = textureLod(srcOcclusion, uv, 0.0).r;
 }
 
 void main() {
+    for (int i = int(gl_LocalInvocationIndex); i < kSide * kSide; i += kGroup * kGroup) load_texel(i);
+    barrier();
+
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-    if (px.x >= pc.output_size.x || px.y >= pc.output_size.y) return;
+    if (any(greaterThanEqual(px, pc.output_size))) return;
 
-    vec2 inv_size = 1.0 / vec2(pc.output_size);
-    vec2 uv_centre = (vec2(px) + 0.5) * inv_size;
-
-    float depth_c   = texture(depthTex,  uv_centre).r;
-    vec3  normal_c  = texture(normalTex, uv_centre).xyz;
-
-    // Skip sky pixels — pass through cleared value (1.0).
-    if (dot(normal_c, normal_c) < 0.01) {
+    int centre = (int(gl_LocalInvocationID.y) + kMaxRadius) * kSide + int(gl_LocalInvocationID.x) + kMaxRadius;
+    if (s_ao[centre] < 0.0) {                   // sky: open
         imageStore(dstOcclusion, px, vec4(1.0));
         return;
     }
-    normal_c = normalize(normal_c);
+    vec4 c = s_normal_depth[centre];
 
-    const float kSpatialSigma = 2.0; // soft Gaussian in pixel units
+    const float kSpatialSigma = 2.0;            // soft Gaussian in pixel units
+    float inv_depth  = 1.0 / max(pc.depth_sigma, 1e-5);
+    float inv_normal = 1.0 / max(pc.normal_sigma, 1e-5);
+    int   r = min(pc.radius, kMaxRadius);
     float weighted_sum = 0.0;
     float weight_sum   = 0.0;
-
-    for (int dy = -pc.radius; dy <= pc.radius; ++dy) {
-        for (int dx = -pc.radius; dx <= pc.radius; ++dx) {
-            ivec2 tap = px + ivec2(dx, dy);
-            if (tap.x < 0 || tap.y < 0 ||
-                tap.x >= pc.output_size.x || tap.y >= pc.output_size.y) continue;
-            vec2 uv_tap = (vec2(tap) + 0.5) * inv_size;
-
-            float depth_t  = texture(depthTex,  uv_tap).r;
-            vec3  normal_t = texture(normalTex, uv_tap).xyz;
-            if (dot(normal_t, normal_t) < 0.01) continue; // skip sky taps
-            normal_t = normalize(normal_t);
-
-            float w_s = spatial_w(ivec2(dx, dy), kSpatialSigma);
-            float w_r = range_w(depth_c, depth_t, normal_c, normal_t);
-            float w = w_s * w_r;
-
-            float ao = texture(srcOcclusion, uv_tap).r;
+    for (int dy = -r; dy <= r; ++dy) {
+        for (int dx = -r; dx <= r; ++dx) {
+            int   i  = centre + dy * kSide + dx;
+            float ao = s_ao[i];
+            if (ao < 0.0) continue;
+            vec4  t  = s_normal_depth[i];
+            // The spatial, depth and normal Gaussians' product, as one exponent.
+            float dd = (t.w - c.w) * inv_depth;
+            float nd = (1.0 - clamp(dot(c.xyz, t.xyz), 0.0, 1.0)) * inv_normal;
+            float w  = exp(-0.5 * (float(dx * dx + dy * dy) / (kSpatialSigma * kSpatialSigma) + dd * dd + nd * nd));
             weighted_sum += ao * w;
             weight_sum   += w;
         }
     }
-
-    float result = (weight_sum > 0.0) ? weighted_sum / weight_sum : 1.0;
-    imageStore(dstOcclusion, px, vec4(result, 0.0, 0.0, 0.0));
+    imageStore(dstOcclusion, px, vec4(weight_sum > 0.0 ? weighted_sum / weight_sum : 1.0, 0.0, 0.0, 0.0));
 }

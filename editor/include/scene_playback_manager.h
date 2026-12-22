@@ -6,6 +6,8 @@
 #include "input/action_map.h"         // the player's controls, by action
 #include <filesystem>
 #include <functional>
+#include <cfloat>
+#include "physics/jolt_physics.h"   // ContentHash (the header itself is Jolt-free)
 #include <cstdint>
 #include <unordered_map>
 #include <string>
@@ -272,6 +274,15 @@ public:
     /// the physics capsule, and optionally the camera's look up/down. The
     /// player stops moving.
     void TeleportPlayer(const glm::vec3& position, const glm::quat& rotation, const glm::quat* camera_local = nullptr);
+    /// Get Play's colliders ready while editing, so entering Play only places
+    /// them. What there is to prepare in `scene`, as a number: it changes when a
+    /// terrain or a mesh collider does (cheap: versions and paths, no contents).
+    static uint64_t PhysicsPrepareSignature(const schizo::scene::Scene& scene);
+    /// Copies what the colliders are made of (this thread) and returns the work,
+    /// for a background thread. Call MergePreparedColliders() on this thread once
+    /// it is done.
+    std::function<void()> PreparePhysics(const std::shared_ptr<schizo::scene::Scene>& scene);
+    void MergePreparedColliders();
     /// Test hook: input for the player instead of the keyboard (GWS_TEST_MOVES).
     void SetScriptedMoveInput(const schizo::ecs::MoveInput* in) {
         scripted_input_set_ = in != nullptr;
@@ -343,6 +354,15 @@ private:
     // the file changes.
     struct ColliderMesh { std::filesystem::file_time_type stamp{}; std::vector<glm::vec3> tris; };
     std::unordered_map<std::string, ColliderMesh> collider_meshes_;
+    struct PreparedMeshes { std::vector<std::pair<std::string, ColliderMesh>> meshes; };
+    std::shared_ptr<PreparedMeshes>        prepared_;             // parsed in the background, not merged yet
+    schizo::physics::ContentHash           water_field_hash_;     // what water_field_kept_ was built from
+    schizo::scene::water::WaterField       water_field_kept_;     // from one Play to the next
+    // Out of the world (under a terrain's edge, off a map's side): below this
+    // nothing can catch the player, who goes back to where they last stood.
+    float                                  world_floor_ = -FLT_MAX;
+    glm::vec3                              last_ground_{0.0f};
+    void ReturnPlayerToWorld();
     std::vector<uint32_t>                  dynamic_entities_; // entity ids w/ dynamic body
     std::vector<uint32_t>                  remote_player_bodies_; // ghost kinematic capsules (BodyIds)
     std::vector<WaterVolume>               water_volumes_;        // physical water (play-time)

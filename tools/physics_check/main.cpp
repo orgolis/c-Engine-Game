@@ -304,6 +304,78 @@ int main() {
         std::printf("  [8] 512x512 terrain build: triangle mesh %.1f ms, height field %.1f ms -> %s\n",
                     mesh_ms, field_ms, fast ? "OK" : "FAIL");
         failures += fast ? 0 : 1;
+
+        // (9) The same ground given as arrays: the same surface, the finished
+        //     shape kept for the next world (so it only places it) -- and a
+        //     changed height or hole never gets the old one.
+        {
+            const int n = g.res + 1;
+            std::vector<float> hs(size_t(n) * n);
+            std::vector<uint8_t> holes(size_t(g.res) * g.res);
+            for (int z = 0; z < n; ++z) for (int x = 0; x < n; ++x) hs[size_t(z) * n + x] = g.height(x, z);
+            for (int z = 0; z < g.res; ++z) for (int x = 0; x < g.res; ++x) holes[size_t(z) * g.res + x] = g.hole(x, z) ? 1 : 0;
+            PhysicsWorld::TerrainGrid ga;
+            ga.res = g.res; ga.cell = g.cell; ga.height_scale = g.height_scale;
+            ga.heights = hs.data(); ga.holes = holes.data();
+            auto height_under = [&](PhysicsWorld& w, float x, float z, bool& hit) {
+                const RayHit r = w.raycast_static(glm::vec3(center.x + x, 100.0f, center.z + z), glm::vec3(0, -1, 0), 500.0f);
+                hit = r.hit;
+                return r.position.y;
+            };
+            int same_n = 0, tried = 0;
+            PhysicsWorld first; first.init(); first.add_terrain_body(ga, center);
+            PhysicsWorld again; again.init(); again.add_terrain_body(ga, center);
+            for (int i = 0; i < 2000; ++i) {
+                const float x = (rnd() * 2.0f - 1.0f) * (half - 0.01f), z = (rnd() * 2.0f - 1.0f) * (half - 0.01f);
+                bool h0 = false, h1 = false, h2 = false;
+                const float y0 = height_under(wh, x, z, h0), y1 = height_under(first, x, z, h1), y2 = height_under(again, x, z, h2);
+                ++tried;
+                if (h0 == h1 && h1 == h2 && (!h0 || (y0 == y1 && y1 == y2))) ++same_n;
+            }
+            // Vertex (40, 40) raised by 5 (x 2): the next world must stand on it.
+            const float px = -half + 40 * g.cell, pz = -half + 40 * g.cell;
+            bool hb = false, ha = false, hh = false;
+            const float before = height_under(again, px, pz, hb);
+            hs[size_t(40) * n + 40] += 5.0f;
+            PhysicsWorld edited; edited.init(); edited.add_terrain_body(ga, center);
+            const float after = height_under(edited, px, pz, ha);
+            holes[size_t(50) * g.res + 50] = 1;
+            PhysicsWorld dug; dug.init(); dug.add_terrain_body(ga, center);
+            height_under(dug, -half + 50.5f * g.cell, -half + 50.5f * g.cell, hh);
+            const bool fresh = hb && ha && std::fabs(after - before - 10.0f) < 0.1f && !hh;
+
+            std::vector<float> bh(size_t(513) * 513);
+            for (int z = 0; z < 513; ++z) for (int x = 0; x < 513; ++x) bh[size_t(z) * 513 + x] = big.height(x, z);
+            PhysicsWorld::TerrainGrid gb;
+            gb.res = 512; gb.cell = big.cell; gb.height_scale = big.height_scale; gb.heights = bh.data();
+            PhysicsWorld::prepare_terrain(gb);
+            PhysicsWorld wb3; wb3.init();
+            const auto t3 = std::chrono::steady_clock::now();
+            wb3.add_terrain_body(gb, center);
+            const double kept_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t3).count();
+            const bool ok = same_n == tried && fresh && kept_ms < field_ms * 0.25;
+            std::printf("  [9] terrain from arrays: %d/%d rays the same, an edit %s, prepared 512x512 placed in %.2f ms -> %s\n",
+                        same_n, tried, fresh ? "seen" : "MISSED", kept_ms, ok ? "OK" : "FAIL");
+            failures += ok ? 0 : 1;
+        }
+    }
+
+    // [10] the lowest point of a world just made (its broad phase not yet
+    // rebuilt, whose own bounds are endless): where falling out of it begins.
+    {
+        PhysicsWorld wl; wl.init(glm::vec3(0, -9.81f, 0));
+        BodyDesc d;
+        d.shape = ShapeType::Sphere;
+        d.radius = 1.0f;
+        d.motion = MotionType::Static;
+        d.position = glm::vec3(0.0f, 5.0f, 0.0f);
+        wl.add_body(d);
+        d.position = glm::vec3(20.0f, -3.0f, 0.0f);
+        wl.add_body(d);
+        const float low = wl.lowest_point();
+        const bool ok = std::fabs(low + 4.0f) < 0.1f;
+        std::printf("  [10] lowest point of a new world: %.2f m (want -4.00) -> %s\n", low, ok ? "OK" : "FAIL");
+        failures += ok ? 0 : 1;
     }
 
     std::printf("physics_check: %s\n", failures == 0 ? "ALL OK" : "FAILURES");

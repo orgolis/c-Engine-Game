@@ -711,7 +711,9 @@ void VulkanSsaoPass::execute(VkCommandBuffer cmd,
         bpc.radius       = bp.radius;
         vkCmdPushConstants(cmd, blur_layout_, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, sizeof(bpc), &bpc);
-        vkCmdDispatch(cmd, gx, gy, 1);
+        // 16x16 groups: each reads its pixels once into shared memory
+        // (ssao_blur.comp), where the technique above dispatches 8x8.
+        vkCmdDispatch(cmd, (width_ + 15) / 16, (height_ + 15) / 16, 1);
     }
 
     // Transition blurred to SHADER_READ_ONLY for the lighting pass.

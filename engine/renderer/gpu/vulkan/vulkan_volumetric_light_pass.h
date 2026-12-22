@@ -18,6 +18,7 @@
 #include <glm/glm.hpp>
 #include <memory>
 #include <cstdint>
+#include <functional>
 
 namespace gws::renderer::gpu {
 
@@ -59,11 +60,13 @@ public:
     VulkanVolumetricLightPass(const VulkanVolumetricLightPass&) = delete;
     VulkanVolumetricLightPass& operator=(const VulkanVolumetricLightPass&) = delete;
 
-    /// Run compute + composite back-to-back.
+    /// Run compute + composite back-to-back. `between` is called between the
+    /// two (the caller's GPU zones: the march and the upsample apart).
     void execute(VkCommandBuffer cmd,
                  const glm::mat4& view,
                  const glm::mat4& proj,
-                 const glm::vec3& camera_position);
+                 const glm::vec3& camera_position,
+                 const std::function<void()>& between = {});
 
     /// Sun direction (light -> scene) + colour (folds in intensity).
     void set_sun(const glm::vec3& direction, const glm::vec3& color) {

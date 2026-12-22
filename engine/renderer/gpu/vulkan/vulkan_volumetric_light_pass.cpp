@@ -571,7 +571,8 @@ void VulkanVolumetricLightPass::set_caustics(VkImageView caustic_map, VkImageVie
 void VulkanVolumetricLightPass::execute(VkCommandBuffer cmd,
                                         const glm::mat4& view,
                                         const glm::mat4& proj,
-                                        const glm::vec3& camera_position) {
+                                        const glm::vec3& camera_position,
+                                        const std::function<void()>& between) {
     if (!enabled_ || compute_pipeline_ == VK_NULL_HANDLE ||
         composite_pipeline_ == VK_NULL_HANDLE || ubo_mapped_ == nullptr) return;
 
@@ -620,6 +621,7 @@ void VulkanVolumetricLightPass::execute(VkCommandBuffer cmd,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &b);
 
+    if (between) between();
     VkRenderPassBeginInfo rpi{};
     rpi.sType             = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     rpi.renderPass        = composite_render_pass_;
