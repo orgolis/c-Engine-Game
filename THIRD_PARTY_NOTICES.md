@@ -61,8 +61,9 @@ vendored source**, which is tracked as follow-up work — see the licensing note
 `docs/`.
 
 Engine packages carry this file from 0.8.6 on (Windows and Linux; the 0.8.5
-Linux package too). Windows packages up to 0.8.5 did not. Exported games do not
-copy it yet, and they need to.
+Linux package too). Windows packages up to 0.8.5 did not. Games
+exported on Windows carry it from 0.8.54 on. Games exported on Linux do not yet,
+and they need to.
 
 ---
 

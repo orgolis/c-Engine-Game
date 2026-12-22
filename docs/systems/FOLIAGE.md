@@ -205,8 +205,7 @@ feed it. `VulkanGBuffer::draw_gpu_instances` and
 
 For measuring: `GWS_TEST_FOLIAGE_STATS=<file.csv>` writes per-frame foliage
 CPU time, G-buffer and shadow GPU time, instances and draws;
-`GWS_TEST_FOLIAGE_DENSITY=<x>` scales the test forest; `GWS_TEST_FOLIAGE=overview|eye` frames it from 20 m up or just over the canopy. Results are in
-`docs/EngineMasterPlan/NANITE_FOLIAGE_PLAN.md`.
+`GWS_TEST_FOLIAGE_DENSITY=<x>` scales the test forest; `GWS_TEST_FOLIAGE=overview|eye` frames it from 20 m up or just over the canopy.
 
 ## Trees as parts on a skeleton (0.9.14)
 

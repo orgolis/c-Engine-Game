@@ -28,21 +28,25 @@ kept up to date through the [GameWorldshaper Hub](https://github.com/orgolis/Wor
 | Scripting | Python (pocketpy), C++ (compiled to a DLL), C# (.NET) |
 | Tests | 100+ check binaries run through `gws test`, on Windows and Linux CI |
 
-Development is tracked in [`docs/EngineMasterPlan/`](docs/EngineMasterPlan/) —
-[`WORKFLOW_PLAN.md`](docs/EngineMasterPlan/WORKFLOW_PLAN.md) is the ordering,
-[`REMAINING_WORK.md`](docs/EngineMasterPlan/REMAINING_WORK.md) is the verified state.
-Phases 0–4 are complete; Phase 5 is next.
+What exists, what is missing and what comes next is in
+[`docs/ENGINE_PLAN.md`](docs/ENGINE_PLAN.md). [`docs/README.md`](docs/README.md) lists
+all documentation.
 
 ---
 
 ## What is in it
 
 **Rendering** — deferred G-buffer, an energy-conserving PBR surface model
-(clearcoat, sheen, HDR emission), clustered lighting, cascaded and ray-traced
-shadows, SSAO/GTAO, screen-space reflections, DDGI probe GI, glass that refracts
-(absorption, dispersion), caustics from glass, water and mirrors, volumetric fog
-with fog volumes and coloured light shafts, raymarched clouds, bloom, TAA, ACES
-tonemapping, bindless textures, GPU-driven indirect draws, HZB occlusion culling.
+(clearcoat, sheen, HDR emission), sun, point, spot and area lights, shadow-mapped or
+ray-traced shadows, ambient occlusion and reflections in screen space or ray traced,
+DDGI probe GI, glass that refracts (absorption, dispersion), caustics from glass,
+water and mirrors, volumetric fog with fog volumes and coloured light shafts,
+raymarched clouds, auto-exposure, bloom, ACES tone mapping, FXAA, occlusion culling.
+
+**Worlds** — terrain with sculpting, erosion and eight layers, whole worlds from
+presets, rivers, lakes and a sea with waves, forests and grass drawn by the GPU, a
+floating origin for large maps. See
+[`docs/systems/WORLDS_AND_WATER.md`](docs/systems/WORLDS_AND_WATER.md).
 
 **Editor** — docked panels, transform gizmos, undo/redo covering gameplay
 components and terrain, an asset browser with drag-and-drop, terrain sculpting, a
@@ -51,9 +55,12 @@ sequencer, an animation state-machine graph, curve and gradient editors,
 level-design tools (snapping, arrays, splines, scatter), a command palette, and an
 audio mixer.
 
-**Gameplay** — an ECS with attributes, tags, effects, abilities, damage, inventory,
-crafting, quests, factions, NPCs and save/load, plus genre modules for shooters,
-vehicles, building, survival and stealth.
+**Gameplay** — movement from walking to wall runs and swimming, guns, melee,
+abilities, statuses and perks, skill trees, inventory and loot, NPCs that patrol, see,
+hear and fight, survival and stealth, logic graphs, game UI, saving with slots and
+checkpoints. Rules for quests, crafting, shops, vehicles and building are in the code
+and cannot be used from a project yet
+([plan](docs/ENGINE_PLAN.md#gameplay)).
 
 **Online play** — co-op, raids and duels hosted by a player: friends join with a
 six-character **lobby code** -- found on the local network or over the internet
@@ -69,8 +76,10 @@ saves kept per player, and a `.zip` to share; a single `.run` file on Linux. See
 [`docs/EXPORTING_A_GAME.md`](docs/EXPORTING_A_GAME.md).
 
 **Tooling** — `gws`, a CLI covering `test`, `cook`, `validate`, `docs`, `project`,
-`run`, `build`, `crash`, `shaders` and `screenshot`. Crash reports symbolise against
-published debug symbols.
+`run`, `build`, `crash`, `shaders` and `world`. A
+[tracking tool](docs/testing/TRACKING.md) that names what made a frame slow, and
+[scenarios](docs/testing/SCENARIOS.md) that play a scene and compare its pictures and
+times with the last run. Crash reports symbolise against published debug symbols.
 
 ---
 
@@ -122,9 +131,8 @@ to it.
 ./build/windows-debug/bin/gws.exe test
 ```
 
-Two checks are currently red on `main` and excluded from CI by name
-(`shadersource_check`, `terrainmat_check`); three more need a GPU and are skipped
-unless you pass `--gpu`, because CI runners have none.
+Four checks need a GPU and are skipped unless you pass `--gpu`, because CI runners have
+none.
 
 ### Building from source on Linux
 
@@ -193,12 +201,12 @@ shadows, SSAO, SSR, clouds, volumetric light and fog, caustics — and halves th
 render scale. On
 integrated graphics the first launch selects Low automatically.
 
-**Window → Performance (Stage 14) → GPU (N2)** shows per-pass GPU timings sorted by
+**View → Performance (Stage 14) → GPU (N2)** shows per-pass GPU timings sorted by
 cost, with a **Copy breakdown** button that puts the numbers on the clipboard. If you
 report a performance problem, that paste is the useful thing to include.
 
 The full analysis — what costs what, and why a near-empty scene can still be slow —
-is in [`PERFORMANCE_AUDIT.md`](docs/EngineMasterPlan/PERFORMANCE_AUDIT.md).
+is in [`PERFORMANCE_AUDIT.md`](docs/research/PERFORMANCE_AUDIT.md).
 
 ---
 
@@ -216,9 +224,9 @@ def count_entities():
     engine.set_status("This scene has " + str(engine.entity_count()) + " entities")
 ```
 
-Commands appear in the palette (Ctrl+P) and in **Window → Extensions**, and the file
+Commands appear in the palette (Ctrl+P) and in **View → Extensions**, and the file
 hot-reloads when you save it. The same works in C++ and C# on Windows. Use
-**Window → Extensions → New Extension…** for a working starting point.
+**View → Extensions → New Extension…** for a working starting point.
 
 ---
 
@@ -234,13 +242,13 @@ Engine relicensable as a whole without tracing every past contributor.
 
 Conventions worth knowing:
 
-- **Every behavioural change ships with a check.** There are 68 of them and they run
-  headlessly; a fix without one tends to come back.
+- **Every behavioural change ships with a check.** There are more than 100 of them and
+  they run headlessly; a fix without one tends to come back.
 - **Assertions target the failure mode, not the happy path.** The bugs that survive
   here are the quiet ones — a pass that reports a plausible wrong number, a document
   that saves without one field. Several checks exist specifically because a green
   test once certified something broken.
-- **Green CI is not the whole suite.** Three checks need a GPU and CI runners have
+- **Green CI is not the whole suite.** Four checks need a GPU and CI runners have
   none, so a change to the renderer or device setup should be checked locally with
   `gws test --gpu` before it merges.
 - **Runtime files do not belong in the repository.** Settings, caches, logs and crash

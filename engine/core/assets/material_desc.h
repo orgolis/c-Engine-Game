@@ -15,7 +15,7 @@
 //      "Mesh Renderer (live)" block underneath precisely because the first one
 //      was decorative.
 //   3. MaterialAsset / MaterialLibrary — a header whose implementation was
-//      deleted as dead code (WORKFLOW_PLAN 3.10). No asset concept survived.
+//      deleted as dead code. No asset concept survived.
 //   4. Terrain layers — an albedo path and a tiling number, with the terrain's
 //      roughness hardcoded at 0.95 for every square metre of every terrain.
 //

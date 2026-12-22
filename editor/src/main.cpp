@@ -1575,8 +1575,8 @@ __attribute__((noinline)) static double test_hot_loop(int n) {
     return acc;
 }
 
-// Something that happened, as a marker on the trace's timeline (D6 of
-// DIAGNOSIS_PLAN.md): a spike then shows what coincided with it -- a scene
+// Something that happened, as a marker on the trace's timeline (see
+// docs/testing/TRACKING.md): a spike then shows what coincided with it -- a scene
 // load, Play starting, a reload, a switch flipped, the window minimised.
 static void trace_event(const std::string& what) {
     if (gws::trace::enabled()) gws::trace::instant("event", what, 0);
@@ -11714,7 +11714,7 @@ int main(int argc, char** argv) {
             // play, and an asset becoming drawable. These were listed as
             // UNMEASURED for the whole of Phase 2 because nothing could drive
             // the editor -- which made the phase's own exit criterion
-            // unverifiable. See DEVELOPER_EXPERIENCE.md §1.1.
+            // unverifiable. See tools/innerloop_check.
             probe_inner_loop = true;
         } else if (a == "--probe-indirect") {
             probe_indirect = true;
@@ -11796,7 +11796,7 @@ int main(int argc, char** argv) {
         gws::diag::init_logging(diag_dir, "editor");
         gws::trace::init_from_env();   // GWS_TRACE / GWS_TRACE_SPIKES: the tracking tool
         gws::sampler::set_target_this_thread();   // the sampler stops this thread (the main loop's) to read it
-        // The spike catcher (D2 of DIAGNOSIS_PLAN.md): on in the editor unless
+        // The spike catcher (docs/testing/TRACKING.md): on in the editor unless
         // GWS_NO_SPIKE_CATCHER; a game build only with GWS_TRACE_SPIKES.
         if (!standalone_game_mode && !::gws::live::on(::gws::live::NoSpikeCatcher))
             gws::trace::set_spike_catcher(gws::trace::spike_dir().empty()   // GWS_TRACE_SPIKES keeps its own
@@ -11824,7 +11824,7 @@ int main(int argc, char** argv) {
                 if (!g_gpu_info.empty()) s += g_gpu_info;
                 return s;
             };
-            // D3 of DIAGNOSIS_PLAN.md: a freeze names what it was doing.
+            // A freeze names what it was doing (docs/testing/TRACKING.md).
             cc.hang_provider = []() {
                 std::string s = gws::profile::Profiler::instance().open_zones_report();
                 if (s.empty()) s = "(no zone open on any thread)\n";
@@ -14256,7 +14256,7 @@ int main(int argc, char** argv) {
 
         // --startup-probe: everything above is initialisation. Report the cost
         // and leave without rendering a frame, so cold start is a number rather
-        // than an impression. See innerloop_check / DEVELOPER_EXPERIENCE.md §1.1.
+        // than an impression. See tools/innerloop_check.
         if (startup_probe) {
             const double ms = std::chrono::duration<double, std::milli>(
                                   std::chrono::steady_clock::now() - gws_startup_t0).count();
@@ -19208,7 +19208,7 @@ int main(int argc, char** argv) {
                         else
                             ImGui::TextDisabled(rts
                                 ? "  Ray-queried against real geometry."
-                                : "  Cascaded shadow maps with PCF.");
+                                : "  One shadow map with PCF.");
                         float soft = lighting->shadow_softness();
                         if (ImGui::SliderFloat("Light scattering##shadow", &soft, 0.0f, 1.0f))
                             lighting->set_shadow_softness(soft);

@@ -1,7 +1,7 @@
 // ============================================================================
 // innerloop_check — measure the inner loop, so it can be defended.
 //
-// The premise (DEVELOPER_EXPERIENCE.md §1.1): the wait between making a change
+// The premise: the wait between making a change
 // and seeing it is most of what a developer remembers about an engine, and it
 // only ever gets worse silently. Unity's guidance for domain reload is to turn
 // correctness OFF to win it back; one Unreal team measured ~45 s per iteration

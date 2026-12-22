@@ -616,7 +616,7 @@ void draw_items_panel(bool& open, ItemsPanelState& st, DocumentFile* doc) {
             // Kept as written (a skill, a status, a perk, an effect): edited as text here.
             const std::string kind = block_kind(e);
             ImGui::TextWrapped("A %s, kept as written. Its words are in docs/systems/STATUSES_AND_PERKS.md "
-                               "(statuses, perks), GAMEPLAY_DATA.md (skills) and VFX.md (effects).", kind.c_str());
+                               "(statuses, perks), ABILITIES.md (skills) and EFFECTS.md (effects).", kind.c_str());
             if (input_multiline("##text", e.text, ImVec2(-1.0f, ImGui::GetTextLineHeight() * 18.0f))) {
                 std::istringstream ls(e.text);
                 std::string k;

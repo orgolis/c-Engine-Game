@@ -1,0 +1,219 @@
+# Tracking: where the time and the memory go
+
+One tool records every zone on every thread, every GPU pass, all CPU and GPU
+memory, and every warning. When a frame is slow it says why. It works in Release
+builds, is switched on and off while the editor runs, and reports its own cost.
+
+The code is in `engine/core/profiler/`, the window in
+`editor/src/tracking_panel.cpp`, and the check is `trace_check`.
+
+## When something is slow
+
+1. **Something hitched, stuttered or froze.** It is probably saved already: the
+   spike catcher is on by default and writes to `diagnostics/spikes/`. Otherwise
+   press **Capture** in the Tracking window (**View > Tracking**).
+2. **Read the verdict.** The Issues tab, the coloured frame strip and
+   `trace_check file.json` all name the cause, the frame, the zone or pass, and
+   what happened in that frame (Play started, a scene loaded, a switch flipped).
+3. **Take the next step for that cause:**
+
+| Cause | What it looks like | Next step |
+|---|---|---|
+| CPU work | the main thread was busy, and one zone grew against the typical frame | **Lines** tab: sample inside that zone, down to the source line |
+| GPU work | our own GPU passes took the frame | **GPU work** tab: which pass, and how many vertices and pixels it shaded |
+| Display | CPU and GPU both short, vsync on, the GPU started late | Debug switches > Rendering > Frame pacing; compare with vsync off |
+| Outside the engine | the GPU started late with vsync off too, and no zone grew | another program is using the GPU or CPU |
+| Stall | one zone ran for more than 50 ms | the line names the chain of open zones |
+| Memory growth | a zone or a GPU allocation site rises steadily for minutes | **Memory > Over minutes**, then **Find where** |
+
+4. **Measure the fix the same way.** Keep the capture from before as B, take a
+   new one as A, and read the **Compare** tab, or run
+   `trace_check --compare a.json b.json`.
+
+GPU times are only comparable inside one session, at the same temperature. Run
+A, B, A, B rather than A once and B once.
+
+## The Tracking window
+
+**Record** keeps the last frames, **Capture** takes them now, **Follow** takes a
+capture every second, and **Save** writes one to the diagnostics folder's
+`traces/`. Saved captures and caught spikes are listed and can be opened as A or
+B.
+
+- **Timeline.** The frames as bars, coloured by cause. Click one to see every
+  thread and GPU track with its zones. The wheel zooms, dragging pans and a
+  double-click fits the frame. Blue marks are events and carry their text.
+- **Zones.** Every zone's cost per frame: calls, average, p95 and longest call.
+- **GPU work.** Vertices, primitives, and vertex, pixel and compute shader runs
+  per pass, and pixel shader runs per scene pixel. More than 1 for a full-screen
+  pass means overdraw. Tick **Count GPU work** first; it is off by default
+  because the queries can cost GPU time on some drivers.
+- **Memory.** The heap by zone and GPU memory by file and line, live, with
+  curves over the capture. *Over minutes* is the leak finder.
+- **Issues.** Spikes, uneven pacing, warnings and errors, memory growth, a GPU
+  budget past 80 %, time in no zone. Click one to see it in the timeline.
+- **Compare.** A against B, zone by zone, the largest change first.
+- **Lines.** Where inside a zone the time goes. "open" jumps to the line in VS
+  Code.
+
+A trace file is Chrome trace JSON and also opens in https://ui.perfetto.dev.
+
+## What each part does
+
+### Zones
+
+`GWS_PROFILE_ZONE("name")` times a scope. Workers, tasks and physics threads are
+named, and a job carries the zone it was started from, so a worker's time reads
+as `hzb.aabb` and not as "job". `gws::profile::set_phase("startup.scene")` names
+what a thread is doing outside any zone. Everything from `main` to the first
+frame is one trace frame called `startup`.
+
+GPU zones are on the CPU's clock (`VK_KHR/EXT_calibrated_timestamps`). Without
+that extension they are placed by when the frame was recorded, and the file says
+"approximate".
+
+### Verdicts
+
+A frame counts as slow when it is over 1.5 times the median and at least 2 ms
+over it. Each slow frame gets one of the causes above and one line, for example:
+
+```
+stall: play.begin > play.physics_world > physics.bodies 101 ms | in this frame: wave readback on
+```
+
+### The spike catcher
+
+On by default in the editor. A game build has it only with `GWS_TRACE_SPIKES`.
+It saves the whole ring, half before the moment and half after, when:
+
+- a frame takes over twice the running median and at least 8 ms more;
+- a frame takes over 250 ms;
+- 6 of the last 120 frames were slow;
+- the CPU heap grows by 64 MB, or GPU memory by 128 MB, in one frame.
+
+The first 60 frames do not count. At most 10 files are written in a run, and the
+10 newest are kept. The verdict appears in the status bar and the log
+(`[spike]`). Scenario runs keep theirs in `results/<name>/spikes`.
+
+To switch it off: Debug switches > Tracking > No spike catcher.
+
+### Freezes
+
+After 5 seconds without a frame the hang report starts with "what was running":
+each thread's open zones with how long each has been open, then the last events,
+warnings and errors. It is readable without symbols and is in the log before the
+stack samples are taken.
+
+### Down to the line
+
+The **Lines** tab stops the main thread about every 1.6 ms for a few
+microseconds, but only keeps samples while the chosen zone is open, and walks its
+stack. `addr2line` names the addresses afterwards, so the result takes a few
+seconds to appear. Release builds carry line tables (`-g1`) for this; packages
+are stripped. Windows only.
+
+Nothing in the stopped window may allocate or take a lock the stopped thread
+could hold. That is why the stack is walked from the image's own `.pdata` and not
+with `RtlLookupFunctionEntry`.
+
+### CPU memory
+
+The global `operator new` and `delete` put a 16-byte header before each block
+with its size and the zone it was made in, so a free on any thread is charged
+back to the right zone. "Not seen here" is the process's private memory minus
+that: C libraries, the driver, the OS.
+
+The editor links libstdc++ statically because there must be exactly one
+`operator new` in the process. With `libstdc++-6.dll` loaded, code in the DLL
+frees blocks with its own `delete`, which does not know the header. In a process
+that has that DLL loaded the hook therefore stays plain `malloc`.
+
+### GPU memory and commands
+
+`gws_vk_track.h` is force-included into the renderer and turns
+`vkAllocateMemory`, draws, dispatches, copies, barriers and binds into counted
+calls that carry file and line. VMA's memory comes through its own callbacks as
+one site. Anything still listed after the device's teardown was never freed.
+
+### Memory over minutes
+
+Once a second, for an hour, a slow ring keeps every zone's heap, every GPU
+allocation site, the totals and the entity count. A series is reported as growing
+when, over the last 10 minutes, it rises by at least 0.5 MB a minute, gives almost
+nothing back, and rises in every third of that window. A cache that fills or a
+scene that loads therefore is not reported.
+
+**Find where** then records the call stack of one allocation in 16 made in that
+zone and names the lines by the bytes they still hold.
+
+### Frame pacing
+
+With vsync on, a loop that runs ahead of the display used to be held back in
+uneven pairs (23 ms, 4 ms, 23 ms ...), and motion looked jerky at a steady
+average. A frame now starts once the frame before last is on screen
+(`VK_KHR_present_wait`). Debug switches > Rendering > Frame pacing has steady
+(the default), off, and low latency. Without the extension the frame time is
+averaged over the last four frames.
+
+## What it costs
+
+| | |
+|---|---|
+| one zone | 23 to 30 ns |
+| one `new` and `delete` | 24 ns more than `malloc` and `free`, and 16 bytes |
+| recording | about 60 µs a frame (the counter `trace.record_us`) |
+| switched off | one branch |
+
+## From the command line
+
+```
+trace_check                         # the tool's own tests
+trace_check file.json               # frames, costliest zones, coverage, verdicts, issues
+trace_check --compare a.json b.json # every zone side by side
+```
+
+## Switches
+
+Set as environment variables before the start. Those marked *live* are also in
+**View > Debug switches**.
+
+| | |
+|---|---|
+| `GWS_TRACE=<file>` | record from the start and write the file at exit |
+| `GWS_TRACE_FRAMES=<n>` | how many frames the ring holds (300) |
+| `GWS_TRACE_SPIKES=<folder>` | the spike catcher on, writing there |
+| `GWS_NO_SPIKE_CATCHER=1` | the spike catcher off (*live*) |
+| `GWS_SLOW_FRAME_MS=<ms>` | the limit for a stall, and for the profiler's `[slow-frame]` lines |
+| `GWS_SLOW_FRAME_MAX=<n>` | how many `[slow-frame]` lines a run may write |
+| `GWS_HANG_SECONDS=<s>` | how long without a frame counts as a freeze (5) |
+| `GWS_GPU_STATS=1` | count each GPU pass's work (*live*) |
+| `GWS_GPU_FRAME_ZONE=1` | one GPU zone round the whole scene (*live*) |
+| `GWS_FRAME_PACING=0/1/2` | steady, off, low latency (*live*) |
+| `GWS_NO_PRESENT_WAIT=1` | the present-wait extension left off |
+| `GWS_MEMTRACK=0` | `operator new` is plain `malloc` |
+| `GWS_MEMWATCH_MS=<ms>` | how often the slow memory ring samples (1000) |
+| `GWS_LEAK_WINDOW_S=<s>` | the window growth is judged over (600) |
+| `GWS_ADDR2LINE=<path>` | which `addr2line` names the stack addresses |
+| `GWS_PROFILE_STEADY_CLOCK=1` | `steady_clock` instead of the CPU's time-stamp counter |
+| `GWS_SELF_CHECKS=1` | run the startup self-checks |
+
+### Faults of known cause
+
+These make a problem on purpose, to show that the tool finds it.
+
+| | |
+|---|---|
+| `GWS_TEST_SPIKE=<frame>,<ms>` | that frame works longer, in the zone `test_spike` |
+| `GWS_TEST_HANG=<frame>,<ms>` | that frame sleeps in `test_hang > test_hang_inner` |
+| `GWS_TEST_HOTLOOP=1` | a hot loop in the zone `test_hot` every frame |
+| `GWS_TEST_SAMPLE=<frame>,<s>,<zone>` | sample that zone; the lines go to the log |
+| `GWS_TEST_LEAK=<KB>` | that much is kept every frame, in the zone `test_leak` |
+| `GWS_TEST_SITES=<frame>,<s>,<zone>` | record where that zone allocates; the sites go to the log |
+| `GWS_TEST_TRACKING=<tab>` | open the window on a tab (`timeline`, `zones`, `gpu_work`, `memory`, `issues`, `compare`, `lines`) and capture |
+
+## See also
+
+- [SCENARIOS.md](SCENARIOS.md): scripted runs that record traces and compare pictures
+- [DEBUG_SWITCHES.md](DEBUG_SWITCHES.md): flipping switches while the editor runs
+- [PERFORMANCE_PROBES.md](PERFORMANCE_PROBES.md): narrower probes for motion, animation and the GPU
+- [PERFORMANCE_AUDIT.md](../research/PERFORMANCE_AUDIT.md): what has been measured and fixed so far

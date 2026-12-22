@@ -183,7 +183,7 @@ reflection support for containers.
 
 ## Equipment
 
-`schizo::ecs::Equipment` — 72 bytes
+`schizo::ecs::Equipment` — 104 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
@@ -223,7 +223,7 @@ reflection support for containers.
 
 ## Pickup
 
-`schizo::ecs::Pickup` — 40 bytes
+`schizo::ecs::Pickup` — 64 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
@@ -271,7 +271,7 @@ reflection support for containers.
 
 ## Weapon
 
-`schizo::ecs::WeaponState` — 80 bytes
+`schizo::ecs::WeaponState` — 112 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
@@ -303,7 +303,7 @@ reflection support for containers.
 
 ## Ability Bar
 
-`schizo::ecs::AbilityBar` — 128 bytes
+`schizo::ecs::AbilityBar` — 168 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
@@ -335,7 +335,7 @@ reflection support for containers.
 
 ## Mortal
 
-`schizo::ecs::Mortal` — 80 bytes
+`schizo::ecs::Mortal` — 104 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs

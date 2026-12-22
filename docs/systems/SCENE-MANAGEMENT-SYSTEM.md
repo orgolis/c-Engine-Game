@@ -457,13 +457,8 @@ std::cout << "Children: " << entity->GetChildren().size() << std::endl;
 std::cout << "Components: " << entity->GetComponents().size() << std::endl;
 ```
 
-## Future Enhancements
+## Saving and prefabs
 
-- Lazy component initialization
-- Component dependency system
-- Signal/event system
-- Serialization (save/load scenes)
-- Prefab system
-- Pooled entity allocation
-- Physics integration hooks
-- Advanced frustum culling
+Scenes are text files (`editor/src/scene_serializer.cpp`). An entity with its children
+can be saved as a prefab and placed again; a placed copy does not follow later changes
+to the prefab. What is open is in the [plan](../ENGINE_PLAN.md#editor).

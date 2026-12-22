@@ -7,7 +7,7 @@
 //
 //   * CI, which until now had to hand-roll a shell loop over the check binaries
 //   * automation and scripts
-//   * external AI agents (Phase 1 of PRODUCT_AND_ECOSYSTEM.md) — an agent that
+//   * external AI agents — an agent that
 //     can run the game, read the failure and try again is worth far more than
 //     one that autocompletes, and this is the interface that makes it possible
 //

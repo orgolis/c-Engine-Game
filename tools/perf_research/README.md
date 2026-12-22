@@ -1,7 +1,7 @@
 # perf_research: the measuring tools behind OPTIMIZATION_RESEARCH.md
 
 These are the tools that produced the numbers in
-[docs/EngineMasterPlan/OPTIMIZATION_RESEARCH.md](../../docs/EngineMasterPlan/OPTIMIZATION_RESEARCH.md).
+[docs/research/OPTIMIZATION_RESEARCH.md](../../docs/research/OPTIMIZATION_RESEARCH.md).
 None of them is built by CMake and none changes the engine. Each one measures
 the editor from the outside, so a number can be re-taken after a change.
 

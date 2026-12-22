@@ -139,6 +139,33 @@ The format and the built-in set are `engine/core/vfx/effects.h` (checked by
 `tools/vfx_check`); which effect each moment gets is
 `editor/include/play_effects.h`.
 
+## `.vfx` files: a stack of modules
+
+An `effect` block is for what happens in a fight. A `.vfx` file is for an emitter
+placed in the scene. It is made in the VFX Stack window (Ctrl+P, **VFX: Open Stack Editor**) and
+belongs to a Particle Emitter component (`vfx_path`, with `rate_scale` to turn it up or down). It
+reloads when the file changes.
+
+| Stage | When it runs | Modules |
+|---|---|---|
+| Spawn | once a frame: how many particles | SpawnRate, SpawnBurst |
+| Initialize | once per particle, at birth | InitLifetime, InitVelocityCone, InitSize, InitColor, InitPositionShape |
+| Update | every live particle, every frame | Gravity, Drag, SizeOverLife, ColorOverLife, VelocityOverLife |
+
+- **Order matters** and is the order in the file. The number in `MODULE.n.*` only
+  groups one module's lines; it is not a position.
+- The panel shows what is wrong with a stack (`validate()`), because every such
+  mistake is silent in Play: an effect that is invisible, still or the wrong
+  colour.
+- An emitter with no file runs the default stack, which is what emitters did
+  before stacks existed.
+- **For code:** a module is a pure function of one particle. It may not read the
+  scene or other particles, allocate, or keep state. That is what a compute
+  shader can run, so a GPU version stays a transcription and not a redesign.
+
+Code: `engine/core/vfx/vfx_graph.h`, `vfx_module.h`, `vfx_io.h`, `vfx_exec.h`.
+Checks: `vfxgraph_check`, `emitter_check`.
+
 ## Looking at effects
 
 `GWS_TEST_EFFECT=<id>[,<id>...]` (a test hook) sets those effects off in a row

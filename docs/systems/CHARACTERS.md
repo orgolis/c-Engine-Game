@@ -461,8 +461,9 @@ library, `player@melee.glb` (a copy beside rifleman.glb for the swordsmen), made
   no montage sections or branching. Online, the host sends parameters (an NPC's
   look, aim and flinch; scripts' montages and graph parameters), never poses:
   each machine's graphs pose its characters (docs/systems/ONLINE_PLAY.md).
-- Root motion is not used: characters move by their controller or agent and
-  the clip's speed follows.
+- Walking and running do not use root motion: characters move by their
+  controller or agent and the clip's speed follows. A montage can (see *Root
+  motion* above).
 - One material per model.
 - The editor's Inspector shows the pose of the clip set in **Clip** while not
   playing; the gameplay states are seen in Play.

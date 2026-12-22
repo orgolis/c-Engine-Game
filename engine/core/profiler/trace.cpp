@@ -66,7 +66,7 @@ public:
     int         spikes_written = 0;
     uint64_t    spike_due = 0;          // frame index to write a spike at (0: none)
     uint64_t    spike_frame = 0;
-    // The spike catcher (D2 of DIAGNOSIS_PLAN.md): what triggers a write.
+    // The spike catcher (docs/testing/TRACKING.md): what triggers a write.
     bool        catcher = false;        // set_spike_catcher / GWS_TRACE_SPIKES
     bool        catcher_started_recording = false;
     std::string spike_reason;

@@ -1,6 +1,10 @@
 # Nanite Foliage: research, and what it means for GameWorldshaper
 
-Status: research (2026-12-10). Nothing here is built yet.
+Status: research of 2026-12-10, and built since. Steps A to C of the proposal
+below shipped in 0.9.14 to 0.9.21; step D turned out not to be needed. How
+foliage works now is in [FOLIAGE.md](../systems/FOLIAGE.md), and what is left is
+in [ENGINE_PLAN.md](../ENGINE_PLAN.md). The text below is the research as it was
+written.
 
 ## 1. What Unreal does (UE 5.7+, still Experimental)
 

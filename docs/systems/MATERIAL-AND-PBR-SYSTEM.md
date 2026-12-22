@@ -172,6 +172,20 @@ sh tools/regen_ibl_spirv.sh        # the DFG table
 
 `tools/shadersource_check` fails when a shipped array no longer matches its source.
 
+## Why it is built this way
+
+- **The shading model sits in the surface target's spare bits** and not in targets
+  of its own. Each added render target costs bandwidth on every pixel of every
+  frame, whether or not a surface there has a coat or a sheen.
+- **A material instance is a set of overridden fields** on the entity, with a bit
+  for each. The `.mat` file stays the parent, so a change to it reaches every
+  instance that does not override that field.
+- **Parallax occlusion is skipped at depth 0**, so a material without a height map
+  pays nothing for it.
+- **Layered materials and virtual texturing wait for the bindless table.** The
+  table is created where the GPU allows it, but nothing reads it yet.
+  `GWS_FORCE_NO_BINDLESS=1` runs the engine as on a GPU without it.
+
 ## Checks
 
 - `tools/pbr_check` -- the white furnace (white metal ≈ 1 rough or smooth; a

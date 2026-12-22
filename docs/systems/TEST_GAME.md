@@ -156,7 +156,8 @@ before (Settings) keep their keys: Reset controls there gives these.
 
 - Creatures are capsules (the soldiers are rigged models); they steer round
   trees but can still get stuck in a dense thicket.
-- No inverse kinematics: a soldier's support hand follows its clip, not the gun.
+- A soldier's support hand goes to its gun only where the gun's model has a
+  `support_grip` bone; otherwise it follows its clip.
 - A creature's claw lands at the end of its wind-up if the player is still in
   reach (the creatures have no moves); the swordsmen at two camps fight with the
   sword's moves -- they guard, sidestep and take turns.
@@ -164,5 +165,6 @@ before (Settings) keep their keys: Reset controls there gives these.
   trunks, branches and crowns, but up close they are not photographic. An
   imported tree model (a foliage layer of kind Model) looks as good as the
   model.
-- Starting Play bakes the navmesh from the full-resolution terrain: about 2.2
-  million triangles and a pause of a few seconds (an optimization candidate).
+- The first Play bakes the navmesh from the full-resolution terrain (about 2.2
+  million triangles) on the main thread: a pause of a few seconds. Moving that
+  off the main thread is in [ENGINE_PLAN.md](../ENGINE_PLAN.md).

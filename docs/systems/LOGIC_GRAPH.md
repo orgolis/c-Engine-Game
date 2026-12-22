@@ -1,10 +1,11 @@
-# Visual scripting: how the Logic Graph core works
+# Logic Graph: visual scripting
 
-**Status (v0.8.24):** milestones A1 (the core), A3 (the editor) and A4 (the
-debugger) of [ROAD_TO_TEST_GAME.md](ROAD_TO_TEST_GAME.md) are done; A2 (engine
-binding) is partly done.
-The per-scene Logic Graph panel still runs the old `gameplay_logic.h` runtime
-until the rest of A2 replaces it.
+A logic graph is a script drawn as nodes and wires. It runs on an entity like a
+Python, C++ or C# script does. This page covers how to use the editor and how
+the core works. What is still missing is at the end.
+
+An older, per-scene Logic Graph panel (`gameplay_logic.h`) is still there for
+scenes that use it. New work belongs in a `.lgraph` script.
 
 Code: `engine/core/vscript/`. Checks: `tools/vscript_check` (128 checks) for the
 core, `tools/script_check` for graphs running on entities.
@@ -258,9 +259,13 @@ A leading `Context&` parameter is not a pin. Several outputs are a
 
 ## Not built yet
 
-Macros, interfaces (Call Function of Entity and Send Event to Entity already
-reach any script by name, which is what an interface is used for), maps and
-sets, editing a struct variable's default member by member, collision events, nodes for component properties, watch expressions
-and a call stack view in the debugger, collapsing nodes to a function, find in
-graph. `Type::sub` and `Kind::Enum` / `Kind::Struct` are
-reserved for the first group.
+- Macros, and interfaces. Call Function of Entity and Send Event to Entity
+  already reach any script by name, which covers what an interface is used for.
+- Maps and sets, and editing a struct variable's default member by member.
+  `Type::sub`, `Kind::Enum` and `Kind::Struct` are reserved for them.
+- Collision events, which need contact events from the physics first.
+- Nodes that read and write component properties.
+- Watch expressions and a call stack view in the debugger.
+- Collapsing nodes to a function, and find in graph.
+
+Their place in the order of work is in [ENGINE_PLAN.md](../ENGINE_PLAN.md).

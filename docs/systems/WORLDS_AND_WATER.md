@@ -153,7 +153,10 @@ sun reaches, white, and where it is shaded, red).
 Test switches: `GWS_WATER_LOG=1` logs what each river joined, how long the
 water field took, and in play the
 level and current found along each river; `GWS_CAUSTICS=0..3` sets the
-caustics quality for one run.
+caustics quality for one run, `GWS_CAUSTICS_DEBUG=1|2` shows what the caustics
+pass lights alone, and `GWS_CAUSTICS_SKIP=<step>` leaves out one of its steps
+(`casters`, `receivers`, ...). `GWS_WATER_FFT=0` turns the ocean waves off, and
+`GWS_WATER_GRID_LAKES=0|1` draws no lake or every lake on the big-water grid.
 
 **Moving a river** (0.9.22). Select a river: its path shows in the viewport
 with round handles every 12 m or so. Drag a handle to move the river there --
@@ -414,3 +417,48 @@ The code: `engine/scene/include/world_preset.h` (the build),
 `water_component.h`; the water pass `engine/renderer/gpu/vulkan/vulkan_water_pass.*`
 (`tools/water*.vert`, `water.frag`); `tools/worldgen` (driven by `gws world`).
 Checked by `tools/terrainbrush_check` and `tools/sceneio_check`.
+
+## How it is stored and drawn
+
+For anyone changing the code.
+
+**The water field** (`water_map.h`, `WaterField`) is one top-down grid of 512 x
+512 texels over all the terrains together. Each texel holds which body is there,
+its level, its current, whether it is a river, its depth and the signed distance
+to the shore. The surface shader, the caustics, the shafts under water, the
+editor's overlays and Play all read this one grid, so they agree. It is built on
+the main thread (about 29 ms in MyGame) and not more often than every tenth
+frame while something is being edited. One grid for everything means a texel
+grows with the world: past a few kilometres it needs a tile per terrain.
+
+**The big-water grid** (`water_lod.h`) is a quadtree of nodes of 32 x 32 quads,
+0.5 m a quad at the finest of 10 levels, doubling with distance. A level starts
+sliding onto the next at 70 % of its range, which is why there is no crack and
+no pop. Dry and off-screen nodes are skipped. Lakes under 150 m keep a mesh of
+their own, cut to the shore.
+
+**Ocean waves** (`water_fft.h`, `VulkanWaterWaves`) are a JONSWAP spectrum with a
+cos² spread for a wind of 10 m/s over 100 km of open water, worked out as three
+patches of 256 x 256 (250, 37 and 5.3 m). The sizes are not multiples of each
+other, so no repeat shows. The finer patches fade out with distance. Play reads
+the same waves back from the GPU (`surface_offset`), and they are copied only
+while Play runs.
+
+**Settle water** (`water_settle.h`) simulates 120 seconds with a pipe model on
+the terrain's grid. Where a river has been turned round since, the settled
+current is dropped and the drawn one is used.
+
+**Under water** (`tools/water_under.frag`) runs after the clouds and the fog. The
+light left after a distance is the exponential of the absorption (1.6, 0.85, 0.55
+for red, green and blue) divided by the water's *Clarity*.
+
+**Stamps and splines** (`terrain_stamps.h`) keep two copies of the ground: `base`
+without them, and `last`, the result written last time. A rebuild first adds
+`heights - last` to `base`, which keeps any sculpting done since, then applies the
+stack to `base` and stores the result as `last`. The scene holds them as
+`TERRAIN_STAMP=`, `TERRAIN_SPLINE=` and `TERRAIN_STACK=`.
+
+**The eight ground layers** are one byte of weight each per texel, in two RGBA8
+maps, and a texel's weights sum to one. `gbuffer_terrain.frag` skips a layer
+under 0.001. `TerrainMaterialUniforms` is 320 bytes and `static_assert`ed; binding
+14 is the second map, and 15 to 26 the textures of layers 5 to 8.

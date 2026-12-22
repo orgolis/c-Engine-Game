@@ -1,7 +1,7 @@
 #pragma once
 
 // ============================================================
-// Sampler: inside a zone, down to the line (D4 of DIAGNOSIS_PLAN.md)
+// Sampler: inside a zone, down to the line (docs/testing/TRACKING.md)
 // ============================================================
 //
 // The zones say which step is slow; they stop where nobody put a zone. This

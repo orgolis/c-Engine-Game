@@ -6,7 +6,7 @@ One shared C table is exposed identically to all three scripting backends (Pytho
 so every verb below is callable from any of them. The table is the contract: its layout is
 static_asserted, and adding a verb once exposes it everywhere.
 
-**118 verbs** exposed.
+**141 verbs** exposed.
 
 | signature | notes |
 |---|---|
@@ -128,4 +128,27 @@ static_asserted, and adding a verb once exposes it everywhere.
 | `int  (*ability_in_slot)(void* ctx, unsigned e, int slot, char* out, int out_size)` |  |
 | `int  (*explode)(void* ctx, const float pos[3], float radius, float damage, float force, const char* effect, unsigned by)` |  |
 | `void (*shake_camera)(void* ctx, float strength)` |  |
+| `bool (*use_item_at)(void* ctx, unsigned e, int index)` |  |
+| `bool (*event_segment)(void* ctx, int event, float start[3], float end[3])` | Gameplay script support for spatial events, owned ability hits and tracked shields. |
+| `unsigned (*combat_owner)(void* ctx, unsigned target)` |  |
+| `int (*nearby_combatants)(void* ctx, unsigned caster, const float center[3], float radius, bool allies, unsigned* out, int capacity)` |  |
+| `float (*apply_ability_hit)(void* ctx, unsigned caster, unsigned target, const char* ability, float scale)` |  |
+| `void (*report_shot_paths)(void* ctx, bool enabled)` |  |
+| `float (*status_shield)(void* ctx, unsigned bearer, const char* status)` |  |
+| `int (*status_info)(void*,unsigned,const char*,unsigned*,float*)` |  |
+| `void (*edit_status)(void*,unsigned,const char*,int,float,float)` |  |
+| `float (*attribute_max)(void*,unsigned,const char*)` |  |
+| `void (*recharge_energy)(void*,unsigned,const char*,float)` |  |
+| `float (*held_weapon_value)(void*,unsigned,const char*)` |  |
+| `void (*modify_weapon_rating)(void*,unsigned,const char*,int,float)` |  |
+| `void (*damage_poise)(void*,unsigned,unsigned,float)` |  |
+| `bool (*ability_label)(void*,const char*,const char*)` |  |
+| `unsigned (*camera_target)(void*,unsigned,float)` |  |
+| `void (*viewer_effect)(void*,unsigned,const char*,const float*,const float*,float,float)` |  |
+| `int (*event_prior_status)(void*,int,const char*)` |  |
+| `int (*gear_action)(void*,unsigned,const char*,int,const char*,char*,int)` |  |
+| `int (*melee_attack)(void*,unsigned,char*,int,float*)` | Is the actor mid-attack? Writes the move id and {damage, poise}; returns 1 if so. |
+| `bool (*ui_set_color)(void* ctx, const char* path, const char* id, const float rgba[4])` | Recolour a shown UI element: a label's or button's text, a panel's fill (rgba 0..1). |
+| `void (*set_wind)(void* ctx, float x, float z, float strength, float gusts)` | A negative strength hands the wind back to the scene's atmosphere. |
+| `void (*foliage_push)(void* ctx, const float pos[3], float radius, float seconds)` | Bend grass away from a point (an explosion, a landing ship) within radius m, for seconds. |
 

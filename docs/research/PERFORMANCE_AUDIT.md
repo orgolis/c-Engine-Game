@@ -9,6 +9,13 @@ would produce them is itself finding **F2**.
 GPU memory, the heap, struct layouts, start-up and idle cost, and ranks what is left to do. Its tools are in
 `tools/perf_research/`.
 
+**What is still open here (0.9.46, checked in the code on 2026-12-22):** dynamic resolution (F7), aliasing of
+render targets (F10), the different pictures between runs when the GPU is the bottleneck (F14 o),
+`skinning_check`'s crash at exit twice in about 90 runs (F16), and ray tracing against glTF meshes with LOD
+tiers (F14 p). Those are in [ENGINE_PLAN.md](../ENGINE_PLAN.md). Two notes below are out of date: the AO
+technique is saved with the render settings now, and `VulkanGBuffer::resize()` no longer destroys anything
+twice. Finding numbers (F0 to F17) are cited in code comments.
+
 ---
 
 ## The mechanism, in one paragraph
@@ -195,7 +202,9 @@ system, then spread what remains across the job system. Parallelising waste only
 
 **Correction to an earlier claim.** The job system is not "almost entirely idle": ECS render
 collection, the system scheduler, transform propagation, frustum culling (above 2,048 items) and the
-HZB AABB build all use it. The earlier count looked only at `editor/src/main.cpp`.
+HZB AABB build all use it. The earlier count looked only at `editor/src/main.cpp`. (Checked on
+2026-12-22: the scheduler and the ECS's transform pass do use it, but no program runs those two;
+FND-9 in [ENGINE_PLAN.md](../ENGINE_PLAN.md).)
 
 ### (a) `GetComponent<T>()` was an RTTI scan — fixed
 

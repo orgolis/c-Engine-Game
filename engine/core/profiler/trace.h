@@ -85,7 +85,7 @@ struct GpuEvent {
 /// exact, position approximate).
 void gpu_frame(std::vector<GpuEvent> events, bool calibrated);
 
-/// The spike catcher (D2 of DIAGNOSIS_PLAN.md): while on (recording is
+/// The spike catcher (docs/testing/TRACKING.md): while on (recording is
 /// switched on with it), a frame over 2x the running median (and 8 ms over
 /// it), a stall over 250 ms, 6 hitches (1.5x the median) in 120 frames, or a
 /// jump in memory (CPU heap +64 MB, GPU +128 MB in a frame) writes the whole

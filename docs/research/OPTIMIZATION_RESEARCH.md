@@ -15,6 +15,11 @@ Every number below is one of three kinds, and says which:
 - **estimate**: taken from someone else's published figures. It is a guess
   about this engine until measured here.
 
+**Where the 17 candidates stand (0.9.46, checked in the code on 2026-12-22):**
+17 is done (GPU foliage, 0.9.14 to 0.9.21) and 9 is partly done (ray-traced AO
+at half size in 0.9.21, a cheaper blur in 0.9.46). The others are open and have
+their place in [ENGINE_PLAN.md](../ENGINE_PLAN.md).
+
 ## The short version
 
 1. **Memory is where the large, cheap wins are.** The editor holds 507 MiB of
@@ -66,7 +71,7 @@ evidence.
 | 14 | Quantized vertex formats and 16-bit indices for all meshes (§2.5) | about half of mesh memory | estimate | L |
 | 15 | Draw lists as compact handles; hot entity data in dense arrays (§3.4, §4.2) | 10–15× on the walks that remain after #2 | measured (microbenchmark) | L |
 | 16 | Clustered light culling, cached shadow maps, temporal upscaling (§5.3, §5.4, §5.7) | scale with lights, static scenes and low-end GPUs | estimate | L each |
-| 17 | A GPU-instanced foliage pass: instances in a buffer, culled on the GPU, drawn into the G-buffer and the shadow map without a draw item per tree (added v0.8.28; see ROAD_TO_TEST_GAME.md, B3) | 100,000 trees placed: today the nearest 40,000 cost ~11 ms CPU (foliage 2.4, HZB cull 3.6, sort 2.7, shadow); all 96,000 visible were 50 ms CPU / 39 ms GPU | measured | L |
+| 17 | A GPU-instanced foliage pass: instances in a buffer, culled on the GPU, drawn into the G-buffer and the shadow map without a draw item per tree (added v0.8.28; see FOLIAGE.md) | 100,000 trees placed: today the nearest 40,000 cost ~11 ms CPU (foliage 2.4, HZB cull 3.6, sort 2.7, shadow); all 96,000 visible were 50 ms CPU / 39 ms GPU | measured | L |
 
 Things that were checked and are **not** worth doing are in §8, so that nobody
 spends a day re-checking them.
@@ -724,8 +729,9 @@ scale and, since v0.8.12, resizable targets. What it lacks is a reconstruction
 filter better than bilinear. FSR 2's Quality mode renders 67% of the output
 resolution per axis, 2.25 times fewer pixels, and costs under 0.6 ms at 1080p
 on a Radeon RX 5700 XT; it is open source and needs depth, colour and motion
-vectors, which the engine has ([AMD](https://gpuopen.com/fsr2/)). It replaces
-TAA instead of adding to it.
+vectors ([AMD](https://gpuopen.com/fsr2/)). It replaces TAA instead of adding to
+it. (Corrected 2026-12-22: this page used to say the engine has motion vectors.
+It does not. They and a jittered projection have to come first.)
 
 ### 5.8 The command stream is not a problem
 

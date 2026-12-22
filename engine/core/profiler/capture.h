@@ -99,7 +99,7 @@ struct Issue {
     double      ts_us = -1.0;           // where to look (-1: the whole capture)
 };
 
-/// Why one slow frame was slow (D1 of DIAGNOSIS_PLAN.md). A frame's time is
+/// Why one slow frame was slow (docs/testing/TRACKING.md). A frame's time is
 /// the main thread's work plus its waits (for the GPU, the swapchain, the
 /// display); the GPU's own zones and what was in the frame say which.
 enum class Cause : uint8_t {

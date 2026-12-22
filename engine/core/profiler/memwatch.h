@@ -1,7 +1,7 @@
 #pragma once
 
 // ============================================================
-// Memory over minutes: leaks (D5 of DIAGNOSIS_PLAN.md)
+// Memory over minutes: leaks (docs/testing/TRACKING.md)
 // ============================================================
 //
 // The trace's ring holds 5 seconds; a leak builds up over minutes. This keeps

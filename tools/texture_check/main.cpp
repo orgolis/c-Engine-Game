@@ -215,7 +215,7 @@ int main() {
         // steady (mtime and size) across a poll before firing, so that a file
         // still being written is never read half-finished. One poll right after
         // a write can only mark it pending. The expectation dated from before
-        // the watcher gained settling (WORKFLOW_PLAN 2.4, which replaced three
+        // the watcher gained settling (which replaced three
         // ad-hoc mtime loops — texture reload among them), and the test has been
         // failing since.
         //
