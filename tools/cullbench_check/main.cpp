@@ -21,6 +21,7 @@
 
 #include <glm/glm.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <string>
@@ -98,20 +99,19 @@ int main() {
                                           std::fmod(f * 5.7f, 200.0f) - 100.0f, 1.0f);
         }
 
-        // Serial.
-        std::vector<uint8_t> a(count, 0);
-        const auto t0 = clk::now();
-        for (int rep = 0; rep < 20; ++rep)
+        // In turns, and the fastest of each: an average also counts what other programs
+        // took of the processor in the meantime.
+        std::vector<uint8_t> a(count, 0), b(count, 0);
+        double serial_ms = 1e9, par_ms = 1e9;
+        for (int rep = 0; rep < 100; ++rep) {
+            const auto t0 = clk::now();
             for (size_t i = 0; i < count; ++i) a[i] = keep(items[i], planes) ? 1u : 0u;
-        const double serial_ms = ms_since(t0) / 20.0;
-
-        // Parallel.
-        std::vector<uint8_t> b(count, 0);
-        const auto t1 = clk::now();
-        for (int rep = 0; rep < 20; ++rep)
+            serial_ms = std::min(serial_ms, ms_since(t0));
+            const auto t1 = clk::now();
             gws::jobs::JobSystem::instance().parallel_for(
                 0, count, [&](size_t i) { b[i] = keep(items[i], planes) ? 1u : 0u; });
-        const double par_ms = ms_since(t1) / 20.0;
+            par_ms = std::min(par_ms, ms_since(t1));
+        }
 
         const bool same = (a == b);
         check(same, "n=" + std::to_string(count) + ": both paths agree on what is visible");
