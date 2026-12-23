@@ -68,7 +68,6 @@
 #include "shader_table.h"
 
 namespace fs = std::filesystem;
-using namespace gws::renderer::gpu;   // the generated SPIR-V arrays live here
 
 namespace {
 

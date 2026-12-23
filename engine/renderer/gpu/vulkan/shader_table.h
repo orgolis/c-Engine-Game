@@ -29,7 +29,6 @@
 #include "equirect_to_cubemap_spirv.h"
 #include "foliage_voxel_spirv.h"
 #include "froxel_fog_spirv.h"
-#include "gbuffer_demo_spirv.h"
 #include "gbuffer_scene_gpu_instances_spirv.h"
 #include "gbuffer_scene_instanced_spirv.h"
 #include "gbuffer_scene_spirv.h"
@@ -65,8 +64,6 @@
 #define GWS_SHADER_ROW(X, file, defines, arr) X(file, defines, arr, arr##_size)
 
 #define GWS_SHADER_TABLE(X)                                                                                  \
-    X("gbuffer_demo.vert", "", ::gws::renderer::gpu::kGBufferDemoVertSpv, ::gws::renderer::gpu::kGBufferDemoVertSpv_size) \
-    X("gbuffer_demo.frag", "", ::gws::renderer::gpu::kGBufferDemoFragSpv, ::gws::renderer::gpu::kGBufferDemoFragSpv_size) \
     GWS_SHADER_ROW(X, "gbuffer_scene.vert", "", kGBufferSceneVertSpv)                                         \
     GWS_SHADER_ROW(X, "gbuffer_scene.frag", "", kGBufferSceneFragSpv)                                         \
     GWS_SHADER_ROW(X, "gbuffer_scene_instanced.vert", "", kGBufferSceneInstancedVertSpv)                      \

@@ -46,7 +46,6 @@ int main() {
     P(g::DrawItem);
     P(g::Light);
     P(g::AABB);
-    P(g::GeometryPushConstants);
     P(schizo::editor::detail_draw::EntityDraw);
     P(gws::jobs::Job);
     P(glm::mat4);

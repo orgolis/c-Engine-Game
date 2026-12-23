@@ -11,7 +11,6 @@
 #include "vulkan_scene_material.h"
 #include "vulkan_terrain_material.h"
 #include "vulkan_render_graph.h" // for DrawItem
-#include "gbuffer_demo_spirv.h"   // pre-compiled SPIR-V fallback for GCC builds
 #include "gbuffer_scene_spirv.h"  // pre-compiled SPIR-V fallback for GCC builds
 #include "gbuffer_scene_instanced_spirv.h"  // instanced vertex stage (draw_items)
 #include "gbuffer_scene_gpu_instances_spirv.h"  // GPU-culled instances
@@ -227,13 +226,10 @@ std::unique_ptr<VulkanGBuffer> VulkanGBuffer::create(VulkanDevice* device,
         // Create framebuffer
         gbuffer->create_framebuffer();
 
-        // Geometry pipelines + demo vertex buffer.
         gbuffer->shader_registry_ = std::make_unique<VulkanShaderRegistry>();
         if (!gbuffer->shader_registry_->initialize(device)) {
             throw std::runtime_error("Failed to initialize geometry shader registry");
         }
-        gbuffer->create_demo_pipeline();
-        gbuffer->create_demo_vertex_buffer();
 
         // Build the textured scene pipeline only when the caller supplied a
         // material descriptor set layout — without it the pipeline can't
@@ -418,64 +414,6 @@ void VulkanGBuffer::end_geometry_pass(VkCommandBuffer cmd) {
 
 namespace {
 
-// Geometry-pass shaders. Vertex layout: pos (vec3), normal (vec3),
-// albedo (vec3) — interleaved, packed tightly. The shader writes to all
-// 4 G-Buffer color attachments; depth is implicit.
-constexpr const char* kGeomVertSrc = R"GLSL(
-#version 450
-layout(location = 0) in vec3 inPosition;
-layout(location = 1) in vec3 inNormal;
-layout(location = 2) in vec3 inAlbedo;
-layout(push_constant) uniform Constants {
-    mat4 mvp;
-    vec4 albedoMetallic; // overrides per-vertex albedo with this if alpha > 0; metallic = .a
-} pc;
-layout(location = 0) out vec3 outWorldPos;
-layout(location = 1) out vec3 outNormal;
-layout(location = 2) out vec3 outAlbedo;
-layout(location = 3) out float outMetallic;
-void main() {
-    gl_Position = pc.mvp * vec4(inPosition, 1.0);
-    outWorldPos = inPosition;
-    outNormal   = inNormal;
-    outAlbedo   = (pc.albedoMetallic.r + pc.albedoMetallic.g + pc.albedoMetallic.b > 0.0)
-                     ? pc.albedoMetallic.rgb : inAlbedo;
-    outMetallic = pc.albedoMetallic.a;
-}
-)GLSL";
-
-constexpr const char* kGeomFragSrc = R"GLSL(
-#version 450
-layout(location = 0) in vec3 inWorldPos;
-layout(location = 1) in vec3 inNormal;
-layout(location = 2) in vec3 inAlbedo;
-layout(location = 3) in float inMetallic;
-layout(location = 0) out vec4 outNormal;
-layout(location = 1) out vec4 outAlbedo;
-layout(location = 2) out vec4 outMaterial;
-layout(location = 3) out vec4 outSurface;
-void main() {
-    outNormal   = vec4(normalize(inNormal), 0.5); // .a = roughness 0.5
-    outAlbedo   = vec4(inAlbedo, inMetallic);
-    outMaterial = vec4(0.0, 1.0, 0.0, 0.0);        // ID, AO, emission, reserved
-    outSurface  = vec4(0.0, 0.0, 0.0, 128.0 / 255.0);  // a standard surface, reflectance 0.5
-}
-)GLSL";
-
-// Hardcoded triangle: position + normal (facing camera) + per-vertex
-// color so the smoke test gets a recognisable RGB pattern in the G-Buffer.
-struct DemoVertex {
-    float position[3];
-    float normal[3];
-    float albedo[3];
-};
-
-constexpr DemoVertex kDemoTriangle[3] = {
-    {{ 0.0f,  0.6f, 0.0f}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f, 0.0f}},
-    {{-0.6f, -0.6f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}},
-    {{ 0.6f, -0.6f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f}},
-};
-
 // ---------------- Scene pipeline shaders ----------------
 // Vertex: position (vec3) + normal (vec3) + uv (vec2) + tangent (vec4).
 // Fragment samples 5 per-material textures (set=1) and writes them into
@@ -583,129 +521,6 @@ struct ScenePushConstants {
 };
 
 } // namespace
-
-void VulkanGBuffer::create_demo_pipeline() {
-    VkDevice vk_device = device_->get_device();
-
-    auto vert = shader_registry_->compile_glsl(kGeomVertSrc, ShaderStage::Vertex,   "gbuffer_demo.vert");
-    if (!vert) {
-        vert = shader_registry_->create_from_spirv(kGBufferDemoVertSpv, kGBufferDemoVertSpv_size,
-                                                   ShaderStage::Vertex, "gbuffer_demo.vert");
-    }
-    auto frag = shader_registry_->compile_glsl(kGeomFragSrc, ShaderStage::Fragment, "gbuffer_demo.frag");
-    if (!frag) {
-        frag = shader_registry_->create_from_spirv(kGBufferDemoFragSpv, kGBufferDemoFragSpv_size,
-                                                   ShaderStage::Fragment, "gbuffer_demo.frag");
-    }
-    if (!vert || !frag) {
-        throw std::runtime_error("Failed to compile geometry-pass shaders");
-    }
-
-    VkPushConstantRange push_range{};
-    push_range.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-    push_range.offset     = 0;
-    push_range.size       = sizeof(GeometryPushConstants);
-
-    VkPipelineLayoutCreateInfo layout_info{};
-    layout_info.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    layout_info.setLayoutCount         = 0;
-    layout_info.pushConstantRangeCount = 1;
-    layout_info.pPushConstantRanges    = &push_range;
-    if (vkCreatePipelineLayout(vk_device, &layout_info, nullptr, &demo_pipeline_layout_) != VK_SUCCESS) {
-        throw std::runtime_error("Failed to create geometry pipeline layout");
-    }
-
-    std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
-    stages[0].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[0].stage  = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = vert->handle;
-    stages[0].pName  = "main";
-    stages[1].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[1].stage  = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = frag->handle;
-    stages[1].pName  = "main";
-
-    VkVertexInputBindingDescription binding{};
-    binding.binding   = 0;
-    binding.stride    = sizeof(DemoVertex);
-    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-
-    std::array<VkVertexInputAttributeDescription, 3> attrs{};
-    attrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(DemoVertex, position)};
-    attrs[1] = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(DemoVertex, normal)};
-    attrs[2] = {2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(DemoVertex, albedo)};
-
-    VkPipelineVertexInputStateCreateInfo vi{};
-    vi.sType                           = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vi.vertexBindingDescriptionCount   = 1;
-    vi.pVertexBindingDescriptions      = &binding;
-    vi.vertexAttributeDescriptionCount = static_cast<uint32_t>(attrs.size());
-    vi.pVertexAttributeDescriptions    = attrs.data();
-
-    VkPipelineInputAssemblyStateCreateInfo ia{};
-    ia.sType    = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-
-    std::array<VkDynamicState, 2> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    VkPipelineDynamicStateCreateInfo dyn{};
-    dyn.sType             = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dyn.dynamicStateCount = static_cast<uint32_t>(dyn_states.size());
-    dyn.pDynamicStates    = dyn_states.data();
-
-    VkPipelineViewportStateCreateInfo vp{};
-    vp.sType         = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-    vp.viewportCount = 1;
-    vp.scissorCount  = 1;
-
-    VkPipelineRasterizationStateCreateInfo rs{};
-    rs.sType       = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-    rs.polygonMode = VK_POLYGON_MODE_FILL;
-    rs.cullMode    = VK_CULL_MODE_NONE;     // Demo triangle's winding can vary
-    rs.frontFace   = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    rs.lineWidth   = 1.0f;
-
-    VkPipelineMultisampleStateCreateInfo ms{};
-    ms.sType                = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-
-    VkPipelineDepthStencilStateCreateInfo ds{};
-    ds.sType            = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-    ds.depthTestEnable  = VK_TRUE;
-    ds.depthWriteEnable = VK_TRUE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS;
-
-    // 4 color attachments, no blending.
-    std::array<VkPipelineColorBlendAttachmentState, kColorAttachments> cbas{};
-    for (auto& cba : cbas) {
-        cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                             VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        cba.blendEnable    = VK_FALSE;
-    }
-    VkPipelineColorBlendStateCreateInfo cb{};
-    cb.sType           = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-    cb.attachmentCount = static_cast<uint32_t>(cbas.size());
-    cb.pAttachments    = cbas.data();
-
-    VkGraphicsPipelineCreateInfo info{};
-    info.sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-    info.stageCount          = static_cast<uint32_t>(stages.size());
-    info.pStages             = stages.data();
-    info.pVertexInputState   = &vi;
-    info.pInputAssemblyState = &ia;
-    info.pViewportState      = &vp;
-    info.pRasterizationState = &rs;
-    info.pMultisampleState   = &ms;
-    info.pDepthStencilState  = &ds;
-    info.pColorBlendState    = &cb;
-    info.pDynamicState       = &dyn;
-    info.layout              = demo_pipeline_layout_;
-    info.renderPass          = render_pass_;
-    info.subpass             = 0;
-    if (vkCreateGraphicsPipelines(vk_device, VK_NULL_HANDLE, 1, &info, nullptr,
-                                  &demo_pipeline_) != VK_SUCCESS) {
-        throw std::runtime_error("Failed to create geometry pipeline");
-    }
-}
 
 void VulkanGBuffer::create_scene_pipeline() {
     VkDevice vk_device = device_->get_device();
@@ -1302,69 +1117,6 @@ void VulkanGBuffer::create_terrain_pipeline() {
     }
 }
 
-void VulkanGBuffer::create_demo_vertex_buffer() {
-    VkDevice vk_device = device_->get_device();
-    constexpr VkDeviceSize bytes = sizeof(kDemoTriangle);
-
-    VkBufferCreateInfo bi{};
-    bi.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bi.size        = bytes;
-    bi.usage       = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
-    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (vkCreateBuffer(vk_device, &bi, nullptr, &demo_vertex_buffer_) != VK_SUCCESS) {
-        throw std::runtime_error("Failed to create demo vertex buffer");
-    }
-
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(vk_device, demo_vertex_buffer_, &req);
-    VkMemoryAllocateInfo alloc{};
-    alloc.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    alloc.allocationSize  = req.size;
-    alloc.memoryTypeIndex = device_->find_memory_type(
-        req.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (vkAllocateMemory(vk_device, &alloc, nullptr, &demo_vertex_buffer_memory_) != VK_SUCCESS) {
-        throw std::runtime_error("Failed to allocate demo vertex buffer memory");
-    }
-    vkBindBufferMemory(vk_device, demo_vertex_buffer_, demo_vertex_buffer_memory_, 0);
-
-    void* mapped = nullptr;
-    vkMapMemory(vk_device, demo_vertex_buffer_memory_, 0, bytes, 0, &mapped);
-    std::memcpy(mapped, kDemoTriangle, static_cast<size_t>(bytes));
-    vkUnmapMemory(vk_device, demo_vertex_buffer_memory_);
-}
-
-void VulkanGBuffer::draw_demo_triangle(VkCommandBuffer cmd,
-                                       const glm::mat4& view,
-                                       const glm::mat4& proj) {
-    if (demo_pipeline_ == VK_NULL_HANDLE || demo_vertex_buffer_ == VK_NULL_HANDLE) {
-        return;
-    }
-
-    VkViewport vp{};
-    vp.width    = static_cast<float>(config_.width);
-    vp.height   = static_cast<float>(config_.height);
-    vp.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-
-    VkRect2D scissor{};
-    scissor.extent = {config_.width, config_.height};
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
-
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, demo_pipeline_);
-
-    VkDeviceSize offset = 0;
-    vkCmdBindVertexBuffers(cmd, 0, 1, &demo_vertex_buffer_, &offset);
-
-    GeometryPushConstants pc{};
-    pc.mvp             = proj * view;
-    pc.albedo_metallic = glm::vec4(0.0f, 0.0f, 0.0f, 0.0f); // use per-vertex albedo
-    vkCmdPushConstants(cmd, demo_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT,
-                       0, sizeof(pc), &pc);
-
-    vkCmdDraw(cmd, 3, 1, 0, 0);
-}
-
 bool VulkanGBuffer::create_frame_resources(VkDevice vk_device) {
     VkDescriptorSetLayoutBinding b{};
     b.binding         = 0;
@@ -1930,14 +1682,6 @@ void VulkanGBuffer::cleanup() {
 
     VkDevice vk_device = device_->get_device();
 
-    if (demo_pipeline_ != VK_NULL_HANDLE) {
-        vkDestroyPipeline(vk_device, demo_pipeline_, nullptr);
-        demo_pipeline_ = VK_NULL_HANDLE;
-    }
-    if (demo_pipeline_layout_ != VK_NULL_HANDLE) {
-        vkDestroyPipelineLayout(vk_device, demo_pipeline_layout_, nullptr);
-        demo_pipeline_layout_ = VK_NULL_HANDLE;
-    }
     if (scene_pipeline_back_ != VK_NULL_HANDLE) {
         vkDestroyPipeline(vk_device, scene_pipeline_back_, nullptr);
         scene_pipeline_back_ = VK_NULL_HANDLE;
@@ -1975,14 +1719,6 @@ void VulkanGBuffer::cleanup() {
         frame_pool_ = VK_NULL_HANDLE;   frame_set_layout_ = VK_NULL_HANDLE;
         frame_set_  = VK_NULL_HANDLE;
         scene_pipeline_layout_ = VK_NULL_HANDLE;
-    }
-    if (demo_vertex_buffer_ != VK_NULL_HANDLE) {
-        vkDestroyBuffer(vk_device, demo_vertex_buffer_, nullptr);
-        demo_vertex_buffer_ = VK_NULL_HANDLE;
-    }
-    if (demo_vertex_buffer_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, demo_vertex_buffer_memory_, nullptr);
-        demo_vertex_buffer_memory_ = VK_NULL_HANDLE;
     }
     // Drop the registry before the device-bound resources below — its
     // VkShaderModules need the device live.
