@@ -481,14 +481,14 @@ int main(int, char** argv) {
         const fs::path root = find_repo_root(fs::absolute(fs::path(argv[0])).parent_path());
         if (root.empty()) std::printf("  SKIP needs a source checkout\n");
         else {
-            std::ifstream in(root / "editor" / "src" / "main.cpp");
+            std::ifstream in(root / "editor" / "src" / "inspector_panel.cpp");
             bool in_inspector = false, called = false;
             for (std::string l; std::getline(in, l);) {
                 if (l.rfind("void ", 0) == 0) in_inspector = l.find("ShowInspector(") != std::string::npos;
                 const size_t c = l.find("draw_ecs_component_inspector("), rem = l.find("//");
                 if (in_inspector && c != std::string::npos && (rem == std::string::npos || rem > c)) called = true;
             }
-            check(called, "ShowInspector in main.cpp calls the section");
+            check(called, "ShowInspector in inspector_panel.cpp calls the section");
         }
     }
 

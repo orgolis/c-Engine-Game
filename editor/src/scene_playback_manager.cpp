@@ -1201,8 +1201,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                 // so the local player still collides with them where drawn.
                 d.motion = net_client_mode_ ? MotionType::Kinematic : MotionType::Dynamic;
                 d.mass = col->GetMass();
-                GWS_PROFILE_ZONE("physics.convex_body");
-                id = physics_world_->add_convex_body(tris, d);
+                { GWS_PROFILE_ZONE("physics.convex_body"); id = physics_world_->add_convex_body(tris, d); }
             } else {
                 GWS_PROFILE_ZONE("physics.mesh_body");
                 id = physics_world_->add_mesh_body(tris, t->GetWorldPosition() + col->GetOffset(), wrot);

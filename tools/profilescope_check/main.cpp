@@ -93,14 +93,26 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    // Every file that uses the macro. Today that is one; the scan is written
-    // over a list so adding instrumentation elsewhere is covered automatically.
-    const char* sources[] = { "editor/src/main.cpp" };
+    // main.cpp, and the editor's other sources: more and more of main.cpp moves
+    // there. Not the engine: there a zone often stands behind the line that leaves
+    // a function with nothing to do, and measures the rest of it on purpose.
+    std::vector<std::string> sources = { "editor/src/main.cpp" };
+    for (const auto& f : fs::directory_iterator(root / "editor" / "src")) {
+        const std::string rel = "editor/src/" + f.path().filename().string();
+        if (f.path().extension() != ".cpp" || rel == sources[0]) continue;
+        std::ifstream in(f.path());
+        for (std::string l; std::getline(in, l);) {
+            const size_t zone = l.find("GWS_PROFILE_ZONE(");
+            if (zone == std::string::npos || l.find("//") < zone) continue;
+            sources.push_back(rel);
+            break;
+        }
+    }
 
-    for (const char* rel : sources) {
+    for (const std::string& rel : sources) {
         const fs::path p = root / rel;
         std::ifstream in(p);
-        if (!in) { check(false, std::string(rel) + ": cannot be read"); continue; }
+        if (!in) { check(false, rel + ": cannot be read"); continue; }
 
         std::vector<std::string> lines;
         for (std::string l; std::getline(in, l); ) lines.push_back(l);
@@ -114,12 +126,12 @@ int main(int argc, char** argv) {
             if (t.find("#  define") != std::string::npos) continue;
             ++seen;
             if (!properly_scoped(lines, i))
-                bad.push_back(std::string(rel) + ":" + std::to_string(i + 1) + "  " + t);
+                bad.push_back(rel + ":" + std::to_string(i + 1) + "  " + t);
         }
 
         char head[160];
         std::snprintf(head, sizeof head,
-                      "%s: all %d profiler zones open their own block", rel, seen);
+                      "%s: all %d profiler zones open their own block", rel.c_str(), seen);
         if (bad.empty()) {
             check(true, head);
         } else {
@@ -132,7 +144,7 @@ int main(int argc, char** argv) {
 
         // A scan that silently matched nothing would pass forever.
         char cnt[96];
-        std::snprintf(cnt, sizeof cnt, "%s: the scan found zones to check (%d)", rel, seen);
+        std::snprintf(cnt, sizeof cnt, "%s: the scan found zones to check (%d)", rel.c_str(), seen);
         check(seen > 0, cnt);
     }
 

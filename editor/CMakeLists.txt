@@ -113,6 +113,10 @@ set_property(SOURCE src/main.cpp TARGET_DIRECTORY editor APPEND PROPERTY COMPILE
 target_sources(editor
     PRIVATE
         src/main.cpp
+        src/inspector_panel.cpp
+        src/hierarchy_panel.cpp
+        src/undo_commands.cpp
+        src/water_tools.cpp
         src/project.cpp
         src/project_launcher.cpp
         src/project_paths.cpp

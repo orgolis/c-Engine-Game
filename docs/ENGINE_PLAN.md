@@ -42,16 +42,16 @@ tried out; each issue says how.
 
 | ID | What | Where | Size |
 |---|---|---|---|
-| [BUG-2] | **Duplicate** in the hierarchy makes an empty entity: it copies the name, the transform and the parent, and no components. **Copy** next to it only writes a line in the log | `main.cpp:4580`; `clone_entity` in `level_tools_panel.cpp` copies more | S |
+| [BUG-2] | **Duplicate** in the hierarchy makes an empty entity: it copies the name, the transform and the parent, and no components. **Copy** next to it only writes a line in the log | the menu of a row in `hierarchy_panel.cpp`; `clone_entity` in `level_tools_panel.cpp` copies more | S |
 | [BUG-3] | Settings in the Inspector that nothing reads: the whole **Physics** section (what works is under **Collider**); a light's shadow quality, bias, filter radius, planes, cascades, volumetric intensity and spot falloff; a collider's layer, mask and plane normal; a camera's clear colour; the viewport's **Wireframe Mode** | connect or remove them; the physics has three fixed layers | S |
-| [BUG-4] | Two windows: **Debug Systems** is open by default and only says that it is disabled. The **VFX Stack** is missing in the View menu and opens from the command palette alone | `main.cpp:11533`, `main.cpp:14045` | S |
+| [BUG-4] | Two windows: **Debug Systems** is open by default and only says that it is disabled. The **VFX Stack** is missing in the View menu and opens from the command palette alone | `ShowDebugPanels` in `main.cpp`, `vfx_stack_panel.cpp` | S |
 | [BUG-5] | Play crashes on a CPU without AVX2, about 5 % of machines: Jolt is built for AVX2, the engine is not | build Jolt for the baseline, or check at the start and say so | S |
 | [BUG-6] | A crash in v0.8.2 that was never explained | [OPEN_CRASH_20260830.md](research/OPEN_CRASH_20260830.md) has the first step | S |
 | [BUG-7] | `skinning_check` crashed at exit twice in about 90 runs, after every test had passed | [PERFORMANCE_AUDIT.md](research/PERFORMANCE_AUDIT.md), F16 | M |
 | [BUG-8] | The same run gives slightly different pictures while the GPU is the bottleneck | PERFORMANCE_AUDIT.md, F14 (o) | M |
-| [BUG-9] | A collider set to **Trigger** is still solid in Play. The navmesh leaves it out, so agents walk into it. The **Trigger Volume** component works | `BodyDesc` in `jolt_physics.h` has no such setting; the tick's tooltip names a function of the old physics, `main.cpp:7938` | S |
+| [BUG-9] | A collider set to **Trigger** is still solid in Play. The navmesh leaves it out, so agents walk into it. The **Trigger Volume** component works | `BodyDesc` in `jolt_physics.h` has no such setting; the tick's tooltip in `inspector_panel.cpp` names a function of the old physics | S |
 | [BUG-10] | An FBX or USD file stays a cube in the editor. The asset browser lists both as meshes, and the loader knows only glTF, OBJ and `.pak` | `scene_render_bridge.h:256`; both importers exist and only `tools/assetcook` calls them | S |
-| [BUG-18] | Undo and redo of a created object lose what was done to it afterwards, because redo makes a new object with a new ID | the entries of **+ Add Entity** in `main.cpp`; deleting keeps the object and puts it back | S |
+| [BUG-18] | Undo and redo of a created object lose what was done to it afterwards, because redo makes a new object with a new ID | the entries of **+ Add Entity** in `hierarchy_panel.cpp`; deleting keeps the object and puts it back | S |
 | [BUG-19] | **Mortal**, **Building** and **Perks** can be added in the Inspector and have no fields there. So how long a body stays and what it drops cannot be set | end of the list in `component_inspector.cpp` | S |
 
 ## What there is and what is missing
@@ -64,7 +64,7 @@ serialization, a frame allocator, live debug switches, crash and hang reports, a
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [FND-1] | Size the frame allocator to what is used | Partial | 8 MiB per worker and frame: 192 MB on a 12-thread CPU, `main.cpp:13843` | S |
+| [FND-1] | Size the frame allocator to what is used | Partial | 8 MiB per worker and frame: 192 MB on a 12-thread CPU, `frame_allocator` in `main.cpp` | S |
 | [FND-2] | Slow the editor down while it is idle or in the background | Missing | it sleeps only while minimised. An idle editor uses 41 % of a core and 30 points of GPU load that nobody sees | S |
 | [FND-3] | One "nothing changed" test before the passes over all entities | Missing | 2 ms a frame at 20,000 entities | S |
 | [FND-4] | The script system keeps a list of scripted entities | Missing | it copies the whole entity list every Play frame; 2 ms at 20,000 entities | S |
@@ -216,7 +216,7 @@ each other, search, shoot and fight. See
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [AI-1] | Build the navmesh in the background and keep it | Partial | the first Play builds it on the main thread: seconds on a large terrain, `main.cpp:813` | M |
+| [AI-1] | Build the navmesh in the background and keep it | Partial | the first Play builds it on the main thread: seconds on a large terrain, `BeginPlayMode` in `main.cpp` | M |
 | [AI-2] | A navmesh that changes | Missing | doors, buildings, moved obstacles | M |
 | [AI-3] | Behaviour trees for a project | Partial | the library works, and only `ai_check` uses it. Agents have fixed behaviour | M |
 | [AI-4] | Crowds | Partial | agents push apart when they touch; they do not plan round each other | M |

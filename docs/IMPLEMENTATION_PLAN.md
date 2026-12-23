@@ -53,7 +53,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **1c · Copies, prefabs, redo**
 
-- [ ] **10** · NEW-5 · `main.cpp` in pieces, shared code compiled once (M)
+- [x] **10** · NEW-5 · `main.cpp` in pieces, shared code compiled once (M)
 - [ ] **11** · [BUG-18] · Redoing a created object loses what was done to it (S)
 - [ ] **12** · [BUG-2] · Duplicate makes an empty object (S)
 - [ ] **13** · NEW-2 · A prefab keeps only half of an object (S)
@@ -452,12 +452,6 @@ Block 1b makes the scene file reliable: undo, prefabs and saved games build on i
 
 #### 1c. Copies, prefabs, redo
 
-- **10 · NEW-5** (M) **`main.cpp` in pieces, shared code compiled once.** `EditorState`
-  moves to a header, `ShowInspector` (3,287 lines) and `ShowSceneHierarchy` (725) to files
-  of their own, and nothing else changes. Later work takes its part of the file out the same
-  way. Also: `ecs_bridge.cpp` is compiled 11 times in a full build, 2,200 of 15,200 seconds
-  of CPU time. Make it a library that the checks link. *Proof:* the same picture and all
-  checks, and the build times before and after.
 - **11 · [BUG-18]** (S) **Redoing a created object loses what was done to it.** One helper
   for the 14 copies of the same code under **+ Add Entity**. It keeps the created object, as
   deleting does, and redo puts the same one back. *Proof:* create, add a component, undo

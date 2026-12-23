@@ -1,0 +1,391 @@
+#include "undo_commands.h"
+
+#include "component_inspector.h"   // apply_component_state, keep_changed_components
+#include "ecs_bridge.h"
+#include "editor_scene.h"
+#include "editor_state.h"
+#include "entity.h"
+#include "logic_graph_panel.h"     // apply_logic_graph_text
+#include "scene.h"
+#include "terrain_stamps.h"        // rebuild_terrain_stack
+#include "transform_component.h"
+#include "undo_redo_manager.h"
+
+#include <spdlog/spdlog.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <utility>
+
+// ============================================================================
+// Undo support for entity creation.
+//
+// Every "Create X" command used to undo itself with
+// `scene->GetEntityByName("Cube")`. Names are NOT unique -- CreateEntity does
+// not enforce it and GetEntityByName returns the FIRST match -- so creating two
+// cubes and pressing undo removed the WRONG one, and renaming the new entity
+// first made undo silently do nothing.
+//
+// Undo that deletes the wrong object is worse than no undo, because the user
+// trusts it. So creation records the id it actually produced and undo removes
+// exactly that entity. Redo re-runs creation and overwrites the id, which is
+// why the cell is shared rather than captured by value.
+// ============================================================================
+std::shared_ptr<schizo::scene::Entity> FindEntityById(
+        const std::shared_ptr<schizo::scene::Scene>& scene, uint32_t id) {
+    if (!scene || !id) return nullptr;
+    for (const auto& e : scene->GetEntities())
+        if (e && e->GetId() == id) return e;
+    return nullptr;
+}
+
+// ============================================================================
+// Undo for a logic-graph edit.
+//
+// The graph round-trips through text (logic_to_text / logic_from_text), so an
+// entry stores the whole graph before and after. That is fine here and would
+// NOT be fine for terrain: a graph is a handful of nodes, a heightmap is
+// megabytes. Same problem, different right answer.
+// ============================================================================
+void PushLogicGraphCommand(EditorState& editor_state,
+                           schizo::editor::EcsSceneBridge* bridge,
+                           const schizo::editor::CoalescedEdit& edit) {
+    if (!bridge) return;
+    const std::string before(edit.before.begin(), edit.before.end());
+    const std::string after (edit.after.begin(),  edit.after.end());
+
+    auto apply = [bridge](const std::string& text) {
+        schizo::editor::apply_logic_graph_text(*bridge, text);
+    };
+
+    auto cmd = std::make_unique<schizo::editor::FunctionCommand>(
+        [apply, after, &editor_state]()  { apply(after);  editor_state.editor_scene->MarkModified(); },
+        [apply, before, &editor_state]() { apply(before); editor_state.editor_scene->MarkModified(); },
+        "Edit logic graph");
+    editor_state.undo_redo_manager.PushExecuted(std::move(cmd));   // the panel already applied it
+}
+
+// ============================================================================
+// Undo for a terrain sculpt stroke.
+//
+// Two problems, and the second is the one that made this the last undo item.
+//
+// A stroke spans many frames while the mouse is held, so it must be coalesced
+// like a gizmo drag — mouse-down to mouse-up is one entry.
+//
+// And a heightmap is big. Storing a full copy per stroke is the obvious
+// implementation and the wrong one: at higher resolutions that is megabytes per
+// entry, so a session of sculpting would quietly consume hundreds of MB. But a
+// brush only touches a small disc. So the stroke keeps ONE transient full
+// snapshot (cheap, and only while the mouse is down) and the entry that
+// survives stores just the bounding rectangle of what actually changed.
+//
+// Returns false when nothing changed, so a click that sculpts nothing does not
+// push a no-op onto the stack.
+// ============================================================================
+bool PushTerrainStrokeCommand(EditorState& editor_state,
+                              const std::shared_ptr<schizo::scene::Scene>& scene,
+                              uint32_t entity_id,
+                              const std::vector<float>& before_heights,
+                              const std::vector<uint8_t>& before_holes) {
+    if (!scene || !entity_id) return false;
+    auto ent = FindEntityById(scene, entity_id);
+    if (!ent) return false;
+    auto tc = ent->GetComponent<schizo::scene::TerrainComponent>();
+    if (!tc) return false;
+
+    const std::vector<float>& now_h = tc->Heights();
+    if (now_h.size() != before_heights.size()) return false;   // resized mid-stroke
+
+    const int n = tc->VertsPerSide();
+    int x0 = n, x1 = -1, z0 = n, z1 = -1;
+    for (int z = 0; z < n; ++z)
+        for (int x = 0; x < n; ++x) {
+            const size_t i = static_cast<size_t>(z) * n + x;
+            if (now_h[i] != before_heights[i]) {
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (z < z0) z0 = z;
+                if (z > z1) z1 = z;
+            }
+        }
+
+    // Holes are a separate, cell-resolution mask; a hole brush changes no
+    // heights at all, so it needs its own comparison or digging would be
+    // silently un-undoable.
+    const int res = tc->GetResolution();
+    std::vector<uint8_t> now_holes(static_cast<size_t>(res) * res, 0);
+    for (int z = 0; z < res; ++z)
+        for (int x = 0; x < res; ++x)
+            now_holes[static_cast<size_t>(z) * res + x] = tc->HasHole(x, z) ? 1u : 0u;
+    const bool holes_changed = (now_holes != before_holes) && before_holes.size() == now_holes.size();
+
+    if (x1 < x0 && !holes_changed) return false;   // the stroke did nothing
+
+    // Copy out only the changed rectangle.
+    struct Rect { int x0, z0, w, h; };
+    Rect r{0, 0, 0, 0};
+    std::vector<float> before_rect, after_rect;
+    if (x1 >= x0) {
+        r = Rect{x0, z0, x1 - x0 + 1, z1 - z0 + 1};
+        before_rect.reserve(static_cast<size_t>(r.w) * r.h);
+        after_rect.reserve(static_cast<size_t>(r.w) * r.h);
+        for (int z = r.z0; z < r.z0 + r.h; ++z)
+            for (int x = r.x0; x < r.x0 + r.w; ++x) {
+                const size_t i = static_cast<size_t>(z) * n + x;
+                before_rect.push_back(before_heights[i]);
+                after_rect.push_back(now_h[i]);
+            }
+    }
+
+    auto holes_before = holes_changed ? before_holes : std::vector<uint8_t>{};
+    auto holes_after  = holes_changed ? now_holes    : std::vector<uint8_t>{};
+
+    auto apply = [scene, entity_id, r, n, res](const std::vector<float>& rect,
+                                               const std::vector<uint8_t>& holes) {
+        auto e = FindEntityById(scene, entity_id);
+        if (!e) return;
+        auto t = e->GetComponent<schizo::scene::TerrainComponent>();
+        if (!t || t->VertsPerSide() != n) return;   // resized since; refuse rather than corrupt
+        if (!rect.empty()) {
+            auto& h = t->MutableHeights();
+            size_t k = 0;
+            for (int z = r.z0; z < r.z0 + r.h; ++z)
+                for (int x = r.x0; x < r.x0 + r.w; ++x)
+                    h[static_cast<size_t>(z) * n + x] = rect[k++];
+        }
+        if (!holes.empty() && t->GetResolution() == res) {
+            for (int z = 0; z < res; ++z)
+                for (int x = 0; x < res; ++x)
+                    t->SetHole(x, z, holes[static_cast<size_t>(z) * res + x] != 0);
+            t->MarkAllDirty();          // a hole mask is compared whole, so it is
+        } else if (!rect.empty()) {
+            // Dirty only the cells the rect touches, so undoing a small stroke
+            // rebuilds a few chunks instead of the entire terrain. The rect is
+            // in VERTEX coords; a vertex influences the cells on either side.
+            t->MarkDirtyRect(r.x0 - 1, r.z0 - 1, r.x0 + r.w, r.z0 + r.h);
+        } else {
+            t->MarkAllDirty();
+        }
+    };
+
+    auto cmd = std::make_unique<schizo::editor::FunctionCommand>(
+        [apply, after_rect, holes_after, &editor_state]() {
+            apply(after_rect, holes_after);
+            editor_state.editor_scene->MarkModified();
+        },
+        [apply, before_rect, holes_before, &editor_state]() {
+            apply(before_rect, holes_before);
+            editor_state.editor_scene->MarkModified();
+        },
+        "Sculpt terrain");
+    editor_state.undo_redo_manager.PushExecuted(std::move(cmd));   // the stroke already applied it
+    return true;
+}
+
+// One undo step for a terrain's stamps and splines (0.9.24): `before` -> as
+// they are now. The ground follows by rebuilding from what lies beneath them.
+void PushTerrainStackCommand(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
+                             uint32_t entity_id, std::vector<schizo::scene::TerrainStamp> before_stamps,
+                             std::vector<schizo::scene::TerrainSpline> before_splines, const char* what) {
+    auto e = FindEntityById(scene, entity_id);
+    auto t = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+    if (!t) return;
+    std::weak_ptr<schizo::scene::Scene> wsc = scene;
+    auto set = [wsc, entity_id, &editor_state](const std::vector<schizo::scene::TerrainStamp>& s,
+                                               const std::vector<schizo::scene::TerrainSpline>& p) {
+        if (auto en = FindEntityById(wsc.lock(), entity_id))
+            if (auto tc = en->GetComponent<schizo::scene::TerrainComponent>()) {
+                tc->MutableStamps() = s;
+                tc->MutableSplines() = p;
+                tc->MarkStackDirty();
+                schizo::scene::rebuild_terrain_stack(*tc);
+                editor_state.editor_scene->MarkModified();
+            }
+    };
+    editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
+        [set, as = t->Stamps(), ap = t->Splines()] { set(as, ap); },
+        [set, bs = std::move(before_stamps), bp = std::move(before_splines)] { set(bs, bp); }, what));
+    editor_state.editor_scene->MarkModified();
+}
+
+// ============================================================================
+// Undo for reparenting in the hierarchy.
+//
+// Dragging one entity onto another rewrites the scene graph, and it was the
+// easiest edit in the editor to do by accident -- a drag that lands one row off
+// silently restructures the scene. Recording the OLD parent makes that
+// recoverable.
+//
+// Entities are resolved by id at apply time, not captured, so an entity deleted
+// and restored by an undo of its own still resolves.
+// ============================================================================
+void PushReparentCommand(EditorState& editor_state,
+                         const std::shared_ptr<schizo::scene::Scene>& scene,
+                         uint32_t child_id,
+                         uint32_t old_parent_id,
+                         uint32_t new_parent_id) {
+    if (!scene || !child_id || old_parent_id == new_parent_id) return;
+
+    auto set_parent = [scene](uint32_t cid, uint32_t pid) {
+        auto c = FindEntityById(scene, cid);
+        if (!c) return;
+        c->SetParent(pid ? FindEntityById(scene, pid) : nullptr);
+    };
+
+    auto child = FindEntityById(scene, child_id);
+    const std::string label = "Reparent " + (child ? child->GetName() : std::string("entity"));
+
+    auto cmd = std::make_unique<schizo::editor::FunctionCommand>(
+        [set_parent, child_id, new_parent_id, &editor_state]() {
+            set_parent(child_id, new_parent_id);
+            editor_state.editor_scene->MarkModified();
+        },
+        [set_parent, child_id, old_parent_id, &editor_state]() {
+            set_parent(child_id, old_parent_id);
+            editor_state.editor_scene->MarkModified();
+        },
+        label);
+    editor_state.undo_redo_manager.PushExecuted(std::move(cmd));   // the drop already applied it
+}
+
+// ============================================================================
+// Undo for a gizmo drag.
+//
+// Moving something is the most common edit in any editor, and it was not
+// undoable. The gizmo already has explicit BeginDrag/EndDrag, so unlike
+// inspector fields there is no coalescing to infer — the gesture boundaries are
+// stated by the code. Capture on begin, push on release.
+//
+// Looks the entity up by id at apply time rather than capturing a pointer: it
+// may have been deleted and restored by an undo of its own since this entry was
+// recorded.
+// ============================================================================
+void PushGizmoTransformCommand(EditorState& editor_state,
+                               const std::shared_ptr<schizo::scene::Scene>& scene,
+                               uint32_t entity_id,
+                               const glm::vec3& before_pos,
+                               const glm::quat& before_rot,
+                               const glm::vec3& before_scale) {
+    if (!scene || !entity_id) return;
+    auto ent = FindEntityById(scene, entity_id);
+    if (!ent) return;
+    auto* t = ent->GetTransform();
+    if (!t) return;
+
+    const glm::vec3 after_pos   = t->GetLocalPosition();
+    const glm::quat after_rot   = t->GetLocalRotation();
+    const glm::vec3 after_scale = t->GetLocalScale();
+
+    // A click that selects without moving anything is not an edit. Recording it
+    // would put no-ops on the undo stack, which reads as Ctrl+Z being broken.
+    const float eps = 1e-5f;
+    const bool moved =
+        glm::length(after_pos   - before_pos)   > eps ||
+        glm::length(after_scale - before_scale) > eps ||
+        std::fabs(std::fabs(glm::dot(after_rot, before_rot)) - 1.0f) > eps;
+    if (!moved) return;
+
+    auto apply = [scene, entity_id](const glm::vec3& p, const glm::quat& r, const glm::vec3& sc) {
+        auto e = FindEntityById(scene, entity_id);
+        if (!e) return;
+        if (auto* tr = e->GetTransform()) {
+            tr->SetLocalPosition(p);
+            tr->SetLocalRotation(r);
+            tr->SetLocalScale(sc);
+        }
+    };
+
+    auto cmd = std::make_unique<schizo::editor::FunctionCommand>(
+        [apply, after_pos, after_rot, after_scale, &editor_state]() {
+            apply(after_pos, after_rot, after_scale);
+            editor_state.editor_scene->MarkModified();
+        },
+        [apply, before_pos, before_rot, before_scale, &editor_state]() {
+            apply(before_pos, before_rot, before_scale);
+            editor_state.editor_scene->MarkModified();
+        },
+        "Move " + ent->GetName());
+    // Already applied by the drag itself.
+    editor_state.undo_redo_manager.PushExecuted(std::move(cmd));
+}
+
+// ============================================================================
+// Undo for an edit in the Inspector's Gameplay Components.
+//
+// The edit arrives already coalesced — one entry per drag, not one per frame
+// (edit_coalescer.h) — and holds the changed components before and after it.
+// Both directions put stored bytes back, which works for ANY authorable
+// component with no per-component code, the same property that made play-mode
+// change keeping cheap.
+//
+// The step holds the OBJECT, as deleting does, and its components are looked up
+// when it is applied: a delete and its undo give the same object a new ECS
+// entity, so an id kept from before would write into nothing.
+// ============================================================================
+void PushComponentEditCommand(EditorState& editor_state, schizo::editor::CoalescedEdit edit) {
+    if (!editor_state.ecs_bridge || !editor_state.editor_scene) return;
+    auto object = FindEntityById(editor_state.editor_scene->GetScene(), edit.entity_id);
+    if (!object) return;
+    const std::string what = schizo::editor::keep_changed_components(edit);
+
+    auto apply = [&editor_state, object](const std::vector<uint8_t>& state) {
+        if (schizo::editor::apply_component_state(*editor_state.ecs_bridge, *object, state))
+            editor_state.editor_scene->MarkModified();
+        else
+            editor_state.set_status("Nothing changed: " + object->GetName() + " is not in this scene");
+    };
+    // Already applied by the widget as the user dragged it. Routing this
+    // through ExecuteCommand would re-apply it -- harmless for an idempotent
+    // write, wrong in principle, and wrong outright the moment a command is not
+    // idempotent.
+    editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
+        [apply, after = edit.after]() { apply(after); },
+        [apply, before = edit.before]() { apply(before); },
+        what + " (" + object->GetName() + ")"));
+}
+
+// ============================================================================
+// Undo support for entity deletion — the case people actually need.
+//
+// Deleting was NOT undoable at all: all three paths (hierarchy context menu,
+// the inspector button, the Delete key) called scene->RemoveEntity directly.
+// Undo covering "Create Cube" but not "delete the thing I spent an hour on" is
+// the wrong way round.
+//
+// This is cheap because RemoveEntity only UNREGISTERS: entities are held by
+// shared_ptr, so the object survives as long as something references it. The
+// command holds that reference, which keeps the deleted entity alive on the
+// undo stack, and AddEntity is its exact inverse. Redo re-removes the same
+// object, so identity — and therefore the ECS mapping keyed on its Transform —
+// is preserved across any number of undo/redo cycles.
+//
+// Deliberately symmetric with existing behaviour: RemoveEntity does not touch
+// children, so neither does this. Restoring more than was removed would be its
+// own kind of surprise.
+// ============================================================================
+void PushDeleteEntityCommand(EditorState& editor_state,
+                             const std::shared_ptr<schizo::scene::Scene>& scene,
+                             const std::shared_ptr<schizo::scene::Entity>& entity) {
+    if (!scene || !entity) return;
+    const std::string name = entity->GetName();
+    const uint32_t    id   = entity->GetId();
+
+    auto cmd = std::make_unique<schizo::editor::FunctionCommand>(
+        [scene, entity, id, name, &editor_state]() {
+            scene->RemoveEntity(entity);
+            if (editor_state.selected_entity_id == id)
+                editor_state.selected_entity_id = 0;
+            editor_state.editor_scene->MarkModified();
+            spdlog::info("Deleted entity: {}", name);
+        },
+        [scene, entity, &editor_state]() {
+            scene->AddEntity(entity);
+            editor_state.editor_scene->MarkModified();
+            spdlog::info("Restored entity: {}", entity->GetName());
+        },
+        "Delete " + name);
+    editor_state.undo_redo_manager.ExecuteCommand(std::move(cmd));
+}
