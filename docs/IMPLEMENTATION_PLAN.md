@@ -6,8 +6,8 @@ The open issues in the order to work through them, and below that how each one g
 It covers all 166 issues that were open on 2026-12-22 (v0.9.47). Nine more things turned up,
 five while it was written and four while 1a was built. They are called **NEW-1** to
 **NEW-9** here and have no issue. The last four stand in their block without a number, so
-that the numbers of the others stay. **NEW-10** is a wish that came later and has no place in
-the order yet.
+that the numbers of the others stay. **NEW-10** to **NEW-14** are wishes that came later.
+NEW-10 has no place in the order yet.
 
 ## The order
 
@@ -19,7 +19,7 @@ twice, because one part of them is needed early.
 | Step | Numbers | What you have afterwards |
 |---|---|---|
 | [Step 1: Bugs and dead controls](#step-1-bugs-and-dead-controls) | 1–24 | Saving, copying, prefabs and **Stop** lose nothing any more. No control is left that does nothing. |
-| [Step 2: Small and certain](#step-2-small-and-certain) | 25–44 | A crash costs a few minutes of work at most. Every change in the Inspector can be undone. The editor needs less time and memory. |
+| [Step 2: Small and certain](#step-2-small-and-certain) | 25–44 | A crash costs a few minutes of work at most. Every change in the Inspector can be undone. The editor needs less time and memory. Weapons, abilities, effects and enemies have file types of their own. |
 | [Step 3: What a game cannot do without](#step-3-what-a-game-cannot-do-without) | 45–55 | A game can have several levels, a gamepad, enemies that appear while playing, things that react to a hit, and a saved world. |
 | [Step 4: Rendering speed](#step-4-rendering-speed) | 56–71 | The same picture from fewer pixels, many small lights, good shadows without ray tracing, less GPU memory, and no freeze while loading. |
 | [Step 5: Finish what is half there](#step-5-finish-what-is-half-there) | 72–82 | Quests, shops, crafting, dialogue, cutscenes and joints come from files and nodes, without C++. |
@@ -58,6 +58,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] **11** · [BUG-18] · Redoing a created object loses what was done to it (S)
 - [x] **12** · [BUG-2] · Duplicate makes an empty object (S)
 - [x] **13** · NEW-2 · A prefab keeps only half of an object (S)
+- [x] NEW-11 · One bar at the top of the editor, a larger picture (S)
 
 **1d · Things that come out wrong**
 
@@ -110,6 +111,12 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 - [ ] **43** · [DBG-3] · `gws screenshot` (S)
 - [ ] **44** · [DBG-2] · The checks that need a GPU, in CI (M)
+
+**2e · Data types of their own**
+
+- [ ] NEW-12 · A file type for each kind of definition, Item only for what a player can own (M)
+- [ ] NEW-13 · A form for each type, and fields that offer only what fits (M)
+- [ ] NEW-14 · Types for what has none yet: enemies, loot, game modes (M)
 
 ### Step 3: What a game cannot do without
 
@@ -352,7 +359,7 @@ NEW-10, editing a scene together, waits for [decision 7](#decisions).
 
 ## Decisions
 
-These seven are open. Each has a recommendation, and only the first two matter now.
+These eight are open. Each has a recommendation, and only the first two matter now.
 
 1. **Game basics (step 3) before rendering speed (step 4)?** Yes. On GitHub it is the other
    way round. 16 later issues wait for something in step 3, and 3 for the rendering work in
@@ -376,6 +383,10 @@ These seven are open. Each has a recommendation, and only the first two matter n
 7. **When do several people get to edit one scene together (NEW-10)?** Right after 2a at the
    earliest, because it sends what [EDI-10] makes: each change as the text of the object it
    is about. It is size L, so everything after it would come later.
+8. **Which data types should there be (NEW-12 to NEW-14)?** Item, weapon, ability, status,
+   perk, skill tree, moveset, effect, enemy, loot table and game mode. Quest, recipe, shop,
+   vehicle, faction and dialogue come with [GAM-1] and [GAM-4]. One file per thing, and
+   right after 2d.
 
 ## What would change on GitHub
 
@@ -441,6 +452,7 @@ Some issues build a piece that others wait for. Build it so that all of them can
 | Pictures without a person | [DBG-3], [DBG-2] | [REN-6], [DBG-6], [DBG-7] | all of step 4, [DBG-9] |
 | One place for the camera's matrices | [REN-6] | [REN-1], [SHA-2] | [PLT-4] |
 | Motion vectors | [REN-1] | [REN-2], [REN-21], [REN-18] | |
+| A table of data types | NEW-12 | NEW-13, NEW-14, [GAM-1] | [GAM-4], [AST-1] |
 | Contact events | [PHY-1] | [LOG-1], [PHY-5] | |
 | Lines in the 3D view | [DBG-9] | [PHY-6] | [PHY-2], [GAM-8], [EDI-4] |
 | Placing a prefab, opening a scene | [GAM-3], [GAM-2] | [GAM-6], [GAM-1], [DOC-2], [GAM-13] | |
@@ -476,7 +488,7 @@ Some issues build a piece that others wait for. Build it so that all of them can
 
 - **20 · [BUG-3]** (S) **Settings in the Inspector that nothing reads.** Take them out: the
   **Physics** section, the light's shadow details, the collider's layer, mask and plane
-  normal, the camera's clear colour, **Wireframe Mode**. The scene file keeps their values.
+  normal, the camera's clear colour. The scene file keeps their values.
   [REN-5] brings back the shadow settings that then do something. *Proof:* every control
   that is left changes the picture or the game.
 - **21 · [BUG-4]** (S) **An empty window opens by default, the VFX Stack is missing in the
@@ -590,6 +602,34 @@ comes first. 2d has to be there before steps 3 and 4.
   checks, then three small scenes with a picture to compare with, then a run with validation
   on that has to print nothing. *Proof:* a change that breaks a shader on purpose turns CI
   red. *After* [DBG-3].
+
+#### 2e. Data types of their own
+
+Nearly everything a game defines is written in `.items` files today, and one editor opens
+them all. Of the 149 definitions in the test game, 9 are items. The others are effects,
+skills, abilities and weapons. This block comes before step 3 because the later steps add
+more kinds: quests, recipes, shops and dialogue would all end up in `.items` too.
+
+- **NEW-12** (M) **A file type for each kind of definition.** An **Item** is only what a
+  player can own. Everything else gets its own type: weapon, ability, status, perk, skill
+  tree, moveset, effect. One file holds one thing and has its name, such as `rifle.weapon`
+  or `firebolt.ability`, so two people rarely change the same file. One table says what a
+  type is: its ending, its icon, how it is read and written. Loading, the export and the
+  asset browser (icons, **New**, a filter by type) all use that table, so a new type is one
+  more row. Old `.items` files still load, and one click splits them. *Proof:* the test
+  game, split, registers the same 149 definitions, field for field.
+- **NEW-13** (M) **A form for each type, and fields that offer only what fits.** Items,
+  weapons and abilities have a form, the other kinds are edited as text. Describe the fields
+  of a type once (unit, range, hint), as the components do it. The form, the reader and the
+  writer come from that. A field that names another thing offers only its type: **ammo**
+  lists items, an enemy's attack lists abilities. A name that does not exist turns red.
+  *Proof:* a check writes and reads every field of every type. *After* NEW-12.
+- **NEW-14** (M) **Types for what has none yet.** Each of the 84 creatures and soldiers in
+  the test game carries its own copy of health, speed, senses and attack in the scene. An
+  **enemy** type holds them once, and an object in the scene can still differ in single
+  values. Then **loot table** and **game mode**. The prefabs in the asset browser show what
+  they are: character, enemy, pickup, door, vehicle. *Proof:* one changed number in a file
+  changes every enemy of that type. *After* NEW-13.
 
 ### 3. What a game cannot do without
 
@@ -743,9 +783,9 @@ Most of the rules exist and have tests. What is missing is a way for a project t
 #### 5a. What the rest builds on
 
 - **72 · [UI-2]** (M) **Translation, part one: a table for texts.** A table with an ID per
-  line that `.ui`, `.items` and dialogue refer to. It comes this early so that the many new
-  texts of this step are written there from the start. *Proof:* the test game's start screen
-  reads its lines from the table.
+  line that `.ui`, the data types and dialogue refer to. It comes this early so that the
+  many new texts of this step are written there from the start. *Proof:* the test game's
+  start screen reads its lines from the table.
 - **73 · [UI-4]** (M) **Rich text, tables, long lists.** The scrolling list first: shops,
   crafting and the journal need it, and `.ui` has none. Then tables, then icons and colours
   inside a line. *Proof:* a list of 1,000 entries scrolls at full speed.
@@ -757,10 +797,10 @@ Most of the rules exist and have tests. What is missing is a way for a project t
 
 - **75 · [GAM-1]** (L) **Quests, crafting, shops, building, vehicles, factions, parties.**
   Seven pieces of work, one after the other, in this order. Each brings the same four parts:
-  a block in `.items`, nodes, script functions, and its own screen. The rules and their
-  tests exist (`register_quest`, `craft`, `vendor_buy`, `place_building`). Building also
-  needs a prefab placed while playing. *Proof:* for each one, a small scene in the test game
-  that uses only files and nodes. *After* [UI-4], [GAM-3].
+  a data type of its own (NEW-12), nodes, script functions, and its own screen. The rules
+  and their tests exist (`register_quest`, `craft`, `vendor_buy`, `place_building`).
+  Building also needs a prefab placed while playing. *Proof:* for each one, a small scene in
+  the test game that uses only files and nodes. *After* [UI-4], [GAM-3], NEW-13.
 - **76 · [GAM-4]** (M) **Dialogue.** A text file with lines, choices, conditions (flags and
   items, and quests once [GAM-1] has them), events, and a sound file per line. The screen
   and a node to start it belong to it. *Proof:* a talk with a choice that depends on a flag.
@@ -840,7 +880,7 @@ What daily work on a larger project needs. The three blocks do not depend on eac
 #### 7b. Projects and assets
 
 - **90 · [AST-1]** (M) **Find broken references.** One function lists every path that a file
-  mentions, for scenes, prefabs, materials, `.items`, `.ui`, `.lgraph` and `.seq`.
+  mentions, for scenes, prefabs, materials, data types, `.ui`, `.lgraph` and `.seq`.
   `gws validate` and the export use it. It also lists data files that no scene uses any
   more. *Proof:* a project with one broken path of each kind.
 - **91 · [AST-2]** (M) **Open a project of an older version and upgrade it.** NEW-4 gives
