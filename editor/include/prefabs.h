@@ -27,7 +27,8 @@ bool PlacePrefab(EditorState& st, const std::string& path, const std::shared_ptr
 
 /// The prefab that is selected in the asset browser, on its stage: a scene of its own, with
 /// gameplay components of its own (EditorState::prefab_stage). The Inspector shows it like
-/// any object. Call it every frame; the file is read once. False: there is nothing to show.
+/// any object. Call it every frame; the file is read when it is another one than the last
+/// time: saved again from the scene, pulled, deleted. False: there is nothing to show.
 bool EnsurePrefabStage(EditorState& st);
 
 /// Writes what is on the stage back to its file. False when that did not work: the changes

@@ -14,6 +14,7 @@
 #include <spdlog/spdlog.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <system_error>
 #include <utility>
@@ -23,6 +24,13 @@ using schizo::editor::SceneSerializer;
 static std::string text_of(const std::filesystem::path& p) {
     const auto s = p.generic_u8string();
     return std::string(s.begin(), s.end());
+}
+
+// Its size and when it was written: whoever writes it changes one of them.
+static std::pair<std::uintmax_t, std::filesystem::file_time_type> file_now(const std::string& path) {
+    const std::filesystem::path p = schizo::scene::disk_path(path);
+    std::error_code gone;                                    // then both are values that no file has
+    return {std::filesystem::file_size(p, gone), std::filesystem::last_write_time(p, gone)};
 }
 
 std::string SaveAsPrefab(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& object, const std::string& folder) {
@@ -70,7 +78,9 @@ bool PlacePrefab(EditorState& st, const std::string& path, const std::shared_ptr
 bool EnsurePrefabStage(EditorState& st) {
     const std::string& path = st.asset_inspector.rel_path();
     if (path.empty()) return false;
-    if (st.prefab_edit_path != path || !st.prefab_stage) {
+    const auto file = file_now(path);
+    const bool other = st.prefab_edit_path != path || !st.prefab_stage;
+    if (other || (file != st.prefab_file && !st.prefab_dirty)) {
         // Don't lose edits to the prefab being left: while it cannot be saved, it stays.
         if (!st.prefab_not_saved_why.empty() || !FlushPrefabEdits(st)) return false;
         st.prefab_stage  = std::make_shared<schizo::scene::Scene>("prefab-stage");
@@ -79,7 +89,9 @@ bool EnsurePrefabStage(EditorState& st) {
         std::string why;
         auto root = SceneSerializer::OpenPrefab(path, st.prefab_stage, st.prefab_bridge.get(), &why);
         if (!root) st.set_status(path + " cannot be edited here: " + why);
+        if (!other) st.asset_inspector.Refresh();
         st.prefab_edit_path = path;
+        st.prefab_file      = file;
         st.prefab_root_id     = root ? root->GetId() : 0;
         st.prefab_selected_id = st.prefab_root_id;
         st.prefab_dirty       = false;
@@ -95,6 +107,7 @@ bool FlushPrefabEdits(EditorState& st) {
             spdlog::error("Prefab not saved to {}: {}", st.prefab_edit_path, st.prefab_not_saved_why);
             return false;
         }
+        st.prefab_file = file_now(st.prefab_edit_path);
         st.set_status("Saved " + st.prefab_edit_path);
         st.asset_inspector.Refresh();   // size and timestamp changed
     }

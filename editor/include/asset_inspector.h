@@ -34,9 +34,10 @@ struct AssetInspectorActions {
 class AssetInspector {
 public:
     /// Point the inspector at a file. Re-selecting the same path is a no-op, so
-    /// clicking an already-selected row does not re-read it.
+    /// clicking an already-selected row does not re-read it -- unless there was
+    /// no file any more.
     void Select(const std::string& abs_path, const std::string& rel_path, const char* type) {
-        if (abs_path == abs_path_) return;
+        if (abs_path == abs_path_ && props_.valid) return;
         abs_path_ = abs_path;
         rel_path_ = rel_path;
         type_     = type ? type : "File";

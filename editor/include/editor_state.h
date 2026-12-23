@@ -284,6 +284,7 @@ struct EditorState {
     std::shared_ptr<schizo::scene::Scene> prefab_stage;
     std::shared_ptr<schizo::editor::EcsSceneBridge> prefab_bridge;   // its objects' gameplay components
     std::string prefab_edit_path;    // which .prefab the stage holds
+    std::pair<std::uintmax_t, std::filesystem::file_time_type> prefab_file;   // the size and time that it had then
     uint32_t    prefab_root_id = 0;
     uint32_t    prefab_selected_id = 0;  // which staged entity the inspector shows
     bool        prefab_dirty   = false;

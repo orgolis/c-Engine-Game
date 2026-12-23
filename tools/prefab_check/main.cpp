@@ -343,6 +343,10 @@ void files_of_a_project() {
     check(all == "Archer (assets/prefabs/Archer.prefab)\nenemies/big/Orc (assets/enemies/big/Orc.prefab)\nguard (assets/prefabs/guard.prefab)\n"
                  "prefabs/Old (prefabs/Old.prefab)\n",
           "From Prefab lists those in assets and in the older folder, by name");
+    std::ofstream(project / "assets" / "Archer.prefab") << "x";
+    all.clear();
+    for (const auto& p : editor::find_prefabs(project)) all += p.label + "\n";
+    check(all == "assets/Archer\nassets/prefabs/Archer\nenemies/big/Orc\nguard\nprefabs/Old\n", "two with the same name are told apart by their folders");
     fs::remove_all(project, ec);
 }
 

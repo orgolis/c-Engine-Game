@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -35,7 +36,7 @@ inline std::string prefab_file_name(const std::string& object) {
 }
 
 struct PrefabFile {
-    std::string label;   // "Guard"; one from another folder with that folder: "enemies/Orc"
+    std::string label;   // "Guard"; one from another folder with that folder: "enemies/Orc". No two are the same
     std::string path;    // from the project's folder: "assets/prefabs/Guard.prefab"
 };
 
@@ -61,6 +62,10 @@ inline std::vector<PrefabFile> find_prefabs(const std::filesystem::path& project
         for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         return s;
     };
+    std::map<std::string, int> named;
+    for (const PrefabFile& f : found) ++named[lower(f.label)];
+    for (PrefabFile& f : found)
+        if (named[lower(f.label)] > 1) f.label = f.path.substr(0, f.path.size() - std::string(".prefab").size());
     std::sort(found.begin(), found.end(), [&](const PrefabFile& a, const PrefabFile& b) {
         const std::string la = lower(a.label), lb = lower(b.label);
         return la != lb ? la < lb : a.path < b.path;
