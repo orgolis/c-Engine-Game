@@ -100,6 +100,10 @@ int main() {
         // A hand edit that lands exactly on a preset should stop saying Custom.
         s.clouds = true;
         check("editing back onto High is detected", s.detect_preset() == QualityPreset::High);
+        s.editor_view_distance = 3000.0f;
+        check("how far the editor shows belongs to no preset", s.detect_preset() == QualityPreset::High);
+        s.apply_preset(QualityPreset::Low);
+        check("and choosing a preset leaves it alone", approx(s.editor_view_distance, 3000.0f));
     }
 
     std::printf("\n[group] round trip\n");
@@ -112,6 +116,7 @@ int main() {
         a.caustics = 3;               // high: no preset's
         a.shadow_distance = 333.0f;   // 0.9.5: no preset's
         a.detail_distance = 2.25f;
+        a.editor_view_distance = 6400.0f;
 
         RenderSettings b;
         render_settings_from_text(render_settings_to_text(a), b);
@@ -124,6 +129,7 @@ int main() {
                                        b.shadow_rays == a.shadow_rays && b.caustics == 3);
         check("the shadow and detail distances survive (0.9.5)",
               approx(b.shadow_distance, 333.0f) && approx(b.detail_distance, 2.25f));
+        check("how far the editor shows survives", approx(b.editor_view_distance, 6400.0f));
         check("text is stable", render_settings_to_text(b) == render_settings_to_text(a));
     }
 
@@ -163,6 +169,13 @@ int main() {
         RenderSettings ao_d;
         render_settings_from_text("PRESET=High\n", ao_d);
         check("a file from before AO_TECHNIQUE existed keeps GTAO", ao_d.ao_technique == 3);
+
+        RenderSettings far_s;
+        check("a file from before it existed shows a whole map of 16 km", far_s.editor_view_distance > 16000.0f * 1.41f);
+        render_settings_from_text("EDITOR_VIEW_DISTANCE=0\n", far_s);
+        check("a view distance of 0 is clamped", approx(far_s.editor_view_distance, RenderSettings::kMinViewDistance));
+        render_settings_from_text("EDITOR_VIEW_DISTANCE=1e12\n", far_s);
+        check("and one without end too", approx(far_s.editor_view_distance, RenderSettings::kMaxViewDistance));
 
         RenderSettings nan_s;
         render_settings_from_text("RENDER_SCALE=notanumber\n", nan_s);

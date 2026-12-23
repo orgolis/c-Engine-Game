@@ -2528,10 +2528,10 @@ std::shared_ptr<schizo::scene::Entity> PickEntityAt(
 // ---- Viewport navigation helpers (0.9.26) ----------------------------------
 // Where a ray meets the ground: any terrain, else the y = 0 plane. Returns the
 // distance along the ray, or -1. Steps grow with distance (a far hit needs no
-// centimetre accuracy) and the last step is refined, so a 2 km ray costs a few
-// hundred height samples.
+// centimetre accuracy) and the last step is refined, so a ray of 25 km costs some
+// thousand height samples.
 static float NavGroundHit(const std::shared_ptr<schizo::scene::Scene>& scene,
-                          const glm::vec3& ro, const glm::vec3& rd, float max_t = 4000.0f) {
+                          const glm::vec3& ro, const glm::vec3& rd, float max_t) {
     float best = -1.0f;
     if (scene) {
         for (const auto& e : scene->GetEntities()) {
@@ -5122,7 +5122,7 @@ void ShowViewport(EditorState& editor_state) {
                 const float vy = std::clamp(io.MousePos.y - image_min.y, 0.0f, std::max(1.0f, viewport_size.y - 1.0f));
                 auto [o, d] = vcam.GetPickingRay(vx, vy, viewport_size.x, viewport_size.y);
                 ro = o; rd = d;
-                const float t = NavGroundHit(scene, ro, rd);
+                const float t = NavGroundHit(scene, ro, rd, vcam.GetViewDistance());
                 if (t > 0.0f) return t;
                 return std::clamp(NavAltitude(scene, ro) * 2.0f, 10.0f, 600.0f);
             };
@@ -5177,8 +5177,8 @@ void ShowViewport(EditorState& editor_state) {
                     const float notches = std::clamp(io.MouseWheel, -4.0f, 4.0f) * (io.KeyShift ? 2.5f : 1.0f);
                     float step = dist * 0.2f * notches;
                     if (step > 0.0f) step = std::min(step, std::max(0.0f, dist - 0.3f));
-                    // Out no further than the view reaches (far plane 1000 m).
-                    else step = std::max(step, -std::max(0.0f, 800.0f - dist));
+                    // Out no further than the view reaches.
+                    else step = std::max(step, -std::max(0.0f, vcam.GetReach() - dist));
                     vcam.Translate(rd * step);
                 }
             }
@@ -7685,6 +7685,7 @@ int main(int argc, char** argv) {
         // ----------------------------------------------------------------
         schizo::editor::EditorScene editor_scene;
         EditorState editor_state;
+        editor_state.viewport_camera.SetViewDistance(render_settings.editor_view_distance);
         editor_state.editor_scene       = &editor_scene;
         editor_state.viewport_texture_id = viewport_ds;
         schizo::editor::live_panel().init(&device);
@@ -10893,7 +10894,7 @@ int main(int argc, char** argv) {
                         // Keep the current view direction, unless it looks up.
                         glm::vec3 dir = vcam.GetForward();
                         if (dir.y > -0.2f) dir = glm::normalize(glm::vec3(dir.x, -0.45f, dir.z));
-                        const float dist = std::min(800.0f, radius / std::sin(glm::radians(vcam.GetFovDegrees()) * 0.5f) * fit);
+                        const float dist = std::min(vcam.GetReach(), radius / std::sin(glm::radians(vcam.GetFovDegrees()) * 0.5f) * fit);
                         vcam.FlyTo(c - dir * dist, c);
                     }
                 }
@@ -12868,6 +12869,12 @@ int main(int argc, char** argv) {
             // a panel makes its neighbours expand to refill the window.
             // ------------------------------------------------------------
             if (!editor_state.game_fullscreen) { GWS_PROFILE_ZONE("ui_menubar"); ShowMainMenuBar(editor_state, glfw_window); }
+            // The view distance chosen in its Camera menu, kept once the slider is let go.
+            if (const float reach = editor_state.viewport_camera.GetViewDistance();
+                reach != render_settings.editor_view_distance && !ImGui::IsAnyItemActive()) {
+                render_settings.editor_view_distance = reach;
+                schizo::editor::save_render_settings(render_settings);
+            }
             ViewportToolKeys(editor_state);
             {
                 GWS_PROFILE_ZONE("ui_dockspace");

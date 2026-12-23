@@ -326,7 +326,7 @@ gesture works on a table and across a whole map:
 
 | Input | Does |
 |---|---|
-| Scroll | moves a fifth of the way toward the ground under the cursor per notch (Shift: faster); out again the same way, so it never passes through the ground, nor out past 800 m from it (the view ends at 1 km) |
+| Scroll | moves a fifth of the way toward the ground under the cursor per notch (Shift: faster); out again the same way, so it never passes through the ground, nor out past four fifths of the view distance, so that the ground stays in the picture |
 | Right drag | grabs the ground under the cursor and drags it (the point stays under the mouse) |
 | Middle drag | looks around |
 | Alt + middle drag | orbits round the point under the cursor |
@@ -339,6 +339,21 @@ Keys work while the viewport has focus; Ctrl held leaves them alone (Ctrl+S,
 Ctrl+D). Before, every move was a fixed few centimetres a frame. Test hook:
 `GWS_TEST_NAV=<key>,<from>,<until>` holds a key (`W`, `F`, ... or `WHEEL+` /
 `WHEEL-`) over those frames and logs where the camera ends up.
+
+### How far it shows (0.9.52)
+
+| What | How far | Where to set it |
+|---|---|---|
+| The editor's picture | 25 km to begin with, 100 m to 100 km. It belongs to you, not to the scene | **Camera > View distance** (`EDITOR_VIEW_DISTANCE` in the render settings) |
+| The game's picture | the camera's **Far**: 10 km on a new camera. A scene from before keeps its own; one that names none keeps 1 km | Inspector > Camera |
+| Plants, rocks and trees | each layer's **Draw distance**: 70 to 300 m on a new layer, up to 2 km | Inspector > Terrain > Foliage |
+| The sun's shadows | 60, 120 or 250 m at Low, Medium and High, up to 1 km | Post-Processing > Quality, **Shadow distance** |
+| Fog | the scene's **Range**, 20 m to 20 km. What lies farther gets as much fog as at that distance | Inspector > Scene Environment > Atmosphere |
+| Everything, with World Streaming on | in at 160 m, out at 240 m | fixed ([World Streaming](SCENE-MANAGEMENT-SYSTEM.md#world-streaming)) |
+
+A large number costs no precision ([The camera's depth](LIGHTING-SYSTEM.md#the-cameras-depth-0952)).
+It costs what there is to draw out there. On a map of 16 km with 10,000 objects a frame takes
+4.8 ms at 1 km and 5.1 ms at 25 km (RTX 3060, 1920x1032), and 100 km cost the same as 25.
 
 ### Shaping the ground in the viewport
 

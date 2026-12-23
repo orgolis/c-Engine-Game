@@ -353,7 +353,7 @@ void ShowInspector(EditorState& editor_state) {
                     changed |= ImGui::DragFloat("Height##atm", &atm.height_base, 0.5f, -500.0f, 2000.0f, "%.1f m");
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Densest at and below this height");
                     changed |= ImGui::SliderFloat("Thins above##atm", &atm.height_falloff, 0.0f, 0.5f, "%.3f");
-                    changed |= ImGui::SliderFloat("Range##atm", &atm.range, 20.0f, 400.0f, "%.0f m");
+                    changed |= ImGui::SliderFloat("Range##atm", &atm.range, 20.0f, 20000.0f, "%.0f m", ImGuiSliderFlags_Logarithmic);
                     changed |= ImGui::ColorEdit3("Colour##atm", &atm.colour.x);
                     changed |= ImGui::ColorEdit3("Sky light##atm", &atm.ambient.x);
                     changed |= ImGui::SliderFloat("Sunlight##atm", &atm.sun_scatter, 0.0f, 3.0f);
@@ -1732,7 +1732,8 @@ void ShowInspector(EditorState& editor_state) {
                         const glm::vec3 ro = editor_state.viewport_camera.GetPosition();
                         const glm::vec3 rd = -glm::vec3(glm::inverse(editor_state.viewport_camera.GetViewMatrix())[2]);
                         const float half = terrain_comp->GetSize() * 0.5f;
-                        for (float t = 1.0f; t < 4000.0f; t += std::max(0.5f, terrain_comp->CellSize())) {
+                        const float reach = editor_state.viewport_camera.GetViewDistance();
+                        for (float t = 1.0f; t < reach; t += std::max(0.5f, terrain_comp->CellSize())) {
                             const glm::vec3 lp = ro + rd * t - tb;
                             if (lp.x < -half || lp.x > half || lp.z < -half || lp.z > half) continue;
                             if (lp.y <= terrain_comp->SampleHeightLocal(lp.x, lp.z)) { drop = glm::vec2(lp.x, lp.z); break; }
@@ -3392,7 +3393,7 @@ void ShowInspector(EditorState& editor_state) {
                     editor_state.editor_scene->MarkModified();
                 }
                 float fp = cam->GetFarPlane();
-                if (ImGui::DragFloat("Far##cam",  &fp, 1.0f, np + 0.01f, 100000.0f)) {
+                if (ImGui::DragFloat("Far##cam", &fp, std::max(0.1f, fp * 0.005f), np + 0.01f, 100000.0f, "%.0f m")) {
                     cam->SetFarPlane(fp);
                     editor_state.editor_scene->MarkModified();
                 }

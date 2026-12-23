@@ -31,7 +31,7 @@ std::shared_ptr<const CameraComponent> lens_of(const schizo::scene::Entity& came
 }
 
 glm::mat4 projection_of(const CameraComponent* lens, float aspect) {
-    if (!lens) return glm::perspective(glm::radians(45.0f), aspect, 0.1f, 1000.0f);
+    if (!lens) return glm::perspective(glm::radians(45.0f), aspect, 0.1f, 10000.0f);
     glm::mat4 proj = lens->GetProjectionMatrix(aspect);
     // A field of view chosen in the game's settings (vertical, degrees).
     if (const float fov = play_settings().fov; fov > 0.0f && lens->GetProjection() == CameraProjection::Perspective)

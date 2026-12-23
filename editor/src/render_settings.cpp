@@ -134,6 +134,8 @@ void RenderSettings::sanitize() {
     if (shadow_distance > 2000.0f) shadow_distance = 2000.0f;
     if (!(detail_distance >= 0.5f)) detail_distance = 0.5f;
     if (detail_distance > 4.0f) detail_distance = 4.0f;
+    if (!(editor_view_distance >= kMinViewDistance)) editor_view_distance = kMinViewDistance;   // also catches NaN
+    if (editor_view_distance > kMaxViewDistance) editor_view_distance = kMaxViewDistance;
 }
 
 std::string render_settings_to_text(const RenderSettings& s) {
@@ -154,6 +156,7 @@ std::string render_settings_to_text(const RenderSettings& s) {
     o << "AO_TECHNIQUE=" << s.ao_technique << "\n";
     o << "SHADOW_DISTANCE=" << s.shadow_distance << "\n";
     o << "DETAIL_DISTANCE=" << s.detail_distance << "\n";
+    o << "EDITOR_VIEW_DISTANCE=" << s.editor_view_distance << "\n";
     o << "FOLIAGE_PATH=" << (s.foliage_gpu ? "gpu" : "classic") << "\n";
     // 2 (0.9.4): FROXEL means "volumetric fog allowed" -- see load_render_settings.
     o << "SETTINGS_VERSION=2\n";
@@ -186,6 +189,7 @@ void render_settings_from_text(const std::string& text, RenderSettings& out) {
         else if (k == "AO_TECHNIQUE") out.ao_technique = static_cast<int>(as_float(trim(v), 3.0f));
         else if (k == "SHADOW_DISTANCE") out.shadow_distance = as_float(trim(v), out.shadow_distance);
         else if (k == "DETAIL_DISTANCE") out.detail_distance = as_float(trim(v), out.detail_distance);
+        else if (k == "EDITOR_VIEW_DISTANCE") out.editor_view_distance = as_float(trim(v), out.editor_view_distance);
         else if (k == "FOLIAGE_PATH") out.foliage_gpu = trim(v) == "gpu";
     }
     out.sanitize();

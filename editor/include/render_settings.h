@@ -79,6 +79,10 @@ struct RenderSettings {
     /// every foliage layer's draw distance and the light shafts' reach, times this.
     /// 1 is what they were authored at.
     float detail_distance = 1.5f;
+    /// How far the editor's own camera shows (metres); the game's cameras have their
+    /// Far. The default reaches from corner to corner of a map of 16 km. In no preset:
+    /// what it costs depends on the map, not on the machine.
+    float editor_view_distance = 25000.0f;
     /// Foliage drawn as GPU-culled instances (0.9.14, FOLIAGE_PATH=gpu) instead
     /// of one draw item per plant (classic). GWS_FOLIAGE_GPU=1/0 overrides it.
     bool foliage_gpu = false;
@@ -124,6 +128,8 @@ struct RenderSettings {
 
     static constexpr float kMinScale = 0.25f;
     static constexpr float kMaxScale = 1.0f;
+    static constexpr float kMinViewDistance = 100.0f;
+    static constexpr float kMaxViewDistance = 100000.0f;
 };
 
 /// Serialise to the same shape every other document in this engine uses:

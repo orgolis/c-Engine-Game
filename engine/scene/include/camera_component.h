@@ -80,7 +80,7 @@ private:
     float            fov_degrees_  = 60.0f;
     float            ortho_size_   = 5.0f;
     float            near_plane_   = 0.1f;
-    float            far_plane_    = 1000.0f;
+    float            far_plane_    = 10000.0f;
     glm::vec4        clear_color_  = glm::vec4(0.1f, 0.1f, 0.1f, 1.0f);
 };
 

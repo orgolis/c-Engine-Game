@@ -37,7 +37,7 @@ struct CameraComponent {
     float    fov           = 60.0f;  // degrees, perspective only
     float    ortho_size    = 10.0f;  // half-height, orthographic only
     float    near_plane    = 0.1f;
-    float    far_plane     = 1000.0f;
+    float    far_plane     = 10000.0f;
     uint32_t flags         = 1;      // bit0 active
 };
 

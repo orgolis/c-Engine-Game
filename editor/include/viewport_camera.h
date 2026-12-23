@@ -89,8 +89,14 @@ public:
      * @brief Get projection matrix
      */
     glm::mat4 GetProjectionMatrix(float aspect) const {
-        return glm::perspective(glm::radians(fov_), aspect, 0.1f, 1000.0f);
+        return glm::perspective(glm::radians(fov_), aspect, 0.1f, view_distance_);
     }
+
+    /** How far it shows, in metres (the setting editor_view_distance). */
+    float GetViewDistance() const { return view_distance_; }
+    void SetViewDistance(float metres) { view_distance_ = std::max(1.0f, metres); }
+    /** How far off the middle of things a move may leave it, so that they stay in view. */
+    float GetReach() const { return 0.8f * view_distance_; }
     
     /**
      * @brief Third-person follow: place the camera at target+offset and orient
@@ -266,40 +272,10 @@ public:
      */
     std::pair<glm::vec3, glm::vec3> GetPickingRay(float screen_x, float screen_y, 
                                                    float viewport_width, float viewport_height) const {
-        // Normalize screen coordinates to NDC [-1, 1]
-        float ndc_x = (2.0f * screen_x) / viewport_width - 1.0f;
-        float ndc_y = 1.0f - (2.0f * screen_y) / viewport_height;
-        
-        // Calculate aspect ratio
-        float aspect = viewport_width / viewport_height;
-        
-        // Get projection matrix with same aspect ratio
-        glm::mat4 proj = glm::perspective(glm::radians(fov_), aspect, 0.1f, 1000.0f);
-        
-        // Inverse transformation: NDC -> eye space -> world space
-        glm::mat4 inv_proj = glm::inverse(proj);
-        glm::mat4 inv_view = glm::inverse(GetViewMatrix());
-        
-        // Create NDC ray endpoints
-        glm::vec4 ray_ndc_near(ndc_x, ndc_y, -1.0f, 1.0f);
-        glm::vec4 ray_ndc_far(ndc_x, ndc_y, 1.0f, 1.0f);
-        
-        // Transform to eye space
-        glm::vec4 ray_eye_near = inv_proj * ray_ndc_near;
-        ray_eye_near /= ray_eye_near.w;
-        
-        glm::vec4 ray_eye_far = inv_proj * ray_ndc_far;
-        ray_eye_far /= ray_eye_far.w;
-        
-        // Transform to world space
-        glm::vec4 ray_world_near = inv_view * ray_eye_near;
-        glm::vec4 ray_world_far = inv_view * ray_eye_far;
-        
-        // Ray origin is camera position, direction is from near to far
-        glm::vec3 ray_origin = position_;
-        glm::vec3 ray_direction = glm::normalize(glm::vec3(ray_world_far) - glm::vec3(ray_world_near));
-        
-        return {ray_origin, ray_direction};
+        const float x = 2.0f * screen_x / viewport_width - 1.0f;    // -1 .. 1 to the right
+        const float y = 1.0f - 2.0f * screen_y / viewport_height;   // -1 .. 1 upward
+        const float half = std::tan(glm::radians(fov_) * 0.5f);
+        return {position_, glm::normalize(front_ + right_ * (x * half * viewport_width / viewport_height) + up_ * (y * half))};
     }
     
     /**
@@ -360,6 +336,7 @@ private:
     float yaw_ = -90.0f;
     float pitch_ = -11.5f;  // Fixed: was -20, now points toward origin at (0,0,0)
     float fov_ = 45.0f;
+    float view_distance_ = 25000.0f;
     
     float pan_speed_ = 0.01f;
     float zoom_speed_ = 0.1f;

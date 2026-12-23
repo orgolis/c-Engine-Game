@@ -76,7 +76,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 - [x] **33** · [AI-1] · The navmesh in the background (M)
 - [x] **58** · [REN-6] · Reversed depth (M)
-- [ ] NEW-16 · See farther than 1 km (M)
+- [x] NEW-16 · See farther than 1 km (M)
 
 **1f · Dead controls and crashes**
 
@@ -468,17 +468,6 @@ Some issues build a piece that others wait for. Build it so that all of them can
 | Textures by number | [REN-13] | [REN-12], [ANI-8], [REN-14] | [REN-15] |
 
 ### 1. Bugs and dead controls
-
-#### 1e. Large maps
-
-- **NEW-16** (M) **See farther than 1 km.** The editor shows nothing beyond 1 km, however
-  large the map is, and no setting changes that. It gets a **View distance** in the
-  **Camera** menu, kept for each person, that reaches across a map of 16 km to begin with.
-  Zooming out, framing an object and painting on the ground reach as far. A new camera for
-  a game starts with a **Far** of 10 km. Cameras in saved scenes keep theirs. Leave out
-  what is smaller than a pixel, if the measurements ask for it. *Proof:* on a map of 16 km
-  the mountains at the other end are in the picture, and the frame times at 1, 25 and
-  100 km are written down. *After* [REN-6].
 
 #### 1f. Dead controls and crashes
 
