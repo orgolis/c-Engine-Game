@@ -2,25 +2,15 @@
 // level_tools_panel — arrays, scatter, splines and greybox in the editor (4.7).
 //
 // The maths lives in level_tools.h and is tested there. This is the surface:
-// which entity is being duplicated, where the copies go, and what a copy
-// actually consists of.
-//
-// That last point turned out to matter. The editor's existing Duplicate copies
-// the TRANSFORM ONLY -- the copy has no mesh and no renderer, so it is an
-// invisible empty entity sitting exactly where you asked for a duplicate. An
-// array of forty of those is forty invisible objects, which would have read as
-// "the array tool is broken". clone_entity here copies what makes an object
-// visible, and the greybox tools create entities that are visible by
-// construction.
+// which object is copied, and where the copies go.
 // ============================================================================
 #include "level_tools_panel.h"
 
 #include "level_tools.h"
+#include "object_copies.h"
 #include "snapping.h"
 
-#include "collider_component.h"
 #include "entity.h"
-#include "mesh_component.h"
 #include "mesh_renderer_component.h"
 #include "scene.h"
 #include "transform.h"
@@ -31,71 +21,28 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace schizo::editor {
 
 namespace {
 
-/// Copy the parts of `src` that make it a visible object.
-///
-/// Not a deep clone of everything: scripts, audio sources and NPC agents are
-/// deliberately left off, because forty copies of a patrolling guard or a
-/// looping sound is never what "array this fence post" meant.
-std::shared_ptr<scene::Entity> clone_entity(const std::shared_ptr<scene::Scene>& scene,
-                                            const std::shared_ptr<scene::Entity>& src,
-                                            const std::string& name) {
-    if (!scene || !src) return nullptr;
-    auto dst = scene->CreateEntity(name);
-    if (!dst) return nullptr;
-
-    if (auto* mc = src->GetMeshComponent(); mc && !mc->mesh_path.empty())
-        dst->SetMesh(mc->mesh_path);
-
-    if (auto mr = src->GetComponent<scene::MeshRendererComponent>()) {
-        if (auto out = dst->AddComponent<scene::MeshRendererComponent>(mr->GetMeshType(),
-                                                                       mr->GetColor())) {
-            out->SetMetallic(mr->GetMetallic());
-            out->SetRoughness(mr->GetRoughness());
-            out->SetEmissive(mr->GetEmissive());
-            out->SetEmissiveIntensity(mr->GetEmissiveIntensity());
-        }
-    }
-
-    // Colliders come along: a duplicated wall that you can walk through is a
-    // bug report waiting to happen.
-    if (auto cc = src->GetComponent<scene::ColliderComponent>()) {
-        if (auto out = dst->AddComponent<scene::ColliderComponent>()) {
-            out->SetShape(cc->GetShape());
-            out->SetRadius(cc->GetRadius());
-            out->SetHeight(cc->GetHeight());
-            out->SetDynamic(cc->IsDynamic());
-        }
-    }
-
-    if (src->GetParent()) dst->SetParent(src->GetParent());
-    return dst;
-}
-
+/// A copy of `src`, with all it has, at each of the places. Its own rotation and scale
+/// count too: a half-size rock scattered at 0.8 gets 0.4, and a post that was turned
+/// upright stands upright in every copy.
 void place(const std::shared_ptr<scene::Scene>& scene,
            const std::shared_ptr<scene::Entity>& src,
            const std::vector<Placement>& places,
            const SnapSettings& snap,
-           bool skip_first) {
-    const glm::vec3 base_scale = src->GetTransform()->GetLocalScale();
-
-    for (size_t i = skip_first ? 1u : 0u; i < places.size(); ++i) {
-        auto e = clone_entity(scene, src, src->GetName() + "_" + std::to_string(i));
-        if (!e) continue;
-        auto* t = e->GetTransform();
-
-        glm::vec3 p = places[i].position;
-        if (snap.enabled) p = snap_position(p, snap.translate);
-        t->SetLocalPosition(p);
-        t->SetLocalRotation(places[i].rotation);
-        // The placement's scale MULTIPLIES the source's, so scattering a
-        // half-size rock at 0.8 gives 0.4 rather than snapping it to 0.8 and
-        // quietly discarding what the artist set.
-        t->SetLocalScale(base_scale * places[i].scale);
+           ObjectGameplay* gameplay) {
+    const scene::Transform& own = *std::as_const(*src).GetTransform();
+    const auto copies = copy_beside(scene, {src}, places.size(), gameplay);
+    for (size_t i = 0; i < copies.size(); ++i) {
+        scene::Transform& t = *copies[i]->GetTransform();
+        t.SetLocalPosition(snap.enabled ? snap_position(places[i].position, snap.translate) : places[i].position);
+        t.SetLocalRotation(places[i].rotation * own.GetLocalRotation());
+        t.SetLocalScale(own.GetLocalScale() * places[i].scale);
     }
 }
 
@@ -106,6 +53,7 @@ void draw_level_tools_panel(bool& open,
                             uint32_t selected_entity_id,
                             const SnapSettings& snap,
                             Spline& spline,
+                            ObjectGameplay* gameplay,
                             const AddToScene& add) {
     if (!open) return;
 
@@ -123,8 +71,8 @@ void draw_level_tools_panel(bool& open,
     ImGui::Separator();
 
     // The source stays selected, for the next one.
-    const auto copies = [&](const char* what, const std::vector<Placement>& places, bool skip_first) {
-        add(what, [&] { place(scene, src, places, snap, skip_first); }, /*select=*/false);
+    const auto copies = [&](const char* what, const std::vector<Placement>& places) {
+        add(what, [&] { place(scene, src, places, snap, gameplay); }, /*select=*/false);
     };
 
     // ---- array -------------------------------------------------------------
@@ -134,9 +82,12 @@ void draw_level_tools_panel(bool& open,
         ImGui::DragFloat3("step", &p.step.x, 0.05f);
         ImGui::Checkbox("centre on source", &p.center);
         if (ImGui::Button("Build array") && src) {
-            // skip_first: placement 0 IS the source, and cloning it would leave
-            // a duplicate exactly on top of the original.
-            copies("Build array", build_array(src->GetTransform()->GetLocalPosition(), p), /*skip_first=*/!p.center);
+            // The source is one of the array: the first, or with an odd count in the middle
+            // when centred. A copy there would stand in it, where nobody sees it.
+            const glm::vec3 own = src->GetTransform()->GetLocalPosition();
+            auto places = build_array(own, p);
+            std::erase_if(places, [&](const Placement& at) { return glm::distance(at.position, own) < 1e-3f; });
+            copies("Build array", places);
         }
         ImGui::SameLine();
         ImGui::TextDisabled("%d x %d x %d", p.count_x, p.count_y, p.count_z);
@@ -157,7 +108,7 @@ void draw_level_tools_panel(bool& open,
 
         if (ImGui::Button("Scatter") && src) {
             const auto places = build_scatter(src->GetTransform()->GetLocalPosition(), p);
-            copies("Scatter", places, /*skip_first=*/false);
+            copies("Scatter", places);
             if (static_cast<int>(places.size()) < p.count)
                 spdlog::info("[level] scatter placed {} of {} — the rest could not "
                              "satisfy min distance {}", places.size(), p.count, p.min_distance);
@@ -186,7 +137,7 @@ void draw_level_tools_panel(bool& open,
             ImGui::TextDisabled("length ~%.1f units, evenly spaced by arc length",
                                 spline.length());
         if (ImGui::Button("Distribute along spline") && src && spline.size() >= 2)
-            copies("Distribute along spline", spline.distribute(count, align), /*skip_first=*/false);
+            copies("Distribute along spline", spline.distribute(count, align));
     }
 
     // ---- greybox -----------------------------------------------------------

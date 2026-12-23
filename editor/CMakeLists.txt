@@ -9,6 +9,7 @@ add_library(editor_core STATIC
     src/edit_coalescer.cpp
     src/undo_redo_manager.cpp
     src/objects_step.cpp
+    src/object_copies.cpp
     src/play_mode_changes.cpp
     src/unsaved_question.cpp
     src/component_inspector.cpp

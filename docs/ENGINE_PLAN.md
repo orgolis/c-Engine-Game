@@ -42,7 +42,6 @@ tried out; each issue says how.
 
 | ID | What | Where | Size |
 |---|---|---|---|
-| [BUG-2] | **Duplicate** in the hierarchy makes an empty entity: it copies the name, the transform and the parent, and no components. **Copy** next to it only writes a line in the log | the menu of a row in `hierarchy_panel.cpp`; `clone_entity` in `level_tools_panel.cpp` copies more | S |
 | [BUG-3] | Settings in the Inspector that nothing reads: the whole **Physics** section (what works is under **Collider**); a light's shadow quality, bias, filter radius, planes, cascades, volumetric intensity and spot falloff; a collider's layer, mask and plane normal; a camera's clear colour; the viewport's **Wireframe Mode** | connect or remove them; the physics has three fixed layers | S |
 | [BUG-4] | Two windows: **Debug Systems** is open by default and only says that it is disabled. The **VFX Stack** is missing in the View menu and opens from the command palette alone | `ShowDebugPanels` in `main.cpp`, `vfx_stack_panel.cpp` | S |
 | [BUG-5] | Play crashes on a CPU without AVX2, about 5 % of machines: Jolt is built for AVX2, the engine is not | build Jolt for the baseline, or check at the start and say so | S |
@@ -290,7 +289,7 @@ audio mixer, and a choice of what to keep after Play.
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [EDI-1] | Copy, paste and duplicate by keyboard | Missing | only Delete works. With BUG-2 | S |
+| [EDI-1] | Copy, paste and duplicate by keyboard | Missing | only Delete works. All of them are in the menu of the hierarchy | S |
 | [EDI-2] | Autosave, recovery after a crash, a safe start without scripts | Missing | the crash handler exists; it does not save the work | M |
 | [EDI-3] | Placed prefabs follow their file | Missing | copies are baked today. Needs overrides per copy. A prefab on its stage is also not drawn in the viewport | L |
 | [EDI-4] | "Why can I not see this?" | Missing | walk the chain: active, size, material, light, culled, behind the camera | M |
@@ -299,7 +298,8 @@ audio mixer, and a choice of what to keep after Play.
 | [EDI-7] | 100,000 objects in a scene | Partial | 20,000 are measured and fine | M |
 | [EDI-8] | Select several objects, and find one by name in the hierarchy | Missing | one object is selected at a time, so moving or deleting ten means ten times | M |
 | [EDI-9] | Extensions that add panels, Inspector sections, property fields and importers | Partial | a script in the project's `editor_scripts/` folder can add commands to the command palette, and nothing else | M |
-| [EDI-10] | Undo for changes in the Inspector | Partial | creating, deleting, renaming and moving objects with the gizmo can be undone, and so can gameplay components, terrain, biomes, foliage, rivers and logic graphs. Other changes in the Inspector cannot: a typed position, a light, a camera, a collider, water, fog, sound, particles, an added component. Neither can **Duplicate** | M |
+| [EDI-10] | Undo for changes in the Inspector | Partial | creating, deleting, renaming and moving objects with the gizmo can be undone, and so can gameplay components, terrain, biomes, foliage, rivers and logic graphs. Other changes in the Inspector cannot: a typed position, a light, a camera, a collider, water, fog, sound, particles, an added component | M |
+| NEW-10 | Several people editing one scene together | Missing | a wish without a date: see [decision 7](IMPLEMENTATION_PLAN.md#decisions) | L |
 
 ### Scripting and logic graphs
 
@@ -477,7 +477,6 @@ failing once.
 | Java scripting | Python, C++, C# and logic graphs cover it |
 | Our own version control | use Git and LFS |
 | Hosted services, a paid marketplace | a business to run, not a feature |
-| Several people editing one scene at once | the wrong problem for small teams |
 | A second graphics API | Vulkan runs everywhere the engine ships |
 | Our own physics or audio engine | Jolt and miniaudio are good |
 | Matching Unreal's Nanite and Lumen | nobody picks an engine for the third-best version. Voxel trees in the distance were worth it and are done |
@@ -546,7 +545,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 
 <!-- The issue of each row. -->
 
-[BUG-2]: https://github.com/orgolis/c-Engine-Game/issues/209
 [BUG-3]: https://github.com/orgolis/c-Engine-Game/issues/208
 [BUG-4]: https://github.com/orgolis/c-Engine-Game/issues/207
 [BUG-5]: https://github.com/orgolis/c-Engine-Game/issues/206

@@ -675,6 +675,16 @@ if(MINGW)
     target_link_options(undo_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
+# objecttext_check: a copy of an object has all that the object has, every setting
+# of every component. It reads the headers for what there is to set, so a new
+# setting that the scene file does not keep fails here, and not in somebody's scene.
+add_executable(objecttext_check objecttext_check/main.cpp)
+target_link_libraries(objecttext_check PRIVATE editor_core)
+target_compile_features(objecttext_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(objecttext_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
 # taskrunner_check: background work must not freeze the editor, and its
 # completion callbacks must land on the editor thread. Both are the kind of
 # property that seems fine until a driver crash appears days later in code that

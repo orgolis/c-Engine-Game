@@ -41,6 +41,19 @@ void DeleteObjects(EditorState& editor_state, const std::shared_ptr<schizo::scen
                    const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects, std::string what = {},
                    std::unique_ptr<schizo::editor::EditorCommand> with = nullptr);
 
+/// Duplicate: a copy of each, with all it has and everything below it, right after its
+/// original. One undo step, and the first copy is selected.
+void DuplicateObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
+                      const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects);
+
+/// Copy keeps the objects in the editor as they are now. Paste makes new ones of them, in
+/// the same place in the world or as children of `parent`: as often as you like, and in
+/// another scene too.
+void CopyObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
+                 const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects);
+void PasteObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
+                  const std::shared_ptr<schizo::scene::Entity>& parent = nullptr);
+
 void PushLogicGraphCommand(EditorState& editor_state,
                            schizo::editor::EcsSceneBridge* bridge,
                            const schizo::editor::CoalescedEdit& edit);

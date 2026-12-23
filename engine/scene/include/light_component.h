@@ -161,19 +161,6 @@ public:
      */
     void SetSpotFalloff(float falloff) { MarkChanged(); spot_falloff_ = std::max(0.1f, falloff); }
     
-    /**
-     * Get light attenuation (linear, quadratic)
-     */
-    glm::vec2 GetAttenuation() const { return attenuation_; }
-    
-    /**
-     * Set light attenuation (linear, quadratic)
-     */
-    void SetAttenuation(float linear, float quadratic) { MarkChanged();
-        attenuation_.x = std::max(0.0f, linear);
-        attenuation_.y = std::max(0.0f, quadratic);
-    }
-    
     // ========== Shadow Properties ==========
     
     /**
@@ -306,7 +293,6 @@ private:
     float range_ = 10.0f;                    // For point and spot lights
     glm::vec2 spot_angles_ = glm::vec2(15.0f, 30.0f);  // Inner, outer in degrees
     float spot_falloff_ = 2.0f;              // Exponent for smooth falloff
-    glm::vec2 attenuation_ = glm::vec2(0.09f, 0.032f);  // Linear, quadratic
     
     // Shadow properties
     bool cast_shadow_ = true;

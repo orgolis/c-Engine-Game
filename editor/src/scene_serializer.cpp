@@ -26,11 +26,16 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <unordered_set>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <istream>
+#include <map>
+#include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 #include <unordered_map>
 #include <glm/glm.hpp>
@@ -62,20 +67,43 @@ namespace {
 // The scene stores the names it was saved with, so those older files are still
 // found. Saving writes new ones and leaves the old ones alone: another scene
 // may still read them.
+//
+// An object that is copied in memory has them in its ObjectText.
 struct DataFiles {
-    schizo::scene::SaveFiles& files;
+    schizo::scene::SaveFiles*           files = nullptr;
+    std::map<std::string, std::string>* memory = nullptr;
     std::string dir;       // the scene's folder, with its slash
     std::string prefix;    // "north.scene."
     int grounds = 0;       // terrains written so far: the number in the name
 
     DataFiles(schizo::scene::SaveFiles& save, const std::string& scene_path)
-        : files(save), dir(dir_of(scene_path)), prefix(scene_path.substr(dir.size()) + ".") {
+        : files(&save), dir(dir_of(scene_path)), prefix(scene_path.substr(dir.size()) + ".") {
         // '|' separates the fields of the lines these names are written into.
         for (char& c : prefix)
             if (c == '|' || std::iscntrl(static_cast<unsigned char>(c))) c = '_';
     }
+    explicit DataFiles(ObjectText& text) : memory(&text.data) {}
+
     void write(const std::string& name, std::initializer_list<schizo::scene::SaveFiles::Bytes> parts) {
-        files.write(dir + name, parts);
+        if (files) { files->write(dir + name, parts); return; }
+        std::string& bytes = (*memory)[name];
+        for (const auto& part : parts) bytes.append(static_cast<const char*>(part.data), part.size);
+    }
+};
+
+// The same for reading.
+struct DataSource {
+    std::string dir;
+    const std::map<std::string, std::string>* memory = nullptr;
+
+    // Null when there is no such file.
+    std::unique_ptr<std::istream> open(const std::string& name) const {
+        if (memory) {
+            const auto at = memory->find(name);
+            return at == memory->end() ? nullptr : std::make_unique<std::istringstream>(at->second, std::ios::binary);
+        }
+        auto file = std::make_unique<std::ifstream>(schizo::scene::disk_path(dir + name), std::ios::binary);
+        return *file ? std::move(file) : nullptr;
     }
 };
 
@@ -109,6 +137,10 @@ bool is_conflict(const std::string& line) { return line.compare(0, 8, "<<<<<<< "
 // version goes up (kSceneFormat) when an existing line means something else, and
 // editors before that refuse the file.
 //
+// In a prefab, and in the text of a copy, the gameplay components stand in the block
+// of their object: COMPONENT=<name><tab><its bytes>. A scene has a file for them
+// (north.scene.gameplay).
+//
 // Version 1, up to 0.9.48, had no version line. ID was the number the object had
 // while the editor ran, another one in every run. ACTIVE=0 also stood on every
 // object below a switched-off one.
@@ -121,14 +153,15 @@ bool is_conflict(const std::string& line) { return line.compare(0, 8, "<<<<<<< "
 // PREFABS use the identical writer -- a prefab is a scene file holding one
 // subtree, and two writers would drift the moment a component gained a field.
 //
-// `subtree_ids`, when given, is the set of ids being written. PARENT_ID is
-// emitted only for a parent INSIDE that set, which is what detaches a prefab's
-// root from whatever it was parented to in the scene it came from. Passing
-// nullptr writes the parent unconditionally, which is the scene-save case.
+// `subtree_ids`, when given, is the set of ids being written: a prefab, or a copy.
+// PARENT_ID is emitted only for a parent INSIDE that set, which is what detaches a
+// prefab's root from whatever it was parented to in the scene it came from. And the
+// gameplay components stand in the block; a scene has them in a file of their own.
+// Passing nullptr writes the parent unconditionally, which is the scene-save case.
 void write_entity_block(std::ostream& file,
                        const std::shared_ptr<schizo::scene::Entity>& entity,
                        DataFiles& data,
-                       const std::unordered_set<uint32_t>* subtree_ids) {
+                       const std::unordered_set<uint32_t>* subtree_ids, ObjectGameplay* gameplay = nullptr) {
     const std::string id = permanent_id_text(entity->EnsurePermanentId());
     file << "[ENTITY_" << id << "]\n";
     file << "NAME=" << entity->GetName() << "\n";
@@ -235,6 +268,8 @@ void write_entity_block(std::ostream& file,
         file << "MESH_RENDERER_OCCLUSION="   << mr->GetOcclusion()   << "\n";
         auto e = mr->GetEmissive();
         file << "MESH_RENDERER_EMISSIVE="    << e.r << "," << e.g << "," << e.b << "\n";
+        if (mr->GetEmissiveIntensity() != 1.0f)
+            file << "MESH_RENDERER_EMISSIVE_INTENSITY=" << mr->GetEmissiveIntensity() << "\n";
         if (mr->HasAlbedoTexture())
             file << "MESH_RENDERER_ALBEDO_TEX=" << mr->GetAlbedoTexturePath() << "\n";
         // A .mat reference. The inline fields above are still written
@@ -248,20 +283,23 @@ void write_entity_block(std::ostream& file,
         if (mr->GetOverrideAssetMaterial())
             file << "MESH_RENDERER_MATERIAL_OVERRIDE=1\n";
         // Material-instance overrides. Written only when something is
-        // actually overridden, so scenes that use none do not churn.
-        if (mr->GetMaterialOverrides() != 0u) {
-            file << "MESH_RENDERER_MATOVR=" << mr->GetMaterialOverrides() << "\n";
+        // actually overridden, so scenes that use none do not churn. The tiling is
+        // kept while its override is off, too.
+        const bool overrides = mr->GetMaterialOverrides() != 0u;
+        if (overrides) file << "MESH_RENDERER_MATOVR=" << mr->GetMaterialOverrides() << "\n";
+        if (overrides || mr->GetUvScale() != glm::vec2(1.0f))
             file << "MESH_RENDERER_MATOVR_UVS=" << mr->GetUvScale().x  << ","
                  << mr->GetUvScale().y  << "\n";
+        if (overrides || mr->GetUvOffset() != glm::vec2(0.0f))
             file << "MESH_RENDERER_MATOVR_UVO=" << mr->GetUvOffset().x << ","
                  << mr->GetUvOffset().y << "\n";
-        }
     }
 
     // LightComponent — full property emission (previous version emitted
     // these keys but the load path ignored them).
     if (auto light_comp = entity->GetComponent<schizo::scene::LightComponent>()) {
         file << "LIGHT_TYPE="        << static_cast<int>(light_comp->GetType()) << "\n";
+        if (!light_comp->IsEnabled()) file << "LIGHT_ENABLED=0\n";
         auto color = light_comp->GetColor();
         file << "LIGHT_COLOR="       << color.r << "," << color.g << "," << color.b << "\n";
         file << "LIGHT_INTENSITY="   << light_comp->GetIntensity() << "\n";
@@ -312,9 +350,9 @@ void write_entity_block(std::ostream& file,
         file << "CAMERA_CLEAR_COLOR=" << cc.r << "," << cc.g << "," << cc.b << "," << cc.a << "\n";
     }
 
-    // ColliderComponent — authoring data for Phase 2 physics. Only
-    // fields relevant to the chosen shape are written; the loader
-    // ignores irrelevant ones for that shape.
+    // ColliderComponent — authoring data for Phase 2 physics. The sizes that
+    // its shape uses are written, and any other that was set: a cylinder's, and
+    // what is left of a shape that was chosen before.
     if (auto col = entity->GetComponent<schizo::scene::ColliderComponent>()) {
         file << "HAS_COLLIDER=1\n";
         file << "COLLIDER_SHAPE=" << static_cast<int>(col->GetShape()) << "\n";
@@ -326,26 +364,17 @@ void write_entity_block(std::ostream& file,
         file << "COLLIDER_LAYER=" << static_cast<int>(col->GetLayer()) << "\n";
         file << "COLLIDER_MASK=" << col->GetMask() << "\n";
 
-        switch (col->GetShape()) {
-            case schizo::scene::ColliderShape::Box: {
-                auto he = col->GetHalfExtents();
-                file << "COLLIDER_HALF_EXTENTS=" << he.x << "," << he.y << "," << he.z << "\n";
-                break;
-            }
-            case schizo::scene::ColliderShape::Sphere:
-                file << "COLLIDER_RADIUS=" << col->GetRadius() << "\n";
-                break;
-            case schizo::scene::ColliderShape::Capsule:
-                file << "COLLIDER_RADIUS=" << col->GetRadius() << "\n";
-                file << "COLLIDER_HEIGHT=" << col->GetHeight() << "\n";
-                break;
-            case schizo::scene::ColliderShape::Plane: {
-                auto n = col->GetPlaneNormal();
-                file << "COLLIDER_PLANE_NORMAL=" << n.x << "," << n.y << "," << n.z << "\n";
-                break;
-            }
-            default: break;
-        }
+        using Shape = schizo::scene::ColliderShape;
+        const Shape shape = col->GetShape();
+        const schizo::scene::ColliderComponent plain;
+        if (const auto& he = col->GetHalfExtents(); shape == Shape::Box || he != plain.GetHalfExtents())
+            file << "COLLIDER_HALF_EXTENTS=" << he.x << "," << he.y << "," << he.z << "\n";
+        if (shape == Shape::Sphere || shape == Shape::Capsule || col->GetRadius() != plain.GetRadius())
+            file << "COLLIDER_RADIUS=" << col->GetRadius() << "\n";
+        if (shape == Shape::Capsule || col->GetHeight() != plain.GetHeight())
+            file << "COLLIDER_HEIGHT=" << col->GetHeight() << "\n";
+        if (const auto& n = col->GetPlaneNormal(); shape == Shape::Plane || n != plain.GetPlaneNormal())
+            file << "COLLIDER_PLANE_NORMAL=" << n.x << "," << n.y << "," << n.z << "\n";
     }
 
     // Audio Source
@@ -590,8 +619,13 @@ void write_entity_block(std::ostream& file,
         file << "DRY_VOLUME=" << static_cast<int>(dv->GetShape()) << "," << sz.x << "," << sz.y << "," << sz.z << "\n";
     }
 
-    if (const auto* kept = entity->GetKeptText())
+    const auto* kept = entity->GetKeptText();
+    if (kept)
         for (const std::string& line : kept->lines) file << line << "\n";
+    if (subtree_ids && gameplay)
+        for (const std::string& line : gameplay->components(*entity)) file << "COMPONENT=" << line << "\n";
+    else if (subtree_ids && kept)
+        for (const std::string& line : kept->components) file << "COMPONENT=" << line << "\n";
 
     file << "\n";
 }
@@ -710,22 +744,46 @@ void collect_subtree(const std::shared_ptr<schizo::scene::Entity>& e,
 }
 } // namespace
 
+// The blocks of these objects with everything below them, parents before children.
+// One that hangs below another of them comes with that one.
+static std::size_t write_objects(std::ostream& file, DataFiles& data,
+                                 const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects, ObjectGameplay* gameplay) {
+    std::unordered_set<const schizo::scene::Entity*> chosen, done;
+    for (const auto& e : objects) chosen.insert(e.get());
+    std::vector<std::shared_ptr<schizo::scene::Entity>> all;
+    for (const auto& e : objects) {
+        if (!e || !done.insert(e.get()).second) continue;
+        bool below = false;
+        for (auto p = e->GetParent(); p && !below; p = p->GetParent()) below = chosen.count(p.get()) != 0;
+        if (!below) collect_subtree(e, all);
+    }
+
+    // The id set the writer consults. Built BEFORE anything is written, so a
+    // child whose parent is outside the subtree cannot smuggle in a dangling
+    // PARENT_ID that would land it at the scene root on load with no warning.
+    std::unordered_set<uint32_t> ids;
+    ids.reserve(all.size());
+    for (const auto& e : all) ids.insert(e->GetId());
+    for (const auto& e : all) write_entity_block(file, e, data, &ids, gameplay);
+    return all.size();
+}
+
+ObjectText SceneSerializer::WriteObjects(const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects, ObjectGameplay* gameplay) {
+    ObjectText out;
+    std::ostringstream text;
+    gws::assets::exact_numbers(text);
+    DataFiles data(out);
+    text << "PREFAB_VERSION=" << kSceneFormat << "\n\n";
+    if (write_objects(text, data, objects, gameplay) > 0) out.text = text.str();
+    return out;
+}
+
 bool SceneSerializer::SavePrefab(const std::string& filepath,
                                  const std::shared_ptr<schizo::scene::Entity>& root, std::string* why) {
     if (!root) {
         spdlog::error("Cannot save a null entity as a prefab");
         return false;
     }
-
-    std::vector<std::shared_ptr<schizo::scene::Entity>> subtree;
-    collect_subtree(root, subtree);
-
-    // The id set the writer consults. Built BEFORE anything is written, so a
-    // child whose parent is outside the subtree cannot smuggle in a dangling
-    // PARENT_ID that would land it at the scene root on load with no warning.
-    std::unordered_set<uint32_t> ids;
-    ids.reserve(subtree.size());
-    for (const auto& e : subtree) ids.insert(e->GetId());
 
     schizo::scene::SaveFiles files;
     const std::string path = schizo::scene::to_utf8(filepath);
@@ -745,14 +803,13 @@ bool SceneSerializer::SavePrefab(const std::string& filepath,
             for (const std::string& line : kept->header) file << line << "\n";
         file << "ENTITY_COUNT=\n";
         file << "\n";
-        for (const auto& entity : subtree) write_entity_block(file, entity, data, &ids);
+        const std::size_t count = write_objects(file, data, {root}, nullptr);
         if (!files.commit()) {
             if (why) *why = files.error();
             spdlog::error("Prefab not saved to {}: {}", filepath, files.error());
             return false;
         }
-        spdlog::info("Prefab '{}' saved to {} ({} entities)",
-                     root->GetName(), filepath, subtree.size());
+        spdlog::info("Prefab '{}' saved to {} ({} entities)", root->GetName(), filepath, count);
         return true;
     } catch (const std::exception& e) {
         spdlog::error("Exception while saving prefab: {}", e.what());
@@ -771,6 +828,7 @@ struct ParsedEntity {
     uint64_t saved_id = 0;        // 0 = the file has none for it
     uint64_t parent_id = 0;       // 0 = no parent
     std::vector<std::string> unknown;   // lines for a newer version
+    std::vector<std::string> components;   // gameplay: "Name<tab>bytes"
     std::string name = "Entity";
     std::string tag;
     bool active = true;
@@ -785,8 +843,6 @@ struct ParsedEntity {
     // one where forgetting produced no symptom at all.
     schizo::scene::ParticleEmitterComponent emitter;
     schizo::scene::NpcAgentComponent        npc;
-    std::string                             npc_target;
-    std::string                             npc_ability;
     bool                                    has_emitter = false;
     bool                                    has_npc     = false;
 
@@ -815,6 +871,7 @@ struct ParsedEntity {
     float mesh_renderer_roughness  = 0.7f;
     float mesh_renderer_occlusion  = 1.0f;
     glm::vec3 mesh_renderer_emissive{0.0f};
+    float mesh_renderer_emissive_intensity = 1.0f;
     std::string mesh_renderer_albedo_tex;
     std::string mesh_renderer_material;              // .mat asset; wins over the inline fields
     bool mesh_renderer_override_asset_mat = false;
@@ -824,6 +881,7 @@ struct ParsedEntity {
 
     bool has_light = false;
     int  light_type = 0;
+    bool light_enabled = true;
     glm::vec3 light_color{1.0f};
     bool light_has_color = false;
     float light_intensity = 1.0f;
@@ -993,8 +1051,8 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     // Reflected components first: they own any line starting with their
     // prefix, and fall through when they do not recognise the key, so every
     // legacy parser below still gets its turn and old scenes keep loading.
-    if (starts_with(line, "NPCAGENT_TARGET", v)) { p.npc_target = v; p.has_npc = true; return true; }
-    if (starts_with(line, "NPCAGENT_ABILITY", v)) { p.npc_ability = v; p.has_npc = true; return true; }
+    if (starts_with(line, "NPCAGENT_TARGET", v)) { p.npc.target_name = v; p.has_npc = true; return true; }
+    if (starts_with(line, "NPCAGENT_ABILITY", v)) { p.npc.ability = v; p.has_npc = true; return true; }
     if (starts_with(line, "EMITTER_VFX_PATH", v)) { p.emitter.vfx_path = v; p.has_emitter = true; return true; }
     if (schizo::scene::apply_reflected_line(
             "EMITTER", line, &p.emitter,
@@ -1054,6 +1112,7 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         p.mesh_renderer_emissive = {r, g, b};
         return true;
     }
+    if (starts_with(line, "MESH_RENDERER_EMISSIVE_INTENSITY", v)) { read_float(v, p.mesh_renderer_emissive_intensity); return true; }
     if (starts_with(line, "MESH_RENDERER_ALBEDO_TEX", v)) { p.mesh_renderer_albedo_tex = v; return true; }
     // Checked before MESH_RENDERER_MATERIAL so the longer key wins the prefix
     // match — starts_with is a prefix test, and "MESH_RENDERER_MATERIAL" is a
@@ -1066,6 +1125,7 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     if (starts_with(line, "MESH_RENDERER_MATERIAL", v)) { p.mesh_renderer_material = v; return true; }
 
     if (starts_with(line, "LIGHT_TYPE", v))        { p.has_light = true; p.light_type = whole(v); return true; }
+    if (starts_with(line, "LIGHT_ENABLED", v))     { p.light_enabled = (v == "1"); return true; }
     if (starts_with(line, "LIGHT_COLOR", v)) {
         float r = 1, g = 1, b = 1;
         std::sscanf(v.c_str(), "%f,%f,%f", &r, &g, &b);
@@ -1318,6 +1378,8 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         return true;
     }
 
+    if (starts_with(line, "COMPONENT", v) && v.find('\t') != std::string::npos) { p.components.push_back(v); return true; }
+
     if (starts_with(line, "SCRIPT_PARAM", v)) {   // name=value (before SCRIPT_PATH so the prefix wins)
         auto eq = v.find('=');
         if (eq != std::string::npos) p.script_params.emplace_back(v.substr(0, eq), v.substr(eq + 1));
@@ -1385,8 +1447,7 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     return false;
 }
 
-std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
-                                                       const std::string& scene_dir) {
+std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p, const DataSource& data) {
     using namespace schizo::scene;
 
     auto e = std::make_shared<Entity>(p.name);
@@ -1407,11 +1468,7 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
     if (p.has_emitter)
         if (auto* pec = e->GetParticleEmitterComponent()) *pec = p.emitter;
     if (p.has_npc)
-        if (auto* nac = e->GetNpcAgentComponent()) {
-            *nac = p.npc;
-            if (!p.npc_target.empty()) nac->target_name = p.npc_target;
-            nac->ability = p.npc_ability;
-        }
+        if (auto* nac = e->GetNpcAgentComponent()) *nac = p.npc;
 
     if (auto smc = e->GetSkinnedMeshComponent(); !p.skinned_path.empty() && smc) {
         smc->gltf_path  = p.skinned_path;
@@ -1457,6 +1514,7 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
             mr->SetRoughness(p.mesh_renderer_roughness);
             mr->SetOcclusion(p.mesh_renderer_occlusion);
             mr->SetEmissive(p.mesh_renderer_emissive);
+            mr->SetEmissiveIntensity(p.mesh_renderer_emissive_intensity);
             mr->SetAlbedoTexturePath(p.mesh_renderer_albedo_tex);
             mr->SetMaterialPath(p.mesh_renderer_material);
             mr->SetOverrideAssetMaterial(p.mesh_renderer_override_asset_mat);
@@ -1473,6 +1531,7 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
         auto lc = e->AddComponent<LightComponent>(
             static_cast<LightType>(p.light_type), "Light");
         if (lc) {
+            lc->SetEnabled(p.light_enabled);
             // First the temperature: it works a colour out, and the lamp's own one is to stay.
             lc->SetTemperature(p.light_temperature);
             if (p.light_has_color) lc->SetColor(p.light_color);
@@ -1548,9 +1607,9 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
         for (size_t bi = 0; bi < p.biomes.size(); ++bi) {
             schizo::scene::Biome b = p.biomes[bi];
             if (bi < p.biome_paints.size() && !p.biome_paints[bi].empty()) {
-                std::ifstream pb(schizo::scene::disk_path(scene_dir + p.biome_paints[bi]), std::ios::binary);
+                const auto pb = data.open(p.biome_paints[bi]);
                 std::vector<uint8_t> px(static_cast<size_t>(schizo::scene::kBiomeRes) * schizo::scene::kBiomeRes);
-                if (pb && pb.read(reinterpret_cast<char*>(px.data()), static_cast<std::streamsize>(px.size()))) b.paint = std::move(px);
+                if (pb && pb->read(reinterpret_cast<char*>(px.data()), static_cast<std::streamsize>(px.size()))) b.paint = std::move(px);
             }
             bs.push_back(std::move(b));
         }
@@ -1562,9 +1621,9 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
         for (size_t li = 0; li < p.foliage.size(); ++li) {
             schizo::scene::FoliageLayer l = p.foliage[li];
             if (li < p.foliage_masks.size() && !p.foliage_masks[li].empty()) {
-                std::ifstream mb(schizo::scene::disk_path(scene_dir + p.foliage_masks[li]), std::ios::binary);
+                const auto mb = data.open(p.foliage_masks[li]);
                 std::vector<uint8_t> m(static_cast<size_t>(schizo::scene::kFoliageMaskRes) * schizo::scene::kFoliageMaskRes);
-                if (mb && mb.read(reinterpret_cast<char*>(m.data()), static_cast<std::streamsize>(m.size()))) l.mask = std::move(m);
+                if (mb && mb->read(reinterpret_cast<char*>(m.data()), static_cast<std::streamsize>(m.size()))) l.mask = std::move(m);
             }
             layers.push_back(std::move(l));
         }
@@ -1583,14 +1642,13 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
         if (tc) {
             tc->SetHeightScale(p.terrain_height_scale);
             if (!p.terrain_heights_file.empty()) {
-                std::ifstream hb(schizo::scene::disk_path(scene_dir + p.terrain_heights_file), std::ios::binary);
-                if (hb) {
+                if (const auto hb = data.open(p.terrain_heights_file)) {
                     auto& H = tc->MutableHeights();
-                    hb.read(reinterpret_cast<char*>(H.data()),
+                    hb->read(reinterpret_cast<char*>(H.data()),
                             static_cast<std::streamsize>(H.size() * sizeof(float)));
                     tc->MarkDirty();
                 } else {
-                    spdlog::warn("Terrain '{}' is flat: its file {}{} is missing", p.name, scene_dir, p.terrain_heights_file);
+                    spdlog::warn("Terrain '{}' is flat: its file {}{} is missing", p.name, data.dir, p.terrain_heights_file);
                 }
             }
             // Splat layers + tiling + the painted splatmap.
@@ -1608,20 +1666,19 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
             }
             // Holes (caves).
             if (!p.terrain_holes_file.empty()) {
-                std::ifstream ob(schizo::scene::disk_path(scene_dir + p.terrain_holes_file), std::ios::binary);
-                if (ob) {
+                if (const auto ob = data.open(p.terrain_holes_file)) {
                     auto& H2 = tc->MutableHoles();
-                    ob.read(reinterpret_cast<char*>(H2.data()),
+                    ob->read(reinterpret_cast<char*>(H2.data()),
                             static_cast<std::streamsize>(H2.size()));
                     tc->MarkDirty();
                 }
             }
             if (!p.terrain_flow_file.empty()) {   // settled water (W4.6)
-                std::ifstream fb(schizo::scene::disk_path(scene_dir + p.terrain_flow_file), std::ios::binary);
+                const auto fb = data.open(p.terrain_flow_file);
                 int32_t res = 0;
-                if (fb && fb.read(reinterpret_cast<char*>(&res), sizeof(res)) && res > 0 && res <= 4096) {
+                if (fb && fb->read(reinterpret_cast<char*>(&res), sizeof(res)) && res > 0 && res <= 4096) {
                     std::vector<glm::vec2> F(static_cast<size_t>(res) * res);
-                    if (fb.read(reinterpret_cast<char*>(F.data()), static_cast<std::streamsize>(F.size() * sizeof(glm::vec2))))
+                    if (fb->read(reinterpret_cast<char*>(F.data()), static_cast<std::streamsize>(F.size() * sizeof(glm::vec2))))
                         tc->SetSettledFlow(res, std::move(F));
                 }
             }
@@ -1640,23 +1697,22 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
                 tc->SetWaterToHorizon(p.terrain_water_horizon);
             }
             if (!p.terrain_splat_file.empty()) {
-                std::ifstream sb(schizo::scene::disk_path(scene_dir + p.terrain_splat_file), std::ios::binary);
-                if (sb) {
+                if (const auto sb = data.open(p.terrain_splat_file)) {
                     int sres = 0;
-                    sb >> sres;
-                    sb.get(); // consume the newline after the header
+                    *sb >> sres;
+                    sb->get(); // consume the newline after the header
                     if (sres > 0) {
                         tc->ResizeSplat(sres);
                         std::vector<uint8_t> S(static_cast<size_t>(sres) * sres * 4, 0);
-                        sb.read(reinterpret_cast<char*>(S.data()), static_cast<std::streamsize>(S.size()));
+                        sb->read(reinterpret_cast<char*>(S.data()), static_cast<std::streamsize>(S.size()));
                         tc->SetSplatRGBA(0, S);
                         if (!p.terrain_splat2_file.empty()) {
-                            std::ifstream sb2(schizo::scene::disk_path(scene_dir + p.terrain_splat2_file), std::ios::binary);
+                            const auto sb2 = data.open(p.terrain_splat2_file);
                             int r2 = 0;
-                            if (sb2 && (sb2 >> r2) && r2 == sres) {
-                                sb2.get();
+                            if (sb2 && (*sb2 >> r2) && r2 == sres) {
+                                sb2->get();
                                 std::vector<uint8_t> S2(S.size(), 0);
-                                sb2.read(reinterpret_cast<char*>(S2.data()), static_cast<std::streamsize>(S2.size()));
+                                sb2->read(reinterpret_cast<char*>(S2.data()), static_cast<std::streamsize>(S2.size()));
                                 tc->SetSplatRGBA(4, S2);
                             }
                         }
@@ -1670,9 +1726,8 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
                 tc->MutableSplines() = p.terrain_splines;
                 bool based = false;
                 if (!p.terrain_stack_file.empty()) {
-                    std::ifstream kb(schizo::scene::disk_path(scene_dir + p.terrain_stack_file), std::ios::binary);
-                    if (kb) {
-                        const std::string bytes((std::istreambuf_iterator<char>(kb)), std::istreambuf_iterator<char>());
+                    if (const auto kb = data.open(p.terrain_stack_file)) {
+                        const std::string bytes((std::istreambuf_iterator<char>(*kb)), std::istreambuf_iterator<char>());
                         based = schizo::scene::load_stack_sidecar(*tc, bytes);
                     }
                 }
@@ -1813,27 +1868,27 @@ ParsedFile parse(std::istream& in) {
     return f;
 }
 
-// The objects of a file, in its order and hanging on each other as it says. `dir`
+// The objects of a file, in its order and hanging on each other as it says. `data`
 // is where the ground of its terrains lies.
 //
 // `keep_ids`: they are the file's own objects and have its IDs, where a placed
 // prefab is a copy. An object without an ID, or with that of another one, gets
 // one made from its place in the file: the same every time the file is read.
-std::vector<std::shared_ptr<schizo::scene::Entity>> build(ParsedFile& f, const std::string& dir, bool keep_ids) {
+std::vector<std::shared_ptr<schizo::scene::Entity>> build(const ParsedFile& f, const DataSource& data, bool keep_ids) {
     std::unordered_map<uint64_t, size_t> by_id;              // the first one with that ID
     std::vector<std::pair<uint64_t, size_t>> again;          // the others: somebody copied a block in the file
     std::vector<std::shared_ptr<schizo::scene::Entity>> made;
     made.reserve(f.objects.size());
     for (size_t i = 0; i < f.objects.size(); ++i) {
-        ParsedEntity& p = f.objects[i];
-        made.push_back(construct_entity(p, dir));
+        const ParsedEntity& p = f.objects[i];
+        made.push_back(construct_entity(p, data));
         const bool first = p.saved_id != 0 && by_id.try_emplace(p.saved_id, i).second;
         if (p.saved_id != 0 && !first) {
             again.emplace_back(p.saved_id, i);
             spdlog::warn("'{}' has the same ID as '{}'. It gets one of its own", p.name, f.objects[by_id[p.saved_id]].name);
         }
         if (keep_ids) made[i]->SetPermanentId(first ? p.saved_id : schizo::scene::permanent_id_from(p.saved_id, i));
-        if (!p.unknown.empty()) made[i]->KeepText().lines = std::move(p.unknown);
+        if (!p.unknown.empty()) made[i]->KeepText().lines = p.unknown;
     }
     // A parent may come later in the file than its child, so the links are last.
     for (size_t i = 0; i < made.size(); ++i) {
@@ -1856,6 +1911,19 @@ std::vector<std::shared_ptr<schizo::scene::Entity>> build(ParsedFile& f, const s
         for (const auto& e : made)
             if (e->GetParent() && !e->GetParent()->IsActiveInHierarchy()) e->SetActive(true);
     return made;
+}
+
+// The gameplay components in the blocks, for the objects that were made of them, once
+// or several times, and are in the scene by now. Without a bridge they stay with the
+// objects as text, and it takes them when it loads the scene's gameplay file.
+void give_components(const ParsedFile& f, const std::vector<SceneSerializer::Objects>& made, ObjectGameplay* gameplay, bool copies) {
+    std::vector<ObjectGameplay::Components> all;
+    for (const auto& objects : made)
+        for (size_t i = 0; i < objects.size(); ++i)
+            if (!f.objects[i].components.empty()) all.push_back({objects[i], f.objects[i].components});
+    if (all.empty()) return;
+    if (gameplay) gameplay->give(all, copies);
+    else for (auto& c : all) c.object->KeepText().components = std::move(c.lines);
 }
 
 } // namespace
@@ -1881,7 +1949,9 @@ std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::stri
         scene->SetAtmosphere(f.atmosphere);
         scene->GetKeptText().lines = std::move(f.unknown);
         scene->GetKeptText().sections = std::move(f.sections);
-        for (auto& e : build(f, dir_of(schizo::scene::to_utf8(filepath)), /*keep_ids=*/true)) scene->AddEntity(e);
+        const auto objects = build(f, {dir_of(schizo::scene::to_utf8(filepath))}, /*keep_ids=*/true);
+        for (const auto& e : objects) scene->AddEntity(e);
+        give_components(f, {objects}, nullptr, /*copies=*/false);
 
         scene->Initialize();
         spdlog::info("Scene loaded successfully from: {} ({} entities)", filepath, f.objects.size());
@@ -1915,7 +1985,7 @@ static std::shared_ptr<schizo::scene::Entity> read_prefab(
 
         // In a copy, the file's IDs only link its objects to each other: each of them
         // gets its own when the scene is saved, so a prefab can be placed twice.
-        const auto entities = build(f, dir_of(schizo::scene::to_utf8(filepath)), /*keep_ids=*/itself);
+        const auto entities = build(f, {dir_of(schizo::scene::to_utf8(filepath))}, /*keep_ids=*/itself);
 
         // The first without a parent in the file is the prefab's root: the writer
         // puts parents before their children.
@@ -1929,6 +1999,7 @@ static std::shared_ptr<schizo::scene::Entity> read_prefab(
         }
         if (itself && !f.unknown.empty()) root->KeepText().header = std::move(f.unknown);
         for (const auto& e : entities) scene->AddEntity(e);
+        give_components(f, {entities}, nullptr, /*copies=*/!itself);
         spdlog::info("Prefab '{}' {} ({} entities)", filepath, itself ? "opened" : "instantiated", entities.size());
         return root;
     } catch (const std::exception& e) {
@@ -1945,6 +2016,28 @@ std::shared_ptr<schizo::scene::Entity> SceneSerializer::LoadPrefab(
 std::shared_ptr<schizo::scene::Entity> SceneSerializer::OpenPrefab(
     const std::string& filepath, const std::shared_ptr<schizo::scene::Scene>& scene, std::string* why) {
     return read_prefab(filepath, scene, nullptr, /*itself=*/true, why);
+}
+
+std::vector<SceneSerializer::Objects> SceneSerializer::ReadObjects(
+    const ObjectText& text, size_t times, ObjectGameplay* gameplay, const std::function<void(std::vector<Objects>&)>& add) {
+    std::vector<Objects> copies;
+    if (text.empty() || times == 0) return copies;
+    try {
+        std::istringstream in(text.text);
+        const ParsedFile f = parse(in);
+        if (f.problem) {
+            spdlog::error("Objects not copied: {}", f.problem);
+            return copies;
+        }
+        const DataSource data{{}, &text.data};
+        for (size_t i = 0; i < times; ++i) copies.push_back(build(f, data, /*keep_ids=*/false));
+        add(copies);
+        give_components(f, copies, gameplay, /*copies=*/true);
+    } catch (const std::exception& e) {
+        spdlog::error("Objects not copied: {}", e.what());
+        copies.clear();
+    }
+    return copies;
 }
 
 } // namespace schizo::editor

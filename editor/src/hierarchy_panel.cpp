@@ -221,6 +221,13 @@ void ShowSceneHierarchy(EditorState& editor_state) {
             }
         };
 
+        // In the menu of a row, and in the one of the empty part below the rows.
+        const auto paste_entry = [&] {
+            const bool any = !editor_state.copied.empty();
+            if (ImGui::MenuItem(any ? ("Paste " + editor_state.copied.what).c_str() : "Paste", nullptr, false, any))
+                PasteObjects(editor_state, scene);
+        };
+
         // One row: the tree node and everything a row does (select, drag,
         // drop, context menu). Returns TreeNodeEx's result -- true means it
         // pushed, and the caller pops. Children are NOT drawn here; the row
@@ -309,23 +316,7 @@ void ShowSceneHierarchy(EditorState& editor_state) {
                           entity->GetName().c_str());
                     }
 
-                    if (ImGui::MenuItem("Duplicate")) {
-                        // Create a copy of this entity
-                        auto duplicated = scene->CreateEntity(entity->GetName() + "_copy");
-                        auto src_transform = entity->GetTransform();
-                        auto dst_transform = duplicated->GetTransform();
-                        dst_transform->SetLocalPosition(src_transform->GetLocalPosition());
-                        dst_transform->SetLocalRotation(src_transform->GetLocalRotation());
-                        dst_transform->SetLocalScale(src_transform->GetLocalScale());
-
-                        // If entity has a parent, set the same parent for the copy
-                        if (entity->GetParent()) {
-                            duplicated->SetParent(entity->GetParent());
-                        }
-
-                        spdlog::info("Duplicated entity: {} -> {}", entity->GetName(), duplicated->GetName());
-                        editor_state.editor_scene->MarkModified();
-                    }
+                    if (ImGui::MenuItem("Duplicate")) DuplicateObjects(editor_state, scene, {entity});
 
                     if (ImGui::MenuItem("Create Child"))
                         AddObjects(editor_state, scene, "Create child of " + entity->GetName(), [&] {
@@ -334,10 +325,10 @@ void ShowSceneHierarchy(EditorState& editor_state) {
 
                     ImGui::Separator();
 
-                    if (ImGui::MenuItem("Copy", "Ctrl+C")) {
-                        // Copy entity ID to clipboard (simplified copy)
-                        spdlog::info("Copied entity: {}", entity->GetName());
-                    }
+                    if (ImGui::MenuItem("Copy")) CopyObjects(editor_state, scene, {entity});
+                    paste_entry();
+                    if (ImGui::MenuItem("Paste as Child", nullptr, false, !editor_state.copied.empty()))
+                        PasteObjects(editor_state, scene, entity);
 
                     ImGui::Separator();
 
@@ -461,6 +452,10 @@ void ShowSceneHierarchy(EditorState& editor_state) {
             if (const std::string dropped = accept_any_asset_payload(); !dropped.empty())
                 apply_asset_drop(editor_state, nullptr, dropped);
             ImGui::EndDragDropTarget();
+        }
+        if (ImGui::BeginPopupContextWindow("##hier_empty", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
+            paste_entry();
+            ImGui::EndPopup();
         }
 
         ImGui::EndChild();

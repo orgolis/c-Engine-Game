@@ -13357,7 +13357,7 @@ int main(int argc, char** argv) {
                 const auto sc = editor_state.editor_scene->GetScene();
                 schizo::editor::draw_level_tools_panel(
                     editor_state.show_level_tools, sc, editor_state.selected_entity_id, editor_state.snap, editor_state.level_spline,
-                    [&](const std::string& what, const std::function<void()>& make, bool select) {
+                    editor_state.ecs_bridge, [&](const std::string& what, const std::function<void()>& make, bool select) {
                         AddObjects(editor_state, sc, what, make, select);
                     });
             }

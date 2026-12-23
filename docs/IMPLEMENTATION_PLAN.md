@@ -6,7 +6,8 @@ The open issues in the order to work through them, and below that how each one g
 It covers all 166 issues that were open on 2026-12-22 (v0.9.47). Nine more things turned up,
 five while it was written and four while 1a was built. They are called **NEW-1** to
 **NEW-9** here and have no issue. The last four stand in their block without a number, so
-that the numbers of the others stay.
+that the numbers of the others stay. **NEW-10** is a wish that came later and has no place in
+the order yet.
 
 ## The order
 
@@ -55,7 +56,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 - [x] **10** · NEW-5 · `main.cpp` in pieces, shared code compiled once (M)
 - [x] **11** · [BUG-18] · Redoing a created object loses what was done to it (S)
-- [ ] **12** · [BUG-2] · Duplicate makes an empty object (S)
+- [x] **12** · [BUG-2] · Duplicate makes an empty object (S)
 - [ ] **13** · NEW-2 · A prefab keeps only half of an object (S)
 
 **1d · Things that come out wrong**
@@ -347,10 +348,11 @@ Each group matters for one kind of game. **The group you choose moves up to righ
 
 These four wait for a reason, which is
 [at the end of this page](#only-if-something-needs-it): [FND-9], [FND-7], [AI-6], [PLT-5].
+NEW-10, editing a scene together, waits for [decision 7](#decisions).
 
 ## Decisions
 
-These six are open. Each has a recommendation, and only the first two matter now.
+These seven are open. Each has a recommendation, and only the first two matter now.
 
 1. **Game basics (step 3) before rendering speed (step 4)?** Yes. On GitHub it is the other
    way round. 16 later issues wait for something in step 3, and 3 for the rendering work in
@@ -371,6 +373,9 @@ These six are open. Each has a recommendation, and only the first two matter now
 6. **Use AMD's finished files for upscaling ([REN-2])?** Yes, as one option on Windows. They
    cannot be built from source, so a filter that can be, and that also runs on Linux, comes
    with them.
+7. **When do several people get to edit one scene together (NEW-10)?** Right after 2a at the
+   earliest, because it sends what [EDI-10] makes: each change as the text of the object it
+   is about. It is size L, so everything after it would come later.
 
 ## What would change on GitHub
 
@@ -382,7 +387,7 @@ These six are open. Each has a recommendation, and only the first two matter now
 | [SHP-3], [UI-2] | Shipping | part one in step 1 and in step 5, the rest stays |
 | NEW-2 to NEW-5, NEW-7 to NEW-9 | no issue | seven new issues, all in step 1 |
 | 97 issues | no milestone | 61 in a step, 32 under a kind of game, 4 not in the order |
-| [BUG-2], [AUD-1], [EDI-6] | size S | size M. They need more than one place: an object as text, a thread that decodes, a converter for old files |
+| [AUD-1], [EDI-6] | size S | size M. They need more than one place: a thread that decodes, a converter for old files |
 
 The other 64 issues with a milestone stay in it.
 
@@ -431,7 +436,7 @@ Some issues build a piece that others wait for. Build it so that all of them can
 |---|---|---|---|
 | Numbers that read back exactly | NEW-3, done | NEW-4, [BUG-2] | [EDI-10] |
 | A permanent ID for every object, a version in every scene | NEW-4, done | [BUG-16], [BUG-17], [GAM-6], [GAM-5], [PHY-2], [EDI-3], [SHP-5], [AST-2] | |
-| An object as text in memory | [BUG-2] | NEW-2, [EDI-1], [EDI-10] | [EDI-3], [GAM-6], [SHP-5], [WLD-1] |
+| An object as text in memory | [BUG-2], done | NEW-2, [EDI-1], [EDI-10] | [EDI-3], [GAM-6], [SHP-5], [WLD-1], NEW-10 |
 | One function that saves all files of a scene | [BUG-14], done | [EDI-2] | NEW-8 |
 | Pictures without a person | [DBG-3], [DBG-2] | [REN-6], [DBG-6], [DBG-7] | all of step 4, [DBG-9] |
 | One place for the camera's matrices | [REN-6] | [REN-1], [SHA-2] | [PLT-4] |
@@ -452,15 +457,6 @@ Block 1b makes the scene file reliable: undo, prefabs and saved games build on i
 
 #### 1c. Copies, prefabs, redo
 
-- **12 · [BUG-2]** (S) **Duplicate makes an empty object.** First the piece that copying,
-  undo and prefabs share: an object as text in memory. `write_entity_block` writes to any
-  stream, and the gameplay components come from the ECS bridge through a hook, because
-  `sceneio_check`, `prefab_check` and `worldgen` use the serializer without the bridge. Then
-  **Duplicate**, **Copy** and the level tools' `clone_entity` make a copy with everything
-  below it. A terrain's ground does not go into the text: a duplicate copies it in memory,
-  never by the name of its file. `clone_entity` also loses a box collider's size today.
-  *Proof:* every kind of component survives a duplicate, and sculpting the copy of a terrain
-  leaves the first one alone. *After* NEW-3.
 - **13 · NEW-2** (S) **A prefab keeps only half of an object.** Dragging an object into the
   asset browser saves its meshes, colliders and lights, and no gameplay components: an enemy
   comes back without Health or a weapon. **Save as Prefab** in the Inspector saves only
@@ -1156,6 +1152,16 @@ Nothing before them waits for them.
 - **169 · [UI-5]** (M) **The game UI without ImGui.** The canvas already makes a list of
   what to draw (`UiDrawList`), and ImGui draws it today. Draw that list with a pipeline of
   our own. *Proof:* the test game's menus look the same.
+
+### Waiting for a place
+
+- **NEW-10** (L) **Several people edit one scene together.** One editor opens a session and
+  gets a code, the others join with it, through the lobby server that online games use
+  already. Accounts can come later. Each change goes to the others at once: the object's
+  permanent ID and its text. Undo takes back your own steps only. When two people change the
+  same setting, the later change stays. Models, textures and scripts still go through Git.
+  *Proof:* two editors on one machine: a change in one is in the other within a second, and
+  both save the same scene. *After* [BUG-2], [EDI-10].
 
 ### Only if something needs it
 

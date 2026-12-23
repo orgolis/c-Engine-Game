@@ -6,6 +6,7 @@
 #include "editor_state.h"
 #include "entity.h"
 #include "logic_graph_panel.h"     // apply_logic_graph_text
+#include "object_copies.h"
 #include "objects_step.h"
 #include "scene.h"
 #include "scene_playback_manager.h"
@@ -410,4 +411,38 @@ void DeleteObjects(EditorState& editor_state, const std::shared_ptr<schizo::scen
         std::make_unique<ObjectsStep>(ObjectsStep::Kind::Deleted, scene, objects, what, FollowObjects(editor_state, scene, plain)), what));
     if (plain && all > objects.size()) editor_state.set_status(what + " -- Ctrl+Z brings all of it back");
     spdlog::info("{}", what);
+}
+
+// ============================================================================
+// Duplicate, Copy and Paste (object_copies.h).
+// ============================================================================
+
+// What World Streaming has moved this scene by. The prefab open in the Inspector stays put.
+static glm::vec3 MovedBy(const EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
+    return scene == st.prefab_stage ? glm::vec3(0.0f) : st.world_streaming.total_shift();
+}
+
+void DuplicateObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
+                      const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects) {
+    if (objects.empty()) return;
+    const std::string what = objects.size() == 1 ? objects.front()->GetName() : std::to_string(objects.size()) + " objects";
+    AddObjects(editor_state, scene, "Duplicate " + what,
+               [&] { schizo::editor::copy_beside(scene, objects, 1, editor_state.ecs_bridge); });
+}
+
+void CopyObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
+                 const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects) {
+    if (!scene) return;
+    auto copied = schizo::editor::copy_objects(*scene, objects, editor_state.ecs_bridge, MovedBy(editor_state, scene));
+    if (copied.empty()) return;
+    editor_state.copied = std::move(copied);
+    editor_state.set_status("Copied " + editor_state.copied.what);
+}
+
+void PasteObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
+                  const std::shared_ptr<schizo::scene::Entity>& parent) {
+    const auto& copied = editor_state.copied;
+    if (copied.empty()) return;
+    AddObjects(editor_state, scene, "Paste " + copied.what,
+               [&] { schizo::editor::paste_objects(scene, copied, editor_state.ecs_bridge, parent, MovedBy(editor_state, scene)); });
 }

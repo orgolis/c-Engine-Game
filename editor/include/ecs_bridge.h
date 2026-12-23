@@ -15,11 +15,14 @@
 // Pimpl so this header pulls in neither EnTT nor the ECS headers — main.cpp
 // stays free of the C++20 EnTT include cost.
 
+#include "object_text.h"   // ObjectGameplay
+
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <glm/fwd.hpp>
 
@@ -31,10 +34,10 @@ namespace schizo::editor {
 // Sentinel for "this OOP entity has no ECS entity yet" (not synced).
 inline constexpr uint32_t kNoEcsEntity = 0xFFFFFFFFu;
 
-class EcsSceneBridge {
+class EcsSceneBridge final : public ObjectGameplay {
 public:
     EcsSceneBridge();
-    ~EcsSceneBridge();
+    ~EcsSceneBridge() override;
 
     EcsSceneBridge(const EcsSceneBridge&) = delete;
     EcsSceneBridge& operator=(const EcsSceneBridge&) = delete;
@@ -161,6 +164,13 @@ public:
     // effects included.
     bool load_gameplay(const std::shared_ptr<schizo::scene::Scene>& scene, const std::string& path);
 
+    // --- Copies of objects (object_text.h) ---
+    // The same lines as in the .gameplay file, for one object, and back onto others.
+    // What cannot be given -- unknown, or the object is in no scene of this bridge --
+    // stays with the object as text.
+    std::vector<std::string> components(const schizo::scene::Entity& object) override;
+    void give(const std::vector<Components>& all, bool copies) override;
+
     // --- Prefabs (F4) ---
     // Capture an object's authorable components into a `.prefab` file (a template).
     // Returns false if it has no gameplay components / isn't synced.
@@ -216,6 +226,9 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+
+    // One such line. `keep`: what this version does not know of it stays with the object.
+    void put_component(schizo::scene::Entity& object, const std::string& line, bool keep);
 
     size_t entity_count_     = 0;
     size_t matrices_written_ = 0;

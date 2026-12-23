@@ -74,6 +74,7 @@
 #include <functional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 #include <cstdint>
@@ -603,6 +604,25 @@ struct EcsSceneBridge::Impl {
         return {};
     }
 
+    // line(name, bytes in hex, those of fields a newer version has added) for each
+    // component of an object: what it has of `types`, then what we do not know (`kept`).
+    template <typename Fn>
+    void each_line(const scene::Entity& object, const std::vector<const ecs::AuthorableComponent*>& types,
+                   const scene::KeptText* kept, Fn&& line) {
+        if (const Place at = find(object.GetTransform())) {
+            const ecs::Entity ee = static_cast<ecs::Entity>(at.entity);
+            for (const auto* ct : types) {
+                void* comp = ct->has(*at.world, ee) ? ct->get(*at.world, ee) : nullptr;
+                if (!comp) continue;
+                std::string_view rest;
+                if (kept) for (const auto& [name, bytes] : kept->component_ends) if (name == ct->name) rest = bytes;
+                line(std::string_view(ct->name), std::string_view(ecs::to_hex(ecs::serialize_authorable(*ct, comp))), rest);
+            }
+        }
+        if (!kept) return;
+        for (const std::string_view c : kept->components) line(c.substr(0, c.find('\t')), c.substr(c.find('\t') + 1), std::string_view());
+    }
+
     // Per-sync working arrays (active entities this sync, in iteration
     // order). Members rather than locals so their capacity survives: at scene
     // scale, re-growing them every frame is its own cost.
@@ -645,6 +665,7 @@ struct EcsSceneBridge::Impl {
     ecs::LogicRuntime     logic_runtime;         // executes the graph during Play
     ecs::Entity           world_flags_entity = ecs::null_entity;   // holds WorldFlags for Set Flag actions
     float                 combat_accum = 0.0f;   // fixed 60 Hz accumulator for frame-data combat
+    bool                  playing = false;       // as of the last update_gameplay()
 };
 
 // TRS compose (defined below; forward-declared for draw_benchmark above the def).
@@ -666,6 +687,7 @@ void EcsSceneBridge::tick_gameplay(float dt) {
 }
 
 void EcsSceneBridge::update_gameplay(bool playing, bool paused, float dt) {
+    impl_->playing = playing;
     if (playing) tick_gameplay(paused ? 0.0f : dt);
     else         impl_->event_bus.flush();
 }
@@ -928,38 +950,90 @@ void EcsSceneBridge::write_gameplay(
     const auto types = impl_->types_in_use();
     for (const auto& e : scene->GetEntities()) {
         if (!e) continue;
-        const auto* kept = for_play ? nullptr : e->GetKeptText();
         bool header = false;
-        const auto line = [&](std::string_view name, std::string_view bytes, std::string_view rest = {}) {
+        impl_->each_line(*e, types, for_play ? nullptr : e->GetKeptText(), [&](std::string_view name, std::string_view bytes, std::string_view rest) {
             if (!header) {
                 if (for_play) out << "ENTITY @" << e->GetId() << "\n";
                 else          out << "OBJECT " << gws::assets::permanent_id_text(e->EnsurePermanentId()) << (e->IsSwitchedOn() ? "\n" : " off\n");
                 header = true;
             }
             out << name << '\t' << bytes << rest << "\n";
-        };
-        if (const Place at = impl_->find(e->GetTransform())) {
-            const ecs::Entity ee = static_cast<ecs::Entity>(at.entity);
-            for (const auto* type : types) {
-                const auto& ct = *type;
-                if (!ct.has(*at.world, ee)) continue;
-                void* comp = ct.get(*at.world, ee);
-                if (!comp) continue;
-                std::string_view rest;
-                if (kept) for (const auto& [name, bytes] : kept->component_ends) if (name == ct.name) rest = bytes;
-                line(ct.name, ecs::to_hex(ecs::serialize_authorable(ct, comp)), rest);
-            }
+        });
+    }
+}
+
+std::vector<std::string> EcsSceneBridge::components(const schizo::scene::Entity& object) {
+    std::vector<std::string> lines;
+    impl_->each_line(object, impl_->types_in_use(), object.GetKeptText(),
+                     [&](std::string_view name, std::string_view bytes, std::string_view rest) {
+                         std::string& line = lines.emplace_back(name);
+                         line += '\t';
+                         line += bytes;
+                         line += rest;
+                     });
+    return lines;
+}
+
+void EcsSceneBridge::put_component(schizo::scene::Entity& object, const std::string& line, bool keep) {
+    const size_t tab = line.find('\t');
+    if (tab == std::string::npos) return;
+    const std::string name = line.substr(0, tab);
+    const ecs::AuthorableComponent* ct = ecs::find_authorable(name.c_str());
+    const Place at = ct ? components_of(object, /*make=*/true) : Place{};
+    if (!at) {
+        if (!keep) return;
+        auto& kept = object.KeepText().components;
+        std::erase_if(kept, [&](const std::string& c) { return c.compare(0, tab + 1, line, 0, tab + 1) == 0; });
+        kept.push_back(line);
+        return;
+    }
+    const ecs::Entity ee = static_cast<ecs::Entity>(at.entity);
+    ct->add(*at.world, ee);       // default-construct, then overwrite from bytes
+    void* comp = ct->get(*at.world, ee);
+    if (!comp) return;
+    const std::vector<uint8_t> bytes = ecs::from_hex(line.substr(tab + 1));
+    ecs::deserialize_authorable(*ct, comp, bytes.data(), bytes.size());
+    if (!keep) return;
+    // A newer version puts a new field behind the ones we know.
+    const std::vector<uint8_t> known = ecs::serialize_authorable(*ct, comp);
+    if (bytes.size() > known.size() && std::equal(known.begin(), known.end(), bytes.begin()))
+        object.KeepText().component_ends.emplace_back(name, ecs::to_hex({bytes.begin() + static_cast<std::ptrdiff_t>(known.size()), bytes.end()}));
+}
+
+void EcsSceneBridge::give(const std::vector<Components>& all, bool copies) {
+    for (const auto& [object, lines] : all)
+        for (const std::string& line : lines) put_component(*object, line, /*keep=*/true);
+    if (!copies) return;
+
+    // A saved game finds an object by its Save Id, so a copy needs another one. A copy
+    // that was made in Play gets none: loading that game later would bring back its
+    // components without the object.
+    uint64_t last = 0;
+    for (const auto& c : all) {
+        const Place at = components_of(*c.object);
+        const ecs::Entity ee = static_cast<ecs::Entity>(at.entity);
+        if (!at || !at.world->has<ecs::SaveId>(ee)) continue;
+        if (impl_->playing) { at.world->remove<ecs::SaveId>(ee); continue; }
+        if (last == 0) {
+            last = ecs::kSaveKeyPlayer;      // up to there they are the engine's
+            for (ecs::World* w : {&impl_->world, &impl_->waiting_world})
+                w->each<ecs::SaveId>([&](ecs::Entity, ecs::SaveId& id) { last = std::max(last, id.value); });
         }
-        // Components this version does not know.
-        if (kept) for (const std::string& c : kept->components) line(std::string_view(c).substr(0, c.find('\t')), std::string_view(c).substr(c.find('\t') + 1));
+        at.world->get<ecs::SaveId>(ee).value = ++last;
     }
 }
 
 bool EcsSceneBridge::load_gameplay(
     const std::shared_ptr<schizo::scene::Scene>& scene, const std::string& path) {
     if (!scene) return false;
+    // What the scene file itself has: 0.9.49 put it there when a prefab of a newer
+    // version was placed, as lines it did not know.
+    std::vector<Components> in_scene;
+    for (const auto& e : scene->GetEntities())
+        if (auto* kept = e ? e->GetKeptText() : nullptr; kept && !kept->components.empty())
+            in_scene.push_back({e, std::exchange(kept->components, {})});
     std::ifstream in(scene::disk_path(path));
-    if (!in) return true;             // no sidecar -> nothing to restore (not an error)
+    if (!in && in_scene.empty()) return true;   // nothing to restore (not an error)
     sync_and_run(scene);              // create ECS entities for the freshly-loaded scene
     const auto& ents = scene->GetEntities();
     // Only what the file says. Stop loads over what Play left: an enemy that
@@ -974,6 +1048,7 @@ bool EcsSceneBridge::load_gameplay(
         if (!at) continue;
         for (const auto* ct : old) ct->remove(*at.world, static_cast<ecs::Entity>(at.entity));
     }
+    give(in_scene, /*copies=*/false);
     std::string line;
     scene::Entity* object = nullptr;
     bool ours = false;              // a file of format 2: what it says and we do not know is kept
@@ -983,7 +1058,7 @@ bool EcsSceneBridge::load_gameplay(
             object = scene->GetEntityByPermanentId(gws::assets::read_permanent_id(line.substr(7))).get();
             ours = true;
             if (!object) spdlog::warn("[gameplay] {}: {} is not in the scene, its components are left out", path, line);
-            else if (auto* kept = object->GetKeptText()) { kept->components.clear(); kept->component_ends.clear(); }
+            else if (auto* kept = object->GetKeptText()) kept->component_ends.clear();
             continue;
         }
         if (line.compare(0, 7, "ENTITY ") == 0) {      // up to 0.9.48: by its place in the scene
@@ -997,28 +1072,7 @@ bool EcsSceneBridge::load_gameplay(
             }
             continue;
         }
-        if (!object) continue;
-        const size_t tab = line.find('\t');
-        if (tab == std::string::npos) continue;
-        const std::string name = line.substr(0, tab);
-        const ecs::AuthorableComponent* ct = ecs::find_authorable(name.c_str());
-        if (!ct) {
-            if (ours) object->KeepText().components.push_back(line);
-            continue;
-        }
-        const Place at = components_of(*object, /*make=*/true);
-        if (!at) continue;
-        const ecs::Entity ee = static_cast<ecs::Entity>(at.entity);
-        ct->add(*at.world, ee);       // default-construct, then overwrite from bytes
-        if (void* comp = ct->get(*at.world, ee)) {
-            const std::vector<uint8_t> bytes = ecs::from_hex(line.substr(tab + 1));
-            ecs::deserialize_authorable(*ct, comp, bytes.data(), bytes.size());
-            if (!ours) continue;
-            // A newer version puts a new field behind the ones we know.
-            const std::vector<uint8_t> known = ecs::serialize_authorable(*ct, comp);
-            if (bytes.size() > known.size() && std::equal(known.begin(), known.end(), bytes.begin()))
-                object->KeepText().component_ends.emplace_back(name, ecs::to_hex({bytes.begin() + static_cast<std::ptrdiff_t>(known.size()), bytes.end()}));
-        }
+        if (object) put_component(*object, line, /*keep=*/ours);
     }
     return true;
 }

@@ -62,7 +62,8 @@ A save holds where the player stands and looks, and every object with a
 components: health and other attributes, inventory, ammunition, quests,
 abilities' settings. The player and the world flags are saved without being
 given one by hand (they get Save Ids 2 and 1). Give an object a Save Id
-(3 or more, each its own) for its gameplay state to be saved too.
+(3 or more, each its own) for its gameplay state to be saved too. A copy of
+the object gets the next free one.
 
 Not saved yet: where other objects are, and anything that is not a gameplay
 component. Objects that are switched off when you save or load are left out.

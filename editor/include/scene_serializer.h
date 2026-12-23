@@ -1,10 +1,14 @@
 #pragma once
 
 #include "assets/permanent_id.h"
+#include "object_text.h"
 #include "scene.h"
 #include "entity.h"
+#include <cstddef>
+#include <functional>
 #include <string>
 #include <memory>
+#include <vector>
 
 namespace schizo::scene { class SaveFiles; }
 
@@ -102,6 +106,22 @@ public:
         const std::string& filepath,
         const std::shared_ptr<schizo::scene::Scene>& scene,
         std::string* why = nullptr);
+
+    // ------------------------------------------------------------------
+    // Copies, in memory
+    // ------------------------------------------------------------------
+
+    using Objects = std::vector<std::shared_ptr<schizo::scene::Entity>>;
+
+    /// These objects with everything below them, as a prefab file would have them.
+    /// @param gameplay Who has their gameplay components, null: nobody
+    static ObjectText WriteObjects(const Objects& objects, ObjectGameplay* gameplay);
+
+    /// Makes them again as new objects, `times` times. Each copy is in the text's order,
+    /// so its first object is one on top. `add` puts all of the copies into the scene,
+    /// and after it they get their gameplay components.
+    static std::vector<Objects> ReadObjects(const ObjectText& text, size_t times, ObjectGameplay* gameplay,
+                                            const std::function<void(std::vector<Objects>&)>& add);
     
 private:
     SceneSerializer() = default;

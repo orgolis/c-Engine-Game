@@ -172,12 +172,9 @@ public:
     Entity(const std::string& name = "Entity");
     ~Entity();
     
-    // Deleted copy, allow move
+    // Neither copied nor moved: its children and its components point at it.
     Entity(const Entity&) = delete;
     Entity& operator=(const Entity&) = delete;
-    
-    Entity(Entity&&) = default;
-    Entity& operator=(Entity&&) = default;
     
     // ========== Identification ==========
     

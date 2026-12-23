@@ -533,6 +533,29 @@ the game's camera counts. It is off by default, and everything stays in memory.
 - An object goes by its own position. So the sun or a terrain is put away too when it stands
   far from the camera.
 
+## Duplicate, Copy and Paste
+
+They are in the menu of an object in the hierarchy (right-click its row):
+
+- **Duplicate** makes a copy right after the object, with all its components and everything
+  below it. The copy of "Crate" is called "Crate 2".
+- **Copy** keeps the object as it is at that moment. **Paste** makes a new one of it, in the
+  same place in the world, and **Paste as Child** hangs it below the object whose menu it is.
+  You can paste as often as you like, and into another scene as well.
+
+The **Level Tools** (menu **View**) make the same full copies for an array, a scatter or a
+row along a spline. Undo takes back all copies of one action at once.
+
+A copy is made from the lines that the object would have in a scene file, kept in memory
+(`editor/include/object_text.h` and `object_copies.h`). So whatever is saved is copied too.
+`objecttext_check` tries every setting of every component, and fails when a new one is
+missing in the file.
+
+- The copy of a terrain has a ground of its own: sculpting one leaves the other alone.
+- Each copy gets its own permanent ID when the scene is saved, and its own Save Id at once.
+  A copy made while the game runs has no Save Id, because loading a saved game cannot make
+  that object again.
+
 ## Saving and prefabs
 
 Scenes are text files (`editor/src/scene_serializer.cpp`). What does not fit in there is
