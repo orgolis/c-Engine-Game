@@ -1,6 +1,6 @@
 // Auto-generated SPIR-V fallback for ssao_rt.comp.spv.
 // Compiled via glslangValidator --target-env vulkan1.2.
-// Regenerate with c-Engine-Game/tools/spv_to_header.py.
+// Written by tools/regen_spirv.py.
 #pragma once
 #include <cstdint>
 

@@ -5596,7 +5596,7 @@ void ShowShadersWindow(EditorState& editor_state) {
     ImGui::TextWrapped("Save a shader in %s and it runs here: %zu shaders, %zu files watched, "
                        "%zu pipelines that can be remade.", st.source_dir.c_str(), st.shaders, st.files, st.pipelines);
     ImGui::TextDisabled("Changes to bindings, push constants or inputs still need a rebuild. "
-                        "To ship an edit, regenerate its *_spirv.h (tools/spv_to_header.py).");
+                        "To ship an edit, run tools/regen_spirv.py.");
     if (st.replaced_shaders)
         ImGui::Text("Running recompiled: %zu shader(s), %zu pipeline(s) remade.", st.replaced_shaders, st.remade);
     if (gws::shaderhot::busy()) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.3f, 1), "compiling..."); }

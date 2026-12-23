@@ -1,5 +1,5 @@
 // Auto-generated SPIR-V for ibl_prefilter_env.comp
-// Regenerate via tools/ibl_prefilter_env.comp + glslangValidator.
+// Written by tools/regen_spirv.py.
 #pragma once
 #include <cstdint>
 

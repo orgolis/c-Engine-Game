@@ -68,8 +68,7 @@ On the GPU a material is `MaterialUniforms` (160 bytes):
 attenuation distance, dispersion)` and `attenuation = (colour, caustics mode)`
 follow the original factors. Every shader that
 declares the block (`gbuffer_scene.frag`, `transparent_pass.frag`, the shader
-graph's preamble) mirrors it; `tools/regen_material_spirv.sh` rebuilds them
-together.
+graph's preamble) mirrors it; `tools/regen_spirv.py` rebuilds them together.
 
 ### glTF
 
@@ -158,19 +157,16 @@ materials say so: grass reflectance 0 (matte), leaves and crowns 0.25, bark
 
 ## Regenerating the shaders
 
-The SPIR-V is compiled offline and baked into headers. After changing
-`pbr_brdf.glsl`, run all of them (each compiles from `tools/`):
+The SPIR-V is compiled offline and baked into headers. After changing a shader in
+`tools/`, or a file it includes such as `pbr_brdf.glsl`, run
 
 ```
-sh tools/regen_material_spirv.sh   # G-buffer writers, transparent, shadow caster
-sh tools/regen_lighting_spirv.sh   # the three lighting variants
-sh tools/regen_light_transport_spirv.sh   # transparent composite, transmission backs,
-                                   # caustics, water, light shafts, volumetric fog
-sh tools/regen_ssr_spirv.sh        # screen-space, ray-traced, composite
-sh tools/regen_ibl_spirv.sh        # the DFG table
+python tools/regen_spirv.py
 ```
 
-`tools/shadersource_check` fails when a shipped array no longer matches its source.
+It compiles every shader in `engine/renderer/gpu/vulkan/shader_table.h` (10 seconds) and
+rewrites the arrays whose code has changed. `tools/shadersource_check` fails when a shipped
+array no longer matches its source.
 
 ## Why it is built this way
 

@@ -212,7 +212,6 @@ went from 11.5 to 0.7 ms at 1920x1032 on an RTX 3060.
 
 ## Changing the shaders
 
-`tools/regen_lighting_spirv.sh` builds all three variants of the lighting shader
-(ray tracing with and without the subgroup vote, and no ray tracing). Always build
-them together: a GPU that takes another variant would otherwise keep running an
-older shader. `shadersource_check` fails when one is out of date.
+`python tools/regen_spirv.py` builds every shader that changed, so also all three
+variants of the lighting shader (ray tracing with and without the subgroup vote, and
+no ray tracing). `shadersource_check` fails when one is out of date.

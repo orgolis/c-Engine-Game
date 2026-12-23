@@ -1,5 +1,5 @@
 // Auto-generated SPIR-V for ibl_irradiance.comp
-// Regenerate via tools/ibl_irradiance.comp + glslangValidator.
+// Written by tools/regen_spirv.py.
 #pragma once
 #include <cstdint>
 

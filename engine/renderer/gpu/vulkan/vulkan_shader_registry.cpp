@@ -284,8 +284,8 @@ namespace {
 // Shader override: prefer a .spv sitting on disk over the array baked into the
 // binary.
 //
-// WHY. Editing a shader today costs a measured ~18 s: regenerate the header with
-// spv_to_header.py, then rebuild, because touching a generated header forces a
+// WHY. Editing a shader today costs a measured ~18 s: regenerate the header
+// (tools/regen_spirv.py), then rebuild, because touching a generated header forces a
 // recompile of everything that includes it plus a relink of the editor. The
 // budget for shader-edit-to-screen is 2 s. Loading the .spv directly removes the
 // header regeneration AND the rebuild, leaving glslangValidator plus a restart.

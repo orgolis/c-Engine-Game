@@ -8,7 +8,7 @@
 // lighting_pass_nort_spirv.h). The shadows are the same estimator; only the
 // warp-wide early-out is missing, so it costs more, never looks different.
 //
-// Regenerate ALL variants together with tools/regen_lighting_spirv.sh.
+// Written by tools/regen_spirv.py, all variants together.
 #pragma once
 #include <cstdint>
 

@@ -18,11 +18,8 @@
 // There are two shader directories, for a reason that is historical rather
 // than designed:
 //
-//   tools/                              — the live sources. The regen scripts
-//                                         (tools/regen_*_spirv.sh) cd here,
-//                                         compile these files to the .spv
-//                                         beside them, and spv_to_header.py
-//                                         turns those into the shipped arrays.
+//   tools/                              — the live sources. regen_spirv.py
+//                                         compiles them into the shipped arrays.
 //   engine/renderer/gpu/vulkan/shaders/ — created by #67, which extracted GLSL
 //                                         that had only ever existed as inline
 //                                         C++ string literals.
@@ -156,7 +153,7 @@ fs::path extracted_dir(const fs::path& root) {
     return root / "engine" / "renderer" / "gpu" / "vulkan" / "shaders";
 }
 
-// tools/ first: that is the directory the regen scripts compile from, so it is
+// tools/ first: that is the directory regen_spirv.py compiles from, so it is
 // the one whose contents actually become the shipped array.
 fs::path resolve_source(const fs::path& root, const char* file) {
     std::error_code ec;
@@ -195,7 +192,7 @@ void check_no_duplicate_sources(const fs::path& root) {
     std::string msg = "shader sources exist in BOTH tools/ and "
                       "engine/renderer/gpu/vulkan/shaders/:";
     for (const auto& d : dupes) msg += "\n         " + d;
-    msg += "\n       tools/ is the copy the regen scripts build from, so the"
+    msg += "\n       tools/ is the copy regen_spirv.py builds from, so the"
            "\n       other is dead weight that silently drifts. Delete it.";
     check(false, msg);
 }
@@ -271,8 +268,7 @@ int main(int argc, char** argv) {
         // rules and would report a difference that is purely about flags.
         //
         // -S <stage> rather than relying on the extension: a variant compiled
-        // to a temp name keeps its stage explicit, and the regen scripts pass
-        // it too, so this matches how the shipped array was actually built.
+        // to a temp name keeps its stage explicit.
         const std::string stage = fs::path(c.file).extension().string().substr(1);
         const fs::path out = tmp / (label + ".spv");
         const std::string cmd = "\"\"" + glslang.string() + "\" -V " +
@@ -309,11 +305,10 @@ int main(int argc, char** argv) {
     const int drift_fail = g_fail - dup_fail;
     if (drift_fail)
         std::printf("FAIL shadersource_check — a shader source no longer matches the shipped SPIR-V.\n"
-                    "Either the source drifted, or the header was not regenerated after an edit\n"
-                    "(tools/spv_to_header.py).\n");
+                    "After an edit, run: python tools/regen_spirv.py\n");
     if (dup_fail)
         std::printf("FAIL shadersource_check — a shader source exists in two directories.\n"
                     "Delete the copy under engine/renderer/gpu/vulkan/shaders/; tools/ is the\n"
-                    "one the regen scripts compile and therefore the one that ships.\n");
+                    "one regen_spirv.py compiles and therefore the one that ships.\n");
     return g_fail ? 1 : 0;
 }

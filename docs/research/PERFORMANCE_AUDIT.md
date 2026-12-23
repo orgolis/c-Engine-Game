@@ -1083,7 +1083,7 @@ variants from one source:
 `shadowvote_check` models the estimator on 32,000 random warps (every ray count, solid, penumbra, mixed,
 warps below the 16 floor). It asserts that the probe is always an even index inside the probe half,
 that **no warp ever traces more rays** than before, and that **every split warp is exact pixel for
-pixel**. It also pins the shader lines the model mirrors, the regen script's three variants, the
+pixel**. It also pins the shader lines the model mirrors, the shader's three variants, the
 lighting pass's selection and the device query. Mutation-tested: all nine mutations are caught (odd
 probe, probe not reused, no voter floor, in the model and in the shader; regen without the fallback;
 vote variant whenever RT; compute-stage support accepted).

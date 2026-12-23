@@ -1,6 +1,6 @@
 // Auto-generated SPIR-V fallback for froxel_scatter.comp.spv, froxel_integrate.comp.spv, froxel_composite.vert.spv, froxel_composite.frag.spv.
 // Compiled via glslangValidator --target-env vulkan1.2.
-// Regenerate with c-Engine-Game/tools/spv_to_header.py.
+// Written by tools/regen_spirv.py.
 #pragma once
 #include <cstdint>
 

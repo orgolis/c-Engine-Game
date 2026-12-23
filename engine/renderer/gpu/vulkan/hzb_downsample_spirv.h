@@ -1,5 +1,5 @@
 // Auto-generated SPIR-V for hzb_downsample.comp
-// Regenerate via tools/hzb_downsample.comp + glslangValidator.
+// Written by tools/regen_spirv.py.
 #pragma once
 #include <cstdint>
 

@@ -10,7 +10,7 @@
 // 10-series and most integrated GPUs are all in that category -- this was not
 // an exotic configuration.
 //
-// Regenerate ALL variants together with tools/regen_lighting_spirv.sh.
+// Written by tools/regen_spirv.py, all variants together.
 #pragma once
 #include <cstdint>
 

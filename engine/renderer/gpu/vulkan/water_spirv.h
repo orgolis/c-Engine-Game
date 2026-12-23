@@ -1,6 +1,6 @@
 // Auto-generated SPIR-V fallback for water.vert.spv, water.frag.spv, water_depth.frag.spv, water_river.vert.spv, water_caustic.frag.spv, water_wet.vert.spv, water_wet.frag.spv, water_under.frag.spv.
 // Compiled via glslangValidator --target-env vulkan1.2.
-// Regenerate with c-Engine-Game/tools/spv_to_header.py.
+// Written by tools/regen_spirv.py.
 #pragma once
 #include <cstdint>
 

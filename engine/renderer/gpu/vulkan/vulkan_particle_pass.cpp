@@ -550,9 +550,8 @@ void VulkanParticlePass::write_depth_descriptor(VkImageView depth_view) {
 
 bool VulkanParticlePass::create_pipeline() {
     // Runtime glslang is NOT available in this build -- the registry says so at
-    // startup and every other pass takes the same path. The GLSL above is the
-    // readable source of truth; the SPIR-V header beside it is what actually
-    // loads. Regenerate with tools/spv_to_header.py after editing either.
+    // startup and every other pass takes the same path. What loads is the SPIR-V
+    // header, which tools/regen_spirv.py makes from tools/particle.vert and .frag.
     auto vs = shader_registry_->compile_glsl(kVertSrc, ShaderStage::Vertex,   "particle.vert");
     if (!vs) vs = shader_registry_->create_from_spirv(kParticleVertSpv, kParticleVertSpv_size,
                                                       ShaderStage::Vertex, "particle.vert");

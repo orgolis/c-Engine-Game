@@ -1,6 +1,6 @@
 // Auto-generated SPIR-V fallback for post_proc_tonemap.vert.spv, post_proc_tonemap.frag.spv, post_proc_bloom.frag.spv, post_proc_taa.frag.spv.
 // Compiled via glslangValidator --target-env vulkan1.2.
-// Regenerate with c-Engine-Game/tools/spv_to_header.py.
+// Written by tools/regen_spirv.py.
 #pragma once
 #include <cstdint>
 

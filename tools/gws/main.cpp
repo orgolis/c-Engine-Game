@@ -307,8 +307,8 @@ int cmd_validate(int argc, char** argv) {
 // ---------------------------------------------------------------------------
 // gws shaders — compile GLSL straight to the runtime's override directory.
 //
-// Editing a shader used to cost a measured ~18 s: regenerate the SPIR-V header
-// with spv_to_header.py, then rebuild, because touching a generated header
+// Editing a shader used to cost a measured ~18 s: regenerate the SPIR-V header,
+// then rebuild, because touching a generated header
 // forces a recompile of everything including it plus a relink of the editor.
 // The budget for shader-edit-to-screen is 2 s.
 //
@@ -318,7 +318,7 @@ int cmd_validate(int argc, char** argv) {
 //
 // This does NOT change what ships. A release install has no override directory,
 // so every shader still comes from the baked array. Headers remain the source of
-// truth for a shipped build; regenerate them (spv_to_header.py) when a shader
+// truth for a shipped build; run tools/regen_spirv.py when a shader
 // change is ready to land.
 // ---------------------------------------------------------------------------
 int cmd_shaders(int argc, char** argv) {

@@ -42,7 +42,7 @@ feature stays off there.
   300 ms. What's left on the frame is under 2 µs. A changed file is compiled on another
   thread, once for each shipped shader built from it (lighting_pass.frag is
   built three times, with different defines). The compiler and flags are the
-  same as the regen scripts use.
+  same as those of `tools/regen_spirv.py`.
 - **Swapping it in.** `gws_vk_track.h` is force-included into the renderer,
   and it now also routes these calls through the reload layer:
   `vkCreateShaderModule`, `vkCreate{Graphics,Compute}Pipelines`,
@@ -68,8 +68,8 @@ feature stays off there.
 - **One-time work isn't redone.** For example, the IBL maps are made once at
   startup.
 - **Saves aren't shipped.** A saved edit isn't written into the `*_spirv.h`
-  headers. Regenerate those (the regen scripts, `tools/spv_to_header.py`) to
-  ship it. `shadersource_check` fails until you do.
+  headers. Run `python tools/regen_spirv.py` to ship it. `shadersource_check`
+  fails until you do.
 - **Identical shaders reload together.** `transparent_composite.vert`,
   `ddgi_composite.vert` and `ssr_composite.vert` ship the same code (a
   fullscreen triangle). A module made from them can't be told apart, so an edit

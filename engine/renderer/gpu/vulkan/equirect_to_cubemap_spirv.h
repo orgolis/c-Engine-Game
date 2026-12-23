@@ -1,5 +1,5 @@
 // Auto-generated SPIR-V for equirect_to_cubemap.comp
-// Regenerate via tools/equirect_to_cubemap.comp + glslangValidator.
+// Written by tools/regen_spirv.py.
 #pragma once
 #include <cstdint>
 

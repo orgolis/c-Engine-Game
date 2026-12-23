@@ -4,10 +4,11 @@
 // Every shader the engine ships, and the GLSL it is built from
 // ============================================================
 //
-// The renderer runs SPIR-V baked into the binary (the *_spirv.h arrays, made by
-// the regen scripts from the GLSL in tools/). This is the one list that ties
-// each array to its source file and the defines it was compiled with:
+// The renderer runs SPIR-V baked into the binary (the *_spirv.h arrays, made from
+// the GLSL in tools/). This is the one list that ties each array to its source
+// file and the defines it was compiled with:
 //
+//   tools/regen_spirv.py rewrites the arrays whose source has changed
 //   shadersource_check   compiles each source and compares it to its array
 //                        (the source a human edits must be what runs)
 //   shader hot reload    compiles a source that changed while the editor runs

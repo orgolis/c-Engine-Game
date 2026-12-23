@@ -178,7 +178,7 @@ int main(int, char** argv) {
         std::printf("  SKIP needs a source checkout\n");
     } else {
         const std::string frag = read_file(root / "tools" / "lighting_pass.frag");
-        const std::string regen = read_file(root / "tools" / "regen_lighting_spirv.sh");
+        const std::string table = read_file(root / "engine" / "renderer" / "gpu" / "vulkan" / "shader_table.h");
         const std::string pass = read_file(root / "engine" / "renderer" / "gpu" / "vulkan" / "vulkan_lighting_pass.cpp");
         const std::string dev = read_file(root / "engine" / "renderer" / "gpu" / "vulkan" / "vulkan_device.cpp");
         check(frag.find("k = 2 * min(int(aoHash(gl_FragCoord.yx + vec2(41.0, 289.0)) * float(half_count)), half_count - 1);")
@@ -190,9 +190,9 @@ int main(int, char** argv) {
         const size_t vote_else = frag.find("#else", vote_if);
         check(vote_if != std::string::npos && vote_else != std::string::npos,
               "the vote is compiled only under GWS_SUBGROUP_VOTE, with the plain probe loop otherwise");
-        check(regen.find("-DGWS_RAY_QUERY -DGWS_SUBGROUP_VOTE -S frag -o lighting_pass.frag.spv") != std::string::npos &&
-              regen.find("-DGWS_RAY_QUERY                     -S frag -o lighting_pass_rt_novote.frag.spv") != std::string::npos,
-              "regen builds the vote variant AND a ray-query variant without it");
+        check(table.find("\"lighting_pass.frag\", \"-DGWS_RAY_QUERY -DGWS_SUBGROUP_VOTE\", kLightingPassFragSpv)") != std::string::npos &&
+              table.find("\"lighting_pass.frag\", \"-DGWS_RAY_QUERY\", kLightingPassFragRtNoVoteSpv)") != std::string::npos,
+              "the shader table has the vote variant AND a ray-query variant without it");
         check(pass.find("const bool vote = rt && device_->has_fragment_subgroup_vote();") != std::string::npos &&
               pass.find("kLightingPassFragRtNoVoteSpv") != std::string::npos,
               "the lighting pass picks the vote variant only where the device supports it");

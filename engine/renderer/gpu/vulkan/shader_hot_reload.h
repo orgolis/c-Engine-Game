@@ -10,7 +10,7 @@
 // them, and when one is saved:
 //
 //   1. compiles each shipped shader built from it (shader_table.h: the same
-//      file and flags the regen scripts use) with glslangValidator, on a thread;
+//      file and flags tools/regen_spirv.py uses) with glslangValidator, on a thread;
 //   2. at the start of a frame, waits for the GPU and remakes every pipeline
 //      that runs one of them, from the create info it was first made with
 //      (remembered as it was made; gws_vk_track.h routes the calls here);
@@ -26,8 +26,8 @@
 // Work done once at startup (the IBL maps) is not redone.
 //
 // A compile error leaves the running code as it was and reports the error.
-// Saved edits are not written into the *_spirv.h headers: regenerate those
-// (tools/spv_to_header.py) to ship them.
+// Saved edits are not written into the *_spirv.h headers: tools/regen_spirv.py
+// does that, to ship them.
 
 #include <cstddef>
 #include <cstdint>

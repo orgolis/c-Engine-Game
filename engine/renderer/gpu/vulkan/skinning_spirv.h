@@ -1,5 +1,5 @@
 // Auto-generated SPIR-V for skinning.comp (GPU compute skinning).
-// Compiled via glslangValidator --target-env vulkan1.2. Regenerate from c-Engine-Game/tools.
+// Written by tools/regen_spirv.py.
 #pragma once
 #include <cstdint>
 
