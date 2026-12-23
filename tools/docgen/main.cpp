@@ -179,6 +179,7 @@ int main(int argc, char** argv) {
 
         if (!c.type && !c.cpp_type.empty())
             md << "`" << std::string(c.cpp_type) << "` — " << c.cpp_size << " bytes\n\n";
+        if (!c.offered) md << "_Set by the running game: the editor shows it, but does not offer it._\n\n";
 
         if (!c.type) {
             // Data-driven components (AttributeSet, Inventory, Quest Log, …)

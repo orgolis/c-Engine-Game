@@ -159,7 +159,7 @@ inline void deserialize_conveyor(void* o, const uint8_t* d, size_t n) {
     if (!detail::get_str(p, end, c.item_id)) return; detail::get_f32(p, end, c.rate); c.accum = 0.0f;
 }
 inline void register_building_components() {
-    register_authorable(make_authorable_custom<Building>("Building", &serialize_building, &deserialize_building));
+    register_authorable(set_by_the_game(make_authorable_custom<Building>("Building", &serialize_building, &deserialize_building)));
     register_authorable(make_authorable_custom<Extractor>("Extractor", &serialize_extractor, &deserialize_extractor));
     register_authorable(make_authorable_custom<Machine>("Machine", &serialize_machine, &deserialize_machine));
     register_authorable(make_authorable_custom<Generator>("Generator", &serialize_generator, &deserialize_generator));

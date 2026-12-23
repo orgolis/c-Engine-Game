@@ -53,7 +53,15 @@ struct AuthorableComponent {
     // Whether anything in `w` has it. A scene uses a few of these types; before
     // asking thousands of objects for each of them, ask this.
     bool (*in_use)(World& w) = nullptr;
+    // False: the running game puts it on an object when it needs it. It is saved like the
+    // others, but there is nothing to set in it, so the editor does not offer it.
+    bool offered = true;
 };
+
+inline AuthorableComponent set_by_the_game(AuthorableComponent c) {
+    c.offered = false;
+    return c;
+}
 
 template <typename T>
 inline void move_component(World& from, Entity a, World& to, Entity b) {

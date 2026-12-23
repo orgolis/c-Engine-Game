@@ -67,7 +67,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] **16** · [BUG-9] · A collider set to Trigger is solid (S)
 - [x] **17** · [PHY-7] · Friction and bounce per collider (S)
 - [ ] **18** · [BUG-10] · FBX and USD files stay a cube (S)
-- [ ] **19** · [BUG-19] · Mortal, Building and Perks have no fields (S)
+- [x] **19** · [BUG-19] · Mortal, Building and Perks have no fields (S)
 - [x] NEW-9 · Animations and particles go on in Pause (S)
 
 **1e · Dead controls and crashes**
@@ -468,10 +468,6 @@ Some issues build a piece that others wait for. Build it so that all of them can
   `import_usd` in the editor's mesh loader, as `tools/assetcook` does. If the USD library
   makes the editor much larger, connect FBX only and stop listing USD files as meshes.
   *Proof:* one file of each kind shows its shape.
-- **19 · [BUG-19]** (S) **Mortal, Building and Perks have no fields.** Add the fields for
-  **Mortal** and **Perks** in `component_inspector.cpp`. Take **Building** off the list,
-  because the game sets it. *Proof:* `componentinspector_check` finds no component on the
-  list without fields.
 
 #### 1e. Dead controls and crashes
 

@@ -28,6 +28,8 @@
 #include "ecs/gameplay_loadout.h"       // drawer: Weapon Loadout (weapon slots)
 #include "ecs/gameplay_vehicles.h"      // G13 drawers: Vehicle / Race Progress
 #include "ecs/gameplay_building.h"      // G14 drawers: Extractor / Machine / Generator / Conveyor
+#include "ecs/gameplay_life.h"          // drawer: Mortal
+#include "ecs/gameplay_perks.h"         // drawer: Perks
 #include "ecs/gameplay_survival.h"      // G15 drawers: Needs / Sanity / Flashlight / Fear Source
 #include "ecs/gameplay_stealth.h"       // G16 drawers: Vision Cone / Awareness / Stealth / Hearing
 #include "reflection/reflection.h"
@@ -659,6 +661,107 @@ bool draw_ability_bar(void* comp) {
     return changed;
 }
 
+// Something the project defines (an item, a perk), by name. What it does not define any more
+// stays as it is, in orange.
+template <typename Def, typename Skip>
+bool pick(const char* label, const std::vector<Def>& all, std::string& id, Skip skip) {
+    const auto it = std::find_if(all.begin(), all.end(), [&](const Def& d) { return d.id == id; });
+    const bool known = it != all.end();
+    bool changed = false;
+    if (!known) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.6f, 0.3f, 1));
+    const bool open = ImGui::BeginCombo(label, id.empty() ? "(choose)" : known ? it->name.c_str() : id.c_str());
+    if (!known) ImGui::PopStyleColor();
+    if (open) {
+        for (const Def& d : all) {
+            if (skip(d.id)) continue;
+            ImGui::PushID(d.id.c_str());
+            if (ImGui::Selectable(d.name.empty() ? d.id.c_str() : d.name.c_str(), d.id == id)) { id = d.id; changed = true; }
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    if (!known && !id.empty()) ImGui::SetItemTooltip("Nothing in the project's .items files is called \"%s\".", id.c_str());
+    return changed;
+}
+
+// Mortal: which attribute is its life, and what happens when that is used up.
+bool draw_mortal(ecs::World& w, ecs::Entity e, void* comp) {
+    auto& m = *static_cast<ecs::Mortal*>(comp);
+    bool changed = false;
+    ecs::AttributeSet* attrs = w.try_get<ecs::AttributeSet>(e);
+    if (ImGui::BeginCombo("life", m.health.c_str())) {
+        if (attrs)
+            for (const auto& a : attrs->attributes)
+                if (ImGui::Selectable(a.name.c_str(), a.name == m.health)) { m.health = a.name; changed = true; }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("The attribute that is its life. At 0 it dies.");
+    if (!attrs || !attrs->find(m.health))
+        ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "It cannot die: no attribute \"%s\" in its Attributes.", m.health.c_str());
+    if (ImGui::Checkbox("comes back", &m.respawns)) changed = true;
+    ImGui::SetItemTooltip("On: alive again after a moment, with full health, as the player is.\n"
+                          "Off: its body is taken away.");
+    if (!m.respawns) {
+        if (ImGui::DragFloat("body stays", &m.corpse_time, 0.05f, 0.0f, 3600.0f, "%.1f s", ImGuiSliderFlags_AlwaysClamp)) changed = true;
+    }
+    if (m.dead) ImGui::TextDisabled("dead for %.1f s", m.dead_time);
+
+    ImGui::SeparatorText("What it drops");
+    int remove = -1;
+    for (size_t i = 0; i < m.loot.size(); ++i) {
+        ecs::DropEntry& d = m.loot[i];
+        ImGui::PushID(static_cast<int>(i));
+        if (pick("item", ecs::item_registry(), d.item_id, [](const std::string&) { return false; })) changed = true;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+        if (ImGui::DragIntRange2("how many", &d.min_qty, &d.max_qty, 0.05f, 1, 9999, "%d", "to %d", ImGuiSliderFlags_AlwaysClamp)) changed = true;
+        if (ImGui::DragFloat("weight", &d.weight, 0.05f, 0.0f, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) changed = true;
+        ImGui::SetItemTooltip("Each roll picks one line of this list. Twice the weight, picked twice as often.");
+        float percent = d.chance * 100.0f;
+        if (ImGui::SliderFloat("chance", &percent, 0.0f, 100.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp)) { d.chance = percent / 100.0f; changed = true; }
+        ImGui::SetItemTooltip("When this line is picked: how often there is something in it.");
+        ImGui::Separator();
+        ImGui::PopID();
+    }
+    if (remove >= 0) { m.loot.erase(m.loot.begin() + remove); changed = true; }
+    if (ImGui::SmallButton("Add item")) {
+        ecs::DropEntry d;
+        if (!ecs::item_registry().empty()) d.item_id = ecs::item_registry().front().id;
+        m.loot.push_back(std::move(d));
+        changed = true;
+    }
+    if (!m.loot.empty() && ImGui::DragInt("rolls", &m.loot_rolls, 0.05f, 0, 100, "%d", ImGuiSliderFlags_AlwaysClamp)) changed = true;
+    return changed;
+}
+
+// Perks: the lasting rules it has from the start (gameplay_perks.h).
+bool draw_perks(void* comp) {
+    auto& p = *static_cast<ecs::Perks*>(comp);
+    const auto& all = ecs::perk_def_registry();
+    const auto carried = [&](const std::string& id) { return std::find(p.ids.begin(), p.ids.end(), id) != p.ids.end(); };
+    bool changed = false;
+    int remove = -1;
+    for (size_t i = 0; i < p.ids.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        if (pick("##perk", all, p.ids[i], [&](const std::string& id) { return id != p.ids[i] && carried(id); })) changed = true;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+        if (const ecs::PerkDef* d = ecs::find_perk_def(p.ids[i]); d && !d->about.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("%s", d->about.c_str());
+            ImGui::PopStyleColor();
+        }
+        ImGui::PopID();
+    }
+    if (remove >= 0) { p.ids.erase(p.ids.begin() + remove); changed = true; }
+    const auto next = std::find_if(all.begin(), all.end(), [&](const ecs::PerkDef& d) { return !carried(d.id); });
+    ImGui::BeginDisabled(next == all.end());
+    if (ImGui::SmallButton("Add perk")) { p.ids.push_back(next->id); changed = true; }
+    ImGui::EndDisabled();
+    if (all.empty()) ImGui::TextDisabled("No perks yet: a .items file of the project defines them, as 'perk' blocks.");
+    return changed;
+}
+
 // Camera Rig (C4): a third-person camera for the player.
 bool draw_camera_rig(void* comp) {
     auto& r = *static_cast<ecs::CameraRig*>(comp);
@@ -1067,6 +1170,13 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::E
                         if (draw_vehicle(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Race Progress") == 0) {
                         if (draw_race_progress(comp)) changed = true;
+                    } else if (std::strcmp(ct.name, "Mortal") == 0) {
+                        if (draw_mortal(w, e, comp)) changed = true;
+                    } else if (std::strcmp(ct.name, "Perks") == 0) {
+                        if (draw_perks(comp)) changed = true;
+                    } else if (std::strcmp(ct.name, "Building") == 0) {
+                        const auto& b = *static_cast<ecs::Building*>(comp);
+                        ImGui::TextDisabled("built by the game: %s", b.def_id.empty() ? "(nothing)" : b.def_id.c_str());
                     } else if (std::strcmp(ct.name, "Extractor") == 0) {
                         if (draw_extractor(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Machine") == 0) {
@@ -1115,7 +1225,7 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::E
         for (const char* p = comp_filter; *p; ++p) flt += static_cast<char>(std::tolower(static_cast<unsigned char>(*p)));
         int shown = 0;
         for (const auto& ct : ecs::authorable_components()) {
-            if (ct.has(w, e)) continue;
+            if (!ct.offered || ct.has(w, e)) continue;
             std::string low;
             for (const char* p = ct.name; *p; ++p) low += static_cast<char>(std::tolower(static_cast<unsigned char>(*p)));
             if (!flt.empty() && low.find(flt) == std::string::npos) continue;

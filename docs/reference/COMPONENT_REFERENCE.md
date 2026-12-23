@@ -169,6 +169,8 @@ reflection support for containers.
 
 `schizo::ecs::UnlockedSkills` — 24 bytes
 
+_Set by the running game: the editor shows it, but does not offer it._
+
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
 reflection support for containers.
@@ -208,6 +210,8 @@ reflection support for containers.
 ## Quest Log
 
 `schizo::ecs::QuestLog` — 48 bytes
+
+_Set by the running game: the editor shows it, but does not offer it._
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
@@ -360,6 +364,8 @@ reflection support for containers.
 ## Building
 
 `schizo::ecs::Building` — 32 bytes
+
+_Set by the running game: the editor shows it, but does not offer it._
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs

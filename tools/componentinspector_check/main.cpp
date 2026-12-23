@@ -16,6 +16,10 @@
 //     click can change several components (Equip: the bag, the equipment, the
 //     attributes), so a step has to hold all of them or undoing it makes an item
 //     twice.
+//
+// And three of the components on offer had no fields: whoever added one saw "(no
+// inspector for this component)". So everything the list offers must have something
+// to set, and what only the running game sets is not offered.
 // ============================================================================
 #include "component_inspector.h"
 #include "ecs_bridge.h"
@@ -30,6 +34,8 @@
 #include "ecs/gameplay_attributes.h"
 #include "ecs/gameplay_combat.h"
 #include "ecs/gameplay_inventory.h"
+#include "ecs/gameplay_life.h"
+#include "ecs/gameplay_perks.h"
 #include "ecs/world.h"
 
 #include <imgui.h>
@@ -178,6 +184,7 @@ int main(int, char** argv) {
     scene::Entity* crate = make("Crate");
     scene::Entity* dummy = make("Dummy");
     scene::Entity* all   = make("All");
+    scene::Entity* one   = make("One");
     bridge.sync_and_run(scn);
 
     const auto& kinds = ecs::authorable_components();
@@ -198,9 +205,12 @@ int main(int, char** argv) {
         if (!g.OpenPopupStack.empty() && g.OpenPopupStack.back().Window) {
             const ImRect r = g.OpenPopupStack.back().Window->Rect();
             for (float y = r.Min.y; y < r.Max.y; y += 5.0f) { ed.mouse(ImVec2(r.Min.x + 20, y)); if (g.HoveredId) in_list.insert(g.HoveredId); }
-            size_t found = 0;
-            for (const auto& ct : kinds) found += in_list.count(ImHashStr(ct.name, 0, g.OpenPopupStack.back().Window->ID));
-            check(found == kinds.size(), "the list has all " + std::to_string(kinds.size()) + " registered components (" + std::to_string(found) + ")");
+            std::string missing, wrong;
+            for (const auto& ct : kinds)
+                if (const bool there = in_list.count(ImHashStr(ct.name, 0, g.OpenPopupStack.back().Window->ID)) != 0; there != ct.offered)
+                    (there ? wrong : missing) += " " + std::string(ct.name);
+            check(missing.empty(), "the list has every component a person can set up" + (missing.empty() ? "" : " -- missing:" + missing));
+            check(wrong.empty(), "and none that only the running game sets" + (wrong.empty() ? "" : " -- there:" + wrong));
         }
         check(ed.find_in_popup("Health", at), "Health is in it");
         ed.click(at);
@@ -460,6 +470,72 @@ int main(int, char** argv) {
         check(ed.undo.empty(), "looking at them changes nothing");
     }
 
+    // ---- 9. something to set in each ------------------------------------------
+    std::printf("[9] the fields\n");
+    {
+        ecs::perk_def_registry().clear();
+        for (const char* id : {"ember", "frost"}) {
+            ecs::PerkDef d;
+            d.id = d.name = id;
+            ecs::perk_def_registry().push_back(d);
+        }
+        const auto one_entity = [&] { return static_cast<ecs::Entity>(bridge.ecs_entity_id(one->GetTransform())); };
+        const ImGuiID add = ed.id_of({"+ Add Gameplay Component"});
+        ed.selected = one;
+        ed.away();
+        std::string none;
+        for (const auto& ct : kinds) {
+            if (!ct.offered) continue;
+            ct.add(bridge.world(), one_entity());
+            ed.edits = {};
+            const ImGuiID header = ed.id_of({ct.name, ct.name});
+            bool field = false;
+            for (float y = 3.0f; y < 900.0f && !field; y += 7.0f) {
+                ed.mouse(ImVec2(60, y));
+                const ImGuiID id = ImGui::GetCurrentContext()->HoveredId;
+                if (id == add) break;
+                field = id && id != header;
+            }
+            if (!field) none += " " + std::string(ct.name);
+            ct.remove(bridge.world(), one_entity());
+        }
+        ed.edits = {};
+        check(none.empty(), "every component on offer has something to set" + (none.empty() ? "" : " -- not:" + none));
+
+        // Mortal: what it drops.
+        for (const char* n : {"Mortal", "Attributes"}) ecs::find_authorable(n)->add(bridge.world(), one_entity());
+        ed.undo.clear();
+        ed.away();
+        check(ed.find(ed.id_of({"Mortal", "Add item"}), at), "Mortal: a list of what it drops");
+        ed.click(at);
+        const auto* m = ed.get<ecs::Mortal>(one);
+        check(m->loot.size() == 1 && !m->loot[0].item_id.empty() && ed.undo.size() == 1 && ed.undo.back().what == "Edit Mortal",
+              "one click adds an item to it, as one undo step");
+        check(ed.find(ed.id_of({"Mortal", "comes back"}), at), "whether it comes back");
+        ed.click(at);
+        check(m->respawns && !ed.find(ed.id_of({"Mortal", "body stays"}), at), "it does: then no body stays");
+        if (ed.undo.size() == 2) {
+            ed.apply(ed.undo[1], false);
+            ed.apply(ed.undo[0], false);
+        }
+        m = ed.get<ecs::Mortal>(one);
+        check(m->loot.empty() && !m->respawns, "both undone");
+        ecs::find_authorable("Mortal")->remove(bridge.world(), one_entity());
+
+        // Perks: from the project's list, each of them once.
+        ecs::find_authorable("Perks")->add(bridge.world(), one_entity());
+        ed.undo.clear();
+        ed.away();
+        for (int i = 0; i < 3; ++i)
+            if (ed.find(ed.id_of({"Perks", "Add perk"}), at)) ed.click(at);
+        check(ed.get<ecs::Perks>(one)->ids == std::vector<std::string>{"ember", "frost"} && ed.undo.size() == 2,
+              "Perks: both of the project's can be added, and none twice");
+        const int first = 0;
+        check(ed.find(ImHashStr("x", 0, ImHashData(&first, sizeof first, ed.id_of({"Perks"}))), at, ImVec2(60, 0), ImVec2(500, 200)), "each with an x");
+        ed.click(at);
+        check(ed.get<ecs::Perks>(one)->ids == std::vector<std::string>{"frost"}, "that takes it off again");
+    }
+
     // ---- what it costs ---------------------------------------------------------
     {
         ed.away();
@@ -475,8 +551,8 @@ int main(int, char** argv) {
         std::printf("  a frame of the panel: %.0f us empty, %.0f us with the test dummy (%.0f us without undo), %.0f us with all components\n", none, d, d0, a);
     }
 
-    // ---- 9. the Inspector draws it ---------------------------------------------
-    std::printf("[9] the editor's Inspector\n");
+    // ---- 10. the Inspector draws it --------------------------------------------
+    std::printf("[10] the editor's Inspector\n");
     {
         const fs::path root = find_repo_root(fs::absolute(fs::path(argv[0])).parent_path());
         if (root.empty()) std::printf("  SKIP needs a source checkout\n");

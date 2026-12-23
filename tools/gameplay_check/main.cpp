@@ -363,6 +363,12 @@ int main() {
               bar.size() == 2 && bar[0] == "sk_bolt" && bar[1] == "sk_nova" &&
               w.get<ecs::AttributeSet>(me).find("Health")->max == 125.0f && w.has<ecs::GameplayTags>(me) &&
               w.get<ecs::GameplayTags>(me).has("perk.tough"));
+        // A Skill Tree put on an object by hand: what it has learned comes with the first skill.
+        const ecs::Entity bare = w.create();
+        w.add<ecs::SkillTree>(bare, tree);
+        check("a skill tree alone is enough to learn from",
+              ecs::skill_state(w, bare, "sk_a") == 1 && ecs::skill_state(w, bare, "sk_c") == 0 && ecs::unlock_skill(w, bare, "sk_a") &&
+              ecs::skill_state(w, bare, "sk_a") == 2 && !ecs::unlock_skill(w, bare, "sk_a"));
         // The tree saves with its abilities; older data (without them) still reads.
         std::vector<uint8_t> buf;
         ecs::serialize_skill_tree(&tree, buf);

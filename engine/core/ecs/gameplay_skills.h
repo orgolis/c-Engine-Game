@@ -65,19 +65,21 @@ inline void apply_grants(AttributeSet& a, const std::vector<StatGrant>& g, float
 
 inline bool can_unlock(World& w, Entity e, const std::string& node_id) {
     const SkillTree*     tree = w.try_get<SkillTree>(e);
-    const UnlockedSkills* un  = w.try_get<UnlockedSkills>(e);
-    if (!tree || !un) return false;
+    const UnlockedSkills* un  = w.try_get<UnlockedSkills>(e);   // none before the first skill
+    if (!tree) return false;
+    const auto have = [&](const std::string& id) { return un && skill_unlocked(*un, id); };
     const SkillNode* n = find_node(*tree, node_id);
-    if (!n || n->cost < 0 || skill_unlocked(*un, node_id)) return false;
+    if (!n || n->cost < 0 || have(node_id)) return false;
     const Progression* prog = w.try_get<Progression>(e);
     if (n->cost > 0 && (!prog || prog->skill_points < n->cost)) return false;
     for (const auto& pre : n->prerequisites)
-        if (!skill_unlocked(*un, pre)) return false;
+        if (!have(pre)) return false;
     return true;
 }
 
 inline bool unlock_skill(World& w, Entity e, const std::string& node_id, GameplayEventBus* bus = nullptr) {
     if (!can_unlock(w, e, node_id)) return false;
+    if (!w.has<UnlockedSkills>(e)) w.add<UnlockedSkills>(e, UnlockedSkills{});
     SkillTree&     tree = w.get<SkillTree>(e);
     UnlockedSkills& un  = w.get<UnlockedSkills>(e);
     const SkillNode* n = find_node(tree, node_id);
@@ -207,7 +209,7 @@ inline void deserialize_unlocked_skills(void* obj, const uint8_t* data, size_t n
 
 inline void register_skill_components() {
     register_authorable(make_authorable_custom<SkillTree>("Skill Tree", &serialize_skill_tree, &deserialize_skill_tree));
-    register_authorable(make_authorable_custom<UnlockedSkills>("Unlocked Skills", &serialize_unlocked_skills, &deserialize_unlocked_skills));
+    register_authorable(set_by_the_game(make_authorable_custom<UnlockedSkills>("Unlocked Skills", &serialize_unlocked_skills, &deserialize_unlocked_skills)));
 }
 
 }  // namespace schizo::ecs

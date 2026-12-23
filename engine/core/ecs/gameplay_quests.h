@@ -171,7 +171,7 @@ inline void deserialize_quest_log(void* obj, const uint8_t* data, size_t n) {
     detail::get_str_vec(p, e, log.completed);
 }
 inline void register_quest_component() {
-    register_authorable(make_authorable_custom<QuestLog>("Quest Log", &serialize_quest_log, &deserialize_quest_log));
+    register_authorable(set_by_the_game(make_authorable_custom<QuestLog>("Quest Log", &serialize_quest_log, &deserialize_quest_log)));
 }
 
 }  // namespace schizo::ecs

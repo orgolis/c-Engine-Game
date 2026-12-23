@@ -49,7 +49,6 @@ tried out; each issue says how.
 | [BUG-7] | `skinning_check` crashed at exit twice in about 90 runs, after every test had passed | [PERFORMANCE_AUDIT.md](research/PERFORMANCE_AUDIT.md), F16 | M |
 | [BUG-8] | The same run gives slightly different pictures while the GPU is the bottleneck | PERFORMANCE_AUDIT.md, F14 (o) | M |
 | [BUG-10] | An FBX or USD file stays a cube in the editor. The asset browser lists both as meshes, and the loader knows only glTF, OBJ and `.pak` | `scene_render_bridge.h:256`; both importers exist and only `tools/assetcook` calls them | S |
-| [BUG-19] | **Mortal**, **Building** and **Perks** can be added in the Inspector and have no fields there. So how long a body stays and what it drops cannot be set | end of the list in `component_inspector.cpp` | S |
 
 ## What there is and what is missing
 
@@ -550,7 +549,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [BUG-7]: https://github.com/orgolis/c-Engine-Game/issues/204
 [BUG-8]: https://github.com/orgolis/c-Engine-Game/issues/203
 [BUG-10]: https://github.com/orgolis/c-Engine-Game/issues/201
-[BUG-19]: https://github.com/orgolis/c-Engine-Game/issues/212
 [FND-1]: https://github.com/orgolis/c-Engine-Game/issues/200
 [FND-2]: https://github.com/orgolis/c-Engine-Game/issues/199
 [FND-3]: https://github.com/orgolis/c-Engine-Game/issues/198
