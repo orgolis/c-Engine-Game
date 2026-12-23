@@ -353,10 +353,16 @@ int main() {
         check(g.save_gameplay(s, file), "the scene is saved");
         const std::string text = read();
         check(early == text, "and the same when it is saved in the frame it is switched off");
-        check(text.find("ENTITY 0\n") != std::string::npos && text.find("ENTITY 1 off\n") != std::string::npos,
+        const auto id = [&](size_t i) { return "OBJECT x" + std::to_string(s->GetEntities()[i]->GetPermanentId()); };
+        check(text.find(id(0) + "\n") != std::string::npos && text.find(id(1) + " off\n") != std::string::npos,
               "the file has the object, and says it is off");
 
-        auto t = make("opened");                      // the scene file opened again
+        const auto opened = [&](const char* name) {   // the scene file opened again: its objects have the IDs
+            auto o = make(name);
+            for (size_t i = 0; i < 3; ++i) o->GetEntities()[i]->SetPermanentId(s->GetEntities()[i]->GetPermanentId());
+            return o;
+        };
+        auto t = opened("opened");
         t->GetEntities()[1]->SetActive(false);
         editor::EcsSceneBridge o;
         check(o.load_gameplay(t, file), "and is opened");
@@ -368,7 +374,7 @@ int main() {
         check(o.save_gameplay(t, file), "switched on, and saved before the next frame");
         o.sync_and_run(t);
         check(component<ecs::Health>(o, two)->current == 20.0f && o.world().count<ecs::Health>() == 3, "on, it is in the game with it");
-        auto u = make("opened again");
+        auto u = opened("opened again");
         editor::EcsSceneBridge p;
         p.load_gameplay(u, file);
         check(p.world().count<ecs::Health>() == 3, "and that save has it too");

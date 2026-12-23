@@ -117,7 +117,8 @@ Game object with transform, components, and hierarchy:
 ```cpp
 class Entity {
     // Identification
-    uint32_t GetId() const;
+    uint32_t GetId() const;             // counted anew in each run of the program
+    uint64_t GetPermanentId() const;    // the one in the scene file; 0 until it is saved
     const std::string& GetName() const;
     const std::string& GetTag() const;
     
@@ -506,5 +507,47 @@ state machine, item list, sequence, effect or logic script. When a save fails, e
 stays open.
 
 An entity with its children can be saved as a prefab and placed again; a placed copy does
-not follow later changes to the prefab. What is open is in the
+not follow later changes to the prefab.
+
+### What a scene file looks like
+
+```
+SCENE_VERSION=2
+SCENE_NAME=north
+SKY_HDR=
+SKY_INTENSITY=1
+ENTITY_COUNT=
+
+[ENTITY_x4556123987123409812]
+NAME=Door
+ID=x4556123987123409812
+ACTIVE=1
+PARENT_ID=x1290331118723344710
+TRANSFORM_POS=2,0,-4.5
+...
+```
+
+- **Every object has a permanent ID**: 64 random bits, given when the object is saved for
+  the first time and never changed. Two people who each add an object to the same scene do
+  not get the same ID, and deleting an object changes no line but its own. The gameplay file
+  (`OBJECT x4556123987123409812`) and the tracks of a sequence name objects by it. Copies and
+  placed prefabs get IDs of their own.
+- `ENTITY_COUNT=` only ends the header. It carries no number, because two branches that each
+  add an object would both change that line.
+- **Lines the editor does not know are kept**, in the scene, in prefabs and in the gameplay
+  file: they come from a newer version, and saving must not lose them. In files of version 1
+  they are leftovers, and are dropped.
+- A file with a higher version than the editor knows is not opened, and nothing is saved over
+  it. The version goes up only when a line changes its meaning, not when lines are added.
+  A file with the marks of an unfinished merge (`<<<<<<<`) is not opened either. In both cases
+  a window says why, and the scene that was open stays.
+- When a block was copied in a text editor, the first object keeps the ID and the copy gets
+  one of its own.
+
+Files from before v0.9.49 have no version line. They open as before, and their objects keep the
+small numbers that are in them (`ID=12` becomes `ID=x12`). **Versions up to v0.9.48 cannot open
+a scene that a newer one has saved.** They say so and keep the scene they have open; everybody
+who works on a project has to update together.
+
+What is open is in the
 [plan](../ENGINE_PLAN.md#editor).

@@ -371,6 +371,11 @@ int main() {
             if (t.target == TrackTarget::ScaleUniform)  r2 = &t;
         }
         check("entity id survives", r1 && r1->entity_id == 42);
+        check("the id of an older file is read as what it is", [] {
+            Sequence old;
+            sequence_from_text("TRACK.0.ENTITY=42\nTRACK.0.TARGET=" + std::string("PositionX") + "\n", old);
+            return old.track_count() == 1 && old.tracks()[0].entity_id == 42;
+        }());
         check("target enum survives", r1 != nullptr);
         check("enabled=false survives", r2 && r2->enabled == false);
         check("key count survives", r1 && r1->curve.size() == 3);
@@ -403,12 +408,13 @@ int main() {
     {
         Sequence s;
         s.set_duration(1234.5678f);
-        s.add_track(5, TrackTarget::PositionX).curve.add(CurveKey{0.12345678f, 12345.678f, -1.2345678f, 3.3333333f});
+        s.add_track(18446744073709551615ull, TrackTarget::PositionX).curve.add(CurveKey{0.12345678f, 12345.678f, -1.2345678f, 3.3333333f});
         Sequence r;
         sequence_from_text(sequence_to_text(s), r);
         const CurveKey k = r.tracks().empty() || r.tracks()[0].curve.empty() ? CurveKey{} : r.tracks()[0].curve.keys()[0];
         check("a sequence", r.duration() == 1234.5678f && k.time == 0.12345678f && k.value == 12345.678f &&
-                                k.in_tangent == -1.2345678f && k.out_tangent == 3.3333333f);
+                                k.in_tangent == -1.2345678f && k.out_tangent == 3.3333333f &&
+                                r.tracks()[0].entity_id == 18446744073709551615ull);
         AnimGraph g;
         g.clear();
         g.add_state("A", 1.2345678f, 1234.5678f);

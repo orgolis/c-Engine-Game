@@ -9,7 +9,11 @@ add_library(editor_core STATIC
     src/edit_coalescer.cpp
     src/play_mode_changes.cpp
     src/unsaved_question.cpp
-    src/component_inspector.cpp)
+    src/component_inspector.cpp
+    src/sequence.cpp
+    src/curve_editor.cpp
+    src/timeline_panel.cpp
+    src/document_bar.cpp)
 target_include_directories(editor_core PUBLIC include ../engine/scene/include)
 target_link_libraries(editor_core PUBLIC scene gws_ecs gws_reflection gws_jobs gws_logging gws_profiler glm imgui)
 
@@ -117,20 +121,16 @@ target_sources(editor
         src/logic_graph_panel.cpp
         src/logic_script_panel.cpp
         src/command_palette.cpp
-        src/curve_editor.cpp
         src/node_canvas.cpp
         src/anim_graph.cpp
         src/anim_graph_panel.cpp
         src/items_panel.cpp
-        src/sequence.cpp
         src/vfx_stack_panel.cpp
-        src/timeline_panel.cpp
         src/level_tools.cpp
         src/level_tools_panel.cpp
         src/audio_mixer_panel.cpp
         src/render_settings.cpp
         src/doc_io.cpp
-        src/document_bar.cpp
         src/extensions_panel.cpp
         src/material_graph_panel.cpp
         src/shader_compile_service.cpp

@@ -51,7 +51,7 @@ inline const char* track_target_name(TrackTarget t) {
 }
 
 struct Track {
-    uint32_t          entity_id = 0;
+    uint64_t          entity_id = 0;      // Entity::GetPermanentId: a scene opened again has it too
     TrackTarget       target    = TrackTarget::PositionX;
     gws::anim::Curve  curve;
     bool              enabled   = true;
@@ -61,7 +61,7 @@ struct Track {
 /// applied here so the model stays free of the scene -- and so a test can check
 /// what WOULD be applied without building one.
 struct TrackValue {
-    uint32_t    entity_id;
+    uint64_t    entity_id;
     TrackTarget target;
     float       value;
 };
@@ -78,7 +78,7 @@ public:
     /// Add a track, or return the existing one for this entity+target. One
     /// channel cannot have two curves: whichever won would be arbitrary, and
     /// the loser would be invisible in the UI.
-    Track& add_track(uint32_t entity_id, TrackTarget target);
+    Track& add_track(uint64_t entity_id, TrackTarget target);
 
     void remove_track(size_t index);
 

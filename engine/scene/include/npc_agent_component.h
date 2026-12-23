@@ -61,6 +61,8 @@ struct NpcAgentComponent {
     float hearing_range = 35.0f;
 
     bool active() const { return enabled; }
+
+    bool operator==(const NpcAgentComponent&) const = default;
 };
 
 }  // namespace schizo::scene

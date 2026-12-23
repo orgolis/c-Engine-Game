@@ -5,6 +5,7 @@
 #include "skinned_mesh_component.h"
 #include "particle_emitter_component.h"
 #include "npc_agent_component.h"
+#include "kept_text.h"
 #include <memory>
 #include <vector>
 #include <string>
@@ -42,7 +43,18 @@ void     bump_component_set_generation();
 /// entity every frame. Names and flags are not shape: they are read live.
 uint64_t hierarchy_generation();
 void     bump_hierarchy_generation();
+/// Bumped whenever an object gets another permanent ID.
+uint64_t permanent_id_generation();
 }  // namespace detail
+
+/// A permanent ID that no other object has: 64 random bits. A counter would give
+/// a new object the number of a deleted one, and two people the same number to
+/// different objects.
+uint64_t new_permanent_id();
+
+/// The same ID for the same two numbers, where a file has to come out the same
+/// every time: a generated world, an object whose file has no ID for it.
+uint64_t permanent_id_from(uint64_t seed, uint64_t n);
 
 // ============================================================================
 // Component Base Class
@@ -181,8 +193,29 @@ public:
     
     /**
      * @brief Get unique entity ID
+     *
+     * Counted from 1 in every run, so it means nothing in a file.
      */
     uint32_t GetId() const { return id_; }
+
+    /**
+     * @brief The ID this object has in every file, and keeps for good
+     *
+     * What a file says about an object -- its gameplay components, a sequence
+     * that moves it -- finds it by this one. 0 until the object is saved for the
+     * first time: a copy, a placed prefab or something Play made has none yet.
+     */
+    uint64_t GetPermanentId() const { return permanent_id_; }
+    void     SetPermanentId(uint64_t id);
+    /// Gives the object one if it has none. Not a change to what it is.
+    uint64_t EnsurePermanentId();
+
+    /// What its file said about it that this version does not know; null for nothing.
+    KeptText* GetKeptText() const { return kept_text_.get(); }
+    KeptText& KeepText() {
+        if (!kept_text_) kept_text_ = std::make_unique<KeptText>();
+        return *kept_text_;
+    }
     
     /**
      * @brief Get entity tag for grouping
@@ -485,6 +518,10 @@ protected:
 
     // State
     bool is_destroyed_ = false;
+
+    // Files (last: nothing asks for these in a frame)
+    uint64_t permanent_id_ = 0;
+    std::unique_ptr<KeptText> kept_text_;
     
     friend class Scene;
 };

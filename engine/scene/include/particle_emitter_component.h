@@ -56,6 +56,8 @@ struct ParticleEmitterComponent {
     glm::vec4 color_end  {0.8f, 0.1f, 0.0f,  0.0f};
 
     bool active() const { return enabled; }
+
+    bool operator==(const ParticleEmitterComponent&) const = default;
 };
 
 }  // namespace schizo::scene

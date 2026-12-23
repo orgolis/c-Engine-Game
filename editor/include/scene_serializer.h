@@ -15,10 +15,22 @@ namespace schizo::editor {
 
 /**
  * @class SceneSerializer
- * @brief Handles loading and saving scenes to/from JSON format
+ * @brief Reads and writes scenes and prefabs: lines of KEY=value (see the .cpp)
  */
 class SceneSerializer {
 public:
+    /// The format written now, of a scene, a prefab and a scene's gameplay file.
+    /// A file with a higher one is not opened, and not saved over: it would lose
+    /// what this version does not know. 1: up to 0.9.48, without a version line.
+    static constexpr int kSceneFormat = 2;
+
+    /// The format of a file on the disk; 0 when there is none.
+    static int FormatOf(const std::string& path);
+
+    /// Why this version must not read a scene, a prefab or a gameplay file: it is
+    /// newer, or half merged. Empty when it may.
+    static std::string WhyNot(const std::string& path);
+
     /**
      * @brief Save a scene: the .scene file and the data files beside it, all or none
      * @return False when one of them could not be written; then nothing has changed
@@ -29,15 +41,17 @@ public:
     static bool SaveScene(const std::string& filepath, const std::shared_ptr<schizo::scene::Scene>& scene);
 
     /// The scene's files into a save that the caller commits (see SaveFiles).
+    /// Objects that have no permanent ID yet get one. `why`: the reason for a no.
     static bool WriteScene(schizo::scene::SaveFiles& files, const std::string& filepath,
-                           const std::shared_ptr<schizo::scene::Scene>& scene);
+                           const std::shared_ptr<schizo::scene::Scene>& scene, std::string* why = nullptr);
     
     /**
-     * @brief Load scene from JSON file
+     * @brief Load a scene from its file
      * @param filepath Path to load from
+     * @param why When it could not be opened: the reason, for the user
      * @return Loaded scene, or nullptr if failed
      */
-    static std::shared_ptr<schizo::scene::Scene> LoadScene(const std::string& filepath);
+    static std::shared_ptr<schizo::scene::Scene> LoadScene(const std::string& filepath, std::string* why = nullptr);
 
     // ------------------------------------------------------------------
     // Prefabs
@@ -78,6 +92,15 @@ public:
         const std::string& filepath,
         const std::shared_ptr<schizo::scene::Scene>& scene,
         std::vector<std::shared_ptr<schizo::scene::Entity>>* instance = nullptr);
+
+    /**
+     * @brief Open a .prefab to edit the prefab itself: its objects keep the IDs
+     * they have in the file, and SavePrefab writes them back.
+     */
+    static std::shared_ptr<schizo::scene::Entity> OpenPrefab(
+        const std::string& filepath,
+        const std::shared_ptr<schizo::scene::Scene>& scene,
+        std::string* why = nullptr);
     
 private:
     SceneSerializer() = default;

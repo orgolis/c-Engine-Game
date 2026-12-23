@@ -141,13 +141,17 @@ public:
 
     // --- Gameplay-component persistence (F3) ---
     // Save/load every scene entity's AUTHORABLE ECS components to a sidecar file,
-    // keyed by the entity's INDEX in scene->GetEntities() (stable across save/load,
-    // like NetId). Generic over the authorable-components registry via reflection —
-    // no per-component code. This is F3 and the seed of game-save (G9).
+    // keyed by the entity's PERMANENT ID ("OBJECT x4556123987"). Files up to 0.9.48
+    // go by the entity's place in the scene ("ENTITY 5") and still load. Generic
+    // over the authorable-components registry via reflection — no per-component
+    // code. This is F3 and the seed of game-save (G9).
     //
-    // Switched-off objects are in the file too ("ENTITY 5 off"). `for_play` keys
-    // it by object id instead, for the state Stop puts back: Play can destroy an
-    // object, and with indices every one after it got its neighbour's components.
+    // Switched-off objects are in the file too ("OBJECT x4556123987 off"). `for_play`
+    // keys it by GetId() instead, for the state Stop puts back: what Play made has
+    // no permanent ID.
+    //
+    // A component this version does not know, and fields that a known one has
+    // gained, are kept with the object and written back (kept_text.h).
     // False if it could not be written completely. A scene is saved with
     // write_gameplay(), together with its other files: see EditorScene.
     void write_gameplay(std::ostream& out, const std::shared_ptr<schizo::scene::Scene>& scene, bool for_play = false);

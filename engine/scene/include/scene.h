@@ -152,6 +152,11 @@ public:
      * @brief Get entity by ID
      */
     std::shared_ptr<Entity> GetEntityById(uint32_t id) const;
+
+    /**
+     * @brief Get entity by the ID it has in files (Entity::GetPermanentId)
+     */
+    std::shared_ptr<Entity> GetEntityByPermanentId(uint64_t id);
     
     /**
      * @brief Get entity by name (first found)
@@ -173,6 +178,10 @@ public:
      */
     uint32_t GetEntityCount() const { return static_cast<uint32_t>(entities_.size()); }
     
+    /// What the scene's file said that this version does not know.
+    KeptText&       GetKeptText()       { return kept_text_; }
+    const KeptText& GetKeptText() const { return kept_text_; }
+
     // ========== Spatial Queries ==========
     
     /**
@@ -257,6 +266,15 @@ protected:
     std::unordered_map<uint32_t, std::shared_ptr<Entity>> entities_by_id_;
     std::unordered_map<std::string, std::vector<std::shared_ptr<Entity>>> entities_by_tag_;
 
+    // Permanent ID -> object, made when somebody asks and an object with an ID
+    // came, went or got another one since. What Play makes has no ID, so a wave
+    // of enemies does not cost a new map.
+    std::unordered_map<uint64_t, Entity*> by_permanent_id_;
+    uint64_t numbered_list_version_ = 0;
+    uint64_t by_permanent_list_     = ~0ull;
+    uint64_t by_permanent_gen_      = ~0ull;
+
+    KeptText kept_text_;
     
     // Timing
     float accumulated_time_ = 0.0f;

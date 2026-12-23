@@ -57,7 +57,7 @@ std::shared_ptr<scene::Entity> find_child(const std::shared_ptr<scene::Entity>& 
 }
 
 std::string read_all(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(path);      // as text: on Windows the lines end in CR LF
     return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }
 
@@ -68,8 +68,6 @@ int main() {
 
     const std::string path =
         (std::filesystem::temp_directory_path() / "gws_prefab_check.prefab").string();
-
-    uint32_t saved_root_id = 0;
 
     // ---- build a subtree worth saving --------------------------------------
     {
@@ -107,7 +105,6 @@ int main() {
             pec->rate_scale    = 0.25f;
         }
 
-        saved_root_id = root->GetId();
         check(editor::SceneSerializer::SavePrefab(path, root), "SavePrefab reports success");
         check(std::filesystem::exists(path), "the prefab file exists");
     }
@@ -117,15 +114,14 @@ int main() {
         const std::string text = read_all(path);
         check(text.find("PREFAB_NAME=Cart") != std::string::npos,
               "the header names the root");
-        check(text.find("ENTITY_COUNT=4") != std::string::npos,
-              "four entities written -- root, two children and the grandchild");
+        size_t objects = 0;
+        for (size_t at = text.find("[ENTITY_x"); at != std::string::npos; at = text.find("[ENTITY_x", at + 1)) ++objects;
+        check(objects == 4, "four entities written -- root, two children and the grandchild");
         check(text.find("Outsider") == std::string::npos,
               "the entity OUTSIDE the subtree is not written");
 
         // The root's own PARENT_ID must be absent. Present, it would resolve to
         // nothing on load today and to a stranger the day that id exists.
-        const std::string root_parent = "PARENT_ID=" + std::to_string(saved_root_id ? saved_root_id : 1);
-        (void)root_parent;
         size_t parents = 0;
         for (size_t at = text.find("PARENT_ID="); at != std::string::npos;
              at = text.find("PARENT_ID=", at + 1))
@@ -198,6 +194,33 @@ int main() {
         check(unique, "two copies of one prefab do not collide on ids");
         check(root2 && root2->GetChildren()[0]->GetParent().get() == root2.get(),
               "the second copy's children point at the SECOND root, not the first");
+    }
+
+    // ---- the prefab itself, opened to be edited --------------------------------
+    {
+        std::string text = read_all(path);
+        auto target = std::make_shared<scene::Scene>("copy");
+        auto copy = editor::SceneSerializer::LoadPrefab(path, target);
+        check(copy && copy->GetPermanentId() == 0 && copy->GetChildren()[0]->GetPermanentId() == 0,
+              "a placed one has no permanent ID yet: it gets its own when the scene is saved");
+
+        // A line of a newer editor in its header and in an object.
+        text.insert(text.find("ENTITY_COUNT="), "VARIANT_OF=wagon.prefab\n");
+        text.insert(text.find("\n\n", text.find("NAME=Lamp")) + 1, "HINGE=left\n");
+        std::ofstream(path) << text;
+        auto stage = std::make_shared<scene::Scene>("stage");
+        auto itself = editor::SceneSerializer::OpenPrefab(path, stage);
+        check(itself && itself->GetPermanentId() != 0, "opened to be edited, its objects keep the IDs of the file");
+        check(itself && editor::SceneSerializer::SavePrefab(path, itself) && read_all(path) == text,
+              "so saving it gives the same file, with what a newer editor has put into it");
+
+        std::string newer = text;
+        newer.replace(newer.find("PREFAB_VERSION=2"), 16, "PREFAB_VERSION=3");
+        std::ofstream(path) << newer;
+        std::string why, why_not;
+        check(!editor::SceneSerializer::OpenPrefab(path, stage, &why) && why.find("newer version") != std::string::npos, "one of a newer format is not opened: " + why);
+        check(!editor::SceneSerializer::SavePrefab(path, itself, &why_not) && why_not.find("newer version") != std::string::npos && read_all(path) == newer, "nor saved over: " + why_not);
+        std::ofstream(path) << text;
     }
 
     // ---- failure paths ------------------------------------------------------

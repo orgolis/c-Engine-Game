@@ -60,9 +60,13 @@ public:
     unsigned SaveCount() const { return save_count_; }
     
     /**
-     * @brief Load scene from file
+     * @brief Load scene from file. When that does not work, this scene stays open
+     * and LoadError() says why.
      */
     bool LoadScene(const std::string& filepath);
+
+    /// Why the last scene could not be opened, for the user.
+    const std::string& LoadError() const { return load_error_; }
     
     /**
      * @brief Get current scene filename
@@ -102,6 +106,7 @@ private:
     std::shared_ptr<schizo::scene::Scene> scene_;
     std::string scene_filepath_;     // UTF-8
     std::string save_error_;
+    std::string load_error_;
     unsigned save_count_ = 0;
     bool has_unsaved_changes_ = false;
     EcsSceneBridge* ecs_bridge_ = nullptr;

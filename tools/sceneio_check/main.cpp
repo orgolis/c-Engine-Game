@@ -196,6 +196,11 @@ std::shared_ptr<scene::Scene> scene_of_odd_numbers() {
     odd.fields(*emitter); emitter->enabled = true;
     auto* agent = object("Agent")->GetNpcAgentComponent();
     odd.fields(*agent); agent->enabled = true;
+    // Switched off, both keep what was set.
+    auto* spare = object("Emitter, off")->GetParticleEmitterComponent();
+    odd.fields(*spare); spare->enabled = false; spare->vfx_path = "smoke.vfx";
+    auto* asleep = object("Agent, off")->GetNpcAgentComponent();
+    odd.fields(*asleep); asleep->enabled = false; asleep->ability = "bite";
     auto* skin = object("Character")->GetSkinnedMeshComponent();
     odd.fields(*skin);
     skin->gltf_path = "hero.glb"; skin->attach_bone = "hand"; skin->drive_from_motion = true; skin->drive_from_gameplay = true;
@@ -259,15 +264,6 @@ std::shared_ptr<scene::Scene> scene_of_odd_numbers() {
     return s;
 }
 
-// The file without the objects' numbers: those are new in every run.
-std::string lines_of(const fs::path& p) {
-    std::istringstream in(text_of(p));
-    std::string line, all;
-    while (std::getline(in, line))
-        if (line.rfind("ID=", 0) != 0 && line.rfind("PARENT_ID=", 0) != 0) all += line + "\n";
-    return all;
-}
-
 // The first line in which two files differ, or nothing.
 std::string first_difference(const std::string& a, const std::string& b) {
     std::istringstream x(a), y(b);
@@ -277,6 +273,47 @@ std::string first_difference(const std::string& a, const std::string& b) {
         if (!more && !too) return {};
         if (more != too || l != r) return (more ? l : "(end)") + "  |  " + (too ? r : "(end)");
     }
+}
+
+// Files that somebody has changed by hand, or that a merge has.
+void check_ids_by_hand() {
+    using Io = editor::SceneSerializer;
+    std::printf("\nIDs in a file changed by hand:\n");
+    const fs::path dir = fs::temp_directory_path() / "gws_sceneio_ids";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string at = (dir / "a.scene").string();
+    const auto load = [&](const std::string& objects) {
+        std::ofstream(at, std::ios::binary) << "SCENE_VERSION=2\nSCENE_NAME=a\nENTITY_COUNT=\n\n" << objects;
+        return Io::LoadScene(at);
+    };
+    const auto ids = [](const std::shared_ptr<scene::Scene>& s) {
+        std::vector<uint64_t> v;
+        if (s) for (const auto& e : s->GetEntities()) v.push_back(e->GetPermanentId());
+        return v;
+    };
+    const std::string house = "[ENTITY_x70]\nNAME=House\nID=x70\n\n[ENTITY_x71]\nNAME=Door\nID=x71\nPARENT_ID=x70\n\n";
+    auto s = load(house + house);                  // copied and pasted
+    const auto twice = ids(s);
+    check(twice.size() == 4 && twice[0] == 70 && twice[1] == 71 && twice[2] > 71 && twice[3] > 71 && twice[2] != twice[3], "a block copied in the file: the first one keeps the ID, the copy gets one of its own");
+    check(s && s->GetEntities()[1]->GetParent() == s->GetEntities()[0] && s->GetEntities()[3]->GetParent() == s->GetEntities()[2], "and each door hangs on its own house");
+    check(ids(load(house + house)) == twice, "the same one every time the file is read");
+    s = load("[ENTITY_]\nNAME=No ID\n\n[ENTITY_]\nNAME=Nonsense\nID=xyz\nPARENT_ID=\nCOLLIDER_SHAPE=box\n\n[ENTITY_]\nNAME=Zero\nID=x0\n\n" + house);
+    const auto odd = ids(s);
+    check(odd.size() == 5 && odd[0] && odd[1] && odd[2] && odd[0] != odd[1] && odd[1] != odd[2] && odd[3] == 70, "an object without an ID, or with nonsense for one, gets one too, and the rest of the scene loads");
+    s = load("[ENTITY_x5]\nNAME=Child\nID=x5\nPARENT_ID=x9\n\n[ENTITY_x6]\nNAME=Orphan\nID=x6\nPARENT_ID=x1234\n\n[ENTITY_x9]\nNAME=Parent\nID=x9\n\n");
+    check(s && s->GetEntities()[0]->GetParent() == s->GetEntities()[2] && !s->GetEntities()[1]->GetParent(), "a parent may come later in the file; one that is not there is none");
+
+    // What finds an object by its ID, while objects come and go.
+    auto door = s->GetEntityByPermanentId(9);
+    check(door && door->GetName() == "Parent" && !s->GetEntityByPermanentId(0) && !s->GetEntityByPermanentId(4), "an object is found by it");
+    s->RemoveEntity(door);
+    check(!s->GetEntityByPermanentId(9), "not when it is deleted");
+    s->AddEntity(door);
+    check(s->GetEntityByPermanentId(9) == door, "and again when that is undone");
+    auto made = s->CreateEntity("New");
+    check(made->GetPermanentId() == 0 && made->EnsurePermanentId() == made->EnsurePermanentId() && s->GetEntityByPermanentId(made->GetPermanentId()) == made, "a new object is found from when it has one");
+    fs::remove_all(dir);
 }
 
 void check_numbers() {
@@ -293,6 +330,9 @@ void check_numbers() {
     auto back = Io::LoadScene(at("a.scene"));
     check(back != nullptr, "and loads");
     if (!back) return;
+    const auto spare = std::as_const(*s->GetEntityByName("Emitter, off")).GetParticleEmitterComponent(), kept = std::as_const(*back->GetEntityByName("Emitter, off")).GetParticleEmitterComponent();
+    const auto asleep = std::as_const(*s->GetEntityByName("Agent, off")).GetNpcAgentComponent(), still = std::as_const(*back->GetEntityByName("Agent, off")).GetNpcAgentComponent();
+    check(*spare == *kept && *asleep == *still && !kept->enabled && !still->enabled, "a switched-off emitter and a switched-off agent keep their settings");
     size_t moved = 0;
     for (size_t i = 0; i < s->GetEntities().size(); ++i) {
         const auto was = s->GetEntities()[i]->GetTransform(), is = back->GetEntities()[i]->GetTransform();
@@ -302,8 +342,12 @@ void check_numbers() {
     check(moved == 0, "every object stands where it stood, to the last bit (" + std::to_string(moved) + " of " +
                           std::to_string(s->GetEntities().size()) + " moved)");
     check(Io::SaveScene((dir / "again" / "a.scene").string(), back), "(the loaded one saved again)");
-    const std::string first = lines_of(dir / "a.scene"), second = lines_of(dir / "again" / "a.scene");
+    const std::string first = text_of(dir / "a.scene"), second = text_of(dir / "again" / "a.scene");
     check(first == second, "saving it again gives the same file: " + first_difference(first, second));
+    std::string other;
+    for (const auto& f : fs::directory_iterator(dir))
+        if (f.is_regular_file() && text_of(f.path()) != text_of(dir / "again" / f.path().filename())) other += " " + f.path().filename().string();
+    check(other.empty(), "and the same data files" + other);
 
     // A lamp's colour does not give way to the one its temperature makes.
     auto lamp = std::make_shared<scene::Scene>("lamp");
@@ -435,6 +479,7 @@ int main(int argc, char** argv) {
         return editor::SceneSerializer::SaveScene(argv[2], s) ? 0 : 1;
     }
     std::printf("=== sceneio_check ===\n\n");
+    check_ids_by_hand();
 
     const std::string path =
         (std::filesystem::temp_directory_path() / "gws_sceneio_check.scene").string();

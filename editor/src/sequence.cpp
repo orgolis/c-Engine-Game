@@ -9,7 +9,7 @@
 
 namespace schizo::editor {
 
-Track& Sequence::add_track(uint32_t entity_id, TrackTarget target) {
+Track& Sequence::add_track(uint64_t entity_id, TrackTarget target) {
     for (Track& t : tracks_)
         if (t.entity_id == entity_id && t.target == target) return t;
     Track t;

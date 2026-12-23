@@ -30,10 +30,7 @@ bool EditorScene::WriteFiles(const std::string& path) {
         return false;
     }
     schizo::scene::SaveFiles files;
-    if (!SceneSerializer::WriteScene(files, path, scene_)) {
-        save_error_ = "the scene could not be written (see the log)";
-        return false;
-    }
+    if (!SceneSerializer::WriteScene(files, path, scene_, &save_error_)) return false;
     // The gameplay components (F3) and the scene's logic graph, which the bridge holds.
     if (ecs_bridge_) {
         ecs_bridge_->write_gameplay(files.open(path + ".gameplay"), scene_);
@@ -71,7 +68,14 @@ bool EditorScene::SaveCopy(const std::string& filepath) {
 bool EditorScene::LoadScene(const std::string& scene_file) {
     GWS_PROFILE_ZONE("scene.load");
     const std::string filepath = schizo::scene::to_utf8(scene_file);
-    auto loaded_scene = SceneSerializer::LoadScene(filepath);
+    load_error_.clear();
+    // Opened without its gameplay components, it would be saved without them.
+    if (const std::string why = SceneSerializer::WhyNot(filepath + ".gameplay"); !why.empty()) {
+        load_error_ = "This is about its gameplay file: " + why;
+        spdlog::error("Scene {} not opened. {}", filepath, load_error_);
+        return false;
+    }
+    auto loaded_scene = SceneSerializer::LoadScene(filepath, &load_error_);
     if (loaded_scene) {
         scene_ = loaded_scene;
         scene_filepath_ = filepath;

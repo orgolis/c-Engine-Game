@@ -34,7 +34,7 @@ namespace {
 
 void apply_value(const std::shared_ptr<scene::Scene>& scene, const TrackValue& v) {
     if (!scene) return;
-    auto e = scene->GetEntityById(v.entity_id);
+    auto e = scene->GetEntityByPermanentId(v.entity_id);
     if (!e) return;
     auto* t = e->GetTransform();
     if (!t) return;
@@ -126,12 +126,12 @@ void draw_timeline_panel(bool& open,
             ImGui::Combo("##target", &target, names, IM_ARRAYSIZE(names));
             ImGui::SameLine();
             if (ImGui::Button("Add track"))
-                seq.add_track(selected_entity_id, static_cast<TrackTarget>(target));
+                seq.add_track(sel->EnsurePermanentId(), static_cast<TrackTarget>(target));
             ImGui::SameLine();
             // Keying the CURRENT value at the CURRENT time is the gesture people
             // expect from a timeline: pose the object, press the key.
             if (ImGui::Button("Key current value")) {
-                Track& tr = seq.add_track(selected_entity_id, static_cast<TrackTarget>(target));
+                Track& tr = seq.add_track(sel->EnsurePermanentId(), static_cast<TrackTarget>(target));
                 auto* t = sel->GetTransform();
                 const glm::vec3 p = t->GetLocalPosition();
                 const glm::vec3 e = glm::degrees(glm::eulerAngles(t->GetLocalRotation()));
@@ -165,9 +165,9 @@ void draw_timeline_panel(bool& open,
         Track& tr = seq.tracks()[i];
         ImGui::PushID(static_cast<int>(i));
 
-        auto ent = scene ? scene->GetEntityById(tr.entity_id) : nullptr;
+        auto ent = scene ? scene->GetEntityByPermanentId(tr.entity_id) : nullptr;
         const std::string label =
-            (ent ? ent->GetName() : ("entity " + std::to_string(tr.entity_id))) +
+            (ent ? ent->GetName() : std::string("(an object that is not in this scene)")) +
             "  ·  " + track_target_name(tr.target);
 
         ImGui::Checkbox("##en", &tr.enabled);

@@ -5,6 +5,7 @@
 #include "doc_io.h"
 
 #include "assets/exact_numbers.h"
+#include "assets/permanent_id.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -623,7 +624,7 @@ std::string sequence_to_text(const Sequence& s) {
 
     size_t n = 0;
     for (const Track& t : s.tracks()) {
-        o << "TRACK." << n << ".ENTITY="  << t.entity_id << "\n";
+        o << "TRACK." << n << ".ENTITY="  << gws::assets::permanent_id_text(t.entity_id) << "\n";
         o << "TRACK." << n << ".TARGET="  << target_token(t.target) << "\n";
         o << "TRACK." << n << ".ENABLED=" << (t.enabled ? 1 : 0) << "\n";
         o << "TRACK." << n << ".CURVE="   << curve_to_text(t.curve) << "\n";
@@ -633,7 +634,7 @@ std::string sequence_to_text(const Sequence& s) {
 }
 
 void sequence_from_text(const std::string& text, Sequence& out) {
-    struct RawTrack { uint32_t entity = 0; TrackTarget target = TrackTarget::PositionX;
+    struct RawTrack { uint64_t entity = 0; TrackTarget target = TrackTarget::PositionX;
                       bool enabled = true; Curve curve; bool seen = false; };
     std::unordered_map<int, RawTrack> tracks;
     float duration = 5.0f;
@@ -652,7 +653,7 @@ void sequence_from_text(const std::string& text, Sequence& out) {
 
         RawTrack& r = tracks[idx];
         r.seen = true;
-        if      (field == "ENTITY")  r.entity  = parse_uint(trim(value), 0);
+        if      (field == "ENTITY")  r.entity  = gws::assets::read_permanent_id(trim(value));
         else if (field == "TARGET")  r.target  = target_from_token(trim(value));
         else if (field == "ENABLED") r.enabled = parse_bool(value);
         else if (field == "CURVE")   r.curve   = curve_from_text(value);

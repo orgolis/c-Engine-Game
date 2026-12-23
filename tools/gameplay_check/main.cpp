@@ -1861,6 +1861,9 @@ int main() {
             off += scn.has<ecs::SwitchedOff>(e) && s.value == 1;
         });
         check("a switched-off object in a scene file is read with its components, and marked", both == 2 && off == 1);
+        const auto by_id = ecs::SaveGame::from_text("GAMEPLAY_VERSION=2\nOBJECT x9876543210\n" + parts + "OBJECT x12 off\n" + parts);
+        check("also when its objects go by their permanent IDs", by_id.entries.size() == 2 && by_id.entries[0].key == 9876543210ull && !by_id.entries[0].off &&
+                                                                     by_id.entries[1].key == 12 && by_id.entries[1].off && !by_id.entries[1].prefab.empty());
         const std::string again = ecs::SaveGame::capture(scn).to_text();
         check("and stays switched off when the file is written back",
               again.find("ENTITY 1 off\n") != std::string::npos && again.find("ENTITY 0\n") != std::string::npos);

@@ -3,7 +3,7 @@
 //
 // A scene is the .scene file, its gameplay components, its logic graph and the
 // ground of every terrain. The gameplay file knows an object by its place in the
-// scene, so the files only fit each other. Saving used to write them one after
+// scene (since 0.9.49 by its permanent ID), so the files only fit each other. Saving used to write them one after
 // another and look at none of the results: with a write-protected gameplay file
 // it reported success, and after the next load every object behind a removed one
 // had its neighbour's components.
@@ -16,6 +16,9 @@
 // closing the editor used to go ahead at once. The question is answered here with
 // the mouse and the keys, as a person does.
 //
+// A file also stays what it was when it is opened and saved again, with whatever
+// a newer editor has put into it, and what points at an object still finds it.
+//
 // Built from the editor's own editor_scene.cpp, scene_serializer.cpp,
 // ecs_bridge.cpp and unsaved_question.cpp: no window, no GPU.
 // ============================================================================
@@ -23,8 +26,11 @@
 #include "editor_scene.h"
 #include "save_files.h"
 #include "scene_serializer.h"
+#include "sequence.h"
+#include "timeline_panel.h"
 #include "unsaved_question.h"
 
+#include "assets/permanent_id.h"
 #include "ecs/components.h"
 #include "ecs/gameplay_logic.h"
 #include "ecs/world.h"
@@ -223,6 +229,136 @@ void check_scene(const fs::path& dir) {
     check(ed.GetSceneFilepath() == path && ed.HasUnsavedChanges(), "and the editor goes on with its own file, still unsaved");
 }
 
+// ---- the permanent IDs ---------------------------------------------------------
+
+std::string replaced(std::string text, const std::string& what, const std::string& with) {
+    const size_t at = text.find(what);
+    return at == std::string::npos ? "(" + what + " is not in it)" : text.replace(at, what.size(), with);
+}
+// As text: on Windows a scene's lines end in CR LF.
+std::string read_text(const fs::path& p) {
+    std::ifstream f(p);
+    return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+}
+void write(const fs::path& p, const std::string& text) { std::ofstream(p) << text; }
+
+// The first line that is in one of two texts and not at that place in the other.
+std::string difference(const std::string& a, const std::string& b) {
+    size_t i = 0;
+    while (i < a.size() && i < b.size() && a[i] == b[i]) ++i;
+    if (i == a.size() && i == b.size()) return {};
+    const auto line = [&](const std::string& s) { const size_t from = s.rfind('\n', i ? i - 1 : 0) + 1; return s.substr(from, s.find('\n', from) - from); };
+    return " -- " + line(a) + "  |  " + line(b);
+}
+
+void check_ids(const fs::path& dir) {
+    std::printf("\nObjects keep their IDs:\n");
+    const fs::path file = dir / "ids.scene", other = dir / "again" / "ids.scene";
+    fs::create_directories(dir / "again");
+    editor::EcsSceneBridge bridge;
+    editor::EditorScene ed;
+    ed.SetEcsBridge(&bridge);
+    for (const char* n : {"House", "Door", "Lamp"}) ed.GetScene()->CreateEntity(n);
+    named(ed, "Door")->SetParent(named(ed, "House"));
+    named(ed, "Lamp")->SetActive(false);
+    bridge.sync_and_run(ed.GetScene());
+    set_health(bridge, named(ed, "Door"), 30.0f);
+    set_health(bridge, named(ed, "Lamp"), 7.0f);
+    check(named(ed, "Door")->GetPermanentId() == 0, "a new object has none until it is saved");
+    check(ed.SaveScene(file.string()), "(three objects saved)");
+    const uint64_t door = named(ed, "Door")->GetPermanentId();
+    check(door >= (1ull << 33) && door != named(ed, "House")->GetPermanentId(), "then each has one of its own");
+    const std::string text = read_text(file), gameplay = read_text(dir / "ids.scene.gameplay"), id = gws::assets::permanent_id_text(door);
+    check(text.rfind("SCENE_VERSION=2\n", 0) == 0 && text.find("[ENTITY_" + id + "]\n") != std::string::npos && gameplay.find("OBJECT " + id + "\n") != std::string::npos,
+          "it stands in the scene and in the gameplay file (" + id + ")");
+
+    bool threw = false;
+    try { (void)std::stoul(id); } catch (const std::exception&) { threw = true; }
+    check(threw, "an editor up to 0.9.48 reads it with std::stoul and refuses the scene, on every system");
+
+    // A cutscene opens the door. Its window applies the values, as in the editor.
+    editor::Sequence cutscene;
+    cutscene.add_track(door, editor::TrackTarget::PositionY).curve.add({0.0f, 4.0f});
+    const auto door_height_after_cutscene = [&](editor::EditorScene& s) {
+        editor::TimelineState state;
+        state.scrubbing = true;
+        bool open = true;
+        ImGui::GetIO().DisplaySize = ImVec2(900, 500);
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        editor::draw_timeline_panel(open, cutscene, state, s.GetScene(), 0, 0.0f);
+        ImGui::EndFrame();
+        const auto e = named(s, "Door");
+        return e ? e->GetTransform()->GetLocalPosition().y : -1.0f;
+    };
+    const uint32_t was = named(ed, "Door")->GetId();
+    editor::EcsSceneBridge b2;
+    editor::EditorScene again;
+    again.SetEcsBridge(&b2);
+    check(again.LoadScene(file.string()) && named(again, "Door")->GetPermanentId() == door && named(again, "Door")->GetId() != was,
+          "opened again, the door has the same one, though the editor counts it as another object");
+    check(door_height_after_cutscene(again) == 4.0f, "and the cutscene still moves it");
+
+    // What a newer editor has written, and this one does not know.
+    named(again, "Door")->GetTransform()->SetLocalPosition(glm::vec3(0.0f));
+    const std::string health = "Health\t";
+    const size_t field = gameplay.find('\n', gameplay.find(health, gameplay.find("OBJECT " + id)));
+    std::string newer = replaced(text, "ENTITY_COUNT=\n", "SKY_MOON=0.5,full\nENTITY_COUNT=\n");
+    newer = replaced(newer, "PARENT_ID=", "PARENT_ID=");
+    const size_t block = newer.find("\n\n", newer.find("NAME=Door"));
+    newer.insert(block + 1, "HINGE=left,90\nHINGE_SOUND=creak.wav\n");
+    newer += "[LAYERS]\nHouses=1\nTrees=2\n\n[NOTES]\nto do\n";
+    std::string more = gameplay;
+    more.insert(field, "0000803f");
+    more.insert(more.find('\n', field) + 1, "Weather Sense\t0011aabb\n");
+    write(file, newer);
+    write(dir / "ids.scene.gameplay", more);
+    check(again.LoadScene(file.string()) && ::health(b2, named(again, "Door")) == 30.0f && named(again, "Door")->GetParent() == named(again, "House"), "a file with lines of a newer version opens");
+    check(again.SaveScene(other.string()), "(and is saved)");
+    check(read_text(other) == newer, "the scene is what it was, those lines included" + difference(newer, read_text(other)));
+    check(read_text(dir / "again" / "ids.scene.gameplay") == more, "and so is the gameplay file: a component it does not know, and a field that Health has gained" + difference(more, read_text(dir / "again" / "ids.scene.gameplay")));
+    set_health(b2, named(again, "Door"), 31.0f);
+    again.GetScene()->RemoveEntity(named(again, "Lamp"));
+    check(again.SaveScene(other.string()) && read_text(dir / "again" / "ids.scene.gameplay").find("0000803f\nWeather Sense\t0011aabb\n") != std::string::npos, "also after the door's health was changed");
+    const size_t lamp = newer.find("[ENTITY_", newer.find("NAME=Door"));
+    const std::string fewer = newer.substr(0, lamp) + newer.substr(newer.find("[LAYERS]"));
+    check(read_text(other) == fewer, "an object taken out takes its own lines along and changes no others" + difference(fewer, read_text(other)));
+
+    // Newer than that: neither opened nor saved over.
+    std::printf("\nA scene this version must not touch:\n");
+    const auto refuses = [&](const fs::path& p, const std::string& with, const std::string& says, const char* what) {
+        write(p, with);
+        const auto open = again.GetScene();
+        const bool opened = again.LoadScene(file.string());
+        check(!opened && again.GetScene() == open && again.LoadError().find(says) != std::string::npos, std::string(what) + ": it is not opened (" + again.LoadError() + ")");
+    };
+    write(dir / "ids.scene.gameplay", gameplay);
+    refuses(file, replaced(text, "SCENE_VERSION=2", "SCENE_VERSION=3"), "newer version", "a newer format");
+    const bool saved = again.SaveScene(file.string());
+    check(!saved && again.SaveError().find("newer version") != std::string::npos && read_text(file) == replaced(text, "SCENE_VERSION=2", "SCENE_VERSION=3"),
+          "and another scene is not saved over it (" + again.SaveError() + ")");
+    refuses(file, replaced(text, "NAME=Door\n", "<<<<<<< HEAD\nNAME=Door\n=======\nNAME=Gate\n>>>>>>> theirs\n"), "merge conflict", "half merged");
+    write(file, text);
+    refuses(dir / "ids.scene.gameplay", replaced(gameplay, "GAMEPLAY_VERSION=2", "GAMEPLAY_VERSION=3"), "gameplay file", "its gameplay file is newer");
+
+    // Files from before there were such IDs.
+    std::printf("\nA scene of version 0.9.48:\n");
+    const std::string bytes = gameplay.substr(gameplay.find(health), field - gameplay.find(health)), quiet = replaced(gameplay.substr(gameplay.find(" off\n") + 5), "\n", "");
+    write(file, "SCENE_NAME=old\nSKY_HDR=\nSKY_INTENSITY=1\nENTITY_COUNT=3\n\n"
+                "[ENTITY_0]\nNAME=House\nID=11\nACTIVE=1\nTAG=\nLEFTOVER=1\n\n"
+                "[ENTITY_1]\nNAME=Door\nID=12\nACTIVE=1\nTAG=\nPARENT_ID=11\n\n"
+                "[ENTITY_2]\nNAME=Lamp\nID=14\nACTIVE=0\nTAG=\n");
+    write(dir / "ids.scene.gameplay", "# GameWorldshaper gameplay components (entity-index keyed)\nENTITY 1\n" + bytes + "\nENTITY 2 off\n" + quiet + "\n");
+    check(again.LoadScene(file.string()) && ::health(b2, named(again, "Door")) == 30.0f && ::health(b2, named(again, "Lamp")) == 7.0f && !named(again, "Lamp")->IsActive() &&
+              named(again, "Door")->GetParent() == named(again, "House"), "opens with everything");
+    cutscene.tracks()[0].entity_id = gws::assets::read_permanent_id("12");       // as its .seq file has it
+    check(door_height_after_cutscene(again) == 4.0f, "a sequence saved with it moves its object, which it never did before");
+    check(again.SaveScene(file.string()) && read_text(file).find("NAME=Door\nID=x12\n") != std::string::npos && read_text(file).find("PARENT_ID=x11\n") != std::string::npos &&
+              read_text(file).find("LEFTOVER") == std::string::npos && read_text(dir / "ids.scene.gameplay").find("OBJECT x14 off\n") != std::string::npos, "saved, its objects keep the numbers they have in it");
+    check(again.LoadScene(file.string()) && ::health(b2, named(again, "Lamp")) == 7.0f && door_height_after_cutscene(again) == 4.0f, "and opened once more it is all there");
+    for (const auto& f : fs::directory_iterator(dir)) if (f.is_regular_file()) fs::remove(f.path());
+}
+
 // ---- names that are not English -----------------------------------------------
 
 void check_names(const fs::path& dir) {
@@ -397,6 +533,7 @@ void check_question() {
 }  // namespace
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::printf("=== savescene_check ===\n");
     const fs::path dir = fs::temp_directory_path() / "gws_savescene_check";
     if (fs::exists(dir)) {
@@ -405,8 +542,14 @@ int main() {
     }
     fs::create_directories(dir / "files");
     fs::create_directories(dir / "scene");
+    fs::create_directories(dir / "ids");
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     check_files(dir / "files");
     check_scene(dir / "scene");
+    check_ids(dir / "ids");
+    ImGui::DestroyContext();
     check_names(dir);
     check_new_scene();
     check_question();

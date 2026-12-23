@@ -22,6 +22,7 @@
 #include "scene_component_reflect.h"   // registers the reflected scene components
 #include "reflected_text_io.h"         // KEY=value driven by reflection
 #include "assets/exact_numbers.h"      // floats that read back exactly
+#include "assets/permanent_id.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <unordered_set>
@@ -38,7 +39,9 @@
 
 namespace schizo::editor {
 
+using gws::assets::permanent_id_text;
 using gws::assets::read_float;
+using gws::assets::read_permanent_id;
 
 // Directory portion of a path (incl. the trailing separator), or "" if none.
 // Used to place terrain sidecar heightmap files next to the .scene file.
@@ -76,21 +79,45 @@ struct DataFiles {
     }
 };
 
+const char* const kNewerFormat = "it was saved by a newer version of the editor. Update this one to open it";
+const char* const kConflict    = "it has a merge conflict that nobody has resolved yet: look for <<<<<<< in the file";
+const char* const kNewerOnDisk = "the file on the disk is from a newer version of the editor, and saving over it would "
+                                 "delete what this one does not know. Update the editor, or save under another name";
+
+// Where git has put both versions of a line into the file. Read on, one of them
+// would win, and the next save would make it look as if nothing had happened.
+bool is_conflict(const std::string& line) { return line.compare(0, 8, "<<<<<<< ") == 0; }
+
 }  // namespace
 
-// Line-based key=value format. Each entity is its own [ENTITY_n] block.
-// Keys added in this revision (saved-but-not-required-on-load — older files
-// missing them just inherit defaults):
-//   PARENT_ID, MESH_PATH, MESH_USE_ASSET,
-//   HAS_MESH_RENDERER, MESH_RENDERER_TYPE, MESH_RENDERER_COLOR,
-//   HAS_TRANSFORM_COMP
-// LIGHT_* keys are now both written AND applied via setters on load.
+// The format, line by line: KEY=value.
+//
+//     SCENE_VERSION=2            a prefab: PREFAB_NAME, PREFAB_VERSION
+//     SCENE_NAME=north           the header: the scene's name, sky, fog, wind
+//     ...
+//     ENTITY_COUNT=              ends the header. Without a number: two people who each
+//                                add an object would get a conflict in it
+//     [ENTITY_x4556123987]       one block for each object, named by its permanent ID, so
+//     NAME=Door                  taking one out does not change the lines of the others
+//     ID=x4556123987
+//     PARENT_ID=x8712340011
+//     ...
+//
+// A new setting gets a line of its own and only when it is not the default. An
+// editor that does not know it keeps the line; it does not keep a value added at
+// the end of a line it knows. So a new setting does not need a new version. The
+// version goes up (kSceneFormat) when an existing line means something else, and
+// editors before that refuse the file.
+//
+// Version 1, up to 0.9.48, had no version line. ID was the number the object had
+// while the editor ran, another one in every run. ACTIVE=0 also stood on every
+// object below a switched-off one.
 
 // ============================================================================
 // Save
 // ============================================================================
 
-// Write one entity as an [ENTITY_n] block. Extracted from SaveScene so that
+// Write one entity as an [ENTITY_x] block. Extracted from SaveScene so that
 // PREFABS use the identical writer -- a prefab is a scene file holding one
 // subtree, and two writers would drift the moment a component gained a field.
 //
@@ -98,20 +125,20 @@ struct DataFiles {
 // emitted only for a parent INSIDE that set, which is what detaches a prefab's
 // root from whatever it was parented to in the scene it came from. Passing
 // nullptr writes the parent unconditionally, which is the scene-save case.
-void write_entity_block(std::ofstream& file,
+void write_entity_block(std::ostream& file,
                        const std::shared_ptr<schizo::scene::Entity>& entity,
-                       size_t i,
                        DataFiles& data,
                        const std::unordered_set<uint32_t>* subtree_ids) {
-    file << "[ENTITY_" << i << "]\n";
+    const std::string id = permanent_id_text(entity->EnsurePermanentId());
+    file << "[ENTITY_" << id << "]\n";
     file << "NAME=" << entity->GetName() << "\n";
-    file << "ID=" << entity->GetId() << "\n";
+    file << "ID=" << id << "\n";
     file << "ACTIVE=" << (entity->IsActive() ? "1" : "0") << "\n";
     file << "TAG=" << entity->GetTag() << "\n";
 
     if (auto parent = entity->GetParent()) {
         if (!subtree_ids || subtree_ids->count(parent->GetId()))
-            file << "PARENT_ID=" << parent->GetId() << "\n";
+            file << "PARENT_ID=" << permanent_id_text(parent->EnsurePermanentId()) << "\n";
     }
 
     if (auto t = entity->GetTransform()) {
@@ -161,9 +188,9 @@ void write_entity_block(std::ofstream& file,
     // prevent, and it happened because the reflection was never
     // connected to the serializer.
     //
-    // Written only when enabled, so a scene that uses neither
-    // round-trips byte-identical and existing files do not churn.
-    if (auto* pec = entity->GetParticleEmitterComponent(); pec && pec->enabled) {
+    // Written when there is anything to it: a switched-off emitter keeps its
+    // settings, and an object that never was one adds no lines.
+    if (auto* pec = std::as_const(*entity).GetParticleEmitterComponent(); *pec != schizo::scene::ParticleEmitterComponent{}) {
         schizo::scene::write_reflected(
             file, "EMITTER", pec,
             *gws::reflect::reflect<schizo::scene::ParticleEmitterComponent>());
@@ -174,7 +201,7 @@ void write_entity_block(std::ofstream& file,
         if (!pec->vfx_path.empty())
             file << "EMITTER_VFX_PATH=" << pec->vfx_path << "\n";
     }
-    if (auto* nac = entity->GetNpcAgentComponent(); nac && nac->enabled) {
+    if (auto* nac = std::as_const(*entity).GetNpcAgentComponent(); *nac != schizo::scene::NpcAgentComponent{}) {
         schizo::scene::write_reflected(
             file, "NPCAGENT", nac,
             *gws::reflect::reflect<schizo::scene::NpcAgentComponent>());
@@ -563,7 +590,31 @@ void write_entity_block(std::ofstream& file,
         file << "DRY_VOLUME=" << static_cast<int>(dv->GetShape()) << "," << sz.x << "," << sz.y << "," << sz.z << "\n";
     }
 
+    if (const auto* kept = entity->GetKeptText())
+        for (const std::string& line : kept->lines) file << line << "\n";
+
     file << "\n";
+}
+
+int SceneSerializer::FormatOf(const std::string& path) {
+    std::ifstream file(schizo::scene::disk_path(path));
+    if (!file) return 0;
+    std::string line;
+    // In the header, among the first lines.
+    for (int n = 0; n < 50 && schizo::scene::read_line(file, line) && line.compare(0, 1, "[") != 0; ++n) {
+        const size_t eq = line.find("_VERSION=");
+        if (eq != std::string::npos && line.find('=') == eq + 8) return std::max(1, std::atoi(line.c_str() + eq + 9));
+    }
+    return 1;
+}
+
+std::string SceneSerializer::WhyNot(const std::string& path) {
+    if (FormatOf(path) > kSceneFormat) return kNewerFormat;
+    std::ifstream file(schizo::scene::disk_path(path));
+    std::string line;
+    while (std::getline(file, line))
+        if (is_conflict(line)) return kConflict;
+    return {};
 }
 
 bool SceneSerializer::SaveScene(const std::string& filepath,
@@ -573,7 +624,11 @@ bool SceneSerializer::SaveScene(const std::string& filepath,
         return false;
     }
     schizo::scene::SaveFiles files;
-    if (!WriteScene(files, filepath, scene)) return false;
+    std::string why;
+    if (!WriteScene(files, filepath, scene, &why)) {
+        spdlog::error("Scene not saved to {}: {}", filepath, why);
+        return false;
+    }
     if (!files.commit()) {
         spdlog::error("Scene not saved to {}: {}", filepath, files.error());
         return false;
@@ -583,13 +638,18 @@ bool SceneSerializer::SaveScene(const std::string& filepath,
 }
 
 bool SceneSerializer::WriteScene(schizo::scene::SaveFiles& files, const std::string& filepath,
-                                 const std::shared_ptr<schizo::scene::Scene>& scene) {
+                                 const std::shared_ptr<schizo::scene::Scene>& scene, std::string* why) {
     const std::string path = schizo::scene::to_utf8(filepath);
+    if (FormatOf(path) > kSceneFormat) {
+        if (why) *why = kNewerOnDisk;
+        return false;
+    }
     std::ofstream& file = files.open(path);
     gws::assets::exact_numbers(file);
     DataFiles data(files, path);
 
     try {
+        file << "SCENE_VERSION=" << kSceneFormat << "\n";
         file << "SCENE_NAME=" << scene->GetName() << "\n";
         // Scene-bound environment (sky). Empty SKY_HDR = procedural sky.
         file << "SKY_HDR=" << scene->GetSkyHdr() << "\n";
@@ -618,19 +678,21 @@ bool SceneSerializer::WriteScene(schizo::scene::SaveFiles& files, const std::str
                 file << "WIND=" << a.foliage_wind << "," << a.gusts << "," << a.tree_stiffness << "\n";   // 0.9.13 sway; 0.9.14 stiffness
             }
         }
-        file << "ENTITY_COUNT=" << scene->GetEntityCount() << "\n";
+        const schizo::scene::KeptText& kept = std::as_const(*scene).GetKeptText();
+        for (const std::string& line : kept.lines) file << line << "\n";
+        file << "ENTITY_COUNT=\n";
         file << "\n";
 
-        const auto& entities = scene->GetEntities();
-        for (size_t i = 0; i < entities.size(); ++i) {
-            const auto& entity = entities[i];
-            if (!entity) continue;
-
-            write_entity_block(file, entity, i, data, nullptr);
+        for (const auto& entity : scene->GetEntities())
+            if (entity) write_entity_block(file, entity, data, nullptr);
+        for (size_t i = 0; i < kept.sections.size(); ++i) {
+            if (i > 0 && kept.sections[i][0] == '[') file << "\n";
+            file << kept.sections[i] << "\n";
         }
         return true;
     } catch (const std::exception& e) {
         spdlog::error("Exception while saving scene: {}", e.what());
+        if (why) *why = e.what();
         return false;
     }
 }
@@ -667,17 +729,23 @@ bool SceneSerializer::SavePrefab(const std::string& filepath,
 
     schizo::scene::SaveFiles files;
     const std::string path = schizo::scene::to_utf8(filepath);
+    if (FormatOf(path) > kSceneFormat) {
+        if (why) *why = kNewerOnDisk;
+        spdlog::error("Prefab not saved to {}: {}", filepath, kNewerOnDisk);
+        return false;
+    }
     std::ofstream& file = files.open(path);
     gws::assets::exact_numbers(file);
     DataFiles data(files, path);
 
     try {
         file << "PREFAB_NAME=" << root->GetName() << "\n";
-        file << "PREFAB_VERSION=1\n";
-        file << "ENTITY_COUNT=" << subtree.size() << "\n";
+        file << "PREFAB_VERSION=" << kSceneFormat << "\n";
+        if (const auto* kept = root->GetKeptText())
+            for (const std::string& line : kept->header) file << line << "\n";
+        file << "ENTITY_COUNT=\n";
         file << "\n";
-        for (size_t i = 0; i < subtree.size(); ++i)
-            write_entity_block(file, subtree[i], i, data, &ids);
+        for (const auto& entity : subtree) write_entity_block(file, entity, data, &ids);
         if (!files.commit()) {
             if (why) *why = files.error();
             spdlog::error("Prefab not saved to {}: {}", filepath, files.error());
@@ -700,8 +768,9 @@ namespace {
 
 // Holds everything parsed for one entity until we can construct + wire it.
 struct ParsedEntity {
-    uint32_t saved_id = 0;
-    uint32_t parent_id = 0;       // 0 = no parent
+    uint64_t saved_id = 0;        // 0 = the file has none for it
+    uint64_t parent_id = 0;       // 0 = no parent
+    std::vector<std::string> unknown;   // lines for a newer version
     std::string name = "Entity";
     std::string tag;
     bool active = true;
@@ -888,63 +957,69 @@ bool starts_with(const std::string& line, const char* key, std::string& out_valu
     return true;
 }
 
-void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
+// Whole numbers. One that cannot be read is 0: it must not stop the whole scene
+// from loading, as the exception of std::stoi did.
+int      whole(const std::string& v) { return static_cast<int>(std::strtol(v.c_str(), nullptr, 10)); }
+uint32_t bits(const std::string& v)  { return static_cast<uint32_t>(std::strtoull(v.c_str(), nullptr, 10)); }
+
+// False when the line says nothing to this version: a newer one wrote it.
+bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     std::string v;
-    if (starts_with(line, "NAME", v)) { p.name = v; return; }
-    if (starts_with(line, "ID", v))   { p.saved_id = static_cast<uint32_t>(std::stoul(v)); return; }
-    if (starts_with(line, "ACTIVE", v)) { p.active = (v == "1"); return; }
-    if (starts_with(line, "TAG", v))    { p.tag = v; return; }
-    if (starts_with(line, "PARENT_ID", v)) { p.parent_id = static_cast<uint32_t>(std::stoul(v)); return; }
+    if (starts_with(line, "NAME", v)) { p.name = v; return true; }
+    if (starts_with(line, "ID", v))   { p.saved_id = read_permanent_id(v); return true; }
+    if (starts_with(line, "ACTIVE", v)) { p.active = (v == "1"); return true; }
+    if (starts_with(line, "TAG", v))    { p.tag = v; return true; }
+    if (starts_with(line, "PARENT_ID", v)) { p.parent_id = read_permanent_id(v); return true; }
 
     if (starts_with(line, "TRANSFORM_POS", v)) {
         float x = 0, y = 0, z = 0;
         std::sscanf(v.c_str(), "%f,%f,%f", &x, &y, &z);
         p.local_pos = {x, y, z};
-        return;
+        return true;
     }
     if (starts_with(line, "TRANSFORM_ROT", v)) {
         float x = 0, y = 0, z = 0, w = 1;
         std::sscanf(v.c_str(), "%f,%f,%f,%f", &x, &y, &z, &w);
         p.local_rot = glm::quat(w, x, y, z);  // glm::quat ctor is (w, x, y, z)
-        return;
+        return true;
     }
     if (starts_with(line, "TRANSFORM_SCALE", v)) {
         float x = 1, y = 1, z = 1;
         std::sscanf(v.c_str(), "%f,%f,%f", &x, &y, &z);
         p.local_scale = {x, y, z};
-        return;
+        return true;
     }
 
     // Reflected components first: they own any line starting with their
     // prefix, and fall through when they do not recognise the key, so every
     // legacy parser below still gets its turn and old scenes keep loading.
-    if (starts_with(line, "NPCAGENT_TARGET", v)) { p.npc_target = v; p.has_npc = true; return; }
-    if (starts_with(line, "NPCAGENT_ABILITY", v)) { p.npc_ability = v; p.has_npc = true; return; }
-    if (starts_with(line, "EMITTER_VFX_PATH", v)) { p.emitter.vfx_path = v; p.has_emitter = true; return; }
+    if (starts_with(line, "NPCAGENT_TARGET", v)) { p.npc_target = v; p.has_npc = true; return true; }
+    if (starts_with(line, "NPCAGENT_ABILITY", v)) { p.npc_ability = v; p.has_npc = true; return true; }
+    if (starts_with(line, "EMITTER_VFX_PATH", v)) { p.emitter.vfx_path = v; p.has_emitter = true; return true; }
     if (schizo::scene::apply_reflected_line(
             "EMITTER", line, &p.emitter,
             *gws::reflect::reflect<schizo::scene::ParticleEmitterComponent>())) {
-        p.has_emitter = true; return;
+        p.has_emitter = true; return true;
     }
     if (schizo::scene::apply_reflected_line(
             "NPCAGENT", line, &p.npc,
             *gws::reflect::reflect<schizo::scene::NpcAgentComponent>())) {
-        p.has_npc = true; return;
+        p.has_npc = true; return true;
     }
 
-    if (starts_with(line, "SKINNED_PATH", v))  { p.skinned_path = v; return; }
-    if (starts_with(line, "SKINNED_CLIP", v))  { p.skinned_clip = std::atoi(v.c_str()); return; }
-    if (starts_with(line, "SKINNED_PLAY", v))  { p.skinned_play = (v == "1"); return; }
-    if (starts_with(line, "SKINNED_SPEED", v)) { p.skinned_speed = static_cast<float>(std::atof(v.c_str())); return; }
+    if (starts_with(line, "SKINNED_PATH", v))  { p.skinned_path = v; return true; }
+    if (starts_with(line, "SKINNED_CLIP", v))  { p.skinned_clip = std::atoi(v.c_str()); return true; }
+    if (starts_with(line, "SKINNED_PLAY", v))  { p.skinned_play = (v == "1"); return true; }
+    if (starts_with(line, "SKINNED_SPEED", v)) { p.skinned_speed = static_cast<float>(std::atof(v.c_str())); return true; }
     if (starts_with(line, "SKINNED_MOTION", v)) {
         p.skinned_motion = true;
         std::sscanf(v.c_str(), "%f,%f,%f", &p.skinned_motion_v.x, &p.skinned_motion_v.y, &p.skinned_motion_v.z);
-        return;
+        return true;
     }
-    if (starts_with(line, "SKINNED_GAMEPLAY", v)) { p.skinned_gameplay = true; p.skinned_run = static_cast<float>(std::atof(v.c_str())); return; }
-    if (starts_with(line, "SKINNED_CLIPS", v))    { p.skinned_clips = v; return; }
-    if (starts_with(line, "SKINNED_UPPER", v))    { p.skinned_upper = v; return; }
-    if (starts_with(line, "SKINNED_GRAPH", v))    { p.skinned_graph = v; return; }
+    if (starts_with(line, "SKINNED_GAMEPLAY", v)) { p.skinned_gameplay = true; p.skinned_run = static_cast<float>(std::atof(v.c_str())); return true; }
+    if (starts_with(line, "SKINNED_CLIPS", v))    { p.skinned_clips = v; return true; }
+    if (starts_with(line, "SKINNED_UPPER", v))    { p.skinned_upper = v; return true; }
+    if (starts_with(line, "SKINNED_GRAPH", v))    { p.skinned_graph = v; return true; }
     if (starts_with(line, "SKINNED_ATTACH", v)) {
         const size_t a = v.find('|'), b = a == std::string::npos ? std::string::npos : v.find('|', a + 1);
         p.skinned_attach_bone = v.substr(0, a);
@@ -952,145 +1027,145 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
             std::sscanf(v.c_str() + a + 1, "%f,%f,%f", &p.skinned_attach_pos.x, &p.skinned_attach_pos.y, &p.skinned_attach_pos.z);
         if (b != std::string::npos)
             std::sscanf(v.c_str() + b + 1, "%f,%f,%f", &p.skinned_attach_rot.x, &p.skinned_attach_rot.y, &p.skinned_attach_rot.z);
-        return;
+        return true;
     }
-    if (starts_with(line, "MESH_PATH", v))      { p.mesh_path = v; return; }
-    if (starts_with(line, "MESH_USE_ASSET", v)) { p.mesh_use_asset = (v == "1"); return; }
+    if (starts_with(line, "MESH_PATH", v))      { p.mesh_path = v; return true; }
+    if (starts_with(line, "MESH_USE_ASSET", v)) { p.mesh_use_asset = (v == "1"); return true; }
 
-    if (starts_with(line, "HAS_TRANSFORM_COMP", v)) { p.has_transform_comp = (v == "1"); return; }
+    if (starts_with(line, "HAS_TRANSFORM_COMP", v)) { p.has_transform_comp = (v == "1"); return true; }
 
-    if (starts_with(line, "HAS_MESH_RENDERER", v))    { p.has_mesh_renderer = (v == "1"); return; }
-    if (starts_with(line, "MESH_RENDERER_TYPE", v))   { p.mesh_renderer_type = std::stoi(v); return; }
+    if (starts_with(line, "HAS_MESH_RENDERER", v))    { p.has_mesh_renderer = (v == "1"); return true; }
+    if (starts_with(line, "MESH_RENDERER_TYPE", v))   { p.mesh_renderer_type = whole(v); return true; }
     if (starts_with(line, "MESH_RENDERER_COLOR", v)) {
         float r = 1, g = 1, b = 1, a = 1;
         std::sscanf(v.c_str(), "%f,%f,%f,%f", &r, &g, &b, &a);
         p.mesh_renderer_color = {r, g, b, a};
-        return;
+        return true;
     }
-    if (starts_with(line, "MESH_RENDERER_ALPHA_MODE", v))   { p.mesh_renderer_alpha_mode = std::stoi(v); p.mesh_renderer_has_alpha_mode = true; return; }
-    if (starts_with(line, "MESH_RENDERER_TRANSPARENT", v))  { p.mesh_renderer_transparent = (v == "1"); return; }
-    if (starts_with(line, "MESH_RENDERER_ALPHA_CUTOFF", v)) { read_float(v, p.mesh_renderer_alpha_cutoff); return; }
-    if (starts_with(line, "MESH_RENDERER_METALLIC", v))     { read_float(v, p.mesh_renderer_metallic); return; }
-    if (starts_with(line, "MESH_RENDERER_ROUGHNESS", v))    { read_float(v, p.mesh_renderer_roughness); return; }
-    if (starts_with(line, "MESH_RENDERER_OCCLUSION", v))    { read_float(v, p.mesh_renderer_occlusion); return; }
+    if (starts_with(line, "MESH_RENDERER_ALPHA_MODE", v))   { p.mesh_renderer_alpha_mode = whole(v); p.mesh_renderer_has_alpha_mode = true; return true; }
+    if (starts_with(line, "MESH_RENDERER_TRANSPARENT", v))  { p.mesh_renderer_transparent = (v == "1"); return true; }
+    if (starts_with(line, "MESH_RENDERER_ALPHA_CUTOFF", v)) { read_float(v, p.mesh_renderer_alpha_cutoff); return true; }
+    if (starts_with(line, "MESH_RENDERER_METALLIC", v))     { read_float(v, p.mesh_renderer_metallic); return true; }
+    if (starts_with(line, "MESH_RENDERER_ROUGHNESS", v))    { read_float(v, p.mesh_renderer_roughness); return true; }
+    if (starts_with(line, "MESH_RENDERER_OCCLUSION", v))    { read_float(v, p.mesh_renderer_occlusion); return true; }
     if (starts_with(line, "MESH_RENDERER_EMISSIVE", v)) {
         float r = 0, g = 0, b = 0;
         std::sscanf(v.c_str(), "%f,%f,%f", &r, &g, &b);
         p.mesh_renderer_emissive = {r, g, b};
-        return;
+        return true;
     }
-    if (starts_with(line, "MESH_RENDERER_ALBEDO_TEX", v)) { p.mesh_renderer_albedo_tex = v; return; }
+    if (starts_with(line, "MESH_RENDERER_ALBEDO_TEX", v)) { p.mesh_renderer_albedo_tex = v; return true; }
     // Checked before MESH_RENDERER_MATERIAL so the longer key wins the prefix
     // match — starts_with is a prefix test, and "MESH_RENDERER_MATERIAL" is a
     // prefix of "MESH_RENDERER_MATERIAL_OVERRIDE".
-    if (starts_with(line, "MESH_RENDERER_MATERIAL_OVERRIDE", v)) { p.mesh_renderer_override_asset_mat = (v == "1"); return; }
+    if (starts_with(line, "MESH_RENDERER_MATERIAL_OVERRIDE", v)) { p.mesh_renderer_override_asset_mat = (v == "1"); return true; }
     // The two UV keys are tested before the bare MATOVR key they extend.
-    if (starts_with(line, "MESH_RENDERER_MATOVR_UVS", v)) { std::sscanf(v.c_str(), "%f,%f", &p.mesh_renderer_uv_scale.x,  &p.mesh_renderer_uv_scale.y);  return; }
-    if (starts_with(line, "MESH_RENDERER_MATOVR_UVO", v)) { std::sscanf(v.c_str(), "%f,%f", &p.mesh_renderer_uv_offset.x, &p.mesh_renderer_uv_offset.y); return; }
-    if (starts_with(line, "MESH_RENDERER_MATOVR", v))     { p.mesh_renderer_matovr = static_cast<uint32_t>(std::stoul(v)); return; }
-    if (starts_with(line, "MESH_RENDERER_MATERIAL", v)) { p.mesh_renderer_material = v; return; }
+    if (starts_with(line, "MESH_RENDERER_MATOVR_UVS", v)) { std::sscanf(v.c_str(), "%f,%f", &p.mesh_renderer_uv_scale.x,  &p.mesh_renderer_uv_scale.y);  return true; }
+    if (starts_with(line, "MESH_RENDERER_MATOVR_UVO", v)) { std::sscanf(v.c_str(), "%f,%f", &p.mesh_renderer_uv_offset.x, &p.mesh_renderer_uv_offset.y); return true; }
+    if (starts_with(line, "MESH_RENDERER_MATOVR", v))     { p.mesh_renderer_matovr = bits(v); return true; }
+    if (starts_with(line, "MESH_RENDERER_MATERIAL", v)) { p.mesh_renderer_material = v; return true; }
 
-    if (starts_with(line, "LIGHT_TYPE", v))        { p.has_light = true; p.light_type = std::stoi(v); return; }
+    if (starts_with(line, "LIGHT_TYPE", v))        { p.has_light = true; p.light_type = whole(v); return true; }
     if (starts_with(line, "LIGHT_COLOR", v)) {
         float r = 1, g = 1, b = 1;
         std::sscanf(v.c_str(), "%f,%f,%f", &r, &g, &b);
         p.light_color = {r, g, b};
         p.light_has_color = true;
-        return;
+        return true;
     }
-    if (starts_with(line, "LIGHT_INTENSITY", v))   { read_float(v, p.light_intensity); return; }
-    if (starts_with(line, "LIGHT_TEMPERATURE", v)) { read_float(v, p.light_temperature); return; }
-    if (starts_with(line, "LIGHT_RANGE", v))       { read_float(v, p.light_range); return; }
-    if (starts_with(line, "LIGHT_SPOT_INNER", v))  { read_float(v, p.light_spot_angles.x); return; }
-    if (starts_with(line, "LIGHT_SPOT_OUTER", v))  { read_float(v, p.light_spot_angles.y); return; }
-    if (starts_with(line, "LIGHT_SPOT_FALLOFF", v)) { read_float(v, p.light_spot_falloff); return; }
-    if (starts_with(line, "LIGHT_CAST_SHADOW", v))  { p.light_cast_shadow = (v == "1"); return; }
-    if (starts_with(line, "LIGHT_SHADOW_QUALITY", v)) { p.light_shadow_quality = std::stoi(v); return; }
+    if (starts_with(line, "LIGHT_INTENSITY", v))   { read_float(v, p.light_intensity); return true; }
+    if (starts_with(line, "LIGHT_TEMPERATURE", v)) { read_float(v, p.light_temperature); return true; }
+    if (starts_with(line, "LIGHT_RANGE", v))       { read_float(v, p.light_range); return true; }
+    if (starts_with(line, "LIGHT_SPOT_INNER", v))  { read_float(v, p.light_spot_angles.x); return true; }
+    if (starts_with(line, "LIGHT_SPOT_OUTER", v))  { read_float(v, p.light_spot_angles.y); return true; }
+    if (starts_with(line, "LIGHT_SPOT_FALLOFF", v)) { read_float(v, p.light_spot_falloff); return true; }
+    if (starts_with(line, "LIGHT_CAST_SHADOW", v))  { p.light_cast_shadow = (v == "1"); return true; }
+    if (starts_with(line, "LIGHT_SHADOW_QUALITY", v)) { p.light_shadow_quality = whole(v); return true; }
     if (starts_with(line, "LIGHT_SHADOW_BIAS", v)) {
         float x = 0.005f, y = 0.0f;
         std::sscanf(v.c_str(), "%f,%f", &x, &y);
         p.light_shadow_bias = {x, y};
-        return;
+        return true;
     }
-    if (starts_with(line, "LIGHT_SHADOW_FILTER", v)) { read_float(v, p.light_shadow_filter); return; }
+    if (starts_with(line, "LIGHT_SHADOW_FILTER", v)) { read_float(v, p.light_shadow_filter); return true; }
     if (starts_with(line, "LIGHT_SHADOW_PLANES", v)) {
         float x = 0.1f, y = 100.0f;
         std::sscanf(v.c_str(), "%f,%f", &x, &y);
         p.light_shadow_planes = {x, y};
-        return;
+        return true;
     }
-    if (starts_with(line, "LIGHT_CASCADE_COUNT", v)) { p.light_cascade_count = std::stoi(v); return; }
-    if (starts_with(line, "LIGHT_VOLUMETRIC", v))    { read_float(v, p.light_volumetric); return; }
+    if (starts_with(line, "LIGHT_CASCADE_COUNT", v)) { p.light_cascade_count = whole(v); return true; }
+    if (starts_with(line, "LIGHT_VOLUMETRIC", v))    { read_float(v, p.light_volumetric); return true; }
     if (starts_with(line, "LIGHT_AREA_SIZE", v)) {
         float x = 2.0f, y = 2.0f;
         std::sscanf(v.c_str(), "%f,%f", &x, &y);
         p.light_area_size = {x, y};
-        return;
+        return true;
     }
-    if (starts_with(line, "LIGHT_TWO_SIDED", v))     { p.light_two_sided = (v == "1"); return; }
-    if (starts_with(line, "LIGHT_COOKIE", v))        { p.light_cookie = v; return; }
+    if (starts_with(line, "LIGHT_TWO_SIDED", v))     { p.light_two_sided = (v == "1"); return true; }
+    if (starts_with(line, "LIGHT_COOKIE", v))        { p.light_cookie = v; return true; }
 
-    if (starts_with(line, "HAS_COLLIDER", v))         { p.has_collider = (v == "1"); return; }
-    if (starts_with(line, "COLLIDER_SHAPE", v))       { p.collider_shape = std::stoi(v); return; }
+    if (starts_with(line, "HAS_COLLIDER", v))         { p.has_collider = (v == "1"); return true; }
+    if (starts_with(line, "COLLIDER_SHAPE", v))       { p.collider_shape = whole(v); return true; }
     if (starts_with(line, "COLLIDER_HALF_EXTENTS", v)) {
         float x = 0.5f, y = 0.5f, z = 0.5f;
         std::sscanf(v.c_str(), "%f,%f,%f", &x, &y, &z);
         p.collider_half_extents = {x, y, z};
-        return;
+        return true;
     }
-    if (starts_with(line, "COLLIDER_RADIUS", v))      { read_float(v, p.collider_radius); return; }
-    if (starts_with(line, "COLLIDER_HEIGHT", v))      { read_float(v, p.collider_height); return; }
+    if (starts_with(line, "COLLIDER_RADIUS", v))      { read_float(v, p.collider_radius); return true; }
+    if (starts_with(line, "COLLIDER_HEIGHT", v))      { read_float(v, p.collider_height); return true; }
     if (starts_with(line, "COLLIDER_PLANE_NORMAL", v)) {
         float x = 0, y = 1, z = 0;
         std::sscanf(v.c_str(), "%f,%f,%f", &x, &y, &z);
         p.collider_plane_normal = {x, y, z};
-        return;
+        return true;
     }
     if (starts_with(line, "COLLIDER_OFFSET", v)) {
         float x = 0, y = 0, z = 0;
         std::sscanf(v.c_str(), "%f,%f,%f", &x, &y, &z);
         p.collider_offset = {x, y, z};
-        return;
+        return true;
     }
-    if (starts_with(line, "COLLIDER_DYNAMIC", v)) { p.collider_dynamic = (v == "1"); return; }
-    if (starts_with(line, "COLLIDER_MASS", v))    { read_float(v, p.collider_mass); return; }
-    if (starts_with(line, "COLLIDER_TRIGGER", v)) { p.collider_trigger = (v == "1"); return; }
-    if (starts_with(line, "COLLIDER_LAYER", v))   { p.collider_layer = std::stoi(v); return; }
+    if (starts_with(line, "COLLIDER_DYNAMIC", v)) { p.collider_dynamic = (v == "1"); return true; }
+    if (starts_with(line, "COLLIDER_MASS", v))    { read_float(v, p.collider_mass); return true; }
+    if (starts_with(line, "COLLIDER_TRIGGER", v)) { p.collider_trigger = (v == "1"); return true; }
+    if (starts_with(line, "COLLIDER_LAYER", v))   { p.collider_layer = whole(v); return true; }
     if (starts_with(line, "COLLIDER_MASK", v))    {
-        p.collider_mask = static_cast<uint32_t>(std::stoul(v));
-        return;
+        p.collider_mask = bits(v);
+        return true;
     }
 
-    if (starts_with(line, "HAS_CAMERA", v))         { p.has_camera = (v == "1"); return; }
-    if (starts_with(line, "CAMERA_PROJECTION", v))  { p.camera_projection = std::stoi(v); return; }
-    if (starts_with(line, "CAMERA_FOV", v))         { read_float(v, p.camera_fov); return; }
-    if (starts_with(line, "CAMERA_NEAR", v))        { read_float(v, p.camera_near); return; }
-    if (starts_with(line, "CAMERA_FAR", v))         { read_float(v, p.camera_far); return; }
-    if (starts_with(line, "CAMERA_ORTHO_SIZE", v))  { read_float(v, p.camera_ortho_size); return; }
+    if (starts_with(line, "HAS_CAMERA", v))         { p.has_camera = (v == "1"); return true; }
+    if (starts_with(line, "CAMERA_PROJECTION", v))  { p.camera_projection = whole(v); return true; }
+    if (starts_with(line, "CAMERA_FOV", v))         { read_float(v, p.camera_fov); return true; }
+    if (starts_with(line, "CAMERA_NEAR", v))        { read_float(v, p.camera_near); return true; }
+    if (starts_with(line, "CAMERA_FAR", v))         { read_float(v, p.camera_far); return true; }
+    if (starts_with(line, "CAMERA_ORTHO_SIZE", v))  { read_float(v, p.camera_ortho_size); return true; }
     if (starts_with(line, "CAMERA_CLEAR_COLOR", v)) {
         float r = 0.1f, g = 0.1f, b = 0.1f, a = 1.0f;
         std::sscanf(v.c_str(), "%f,%f,%f,%f", &r, &g, &b, &a);
         p.camera_clear_color = {r, g, b, a};
-        return;
+        return true;
     }
 
-    if (starts_with(line, "HAS_AUDIO_SRC", v))           { p.has_audio_src = (v == "1"); return; }
-    if (starts_with(line, "AUDIO_SRC_CLIP", v))          { p.audio_src_clip = v; return; }
-    if (starts_with(line, "AUDIO_SRC_VOLUME", v))        { read_float(v, p.audio_src_volume); return; }
-    if (starts_with(line, "AUDIO_SRC_PITCH", v))         { read_float(v, p.audio_src_pitch); return; }
-    if (starts_with(line, "AUDIO_SRC_RADIUS", v))        { read_float(v, p.audio_src_radius); return; }
-    if (starts_with(line, "AUDIO_SRC_LOOP", v))          { p.audio_src_loop = (v == "1"); return; }
-    if (starts_with(line, "AUDIO_SRC_SPATIAL", v))       { p.audio_src_spatial = (v == "1"); return; }
-    if (starts_with(line, "AUDIO_SRC_PLAY_ON_START", v)) { p.audio_src_play_on_start = (v == "1"); return; }
-    if (starts_with(line, "AUDIO_SRC_BUS", v))           { p.audio_src_bus = v; return; }
-    if (starts_with(line, "HAS_AUDIO_LISTENER", v))      { p.has_audio_listener = (v == "1"); return; }
-    if (starts_with(line, "AUDIO_LISTENER_GAIN", v))     { read_float(v, p.audio_listener_gain); return; }
-    if (starts_with(line, "AUDIO_LISTENER_ACTIVE", v))   { p.audio_listener_active = (v == "1"); return; }
+    if (starts_with(line, "HAS_AUDIO_SRC", v))           { p.has_audio_src = (v == "1"); return true; }
+    if (starts_with(line, "AUDIO_SRC_CLIP", v))          { p.audio_src_clip = v; return true; }
+    if (starts_with(line, "AUDIO_SRC_VOLUME", v))        { read_float(v, p.audio_src_volume); return true; }
+    if (starts_with(line, "AUDIO_SRC_PITCH", v))         { read_float(v, p.audio_src_pitch); return true; }
+    if (starts_with(line, "AUDIO_SRC_RADIUS", v))        { read_float(v, p.audio_src_radius); return true; }
+    if (starts_with(line, "AUDIO_SRC_LOOP", v))          { p.audio_src_loop = (v == "1"); return true; }
+    if (starts_with(line, "AUDIO_SRC_SPATIAL", v))       { p.audio_src_spatial = (v == "1"); return true; }
+    if (starts_with(line, "AUDIO_SRC_PLAY_ON_START", v)) { p.audio_src_play_on_start = (v == "1"); return true; }
+    if (starts_with(line, "AUDIO_SRC_BUS", v))           { p.audio_src_bus = v; return true; }
+    if (starts_with(line, "HAS_AUDIO_LISTENER", v))      { p.has_audio_listener = (v == "1"); return true; }
+    if (starts_with(line, "AUDIO_LISTENER_GAIN", v))     { read_float(v, p.audio_listener_gain); return true; }
+    if (starts_with(line, "AUDIO_LISTENER_ACTIVE", v))   { p.audio_listener_active = (v == "1"); return true; }
 
-    if (starts_with(line, "TERRAIN_RES", v))          { p.has_terrain = true; p.terrain_res = std::stoi(v); return; }
-    if (starts_with(line, "TERRAIN_SIZE", v))         { read_float(v, p.terrain_size); return; }
-    if (starts_with(line, "TERRAIN_HEIGHT_SCALE", v)) { read_float(v, p.terrain_height_scale); return; }
-    if (starts_with(line, "TERRAIN_HEIGHTS", v))      { p.terrain_heights_file = v; return; }
+    if (starts_with(line, "TERRAIN_RES", v))          { p.has_terrain = true; p.terrain_res = whole(v); return true; }
+    if (starts_with(line, "TERRAIN_SIZE", v))         { read_float(v, p.terrain_size); return true; }
+    if (starts_with(line, "TERRAIN_HEIGHT_SCALE", v)) { read_float(v, p.terrain_height_scale); return true; }
+    if (starts_with(line, "TERRAIN_HEIGHTS", v))      { p.terrain_heights_file = v; return true; }
     for (int i = 0; i < schizo::scene::kTerrainLayers; ++i) {
         const std::string lk = "TERRAIN_LAYER"    + std::to_string(i);
         const std::string mk = "TERRAIN_LAYERMAT" + std::to_string(i);
@@ -1117,39 +1192,41 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
             std::istringstream rs(v);
             lr.enabled = static_cast<bool>(rs >> lr.min_height >> lr.max_height >> lr.height_blend >> lr.min_slope >>
                                            lr.max_slope >> lr.slope_blend >> lr.noise >> lr.noise_scale >> lr.weight);
-            return;
+            return true;
         }
-        if (starts_with(line, mk.c_str(), v)) { p.terrain_layer_mat[i] = v; return; }
-        if (starts_with(line, ek.c_str(), v)) { read_float(v, p.terrain_layer_metal[i]); return; }
-        if (starts_with(line, rk.c_str(), v)) { read_float(v, p.terrain_layer_rough[i]); return; }
-        if (starts_with(line, nk.c_str(), v)) { read_float(v, p.terrain_layer_nscale[i]); return; }
-        if (starts_with(line, lk.c_str(), v)) { p.terrain_layer[i]  = v; return; }
-        if (starts_with(line, tk.c_str(), v)) { read_float(v, p.terrain_tiling[i]); return; }
+        if (starts_with(line, mk.c_str(), v)) { p.terrain_layer_mat[i] = v; return true; }
+        if (starts_with(line, ek.c_str(), v)) { read_float(v, p.terrain_layer_metal[i]); return true; }
+        if (starts_with(line, rk.c_str(), v)) { read_float(v, p.terrain_layer_rough[i]); return true; }
+        if (starts_with(line, nk.c_str(), v)) { read_float(v, p.terrain_layer_nscale[i]); return true; }
+        if (starts_with(line, lk.c_str(), v)) { p.terrain_layer[i]  = v; return true; }
+        if (starts_with(line, tk.c_str(), v)) { read_float(v, p.terrain_tiling[i]); return true; }
     }
-    if (starts_with(line, "TERRAIN_TRIPLANAR", v))     { p.terrain_triplanar = (v == "1"); return; }
-    if (starts_with(line, "TERRAIN_TRISHARP", v))      { read_float(v, p.terrain_tri_sharp); return; }
-    if (starts_with(line, "TERRAIN_VARIATION", v))     { read_float(v, p.terrain_variation); return; }
-    if (starts_with(line, "TERRAIN_SPLAT2", v))       { p.terrain_splat2_file = v; return; }
+    if (starts_with(line, "TERRAIN_TRIPLANAR", v))     { p.terrain_triplanar = (v == "1"); return true; }
+    if (starts_with(line, "TERRAIN_TRISHARP", v))      { read_float(v, p.terrain_tri_sharp); return true; }
+    if (starts_with(line, "TERRAIN_VARIATION", v))     { read_float(v, p.terrain_variation); return true; }
+    if (starts_with(line, "TERRAIN_SPLAT2", v))       { p.terrain_splat2_file = v; return true; }
     if (starts_with(line, "TERRAIN_STAMP", v)) {
         schizo::scene::TerrainStamp st;
-        if (schizo::scene::stamp_from_line(v, st)) p.terrain_stamps.push_back(std::move(st));
-        return;
+        if (!schizo::scene::stamp_from_line(v, st)) return false;
+        p.terrain_stamps.push_back(std::move(st));
+        return true;
     }
     if (starts_with(line, "TERRAIN_SPLINE", v)) {
         schizo::scene::TerrainSpline sp;
-        if (schizo::scene::spline_from_line(v, sp)) p.terrain_splines.push_back(std::move(sp));
-        return;
+        if (!schizo::scene::spline_from_line(v, sp)) return false;
+        p.terrain_splines.push_back(std::move(sp));
+        return true;
     }
-    if (starts_with(line, "TERRAIN_STACK", v))        { p.terrain_stack_file = v; return; }
-    if (starts_with(line, "TERRAIN_SPLAT", v))        { p.terrain_splat_file = v; return; }
-    if (starts_with(line, "TERRAIN_HOLES", v))        { p.terrain_holes_file = v; return; }
-    if (starts_with(line, "TERRAIN_FLOW", v))         { p.terrain_flow_file = v; return; }
+    if (starts_with(line, "TERRAIN_STACK", v))        { p.terrain_stack_file = v; return true; }
+    if (starts_with(line, "TERRAIN_SPLAT", v))        { p.terrain_splat_file = v; return true; }
+    if (starts_with(line, "TERRAIN_HOLES", v))        { p.terrain_holes_file = v; return true; }
+    if (starts_with(line, "TERRAIN_FLOW", v))         { p.terrain_flow_file = v; return true; }
     if (starts_with(line, "BIOME_MOISTURE", v)) {
         std::istringstream ms(v);
         auto& m = p.biome_moisture;
         ms >> m.reach >> m.noise >> m.noise_scale >> m.seed;
         p.has_biomes = true;
-        return;
+        return true;
     }
     if (starts_with(line, "BIOME", v)) {
         schizo::scene::Biome b;
@@ -1160,10 +1237,10 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         ns >> b.color.r >> b.color.g >> b.color.b >> b.min_height >> b.max_height >> b.height_blend >> b.min_moisture >> b.max_moisture >>
             b.moisture_blend >> b.weight >> b.ground_layer >> atm >> b.ambient_scale >> b.fog_scale >> b.fog_color.r >> b.fog_color.g >>
             b.fog_color.b >> nf;
-        if (!ns || nf > 64) return;
+        if (!ns || nf > 64) return false;
         b.foliage.resize(nf);
         for (float& f : b.foliage) ns >> f;
-        if (!ns) return;
+        if (!ns) return false;
         b.atmosphere = atm != 0;
         std::vector<std::string> str;
         for (size_t at = bar; at != std::string::npos;) {
@@ -1175,7 +1252,7 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         p.biomes.push_back(std::move(b));
         p.biome_paints.push_back(str.size() > 1 ? str[1] : std::string());
         p.has_biomes = true;
-        return;
+        return true;
     }
     if (starts_with(line, "FOLIAGE_LAYER", v)) {
         schizo::scene::FoliageLayer l;
@@ -1187,7 +1264,7 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
             r.max_height >> r.height_blend >> r.min_slope >> r.max_slope >> r.slope_blend >> r.noise >> r.noise_scale >>
             r.weight >> l.on_texture_layer >> l.min_texture_weight >> l.draw_distance >> l.seed >> shadow >> l.color_a.r >>
             l.color_a.g >> l.color_a.b >> l.color_b.r >> l.color_b.g >> l.color_b.b;
-        if (!ns) return;   // a line this version cannot read: skip it rather than grow a wrong forest
+        if (!ns) return false;   // a line this version cannot read: skip it rather than grow a wrong forest
         int solid = -1;
         if (ns >> solid) l.solid = std::clamp(solid, -1, 1);   // written since 0.8.44; before: by kind
         {   // 0.9.18: growth pattern and shape (absent: the even, upright spread)
@@ -1227,40 +1304,40 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         if (str.size() > 4) l.bark_material_path = str[4];   // 0.9.20
         p.foliage.push_back(std::move(l));
         p.foliage_masks.push_back(str.size() > 2 ? str[2] : std::string());
-        return;
+        return true;
     }
-    if (starts_with(line, "TERRAIN_WATER_DEEP", v))    { std::sscanf(v.c_str(), "%f,%f,%f", &p.terrain_water_deep.r, &p.terrain_water_deep.g, &p.terrain_water_deep.b); return; }
-    if (starts_with(line, "TERRAIN_WATER_SHALLOW", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &p.terrain_water_shallow.r, &p.terrain_water_shallow.g, &p.terrain_water_shallow.b); return; }
-    if (starts_with(line, "TERRAIN_WATER_WAVES", v))   { std::sscanf(v.c_str(), "%f,%f,%f", &p.terrain_water_waves.x, &p.terrain_water_waves.y, &p.terrain_water_waves.z); return; }
-    if (starts_with(line, "TERRAIN_WATER_HORIZON", v)) { p.terrain_water_horizon = v == "1"; return; }
-    if (starts_with(line, "TERRAIN_WATER_LOOK", v))    { std::sscanf(v.c_str(), "%f,%f", &p.terrain_water_look.x, &p.terrain_water_look.y); return; }
+    if (starts_with(line, "TERRAIN_WATER_DEEP", v))    { std::sscanf(v.c_str(), "%f,%f,%f", &p.terrain_water_deep.r, &p.terrain_water_deep.g, &p.terrain_water_deep.b); return true; }
+    if (starts_with(line, "TERRAIN_WATER_SHALLOW", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &p.terrain_water_shallow.r, &p.terrain_water_shallow.g, &p.terrain_water_shallow.b); return true; }
+    if (starts_with(line, "TERRAIN_WATER_WAVES", v))   { std::sscanf(v.c_str(), "%f,%f,%f", &p.terrain_water_waves.x, &p.terrain_water_waves.y, &p.terrain_water_waves.z); return true; }
+    if (starts_with(line, "TERRAIN_WATER_HORIZON", v)) { p.terrain_water_horizon = v == "1"; return true; }
+    if (starts_with(line, "TERRAIN_WATER_LOOK", v))    { std::sscanf(v.c_str(), "%f,%f", &p.terrain_water_look.x, &p.terrain_water_look.y); return true; }
     if (starts_with(line, "TERRAIN_WATER", v)) {
         int phys = 1; float lvl = 0.5f;
         std::sscanf(v.c_str(), "%d,%f", &phys, &lvl);
         p.terrain_water = true; p.terrain_water_physical = phys != 0; p.terrain_water_level = lvl;
-        return;
+        return true;
     }
 
     if (starts_with(line, "SCRIPT_PARAM", v)) {   // name=value (before SCRIPT_PATH so the prefix wins)
         auto eq = v.find('=');
         if (eq != std::string::npos) p.script_params.emplace_back(v.substr(0, eq), v.substr(eq + 1));
-        return;
+        return true;
     }
-    if (starts_with(line, "SCRIPT_PATH", v))          { p.has_script = true; p.script_path = v; return; }
-    if (starts_with(line, "SCRIPT_ENABLED", v))       { p.script_enabled = (v == "1"); return; }
+    if (starts_with(line, "SCRIPT_PATH", v))          { p.has_script = true; p.script_path = v; return true; }
+    if (starts_with(line, "SCRIPT_ENABLED", v))       { p.script_enabled = (v == "1"); return true; }
 
-    if (starts_with(line, "WATER_PHYSICAL", v)) { p.water_physical = (v == "1"); return; }
-    if (starts_with(line, "WATER_SIZE", v))    { p.has_water = true; std::sscanf(v.c_str(), "%f,%f", &p.water_size.x, &p.water_size.y); return; }
-    if (starts_with(line, "WATER_DEEP", v))    { std::sscanf(v.c_str(), "%f,%f,%f", &p.water_deep.r, &p.water_deep.g, &p.water_deep.b); return; }
-    if (starts_with(line, "WATER_SHALLOW", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &p.water_shallow.r, &p.water_shallow.g, &p.water_shallow.b); return; }
-    if (starts_with(line, "WATER_WAVES", v))   { std::sscanf(v.c_str(), "%f,%f,%f", &p.water_waves.x, &p.water_waves.y, &p.water_waves.z); return; }
-    if (starts_with(line, "WATER_PRIORITY", v)) { p.water_priority = std::atoi(v.c_str()); return; }
-    if (starts_with(line, "WATER_BED", v)) { p.water_bed = std::atoi(v.c_str()); return; }
+    if (starts_with(line, "WATER_PHYSICAL", v)) { p.water_physical = (v == "1"); return true; }
+    if (starts_with(line, "WATER_SIZE", v))    { p.has_water = true; std::sscanf(v.c_str(), "%f,%f", &p.water_size.x, &p.water_size.y); return true; }
+    if (starts_with(line, "WATER_DEEP", v))    { std::sscanf(v.c_str(), "%f,%f,%f", &p.water_deep.r, &p.water_deep.g, &p.water_deep.b); return true; }
+    if (starts_with(line, "WATER_SHALLOW", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &p.water_shallow.r, &p.water_shallow.g, &p.water_shallow.b); return true; }
+    if (starts_with(line, "WATER_WAVES", v))   { std::sscanf(v.c_str(), "%f,%f,%f", &p.water_waves.x, &p.water_waves.y, &p.water_waves.z); return true; }
+    if (starts_with(line, "WATER_PRIORITY", v)) { p.water_priority = std::atoi(v.c_str()); return true; }
+    if (starts_with(line, "WATER_BED", v)) { p.water_bed = std::atoi(v.c_str()); return true; }
     if (starts_with(line, "WATER_SEED", v)) {
         p.has_water_seed = std::sscanf(v.c_str(), "%f,%f", &p.water_seed.x, &p.water_seed.y) == 2;
-        return;
+        return true;
     }
-    if (starts_with(line, "WATER_LOOK", v))    { std::sscanf(v.c_str(), "%f,%f", &p.water_look.x, &p.water_look.y); return; }
+    if (starts_with(line, "WATER_LOOK", v))    { std::sscanf(v.c_str(), "%f,%f", &p.water_look.x, &p.water_look.y); return true; }
     if (starts_with(line, "WATER_MASK", v)) {
         p.water_mask.clear();
         int nx = 0, nz = 0, used = 0;
@@ -1273,10 +1350,10 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
                 p.water_mask.insert(p.water_mask.end(), std::min(r, total - p.water_mask.size()), cur);
                 cur ^= 1u;
             }
-            if (p.water_mask.size() == total) { p.water_mask_nx = nx; p.water_mask_nz = nz; }
-            else p.water_mask.clear();
+            if (p.water_mask.size() == total) { p.water_mask_nx = nx; p.water_mask_nz = nz; return true; }
+            p.water_mask.clear();
         }
-        return;
+        return false;
     }
     if (starts_with(line, "WATER_PATH", v)) {
         p.water_path.clear();
@@ -1289,23 +1366,23 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
             if (end == std::string::npos) break;
             at = end + 1;
         }
-        return;
+        return true;
     }
 
     if (starts_with(line, "FOG_VOLUME", v)) {
         p.has_fog_volume = true;
         std::sscanf(v.c_str(), "%d,%f,%f,%f", &p.fog_shape, &p.fog_size.x, &p.fog_size.y, &p.fog_size.z);
-        return;
+        return true;
     }
-    if (starts_with(line, "FOG_VOLUME_LOOK", v)) { std::sscanf(v.c_str(), "%f,%f,%f,%f", &p.fog_look.x, &p.fog_look.y, &p.fog_look.z, &p.fog_look.w); return; }
+    if (starts_with(line, "FOG_VOLUME_LOOK", v)) { std::sscanf(v.c_str(), "%f,%f,%f,%f", &p.fog_look.x, &p.fog_look.y, &p.fog_look.z, &p.fog_look.w); return true; }
     if (starts_with(line, "DRY_VOLUME", v)) {
         p.has_dry_volume = true;
         std::sscanf(v.c_str(), "%d,%f,%f,%f", &p.dry_shape, &p.dry_size.x, &p.dry_size.y, &p.dry_size.z);
-        return;
+        return true;
     }
-    if (starts_with(line, "FOG_VOLUME_GLOW", v)) { std::sscanf(v.c_str(), "%f,%f,%f,%f", &p.fog_glow.x, &p.fog_glow.y, &p.fog_glow.z, &p.fog_glow.w); return; }
+    if (starts_with(line, "FOG_VOLUME_GLOW", v)) { std::sscanf(v.c_str(), "%f,%f,%f,%f", &p.fog_glow.x, &p.fog_glow.y, &p.fog_glow.z, &p.fog_glow.w); return true; }
 
-    // Unknown key — silently ignore for forward compatibility.
+    return false;
 }
 
 std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
@@ -1666,39 +1743,46 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
 // What a scene or a prefab file says, before anything is made of it. A prefab
 // has the form of a scene, only a shorter header, so both are read here.
 struct ParsedFile {
+    int version = 1;                     // files up to 0.9.48 do not say
+    const char* problem = nullptr;       // why nothing can be made of it
     std::string scene_name = "Loaded_Scene";
     std::string sky_hdr;
     float sky_intensity = 1.0f;
     bool  sky_fixed_exposure = false;
     schizo::scene::SceneAtmosphere atmosphere;
     std::vector<ParsedEntity> objects;
+    std::vector<std::string> unknown;    // lines of the header for a newer version
+    std::vector<std::string> sections;   // and whole blocks: [SOMETHING] and what follows
 };
 
-void apply_line_to_header(ParsedFile& f, const std::string& line) {
+bool apply_line_to_header(ParsedFile& f, const std::string& line) {
     std::string v;
+    if (starts_with(line, "SCENE_VERSION", v) || starts_with(line, "PREFAB_VERSION", v)) { f.version = std::max(1, whole(v)); return true; }
+    if (starts_with(line, "ENTITY_COUNT", v) || starts_with(line, "PREFAB_NAME", v)) return true;
     schizo::scene::SceneAtmosphere& a = f.atmosphere;
-    if (starts_with(line, "SCENE_NAME", v))         { f.scene_name = v; return; }
-    if (starts_with(line, "SKY_HDR", v))            { f.sky_hdr = v; return; }
-    if (starts_with(line, "SKY_INTENSITY", v))      { read_float(v, f.sky_intensity); return; }
-    if (starts_with(line, "SKY_FIXED_EXPOSURE", v)) { f.sky_fixed_exposure = std::atoi(v.c_str()) != 0; return; }
+    if (starts_with(line, "SCENE_NAME", v))         { f.scene_name = v; return true; }
+    if (starts_with(line, "SKY_HDR", v))            { f.sky_hdr = v; return true; }
+    if (starts_with(line, "SKY_INTENSITY", v))      { read_float(v, f.sky_intensity); return true; }
+    if (starts_with(line, "SKY_FIXED_EXPOSURE", v)) { f.sky_fixed_exposure = std::atoi(v.c_str()) != 0; return true; }
     // The scene's air (0.9.4).
     if (starts_with(line, "FOG", v)) {
         int on = 0;
         std::sscanf(v.c_str(), "%d,%f,%f,%f,%f", &on, &a.density, &a.height_base, &a.height_falloff, &a.range);
         a.fog = on != 0;
-        return;
+        return true;
     }
-    if (starts_with(line, "FOG_COLOUR", v))  { std::sscanf(v.c_str(), "%f,%f,%f", &a.colour.r, &a.colour.g, &a.colour.b); return; }
-    if (starts_with(line, "FOG_AMBIENT", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &a.ambient.r, &a.ambient.g, &a.ambient.b); return; }
+    if (starts_with(line, "FOG_COLOUR", v))  { std::sscanf(v.c_str(), "%f,%f,%f", &a.colour.r, &a.colour.g, &a.colour.b); return true; }
+    if (starts_with(line, "FOG_AMBIENT", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &a.ambient.r, &a.ambient.g, &a.ambient.b); return true; }
     if (starts_with(line, "FOG_LIGHT", v)) {
         std::sscanf(v.c_str(), "%f,%f,%f,%f", &a.sun_scatter, &a.anisotropy, &a.back_scatter, &a.local_lights);
-        return;
+        return true;
     }
     if (starts_with(line, "FOG_WISPS", v)) {
         std::sscanf(v.c_str(), "%f,%f,%f,%f,%f", &a.wisps, &a.wisp_size, &a.wind.x, &a.wind.y, &a.wind.z);
-        return;
+        return true;
     }
-    if (starts_with(line, "WIND", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &a.foliage_wind, &a.gusts, &a.tree_stiffness); return; }
+    if (starts_with(line, "WIND", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &a.foliage_wind, &a.gusts, &a.tree_stiffness); return true; }
+    return false;
 }
 
 // The header first, then a block for each object. Read from any stream: a file,
@@ -1706,91 +1790,126 @@ void apply_line_to_header(ParsedFile& f, const std::string& line) {
 ParsedFile parse(std::istream& in) {
     ParsedFile f;
     std::string line;
+    bool section = false;    // in a block that is no object
     while (schizo::scene::read_line(in, line)) {
         if (line.empty() || line[0] == '#') continue;
-        if (line.compare(0, 8, "[ENTITY_") == 0) { f.objects.emplace_back(); continue; }
-        if (f.objects.empty()) apply_line_to_header(f, line);
-        else                   apply_line_to_entity(f.objects.back(), line);
+        if (is_conflict(line)) { f.problem = kConflict; return f; }
+        if (line.compare(0, 8, "[ENTITY_") == 0) { f.objects.emplace_back(); section = false; continue; }
+        if (line[0] == '[') section = true;
+        if (section) { f.sections.push_back(line); continue; }
+        if (f.objects.empty()) {
+            if (!apply_line_to_header(f, line)) f.unknown.push_back(line);
+            if (f.version > SceneSerializer::kSceneFormat) { f.problem = kNewerFormat; return f; }
+        } else if (ParsedEntity& p = f.objects.back(); !apply_line_to_entity(p, line)) {
+            p.unknown.push_back(line);
+        }
+    }
+    // In an older file these are only the leftovers of things long gone.
+    if (f.version < 2) {
+        f.unknown.clear();
+        f.sections.clear();
+        for (ParsedEntity& p : f.objects) p.unknown.clear();
     }
     return f;
 }
 
 // The objects of a file, in its order and hanging on each other as it says. `dir`
 // is where the ground of its terrains lies.
-std::vector<std::shared_ptr<schizo::scene::Entity>> build(const ParsedFile& f, const std::string& dir) {
-    std::unordered_map<uint32_t, std::shared_ptr<schizo::scene::Entity>> by_id;
+//
+// `keep_ids`: they are the file's own objects and have its IDs, where a placed
+// prefab is a copy. An object without an ID, or with that of another one, gets
+// one made from its place in the file: the same every time the file is read.
+std::vector<std::shared_ptr<schizo::scene::Entity>> build(ParsedFile& f, const std::string& dir, bool keep_ids) {
+    std::unordered_map<uint64_t, size_t> by_id;              // the first one with that ID
+    std::vector<std::pair<uint64_t, size_t>> again;          // the others: somebody copied a block in the file
     std::vector<std::shared_ptr<schizo::scene::Entity>> made;
     made.reserve(f.objects.size());
-    for (const ParsedEntity& p : f.objects) {
+    for (size_t i = 0; i < f.objects.size(); ++i) {
+        ParsedEntity& p = f.objects[i];
         made.push_back(construct_entity(p, dir));
-        if (p.saved_id != 0) by_id[p.saved_id] = made.back();
+        const bool first = p.saved_id != 0 && by_id.try_emplace(p.saved_id, i).second;
+        if (p.saved_id != 0 && !first) {
+            again.emplace_back(p.saved_id, i);
+            spdlog::warn("'{}' has the same ID as '{}'. It gets one of its own", p.name, f.objects[by_id[p.saved_id]].name);
+        }
+        if (keep_ids) made[i]->SetPermanentId(first ? p.saved_id : schizo::scene::permanent_id_from(p.saved_id, i));
+        if (!p.unknown.empty()) made[i]->KeepText().lines = std::move(p.unknown);
     }
     // A parent may come later in the file than its child, so the links are last.
     for (size_t i = 0; i < made.size(); ++i) {
         const ParsedEntity& p = f.objects[i];
         if (p.parent_id == 0) continue;
-        if (const auto parent = by_id.find(p.parent_id); parent != by_id.end()) made[i]->SetParent(parent->second);
-        else spdlog::warn("Entity '{}' refers to unknown parent_id {} -- left without a parent", p.name, p.parent_id);
+        const auto parent = by_id.find(p.parent_id);
+        if (parent == by_id.end()) {
+            spdlog::warn("Entity '{}' refers to unknown parent_id {} -- left without a parent", p.name, permanent_id_text(p.parent_id));
+            continue;
+        }
+        size_t at = parent->second;
+        for (const auto& [id, copy] : again)                 // a parent and its child, copied together
+            if (id == p.parent_id && copy < i) at = copy;
+        made[i]->SetParent(made[at]);
     }
     return made;
 }
 
 } // namespace
 
-std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::string& filepath) {
-    std::ifstream file(schizo::scene::disk_path(filepath));
-    if (!file.is_open()) {
-        spdlog::error("Failed to open file for reading: {}", filepath);
+std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::string& filepath, std::string* why) {
+    const auto no = [&](const char* reason) {
+        spdlog::error("Scene {} not opened: {}", filepath, reason);
+        if (why) *why = reason;
         return nullptr;
-    }
+    };
+    std::ifstream file(schizo::scene::disk_path(filepath));
+    if (!file.is_open()) return no("the file cannot be read");
 
     try {
-        const ParsedFile f = parse(file);
+        ParsedFile f = parse(file);
         file.close();
+        if (f.problem) return no(f.problem);
 
         auto scene = std::make_shared<schizo::scene::Scene>(f.scene_name);
         scene->SetSkyHdr(f.sky_hdr);
         scene->SetSkyIntensity(f.sky_intensity);
         scene->SetSkyFixedExposure(f.sky_fixed_exposure);
         scene->SetAtmosphere(f.atmosphere);
-        for (auto& e : build(f, dir_of(schizo::scene::to_utf8(filepath)))) scene->AddEntity(e);
+        scene->GetKeptText().lines = std::move(f.unknown);
+        scene->GetKeptText().sections = std::move(f.sections);
+        for (auto& e : build(f, dir_of(schizo::scene::to_utf8(filepath)), /*keep_ids=*/true)) scene->AddEntity(e);
 
         scene->Initialize();
         spdlog::info("Scene loaded successfully from: {} ({} entities)", filepath, f.objects.size());
         return scene;
     } catch (const std::exception& e) {
-        spdlog::error("Exception while loading scene: {}", e.what());
-        return nullptr;
+        return no(e.what());
     }
 }
 
-std::shared_ptr<schizo::scene::Entity> SceneSerializer::LoadPrefab(
-    const std::string& filepath,
-    const std::shared_ptr<schizo::scene::Scene>& scene,
-    std::vector<std::shared_ptr<schizo::scene::Entity>>* instance) {
-    if (!scene) {
-        spdlog::error("Cannot instantiate a prefab into a null scene");
+// The objects of a prefab file, added to `scene`. `itself`: to be edited and saved
+// back, not a copy of it.
+static std::shared_ptr<schizo::scene::Entity> read_prefab(
+    const std::string& filepath, const std::shared_ptr<schizo::scene::Scene>& scene,
+    std::vector<std::shared_ptr<schizo::scene::Entity>>* instance, bool itself, std::string* why) {
+    const auto no = [&](const char* reason) {
+        spdlog::error("Prefab {} not opened: {}", filepath, reason);
+        if (why) *why = reason;
         return nullptr;
-    }
+    };
+    if (!scene) return no("there is no scene to put it into");
     std::ifstream file(schizo::scene::disk_path(filepath));
-    if (!file.is_open()) {
-        spdlog::error("Failed to open prefab: {}", filepath);
-        return nullptr;
-    }
+    if (!file.is_open()) return no("the file cannot be read");
 
     try {
         // A scene dropped in here is placed like a prefab: its objects as a group
         // of roots, of which the first is returned.
-        const ParsedFile f = parse(file);
+        ParsedFile f = parse(file);
         file.close();
-        if (f.objects.empty()) {
-            spdlog::warn("Prefab '{}' contains no entities", filepath);
-            return nullptr;
-        }
+        if (f.problem) return no(f.problem);
+        if (f.objects.empty()) return no("there is no object in it");
 
-        // The numbers in the file only link its objects to each other. Each one gets
-        // a number of its own, so a prefab can be placed twice.
-        const auto entities = build(f, dir_of(schizo::scene::to_utf8(filepath)));
+        // In a copy, the file's IDs only link its objects to each other: each of them
+        // gets its own when the scene is saved, so a prefab can be placed twice.
+        const auto entities = build(f, dir_of(schizo::scene::to_utf8(filepath)), /*keep_ids=*/itself);
 
         // The first without a parent in the file is the prefab's root: the writer
         // puts parents before their children.
@@ -1802,13 +1921,24 @@ std::shared_ptr<schizo::scene::Entity> SceneSerializer::LoadPrefab(
             if (root != entities.front() || std::any_of(entities.begin() + 1, entities.end(), is_root)) return nullptr;
             *instance = entities;
         }
+        if (itself && !f.unknown.empty()) root->KeepText().header = std::move(f.unknown);
         for (const auto& e : entities) scene->AddEntity(e);
-        spdlog::info("Prefab '{}' instantiated ({} entities)", filepath, entities.size());
+        spdlog::info("Prefab '{}' {} ({} entities)", filepath, itself ? "opened" : "instantiated", entities.size());
         return root;
     } catch (const std::exception& e) {
-        spdlog::error("Exception while instantiating prefab: {}", e.what());
-        return nullptr;
+        return no(e.what());
     }
+}
+
+std::shared_ptr<schizo::scene::Entity> SceneSerializer::LoadPrefab(
+    const std::string& filepath, const std::shared_ptr<schizo::scene::Scene>& scene,
+    std::vector<std::shared_ptr<schizo::scene::Entity>>* instance) {
+    return read_prefab(filepath, scene, instance, /*itself=*/false, nullptr);
+}
+
+std::shared_ptr<schizo::scene::Entity> SceneSerializer::OpenPrefab(
+    const std::string& filepath, const std::shared_ptr<schizo::scene::Scene>& scene, std::string* why) {
+    return read_prefab(filepath, scene, nullptr, /*itself=*/true, why);
 }
 
 } // namespace schizo::editor

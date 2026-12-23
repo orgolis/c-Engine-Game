@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
+#include <random>
 
 namespace schizo::scene {
 
@@ -14,6 +16,10 @@ namespace {
 std::atomic<uint64_t> g_component_set_generation{0};
 std::atomic<uint64_t> g_destroy_generation{0};
 std::atomic<uint64_t> g_hierarchy_generation{0};
+std::atomic<uint64_t> g_permanent_id_generation{0};
+
+// Below this, a permanent ID is one of the numbers that files had until 0.9.48.
+constexpr uint64_t kFirstNewId = 1ull << 33;
 }  // namespace
 
 namespace detail {
@@ -29,7 +35,32 @@ uint64_t hierarchy_generation() {
 void bump_hierarchy_generation() {
     g_hierarchy_generation.fetch_add(1, std::memory_order_acq_rel);
 }
+uint64_t permanent_id_generation() {
+    return g_permanent_id_generation.load(std::memory_order_acquire);
+}
 }  // namespace detail
+
+uint64_t new_permanent_id() {
+    static std::mutex one_at_a_time;
+    static std::random_device random;
+    std::lock_guard<std::mutex> lock(one_at_a_time);
+    uint64_t id = 0;
+    while (id < kFirstNewId) id = (static_cast<uint64_t>(random()) << 32) | random();
+    return id;
+}
+
+uint64_t permanent_id_from(uint64_t seed, uint64_t n) {
+    // splitmix64: neighbouring numbers give results that have nothing in common.
+    const auto mix = [](uint64_t v) {
+        v += 0x9e3779b97f4a7c15ull;
+        v = (v ^ (v >> 30)) * 0xbf58476d1ce4e5b9ull;
+        v = (v ^ (v >> 27)) * 0x94d049bb133111ebull;
+        return v ^ (v >> 31);
+    };
+    uint64_t id = mix(mix(seed) ^ n);
+    while (id < kFirstNewId) id = mix(id);
+    return id;
+}
 
 // ============================================================================
 // Entity Implementation
@@ -47,6 +78,17 @@ Entity::~Entity() {
         comp->OnDetach();
     }
     components_.clear();
+}
+
+void Entity::SetPermanentId(uint64_t id) {
+    if (permanent_id_ == id) return;
+    permanent_id_ = id;
+    g_permanent_id_generation.fetch_add(1, std::memory_order_acq_rel);
+}
+
+uint64_t Entity::EnsurePermanentId() {
+    if (permanent_id_ == 0) SetPermanentId(new_permanent_id());
+    return permanent_id_;
 }
 
 bool Entity::SetParent(std::shared_ptr<Entity> parent) {
@@ -242,6 +284,7 @@ void Scene::AddEntity(std::shared_ptr<Entity> entity) {
     
     entities_.push_back(entity);
     ++entity_list_version_;
+    if (entity->GetPermanentId()) ++numbered_list_version_;
     detail::bump_hierarchy_generation();
 
     const auto& tag = entity->GetTag();
@@ -259,6 +302,7 @@ void Scene::RemoveEntity(std::shared_ptr<Entity> entity) {
     if (it != entities_.end()) {
         entities_.erase(it);
         ++entity_list_version_;
+        if (entity->GetPermanentId()) ++numbered_list_version_;
         detail::bump_hierarchy_generation();
     }
     
@@ -291,12 +335,27 @@ void Scene::SetEntities(std::vector<std::shared_ptr<Entity>> entities) {
     entities_ = std::move(entities);
     entities_by_id_ = std::move(by_id);
     ++entity_list_version_;
+    ++numbered_list_version_;
     detail::bump_hierarchy_generation();
 }
 
 std::shared_ptr<Entity> Scene::GetEntityById(uint32_t id) const {
     auto it = entities_by_id_.find(id);
     return it != entities_by_id_.end() ? it->second : nullptr;
+}
+
+std::shared_ptr<Entity> Scene::GetEntityByPermanentId(uint64_t id) {
+    if (id == 0) return nullptr;
+    const uint64_t gen = detail::permanent_id_generation();
+    if (by_permanent_list_ != numbered_list_version_ || by_permanent_gen_ != gen) {
+        by_permanent_id_.clear();
+        for (const auto& e : entities_)
+            if (e && e->GetPermanentId()) by_permanent_id_.emplace(e->GetPermanentId(), e.get());
+        by_permanent_list_ = numbered_list_version_;
+        by_permanent_gen_  = gen;
+    }
+    const auto it = by_permanent_id_.find(id);
+    return it != by_permanent_id_.end() ? it->second->shared_from_this() : nullptr;
 }
 
 std::shared_ptr<Entity> Scene::GetEntityByName(const std::string& name) const {
@@ -388,6 +447,7 @@ void Scene::Reload() {
 void Scene::Clear() {
     entities_.clear();
     ++entity_list_version_;
+    ++numbered_list_version_;
     detail::bump_hierarchy_generation();
     entities_by_id_.clear();
     entities_by_tag_.clear();

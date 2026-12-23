@@ -46,7 +46,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] NEW-7 · A project in a folder with an umlaut does not open (S)
 - [x] NEW-8 · A scene renamed or copied in the asset browser loses its other files (S)
 - [x] **5** · NEW-3 · Saved numbers keep six digits (S)
-- [ ] **6** · NEW-4 · A permanent ID for every object, a version in every scene (M)
+- [x] **6** · NEW-4 · A permanent ID for every object, a version in every scene (M)
 - [ ] **7** · [BUG-16] · Switching a parent off and on switches on all its children (M)
 - [ ] **8** · [BUG-15] · World Streaming changes the scene that is being edited (M)
 - [ ] **9** · [BUG-17] · `gws run` and `gws project` do not fit a scene's gameplay file (S)
@@ -430,7 +430,7 @@ Some issues build a piece that others wait for. Build it so that all of them can
 | Piece | Built with | Others that need it | Easier with it |
 |---|---|---|---|
 | Numbers that read back exactly | NEW-3, done | NEW-4, [BUG-2] | [EDI-10] |
-| A permanent ID for every object, a version in every scene | NEW-4 | [BUG-16], [BUG-17], [GAM-6], [GAM-5], [PHY-2], [EDI-3], [SHP-5], [AST-2] | |
+| A permanent ID for every object, a version in every scene | NEW-4, done | [BUG-16], [BUG-17], [GAM-6], [GAM-5], [PHY-2], [EDI-3], [SHP-5], [AST-2] | |
 | An object as text in memory | [BUG-2] | NEW-2, [EDI-1], [EDI-10] | [EDI-3], [GAM-6], [SHP-5], [WLD-1] |
 | One function that saves all files of a scene | [BUG-14], done | [EDI-2] | NEW-8 |
 | Pictures without a person | [DBG-3], [DBG-2] | [REN-6], [DBG-6], [DBG-7] | all of step 4, [DBG-9] |
@@ -449,19 +449,6 @@ Block 1b makes the scene file reliable: undo, prefabs and saved games build on i
 
 #### 1b. A scene file you can rely on
 
-- **6 · NEW-4** (M) **A permanent ID for every object, a version in every scene.** `Entity`
-  numbers objects from 1 in each run, and a load numbers them anew. So every save changes
-  every `ID=` line, and the tracks of a `.seq` file point to nothing, or to another object,
-  once the scene has been opened again. Give each object a second number that is saved and
-  never changes: 64 random bits. A counter would give a deleted object's number to a new
-  one, and two people would give the same number to different objects. Copies and placed
-  prefabs get new numbers, and links between the copied objects follow. The gameplay file
-  names its objects by this number; old files, which go by position, still load. The scene
-  file changes with this, so it gets a version line here. **No release between this and
-  [BUG-16].** From then on, lines the editor does not know are kept: loading drops them
-  today, and an older editor that saves a newer scene deletes them. *Proof:* loading and
-  saving leaves the file as it was, a sequence still moves its object after a reload, and
-  the scenes of v0.9.47 load. *After* NEW-3.
 - **7 · [BUG-16]** (M) **Switching a parent off and on switches on all its children.**
   `SetActive` changes the object's own state only. The children keep theirs, and their
   components still hear `OnEnable` and `OnDisable`. `IsActiveInHierarchy` asks the parents

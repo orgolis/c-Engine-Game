@@ -5,6 +5,8 @@
 #include "ecs/register_all.h"
 #include "ecs/gameplay_tick.h"
 #include "save_files.h"                 // disk_path; all files of a save, or none
+#include "scene_serializer.h"           // kSceneFormat
+#include "assets/permanent_id.h"
 
 #include "ecs/world.h"
 #include "camera_component.h"
@@ -921,28 +923,35 @@ bool EcsSceneBridge::save_gameplay(
 void EcsSceneBridge::write_gameplay(
     std::ostream& out, const std::shared_ptr<schizo::scene::Scene>& scene, bool for_play) {
     if (!scene) return;
-    out << "# GameWorldshaper gameplay components (" << (for_play ? "Play's snapshot, object-id" : "entity-index") << " keyed)\n";
-    const auto& ents = scene->GetEntities();
+    if (for_play) out << "# Play's snapshot: gameplay components by object number\n";
+    else          out << "# The gameplay components of a scene's objects, by their permanent ID\nGAMEPLAY_VERSION=" << SceneSerializer::kSceneFormat << "\n";
     const auto types = impl_->types_in_use();
-    for (size_t i = 0; i < ents.size(); ++i) {
-        const auto& e = ents[i];
+    for (const auto& e : scene->GetEntities()) {
         if (!e) continue;
-        const Place at = impl_->find(e->GetTransform());
-        if (!at) continue;
-        const ecs::Entity ee = static_cast<ecs::Entity>(at.entity);
+        const auto* kept = for_play ? nullptr : e->GetKeptText();
         bool header = false;
-        for (const auto* type : types) {
-            const auto& ct = *type;
-            if (!ct.has(*at.world, ee)) continue;
-            void* comp = ct.get(*at.world, ee);
-            if (!comp) continue;
+        const auto line = [&](std::string_view name, std::string_view bytes, std::string_view rest = {}) {
             if (!header) {
                 if (for_play) out << "ENTITY @" << e->GetId() << "\n";
-                else          out << "ENTITY " << i << (e->IsActiveInHierarchy() ? "\n" : " off\n");
+                else          out << "OBJECT " << gws::assets::permanent_id_text(e->EnsurePermanentId()) << (e->IsActiveInHierarchy() ? "\n" : " off\n");
                 header = true;
             }
-            out << ct.name << '\t' << ecs::to_hex(ecs::serialize_authorable(ct, comp)) << "\n";
+            out << name << '\t' << bytes << rest << "\n";
+        };
+        if (const Place at = impl_->find(e->GetTransform())) {
+            const ecs::Entity ee = static_cast<ecs::Entity>(at.entity);
+            for (const auto* type : types) {
+                const auto& ct = *type;
+                if (!ct.has(*at.world, ee)) continue;
+                void* comp = ct.get(*at.world, ee);
+                if (!comp) continue;
+                std::string_view rest;
+                if (kept) for (const auto& [name, bytes] : kept->component_ends) if (name == ct.name) rest = bytes;
+                line(ct.name, ecs::to_hex(ecs::serialize_authorable(ct, comp)), rest);
+            }
         }
+        // Components this version does not know.
+        if (kept) for (const std::string& c : kept->components) line(std::string_view(c).substr(0, c.find('\t')), std::string_view(c).substr(c.find('\t') + 1));
     }
 }
 
@@ -966,10 +975,19 @@ bool EcsSceneBridge::load_gameplay(
         for (const auto* ct : old) ct->remove(*at.world, static_cast<ecs::Entity>(at.entity));
     }
     std::string line;
-    const scene::Entity* object = nullptr;
+    scene::Entity* object = nullptr;
+    bool ours = false;              // a file of format 2: what it says and we do not know is kept
     while (scene::read_line(in, line)) {
         if (line.empty() || line[0] == '#') continue;
-        if (line.compare(0, 7, "ENTITY ") == 0) {
+        if (line.compare(0, 7, "OBJECT ") == 0) {
+            object = scene->GetEntityByPermanentId(gws::assets::read_permanent_id(line.substr(7))).get();
+            ours = true;
+            if (!object) spdlog::warn("[gameplay] {}: {} is not in the scene, its components are left out", path, line);
+            else if (auto* kept = object->GetKeptText()) { kept->components.clear(); kept->component_ends.clear(); }
+            continue;
+        }
+        if (line.compare(0, 7, "ENTITY ") == 0) {      // up to 0.9.48: by its place in the scene
+            ours = false;
             const char* key = line.c_str() + 7;
             if (*key == '@') {      // Play's snapshot; an object Play destroyed is not there
                 object = scene->GetEntityById(static_cast<uint32_t>(std::strtoul(key + 1, nullptr, 10))).get();
@@ -984,7 +1002,10 @@ bool EcsSceneBridge::load_gameplay(
         if (tab == std::string::npos) continue;
         const std::string name = line.substr(0, tab);
         const ecs::AuthorableComponent* ct = ecs::find_authorable(name.c_str());
-        if (!ct) continue;
+        if (!ct) {
+            if (ours) object->KeepText().components.push_back(line);
+            continue;
+        }
         const Place at = components_of(*object, /*make=*/true);
         if (!at) continue;
         const ecs::Entity ee = static_cast<ecs::Entity>(at.entity);
@@ -992,6 +1013,11 @@ bool EcsSceneBridge::load_gameplay(
         if (void* comp = ct->get(*at.world, ee)) {
             const std::vector<uint8_t> bytes = ecs::from_hex(line.substr(tab + 1));
             ecs::deserialize_authorable(*ct, comp, bytes.data(), bytes.size());
+            if (!ours) continue;
+            // A newer version puts a new field behind the ones we know.
+            const std::vector<uint8_t> known = ecs::serialize_authorable(*ct, comp);
+            if (bytes.size() > known.size() && std::equal(known.begin(), known.end(), bytes.begin()))
+                object->KeepText().component_ends.emplace_back(name, ecs::to_hex({bytes.begin() + static_cast<std::ptrdiff_t>(known.size()), bytes.end()}));
         }
     }
     return true;

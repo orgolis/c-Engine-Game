@@ -89,6 +89,11 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "worldgen: the world could not be built\n");
         return 1;
     }
+    // The same world gets the same file: IDs from what it was made of, not from chance.
+    uint64_t of = seed;
+    for (const char c : p.name) of = of * 31 + static_cast<unsigned char>(c);
+    of = permanent_id_from(of, static_cast<uint64_t>(p.size * 100.0f) * 4096u + static_cast<uint64_t>(p.resolution));
+    for (size_t i = 0; i < scene->GetEntities().size(); ++i) scene->GetEntities()[i]->SetPermanentId(permanent_id_from(of, i));
     if (!schizo::editor::SceneSerializer::SaveScene(save, scene)) {
         std::fprintf(stderr, "worldgen: could not write %s\n", save);
         return 1;

@@ -525,6 +525,7 @@ struct EditorState {
     std::string scene_not_saved, scene_not_saved_why;     // the file, and the reason
     std::weak_ptr<schizo::scene::Scene> scene_not_saved_of;   // of this scene: never "Try again" with another one
     std::string prefab_not_saved_why;
+    std::string scene_not_opened, scene_not_opened_why;   // the file, and the reason, until somebody has read it
     enum class FileKey { None, Save, SaveAs, New, Open } file_key = FileKey::None;    // Ctrl+S and the like, done at the end of the frame
 
     // Whatever takes the open scene away goes through this, and asks when
@@ -1033,11 +1034,23 @@ static bool SaveCurrentScene(EditorState& st, GLFWwindow* window) {
     return path.empty() ? SaveSceneAs(st, window) : SaveSceneTo(st, path);
 }
 
+// Every way to open a scene ends here. When it does not work, the one that was
+// open stays, and a window says why (ShowNotSaved): the empty scene of an editor
+// that has just started looks as if everything were gone.
+static bool OpenSceneFile(EditorState& st, const std::string& path) {
+    st.scene_not_opened.clear();
+    if (st.editor_scene->LoadScene(path)) return true;
+    st.scene_not_opened     = path;
+    st.scene_not_opened_why = st.editor_scene->LoadError();
+    if (!st.scene_not_opened_why.empty()) st.scene_not_opened_why[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(st.scene_not_opened_why[0])));
+    return false;
+}
+
 // The scene a project starts with, made when it is not there yet.
 static void OpenDefaultScene(EditorState& st, const std::string& path, const std::string& project_name) {
     std::error_code ec;
     if (std::filesystem::exists(path, ec)) {
-        st.editor_scene->LoadScene(path);
+        OpenSceneFile(st, path);
         return;
     }
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
@@ -1144,7 +1157,7 @@ static void NewScene(EditorState& st) {
 static void OpenScene(EditorState& st, const std::string& path) {
     const std::string name = path.substr(path.find_last_of("/\\") + 1);
     LeaveScene(st, false, "Opening " + name + " closes it.", [&st, path, name] {
-        st.set_status(st.editor_scene->LoadScene(path) ? "Opened " + name : "Could not open " + path + " (see the log)");
+        st.set_status(OpenSceneFile(st, path) ? "Opened " + name : "Could not open " + name);
     });
 }
 
@@ -1220,7 +1233,7 @@ void ShowSceneReloadPrompt(EditorState& editor_state) {
     ImGui::SameLine();
     if (ImGui::Button("Discard mine, reload", ImVec2(160, 0))) {
         const std::string path = editor_state.editor_scene->GetSceneFilepath();
-        if (!path.empty() && editor_state.editor_scene->LoadScene(path)) {
+        if (!path.empty() && OpenSceneFile(editor_state, path)) {
             editor_state.selected_entity_id = 0;
             editor_state.set_status("Reloaded scene from disk");
         }
@@ -2782,10 +2795,16 @@ static bool PrepareCurrentSceneForExport(EditorState& editor_state,
     namespace fs = std::filesystem;
     const fs::path project_dir = fs::absolute(editor_state.project.project_dir).lexically_normal();
     fs::path scene_path = editor_state.editor_scene->GetSceneFilepath();
-    if (scene_path.empty()) scene_path = editor_state.project.default_scene_path();
+    std::error_code ec;
+    if (scene_path.empty()) {
+        scene_path = editor_state.project.default_scene_path();
+        if (fs::exists(scene_path, ec)) {     // the project's scene, and this is another one: not over it
+            error = "The open scene has no file yet. Save it first, or open the scene the game starts with.";
+            return false;
+        }
+    }
     scene_path = fs::absolute(scene_path).lexically_normal();
 
-    std::error_code ec;
     const fs::path relative_scene = fs::relative(scene_path, project_dir, ec);
     if (ec || relative_scene.empty() ||
         (!relative_scene.empty() && *relative_scene.begin() == "..")) {
@@ -4826,12 +4845,14 @@ bool FlushPrefabEdits(EditorState& st) {
 bool EnsurePrefabStage(EditorState& st) {
     const std::string& path = st.asset_inspector.rel_path();
     if (path.empty()) return false;
-    if (st.prefab_edit_path == path && st.prefab_stage && st.prefab_root_id != 0) return true;
+    if (st.prefab_edit_path == path && st.prefab_stage) return st.prefab_root_id != 0;
 
     // Don't lose edits to the prefab being left: while it cannot be saved, it stays.
     if (!st.prefab_not_saved_why.empty() || !FlushPrefabEdits(st)) return false;
     st.prefab_stage = std::make_shared<schizo::scene::Scene>("prefab-stage");
-    auto root = schizo::editor::SceneSerializer::LoadPrefab(path, st.prefab_stage);
+    std::string why;
+    auto root = schizo::editor::SceneSerializer::OpenPrefab(path, st.prefab_stage, &why);
+    if (!root) st.set_status(path + " cannot be edited here: " + why);
     st.prefab_edit_path = path;
     st.prefab_root_id     = root ? root->GetId() : 0;
     st.prefab_selected_id = st.prefab_root_id;
@@ -4860,7 +4881,7 @@ struct PrefabEditGuard {
     }
 };
 
-// What could not be saved, until it is dealt with. Closing the scene's window is
+// What could not be opened or saved, until it is dealt with. Closing the scene's window is
 // fine, its name keeps the star; a prefab has no other sign, so it has to be
 // saved or given up before another one can be edited.
 void ShowNotSaved(EditorState& st, GLFWwindow* window) {
@@ -4877,6 +4898,20 @@ void ShowNotSaved(EditorState& st, GLFWwindow* window) {
         ImGui::Separator();
         ImGui::Spacing();
     };
+    if (!st.scene_not_opened.empty()) {
+        bool open = true;
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        ImGui::Begin("The scene is not open", &open, flags);
+        ImGui::Text("%s was not opened.", st.scene_not_opened.c_str());
+        ImGui::TextColored(ImVec4(0.92f, 0.72f, 0.35f, 1.0f), "%s.", st.scene_not_opened_why.c_str());
+        ImGui::Spacing();
+        ImGui::TextUnformatted("The file is as it was. What you see here is not what is in it.");
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+        if (ImGui::Button("Close", ImVec2(120, 0)) || !open) st.scene_not_opened.clear();
+        ImGui::End();
+    }
     if (st.scene_not_saved_of.lock() != st.editor_scene->GetScene()) st.scene_not_saved.clear();
     if (!st.scene_not_saved.empty()) {
         const std::string file = st.scene_not_saved;
@@ -14071,7 +14106,7 @@ int main(int argc, char** argv) {
         // clicking. Applied after full init, before the loop.
         // ----------------------------------------------------------------
         if (!startup_scene.empty() && startup_project.empty()) {   // (with a project: below, once its folder is known)
-            editor_state.editor_scene->LoadScene(startup_scene);
+            OpenSceneFile(editor_state, startup_scene);
             spdlog::info("[net] startup loaded shared scene: {}", startup_scene);
         }
         if (startup_host_port != 0) {
@@ -14720,7 +14755,7 @@ int main(int argc, char** argv) {
                         // Nothing to lose -- reload silently, which is what you
                         // want after a git pull.
                         const std::string path = editor_state.editor_scene->GetSceneFilepath();
-                        if (!path.empty() && editor_state.editor_scene->LoadScene(path)) {
+                        if (!path.empty() && OpenSceneFile(editor_state, path)) {
                             editor_state.selected_entity_id = 0;
                             editor_state.set_status("Scene changed on disk — reloaded");
                             spdlog::info("[scene] '{}' changed on disk; reloaded (no unsaved changes)", path);

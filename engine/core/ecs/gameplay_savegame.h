@@ -82,10 +82,12 @@ struct SaveGame {
         };
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (line.compare(0, 7, "ENTITY ") == 0) {
+            // "OBJECT x12" in a scene's file: the letter is part of a permanent ID.
+            const bool object = line.compare(0, 8, "OBJECT x") == 0;
+            if (object || line.compare(0, 7, "ENTITY ") == 0) {
                 flush();
                 char* end = nullptr;
-                key = std::strtoull(line.c_str() + 7, &end, 10);
+                key = std::strtoull(line.c_str() + (object ? 8 : 7), &end, 10);
                 off = std::string(end) == " off";
                 have = true;
             }
