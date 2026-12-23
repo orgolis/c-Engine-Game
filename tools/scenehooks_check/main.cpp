@@ -302,6 +302,24 @@ int main() {
         check(mid->SetParent(nullptr) && mid->GetParent() == nullptr, "and so does detaching");
     }
 
+    std::printf("\nA scene that is closed is gone, with everything in it:\n");
+    {
+        auto closing = std::make_shared<Scene>("closing");
+        auto town = closing->CreateEntity("Town"), house = closing->CreateEntity("House"), lamp = closing->CreateEntity("Lamp");
+        house->SetParent(town);
+        lamp->SetParent(house);
+        std::vector<std::weak_ptr<Entity>> seen(closing->GetEntities().begin(), closing->GetEntities().end());
+        check(lamp->GetParent() == house && house->GetParent() == town && !town->GetParent(), "an object knows what it hangs on");
+        town.reset();
+        house.reset();
+        closing.reset();
+        check(seen[0].expired() && seen[1].expired(), "a parent and what hangs on it do not keep each other");
+        check(!lamp->GetParent() && !lamp->GetTransform()->GetParent() && lamp->IsActiveInHierarchy(),
+              "one that somebody still holds is left without a parent");
+        lamp.reset();
+        check(seen[2].expired(), "and goes with whoever held it");
+    }
+
     std::printf("\nEntitiesWithAny<...> finds exactly the entities a full scan would:\n");
     {
         // A fresh scene, so the expected lists are easy to state.

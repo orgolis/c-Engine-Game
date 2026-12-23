@@ -482,6 +482,11 @@ For a scene with 10,000 entities:
 - Per-component: varies (10-100 bytes average)
 - Octree: ~10-20 MB
 
+A parent holds its children, and a child only knows its parent. So whoever keeps an object
+keeps everything below it, and not what it hangs on. A closed scene is freed when nobody holds
+its objects any more. Until v0.9.49 a child held its parent as well, and all that hung on each
+other stayed in memory with every scene that was closed.
+
 ## Debugging
 
 ### Print Scene Hierarchy

@@ -76,6 +76,9 @@ Entity::Entity(const std::string& name)
 }
 
 Entity::~Entity() {
+    for (auto& child : children_) {
+        child->parent_ = nullptr;
+    }
     for (auto& comp : components_) {
         comp->OnDetach();
     }
@@ -94,7 +97,7 @@ uint64_t Entity::EnsurePermanentId() {
 }
 
 bool Entity::SetParent(std::shared_ptr<Entity> parent, std::size_t place) {
-    if (parent_ == parent && (!parent || place == kLastChild)) {
+    if (parent_ == parent.get() && (!parent || place == kLastChild)) {
         return true;
     }
 
@@ -104,7 +107,7 @@ bool Entity::SetParent(std::shared_ptr<Entity> parent, std::size_t place) {
     // this check is what guarantees. Before it, dropping a parent onto its own
     // child in the hierarchy panel built A -> B -> A, and the next walk up it
     // never ended.
-    for (const Entity* p = parent.get(); p != nullptr; p = p->parent_.get()) {
+    for (const Entity* p = parent.get(); p != nullptr; p = p->parent_) {
         if (p == this) {
             spdlog::warn("Refused to parent '{}' under '{}': it is that entity's ancestor "
                          "(the hierarchy would loop)", name_, parent->GetName());
@@ -121,7 +124,7 @@ bool Entity::SetParent(std::shared_ptr<Entity> parent, std::size_t place) {
     }
     
     // Set new parent
-    parent_ = parent;
+    parent_ = parent.get();
     
     // Add to new parent's children
     if (parent_) {
@@ -190,7 +193,7 @@ bool Entity::IsSwitchedOn() const {
         return true;
     }
     
-    for (const Entity* e = this; e != nullptr; e = e->parent_.get()) {
+    for (const Entity* e = this; e != nullptr; e = e->parent_) {
         if (!e->is_active_) return false;
     }
     return true;

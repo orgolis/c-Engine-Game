@@ -272,7 +272,7 @@ public:
     /**
      * @brief Get parent entity
      */
-    std::shared_ptr<Entity> GetParent() const { return parent_; }
+    std::shared_ptr<Entity> GetParent() const { return parent_ ? parent_->shared_from_this() : nullptr; }
     
     /**
      * @brief Set parent entity
@@ -521,8 +521,9 @@ protected:
     uint32_t id_ = 0;
     static uint32_t next_id_;
     
-    // Hierarchy
-    std::shared_ptr<Entity> parent_;
+    // Hierarchy. The parent holds its children. They do not hold it: until 0.9.49 they
+    // did, and a scene's objects that hang on each other were never freed.
+    Entity* parent_ = nullptr;
     // Read with parent_ for every entity every frame (IsActiveInHierarchy, the
     // ECS mirror's change test), so kept on the same cache line as it.
     bool is_active_ = true;
