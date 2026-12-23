@@ -69,6 +69,8 @@
 
 #include <glm/glm.hpp>
 
+#include "exact_numbers.h"
+
 namespace gws::assets {
 
 /// How the renderer treats per-fragment alpha. Mirrors schizo::scene::AlphaMode
@@ -319,13 +321,8 @@ inline std::filesystem::path u8path(const std::string& s) {
 }
 
 inline float parse_float(const std::string& v, float fallback) {
-    try {
-        size_t used = 0;
-        const float f = std::stof(v, &used);
-        return used == 0 ? fallback : f;
-    } catch (...) {
-        return fallback;   // malformed number keeps the default, never NaN
-    }
+    read_float(v, fallback);
+    return fallback;
 }
 
 inline int parse_int(const std::string& v, int fallback) {
@@ -355,6 +352,7 @@ inline void parse_vec(const std::string& v, float* out, int count) {
 /// this, or was it just default?" unanswerable from the file alone.
 inline std::string material_to_text(const MaterialDesc& m) {
     std::ostringstream o;
+    exact_numbers(o);
     o << "# GameWorldshaper material\n";
     o << "MATERIAL_VERSION=" << kMaterialFormatVersion << "\n";
     o << "NAME=" << m.name << "\n";

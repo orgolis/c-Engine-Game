@@ -21,6 +21,7 @@
 #include "save_files.h"                // all files of a save, or none; disk_path
 #include "scene_component_reflect.h"   // registers the reflected scene components
 #include "reflected_text_io.h"         // KEY=value driven by reflection
+#include "assets/exact_numbers.h"      // floats that read back exactly
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <unordered_set>
@@ -36,6 +37,8 @@
 #include <cctype>
 
 namespace schizo::editor {
+
+using gws::assets::read_float;
 
 // Directory portion of a path (incl. the trailing separator), or "" if none.
 // Used to place terrain sidecar heightmap files next to the .scene file.
@@ -583,6 +586,7 @@ bool SceneSerializer::WriteScene(schizo::scene::SaveFiles& files, const std::str
                                  const std::shared_ptr<schizo::scene::Scene>& scene) {
     const std::string path = schizo::scene::to_utf8(filepath);
     std::ofstream& file = files.open(path);
+    gws::assets::exact_numbers(file);
     DataFiles data(files, path);
 
     try {
@@ -664,6 +668,7 @@ bool SceneSerializer::SavePrefab(const std::string& filepath,
     schizo::scene::SaveFiles files;
     const std::string path = schizo::scene::to_utf8(filepath);
     std::ofstream& file = files.open(path);
+    gws::assets::exact_numbers(file);
     DataFiles data(files, path);
 
     try {
@@ -963,10 +968,10 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     }
     if (starts_with(line, "MESH_RENDERER_ALPHA_MODE", v))   { p.mesh_renderer_alpha_mode = std::stoi(v); p.mesh_renderer_has_alpha_mode = true; return; }
     if (starts_with(line, "MESH_RENDERER_TRANSPARENT", v))  { p.mesh_renderer_transparent = (v == "1"); return; }
-    if (starts_with(line, "MESH_RENDERER_ALPHA_CUTOFF", v)) { p.mesh_renderer_alpha_cutoff = std::stof(v); return; }
-    if (starts_with(line, "MESH_RENDERER_METALLIC", v))     { p.mesh_renderer_metallic = std::stof(v); return; }
-    if (starts_with(line, "MESH_RENDERER_ROUGHNESS", v))    { p.mesh_renderer_roughness = std::stof(v); return; }
-    if (starts_with(line, "MESH_RENDERER_OCCLUSION", v))    { p.mesh_renderer_occlusion = std::stof(v); return; }
+    if (starts_with(line, "MESH_RENDERER_ALPHA_CUTOFF", v)) { read_float(v, p.mesh_renderer_alpha_cutoff); return; }
+    if (starts_with(line, "MESH_RENDERER_METALLIC", v))     { read_float(v, p.mesh_renderer_metallic); return; }
+    if (starts_with(line, "MESH_RENDERER_ROUGHNESS", v))    { read_float(v, p.mesh_renderer_roughness); return; }
+    if (starts_with(line, "MESH_RENDERER_OCCLUSION", v))    { read_float(v, p.mesh_renderer_occlusion); return; }
     if (starts_with(line, "MESH_RENDERER_EMISSIVE", v)) {
         float r = 0, g = 0, b = 0;
         std::sscanf(v.c_str(), "%f,%f,%f", &r, &g, &b);
@@ -991,12 +996,12 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         p.light_color = {r, g, b};
         return;
     }
-    if (starts_with(line, "LIGHT_INTENSITY", v))   { p.light_intensity = std::stof(v); return; }
-    if (starts_with(line, "LIGHT_TEMPERATURE", v)) { p.light_temperature = std::stof(v); return; }
-    if (starts_with(line, "LIGHT_RANGE", v))       { p.light_range = std::stof(v); return; }
-    if (starts_with(line, "LIGHT_SPOT_INNER", v))  { p.light_spot_angles.x = std::stof(v); return; }
-    if (starts_with(line, "LIGHT_SPOT_OUTER", v))  { p.light_spot_angles.y = std::stof(v); return; }
-    if (starts_with(line, "LIGHT_SPOT_FALLOFF", v)) { p.light_spot_falloff = std::stof(v); return; }
+    if (starts_with(line, "LIGHT_INTENSITY", v))   { read_float(v, p.light_intensity); return; }
+    if (starts_with(line, "LIGHT_TEMPERATURE", v)) { read_float(v, p.light_temperature); return; }
+    if (starts_with(line, "LIGHT_RANGE", v))       { read_float(v, p.light_range); return; }
+    if (starts_with(line, "LIGHT_SPOT_INNER", v))  { read_float(v, p.light_spot_angles.x); return; }
+    if (starts_with(line, "LIGHT_SPOT_OUTER", v))  { read_float(v, p.light_spot_angles.y); return; }
+    if (starts_with(line, "LIGHT_SPOT_FALLOFF", v)) { read_float(v, p.light_spot_falloff); return; }
     if (starts_with(line, "LIGHT_CAST_SHADOW", v))  { p.light_cast_shadow = (v == "1"); return; }
     if (starts_with(line, "LIGHT_SHADOW_QUALITY", v)) { p.light_shadow_quality = std::stoi(v); return; }
     if (starts_with(line, "LIGHT_SHADOW_BIAS", v)) {
@@ -1005,7 +1010,7 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         p.light_shadow_bias = {x, y};
         return;
     }
-    if (starts_with(line, "LIGHT_SHADOW_FILTER", v)) { p.light_shadow_filter = std::stof(v); return; }
+    if (starts_with(line, "LIGHT_SHADOW_FILTER", v)) { read_float(v, p.light_shadow_filter); return; }
     if (starts_with(line, "LIGHT_SHADOW_PLANES", v)) {
         float x = 0.1f, y = 100.0f;
         std::sscanf(v.c_str(), "%f,%f", &x, &y);
@@ -1013,7 +1018,7 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         return;
     }
     if (starts_with(line, "LIGHT_CASCADE_COUNT", v)) { p.light_cascade_count = std::stoi(v); return; }
-    if (starts_with(line, "LIGHT_VOLUMETRIC", v))    { p.light_volumetric = std::stof(v); return; }
+    if (starts_with(line, "LIGHT_VOLUMETRIC", v))    { read_float(v, p.light_volumetric); return; }
     if (starts_with(line, "LIGHT_AREA_SIZE", v)) {
         float x = 2.0f, y = 2.0f;
         std::sscanf(v.c_str(), "%f,%f", &x, &y);
@@ -1031,8 +1036,8 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         p.collider_half_extents = {x, y, z};
         return;
     }
-    if (starts_with(line, "COLLIDER_RADIUS", v))      { p.collider_radius = std::stof(v); return; }
-    if (starts_with(line, "COLLIDER_HEIGHT", v))      { p.collider_height = std::stof(v); return; }
+    if (starts_with(line, "COLLIDER_RADIUS", v))      { read_float(v, p.collider_radius); return; }
+    if (starts_with(line, "COLLIDER_HEIGHT", v))      { read_float(v, p.collider_height); return; }
     if (starts_with(line, "COLLIDER_PLANE_NORMAL", v)) {
         float x = 0, y = 1, z = 0;
         std::sscanf(v.c_str(), "%f,%f,%f", &x, &y, &z);
@@ -1046,7 +1051,7 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         return;
     }
     if (starts_with(line, "COLLIDER_DYNAMIC", v)) { p.collider_dynamic = (v == "1"); return; }
-    if (starts_with(line, "COLLIDER_MASS", v))    { p.collider_mass = std::stof(v); return; }
+    if (starts_with(line, "COLLIDER_MASS", v))    { read_float(v, p.collider_mass); return; }
     if (starts_with(line, "COLLIDER_TRIGGER", v)) { p.collider_trigger = (v == "1"); return; }
     if (starts_with(line, "COLLIDER_LAYER", v))   { p.collider_layer = std::stoi(v); return; }
     if (starts_with(line, "COLLIDER_MASK", v))    {
@@ -1056,10 +1061,10 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
 
     if (starts_with(line, "HAS_CAMERA", v))         { p.has_camera = (v == "1"); return; }
     if (starts_with(line, "CAMERA_PROJECTION", v))  { p.camera_projection = std::stoi(v); return; }
-    if (starts_with(line, "CAMERA_FOV", v))         { p.camera_fov = std::stof(v); return; }
-    if (starts_with(line, "CAMERA_NEAR", v))        { p.camera_near = std::stof(v); return; }
-    if (starts_with(line, "CAMERA_FAR", v))         { p.camera_far = std::stof(v); return; }
-    if (starts_with(line, "CAMERA_ORTHO_SIZE", v))  { p.camera_ortho_size = std::stof(v); return; }
+    if (starts_with(line, "CAMERA_FOV", v))         { read_float(v, p.camera_fov); return; }
+    if (starts_with(line, "CAMERA_NEAR", v))        { read_float(v, p.camera_near); return; }
+    if (starts_with(line, "CAMERA_FAR", v))         { read_float(v, p.camera_far); return; }
+    if (starts_with(line, "CAMERA_ORTHO_SIZE", v))  { read_float(v, p.camera_ortho_size); return; }
     if (starts_with(line, "CAMERA_CLEAR_COLOR", v)) {
         float r = 0.1f, g = 0.1f, b = 0.1f, a = 1.0f;
         std::sscanf(v.c_str(), "%f,%f,%f,%f", &r, &g, &b, &a);
@@ -1069,20 +1074,20 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
 
     if (starts_with(line, "HAS_AUDIO_SRC", v))           { p.has_audio_src = (v == "1"); return; }
     if (starts_with(line, "AUDIO_SRC_CLIP", v))          { p.audio_src_clip = v; return; }
-    if (starts_with(line, "AUDIO_SRC_VOLUME", v))        { p.audio_src_volume = std::stof(v); return; }
-    if (starts_with(line, "AUDIO_SRC_PITCH", v))         { p.audio_src_pitch = std::stof(v); return; }
-    if (starts_with(line, "AUDIO_SRC_RADIUS", v))        { p.audio_src_radius = std::stof(v); return; }
+    if (starts_with(line, "AUDIO_SRC_VOLUME", v))        { read_float(v, p.audio_src_volume); return; }
+    if (starts_with(line, "AUDIO_SRC_PITCH", v))         { read_float(v, p.audio_src_pitch); return; }
+    if (starts_with(line, "AUDIO_SRC_RADIUS", v))        { read_float(v, p.audio_src_radius); return; }
     if (starts_with(line, "AUDIO_SRC_LOOP", v))          { p.audio_src_loop = (v == "1"); return; }
     if (starts_with(line, "AUDIO_SRC_SPATIAL", v))       { p.audio_src_spatial = (v == "1"); return; }
     if (starts_with(line, "AUDIO_SRC_PLAY_ON_START", v)) { p.audio_src_play_on_start = (v == "1"); return; }
     if (starts_with(line, "AUDIO_SRC_BUS", v))           { p.audio_src_bus = v; return; }
     if (starts_with(line, "HAS_AUDIO_LISTENER", v))      { p.has_audio_listener = (v == "1"); return; }
-    if (starts_with(line, "AUDIO_LISTENER_GAIN", v))     { p.audio_listener_gain = std::stof(v); return; }
+    if (starts_with(line, "AUDIO_LISTENER_GAIN", v))     { read_float(v, p.audio_listener_gain); return; }
     if (starts_with(line, "AUDIO_LISTENER_ACTIVE", v))   { p.audio_listener_active = (v == "1"); return; }
 
     if (starts_with(line, "TERRAIN_RES", v))          { p.has_terrain = true; p.terrain_res = std::stoi(v); return; }
-    if (starts_with(line, "TERRAIN_SIZE", v))         { p.terrain_size = std::stof(v); return; }
-    if (starts_with(line, "TERRAIN_HEIGHT_SCALE", v)) { p.terrain_height_scale = std::stof(v); return; }
+    if (starts_with(line, "TERRAIN_SIZE", v))         { read_float(v, p.terrain_size); return; }
+    if (starts_with(line, "TERRAIN_HEIGHT_SCALE", v)) { read_float(v, p.terrain_height_scale); return; }
     if (starts_with(line, "TERRAIN_HEIGHTS", v))      { p.terrain_heights_file = v; return; }
     for (int i = 0; i < schizo::scene::kTerrainLayers; ++i) {
         const std::string lk = "TERRAIN_LAYER"    + std::to_string(i);
@@ -1113,15 +1118,15 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
             return;
         }
         if (starts_with(line, mk.c_str(), v)) { p.terrain_layer_mat[i] = v; return; }
-        if (starts_with(line, ek.c_str(), v)) { p.terrain_layer_metal[i]  = std::stof(v); return; }
-        if (starts_with(line, rk.c_str(), v)) { p.terrain_layer_rough[i]  = std::stof(v); return; }
-        if (starts_with(line, nk.c_str(), v)) { p.terrain_layer_nscale[i] = std::stof(v); return; }
+        if (starts_with(line, ek.c_str(), v)) { read_float(v, p.terrain_layer_metal[i]); return; }
+        if (starts_with(line, rk.c_str(), v)) { read_float(v, p.terrain_layer_rough[i]); return; }
+        if (starts_with(line, nk.c_str(), v)) { read_float(v, p.terrain_layer_nscale[i]); return; }
         if (starts_with(line, lk.c_str(), v)) { p.terrain_layer[i]  = v; return; }
-        if (starts_with(line, tk.c_str(), v)) { p.terrain_tiling[i] = std::stof(v); return; }
+        if (starts_with(line, tk.c_str(), v)) { read_float(v, p.terrain_tiling[i]); return; }
     }
     if (starts_with(line, "TERRAIN_TRIPLANAR", v))     { p.terrain_triplanar = (v == "1"); return; }
-    if (starts_with(line, "TERRAIN_TRISHARP", v))      { p.terrain_tri_sharp = std::stof(v); return; }
-    if (starts_with(line, "TERRAIN_VARIATION", v))     { p.terrain_variation = std::stof(v); return; }
+    if (starts_with(line, "TERRAIN_TRISHARP", v))      { read_float(v, p.terrain_tri_sharp); return; }
+    if (starts_with(line, "TERRAIN_VARIATION", v))     { read_float(v, p.terrain_variation); return; }
     if (starts_with(line, "TERRAIN_SPLAT2", v))       { p.terrain_splat2_file = v; return; }
     if (starts_with(line, "TERRAIN_STAMP", v)) {
         schizo::scene::TerrainStamp st;
@@ -1676,7 +1681,7 @@ std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::stri
             std::string v;
             if (starts_with(line, "SCENE_NAME", v))    { scene_name = v; continue; }
             if (starts_with(line, "SKY_HDR", v))        { sky_hdr = v; continue; }
-            if (starts_with(line, "SKY_INTENSITY", v))  { sky_intensity = std::stof(v); continue; }
+            if (starts_with(line, "SKY_INTENSITY", v))  { read_float(v, sky_intensity); continue; }
             if (starts_with(line, "SKY_FIXED_EXPOSURE", v)) { sky_fixed_exposure = std::atoi(v.c_str()) != 0; continue; }
             // The scene's air (0.9.4).
             if (starts_with(line, "FOG", v)) {

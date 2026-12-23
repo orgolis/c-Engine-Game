@@ -19,6 +19,7 @@
 // Heights are stored divided by the terrain's height scale (as everywhere);
 // every value on a stamp or spline is in metres.
 
+#include "assets/exact_numbers.h"
 #include "terrain_component.h"
 
 #include <glm/glm.hpp>
@@ -26,7 +27,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <sstream>
 #include <string>
@@ -372,43 +373,72 @@ inline bool rebuild_terrain_stack(TerrainComponent& tc, bool force = false) {
 // The name is last so it may hold commas.
 
 inline std::string stamp_to_line(const TerrainStamp& s) {
-    char buf[320];
-    std::snprintf(buf, sizeof buf, "%d,%d,%d,%g,%g,%g,%g,%g,%g,%g,%g,%u,%d,", s.enabled ? 1 : 0, s.shape,
-                  s.blend, s.x, s.z, s.radius, s.height, s.falloff, s.rotation, s.stretch, s.roughness, s.seed,
-                  s.paint_layer);
-    return std::string(buf) + s.name;
+    std::ostringstream o;
+    gws::assets::exact_numbers(o);
+    o << (s.enabled ? 1 : 0) << ',' << s.shape << ',' << s.blend << ',' << s.x << ',' << s.z << ',' << s.radius << ','
+      << s.height << ',' << s.falloff << ',' << s.rotation << ',' << s.stretch << ',' << s.roughness << ',' << s.seed
+      << ',' << s.paint_layer << ',' << s.name;
+    return o.str();
 }
 
 namespace stamp_detail {
-/// Read `count` comma-separated numbers from `line` at `pos`; pos moves past them.
-inline bool read_numbers(const std::string& line, size_t& pos, int count, std::vector<double>& out) {
-    for (int i = 0; i < count; ++i) {
-        const size_t comma = line.find(',', pos);
-        if (comma == std::string::npos) return false;
-        try { out.push_back(std::stod(line.substr(pos, comma - pos))); } catch (...) { return false; }
-        pos = comma + 1;
+/// The comma-separated numbers of a line, read one after the other. `ok` turns
+/// false where one is missing; `pos` is where the rest of the line starts.
+struct Numbers {
+    const std::string& line;
+    size_t pos = 0;
+    bool ok = true;
+
+    float real() {
+        float v = 0.0f;
+        ok = gws::assets::read_float(next(), v) && ok;
+        return v;
     }
-    return true;
-}
+    int whole(int low, int high) {
+        const char* at = next();
+        char* end = nullptr;
+        const long v = std::strtol(at, &end, 10);
+        ok = ok && end != at;
+        return static_cast<int>(std::clamp(v, static_cast<long>(low), static_cast<long>(high)));
+    }
+    uint32_t seed() {
+        const char* at = next();
+        char* end = nullptr;
+        const unsigned long v = std::strtoul(at, &end, 10);
+        ok = ok && end != at;
+        return static_cast<uint32_t>(v);
+    }
+
+private:
+    const char* next() {
+        const size_t comma = line.find(',', pos);
+        if (comma == std::string::npos) return "";
+        const char* at = line.c_str() + pos;
+        pos = comma + 1;
+        return at;
+    }
+};
 }  // namespace stamp_detail
 
 inline bool stamp_from_line(const std::string& line, TerrainStamp& s) {
-    std::vector<double> v;
-    size_t pos = 0;
-    if (!stamp_detail::read_numbers(line, pos, 13, v)) return false;
-    s.enabled = v[0] != 0.0;
-    s.shape = std::clamp(static_cast<int>(v[1]), 0, TerrainStamp::kShapeCount - 1);
-    s.blend = std::clamp(static_cast<int>(v[2]), 0, TerrainStamp::kBlendCount - 1);
-    s.x = float(v[3]); s.z = float(v[4]); s.radius = float(v[5]); s.height = float(v[6]);
-    s.falloff = float(v[7]); s.rotation = float(v[8]); s.stretch = float(v[9]); s.roughness = float(v[10]);
-    s.seed = static_cast<uint32_t>(v[11]);
-    s.paint_layer = std::clamp(static_cast<int>(v[12]), -1, kTerrainLayers - 1);
-    s.name = line.substr(pos);
+    stamp_detail::Numbers n{line};
+    TerrainStamp r;
+    r.enabled = n.whole(0, 1) != 0;
+    r.shape = n.whole(0, TerrainStamp::kShapeCount - 1);
+    r.blend = n.whole(0, TerrainStamp::kBlendCount - 1);
+    r.x = n.real(); r.z = n.real(); r.radius = n.real(); r.height = n.real();
+    r.falloff = n.real(); r.rotation = n.real(); r.stretch = n.real(); r.roughness = n.real();
+    r.seed = n.seed();
+    r.paint_layer = n.whole(-1, kTerrainLayers - 1);
+    if (!n.ok) return false;
+    r.name = line.substr(n.pos);
+    s = r;
     return true;
 }
 
 inline std::string spline_to_line(const TerrainSpline& sp) {
     std::ostringstream o;
+    gws::assets::exact_numbers(o);
     o << (sp.enabled ? 1 : 0) << ',' << sp.kind << ',' << sp.shoulder << ',' << sp.paint_layer << ','
       << sp.points.size() << ',';
     for (const auto& p : sp.points) o << p.x << ',' << p.y << ',' << p.z << ',' << p.w << ',';
@@ -417,20 +447,21 @@ inline std::string spline_to_line(const TerrainSpline& sp) {
 }
 
 inline bool spline_from_line(const std::string& line, TerrainSpline& sp) {
-    std::vector<double> v;
-    size_t pos = 0;
-    if (!stamp_detail::read_numbers(line, pos, 5, v)) return false;
-    sp.enabled = v[0] != 0.0;
-    sp.kind = std::clamp(static_cast<int>(v[1]), 0, TerrainSpline::kKindCount - 1);
-    sp.shoulder = float(v[2]);
-    sp.paint_layer = std::clamp(static_cast<int>(v[3]), -1, kTerrainLayers - 1);
-    const int count = std::clamp(static_cast<int>(v[4]), 0, 4096);
-    v.clear();
-    if (!stamp_detail::read_numbers(line, pos, count * 4, v)) return false;
-    sp.points.clear();
-    for (int i = 0; i < count; ++i)
-        sp.points.emplace_back(float(v[i * 4]), float(v[i * 4 + 1]), float(v[i * 4 + 2]), float(v[i * 4 + 3]));
-    sp.name = line.substr(pos);
+    stamp_detail::Numbers n{line};
+    TerrainSpline r;
+    r.enabled = n.whole(0, 1) != 0;
+    r.kind = n.whole(0, TerrainSpline::kKindCount - 1);
+    r.shoulder = n.real();
+    r.paint_layer = n.whole(-1, kTerrainLayers - 1);
+    const int count = n.whole(0, 4096);
+    for (int i = 0; i < count && n.ok; ++i) {
+        glm::vec4 p;
+        for (int c = 0; c < 4; ++c) p[c] = n.real();
+        r.points.push_back(p);
+    }
+    if (!n.ok) return false;
+    r.name = line.substr(n.pos);
+    sp = r;
     return true;
 }
 

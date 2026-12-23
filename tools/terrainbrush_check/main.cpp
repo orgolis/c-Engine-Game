@@ -1051,7 +1051,7 @@ int main() {
         check(same && t.StackBaseHeights().empty(), "deleting every stamp gives back the ground plus the hand edits, and frees the copy");
         check(t.SplatRGBA(0)[(static_cast<size_t>(pz) * sr + px) * 4 + 2] < 5, "and the road's paint is gone");
         // Scene lines and the sidecar round-trip.
-        TerrainStamp m; m.shape = TerrainStamp::Mountain; m.x = 3.5f; m.seed = 77; m.paint_layer = 5; m.name = "Big, one";
+        TerrainStamp m; m.shape = TerrainStamp::Mountain; m.x = 1234.5678f; m.seed = 77; m.paint_layer = 5; m.name = "Big, one";
         TerrainStamp m2;
         check(stamp_from_line(stamp_to_line(m), m2) && m2.shape == m.shape && m2.x == m.x && m2.seed == 77 &&
                   m2.paint_layer == 5 && m2.name == m.name, "a stamp writes and reads back as a scene line");

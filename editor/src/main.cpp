@@ -111,6 +111,7 @@
 // Editor / scene headers
 #include "editor_scene.h"
 #include "scene_serializer.h"   // prefabs: SavePrefab / LoadPrefab
+#include "assets/exact_numbers.h"
 #include "save_files.h"         // to_utf8: a path from a file dialog
 #include "unsaved_question.h"
 #include "project.h"            // modular project model (manifest + features)
@@ -7221,8 +7222,7 @@ void ShowInspector(EditorState& editor_state) {
                             if (pr.type == "float") {
                                 float v = std::strtof(cur.c_str(), nullptr);
                                 if (ImGui::DragFloat(label.c_str(), &v, 0.1f)) {
-                                    char b[64]; std::snprintf(b, sizeof b, "%g", v);
-                                    script_comp->SetParam(pr.name, b);
+                                    script_comp->SetParam(pr.name, gws::assets::float_text(v));
                                     editor_state.editor_scene->MarkModified();
                                 }
                             } else if (pr.type == "int") {

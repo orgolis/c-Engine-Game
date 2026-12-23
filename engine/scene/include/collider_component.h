@@ -71,9 +71,10 @@ public:
 
     const glm::vec3& GetPlaneNormal() const { return plane_normal_; }
     void SetPlaneNormal(const glm::vec3& n) { MarkChanged();
-        // Avoid normalising a zero vector — fall back to world up.
+        // Avoid normalising a zero vector — fall back to world up. One that has
+        // length 1 stays as it is, to the last bit: a saved one comes back the same.
         float len2 = glm::dot(n, n);
-        plane_normal_ = (len2 > 1e-8f) ? (n / std::sqrt(len2)) : glm::vec3(0, 1, 0);
+        plane_normal_ = std::abs(len2 - 1.0f) < 1e-6f ? n : (len2 > 1e-8f) ? (n / std::sqrt(len2)) : glm::vec3(0, 1, 0);
     }
 
     // ---- Local offset from the entity's origin --------------------------

@@ -16,15 +16,19 @@
 // ============================================================================
 #include "scene_serializer.h"
 
+#include "assets/exact_numbers.h"
+#include "audio_components.h"
 #include "camera_component.h"
 #include "collider_component.h"
 #include "entity.h"
 #include "entity_factory.h"
 #include "foliage.h"
 #include "biome.h"
+#include "light_component.h"
 #include "npc_agent_component.h"
 #include "particle_emitter_component.h"
 #include "scene.h"
+#include "scene_component_reflect.h"
 #include "skinned_mesh_component.h"
 #include "transform.h"
 #include "water_component.h"
@@ -44,6 +48,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -114,6 +119,205 @@ std::string ground_of(const std::shared_ptr<scene::Scene>& s, const std::string&
     digit(b->Biomes()[0].paint.empty() ? -1.0 : b->Biomes()[0].paint[7]);
     digit(f->Layers()[0].mask.empty() ? -1.0 : f->Layers()[0].mask[7]);
     return r;
+}
+
+// ---- every number comes back as it was --------------------------------------
+
+// Numbers that need all of a float's digits, the same ones in every run.
+struct Odd {
+    uint32_t state = 12345u;
+    float operator()(float low, float high) {
+        state = state * 1664525u + 1013904223u;
+        return low + (high - low) * (static_cast<float>(state >> 8) / 16777216.0f);
+    }
+    glm::vec2 v2(float low, float high) { const float x = (*this)(low, high); return {x, (*this)(low, high)}; }
+    glm::vec3 v3(float low, float high) { const glm::vec2 a = v2(low, high); return {a, (*this)(low, high)}; }
+    glm::vec4 v4(float low, float high) { const glm::vec3 a = v3(low, high); return {a, (*this)(low, high)}; }
+    template <class T> void fields(T& object) {
+        for (const auto& f : gws::reflect::reflect<T>()->fields) {
+            if (f.type_id == gws::reflect::type_id_of<float>())     gws::reflect::field_ref<float>(&object, f) = (*this)(0.1f, 90.0f);
+            if (f.type_id == gws::reflect::type_id_of<glm::vec3>()) gws::reflect::field_ref<glm::vec3>(&object, f) = v3(-2.0f, 2.0f);
+            if (f.type_id == gws::reflect::type_id_of<glm::vec4>()) gws::reflect::field_ref<glm::vec4>(&object, f) = v4(0.0f, 1.0f);
+        }
+    }
+};
+
+// One of everything a scene file can hold, with such numbers wherever there is one.
+std::shared_ptr<scene::Scene> scene_of_odd_numbers() {
+    auto s = std::make_shared<scene::Scene>("odd numbers");
+    Odd odd;
+    const auto object = [&](const std::string& name) {
+        auto e = s->CreateEntity(name);
+        e->GetTransform()->SetLocalPosition(odd.v3(-12000.0f, 12000.0f));
+        e->GetTransform()->SetLocalRotation(glm::normalize(glm::quat(odd(0.1f, 1.0f), odd(-1.0f, 1.0f), odd(-1.0f, 1.0f), odd(-1.0f, 1.0f))));
+        e->GetTransform()->SetLocalScale(odd.v3(0.001f, 40.0f));
+        return e;
+    };
+
+    s->SetSkyIntensity(odd(0.1f, 3.0f));
+    scene::SceneAtmosphere a;
+    a.fog = true;
+    a.density = odd(0.001f, 0.1f); a.height_base = odd(-20.0f, 20.0f); a.height_falloff = odd(0.01f, 1.0f); a.range = odd(50.0f, 900.0f);
+    a.colour = odd.v3(0.0f, 1.0f); a.ambient = odd.v3(0.0f, 1.0f);
+    a.sun_scatter = odd(0.0f, 2.0f); a.anisotropy = odd(0.0f, 0.9f); a.back_scatter = odd(0.0f, 1.0f); a.local_lights = odd(0.0f, 3.0f);
+    a.wisps = odd(0.0f, 1.0f); a.wisp_size = odd(1.0f, 30.0f); a.wind = odd.v3(-4.0f, 4.0f);
+    a.foliage_wind = odd(0.1f, 3.0f); a.gusts = odd(0.1f, 2.0f); a.tree_stiffness = odd(0.5f, 2.0f);
+    s->SetAtmosphere(a);
+
+    for (const auto type : {scene::LightType::Directional, scene::LightType::Point, scene::LightType::Spot, scene::LightType::Area}) {
+        auto l = object("Light " + std::to_string(static_cast<int>(type)))->AddComponent<scene::LightComponent>(type, "Light");
+        l->SetTemperature(odd(1500.0f, 9500.0f));
+        l->SetIntensity(odd(0.1f, 90000.0f)); l->SetRange(odd(1.0f, 200.0f));
+        l->SetSpotAngles(odd(5.0f, 30.0f), odd(31.0f, 80.0f)); l->SetSpotFalloff(odd(0.2f, 4.0f));
+        l->SetShadowBias(odd(0.0001f, 0.01f), odd(0.0001f, 0.01f)); l->SetShadowFilterRadius(odd(0.6f, 4.0f));
+        l->SetShadowPlanes(odd(0.02f, 0.5f), odd(20.0f, 400.0f)); l->SetVolumetricIntensity(odd(0.0f, 1.0f));
+        l->SetAreaSize(odd.v2(0.1f, 9.0f));
+    }
+    auto m = object("Mesh")->AddComponent<scene::MeshRendererComponent>();
+    m->SetColor(odd.v4(0.0f, 1.0f)); m->SetEmissive(odd.v3(0.0f, 9.0f)); m->SetAlphaCutoff(odd(0.0f, 1.0f));
+    m->SetMetallic(odd(0.0f, 1.0f)); m->SetRoughness(odd(0.05f, 1.0f)); m->SetOcclusion(odd(0.0f, 1.0f));
+    m->SetMaterialOverride(scene::MeshRendererComponent::kOverrideUv, true);
+    m->SetUvScale(odd.v2(0.1f, 9.0f)); m->SetUvOffset(odd.v2(-1.0f, 1.0f));
+
+    for (const auto shape : {scene::ColliderShape::Box, scene::ColliderShape::Sphere, scene::ColliderShape::Capsule, scene::ColliderShape::Plane}) {
+        auto c = object("Collider " + std::to_string(static_cast<int>(shape)))->AddComponent<scene::ColliderComponent>(shape);
+        c->SetHalfExtents(odd.v3(0.1f, 9.0f)); c->SetRadius(odd(0.1f, 9.0f)); c->SetHeight(odd(0.1f, 9.0f));
+        c->SetPlaneNormal(odd.v3(0.1f, 1.0f)); c->SetOffset(odd.v3(-2.0f, 2.0f)); c->SetMass(odd(0.1f, 900.0f));
+    }
+    auto cam = object("Camera")->AddComponent<scene::CameraComponent>();
+    cam->SetFOV(odd(30.0f, 110.0f)); cam->SetNearPlane(odd(0.01f, 0.5f)); cam->SetFarPlane(odd(200.0f, 90000.0f));
+    cam->SetOrthographicSize(odd(1.0f, 50.0f)); cam->SetClearColor(odd.v4(0.0f, 1.0f));
+
+    auto sound = object("Sound")->AddComponent<scene::AudioSourceComponent>();
+    sound->SetVolume(odd(0.1f, 1.0f)); sound->SetPitch(odd(0.5f, 2.0f)); sound->SetRadius(odd(1.0f, 90.0f));
+    object("Ear")->AddComponent<scene::AudioListenerComponent>()->SetMasterGain(odd(0.1f, 1.0f));
+
+    auto* emitter = object("Emitter")->GetParticleEmitterComponent();
+    odd.fields(*emitter); emitter->enabled = true;
+    auto* agent = object("Agent")->GetNpcAgentComponent();
+    odd.fields(*agent); agent->enabled = true;
+    auto* skin = object("Character")->GetSkinnedMeshComponent();
+    odd.fields(*skin);
+    skin->gltf_path = "hero.glb"; skin->attach_bone = "hand"; skin->drive_from_motion = true; skin->drive_from_gameplay = true;
+
+    auto river = object("River")->AddComponent<scene::WaterComponent>();
+    river->SetSize(odd.v2(5.0f, 90.0f)); river->SetDeepColor(odd.v3(0.0f, 1.0f)); river->SetShallowColor(odd.v3(0.0f, 1.0f));
+    river->SetWaveHeight(odd(0.1f, 4.0f)); river->SetWaveSpeed(odd(0.1f, 9.0f)); river->SetWaveScale(odd(1.0f, 90.0f));
+    river->SetClarity(odd(0.1f, 40.0f)); river->SetReflectivity(odd(0.0f, 1.0f)); river->SetSeed(odd.v2(-90.0f, 90.0f));
+    river->SetPath({odd.v4(1.0f, 900.0f), odd.v4(1.0f, 900.0f), odd.v4(1.0f, 900.0f)});
+    auto fog = object("Fog")->AddComponent<scene::FogVolumeComponent>();
+    fog->SetSize(odd.v3(0.1f, 90.0f)); fog->SetColor(odd.v3(0.0f, 1.0f)); fog->SetDensity(odd(0.01f, 1.0f));
+    fog->SetGlow(odd.v3(0.0f, 9.0f)); fog->SetEdge(odd(0.01f, 1.0f));
+    object("Dry")->AddComponent<scene::DryVolumeComponent>()->SetSize(odd.v3(0.1f, 90.0f));
+
+    auto ground = object("Ground");
+    auto t = ground->AddComponent<scene::TerrainComponent>(33, odd(60.0f, 900.0f));
+    t->SetHeightScale(odd(0.5f, 40.0f)); t->SetTriplanarSharpness(odd(1.0f, 15.0f)); t->SetTilingVariation(odd(0.0f, 1.0f));
+    const auto rule = [&] {
+        scene::TerrainLayerRule r;
+        r.enabled = true;
+        r.min_height = odd(-9.0f, 9.0f); r.max_height = odd(10.0f, 900.0f); r.height_blend = odd(0.1f, 9.0f);
+        r.min_slope = odd(0.0f, 20.0f); r.max_slope = odd(21.0f, 89.0f); r.slope_blend = odd(0.1f, 9.0f);
+        r.noise = odd(0.0f, 1.0f); r.noise_scale = odd(1.0f, 90.0f); r.weight = odd(0.1f, 9.0f);
+        return r;
+    };
+    for (int i = 0; i < scene::kTerrainLayers; ++i) {
+        t->SetTiling(i, odd(0.1f, 90.0f)); t->SetLayerMetallic(i, odd(0.0f, 1.0f)); t->SetLayerRoughness(i, odd(0.1f, 1.0f));
+        t->SetLayerNormalScale(i, odd(0.0f, 4.0f)); t->SetLayerRule(i, rule());
+    }
+    t->SetWaterEnabled(true); t->SetWaterLevel(odd(-9.0f, 9.0f)); t->SetWaterDeepColor(odd.v3(0.0f, 1.0f)); t->SetWaterShallowColor(odd.v3(0.0f, 1.0f));
+    t->SetWaterWaveHeight(odd(0.1f, 4.0f)); t->SetWaterWaveSpeed(odd(0.1f, 9.0f)); t->SetWaterWaveScale(odd(1.0f, 90.0f));
+    t->SetWaterClarity(odd(0.1f, 40.0f)); t->SetWaterReflectivity(odd(0.0f, 1.0f));
+    scene::TerrainStamp stamp;
+    stamp.x = odd(-90.0f, 90.0f); stamp.z = odd(-90.0f, 90.0f); stamp.radius = odd(1.0f, 90.0f); stamp.height = odd(-9.0f, 90.0f);
+    stamp.falloff = odd(0.1f, 1.0f); stamp.rotation = odd(0.0f, 360.0f); stamp.stretch = odd(0.5f, 2.0f); stamp.roughness = odd(0.0f, 1.0f);
+    stamp.seed = 4294967295u;
+    t->MutableStamps().push_back(stamp);
+    scene::TerrainSpline spline;
+    spline.shoulder = odd(0.1f, 9.0f);
+    spline.points = {odd.v4(1.0f, 90.0f), odd.v4(1.0f, 90.0f)};
+    t->MutableSplines().push_back(spline);
+    t->MarkStackDirty();
+    scene::rebuild_terrain_stack(*t);
+    auto biomes = ground->AddComponent<scene::BiomeComponent>();
+    scene::MoistureSettings wet;
+    wet.reach = odd(1.0f, 90.0f); wet.noise = odd(0.0f, 1.0f); wet.noise_scale = odd(1.0f, 90.0f);
+    biomes->SetMoisture(wet);
+    scene::Biome b;
+    b.color = odd.v3(0.0f, 1.0f); b.fog_color = odd.v3(0.0f, 1.0f); b.min_height = odd(-9.0f, 9.0f); b.max_height = odd(10.0f, 90.0f);
+    b.height_blend = odd(0.1f, 9.0f); b.min_moisture = odd(0.0f, 0.4f); b.max_moisture = odd(0.5f, 1.0f); b.moisture_blend = odd(0.0f, 1.0f);
+    b.weight = odd(0.1f, 9.0f); b.ambient_scale = odd(0.1f, 2.0f); b.fog_scale = odd(0.1f, 9.0f); b.foliage = {odd(0.0f, 1.0f), odd(0.0f, 1.0f)};
+    biomes->MutableBiomes() = {b};
+    scene::FoliageLayer l;
+    l.density = odd(0.1f, 9.0f); l.min_scale = odd(0.1f, 0.9f); l.max_scale = odd(1.0f, 3.0f); l.size = odd(0.5f, 12.0f); l.sink = odd(0.0f, 1.0f);
+    l.rule = rule(); l.min_texture_weight = odd(0.0f, 1.0f); l.draw_distance = odd(20.0f, 900.0f);
+    l.color_a = odd.v3(0.0f, 1.0f); l.color_b = odd.v3(0.0f, 1.0f);
+    l.clump = odd(0.1f, 1.0f); l.clump_size = odd(5.0f, 90.0f); l.clump_scale = odd(0.0f, 1.0f); l.lean = odd(1.0f, 30.0f);
+    l.width = odd(0.5f, 1.9f); l.width_jitter = odd(0.0f, 0.9f);
+    l.branch_spread = odd(0.3f, 1.7f); l.branch_droop = odd(0.1f, 0.9f); l.crown_start = odd(0.3f, 1.7f); l.leafiness = odd(0.6f, 1.9f);
+    ground->AddComponent<scene::FoliageComponent>()->MutableLayers() = {l};
+    return s;
+}
+
+// The file without the objects' numbers: those are new in every run.
+std::string lines_of(const fs::path& p) {
+    std::istringstream in(text_of(p));
+    std::string line, all;
+    while (std::getline(in, line))
+        if (line.rfind("ID=", 0) != 0 && line.rfind("PARENT_ID=", 0) != 0) all += line + "\n";
+    return all;
+}
+
+// The first line in which two files differ, or nothing.
+std::string first_difference(const std::string& a, const std::string& b) {
+    std::istringstream x(a), y(b);
+    std::string l, r;
+    while (true) {
+        const bool more = static_cast<bool>(std::getline(x, l)), too = static_cast<bool>(std::getline(y, r));
+        if (!more && !too) return {};
+        if (more != too || l != r) return (more ? l : "(end)") + "  |  " + (too ? r : "(end)");
+    }
+}
+
+void check_numbers() {
+    using Io = editor::SceneSerializer;
+    const fs::path dir = fs::temp_directory_path() / "gws_sceneio_numbers";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const auto at = [&](const char* name) { return (dir / name).string(); };
+
+    auto s = scene_of_odd_numbers();
+    // Same file name: the names of the data files begin with it.
+    fs::create_directories(dir / "again");
+    check(Io::SaveScene(at("a.scene"), s), "a scene of awkward numbers saves");
+    auto back = Io::LoadScene(at("a.scene"));
+    check(back != nullptr, "and loads");
+    if (!back) return;
+    size_t moved = 0;
+    for (size_t i = 0; i < s->GetEntities().size(); ++i) {
+        const auto was = s->GetEntities()[i]->GetTransform(), is = back->GetEntities()[i]->GetTransform();
+        moved += was->GetLocalPosition() != is->GetLocalPosition() || was->GetLocalRotation() != is->GetLocalRotation() ||
+                 was->GetLocalScale() != is->GetLocalScale();
+    }
+    check(moved == 0, "every object stands where it stood, to the last bit (" + std::to_string(moved) + " of " +
+                          std::to_string(s->GetEntities().size()) + " moved)");
+    check(Io::SaveScene((dir / "again" / "a.scene").string(), back), "(the loaded one saved again)");
+    const std::string first = lines_of(dir / "a.scene"), second = lines_of(dir / "again" / "a.scene");
+    check(first == second, "saving it again gives the same file: " + first_difference(first, second));
+
+    // Numbers a person typed, and those of an older file, stay as they are.
+    std::string changed;
+    for (const char* text : {"0", "-0", "1", "0.1", "0.7", "-12.5", "0.333333", "12345.6", "999999", "0.0001", "-4.37114e-08", "1e+20"}) {
+        float v = 0.0f;
+        if (!gws::assets::read_float(std::string(text), v) || gws::assets::float_text(v) != text) changed += std::string(" ") + text;
+    }
+    check(changed.empty(), "a number with six digits is written as it was read" + changed);
+    check(gws::assets::float_text(100000000.0f) == "100000000", "a large round number is written out, not as 1e+08");
+
+    s->SetSkyIntensity(1e-40f);
+    back = Io::SaveScene(at("tiny.scene"), s) ? Io::LoadScene(at("tiny.scene")) : nullptr;
+    check(back && back->GetSkyIntensity() == 1e-40f, "one tiny number does not stop a scene from loading");
+    fs::remove_all(dir);
 }
 
 // The program again: every run of the editor numbers its objects from 1.
@@ -772,6 +976,7 @@ int main(int argc, char** argv) {
     }
 
     check_ground_of_each_scene(argv[0]);
+    check_numbers();
 
     std::filesystem::remove(path);
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

@@ -399,6 +399,33 @@ int main() {
         check("evaluates identically across the whole timeline", same);
     }
 
+    std::printf("\n[group] every digit of a number comes back\n");
+    {
+        Sequence s;
+        s.set_duration(1234.5678f);
+        s.add_track(5, TrackTarget::PositionX).curve.add(CurveKey{0.12345678f, 12345.678f, -1.2345678f, 3.3333333f});
+        Sequence r;
+        sequence_from_text(sequence_to_text(s), r);
+        const CurveKey k = r.tracks().empty() || r.tracks()[0].curve.empty() ? CurveKey{} : r.tracks()[0].curve.keys()[0];
+        check("a sequence", r.duration() == 1234.5678f && k.time == 0.12345678f && k.value == 12345.678f &&
+                                k.in_tangent == -1.2345678f && k.out_tangent == 3.3333333f);
+        AnimGraph g;
+        g.clear();
+        g.add_state("A", 1.2345678f, 1234.5678f);
+        g.states().back().speed = 0.98765432f;
+        AnimGraph gr;
+        anim_graph_from_text(anim_graph_to_text(g), gr);
+        check("an animation graph", gr.states().size() == 1 && gr.states()[0].speed == 0.98765432f &&
+                                        gr.states()[0].x == 1.2345678f && gr.states()[0].y == 1234.5678f);
+        MaterialGraph m;
+        m.node(m.add_node(NodeKind::ConstFloat, 1.2345678f, 0.0f))->value[0] = 0.12345678f;
+        MaterialGraph mr;
+        material_graph_from_text(material_graph_to_text(m), mr);
+        bool same = false;
+        for (const Node& n : mr.nodes()) same = same || (n.kind == NodeKind::ConstFloat && n.value[0] == 0.12345678f && n.x == 1.2345678f);
+        check("a material graph", same);
+    }
+
     std::printf("\n[group] sequence — a hand-edited duplicate track\n");
     {
         // add_track enforces one curve per entity+target. A file naming one

@@ -101,6 +101,15 @@ fs::path g_dir;
 int main() {
     std::printf("material_check — .mat asset format\n\n");
 
+    // ---- Every digit --------------------------------------------------------
+    {
+        MaterialDesc m;
+        m.uv_scale = glm::vec2(1.2345678f, 1234.5678f);
+        m.attenuation_distance = 0.12345678f;
+        const MaterialDesc b = gws::assets::material_from_text(gws::assets::material_to_text(m));
+        check(b.uv_scale == m.uv_scale && b.attenuation_distance == m.attenuation_distance, "a number comes back to its last digit");
+    }
+
     // ---- Round trip through text ------------------------------------------
     std::printf("Text round-trip (every field, none left at its default):\n");
     {

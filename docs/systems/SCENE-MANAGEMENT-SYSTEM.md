@@ -487,6 +487,12 @@ Paths are UTF-8, in the files and in the programs: on Windows a manifest says so
 (`cmake/windows/program.manifest`), so a project can be in a folder such as `Übung ä`. Files
 from before v0.9.49 can have paths in the code page of the system. They open as well.
 
+Numbers are written with the fewest digits that read back exactly
+(`engine/core/assets/exact_numbers.h`), so nothing moves when a scene is saved and opened,
+however far from the origin it is. The same goes for prefabs, materials, effects, sequences and
+the two kinds of graph. Before v0.9.49 they had six digits: an object 12 km out came back
+22 mm off.
+
 **File > Save Scene** (Ctrl+S) writes all of these files or none
 (`engine/scene/include/save_files.h`). Each one is written under a temporary name first, and
 they replace the old ones once all are complete. When one is write-protected or open in

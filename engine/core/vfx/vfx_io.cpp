@@ -4,6 +4,8 @@
 
 #include "vfx/vfx_io.h"
 
+#include "assets/exact_numbers.h"
+
 #include <fstream>
 #include <sstream>
 #include <cstdint>
@@ -19,7 +21,8 @@ std::string trim(const std::string& s) {
 }
 
 float parse_float(const std::string& s, float fallback) {
-    try { return std::stof(s); } catch (...) { return fallback; }
+    gws::assets::read_float(s, fallback);
+    return fallback;
 }
 
 std::vector<float> parse_floats(const std::string& s) {
@@ -43,6 +46,7 @@ const char* stage_key(VfxStage s) {
 /// Curve: time,value,in,out per key. Gradient: time,r,g,b,a per stop.
 std::string curve_to_text(const gws::anim::Curve& c) {
     std::ostringstream o;
+    gws::assets::exact_numbers(o);
     for (size_t i = 0; i < c.keys().size(); ++i) {
         const auto& k = c.keys()[i];
         if (i) o << ",";
@@ -53,6 +57,7 @@ std::string curve_to_text(const gws::anim::Curve& c) {
 
 std::string gradient_to_text(const gws::anim::Gradient& g) {
     std::ostringstream o;
+    gws::assets::exact_numbers(o);
     for (size_t i = 0; i < g.stops().size(); ++i) {
         const auto& s = g.stops()[i];
         if (i) o << ",";
@@ -98,6 +103,7 @@ ParamValue parse_param(const std::string& val) {
 
 std::string vfx_to_text(const VfxGraph& g) {
     std::ostringstream o;
+    gws::assets::exact_numbers(o);
     o << "# GameWorldshaper VFX\n";
     o << "VFX_VERSION=" << kVfxFormatVersion << "\n";
     o << "NAME=" << g.name << "\n";

@@ -4,6 +4,8 @@
 
 #include "doc_io.h"
 
+#include "assets/exact_numbers.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -36,7 +38,8 @@ std::string trim(const std::string& s) {
 }
 
 float parse_float(const std::string& s, float fallback) {
-    try { return std::stof(s); } catch (...) { return fallback; }
+    gws::assets::read_float(s, fallback);
+    return fallback;
 }
 int parse_int(const std::string& s, int fallback) {
     try { return std::stoi(s); } catch (...) { return fallback; }
@@ -96,6 +99,7 @@ bool split_indexed(const std::string& key, std::string& prefix, int& index, std:
 /// would need a parser rather than a split.
 std::string curve_to_text(const Curve& c) {
     std::ostringstream o;
+    gws::assets::exact_numbers(o);
     for (size_t i = 0; i < c.keys().size(); ++i) {
         const CurveKey& k = c.keys()[i];
         if (i) o << ",";
@@ -199,6 +203,7 @@ bool write_file(const std::string& path, const std::string& text) {
 
 std::string material_graph_to_text(const MaterialGraph& g) {
     std::ostringstream o;
+    gws::assets::exact_numbers(o);
     o << "MATGRAPH_VERSION=" << kDocFormatVersion << "\n";
     o << "OUTPUT=" << g.output_node() << "\n";
 
@@ -336,6 +341,7 @@ bool save_material_graph(const std::string& path, const MaterialGraph& g) {
 
 std::string anim_graph_to_text(const AnimGraph& g) {
     std::ostringstream o;
+    gws::assets::exact_numbers(o);
     o << "ANIMGRAPH_VERSION=" << kDocFormatVersion << "\n";
     o << "ENTRY=" << g.entry_state() << "\n";
 
@@ -611,6 +617,7 @@ bool save_anim_graph(const std::string& path, const AnimGraph& g) {
 
 std::string sequence_to_text(const Sequence& s) {
     std::ostringstream o;
+    gws::assets::exact_numbers(o);
     o << "SEQUENCE_VERSION=" << kDocFormatVersion << "\n";
     o << "DURATION=" << s.duration() << "\n";
 

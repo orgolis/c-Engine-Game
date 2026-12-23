@@ -209,19 +209,24 @@ int main() {
             if (m.kind != ModuleKind::ColorOverLife) continue;
             gws::anim::Gradient grad;
             grad.add({0.0f, glm::vec4(1, 0, 0, 1)});
-            grad.add({0.5f, glm::vec4(0, 1, 0, 1)});
+            grad.add({0.12345678f, glm::vec4(0, 1.2345678f, 0, 1)});
             grad.add({1.0f, glm::vec4(0, 0, 1, 0)});
             m.params["GRADIENT"] = grad;
         }
         const VfxGraph back = vfx_from_text(vfx_to_text(g));
         size_t stops = 0, keys = 0;
+        bool exact = false;
         for (const auto& m : back.stage(VfxStage::Update)) {
-            if (m.kind == ModuleKind::ColorOverLife)
-                stops = m.get_gradient("GRADIENT", gws::anim::Gradient()).size();
+            if (m.kind == ModuleKind::ColorOverLife) {
+                const gws::anim::Gradient grad = m.get_gradient("GRADIENT", gws::anim::Gradient());
+                stops = grad.size();
+                exact = stops == 3 && grad.stops()[1].time == 0.12345678f && grad.stops()[1].color.g == 1.2345678f;
+            }
             if (m.kind == ModuleKind::SizeOverLife)
                 keys = m.get_curve("CURVE", gws::anim::Curve()).keys().size();
         }
         check(stops == 3, "a three-stop gradient round-trips with all three stops");
+        check(exact, "and to the last digit of their numbers");
         check(keys == 2, "a two-key curve round-trips with both keys");
     }
 

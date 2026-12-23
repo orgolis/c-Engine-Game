@@ -23,6 +23,7 @@
 // is where the field-by-field tedium actually was.
 // ============================================================================
 
+#include "assets/exact_numbers.h"
 #include "reflection/reflection.h"
 
 #include <glm/glm.hpp>
@@ -63,6 +64,7 @@ inline void write_reflected(std::ostream& out, const std::string& prefix,
         // at all, and deciding that after the key is already in the stream
         // means trying to un-write it.
         std::ostringstream v;
+        gws::assets::exact_numbers(v);
         if      (field_is<bool>(f))     v << (field_ref<bool>(obj, f) ? '1' : '0');
         else if (field_is<int>(f))      v << field_ref<int>(obj, f);
         else if (field_is<uint32_t>(f)) v << field_ref<uint32_t>(obj, f);
