@@ -65,13 +65,14 @@ public:
     // this flush are held for the next flush, so dispatch always terminates.
     void flush() {
         const size_t count = queue_.size();
-        for (size_t i = 0; i < count; ++i) {
+        for (size_t i = 0; i < count && i < queue_.size(); ++i) {   // (a handler may drop the rest)
             GameplayEvent e = queue_[i];   // copy — a handler may grow/realloc queue_
             dispatch(e);
         }
         queue_.erase(queue_.begin(), queue_.begin() + std::min(count, queue_.size()));
     }
     size_t pending() const { return queue_.size(); }
+    void   drop_queued() { queue_.clear(); }   // what is on its way; who listens stays
     void   clear() { subs_.clear(); queue_.clear(); }
 
 private:

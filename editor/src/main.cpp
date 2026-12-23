@@ -797,7 +797,10 @@ static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::
             GWS_PROFILE_ZONE("play.gameplay_snapshot");
             if (!ec && st.ecs_bridge->save_gameplay(scene, snap.string(), /*for_play=*/true)) st.play_gameplay_snapshot = snap.string();
         }
+        st.ecs_bridge->clear_play();
     }
+    schizo::editor::play_message() = {};          // its time counts from the start of Play
+    schizo::editor::play_camera_shake() = 0.0f;
     // Agents walk the navmesh: bake it now when there are agents and none.
     if (st.scene_navmesh.empty()) {
         bool agents = false;
@@ -857,6 +860,10 @@ static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Sc
         st.scene_navmesh = schizo::ai::NavMesh{};
     }
     st.scene_playback_manager->SetNetClientMode(false);
+    if (st.ecs_bridge) {
+        st.ecs_bridge->stop_logic();
+        st.ecs_bridge->clear_play();
+    }
     // The objects are back since StopPlayback; now what their gameplay components were.
     if (authored && st.ecs_bridge && !st.play_gameplay_snapshot.empty())
         st.ecs_bridge->load_gameplay(authored, st.play_gameplay_snapshot);
@@ -8000,7 +8007,7 @@ void ShowInspector(EditorState& editor_state) {
                 // undo after it would write one from Play into the scene.
                 const bool playing = editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying();
                 if (schizo::editor::draw_ecs_component_inspector(
-                        *editor_state.ecs_bridge, *selected_entity,
+                        *editor_state.ecs_bridge, *selected_entity, playing,
                         playing ? nullptr : &editor_state.field_edits,
                         [&editor_state](const schizo::editor::CoalescedEdit& edit) {
                             PushComponentEditCommand(editor_state, edit);
@@ -14950,7 +14957,7 @@ int main(int argc, char** argv) {
             // the rigged characters observable. Play-mode only: an agent that
             // patrols while you are editing would move things under the gizmo.
             if (editor_state.scene_playback_manager &&
-                editor_state.scene_playback_manager->IsPlaying() &&
+                editor_state.scene_playback_manager->IsPlaying() && !editor_state.scene_playback_manager->IsPaused() &&
                 !editor_state.scene_playback_manager->IsGamePaused() && !editor_state.online_game.client()) {
                 // The physics world: line of sight, trees and rocks in the way, the ground.
                 const schizo::ecs::WorldRayFn npc_world =
@@ -17813,7 +17820,7 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
-                if (pm.IsPlaying() && !pm.IsGamePaused()) {
+                if (pm.IsPlaying() && !pm.IsPaused() && !pm.IsGamePaused()) {
                     static bool prev_e = false;
                     const bool ek = (focus && acts.down("interact")) || life_e;
                     editor_state.play_loop.update(delta_time, pm, ecs_bridge, editor_state.editor_scene->GetScene(), ek && !prev_e);
@@ -20388,21 +20395,19 @@ int main(int argc, char** argv) {
             g_cp.mark("pre_ecs");
             { GWS_PROFILE_ZONE("ecs_sync");
               ecs_bridge.sync_and_run(editor_scene.GetScene()); }
-            { GWS_PROFILE_ZONE("gameplay_tick");
-              // Paused: time stands still, but events (UI clicks) still flow.
-              const bool gp = editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsGamePaused();
-              ecs_bridge.tick_gameplay(gp ? 0.0f : delta_time); }   // G0: effects/abilities/triggers/timers/events
+            { GWS_PROFILE_ZONE("gameplay_tick");   // G0: effects/abilities/triggers/timers/events
+              const auto* pm = editor_state.scene_playback_manager.get();
+              ecs_bridge.update_gameplay(pm && pm->IsPlaying(), pm && (pm->IsPaused() || pm->IsGamePaused()), delta_time); }
 
             // Scene logic graph: start/stop with Play, and feed key presses to
-            // On Key nodes while playing.
+            // On Key nodes while playing. An online game that goes on to its next
+            // scene has that scene's graph: it starts when it is not running.
             {
-                static bool logic_was_playing = false;
                 const bool logic_playing = editor_state.scene_playback_manager &&
                                            editor_state.scene_playback_manager->IsPlaying();
-                if (logic_playing && !logic_was_playing) ecs_bridge.start_logic();
-                if (!logic_playing && logic_was_playing) ecs_bridge.stop_logic();
-                logic_was_playing = logic_playing;
-                if (logic_playing) {
+                if (logic_playing && !ecs_bridge.logic_running()) ecs_bridge.start_logic();
+                if (!logic_playing && ecs_bridge.logic_running()) ecs_bridge.stop_logic();
+                if (logic_playing && !editor_state.scene_playback_manager->IsPaused()) {
                     ecs_bridge.logic_tick(delta_time);   // On Tick / On Flag
                     static bool logic_prev_key[128] = {false};
                     const bool logic_input_focused =
@@ -20423,8 +20428,8 @@ int main(int argc, char** argv) {
             // Draw the gameplay UI (HUD + inventory/character/quest windows) for any
             // entity a script opened via "ui.*" intent tags. Scripts can't draw ImGui,
             // so they set the intent tags and the engine renders it here.
-            schizo::editor::draw_gameplay_ui(ecs_bridge, editor_state.viewport_image_min.x + 14.0f,
-                                             editor_state.viewport_image_min.y + 14.0f);
+            schizo::editor::draw_gameplay_ui(ecs_bridge, editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying(),
+                                             editor_state.viewport_image_min.x + 14.0f, editor_state.viewport_image_min.y + 14.0f);
             {
                 // GWS_TEST_LOGIC_SCRIPT=<file>: open that logic script in the
                 // editor panel at start-up, for screenshots and automation.

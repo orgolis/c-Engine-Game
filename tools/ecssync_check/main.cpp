@@ -24,6 +24,11 @@
 // them. They have to wait for the object, out of every system's sight, for as
 // long as it exists and not longer.
 //
+// The rules -- regeneration, effects, combat, triggers -- belong to Play. They ran
+// in every frame of the editor too, and a scene that was only open changed: a
+// draining Regeneration emptied the Health it was authored with. And what a Play
+// left beside the scene's objects (a flag, a shot in flight) was in the next one.
+//
 // And the verification pass, now sampled, must still check everything when
 // the set changes -- the editor's one-time "N/N match" log relies on it.
 // ============================================================================
@@ -32,10 +37,14 @@
 #include "collider_component.h"
 #include "ecs/authorable_components.h"
 #include "ecs/components.h"
+#include "ecs/gameplay_ability_cast.h"
 #include "ecs/gameplay_attributes.h"
 #include "ecs/gameplay_effects.h"
+#include "ecs/gameplay_events.h"
 #include "ecs/gameplay_life.h"
 #include "ecs/gameplay_progression.h"
+#include "ecs/gameplay_status.h"
+#include "ecs/gameplay_weapons.h"
 #include "ecs/world.h"
 #include "entity.h"
 #include "jobs/job_system.h"
@@ -261,6 +270,66 @@ int main() {
         seconds(2);
         check(stat("Speed") == 10.0f, "on again, a one-second bonus ends (it does not stay for good)");
         check(stat("Health") > 60.0f, "and it regenerates");
+    }
+
+    std::printf("\nThe gameplay rules, while editing and in Play:\n");
+    {
+        auto s = std::make_shared<scene::Scene>("rules");
+        editor::EcsSceneBridge g;
+        auto hurt = s->CreateEntity("Hurt"), shelved = s->CreateEntity("Shelved");
+        g.sync_and_run(s);
+        ecs::AttributeSet a; a.define("Health", 100.0f, 0.0f, 100.0f);
+        give(g, hurt, a);
+        ecs::Regeneration drain; drain.entries.push_back({"Health", -10.0f});
+        give(g, hurt, drain);
+        give(g, shelved, health(7.0f));
+        shelved->SetActive(false);
+        auto hp = [&] { const auto* t = component<ecs::AttributeSet>(g, hurt); return t ? t->get("Health") : -1.0f; };
+        int bells = 0;
+        g.events().subscribe("bell", [&](const ecs::GameplayEvent&) { ++bells; });
+        auto send = [&](const char* name) { ecs::GameplayEvent ev; ev.name = name; g.events().publish(ev); };
+        auto run = [&](bool playing, bool paused, int frames) {
+            for (int i = 0; i < frames; ++i) { g.sync_and_run(s); g.update_gameplay(playing, paused, 1.0f / 60.0f); }
+        };
+
+        send("bell");
+        run(false, false, 300);
+        check(hp() == 100.0f, "a draining Regeneration leaves Health at 100 in a scene that is only open");
+        check(bells == 1 && g.events().pending() == 0, "an event sent while editing (an extension's) arrives");
+        run(true, false, 60);
+        check(std::fabs(hp() - 90.0f) < 0.01f, "in Play it drains");
+        send("bell");
+        run(true, true, 60);
+        check(std::fabs(hp() - 90.0f) < 0.01f && bells == 2, "paused it waits, and events still arrive");
+
+        // What a Play leaves beside the scene's objects.
+        ecs::World& w = g.world();
+        int late = 0;
+        g.set_world_flag("door.open", 1);
+        const uint32_t holder = g.world_flags_holder();
+        const ecs::Entity shot = w.create();
+        w.add<ecs::Transform>(shot, ecs::Transform{});
+        w.add<ecs::Projectile>(shot, ecs::Projectile{});
+        g.timers().after(0.5f, [&] { ++late; });
+        ecs::explosions(w).list.push_back({});
+        ecs::pending_actions(w).list.push_back({});
+        send("bell");
+        g.clear_play();
+        check(!w.valid(shot), "a shot in flight goes with the Play that fired it");
+        check(g.world_flag("door.open") == 0 && g.world_flags_holder() == holder, "the flags are empty, on the same entity (the logic graph knows it)");
+        check(ecs::explosions(w).list.empty() && ecs::pending_actions(w).list.empty(), "no blast and no action waits for the next one");
+        check(std::fabs(hp() - 90.0f) < 0.01f && component<ecs::Regeneration>(g, hurt), "the scene's objects keep what they have");
+        check(component<ecs::Health>(g, shelved) && component<ecs::Health>(g, shelved)->current == 7.0f, "a switched-off one too");
+        run(true, false, 60);
+        check(bells == 2 && late == 0, "events on their way and timers are dropped");
+        g.events().subscribe("stop", [&](const ecs::GameplayEvent&) { g.clear_play(); });
+        send("stop");
+        send("bell");
+        run(true, false, 2);
+        check(bells == 2, "also when an event is what ends it: the ones behind it do not arrive");
+        send("bell");
+        run(true, false, 1);
+        check(bells == 3, "who listens goes on listening");
     }
 
     std::printf("\nSaved while an object is off:\n");

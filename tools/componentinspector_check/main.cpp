@@ -28,6 +28,7 @@
 #include "ecs/authorable_components.h"
 #include "ecs/components.h"
 #include "ecs/gameplay_attributes.h"
+#include "ecs/gameplay_combat.h"
 #include "ecs/gameplay_inventory.h"
 #include "ecs/world.h"
 
@@ -75,6 +76,7 @@ struct Editor {
     ImGuiWindow*                          window = nullptr;
     int                                   ui_errors = 0;
     bool                                  with_undo = true;   // false: during Play
+    bool                                  playing = false;
 
     void push(editor::CoalescedEdit e) {
         Step s;
@@ -99,7 +101,7 @@ struct Editor {
         ImGui::Begin("Inspector", nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
         window = ImGui::GetCurrentWindow();
         if (selected)
-            editor::draw_ecs_component_inspector(bridge, *selected, with_undo ? &edits : nullptr,
+            editor::draw_ecs_component_inspector(bridge, *selected, playing, with_undo ? &edits : nullptr,
                                                  [this](const editor::CoalescedEdit& e) { push(e); });
         ImGui::End();
         if (auto e = edits.end_frame()) push(std::move(*e));
@@ -286,8 +288,53 @@ int main(int, char** argv) {
         check(attack() == attack_was, "and the bonus is gone");
     }
 
-    // ---- 5. the object is left, deleted, brought back -------------------------
-    std::printf("[5] the object does not stay where it was\n");
+    // ---- 5. what only a running game can finish --------------------------------
+    std::printf("[5] buttons that need a running game\n");
+    {
+        ed.selected = dummy;
+        ed.undo.clear();
+        ed.edits = {};
+        auto play = [&](bool on) { ed.playing = on; ed.with_undo = !on; ed.away(); };
+        auto health = [&] { return ed.get<ecs::AttributeSet>(dummy)->find("Health"); };
+        health()->current = 10.0f;
+        size_t row = 0;
+        for (const auto& i : ed.get<ecs::Inventory>(dummy)->items) { if (i.def_id == "potion_hp") break; ++row; }
+        const int n = static_cast<int>(row);
+        const ImGuiID use = ImHashStr("Use", 0, ImHashData(&n, sizeof n, ed.id_of({"Inventory"})));
+        const ImGuiID attack = ed.id_of({"Combat Actor", "Test attack"}), send = ed.id_of({"State Machine", "Send event"});
+        auto attacking = [&] { return ed.get<ecs::CombatActor>(dummy)->state != ecs::CombatState::Idle; };
+        const size_t potions = ed.get<ecs::Inventory>(dummy)->items.size();
+
+        // Where they are: in Play, where the mouse finds them.
+        play(true);
+        ImVec2 use_at, attack_at, send_at, top;
+        check(ed.find(ed.id_of({"Inventory", "Inventory"}), top) &&
+              ed.find(use, use_at, ImVec2(100, top.y), ImVec2(400, top.y + 160)) && ed.find(attack, attack_at) &&
+              ed.find(send, send_at, ImVec2(180, 0), ImVec2(180, kHeight)), "in Play all three are there");
+
+        play(false);
+        for (const ImVec2& p : {use_at, attack_at, send_at}) ed.click(p);
+        check(health()->current == 10.0f && ed.get<ecs::Inventory>(dummy)->items.size() == potions && !attacking() && ed.undo.empty(),
+              "while editing, Use, Test attack and Send event do nothing");
+        ed.mouse(attack_at);
+        for (int i = 0; i < 90; ++i) ed.frame();
+        const ImGuiWindow* tip = nullptr;
+        for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+            if (w->Active && !w->Hidden && (w->Flags & ImGuiWindowFlags_Tooltip)) tip = w;
+        check(tip != nullptr, "and say why when the mouse is over one");
+
+        play(true);
+        ed.click(use_at);
+        check(health()->current == 50.0f, "in Play, the potion heals");
+        ed.click(attack_at);
+        check(attacking(), "and the attack starts");
+        ed.get<ecs::CombatActor>(dummy)->state = ecs::CombatState::Idle;
+        play(false);
+        ed.undo.clear();
+    }
+
+    // ---- 6. the object is left, deleted, brought back -------------------------
+    std::printf("[6] the object does not stay where it was\n");
     {
         // Typing, then another object is selected without leaving the field.
         const auto ce = static_cast<ecs::Entity>(bridge.ecs_entity_id(crate->GetTransform()));
@@ -338,8 +385,8 @@ int main(int, char** argv) {
         ed.button(0, false);
     }
 
-    // ---- 6. the object is switched off ----------------------------------------
-    std::printf("[6] a switched-off object\n");
+    // ---- 7. the object is switched off ----------------------------------------
+    std::printf("[7] a switched-off object\n");
     {
         auto active = [&](bool on) { crate->SetActive(on); bridge.sync_and_run(scn); };
         auto max = [&] { const auto* h = ed.get<ecs::Health>(crate); return h ? h->max : -1.0f; };
@@ -375,8 +422,8 @@ int main(int, char** argv) {
         check(max() == now, "and it is there when it is switched on");
     }
 
-    // ---- 7. every component ---------------------------------------------------
-    std::printf("[7] all %d components on one object\n", static_cast<int>(kinds.size()));
+    // ---- 8. every component ---------------------------------------------------
+    std::printf("[8] all %d components on one object\n", static_cast<int>(kinds.size()));
     {
         const auto ae = static_cast<ecs::Entity>(bridge.ecs_entity_id(all->GetTransform()));
         for (const auto& ct : kinds) ct.add(bridge.world(), ae);
@@ -413,7 +460,7 @@ int main(int, char** argv) {
         check(ed.undo.empty(), "looking at them changes nothing");
     }
 
-    // ---- 8. what it costs ------------------------------------------------------
+    // ---- what it costs ---------------------------------------------------------
     {
         ed.away();
         auto time = [&](scene::Entity* o, bool with_undo = true) {
@@ -429,7 +476,7 @@ int main(int, char** argv) {
     }
 
     // ---- 9. the Inspector draws it ---------------------------------------------
-    std::printf("[8] the editor's Inspector\n");
+    std::printf("[9] the editor's Inspector\n");
     {
         const fs::path root = find_repo_root(fs::absolute(fs::path(argv[0])).parent_path());
         if (root.empty()) std::printf("  SKIP needs a source checkout\n");

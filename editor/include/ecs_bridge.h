@@ -57,6 +57,20 @@ public:
     void tick_gameplay(float dt);
     void tick_effects(float dt) { tick_gameplay(dt); }   // back-compat alias
 
+    // The gameplay of one frame of the editor or the game. The rules run in Play
+    // only: a scene open for editing is data, and its Regeneration must not change
+    // the health you are setting. `paused`: they get no time, but events still
+    // arrive (a pause menu's clicks). While editing only events are delivered: an
+    // editor extension can send some.
+    void update_gameplay(bool playing, bool paused, float dt);
+
+    // Nothing of a Play is left beside the scene's objects: events on their way,
+    // timers, the world flags, and what no object stands for (shots in flight,
+    // placed buildings, what a loaded game brought along). Called when Play starts,
+    // so that it starts the same every time, and at Stop. Not when an online game
+    // goes on to its next scene: its flags go along.
+    void clear_play();
+
     // The gameplay event bus + timer manager owned by this world (G0). Anything
     // can subscribe/publish events or schedule timers; both are ticked/flushed by
     // tick_gameplay each frame. Includers that use these also include
@@ -79,6 +93,7 @@ public:
     schizo::ecs::LogicGraph& logic_graph();     // the scene's graph (edited by the node panel)
     void start_logic();                          // begin executing the graph (on Play)
     void stop_logic();                           // stop executing (on Stop)
+    bool logic_running() const;                  // opening another scene stops it too
     void logic_tick(float dt);                   // drive On Tick / On Flag time-based events
     void logic_on_key(int glfw_key);             // feed a key press to On Key nodes
     void logic_on_key_up(int glfw_key);          // feed a key release to On Key Up nodes

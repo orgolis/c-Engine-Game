@@ -22,12 +22,15 @@ class EcsSceneBridge;
 // components (Health, Movement, Inventory, …), edits their fields, and offers
 // Add / Remove. Returns true if anything changed this frame.
 //
+// `playing`: while editing, what only a running game can finish (Test attack, Use,
+// Send event) is greyed out and says why.
+//
 // `coalescer` and `on_edit` are optional. When supplied, an edit is reported
 // once per gesture (see edit_coalescer.h), with the state of ALL the object's
 // gameplay components before and after it: one click can change several -- Equip
 // takes an item from the Inventory, adds it to the Equipment and its bonuses to
 // the Attributes -- and undone one at a time the item would exist twice.
-bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::Entity& object,
+bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::Entity& object, bool playing,
                                   EditCoalescer* coalescer = nullptr,
                                   const std::function<void(const CoalescedEdit&)>& on_edit = {});
 
@@ -59,7 +62,7 @@ bool apply_component_state(EcsSceneBridge& bridge, const schizo::scene::Entity& 
 /// configure but not save is worse than one you cannot configure.
 bool draw_reflected_fields(void* obj, const gws::reflect::TypeInfo& ti);
 
-void draw_inventory_ui(EcsSceneBridge& bridge);
+void draw_inventory_ui(EcsSceneBridge& bridge, bool playing);
 
 // G11 · gameplay UI. Draws, for entities tagged with the matching "ui.*" intent
 // (a script toggles them via add_tag/remove_tag), a HUD overlay (health/stamina/
@@ -69,6 +72,6 @@ void draw_inventory_ui(EcsSceneBridge& bridge);
 //   ui.hud            -> HUD overlay              ui.inventory_open -> inventory
 //   ui.character_open -> character/stats sheet    ui.quest_open     -> quest journal
 // The HUD goes at (hud_x, hud_y): the game view's top-left corner, inset.
-void draw_gameplay_ui(EcsSceneBridge& bridge, float hud_x = 14.0f, float hud_y = 14.0f);
+void draw_gameplay_ui(EcsSceneBridge& bridge, bool playing, float hud_x = 14.0f, float hud_y = 14.0f);
 
 }  // namespace schizo::editor

@@ -173,9 +173,20 @@ bool draw_trigger_volume(void* comp) {
     return changed;
 }
 
+// A button for something only the running game can finish: an attack goes through its
+// frames, an effect runs out, a state changes over time. While editing it is grey.
+bool play_button(const char* label, bool playing) {
+    ImGui::BeginDisabled(!playing);
+    const bool pressed = ImGui::SmallButton(label);
+    ImGui::EndDisabled();
+    if (!playing && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Only while the game runs: press Play (F5) first");
+    return pressed;
+}
+
 // Inspector for the data-driven StateMachine (G1): current state + structure,
-// plus a manual event-send box to drive/tune transitions live in the editor.
-bool draw_state_machine(ecs::World& w, ecs::Entity e, void* comp) {
+// plus a manual event-send box to drive/tune transitions live in Play.
+bool draw_state_machine(ecs::World& w, ecs::Entity e, void* comp, bool playing) {
     auto& sm = *static_cast<ecs::StateMachine*>(comp);
     bool changed = false;
 
@@ -202,14 +213,14 @@ bool draw_state_machine(ecs::World& w, ecs::Entity e, void* comp) {
     ImGui::SetNextItemWidth(160);
     ImGui::InputText("##smevent", ev, sizeof(ev));
     ImGui::SameLine();
-    if (ImGui::SmallButton("Send event") && ev[0])
+    if (play_button("Send event", playing) && ev[0])
         if (ecs::send_state_event(w, e, sm, ev)) changed = true;
     return changed;
 }
 
 // Inspector for the G2 CombatActor: authored config + live attack state + a
 // "test attack" button to start a default light attack (drives combat live).
-bool draw_combat_actor(void* comp) {
+bool draw_combat_actor(void* comp, bool playing) {
     auto& a = *static_cast<ecs::CombatActor*>(comp);
     bool changed = false;
 
@@ -231,7 +242,7 @@ bool draw_combat_actor(void* comp) {
     if (a.iframe_left > 0) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.4f,0.8f,1,1), "[i-frames]"); }
     if (a.parry_left  > 0) { ImGui::SameLine(); ImGui::TextColored(ImVec4(1,0.9f,0.3f,1), "[parry]"); }
 
-    if (ImGui::SmallButton("Test attack")) {
+    if (play_button("Test attack", playing)) {
         ecs::AttackFrameData atk;   // default light attack
         if (ecs::combat_start_attack(a, atk)) changed = true;
     }
@@ -307,7 +318,7 @@ bool draw_skill_tree(ecs::World& w, ecs::Entity e, void* comp) {
 }
 
 // G4 · Inventory: list stacks (name x qty, weight), use/equip/drop buttons.
-bool draw_inventory(ecs::World& w, ecs::Entity e, void* comp) {
+bool draw_inventory(ecs::World& w, ecs::Entity e, void* comp, bool playing) {
     auto& inv = *static_cast<ecs::Inventory*>(comp);
     bool changed = false;
     ImGui::Text("%d/%s slots   %.1f%s kg",
@@ -322,7 +333,7 @@ bool draw_inventory(ecs::World& w, ecs::Entity e, void* comp) {
         ImGui::PushID(static_cast<int>(i));
         ImGui::BulletText("%s x%d%s", d ? d->name.c_str() : it.def_id.c_str(), it.quantity,
                           it.affixes.empty() ? "" : "  (rolled)");
-        if (d && d->kind == ecs::ItemKind::Consumable) { ImGui::SameLine(); if (ImGui::SmallButton("Use")) use = static_cast<int>(i); }
+        if (d && d->kind == ecs::ItemKind::Consumable) { ImGui::SameLine(); if (play_button("Use", playing)) use = static_cast<int>(i); }
         if (d && !d->equip_slot.empty()) { ImGui::SameLine(); if (ImGui::SmallButton("Equip")) equip = static_cast<int>(i); }
         ImGui::SameLine(); if (ImGui::SmallButton("Drop")) drop = static_cast<int>(i);
         ImGui::PopID();
@@ -953,7 +964,7 @@ bool apply_component_state(EcsSceneBridge& bridge, const schizo::scene::Entity& 
     return true;
 }
 
-bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::Entity& object,
+bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::Entity& object, bool playing,
                                   EditCoalescer* coalescer,
                                   const std::function<void(const CoalescedEdit&)>& on_edit) {
     const auto at = bridge.components_of(object, /*make=*/true);   // switched off: where they wait
@@ -998,9 +1009,9 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::E
                         auto& a = *static_cast<ecs::TriggerActor*>(comp);
                         if (ImGui::Checkbox("enabled (triggers volumes)", &a.enabled)) changed = true;
                     } else if (std::strcmp(ct.name, "State Machine") == 0) {
-                        if (draw_state_machine(w, e, comp)) changed = true;
+                        if (draw_state_machine(w, e, comp, playing)) changed = true;
                     } else if (std::strcmp(ct.name, "Combat Actor") == 0) {
-                        if (draw_combat_actor(comp)) changed = true;
+                        if (draw_combat_actor(comp, playing)) changed = true;
                     } else if (std::strcmp(ct.name, "Progression") == 0) {
                         if (draw_progression(w, e, comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Regeneration") == 0) {
@@ -1013,7 +1024,7 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::E
                         const auto& un = *static_cast<ecs::UnlockedSkills*>(comp);
                         ImGui::TextDisabled("%d unlocked", static_cast<int>(un.unlocked.size()));
                     } else if (std::strcmp(ct.name, "Inventory") == 0) {
-                        if (draw_inventory(w, e, comp)) changed = true;
+                        if (draw_inventory(w, e, comp, playing)) changed = true;
                     } else if (std::strcmp(ct.name, "Equipment") == 0) {
                         if (draw_equipment(w, e, comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Vendor") == 0) {
@@ -1165,7 +1176,7 @@ bool draw_reflected_fields(void* obj, const gws::reflect::TypeInfo& ti) {
     return changed;
 }
 
-void draw_inventory_ui(EcsSceneBridge& bridge) {
+void draw_inventory_ui(EcsSceneBridge& bridge, bool playing) {
     ecs::World& w = bridge.world();
     w.each<ecs::Inventory>([&](ecs::Entity e, ecs::Inventory& inv) {
         auto* tags = w.try_get<ecs::GameplayTags>(e);
@@ -1191,7 +1202,7 @@ void draw_inventory_ui(EcsSceneBridge& bridge) {
                 ImGui::Text("%s  x%d%s", d ? d->name.c_str() : it.def_id.c_str(), it.quantity,
                             it.affixes.empty() ? "" : "  (rolled)");
                 ImGui::SameLine(200.0f);
-                if (d && d->kind == ecs::ItemKind::Consumable) { if (ImGui::SmallButton("Use")) use = static_cast<int>(i); ImGui::SameLine(); }
+                if (d && d->kind == ecs::ItemKind::Consumable) { if (play_button("Use", playing)) use = static_cast<int>(i); ImGui::SameLine(); }
                 if (d && !d->equip_slot.empty())              { if (ImGui::SmallButton("Equip")) equip = static_cast<int>(i); ImGui::SameLine(); }
                 if (ImGui::SmallButton("Drop")) drop = static_cast<int>(i);
                 ImGui::PopID();
@@ -1240,8 +1251,8 @@ void hud_bar(const char* label, float v, float max, ImU32 col) {
 
 }  // namespace
 
-void draw_gameplay_ui(EcsSceneBridge& bridge, float hud_x, float hud_y) {
-    draw_inventory_ui(bridge);
+void draw_gameplay_ui(EcsSceneBridge& bridge, bool playing, float hud_x, float hud_y) {
+    draw_inventory_ui(bridge, playing);
     ecs::World& w = bridge.world();
 
     // collect entities by UI-intent tag (gather first, then draw)

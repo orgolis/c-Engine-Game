@@ -20,6 +20,7 @@
 #include "gameplay_economy.h"
 #include "gameplay_effects.h"
 #include "gameplay_events.h"
+#include "gameplay_melee.h"
 #include "gameplay_npc.h"
 #include "gameplay_perks.h"
 #include "gameplay_progression.h"
@@ -65,6 +66,27 @@ inline void tick_all_gameplay(World& w,
     tick_stealth(w, dt, &bus);              // G16: vision cones / awareness
     timers.tick(dt);                        // one-shot / repeating timers
     bus.flush();                            // dispatch everything queued this frame
+}
+
+// What a run leaves behind that belongs to no entity: events on their way, timers,
+// the combat clock, and what waits in the world's context for the next frame or for
+// the host to show. Who listens on the bus stays. A system that gets a new list like
+// these adds it here, or the next Play starts with what the last one had left in it.
+inline void clear_gameplay_run(World& w,
+                               GameplayEventBus& bus,
+                               TimerManager& timers,
+                               float& combat_accum) {
+    bus.drop_queued();
+    timers.clear();
+    combat_accum = 0.0f;
+    auto& ctx = w.registry().ctx();
+    ctx.erase<PendingActions>();
+    ctx.erase<ShieldBreaks>();
+    ctx.erase<ActionVisuals>();
+    ctx.erase<Explosions>();
+    ctx.erase<MeleeHits>();
+    ctx.erase<AbilityObjectRequests>();
+    if (auto* tap = ctx.find<PerkEventTap>()) tap->events->clear();   // it goes on listening
 }
 
 } // namespace schizo::ecs

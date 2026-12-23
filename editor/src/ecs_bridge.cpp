@@ -663,6 +663,36 @@ void EcsSceneBridge::tick_gameplay(float dt) {
                            impl_->combat_accum, dt);
 }
 
+void EcsSceneBridge::update_gameplay(bool playing, bool paused, float dt) {
+    if (playing) tick_gameplay(paused ? 0.0f : dt);
+    else         impl_->event_bus.flush();
+}
+
+void EcsSceneBridge::clear_play() {
+    ecs::clear_gameplay_run(impl_->world, impl_->event_bus, impl_->timer_mgr, impl_->combat_accum);
+
+    // Entities no object stands for. The flags' own is kept: the logic graph and a
+    // saved game know it.
+    auto& reg = impl_->world.registry();
+    std::vector<uint8_t> has_object;
+    auto mark = [&](ecs::Entity e) {
+        const auto at = static_cast<size_t>(entt::to_entity(e));
+        if (at >= has_object.size()) has_object.resize(at + 1, 0);
+        has_object[at] = 1;
+    };
+    for (const auto& [tf, sl] : impl_->slots) if (reg.valid(sl.entity)) mark(sl.entity);
+    if (reg.valid(impl_->world_flags_entity)) mark(impl_->world_flags_entity);
+    std::vector<ecs::Entity> alone;
+    for (const auto e : reg.view<ecs::Entity>()) {
+        const auto at = static_cast<size_t>(entt::to_entity(e));
+        if (at >= has_object.size() || !has_object[at]) alone.push_back(e);
+    }
+    for (const auto e : alone) impl_->world.destroy(e);
+
+    if (reg.valid(impl_->world_flags_entity))
+        if (auto* wf = impl_->world.try_get<ecs::WorldFlags>(impl_->world_flags_entity)) *wf = ecs::WorldFlags{};
+}
+
 ecs::GameplayEventBus& EcsSceneBridge::events() { return impl_->event_bus; }
 ecs::TimerManager&     EcsSceneBridge::timers() { return impl_->timer_mgr; }
 ecs::SocialState&      EcsSceneBridge::social() { return impl_->social_state; }
@@ -703,6 +733,7 @@ uint32_t EcsSceneBridge::world_flags_holder() {
 }
 
 void EcsSceneBridge::stop_logic()          { impl_->logic_runtime.stop(); }
+bool EcsSceneBridge::logic_running() const { return impl_->logic_runtime.running(); }
 void EcsSceneBridge::logic_tick(float dt)  { if (impl_->logic_runtime.running()) impl_->logic_runtime.tick(dt); }
 void EcsSceneBridge::logic_on_key(int key) { if (impl_->logic_runtime.running()) impl_->logic_runtime.on_key(key); }
 void EcsSceneBridge::logic_on_key_up(int key) { if (impl_->logic_runtime.running()) impl_->logic_runtime.on_key_up(key); }
