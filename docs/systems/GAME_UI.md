@@ -214,7 +214,7 @@ once it is in reach of E.
 
 ## Full screen
 
-**F11** (or **Full screen** over the game view) shows the game view alone over
+**F11** (or the sign with four corners in the menu bar) shows the game view alone over
 the whole monitor the editor is on -- no menus, toolbars or panels -- in Play
 or not; F11 again brings the editor back as it was. Not while typing, and
 not while a logic script is stopped at a breakpoint (there F11 is Step Into).

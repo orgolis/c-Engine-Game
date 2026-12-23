@@ -166,6 +166,7 @@
 #include "material_editor_panel.h"
 #include "asset_import_dialog.h"
 #include "transform_gizmo.h"
+#include "viewport_bar.h"
 #include "undo_redo_manager.h"
 #include "asset_manager.h"
 #include "scene_playback_manager.h"
@@ -397,6 +398,15 @@ static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Sc
     if (authored && !authored->GetEntityById(st.selected_entity_id)) st.selected_entity_id = 0;   // only Play had it
     st.play_changes.Clear();
     st.show_play_changes_popup = !st.pending_play_changes.empty();
+}
+
+// F5, and Play / Stop in the menu bar.
+static void TogglePlay(EditorState& st) {
+    GWS_PROFILE_ZONE("play_mode_toggle");   // its own: it builds the physics world
+    if (!st.scene_playback_manager) return;
+    const auto scene = st.editor_scene->GetScene();
+    if (st.scene_playback_manager->IsPlaying()) EndPlayMode(st, scene);
+    else                                        BeginPlayMode(st, scene);
 }
 
 // ============================================================================
@@ -2212,6 +2222,8 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             ImGui::EndMenu();
         }
 
+        ShowCameraMenu(editor_state);
+
         // Tools menu
         if (ImGui::BeginMenu("Tools")) {
             if (ImGui::MenuItem("Build Scene")) {
@@ -2287,11 +2299,7 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             const bool playing_now = editor_state.scene_playback_manager &&
                                      editor_state.scene_playback_manager->IsPlaying();
             const char* play_label = playing_now ? "Stop (F5)" : "Play (F5)";
-            if (ImGui::MenuItem(play_label)) {
-                auto play_scene = editor_state.editor_scene->GetScene();
-                if (playing_now) EndPlayMode(editor_state, play_scene);
-                else             BeginPlayMode(editor_state, play_scene);
-            }
+            if (ImGui::MenuItem(play_label)) TogglePlay(editor_state);
 
             // F5: item-definition data files (.items) in assets/gameplay/.
             ImGui::Separator();
@@ -2323,6 +2331,8 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             ImGui::EndMenu();
         }
 
+        if (ShowViewportTools(editor_state)) TogglePlay(editor_state);
+
         // Persistent context at the far right: project/scene and play state are
         // the two things a user most needs to confirm before editing.  This used
         // to be scattered across panel content (or missing entirely), which made
@@ -2331,7 +2341,9 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             const bool playing = editor_state.scene_playback_manager &&
                                  editor_state.scene_playback_manager->IsPlaying();
             const bool paused  = playing && editor_state.scene_playback_manager->IsPaused();
-            const char* mode   = playing ? (paused ? "PAUSED" : "PLAY") : "EDIT";
+            char mode[32] = "EDIT";
+            if (playing) std::snprintf(mode, sizeof mode, "%s %.1f s", paused ? "PAUSED" : "PLAY",
+                                       editor_state.scene_playback_manager->GetPlaybackTime());
             const ImVec4 mode_color = playing
                 ? (paused ? ImVec4(0.98f, 0.70f, 0.25f, 1.0f)
                           : ImVec4(0.30f, 0.86f, 0.54f, 1.0f))
@@ -3100,7 +3112,8 @@ void ShowViewport(EditorState& editor_state) {
     // Full screen: the Viewport out of its dock, over the whole window, no
     // frame. Back: docked again where it was.
     const bool game_fs = editor_state.game_fullscreen;
-    ImGuiWindowFlags vflags = ImGuiWindowFlags_NoMove;
+    // (No scroll bar: a terrain's tools on the picture brought one up, and the picture changed its size.)
+    ImGuiWindowFlags vflags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
     if (game_fs) {
         const ImGuiViewport* mv = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(mv->Pos, ImGuiCond_Always);
@@ -3108,15 +3121,16 @@ void ShowViewport(EditorState& editor_state) {
         ImGui::SetNextWindowDockID(0, ImGuiCond_Always);
         vflags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking;
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     } else if (editor_state.fullscreen_redock && editor_state.viewport_dock_id != 0) {
         ImGui::SetNextWindowDockID(editor_state.viewport_dock_id, ImGuiCond_Always);
     }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));   // the picture has all of it: viewport_bar.h has the tools
     editor_state.viewport_drawn =
         ImGui::Begin("Viewport", &editor_state.show_viewport, vflags);  // docked window = child; End() must always run
+    ImGui::PopStyleVar();
     if (game_fs) {
-        ImGui::PopStyleVar(2);
+        ImGui::PopStyleVar();
         ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
     } else {
         if (ImGui::GetWindowDockID() != 0) editor_state.viewport_dock_id = ImGui::GetWindowDockID();
@@ -3139,82 +3153,10 @@ void ShowViewport(EditorState& editor_state) {
             if (std::getenv("GWS_TEST_UI")) spdlog::info("[test] ui: ImGui dropped the game view's focus (a click) -- Play keeps it");
         }
         editor_state.viewport_input_focused = editor_state.viewport_imgui_focused || play_holds_mouse;
-        ImVec2 content_area = ImGui::GetContentRegionAvail();
         auto scene = editor_state.editor_scene->GetScene();
 
-        // Play mode indicator and controls — all play UI must drive
-        // ScenePlaybackManager, so the gizmo overlay (gated on
-        // scene_playback_manager->IsPlaying()) and the player update loop
-        // see a consistent "playing" state.
         const bool viewport_playing = editor_state.scene_playback_manager &&
                                       editor_state.scene_playback_manager->IsPlaying();
-        if (!game_fs) {   // the toolbar and readouts: not in full screen
-        if (viewport_playing) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 1.0f, 0.0f, 1.0f));  // Green text
-            ImGui::Text(">>> PLAY MODE (%.2f s) <<<",
-                        editor_state.scene_playback_manager->GetPlaybackTime());
-            ImGui::PopStyleColor();
-        } else {
-            ImGui::Text("Edit Mode");
-        }
-        ImGui::SameLine();
-
-        if (ImGui::Button(viewport_playing ? "Stop (F5)" : "Play (F5)")) {
-            // Its own zone. Entering play mode builds the physics world, and
-            // being called from inside ShowViewport meant that cost was billed
-            // to "ui_viewport" -- which is why a 609 ms OBJ re-parse read as a
-            // UI problem for six releases instead of as play-mode entry.
-            GWS_PROFILE_ZONE("play_mode_toggle");
-            if (viewport_playing) EndPlayMode(editor_state, scene);
-            else                  BeginPlayMode(editor_state, scene);
-        }
-        ImGui::SameLine();
-
-        if (ImGui::Button("Reset Camera")) {
-            editor_state.viewport_camera.Reset();
-        }
-        ImGui::SameLine();
-        {
-            float fs = editor_state.viewport_camera.GetFlySpeed();
-            ImGui::SetNextItemWidth(140.0f);
-            if (ImGui::SliderFloat("Fly speed (m/s)", &fs, 0.5f, 2000.0f, "%.1f", ImGuiSliderFlags_Logarithmic))
-                editor_state.viewport_camera.SetFlySpeed(fs);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("WASD speed near the ground; it grows with height, Shift x4.\nRight mouse + scroll changes it too.");
-        }
-        ImGui::Separator();
-
-        // Display viewport info
-        ImGui::Text("Viewport: %.0f x %.0f", content_area.x, content_area.y);
-        auto cam_pos = editor_state.viewport_camera.GetPosition();
-        ImGui::Text("Camera: (%.1f, %.1f, %.1f)", cam_pos.x, cam_pos.y, cam_pos.z);
-        float normalized_yaw = fmod(editor_state.viewport_camera.GetYaw(), 360.0f);
-        if (normalized_yaw < 0.0f) normalized_yaw += 360.0f;
-        ImGui::Text("Rotation: Yaw %.1f° Pitch %.1f°", normalized_yaw, editor_state.viewport_camera.GetPitch());
-        ImGui::Text("Entities: %zu", scene ? scene->GetEntityCount() : 0);
-
-        ImGui::Separator();
-        ImGui::TextWrapped("Middle drag: look | Alt+Middle: orbit | Right drag: pan | Scroll: zoom to cursor | "
-                           "WASD/arrows, Q/E: fly (Shift x4) | Right+Scroll: fly speed | F: frame selection");
-
-        // Gizmo controls
-        ImGui::Separator();
-        ImGui::Checkbox("Show Gizmo", &editor_state.show_gizmo);
-        ImGui::SameLine();
-
-        const char* gizmo_modes[] = { "None", "Translate (T)", "Rotate (R)", "Scale (S)" };
-        int gizmo_mode = static_cast<int>(editor_state.transform_gizmo.GetMode());
-        if (ImGui::Combo("Gizmo Mode", &gizmo_mode, gizmo_modes, IM_ARRAYSIZE(gizmo_modes))) {
-            editor_state.transform_gizmo.SetMode(static_cast<schizo::editor::GizmoMode>(gizmo_mode));
-        }
-
-        ImGui::Separator();
-        ImGui::Checkbox("Wireframe Mode", &editor_state.wireframe_mode);
-        ImGui::SameLine();
-        if (ImGui::Button("Full screen (F11)")) editor_state.request_fullscreen_toggle = true;
-
-        ImGui::Separator();
-        }   // !game_fs
 
         // Prepare view and projection matrices
         ImVec2 viewport_size = ImGui::GetContentRegionAvail();
@@ -10965,14 +10907,7 @@ int main(int argc, char** argv) {
             {
                 static bool prev_f5 = false;
                 bool cur_f5 = key(GLFW_KEY_F5);
-                if (cur_f5 && !prev_f5 && editor_state.scene_playback_manager) {
-                    if (editor_state.scene_playback_manager->IsPlaying()) {
-                        EndPlayMode(editor_state, editor_state.editor_scene->GetScene());
-                    } else {
-                        auto sc = editor_state.editor_scene->GetScene();
-                        if (sc) BeginPlayMode(editor_state, sc);
-                    }
-                }
+                if (cur_f5 && !prev_f5) TogglePlay(editor_state);
                 prev_f5 = cur_f5;
             }
             } // !game_window_mode (editor hotkeys)
@@ -12830,7 +12765,8 @@ int main(int argc, char** argv) {
                         const ImGuiKey k = n == "Ctrl" ? ImGuiMod_Ctrl : n == "Shift" ? ImGuiMod_Shift
                                          : n == "Enter" ? ImGuiKey_Enter : n == "Escape" ? ImGuiKey_Escape
                                          : n == "Delete" ? ImGuiKey_Delete
-                                         : n.size() == 1 && n[0] >= 'A' && n[0] <= 'Z' ? static_cast<ImGuiKey>(ImGuiKey_A + (n[0] - 'A')) : ImGuiKey_None;
+                                         : n.size() == 1 && n[0] >= 'A' && n[0] <= 'Z' ? static_cast<ImGuiKey>(ImGuiKey_A + (n[0] - 'A'))
+                                         : n.size() == 1 && n[0] >= '0' && n[0] <= '9' ? static_cast<ImGuiKey>(ImGuiKey_0 + (n[0] - '0')) : ImGuiKey_None;
                         if (k == ImGuiKey_None) continue;
                         ImGui::GetIO().AddKeyEvent(k, true);
                         held.push_back(k);
@@ -12994,6 +12930,7 @@ int main(int argc, char** argv) {
             // a panel makes its neighbours expand to refill the window.
             // ------------------------------------------------------------
             if (!editor_state.game_fullscreen) { GWS_PROFILE_ZONE("ui_menubar"); ShowMainMenuBar(editor_state, glfw_window); }
+            ViewportToolKeys(editor_state);
             {
                 GWS_PROFILE_ZONE("ui_dockspace");
                 ImGuiID dockspace_id = ImGui::GetID("EditorDockSpace");

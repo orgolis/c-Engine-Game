@@ -42,7 +42,7 @@ tried out; each issue says how.
 
 | ID | What | Where | Size |
 |---|---|---|---|
-| [BUG-3] | Settings in the Inspector that nothing reads: the whole **Physics** section (what works is under **Collider**); a light's shadow quality, bias, filter radius, planes, cascades, volumetric intensity and spot falloff; a collider's layer, mask and plane normal; a camera's clear colour; the viewport's **Wireframe Mode** | connect or remove them; the physics has three fixed layers | S |
+| [BUG-3] | Settings in the Inspector that nothing reads: the whole **Physics** section (what works is under **Collider**); a light's shadow quality, bias, filter radius, planes, cascades, volumetric intensity and spot falloff; a collider's layer, mask and plane normal; a camera's clear colour | connect or remove them; the physics has three fixed layers | S |
 | [BUG-4] | Two windows: **Debug Systems** is open by default and only says that it is disabled. The **VFX Stack** is missing in the View menu and opens from the command palette alone | `ShowDebugPanels` in `main.cpp`, `vfx_stack_panel.cpp` | S |
 | [BUG-5] | Play crashes on a CPU without AVX2, about 5 % of machines: Jolt is built for AVX2, the engine is not | build Jolt for the baseline, or check at the start and say so | S |
 | [BUG-6] | A crash in v0.8.2 that was never explained | [OPEN_CRASH_20260830.md](research/OPEN_CRASH_20260830.md) has the first step | S |

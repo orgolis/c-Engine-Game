@@ -3450,21 +3450,6 @@ void ShowInspector(EditorState& editor_state) {
             ImGui::TreePop();
         }
 
-        // Gizmo Controls Section
-        ImGui::Separator();
-        if (ImGui::TreeNode("Gizmo")) {
-            const char* gizmo_modes[] = { "None", "Translate", "Rotate", "Scale" };
-            int current_mode = static_cast<int>(editor_state.transform_gizmo.GetMode());
-
-            if (ImGui::Combo("Gizmo Mode##insp", &current_mode, gizmo_modes, IM_ARRAYSIZE(gizmo_modes))) {
-                editor_state.transform_gizmo.SetMode(static_cast<schizo::editor::GizmoMode>(current_mode));
-            }
-
-            ImGui::Text("Hint: Use T/R/S keys in viewport to toggle modes");
-            ImGui::Text("Drag to transform, right-click to cancel");
-            ImGui::TreePop();
-        }
-
         ImGui::Separator();
 
         if (!prefab_guard.active()) {

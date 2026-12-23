@@ -330,9 +330,10 @@ gesture works on a table and across a whole map:
 | Right drag | grabs the ground under the cursor and drags it (the point stays under the mouse) |
 | Middle drag | looks around |
 | Alt + middle drag | orbits round the point under the cursor |
-| WASD / arrows, E or Space up, Q down | fly, in metres per second: the *Fly speed* (12 m/s by default, slider beside *Reset Camera*) near the ground, up to 20 times that high up; Shift x4 |
+| WASD / arrows, E or Space up, Q down | fly, in metres per second: the *Fly speed* (12 m/s by default, slider in the **Camera** menu) near the ground, up to 20 times that high up; Shift x4 |
 | Right mouse + scroll | changes the fly speed (shown in the viewport) |
 | F | flies to the selection (a terrain is framed whole) |
+| 1, 2, 3 | handles that move, rotate or scale the selection, as with **Move**, **Rotate** and **Scale** in the menu bar; the same key again hides them. While a terrain tool is on, the keys are its own |
 
 Keys work while the viewport has focus; Ctrl held leaves them alone (Ctrl+S,
 Ctrl+D). Before, every move was a fixed few centimetres a frame. Test hook:

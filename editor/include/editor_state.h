@@ -374,7 +374,6 @@ struct EditorState {
 
     // Viewport display options
     bool show_grid = true;
-    bool wireframe_mode = false;
     // Does the player's quality allow volumetric fog (the scene decides whether there is
     // fog to show)? The Inspector tells a fog volume's author when it does not.
     bool froxel_fog_allowed = false;
