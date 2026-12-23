@@ -16,9 +16,16 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 using namespace schizo::physics;
+
+static BodyDesc at(const glm::vec3& position) {
+    BodyDesc d;
+    d.position = position;
+    return d;
+}
 
 static uint64_t fnv(const void* p, size_t n, uint64_t h = 1469598103934665603ull) {
     const uint8_t* b = static_cast<const uint8_t*>(p);
@@ -256,7 +263,7 @@ int main() {
         };
         const glm::vec3 center(12.0f, -3.0f, -7.0f);
         const PhysicsWorld::TerrainGrid g = make_grid(64);
-        PhysicsWorld wm; wm.init(); wm.add_mesh_body(soup(g), center);
+        PhysicsWorld wm; wm.init(); wm.add_mesh_body(soup(g), at(center));
         PhysicsWorld wh; wh.init();
         BodyId patch = kInvalidBody;
         const BodyId hf = wh.add_terrain_body(g, center, &patch);
@@ -293,7 +300,7 @@ int main() {
         const std::vector<glm::vec3> big_soup = soup(big);
         PhysicsWorld wb1; wb1.init();
         auto t0 = std::chrono::steady_clock::now();
-        wb1.add_mesh_body(big_soup, center);
+        wb1.add_mesh_body(big_soup, at(center));
         auto t1 = std::chrono::steady_clock::now();
         PhysicsWorld wb2; wb2.init();
         wb2.add_terrain_body(big, center);
@@ -403,6 +410,130 @@ int main() {
         const bool ok = std::fabs(on_table - 2.6f) < 0.05f && std::fabs(on_floor - 0.5f) < 0.05f && w.get_state(other).position == beside;
         std::printf("  [11] a crate whose table is taken away: %.2f m, then %.2f m (want 2.60, 0.50) -> %s\n", on_table, on_floor, ok ? "OK" : "FAIL");
         failures += ok ? 0 : 1;
+    }
+
+    // [12] A sensor -- a collider set to Trigger -- is not there for anything: a box falls
+    // through it, a character walks through it, a ray goes on behind it. Box, hull and mesh.
+    {
+        for (const char* kind : {"box", "hull", "mesh"}) {
+            PhysicsWorld w; w.init(glm::vec3(0, -9.81f, 0));
+            const glm::vec3 half(1.0f);
+            std::vector<glm::vec3> corners;
+            for (int i = 0; i < 8; ++i) corners.push_back({i & 1 ? 1.0f : -1.0f, i & 2 ? 1.0f : -1.0f, i & 4 ? 1.0f : -1.0f});
+            std::vector<glm::vec3> soup;
+            for (const int i : {0,1,2, 1,3,2, 4,6,5, 5,6,7, 0,4,1, 1,4,5, 2,3,6, 3,7,6, 0,2,4, 2,6,4, 1,5,3, 3,5,7}) soup.push_back(corners[static_cast<size_t>(i)]);
+            const auto trigger = [&](glm::vec3 where) {
+                BodyDesc d = at(where);
+                d.half_extents = half;
+                d.motion = MotionType::Static;
+                d.sensor = true;
+                return kind[0] == 'b' ? w.add_body(d) : kind[0] == 'h' ? w.add_convex_body(corners, d) : w.add_mesh_body(soup, d);
+            };
+            BodyDesc floor = at({0.0f, -0.5f, 0.0f});
+            floor.half_extents = {20.0f, 0.5f, 20.0f};
+            floor.motion = MotionType::Static;
+            const BodyId ground = w.add_body(floor);
+            const bool made = trigger({0.0f, 3.0f, 0.0f}) != kInvalidBody && trigger({5.0f, 1.0f, 0.0f}) != kInvalidBody;
+            const BodyId falling = w.add_body(at({0.0f, 6.0f, 0.0f}));
+            CharacterDesc walker;
+            walker.position = {5.0f, 1.0f, 4.0f};
+            const CharacterId walks = w.add_character(walker);
+            const RayHit down = w.raycast({0.4f, 10.0f, 0.4f}, {0, -1, 0}, 50.0f, {falling}), any = w.raycast({5.0f, 10.0f, 0.0f}, {0, -1, 0}, 50.0f);
+            for (int i = 0; i < 180; ++i) {
+                w.step(1.0f / 60.0f);
+                w.update_character(walks, {0.0f, -3.0f, -4.0f}, 1.0f / 60.0f);
+            }
+            const float y = w.get_state(falling).position.y, z = w.character_position(walks).z;
+            const bool ok = made && std::fabs(y - 0.5f) < 0.05f && z < -3.0f && down.body == ground && any.body == ground;
+            std::printf("  [12] a trigger (%s): a box falls through it to %.2f m, a character walks through it to %.2f m, rays pass %s -> %s\n", kind, y, z,
+                        down.body == ground && any.body == ground ? "yes" : "NO", ok ? "OK" : "FAIL");
+            failures += ok ? 0 : 1;
+        }
+    }
+
+    // [13] Friction and bounce are each body's own: the same push slides a crate far on ice and
+    // stops it on rubber, and a ball comes back up from what bounces.
+    {
+        PhysicsWorld w; w.init(glm::vec3(0, -9.81f, 0));
+        const auto slab = [&](float x, float friction, float bounce) {
+            BodyDesc d = at({x, -0.5f, 0.0f});
+            d.half_extents = {2.0f, 0.5f, 60.0f};
+            d.motion = MotionType::Static;
+            d.friction = friction;
+            d.restitution = bounce;
+            w.add_body(d);
+        };
+        slab(0.0f, 0.0f, 0.0f); slab(10.0f, 1.0f, 0.0f); slab(20.0f, 0.5f, 0.9f); slab(30.0f, 0.5f, 0.0f);
+        const auto crate = [&](float x) {
+            BodyDesc d = at({x, 0.5f, 0.0f});
+            d.restitution = 0.0f;
+            const BodyId id = w.add_body(d);
+            w.set_linear_velocity(id, {0.0f, 0.0f, 5.0f});
+            return id;
+        };
+        const auto ball = [&](float x) {
+            BodyDesc d = at({x, 4.0f, 0.0f});
+            d.shape = ShapeType::Sphere;
+            d.restitution = 0.0f;
+            return w.add_body(d);
+        };
+        const BodyId ice = crate(0.0f), rubber = crate(10.0f), bounces = ball(20.0f), stays = ball(30.0f);
+        float up = 0.0f, dead = 0.0f;      // the highest after the first contact
+        for (int i = 0; i < 180; ++i) {
+            w.step(1.0f / 60.0f);
+            if (i > 60) { up = std::max(up, w.get_state(bounces).position.y); dead = std::max(dead, w.get_state(stays).position.y); }
+        }
+        const float far_on_ice = w.get_state(ice).position.z, on_rubber = w.get_state(rubber).position.z;
+        const bool ok = far_on_ice > 13.0f && on_rubber < 3.0f && up > 2.5f && dead < 0.6f;
+        std::printf("  [13] the same push: %.1f m on ice, %.1f m on rubber; a ball comes back up to %.2f m, or stays at %.2f m -> %s\n",
+                    far_on_ice, on_rubber, up, dead, ok ? "OK" : "FAIL");
+        failures += ok ? 0 : 1;
+    }
+
+    // [14] A floor of triangles is as flat as a box: what falls on it straight down stays where it
+    // lands, wherever the edges are, and a person walks over it as far and as evenly.
+    {
+        constexpr int kSide = 32;
+        std::vector<glm::vec3> soup;
+        for (int z = 0; z < kSide; ++z)
+            for (int x = 0; x < kSide; ++x)
+                for (const auto& [i, k] : {std::pair{0, 0}, {0, 1}, {1, 0}, {1, 0}, {0, 1}, {1, 1}}) soup.push_back({x + i - kSide / 2.0f, 0.0f, z + k - kSide / 2.0f});
+        const std::vector<float> flat((kSide + 1) * (kSide + 1), 0.0f);
+        for (const char* kind : {"box", "mesh", "terrain"}) {
+            PhysicsWorld w; w.init(glm::vec3(0, -9.81f, 0));
+            BodyDesc floor = at({0.0f, 0.0f, 0.0f});
+            floor.motion = MotionType::Static;
+            PhysicsWorld::TerrainGrid grid;
+            grid.res = kSide; grid.cell = 1.0f; grid.heights = flat.data();
+            if (kind[0] == 'm') w.add_mesh_body(soup, floor);
+            else if (kind[0] == 't') w.add_terrain_body(grid, glm::vec3(0.0f));
+            else { floor.position.y = -0.5f; floor.half_extents = {16.0f, 0.5f, 16.0f}; w.add_body(floor); }
+            std::vector<std::pair<BodyId, glm::vec3>> dropped;
+            for (int i = 0; i < 128; ++i) {      // balls and crates, each beside another part of a triangle
+                BodyDesc d = at({(i % 16) * 1.9f - 14.4f + 0.07f * (i / 16), 3.0f, (i / 16) * 1.7f - 14.0f + 0.05f * (i % 16)});
+                d.shape = i & 1 ? ShapeType::Box : ShapeType::Sphere;
+                d.radius = 0.3f; d.half_extents = glm::vec3(0.3f);
+                dropped.push_back({w.add_body(d), d.position});
+            }
+            CharacterDesc walker;
+            walker.position = {-13.0f, 0.95f, 5.0f};
+            const CharacterId who = w.add_character(walker);
+            float aside = 0.0f, low = 1e9f, high = -1e9f;
+            for (int i = 0; i < 240; ++i) {
+                w.step(1.0f / 60.0f);
+                w.update_character(who, {6.0f, w.character_on_ground(who) ? -1.0f : -3.0f, 1.1f}, 1.0f / 60.0f);
+                if (i > 20) { const float y = w.character_position(who).y; low = std::min(low, y); high = std::max(high, y); }
+            }
+            for (const auto& [id, from] : dropped) {
+                const glm::vec3 p = w.get_state(id).position;
+                aside = std::max(aside, std::hypot(p.x - from.x, p.z - from.z));
+            }
+            const float walked = w.character_position(who).x + 13.0f;
+            const bool ok = aside < 0.02f && high - low < 0.002f && std::fabs(walked - 24.0f) < 0.05f;
+            std::printf("  [14] a floor made of a %s: 128 things dropped, moved aside by %.3f m at most; a person walks %.2f m (want 24) and bobs by %.4f m -> %s\n",
+                        kind, aside, walked, high - low, ok ? "OK" : "FAIL");
+            failures += ok ? 0 : 1;
+        }
     }
 
     std::printf("physics_check: %s\n", failures == 0 ? "ALL OK" : "FAILURES");

@@ -351,7 +351,7 @@ void every_setting() {
         component("ColliderComponent", shapes[i], [i](scene::Entity& e) { e.AddComponent<Collider>(static_cast<scene::ColliderShape>(i)); }, {
             SET(Collider, SetHalfExtents(glm::vec3(1.1f, 2.2f, 3.3f))), SET(Collider, SetRadius(0.7f)), SET(Collider, SetHeight(2.7f)),
             SET(Collider, SetPlaneNormal(glm::vec3(0.6f, 0.8f, 0.0f))), SET(Collider, SetOffset(glm::vec3(0.1f, 0.2f, 0.3f))),
-            SET(Collider, SetDynamic(true)), SET(Collider, SetMass(12.3f)), SET(Collider, SetTrigger(true)), SET(Collider, SetLayer(7)),
+            SET(Collider, SetDynamic(true)), SET(Collider, SetMass(12.3f)), SET(Collider, SetTrigger(true)), SET(Collider, SetFriction(0.05f)), SET(Collider, SetBounce(0.9f)), SET(Collider, SetLayer(7)),
             SET(Collider, SetMask(0x00ff00ffu)),
         });
     component("ColliderComponent", "its shape", [](scene::Entity& e) { e.AddComponent<Collider>(); }, {SET(Collider, SetShape(scene::ColliderShape::Capsule))});

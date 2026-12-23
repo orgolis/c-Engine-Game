@@ -275,7 +275,7 @@ struct NetSession::Impl {
         if (ent->GetId() == local_player_id) return false;
         if (proxy_ids.count(ent->GetId())) return false;
         auto col = ent->GetComponent<schizo::scene::ColliderComponent>();
-        return col && col->IsDynamic();
+        return col && col->IsSimulated();
     }
 
     // ================= HOST =================

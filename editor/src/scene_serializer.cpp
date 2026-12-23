@@ -361,6 +361,8 @@ void write_entity_block(std::ostream& file,
         file << "COLLIDER_OFFSET=" << off.x << "," << off.y << "," << off.z << "\n";
         file << "COLLIDER_DYNAMIC=" << (col->IsDynamic() ? "1" : "0") << "\n";
         file << "COLLIDER_MASS=" << col->GetMass() << "\n";
+        file << "COLLIDER_FRICTION=" << col->GetFriction() << "\n";
+        file << "COLLIDER_BOUNCE=" << col->GetBounce() << "\n";
         file << "COLLIDER_TRIGGER=" << (col->IsTrigger() ? "1" : "0") << "\n";
         file << "COLLIDER_LAYER=" << static_cast<int>(col->GetLayer()) << "\n";
         file << "COLLIDER_MASK=" << col->GetMask() << "\n";
@@ -911,6 +913,8 @@ struct ParsedEntity {
     glm::vec3 collider_offset{0.0f};
     bool collider_dynamic = false;
     float collider_mass = 1.0f;
+    float collider_friction = 0.5f;
+    float collider_bounce = 0.2f;
     bool collider_trigger = false;
     int  collider_layer = 0;
     uint32_t collider_mask = 0xFFFFFFFFu;
@@ -1191,6 +1195,8 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     }
     if (starts_with(line, "COLLIDER_DYNAMIC", v)) { p.collider_dynamic = (v == "1"); return true; }
     if (starts_with(line, "COLLIDER_MASS", v))    { read_float(v, p.collider_mass); return true; }
+    if (starts_with(line, "COLLIDER_FRICTION", v)) { read_float(v, p.collider_friction); return true; }
+    if (starts_with(line, "COLLIDER_BOUNCE", v))  { read_float(v, p.collider_bounce); return true; }
     if (starts_with(line, "COLLIDER_TRIGGER", v)) { p.collider_trigger = (v == "1"); return true; }
     if (starts_with(line, "COLLIDER_LAYER", v))   { p.collider_layer = whole(v); return true; }
     if (starts_with(line, "COLLIDER_MASK", v))    {
@@ -1568,6 +1574,8 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p, c
             col->SetOffset(p.collider_offset);
             col->SetDynamic(p.collider_dynamic);
             col->SetMass(p.collider_mass);
+            col->SetFriction(p.collider_friction);
+            col->SetBounce(p.collider_bounce);
             col->SetTrigger(p.collider_trigger);
             col->SetLayer(static_cast<uint8_t>(p.collider_layer));
             col->SetMask(p.collider_mask);

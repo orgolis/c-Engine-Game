@@ -93,12 +93,22 @@ public:
     float GetMass() const { return mass_; }
     void SetMass(float mass) { MarkChanged(); mass_ = std::max(0.001f, mass); }
 
-    // ---- Trigger (overlap-without-resolve) ------------------------------
-    // When true, the body still participates in collision detection (so the
-    // engine records contacts that gameplay code can read), but the world's
-    // ResolveCollision step is skipped — bodies pass through.
+    // ---- Surface ---------------------------------------------------------
+    // Two that touch share their friction (sqrt(a * b)); the larger bounce counts.
+    float GetFriction() const { return friction_; }     // 0 ice, 1 rubber
+    void SetFriction(float f) { MarkChanged(); friction_ = std::max(0.0f, f); }
+
+    float GetBounce() const { return bounce_; }         // 0 stays down, 1 comes back up as high as it was
+    void SetBounce(float b) { MarkChanged(); bounce_ = std::clamp(b, 0.0f, 1.0f); }
+
+    // ---- Trigger ---------------------------------------------------------
+    // Not solid: bodies, characters and rays go through it, and the physics does not move
+    // it. (Who is inside, the Trigger Volume component knows.)
     bool IsTrigger() const { return is_trigger_; }
     void SetTrigger(bool t) { MarkChanged(); is_trigger_ = t; }
+
+    // Does the physics move it?
+    bool IsSimulated() const { return is_dynamic_ && !is_trigger_; }
 
     // ---- Collision layers / masks --------------------------------------
     // Each body sits on a single layer (0..31). The mask is a bitfield of
@@ -128,6 +138,8 @@ private:
     // anyone having to remember to flip a checkbox.
     bool  is_dynamic_ = false;
     float mass_       = 1.0f;
+    float friction_   = 0.5f;
+    float bounce_     = 0.2f;
 
     // Trigger + filtering. Defaults preserve "collides with everything,
     // resolves collisions" — i.e., behaviour before #7 and #8 were added.

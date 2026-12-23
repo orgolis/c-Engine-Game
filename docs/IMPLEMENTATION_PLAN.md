@@ -64,8 +64,8 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 - [x] **14** · [SHP-3] · Licences, part one: the seven missing texts (S)
 - [x] **15** · [BUG-1] · A light loses its colour on loading (S)
-- [ ] **16** · [BUG-9] · A collider set to Trigger is solid (S)
-- [ ] **17** · [PHY-7] · Friction and bounce per collider (S)
+- [x] **16** · [BUG-9] · A collider set to Trigger is solid (S)
+- [x] **17** · [PHY-7] · Friction and bounce per collider (S)
 - [ ] **18** · [BUG-10] · FBX and USD files stay a cube (S)
 - [ ] **19** · [BUG-19] · Mortal, Building and Perks have no fields (S)
 - [x] NEW-9 · Animations and particles go on in Pause (S)
@@ -464,13 +464,6 @@ Some issues build a piece that others wait for. Build it so that all of them can
 
 #### 1d. Things that come out wrong
 
-- **16 · [BUG-9]** (S) **A collider set to Trigger is solid.** `BodyDesc` gets a `sensor`
-  flag, which Jolt knows as `mIsSensor`. Correct the tooltip. *Proof:* a box falls through a
-  trigger, and the player walks through it.
-- **17 · [PHY-7]** (S) **Friction and bounce per collider.** `BodyDesc` has both already.
-  Missing are two fields on the collider component, in the Inspector and in the scene file.
-  In the same places as [BUG-9], so do them together. *Proof:* a box slides on ice and stops
-  on rubber. *After* [BUG-9].
 - **18 · [BUG-10]** (S) **FBX and USD files stay a cube.** Call `import_fbx` and
   `import_usd` in the editor's mesh loader, as `tools/assetcook` does. If the USD library
   makes the editor much larger, connect FBX only and stop listing USD files as meshes.

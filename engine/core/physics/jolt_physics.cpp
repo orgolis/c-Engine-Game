@@ -58,7 +58,8 @@ namespace {
 constexpr ObjectLayer     LAYER_STATIC   = 0;
 constexpr ObjectLayer     LAYER_MOVING   = 1;
 constexpr ObjectLayer     LAYER_RAGDOLL  = 2;   // limp bodies: the static world and each other only
-constexpr uint            NUM_OBJ_LAYERS = 3;
+constexpr ObjectLayer     LAYER_SENSOR   = 3;   // triggers: nothing touches them
+constexpr uint            NUM_OBJ_LAYERS = 4;
 const     BroadPhaseLayer BP_STATIC{0};
 const     BroadPhaseLayer BP_MOVING{1};
 constexpr uint            NUM_BP_LAYERS  = 2;
@@ -124,18 +125,14 @@ RefConst<Shape> mesh_shape(const std::vector<glm::vec3>& tris) {
     key.value(uint32_t(1));
     key.add(tris.data(), tris.size() * sizeof(glm::vec3));
     return ShapeStore::get().find_or_build(key, [&] {
-        VertexList          verts;
-        IndexedTriangleList itris;
-        verts.reserve(tris.size());
-        itris.reserve(tris.size() / 3);
-        for (size_t i = 0; i + 2 < tris.size(); i += 3) {
-            const uint32 base = static_cast<uint32>(verts.size());
-            verts.push_back(Float3(tris[i + 0].x, tris[i + 0].y, tris[i + 0].z));
-            verts.push_back(Float3(tris[i + 1].x, tris[i + 1].y, tris[i + 1].z));
-            verts.push_back(Float3(tris[i + 2].x, tris[i + 2].y, tris[i + 2].z));
-            itris.push_back(IndexedTriangle(base, base + 1, base + 2, 0));
-        }
-        ShapeSettings::ShapeResult res = MeshShapeSettings(verts, itris).Create();
+        // Made from a list of triangles, Jolt takes corners at the same place for one, and so
+        // knows which triangles lie side by side. With corners of their own every edge of a
+        // flat floor was the rim of something, and a person walking over it bobbed and was braked.
+        auto corner = [&](size_t i) { return Float3(tris[i].x, tris[i].y, tris[i].z); };
+        TriangleList list;
+        list.reserve(tris.size() / 3);
+        for (size_t i = 0; i + 2 < tris.size(); i += 3) list.push_back(Triangle(corner(i), corner(i + 1), corner(i + 2)));
+        ShapeSettings::ShapeResult res = MeshShapeSettings(list).Create();
         KeptShapes out;
         if (!res.HasError()) out.shape = res.Get();
         return out;
@@ -167,6 +164,10 @@ EMotionType to_jph_motion(MotionType m) {
         default:                    return EMotionType::Dynamic;
     }
 }
+// Rays go through triggers.
+struct NoSensors final : ObjectLayerFilter {
+    bool ShouldCollide(ObjectLayer layer) const override { return layer != LAYER_SENSOR; }
+};
 // Single-precision build (DOUBLE_PRECISION OFF) so RVec3 == Vec3 — one overload
 // covers both positions and velocities.
 glm::vec3 to_glm(Vec3Arg v) { return glm::vec3(v.GetX(), v.GetY(), v.GetZ()); }
@@ -189,6 +190,26 @@ struct PhysicsWorld::Impl {
     std::unordered_map<uint32_t, Ref<Ragdoll>> ragdolls;   // after `system`: gone before it
     uint32_t                             next_ragdoll = 1;
     uint64_t                             serial = 0;
+
+    BodyId add(const RefConst<Shape>& shape, const BodyDesc& d, MotionType motion) {
+        shapes.push_back(shape);
+        const bool is_static = motion == MotionType::Static;
+        BodyCreationSettings bcs(shape, RVec3(d.position.x, d.position.y, d.position.z),
+                                 Quat(d.rotation.x, d.rotation.y, d.rotation.z, d.rotation.w), to_jph_motion(motion),
+                                 d.sensor ? LAYER_SENSOR : is_static ? LAYER_STATIC : LAYER_MOVING);
+        bcs.mFriction    = d.friction;
+        bcs.mRestitution = d.restitution;
+        bcs.mIsSensor    = d.sensor;
+        bcs.mEnhancedInternalEdgeRemoval = shape->GetSubType() == EShapeSubType::Mesh;   // as in add_terrain_body
+        if (!is_static) {
+            bcs.mOverrideMassProperties = EOverrideMassProperties::CalculateInertia;
+            bcs.mMassPropertiesOverride.mMass = d.mass;
+        }
+        const BodyID id = system.GetBodyInterface().CreateAndAddBody(bcs, is_static ? EActivation::DontActivate : EActivation::Activate);
+        if (id.IsInvalid()) return kInvalidBody;
+        ++n_bodies;
+        return id.GetIndexAndSequenceNumber();
+    }
 };
 
 PhysicsWorld::PhysicsWorld() {
@@ -222,6 +243,7 @@ bool PhysicsWorld::init(glm::vec3 gravity, uint32_t max_bodies) {
     m.bp_interface.MapObjectToBroadPhaseLayer(LAYER_STATIC, BP_STATIC);
     m.bp_interface.MapObjectToBroadPhaseLayer(LAYER_MOVING, BP_MOVING);
     m.bp_interface.MapObjectToBroadPhaseLayer(LAYER_RAGDOLL, BP_MOVING);
+    m.bp_interface.MapObjectToBroadPhaseLayer(LAYER_SENSOR, BP_STATIC);
     // Moving collides with everything; static-vs-static never collides; a ragdoll
     // with the static world and other ragdolls only (not with the character it
     // was -- its capsule is still there -- nor with crates it would launch).
@@ -242,8 +264,6 @@ bool PhysicsWorld::init(glm::vec3 gravity, uint32_t max_bodies) {
 }
 
 BodyId PhysicsWorld::add_body(const BodyDesc& d) {
-    Impl& m = *impl_;
-
     ShapeSettings::ShapeResult res;
     switch (d.shape) {
         case ShapeType::Box:
@@ -261,43 +281,13 @@ BodyId PhysicsWorld::add_body(const BodyDesc& d) {
             break;
     }
     if (res.HasError()) return kInvalidBody;
-    RefConst<Shape> shape = res.Get();
-    m.shapes.push_back(shape);
-
-    const bool is_static = (d.motion == MotionType::Static);
-    const ObjectLayer layer = is_static ? LAYER_STATIC : LAYER_MOVING;
-    BodyCreationSettings bcs(shape,
-                             RVec3(d.position.x, d.position.y, d.position.z),
-                             Quat(d.rotation.x, d.rotation.y, d.rotation.z, d.rotation.w),
-                             to_jph_motion(d.motion), layer);
-    bcs.mFriction    = d.friction;
-    bcs.mRestitution = d.restitution;
-    if (!is_static) {
-        bcs.mOverrideMassProperties = EOverrideMassProperties::CalculateInertia;
-        bcs.mMassPropertiesOverride.mMass = d.mass;
-    }
-
-    BodyInterface& bi = m.system.GetBodyInterface();
-    BodyID id = bi.CreateAndAddBody(bcs, is_static ? EActivation::DontActivate : EActivation::Activate);
-    if (id.IsInvalid()) return kInvalidBody;
-    ++m.n_bodies;
-    return id.GetIndexAndSequenceNumber();
+    return impl_->add(res.Get(), d, d.motion);
 }
 
-BodyId PhysicsWorld::add_mesh_body(const std::vector<glm::vec3>& tris,
-                                   const glm::vec3& pos, const glm::quat& rot) {
-    Impl& m = *impl_;
+BodyId PhysicsWorld::add_mesh_body(const std::vector<glm::vec3>& tris, const BodyDesc& d) {
     if (tris.size() < 3) return kInvalidBody;
     const RefConst<Shape> shape = mesh_shape(tris);
-    if (!shape) return kInvalidBody;
-    m.shapes.push_back(shape);
-
-    BodyCreationSettings bcs(shape, RVec3(pos.x, pos.y, pos.z),
-                             Quat(rot.x, rot.y, rot.z, rot.w), EMotionType::Static, LAYER_STATIC);
-    BodyID id = m.system.GetBodyInterface().CreateAndAddBody(bcs, EActivation::DontActivate);
-    if (id.IsInvalid()) return kInvalidBody;
-    ++m.n_bodies;
-    return id.GetIndexAndSequenceNumber();
+    return shape ? impl_->add(shape, d, MotionType::Static) : kInvalidBody;
 }
 
 namespace {
@@ -423,6 +413,10 @@ BodyId PhysicsWorld::add_terrain_body(const TerrainGrid& g, const glm::vec3& cen
     const Quat rot = Quat::sRotation(Vec3::sAxisY(), 0.5f * JPH_PI);
     BodyCreationSettings bcs(s.shape, RVec3(center.x - half, center.y, center.z + half), rot,
                              EMotionType::Static, LAYER_STATIC);
+    // A ball that lands beside the edge between two triangles touches both, and the second one
+    // kicked it aside, on flat ground too: half of them, up to two metres. With this Jolt leaves
+    // out the edge of a triangle when the one beside it is touched from above.
+    bcs.mEnhancedInternalEdgeRemoval = true;
     BodyInterface& bi = m.system.GetBodyInterface();
     const BodyID id = bi.CreateAndAddBody(bcs, EActivation::DontActivate);
     if (id.IsInvalid()) return kInvalidBody;
@@ -431,6 +425,7 @@ BodyId PhysicsWorld::add_terrain_body(const TerrainGrid& g, const glm::vec3& cen
         m.shapes.push_back(s.patch);
         BodyCreationSettings pcs(s.patch, RVec3(center.x, center.y, center.z), Quat::sIdentity(),
                                  EMotionType::Static, LAYER_STATIC);
+        pcs.mEnhancedInternalEdgeRemoval = true;
         const BodyID pid = bi.CreateAndAddBody(pcs, EActivation::DontActivate);
         if (!pid.IsInvalid()) {
             ++m.n_bodies;
@@ -467,29 +462,9 @@ float PhysicsWorld::lowest_point() const {
 }
 
 BodyId PhysicsWorld::add_convex_body(const std::vector<glm::vec3>& points, const BodyDesc& d) {
-    Impl& m = *impl_;
     if (points.size() < 4) return kInvalidBody;   // need a non-degenerate 3D hull
     const RefConst<Shape> shape = convex_shape(points);
-    if (!shape) return kInvalidBody;
-    m.shapes.push_back(shape);
-
-    const bool is_static = (d.motion == MotionType::Static);
-    const ObjectLayer layer = is_static ? LAYER_STATIC : LAYER_MOVING;
-    BodyCreationSettings bcs(shape,
-                             RVec3(d.position.x, d.position.y, d.position.z),
-                             Quat(d.rotation.x, d.rotation.y, d.rotation.z, d.rotation.w),
-                             to_jph_motion(d.motion), layer);
-    bcs.mFriction    = d.friction;
-    bcs.mRestitution = d.restitution;
-    if (!is_static) {
-        bcs.mOverrideMassProperties = EOverrideMassProperties::CalculateInertia;
-        bcs.mMassPropertiesOverride.mMass = d.mass;
-    }
-    BodyID id = m.system.GetBodyInterface().CreateAndAddBody(
-        bcs, is_static ? EActivation::DontActivate : EActivation::Activate);
-    if (id.IsInvalid()) return kInvalidBody;
-    ++m.n_bodies;
-    return id.GetIndexAndSequenceNumber();
+    return shape ? impl_->add(shape, d, d.motion) : kInvalidBody;
 }
 
 void PhysicsWorld::remove_body(BodyId id) {
@@ -589,14 +564,15 @@ RayHit PhysicsWorld::raycast_filtered(const glm::vec3& origin, const glm::vec3& 
     RayCastResult result;
     const SpecifiedBroadPhaseLayerFilter bp_static(BP_STATIC);
     const SpecifiedObjectLayerFilter obj_static(LAYER_STATIC);
+    const NoSensors solid;
     const auto& query = impl_->system.GetNarrowPhaseQuery();
     bool any;
     if (ignore.empty()) {
-        any = static_only ? query.CastRay(ray, result, bp_static, obj_static) : query.CastRay(ray, result);
+        any = static_only ? query.CastRay(ray, result, bp_static, obj_static) : query.CastRay(ray, result, {}, solid);
     } else {
         IgnoreMultipleBodiesFilter filter;
         for (auto id : ignore) filter.IgnoreBody(BodyID(id));
-        any = query.CastRay(ray, result, {}, {}, filter);
+        any = query.CastRay(ray, result, {}, solid, filter);
     }
     if (any) {
         out.hit      = true;

@@ -3234,34 +3234,36 @@ void ShowInspector(EditorState& editor_state) {
                 }
 
                 ImGui::Separator();
-                bool dynamic = collider->IsDynamic();
-                if (ImGui::Checkbox("Dynamic (responds to gravity)##collider", &dynamic)) {
-                    collider->SetDynamic(dynamic);
-                    editor_state.editor_scene->MarkModified();
-                }
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Off  = Static: never moves, acts as immovable level geometry.\n"
-                                      "On   = Dynamic: falls under gravity, bounces, gets pushed.\n"
-                                      "The Player is special-cased to Kinematic regardless.");
-                }
-                if (dynamic) {
-                    float mass = collider->GetMass();
-                    if (ImGui::DragFloat("Mass (kg)##collider", &mass, 0.1f, 0.001f, 10000.0f)) {
-                        collider->SetMass(mass);
-                        editor_state.editor_scene->MarkModified();
-                    }
-                }
-
                 bool is_trigger = collider->IsTrigger();
-                if (ImGui::Checkbox("Trigger (overlap, no resolve)##collider", &is_trigger)) {
+                if (ImGui::Checkbox("Trigger##collider", &is_trigger)) {
                     collider->SetTrigger(is_trigger);
                     editor_state.editor_scene->MarkModified();
                 }
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Triggers still register contacts (game code can read them via\n"
-                                      "PhysicsWorld::GetBodyContacts) but bodies pass through them\n"
-                                      "instead of being pushed apart. Use for damage volumes, pickups,\n"
-                                      "checkpoints, etc.");
+                ImGui::SetItemTooltip("Not solid: people, crates and bullets go through it, and gravity leaves it alone.\n"
+                                      "To notice who is inside, add a Trigger Volume component.");
+                if (!is_trigger) {
+                    bool dynamic = collider->IsDynamic();
+                    if (ImGui::Checkbox("Dynamic (responds to gravity)##collider", &dynamic)) {
+                        collider->SetDynamic(dynamic);
+                        editor_state.editor_scene->MarkModified();
+                    }
+                    ImGui::SetItemTooltip("Off  = Static: never moves, acts as immovable level geometry.\n"
+                                          "On   = Dynamic: falls under gravity, bounces, gets pushed.\n"
+                                          "The Player is special-cased to Kinematic regardless.");
+                    if (float mass = collider->GetMass(); dynamic && ImGui::DragFloat("Mass (kg)##collider", &mass, 0.1f, 0.001f, 10000.0f)) {
+                        collider->SetMass(mass);
+                        editor_state.editor_scene->MarkModified();
+                    }
+                    if (float friction = collider->GetFriction(); ImGui::SliderFloat("Friction##collider", &friction, 0.0f, 1.0f, "%.2f")) {
+                        collider->SetFriction(friction);
+                        editor_state.editor_scene->MarkModified();
+                    }
+                    ImGui::SetItemTooltip("0 is ice, 1 is rubber. Both that touch count. Not for people: they walk on anything.");
+                    if (float bounce = collider->GetBounce(); ImGui::SliderFloat("Bounce##collider", &bounce, 0.0f, 1.0f, "%.2f")) {
+                        collider->SetBounce(bounce);
+                        editor_state.editor_scene->MarkModified();
+                    }
+                    ImGui::SetItemTooltip("0 stays down, 1 comes back up as high as it was. Of two that touch, the larger counts.");
                 }
 
                 if (ImGui::TreeNode("Collision Filtering##collider")) {

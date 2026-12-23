@@ -48,7 +48,6 @@ tried out; each issue says how.
 | [BUG-6] | A crash in v0.8.2 that was never explained | [OPEN_CRASH_20260830.md](research/OPEN_CRASH_20260830.md) has the first step | S |
 | [BUG-7] | `skinning_check` crashed at exit twice in about 90 runs, after every test had passed | [PERFORMANCE_AUDIT.md](research/PERFORMANCE_AUDIT.md), F16 | M |
 | [BUG-8] | The same run gives slightly different pictures while the GPU is the bottleneck | PERFORMANCE_AUDIT.md, F14 (o) | M |
-| [BUG-9] | A collider set to **Trigger** is still solid in Play. The navmesh leaves it out, so agents walk into it. The **Trigger Volume** component works | `BodyDesc` in `jolt_physics.h` has no such setting; the tick's tooltip in `inspector_panel.cpp` names a function of the old physics | S |
 | [BUG-10] | An FBX or USD file stays a cube in the editor. The asset browser lists both as meshes, and the loader knows only glTF, OBJ and `.pak` | `scene_render_bridge.h:256`; both importers exist and only `tools/assetcook` calls them | S |
 | [BUG-19] | **Mortal**, **Building** and **Perks** can be added in the Inspector and have no fields there. So how long a body stays and what it drops cannot be set | end of the list in `component_inspector.cpp` | S |
 
@@ -140,7 +139,6 @@ ragdolls.
 | [PHY-4] | Cloth, ropes, soft bodies | Missing | | L |
 | [PHY-5] | Destruction | Missing | | L |
 | [PHY-6] | Hits per body part | Partial | a character is one sphere or capsule. A script can add parts that share its health and move them with the bones. Missing: hitboxes set up in the Inspector | M |
-| [PHY-7] | Friction and bounce per collider | Partial | the physics takes both, the Inspector has no field for them, so nothing can be made slippery or bouncy | S |
 
 ### Animation
 
@@ -551,7 +549,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [BUG-6]: https://github.com/orgolis/c-Engine-Game/issues/205
 [BUG-7]: https://github.com/orgolis/c-Engine-Game/issues/204
 [BUG-8]: https://github.com/orgolis/c-Engine-Game/issues/203
-[BUG-9]: https://github.com/orgolis/c-Engine-Game/issues/202
 [BUG-10]: https://github.com/orgolis/c-Engine-Game/issues/201
 [BUG-19]: https://github.com/orgolis/c-Engine-Game/issues/212
 [FND-1]: https://github.com/orgolis/c-Engine-Game/issues/200
@@ -600,7 +597,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [PHY-4]: https://github.com/orgolis/c-Engine-Game/issues/160
 [PHY-5]: https://github.com/orgolis/c-Engine-Game/issues/159
 [PHY-6]: https://github.com/orgolis/c-Engine-Game/issues/158
-[PHY-7]: https://github.com/orgolis/c-Engine-Game/issues/157
 [ANI-1]: https://github.com/orgolis/c-Engine-Game/issues/156
 [ANI-2]: https://github.com/orgolis/c-Engine-Game/issues/155
 [ANI-3]: https://github.com/orgolis/c-Engine-Game/issues/154

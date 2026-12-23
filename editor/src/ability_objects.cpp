@@ -89,7 +89,7 @@ void sync_bodies(const Instance& obj, ScenePlaybackManager& play, bool remote) {
         if (!part->IsActiveInHierarchy()) { play.RemoveBodyForEntity(part->GetId()); continue; }
         auto body = play.BodyForEntity(part->GetId());
         if (body == physics::kInvalidBody) { play.AddRuntimeBody(part); continue; }
-        if (col->IsDynamic() && !remote) continue;
+        if (col->IsSimulated() && !remote) continue;
         auto* physics = play.GetPhysicsWorld();
         if (!physics) continue;
         const auto* t = part->GetTransform();

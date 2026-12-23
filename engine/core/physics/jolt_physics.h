@@ -38,6 +38,7 @@ struct BodyDesc {
     float      mass         = 1.0f;
     float      friction     = 0.5f;
     float      restitution  = 0.2f;
+    bool       sensor       = false;            // a trigger: everything goes through it, rays too
 };
 
 struct BodyState {
@@ -109,9 +110,8 @@ public:
     BodyId add_body(const BodyDesc& desc);
     // Add a STATIC triangle-mesh body (e.g. terrain / level geometry collider).
     // `triangles` is a soup: every 3 consecutive verts form one triangle.
-    BodyId add_mesh_body(const std::vector<glm::vec3>& triangles,
-                         const glm::vec3& position = glm::vec3(0.0f),
-                         const glm::quat& rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+    // `desc.shape` and `desc.motion` are ignored.
+    BodyId add_mesh_body(const std::vector<glm::vec3>& triangles, const BodyDesc& desc);
     // Add a body whose shape is the CONVEX HULL of `points` — the standard way
     // to give a DYNAMIC object a custom mesh shape (Jolt triangle meshes can
     // only be static). `desc.shape` is ignored; motion/mass/friction/etc. apply.
@@ -151,6 +151,7 @@ public:
     // not carved, overlapping the field by a ring of cells so no edge between
     // the two is a seam (`patch`, kInvalidBody when there are no holes).
     BodyId add_terrain_body(const TerrainGrid& grid, const glm::vec3& center, BodyId* patch = nullptr);
+    // What was at rest on it wakes up, and falls.
     void   remove_body(BodyId id);
 
     // Advance the simulation by `dt`. Call at a fixed timestep for determinism.
@@ -159,7 +160,7 @@ public:
     BodyState get_state(BodyId id) const;
 
     // Cast a ray from `origin` along `direction` (need not be unit-length) up to
-    // `max_distance`, returning the closest hit. Used by audio occlusion to test
+    // `max_distance`, returning the closest hit (never a sensor). Used by audio occlusion to test
     // line-of-sight between the listener and a source.
     RayHit    raycast(const glm::vec3& origin, const glm::vec3& direction, float max_distance,
                       const std::vector<BodyId>& ignore = {}) const;

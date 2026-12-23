@@ -865,9 +865,21 @@ void ScenePlaybackManager::SetupPlaybackCamera() {
                              playback_camera_->GetName());
 }
 
-static bool fill_collider_shape(const schizo::scene::ColliderComponent& c, const glm::vec3& world_scale,
-                                schizo::physics::BodyDesc& d) {
+// The body a collider makes. False: its shape is a mesh, whose triangles the caller has.
+static bool collider_body(const schizo::scene::ColliderComponent& c, const schizo::scene::Transform& at, bool net_client,
+                          schizo::physics::BodyDesc& d) {
     using schizo::physics::ShapeType;
+    using schizo::physics::MotionType;
+    const glm::vec3 world_scale = at.GetWorldScale();
+    d.position    = at.GetWorldPosition() + c.GetOffset();
+    d.rotation    = at.GetWorldRotation();
+    d.friction    = c.GetFriction();
+    d.restitution = c.GetBounce();
+    d.sensor      = c.IsTrigger();
+    // Net clients don't simulate props: theirs go where the host's are, and the local player
+    // still runs into them.
+    d.motion      = !c.IsSimulated() ? MotionType::Static : net_client ? MotionType::Kinematic : MotionType::Dynamic;
+    d.mass        = c.IsSimulated() ? c.GetMass() : 0.0f;
     switch (c.GetShape()) {
         case schizo::scene::ColliderShape::Box:
             d.shape = ShapeType::Box;
@@ -1139,8 +1151,8 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
         if (!t) continue;
 
         const glm::vec3 world_scale = t->GetWorldScale();
-        const glm::vec3 wpos = t->GetWorldPosition() + col->GetOffset();
-        const glm::quat wrot = t->GetWorldRotation();
+        BodyDesc d;
+        const bool shaped = collider_body(*col, *t, net_client_mode_, d);
         const bool is_player = (player_entity_ && ent == player_entity_);
 
         // The player is a kinematic capsule character (collide-and-slide),
@@ -1152,7 +1164,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                             ? col->GetHalfExtents().y * 2.0f * world_scale.y
                             : col->GetHeight() * world_scale.y;
             if (cd.height < 0.1f) cd.height = 1.2f;
-            cd.position = wpos;
+            cd.position = d.position;
             player_char_id_ = physics_world_->add_character(cd);
             player_radius_ = cd.radius;
             player_standing_cyl_ = cd.height;
@@ -1191,39 +1203,23 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                 tri_memo.emplace(mc->mesh_path, tris);
             }
             for (auto& v : tris) v *= world_scale;           // bake scale into the verts
-            if (col->IsDynamic()) {
-                // Jolt triangle meshes can't be dynamic â€” use the convex hull of
-                // the mesh verts (the standard approximation for dynamic meshes).
-                BodyDesc d;
-                d.position = wpos; d.rotation = wrot;
-                // Net clients don't simulate props: dynamic colliders become
-                // Kinematic bodies driven from the replicated entity transforms,
-                // so the local player still collides with them where drawn.
-                d.motion = net_client_mode_ ? MotionType::Kinematic : MotionType::Dynamic;
-                d.mass = col->GetMass();
-                { GWS_PROFILE_ZONE("physics.convex_body"); id = physics_world_->add_convex_body(tris, d); }
+            // Jolt's triangle meshes cannot move: what moves gets their convex hull.
+            if (col->IsSimulated()) {
+                GWS_PROFILE_ZONE("physics.convex_body");
+                id = physics_world_->add_convex_body(tris, d);
             } else {
                 GWS_PROFILE_ZONE("physics.mesh_body");
-                id = physics_world_->add_mesh_body(tris, t->GetWorldPosition() + col->GetOffset(), wrot);
+                id = physics_world_->add_mesh_body(tris, d);
             }
-        } else {
-            BodyDesc d;
-            if (!fill_collider_shape(*col, world_scale, d)) continue;
-            d.position    = wpos;
-            d.rotation    = wrot;
-            // Net clients: see the kinematic note on the dynamic-mesh path above.
-            d.motion      = col->IsDynamic()
-                              ? (net_client_mode_ ? MotionType::Kinematic : MotionType::Dynamic)
-                              : MotionType::Static;
-            d.mass        = col->IsDynamic() ? col->GetMass() : 0.0f;
+        } else if (shaped) {
             id = physics_world_->add_body(d);
         }
         if (id == kInvalidBody) continue;
 
         entity_bodies_.emplace(ent->GetId(), id);
-        if (col->IsDynamic()) dynamic_entities_.push_back(ent->GetId());  // incl. dynamic mesh (convex)
+        if (col->IsSimulated()) dynamic_entities_.push_back(ent->GetId());  // incl. dynamic mesh (convex)
         if (logger) logger->info("  +body '{}' [{}] shape={}", ent->GetName(),
-                                 col->IsDynamic() ? "Dynamic" : "Static", static_cast<int>(col->GetShape()));
+                                 col->IsTrigger() ? "Trigger" : col->IsDynamic() ? "Dynamic" : "Static", static_cast<int>(col->GetShape()));
         ++built;
     }
     // The physical rivers, shaped as they show: level, width and current.
@@ -1352,7 +1348,7 @@ uint64_t ScenePlaybackManager::PhysicsPrepareSignature(const schizo::scene::Scen
         if (!col || col->GetShape() != schizo::scene::ColliderShape::Mesh || !mc || mc->mesh_path.empty() || !ent->GetTransform()) continue;
         h.add(mc->mesh_path.data(), mc->mesh_path.size());
         h.value(ent->GetTransform()->GetWorldScale());
-        h.value(col->IsDynamic());
+        h.value(col->IsSimulated());
     }
     return h.a;
 }
@@ -1382,7 +1378,7 @@ std::function<void()> ScenePlaybackManager::PreparePhysics(const std::shared_ptr
         if (mc->use_asset_mesh && schizo::assets::AssetManager::GetInstance().GetMesh(mc->mesh_path)) continue;
         auto it = std::find_if(meshes->begin(), meshes->end(), [&](const MeshJob& j) { return j.path == mc->mesh_path; });
         if (it == meshes->end()) { meshes->push_back({mc->mesh_path, {}, {}}); it = std::prev(meshes->end()); }
-        it->uses.push_back({ent->GetTransform()->GetWorldScale(), col->IsDynamic()});
+        it->uses.push_back({ent->GetTransform()->GetWorldScale(), col->IsSimulated()});
     }
     if (grounds->empty() && meshes->empty()) return {};
     prepared_ = std::make_shared<PreparedMeshes>();
@@ -1582,14 +1578,8 @@ bool ScenePlaybackManager::AddRuntimeBody(const std::shared_ptr<schizo::scene::E
     if (!col || !t) return false;
     if (entity_bodies_.count(ent->GetId())) return true;   // already has one
 
-    const glm::vec3 ws = t->GetWorldScale();
     BodyDesc d;
-    d.position = t->GetWorldPosition() + col->GetOffset();
-    d.rotation = t->GetWorldRotation();
-    d.motion   = col->IsDynamic()
-                   ? (net_client_mode_ ? MotionType::Kinematic : MotionType::Dynamic)
-                   : MotionType::Static;
-    d.mass     = col->IsDynamic() ? col->GetMass() : 0.0f;
+    const bool shaped = collider_body(*col, *t, net_client_mode_, d);
     BodyId id = kInvalidBody;
     if (col->GetShape() == schizo::scene::ColliderShape::Mesh) {
         const auto* mesh = std::as_const(*ent).GetMeshComponent();
@@ -1597,15 +1587,14 @@ bool ScenePlaybackManager::AddRuntimeBody(const std::shared_ptr<schizo::scene::E
         if (!mesh || mesh->mesh_path.empty() ||
             (!collider_triangles_from_asset(*mesh, triangles) && !collider_triangles_from_disk(mesh->mesh_path, triangles)) ||
             triangles.empty()) return false;
-        for (auto& vertex : triangles) vertex *= ws;
-        id = col->IsDynamic() ? physics_world_->add_convex_body(triangles, d)
-                              : physics_world_->add_mesh_body(triangles, d.position, d.rotation);
-    } else if (fill_collider_shape(*col, ws, d)) {
+        for (auto& vertex : triangles) vertex *= t->GetWorldScale();
+        id = col->IsSimulated() ? physics_world_->add_convex_body(triangles, d) : physics_world_->add_mesh_body(triangles, d);
+    } else if (shaped) {
         id = physics_world_->add_body(d);
     }
     if (id == kInvalidBody) return false;
     entity_bodies_.emplace(ent->GetId(), id);
-    if (col->IsDynamic()) dynamic_entities_.push_back(ent->GetId());
+    if (col->IsSimulated()) dynamic_entities_.push_back(ent->GetId());
     return true;
 }
 
