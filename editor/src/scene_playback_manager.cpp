@@ -822,8 +822,9 @@ void ScenePlaybackManager::ApplyOriginShift(const glm::vec3& shift) {
     water_field_.origin += glm::vec2(shift.x, shift.z);
     for (float& l : water_field_.level) if (l > -1e29f) l += shift.y;
 
-    // 3) Cached world-space camera position follows the same rebase.
+    // 3) Cached world-space places of the camera follow the same rebase.
     camera_position_ += shift;
+    look_point_ += shift;
 }
 
 void ScenePlaybackManager::SetupPlaybackCamera() {

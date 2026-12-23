@@ -154,6 +154,7 @@
 #include "play_wind.h"            // Play's wind and foliage pushers (0.9.13)
 #include "play_settings.h"        // controls (actions) and game settings in Play
 #include "ecs/gameplay_movement.h" // the player's moves in Play (C4)
+#include "ecs/gameplay_places.h"   // what else has a place in the world when it is moved
 #include "ecs/gameplay_camera.h"   // the player's third-person camera rig
 #include "ecs/gameplay_tags.h"     // surface.climbable
 #include "ecs/gameplay_perks.h"    // statuses, ability zones, perks (0.8.68)
@@ -800,8 +801,15 @@ static void FollowOriginShift(EditorState& st, const glm::vec3& shift) {
     // longer under it.
     st.scene_navmesh.translate(shift);
     st.npc_agents.apply_origin_shift(shift);
-    st.play_effects.apply_shift(shift);
     if (st.scene_playback_manager) st.scene_playback_manager->ApplyOriginShift(shift);
+    if (st.ecs_bridge) schizo::ecs::move_gameplay_places(st.ecs_bridge->world(), shift);
+    st.play_changes.ApplyOriginShift(st.editor_scene->GetScene(), shift);
+    st.player_weapon.apply_shift(shift);
+    st.play_effects.apply_shift(shift);
+    st.shot_effects.apply_shift(shift);
+    schizo::editor::play_wind().apply_shift(shift);
+    for (auto& blast : st.blasts) blast.at += shift;
+    for (auto& hit : st.hud_hits) hit.from += shift;
     st.origin_shift += shift;
 }
 
@@ -877,13 +885,11 @@ static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Sc
     st.game_pause_open = false;
     // The world goes back to where it is in the file: what is kept of Play, and the
     // camera the editing goes on with, belong there.
-    const glm::vec3 home = st.world_streaming.bring_home(scene);
-    FollowOriginShift(st, home);
+    FollowOriginShift(st, st.world_streaming.bring_home(scene));
     // Diff BEFORE stopping: StopPlayback restores the authored transforms, so
-    // after it runs the play-end values are gone. Moved there and back, a position
-    // differs in its last digits: that is no change somebody made.
+    // after it runs the play-end values are gone.
     if (!st.play_origin && st.play_changes.has_baseline() && scene)
-        st.pending_play_changes = st.play_changes.Diff(scene, st.ecs_bridge, 1e-4f + 1e-6f * (std::abs(home.x) + std::abs(home.z)));
+        st.pending_play_changes = st.play_changes.Diff(scene, st.ecs_bridge);
     else
         st.pending_play_changes = {};
 

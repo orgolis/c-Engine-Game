@@ -122,6 +122,8 @@ public:
         effects_.clear();
         impacts_ = 0;
     }
+    /// The world was moved (floating origin): the marks stay where they were made.
+    void apply_shift(const glm::vec3& d) { for (Effect& e : effects_) { e.a += d; e.b += d; } }
     size_t count() const { return effects_.size(); }
 
     void append(const PrimitiveMeshCache& prims, MaterialGpuCache& mats, gws::renderer::gpu::VulkanDevice* device,
@@ -368,6 +370,9 @@ public:
         hud_.name = wd->name.c_str();
         hud_.weapon_id = wd->id;
     }
+
+    /// The world was moved (floating origin): so is whom a lunge is for.
+    void apply_shift(const glm::vec3& d) { lunge_at_ += d; }
 
 private:
     Hud      hud_;

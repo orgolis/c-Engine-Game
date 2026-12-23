@@ -109,7 +109,7 @@ void PlayModeChanges::Capture(const std::shared_ptr<schizo::scene::Scene>& scene
 
         Baseline b;
         b.entity_name = ent->GetName();
-        b.position    = t->GetLocalPosition();
+        b.position = b.moved_position = t->GetLocalPosition();
         b.rotation    = t->GetLocalRotation();
         b.scale       = t->GetLocalScale();
 
@@ -133,9 +133,17 @@ void PlayModeChanges::Capture(const std::shared_ptr<schizo::scene::Scene>& scene
         log->debug("[play-changes] baselined {} entities", baseline_.size());
 }
 
+void PlayModeChanges::ApplyOriginShift(const std::shared_ptr<schizo::scene::Scene>& scene, const glm::vec3& shift) {
+    if (!scene) return;
+    for (const auto& ent : scene->GetEntities()) {
+        if (!ent || ent->GetParent()) continue;      // a child goes along with its parent
+        if (const auto it = baseline_.find(ent->GetId()); it != baseline_.end()) it->second.moved_position += shift;
+    }
+}
+
 PlayChangeReport PlayModeChanges::Diff(
         const std::shared_ptr<schizo::scene::Scene>& scene,
-        EcsSceneBridge* bridge, float tolerance) const {
+        EcsSceneBridge* bridge) const {
     PlayChangeReport report;
     if (!scene || !has_baseline_) return report;
 
@@ -157,17 +165,17 @@ PlayChangeReport PlayModeChanges::Diff(
         const glm::vec3 pos = t->GetLocalPosition();
         const glm::quat rot = t->GetLocalRotation();
         const glm::vec3 scl = t->GetLocalScale();
-        if (vec_differs(base.position, pos, tolerance) || quat_differs(base.rotation, rot) ||
-            vec_differs(base.scale, scl)) {
+        const bool moved = vec_differs(base.moved_position, pos);
+        if (moved || quat_differs(base.rotation, rot) || vec_differs(base.scale, scl)) {
             PlayChange c;
             c.entity_id    = id;
             c.entity_name  = ent->GetName();
             c.component    = "Transform";
             c.is_transform = true;
-            c.position = pos; c.rotation = rot; c.scale = scl;
+            c.position = moved ? pos : base.position; c.rotation = rot; c.scale = scl;
 
             std::string s;
-            if (vec_differs(base.position, pos, tolerance)) {
+            if (moved) {
                 s = "moved to (" + fmt_f(pos.x) + ", " + fmt_f(pos.y) + ", " +
                     fmt_f(pos.z) + ")";
             }

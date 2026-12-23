@@ -31,6 +31,7 @@
 #include "ecs/gameplay_quests.h"
 #include "ecs/gameplay_npc.h"
 #include "ecs/gameplay_savegame.h"
+#include "ecs/gameplay_places.h"
 #include "ecs/gameplay_text.h"
 #include "ecs/gameplay_social.h"
 #include "ecs/gameplay_weapons.h"
@@ -666,6 +667,27 @@ int main() {
               launched && !flights.empty() && impacts.size() == 1 && impacts[0].on_actor &&
               std::fabs(t_hit - 0.225f) < 0.04f && w.get<ecs::AttributeSet>(pal).get("Health") == 75.0f &&
               w.get<ecs::AttributeSet>(foe).get("Health") == 100.0f && w.get<ecs::AbilityShots>(me).shots.empty());
+
+        // The world is moved under it while it flies (floating origin), and back.
+        for (const glm::vec3 by : {glm::vec3(-3008.0f, 0.0f, 1984.0f), glm::vec3(3008.0f, 0.0f, -1984.0f)}) {
+            ci.origin = ci.caster_pos = w.get<ecs::Transform>(me).position;
+            ecs::ability_detail::fire(w, me, *bolt, -1, ci, nullptr, nullptr);
+            w.registry().get_or_emplace<ecs::AbilityZones>(me).zones.assign(1, {"fire", glm::vec3(1.0f, 2.0f, 3.0f), 5.0f, 9.0f});
+            w.registry().get_or_emplace<ecs::Movement>(me).state.mantle_top = glm::vec3(4.0f, 5.0f, 6.0f);
+            ecs::tick_ability_shots(w, 1.0f / 60.0f, nullptr, nullptr, &impacts, &flights);
+            impacts.clear();
+            const float before = w.get<ecs::AttributeSet>(pal).get("Health");
+            w.each<ecs::Transform>([&](ecs::Entity, ecs::Transform& t) { t.position += by; });
+            ecs::move_gameplay_places(w, by);
+            for (int i = 0; i < 60 && impacts.empty(); ++i) ecs::tick_ability_shots(w, 1.0f / 60.0f, nullptr, nullptr, &impacts, &flights);
+            check("one that flies while the world is moved hits all the same, and the burning ground and the ledge move along",
+                  impacts.size() == 1 && impacts[0].on_actor && w.get<ecs::AttributeSet>(pal).get("Health") == before - 25.0f &&
+                      w.get<ecs::AbilityZones>(me).zones[0].pos == glm::vec3(1.0f, 2.0f, 3.0f) + by && w.get<ecs::Movement>(me).state.mantle_top == glm::vec3(4.0f, 5.0f, 6.0f) + by);
+        }
+        w.get<ecs::AbilityZones>(me).zones.clear();
+        w.get<ecs::AttributeSet>(pal).define("Health", 75.0f, 0.0f, 100.0f);
+        ci.origin = ci.caster_pos = {0, 1, 0};
+        impacts.clear();
 
         // The enemy side's jab passes its own (pal is in the way) and reaches the player.
         ecs::AbilityCastInput ej;

@@ -41,6 +41,8 @@ struct PlayWind {
                      pushes.end());
     }
     void reset() { overridden = false; pushes.clear(); }
+    /// The world was moved (floating origin).
+    void apply_shift(const glm::vec3& d) { for (auto& p : pushes) p.pos += d; }
 };
 
 inline PlayWind& play_wind() { static PlayWind w; return w; }

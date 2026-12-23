@@ -85,11 +85,15 @@ public:
     void Capture(const std::shared_ptr<schizo::scene::Scene>& scene,
                  EcsSceneBridge* bridge);
 
+    // The world was moved by `shift` (floating origin), and so were the scene's
+    // objects. Call it for each move: moved in the same steps, the baseline has
+    // the same last digits, and an object nobody touched has not changed.
+    void ApplyOriginShift(const std::shared_ptr<schizo::scene::Scene>& scene, const glm::vec3& shift);
+
     // Compare live state against the baseline. Call BEFORE StopPlayback, while
-    // the play-end values still exist. A position that is off by no more than
-    // `tolerance` metres has not changed.
+    // the play-end values still exist, and with the world back where it was.
     PlayChangeReport Diff(const std::shared_ptr<schizo::scene::Scene>& scene,
-                          EcsSceneBridge* bridge, float tolerance = 1e-4f) const;
+                          EcsSceneBridge* bridge) const;
 
     // Write the chosen changes into the authored scene. Call AFTER StopPlayback
     // so the restore does not undo them. Rows with keep == false are skipped.
@@ -114,6 +118,7 @@ private:
     struct Baseline {
         std::string entity_name;
         glm::vec3   position{0.0f};
+        glm::vec3   moved_position{0.0f};   // ... and after every move of the world
         glm::quat   rotation{1.0f, 0.0f, 0.0f, 0.0f};
         glm::vec3   scale{1.0f};
         // authorable component name -> serialized bytes at play start

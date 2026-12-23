@@ -534,24 +534,28 @@ int main() {
 
         // The floating origin has moved the world, and Stop comes: everything is
         // back where it was, to the last digit.
-        const glm::vec3 shift(-1024.0f, 0.0f, 4160.0f);
-        const glm::vec3 at = crate->GetTransform()->GetLocalPosition(), child_at = lid->GetTransform()->GetLocalPosition();
+        const glm::vec3 there(0.37f, 0.2f, 0.77f), at = crate->GetTransform()->GetLocalPosition(), child_at = lid->GetTransform()->GetLocalPosition();
         editor::PlayModeChanges changes;
         editor::EcsSceneBridge no_gameplay;
-        crate->GetTransform()->SetLocalPosition({0.1f, 0.2f, 0.3f});
+        crate->GetTransform()->SetLocalPosition(there);
         snap.take(s);
         changes.Capture(s, &no_gameplay);
-        for (const float way : {1.0f, 1.0f, -2.0f})
+        for (const glm::vec3 shift : {glm::vec3(-3008.0f, 0.0f, 4160.0f), glm::vec3(-5056.0f, 0.0f, 0.0f), glm::vec3(8064.0f, 0.0f, -4160.0f)}) {
             for (const auto& o : s->GetEntities())
-                if (!o->GetParent()) o->GetTransform()->SetLocalPosition(o->GetTransform()->GetLocalPosition() + way * shift);
-        const bool rounded = crate->GetTransform()->GetLocalPosition() != glm::vec3(0.1f, 0.2f, 0.3f);
-        const float tolerance = 1e-4f + 1e-6f * 2.0f * (1024.0f + 4160.0f);
-        check(rounded && changes.Diff(s, &no_gameplay, tolerance).changes.empty(), "a world that was moved and moved back is no change anybody made");
+                if (!o->GetParent()) o->GetTransform()->SetLocalPosition(o->GetTransform()->GetLocalPosition() + shift);
+            changes.ApplyOriginShift(s, shift);
+        }
+        check(glm::distance(crate->GetTransform()->GetLocalPosition(), there) > 1e-4f && changes.Diff(s, &no_gameplay).changes.empty(), "a world that was moved and moved back is no change anybody made");
+        const glm::quat facing = crate->GetTransform()->GetLocalRotation();
+        crate->GetTransform()->SetLocalRotation(glm::angleAxis(1.0f, glm::vec3(0.0f, 1.0f, 0.0f)) * facing);
+        const auto turned = changes.Diff(s, &no_gameplay);
+        check(turned.changes.size() == 1 && turned.changes[0].summary == "rotated" && turned.changes[0].position == there, "an object that was only turned keeps its place to the last digit");
+        crate->GetTransform()->SetLocalRotation(facing);
         crate->GetTransform()->SetLocalPosition({3004.7f, 1.0f, -12.345f});
-        const auto moved = changes.Diff(s, &no_gameplay, tolerance);
+        const auto moved = changes.Diff(s, &no_gameplay);
         check(moved.changes.size() == 1 && moved.changes[0].summary == "moved to (3004.7, 1, -12.3)", "a place far from the middle of the world can be read in the list");
         snap.put_back();
-        check(crate->GetTransform()->GetLocalPosition() == glm::vec3(0.1f, 0.2f, 0.3f) && lid->GetTransform()->GetLocalPosition() == child_at, "and Stop puts every position back exactly");
+        check(crate->GetTransform()->GetLocalPosition() == there && lid->GetTransform()->GetLocalPosition() == child_at, "and Stop puts every position back exactly");
         crate->GetTransform()->SetLocalPosition(at);
     }
 
