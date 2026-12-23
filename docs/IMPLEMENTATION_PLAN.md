@@ -75,7 +75,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 **1e · Large maps**
 
 - [x] **33** · [AI-1] · The navmesh in the background (M)
-- [ ] **58** · [REN-6] · Reversed depth (M)
+- [x] **58** · [REN-6] · Reversed depth (M)
 - [ ] NEW-16 · See farther than 1 km (M)
 
 **1f · Dead controls and crashes**
@@ -457,7 +457,7 @@ Some issues build a piece that others wait for. Build it so that all of them can
 | An object as text in memory | [BUG-2], done | NEW-2, [EDI-1], [EDI-10] | [EDI-3], [GAM-6], [SHP-5], [WLD-1], NEW-10 |
 | One function that saves all files of a scene | [BUG-14], done | [EDI-2] | NEW-8 |
 | Pictures without a person | [DBG-3], [DBG-2] | [DBG-6], [DBG-7] | all of step 4, [DBG-9] |
-| One place for the camera's matrices | [REN-6] | [REN-1], [SHA-2] | [PLT-4] |
+| One place for the camera's matrices | [REN-6], done | [REN-1], [SHA-2] | [PLT-4] |
 | Motion vectors | [REN-1] | [REN-2], [REN-21], [REN-18] | |
 | A table of data types | NEW-12 | NEW-13, NEW-14, [GAM-1] | [GAM-4], [AST-1] |
 | Contact events | [PHY-1] | [LOG-1], [PHY-5] | |
@@ -471,11 +471,6 @@ Some issues build a piece that others wait for. Build it so that all of them can
 
 #### 1e. Large maps
 
-- **58 · [REN-6]** (M) **Reversed depth.** Eight places build the camera's matrices today.
-  Make one function of them first, with a comparison picture. Then switch in one go: 13
-  depth comparisons, 5 clears, the sky tests, the depth pyramid, the biases, and the 27
-  shaders that work out a position from the depth. *Proof:* surfaces at 500 m stop
-  flickering. Near ones look as before.
 - **NEW-16** (M) **See farther than 1 km.** The editor shows nothing beyond 1 km, however
   large the map is, and no setting changes that. It gets a **View distance** in the
   **Camera** menu, kept for each person, that reaches across a map of 16 km to begin with.

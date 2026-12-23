@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "depth.glsl"
 // Froxel fog pass 3 (Stage 3.3): composite onto the HDR target. For each
 // pixel: find its view distance (G-buffer world position; sky uses the fog
 // far plane), map to the exponential slice coordinate, one trilinear tap of
@@ -21,7 +23,7 @@ layout(set = 0, binding = 0) uniform FroxelUBO {
     vec4 fog;          // w = far
 } ub;
 
-layout(set = 0, binding = 1) uniform sampler2D depthTex;     // G-buffer depth (1.0 = sky)
+layout(set = 0, binding = 1) uniform sampler2D depthTex;     // G-buffer depth (depth.glsl)
 layout(set = 0, binding = 2) uniform sampler3D integratedTex;
 
 layout(location = 0) in vec2 inUV;
@@ -36,10 +38,10 @@ float ign(vec2 px) {
 
 void main() {
     // Distance to the surface, from depth (F5) -- this used to read a
-    // position target whose w marked geometry; the depth clear (1.0) marks sky.
+    // position target whose w marked geometry; the cleared depth marks sky.
     float d = texture(depthTex, inUV).r;
     float dist = ub.fog.w;
-    if (d < 1.0 - 1e-5) {
+    if (!depth_is_sky(d)) {
         vec4 h = ub.inv_view_proj * vec4(inUV * 2.0 - 1.0, d, 1.0);
         dist = length(h.xyz / h.w - ub.cam_pos.xyz);
     }

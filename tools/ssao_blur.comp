@@ -23,7 +23,7 @@ layout(set = 0, binding = 3, r8) uniform writeonly image2D dstOcclusion;
 
 layout(push_constant) uniform PC {
     ivec2 output_size;
-    float depth_sigma;   // depth difference falloff (NDC units)
+    float depth_sigma;   // depth difference falloff (stored depth)
     float normal_sigma;  // normal-dot-product falloff (1 - dot)
     int   radius;        // kernel half-size in pixels (2 = 5x5), at most kMaxRadius
     float _pad0;

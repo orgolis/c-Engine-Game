@@ -13,6 +13,7 @@
  * The smoke test is "did the GPU accept what the render graph recorded?".
  */
 
+#include "renderer/gpu/vulkan/camera_depth.h"
 #include "renderer/gpu/vulkan/vulkan_device.h"
 #include "renderer/gpu/vulkan/vulkan_g_buffer.h"
 #include "renderer/gpu/vulkan/vulkan_lighting_pass.h"
@@ -218,6 +219,7 @@ int main() {
     cam.proj     = glm::perspective(glm::radians(60.0f),
                                     static_cast<float>(kSmokeWidth) / kSmokeHeight, 0.1f, 100.0f);
     cam.proj[1][1] *= -1.0f; // GL → Vulkan Y flip
+    cam.proj = gws::renderer::gpu::camera_depth(cam.proj);
     graph->set_camera(cam);
     std::cout << "[OK] RenderGraph created (camera set)\n";
 

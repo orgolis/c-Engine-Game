@@ -6,6 +6,7 @@
 #include "vulkan_gpu_instances.h"
 #include "vulkan_device.h"
 #include "vulkan_scene_mesh.h"
+#include "camera_depth.h"
 #include "gpu_instances_cull_spirv.h"
 #include "vk_mem_alloc.h"
 
@@ -488,7 +489,7 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
     if (occlusion && occlusion->depth && occlusion->width && occlusion->height) {
         const uint32_t depth_base = static_cast<uint32_t>(t.size());
         const size_t n = static_cast<size_t>(occlusion->width) * occlusion->height;
-        t.resize(t.size() + (n + 3) / 4, glm::vec4(1.0f));
+        t.resize(t.size() + (n + 3) / 4, glm::vec4(kFarDepth));
         std::memcpy(&t[depth_base], occlusion->depth, n * sizeof(float));
         t[15] = glm::vec4(bits(1u), bits(occlusion->width), bits(occlusion->height), bits(depth_base));
         for (int c = 0; c < 4; ++c) t[16 + c] = occlusion->view_proj[c];

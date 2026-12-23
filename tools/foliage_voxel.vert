@@ -152,9 +152,15 @@ void main() {
         vEye = vec4((mi * vec4(e.xyz / e.w, 1.0)).xyz, 1.0);
         vClipK = pc.viewProj * vec4(e.xyz / e.w, 1.0);
     } else {
-        // Orthographic: the direction, pointed away from the viewer (clip z grows along it).
+        // Orthographic: the direction, pointed away from the viewer. Clip z grows
+        // along it in the shadow map, and falls in the camera's depth (depth.glsl).
         vec3 d = e.xyz;
-        if (dot(vec4(pc.viewProj[0][2], pc.viewProj[1][2], pc.viewProj[2][2], pc.viewProj[3][2]).xyz, d) < 0.0) d = -d;
+#ifdef GWS_VOXEL_SHADOW
+        const float away = 1.0;
+#else
+        const float away = -1.0;
+#endif
+        if (dot(vec3(pc.viewProj[0][2], pc.viewProj[1][2], pc.viewProj[2][2]), d) * away < 0.0) d = -d;
         vEye = vec4(mat3(mi) * d, 0.0);
         vClipK = pc.viewProj * vec4(d, 0.0);
     }

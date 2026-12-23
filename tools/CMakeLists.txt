@@ -536,10 +536,23 @@ endif()
 # --gpu` check reads back a rendered pixel (issue #64) -- a wrong depth
 # convention in the shader would otherwise ship silently.
 add_executable(gbuffer_reconstruct_check gbuffer_reconstruct_check/main.cpp)
+target_include_directories(gbuffer_reconstruct_check PRIVATE ${CMAKE_SOURCE_DIR}/engine/renderer/gpu/vulkan)
 target_link_libraries(gbuffer_reconstruct_check PRIVATE glm)
 target_compile_features(gbuffer_reconstruct_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(gbuffer_reconstruct_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+# cameradepth_check: the camera's depth runs from 1 at the near plane to 0 at the
+# far one (camera_depth.h). Asserts that places 10 km away read back from it where
+# they are, that the nearer of two walls wins there, that nothing drawn passes for
+# sky, and that the frustum and the occlusion test go by the same rule.
+add_executable(cameradepth_check cameradepth_check/main.cpp)
+target_include_directories(cameradepth_check PRIVATE ${CMAKE_SOURCE_DIR}/engine/renderer/gpu/vulkan)
+target_link_libraries(cameradepth_check PRIVATE renderer)
+target_compile_features(cameradepth_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(cameradepth_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
 # palette_check: the command palette RANKS the way a person expects. A palette

@@ -123,8 +123,9 @@ void main() {
         // a small NDC-z delta at distant samples can correspond to many
         // world units, and we don't want spurious occlusion from depth
         // discontinuities at the far horizon.
-        float bias = is_far ? pc.bias * 10.0 : pc.bias;
-        if (actual_depth + bias < expected) {
+        // (Half of pc.bias, which was chosen when the stored depth went twice as far.)
+        float bias = 0.5 * (is_far ? pc.bias * 10.0 : pc.bias);
+        if (actual_depth > expected + bias) {   // something nearer there (depth.glsl)
             if (is_far) occ_far  += 1.0;
             else        occ_near += 1.0;
         }

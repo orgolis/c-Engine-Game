@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "depth.glsl"
 // The surface model (0.9.2): the same lobes as the deferred lighting pass.
 #include "pbr_brdf.glsl"
 // Accumulation pass for Weighted-Blended Order-Independent Transparency
@@ -185,13 +186,13 @@ vec3 refracted_scene(vec3 N, vec3 V, float ior, float thickness, float lod) {
         // The scene straight behind the surface: how far beyond the object it lies.
         float sd = texture(sceneDepth, here).r;
         float scene_d = front_d + 2.0 * thickness + 4.0;
-        if (sd < 1.0 - 1e-5) {
+        if (!depth_is_sky(sd)) {
             vec4 h = env.inv_view_proj * vec4(here * 2.0 - 1.0, sd, 1.0);
             scene_d = length(h.xyz / h.w - cam);
         }
         vec3 Pb = P2 + normalize(t2) * max(scene_d - length(P2 - cam), 0.05);
         vec2 u;
-        if (project_uv(Pb, u) && texture(sceneDepth, u).r >= gl_FragCoord.z) uv = u;
+        if (project_uv(Pb, u) && texture(sceneDepth, u).r <= gl_FragCoord.z) uv = u;   // not a thing in front of it
     }
     return textureLod(sceneColor, uv, lod).rgb;
 }
@@ -302,10 +303,11 @@ void main() {
                 + fog.rgb * max(covered - transmission * alpha * (env.screen.z > 0.0 ? 1.0 : 0.0), 0.0);
     }
     // Bavoil's depth-weight: emphasises near fragments, de-emphasises far.
-    // gl_FragCoord.z is in NDC [0,1]. The classic weight function:
+    // The classic weight function, of a depth that grows with distance from 0
+    // (twice the near plane) to 1:
     //   w = clamp(0.03 / (1e-5 + (depth)^4), 1e-2, 3e3)
     // Tweaked here to use a softer power for stability at large depths.
-    float depth = gl_FragCoord.z;
+    float depth = max(1.0 - 2.0 * gl_FragCoord.z, 0.0);
     float weight = clamp(0.03 / (1e-5 + pow(depth, 4.0)), 1e-2, 3e3);
 
     outAccum  = vec4(premult, covered) * weight;

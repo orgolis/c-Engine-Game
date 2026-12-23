@@ -15,7 +15,7 @@ enum class AoTechnique { SSAO = 0, HBAO, HDAO, GTAO, VXAO, RT };
 /// Bilateral-blur kernel for the AO occlusion texture.
 struct AoBlurParams {
     int   radius;        ///< kernel half-size in pixels; 2 => 5x5, 3 => 7x7
-    float depth_sigma;   ///< depth-difference falloff (NDC units)
+    float depth_sigma;   ///< depth-difference falloff (stored depth, camera_depth.h)
     float normal_sigma;  ///< normal-similarity falloff (1 - dot)
 };
 
@@ -38,8 +38,8 @@ constexpr AoBlurParams ao_blur_params_for(AoTechnique t) {
     // Only RT is stochastic. VXAO cone-traces a voxel field: analytic, and it
     // does not even run this blur today — but if it ever does, it wants the
     // analytic kernel, so it is grouped by what it IS, not by what it uses.
-    return (t == AoTechnique::RT) ? AoBlurParams{3, 0.04f, 0.30f}
-                                  : AoBlurParams{2, 0.01f, 0.20f};
+    return (t == AoTechnique::RT) ? AoBlurParams{3, 0.02f, 0.30f}
+                                  : AoBlurParams{2, 0.005f, 0.20f};
 }
 
 }  // namespace gws::renderer::gpu

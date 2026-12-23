@@ -37,6 +37,7 @@
 #include "vulkan/vulkan_occlusion_culler.h"
 #include "vulkan/vulkan_hzb_culler.h"
 #include "vulkan/vulkan_render_graph.h"
+#include "vulkan/camera_depth.h"
 #include "vulkan/vulkan_scene_mesh.h"
 #include "vulkan/vulkan_scene_material.h"
 #include "vulkan/vulkan_texture_manager.h"  // runtime texture handling (Stage 2)
@@ -14119,6 +14120,7 @@ int main(int argc, char** argv) {
                 cam.proj = seen.proj;
             }
             cam.proj[1][1] *= -1.0f;  // GL → Vulkan Y flip
+            cam.proj = gws::renderer::gpu::camera_depth(cam.proj);   // from here on 1 is near, 0 is far
             graph->set_camera(cam);
             // GWS_TEST_LOG_MOTION=<file.csv>: in Play, a line a frame -- the frame's
             // time, the camera drawn from, the player, and where the first-person
@@ -14143,7 +14145,7 @@ int main(int argc, char** argv) {
             // the eye (the first-person gun): the stored depth of that point.
             if (post_processing) {
                 const glm::vec4 near_clip = cam.proj * glm::vec4(0.0f, 0.0f, -1.5f, 1.0f);
-                post_processing->set_meter_near_depth(near_clip.w > 0.0f ? std::max(0.0f, near_clip.z / near_clip.w) : 0.0f);
+                post_processing->set_meter_near_depth(near_clip.w > 0.0f ? std::min(1.0f, near_clip.z / near_clip.w) : 1.0f);
             }
             // The lighting pass now needs view+proj so the in-shader sky
             // branch can reconstruct world-space view rays at empty pixels.

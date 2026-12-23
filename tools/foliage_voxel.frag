@@ -10,7 +10,7 @@
 // noise lives on the tree, not the screen: holes and normals move with it
 // instead of crawling as the camera turns (0.9.16). A ray that passes
 // everything is discarded. The hit writes its own depth, never
-// nearer than the box face (depth_greater keeps early depth rejection).
+// nearer than the box face (said in its layout, which keeps early depth rejection).
 //
 // Brick record (binding 4, from the brick's placement): mask low, mask high,
 // then one packed voxel per set bit (foliage_voxels.h):
@@ -38,7 +38,11 @@ layout(location = 8) flat in uint vFade;   // LOD fade (gpu_instances_cull.comp)
 
 layout(std430, set = DSET, binding = 4) readonly buffer Bricks { uint rec[]; };
 
+#ifdef GWS_VOXEL_SHADOW
 layout(depth_greater) out float gl_FragDepth;
+#else
+layout(depth_less) out float gl_FragDepth;   // the camera's depth: nearer is greater (depth.glsl)
+#endif
 
 #ifndef GWS_VOXEL_SHADOW
 #include "pbr_brdf.glsl"
@@ -153,7 +157,7 @@ void main() {
 
     // Depth: the clip position moves along the ray as the voxel position does.
     const vec4 clip_d = vEye.w > 0.5 ? vClip - vClipK : vClipK;
-    const vec4 clip_at = vClip + clip_d * max(hit_t, 0.0);   // never nearer than the face (depth_greater)
+    const vec4 clip_at = vClip + clip_d * max(hit_t, 0.0);   // never nearer than the face
     gl_FragDepth = clamp(clip_at.z / clip_at.w, 0.0, 1.0);
 
 #ifndef GWS_VOXEL_SHADOW

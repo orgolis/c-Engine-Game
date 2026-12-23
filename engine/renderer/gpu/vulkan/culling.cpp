@@ -22,8 +22,8 @@ static Plane extract_plane_from_matrix(const glm::mat4& vp, int plane_index) {
     // RIGHT:  (1, 3) + (0, 3)
     // TOP:    (1, 3) + (1, 3)
     // BOTTOM: (1, 3) - (1, 3)
-    // NEAR:   (2, 3)
-    // FAR:    (3, 3) - (2, 3)
+    // z >= 0: (2, 3)            the far plane of the camera's depth (camera_depth.h),
+    // z <= w: (3, 3) - (2, 3)   and its near plane; in the shadow map the other way round
 
     glm::vec4 row0 = glm::row(vp, 0);
     glm::vec4 row1 = glm::row(vp, 1);
@@ -44,10 +44,10 @@ static Plane extract_plane_from_matrix(const glm::mat4& vp, int plane_index) {
         case 3: // BOTTOM
             plane_vec = row3 + row1;
             break;
-        case 4: // NEAR
+        case 4: // z >= 0
             plane_vec = row2;
             break;
-        case 5: // FAR
+        case 5: // z <= w
             plane_vec = row3 - row2;
             break;
         default:
@@ -58,14 +58,18 @@ static Plane extract_plane_from_matrix(const glm::mat4& vp, int plane_index) {
     glm::vec3 normal(plane_vec);
     float offset = plane_vec.w;
 
-    // Normalize the plane so the normal has unit length.
+    // Normalize the plane so the normal has unit length. A far plane at infinity
+    // has no normal (0, 0, 0, d > 0): it stays as it is, which keeps everything.
+    // (Plane's constructor would divide by its length, and make it NaN.)
     float len = glm::length(normal);
-    if (len > 1e-6f) {
+    if (len > 1e-20f) {
         normal /= len;
         offset /= len;
     }
-
-    return Plane(normal, offset);
+    Plane plane;
+    plane.normal = normal;
+    plane.offset = offset;
+    return plane;
 }
 
 Frustum Frustum::from_matrix(const glm::mat4& vp) {

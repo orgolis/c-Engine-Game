@@ -62,16 +62,16 @@ bool occluded(mat4 m, vec3 c, vec3 h) {
         const vec3 n = q.xyz / q.w;
         lo = min(lo, n); hi = max(hi, n);
     }
-    if (lo.x < -1.0 || hi.x > 1.0 || lo.y < -1.0 || hi.y > 1.0 || lo.z < 0.0) return false;
+    if (lo.x < -1.0 || hi.x > 1.0 || lo.y < -1.0 || hi.y > 1.0 || hi.z > 1.0) return false;
     const vec2 sz = vec2(float(o.y), float(o.z));
     const ivec2 a = clamp(ivec2(floor((lo.xy * 0.5 + 0.5) * sz)), ivec2(0), ivec2(o.yz) - 1);
     const ivec2 b = clamp(ivec2(floor((hi.xy * 0.5 + 0.5) * sz)), ivec2(0), ivec2(o.yz) - 1);
     if (b.x - a.x > 7 || b.y - a.y > 7) return false;   // big on screen: not worth the reads
-    float far_d = 0.0;
+    float far_d = 1.0;   // nearer is greater (depth.glsl)
     for (int y = a.y; y <= b.y; ++y)
         for (int x = a.x; x <= b.x; ++x)
-            far_d = max(far_d, hzb_at(o.w, uint(y) * o.y + uint(x)));
-    return lo.z > far_d + 1e-4;
+            far_d = min(far_d, hzb_at(o.w, uint(y) * o.y + uint(x)));
+    return hi.z < far_d * (1.0 - 1e-3);   // a thousandth of the distance behind it, for the rounding
 }
 // `rep` draws per instance (placed parts): the command counts them all, the
 // visible list holds the instance once (the vertex shader divides).

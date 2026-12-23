@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "depth.glsl"
 // Water surface fragment stage (lakes, the sea and rivers).
 //
 // Ripples are noise, not three sines: two layers drifting along the flow (a
@@ -29,7 +30,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 dry[32];       // 8 volumes: 3 rows of world -> unit shape, then x = 1 an ellipsoid
 } u;
 
-layout(set = 0, binding = 1) uniform sampler2D depthTex;     // G-buffer depth (1.0 = sky)
+layout(set = 0, binding = 1) uniform sampler2D depthTex;     // G-buffer depth (depth.glsl)
 layout(set = 0, binding = 2) uniform samplerCube envMap;
 layout(set = 0, binding = 3) uniform sampler2D sceneTex;     // the lit scene before the water (0.9.22)
 layout(set = 0, binding = 4) uniform sampler2DArray waterMap;   // rivers running into still water (W2.0)
@@ -69,7 +70,7 @@ void main() {
     float d = texture(depthTex, suv).r;
     float frag_dist  = length(inWorldPos - cam);
     float scene_dist = 1e9;
-    if (d < 1.0 - 1e-5) {
+    if (!depth_is_sky(d)) {
         vec4 h = u.inv_view_proj * vec4(suv * 2.0 - 1.0, d, 1.0);
         scene_dist = length(h.xyz / h.w - cam);
     }
@@ -200,7 +201,7 @@ void main() {
         vec2  ruv  = clamp(suv + N.xz * bend, vec2(0.001), vec2(0.999));
         float rd   = texture(depthTex, ruv).r;
         float rthick = thickness;
-        if (rd < 1.0 - 1e-5) {
+        if (!depth_is_sky(rd)) {
             vec4 rh = u.inv_view_proj * vec4(ruv * 2.0 - 1.0, rd, 1.0);
             rthick = length(rh.xyz / rh.w - cam) - frag_dist;
         } else rthick = 1e4;
@@ -241,7 +242,7 @@ void main() {
                 vec2 uv = cp.xy / cp.w * 0.5 + 0.5;
                 if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
                 float sd = texture(depthTex, uv).r;
-                if (sd < 1.0 - 1e-5) {
+                if (!depth_is_sky(sd)) {
                     vec4 sh = u.inv_view_proj * vec4(uv * 2.0 - 1.0, sd, 1.0);
                     float scene_d = length(sh.xyz / sh.w - cam);
                     float ray_d   = length(rp - cam);

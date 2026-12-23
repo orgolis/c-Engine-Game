@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "depth.glsl"
 // Joint bilateral upsample of the half-res in-scatter into the HDR target.
 // A 3x3 neighbourhood of half-res taps is weighted by spatial falloff AND
 // world-position similarity (rebuilt from depth -- F5 -- it acts as an edge-stop), so
@@ -30,12 +32,11 @@ vec3 worldPos(vec2 uv) {
 
 void main() {
     vec2 texel = 1.0 / vec2(textureSize(scatterTex, 0));
-    // The sky (depth 1) has no surface: every sky pixel reconstructs to the far
+    // The sky has no surface: every sky pixel reconstructs to the far
     // plane, far from its neighbours, so a world-distance edge-stop kept none
     // of them -- the sky showed the march's raw dither as white speckles. Sky
     // taps now blend with sky taps (and never with geometry).
-    const float kSky = 1.0 - 1e-5;
-    bool center_sky = texture(depthTex, vUv).r >= kSky;
+    bool center_sky = depth_is_sky(texture(depthTex, vUv).r);
     vec3 center_pos = worldPos(vUv);
 
     vec3  sum  = vec3(0.0);
@@ -45,7 +46,7 @@ void main() {
         for (int x = -2; x <= 2; ++x) {
             vec2 uv = vUv + vec2(float(x), float(y)) * texel;
             vec3 s  = texture(scatterTex,  uv).rgb;
-            bool sky = texture(depthTex, uv).r >= kSky;
+            bool sky = depth_is_sky(texture(depthTex, uv).r);
             float spatial = exp(-float(x * x + y * y) * 0.3);
             float range;
             if (center_sky || sky) {

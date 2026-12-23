@@ -17,6 +17,7 @@
 // in later if needed.
 
 #extension GL_GOOGLE_include_directive : require
+#include "depth.glsl"
 #include "pbr_brdf.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -132,7 +133,7 @@ void main() {
     // sky pixel as a mirror (P=(0,0,0), V=normalize(-camera_pos)), traces a
     // bogus reflection, and composites grey over the sky background that
     // drifts with camera position. Use the same sky test as the lighting pass.
-    if (texture(depthTex, uv).r >= 1.0 - 1e-5) {
+    if (depth_is_sky(texture(depthTex, uv).r)) {
         imageStore(dstReflection, px, vec4(0.0));
         return;
     }

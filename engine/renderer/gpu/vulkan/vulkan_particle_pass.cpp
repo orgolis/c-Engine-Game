@@ -80,7 +80,7 @@ float fbm(vec2 p) {
     for (int i = 0; i < 4; ++i) { s += a * vnoise(p); p = p * 2.03 + vec2(17.1, 9.2); a *= 0.5; }
     return s;
 }
-float dist(float z) { float den = z + pc.params.x; return pc.params.y / (abs(den) < 1e-7 ? 1e-7 : den); }   // depth -> distance along the view (any sign convention)
+float dist(float z) { float den = z + pc.params.x; return pc.params.y / (abs(den) < 1e-12 ? 1e-12 : den); }   // depth -> distance along the view (any sign convention)
 
 // A frame `k` of image `img`'s sheet at `uv` (0..1 in the frame, y down the image).
 vec2 frame_uv(int img, float k, vec2 uv) {
@@ -633,7 +633,7 @@ bool VulkanParticlePass::create_pipeline() {
     VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     ds.depthTestEnable  = VK_TRUE;
     ds.depthWriteEnable = VK_FALSE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS_OR_EQUAL;
+    ds.depthCompareOp   = VK_COMPARE_OP_GREATER_OR_EQUAL;   // nearer is greater (camera_depth.h)
 
     // Premultiplied-ish additive: src alpha in, destination kept. Particles
     // brighten what is behind them and never darken it.

@@ -192,7 +192,7 @@ public:
     /**
      * @brief Auto-exposure leaves out pixels nearer than this stored depth
      *        (the depth of a point ~1.5 m ahead: gear in hand, not the
-     *        scene). 0 meters everything.
+     *        scene). 1 meters everything (camera_depth.h: nearer is greater).
      */
     void set_meter_near_depth(float d) { meter_near_depth_ = d; }
     bool is_auto_exposure_enabled() const { return auto_exposure_enabled_; }
@@ -405,7 +405,7 @@ private:
     bool pixelate_enabled_ = false;
     bool scanlines_enabled_ = false;
     bool auto_exposure_enabled_ = true;
-    float meter_near_depth_ = 0.0f;
+    float meter_near_depth_ = 1.0f;
 
     // Auto-exposure resources. Buffer persists across frames so the
     // smoothed exposure value carries over without CPU readback.

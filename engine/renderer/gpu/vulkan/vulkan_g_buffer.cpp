@@ -11,6 +11,7 @@
 #include "vulkan_scene_material.h"
 #include "vulkan_terrain_material.h"
 #include "vulkan_render_graph.h" // for DrawItem
+#include "camera_depth.h"
 #include "gbuffer_scene_spirv.h"  // pre-compiled SPIR-V fallback for GCC builds
 #include "gbuffer_scene_instanced_spirv.h"  // instanced vertex stage (draw_items)
 #include "gbuffer_scene_gpu_instances_spirv.h"  // GPU-culled instances
@@ -400,7 +401,7 @@ void VulkanGBuffer::begin_geometry_pass(VkCommandBuffer cmd) {
     // through the un-drawn region (instead of multiplying to black).
     clear_values[2].color = {{0.0f, 0.0f, 0.0f, 1.0f}};  // (emissive=0, ao=1)
     clear_values[3].color = {{0.0f, 0.0f, 0.0f, 0.0f}};  // (a standard surface; every G-buffer shader writes it)
-    clear_values[4].depthStencil = {1.0f, 0};
+    clear_values[4].depthStencil = {kFarDepth, 0};
     
     begin_info.clearValueCount = static_cast<uint32_t>(clear_values.size());
     begin_info.pClearValues = clear_values.data();
@@ -880,7 +881,7 @@ VkPipeline VulkanGBuffer::build_scene_variant(VkShaderModule vert, VkShaderModul
     ds.sType            = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     ds.depthTestEnable  = VK_TRUE;
     ds.depthWriteEnable = VK_TRUE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+    ds.depthCompareOp   = VK_COMPARE_OP_GREATER;   // nearer is greater (camera_depth.h)
 
     std::array<VkPipelineColorBlendAttachmentState, kColorAttachments> cbas{};
     for (auto& cba : cbas) {
@@ -1072,7 +1073,7 @@ void VulkanGBuffer::create_terrain_pipeline() {
     ds.sType            = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     ds.depthTestEnable  = VK_TRUE;
     ds.depthWriteEnable = VK_TRUE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+    ds.depthCompareOp   = VK_COMPARE_OP_GREATER;   // nearer is greater (camera_depth.h)
 
     std::array<VkPipelineColorBlendAttachmentState, kColorAttachments> cbas{};
     for (auto& cba : cbas) {

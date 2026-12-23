@@ -586,22 +586,22 @@ vec3 evaluateLight(Light L, vec3 N, vec3 V, vec3 worldPos,
 
 void main() {
     // Sky branch: pixels where the G-Buffer wrote no geometry have depth
-    // still at the cleared value of 1.0. Reconstruct the world-space view
+    // still at the cleared value of 0. Reconstruct the world-space view
     // ray per-pixel and sample the environment cubemap. Doing this here
     // (rather than in a separate sky pass) keeps depth + HDR state owned
     // entirely by this pass, sidestepping cross-pass sync problems that
     // were poisoning the downstream WBOIT transparent compositing.
     float gbufferDepth = texture(depthTex, inTexCoord).r;
-    if (gbufferDepth >= 1.0 - 1e-5) {
+    if (gbufferDepth <= 0.0) {
         vec2 ndc = inTexCoord * 2.0 - 1.0;
         // Position-independent view ray: unproject TWO points along the pixel's
         // ray (near + far) and take their difference. Subtracting the camera
         // position from a single far-plane world point (the old method) loses
         // float precision when the camera is far from the origin, which made the
         // reconstructed direction degenerate → the sky sampled a flat grey texel.
-        vec4 wNear = pc.invViewProj * vec4(ndc, 0.0, 1.0);
-        vec4 wFar  = pc.invViewProj * vec4(ndc, 1.0, 1.0);
-        vec3 viewDir = normalize(wFar.xyz / wFar.w - wNear.xyz / wNear.w);
+        vec4 wNear = pc.invViewProj * vec4(ndc, 1.0, 1.0);
+        vec4 wFar  = pc.invViewProj * vec4(ndc, 0.0, 1.0);
+        vec3 viewDir = normalize(wFar.xyz * wNear.w - wNear.xyz * wFar.w);
         outColor = vec4(texture(envCubemap, viewDir).rgb, 1.0);
         return;
     }

@@ -5,6 +5,8 @@
 
 #include "vulkan_hzb_culler.h"
 #include "vulkan_device.h"
+#include "camera_depth.h"
+#include "hzb_test.h"
 #include "hzb_downsample_spirv.h"
 
 #include <spdlog/spdlog.h>
@@ -365,7 +367,7 @@ bool VulkanHzbCuller::create_readback_buffer() {
         if (vkMapMemory(vk, readback_memory_[s], 0, bytes, 0, &readback_mapped_[s]) != VK_SUCCESS) return false;
     }
 
-    cpu_hzb_.assign(static_cast<size_t>(readback_width_) * readback_height_, 1.0f);
+    cpu_hzb_.assign(static_cast<size_t>(readback_width_) * readback_height_, kFarDepth);
     return true;
 }
 
@@ -522,9 +524,6 @@ void VulkanHzbCuller::test_visibility(const glm::vec3* aabb_mins,
         return;
     }
 
-    const float w = static_cast<float>(readback_width_);
-    const float h = static_cast<float>(readback_height_);
-
     // Wholly off THIS frame's screen (the frustum test passes boxes near its
     // corners that are not on it): not drawn, whatever the pyramid says.
     auto off_screen_now = [&](const glm::vec3& mn, const glm::vec3& mx) {
@@ -547,80 +546,14 @@ void VulkanHzbCuller::test_visibility(const glm::vec3* aabb_mins,
         const glm::vec3& mn = aabb_mins[i];
         const glm::vec3& mx = aabb_maxs[i];
 
-        // Project all 8 AABB corners to clip space. Track min/max screen
-        // coords and the minimum NDC depth (the closest point of the AABB
-        // to the camera). If any corner is behind the near plane, treat as
-        // visible — conservative when partially clipped.
-        float min_x =  std::numeric_limits<float>::infinity();
-        float min_y =  std::numeric_limits<float>::infinity();
-        float max_x = -std::numeric_limits<float>::infinity();
-        float max_y = -std::numeric_limits<float>::infinity();
-        float min_z =  std::numeric_limits<float>::infinity();
-
-        for (int c = 0; c < 8; ++c) {
-            glm::vec4 corner(
-                (c & 1) ? mx.x : mn.x,
-                (c & 2) ? mx.y : mn.y,
-                (c & 4) ? mx.z : mn.z,
-                1.0f);
-            glm::vec4 clip = view_proj * corner;
-            if (clip.w <= 0.0f) return 1;   // behind the near plane: visible
-            const float inv_w = 1.0f / clip.w;
-            const float ndc_x = clip.x * inv_w;
-            const float ndc_y = clip.y * inv_w;
-            const float ndc_z = clip.z * inv_w;
-            min_x = std::min(min_x, ndc_x);
-            min_y = std::min(min_y, ndc_y);
-            max_x = std::max(max_x, ndc_x);
-            max_y = std::max(max_y, ndc_y);
-            min_z = std::min(min_z, ndc_z);
-        }
-
-        // Off the pyramid's screen -- wholly or in part -- is NOT hidden: the
-        // pyramid is a frame or two old and knows nothing about what lay
-        // outside its view. The draws tested here already passed THIS frame's
-        // frustum, so a box off the old screen is one the camera has turned
-        // or moved toward. This returned "hidden" for a box wholly off the
-        // old screen, and tested a box partly off it by its on-screen part
-        // alone: whatever came into view at the edges while turning or
-        // walking was dropped for a frame or two -- shown, gone, shown.
-        if (max_x < -1.0f || min_x > 1.0f || max_y < -1.0f || min_y > 1.0f || min_z > 1.0f) {
-            reason_[i] = 1;
-            return off_screen_now(mn, mx) ? 0 : 1;
-        }
-        if (min_x < -1.0f || max_x > 1.0f || min_y < -1.0f || max_y > 1.0f) {
-            reason_[i] = 2;
-            return off_screen_now(mn, mx) ? 0 : 1;
-        }
-
-        // NDC → [0,1] UV, then to readback texel coords.
-        const float u0 = std::max(0.0f, (min_x * 0.5f + 0.5f)) * w;
-        const float v0 = std::max(0.0f, (min_y * 0.5f + 0.5f)) * h;
-        const float u1 = std::min(1.0f, (max_x * 0.5f + 0.5f)) * w;
-        const float v1 = std::min(1.0f, (max_y * 0.5f + 0.5f)) * h;
-        const int ix0 = std::clamp(static_cast<int>(std::floor(u0)), 0, static_cast<int>(readback_width_) - 1);
-        const int iy0 = std::clamp(static_cast<int>(std::floor(v0)), 0, static_cast<int>(readback_height_) - 1);
-        const int ix1 = std::clamp(static_cast<int>(std::floor(u1)), 0, static_cast<int>(readback_width_) - 1);
-        const int iy1 = std::clamp(static_cast<int>(std::floor(v1)), 0, static_cast<int>(readback_height_) - 1);
-
-        // The engine uses GLM with default (OpenGL) depth convention, so
-        // ndc_z is in [-1, 1] while Vulkan stores depth values in [0, 1].
-        // For ndc_z < 0 the AABB straddles Vulkan's near-clip plane —
-        // treat as "definitely visible" (conservative).
-        if (min_z < 0.0f) return 1;
-
-        // Sample the MAX (furthest) depth across the AABB's screen
-        // footprint. If our nearest NDC depth exceeds that, we're behind
-        // every visible pixel in the region → cull.
-        float region_max = 0.0f;
-        for (int y = iy0; y <= iy1; ++y) {
-            for (int x = ix0; x <= ix1; ++x) {
-                const float d = cpu_hzb_[y * readback_width_ + x];
-                region_max = std::max(region_max, d);
-            }
-        }
-        reason_[i] = 3;
-        return (min_z > region_max + 1e-4f) ? 0 : 1;
+        const HzbVerdict v = hzb_test_box(cpu_hzb_.data(), readback_width_, readback_height_, view_proj, mn, mx);
+        if (v == HzbVerdict::AtTheEye) return 1;
+        reason_[i] = v == HzbVerdict::OffScreen ? 1 : v == HzbVerdict::PartlyOff ? 2 : 3;
+        // Off the old picture's screen it knew nothing about it: drawn, unless it is
+        // off this frame's screen as well. (It once counted as hidden, and whatever
+        // came into view while turning was dropped for a frame: shown, gone, shown.)
+        if (reason_[i] != 3) return off_screen_now(mn, mx) ? 0 : 1;
+        return v == HzbVerdict::Hidden ? 0 : 1;
     };
 
     constexpr size_t kParallelTestMin = 2048;   // as the frustum culler (culling.cpp)

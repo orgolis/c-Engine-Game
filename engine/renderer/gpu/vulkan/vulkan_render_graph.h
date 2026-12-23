@@ -108,7 +108,8 @@ enum class RenderGraphStage : uint32_t {
  *
  * Geometry stage builds MVP from `view`/`proj`; lighting stage uses
  * `position` for view-direction reconstruction. Set via
- * `VulkanRenderGraph::set_camera` before each frame.
+ * `VulkanRenderGraph::set_camera` before each frame. `proj` is a projection
+ * as camera_depth() makes it (camera_depth.h), with y pointing down.
  */
 struct CameraData {
     glm::mat4 view     = glm::mat4(1.0f);

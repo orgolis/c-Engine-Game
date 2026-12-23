@@ -44,6 +44,6 @@ void main() {
     vec3 to_eye = env.camera_position.xyz - inWorldPos;
     vec3 n = normalize(inNormal);
     if (dot(n, to_eye) > 0.0) discard;                                       // a front face
-    if (gl_FragCoord.z > texture(sceneDepth, gl_FragCoord.xy / env.screen.xy).r) discard;
+    if (gl_FragCoord.z < texture(sceneDepth, gl_FragCoord.xy / env.screen.xy).r) discard;   // behind the scene (nearer is greater)
     outBack = vec4(n, length(to_eye));
 }

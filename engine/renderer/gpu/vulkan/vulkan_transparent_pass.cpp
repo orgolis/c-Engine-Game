@@ -22,6 +22,7 @@
 #include "vulkan_scene_material.h"
 #include "vulkan_shader_registry.h"
 #include "vulkan_render_graph.h"  // DrawItem, CameraData
+#include "camera_depth.h"
 #include "transparent_pass_spirv.h"
 #include "transparent_composite_spirv.h"
 #include "transmission_back_spirv.h"
@@ -437,7 +438,7 @@ bool VulkanTransparentPass::create_back_pipeline(VkShaderModule vert) {
     ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO; ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     VkPipelineDepthStencilStateCreateInfo ds{};
     ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-    ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_LESS;
+    ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_GREATER;   // nearer is greater (camera_depth.h)
     VkPipelineColorBlendAttachmentState cba{};
     cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     VkPipelineColorBlendStateCreateInfo cb{};
@@ -460,7 +461,7 @@ void VulkanTransparentPass::draw_backs(VkCommandBuffer cmd, const std::vector<Dr
     if (back_render_pass_ == VK_NULL_HANDLE || back_framebuffer_ == VK_NULL_HANDLE) return;
     std::array<VkClearValue, 2> clears{};
     clears[0].color = {{0.0f, 0.0f, 0.0f, 0.0f}};
-    clears[1].depthStencil = {1.0f, 0};
+    clears[1].depthStencil = {kFarDepth, 0};
     VkRenderPassBeginInfo rp{};
     rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO; rp.renderPass = back_render_pass_;
     rp.framebuffer = back_framebuffer_; rp.renderArea.extent = {width_, height_};
@@ -1204,7 +1205,7 @@ bool VulkanTransparentPass::initialize(VulkanDevice* device,
     ds.sType            = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     ds.depthTestEnable  = VK_TRUE;
     ds.depthWriteEnable = VK_FALSE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+    ds.depthCompareOp   = VK_COMPARE_OP_GREATER;   // nearer is greater (camera_depth.h)
 
     // Accum target: additive blend.
     VkPipelineColorBlendAttachmentState accum_blend{};

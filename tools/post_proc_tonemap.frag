@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "depth.glsl"
 // Post-process tonemap shader. Applies bloom add, ACES filmic tonemap,
 // contrast / saturation / gamma. Exposure now comes from a persistent
 // storage buffer written by the auto-exposure compute pass; if the
@@ -44,7 +46,7 @@ void main() {
 
     float live_exp = autoExposure.exposure;
     float exp_used = live_exp > 0.0 ? live_exp : pc.exposure;
-    if (pc.skyExposure > 0.0 && texture(sceneDepth, inTexCoord).r >= 1.0 - 1e-5) exp_used = pc.skyExposure;
+    if (pc.skyExposure > 0.0 && depth_is_sky(texture(sceneDepth, inTexCoord).r)) exp_used = pc.skyExposure;
     color *= exp_used;
 
     color = ACESFilm(color);

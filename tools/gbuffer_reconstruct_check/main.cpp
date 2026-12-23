@@ -10,11 +10,11 @@
 //
 // The formula mirrors lighting_pass.frag's `pc.invViewProj * vec4(ndc.xy,
 // depth, 1.0)`, homogeneous-divided. Vulkan's depth range is [0,1] (unlike
-// OpenGL's [-1,1]) and this engine uses standard, non-reversed depth —
-// VK_COMPARE_OP_LESS (vulkan_g_buffer.cpp), clear value 1.0, confirmed by
-// main()'s own `gbufferDepth >= 1.0 - 1e-5` sky check, which only makes
-// sense if the far plane is depth=1.0. So depth needs NO remapping; only
-// screen UV does (*2-1). Group 3 below exists specifically to prove that:
+// OpenGL's [-1,1]) and the matrix it goes through is the one that made it: a
+// projection whose depth camera_depth() has turned round, 1 at the near plane
+// and 0 at the far one (camera_depth.h; cameradepth_check has the rest of it).
+// So depth needs NO remapping; only screen UV does (*2-1). Group 3 below
+// exists specifically to prove that:
 // it computes the WRONG (GL-style) remap and confirms it does NOT
 // round-trip, so this check can actually distinguish the two conventions
 // rather than passing either way.
@@ -49,6 +49,7 @@
 #include <string>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include "camera_depth.h"
 
 namespace {
 
@@ -94,21 +95,6 @@ bool close(const glm::vec3& a, const glm::vec3& b, float eps) {
     return glm::length(a - b) < eps;
 }
 
-// Standard (non-reversed) Z packs depth precision toward the NEAR plane and
-// starves the far plane: a single float32 ULP of error in a depth value near
-// 1.0 can correspond to centimetres of world-space error at long range. This
-// is physics, not a formula bug — verified separately (see the tolerance
-// note below) to be smaller than the ORIGINAL RGBA16F position-texture's own
-// quantization error at the same distance, so reconstruction is not a
-// precision regression versus what shipped before. `close()` above uses a
-// fixed tight epsilon for the near-camera cases where this does not apply;
-// this scaled one is for cases deliberately placed near the far plane.
-bool close_at_range(const glm::vec3& a, const glm::vec3& b, const glm::vec3& camera_pos) {
-    const float distance = glm::length(a - camera_pos);
-    const float eps = std::max(1e-3f, distance * 1e-4f);
-    return glm::length(a - b) < eps;
-}
-
 // Forward-projects `world`, returning the (uv, depth) pair a real geometry
 // pass would leave in the G-buffer for it — the fixture every case below
 // hands to the function under test. `glm::vec2(ndc)` truncates the vec3;
@@ -131,6 +117,7 @@ int main(int, char** argv) {
     const glm::mat4 view = glm::lookAt(glm::vec3(2.0f, 2.0f, 3.0f), glm::vec3(0.0f), glm::vec3(0, 1, 0));
     glm::mat4 proj = glm::perspective(glm::radians(60.0f), 16.0f / 9.0f, 0.1f, 100.0f);
     proj[1][1] *= -1.0f;
+    proj = gws::renderer::gpu::camera_depth(proj);
     const glm::mat4 inv_view_proj = pushed_inv_view_proj(proj, view);
     const float eps = 1e-3f;  // float32 round-trip through a 4x4 inverse
 
@@ -163,13 +150,7 @@ int main(int, char** argv) {
             const glm::vec3 got = world_pos_from_depth(s.uv, s.depth, inv_view_proj, camera_pos);
             char label[96];
             std::snprintf(label, sizeof(label), "(%.1f, %.1f, %.1f) round-trips", p.x, p.y, p.z);
-            // Points placed deliberately near the far plane (99 units out of
-            // a far=100 camera) hit float32 depth's known precision floor —
-            // see close_at_range()'s comment. Everything else uses the tight
-            // fixed epsilon; a formula bug fails BOTH kinds of case, a
-            // precision artifact fails only the far one.
-            const bool near_far_plane = glm::length(p - camera_pos) > 50.0f;
-            check(label, near_far_plane ? close_at_range(got, p, camera_pos) : close(got, p, eps));
+            check(label, close(got, p, eps));   // near the far plane too: the depth is as fine there
         }
     }
 
@@ -178,8 +159,8 @@ int main(int, char** argv) {
         // uv=(0.5,0.5) is what main() samples for a straight-ahead pixel;
         // the corners are where a UV-remap sign error shows up first.
         const struct { glm::vec2 uv; float depth; } cases[] = {
-            {{0.5f, 0.5f}, 0.5f}, {{0.0f, 0.0f}, 0.5f}, {{1.0f, 0.0f}, 0.5f},
-            {{0.0f, 1.0f}, 0.5f}, {{1.0f, 1.0f}, 0.5f},
+            {{0.5f, 0.5f}, 0.02f}, {{0.0f, 0.0f}, 0.02f}, {{1.0f, 0.0f}, 0.02f},
+            {{0.0f, 1.0f}, 0.02f}, {{1.0f, 1.0f}, 0.02f},   // some 5 m away
         };
         for (const auto& c : cases) {
             const glm::vec3 world = world_pos_from_depth(c.uv, c.depth, inv_view_proj, camera_pos);
@@ -215,13 +196,10 @@ int main(int, char** argv) {
 
     std::printf("\n[group] a cleared (sky) pixel reads as the far plane, not garbage\n");
     {
-        // Sky pixels hold the depth clear value (1.0 -- VK_COMPARE_OP_LESS,
-        // vulkan_g_buffer.cpp) and main() treats `depth >= 1.0 - 1e-5` as
-        // sky. Reconstructing AT depth=1.0 must land on the far plane
-        // along that ray, not NaN or the origin -- contactShadow()'s
-        // replacement sky check (Task 2) depends on this being a
-        // well-defined point, not a divide-by-zero.
-        const glm::vec3 far_point = world_pos_from_depth({0.5f, 0.5f}, 1.0f, inv_view_proj, camera_pos);
+        // Sky pixels hold the depth clear value (kFarDepth, vulkan_g_buffer.cpp),
+        // which depth_is_sky() (tools/depth.glsl) asks for. Reconstructing AT it
+        // must land on the far plane along that ray, not NaN or the origin.
+        const glm::vec3 far_point = world_pos_from_depth({0.5f, 0.5f}, gws::renderer::gpu::kFarDepth, inv_view_proj, camera_pos);
         check("finite", std::isfinite(far_point.x) && std::isfinite(far_point.y) && std::isfinite(far_point.z));
         const float dist_from_camera = glm::length(far_point - glm::vec3(2.0f, 2.0f, 3.0f));
         check("close to the far plane (100 units), not the near one",
@@ -264,6 +242,13 @@ int main(int, char** argv) {
                   frag.find("return relH.xyz / relH.w + pc.cameraPos;") != std::string::npos);
             check("contactShadow projects camera-relative points through the inverse",
                   frag.find("viewProj * vec4(p - pc.cameraPos, 1.0)") != std::string::npos);
+            const std::string gb = read_file(root / "engine" / "renderer" / "gpu" / "vulkan" / "vulkan_g_buffer.cpp");
+            check("the G-buffer keeps the greater depth (the nearer surface) and clears to the far one",
+                  gb.find("VK_COMPARE_OP_GREATER") != std::string::npos && gb.find("VK_COMPARE_OP_LESS") == std::string::npos &&
+                  gb.find("clear_values[4].depthStencil = {kFarDepth, 0};") != std::string::npos);
+            const std::string editor = read_file(root / "editor" / "src" / "main.cpp");
+            check("and the editor hands the renderer a projection that was turned round",
+                  editor.find("cam.proj = gws::renderer::gpu::camera_depth(cam.proj);") != std::string::npos);
         }
     }
 

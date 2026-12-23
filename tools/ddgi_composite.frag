@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "depth.glsl"
 // DDGI composite — adds probe-grid indirect diffuse onto the lit HDR target
 // (blend ONE, ONE). Per pixel: 8-probe trilinear gather with smooth backface
 // weighting + Chebyshev visibility (mean / mean^2 from the depth atlas) so
@@ -53,7 +55,7 @@ vec2 atlas_uv(ivec3 pi, vec3 d, int S) {
 void main() {
     if (u.ambient.w < 0.5) { outColor = vec4(0.0); return; }
     // Sky gate — same far-plane test as the other screen passes.
-    if (texture(depthTex, inUV).r >= 1.0 - 1e-5) { outColor = vec4(0.0); return; }
+    if (depth_is_sky(texture(depthTex, inUV).r)) { outColor = vec4(0.0); return; }
 
     vec4 nrm = texture(normalTex, inUV);
     vec3 N = nrm.xyz;

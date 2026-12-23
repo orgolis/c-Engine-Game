@@ -312,7 +312,7 @@ void main() {
     color += bloom * pc.bloomIntensity;
     float live_exp = autoExposure.exposure;
     float exp_used = live_exp > 0.0 ? live_exp : pc.exposure;
-    if (pc.skyExposure > 0.0 && texture(sceneDepth, inTexCoord).r >= 1.0 - 1e-5) exp_used = pc.skyExposure;
+    if (pc.skyExposure > 0.0 && texture(sceneDepth, inTexCoord).r <= 0.0) exp_used = pc.skyExposure;
     color *= exp_used;
     color = ACESFilm(color);
     color = mix(vec3(0.5), color, pc.contrast);

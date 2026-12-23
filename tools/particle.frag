@@ -30,7 +30,7 @@ float fbm(vec2 p) {
     for (int i = 0; i < 4; ++i) { s += a * vnoise(p); p = p * 2.03 + vec2(17.1, 9.2); a *= 0.5; }
     return s;
 }
-float dist(float z) { float den = z + pc.params.x; return pc.params.y / (abs(den) < 1e-7 ? 1e-7 : den); }   // depth -> distance along the view (any sign convention)
+float dist(float z) { float den = z + pc.params.x; return pc.params.y / (abs(den) < 1e-12 ? 1e-12 : den); }   // depth -> distance along the view (any sign convention)
 
 // A frame `k` of image `img`'s sheet at `uv` (0..1 in the frame, y down the image).
 vec2 frame_uv(int img, float k, vec2 uv) {

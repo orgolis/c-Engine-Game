@@ -64,7 +64,9 @@ target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_scene_material.h
     gpu/vulkan/vulkan_terrain_material.h
     gpu/vulkan/vulkan_gltf_loader.h
+    gpu/vulkan/camera_depth.h
     gpu/vulkan/culling.h
+    gpu/vulkan/hzb_test.h
     gpu/vulkan/imgui_vulkan.h
     gpu/vulkan/reflection.h
     gpu/vulkan/gpu_profiler.h

@@ -16,9 +16,10 @@ Every number below is one of three kinds, and says which:
   about this engine until measured here.
 
 **Where the 17 candidates stand (0.9.46, checked in the code on 2026-12-22):**
-17 is done (GPU foliage, 0.9.14 to 0.9.21) and 9 is partly done (ray-traced AO
-at half size in 0.9.21, a cheaper blur in 0.9.46). The others are open and have
-their place in [ENGINE_PLAN.md](../ENGINE_PLAN.md).
+17 is done (GPU foliage, 0.9.14 to 0.9.21), 10 is done (reversed depth, 0.9.52)
+and 9 is partly done (ray-traced AO at half size in 0.9.21, a cheaper blur in
+0.9.46). The others are open and have their place in
+[ENGINE_PLAN.md](../ENGINE_PLAN.md).
 
 ## The short version
 
@@ -691,6 +692,8 @@ at once.
 
 ### 5.6 Depth precision: 75 mm at 500 m, and a near plane at 0.2 m
 
+*(Done in v0.9.52: `camera_depth.h`, `tools/depth.glsl`. What follows is how it was.)*
+
 The projection comes from `glm::perspective` with only the Y axis flipped. GLM
 builds an OpenGL projection, where clip-space depth runs from −w to w, and
 Vulkan keeps only 0 to w. Two consequences, both arithmetic for near = 0.1 m
@@ -924,8 +927,8 @@ tools in `tools/perf_research`.
    100. Log the compacted size per BLAS so the real ratio replaces the estimate.
 7. **Ambient occlusion.** GPU zones `AO.GTAO` and `AO.Blur` at 1920×1032, with
    screenshot comparison.
-8. **Reversed, zero-to-one depth.** A scene with geometry at 500 m and
-   ray-traced shadows, before and after.
+8. **Reversed, zero-to-one depth** (done in v0.9.52). A scene with geometry at
+   500 m and ray-traced shadows, before and after.
 9. **Render-target formats**, together with F10.
 10. **First-frame hitch and the import cache.** The slow-frame line and the
     start-up allocation count from `resolve_live.py ... count`.

@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "depth.glsl"
 // Under the water (W6.1): with the eye in a body of water, everything seen
 // through it -- the bed, the banks, the surface from below -- is dimmed by
 // that water and tinted by it (red goes first, then green: water.frag's
@@ -30,7 +31,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 shadow_on;    // x = 1 when it is there, y = bias
 } u;
 
-layout(set = 0, binding = 1) uniform sampler2D depthTex;     // G-buffer depth (1.0 = sky)
+layout(set = 0, binding = 1) uniform sampler2D depthTex;     // G-buffer depth (depth.glsl)
 layout(set = 0, binding = 2) uniform samplerCube envMap;
 layout(set = 0, binding = 3) uniform sampler2D sceneCopy;    // the view after the water, before the air
 layout(set = 0, binding = 6) uniform sampler2DArray waveDisp;
@@ -99,8 +100,7 @@ vec3 shafts(vec3 cam, vec3 dir, float dist, float level, vec3 L, vec3 absorb, fl
 void main() {
     vec2 suv = gl_FragCoord.xy / u.resolution.xy;
     vec3 cam = u.cam_time.xyz;
-    vec4 hp  = u.inv_view_proj * vec4(suv * 2.0 - 1.0, 0.5, 1.0);
-    vec3 dir = normalize(hp.xyz / hp.w - cam);
+    vec3 dir = depth_view_ray(u.inv_view_proj, suv * 2.0 - 1.0);
     float level = pc.center_sx.y;
     float t = u.cam_time.w;
 
@@ -116,7 +116,7 @@ void main() {
     // above (where the eye looks up through it).
     float d = texture(depthTex, suv).r;
     float scene_dist = 1e9;
-    if (d < 1.0 - 1e-5) {
+    if (!depth_is_sky(d)) {
         vec4 h = u.inv_view_proj * vec4(suv * 2.0 - 1.0, d, 1.0);
         scene_dist = length(h.xyz / h.w - cam);
     }

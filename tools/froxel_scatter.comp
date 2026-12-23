@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "depth.glsl"
 // Froxel fog pass 1: per-froxel in-scattering + extinction (0.9.3).
 //
 // The froxel grid is camera-frustum-aligned (X x Y across the screen, Z slices
@@ -161,8 +162,7 @@ void main() {
 
     // The froxel at a jittered depth inside it this frame (the history averages them).
     vec2 ndc = (vec2(f.xy) + 0.5) / vec2(FROXEL_X, FROXEL_Y) * 2.0 - 1.0;
-    vec4 wp_far = ub.inv_view_proj * vec4(ndc, 1.0, 1.0);
-    vec3 dir = normalize(wp_far.xyz / wp_far.w - ub.cam_pos.xyz);
+    vec3 dir = depth_view_ray(ub.inv_view_proj, ndc);
     float jitter = ub.noise.w;   // the same for every froxel: slices stay slices
     float dist = slice_dist(float(f.z) + jitter);
     vec3 P = ub.cam_pos.xyz + dir * dist;

@@ -18,6 +18,7 @@
  * GPU accepts what the new scene pipeline records with no validation errors.
  */
 
+#include "renderer/gpu/vulkan/camera_depth.h"
 #include "renderer/gpu/vulkan/vulkan_device.h"
 #include "renderer/gpu/vulkan/vulkan_g_buffer.h"
 #include "renderer/gpu/vulkan/vulkan_lighting_pass.h"
@@ -391,6 +392,7 @@ int main() {
     cam.proj     = glm::perspective(glm::radians(60.0f),
                                     static_cast<float>(kW) / kH, 0.1f, 100.0f);
     cam.proj[1][1] *= -1.0f;
+    cam.proj = gws::renderer::gpu::camera_depth(cam.proj);
     graph->set_camera(cam);
     graph->set_draw_items(draws);
     std::cout << "[OK] RenderGraph + " << draws.size() << " draw item(s)\n";

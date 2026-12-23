@@ -1,0 +1,282 @@
+// ============================================================================
+// cameradepth_check -- the camera's depth: 1 at the near plane, 0 at the far one
+// (engine/renderer/gpu/vulkan/camera_depth.h). Runs without a graphics card.
+//
+// Turned the usual way round, a scene with Near 0.1 showed nothing past some 7 km
+// whatever Far said, told walls 10 km away apart only when 30 m lay between them,
+// and read positions back metres off. The checks here are what that must not come
+// back to:
+//   [1] near is 1, far is 0, and x, y and w are what glm's projection gives
+//   [2] a place read back from its depth is where it was, near and far, also far
+//       from the world's origin
+//   [3] of two walls the nearer one wins, 10 km away too
+//   [4] what is drawn is never taken for the sky
+//   [5] the frustum keeps what the picture shows
+//   [6] a far plane too far for a float is one at infinity, not a NaN
+//   [7] the same view with a farther far plane (the water's)
+//   [8] what an earlier frame hid: behind a wall yes, the wall itself never
+//   [9] no shader goes by the old numbers
+// ============================================================================
+
+#include "camera_depth.h"
+#include "culling.h"
+#include "hzb_test.h"
+
+#include <glm/gtc/matrix_transform.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace gws::renderer::gpu;
+
+namespace {
+
+int g_passed = 0, g_failed = 0;
+void check(bool ok, const std::string& what) {
+    std::printf("  %s %s\n", ok ? "OK  " : "FAIL", what.c_str());
+    (ok ? g_passed : g_failed)++;
+}
+
+glm::mat4 lens(float near_plane, float far_plane, float fov = 45.0f) {
+    glm::mat4 p = glm::perspective(glm::radians(fov), 1920.0f / 1032.0f, near_plane, far_plane);
+    p[1][1] *= -1.0f;   // as the editor does it, before it turns the depth round
+    return camera_depth(p);
+}
+
+float depth_at(const glm::mat4& proj, float metres) {   // of a surface that far along the view, as the card stores it
+    const glm::vec4 c = proj * glm::vec4(0.0f, 0.0f, -metres, 1.0f);
+    return c.z / c.w;
+}
+
+std::string text_of(const std::filesystem::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream s;
+    s << f.rdbuf();
+    return s.str();
+}
+
+struct Range { float n, f; };
+constexpr Range kRanges[] = {{0.1f, 100.0f}, {0.1f, 1000.0f}, {0.2f, 20000.0f}, {0.1f, 100000.0f}, {1.0f, 100000.0f}, {0.05f, 25000.0f}};
+
+}  // namespace
+
+int main(int, char** argv) {
+    std::printf("cameradepth_check\n[1] near is 1, far is 0\n");
+    {
+        bool ends = true, rest = true, falls = true;
+        for (const Range& r : kRanges) {
+            const glm::mat4 p = lens(r.n, r.f);
+            glm::mat4 g = glm::perspective(glm::radians(45.0f), 1920.0f / 1032.0f, r.n, r.f);
+            g[1][1] *= -1.0f;
+            ends = ends && std::fabs(depth_at(p, r.n) - 1.0f) < 1e-5f && std::fabs(depth_at(p, r.f)) < 1e-6f;
+            for (int c = 0; c < 4; ++c) rest = rest && p[c][0] == g[c][0] && p[c][1] == g[c][1] && p[c][3] == g[c][3];
+            float last = 2.0f;
+            for (float d = r.n; d < r.f; d *= 1.01f) { const float z = depth_at(p, d); falls = falls && z < last; last = z; }
+        }
+        check(ends, "1 at the near plane and 0 at the far one, for six pairs of them");
+        check(rest, "x, y and w are what glm's projection gives");
+        check(falls, "and it falls with every step of a hundredth in between");
+
+        const glm::mat4 o = camera_depth(glm::ortho(-10.0f, 10.0f, -10.0f, 10.0f, 0.5f, 200.0f));
+        check(std::fabs(depth_at(o, 0.5f) - 1.0f) < 1e-6f && std::fabs(depth_at(o, 200.0f)) < 1e-6f &&
+              std::fabs(depth_at(o, 100.25f) - 0.5f) < 1e-6f, "a camera without perspective: the same, and evenly");
+    }
+
+    std::printf("[2] a place read back from its depth\n");
+    {
+        // As the shaders do it: from the picture's x and y and the stored depth, through
+        // the inverse of view and projection. Once relative to the camera (lighting,
+        // ambient occlusion, reflections), once in the world (water, fog, clouds).
+        std::mt19937 rng(11);
+        std::uniform_real_distribution<float> one(-1.0f, 1.0f);
+        const glm::mat4 p = lens(0.1f, 25000.0f);
+        const auto worst_at = [&](const glm::vec3& eye, float metres, bool world) {
+            float worst = 0.0f;
+            for (int k = 0; k < 400; ++k) {
+                const glm::vec3 to = glm::normalize(glm::vec3(one(rng), 0.4f * one(rng), one(rng)));
+                const glm::mat4 view = glm::lookAt(eye, eye + to, glm::vec3(0, 1, 0));
+                const glm::mat4 turn = glm::mat4(glm::mat3(view));
+                // A point in the picture at that distance.
+                const glm::vec3 seen(0.6f * one(rng) * metres, 0.35f * one(rng) * metres, -metres);
+                const glm::vec3 rel = glm::transpose(glm::mat3(view)) * seen;
+                const glm::vec4 c = p * turn * glm::vec4(rel, 1.0f);
+                const glm::vec4 at(c.x / c.w, c.y / c.w, c.z / c.w, 1.0f);
+                if (world) {
+                    const glm::vec4 h = glm::inverse(p * view) * at;
+                    worst = std::max(worst, glm::length((glm::vec3(h) / h.w - eye) - rel));
+                } else {
+                    const glm::vec4 h = glm::inverse(p * turn) * at;
+                    worst = std::max(worst, glm::length(glm::vec3(h) / h.w - rel));
+                }
+            }
+            return worst;
+        };
+        for (const float metres : {1.0f, 10.0f, 100.0f, 1000.0f, 10000.0f}) {
+            const float near_origin = worst_at(glm::vec3(3.0f, 2.0f, 5.0f), metres, false);
+            const float far_out     = worst_at(glm::vec3(8000.0f, 120.0f, -8000.0f), metres, false);
+            const float in_world    = worst_at(glm::vec3(8000.0f, 120.0f, -8000.0f), metres, true);
+            std::printf("       %6.0f m away: %.5f m off, 11 km from the origin %.5f m, in the world %.5f m\n", metres, near_origin, far_out, in_world);
+            check(near_origin < 1e-3f + metres * 3e-6f && far_out < 1e-3f + metres * 3e-6f && in_world < 0.02f + metres * 6e-6f,
+                  std::to_string(static_cast<int>(metres)) + " m away it is where it was");
+        }
+    }
+
+    std::printf("[3] of two walls the nearer one wins\n");
+    {
+        const glm::mat4 p = lens(0.1f, 25000.0f);
+        const struct { float at, apart; } walls[] = {{0.2f, 1e-5f}, {10.0f, 1e-4f}, {100.0f, 1e-3f}, {1000.0f, 0.01f}, {10000.0f, 0.1f}, {20000.0f, 0.2f}};
+        bool order = true;
+        for (const auto& w : walls)
+            for (int k = 0; k < 200; ++k) {
+                const float a = w.at * (1.0f + 0.001f * static_cast<float>(k));
+                order = order && depth_at(p, a) > depth_at(p, a + 2.0f * w.apart);
+            }
+        check(order, "two hundred-thousandths of the distance between them are enough, from 20 cm to 20 km");
+    }
+
+    std::printf("[4] what is drawn is not the sky\n");
+    {
+        bool drawn = true;
+        for (const Range& r : kRanges)
+            for (float d = r.n; d < r.f * 0.9f; d *= 1.02f) drawn = drawn && depth_at(lens(r.n, r.f), d) > kFarDepth;
+        check(drawn, "every surface up to the far plane is in front of the cleared depth");
+    }
+
+    std::printf("[5] the frustum keeps what the picture shows\n");
+    {
+        std::mt19937 rng(23);
+        std::uniform_real_distribution<float> one(-1.0f, 1.0f), zero(0.0f, 1.0f);
+        int lost = 0, shown = 0, kept = 0, boxes = 0;
+        for (const Range& r : {Range{0.1f, 1000.0f}, Range{0.1f, 25000.0f}}) {
+            const glm::vec3 eye(120.0f, 30.0f, -40.0f);
+            const glm::mat4 vp = lens(r.n, r.f) * glm::lookAt(eye, eye + glm::vec3(0.6f, -0.1f, 0.7f), glm::vec3(0, 1, 0));
+            const Frustum frustum = Frustum::from_matrix(vp);
+            for (int k = 0; k < 20000; ++k, ++boxes) {
+                const float away = r.n * std::pow(r.f * 1.5f / r.n, zero(rng));
+                const glm::vec3 mid = eye + away * glm::vec3(one(rng), 0.5f * one(rng), one(rng));
+                const glm::vec3 half = away * 0.2f * glm::vec3(zero(rng), zero(rng), zero(rng));
+                bool in_picture = false;
+                for (int s = 0; s < 27 && !in_picture; ++s) {
+                    const glm::vec4 c = vp * glm::vec4(mid + half * glm::vec3(static_cast<float>(s % 3 - 1), static_cast<float>(s / 3 % 3 - 1), static_cast<float>(s / 9 - 1)), 1.0f);
+                    in_picture = c.w > 0.0f && std::fabs(c.x) <= c.w && std::fabs(c.y) <= c.w && c.z >= 0.0f && c.z <= c.w;
+                }
+                const bool keeps = frustum.is_visible(AABB(mid - half, mid + half));
+                shown += in_picture;
+                kept += keeps;
+                lost += in_picture && !keeps;
+            }
+        }
+        std::printf("       %d boxes, %d in the picture, %d kept, %d lost\n", boxes, shown, kept, lost);
+        check(lost == 0 && shown > 1000, "no box that is in the picture is left out");
+        check(kept < boxes / 2, "and most of the others are");
+
+        const Frustum f = Frustum::from_matrix(lens(0.1f, 1000.0f)), one_metre = Frustum::from_matrix(lens(1.0f, 1000.0f));
+        const auto box = [](float z) { return AABB(glm::vec3(-0.01f, -0.01f, z - 0.01f), glm::vec3(0.01f, 0.01f, z + 0.01f)); };
+        check(f.is_visible(box(-0.15f)) && f.is_visible(box(-999.0f)) && !f.is_visible(box(-1001.0f)) && !f.is_visible(box(1.0f)) &&
+              one_metre.is_visible(box(-1.1f)) && !one_metre.is_visible(box(-0.8f)),
+              "it begins at Near and ends at Far");
+    }
+
+    std::printf("[6] farther than a float can say\n");
+    {
+        // Near 1 mm and Far 100 km: (far + near) / (far - near) is 1 in a float.
+        const glm::mat4 p = lens(0.001f, 100000.0f);
+        const Frustum f = Frustum::from_matrix(p);
+        bool numbers = true;
+        for (int i = 0; i < Frustum::plane_count; ++i)
+            numbers = numbers && std::isfinite(glm::length(f.planes()[i].normal)) && std::isfinite(f.planes()[i].offset);
+        check(p[2][2] == 0.0f, "its far plane is at infinity");
+        check(numbers, "the frustum's planes are numbers");
+        check(f.is_visible(AABB(glm::vec3(-10.0f, -10.0f, -90010.0f), glm::vec3(10.0f, 10.0f, -90000.0f))) &&
+              !f.is_visible(AABB(glm::vec3(-10.0f, -10.0f, 100.0f), glm::vec3(10.0f, 10.0f, 110.0f))),
+              "a box 90 km ahead is kept, one behind the camera is not");
+        check(depth_at(p, 90000.0f) > kFarDepth && depth_at(p, 90000.0f) < depth_at(p, 80000.0f), "and depth still counts out there");
+        // depth.glsl's depth_view_ray: without dividing by the far point's w, which is 0.
+        const glm::mat4 inv = glm::inverse(p);
+        const glm::vec4 a = inv * glm::vec4(0.3f, -0.2f, 1.0f, 1.0f), b = inv * glm::vec4(0.3f, -0.2f, 0.0f, 1.0f);
+        const glm::vec3 ray = glm::normalize(glm::vec3(b) * a.w - glm::vec3(a) * b.w);
+        const glm::vec4 c = p * glm::vec4(ray * 5000.0f, 1.0f);
+        check(std::fabs(c.x / c.w - 0.3f) < 1e-4f && std::fabs(c.y / c.w + 0.2f) < 1e-4f && ray.z < 0.0f, "the ray through a pixel is right");
+    }
+
+    std::printf("[7] the same view with a farther far plane\n");
+    {
+        const glm::mat4 p = lens(0.1f, 1000.0f), q = camera_depth_reaching(p, 30000.0f);
+        check(std::fabs(depth_at(q, 0.1f) - 1.0f) < 1e-4f && std::fabs(depth_at(q, 30000.0f)) < 1e-7f, "near stays, far is where it was asked for");
+        check(q[0] == p[0] && q[1] == p[1] && q[2][3] == p[2][3], "and the picture is the same");
+        check(camera_depth_reaching(p, 500.0f) == p && camera_depth_reaching(lens(0.001f, 100000.0f), 50000.0f) == lens(0.001f, 100000.0f),
+              "a view that reaches that far already is left alone");
+        const glm::mat4 o = camera_depth(glm::ortho(-1.0f, 1.0f, -1.0f, 1.0f, 0.1f, 50.0f));
+        check(camera_depth_reaching(o, 30000.0f) == o, "one without perspective too");
+    }
+
+    std::printf("[8] what an earlier frame hid\n");
+    {
+        // The pyramid's level: 60 x 32 depths, each the furthest of its part. A wall fills
+        // one half of the picture at `wall`, beside it is the sky.
+        constexpr uint32_t W = 60, H = 32;
+        const glm::mat4 p = lens(0.1f, 25000.0f);
+        bool hidden = true, front = true, itself = true, sky = true, edge = true;
+        for (const float side : {1.0f, -1.0f})
+        for (const float wall : {3.0f, 40.0f, 1000.0f, 8000.0f}) {
+            std::vector<float> seen(W * H);
+            for (uint32_t y = 0; y < H; ++y)
+                for (uint32_t x = 0; x < W; ++x) seen[y * W + x] = (x < W / 2) == (side > 0.0f) ? depth_at(p, wall) : kFarDepth;
+            const float s = wall * 0.02f;   // of the box
+            const auto ask = [&](float x, float z) {
+                x *= side;
+                return hzb_test_box(seen.data(), W, H, p, glm::vec3(x - s, -s, -z - s), glm::vec3(x + s, s, -z + s));
+            };
+            const float left = -0.3f;       // times the distance: well inside the wall's half (left, then right)
+            hidden = hidden && ask(left * wall * 1.2f, wall * 1.2f) == HzbVerdict::Hidden && ask(left * wall * 1.05f, wall * 1.05f) == HzbVerdict::Hidden;
+            front  = front && ask(left * wall * 0.8f, wall * 0.8f) == HzbVerdict::Visible;
+            itself = itself && ask(left * wall, wall + s) == HzbVerdict::Visible;           // its front lies on the wall
+            sky    = sky && ask(0.3f * wall * 1.2f, wall * 1.2f) == HzbVerdict::Visible;
+            edge   = edge && ask(0.0f, wall * 1.2f) == HzbVerdict::Visible;                 // half of it shows beside the wall
+        }
+        check(hidden, "behind a wall is hidden, 3 m to 8 km away, from a twentieth of the distance on");
+        check(front && sky && edge, "in front of it, before the sky and at its edge is not");
+        check(itself, "nor what the wall itself is made of");
+        std::vector<float> all(W * H, depth_at(p, 5.0f));
+        check(hzb_test_box(all.data(), W, H, p, glm::vec3(300.0f, -1.0f, -21.0f), glm::vec3(302.0f, 1.0f, -20.0f)) == HzbVerdict::OffScreen &&
+              hzb_test_box(all.data(), W, H, p, glm::vec3(-1.0f, -1.0f, -1.0f), glm::vec3(1.0f, 1.0f, 1.0f)) == HzbVerdict::AtTheEye &&
+              hzb_test_box(all.data(), W, H, p, glm::vec3(-50.0f, -1.0f, -21.0f), glm::vec3(2.0f, 1.0f, -20.0f)) == HzbVerdict::PartlyOff,
+              "beside the picture, round the eye and half out of it are said as such");
+    }
+
+    std::printf("[9] in the shaders\n");
+    {
+        std::filesystem::path tools;
+        std::error_code ec;
+        for (std::filesystem::path d = std::filesystem::absolute(argv[0]).parent_path(); !d.empty(); d = d.parent_path()) {
+            if (std::filesystem::exists(d / "tools" / "lighting_pass.frag", ec)) { tools = d / "tools"; break; }
+            if (d == d.parent_path()) break;
+        }
+        if (tools.empty()) std::printf("  SKIP needs a source checkout\n");
+        else {
+            std::string old_ones;
+            for (const auto& f : std::filesystem::directory_iterator(tools, ec)) {
+                const std::string ext = f.path().extension().string();
+                if (ext != ".comp" && ext != ".frag" && ext != ".vert" && ext != ".glsl") continue;
+                std::stringstream lines(text_of(f.path()));
+                for (std::string line; std::getline(lines, line);)      // (glass blending has a 1 of its own)
+                    if (line.find("1.0 - 1e-5") != std::string::npos && line.find("revealage") == std::string::npos)
+                        old_ones += " " + f.path().filename().string();
+            }
+            check(old_ones.empty(), "none takes a depth near 1 for the sky" + old_ones);
+            check(text_of(tools / "depth.glsl").find("bool depth_is_sky(float d) { return d <= 0.0; }") != std::string::npos && kFarDepth == 0.0f,
+                  "depth.glsl's sky is what the depth is cleared to");
+        }
+    }
+
+    std::printf("\n%d passed, %d failed\n", g_passed, g_failed);
+    return g_failed ? 1 : 0;
+}

@@ -7,6 +7,7 @@
 #extension GL_KHR_shader_subgroup_ballot : require
 #endif
 #extension GL_GOOGLE_include_directive : require
+#include "depth.glsl"
 // The surface model (0.9.2): the same lobes as the transparent and reflection passes.
 #include "pbr_brdf.glsl"
 // The sun through glass and water (0.9.3): bindings 19 (map), 20 (casters' depth), 21 (block),
@@ -200,10 +201,10 @@ float shadowRayEpsilon(vec3 worldPos, vec3 normal, vec3 ray_dir) {
     float ndotl = max(dot(normal, ray_dir), 0.0);
     float slope = sqrt(max(1.0 - ndotl * ndotl, 0.0)) / max(ndotl, 0.05);
     float scale = max(1.0, length(worldPos) * 1e-3);
-    // 0.9.5: and the error of the position itself. It is rebuilt from the depth
-    // buffer, whose step grows with the distance from the CAMERA (about 10 cm at
-    // 400 m) -- far ground started its rays under itself and shadowed itself in
-    // speckles that crawled whenever the camera moved.
+    // 0.9.5: and by how far the ground drawn may lie from the ground the ray meets.
+    // Far chunks are drawn with fewer triangles, up to half a pixel off, while the
+    // ray meets the finest ones: without this term far ground started its rays under
+    // itself and shadowed itself in speckles that crawled whenever the camera moved.
     float cam_d = length(worldPos - pc.cameraPos);
     return clamp(0.02 * (1.0 + slope) * scale + 0.0006 * cam_d * (1.0 + slope), 0.02, 4.0);
 }
@@ -400,7 +401,7 @@ float contactShadow(vec3 worldPos, vec3 N, vec3 Ldir) {
         vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
         if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;
         float sampleDepth = texture(depthTex, uv).r;
-        if (sampleDepth >= 1.0 - 1e-5) continue;        // sky pixel (same test main() uses)
+        if (depth_is_sky(sampleDepth)) continue;        // same test main() uses
         vec3 scenePos = worldPosFromDepth(uv, sampleDepth);
         float sceneDist  = length(scenePos - pc.cameraPos);
         float sampleDist = length(p - pc.cameraPos);
@@ -420,8 +421,7 @@ float shadowFadeOut(vec3 worldPos, float reach) {
     return smoothstep(reach * 0.85, reach, length(worldPos - pc.cameraPos));
 }
 
-// Contact shadows are contact-scale (a 0.6 m march): past 40 m they are under a pixel,
-// and the depth buffer's own error there read as false shadow on distant slopes.
+// Contact shadows are contact-scale (a 0.6 m march): past 40 m they are under a pixel.
 const float kContactReach = 40.0;
 
 // The sun's raster shadow: its map (PCF, the map's edge faded out) refined by
@@ -673,7 +673,7 @@ vec3 evaluateAreaLight(Light L, PbrSurface s, vec3 V, vec3 P) {
 
 void main() {
     float gbufferDepth = texture(depthTex, inTexCoord).r;
-    if (gbufferDepth >= 1.0 - 1e-5) {
+    if (depth_is_sky(gbufferDepth)) {
         // invViewProj here is the inverse of (proj * view-WITHOUT-translation),
         // so unprojecting the NDC gives the world-space ray DIRECTION
         // directly — no `world - cameraPos` subtraction. That subtraction
@@ -681,8 +681,7 @@ void main() {
         // origin, which made the sampled cubemap direction (and thus the
         // sky colour) drift toward grey with position.
         vec2 ndc = inTexCoord * 2.0 - 1.0;
-        vec4 dir4 = pc.invViewProj * vec4(ndc, 1.0, 1.0);
-        vec3 viewDir = normalize(dir4.xyz / dir4.w);
+        vec3 viewDir = depth_view_ray(pc.invViewProj, ndc);
         float skyIntensity = float((int(pc.flags) >> 12) & 2047) / 256.0;
         outColor = vec4(texture(envCubemap, viewDir).rgb * skyIntensity, 1.0);
         return;

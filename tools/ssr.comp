@@ -23,6 +23,7 @@
 // from the coarse linear march before refinement kicks in.
 
 #extension GL_GOOGLE_include_directive : require
+#include "depth.glsl"
 #include "pbr_brdf.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -147,7 +148,7 @@ void main() {
     // not catch them: SSR took every sky pixel for a mirror and composited its
     // bogus reflection over the sky -- white speckle over whole regions of it.
     // The same sky test as ssr_rt.comp and the lighting pass.
-    if (texture(depthTex, uv).r >= 1.0 - 1e-5) {
+    if (depth_is_sky(texture(depthTex, uv).r)) {
         imageStore(dstReflection, px, vec4(0.0));
         return;
     }

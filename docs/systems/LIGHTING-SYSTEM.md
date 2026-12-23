@@ -198,9 +198,10 @@ Post-Processing > Quality:
   terrain chunks at 3x their size per tier.
 - Caustics cover 16 / 24 / 36 m around the camera at Low / Medium / High.
 
-Fix: ray-traced shadow rays start lifted off the surface by an amount that now also grows with
-the distance from the camera -- a position rebuilt from depth is off by ~10 cm at 400 m, and far
-ground shadowed itself in speckles that crawled whenever the camera moved.
+Ray-traced shadow rays start lifted off the surface by an amount that also grows with the
+distance from the camera. Far ground is drawn with fewer triangles than the rays meet, up to
+half a pixel off. Without the lift it shadowed itself in speckles that crawled whenever the
+camera moved.
 Particles have no distance limit.
 
 ## Ray-traced AO cost (0.9.21)
@@ -209,6 +210,22 @@ RT AO (AO technique 5) runs at half the view's resolution, and casts 8 rays a
 pixel when it has a history to blend into (32 on the first frame or after a
 cut). The bilateral blur and the lighting's filtered read hide the step. It
 went from 11.5 to 0.7 ms at 1920x1032 on an RTX 3060.
+
+## The camera's depth (0.9.52)
+
+The depth buffer holds 1 at the camera's **Near** and 0 at its **Far**: nearer is greater. A
+pixel where nothing was drawn, the sky, holds 0. This way round a 32-bit float is as exact far
+away as it is up close, to about a ten-millionth of the distance. So **Far** can be what the
+map needs, 20 or 100 km, and **Near** can stay at 10 cm.
+
+- The engine's cameras make their projection as glm does. `camera_depth()`
+  (`engine/renderer/gpu/vulkan/camera_depth.h`) turns its depth round, once, where the frame's
+  camera is handed to the renderer.
+- Pipelines that test against it use `GREATER`, and it is cleared to `kFarDepth`.
+- Shaders include `tools/depth.glsl`: `depth_is_sky()` and `depth_view_ray()`.
+- The shadow map, the caustics and the voxels have a depth of their own, the usual way round.
+
+`cameradepth_check` holds the rules.
 
 ## Changing the shaders
 

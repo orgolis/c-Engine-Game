@@ -13,6 +13,7 @@
 // composite bilinearly upsamples it.
 
 #extension GL_GOOGLE_include_directive : require
+#include "depth.glsl"
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, std140) uniform Params {
@@ -87,23 +88,15 @@ void main() {
     if (px.x >= size.x || px.y >= size.y) return;
     vec2 uv = (vec2(px) + 0.5) / vec2(size);
 
-    // World-space view ray: unproject two clip-space points along the ray and
-    // take their difference (position-independent direction). Matches the
-    // lighting pass's reconstruction so it stays correct under this engine's
-    // OpenGL [-1,1] depth convention.
     vec2 ndc = uv * 2.0 - 1.0;
-    vec4 wN = ub.inv_view_proj * vec4(ndc, 0.0, 1.0);
-    vec4 wF = ub.inv_view_proj * vec4(ndc, 1.0, 1.0);
-    vec3 p_near = wN.xyz / wN.w;
-    vec3 p_far  = wF.xyz / wF.w;
-    vec3 dir = normalize(p_far - p_near);
+    vec3 dir = depth_view_ray(ub.inv_view_proj, ndc);
     vec3 origin = ub.camera_pos.xyz;
 
     // March endpoint: scene surface for geometry, max distance for sky.
     float depth = texture(depthTex, uv).r;
     float max_distance = ub.params.x;
     float end_dist = max_distance;
-    if (depth < 1.0 - 1e-5) {
+    if (!depth_is_sky(depth)) {
         // From depth (F5), with the same inverse the march direction uses.
         vec4 wp = ub.inv_view_proj * vec4(ndc, depth, 1.0);
         vec3 world_pos = wp.xyz / wp.w;

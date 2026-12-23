@@ -30,6 +30,13 @@
 > `GWS_TEST_SHOTS_ASYNC=1` makes `GWS_TEST_SHOTS` read frames back without
 > stalling the GPU (capturing the ordinary way waits for each frame, which
 > hides anything timing-dependent).
+>
+> **0.9.52.** The camera's depth runs from 1 (near) to 0 (far), so the pyramid
+> keeps the SMALLEST of four depths, still the furthest. The test for one box is
+> `hzb_test_box()` in `hzb_test.h`: hidden when its nearest point lies behind
+> what was seen there by more than a thousandth of the distance. Before, that
+> margin was a fixed depth, which came to hundreds of metres a kilometre away:
+> nothing that far was ever found hidden.
 
 ---
 

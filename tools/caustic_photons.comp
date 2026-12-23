@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "depth.glsl"
 #include "pbr_brdf.glsl"
 // Caustics (0.9.3): the photons, once each.
 //
@@ -126,7 +127,7 @@ bool find_screen_receiver(vec3 o, vec3 d, float range, out vec3 hit) {
         vec2 uv = c.xy / c.w * 0.5 + 0.5;
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return false;
         float sd = textureLod(sceneDepth, uv, 0.0).r;
-        if (sd >= 1.0 - 1e-5) {
+        if (depth_is_sky(sd)) {
             seen_front = true;                                   // the sky: nothing in front
         } else {
             vec4 s = cu.cam_inv_vp * vec4(uv * 2.0 - 1.0, sd, 1.0);

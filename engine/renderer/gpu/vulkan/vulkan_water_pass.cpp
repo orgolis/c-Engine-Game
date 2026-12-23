@@ -7,6 +7,7 @@
 #include "vulkan_inline_update.h"   // per-frame UBO data in the command stream
 #include "vulkan_device.h"
 #include "vulkan_g_buffer.h"
+#include "camera_depth.h"
 #include "water_spirv.h"
 
 #include <spdlog/spdlog.h>
@@ -27,21 +28,6 @@ namespace gws::renderer::gpu {
 namespace {
 constexpr int      kGrid     = 128;                      // quads per side of a caustic caster's grid
 
-// The scene's projection with its far plane moved out (W5.3): the water is
-// drawn to the horizon although the scene stops at 1 km. Only the depth row
-// changes (screen x, y stay), and the scene's depth is still read with the
-// scene's own inverse. glm's default (right-handed, depth -1..1) is what the
-// engine builds; anything else is returned as it was.
-glm::mat4 extend_far(const glm::mat4& P, float far_plane) {
-    const float A = P[2][2], B = P[3][2];
-    if (std::abs(P[2][3] + 1.0f) > 1e-4f || std::abs(A - 1.0f) < 1e-6f || std::abs(A + 1.0f) < 1e-6f) return P;
-    const float n = B / (A - 1.0f), f = B / (A + 1.0f);
-    if (!(n > 0.0f) || !(f > n) || far_plane <= f) return P;
-    glm::mat4 R = P;
-    R[2][2] = -(far_plane + n) / (far_plane - n);
-    R[3][2] = -2.0f * far_plane * n / (far_plane - n);
-    return R;
-}
 constexpr float kHorizon = 40000.0f;   // how far the sea goes on (W5.3)
 constexpr float kCasterReach = 250.0f;  // ...and how far round the camera it throws caustics
 
@@ -399,7 +385,7 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         // Depth only: the nearest water per pixel, nothing written to colour.
         VkPipelineDepthStencilStateCreateInfo dsd = ds;
         dsd.depthWriteEnable = VK_TRUE;
-        dsd.depthCompareOp   = VK_COMPARE_OP_LESS;
+        dsd.depthCompareOp   = VK_COMPARE_OP_GREATER;   // nearer is greater (camera_depth.h)
         VkPipelineColorBlendAttachmentState cbd{};
         cbd.colorWriteMask = 0;
         VkPipelineColorBlendStateCreateInfo cb_depth{};
@@ -923,7 +909,9 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
 
     FrameUBO u{};
     u.view       = view;
-    u.proj       = extend_far(proj, kHorizon * 1.5f);   // the water's own far plane (W5.3)
+    // The water's own far plane (W5.3): it is drawn to the horizon although the
+    // scene ends before it. The scene's depth is still read with the scene's own.
+    u.proj       = camera_depth_reaching(proj, kHorizon * 1.5f);
     u.inv_view_proj = glm::inverse(proj * view);           // the scene's, to read its depth
     u.cam_time   = glm::vec4(camera_position, time_seconds);
     last_cam_    = camera_position;
@@ -1035,7 +1023,7 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
 
     next("depth");
     VkClearValue clears[2]{};
-    clears[1].depthStencil = {1.0f, 0};
+    clears[1].depthStencil = {kFarDepth, 0};
     VkRenderPassBeginInfo rb{};
     rb.sType             = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     rb.renderPass        = render_pass_;
