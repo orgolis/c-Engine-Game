@@ -10821,6 +10821,7 @@ int main(int argc, char** argv) {
             // The script editor has a Save, an Undo and a Redo of its own on the same keys.
             const ImGuiWindow* keys_go_to = ImGui::GetCurrentContext()->NavWindow;
             const bool script_editor_has_keys = keys_go_to && std::strcmp(keys_go_to->RootWindow->Name, "Logic Script") == 0;
+            const bool hierarchy_has_keys = keys_go_to && std::strcmp(keys_go_to->RootWindow->Name, "Scene Hierarchy") == 0;
             const bool save_keys_allowed =
                 app_has_input_focus && !terminal_has_input_focus && !script_editor_has_keys && !play_owns_input &&
                 !game_window_mode && !editor_state.in_launcher;
@@ -10936,7 +10937,8 @@ int main(int argc, char** argv) {
                 if (editor_state.undo_redo_manager.CanRedo())
                     editor_state.undo_redo_manager.Redo();
             }
-            if (editor_shortcuts_allowed && scene_has_input_focus && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+            if (editor_shortcuts_allowed && (scene_has_input_focus || hierarchy_has_keys) &&
+                ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
                 auto sc = editor_state.editor_scene->GetScene();
                 if (auto o = FindEntityById(sc, editor_state.selected_entity_id)) DeleteObjects(editor_state, sc, {o});
             }

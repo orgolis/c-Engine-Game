@@ -227,7 +227,10 @@ void ShowSceneHierarchy(EditorState& editor_state) {
         // list below already holds them in order.
         auto draw_entity_row =
             [&](const std::shared_ptr<schizo::scene::Entity>& entity, bool has_children) -> bool {
-                ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_DefaultOpen;
+                // A click on the name selects and nothing else: it used to fold the
+                // children away as well.
+                ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_OpenOnArrow |
+                                           ImGuiTreeNodeFlags_OpenOnDoubleClick;
                 if (!has_children) {
                     flags |= ImGuiTreeNodeFlags_Leaf;
                 }
@@ -304,7 +307,6 @@ void ShowSceneHierarchy(EditorState& editor_state) {
                           sizeof(editor_state.rename_buffer),
                           "%s",
                           entity->GetName().c_str());
-                        ImGui::OpenPopup("Rename Entity");
                     }
 
                     if (ImGui::MenuItem("Duplicate")) {
@@ -469,15 +471,20 @@ void ShowSceneHierarchy(EditorState& editor_state) {
 void ShowRenameDialog(EditorState& editor_state) {
     if (!editor_state.show_rename_dialog) return;
 
+    // A popup belongs to the window that opens it. The entry in the menu used to do
+    // that, and so the dialog drawn here was another one, which never opened.
+    if (!ImGui::IsPopupOpen("Rename Entity")) ImGui::OpenPopup("Rename Entity");
     ImGui::SetNextWindowSize(ImVec2(350, 150), ImGuiCond_FirstUseEver);
     if (ImGui::BeginPopupModal("Rename Entity", &editor_state.show_rename_dialog)) {
         ImGui::Text("Enter new name:");
-        ImGui::InputText("##entityname", editor_state.rename_buffer, sizeof(editor_state.rename_buffer));
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        const bool enter = ImGui::InputText("##entityname", editor_state.rename_buffer, sizeof(editor_state.rename_buffer),
+                                            ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
 
         ImGui::Spacing();
         ImGui::Separator();
 
-        if (ImGui::Button("Rename", ImVec2(80, 0))) {
+        if (ImGui::Button("Rename", ImVec2(80, 0)) || enter) {
             auto scene = editor_state.editor_scene->GetScene();
             if (scene) {
                 auto entity = scene->GetEntityById(editor_state.rename_entity_id);
@@ -487,14 +494,14 @@ void ShowRenameDialog(EditorState& editor_state) {
 
                     if (old_name != new_name) {
                         // Create undo/redo command for rename
-                        auto rename_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                            [entity, new_name]() { entity->SetName(new_name); },
-                            [entity, old_name]() { entity->SetName(old_name); },
-                            "Rename to " + new_name
-                        );
-
-                        editor_state.undo_redo_manager.ExecuteCommand(std::move(rename_cmd));
-                        editor_state.editor_scene->MarkModified();
+                        const auto call_it = [entity, &editor_state](const std::string& name) {
+                            entity->SetName(name);
+                            editor_state.editor_scene->MarkModified();
+                        };
+                        editor_state.undo_redo_manager.ExecuteCommand(std::make_unique<schizo::editor::FunctionCommand>(
+                            [call_it, new_name]() { call_it(new_name); },
+                            [call_it, old_name]() { call_it(old_name); },
+                            "Rename to " + new_name));
                         spdlog::info("Renamed entity: {} -> {}", old_name, new_name);
                     }
                 }
@@ -504,7 +511,7 @@ void ShowRenameDialog(EditorState& editor_state) {
         }
 
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(80, 0))) {
+        if (ImGui::Button("Cancel", ImVec2(80, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
             editor_state.show_rename_dialog = false;
             ImGui::CloseCurrentPopup();
         }
