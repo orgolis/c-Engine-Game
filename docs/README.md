@@ -1,7 +1,9 @@
 # Documentation
 
 - New here? The [root README](../README.md) says what the engine is and how to build it.
-- **What exists, what is missing, what comes next**: [ENGINE_PLAN.md](ENGINE_PLAN.md).
+- **What exists and what is missing**: [ENGINE_PLAN.md](ENGINE_PLAN.md).
+- **In which order the open issues get done, and how each one gets built**:
+  [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
 ## Making a game
 
@@ -69,8 +71,9 @@ What was measured or read before something was built:
 
 ## Rules
 
-- **One plan.** [ENGINE_PLAN.md](ENGINE_PLAN.md) is the only one. A larger piece of work
-  may have its own plan while it runs. When it is done, its page under `systems/` or
+- **One plan.** [ENGINE_PLAN.md](ENGINE_PLAN.md) says what is missing, and
+  [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) when and how it gets built. A larger piece
+  of work may have its own plan while it runs. When it is done, its page under `systems/` or
   `testing/` says how it works, and the plan file is deleted. Git keeps it.
 - **A page says how to use the thing first**, then how it works, then its limits.
 - **Check before trusting a page**: the code is right and the page may be old.

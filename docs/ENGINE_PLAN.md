@@ -1,17 +1,18 @@
 # Engine plan
 
-What GameWorldshaper has, what is missing, and what to do next.
+What GameWorldshaper has and what is missing. In which order the open issues get done, and
+how each one gets built, is in the [implementation plan](IMPLEMENTATION_PLAN.md).
 
-This is the only plan. It was written on 2026-12-22 for v0.9.46. The open items of the
-older plans were compared with the code, and what is still missing is in here. The
-plans of April 2026 were checked by their open lists and their design chapters, not line
-by line. The old files are gone from the tree and stay in git
-([how to read them](#the-plans-this-one-replaces)).
+There is no other plan than these two. This one was written on 2026-12-22 for v0.9.46. The
+open items of the older plans were compared with the code, and what is still missing is in
+here. The plans of April 2026 were checked by their open lists and their design chapters,
+not line by line. The old files are gone from the tree and stay in git ([how to read
+them](#the-plans-this-one-replaces)).
 
-**Keeping it true.** When something is finished, delete its row here, close its issue,
-and describe it in its page under [systems/](systems/) or [testing/](testing/). A new
-idea becomes a row and an issue. Check a row in the code before starting on it: a plan
-line is an intention, not a fact.
+**Keeping it true.** When something is finished, delete its row here and its entry in the
+implementation plan, close its issue, and describe it in its page under
+[systems/](systems/) or [testing/](testing/). A new idea becomes a row and an issue. Check
+a row in the code before starting on it: a plan line is an intention, not a fact.
 
 ## How to read it
 
@@ -21,34 +22,22 @@ line is an intention, not a fact.
   one.
 - Every row has an [issue](https://github.com/orgolis/c-Engine-Game/issues) with the same
   ID in its title, and the ID links to it. The issue has the details, and the milestones
-  there are the order of work below. Commits can name the ID.
+  there are the steps of the [order of work](#order-of-work). Commits can name the ID.
 - `Hub#5` is an issue of [WorldShaper-Hub](https://github.com/orgolis/WorldShaper-Hub/issues),
   `Samples#2` one of
   [WorldShaper-Samples](https://github.com/orgolis/WorldShaper-Samples/issues).
 
 ## Order of work
 
-1. **Bugs and dead controls**: [BUG-12] and [BUG-13] first, they change a scene without a
-   word. Then [BUG-1] to [BUG-10] and [BUG-14] to [BUG-19]. Small, and people run into them.
-2. **Small and certain**: [REN-8], [FND-1] to [FND-4], [FND-10], [AI-1], [EDI-1], [AUD-1].
-3. **Rendering speed**: [REN-1], then [REN-2] and [REN-3]. Then [REN-4], [REN-5], [REN-6] and
-   [REN-9].
-4. **What a game cannot do without**: [GAM-2] (more than one scene), [GAM-3] (placing a
-   prefab while playing), [UI-1] (gamepad), [PHY-1] (contacts), [GAM-6] (saving more).
-5. **Finish what is half there**: [GAM-1] (quests, crafting, trading, vehicles and
-   building have rules but no way in), [GAM-5] (cutscenes), [REN-19] (keeping the look),
-   [AI-3]. Then [GAM-4] (dialogue), [GAM-7] (screens) and [PHY-2] (joints).
-6. **Recording and replaying a session**: [DBG-1]. It gets harder with every system that
-   behaves differently from run to run, so it should not wait for long.
-7. **A bigger, living world**: [WLD-1] to [WLD-5].
-8. **Trust in the editor**: [EDI-10], [EDI-2] to [EDI-4], [EDI-8], [AST-1], [AST-2].
-9. **Shipping**: [UI-2], [UI-3], [SHP-1] to [SHP-3], [PLT-1].
-10. **Later**: [SHA-1] (2D), [SHA-2] (split screen), [PLT-3] (web), [PLT-4] (XR, then mobile).
+The order is in the [implementation plan](IMPLEMENTATION_PLAN.md#the-order): every open
+issue in one list, to work through from top to bottom. Its ten steps are the ten milestones
+on GitHub. The names are the same, and five of the numbers differ until the milestones are
+renumbered.
 
 ## Bugs and dead controls
 
 BUG-1 to BUG-4, BUG-9, BUG-10 and BUG-19 were found by reading the code and have not been
-tried out in the running editor. BUG-5 to BUG-8 are older findings. BUG-12 to BUG-18 were
+tried out in the running editor. BUG-5 to BUG-8 are older findings. BUG-15 to BUG-18 were
 tried out; each issue says how.
 
 | ID | What | Where | Size |
@@ -63,9 +52,6 @@ tried out; each issue says how.
 | [BUG-8] | The same run gives slightly different pictures while the GPU is the bottleneck | PERFORMANCE_AUDIT.md, F14 (o) | M |
 | [BUG-9] | A collider set to **Trigger** is still solid in Play. The navmesh leaves it out, so agents walk into it. The **Trigger Volume** component works | `BodyDesc` in `jolt_physics.h` has no such setting; the tick's tooltip names a function of the old physics, `main.cpp:7938` | S |
 | [BUG-10] | An FBX or USD file stays a cube in the editor. The asset browser lists both as meshes, and the loader knows only glTF, OBJ and `.pak` | `scene_render_bridge.h:256`; both importers exist and only `tools/assetcook` calls them | S |
-| [BUG-12] | **Stop** does not bring back an object that a script destroyed in Play, and the next save writes the scene without it. An object that was switched on or off in Play stays that way, and so does a colour that a script set | `RestoreSceneSnapshot` in `scene_playback_manager.cpp:854` puts back position, rotation and scale only | S |
-| [BUG-13] | The gameplay rules also run while editing. An object with a **Regeneration** changes its values while the scene is only open, and a save keeps them | `main.cpp` calls `tick_gameplay` in every frame, in Play or not | S |
-| [BUG-14] | Saving reports success when the gameplay components or the logic graph could not be written. The files then no longer fit together, and objects can load with their neighbour's components | `editor_scene.cpp:35` | S |
 | [BUG-15] | **World Streaming** changes the scene that is being edited: a save stores objects far from the camera as switched off, and those that were off on purpose as switched on | it uses the object's own **Active** state, `world_streaming.h:87` and `:114` | M |
 | [BUG-16] | Switching a parent off and on also switches on the children that were off on purpose | `scene.cpp:141`; the places that ask `IsActive` have to change with it | M |
 | [BUG-17] | `gws run --headless --project` looks for another file name than the editor writes, and runs an empty world. `gws project` puts an object with a Save Id in the wrong place of a scene's gameplay file | `tools/headless/main.cpp:113`; `SaveGame` in `gameplay_savegame.h` | S each |
@@ -575,9 +561,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [BUG-8]: https://github.com/orgolis/c-Engine-Game/issues/203
 [BUG-9]: https://github.com/orgolis/c-Engine-Game/issues/202
 [BUG-10]: https://github.com/orgolis/c-Engine-Game/issues/201
-[BUG-12]: https://github.com/orgolis/c-Engine-Game/issues/219
-[BUG-13]: https://github.com/orgolis/c-Engine-Game/issues/218
-[BUG-14]: https://github.com/orgolis/c-Engine-Game/issues/217
 [BUG-15]: https://github.com/orgolis/c-Engine-Game/issues/216
 [BUG-16]: https://github.com/orgolis/c-Engine-Game/issues/215
 [BUG-17]: https://github.com/orgolis/c-Engine-Game/issues/214
