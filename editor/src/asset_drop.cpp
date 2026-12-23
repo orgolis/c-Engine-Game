@@ -15,11 +15,10 @@
 #include "editor_state.h"
 #include "editor_windows.h"
 #include "mesh_renderer_component.h"
+#include "prefabs.h"
 #include "scene.h"
-#include "scene_serializer.h"
 #include "script_component.h"
 #include "terrain_component.h"
-#include "undo_commands.h"
 
 #include <imgui.h>
 #include <spdlog/spdlog.h>
@@ -167,16 +166,9 @@ void apply_asset_drop(EditorState& editor_state,
             break;
         }
 
-        case ad::Action::InstantiatePrefab: {
-            const auto made = AddObjects(editor_state, scene, "Place " + schizo::editor::utf8_path(path).stem().string(), [&] {
-                if (auto root = schizo::editor::SceneSerializer::LoadPrefab(path, scene); root && target) root->SetParent(target);
-            });
-            if (made.empty()) {
-                editor_state.set_status("Could not instantiate " + path);
-                return;
-            }
+        case ad::Action::InstantiatePrefab:
+            if (!PlacePrefab(editor_state, path, target)) return;      // the status line says why
             break;
-        }
 
         case ad::Action::LoadScene:
             OpenScene(editor_state, path);

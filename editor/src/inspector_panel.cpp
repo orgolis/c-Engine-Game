@@ -25,6 +25,7 @@
 #include "mesh_renderer_component.h"
 #include "npc_agent_component.h"
 #include "particle_emitter_component.h"
+#include "prefabs.h"
 #include "scene.h"
 #include "scene_component_reflect.h"
 #include "scene_serializer.h"
@@ -99,57 +100,26 @@ static void MakeRiverLike(schizo::scene::Scene& scene, const std::shared_ptr<sch
     b->SetPath(path);
 }
 
-// Write the staged prefab back to its file. False when that did not work: the
-// changes stay on the stage, and ShowNotSaved asks what to do with them.
-bool FlushPrefabEdits(EditorState& st) {
-    if (!st.prefab_dirty || !st.prefab_stage || st.prefab_edit_path.empty()) return true;
-    if (auto root = st.prefab_stage->GetEntityById(st.prefab_root_id)) {
-        if (!schizo::editor::SceneSerializer::SavePrefab(st.prefab_edit_path, root, &st.prefab_not_saved_why)) {
-            spdlog::error("Prefab not saved to {}: {}", st.prefab_edit_path, st.prefab_not_saved_why);
-            return false;
-        }
-        st.set_status("Saved " + st.prefab_edit_path);
-        st.asset_inspector.Refresh();   // size and timestamp changed
-    }
-    st.prefab_dirty = false;
-    st.prefab_not_saved_why.clear();
-    return true;
-}
-
-// Load the selected .prefab into its own scene, once. Re-selecting the same
-// prefab is a no-op, so the stage survives across frames and holds edits.
-static bool EnsurePrefabStage(EditorState& st) {
-    const std::string& path = st.asset_inspector.rel_path();
-    if (path.empty()) return false;
-    if (st.prefab_edit_path == path && st.prefab_stage) return st.prefab_root_id != 0;
-
-    // Don't lose edits to the prefab being left: while it cannot be saved, it stays.
-    if (!st.prefab_not_saved_why.empty() || !FlushPrefabEdits(st)) return false;
-    st.prefab_stage = std::make_shared<schizo::scene::Scene>("prefab-stage");
-    std::string why;
-    auto root = schizo::editor::SceneSerializer::OpenPrefab(path, st.prefab_stage, &why);
-    if (!root) st.set_status(path + " cannot be edited here: " + why);
-    st.prefab_edit_path = path;
-    st.prefab_root_id     = root ? root->GetId() : 0;
-    st.prefab_selected_id = st.prefab_root_id;
-    st.prefab_dirty       = false;
-    return st.prefab_root_id != 0;
-}
-
-// Restores the scene's unsaved flag and writes the prefab when the gesture ends.
-// RAII because ShowInspector returns from several places, and a guard that only
-// ran on the last one would leave the scene falsely dirty on all the others.
+// Everything below marks the SCENE as changed. While a prefab is shown that means the
+// prefab: the scene's own flag waits here, is put back at the end, and the prefab is
+// written when the gesture ends. RAII because ShowInspector returns from several
+// places, and a guard that only ran on the last one would leave the scene falsely
+// dirty on all the others.
 struct PrefabEditGuard {
-    EditorState* st = nullptr;
-    bool active = false;
-    bool prev_unsaved = false;
+    EditorState* st = nullptr;       // null: no prefab is shown
+    bool scene_unsaved = false;
+
+    void begin(EditorState& state) {
+        st = &state;
+        scene_unsaved = st->editor_scene->HasUnsavedChanges();
+        st->editor_scene->SetUnsavedChanges(false);     // or a change to the prefab would not be seen beside the scene's
+    }
+    bool active() const { return st != nullptr; }
 
     ~PrefabEditGuard() {
-        if (!active || !st || !st->editor_scene) return;
-        if (st->editor_scene->HasUnsavedChanges() && !prev_unsaved) {
-            st->prefab_dirty = true;
-            st->editor_scene->SetUnsavedChanges(prev_unsaved);
-        }
+        if (!active()) return;
+        if (st->editor_scene->HasUnsavedChanges()) st->prefab_dirty = true;
+        st->editor_scene->SetUnsavedChanges(scene_unsaved);
         // Written when nothing is being dragged, not every frame: a slider held
         // for two seconds would otherwise rewrite the file 120 times. And not
         // again and again when it does not work: ShowNotSaved has a button for that.
@@ -273,9 +243,7 @@ void ShowInspector(EditorState& editor_state) {
             scene      = editor_state.prefab_stage;
             inspect_id = editor_state.prefab_root_id;
 
-            prefab_guard.st            = &editor_state;
-            prefab_guard.active        = true;
-            prefab_guard.prev_unsaved  = editor_state.editor_scene->HasUnsavedChanges();
+            prefab_guard.begin(editor_state);
 
             ImGui::TextColored(ImVec4(0.55f, 0.78f, 1.0f, 1.0f), "Editing prefab");
             ImGui::TextDisabled("%s", editor_state.prefab_edit_path.c_str());
@@ -322,7 +290,7 @@ void ShowInspector(EditorState& editor_state) {
             ImGui::Separator();
         }
 
-        if (!prefab_guard.active &&
+        if (!prefab_guard.active() &&
             editor_state.selected_entity_id == 0 && editor_state.asset_inspector.HasSelection()) {
             DrawAssetInspector(editor_state);
             // Return, rather than falling through to the entity lookup below --
@@ -3349,31 +3317,19 @@ void ShowInspector(EditorState& editor_state) {
         ImGui::Separator();
         if (ImGui::TreeNodeEx("Gameplay Components", ImGuiTreeNodeFlags_DefaultOpen)) {
             if (test_gameplay_section) ImGui::SetScrollHereY(0.0f);
-            if (prefab_guard.active) {
-                ImGui::TextDisabled("(a prefab file does not hold them)");
-            } else if (editor_state.ecs_bridge) {
+            if (auto* bridge = editor_state.bridge_of(scene)) {
                 // Not undoable during Play: Stop gives every value back, and an
-                // undo after it would write one from Play into the scene.
-                const bool playing = editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying();
+                // undo after it would write one from Play into the scene. An open
+                // prefab has no part in Play.
+                const bool playing = !prefab_guard.active() && editor_state.scene_playback_manager &&
+                                     editor_state.scene_playback_manager->IsPlaying();
                 if (schizo::editor::draw_ecs_component_inspector(
-                        *editor_state.ecs_bridge, *selected_entity, playing,
+                        *bridge, *selected_entity, playing,
                         playing ? nullptr : &editor_state.field_edits,
                         [&editor_state](const schizo::editor::CoalescedEdit& edit) {
                             PushComponentEditCommand(editor_state, edit);
                         }))
                     editor_state.editor_scene->MarkModified();
-
-                // For Create > From Prefab (F4): these components, without the object.
-                if (ImGui::Button("Save as Prefab")) {
-                    std::error_code ec;
-                    std::filesystem::create_directories("prefabs", ec);
-                    const std::string path = "prefabs/" + selected_entity->GetName() + ".prefab";
-                    editor_state.set_status(editor_state.ecs_bridge->save_entity_prefab(*selected_entity, path)
-                                                ? "Saved prefab: " + path
-                                                : "Not saved — add a gameplay component first");
-                }
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Saves these components for Create > From Prefab (a new cube that has them)");
             }
             ImGui::TreePop();
         }
@@ -3511,8 +3467,16 @@ void ShowInspector(EditorState& editor_state) {
 
         ImGui::Separator();
 
+        if (!prefab_guard.active()) {
+            if (ImGui::Button("Save as Prefab", ImVec2(-1, 0))) SaveAsPrefab(editor_state, selected_entity);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("This object with all it has and everything below it, as a file in %s.\n"
+                                  "Place it again with + Add Entity > From Prefab, or drag the file into the scene.",
+                                  schizo::editor::kPrefabFolder);
+        }
+
         // A prefab's own object is its file: that is deleted in the asset browser.
-        const bool whole_prefab = prefab_guard.active && inspect_id == editor_state.prefab_root_id;
+        const bool whole_prefab = prefab_guard.active() && inspect_id == editor_state.prefab_root_id;
         ImGui::BeginDisabled(whole_prefab);
         if (ImGui::Button("Delete Entity", ImVec2(-1, 0))) DeleteObjects(editor_state, scene, {selected_entity});
         ImGui::EndDisabled();

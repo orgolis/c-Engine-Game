@@ -120,6 +120,7 @@ target_sources(editor
         src/hierarchy_panel.cpp
         src/undo_commands.cpp
         src/asset_drop.cpp
+        src/prefabs.cpp
         src/water_tools.cpp
         src/project.cpp
         src/project_launcher.cpp

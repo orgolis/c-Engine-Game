@@ -1,12 +1,16 @@
 // ============================================================================
 // prefab_check -- a prefab gives back the SUBTREE that was saved.
 //
-// The user's request was "save it with all properties and children", and both
-// halves fail quietly in different ways:
+// The user's request was "save it with all properties and children", and each
+// part of that fails quietly in its own way:
 //
 //   * PROPERTIES: a prefab writer that captures the entity but not its
 //     components produces a file that loads, names itself correctly, and is
 //     an empty box. Nothing errors.
+//   * GAMEPLAY: the components of the ECS are not in the entity, and up to
+//     0.9.49 a prefab was written without them: an enemy came back without
+//     health and weapon. Another button wrote those and nothing else, into
+//     files with the same ending. All three kinds of file have to open.
 //   * CHILDREN: a writer that emits the subtree but keeps the ROOT's
 //     PARENT_ID -- the id of whatever it was parented to in the scene it came
 //     from -- produces a prefab that lands at the scene root anyway, because
@@ -21,22 +25,39 @@
 // ============================================================================
 #include "scene_serializer.h"
 
+#include "collider_component.h"
+#include "ecs/gameplay_combat.h"
+#include "ecs/gameplay_item_file.h"
+#include "ecs/gameplay_life.h"
+#include "ecs/gameplay_savegame.h"
+#include "ecs/gameplay_weapons.h"
+#include "ecs_bridge.h"
 #include "entity.h"
 #include "mesh_renderer_component.h"
+#include "npc_agent_component.h"
 #include "particle_emitter_component.h"
+#include "prefab_files.h"
 #include "scene.h"
 #include "transform.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <string>
-#include <cstdint>
+#include <utility>
+#include <vector>
 
 using namespace schizo;
+using Object = std::shared_ptr<scene::Entity>;
+using Scene  = std::shared_ptr<scene::Scene>;
+using Io     = editor::SceneSerializer;
 
 namespace {
 
@@ -59,6 +80,270 @@ std::shared_ptr<scene::Entity> find_child(const std::shared_ptr<scene::Entity>& 
 std::string read_all(const std::string& path) {
     std::ifstream f(path);      // as text: on Windows the lines end in CR LF
     return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+// ---------------------------------------------------------------------------
+// The gameplay components
+// ---------------------------------------------------------------------------
+
+template <typename T> T* part(editor::EcsSceneBridge& bridge, const Object& o, bool make = false) {
+    const auto at = bridge.components_of(*o, make);
+    if (!at) return nullptr;
+    const auto e = static_cast<ecs::Entity>(at.entity);
+    if (make && !at.world->has<T>(e)) at.world->add<T>(e, T{});
+    return at.world->try_get<T>(e);
+}
+
+ecs::Entity entity_of(const editor::EcsSceneBridge& bridge, const Object& o) {
+    return static_cast<ecs::Entity>(bridge.ecs_entity_id(o->GetTransform()));
+}
+
+// Its components as text, without the number a saved game finds it by: a copy has its own.
+std::vector<std::string> components(editor::EcsSceneBridge& bridge, const Object& o) {
+    auto lines = o ? bridge.components(*o) : std::vector<std::string>{"(there is no such object)"};
+    std::erase_if(lines, [](const std::string& l) { return l.compare(0, 8, "Save Id\t") == 0; });
+    return lines;
+}
+
+// A guard with what a fight needs, a shield that has health of its own, and a lamp that
+// is switched off.
+struct Fort {
+    editor::EcsSceneBridge bridge;
+    Scene  scene = std::make_shared<scene::Scene>("fort");
+    Object guard, shield, lamp;
+
+    Fort() {
+        ecs::register_items_text("item fort_rounds\n  kind material\n  max_stack 500\nend\n"
+                                 "weapon fort_rifle\n  fire auto\n  damage 7\n  magazine 6\n  rpm 240\n  spread 0\nend\n");
+        bridge.sync_and_run(scene);
+        guard = scene->CreateEntity("Guard");
+        guard->GetTransform()->SetLocalPosition({3.0f, 0.0f, -2.0f});
+        guard->AddComponent<scene::MeshRendererComponent>(scene::MeshType::Capsule, glm::vec4(0.8f, 0.3f, 0.2f, 1.0f));
+        guard->AddComponent<scene::ColliderComponent>(scene::ColliderShape::Capsule);
+        guard->GetNpcAgentComponent()->enabled = true;
+        guard->GetNpcAgentComponent()->sight_range = 17.0f;
+        shield = scene->CreateEntity("Shield");
+        shield->SetParent(guard);
+        lamp = scene->CreateEntity("Lamp");
+        lamp->SetParent(shield);
+        lamp->SetActive(false);
+
+        auto* stats = part<ecs::AttributeSet>(bridge, guard, true);
+        stats->define("Health", 80.0f, 0.0f, 80.0f).current = 60.0f;
+        stats->define("resist.physical", 0.25f, -1.0f, 1.0f);
+        part<ecs::GameplayTags>(bridge, guard, true)->add("team.enemy");
+        auto* body = part<ecs::CombatActor>(bridge, guard, true);
+        body->hurt_radius = 1.1f;
+        body->hurt_height = 0.9f;
+        auto* gun = part<ecs::WeaponState>(bridge, guard, true);
+        gun->weapon_id = "fort_rifle";
+        gun->ammo_in_mag = 5;
+        gun->reserve = 12;
+        auto* mortal = part<ecs::Mortal>(bridge, guard, true);
+        mortal->corpse_time = 0.5f;
+        mortal->loot.push_back({"fort_rounds", 1.0f, 1.0f, 3, 7});
+        part<ecs::SaveId>(bridge, guard, true)->value = 41;
+        part<ecs::AttributeSet>(bridge, shield, true)->define("Health", 15.0f, 0.0f, 30.0f);
+        part<ecs::GameplayTags>(bridge, lamp, true)->add("light.lamp");
+        // What an editor of a newer version has given it.
+        guard->KeepText().components = {"Weather Sense\t0011aabb"};
+        guard->KeepText().component_ends = {{"Tags", "0000803f"}};
+        bridge.sync_and_run(scene);
+    }
+};
+
+// The guard against somebody who stands in front of it: it shoots while it has rounds, and
+// is hit until it dies. Every frame in which something changes.
+std::string fight(editor::EcsSceneBridge& bridge, const Scene& scene, const Object& guard) {
+    const glm::vec3 at = guard->GetTransform()->GetWorldPosition();
+    const Object rival = scene->CreateEntity("Rival");
+    rival->GetTransform()->SetLocalPosition(at + glm::vec3(0.0f, 0.0f, 6.0f));
+    bridge.sync_and_run(scene);
+    part<ecs::AttributeSet>(bridge, rival, true)->define("Health", 200.0f, 0.0f, 200.0f);
+    part<ecs::CombatActor>(bridge, rival, true);
+    ecs::World& w = bridge.world();
+    const ecs::Entity me = entity_of(bridge, guard);
+    const auto health = [&](const Object& o) {
+        const auto* a = part<ecs::AttributeSet>(bridge, o);
+        return a ? std::to_string(a->get("Health", -1.0f)) : std::string("none");
+    };
+    ecs::Rng rng(5);
+    std::string story, before;
+    for (int frame = 1; frame <= 240; ++frame) {
+        if (auto* gun = part<ecs::WeaponState>(bridge, guard); gun && !ecs::is_dead(w, me))
+            ecs::trigger_weapon(w, me, at + glm::vec3(0.0f, 1.0f, 0.0f), {0.0f, 0.0f, 1.0f}, *gun, true, true, &bridge.events(), static_cast<uint64_t>(frame));
+        if (frame % 20 == 0) ecs::apply_damage(w, me, ecs::DamageInfo{12.0f, "physical"});
+        bridge.update_gameplay(/*playing=*/true, /*paused=*/false, 1.0f / 60.0f);
+        std::vector<ecs::LifeEvent> events;
+        ecs::tick_life(w, 1.0f / 60.0f, &bridge.events(), rng, events);
+        const auto* gun = part<ecs::WeaponState>(bridge, guard);
+        std::string now = "guard " + health(guard) + ", rival " + health(rival) + ", rounds " + (gun ? std::to_string(gun->ammo_in_mag) : "none");
+        for (const auto& ev : events) {
+            if (ev.entity != me) continue;
+            now += ev.kind == ecs::LifeEvent::Kind::Died ? ", it dies" : ", it is gone";
+            for (const auto& item : ev.loot) now += " and leaves " + std::to_string(item.quantity) + " " + item.def_id;
+        }
+        if (now != before) story += std::to_string(frame) + ": " + now + "\n";
+        before = now;
+    }
+    bridge.update_gameplay(/*playing=*/false, /*paused=*/false, 0.0f);
+    return story;
+}
+
+void gameplay(const std::string& path) {
+    std::printf("\nThe gameplay components:\n");
+    Fort fort;
+    check(Io::SavePrefab(path, fort.guard, &fort.bridge), "an enemy with a shield and a lamp is saved");
+    const std::string text = read_all(path);
+    {
+        const Object copy = Io::LoadPrefab(path, fort.scene, &fort.bridge);
+        const Object shield = copy ? find_child(copy, "Shield") : nullptr;
+        const Object lamp = shield ? find_child(shield, "Lamp") : nullptr;
+        check(copy && components(fort.bridge, copy) == components(fort.bridge, fort.guard) && components(fort.bridge, copy).size() == 6,
+              "placed again it has them: health, side, body, weapon, death, and one that only a newer version knows");
+        check(components(fort.bridge, shield) == components(fort.bridge, fort.shield) && components(fort.bridge, shield).size() == 1, "so has what hangs on it");
+        check(components(fort.bridge, lamp) == components(fort.bridge, fort.lamp) && components(fort.bridge, lamp).size() == 1 && lamp && !lamp->IsActive(),
+              "and what is switched off");
+        const auto* agent = copy ? std::as_const(*copy).GetNpcAgentComponent() : nullptr;
+        check(copy && copy->GetComponent<scene::MeshRendererComponent>() && copy->GetComponent<scene::ColliderComponent>() && agent && agent->enabled &&
+                  agent->sight_range == 17.0f,
+              "with its mesh, its collider and its eyes");
+        const auto* own = part<ecs::SaveId>(fort.bridge, fort.guard);
+        const auto* its = copy ? part<ecs::SaveId>(fort.bridge, copy) : nullptr;
+        check(own && its && own->value == 41 && its->value != 41, "saved games tell the two apart");
+    }
+    {
+        // Both start with what is in the file, each in a scene where nobody else is in the way.
+        Fort original;
+        editor::EcsSceneBridge bridge;
+        const Scene there = std::make_shared<scene::Scene>("there");
+        for (const char* name : {"Tree", "Rock", "Well"}) there->CreateEntity(name);
+        bridge.sync_and_run(there);
+        const Object placed = Io::LoadPrefab(path, there, &bridge);
+        const std::string before = fight(original.bridge, original.scene, original.guard);
+        const std::string after = placed ? fight(bridge, there, placed) : "";
+        const auto said = [&](const char* what) { return before.find(what) != std::string::npos; };
+        const bool whole = said("rival 193.") && said("rounds 0") && said("it dies and leaves") && said("fort_rounds") && said("it is gone");
+        check(whole, "(a fight: the guard hits, runs out of rounds, dies and leaves something)");
+        check(after == before, "the one that was made a prefab and placed in another scene fights the same way, frame by frame");
+        if (!whole || after != before) std::printf("--- the original\n%s--- the placed one\n%s", before.c_str(), after.c_str());
+    }
+    {
+        // On a stage of its own, as the Inspector opens it (editor/src/prefabs.cpp).
+        editor::EcsSceneBridge bridge;
+        const Scene stage = std::make_shared<scene::Scene>("stage");
+        bridge.sync_and_run(stage);
+        const Object itself = Io::OpenPrefab(path, stage, &bridge);
+        bridge.sync_and_run(stage);
+        check(itself && Io::SavePrefab(path, itself, &bridge) && read_all(path) == text, "opened to be edited and saved, it is the same file");
+        auto* stats = itself ? part<ecs::AttributeSet>(bridge, itself) : nullptr;
+        if (stats) stats->set("Health", 12.0f);
+        const bool saved = itself && Io::SavePrefab(path, itself, &bridge);
+        std::istringstream old_lines(text), new_lines(read_all(path));
+        std::string a, b;
+        int others = 0;
+        while (std::getline(old_lines, a) && std::getline(new_lines, b))
+            if (a != b) { ++others; if (b.compare(0, 21, "COMPONENT=Attributes\t") != 0) others += 100; }
+        check(saved && others == 1, "and a change of its health is one other line in it");
+        const Object placed = Io::LoadPrefab(path, fort.scene, &fort.bridge);
+        const auto* now = placed ? part<ecs::AttributeSet>(fort.bridge, placed) : nullptr;
+        check(now && now->get("Health") == 12.0f, "that every one placed from now on has");
+    }
+    {
+        // The tools have no bridge.
+        const Scene there = std::make_shared<scene::Scene>("text");
+        std::ofstream(path) << text;
+        const Object as_text = Io::OpenPrefab(path, there, nullptr);
+        check(as_text && Io::SavePrefab(path, as_text, nullptr) && read_all(path) == text, "without anybody who takes them they stay with it as text");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Files of the versions before
+// ---------------------------------------------------------------------------
+
+void older_files(const std::string& path) {
+    std::printf("\nOlder files:\n");
+    editor::EcsSceneBridge bridge;
+    const Scene scene = std::make_shared<scene::Scene>("scene");
+    bridge.sync_and_run(scene);
+
+    // As the button in the Inspector of 0.9.49 wrote it.
+    std::ofstream(path) << "PREFAB House\n"
+        "Attributes\t02000000060000004865616c7468000070420000704200000000000070420500000053706565640000a0400000a040000000000000a041\n"
+        "Tags\t010000000a0000007465616d2e656e656d79\n"
+        "Mortal\t01000000060000004865616c7468000080400000000001000000020000000c0000007269666c655f726f756e647300004040cdcc4c3f0f0000001e000000"
+        "0d0000006865616c74685f706f74696f6e0000803f9a99193f0100000001000000\n";
+    const Object house = Io::LoadPrefab(path, scene, &bridge);
+    const auto mesh = house ? house->GetComponent<scene::MeshRendererComponent>() : nullptr;
+    const auto box = house ? house->GetComponent<scene::ColliderComponent>() : nullptr;
+    check(house && house->GetName() == "House" && mesh && mesh->GetMeshType() == scene::MeshType::Cube && mesh->GetColor() == glm::vec4(0.5f, 0.8f, 1.0f, 1.0f) &&
+              box && box->GetShape() == scene::ColliderShape::Box,
+          "one with gameplay components only is the cube that it was");
+    const auto* stats = house ? part<ecs::AttributeSet>(bridge, house) : nullptr;
+    const auto* tags = house ? part<ecs::GameplayTags>(bridge, house) : nullptr;
+    const auto* mortal = house ? part<ecs::Mortal>(bridge, house) : nullptr;
+    check(stats && stats->get("Health") == 60.0f && stats->get("Speed") == 5.0f && tags && tags->has("team.enemy") && mortal && mortal->corpse_time == 4.0f &&
+              mortal->loot.size() == 2,
+          "with these components");
+    {
+        editor::EcsSceneBridge own;
+        const Scene stage = std::make_shared<scene::Scene>("stage");
+        own.sync_and_run(stage);
+        const Object itself = Io::OpenPrefab(path, stage, &own);
+        check(itself && Io::SavePrefab(path, itself, &own) && read_all(path).compare(0, 12, "PREFAB_NAME=") == 0, "edited, it becomes one of today");
+        const Object again = Io::LoadPrefab(path, scene, &bridge);
+        check(again && house && components(bridge, again) == components(bridge, house) && again->GetComponent<scene::ColliderComponent>(), "and is still the same thing");
+    }
+
+    // As dragging an object into the asset browser wrote it, up to 0.9.48 and in 0.9.49.
+    for (const char* text : {"PREFAB_NAME=Cart\nPREFAB_VERSION=1\nENTITY_COUNT=2\n\n[ENTITY_0]\nID=7\nNAME=Cart\nACTIVE=1\nTAG=vehicle\n\n"
+                             "[ENTITY_1]\nID=8\nPARENT_ID=7\nNAME=Wheel\nACTIVE=1\nTAG=\n\n",
+                             "PREFAB_NAME=Cart\nPREFAB_VERSION=2\nENTITY_COUNT=\n\n[ENTITY_x7]\nNAME=Cart\nID=x7\nACTIVE=1\nTAG=vehicle\n\n"
+                             "[ENTITY_x8]\nNAME=Wheel\nID=x8\nACTIVE=1\nTAG=\nPARENT_ID=x7\n\n"}) {
+        std::ofstream(path) << text;
+        const Object cart = Io::LoadPrefab(path, scene, &bridge);
+        check(cart && cart->GetTag() == "vehicle" && find_child(cart, "Wheel") && components(bridge, cart).empty(),
+              std::string("one without gameplay components, of format ") + (std::string(text).find("VERSION=2") != std::string::npos ? "2" : "1") + ", opens as before");
+    }
+
+    std::ofstream(path) << "PREFAB_NAME=Two\nPREFAB_VERSION=2\nENTITY_COUNT=\n\n[ENTITY_x7]\nNAME=One\nID=x7\n\n[ENTITY_x8]\nNAME=Two\nID=x8\n\n";
+    std::vector<Object> parts;
+    std::string why;
+    const size_t before = scene->GetEntities().size();
+    const bool placed = Io::LoadPrefab(path, scene, &bridge, &parts, &why) != nullptr;
+    check(!placed && !why.empty() && scene->GetEntities().size() == before, "an ability cannot place two things that do not hang together: " + why);
+}
+
+// ---------------------------------------------------------------------------
+// The files of a project
+// ---------------------------------------------------------------------------
+
+void files_of_a_project() {
+    std::printf("\nThe files of a project:\n");
+    using editor::prefab_file_name;
+    check(prefab_file_name("Light #2") == "Light _2" && prefab_file_name("a/b\\c:d") == "a_b_c_d" && prefab_file_name("Guard. ") == "Guard_" &&
+              prefab_file_name("W\xC3\xA4chter") == "W\xC3\xA4chter",
+          "the name of an object becomes one that a file can have");
+    check(prefab_file_name("") == "Prefab" && prefab_file_name("   ") == "Prefab" && prefab_file_name("con") == "con_", "also when there is none, or Windows wants it for itself");
+
+    namespace fs = std::filesystem;
+    const fs::path project = fs::temp_directory_path() / "gws_prefab_check_project";
+    std::error_code ec;
+    fs::remove_all(project, ec);
+    check(editor::find_prefabs(project).empty(), "a project without any has none");
+    for (const char* file : {"prefabs/Old.prefab", "assets/prefabs/guard.prefab", "assets/prefabs/Archer.prefab", "assets/enemies/big/Orc.prefab",
+                             "assets/enemies/Orc.txt", "scenes/Lost.prefab"}) {
+        fs::create_directories((project / file).parent_path(), ec);
+        std::ofstream(project / file) << "x";
+    }
+    fs::create_directories(project / "assets" / "folder.prefab", ec);
+    std::string all;
+    for (const auto& p : editor::find_prefabs(project)) all += p.label + " (" + p.path + ")\n";
+    check(all == "Archer (assets/prefabs/Archer.prefab)\nenemies/big/Orc (assets/enemies/big/Orc.prefab)\nguard (assets/prefabs/guard.prefab)\n"
+                 "prefabs/Old (prefabs/Old.prefab)\n",
+          "From Prefab lists those in assets and in the older folder, by name");
+    fs::remove_all(project, ec);
 }
 
 }  // namespace
@@ -105,7 +390,7 @@ int main() {
             pec->rate_scale    = 0.25f;
         }
 
-        check(editor::SceneSerializer::SavePrefab(path, root), "SavePrefab reports success");
+        check(editor::SceneSerializer::SavePrefab(path, root, nullptr), "SavePrefab reports success");
         check(std::filesystem::exists(path), "the prefab file exists");
     }
 
@@ -136,7 +421,7 @@ int main() {
         auto decoy  = target->CreateEntity("Decoy");   // occupies an id first
         (void)decoy;
 
-        auto root = editor::SceneSerializer::LoadPrefab(path, target);
+        auto root = editor::SceneSerializer::LoadPrefab(path, target, nullptr);
         check(root != nullptr, "LoadPrefab returns a root");
         if (!root) { std::printf("\n%d/%d checks passed\nFAILED\n", g_pass, g_pass + g_fail); return 1; }
 
@@ -182,7 +467,7 @@ int main() {
         check(unique, "every entity in the target scene has a distinct id");
 
         // Instantiate a SECOND copy: the case where reusing saved ids breaks.
-        auto root2 = editor::SceneSerializer::LoadPrefab(path, target);
+        auto root2 = editor::SceneSerializer::LoadPrefab(path, target, nullptr);
         check(root2 != nullptr, "the prefab instantiates a second time");
         check(root2 && root2.get() != root.get(), "and produces a different entity");
         check(root2 && root2->GetChildren().size() == 2, "the second copy has its children too");
@@ -200,7 +485,7 @@ int main() {
     {
         std::string text = read_all(path);
         auto target = std::make_shared<scene::Scene>("copy");
-        auto copy = editor::SceneSerializer::LoadPrefab(path, target);
+        auto copy = editor::SceneSerializer::LoadPrefab(path, target, nullptr);
         check(copy && copy->GetPermanentId() == 0 && copy->GetChildren()[0]->GetPermanentId() == 0,
               "a placed one has no permanent ID yet: it gets its own when the scene is saved");
 
@@ -209,30 +494,30 @@ int main() {
         text.insert(text.find("\n\n", text.find("NAME=Lamp")) + 1, "HINGE=left\n");
         std::ofstream(path) << text;
         auto stage = std::make_shared<scene::Scene>("stage");
-        auto itself = editor::SceneSerializer::OpenPrefab(path, stage);
+        auto itself = editor::SceneSerializer::OpenPrefab(path, stage, nullptr);
         check(itself && itself->GetPermanentId() != 0, "opened to be edited, its objects keep the IDs of the file");
-        check(itself && editor::SceneSerializer::SavePrefab(path, itself) && read_all(path) == text,
+        check(itself && editor::SceneSerializer::SavePrefab(path, itself, nullptr) && read_all(path) == text,
               "so saving it gives the same file, with what a newer editor has put into it");
 
         std::string newer = text;
         newer.replace(newer.find("PREFAB_VERSION=2"), 16, "PREFAB_VERSION=3");
         std::ofstream(path) << newer;
         std::string why, why_not;
-        check(!editor::SceneSerializer::OpenPrefab(path, stage, &why) && why.find("newer version") != std::string::npos, "one of a newer format is not opened: " + why);
-        check(!editor::SceneSerializer::SavePrefab(path, itself, &why_not) && why_not.find("newer version") != std::string::npos && read_all(path) == newer, "nor saved over: " + why_not);
+        check(!editor::SceneSerializer::OpenPrefab(path, stage, nullptr, &why) && why.find("newer version") != std::string::npos, "one of a newer format is not opened: " + why);
+        check(!editor::SceneSerializer::SavePrefab(path, itself, nullptr, &why_not) && why_not.find("newer version") != std::string::npos && read_all(path) == newer, "nor saved over: " + why_not);
         std::ofstream(path) << text;
     }
 
     // ---- failure paths ------------------------------------------------------
     {
         auto scn = std::make_shared<scene::Scene>("fail");
-        check(!editor::SceneSerializer::SavePrefab(path, nullptr),
+        check(!editor::SceneSerializer::SavePrefab(path, nullptr, nullptr),
               "saving a null entity fails rather than writing an empty file");
         check(editor::SceneSerializer::LoadPrefab(
-                  (std::filesystem::temp_directory_path() / "gws_no_such.prefab").string(), scn)
+                  (std::filesystem::temp_directory_path() / "gws_no_such.prefab").string(), scn, nullptr)
                   == nullptr,
               "loading a missing prefab returns null");
-        check(editor::SceneSerializer::LoadPrefab(path, nullptr) == nullptr,
+        check(editor::SceneSerializer::LoadPrefab(path, nullptr, nullptr) == nullptr,
               "loading into a null scene returns null");
     }
 
@@ -243,10 +528,10 @@ int main() {
         lone->GetTransform()->SetLocalPosition({1.0f, 2.0f, 3.0f});
         const std::string solo =
             (std::filesystem::temp_directory_path() / "gws_prefab_solo.prefab").string();
-        check(editor::SceneSerializer::SavePrefab(solo, lone), "a childless entity saves");
+        check(editor::SceneSerializer::SavePrefab(solo, lone, nullptr), "a childless entity saves");
 
         auto target = std::make_shared<scene::Scene>("solo_target");
-        auto got = editor::SceneSerializer::LoadPrefab(solo, target);
+        auto got = editor::SceneSerializer::LoadPrefab(solo, target, nullptr);
         check(got != nullptr && got->GetName() == "Lone", "and instantiates");
         check(got && got->GetChildren().empty(), "with no children invented");
         check(got && near(got->GetTransform()->GetLocalPosition().y, 2.0f),
@@ -254,6 +539,10 @@ int main() {
         std::error_code ec;
         std::filesystem::remove(solo, ec);
     }
+
+    gameplay(path);
+    older_files(path);
+    files_of_a_project();
 
     std::error_code ec;
     std::filesystem::remove(path, ec);

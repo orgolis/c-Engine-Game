@@ -1,0 +1,35 @@
+#pragma once
+
+// ============================================================================
+// Prefabs in the editor: an object with all it has and everything below it, as a
+// file of its own that can be placed as often as you like. The file has the format
+// of a scene (scene_serializer.cpp). A placed one is a copy: it does not follow
+// later changes of the file.
+// ============================================================================
+
+#include "prefab_files.h"
+
+#include <memory>
+#include <string>
+
+struct EditorState;                       // editor_state.h
+namespace schizo::scene { class Entity; }
+
+/// Saves an object of the open scene as <folder>/<its name>.prefab, or as "Guard (2).prefab"
+/// when there is one already. The status line says where it went, or why not. Returns the
+/// name of the file, empty when there is none.
+std::string SaveAsPrefab(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& object,
+                         const std::string& folder = schizo::editor::kPrefabFolder);
+
+/// Places a prefab in the open scene where it was saved, or below `parent`, as one undo
+/// step. False when that did not work; the status line says why.
+bool PlacePrefab(EditorState& st, const std::string& path, const std::shared_ptr<schizo::scene::Entity>& parent = nullptr);
+
+/// The prefab that is selected in the asset browser, on its stage: a scene of its own, with
+/// gameplay components of its own (EditorState::prefab_stage). The Inspector shows it like
+/// any object. Call it every frame; the file is read once. False: there is nothing to show.
+bool EnsurePrefabStage(EditorState& st);
+
+/// Writes what is on the stage back to its file. False when that did not work: the changes
+/// stay on the stage, and ShowNotSaved asks what to do with them.
+bool FlushPrefabEdits(EditorState& st);

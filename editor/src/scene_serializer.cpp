@@ -139,7 +139,8 @@ bool is_conflict(const std::string& line) { return line.compare(0, 8, "<<<<<<< "
 //
 // In a prefab, and in the text of a copy, the gameplay components stand in the block
 // of their object: COMPONENT=<name><tab><its bytes>. A scene has a file for them
-// (north.scene.gameplay).
+// (north.scene.gameplay). Prefabs up to 0.9.49 have none of them; what was saved with
+// the button in the Inspector then has nothing else (see component_prefab).
 //
 // Version 1, up to 0.9.48, had no version line. ID was the number the object had
 // while the editor ran, another one in every run. ACTIVE=0 also stood on every
@@ -779,7 +780,7 @@ ObjectText SceneSerializer::WriteObjects(const std::vector<std::shared_ptr<schiz
 }
 
 bool SceneSerializer::SavePrefab(const std::string& filepath,
-                                 const std::shared_ptr<schizo::scene::Entity>& root, std::string* why) {
+                                 const std::shared_ptr<schizo::scene::Entity>& root, ObjectGameplay* gameplay, std::string* why) {
     if (!root) {
         spdlog::error("Cannot save a null entity as a prefab");
         return false;
@@ -803,7 +804,7 @@ bool SceneSerializer::SavePrefab(const std::string& filepath,
             for (const std::string& line : kept->header) file << line << "\n";
         file << "ENTITY_COUNT=\n";
         file << "\n";
-        const std::size_t count = write_objects(file, data, {root}, nullptr);
+        const std::size_t count = write_objects(file, data, {root}, gameplay);
         if (!files.commit()) {
             if (why) *why = files.error();
             spdlog::error("Prefab not saved to {}: {}", filepath, files.error());
@@ -813,6 +814,7 @@ bool SceneSerializer::SavePrefab(const std::string& filepath,
         return true;
     } catch (const std::exception& e) {
         spdlog::error("Exception while saving prefab: {}", e.what());
+        if (why) *why = e.what();
         return false;
     }
 }
@@ -1840,15 +1842,37 @@ bool apply_line_to_header(ParsedFile& f, const std::string& line) {
     return false;
 }
 
+// Up to 0.9.49 "Save as Prefab" in the Inspector wrote files of another kind, also with
+// the ending .prefab: "PREFAB Guard", then only the gameplay components. They stood for
+// a new cube that has them (EntityFactory::CreateCube).
+ParsedEntity component_prefab(const std::string& name) {
+    ParsedEntity cube;
+    cube.name = name;
+    cube.has_mesh_renderer = true;
+    cube.mesh_renderer_color = {0.5f, 0.8f, 1.0f, 1.0f};
+    cube.has_collider = true;
+    return cube;
+}
+
 // The header first, then a block for each object. Read from any stream: a file,
 // or text in memory.
 ParsedFile parse(std::istream& in) {
     ParsedFile f;
     std::string line;
     bool section = false;    // in a block that is no object
+    bool only_components = false;
     while (schizo::scene::read_line(in, line)) {
         if (line.empty() || line[0] == '#') continue;
         if (is_conflict(line)) { f.problem = kConflict; return f; }
+        if (only_components) {
+            if (line.find('\t') != std::string::npos) f.objects.back().components.push_back(line);
+            continue;
+        }
+        if (f.objects.empty() && line.compare(0, 7, "PREFAB ") == 0) {
+            f.objects.push_back(component_prefab(line.substr(7)));
+            only_components = true;
+            continue;
+        }
         if (line.compare(0, 8, "[ENTITY_") == 0) { f.objects.emplace_back(); section = false; continue; }
         if (line[0] == '[') section = true;
         if (section) { f.sections.push_back(line); continue; }
@@ -1964,7 +1988,7 @@ std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::stri
 // The objects of a prefab file, added to `scene`. `itself`: to be edited and saved
 // back, not a copy of it.
 static std::shared_ptr<schizo::scene::Entity> read_prefab(
-    const std::string& filepath, const std::shared_ptr<schizo::scene::Scene>& scene,
+    const std::string& filepath, const std::shared_ptr<schizo::scene::Scene>& scene, ObjectGameplay* gameplay,
     std::vector<std::shared_ptr<schizo::scene::Entity>>* instance, bool itself, std::string* why) {
     const auto no = [&](const char* reason) {
         spdlog::error("Prefab {} not opened: {}", filepath, reason);
@@ -1994,12 +2018,13 @@ static std::shared_ptr<schizo::scene::Entity> read_prefab(
         const auto root = first != entities.end() ? *first : entities.front();
         if (instance) {
             // Runtime ownership and placement require one rooted subtree in file order.
-            if (root != entities.front() || std::any_of(entities.begin() + 1, entities.end(), is_root)) return nullptr;
+            if (root != entities.front() || std::any_of(entities.begin() + 1, entities.end(), is_root))
+                return no("it has several objects on top, and only one can be placed as a whole");
             *instance = entities;
         }
         if (itself && !f.unknown.empty()) root->KeepText().header = std::move(f.unknown);
         for (const auto& e : entities) scene->AddEntity(e);
-        give_components(f, {entities}, nullptr, /*copies=*/!itself);
+        give_components(f, {entities}, gameplay, /*copies=*/!itself);
         spdlog::info("Prefab '{}' {} ({} entities)", filepath, itself ? "opened" : "instantiated", entities.size());
         return root;
     } catch (const std::exception& e) {
@@ -2008,14 +2033,14 @@ static std::shared_ptr<schizo::scene::Entity> read_prefab(
 }
 
 std::shared_ptr<schizo::scene::Entity> SceneSerializer::LoadPrefab(
-    const std::string& filepath, const std::shared_ptr<schizo::scene::Scene>& scene,
-    std::vector<std::shared_ptr<schizo::scene::Entity>>* instance) {
-    return read_prefab(filepath, scene, instance, /*itself=*/false, nullptr);
+    const std::string& filepath, const std::shared_ptr<schizo::scene::Scene>& scene, ObjectGameplay* gameplay,
+    std::vector<std::shared_ptr<schizo::scene::Entity>>* instance, std::string* why) {
+    return read_prefab(filepath, scene, gameplay, instance, /*itself=*/false, why);
 }
 
 std::shared_ptr<schizo::scene::Entity> SceneSerializer::OpenPrefab(
-    const std::string& filepath, const std::shared_ptr<schizo::scene::Scene>& scene, std::string* why) {
-    return read_prefab(filepath, scene, nullptr, /*itself=*/true, why);
+    const std::string& filepath, const std::shared_ptr<schizo::scene::Scene>& scene, ObjectGameplay* gameplay, std::string* why) {
+    return read_prefab(filepath, scene, gameplay, nullptr, /*itself=*/true, why);
 }
 
 std::vector<SceneSerializer::Objects> SceneSerializer::ReadObjects(

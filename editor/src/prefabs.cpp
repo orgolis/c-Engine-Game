@@ -1,0 +1,104 @@
+#include "prefabs.h"
+
+#include "asset_browser_panel.h"
+#include "ecs_bridge.h"
+#include "editor_scene.h"
+#include "editor_state.h"
+#include "entity.h"
+#include "save_files.h"           // disk_path
+#include "scene.h"
+#include "scene_serializer.h"
+#include "transform.h"
+#include "undo_commands.h"
+
+#include <spdlog/spdlog.h>
+
+#include <cstddef>
+#include <filesystem>
+#include <system_error>
+#include <utility>
+
+using schizo::editor::SceneSerializer;
+
+static std::string text_of(const std::filesystem::path& p) {
+    const auto s = p.generic_u8string();
+    return std::string(s.begin(), s.end());
+}
+
+std::string SaveAsPrefab(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& object, const std::string& folder) {
+    if (!object) return {};
+    const std::filesystem::path dir = schizo::scene::disk_path(folder);
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);   // a project has no assets/prefabs before its first one
+    const auto file = schizo::editor::assetops::unique_sibling(
+        dir / schizo::scene::disk_path(schizo::editor::prefab_file_name(object->GetName()) + ".prefab"));
+
+    // While the game runs, the world may have been moved.
+    const glm::vec3 at = std::as_const(*object).GetTransform()->GetLocalPosition(), moved = st.world_streaming.total_shift();
+    const bool move = !object->GetParent() && moved != glm::vec3(0.0f);
+    std::string why = "there is no name left for it in " + folder;
+    if (move) object->GetTransform()->SetLocalPosition(at - moved);
+    const bool saved = !file.empty() && SceneSerializer::SavePrefab(text_of(file), object, st.ecs_bridge, &why);
+    if (move) object->GetTransform()->SetLocalPosition(at);
+    if (!saved) {
+        st.set_status(object->GetName() + " was not saved as a prefab: " + why);
+        return {};
+    }
+    st.set_status("Saved " + text_of(file.lexically_proximate(std::filesystem::current_path(ec))));
+    if (st.asset_browser) st.asset_browser->RefreshAssets();
+    return text_of(file.filename());
+}
+
+bool PlacePrefab(EditorState& st, const std::string& path, const std::shared_ptr<schizo::scene::Entity>& parent) {
+    const auto scene = st.editor_scene ? st.editor_scene->GetScene() : nullptr;
+    if (!scene) return false;
+    const std::string name = text_of(schizo::scene::disk_path(path).stem());
+    std::string why;
+    const auto made = AddObjects(st, scene, "Place " + name, [&] {
+        const std::size_t before = scene->GetEntities().size();
+        const auto root = SceneSerializer::LoadPrefab(path, scene, st.ecs_bridge, nullptr, &why);
+        if (root && parent) root->SetParent(parent);
+        const glm::vec3 moved = st.world_streaming.total_shift();
+        for (std::size_t i = before; i < scene->GetEntities().size() && moved != glm::vec3(0.0f); ++i)
+            if (const auto& o = scene->GetEntities()[i]; !o->GetParent())
+                o->GetTransform()->SetLocalPosition(std::as_const(*o).GetTransform()->GetLocalPosition() + moved);
+    });
+    if (made.empty()) st.set_status(name + " was not placed: " + why);
+    return !made.empty();
+}
+
+bool EnsurePrefabStage(EditorState& st) {
+    const std::string& path = st.asset_inspector.rel_path();
+    if (path.empty()) return false;
+    if (st.prefab_edit_path != path || !st.prefab_stage) {
+        // Don't lose edits to the prefab being left: while it cannot be saved, it stays.
+        if (!st.prefab_not_saved_why.empty() || !FlushPrefabEdits(st)) return false;
+        st.prefab_stage  = std::make_shared<schizo::scene::Scene>("prefab-stage");
+        st.prefab_bridge = std::make_shared<schizo::editor::EcsSceneBridge>();
+        st.prefab_bridge->sync_and_run(st.prefab_stage);     // from now on that is its scene
+        std::string why;
+        auto root = SceneSerializer::OpenPrefab(path, st.prefab_stage, st.prefab_bridge.get(), &why);
+        if (!root) st.set_status(path + " cannot be edited here: " + why);
+        st.prefab_edit_path = path;
+        st.prefab_root_id     = root ? root->GetId() : 0;
+        st.prefab_selected_id = st.prefab_root_id;
+        st.prefab_dirty       = false;
+    }
+    st.prefab_bridge->sync_and_run(st.prefab_stage);         // what was switched off or deleted since the last frame
+    return st.prefab_root_id != 0;
+}
+
+bool FlushPrefabEdits(EditorState& st) {
+    if (!st.prefab_dirty || !st.prefab_stage || st.prefab_edit_path.empty()) return true;
+    if (auto root = st.prefab_stage->GetEntityById(st.prefab_root_id)) {
+        if (!SceneSerializer::SavePrefab(st.prefab_edit_path, root, st.prefab_bridge.get(), &st.prefab_not_saved_why)) {
+            spdlog::error("Prefab not saved to {}: {}", st.prefab_edit_path, st.prefab_not_saved_why);
+            return false;
+        }
+        st.set_status("Saved " + st.prefab_edit_path);
+        st.asset_inspector.Refresh();   // size and timestamp changed
+    }
+    st.prefab_dirty = false;
+    st.prefab_not_saved_why.clear();
+    return true;
+}

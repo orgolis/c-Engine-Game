@@ -57,7 +57,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] **10** · NEW-5 · `main.cpp` in pieces, shared code compiled once (M)
 - [x] **11** · [BUG-18] · Redoing a created object loses what was done to it (S)
 - [x] **12** · [BUG-2] · Duplicate makes an empty object (S)
-- [ ] **13** · NEW-2 · A prefab keeps only half of an object (S)
+- [x] **13** · NEW-2 · A prefab keeps only half of an object (S)
 
 **1d · Things that come out wrong**
 
@@ -450,20 +450,6 @@ Some issues build a piece that others wait for. Build it so that all of them can
 
 ### 1. Bugs and dead controls
 
-Block 1b makes the scene file reliable: undo, prefabs and saved games build on it.
-
-#### 1b. A scene file you can rely on
-
-
-#### 1c. Copies, prefabs, redo
-
-- **13 · NEW-2** (S) **A prefab keeps only half of an object.** Dragging an object into the
-  asset browser saves its meshes, colliders and lights, and no gameplay components: an enemy
-  comes back without Health or a weapon. **Save as Prefab** in the Inspector saves only
-  those components, under the same file ending. Write both into one file, and read all three
-  kinds. *Proof:* an enemy that was made a prefab and placed again fights as before. *After*
-  [BUG-2].
-
 #### 1d. Things that come out wrong
 
 - **14 · [SHP-3]** (S) **Licences, part one: the seven missing texts.** Ship the licence
@@ -532,8 +518,9 @@ comes first. 2d has to be there before steps 3 and 4.
   text before and after the change; `edit_coalescer.h` already makes one step of a drag.
   What is new: writing a text onto an object that exists. It keeps its ID, and components
   that are not in the text are removed. That covers all fields and added components. Terrain
-  keeps its own undo. *Proof:* change every kind of component, undo, redo, and compare the
-  texts. *After* [BUG-2], NEW-5.
+  keeps its own undo. In a prefab that is open in the Inspector, undo has to change the
+  prefab's file, as it does for gameplay components already. *Proof:* change every kind of
+  component, undo, redo, and compare the texts. *After* [BUG-2], NEW-5.
 
 #### 2b. Speed and memory, each in one place
 

@@ -9,9 +9,9 @@
 namespace schizo::editor {
 
 ObjectsStep::ObjectsStep(Kind kind, std::shared_ptr<scene::Scene> scene, Objects objects, std::string description,
-                         Changed changed)
+                         Changed changed, bool stop_takes_it_back)
     : kind_(kind), scene_(std::move(scene)), objects_(std::move(objects)), where_(scene_->WithAllBelow(objects_)),
-      description_(std::move(description)), changed_(std::move(changed)) {}
+      description_(std::move(description)), changed_(std::move(changed)), stop_takes_it_back_(stop_takes_it_back) {}
 
 // Whatever hangs below them by now goes along. None of them there: Stop has
 // taken out what Play had made, and they come back as they were known last.

@@ -16,10 +16,6 @@ void ShowInspector(EditorState& editor_state);        // inspector_panel.cpp
 void ShowSceneHierarchy(EditorState& editor_state);   // hierarchy_panel.cpp
 void ShowRenameDialog(EditorState& editor_state);     // hierarchy_panel.cpp, "Rename" in its menu
 
-/// Writes the prefab that is open in the Inspector back to its file. False when that did not
-/// work: the changes stay, and ShowNotSaved asks what to do with them.
-bool FlushPrefabEdits(EditorState& st);
-
 // ---- asset_drop.cpp ----
 
 /// The path a drag from the asset browser carries, whatever kind of file it is.

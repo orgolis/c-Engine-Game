@@ -1299,7 +1299,9 @@ endif()
 # PARENT_ID -- the id of whatever it was parented to in the scene it came from
 # -- produces a prefab that looks correct until the day that id exists in the
 # target scene, and then parents itself to a stranger. Also asserts fresh ids,
-# because reusing the saved ones means two copies of one prefab collide.
+# because reusing the saved ones means two copies of one prefab collide; that an
+# enemy placed from a prefab fights as the one it was made of; and that the two
+# older kinds of .prefab file still open.
 add_executable(prefab_check prefab_check/main.cpp)
 target_include_directories(prefab_check PRIVATE ../editor/include ../engine/scene/include)
 target_link_libraries(prefab_check PRIVATE editor_core)

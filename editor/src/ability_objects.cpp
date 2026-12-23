@@ -1,6 +1,7 @@
 #include "ability_objects.h"
 #include "ecs_bridge.h"
 #include "ecs/gameplay_ability_cast.h"
+#include "ecs/gameplay_life.h"
 #include "game_session_protocol.h"
 #include "scene_serializer.h"
 #include "scene_playback_manager.h"
@@ -30,12 +31,12 @@ struct Instance {
 };
 struct Instances { std::vector<Instance> list; };
 
-bool instantiate(const Scene& scene, const ecs::AbilityDef& def, Instance& instance) {
+bool instantiate(const Scene& scene, const ecs::AbilityDef& def, EcsSceneBridge& bridge, Instance& instance) {
     const std::filesystem::path path(def.spawn_prefab);
     if (path.empty() || path.has_root_path() || path.extension() != ".prefab" ||
         std::find(path.begin(), path.end(), "..") != path.end()) return false;
     instance.ability = def.id;
-    return bool(SceneSerializer::LoadPrefab((project_root() / path).string(), scene, &instance.parts));
+    return bool(SceneSerializer::LoadPrefab((project_root() / path).string(), scene, &bridge, &instance.parts));
 }
 
 void remove_instance(const Scene& scene, ScenePlaybackManager& play, const Instance& obj) {
@@ -59,9 +60,11 @@ void initialize(Instance& obj, const ecs::AbilityDef& def, EcsSceneBridge& bridg
         const auto id = shadow(bridge, part);
         if (!w.valid(id)) continue;
         w.add<ecs::AbilityObjectPart>(id, ecs::AbilityObjectPart{obj.owner, root->GetId()});
-        if (!obj.team.empty()) {
+        if (!obj.team.empty()) {                        // the caster's side, and not that of the prefab as well
             if (!w.has<ecs::GameplayTags>(id)) w.add<ecs::GameplayTags>(id, ecs::GameplayTags{});
-            w.get<ecs::GameplayTags>(id).add(obj.team);
+            auto& tags = w.get<ecs::GameplayTags>(id);
+            std::erase_if(tags.tags, [](const std::string& t) { return t.rfind("team.", 0) == 0; });
+            tags.add(obj.team);
         }
     }
     if (def.spawn_health > 0) {
@@ -143,9 +146,10 @@ bool tick_ability_objects(const Scene& scene, EcsSceneBridge& bridge, ScenePlayb
         const auto& root = it->parts.front();
         const auto id = shadow(bridge, root);
         const auto* attrs = w.valid(id) ? w.try_get<ecs::AttributeSet>(id) : nullptr;
+        // One that is Mortal dies like any enemy: with its loot, and it lies there for a while.
+        const bool gone = attrs && attrs->get("Health", 1) <= 0 && !w.has<ecs::Mortal>(id);
         const bool expired = it->remaining > 0 && (it->remaining -= dt) <= 0;
-        if (expired || !w.valid(it->owner) || !scene->GetEntityById(root->GetId()) ||
-            !root->IsActive() || (attrs && attrs->get("Health", 1) <= 0)) {
+        if (expired || !w.valid(it->owner) || !scene->GetEntityById(root->GetId()) || !root->IsActive() || gone) {
             remove_instance(scene, play, *it);
             it = live.erase(it);
         } else {
@@ -163,7 +167,7 @@ bool tick_ability_objects(const Scene& scene, EcsSceneBridge& bridge, ScenePlayb
         const auto* def = ecs::find_ability_def(request.ability);
         if (!def || !w.valid(request.caster)) continue;
         Instance obj;
-        if (!instantiate(scene, *def, obj)) {
+        if (!instantiate(scene, *def, bridge, obj)) {
             spdlog::warn("Ability '{}' could not instantiate '{}'", def->id, def->spawn_prefab);
             continue;
         }
@@ -269,7 +273,7 @@ void read_ability_objects(Reader& in, const Scene& scene, EcsSceneBridge& bridge
                 } else if (const auto* def = ecs::find_ability_def(ability); def && !def->spawn_prefab.empty()) {
                     // The peer supplies an ability id. Only the local project's definition selects the asset.
                     Instance fresh;
-                    if (instantiate(scene, *def, fresh)) {
+                    if (instantiate(scene, *def, bridge, fresh)) {
                         if (fresh.parts.size() != size) { remove_instance(scene, play, fresh); continue; }
                         for (const auto& part : fresh.parts)
                             if (auto sc = part->GetComponent<scene::ScriptComponent>()) sc->SetEnabled(false);
@@ -307,8 +311,16 @@ void read_ability_objects(Reader& in, const Scene& scene, EcsSceneBridge& bridge
             if (const auto* def = ecs::find_ability_def(obj.ability)) initialize(obj, *def, bridge);
         }
         const auto root = shadow(bridge, obj.parts.front());
-        if (auto* attrs = bridge.world().try_get<ecs::AttributeSet>(root))
-            attrs->set("Health", obj.replicated_health);
+        auto& w = bridge.world();
+        auto* attrs = w.try_get<ecs::AttributeSet>(root);
+        if (!attrs || !attrs->find("Health")) continue;
+        attrs->set("Health", obj.replicated_health);
+        // Only the host runs tick_life. Here a Mortal is dead when the host says it has no health.
+        if (obj.host_ids.empty() || !w.has<ecs::Mortal>(root)) continue;
+        if (!w.has<ecs::GameplayTags>(root)) w.add<ecs::GameplayTags>(root, ecs::GameplayTags{});
+        auto& tags = w.get<ecs::GameplayTags>(root);
+        if (obj.replicated_health > 0) tags.remove_exact("state.dead");
+        else                           tags.add("state.dead");
     }
 }
 } // namespace schizo::editor

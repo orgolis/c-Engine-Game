@@ -204,7 +204,7 @@ docs/systems/STATUSES_AND_PERKS.md.
 
 ## Physical ability objects
 
-Open an ability in the Items editor and expand **Physical object**. Select a project-relative scene prefab by entering its path. Create the prefab by dragging a scene entity from the hierarchy into the Asset Browser. Its children, meshes, colliders, scripts and NPC settings travel with it.
+Open an ability in the Items editor and expand **Physical object**. Select a project-relative scene prefab by entering its path. Create the prefab with **Save as Prefab** in the menu of an object in the hierarchy, or drag the object into a folder of the Asset Browser. Everything it has travels with it: its children, meshes, colliders, scripts, NPC settings and gameplay components such as Attributes, Combat Actor, Weapon or Mortal.
 
 | Ability field | Behaviour |
 |---|---|
@@ -212,10 +212,12 @@ Open an ability in the Items editor and expand **Physical object**. Select a pro
 | `spawn_offset 2 0.25` | Adds two metres forward and 0.25 metres up to the placement. Both offsets default to zero. A prefab with a floor-level root works with `target area_at_aim` on walkable terrain. |
 | `spawn_lifetime 15` | Removes the object and its physics bodies after 15 seconds of play. Zero keeps it until destruction, owner removal or scene exit. |
 | `spawn_limit 2` | Keeps the two newest instances of this ability per caster. Zero allows any number. |
-| `spawn_health 60` | Gives the root 60 HP. Reaching zero removes the whole prefab. Omit for an indestructible object. |
+| `spawn_health 60` | Gives the root 60 HP in place of the Health that the prefab has. Omit it to keep that one. A prefab without Health is indestructible. |
 | `spawn_hurtbox 0.53 0.42` | Gives the root a spherical combat target of radius 0.53 m centred 0.42 m above the root. Place the hurtbox on the visible target surface so a weapon ray can reach it. Use prefab colliders for its physical shape. |
 
-Use an NPC Agent with target name `$hostile` to acquire the nearest living combatant on another tagged team within sight range. Summons inherit their caster’s `team.*` tag. Give the agent an attack ability from the project. Set movement speed to zero for a stationary turret or give it a speed and walkable navigation geometry for a mobile minion. The `ability.spawned` event identifies the caster, the new root and the casting ability.
+Use an NPC Agent with target name `$hostile` to acquire the nearest living combatant on another tagged team within sight range. Summons are on their caster’s side: its `team.*` tag takes the place of the prefab’s own. Give the agent an attack ability from the project. Set movement speed to zero for a stationary turret or give it a speed and walkable navigation geometry for a mobile minion. The `ability.spawned` event identifies the caster, the new root and the casting ability.
+
+At zero health the whole object is removed. One with the **Mortal** component dies like an enemy of the scene instead: it drops its loot and lies there for its corpse time.
 
 In multiplayer the host owns placement, damage, AI and expiry. Guests instantiate the matching local prefab and receive the host’s poses. Both installations need the same prefab assets.
 

@@ -9,6 +9,7 @@
 #include "fog_volume_component.h"
 #include "light_component.h"
 #include "player_templates.h"
+#include "prefabs.h"
 #include "scene.h"
 #include "transform_component.h"
 #include "undo_commands.h"
@@ -25,7 +26,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -55,25 +55,13 @@ static void AddEntityMenu(EditorState& editor_state, const std::shared_ptr<schiz
 
     entry("Cube", [&] { EntityFactory::CreateCube(scene); });
 
-    // Spawn from a saved prefab (F4): instantiate a cube, then apply the
-    // prefab's gameplay components. Lists prefabs/*.prefab.
-    if (bridge && ImGui::BeginMenu("From Prefab")) {
-        std::error_code ec;
-        bool any = false;
-        if (std::filesystem::exists("prefabs", ec)) {
-            for (const auto& de : std::filesystem::directory_iterator("prefabs", ec)) {
-                if (de.path().extension() != ".prefab") continue;
-                any = true;
-                const std::string stem = de.path().stem().string();
-                if (ImGui::MenuItem(stem.c_str()) && add(stem, [&] {
-                        auto o = EntityFactory::CreateCube(scene);
-                        bridge->sync_and_run(scene);   // its ECS entity
-                        bridge->apply_prefab_file(o->GetTransform(), de.path().string());
-                    }))
-                    editor_state.set_status("Spawned prefab: " + stem);
-            }
-        }
-        if (!any) ImGui::TextDisabled("(no prefabs — save one from the Inspector)");
+    if (ImGui::BeginMenu("From Prefab")) {
+        static std::vector<schizo::editor::PrefabFile> prefabs;     // read when the menu opens
+        if (ImGui::IsWindowAppearing()) prefabs = schizo::editor::find_prefabs(".");
+        for (const auto& p : prefabs)
+            if (ImGui::MenuItem(p.label.c_str()) && PlacePrefab(editor_state, p.path))
+                editor_state.set_status("Placed " + p.label);
+        if (prefabs.empty()) ImGui::TextDisabled("(none yet: right-click an object > Save as Prefab)");
         ImGui::EndMenu();
     }
 
@@ -329,6 +317,7 @@ void ShowSceneHierarchy(EditorState& editor_state) {
                     paste_entry();
                     if (ImGui::MenuItem("Paste as Child", nullptr, false, !editor_state.copied.empty()))
                         PasteObjects(editor_state, scene, entity);
+                    if (ImGui::MenuItem("Save as Prefab")) SaveAsPrefab(editor_state, entity);
 
                     ImGui::Separator();
 

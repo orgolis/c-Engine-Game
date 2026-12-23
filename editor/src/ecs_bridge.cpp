@@ -4,7 +4,7 @@
 #include <optional>
 #include "ecs/register_all.h"
 #include "ecs/gameplay_tick.h"
-#include "save_files.h"                 // disk_path; all files of a save, or none
+#include "save_files.h"                 // disk_path
 #include "scene_serializer.h"           // kSceneFormat
 #include "assets/permanent_id.h"
 
@@ -49,7 +49,6 @@
 #include "ecs/gameplay_building.h"       // G14 building / automation
 #include "ecs/gameplay_survival.h"       // G15 needs / sanity / light / fear
 #include "ecs/gameplay_stealth.h"        // G16 vision cones / awareness / hearing
-#include "ecs/prefab.h"                  // prefab capture / instantiate (F4)
 #include "ecs/parallel.h"
 #include "ecs/snapshot.h"
 #include "ecs/render_collect.h"
@@ -1074,31 +1073,6 @@ bool EcsSceneBridge::load_gameplay(
         }
         if (object) put_component(*object, line, /*keep=*/ours);
     }
-    return true;
-}
-
-bool EcsSceneBridge::save_entity_prefab(const schizo::scene::Entity& object, const std::string& path) {
-    const Place at = components_of(object);
-    if (!at) return false;
-    // Name = the file's stem (after the last slash, before the last dot).
-    std::string name = path;
-    if (const size_t s = name.find_last_of("/\\"); s != std::string::npos) name = name.substr(s + 1);
-    if (const size_t d = name.find_last_of('.');  d != std::string::npos) name = name.substr(0, d);
-
-    const ecs::Prefab p = ecs::Prefab::capture(*at.world, static_cast<ecs::Entity>(at.entity), name);
-    if (p.empty()) return false;   // nothing to save (no gameplay components on it)
-    scene::SaveFiles files;
-    files.open(path) << p.to_text();
-    return files.commit();
-}
-
-bool EcsSceneBridge::apply_prefab_file(const schizo::scene::Transform* tf, const std::string& path) {
-    const uint32_t id = ecs_entity_id(tf);
-    if (id == kNoEcsEntity) return false;
-    std::ifstream in(path);
-    if (!in) return false;
-    std::stringstream ss; ss << in.rdbuf();
-    ecs::Prefab::from_text(ss.str()).apply(impl_->world, static_cast<ecs::Entity>(id));
     return true;
 }
 

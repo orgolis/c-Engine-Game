@@ -1,13 +1,13 @@
 #pragma once
 
 // ============================================================================
-// Prefab / archetype  (F4)  — a template of gameplay components, instantiable
-// onto any entity. The reusable spawn primitive: enemies, items, projectiles,
-// NPCs are all "instantiate a prefab at a position." Generic over the authorable-
-// component registry via reflection — no per-component code.
+// The gameplay components of one entity, taken out of a world as data and put onto
+// another entity: what a saved game has of an object (gameplay_savegame.h) and what a
+// player brings along online (online_game.cpp). Generic over the authorable
+// components via reflection, with no code per component.
 //
-// This is the GAMEPLAY-component core. The editor layer adds the visual/primitive
-// part (mesh, color) on top when it spawns an OOP entity, then calls apply().
+// A .prefab file of the editor holds whole objects, these components included. It is
+// written and read by editor/src/scene_serializer.cpp.
 // ============================================================================
 
 #include "world.h"

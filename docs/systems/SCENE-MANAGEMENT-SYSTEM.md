@@ -599,8 +599,27 @@ first when a change would be lost: **Save**, **Don't save** or **Cancel**
 state machine, item list, sequence, effect or logic script. When a save fails, everything
 stays open.
 
-An entity with its children can be saved as a prefab and placed again; a placed copy does
-not follow later changes to the prefab.
+### Prefabs
+
+A prefab is an object with all it has and everything below it, as a file of its own: meshes,
+colliders, lights, scripts, and since v0.9.50 the gameplay components as well. An enemy placed
+from one has its health, its side, its weapon and its loot.
+
+- **Save** an object with **Save as Prefab**, in the menu of its row in the hierarchy or at
+  the bottom of the Inspector. The file goes to `assets/prefabs`. For another folder, drag the
+  row there in the Asset Browser. No file is written over: the second Guard becomes
+  `Guard (2).prefab`.
+- **Place** it with **+ Add Entity > From Prefab**, which lists every prefab in `assets`, or
+  drag the file into the scene. It stands where it was saved. Dropped on an object, it hangs
+  below that one.
+- **Edit** it with a click on the file in the Asset Browser. The Inspector shows it like any
+  object, gameplay components included, and writes the file when you let go of a control. The
+  3D view does not show it.
+- What is placed is a copy, and does not follow later changes to the file.
+- An ability can place one while the game runs: [ABILITIES.md](ABILITIES.md#physical-ability-objects).
+
+The code is in `editor/src/prefabs.cpp`. `prefab_check` saves an enemy, places it in another
+scene and compares two fights frame by frame.
 
 ### What a scene file looks like
 
@@ -636,6 +655,12 @@ TRANSFORM_POS=2,0,-4.5
   a window says why, and the scene that was open stays.
 - When a block was copied in a text editor, the first object keeps the ID and the copy gets
   one of its own.
+- **A prefab** has the same blocks under a header of its own (`PREFAB_NAME=`). It is one file,
+  so the gameplay components stand in the block of their object:
+  `COMPONENT=Attributes<tab><its bytes>`. Prefabs of older versions open too: those without
+  gameplay components, and those that the button in the Inspector wrote up to v0.9.49, with
+  nothing but gameplay components (they are still a cube that has them). Saved again, both
+  become a prefab of today.
 
 Files from before v0.9.49 have no version line. They open as before, and their objects keep the
 small numbers that are in them (`ID=12` becomes `ID=x12`). **Versions up to v0.9.48 cannot open

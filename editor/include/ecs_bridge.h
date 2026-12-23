@@ -164,20 +164,12 @@ public:
     // effects included.
     bool load_gameplay(const std::shared_ptr<schizo::scene::Scene>& scene, const std::string& path);
 
-    // --- Copies of objects (object_text.h) ---
+    // --- Copies of objects and prefabs (object_text.h) ---
     // The same lines as in the .gameplay file, for one object, and back onto others.
     // What cannot be given -- unknown, or the object is in no scene of this bridge --
     // stays with the object as text.
     std::vector<std::string> components(const schizo::scene::Entity& object) override;
     void give(const std::vector<Components>& all, bool copies) override;
-
-    // --- Prefabs (F4) ---
-    // Capture an object's authorable components into a `.prefab` file (a template).
-    // Returns false if it has no gameplay components / isn't synced.
-    bool save_entity_prefab(const schizo::scene::Entity& object, const std::string& path);
-    // Load a `.prefab` and apply its components onto an entity — the instantiate
-    // step of spawning. The caller creates the OOP entity + syncs first.
-    bool apply_prefab_file(const schizo::scene::Transform* tf, const std::string& path);
 
     // Authoritative read path (Stage 1.4 step 2): the ECS-computed world matrix
     // for the OOP entity owning `tf`, or nullptr if it wasn't in the last

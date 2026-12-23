@@ -316,15 +316,21 @@ void PushGizmoTransformCommand(EditorState& editor_state,
 // ============================================================================
 void PushComponentEditCommand(EditorState& editor_state, schizo::editor::CoalescedEdit edit) {
     if (!editor_state.ecs_bridge || !editor_state.editor_scene) return;
+    // No two objects have the same number, in whichever scene they are.
     auto object = FindEntityById(editor_state.editor_scene->GetScene(), edit.entity_id);
+    const bool in_prefab = !object;                         // the one open in the Inspector
+    if (in_prefab) object = FindEntityById(editor_state.prefab_stage, edit.entity_id);
     if (!object) return;
     const std::string what = schizo::editor::keep_changed_components(edit);
 
-    auto apply = [&editor_state, object](const std::vector<uint8_t>& state) {
-        if (schizo::editor::apply_component_state(*editor_state.ecs_bridge, *object, state))
-            editor_state.editor_scene->MarkModified();
+    auto apply = [&editor_state, object, in_prefab](const std::vector<uint8_t>& state) {
+        auto* bridge = in_prefab ? editor_state.prefab_bridge.get() : editor_state.ecs_bridge;
+        if (!bridge || !schizo::editor::apply_component_state(*bridge, *object, state))
+            editor_state.set_status("Nothing changed: " + object->GetName() + (in_prefab ? " is not in the open prefab" : " is not in this scene"));
+        else if (in_prefab)
+            editor_state.prefab_dirty = true;
         else
-            editor_state.set_status("Nothing changed: " + object->GetName() + " is not in this scene");
+            editor_state.editor_scene->MarkModified();
     };
     // Already applied by the widget as the user dragged it. Routing this
     // through ExecuteCommand would re-apply it -- harmless for an idempotent
@@ -333,7 +339,7 @@ void PushComponentEditCommand(EditorState& editor_state, schizo::editor::Coalesc
     editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
         [apply, after = edit.after]() { apply(after); },
         [apply, before = edit.before]() { apply(before); },
-        what + " (" + object->GetName() + ")", /*stop_takes_it_back=*/true));
+        what + " (" + object->GetName() + ")", /*stop_takes_it_back=*/!in_prefab));
 }
 
 // ============================================================================
@@ -393,7 +399,7 @@ std::vector<std::shared_ptr<schizo::scene::Entity>> AddObjects(
     const auto changed = FollowObjects(editor_state, scene, select);
     changed(made, true);
     editor_state.undo_redo_manager.PushExecuted(Together(std::move(with),
-        std::make_unique<ObjectsStep>(ObjectsStep::Kind::Made, scene, made, what, changed), what));
+        std::make_unique<ObjectsStep>(ObjectsStep::Kind::Made, scene, made, what, changed, scene != editor_state.prefab_stage), what));
     spdlog::info("{}: {} (ID: {}){}", what, made.front()->GetName(), made.front()->GetId(),
                  made.size() > 1 ? " and " + std::to_string(made.size() - 1) + " more" : "");
     return made;
@@ -408,7 +414,8 @@ void DeleteObjects(EditorState& editor_state, const std::shared_ptr<schizo::scen
     if (plain) what = "Delete " + (objects.size() == 1 ? objects.front()->GetName() : std::to_string(objects.size()) + " objects");
     if (plain && all > objects.size()) what += " and " + std::to_string(all - objects.size()) + " below";
     editor_state.undo_redo_manager.ExecuteCommand(Together(std::move(with),
-        std::make_unique<ObjectsStep>(ObjectsStep::Kind::Deleted, scene, objects, what, FollowObjects(editor_state, scene, plain)), what));
+        std::make_unique<ObjectsStep>(ObjectsStep::Kind::Deleted, scene, objects, what, FollowObjects(editor_state, scene, plain),
+                                      scene != editor_state.prefab_stage), what));
     if (plain && all > objects.size()) editor_state.set_status(what + " -- Ctrl+Z brings all of it back");
     spdlog::info("{}", what);
 }
@@ -417,23 +424,18 @@ void DeleteObjects(EditorState& editor_state, const std::shared_ptr<schizo::scen
 // Duplicate, Copy and Paste (object_copies.h).
 // ============================================================================
 
-// What World Streaming has moved this scene by. The prefab open in the Inspector stays put.
-static glm::vec3 MovedBy(const EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
-    return scene == st.prefab_stage ? glm::vec3(0.0f) : st.world_streaming.total_shift();
-}
-
 void DuplicateObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
                       const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects) {
     if (objects.empty()) return;
     const std::string what = objects.size() == 1 ? objects.front()->GetName() : std::to_string(objects.size()) + " objects";
     AddObjects(editor_state, scene, "Duplicate " + what,
-               [&] { schizo::editor::copy_beside(scene, objects, 1, editor_state.ecs_bridge); });
+               [&] { schizo::editor::copy_beside(scene, objects, 1, editor_state.bridge_of(scene)); });
 }
 
 void CopyObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
                  const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects) {
     if (!scene) return;
-    auto copied = schizo::editor::copy_objects(*scene, objects, editor_state.ecs_bridge, MovedBy(editor_state, scene));
+    auto copied = schizo::editor::copy_objects(*scene, objects, editor_state.bridge_of(scene), editor_state.moved_by(scene));
     if (copied.empty()) return;
     editor_state.copied = std::move(copied);
     editor_state.set_status("Copied " + editor_state.copied.what);
@@ -444,5 +446,5 @@ void PasteObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene
     const auto& copied = editor_state.copied;
     if (copied.empty()) return;
     AddObjects(editor_state, scene, "Paste " + copied.what,
-               [&] { schizo::editor::paste_objects(scene, copied, editor_state.ecs_bridge, parent, MovedBy(editor_state, scene)); });
+               [&] { schizo::editor::paste_objects(scene, copied, editor_state.bridge_of(scene), parent, editor_state.moved_by(scene)); });
 }

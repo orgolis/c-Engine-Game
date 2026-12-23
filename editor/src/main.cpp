@@ -113,7 +113,7 @@
 #include "undo_commands.h"
 #include "water_tools.h"
 #include "editor_scene.h"
-#include "scene_serializer.h"   // prefabs: SavePrefab / LoadPrefab
+#include "prefabs.h"            // SaveAsPrefab, FlushPrefabEdits
 #include "save_files.h"         // to_utf8: a path from a file dialog
 #include "unsaved_question.h"
 #include "project.h"            // modular project model (manifest + features)
@@ -608,8 +608,6 @@ static bool SaveDocument(EditorState& st, schizo::editor::DocumentFile& d) {
 // game is stopped on the way: what is saved is the scene as it was edited, not
 // what the game has made of it.
 // ============================================================================
-bool FlushPrefabEdits(EditorState& st);
-
 static void StopGame(EditorState& st) {
     if (!st.scene_playback_manager || !st.scene_playback_manager->IsPlaying()) return;
     EndPlayMode(st, st.editor_scene->GetScene());
@@ -8018,40 +8016,8 @@ int main(int argc, char** argv) {
         // is the scene's business, not a file panel's.
         editor_state.asset_browser->on_drop_entity =
             [&editor_state](uint32_t entity_id, const std::string& dest_dir) -> std::string {
-                if (!editor_state.editor_scene) return {};
-                auto scn = editor_state.editor_scene->GetScene();
-                if (!scn) return {};
-                auto e = scn->GetEntityById(entity_id);
-                if (!e) return {};
-
-                // Sanitise, because an entity name is free text and reaches a
-                // filename here: "Light #2" and "a/b" are both legal names and
-                // neither is a legal file.
-                std::string stem;
-                for (char c : e->GetName()) {
-                    const bool ok = std::isalnum(static_cast<unsigned char>(c)) || (c & 0x80) ||   // (UTF-8: a letter of another language)
-                                    c == '_' || c == '-' || c == ' ';
-                    stem += ok ? c : '_';
-                }
-                while (!stem.empty() && (stem.back() == ' ' || stem.back() == '.')) stem.pop_back();
-                if (stem.empty()) stem = "Prefab";
-
-                const std::filesystem::path dst =
-                    schizo::editor::assetops::unique_sibling(
-                        std::filesystem::path(dest_dir) / (stem + ".prefab"));
-                if (dst.empty()) return {};
-                std::string why;
-                // While the game runs, the world may have been moved.
-                const glm::vec3 at = std::as_const(*e).GetTransform()->GetLocalPosition(), moved = editor_state.world_streaming.total_shift();
-                const bool move = !e->GetParent() && moved != glm::vec3(0.0f);
-                if (move) e->GetTransform()->SetLocalPosition(at - moved);
-                const bool saved = schizo::editor::SceneSerializer::SavePrefab(dst.string(), e, &why);
-                if (move) e->GetTransform()->SetLocalPosition(at);
-                if (!saved) {
-                    editor_state.set_status("Not saved: " + why);
-                    return {};
-                }
-                return dst.filename().string();
+                const auto scn = editor_state.editor_scene ? editor_state.editor_scene->GetScene() : nullptr;
+                return scn ? SaveAsPrefab(editor_state, scn->GetEntityById(entity_id), dest_dir) : std::string();
             };
 
         // Clicking an asset shows it in the Inspector, and drops the entity

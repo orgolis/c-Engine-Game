@@ -352,7 +352,7 @@ void check_switches() {
     check(state(back) == "Lamp++ House++ Room++ Garden++ Gnome-- ", "and comes on with it, as it did in the editor that wrote it");
     auto into = std::make_shared<scene::Scene>("placed");
     old("PREFAB_NAME=s\nPREFAB_VERSION=1\n");
-    check(Io::LoadPrefab(at, into) && state(into) == "Lamp+- House-- Room+- Garden++ Gnome-- ", "the same for an older prefab: " + state(into));
+    check(Io::LoadPrefab(at, into, nullptr) && state(into) == "Lamp+- House-- Room+- Garden++ Gnome-- ", "the same for an older prefab: " + state(into));
     old("SCENE_VERSION=2\nSCENE_NAME=s\n");
     check(state(Io::LoadScene(at)) == "Lamp-- House-- Room-- Garden++ Gnome-- ", "in a new file off means off by itself");
     fs::remove_all(dir);
@@ -465,10 +465,10 @@ void check_ground_of_each_scene(const char* self) {
         add_ground(s, "East", 2);
         check(Io::SaveScene(at("tree.scene"), s), "(a scene with two terrains)");
         auto p = std::make_shared<scene::Scene>("prefab");
-        check(Io::SavePrefab(at("tree.prefab"), add_ground(p, "Ground", 3)), "(and a prefab of the same name)");
+        check(Io::SavePrefab(at("tree.prefab"), add_ground(p, "Ground", 3), nullptr), "(and a prefab of the same name)");
         auto back = Io::LoadScene(at("tree.scene"));
         auto into = std::make_shared<scene::Scene>("into");
-        Io::LoadPrefab(at("tree.prefab"), into);
+        Io::LoadPrefab(at("tree.prefab"), into, nullptr);
         const std::string got = ground_of(back, "West") + " " + ground_of(back, "East") + " " + ground_of(into);
         check(got == "11111111 22222222 33333333", "keep all three apart (" + got + ")");
     }

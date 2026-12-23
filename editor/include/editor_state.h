@@ -282,10 +282,20 @@ struct EditorState {
     // the real scene to edit would put an object in the level that the user did
     // not place and has to remember to remove.
     std::shared_ptr<schizo::scene::Scene> prefab_stage;
+    std::shared_ptr<schizo::editor::EcsSceneBridge> prefab_bridge;   // its objects' gameplay components
     std::string prefab_edit_path;    // which .prefab the stage holds
     uint32_t    prefab_root_id = 0;
     uint32_t    prefab_selected_id = 0;  // which staged entity the inspector shows
     bool        prefab_dirty   = false;
+
+    /// Who has the gameplay components of a scene's objects: of the open one, or of the stage.
+    schizo::editor::EcsSceneBridge* bridge_of(const std::shared_ptr<schizo::scene::Scene>& scene) const {
+        return scene && scene == prefab_stage ? prefab_bridge.get() : ecs_bridge;
+    }
+    /// What World Streaming has moved a scene by. The stage stays put.
+    glm::vec3 moved_by(const std::shared_ptr<schizo::scene::Scene>& scene) const {
+        return scene && scene == prefab_stage ? glm::vec3(0.0f) : world_streaming.total_shift();
+    }
 
     // Command palette (4.2). The registry is rebuilt once at startup; it
     // holds no scene state, so it does not need refreshing per frame.

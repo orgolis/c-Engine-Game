@@ -98,10 +98,7 @@ public:
                     if (ent) drop_loot(scene, ent->GetTransform()->GetWorldPosition(), ev.loot);
                     break;
                 case ecs::LifeEvent::Kind::Removed:
-                    if (ent && ent->IsActive()) {
-                        ent->SetActive(false);
-                        play.RemoveBodyForEntity(ent->GetId());
-                    }
+                    if (ent && ent->IsActive()) take_away(ent, play, *scene);
                     break;
                 case ecs::LifeEvent::Kind::Respawn:
                     if (is_player) {
@@ -136,10 +133,7 @@ public:
                 if (interact_pressed && !(network_interact&&network_interact(uint32_t(best))) && ecs::interact(w, pe, best, &bridge.events())) {
                     const auto* it = w.try_get<ecs::Interactable>(best);
                     if (it && !it->enabled)
-                        if (auto ent = scene_entity_of(bridge, scene, best); ent && ent->IsActive()) {
-                            ent->SetActive(false);
-                            play.RemoveBodyForEntity(ent->GetId());
-                        }
+                        if (auto ent = scene_entity_of(bridge, scene, best); ent && ent->IsActive()) take_away(ent, play, *scene);
                 }
             }
         }
@@ -154,6 +148,12 @@ public:
     }
 
 private:
+    // Switched off until Stop. Nothing below it may stand in the way any more either.
+    static void take_away(const std::shared_ptr<schizo::scene::Entity>& ent, ScenePlaybackManager& play, const schizo::scene::Scene& scene) {
+        ent->SetActive(false);
+        for (const auto& o : scene.WithAllBelow({ent}).objects) play.RemoveBodyForEntity(o.entity->GetId());
+    }
+
     // ECS entity -> scene entity, by the bridge's own mapping (memoised; the
     // bridge's ids are stable while the scene entity lives).
     std::shared_ptr<schizo::scene::Entity> scene_entity_of(EcsSceneBridge& bridge, const std::shared_ptr<schizo::scene::Scene>& scene,

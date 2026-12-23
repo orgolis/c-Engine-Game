@@ -76,17 +76,25 @@ public:
      * @brief Write an entity and ALL its descendants to a .prefab file.
      * @param filepath Destination path
      * @param root Entity to capture; its children are captured with it
+     * @param gameplay Who has their gameplay components (the ECS bridge of their scene).
+     *        Null: nobody. What came out of a file and was never given to a bridge is
+     *        written all the same
      * @param why When it could not be written: the reason, for the user
      * @return True if written; if not, the file is what it was
      */
     static bool SavePrefab(const std::string& filepath,
                            const std::shared_ptr<schizo::scene::Entity>& root,
+                           ObjectGameplay* gameplay,
                            std::string* why = nullptr);
 
     /**
      * @brief Instantiate a .prefab into an existing scene.
      * @param filepath Prefab to read
      * @param scene Scene to add the entities to
+     * @param gameplay Who gets their gameplay components: the scene's ECS bridge
+     * @param instance For an owner of the whole: all of its entities, in the file's order.
+     *        A file with several entities on top is refused then
+     * @param why When it could not be read: the reason, for the user
      * @return The new root entity, or nullptr on failure
      *
      * Entities get FRESH ids: the ids in the file are used only to rebuild the
@@ -96,7 +104,9 @@ public:
     static std::shared_ptr<schizo::scene::Entity> LoadPrefab(
         const std::string& filepath,
         const std::shared_ptr<schizo::scene::Scene>& scene,
-        std::vector<std::shared_ptr<schizo::scene::Entity>>* instance = nullptr);
+        ObjectGameplay* gameplay,
+        std::vector<std::shared_ptr<schizo::scene::Entity>>* instance = nullptr,
+        std::string* why = nullptr);
 
     /**
      * @brief Open a .prefab to edit the prefab itself: its objects keep the IDs
@@ -105,6 +115,7 @@ public:
     static std::shared_ptr<schizo::scene::Entity> OpenPrefab(
         const std::string& filepath,
         const std::shared_ptr<schizo::scene::Scene>& scene,
+        ObjectGameplay* gameplay,
         std::string* why = nullptr);
 
     // ------------------------------------------------------------------
