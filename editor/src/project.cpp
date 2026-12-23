@@ -120,11 +120,7 @@ static bool create_starter_scene(const fs::path& filepath, const std::string& pr
         return false;
     }
 
-    // Give the empty project useful lighting instead of making the first Play
-    // session look broken simply because the scene is dark.
-    schizo::scene::EntityFactory::CreateDirectionalLight(
-        scene, "Sun", glm::vec3(-0.35f, -1.0f, -0.25f),
-        glm::vec3(1.0f), 2.0f);
+    schizo::scene::EntityFactory::CreateDirectionalLight(scene, "Sun");
 
     if (!schizo::editor::SceneSerializer::SaveScene(filepath.string(), scene)) {
         spdlog::error("[project] failed to write starter scene: {}", filepath.string());

@@ -470,7 +470,8 @@ int main() {
         crate->GetTransform()->SetLocalScale({2.0f, 2.0f, 2.0f});
         s->RemoveEntity(crate);                                      // moved, then destroyed
         auto put = snap.put_back();
-        check(put.made == 0 && put.destroyed == 1 && s->GetEntityById(crate->GetId()) == crate, "an object that was moved and then destroyed is back");
+        check(put.made == 0 && put.destroyed == 3 && s->GetEntityById(crate->GetId()) == crate && s->GetEntityById(lock->GetId()) == lock,
+              "an object that was moved and then destroyed is back, with what is below it");
         same("at the place in the list and in the world it had");
 
         lid->SetParent(gun);

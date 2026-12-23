@@ -6,6 +6,7 @@
 #include <vector>
 #include <string>
 #include <unordered_map>
+#include <cstddef>
 #include <cstdint>
 
 namespace schizo::scene {
@@ -143,10 +144,32 @@ public:
     /// what was there before Play: scene_snapshot.h).
     void SetEntities(std::vector<std::shared_ptr<Entity>> entities);
     
+    /// Objects that were taken out of a scene, and where each of them was.
+    struct Removed {
+        struct Object {
+            std::shared_ptr<Entity> entity, parent;
+            std::size_t place = 0;         // in GetEntities()
+            std::size_t child_place = 0;   // among its parent's children
+        };
+        std::vector<Object> objects;       // in the scene's order
+    };
+
     /**
-     * @brief Remove entity from scene
+     * @brief Remove entity from scene, and everything below it
+     *
+     * The objects themselves stay whole. An object that is not in this scene is
+     * left alone.
      */
     void RemoveEntity(std::shared_ptr<Entity> entity);
+    Removed RemoveEntities(const std::vector<std::shared_ptr<Entity>>& entities);
+
+    /// Puts the same objects back where they were: below the same parent, between
+    /// the same neighbours. One that is in the scene already stays where it is, and
+    /// one whose parent is gone comes back without a parent.
+    void PutBack(const Removed& removed);
+
+    /// What RemoveEntities would take out, as it stands now.
+    Removed WithAllBelow(const std::vector<std::shared_ptr<Entity>>& entities) const;
     
     /**
      * @brief Get entity by ID
@@ -162,11 +185,6 @@ public:
      * @brief Get entity by name (first found)
      */
     std::shared_ptr<Entity> GetEntityByName(const std::string& name) const;
-    
-    /**
-     * @brief Get entities by tag
-     */
-    std::vector<std::shared_ptr<Entity>> GetEntitiesByTag(const std::string& tag) const;
     
     /**
      * @brief Get all entities
@@ -264,7 +282,6 @@ protected:
     uint64_t hooked_rebuilds_      = 0;
     uint64_t seen_destroy_gen_     = 0;
     std::unordered_map<uint32_t, std::shared_ptr<Entity>> entities_by_id_;
-    std::unordered_map<std::string, std::vector<std::shared_ptr<Entity>>> entities_by_tag_;
 
     // Permanent ID -> object, made when somebody asks and an object with an ID
     // came, went or got another one since. What Play makes has no ID, so a wave

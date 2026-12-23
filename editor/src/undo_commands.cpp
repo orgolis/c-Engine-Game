@@ -6,7 +6,9 @@
 #include "editor_state.h"
 #include "entity.h"
 #include "logic_graph_panel.h"     // apply_logic_graph_text
+#include "objects_step.h"
 #include "scene.h"
+#include "scene_playback_manager.h"
 #include "terrain_stamps.h"        // rebuild_terrain_stack
 #include "transform_component.h"
 #include "undo_redo_manager.h"
@@ -19,26 +21,12 @@
 #include <string>
 #include <utility>
 
-// ============================================================================
-// Undo support for entity creation.
-//
-// Every "Create X" command used to undo itself with
-// `scene->GetEntityByName("Cube")`. Names are NOT unique -- CreateEntity does
-// not enforce it and GetEntityByName returns the FIRST match -- so creating two
-// cubes and pressing undo removed the WRONG one, and renaming the new entity
-// first made undo silently do nothing.
-//
-// Undo that deletes the wrong object is worse than no undo, because the user
-// trusts it. So creation records the id it actually produced and undo removes
-// exactly that entity. Redo re-runs creation and overwrites the id, which is
-// why the cell is shared rather than captured by value.
-// ============================================================================
+using schizo::editor::EditorCommand;
+using schizo::editor::ObjectsStep;
+
 std::shared_ptr<schizo::scene::Entity> FindEntityById(
         const std::shared_ptr<schizo::scene::Scene>& scene, uint32_t id) {
-    if (!scene || !id) return nullptr;
-    for (const auto& e : scene->GetEntities())
-        if (e && e->GetId() == id) return e;
-    return nullptr;
+    return scene && id ? scene->GetEntityById(id) : nullptr;
 }
 
 // ============================================================================
@@ -348,44 +336,78 @@ void PushComponentEditCommand(EditorState& editor_state, schizo::editor::Coalesc
 }
 
 // ============================================================================
-// Undo support for entity deletion — the case people actually need.
+// Undo for objects that are made or deleted (objects_step.h).
 //
-// Deleting was NOT undoable at all: all three paths (hierarchy context menu,
-// the inspector button, the Delete key) called scene->RemoveEntity directly.
-// Undo covering "Create Cube" but not "delete the thing I spent an hour on" is
-// the wrong way round.
-//
-// This is cheap because RemoveEntity only UNREGISTERS: entities are held by
-// shared_ptr, so the object survives as long as something references it. The
-// command holds that reference, which keeps the deleted entity alive on the
-// undo stack, and AddEntity is its exact inverse. Redo re-removes the same
-// object, so identity — and therefore the ECS mapping keyed on its Transform —
-// is preserved across any number of undo/redo cycles.
-//
-// Deliberately symmetric with existing behaviour: RemoveEntity does not touch
-// children, so neither does this. Restoring more than was removed would be its
-// own kind of surprise.
+// What the editor does besides, each time they come into the scene or leave it --
+// so also when undo or redo does that.
 // ============================================================================
-void PushDeleteEntityCommand(EditorState& editor_state,
-                             const std::shared_ptr<schizo::scene::Scene>& scene,
-                             const std::shared_ptr<schizo::scene::Entity>& entity) {
-    if (!scene || !entity) return;
-    const std::string name = entity->GetName();
-    const uint32_t    id   = entity->GetId();
+static ObjectsStep::Changed FollowObjects(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene, bool select) {
+    return [&st, in = std::weak_ptr<schizo::scene::Scene>(scene), select](const ObjectsStep::Objects& objects, bool here) {
+        const auto scene = in.lock();
+        const bool prefab = scene == st.prefab_stage;   // the prefab open in the Inspector: a scene of its own
+        if (!scene || (!prefab && scene != st.editor_scene->GetScene())) return;   // one that is closed by now
+        uint32_t& selected = prefab ? st.prefab_selected_id : st.selected_entity_id;
+        for (const auto& o : objects)
+            if (!here && selected == o->GetId()) selected = prefab ? st.prefab_root_id : 0;
+        if (here && select && !objects.empty()) selected = objects.front()->GetId();
+        if (prefab) { st.prefab_dirty = true; return; }
 
-    auto cmd = std::make_unique<schizo::editor::FunctionCommand>(
-        [scene, entity, id, name, &editor_state]() {
-            scene->RemoveEntity(entity);
-            if (editor_state.selected_entity_id == id)
-                editor_state.selected_entity_id = 0;
-            editor_state.editor_scene->MarkModified();
-            spdlog::info("Deleted entity: {}", name);
-        },
-        [scene, entity, &editor_state]() {
-            scene->AddEntity(entity);
-            editor_state.editor_scene->MarkModified();
-            spdlog::info("Restored entity: {}", entity->GetName());
-        },
-        "Delete " + name);
-    editor_state.undo_redo_manager.ExecuteCommand(std::move(cmd));
+        st.editor_scene->MarkModified();
+        auto* play = st.scene_playback_manager.get();
+        if (!play || !play->IsPlaying()) return;
+        for (const auto& o : objects) {
+            if (!here) play->RemoveBodyForEntity(o->GetId());
+            else if (o->IsActiveInHierarchy() && o.get() != play->GetPlayerEntity()) play->AddRuntimeBody(o);
+        }
+    };
+}
+
+// Two changes as one step; the first can be missing.
+static std::unique_ptr<EditorCommand> Together(std::unique_ptr<EditorCommand> first, std::unique_ptr<EditorCommand> second,
+                                               const std::string& what) {
+    if (!first) return second;
+    std::vector<std::unique_ptr<EditorCommand>> both;
+    both.push_back(std::move(first));
+    both.push_back(std::move(second));
+    return std::make_unique<schizo::editor::CommandGroup>(std::move(both), what);
+}
+
+std::vector<std::shared_ptr<schizo::scene::Entity>> AddObjects(
+        EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene, const std::string& what,
+        const std::function<void()>& make, bool select, std::unique_ptr<EditorCommand> with) {
+    ObjectsStep::Objects made;
+    if (!scene) return made;
+    if (with) with->Execute();
+    // IDs count up, so whatever `make` adds has a higher one than all that is there.
+    uint32_t last = 0;
+    for (const auto& o : scene->GetEntities()) last = std::max(last, o->GetId());
+    make();
+    for (const auto& o : scene->GetEntities())
+        if (o->GetId() > last) made.push_back(o);
+    if (made.empty()) {
+        if (with) with->Undo();
+        return made;
+    }
+
+    const auto changed = FollowObjects(editor_state, scene, select);
+    changed(made, true);
+    editor_state.undo_redo_manager.PushExecuted(Together(std::move(with),
+        std::make_unique<ObjectsStep>(ObjectsStep::Kind::Made, scene, made, what, changed), what));
+    spdlog::info("{}: {} (ID: {}){}", what, made.front()->GetName(), made.front()->GetId(),
+                 made.size() > 1 ? " and " + std::to_string(made.size() - 1) + " more" : "");
+    return made;
+}
+
+void DeleteObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
+                   const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects, std::string what,
+                   std::unique_ptr<EditorCommand> with) {
+    const auto all = scene ? scene->WithAllBelow(objects).objects.size() : 0;
+    if (all == 0) return;
+    const bool plain = what.empty();
+    if (plain) what = "Delete " + (objects.size() == 1 ? objects.front()->GetName() : std::to_string(objects.size()) + " objects");
+    if (plain && all > objects.size()) what += " and " + std::to_string(all - objects.size()) + " below";
+    editor_state.undo_redo_manager.ExecuteCommand(Together(std::move(with),
+        std::make_unique<ObjectsStep>(ObjectsStep::Kind::Deleted, scene, objects, what, FollowObjects(editor_state, scene, plain)), what));
+    if (plain && all > objects.size()) editor_state.set_status(what + " -- Ctrl+Z brings all of it back");
+    spdlog::info("{}", what);
 }

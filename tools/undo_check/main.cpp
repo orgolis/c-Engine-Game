@@ -1,33 +1,49 @@
 // ============================================================================
-// undo_check — undo must affect the object you actually acted on.
+// undo_check — undo and redo act on the object they were made for, and lose
+// nothing of it.
 //
-// Two defects motivated this, and the first is worse than the second:
+// What went wrong before, each noticed late because the next step looked fine:
+//   - "Create X" undid itself by NAME, and names are not unique: with two cubes
+//     it removed the wrong one.
+//   - Redoing "Create Cube" made a NEW cube. A component that had been added to
+//     the first one was gone, and the step that adds it found nothing (#213).
+//   - Creating a player makes three objects, and undo removed one of them.
+//   - Deleting an object left everything below it in the scene: still drawn,
+//     missing in the hierarchy, and saved with a parent that is not in the file.
 //
-//   1. EVERY "Create X" command undid itself with GetEntityByName(). Names are
-//      not unique — CreateEntity does not enforce it and GetEntityByName
-//      returns the FIRST match — so creating two cubes and pressing undo
-//      deleted the WRONG one, and renaming first made undo silently do nothing.
-//      Undo that removes the wrong object is worse than no undo, because the
-//      user trusts it and finds out later.
-//
-//   2. Deletion was not undoable at all. Undo covering "Create Cube" but not
-//      "delete the thing I spent an hour on" is the wrong way round.
-//
-// This tests the SCENE-LEVEL contract those commands depend on — identity
-// preserved across remove/re-add, and lookup by id rather than name. The
-// command wiring itself lives in the editor's ImGui code and cannot be driven
-// headlessly, so the invariant it relies on is what gets pinned here.
+// The menu entries are ImGui code in the editor. What they do is here:
+// Scene::RemoveEntities and PutBack, and the undo step made of the two.
 // ============================================================================
-#include "scene.h"
+#include "ecs/gameplay_life.h"
+#include "ecs/world.h"
+#include "ecs_bridge.h"
 #include "entity.h"
+#include "entity_factory.h"
+#include "objects_step.h"
+#include "scene.h"
+#include "scene_serializer.h"
 #include "transform.h"
+#include "undo_redo_manager.h"
 
-#include <cstdio>
-#include <memory>
-#include <string>
+#include <spdlog/spdlog.h>
+
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <random>
+#include <string>
+#include <utility>
+#include <vector>
 
 using namespace schizo;
+using editor::ObjectsStep;
+using Object = std::shared_ptr<scene::Entity>;
+using Scene  = std::shared_ptr<scene::Scene>;
 
 namespace {
 
@@ -38,118 +54,278 @@ void check(bool ok, const std::string& what) {
     else    { ++g_fail; std::printf("  FAIL %s\n", what.c_str()); }
 }
 
-bool in_scene(const std::shared_ptr<scene::Scene>& s, uint32_t id) {
-    for (const auto& e : s->GetEntities()) if (e && e->GetId() == id) return true;
-    return false;
+bool in_scene(const Scene& s, const Object& o) { return s->GetEntityById(o->GetId()) == o; }
+
+// The scene as the hierarchy and the file see it: the objects in their order,
+// each with its parent, its children in their order, and whether it is on.
+std::string shape(const Scene& s) {
+    std::string out;
+    for (const auto& e : s->GetEntities()) {
+        out += std::to_string(e->GetId()) + (e->IsActiveInHierarchy() ? "" : " off");
+        if (e->GetParent()) out += " in " + std::to_string(e->GetParent()->GetId());
+        for (const auto& c : e->GetChildren()) out += " +" + std::to_string(c->GetId());
+        out += '\n';
+    }
+    return out;
+}
+
+std::string file_of(const Scene& s) {
+    const auto path = std::filesystem::temp_directory_path() / "gws_undo_check.scene";
+    if (!editor::SceneSerializer::SaveScene(path.string(), s)) return {};
+    std::ifstream in(path, std::ios::binary);
+    std::string text{std::istreambuf_iterator<char>(in), {}};
+    in.close();
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    return text;
+}
+
+// What the editor puts on the stack for a new object, and for Delete.
+void made(editor::UndoRedoManager& undo, const Scene& s, std::vector<Object> objects, ObjectsStep::Changed changed = {}) {
+    undo.PushExecuted(std::make_unique<ObjectsStep>(ObjectsStep::Kind::Made, s, std::move(objects), "Create", std::move(changed)));
+}
+void remove(editor::UndoRedoManager& undo, const Scene& s, std::vector<Object> objects, ObjectsStep::Changed changed = {}) {
+    undo.ExecuteCommand(std::make_unique<ObjectsStep>(ObjectsStep::Kind::Deleted, s, std::move(objects), "Delete", std::move(changed)));
 }
 
 }  // namespace
 
 int main() {
-    std::printf("=== undo_check ===\n\n");
-
-    // ---- 1. the bug that made undo dangerous -------------------------------
-    // Two entities, same name. This is ordinary — nothing stops it.
+    spdlog::set_level(spdlog::level::warn);
+    std::printf("=== undo_check ===\n\nTwo objects with one name:\n");
     {
-        auto scn = std::make_shared<scene::Scene>("t");
-        auto first  = scn->CreateEntity("Cube");
-        auto second = scn->CreateEntity("Cube");
-
-        check(first->GetId() != second->GetId(), "two entities may share a name with distinct ids");
-        check(scn->GetEntityByName("Cube")->GetId() == first->GetId(),
-              "GetEntityByName returns the FIRST match — undoing by name hits the wrong entity");
-        check(scn->GetEntityById(second->GetId()) == second,
-              "GetEntityById resolves the entity that was actually created");
+        auto s = std::make_shared<scene::Scene>("names");
+        editor::UndoRedoManager undo;
+        auto first = s->CreateEntity("Cube"), second = s->CreateEntity("Cube");
+        made(undo, s, {second});
+        second->SetName("Boss Arena Pillar");
+        undo.Undo();
+        check(in_scene(s, first) && !in_scene(s, second), "undo takes out the one that was made, whatever it is called by now");
+        undo.Redo();
+        check(in_scene(s, second) && s->GetEntities().back() == second && second->GetName() == "Boss Arena Pillar", "redo brings the same one back, with its new name");
     }
 
-    // ---- 2. a rename must not detach undo from its entity -------------------
-    {
-        auto scn = std::make_shared<scene::Scene>("t");
-        auto ent = scn->CreateEntity("Cube");
-        const uint32_t id = ent->GetId();
-        ent->SetName("Boss Arena Pillar");
+    std::printf("\nCreate, add a component, undo twice, redo twice (#213):\n");
+    for (const bool frames_between : {true, false}) {
+        auto s = std::make_shared<scene::Scene>("components");
+        editor::EcsSceneBridge bridge;
+        editor::UndoRedoManager undo;
+        const auto frame = [&] { if (frames_between) bridge.sync_and_run(s); };
+        bridge.sync_and_run(s);
+        auto cube = scene::EntityFactory::CreateCube(s);
+        made(undo, s, {cube});
+        bridge.sync_and_run(s);
 
-        check(scn->GetEntityByName("Cube") == nullptr,
-              "after a rename, a by-name undo would find nothing and silently no-op");
-        check(scn->GetEntityById(id) == ent, "the id still resolves after a rename");
+        int nowhere = 0;   // the step found no place for the component
+        const auto put = [&](bool there) {
+            const auto at = bridge.components_of(*cube, /*make=*/true);
+            if (!at) { ++nowhere; return; }
+            const auto e = static_cast<ecs::Entity>(at.entity);
+            if (there) at.world->add<ecs::Health>(e, ecs::Health{35.0f, 80.0f});
+            else       at.world->remove<ecs::Health>(e);
+        };
+        put(true);
+        undo.PushExecuted(std::make_unique<editor::FunctionCommand>([&] { put(true); }, [&] { put(false); }, "Add Health"));
+        cube->GetTransform()->SetLocalPosition({3.0f, 4.0f, 5.0f});
+        frame();
+
+        undo.Undo(); frame();
+        undo.Undo(); frame();
+        const bool away = !in_scene(s, cube);
+        undo.Redo(); frame();
+        undo.Redo();
+        bridge.sync_and_run(s);
+        const auto at = bridge.components_of(*cube);
+        const auto* health = at ? at.world->try_get<ecs::Health>(static_cast<ecs::Entity>(at.entity)) : nullptr;
+        check(away && in_scene(s, cube) && nowhere == 0 && health && health->current == 35.0f && health->max == 80.0f &&
+                  at.world == &bridge.world() && cube->GetTransform()->GetLocalPosition().y == 4.0f,
+              std::string("the same cube, where it was, with its component") + (frames_between ? "" : ", also when no frame runs in between"));
     }
 
-    // ---- 3. remove/re-add preserves IDENTITY, not just data ----------------
-    // This is what makes delete-undo cheap and correct: RemoveEntity only
-    // unregisters, so a shared_ptr held by the undo command keeps the very same
-    // object alive — and anything keyed on its Transform pointer (the ECS
-    // bridge) still matches after a restore.
+    std::printf("\nWhat is made or deleted together:\n");
     {
-        auto scn = std::make_shared<scene::Scene>("t");
-        auto ent = scn->CreateEntity("Victim");
-        const uint32_t id = ent->GetId();
-        auto* transform_before = ent->GetTransform();
-        ent->GetTransform()->SetLocalPosition({3.0f, 4.0f, 5.0f});
+        auto s = std::make_shared<scene::Scene>("player");
+        editor::UndoRedoManager undo;
+        s->CreateEntity("Ground");
+        const std::string empty = shape(s);
+        auto player = scene::EntityFactory::CreatePlayer(s);
+        std::vector<Object> three(s->GetEntities().begin() + 1, s->GetEntities().end());
+        ObjectsStep::Objects told;
+        int came = 0, went = 0;
+        made(undo, s, three, [&](const ObjectsStep::Objects& o, bool here) { told = o; ++(here ? came : went); });
+        const std::string with = shape(s);
+        undo.Undo();
+        check(three.size() == 3 && shape(s) == empty && went == 1 && told.size() == 3, "a player is its body, its picture and its camera: one undo takes out all three");
+        undo.Redo();
+        check(shape(s) == with && came == 1 && told.size() == 3 && told.front() == player, "one redo brings back all three, and the editor is told the one on top first");
 
-        scn->RemoveEntity(ent);
-        check(!in_scene(scn, id), "RemoveEntity unregisters the entity");
-        check(scn->GetEntityById(id) == nullptr, "and it stops resolving by id");
-        check(ent != nullptr && ent->GetName() == "Victim",
-              "but the object itself survives — the undo command's shared_ptr owns it");
+        // Something is hung below it later. It is gone with the player, and back with it.
+        auto sword = s->CreateEntity("Sword");
+        sword->SetParent(three[1]);
+        undo.Undo();
+        check(!in_scene(s, sword) && sword->GetParent() == three[1], "what was hung below it since goes along");
+        undo.Redo();
+        check(in_scene(s, sword) && sword->GetParent() == three[1], "and comes back with it");
+    }
+    {
+        auto s = std::make_shared<scene::Scene>("house");
+        editor::UndoRedoManager undo;
+        auto town = s->CreateEntity("Town"), before = s->CreateEntity("Inn"), house = s->CreateEntity("House"), after = s->CreateEntity("Mill");
+        auto room = s->CreateEntity("Room"), lamp = s->CreateEntity("Lamp"), alone = s->CreateEntity("Well");
+        for (const auto& e : {before, house, after}) e->SetParent(town);
+        room->SetParent(house);
+        lamp->SetParent(room);
+        lamp->SetActive(false);
+        for (const auto& e : s->GetEntities()) e->EnsurePermanentId();
+        const std::string was = shape(s), file = file_of(s);
 
-        scn->AddEntity(ent);
-        check(in_scene(scn, id), "AddEntity restores it");
-        check(scn->GetEntityById(id) == ent, "restored under the SAME id");
-        check(ent->GetTransform() == transform_before,
-              "same Transform pointer — ECS mappings keyed on it stay valid");
-        const auto p = ent->GetTransform()->GetLocalPosition();
-        check(p.x == 3.0f && p.y == 4.0f && p.z == 5.0f, "its state came back intact");
+        remove(undo, s, {house});
+        check(!in_scene(s, house) && !in_scene(s, room) && !in_scene(s, lamp) && s->GetEntityCount() == 4,
+              "a deleted object goes with everything below it, and nothing else does");
+        check(town->GetChildren().size() == 2 && house->GetParent() == nullptr && room->GetParent() == house,
+              "its parent no longer has it, and what is below it still hangs on it");
+        check(file_of(s).find("House") == std::string::npos && file_of(s).find("Lamp") == std::string::npos, "and the file has none of it");
+        undo.Undo();
+        check(shape(s) == was, "undo: every object in its place, between the same neighbours");
+        check(!file.empty() && file_of(s) == file, "so the saved file is the same one, byte for byte");
+        for (int i = 0; i < 25; ++i) { undo.Redo(); undo.Undo(); }
+        check(shape(s) == was, "and after 25 times back and forth");
+
+        // A parent and something below it, both chosen; and two with one parent.
+        remove(undo, s, {lamp, house, room});
+        check(s->GetEntityCount() == 4, "a parent and what is below it, chosen together");
+        undo.Undo();
+        check(shape(s) == was, "are back as they were");
+        remove(undo, s, {after, before, alone});
+        undo.Undo();
+        check(shape(s) == was, "so are several children of one parent, whatever order they were chosen in");
+
+        // The parent went another way meanwhile.
+        remove(undo, s, {house});
+        s->RemoveEntity(town);
+        undo.Undo();
+        check(in_scene(s, house) && in_scene(s, lamp) && house->GetParent() == nullptr && lamp->GetParent() == room, "whose parent is gone comes back without one");
+    }
+    {
+        // Under a parent that is switched off, everything is off.
+        auto s = std::make_shared<scene::Scene>("off");
+        editor::UndoRedoManager undo;
+        auto shed = s->CreateEntity("Shed"), crate = s->CreateEntity("Crate"), nail = s->CreateEntity("Nail");
+        crate->SetParent(shed);
+        nail->SetParent(crate);
+        shed->SetActive(false);
+        const std::string was = shape(s);
+        remove(undo, s, {crate});
+        undo.Undo();
+        check(shape(s) == was && !nail->IsActiveInHierarchy() && nail->IsActive(), "below a parent that is off, it is off again");
     }
 
-    // ---- 4. repeated undo/redo must not degrade ----------------------------
-    // Redo re-removes the same object rather than making a new one, so identity
-    // has to hold across many cycles, not just the first.
+    std::printf("\nStop takes out what Play has made, and puts back what it deleted:\n");
     {
-        auto scn = std::make_shared<scene::Scene>("t");
-        auto ent = scn->CreateEntity("Cycled");
-        const uint32_t id = ent->GetId();
+        // The steps can still be there; they must not take anything twice.
+        auto s = std::make_shared<scene::Scene>("stop");
+        editor::UndoRedoManager undo;
+        auto old = s->CreateEntity("Old");
+        const std::string was = shape(s);
+        auto parent = s->CreateEntity("River"), child = s->CreateEntity("Water");
+        child->SetParent(parent);
+        const std::string with = shape(s);
+        made(undo, s, {parent, child});
+        child->SetParent(nullptr);
+        s->SetEntities({old});
+        undo.Undo();
+        check(shape(s) == was, "undoing what Stop has undone already changes nothing");
+        undo.Redo();
+        check(shape(s) == with, "and redo still brings all of it back, hung as it was");
 
-        for (int i = 0; i < 25; ++i) {
-            scn->RemoveEntity(ent);
-            scn->AddEntity(ent);
+        remove(undo, s, {parent});
+        s->SetEntities({old, parent, child});
+        undo.Undo();
+        check(shape(s) == with, "an object that is back already is not added twice");
+    }
+
+    std::printf("\nOutside the scene:\n");
+    {
+        auto s = std::make_shared<scene::Scene>("mine"), other = std::make_shared<scene::Scene>("other");
+        auto theirs = other->CreateEntity("Theirs"), below = other->CreateEntity("Below");
+        below->SetParent(theirs);
+        auto mine = s->CreateEntity("Mine");
+        const uint64_t shape_was = scene::detail::hierarchy_generation();
+        s->RemoveEntity(nullptr);
+        s->RemoveEntity(below);
+        s->AddEntity(nullptr);
+        check(below->GetParent() == theirs && in_scene(other, below) && s->GetEntityCount() == 1 &&
+                  scene::detail::hierarchy_generation() == shape_was, "an object of another scene is left alone, with its parent");
+        s->RemoveEntity(mine);
+        s->RemoveEntity(mine);
+        check(s->GetEntityCount() == 0, "removed twice is removed");
+
+        // Destroy() marks both; the second is gone with the first and stays on it.
+        auto tank = s->CreateEntity("Tank"), turret = s->CreateEntity("Turret");
+        turret->SetParent(tank);
+        tank->Destroy();
+        turret->Destroy();
+        s->Update(0.001f);
+        check(s->GetEntityCount() == 0 && turret->GetParent() == tank, "destroyed in one frame, a parent and its child stay one thing");
+    }
+
+    std::printf("\nWhatever is deleted, undone and redone in whatever order:\n");
+    {
+        std::mt19937 rng(18);
+        auto s = std::make_shared<scene::Scene>("random");
+        editor::UndoRedoManager undo;
+        const auto any = [&] { return s->GetEntities()[rng() % s->GetEntities().size()]; };
+        for (int i = 0; i < 60; ++i) s->CreateEntity("e");
+        for (int i = 0; i < 200; ++i) any()->SetParent(any());
+        for (int i = 0; i < 10; ++i) any()->SetActive(false);
+
+        std::vector<std::string> done{shape(s)};   // the shape after each step, and which one is showing
+        size_t at = 0;
+        int wrong = 0, steps = 0, undone = 0;
+        for (int i = 0; i < 4000; ++i) {
+            const unsigned what = rng() % 5;
+            if (what == 0 && s->GetEntityCount() > 5) {
+                std::vector<Object> chosen;
+                for (unsigned n = 1 + rng() % 4; n > 0; --n) chosen.push_back(any());
+                remove(undo, s, chosen);
+            } else if (what == 1 && s->GetEntityCount() < 120) {
+                std::vector<Object> fresh;
+                for (unsigned n = 1 + rng() % 4; n > 0; --n) {
+                    fresh.push_back(s->CreateEntity("n"));
+                    if (fresh.size() > 1 && rng() % 2) fresh.back()->SetParent(fresh[rng() % (fresh.size() - 1)]);
+                }
+                if (rng() % 2) fresh.front()->SetParent(any());
+                made(undo, s, fresh);
+            } else if (what == 2 || what == 3) {
+                if (undo.CanUndo()) { undo.Undo(); ++undone; if (shape(s) != done[--at]) ++wrong; }
+                continue;
+            } else {
+                if (undo.CanRedo()) { undo.Redo(); if (shape(s) != done[++at]) ++wrong; }
+                continue;
+            }
+            ++steps;
+            done.resize(++at);
+            done.push_back(shape(s));
         }
-        check(scn->GetEntityById(id) == ent, "identity survives 25 delete/restore cycles");
-
-        size_t count = 0;
-        for (const auto& e : scn->GetEntities()) if (e && e->GetId() == id) ++count;
-        check(count == 1, "and it is not duplicated in the scene");
+        check(wrong == 0 && steps > 1000 && undone > 1000,
+              std::to_string(steps) + " steps, " + std::to_string(undone) + " of them undone: the scene is each time what it was (" + std::to_string(wrong) + " wrong)");
     }
 
-    // ---- 5. deleting one entity leaves the others alone --------------------
-    // The command mirrors RemoveEntity exactly, so this pins what "exactly"
-    // means: siblings untouched, and a child NOT removed with its parent.
+    std::printf("\nIn a large scene:\n");
     {
-        auto scn = std::make_shared<scene::Scene>("t");
-        auto a = scn->CreateEntity("A");
-        auto b = scn->CreateEntity("B");
-        auto child = scn->CreateEntity("Child");
-        child->GetTransform()->SetParent(a->GetTransform());
-
-        const size_t before = scn->GetEntities().size();
-        scn->RemoveEntity(a);
-        check(scn->GetEntities().size() == before - 1, "exactly one entity is removed");
-        check(in_scene(scn, b->GetId()), "an unrelated sibling is untouched");
-        check(in_scene(scn, child->GetId()),
-              "a child is NOT removed with its parent — undo must not restore more than was deleted");
-    }
-
-    // ---- 6. degenerate input ------------------------------------------------
-    {
-        auto scn = std::make_shared<scene::Scene>("t");
-        scn->RemoveEntity(nullptr);
-        scn->AddEntity(nullptr);
-        check(true, "null entity in either direction is harmless");
-
-        auto ent = scn->CreateEntity("Once");
-        const uint32_t id = ent->GetId();
-        scn->RemoveEntity(ent);
-        scn->RemoveEntity(ent);          // double-undo of the same command
-        check(scn->GetEntityById(id) == nullptr, "removing twice leaves it removed, not corrupted");
+        auto s = std::make_shared<scene::Scene>("large");
+        std::vector<Object> camps;
+        for (int c = 0; c < 200; ++c) {
+            camps.push_back(s->CreateEntity("Camp"));
+            for (int i = 0; i < 99; ++i) s->CreateEntity("Tent")->SetParent(camps.back());
+        }
+        const std::string was = shape(s);
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto gone = s->RemoveEntities(camps);
+        const bool none = s->GetEntityCount() == 0;
+        s->PutBack(gone);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        check(none && gone.objects.size() == 20000 && shape(s) == was && ms < 1000.0, "20,000 objects are out and back in " + std::to_string(ms) + " ms");
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

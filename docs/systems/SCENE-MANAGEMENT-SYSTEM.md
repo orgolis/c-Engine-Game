@@ -126,7 +126,7 @@ class Entity {
     Transform* GetTransform();
     
     // Hierarchy
-    void SetParent(std::shared_ptr<Entity> parent);
+    bool SetParent(std::shared_ptr<Entity> parent);   // false: it is below this one already
     void AddChild(std::shared_ptr<Entity> child);
     const std::vector<std::shared_ptr<Entity>>& GetChildren() const;
     std::shared_ptr<Entity> FindChild(const std::string& name);
@@ -164,11 +164,12 @@ class Scene {
     // Entity management
     std::shared_ptr<Entity> CreateEntity(const std::string& name);
     void AddEntity(std::shared_ptr<Entity> entity);
-    void RemoveEntity(std::shared_ptr<Entity> entity);
+    void RemoveEntity(std::shared_ptr<Entity> entity);   // with everything below it
+    Removed RemoveEntities(const std::vector<std::shared_ptr<Entity>>& entities);
+    void PutBack(const Removed& removed);                // each one where it was
     
     std::shared_ptr<Entity> GetEntityById(uint32_t id);
     std::shared_ptr<Entity> GetEntityByName(const std::string& name);
-    std::vector<std::shared_ptr<Entity>> GetEntitiesByTag(const std::string& tag);
     
     // Spatial queries
     std::vector<std::shared_ptr<Entity>> QueryAABB(const glm::vec3& min, const glm::vec3& max);
@@ -318,6 +319,35 @@ effects). Nothing ticks them meanwhile, and they go on where they stopped when i
 switched on again. The Inspector shows them and they can be edited, and the scene is
 saved with them.
 
+### Deleting
+
+An object is deleted with everything below it, in the editor and in a running game, by a
+script as well. During Play their physics bodies go with them. Until v0.9.49 only the object itself was
+deleted. What was below it stayed: still drawn, missing in the hierarchy, and saved with a
+parent that is not in the file.
+
+### Undo for objects that are made or deleted
+
+One undo step holds the objects themselves (`editor/include/objects_step.h`). Undo takes them
+out of the scene and redo puts the same ones back, with everything that was done to them
+since, each at its old place in the list and under its parent. So a scene that is saved after
+**Delete** and Ctrl+Z is the same file, byte for byte.
+
+Whatever makes objects in the editor goes through one function, and so does whatever deletes
+them (`editor/include/undo_commands.h`):
+
+```cpp
+AddObjects(editor_state, scene, "Create Lamp post", [&] {
+    // Everything this adds to the scene is the step: one object or a hundred.
+    auto post = EntityFactory::CreateCylinder(scene);
+    EntityFactory::CreateLight(scene, LightType::Point)->SetParent(post);
+});
+DeleteObjects(editor_state, scene, {post});
+```
+
+They also select the new object, put the star behind the scene's name, and give the objects
+their bodies when they are made while the game runs.
+
 ### Scene Statistics
 
 ```cpp
@@ -394,7 +424,7 @@ component->OnLateUpdate(0.016f);    // After all updates
 1. **Use Tags for Categories** — Group entities logically
    ```cpp
    entity->SetTag("enemy");
-   auto enemies = scene->GetEntitiesByTag("enemy");
+   if (other->GetTag() == "enemy") { ... }
    ```
 
 2. **Parent Expensive Queries** — Cache results when possible

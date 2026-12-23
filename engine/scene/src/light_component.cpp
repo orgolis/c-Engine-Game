@@ -94,15 +94,4 @@ void LightComponent::UpdateColorFromTemperature() {
     color_ = glm::vec3(r / 255.0f, g / 255.0f, b / 255.0f);
 }
 
-// ============================================================================
-// DirectionalLightComponent Implementation
-// ============================================================================
-
-glm::vec3 DirectionalLightComponent::GetDirection() const {
-    if (entity_) {
-        return entity_->GetTransform()->GetForward();
-    }
-    return glm::vec3(0.0f, -1.0f, 0.0f);
-}
-
 } // namespace schizo::scene

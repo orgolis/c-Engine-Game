@@ -7,8 +7,8 @@
 // ============================================================================
 //
 // The scene side (capsule, collider, camera) is EntityFactory::CreatePlayer;
-// this adds the gameplay components once the new entity has a gameplay entity
-// (the bridge mirrors scene entities each frame, so a template waits a frame).
+// this adds the gameplay components, for which the object needs its gameplay
+// entity (the bridge makes it when it runs: once a frame, or sync_and_run).
 // Weapons, ammunition and abilities come from a starter .items file written to
 // the project's assets/gameplay/ the first time it is needed, so they are
 // ordinary data the Items editor opens.

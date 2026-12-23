@@ -190,10 +190,11 @@ int main() {
         br.sync_and_run(scn);
         check(mirrored(br, e), "and the child follows its NEW parent afterwards");
 
-        // Same set, different order: remove and re-add in one frame.
+        // Same set, different order.
         const uint32_t id_e = br.ecs_entity_id(e->GetTransform());
-        scn->RemoveEntity(a);
-        scn->AddEntity(a);
+        auto list = scn->GetEntities();
+        std::rotate(list.begin(), list.begin() + 1, list.end());
+        scn->SetEntities(std::move(list));
         br.sync_and_run(scn);
         check(br.created() == 0 && br.destroyed() == 0,
               "a reorder of the same set creates and destroys nothing");

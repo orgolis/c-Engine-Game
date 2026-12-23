@@ -231,45 +231,26 @@ std::shared_ptr<Entity> EntityFactory::CreateDirectionalLight(
     const glm::vec3& direction,
     const glm::vec3& color,
     float intensity) {
-    
+
     if (!scene) return nullptr;
-    
-    // Create empty entity for the light
+
+    // Where it stands makes no difference: it shines the way the object looks.
     auto entity = scene->CreateEntity(name);
-    
-    if (entity) {
-        // Orient the entity toward the light direction
-        entity->GetTransform()->LookAt(entity->GetTransform()->GetWorldPosition() + direction);
-        
-        // Add directional light component
-        entity->AddComponent<DirectionalLightComponent>(color, intensity, true);
-        
-        // Set tag for identification
-        entity->SetTag("DirectionalLight");
-    }
-    
+    entity->GetTransform()->LookAt(direction);
+    auto light = entity->AddComponent<LightComponent>(LightType::Directional, name);
+    light->SetColor(color);
+    light->SetIntensity(intensity);
     return entity;
 }
 
-std::shared_ptr<Entity> EntityFactory::CreateGlobalLight(
-    std::shared_ptr<Scene> scene,
-    const std::string& name,
-    const glm::vec3& color,
-    float intensity) {
-    
+std::shared_ptr<Entity> EntityFactory::CreateLight(std::shared_ptr<Scene> scene, LightType type) {
     if (!scene) return nullptr;
-    
-    // Create empty entity for the light
+
+    const char* name = type == LightType::Spot ? "Spot Light" : type == LightType::Area ? "Area Light" : "Point Light";
     auto entity = scene->CreateEntity(name);
-    
-    if (entity) {
-        // Add global light component
-        entity->AddComponent<GlobalLightComponent>(color, intensity);
-        
-        // Set tag for identification
-        entity->SetTag("GlobalLight");
-    }
-    
+    entity->GetTransform()->SetLocalPosition(glm::vec3(0.0f, 3.0f, 0.0f));
+    entity->GetTransform()->LookAt(glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, -1.0f));
+    entity->AddComponent<LightComponent>(type, name)->SetIntensity(5.0f);
     return entity;
 }
 

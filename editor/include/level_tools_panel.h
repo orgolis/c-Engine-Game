@@ -8,7 +8,9 @@
 #include "level_tools.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <string>
 
 namespace schizo::scene { class Scene; }
 
@@ -16,16 +18,19 @@ namespace schizo::editor {
 
 struct SnapSettings;
 
+/// Runs `make`, which adds objects to the scene, as one undo step called `what`;
+/// `select`: and selects them (undo_commands.h, AddObjects).
+using AddToScene = std::function<void(const std::string& what, const std::function<void()>& make, bool select)>;
+
 /// Draw the panel. Operations act on the entity with `selected_entity_id` and
 /// honour `snap`, so placements land on the same grid the gizmo uses -- an
 /// array that ignored snapping would need re-aligning by hand, which is the
-/// work the tool exists to remove. `out_modified` is SET when entities are
-/// created, never cleared.
+/// work the tool exists to remove.
 void draw_level_tools_panel(bool& open,
                             const std::shared_ptr<schizo::scene::Scene>& scene,
                             uint32_t selected_entity_id,
                             const SnapSettings& snap,
                             Spline& spline,
-                            bool& out_modified);
+                            const AddToScene& add);
 
 }  // namespace schizo::editor

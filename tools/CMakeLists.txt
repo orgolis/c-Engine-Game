@@ -665,12 +665,11 @@ if(MINGW)
     target_link_options(shadersource_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
-# undo_check: undo must act on the entity you acted on. Pins the scene-level
-# invariants the editor commands depend on — id-based lookup (names are not
-# unique) and identity preserved across remove/re-add, which is what makes
-# delete-undo correct.
+# undo_check: undo and redo of made and deleted objects: the same objects, with
+# everything below them and all they had, in the same place. By hand it looks
+# fine until the step after next finds nothing to act on.
 add_executable(undo_check undo_check/main.cpp)
-target_link_libraries(undo_check PRIVATE scene)
+target_link_libraries(undo_check PRIVATE editor_core)
 target_compile_features(undo_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(undo_check PRIVATE -static -static-libgcc -static-libstdc++)

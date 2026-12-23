@@ -176,8 +176,6 @@ int main() {
     check(std::is_final_v<CameraComponent>,        "CameraComponent");
     check(std::is_final_v<ColliderComponent>,      "ColliderComponent");
     check(std::is_final_v<LightComponent>,         "LightComponent");
-    check(std::is_final_v<DirectionalLightComponent>, "DirectionalLightComponent");
-    check(std::is_final_v<GlobalLightComponent>,   "GlobalLightComponent");
     check(std::is_final_v<MeshRenderer>,           "MeshRenderer");
     check(std::is_final_v<SkinnedMeshRenderer>,    "SkinnedMeshRenderer");
     check(std::is_final_v<LineRenderer>,           "LineRenderer");

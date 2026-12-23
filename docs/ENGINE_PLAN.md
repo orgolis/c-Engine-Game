@@ -51,7 +51,6 @@ tried out; each issue says how.
 | [BUG-8] | The same run gives slightly different pictures while the GPU is the bottleneck | PERFORMANCE_AUDIT.md, F14 (o) | M |
 | [BUG-9] | A collider set to **Trigger** is still solid in Play. The navmesh leaves it out, so agents walk into it. The **Trigger Volume** component works | `BodyDesc` in `jolt_physics.h` has no such setting; the tick's tooltip in `inspector_panel.cpp` names a function of the old physics | S |
 | [BUG-10] | An FBX or USD file stays a cube in the editor. The asset browser lists both as meshes, and the loader knows only glTF, OBJ and `.pak` | `scene_render_bridge.h:256`; both importers exist and only `tools/assetcook` calls them | S |
-| [BUG-18] | Undo and redo of a created object lose what was done to it afterwards, because redo makes a new object with a new ID | the entries of **+ Add Entity** in `hierarchy_panel.cpp`; deleting keeps the object and puts it back | S |
 | [BUG-19] | **Mortal**, **Building** and **Perks** can be added in the Inspector and have no fields there. So how long a body stays and what it drops cannot be set | end of the list in `component_inspector.cpp` | S |
 
 ## What there is and what is missing
@@ -300,7 +299,7 @@ audio mixer, and a choice of what to keep after Play.
 | [EDI-7] | 100,000 objects in a scene | Partial | 20,000 are measured and fine | M |
 | [EDI-8] | Select several objects, and find one by name in the hierarchy | Missing | one object is selected at a time, so moving or deleting ten means ten times | M |
 | [EDI-9] | Extensions that add panels, Inspector sections, property fields and importers | Partial | a script in the project's `editor_scripts/` folder can add commands to the command palette, and nothing else | M |
-| [EDI-10] | Undo for changes in the Inspector | Partial | creating, deleting, renaming and moving objects with the gizmo can be undone, and so can gameplay components, terrain, biomes, foliage, rivers and logic graphs. Other changes in the Inspector cannot: a typed position, a light, a camera, a collider, water, fog, sound, particles, an added component. Neither can **Duplicate**, **Create Child** and the level tools | M |
+| [EDI-10] | Undo for changes in the Inspector | Partial | creating, deleting, renaming and moving objects with the gizmo can be undone, and so can gameplay components, terrain, biomes, foliage, rivers and logic graphs. Other changes in the Inspector cannot: a typed position, a light, a camera, a collider, water, fog, sound, particles, an added component. Neither can **Duplicate** | M |
 
 ### Scripting and logic graphs
 
@@ -556,7 +555,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [BUG-8]: https://github.com/orgolis/c-Engine-Game/issues/203
 [BUG-9]: https://github.com/orgolis/c-Engine-Game/issues/202
 [BUG-10]: https://github.com/orgolis/c-Engine-Game/issues/201
-[BUG-18]: https://github.com/orgolis/c-Engine-Game/issues/213
 [BUG-19]: https://github.com/orgolis/c-Engine-Game/issues/212
 [FND-1]: https://github.com/orgolis/c-Engine-Game/issues/200
 [FND-2]: https://github.com/orgolis/c-Engine-Game/issues/199

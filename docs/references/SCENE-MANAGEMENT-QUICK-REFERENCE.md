@@ -121,6 +121,13 @@ entity->Destroy();
 if (entity->IsDestroyed()) {
     // Will be removed
 }
+
+// Take it out now, with everything below it
+scene->RemoveEntity(entity);
+
+// ... and put it all back where it was (undo)
+auto removed = scene->RemoveEntities({entity, another});
+scene->PutBack(removed);
 ```
 
 ## Querying Entities
@@ -131,9 +138,6 @@ auto entity = scene->GetEntityById(123);
 
 // By name
 auto entity = scene->GetEntityByName("Player");
-
-// By tag
-auto enemies = scene->GetEntitiesByTag("enemy");
 
 // All entities
 const auto& entities = scene->GetEntities();
@@ -257,8 +261,8 @@ for (int i = 0; i < 10; ++i) {
 }
 
 // Update all enemies
-auto enemies = scene->GetEntitiesByTag("enemy");
-for (const auto& enemy : enemies) {
+for (const auto& entity : scene->GetEntities()) {
+    if (entity->GetTag() != "enemy") continue;
     // Update logic
 }
 ```
@@ -282,9 +286,8 @@ for (const auto& obj : visible) {
 ui_panel->SetActive(true);
 
 // Hide all enemies
-auto enemies = scene->GetEntitiesByTag("enemy");
-for (const auto& enemy : enemies) {
-    enemy->SetActive(false);  // Everything below it is off too
+for (const auto& entity : scene->GetEntities()) {
+    if (entity->GetTag() == "enemy") entity->SetActive(false);  // Everything below it is off too
 }
 ```
 

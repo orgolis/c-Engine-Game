@@ -1,9 +1,10 @@
 #pragma once
 
-#include <memory>
-#include <vector>
 #include <functional>
+#include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace schizo::editor {
 
@@ -49,6 +50,21 @@ public:
 private:
     std::function<void()> execute_fn_;
     std::function<void()> undo_fn_;
+    std::string description_;
+};
+
+/// Several changes that are one step: redone first to last, undone last to first.
+class CommandGroup final : public EditorCommand {
+public:
+    CommandGroup(std::vector<std::unique_ptr<EditorCommand>> commands, std::string description)
+        : commands_(std::move(commands)), description_(std::move(description)) {}
+
+    void Execute() override { for (auto& c : commands_) c->Execute(); }
+    void Undo() override { for (auto c = commands_.rbegin(); c != commands_.rend(); ++c) (*c)->Undo(); }
+    std::string GetDescription() const override { return description_; }
+
+private:
+    std::vector<std::unique_ptr<EditorCommand>> commands_;
     std::string description_;
 };
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "entity.h"
+#include "light_component.h"
 #include "mesh_renderer_component.h"
 #include "collider_component.h"
 #include <memory>
@@ -132,36 +133,22 @@ public:
     // ========== Light Entities ==========
     
     /**
-     * @brief Create a directional light entity
-     * @param scene Target scene
-     * @param name Entity name
-     * @param direction Light direction
-     * @param color Light color
-     * @param intensity Light intensity
-     * @return Shared pointer to created entity
+     * @brief Create a sun
+     *
+     * Out of the box it is the light a scene without one gets, and it casts shadows.
      */
     static std::shared_ptr<Entity> CreateDirectionalLight(
         std::shared_ptr<Scene> scene,
-        const std::string& name = "DirectionalLight",
-        const glm::vec3& direction = glm::vec3(-0.3f, -1.0f, -0.3f),
-        const glm::vec3& color = glm::vec3(1.0f, 0.95f, 0.8f),
-        float intensity = 1.0f
+        const std::string& name = "Directional Light",
+        const glm::vec3& direction = glm::vec3(0.3f, -1.0f, 0.2f),
+        const glm::vec3& color = glm::vec3(1.0f, 0.95f, 0.85f),
+        float intensity = 1.5f
     );
-    
+
     /**
-     * @brief Create a global/ambient light entity
-     * @param scene Target scene
-     * @param name Entity name
-     * @param color Ambient light color
-     * @param intensity Light intensity
-     * @return Shared pointer to created entity
+     * @brief Create a lamp: a point, spot or area light above the ground, shining down
      */
-    static std::shared_ptr<Entity> CreateGlobalLight(
-        std::shared_ptr<Scene> scene,
-        const std::string& name = "GlobalLight",
-        const glm::vec3& color = glm::vec3(0.5f, 0.5f, 0.6f),
-        float intensity = 0.5f
-    );
+    static std::shared_ptr<Entity> CreateLight(std::shared_ptr<Scene> scene, LightType type);
 };
 
 } // namespace schizo::scene

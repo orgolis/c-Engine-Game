@@ -7,6 +7,7 @@
 #include "editor_state.h"
 #include "entity_factory.h"
 #include "fog_volume_component.h"
+#include "light_component.h"
 #include "player_templates.h"
 #include "scene.h"
 #include "transform_component.h"
@@ -22,8 +23,143 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
 #include <functional>
+#include <memory>
+#include <string>
 #include <vector>
+
+// An object with this component on it, at the origin, this high.
+template <typename T>
+static void MakeWith(schizo::scene::Scene& scene, const char* name, float y) {
+    auto o = scene.CreateEntity(name);
+    o->AddComponent<T>();
+    o->GetTransform()->SetLocalPosition(glm::vec3(0.0f, y, 0.0f));
+}
+
+// What is under + Add Entity. Every entry goes through AddObjects, so it is one
+// undo step and the new object is selected.
+static void AddEntityMenu(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene) {
+    using schizo::scene::EntityFactory;
+    using schizo::scene::LightType;
+    const auto add = [&](const std::string& what, const std::function<void()>& make) {
+        return !AddObjects(editor_state, scene, "Create " + what, make).empty();
+    };
+    const auto entry = [&](const char* what, const std::function<void()>& make) {
+        return ImGui::MenuItem(what) && add(what, make);
+    };
+    const bool terrain = editor_state.feature_on(schizo::project::Feature::Terrain);
+    auto* bridge = editor_state.ecs_bridge;
+
+    entry("Cube", [&] { EntityFactory::CreateCube(scene); });
+
+    // Spawn from a saved prefab (F4): instantiate a cube, then apply the
+    // prefab's gameplay components. Lists prefabs/*.prefab.
+    if (bridge && ImGui::BeginMenu("From Prefab")) {
+        std::error_code ec;
+        bool any = false;
+        if (std::filesystem::exists("prefabs", ec)) {
+            for (const auto& de : std::filesystem::directory_iterator("prefabs", ec)) {
+                if (de.path().extension() != ".prefab") continue;
+                any = true;
+                const std::string stem = de.path().stem().string();
+                if (ImGui::MenuItem(stem.c_str()) && add(stem, [&] {
+                        auto o = EntityFactory::CreateCube(scene);
+                        bridge->sync_and_run(scene);   // its ECS entity
+                        bridge->apply_prefab_file(o->GetTransform(), de.path().string());
+                    }))
+                    editor_state.set_status("Spawned prefab: " + stem);
+            }
+        }
+        if (!any) ImGui::TextDisabled("(no prefabs — save one from the Inspector)");
+        ImGui::EndMenu();
+    }
+
+    // Spawn a cube pre-loaded with every G0–G4 gameplay system (attributes,
+    // progression, skill tree, state machine, combat, ability, inventory)
+    // so they can be exercised live from the Inspector. Great for testing.
+    if (bridge && entry("Gameplay Test Dummy", [&] {
+            auto o = EntityFactory::CreateCube(scene);
+            bridge->sync_and_run(scene);
+            bridge->make_gameplay_dummy(o->GetTransform());
+        }))
+        editor_state.set_status("Spawned Gameplay Test Dummy — see Inspector > Gameplay Components");
+
+    if (terrain) entry("Water", [&] { MakeWith<schizo::scene::WaterComponent>(*scene, "Water", 0.5f); });
+    if (entry("Fog Volume", [&] { MakeWith<schizo::scene::FogVolumeComponent>(*scene, "Fog Volume", 1.5f); }) &&
+        !editor_state.froxel_fog_allowed)
+        editor_state.set_status("Fog Volume created -- volumetric fog is off in this quality (Post-Processing)");
+    if (entry("Dry Volume", [&] { MakeWith<schizo::scene::DryVolumeComponent>(*scene, "Dry Volume", 0.0f); }))
+        editor_state.set_status("Dry Volume created: water stays out of it (a hull, a cave). Parent it to a boat to move with it.");
+
+    if (terrain && ImGui::BeginMenu("World from a preset")) {
+        // A whole landscape in one step: ground, rivers, biomes,
+        // textures, foliage. One undo removes all of it.
+        static int  preset = 0;
+        static int  seed = 1;
+        const auto  presets = schizo::scene::world_presets();
+        for (int pi = 0; pi < static_cast<int>(presets.size()); ++pi) {
+            if (ImGui::RadioButton(presets[static_cast<size_t>(pi)].name.c_str(), preset == pi)) preset = pi;
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", presets[static_cast<size_t>(pi)].description.c_str());
+        }
+        ImGui::SetNextItemWidth(120.0f);
+        ImGui::InputInt("Seed##world", &seed);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Random##world")) seed = static_cast<int>(std::rand() % 100000);
+        ImGui::TextDisabled("Ground colours are saved as materials in assets/materials/world.");
+        if (ImGui::Button("Create##world")) {
+            const schizo::scene::WorldPreset p = presets[static_cast<size_t>(std::clamp(preset, 0, static_cast<int>(presets.size()) - 1))];
+            schizo::scene::BuiltWorld w;
+            add("world", [&] {
+                w = schizo::scene::build_world(*scene, p, static_cast<uint32_t>(std::max(0, seed)), "assets/materials/world");
+            });
+            if (w.terrain) {
+                editor_state.selected_entity_id = w.terrain->GetId();
+                // Look at it from above, a little to the side.
+                editor_state.viewport_camera.FollowTarget(w.terrain->GetTransform()->GetWorldPosition() + glm::vec3(0, p.height * 0.3f, 0),
+                                                          glm::vec3(p.size * 0.15f, p.size * 0.45f, p.size * 0.45f));
+            }
+            editor_state.set_status("Created \"" + p.name + "\": " + std::to_string(w.rivers) + " river(s), " +
+                                    std::to_string(w.lakes) + " lake(s)");
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndMenu();
+    }
+    if (terrain) entry("Terrain", [&] { MakeWith<schizo::scene::TerrainComponent>(*scene, "Terrain", 0.0f); });
+
+    entry("Sphere", [&] { EntityFactory::CreateSphere(scene); });
+    entry("Capsule", [&] { EntityFactory::CreateCapsule(scene); });
+    entry("Cylinder", [&] { EntityFactory::CreateCylinder(scene); });
+    entry("Plane", [&] { EntityFactory::CreatePlane(scene); });
+
+    ImGui::Separator();
+    if (ImGui::BeginMenu("Player")) {
+        using schizo::editor::PlayerTemplate;
+        for (PlayerTemplate pt : {PlayerTemplate::FirstPerson, PlayerTemplate::ThirdPerson, PlayerTemplate::Shooter,
+                                  PlayerTemplate::ActionRpg, PlayerTemplate::Bare})
+            if (ImGui::MenuItem(schizo::editor::player_template_name(pt)))
+                add("Player", [&] {
+                    auto o = EntityFactory::CreatePlayer(scene);
+                    if (!bridge) return;
+                    bridge->sync_and_run(scene);
+                    schizo::editor::apply_player_template(*bridge, o->GetTransform(), pt);
+                });
+        ImGui::EndMenu();
+    }
+    entry("Camera", [&] { EntityFactory::CreateCamera(scene); });
+
+    ImGui::Separator();
+    entry("Directional Light", [&] { EntityFactory::CreateDirectionalLight(scene); });
+    entry("Point Light", [&] { EntityFactory::CreateLight(scene, LightType::Point); });
+    entry("Spot Light", [&] { EntityFactory::CreateLight(scene, LightType::Spot); });
+    entry("Area Light", [&] { EntityFactory::CreateLight(scene, LightType::Area); });
+
+    ImGui::Separator();
+    entry("Empty Entity", [&] { scene->CreateEntity("Entity_" + std::to_string(scene->GetEntityCount())); });
+}
 
 void ShowSceneHierarchy(EditorState& editor_state) {
     if (!editor_state.show_scene_hierarchy) return;
@@ -51,431 +187,12 @@ void ShowSceneHierarchy(EditorState& editor_state) {
         }
 
         if (ImGui::BeginPopup("AddEntityPopup")) {
-            // Primitive entities
-            if (ImGui::MenuItem("Cube")) {
-                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
-                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                    [scene, &editor_state, created_id]() {
-                        auto ent = schizo::scene::EntityFactory::CreateCube(scene);
-                        *created_id = ent ? ent->GetId() : 0;
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Created Cube entity");
-                    },
-                    [scene, &editor_state, created_id]() {
-                        auto ent = FindEntityById(scene, *created_id);
-                        if (ent) {
-                            scene->RemoveEntity(ent);
-                            spdlog::info("Removed Cube entity");
-                        }
-                    },
-                    "Create Cube"
-                );
-                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
-                ImGui::CloseCurrentPopup();
-            }
-
-            // Spawn from a saved prefab (F4): instantiate a cube, then apply the
-            // prefab's gameplay components. Lists prefabs/*.prefab.
-            if (editor_state.ecs_bridge && ImGui::BeginMenu("From Prefab")) {
-                std::error_code ec;
-                bool any = false;
-                if (std::filesystem::exists("prefabs", ec)) {
-                    for (const auto& de : std::filesystem::directory_iterator("prefabs", ec)) {
-                        if (de.path().extension() != ".prefab") continue;
-                        any = true;
-                        const std::string stem = de.path().stem().string();
-                        if (ImGui::MenuItem(stem.c_str())) {
-                            if (auto ent = schizo::scene::EntityFactory::CreateCube(scene)) {
-                                editor_state.ecs_bridge->sync_and_run(scene);  // create its ECS entity
-                                editor_state.ecs_bridge->apply_prefab_file(
-                                    ent->GetTransform(), de.path().string());
-                                editor_state.editor_scene->MarkModified();
-                                editor_state.set_status("Spawned prefab: " + stem);
-                            }
-                            ImGui::CloseCurrentPopup();
-                        }
-                    }
-                }
-                if (!any) ImGui::TextDisabled("(no prefabs — save one from the Inspector)");
-                ImGui::EndMenu();
-            }
-
-            // Spawn a cube pre-loaded with every G0–G4 gameplay system (attributes,
-            // progression, skill tree, state machine, combat, ability, inventory)
-            // so they can be exercised live from the Inspector. Great for testing.
-            if (editor_state.ecs_bridge && ImGui::MenuItem("Gameplay Test Dummy")) {
-                if (auto ent = schizo::scene::EntityFactory::CreateCube(scene)) {
-                    editor_state.ecs_bridge->sync_and_run(scene);   // create its ECS entity
-                    editor_state.ecs_bridge->make_gameplay_dummy(ent->GetTransform());
-                    editor_state.editor_scene->MarkModified();
-                    editor_state.set_status("Spawned Gameplay Test Dummy — select it, see Inspector > Gameplay Components");
-                }
-                ImGui::CloseCurrentPopup();
-            }
-
-            if (editor_state.feature_on(schizo::project::Feature::Terrain) &&
-                ImGui::MenuItem("Water")) {
-                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
-                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                    [scene, &editor_state, created_id]() {
-                        auto ent = scene->CreateEntity("Water");
-                        *created_id = ent ? ent->GetId() : 0;
-                        if (ent) {
-                            ent->AddComponent<schizo::scene::WaterComponent>();
-                            ent->GetTransform()->SetLocalPosition(glm::vec3(0.0f, 0.5f, 0.0f));
-                        }
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Created Water entity");
-                    },
-                    [scene, &editor_state, created_id]() {
-                        auto ent = FindEntityById(scene, *created_id);
-                        if (ent) scene->RemoveEntity(ent);
-                    },
-                    "Create Water"
-                );
-                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
-                ImGui::CloseCurrentPopup();
-            }
-
-            if (ImGui::MenuItem("Fog Volume")) {
-                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
-                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                    [scene, &editor_state, created_id]() {
-                        auto ent = scene->CreateEntity("Fog Volume");
-                        *created_id = ent ? ent->GetId() : 0;
-                        if (ent) {
-                            ent->AddComponent<schizo::scene::FogVolumeComponent>();
-                            ent->GetTransform()->SetLocalPosition(glm::vec3(0.0f, 1.5f, 0.0f));
-                        }
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Created Fog Volume entity");
-                    },
-                    [scene, &editor_state, created_id]() {
-                        auto ent = FindEntityById(scene, *created_id);
-                        if (ent) scene->RemoveEntity(ent);
-                    },
-                    "Create Fog Volume"
-                );
-                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
-                if (!editor_state.froxel_fog_allowed)
-                    editor_state.set_status("Fog Volume created -- volumetric fog is off in this quality (Post-Processing)");
-                ImGui::CloseCurrentPopup();
-            }
-
-            if (ImGui::MenuItem("Dry Volume")) {
-                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
-                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                    [scene, &editor_state, created_id]() {
-                        auto ent = scene->CreateEntity("Dry Volume");
-                        *created_id = ent ? ent->GetId() : 0;
-                        if (ent) {
-                            ent->AddComponent<schizo::scene::DryVolumeComponent>();
-                            ent->GetTransform()->SetLocalPosition(glm::vec3(0.0f, 0.0f, 0.0f));
-                        }
-                        editor_state.editor_scene->MarkModified();
-                    },
-                    [scene, &editor_state, created_id]() {
-                        auto ent = FindEntityById(scene, *created_id);
-                        if (ent) scene->RemoveEntity(ent);
-                    },
-                    "Create Dry Volume"
-                );
-                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
-                editor_state.set_status("Dry Volume created: water stays out of it (a hull, a cave). Parent it to a boat to move with it.");
-                ImGui::CloseCurrentPopup();
-            }
-
-            if (editor_state.feature_on(schizo::project::Feature::Terrain) &&
-                ImGui::BeginMenu("World from a preset")) {
-                // A whole landscape in one step: ground, rivers, biomes,
-                // textures, foliage. One undo removes all of it.
-                static int  preset = 0;
-                static int  seed = 1;
-                const auto  presets = schizo::scene::world_presets();
-                for (int pi = 0; pi < static_cast<int>(presets.size()); ++pi) {
-                    if (ImGui::RadioButton(presets[static_cast<size_t>(pi)].name.c_str(), preset == pi)) preset = pi;
-                    ImGui::SameLine();
-                    ImGui::TextDisabled("%s", presets[static_cast<size_t>(pi)].description.c_str());
-                }
-                ImGui::SetNextItemWidth(120.0f);
-                ImGui::InputInt("Seed##world", &seed);
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Random##world")) seed = static_cast<int>(std::rand() % 100000);
-                ImGui::TextDisabled("Ground colours are saved as materials in assets/materials/world.");
-                if (ImGui::Button("Create##world")) {
-                    const schizo::scene::WorldPreset p = presets[static_cast<size_t>(std::clamp(preset, 0, static_cast<int>(presets.size()) - 1))];
-                    const uint32_t s = static_cast<uint32_t>(std::max(0, seed));
-                    auto made = std::make_shared<std::vector<uint32_t>>();
-                    auto create = [scene, &editor_state, made, p, s]() {
-                        made->clear();
-                        const schizo::scene::BuiltWorld w = schizo::scene::build_world(*scene, p, s, "assets/materials/world");
-                        for (const auto& e : w.made) made->push_back(e->GetId());
-                        if (w.terrain) {
-                            editor_state.selected_entity_id = w.terrain->GetId();
-                            // Look at it from above, a little to the side.
-                            editor_state.viewport_camera.FollowTarget(w.terrain->GetTransform()->GetWorldPosition() + glm::vec3(0, p.height * 0.3f, 0),
-                                                                      glm::vec3(p.size * 0.15f, p.size * 0.45f, p.size * 0.45f));
-                        }
-                        editor_state.editor_scene->MarkModified();
-                        editor_state.set_status("Created \"" + p.name + "\": " + std::to_string(w.rivers) + " river(s), " +
-                                                std::to_string(w.lakes) + " lake(s)");
-                    };
-                    auto remove = [scene, &editor_state, made]() {
-                        for (auto it = made->rbegin(); it != made->rend(); ++it)
-                            if (auto e = FindEntityById(scene, *it)) scene->RemoveEntity(e);
-                        made->clear();
-                        editor_state.editor_scene->MarkModified();
-                    };
-                    editor_state.undo_redo_manager.ExecuteCommand(
-                        std::make_unique<schizo::editor::FunctionCommand>(create, remove, "Create world"));
-                    ImGui::CloseCurrentPopup();
-                }
-                ImGui::EndMenu();
-            }
-
-            if (editor_state.feature_on(schizo::project::Feature::Terrain) &&
-                ImGui::MenuItem("Terrain")) {
-                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
-                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                    [scene, &editor_state, created_id]() {
-                        auto ent = scene->CreateEntity("Terrain");
-                        *created_id = ent ? ent->GetId() : 0;
-                        if (ent) ent->AddComponent<schizo::scene::TerrainComponent>();
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Created Terrain entity");
-                    },
-                    [scene, &editor_state, created_id]() {
-                        auto ent = FindEntityById(scene, *created_id);
-                        if (ent) { scene->RemoveEntity(ent); spdlog::info("Removed Terrain entity"); }
-                    },
-                    "Create Terrain"
-                );
-                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
-                ImGui::CloseCurrentPopup();
-            }
-
-            if (ImGui::MenuItem("Sphere")) {
-                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
-                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                    [scene, &editor_state, created_id]() {
-                        auto ent = schizo::scene::EntityFactory::CreateSphere(scene);
-                        *created_id = ent ? ent->GetId() : 0;
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Created Sphere entity");
-                    },
-                    [scene, &editor_state, created_id]() {
-                        auto ent = FindEntityById(scene, *created_id);
-                        if (ent) {
-                            scene->RemoveEntity(ent);
-                            spdlog::info("Removed Sphere entity");
-                        }
-                    },
-                    "Create Sphere"
-                );
-                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
-                ImGui::CloseCurrentPopup();
-            }
-
-            if (ImGui::MenuItem("Capsule")) {
-                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
-                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                    [scene, &editor_state, created_id]() {
-                        auto ent = schizo::scene::EntityFactory::CreateCapsule(scene);
-                        *created_id = ent ? ent->GetId() : 0;
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Created Capsule entity");
-                    },
-                    [scene, &editor_state, created_id]() {
-                        auto ent = FindEntityById(scene, *created_id);
-                        if (ent) {
-                            scene->RemoveEntity(ent);
-                            spdlog::info("Removed Capsule entity");
-                        }
-                    },
-                    "Create Capsule"
-                );
-                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
-                ImGui::CloseCurrentPopup();
-            }
-
-            if (ImGui::MenuItem("Cylinder")) {
-                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
-                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                    [scene, &editor_state, created_id]() {
-                        auto ent = schizo::scene::EntityFactory::CreateCylinder(scene);
-                        *created_id = ent ? ent->GetId() : 0;
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Created Cylinder entity");
-                    },
-                    [scene, &editor_state, created_id]() {
-                        auto ent = FindEntityById(scene, *created_id);
-                        if (ent) {
-                            scene->RemoveEntity(ent);
-                            spdlog::info("Removed Cylinder entity");
-                        }
-                    },
-                    "Create Cylinder"
-                );
-                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
-                ImGui::CloseCurrentPopup();
-            }
-
-            if (ImGui::MenuItem("Plane")) {
-                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
-                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                    [scene, &editor_state, created_id]() {
-                        auto ent = schizo::scene::EntityFactory::CreatePlane(scene);
-                        *created_id = ent ? ent->GetId() : 0;
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Created Plane entity");
-                    },
-                    [scene, &editor_state, created_id]() {
-                        auto ent = FindEntityById(scene, *created_id);
-                        if (ent) {
-                            scene->RemoveEntity(ent);
-                            spdlog::info("Removed Plane entity");
-                        }
-                    },
-                    "Create Plane"
-                );
-                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
-                ImGui::CloseCurrentPopup();
-            }
-
-            ImGui::Separator();
-
-            // Special entities
-            if (ImGui::BeginMenu("Player")) {
-              using schizo::editor::PlayerTemplate;
-              for (PlayerTemplate pt : {PlayerTemplate::FirstPerson, PlayerTemplate::ThirdPerson, PlayerTemplate::Shooter,
-                                        PlayerTemplate::ActionRpg, PlayerTemplate::Bare})
-              if (ImGui::MenuItem(schizo::editor::player_template_name(pt))) {
-                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
-                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                    [scene, &editor_state, created_id, pt]() {
-                        auto ent = schizo::scene::EntityFactory::CreatePlayer(scene);
-                        *created_id = ent ? ent->GetId() : 0;
-                        if (ent) editor_state.pending_player_templates.push_back({ent->GetId(), pt});
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Created Player entity ({})", schizo::editor::player_template_name(pt));
-                    },
-                    [scene, &editor_state, created_id]() {
-                        auto ent = FindEntityById(scene, *created_id);
-                        if (ent) {
-                            scene->RemoveEntity(ent);
-                            spdlog::info("Removed Player entity");
-                        }
-                    },
-                    "Create Player"
-                );
-                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
-                ImGui::CloseCurrentPopup();
-              }
-              ImGui::EndMenu();
-            }
-            if (ImGui::MenuItem("Camera")) {
-                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
-                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                    [scene, &editor_state, created_id]() {
-                        auto ent = schizo::scene::EntityFactory::CreateCamera(scene);
-                        *created_id = ent ? ent->GetId() : 0;
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Created Camera entity");
-                    },
-                    [scene, &editor_state, created_id]() {
-                        auto ent = FindEntityById(scene, *created_id);
-                        if (ent) {
-                            scene->RemoveEntity(ent);
-                            spdlog::info("Removed Camera entity");
-                        }
-                    },
-                    "Create Camera"
-                );
-                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
-                ImGui::CloseCurrentPopup();
-            }
-
-            ImGui::Separator();
-
-            // Light sources
-            if (ImGui::MenuItem("Directional Light")) {
-                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
-                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                    [scene, &editor_state, created_id]() {
-                        auto ent = schizo::scene::EntityFactory::CreateDirectionalLight(scene);
-                        *created_id = ent ? ent->GetId() : 0;
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Created DirectionalLight entity");
-                    },
-                    [scene, &editor_state, created_id]() {
-                        auto ent = FindEntityById(scene, *created_id);
-                        if (ent) {
-                            scene->RemoveEntity(ent);
-                            spdlog::info("Removed DirectionalLight entity");
-                        }
-                    },
-                    "Create Directional Light"
-                );
-                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
-                ImGui::CloseCurrentPopup();
-            }
-
-            if (ImGui::MenuItem("Global Light")) {
-                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
-                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                    [scene, &editor_state, created_id]() {
-                        auto ent = schizo::scene::EntityFactory::CreateGlobalLight(scene);
-                        *created_id = ent ? ent->GetId() : 0;
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Created GlobalLight entity");
-                    },
-                    [scene, &editor_state, created_id]() {
-                        auto ent = FindEntityById(scene, *created_id);
-                        if (ent) {
-                            scene->RemoveEntity(ent);
-                            spdlog::info("Removed GlobalLight entity");
-                        }
-                    },
-                    "Create Global Light"
-                );
-                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
-                ImGui::CloseCurrentPopup();
-            }
-
-            ImGui::Separator();
-
-            if (ImGui::MenuItem("Empty Entity")) {
-                auto entity_name = "Entity_" + std::to_string(scene->GetEntityCount());
-
-                // Create undo/redo command for entity creation
-                auto created_id = std::make_shared<uint32_t>(0);   // see FindEntityById
-                auto create_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                    [scene, entity_name, &editor_state, created_id]() {
-                        auto ent = scene->CreateEntity(entity_name);
-                        *created_id = ent ? ent->GetId() : 0;
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Created entity: {}", entity_name);
-                    },
-                    [scene, entity_name, &editor_state, created_id]() {
-                        // By id, not by name: entity names are not unique, and
-                        // a rename would otherwise make undo silently no-op.
-                        auto ent = FindEntityById(scene, *created_id);
-                        if (ent) {
-                            scene->RemoveEntity(ent);
-                            spdlog::info("Removed entity: {}", entity_name);
-                        }
-                    },
-                    "Create entity: " + entity_name
-                );
-                editor_state.undo_redo_manager.ExecuteCommand(std::move(create_cmd));
-                ImGui::CloseCurrentPopup();
-            }
-
+            AddEntityMenu(editor_state, scene);
             ImGui::EndPopup();
         }
 
         ImGui::SameLine();
-        ImGui::Text("(%zu entities)", scene->GetEntityCount());
+        ImGui::Text("(%u entities)", scene->GetEntityCount());
         ImGui::Separator();
 
         ImGui::BeginChild("EntityList", ImVec2(0, 0), true);
@@ -608,12 +325,10 @@ void ShowSceneHierarchy(EditorState& editor_state) {
                         editor_state.editor_scene->MarkModified();
                     }
 
-                    if (ImGui::MenuItem("Create Child")) {
-                        auto child = scene->CreateEntity("Child_" + std::to_string(scene->GetEntityCount()));
-                        child->SetParent(entity);
-                        spdlog::info("Created child entity: {}", child->GetName());
-                        editor_state.editor_scene->MarkModified();
-                    }
+                    if (ImGui::MenuItem("Create Child"))
+                        AddObjects(editor_state, scene, "Create child of " + entity->GetName(), [&] {
+                            scene->CreateEntity("Child_" + std::to_string(scene->GetEntityCount()))->SetParent(entity);
+                        });
 
                     ImGui::Separator();
 
@@ -633,9 +348,7 @@ void ShowSceneHierarchy(EditorState& editor_state) {
 
                     ImGui::Separator();
 
-                    if (ImGui::MenuItem("Delete", "Delete", false)) {
-                        PushDeleteEntityCommand(editor_state, scene, entity);
-                    }
+                    if (ImGui::MenuItem("Delete", "Delete", false)) DeleteObjects(editor_state, scene, {entity});
 
                     ImGui::EndPopup();
                 }
@@ -750,5 +463,52 @@ void ShowSceneHierarchy(EditorState& editor_state) {
 
         ImGui::EndChild();
         ImGui::End();
+    }
+}
+
+void ShowRenameDialog(EditorState& editor_state) {
+    if (!editor_state.show_rename_dialog) return;
+
+    ImGui::SetNextWindowSize(ImVec2(350, 150), ImGuiCond_FirstUseEver);
+    if (ImGui::BeginPopupModal("Rename Entity", &editor_state.show_rename_dialog)) {
+        ImGui::Text("Enter new name:");
+        ImGui::InputText("##entityname", editor_state.rename_buffer, sizeof(editor_state.rename_buffer));
+
+        ImGui::Spacing();
+        ImGui::Separator();
+
+        if (ImGui::Button("Rename", ImVec2(80, 0))) {
+            auto scene = editor_state.editor_scene->GetScene();
+            if (scene) {
+                auto entity = scene->GetEntityById(editor_state.rename_entity_id);
+                if (entity && strlen(editor_state.rename_buffer) > 0) {
+                    std::string old_name = entity->GetName();
+                    std::string new_name = editor_state.rename_buffer;
+
+                    if (old_name != new_name) {
+                        // Create undo/redo command for rename
+                        auto rename_cmd = std::make_unique<schizo::editor::FunctionCommand>(
+                            [entity, new_name]() { entity->SetName(new_name); },
+                            [entity, old_name]() { entity->SetName(old_name); },
+                            "Rename to " + new_name
+                        );
+
+                        editor_state.undo_redo_manager.ExecuteCommand(std::move(rename_cmd));
+                        editor_state.editor_scene->MarkModified();
+                        spdlog::info("Renamed entity: {} -> {}", old_name, new_name);
+                    }
+                }
+            }
+            editor_state.show_rename_dialog = false;
+            ImGui::CloseCurrentPopup();
+        }
+
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(80, 0))) {
+            editor_state.show_rename_dialog = false;
+            ImGui::CloseCurrentPopup();
+        }
+
+        ImGui::EndPopup();
     }
 }

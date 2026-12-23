@@ -203,8 +203,8 @@ void api_destroy(void* ctx, uint32_t e) {
     auto* c = C(ctx);
     auto ent = ent_of(ctx, e);
     if (!ent) return;
-    if (c->playback) c->playback->RemoveBodyForEntity(e);
-    c->scene->RemoveEntity(ent);
+    for (const auto& o : c->scene->RemoveEntities({ent}).objects)
+        if (c->playback) c->playback->RemoveBodyForEntity(o.entity->GetId());
 }
 
 // ---- physics ----

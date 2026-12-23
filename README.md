@@ -48,7 +48,7 @@ presets, rivers, lakes and a sea with waves, forests and grass drawn by the GPU,
 floating origin for large maps. See
 [`docs/systems/WORLDS_AND_WATER.md`](docs/systems/WORLDS_AND_WATER.md).
 
-**Editor** — docked panels, transform gizmos, undo/redo covering gameplay
+**Editor** — docked panels, transform gizmos, undo/redo covering objects, gameplay
 components and terrain, an asset browser with drag-and-drop, terrain sculpting, a
 node-based material graph that compiles to SPIR-V, a VFX module stack, a timeline
 sequencer, an animation state-machine graph, curve and gradient editors,

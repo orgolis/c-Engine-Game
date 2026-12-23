@@ -83,45 +83,20 @@ static const WaterPreset kWaterPresets[] = {
     {"Tropical sea", {0.00f, 0.12f, 0.22f}, {0.10f, 0.55f, 0.55f}, 0.18f,  1.0f, 14.0f, 12.0f, 0.80f},
 };
 
-// A water entity as it is, to put back (W4.2: undo of a split or a merge).
-static void CopyWaterLook(const schizo::scene::WaterComponent& a, schizo::scene::WaterComponent& b) {
-    b.SetSize(a.GetSize());
-    b.SetDeepColor(a.GetDeepColor());
-    b.SetShallowColor(a.GetShallowColor());
-    b.SetWaveHeight(a.GetWaveHeight());
-    b.SetWaveSpeed(a.GetWaveSpeed());
-    b.SetWaveScale(a.GetWaveScale());
-    b.SetClarity(a.GetClarity());
-    b.SetReflectivity(a.GetReflectivity());
-    b.SetPriority(a.GetPriority());
-    b.SetRiverBed(a.GetRiverBed());
-    b.SetPhysical(a.IsPhysical());
-    if (a.HasMask()) b.SetMask(a.GetMaskNx(), a.GetMaskNz(), a.GetMask());
-    b.SetPath(a.GetPath());
-}
-
-struct WaterSnapshot {
-    std::string name;
-    uint32_t parent = 0;
-    glm::vec3 pos{0.0f};
-    std::shared_ptr<schizo::scene::WaterComponent> water;
-};
-static WaterSnapshot SnapshotWater(schizo::scene::Entity& e) {
-    WaterSnapshot s;
-    s.name = e.GetName();
-    s.parent = e.GetParent() ? e.GetParent()->GetId() : 0;
-    s.pos = e.GetTransform()->GetWorldPosition();
-    s.water = std::make_shared<schizo::scene::WaterComponent>();
-    if (auto wc = e.GetComponent<schizo::scene::WaterComponent>()) CopyWaterLook(*wc, *s.water);
-    return s;
-}
-static uint32_t RestoreWater(const std::shared_ptr<schizo::scene::Scene>& scene, const WaterSnapshot& s) {
-    auto e = scene ? scene->CreateEntity(s.name) : nullptr;
-    if (!e) return 0;
-    if (auto p = s.parent ? FindEntityById(scene, s.parent) : nullptr) p->AddChild(e);
-    e->GetTransform()->SetWorldPosition(s.pos);
-    if (auto wc = e->AddComponent<schizo::scene::WaterComponent>()) CopyWaterLook(*s.water, *wc);
-    return e->GetId();
+// A second river with everything the first has but its path (W4.2: a split).
+static void MakeRiverLike(schizo::scene::Scene& scene, const std::shared_ptr<schizo::scene::Entity>& first,
+                          const std::string& name, const std::vector<glm::vec4>& path) {
+    const auto a = first->GetComponent<schizo::scene::WaterComponent>();
+    auto o = scene.CreateEntity(name);
+    o->SetParent(first->GetParent());
+    o->GetTransform()->SetWorldPosition(first->GetTransform()->GetWorldPosition());
+    auto b = o->AddComponent<schizo::scene::WaterComponent>();
+    CopyWaterLookOnly(*a, *b);
+    b->SetSize(a->GetSize());
+    b->SetPriority(a->GetPriority());
+    b->SetRiverBed(a->GetRiverBed());
+    b->SetPhysical(a->IsPhysical());
+    b->SetPath(path);
 }
 
 // Write the staged prefab back to its file. False when that did not work: the
@@ -2667,28 +2642,16 @@ void ShowInspector(EditorState& editor_state) {
                         if (ImGui::Button("Split at handle##water")) {
                             auto parts = swn::split_river(wpath, static_cast<size_t>(hp));
                             const std::vector<glm::vec4> before = wpath;
-                            WaterSnapshot second = SnapshotWater(*selected_entity);
-                            second.water->SetPath(parts.second);
                             const auto par = selected_entity->GetParent();
-                            second.name = par ? par->GetName() + " water " + std::to_string(par->GetChildren().size() + 1)
-                                              : selected_entity->GetName() + " 2";
-                            auto made = std::make_shared<uint32_t>(0);
-                            auto first = parts.first;
-                            auto redo = [rscene, set_path, rid, first, second, made, &editor_state] {
-                                set_path(rid, first);
-                                *made = RestoreWater(rscene, second);
-                                editor_state.editor_scene->MarkModified();
-                            };
-                            auto undo = [rscene, set_path, rid, before, made, &editor_state] {
-                                if (auto e = *made ? FindEntityById(rscene, *made) : nullptr) rscene->RemoveEntity(e);
-                                *made = 0;
-                                set_path(rid, before);
-                            };
-                            redo();
-                            editor_state.undo_redo_manager.PushExecuted(
-                                std::make_unique<schizo::editor::FunctionCommand>(redo, undo, "Split a river"));
+                            const std::string second = par ? par->GetName() + " water " + std::to_string(par->GetChildren().size() + 1)
+                                                           : selected_entity->GetName() + " 2";
+                            AddObjects(editor_state, rscene, "Split a river",
+                                       [&] { MakeRiverLike(*rscene, selected_entity, second, parts.second); }, /*select=*/false,
+                                       std::make_unique<schizo::editor::FunctionCommand>(
+                                           [set_path, rid, first = parts.first] { set_path(rid, first); },
+                                           [set_path, rid, before] { set_path(rid, before); }, "Split a river"));
                             editor_state.river_edit_point = -1;
-                            editor_state.set_status("Split in two: " + second.name + " runs on from the handle");
+                            editor_state.set_status("Split in two: " + second + " runs on from the handle");
                         }
                         ImGui::EndDisabled();
                         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -2707,21 +2670,12 @@ void ShowInspector(EditorState& editor_state) {
                             if (ImGui::Button(label.c_str())) {
                                 const std::vector<glm::vec4> before = wpath;
                                 const std::vector<glm::vec4> after = into ? swn::merge_rivers(wpath, other) : swn::merge_rivers(other, wpath);
-                                const WaterSnapshot gone = SnapshotWater(*oe);
-                                auto gone_id = std::make_shared<uint32_t>(oe->GetId());
-                                auto redo = [rscene, set_path, rid, after, gone_id, &editor_state] {
-                                    if (auto e = FindEntityById(rscene, *gone_id)) rscene->RemoveEntity(e);
-                                    set_path(rid, after);
-                                    editor_state.editor_scene->MarkModified();
-                                };
-                                auto undo = [rscene, set_path, rid, before, gone, gone_id] {
-                                    *gone_id = RestoreWater(rscene, gone);
-                                    set_path(rid, before);
-                                };
-                                redo();
-                                editor_state.undo_redo_manager.PushExecuted(
-                                    std::make_unique<schizo::editor::FunctionCommand>(redo, undo, "Merge two rivers"));
-                                editor_state.set_status("Merged: " + gone.name + " is now part of " + selected_entity->GetName());
+                                const std::shared_ptr<schizo::scene::Entity> gone = oe;
+                                DeleteObjects(editor_state, rscene, {gone}, "Merge two rivers",
+                                              std::make_unique<schizo::editor::FunctionCommand>(
+                                                  [set_path, rid, after] { set_path(rid, after); },
+                                                  [set_path, rid, before] { set_path(rid, before); }, "Merge two rivers"));
+                                editor_state.set_status("Merged: " + gone->GetName() + " is now part of " + selected_entity->GetName());
                                 break;   // the scene's list changed
                             }
                             if (ImGui::IsItemHovered())
@@ -3557,9 +3511,11 @@ void ShowInspector(EditorState& editor_state) {
 
         ImGui::Separator();
 
-        if (ImGui::Button("Delete Entity", ImVec2(-1, 0))) {
-            PushDeleteEntityCommand(editor_state, scene, selected_entity);
-        }
+        // A prefab's own object is its file: that is deleted in the asset browser.
+        const bool whole_prefab = prefab_guard.active && inspect_id == editor_state.prefab_root_id;
+        ImGui::BeginDisabled(whole_prefab);
+        if (ImGui::Button("Delete Entity", ImVec2(-1, 0))) DeleteObjects(editor_state, scene, {selected_entity});
+        ImGui::EndDisabled();
 
         ImGui::End();
     }

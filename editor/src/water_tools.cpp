@@ -5,7 +5,7 @@
 #include "entity.h"
 #include "scene.h"
 #include "transform_component.h"
-#include "undo_commands.h"       // FindEntityById
+#include "undo_commands.h"       // AddObjects, FindEntityById
 #include "undo_redo_manager.h"
 #include "water_component.h"
 
@@ -278,66 +278,44 @@ uint32_t MakeWaterFromRun(EditorState& editor_state, const std::shared_ptr<schiz
     for (const auto& lk : run.lakes) if (lk.cells >= 8) lakes.push_back(lk);
     if (paths.empty() && lakes.empty()) return 0;
     std::weak_ptr<schizo::scene::Scene> wsc = scene;
-    auto made = std::make_shared<std::vector<uint32_t>>();
     auto set_heights = [wsc, terrain_id, &editor_state](const std::vector<float>& h) {
         auto e = FindEntityById(wsc.lock(), terrain_id);
         auto t2 = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
-        if (!t2 || t2->Heights().size() != h.size()) return;   // resized since: leave it
+        if (!t2 || t2->Heights().size() != h.size() || t2->Heights() == h) return;   // resized since, or as it is
         t2->MutableHeights() = h;
         t2->MarkAllDirty();
         editor_state.editor_scene->MarkModified();
     };
-    auto create = [wsc, terrain_id, made, paths, lakes, base, name, &editor_state]() {
-        made->clear();
-        auto sc = wsc.lock();
-        auto te2 = FindEntityById(sc, terrain_id);
-        auto tc2 = te2 ? te2->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
-        if (!sc || !tc2) return;
-        auto parent = sc->CreateEntity(name);
-        if (!parent) return;
+    std::unique_ptr<schizo::editor::EditorCommand> bed;
+    if (after != before)
+        bed = std::make_unique<schizo::editor::FunctionCommand>([set_heights, after] { set_heights(after); },
+                                                                [set_heights, before] { set_heights(before); }, what);
+    const auto made = AddObjects(editor_state, scene, what, [&] {
+        auto parent = scene->CreateEntity(name);
         parent->GetTransform()->SetWorldPosition(base);
-        made->push_back(parent->GetId());
         int k = 0;
         for (const auto& lk : lakes) {
-            auto w = sc->CreateEntity(name + " lake " + std::to_string(++k));
-            if (!w) continue;
+            auto w = scene->CreateEntity(name + " lake " + std::to_string(++k));
             parent->AddChild(w);
-            if (auto wc = w->AddComponent<schizo::scene::WaterComponent>()) {
-                LakeWaterLook(*wc);
-                wc->SetSeed(glm::vec2(base.x + lk.deepest_x, base.z + lk.deepest_z));   // its level can change later (W4.3)
-            }
-            ApplyLakeShape(*w, *tc2, base, lk);
-            made->push_back(w->GetId());
+            auto wc = w->AddComponent<schizo::scene::WaterComponent>();
+            LakeWaterLook(*wc);
+            wc->SetSeed(glm::vec2(base.x + lk.deepest_x, base.z + lk.deepest_z));   // its level can change later (W4.3)
+            ApplyLakeShape(*w, *tc, base, lk);
         }
         for (const auto& wp : paths) {
-            auto w = sc->CreateEntity(name + " water " + std::to_string(++k));
-            if (!w) continue;
+            auto w = scene->CreateEntity(name + " water " + std::to_string(++k));
             parent->AddChild(w);
             w->GetTransform()->SetWorldPosition(base);
-            if (auto wc = w->AddComponent<schizo::scene::WaterComponent>()) {
-                wc->SetPath(wp.points);
-                wc->SetRiverBed(editor_state.terrain_river_bed);
-                wc->SetWaveHeight(0.02f);
-                wc->SetWaveSpeed(1.0f);
-                wc->SetWaveScale(3.0f);
-                wc->SetClarity(1.2f);
-                wc->SetDeepColor(glm::vec3(0.02f, 0.08f, 0.09f));
-                wc->SetShallowColor(glm::vec3(0.12f, 0.24f, 0.20f));
-            }
-            made->push_back(w->GetId());
+            auto wc = w->AddComponent<schizo::scene::WaterComponent>();
+            wc->SetPath(wp.points);
+            wc->SetRiverBed(editor_state.terrain_river_bed);
+            wc->SetWaveHeight(0.02f);
+            wc->SetWaveSpeed(1.0f);
+            wc->SetWaveScale(3.0f);
+            wc->SetClarity(1.2f);
+            wc->SetDeepColor(glm::vec3(0.02f, 0.08f, 0.09f));
+            wc->SetShallowColor(glm::vec3(0.12f, 0.24f, 0.20f));
         }
-        editor_state.editor_scene->MarkModified();
-    };
-    auto remove = [wsc, made, &editor_state]() {
-        auto sc = wsc.lock();
-        for (auto it = made->rbegin(); it != made->rend(); ++it)
-            if (auto e = FindEntityById(sc, *it)) sc->RemoveEntity(e);
-        made->clear();
-        editor_state.editor_scene->MarkModified();
-    };
-    create();
-    editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
-        [set_heights, after, create] { set_heights(after); create(); },
-        [set_heights, before, remove] { remove(); set_heights(before); }, what));
-    return made->empty() ? 0 : made->front();
+    }, /*select=*/false, std::move(bed));                    // the terrain stays selected: the tool works on it
+    return made.empty() ? 0 : made.front()->GetId();
 }

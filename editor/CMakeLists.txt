@@ -7,6 +7,8 @@ add_library(editor_core STATIC
     src/scene_serializer.cpp
     src/editor_scene.cpp
     src/edit_coalescer.cpp
+    src/undo_redo_manager.cpp
+    src/objects_step.cpp
     src/play_mode_changes.cpp
     src/unsaved_question.cpp
     src/component_inspector.cpp
@@ -116,6 +118,7 @@ target_sources(editor
         src/inspector_panel.cpp
         src/hierarchy_panel.cpp
         src/undo_commands.cpp
+        src/asset_drop.cpp
         src/water_tools.cpp
         src/project.cpp
         src/project_launcher.cpp
@@ -141,7 +144,6 @@ target_sources(editor
         ../engine/core/shadergraph/material_graph.cpp
         src/mesh_generator.cpp
         src/transform_gizmo.cpp
-        src/undo_redo_manager.cpp
         src/asset_browser_panel.cpp
         src/material_editor_panel.cpp
         src/asset_import_dialog.cpp

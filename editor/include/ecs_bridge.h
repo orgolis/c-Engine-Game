@@ -126,9 +126,9 @@ public:
     // Where an object's gameplay components are. An active object has them in
     // world(), on ecs_entity_id(). A switched-off one has no entity there -- no
     // system may find it -- so they wait in a second world, which nothing ticks,
-    // and go back when it is switched on. Nothing for an object that is not in
-    // the scene, and for a new one until the next sync.
-    // `make`: a switched-off object that has none yet gets a place to put one.
+    // and go back when it is switched on. So do those of a new object until the
+    // next sync. Nothing for an object that is not in the scene.
+    // `make`: one that has none waiting yet gets a place to put them.
     struct Place {
         schizo::ecs::World* world  = nullptr;
         uint32_t            entity = kNoEcsEntity;

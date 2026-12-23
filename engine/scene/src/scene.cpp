@@ -3,9 +3,11 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <random>
+#include <utility>
 
 namespace schizo::scene {
 
@@ -91,8 +93,8 @@ uint64_t Entity::EnsurePermanentId() {
     return permanent_id_;
 }
 
-bool Entity::SetParent(std::shared_ptr<Entity> parent) {
-    if (parent_ == parent) {
+bool Entity::SetParent(std::shared_ptr<Entity> parent, std::size_t place) {
+    if (parent_ == parent && (!parent || place == kLastChild)) {
         return true;
     }
 
@@ -123,7 +125,8 @@ bool Entity::SetParent(std::shared_ptr<Entity> parent) {
     
     // Add to new parent's children
     if (parent_) {
-        parent_->children_.push_back(shared_from_this());
+        auto& children = parent_->children_;
+        children.insert(children.begin() + static_cast<std::ptrdiff_t>(std::min(place, children.size())), shared_from_this());
         transform_.SetParent(parent_->GetTransform());
     } else {
         transform_.SetParent(nullptr);
@@ -315,38 +318,104 @@ void Scene::AddEntity(std::shared_ptr<Entity> entity) {
     ++entity_list_version_;
     if (entity->GetPermanentId()) ++numbered_list_version_;
     detail::bump_hierarchy_generation();
-
-    const auto& tag = entity->GetTag();
-    if (!tag.empty()) {
-        entities_by_tag_[tag].push_back(entity);
-    }
     
     spdlog::debug("Added entity to scene: {} (ID: {})", entity->GetName(), entity->GetId());
 }
 
-void Scene::RemoveEntity(std::shared_ptr<Entity> entity) {
-    if (!entity) return;
-    
-    auto it = std::find(entities_.begin(), entities_.end(), entity);
-    if (it != entities_.end()) {
-        entities_.erase(it);
-        ++entity_list_version_;
-        if (entity->GetPermanentId()) ++numbered_list_version_;
-        detail::bump_hierarchy_generation();
-    }
-    
-    entities_by_id_.erase(entity->GetId());
-    
-    const auto& tag = entity->GetTag();
-    if (!tag.empty()) {
-        auto& tagged = entities_by_tag_[tag];
-        auto tag_it = std::find(tagged.begin(), tagged.end(), entity);
-        if (tag_it != tagged.end()) {
-            tagged.erase(tag_it);
+Scene::Removed Scene::WithAllBelow(const std::vector<std::shared_ptr<Entity>>& entities) const {
+    Removed out;
+    std::unordered_map<const Entity*, std::size_t> found;   // -> out.objects
+    const auto add = [&](const std::shared_ptr<Entity>& e, std::size_t child_place) {
+        const auto here = entities_by_id_.find(e->GetId());
+        if (here == entities_by_id_.end() || here->second != e || !found.try_emplace(e.get(), out.objects.size()).second) return;
+        out.objects.push_back({e, e->GetParent(), 0, child_place});
+    };
+    for (const auto& e : entities) {
+        if (!e) continue;
+        std::size_t child_place = 0;
+        if (const auto parent = e->GetParent()) {
+            const auto& children = parent->GetChildren();
+            child_place = static_cast<std::size_t>(std::find(children.begin(), children.end(), e) - children.begin());
         }
+        add(e, child_place);
     }
-    
-    spdlog::debug("Removed entity from scene: {} (ID: {})", entity->GetName(), entity->GetId());
+    for (std::size_t i = 0; i < out.objects.size(); ++i) {
+        const auto& children = out.objects[i].entity->GetChildren();
+        for (std::size_t c = 0; c < children.size(); ++c) add(children[c], c);
+    }
+
+    // Looking for one after the other is quicker for a few: a dying enemy is a
+    // handful of objects in a list of thousands.
+    if (out.objects.size() <= 8) {
+        for (auto& o : out.objects)
+            o.place = static_cast<std::size_t>(std::find(entities_.begin(), entities_.end(), o.entity) - entities_.begin());
+    } else {
+        for (std::size_t i = 0; i < entities_.size(); ++i)
+            if (const auto at = found.find(entities_[i].get()); at != found.end()) out.objects[at->second].place = i;
+    }
+    std::sort(out.objects.begin(), out.objects.end(), [](const auto& a, const auto& b) { return a.place < b.place; });
+    return out;
+}
+
+void Scene::RemoveEntity(std::shared_ptr<Entity> entity) {
+    (void)RemoveEntities({std::move(entity)});
+}
+
+// Taking out only the object itself left what hangs below it in the scene: still
+// drawn, missing in the hierarchy, and saved with a parent that is not in the file.
+Scene::Removed Scene::RemoveEntities(const std::vector<std::shared_ptr<Entity>>& entities) {
+    Removed out = WithAllBelow(entities);
+    if (out.objects.empty()) return out;
+
+    auto gone = out.objects.begin();
+    std::size_t to = gone->place;
+    for (std::size_t from = to; from < entities_.size(); ++from) {
+        if (gone != out.objects.end() && gone->place == from) ++gone;
+        else entities_[to++] = std::move(entities_[from]);
+    }
+    entities_.resize(to);
+    for (const auto& o : out.objects) {
+        entities_by_id_.erase(o.entity->GetId());
+        if (o.entity->GetPermanentId()) ++numbered_list_version_;
+        spdlog::debug("Removed entity from scene: {} (ID: {})", o.entity->GetName(), o.entity->GetId());
+    }
+    ++entity_list_version_;
+    detail::bump_hierarchy_generation();
+
+    // Each comes off a parent that stays; what is below it goes on hanging on it.
+    for (const auto& o : out.objects)
+        if (o.parent && GetEntityById(o.parent->GetId()) == o.parent) o.entity->SetParent(nullptr);
+    return out;
+}
+
+void Scene::PutBack(const Removed& removed) {
+    std::vector<const Removed::Object*> back;
+    for (const auto& o : removed.objects) {
+        if (!o.entity || !entities_by_id_.try_emplace(o.entity->GetId(), o.entity).second) continue;
+        back.push_back(&o);
+        if (o.entity->GetPermanentId()) ++numbered_list_version_;
+    }
+    if (back.empty()) return;
+
+    std::vector<std::shared_ptr<Entity>> list;
+    list.reserve(entities_.size() + back.size());
+    auto next = back.begin();
+    for (auto& e : entities_) {
+        for (; next != back.end() && (*next)->place <= list.size(); ++next) list.push_back((*next)->entity);
+        list.push_back(std::move(e));
+    }
+    for (; next != back.end(); ++next) list.push_back((*next)->entity);
+    entities_ = std::move(list);
+    ++entity_list_version_;
+    detail::bump_hierarchy_generation();
+
+    // First to last among the children, so each finds those before it in place.
+    std::stable_sort(back.begin(), back.end(), [](const auto* a, const auto* b) { return a->child_place < b->child_place; });
+    for (const auto* o : back) {
+        o->entity->SetStreamedOut(false);
+        if (o->parent && o->entity->GetParent() != o->parent && GetEntityById(o->parent->GetId()) == o->parent)
+            o->entity->SetParent(o->parent, o->child_place);
+    }
 }
 
 void Scene::SetEntities(std::vector<std::shared_ptr<Entity>> entities) {
@@ -354,16 +423,8 @@ void Scene::SetEntities(std::vector<std::shared_ptr<Entity>> entities) {
     std::unordered_map<uint32_t, std::shared_ptr<Entity>> by_id;
     by_id.reserve(entities.size());
     for (const auto& e : entities) by_id.emplace(e->GetId(), e);
-    for (const auto& e : entities_) {
-        if (e->GetTag().empty() || by_id.count(e->GetId())) continue;
-        auto& tagged = entities_by_tag_[e->GetTag()];
-        tagged.erase(std::remove(tagged.begin(), tagged.end(), e), tagged.end());
-    }
-    for (const auto& e : entities) {
-        if (entities_by_id_.count(e->GetId())) continue;
-        e->SetStreamedOut(false);
-        if (!e->GetTag().empty()) entities_by_tag_[e->GetTag()].push_back(e);
-    }
+    for (const auto& e : entities)
+        if (!entities_by_id_.count(e->GetId())) e->SetStreamedOut(false);
     entities_ = std::move(entities);
     entities_by_id_ = std::move(by_id);
     ++entity_list_version_;
@@ -397,11 +458,6 @@ std::shared_ptr<Entity> Scene::GetEntityByName(const std::string& name) const {
         }
     }
     return nullptr;
-}
-
-std::vector<std::shared_ptr<Entity>> Scene::GetEntitiesByTag(const std::string& tag) const {
-    auto it = entities_by_tag_.find(tag);
-    return it != entities_by_tag_.end() ? it->second : std::vector<std::shared_ptr<Entity>>();
 }
 
 std::vector<std::shared_ptr<Entity>> Scene::QueryAABB(const glm::vec3& min, const glm::vec3& max) const {
@@ -482,7 +538,6 @@ void Scene::Clear() {
     ++numbered_list_version_;
     detail::bump_hierarchy_generation();
     entities_by_id_.clear();
-    entities_by_tag_.clear();
     
     spdlog::info("Cleared scene: {}", name_);
 }

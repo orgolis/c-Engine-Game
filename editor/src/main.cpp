@@ -134,7 +134,6 @@
 #include "audio_components.h"
 #include "asset_browser_panel.h"
 #include "asset_inspector.h"
-#include "asset_drop.h"        // one rule table for every drop site
 #include "terrain_brush.h"        // what each sculpting brush does to a heightmap
 #include "terrain_hydrology.h"    // water let out on a terrain: rivers and lakes
 #include "water_shape.h"           // joining water: snap a river end, match its level (W4.1)
@@ -1345,53 +1344,6 @@ void ShowPlayChangesDialog(EditorState& editor_state) {
     ImGui::TextDisabled("%d of %d selected", selected, static_cast<int>(report.changes.size()));
 
     ImGui::End();
-}
-
-void ShowRenameDialog(EditorState& editor_state) {
-    if (!editor_state.show_rename_dialog) return;
-
-    ImGui::SetNextWindowSize(ImVec2(350, 150), ImGuiCond_FirstUseEver);
-    if (ImGui::BeginPopupModal("Rename Entity", &editor_state.show_rename_dialog)) {
-        ImGui::Text("Enter new name:");
-        ImGui::InputText("##entityname", editor_state.rename_buffer, sizeof(editor_state.rename_buffer));
-
-        ImGui::Spacing();
-        ImGui::Separator();
-
-        if (ImGui::Button("Rename", ImVec2(80, 0))) {
-            auto scene = editor_state.editor_scene->GetScene();
-            if (scene) {
-                auto entity = scene->GetEntityById(editor_state.rename_entity_id);
-                if (entity && strlen(editor_state.rename_buffer) > 0) {
-                    std::string old_name = entity->GetName();
-                    std::string new_name = editor_state.rename_buffer;
-
-                    if (old_name != new_name) {
-                        // Create undo/redo command for rename
-                        auto rename_cmd = std::make_unique<schizo::editor::FunctionCommand>(
-                            [entity, new_name]() { entity->SetName(new_name); },
-                            [entity, old_name]() { entity->SetName(old_name); },
-                            "Rename to " + new_name
-                        );
-
-                        editor_state.undo_redo_manager.ExecuteCommand(std::move(rename_cmd));
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Renamed entity: {} -> {}", old_name, new_name);
-                    }
-                }
-            }
-            editor_state.show_rename_dialog = false;
-            ImGui::CloseCurrentPopup();
-        }
-
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(80, 0))) {
-            editor_state.show_rename_dialog = false;
-            ImGui::CloseCurrentPopup();
-        }
-
-        ImGui::EndPopup();
-    }
 }
 
 // ============================================================================
@@ -2607,175 +2559,6 @@ static float NavAltitude(const std::shared_ptr<schizo::scene::Scene>& scene, con
         }
     }
     return std::max(0.0f, p.y - ground);
-}
-
-// Accept ANY asset payload and hand back the path it carries.
-//
-// The browser tags a drag by the file's kind so a typed slot can refuse the
-// wrong thing, but a general drop target wants all of them -- the decision
-// about what a file MEANS is made from its extension, not from which payload
-// tag it arrived under. That matters for one case in particular: an .hdr is
-// dragged as a TEXTURE_ASSET, and treating it as a plain texture would set an
-// object's albedo to an equirectangular sky.
-std::string accept_any_asset_payload() {
-    using AB = schizo::editor::AssetBrowserPanel;
-    static const char* const kAll[] = {
-        AB::kPayloadMesh, AB::kPayloadTexture, AB::kPayloadAudio, AB::kPayloadScript,
-        AB::kPayloadScene, AB::kPayloadMaterial, AB::kPayloadPrefab, AB::kPayloadOther,
-    };
-    for (const char* tag : kAll) {
-        if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(tag)) {
-            const char* p = static_cast<const char*>(pl->Data);
-            if (p && p[0]) return p;
-        }
-    }
-    return {};
-}
-
-// Carry out a drop. `target` may be null, meaning it landed on empty space.
-//
-// Everything about WHAT should happen is decided in asset_drop.h, which is
-// ImGui-free and under test; this function only performs the chosen action and
-// reports the message. Splitting them is what keeps the hierarchy and the
-// viewport from developing different opinions about a texture.
-void apply_asset_drop(EditorState& editor_state,
-                      const std::shared_ptr<schizo::scene::Entity>& target,
-                      const std::string& path) {
-    namespace ad = schizo::editor::assetdrop;
-    using namespace schizo::scene;
-
-    auto scene = editor_state.editor_scene ? editor_state.editor_scene->GetScene() : nullptr;
-    if (!scene || path.empty()) return;
-
-    const ad::Kind kind = ad::kind_of(path);
-
-    // Describe the target from the real scene, then let the rules decide.
-    ad::Target t;
-    std::string name = "this object";
-    std::shared_ptr<MeshRendererComponent> mr;
-    std::shared_ptr<TerrainComponent> terrain;
-    if (target) {
-        t.exists = true;
-        name     = target->GetName();
-        mr       = target->GetComponent<MeshRendererComponent>();
-        terrain  = target->GetComponent<TerrainComponent>();
-        t.has_mesh_renderer  = (mr != nullptr);
-        t.has_terrain        = (terrain != nullptr);
-        t.has_material_asset = mr && mr->HasMaterial();
-        if (t.has_material_asset) {
-            for (const auto& e : scene->GetEntities()) {
-                if (!e || e == target) continue;
-                if (auto other = e->GetComponent<MeshRendererComponent>())
-                    if (other->GetMaterialPath() == mr->GetMaterialPath()) ++t.material_sharers;
-            }
-        }
-    }
-
-    const ad::Decision d = ad::decide(kind, t, name);
-    bool touched_scene = true;
-
-    switch (d.action) {
-        case ad::Action::Reject:
-            touched_scene = false;
-            break;
-
-        case ad::Action::SetSceneSky:
-            scene->SetSkyHdr(path);
-            break;
-
-        case ad::Action::SetObjectMaterial:
-            mr->SetMaterialPath(path);
-            // An imported model ignores the object's material until told to use
-            // it; dropping one on it is that instruction (0.9.24).
-            if (const auto* mc = std::as_const(*target).GetMeshComponent(); mc && !mc->mesh_path.empty())
-                mr->SetOverrideAssetMaterial(true);
-            break;
-
-        case ad::Action::SetTerrainLayerMaterial:
-            terrain->SetLayerMaterial(editor_state.terrain_paint_layer, path);
-            break;
-
-        case ad::Action::SetTerrainLayerTexture:
-            terrain->SetLayerPath(editor_state.terrain_paint_layer, path);
-            break;
-
-        case ad::Action::SetInlineAlbedo:
-            mr->SetAlbedoTexturePath(path);
-            if (const auto* mc = std::as_const(*target).GetMeshComponent(); mc && !mc->mesh_path.empty())
-                mr->SetOverrideAssetMaterial(true);
-            break;
-
-        case ad::Action::SetMaterialAlbedo: {
-            // Edits the shared ASSET, so it goes through the cache and the file
-            // rather than the component -- and the scene is NOT dirtied, because
-            // the scene file holds only the path, not these values.
-            const std::string mat_path = mr->GetMaterialPath();
-            if (editor_state.material_assets) {
-                if (const gws::assets::MaterialDesc* cur = editor_state.material_assets->get(mat_path)) {
-                    gws::assets::MaterialDesc next = *cur;
-                    next.albedo_map = path;
-                    editor_state.material_assets->save(mat_path, next);
-                }
-            }
-            touched_scene = false;
-            break;
-        }
-
-        case ad::Action::AddScript: {
-            auto sc = target->GetComponent<ScriptComponent>();
-            if (!sc) { target->AddComponent<ScriptComponent>(); sc = target->GetComponent<ScriptComponent>(); }
-            if (sc) {
-                sc->SetScriptPath(path);
-                editor_state.script_system.force_reload(target->GetId());
-            }
-            break;
-        }
-
-        case ad::Action::SetMesh: {
-            // Meshes are dragged with their ABSOLUTE path so they can be
-            // imported from outside the project; the entity stores the
-            // project-relative one the import produced.
-            const std::string proj = schizo::editor::import_asset_into_project(path, "models");
-            if (proj.empty()) {
-                editor_state.set_status("Mesh not found on disk: " + path);
-                return;
-            }
-            target->SetMesh(proj);
-            break;
-        }
-
-        case ad::Action::AttachAudio: {
-            auto src = target->GetComponent<AudioSourceComponent>();
-            if (!src) { target->AddComponent<AudioSourceComponent>(); src = target->GetComponent<AudioSourceComponent>(); }
-            if (src) {
-                src->SetClipPath(path);
-                src->SetClipGuid(AudioGuidFromPath(path));
-            }
-            break;
-        }
-
-        case ad::Action::InstantiatePrefab: {
-            auto spawned = schizo::editor::SceneSerializer::LoadPrefab(path, scene);
-            if (!spawned) {
-                editor_state.set_status("Could not instantiate " + path);
-                return;
-            }
-            if (target) spawned->SetParent(target);
-            editor_state.selected_entity_id  = spawned->GetId();
-            editor_state.prev_selected_entity = spawned->GetId();
-            break;
-        }
-
-        case ad::Action::LoadScene:
-            OpenScene(editor_state, path);
-            touched_scene = false;
-            break;
-    }
-
-    if (touched_scene) editor_state.editor_scene->MarkModified();
-    editor_state.set_status(d.message);
-    if (d.action == ad::Action::Reject) spdlog::info("[drop] refused: {}", d.message);
-    else                                spdlog::info("[drop] {} -> {}", path, d.message);
 }
 
 // What could not be opened or saved, until it is dealt with. Closing the scene's window is
@@ -8349,9 +8132,7 @@ int main(int argc, char** argv) {
             GWS_PROFILE_ZONE("scene.default_base");
             auto scene = editor_scene.GetScene();
             if (scene && !standalone_game_mode) {   // a game opens its own scene at once
-                schizo::scene::EntityFactory::CreateDirectionalLight(scene, "Directional Light",
-                    glm::vec3(-0.3f, -1.0f, 0.2f),
-                    glm::vec3(1.0f, 0.95f, 0.85f), 1.5f);
+                schizo::scene::EntityFactory::CreateDirectionalLight(scene);
 
                 // Ground already gets a static box collider from CreatePlane.
                 schizo::scene::EntityFactory::CreatePlane(scene, "Ground", 10.0f, 10.0f,
@@ -9618,13 +9399,7 @@ int main(int argc, char** argv) {
                 if (auto sc = editor_state.editor_scene->GetScene()) {
                     // Assign to the selection when there is one; otherwise make
                     // an entity for it, so the import is never silently lost.
-                    auto target = FindEntityById(sc, editor_state.selected_entity_id);
-                    if (!target) {
-                        target = sc->CreateEntity(
-                            std::filesystem::path(schizo::editor::utf8_path(rig)).stem().string());
-                        editor_state.selected_entity_id = target ? target->GetId() : 0;
-                    }
-                    if (target) {
+                    const auto rig_on = [&](const std::shared_ptr<schizo::scene::Entity>& target) {
                         auto* smc = target->GetSkinnedMeshComponent();
                         smc->gltf_path  = rig;
                         smc->clip_index = 0;
@@ -9633,7 +9408,10 @@ int main(int argc, char** argv) {
                         editor_state.editor_scene->MarkModified();
                         editor_state.set_status("Rigged character on '" + target->GetName() + "'");
                         spdlog::info("[skinned] '{}' assigned to entity '{}'", rig, target->GetName());
-                    }
+                    };
+                    const std::string name = schizo::editor::utf8_path(rig).stem().string();
+                    if (auto selected = FindEntityById(sc, editor_state.selected_entity_id)) rig_on(selected);
+                    else AddObjects(editor_state, sc, "Create " + name, [&] { rig_on(sc->CreateEntity(name)); });
                 }
             }
             if (imported_actor) imported_actor->advance(world_dt);
@@ -11158,6 +10936,10 @@ int main(int argc, char** argv) {
                 if (editor_state.undo_redo_manager.CanRedo())
                     editor_state.undo_redo_manager.Redo();
             }
+            if (editor_shortcuts_allowed && scene_has_input_focus && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+                auto sc = editor_state.editor_scene->GetScene();
+                if (auto o = FindEntityById(sc, editor_state.selected_entity_id)) DeleteObjects(editor_state, sc, {o});
+            }
             // Also from inside a text field: leaving it makes it hand over what
             // was typed, and the save comes after that, when every panel is drawn.
             if (save_keys_allowed) {
@@ -11223,26 +11005,6 @@ int main(int argc, char** argv) {
                 prev_f5 = cur_f5;
             }
             } // !game_window_mode (editor hotkeys)
-
-            // Delete key removes the selected entity. Edge-detected so a held
-            // key fires once; suppressed while ImGui has a text field focused
-            // so it doesn't conflict with the rename dialog. Disabled in game
-            // windows (no editing there).
-            if (!game_window_mode) {
-                static bool prev_delete = false;
-                bool cur_delete = key(GLFW_KEY_DELETE);
-                if (cur_delete && !prev_delete && scene_has_input_focus &&
-                    !ImGui::GetIO().WantTextInput &&
-                    editor_state.selected_entity_id != 0) {
-                    auto sc = editor_state.editor_scene->GetScene();
-                    auto ent = sc ? sc->GetEntityById(editor_state.selected_entity_id)
-                                  : nullptr;
-                    if (ent) {
-                        PushDeleteEntityCommand(editor_state, sc, ent);
-                    }
-                }
-                prev_delete = cur_delete;
-            }
 
             // Free-fly camera (WASD / arrows, E or Space up, Q down) -- only in
             // edit view. In Play mode (incl. a multiplayer session) WASD drives
@@ -11329,8 +11091,6 @@ int main(int argc, char** argv) {
                 editor_state.net_autoplay_failed  = false;
             }
 
-            // Player templates: their gameplay components, once the bridge has
-            // mirrored the new entity (a frame after it was made).
             // GWS_TEST_LOG_PLAYER=1: in Play, the player's position every second.
             if (std::getenv("GWS_TEST_LOG_PLAYER") && editor_state.scene_playback_manager &&
                 editor_state.scene_playback_manager->IsPlaying()) {
@@ -11367,30 +11127,16 @@ int main(int argc, char** argv) {
             // GWS_TEST_TEMPLATE=<0..4> (with GWS_TEST_PLAY): give the scene's
             // Player that template before Play starts.
             {
-                static bool tt_done = false;
-                if (!tt_done && frame_count > 2) {
-                    tt_done = true;
-                    if (const char* tt = std::getenv("GWS_TEST_TEMPLATE"))
-                        if (auto sc = editor_state.editor_scene->GetScene())
-                            if (auto pl = sc->GetEntityByName("Player"))
-                                editor_state.pending_player_templates.push_back(
-                                    {pl->GetId(), static_cast<schizo::editor::PlayerTemplate>(std::clamp(std::atoi(tt), 0, 4))});
-                }
-            }
-            if (!editor_state.pending_player_templates.empty()) {
-                auto sc = editor_state.editor_scene->GetScene();
-                auto& pend = editor_state.pending_player_templates;
-                for (size_t i = 0; i < pend.size();) {
-                    auto ent = sc ? sc->GetEntityById(pend[i].first) : nullptr;
-                    if (!ent) { pend.erase(pend.begin() + i); continue; }
-                    if (schizo::editor::apply_player_template(ecs_bridge, ent->GetTransform(), pend[i].second)) {
-                        spdlog::info("Player template '{}' applied to '{}'",
-                                     schizo::editor::player_template_name(pend[i].second), ent->GetName());
-                        pend.erase(pend.begin() + i);
-                        continue;
-                    }
-                    ++i;
-                }
+                static const char* const tt = std::getenv("GWS_TEST_TEMPLATE");
+                static bool tt_done = tt == nullptr;
+                if (!tt_done && frame_count > 2)
+                    if (auto sc = editor_state.editor_scene->GetScene())
+                        if (auto pl = sc->GetEntityByName("Player")) {
+                            const auto pt = static_cast<schizo::editor::PlayerTemplate>(std::clamp(std::atoi(tt), 0, 4));
+                            tt_done = schizo::editor::apply_player_template(ecs_bridge, pl->GetTransform(), pt);
+                            if (tt_done) spdlog::info("Player template '{}' applied to '{}'",
+                                                      schizo::editor::player_template_name(pt), pl->GetName());
+                        }
             }
             // The project's UI documents: live values, clicks to the scripts, the
             // pause they ask for, the mouse while a modal one is shown, quitting.
@@ -13085,12 +12831,15 @@ int main(int argc, char** argv) {
             // Build ImGui frame (no GPU commands yet)
             // ------------------------------------------------------------
             // GWS_TEST_KEYS=Ctrl+S@<frame>,Enter@<frame>,... (automation): pressed for one
-            // frame, as a person would. With GWS_TEST_ASSUME_FOCUS=1. Close@<frame> is the
+            // frame, as a person would. With GWS_TEST_ASSUME_FOCUS=1. Click:<x>:<y>@<frame>
+            // and RClick:<x>:<y>@<frame> press a mouse button there. Close@<frame> is the
             // window's X, Change@<frame> an edit that nobody has saved.
             static const char* const test_keys = std::getenv("GWS_TEST_KEYS");
             if (test_keys) {
                 static std::vector<ImGuiKey> held;
+                static int held_button = -1;
                 for (ImGuiKey k : std::exchange(held, {})) ImGui::GetIO().AddKeyEvent(k, false);
+                if (const int b = std::exchange(held_button, -1); b >= 0) ImGui::GetIO().AddMouseButtonEvent(b, false);
                 std::stringstream chords(test_keys);
                 for (std::string chord; std::getline(chords, chord, ',');) {
                     const size_t at = chord.find('@');
@@ -13100,8 +12849,14 @@ int main(int argc, char** argv) {
                         if (n == "Close") glfwSetWindowShouldClose(glfw_window, GLFW_TRUE);
                         if (n == "Change") editor_state.editor_scene->MarkModified();
                         if (n == "Streaming") SetWorldStreaming(editor_state, !editor_state.world_streaming.enabled());
+                        if (float x = 0, y = 0; std::sscanf(n.c_str(), n[0] == 'R' ? "RClick:%f:%f" : "Click:%f:%f", &x, &y) == 2) {
+                            held_button = n[0] == 'R' ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
+                            ImGui::GetIO().AddMousePosEvent(x, y);
+                            ImGui::GetIO().AddMouseButtonEvent(held_button, true);
+                        }
                         const ImGuiKey k = n == "Ctrl" ? ImGuiMod_Ctrl : n == "Shift" ? ImGuiMod_Shift
                                          : n == "Enter" ? ImGuiKey_Enter : n == "Escape" ? ImGuiKey_Escape
+                                         : n == "Delete" ? ImGuiKey_Delete
                                          : n.size() == 1 && n[0] >= 'A' && n[0] <= 'Z' ? static_cast<ImGuiKey>(ImGuiKey_A + (n[0] - 'A')) : ImGuiKey_None;
                         if (k == ImGuiKey_None) continue;
                         ImGui::GetIO().AddKeyEvent(k, true);
@@ -13593,15 +13348,12 @@ int main(int argc, char** argv) {
             // Level tools (4.7).
             if (editor_state.show_level_tools) {
                 GWS_PROFILE_ZONE("ui_level_tools");
-                bool made = false;
+                const auto sc = editor_state.editor_scene->GetScene();
                 schizo::editor::draw_level_tools_panel(
-                    editor_state.show_level_tools,
-                    editor_state.editor_scene->GetScene(),
-                    editor_state.selected_entity_id,
-                    editor_state.snap,
-                    editor_state.level_spline,
-                    made);
-                if (made) editor_state.editor_scene->MarkModified();
+                    editor_state.show_level_tools, sc, editor_state.selected_entity_id, editor_state.snap, editor_state.level_spline,
+                    [&](const std::string& what, const std::function<void()>& make, bool select) {
+                        AddObjects(editor_state, sc, what, make, select);
+                    });
             }
 
             // Material graph (4.1).

@@ -407,15 +407,14 @@ void check_streaming(const fs::path& dir) {
     check(same() && !ed.HasUnsavedChanges(), "the same files here as well, and flying about is no change to the scene");
     const auto deleted = named(ed, "Far");
     fly({0, 10, 0}, false);
-    scene->RemoveEntity(deleted);
+    const auto gone = scene->RemoveEntities({deleted});
     streaming.set_enabled(false);
     streaming.restore_all(scene);
-    scene->AddEntity(deleted);
-    check(on() == "10011" && deleted->IsActiveInHierarchy(), "switched off, everything is back: also what was deleted meanwhile, but not what was off on purpose");
+    scene->PutBack(gone);
+    check(on() == "11001" && deleted->IsActiveInHierarchy(), "switched off, everything is back: also what was deleted meanwhile, but not what was off on purpose");
 
     // In a running game the world is moved, and moved back for Stop.
-    scene->RemoveEntity(deleted);
-    scene->AddEntity(deleted);
+    scene->PutBack(scene->RemoveEntities({deleted}));
     const glm::vec3 near_at = named(ed, "Near")->GetTransform()->GetLocalPosition();
     streaming.set_enabled(true);
     const glm::vec3 moved = fly({5000, 10, -3000}, true);

@@ -14,15 +14,13 @@ namespace schizo::scene { class Entity; }
 
 void ShowInspector(EditorState& editor_state);        // inspector_panel.cpp
 void ShowSceneHierarchy(EditorState& editor_state);   // hierarchy_panel.cpp
+void ShowRenameDialog(EditorState& editor_state);     // hierarchy_panel.cpp, "Rename" in its menu
 
 /// Writes the prefab that is open in the Inspector back to its file. False when that did not
 /// work: the changes stay, and ShowNotSaved asks what to do with them.
 bool FlushPrefabEdits(EditorState& st);
 
-// ---- main.cpp ----
-
-/// Opens a scene, and asks first when the open one is not saved.
-void OpenScene(EditorState& st, const std::string& path);
+// ---- asset_drop.cpp ----
 
 /// The path a drag from the asset browser carries, whatever kind of file it is.
 std::string accept_any_asset_payload();
@@ -31,6 +29,11 @@ std::string accept_any_asset_payload();
 void apply_asset_drop(EditorState& editor_state,
                       const std::shared_ptr<schizo::scene::Entity>& target,
                       const std::string& path);
+
+// ---- main.cpp ----
+
+/// Opens a scene, and asks first when the open one is not saved.
+void OpenScene(EditorState& st, const std::string& path);
 
 /// The system's "Open" dialog for a sound; empty when it was closed.
 std::string OpenAudioDialogNative();

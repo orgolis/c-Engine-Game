@@ -229,7 +229,8 @@ int main() {
         // up the parents gives, and the components have heard the same.
         std::mt19937 rng(16);
         auto s5 = std::make_shared<Scene>("random");
-        std::vector<std::shared_ptr<Entity>> all, away;
+        std::vector<std::shared_ptr<Entity>> all;
+        std::vector<Scene::Removed> away;
         std::vector<std::shared_ptr<Listening>> ears;
         const auto add = [&] {
             all.push_back(s5->CreateEntity("e"));
@@ -245,8 +246,8 @@ int main() {
                 case 0: case 1: case 2: case 3: e->SetActive(!e->IsActive()); break;
                 case 4: case 5: case 6: e->SetParent(all[any(all.size())]); break;       // refused when it would loop
                 case 7: e->SetParent(nullptr); break;
-                case 8: s5->RemoveEntity(e); away.push_back(e); break;                   // deleted, and undone
-                case 9: if (!away.empty()) { s5->AddEntity(away.back()); away.pop_back(); } break;
+                case 8: away.push_back(s5->RemoveEntities({e})); break;                  // deleted, and undone
+                case 9: if (!away.empty()) { s5->PutBack(away.back()); away.pop_back(); } break;
                 case 10: if (all.size() < 200) add(); break;
                 case 11:                                                                 // Play and Stop
                     if (step % 5) break;

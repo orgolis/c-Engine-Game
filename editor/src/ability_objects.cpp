@@ -39,10 +39,10 @@ bool instantiate(const Scene& scene, const ecs::AbilityDef& def, Instance& insta
 }
 
 void remove_instance(const Scene& scene, ScenePlaybackManager& play, const Instance& obj) {
-    for (auto it = obj.parts.rbegin(); it != obj.parts.rend(); ++it) {
-        play.RemoveBodyForEntity((*it)->GetId());
-        if (scene) scene->RemoveEntity(*it);
-    }
+    for (const auto& part : obj.parts) play.RemoveBodyForEntity(part->GetId());
+    if (!scene) return;
+    // And what was hung on them since, a script's sword on a summoned knight.
+    for (const auto& o : scene->RemoveEntities(obj.parts).objects) play.RemoveBodyForEntity(o.entity->GetId());
 }
 
 ecs::Entity shadow(EcsSceneBridge& bridge, const Object& obj) {

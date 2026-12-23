@@ -54,7 +54,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 **1c · Copies, prefabs, redo**
 
 - [x] **10** · NEW-5 · `main.cpp` in pieces, shared code compiled once (M)
-- [ ] **11** · [BUG-18] · Redoing a created object loses what was done to it (S)
+- [x] **11** · [BUG-18] · Redoing a created object loses what was done to it (S)
 - [ ] **12** · [BUG-2] · Duplicate makes an empty object (S)
 - [ ] **13** · NEW-2 · A prefab keeps only half of an object (S)
 
@@ -452,10 +452,6 @@ Block 1b makes the scene file reliable: undo, prefabs and saved games build on i
 
 #### 1c. Copies, prefabs, redo
 
-- **11 · [BUG-18]** (S) **Redoing a created object loses what was done to it.** One helper
-  for the 14 copies of the same code under **+ Add Entity**. It keeps the created object, as
-  deleting does, and redo puts the same one back. *Proof:* create, add a component, undo
-  twice, redo twice.
 - **12 · [BUG-2]** (S) **Duplicate makes an empty object.** First the piece that copying,
   undo and prefabs share: an object as text in memory. `write_entity_block` writes to any
   stream, and the gameplay components come from the ECS bridge through a hook, because
@@ -539,9 +535,9 @@ comes first. 2d has to be there before steps 3 and 4.
 - **27 · [EDI-10]** (M) **Undo for changes in the Inspector.** One undo step is the object's
   text before and after the change; `edit_coalescer.h` already makes one step of a drag.
   What is new: writing a text onto an object that exists. It keeps its ID, and components
-  that are not in the text are removed. That covers all fields, added components, **Create
-  Child**, the level tools and placed prefabs. Terrain keeps its own undo. *Proof:* change
-  every kind of component, undo, redo, and compare the texts. *After* [BUG-2], NEW-5.
+  that are not in the text are removed. That covers all fields and added components. Terrain
+  keeps its own undo. *Proof:* change every kind of component, undo, redo, and compare the
+  texts. *After* [BUG-2], NEW-5.
 
 #### 2b. Speed and memory, each in one place
 

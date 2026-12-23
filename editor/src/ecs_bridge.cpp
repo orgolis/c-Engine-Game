@@ -900,7 +900,7 @@ EcsSceneBridge::Place EcsSceneBridge::components_of(const schizo::scene::Entity&
     // Deleted, or its scene is closed: undo must not write to it unseen.
     const auto scene = impl_->scene.lock();
     if (!scene || scene->GetEntityById(object.GetId()).get() != &object) return {};
-    if (at || !make || object.IsActiveInHierarchy()) return at;
+    if (at || !make) return at;
     auto* tf = const_cast<scene::Transform*>(object.GetTransform());
     return {&impl_->waiting_world, entt::to_integral(impl_->waiting_place(tf, object.weak_from_this()).entity)};
 }

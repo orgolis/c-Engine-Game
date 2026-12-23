@@ -280,7 +280,9 @@ public:
     /// Returns false, changing nothing, when `parent` is this entity or one
     /// of its descendants: that would make a cycle, and every walk up the
     /// hierarchy (IsActiveInHierarchy, world matrices) would never end.
-    bool SetParent(std::shared_ptr<Entity> parent);
+    /// `place`: which of the parent's children it becomes.
+    bool SetParent(std::shared_ptr<Entity> parent, std::size_t place = kLastChild);
+    static constexpr std::size_t kLastChild = static_cast<std::size_t>(-1);
     
     /**
      * @brief Add child entity

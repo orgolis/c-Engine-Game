@@ -76,13 +76,11 @@ std::shared_ptr<scene::Entity> clone_entity(const std::shared_ptr<scene::Scene>&
     return dst;
 }
 
-void apply(const std::shared_ptr<scene::Scene>& scene,
+void place(const std::shared_ptr<scene::Scene>& scene,
            const std::shared_ptr<scene::Entity>& src,
            const std::vector<Placement>& places,
            const SnapSettings& snap,
-           bool skip_first,
-           int& out_created) {
-    if (!scene || !src) return;
+           bool skip_first) {
     const glm::vec3 base_scale = src->GetTransform()->GetLocalScale();
 
     for (size_t i = skip_first ? 1u : 0u; i < places.size(); ++i) {
@@ -98,7 +96,6 @@ void apply(const std::shared_ptr<scene::Scene>& scene,
         // half-size rock at 0.8 gives 0.4 rather than snapping it to 0.8 and
         // quietly discarding what the artist set.
         t->SetLocalScale(base_scale * places[i].scale);
-        ++out_created;
     }
 }
 
@@ -109,7 +106,7 @@ void draw_level_tools_panel(bool& open,
                             uint32_t selected_entity_id,
                             const SnapSettings& snap,
                             Spline& spline,
-                            bool& out_modified) {
+                            const AddToScene& add) {
     if (!open) return;
 
     ImGui::SetNextWindowSize(ImVec2(340.0f, 520.0f), ImGuiCond_FirstUseEver);
@@ -125,7 +122,10 @@ void draw_level_tools_panel(bool& open,
         ImGui::TextDisabled("snapping on — placements land on the %.2f grid", snap.translate);
     ImGui::Separator();
 
-    int created = 0;
+    // The source stays selected, for the next one.
+    const auto copies = [&](const char* what, const std::vector<Placement>& places, bool skip_first) {
+        add(what, [&] { place(scene, src, places, snap, skip_first); }, /*select=*/false);
+    };
 
     // ---- array -------------------------------------------------------------
     if (ImGui::CollapsingHeader("Array", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -134,10 +134,9 @@ void draw_level_tools_panel(bool& open,
         ImGui::DragFloat3("step", &p.step.x, 0.05f);
         ImGui::Checkbox("centre on source", &p.center);
         if (ImGui::Button("Build array") && src) {
-            const auto places = build_array(src->GetTransform()->GetLocalPosition(), p);
             // skip_first: placement 0 IS the source, and cloning it would leave
             // a duplicate exactly on top of the original.
-            apply(scene, src, places, snap, /*skip_first=*/!p.center, created);
+            copies("Build array", build_array(src->GetTransform()->GetLocalPosition(), p), /*skip_first=*/!p.center);
         }
         ImGui::SameLine();
         ImGui::TextDisabled("%d x %d x %d", p.count_x, p.count_y, p.count_z);
@@ -158,7 +157,7 @@ void draw_level_tools_panel(bool& open,
 
         if (ImGui::Button("Scatter") && src) {
             const auto places = build_scatter(src->GetTransform()->GetLocalPosition(), p);
-            apply(scene, src, places, snap, /*skip_first=*/false, created);
+            copies("Scatter", places, /*skip_first=*/false);
             if (static_cast<int>(places.size()) < p.count)
                 spdlog::info("[level] scatter placed {} of {} — the rest could not "
                              "satisfy min distance {}", places.size(), p.count, p.min_distance);
@@ -187,8 +186,7 @@ void draw_level_tools_panel(bool& open,
             ImGui::TextDisabled("length ~%.1f units, evenly spaced by arc length",
                                 spline.length());
         if (ImGui::Button("Distribute along spline") && src && spline.size() >= 2)
-            apply(scene, src, spline.distribute(count, align), snap,
-                  /*skip_first=*/false, created);
+            copies("Distribute along spline", spline.distribute(count, align), /*skip_first=*/false);
     }
 
     // ---- greybox -----------------------------------------------------------
@@ -204,23 +202,16 @@ void draw_level_tools_panel(bool& open,
         };
         for (size_t i = 0; i < sizeof kPrims / sizeof kPrims[0]; ++i) {
             if (i) ImGui::SameLine();
-            if (ImGui::Button(kPrims[i].label) && scene) {
-                auto e = scene->CreateEntity(kPrims[i].label);
-                if (e) {
+            if (ImGui::Button(kPrims[i].label) && scene)
+                add(std::string("Create ") + kPrims[i].label, [&] {
+                    auto e = scene->CreateEntity(kPrims[i].label);
                     // A mid-grey unlit-looking block: greybox geometry should
                     // read as placeholder, not as finished art.
                     e->AddComponent<scene::MeshRendererComponent>(
                         kPrims[i].type, glm::vec4(0.62f, 0.62f, 0.64f, 1.0f));
                     e->GetTransform()->SetLocalScale(kPrims[i].scale);
-                    ++created;
-                }
-            }
+                }, /*select=*/true);
         }
-    }
-
-    if (created > 0) {
-        out_modified = true;
-        spdlog::info("[level] created {} entities", created);
     }
 
     ImGui::End();
