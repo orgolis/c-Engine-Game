@@ -45,8 +45,9 @@ flags). Play also bakes the navmesh by itself when the scene has agents and no
 navmesh yet.
 
 The gameplay rules run in Play only. In a scene that is only open, nothing
-regenerates, burns or fights, and a save holds what the Inspector shows. The
-editor's **Pause** stops the rules and the creatures too.
+regenerates, burns or fights, and a save holds what the Inspector shows. In
+**Pause** the whole world stands still: rules, creatures, animations, particles,
+water and wind. A game's pause menu does the same.
 
 ## Saving and loading in Play
 

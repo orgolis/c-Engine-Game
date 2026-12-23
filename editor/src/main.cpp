@@ -15003,6 +15003,13 @@ int main(int argc, char** argv) {
             }();
             if (g_fixed_dt > 0.0f) delta_time = g_fixed_dt;
 
+            // The time that passes in the world. None in Pause (the editor's, or the
+            // pause menu of a game): the characters, particles, water and wind stand
+            // still with the game. While editing it passes, as a preview of them.
+            const auto* play_now = editor_state.scene_playback_manager.get();
+            const bool world_stands = play_now && play_now->IsPlaying() && (play_now->IsPaused() || play_now->IsGamePaused());
+            const float world_dt = world_stands ? 0.0f : delta_time;
+
             if(auto path=editor_state.online_game.take_travel();!path.empty()){
                 auto old=editor_state.editor_scene->GetScene();
                 schizo::editor::clear_ability_objects(old, ecs_bridge, *editor_state.scene_playback_manager);
@@ -15039,7 +15046,7 @@ int main(int argc, char** argv) {
             // Tick the skinned-animation test rig (CPU: state machine + root
             // motion + foot IK). Done early so the pose is current for both the
             // skinning dispatch and the DrawItem appended below.
-            if (anim_demo && anim_demo->enabled()) anim_demo->advance(delta_time);
+            if (anim_demo && anim_demo->enabled()) anim_demo->advance(world_dt);
 
             // Consume a requested rigged-model import (device + pools in scope).
             if (!editor_state.pending_skinned_import.empty()) {
@@ -15073,7 +15080,7 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            if (imported_actor) imported_actor->advance(delta_time);
+            if (imported_actor) imported_actor->advance(world_dt);
 
             // NPC agents (3.5) — the consumer that makes the baked navmesh and
             // the rigged characters observable. Play-mode only: an agent that
@@ -15114,7 +15121,7 @@ int main(int argc, char** argv) {
             // its own smoke the first time the floating origin moves.
             { GWS_PROFILE_ZONE("particles_update");
             editor_state.particles.update(
-                editor_state.editor_scene->GetScene(), delta_time,
+                editor_state.editor_scene->GetScene(), world_dt,
                 editor_state.viewport_camera.GetPosition(), glm::vec3(0.0f, 1.0f, 0.0f),
                 origin_shift_this_frame); }
             // Deliberately NOT cleared here: the skinned-character tick below
@@ -15400,6 +15407,11 @@ int main(int argc, char** argv) {
                                                   glm::mat4_cast(glm::quat(r));
                             at = parent_actor->bone_world(bone) * off * glm::scale(glm::mat4(1.0f), sk_tf->GetLocalScale());
                         }
+                        if (world_stands && actor->skinned_once()) {   // it keeps the pose it had
+                            actor->set_model(at);
+                            if (is_player && sk_first_person) fp_hidden_actors.insert(actor);
+                            continue;
+                        }
                         // Fires and reloads with its holder.
                         if (smc->drive_from_gameplay) {
                             resolve(ca, *actor, smc->clips);
@@ -15431,6 +15443,11 @@ int main(int argc, char** argv) {
                     // character into its run cycle.
                     if (origin_shift_this_frame != glm::vec3(0.0f))
                         schizo::editor::locomotion_apply_origin_shift(loco, origin_shift_this_frame);
+                    if (world_stands && actor->skinned_once()) {
+                        actor->set_model(sk_tf->GetWorldMatrix());
+                        if (is_player && sk_first_person && smc->drive_from_gameplay) fp_hidden_actors.insert(actor);
+                        continue;
+                    }
                     const bool mv = schizo::editor::locomotion_wants_move(
                         loco, sk_tf->GetWorldPosition(), delta_time, smc->move_threshold);
                     if (smc->drive_from_motion) want_clip = mv ? smc->move_clip : smc->idle_clip;
@@ -16099,7 +16116,7 @@ int main(int argc, char** argv) {
                 // the arms. Eased out while the clip needs the hands (a reload, a blade, a
                 // death). GWS_NO_SUPPORT_HAND=1: the clip's hand (to compare).
                 const bool no_support_hand = ::gws::live::on(::gws::live::NoSupportHand);
-                if (sk_playing)
+                if (sk_playing && !world_stands)
                     for (const auto& gun_ent : sk_scene->GetEntities()) {
                         if (!gun_ent || !gun_ent->GetParent()) continue;
                         const auto* gsmc = std::as_const(*gun_ent).GetSkinnedMeshComponent();
@@ -16230,7 +16247,7 @@ int main(int argc, char** argv) {
                             va->play(slot.idle, true, 0.1f);
                         }
                         vm_state.reloading = pw_hud.reloading;
-                        vm_state.kick = std::max(0.0f, vm_state.kick - delta_time * 9.0f);
+                        vm_state.kick = std::max(0.0f, vm_state.kick - world_dt * 9.0f);
                         // Held in front of the eye, and alive: a walk's bob and roll,
                         // breathing when still, the gun trailing the look, lowered and
                         // turned for a sprint, dipped in a crouch, rising with a jump
@@ -16238,7 +16255,7 @@ int main(int argc, char** argv) {
                         // sights steadies most of it.
                         const auto& mst = sk_pm->GetPlayerMovementState();
                         const float spd = glm::length(glm::vec2(mst.velocity.x, mst.velocity.z));
-                        const float vdt = static_cast<float>(delta_time);
+                        const float vdt = world_dt;
                         vm_state.t += vdt;
                         vm_state.bob += vdt * (2.0f + spd * 1.6f);
                         const float bob_amt = std::min(spd / 5.0f, 1.0f) * (mst.grounded ? 1.0f : 0.15f);
@@ -16295,7 +16312,7 @@ int main(int argc, char** argv) {
                             const auto vh = vpw->raycast(glm::vec3(cam_world[3]), vfwd, 1.1f);
                             if (vh.hit) obstruct = std::clamp((1.1f - vh.distance) / 0.6f, 0.0f, 1.0f);
                         }
-                        vm_state.pull += (obstruct - vm_state.pull) * std::min(1.0f, delta_time * 10.0f);
+                        vm_state.pull += (obstruct - vm_state.pull) * std::min(1.0f, world_dt * 10.0f);
                         // A melee weapon is not aimed down: it stays where it is held.
                         if (vwd->melee) vm_state.aim = 0.0f;
                         const bool log_pull = ::gws::live::on(::gws::live::LogPull);
@@ -16313,7 +16330,7 @@ int main(int argc, char** argv) {
                                    glm::rotate(glm::mat4(1.0f), glm::radians(va_deg.z + life_roll), glm::vec3(0, 0, 1)) *
                                    glm::rotate(glm::mat4(1.0f), glm::radians(180.0f), glm::vec3(0, 1, 0));
                         const glm::mat4 vm = cam_world * vm_local;
-                        va->advance(delta_time);
+                        va->advance(world_dt);
                         va->set_model(vm);
                         const int mb = va->find_bone("muzzle");
                         if (mb >= 0) editor_state.player_weapon.set_view_muzzle(glm::vec3(va->bone_world(mb)[3]));
@@ -16389,7 +16406,7 @@ int main(int argc, char** argv) {
                                 if (pw_hud.fired && fp_body.fire >= 0) fa->play(fp_body.fire, false, 0.02f, 1.0f, true);
                                 else if (fp_reload_start && fp_body.reload >= 0) fa->play(fp_body.reload, false, 0.1f, 1.0f, true);
                                 else if (fa->finished() && fp_body.aim >= 0) fa->play(fp_body.aim, true, 0.15f);
-                                fa->advance(delta_time);
+                                fa->advance(world_dt);
                                 fp_def = vwd;
                                 if (!no_vm) extra_skinned.push_back(fa);
                                 no_shadow_actors.insert(fa);
@@ -21606,7 +21623,7 @@ int main(int argc, char** argv) {
                 // The water's surfaces this frame -- collected before the shadow stage, since
                 // the caustics (0.9.3) are fitted around them; drawn after SSR as before.
                 static float water_time = 0.0f;
-                water_time += delta_time;
+                water_time += world_dt;
                 if (water_pass && !fx_off(::gws::live::NoWater)) {
                     water_pass->begin_frame();
                     if (auto wscene = editor_state.editor_scene->GetScene()) {

@@ -66,7 +66,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] **17** · [PHY-7] · Friction and bounce per collider (S)
 - [ ] **18** · [BUG-10] · FBX and USD files stay a cube (S)
 - [ ] **19** · [BUG-19] · Mortal, Building and Perks have no fields (S)
-- [ ] NEW-9 · Animations and particles go on in Pause (S)
+- [x] NEW-9 · Animations and particles go on in Pause (S)
 
 **1e · Dead controls and crashes**
 
@@ -538,9 +538,6 @@ Block 1b makes the scene file reliable: undo, prefabs and saved games build on i
   **Mortal** and **Perks** in `component_inspector.cpp`. Take **Building** off the list,
   because the game sets it. *Proof:* `componentinspector_check` finds no component on the
   list without fields.
-- **NEW-9** (S) **Animations and particles go on in Pause.** Both get the time of the frame
-  in `main.cpp`; in Pause they have to get none. While editing they keep running, as a
-  preview. *Proof:* two pictures taken in Pause, a second apart, are the same.
 
 #### 1e. Dead controls and crashes
 
