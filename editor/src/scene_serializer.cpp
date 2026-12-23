@@ -1672,7 +1672,7 @@ std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::stri
 
         // Read the scene header (SCENE_NAME + scene-bound environment). Stop at
         // ENTITY_COUNT (the last header key) so we don't consume entity lines.
-        while (std::getline(file, line)) {
+        while (schizo::scene::read_line(file, line)) {
             std::string v;
             if (starts_with(line, "SCENE_NAME", v))    { scene_name = v; continue; }
             if (starts_with(line, "SKY_HDR", v))        { sky_hdr = v; continue; }
@@ -1729,7 +1729,7 @@ std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::stri
             in_entity = false;
         };
 
-        while (std::getline(file, line)) {
+        while (schizo::scene::read_line(file, line)) {
             if (line.empty() || line[0] == '#') continue;
             if (line.compare(0, 8, "[ENTITY_") == 0) {
                 finish_current();
@@ -1799,7 +1799,7 @@ std::shared_ptr<schizo::scene::Entity> SceneSerializer::LoadPrefab(
         // scene file dropped in here loads as a prefab rather than failing --
         // which is the useful behaviour: it instantiates the whole scene as a
         // group of roots, and the first is returned.
-        while (std::getline(file, line)) {
+        while (schizo::scene::read_line(file, line)) {
             std::string v;
             if (starts_with(line, "ENTITY_COUNT", v)) break;
         }
@@ -1812,7 +1812,7 @@ std::shared_ptr<schizo::scene::Entity> SceneSerializer::LoadPrefab(
             current = ParsedEntity{};
             in_entity = false;
         };
-        while (std::getline(file, line)) {
+        while (schizo::scene::read_line(file, line)) {
             if (line.empty() || line[0] == '#') continue;
             if (line.compare(0, 8, "[ENTITY_") == 0) { finish_current(); in_entity = true; continue; }
             if (in_entity) apply_line_to_entity(current, line);

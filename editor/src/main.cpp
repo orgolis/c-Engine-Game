@@ -931,7 +931,7 @@ static void DropCallback(GLFWwindow* window, int count, const char** paths) {
 // "foo" into the Save dialog.
 #ifdef _WIN32
 static std::string OpenSceneDialogNative(GLFWwindow* window) {
-    char buf[MAX_PATH] = {0};
+    char buf[MAX_PATH * 3] = {0};   // in UTF-8: up to three bytes a character
     OPENFILENAMEA ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner   = window ? glfwGetWin32Window(window) : NULL;
@@ -944,7 +944,7 @@ static std::string OpenSceneDialogNative(GLFWwindow* window) {
 }
 
 static std::string SaveSceneDialogNative(GLFWwindow* window) {
-    char buf[MAX_PATH] = {0};
+    char buf[MAX_PATH * 3] = {0};   // in UTF-8: up to three bytes a character
     OPENFILENAMEA ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner   = window ? glfwGetWin32Window(window) : NULL;
@@ -957,7 +957,7 @@ static std::string SaveSceneDialogNative(GLFWwindow* window) {
     return GetSaveFileNameA(&ofn) ? std::string(buf) : std::string();
 }
 static std::string OpenAudioDialogNative() {
-    char buf[MAX_PATH] = {0};
+    char buf[MAX_PATH * 3] = {0};   // in UTF-8: up to three bytes a character
     OPENFILENAMEA ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner   = NULL;   // inspector has no window handle; unowned is fine
@@ -970,7 +970,7 @@ static std::string OpenAudioDialogNative() {
 }
 
 static std::string OpenModelDialogNative(GLFWwindow* window) {
-    char buf[MAX_PATH] = {0};
+    char buf[MAX_PATH * 3] = {0};   // in UTF-8: up to three bytes a character
     OPENFILENAMEA ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner   = window ? glfwGetWin32Window(window) : NULL;
@@ -13659,7 +13659,7 @@ int main(int argc, char** argv) {
                 // neither is a legal file.
                 std::string stem;
                 for (char c : e->GetName()) {
-                    const bool ok = std::isalnum(static_cast<unsigned char>(c)) ||
+                    const bool ok = std::isalnum(static_cast<unsigned char>(c)) || (c & 0x80) ||   // (UTF-8: a letter of another language)
                                     c == '_' || c == '-' || c == ' ';
                     stem += ok ? c : '_';
                 }

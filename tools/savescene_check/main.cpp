@@ -29,6 +29,7 @@
 #include "ecs/gameplay_logic.h"
 #include "ecs/world.h"
 #include "entity.h"
+#include "mesh_component.h"
 #include "scene.h"
 #include "terrain_component.h"
 #include "transform.h"
@@ -231,14 +232,18 @@ void check_names(const fs::path& dir) {
     const std::u8string base = dir.u8string();
     const std::string utf8 = std::string(reinterpret_cast<const char*>(base.data()), base.size()) + "/" + folder + "/" + name;
     fs::create_directories(scene::disk_path(utf8).parent_path());
-    std::vector<std::pair<std::string, std::string>> ways = {{"as projects name it", utf8}};
+    std::vector<std::pair<std::string, std::string>> ways = {{"as the editor names it", utf8}};
 #ifdef _WIN32
-    {   // And as Windows' file dialog does, in the system's code page.
+    check(GetACP() == CP_UTF8, "Windows hands every path over in UTF-8 (cmake/windows/program.manifest)");
+    std::string old_way;
+    {   // And as versions before 0.9.49 got it from the file dialog: in the system's code page.
         const std::wstring w = scene::disk_path(utf8).wstring();
+        DWORD cp = 0;
+        GetLocaleInfoEx(LOCALE_NAME_SYSTEM_DEFAULT, LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER, reinterpret_cast<LPWSTR>(&cp), sizeof cp / sizeof(wchar_t));
         BOOL lost = FALSE;
         char buf[1024] = {};
-        WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, w.c_str(), -1, buf, sizeof buf, nullptr, &lost);
-        if (GetACP() != CP_UTF8 && !lost) ways.push_back({"as the file dialog names it", buf});
+        if (cp != 0 && cp != CP_UTF8) WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w.c_str(), -1, buf, sizeof buf, nullptr, &lost);
+        if (buf[0] != 0 && !lost) ways.push_back({"as an older version named it", old_way = buf});
     }
 #endif
     for (const auto& [who, path] : ways) {
@@ -255,6 +260,18 @@ void check_names(const fs::path& dir) {
         check(ed.GetSceneFilepath() == utf8 || fs::equivalent(scene::disk_path(ed.GetSceneFilepath()), scene::disk_path(utf8)), "  and the editor knows the file by one name");
         for (const auto& f : fs::directory_iterator(scene::disk_path(utf8).parent_path())) fs::remove(f.path());
     }
+#ifdef _WIN32
+    if (!old_way.empty()) {   // a model picked in the file dialog, in a scene of an older version
+        const std::string path = utf8 + ".old.scene";
+        std::ofstream(scene::disk_path(path), std::ios::binary)
+            << "SCENE_NAME=Old\r\nENTITY_COUNT=1\r\n[ENTITY_0]\r\nID=1\r\nNAME=House\r\nMESH_USE_ASSET=1\r\nMESH_PATH=" << old_way << ".glb\r\n";
+        editor::EditorScene ed;
+        const auto house = ed.LoadScene(path) ? ed.GetScene()->GetEntityByName("House") : nullptr;
+        const auto mesh = house ? house->GetMeshComponent() : nullptr;
+        check(mesh && mesh->mesh_path == utf8 + ".glb", "a path an older version saved is read as UTF-8" + (mesh && mesh->mesh_path == utf8 + ".glb" ? "" : " -- " + (mesh ? mesh->mesh_path : std::string("no model"))));
+        fs::remove(scene::disk_path(path));
+    }
+#endif
 }
 
 // ---- a new scene is empty ----------------------------------------------------

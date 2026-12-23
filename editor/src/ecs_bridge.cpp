@@ -967,8 +967,7 @@ bool EcsSceneBridge::load_gameplay(
     }
     std::string line;
     const scene::Entity* object = nullptr;
-    while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
+    while (scene::read_line(in, line)) {
         if (line.empty() || line[0] == '#') continue;
         if (line.compare(0, 7, "ENTITY ") == 0) {
             const char* key = line.c_str() + 7;

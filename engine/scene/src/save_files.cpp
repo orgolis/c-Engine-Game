@@ -1,6 +1,8 @@
 #include "save_files.h"
 
+#include <algorithm>
 #include <chrono>
+#include <istream>
 #include <system_error>
 #include <thread>
 
@@ -23,11 +25,21 @@ std::wstring widen(const std::string& s, UINT code_page, DWORD flags) {
     if (n > 0) MultiByteToWideChar(code_page, flags, s.data(), static_cast<int>(s.size()), w.data(), n);
     return w;
 }
+
+// The one the system has for programs that do not say UTF-8 (1252 in Western
+// Europe). CP_ACP is no longer it: this program does say so.
+UINT old_code_page() {
+    DWORD cp = 0;
+    GetLocaleInfoEx(LOCALE_NAME_SYSTEM_DEFAULT, LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER,
+                    reinterpret_cast<LPWSTR>(&cp), sizeof(cp) / sizeof(wchar_t));
+    return cp != 0 && cp != CP_UTF8 ? cp : 1252;
+}
 }  // namespace
 
 std::string to_utf8(const std::string& path) {
-    if (path.empty() || !widen(path, CP_UTF8, MB_ERR_INVALID_CHARS).empty()) return path;   // it is UTF-8 already
-    const std::wstring w = widen(path, CP_ACP, 0);
+    if (std::all_of(path.begin(), path.end(), [](unsigned char c) { return c < 0x80; })) return path;
+    if (!widen(path, CP_UTF8, MB_ERR_INVALID_CHARS).empty()) return path;   // it is UTF-8 already
+    const std::wstring w = widen(path, old_code_page(), 0);
     const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
     std::string out(static_cast<std::size_t>(n > 0 ? n : 0), '\0');
     if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
@@ -40,6 +52,13 @@ std::string to_utf8(const std::string& path) { return path; }
 fs::path disk_path(const std::string& path) {
     const std::string s = to_utf8(path);
     return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+}
+
+bool read_line(std::istream& in, std::string& line) {
+    if (!std::getline(in, line)) return false;
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    line = to_utf8(line);
+    return true;
 }
 
 namespace {

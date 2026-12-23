@@ -104,7 +104,7 @@ std::string browse_folder(const char* title) {
 std::string browse_file(const char* title) {
     std::string result;
     run_dialog([&](HWND owner) {
-        char path[MAX_PATH] = {0};
+        char path[MAX_PATH * 3] = {0};   // in UTF-8: up to three bytes a character
         OPENFILENAMEA dialog{};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = owner;
@@ -121,7 +121,7 @@ std::string browse_file(const char* title) {
 std::string save_file(const char* title, const char* default_filename) {
     std::string result;
     run_dialog([&](HWND owner) {
-        char path[MAX_PATH] = {0};
+        char path[MAX_PATH * 3] = {0};   // in UTF-8: up to three bytes a character
         if (default_filename) std::strncpy(path, default_filename, sizeof(path) - 1);
         OPENFILENAMEA dialog{};
         dialog.lStructSize = sizeof(dialog);

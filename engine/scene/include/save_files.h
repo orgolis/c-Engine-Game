@@ -23,21 +23,27 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <iosfwd>
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace schizo::scene {
 
-/// `path` in UTF-8. The editor has paths in two encodings on Windows: UTF-8
-/// (projects, the asset browser, inside scene files) and the system's code page
-/// (Windows' file dialogs, the command line). std::filesystem throws on the
-/// second and a narrow stream misreads the first, so whoever opens a file by a
-/// string goes through here or through disk_path().
+/// `path` in UTF-8. Every path in the engine is: Windows hands them over that
+/// way too, because every program says so (cmake/windows/program.manifest).
+/// Until 0.9.48 the paths of Windows' file dialogs were in the system's code
+/// page, and scenes and projects have them in that form. std::filesystem throws
+/// on them, so they are turned into UTF-8 here.
 std::string to_utf8(const std::string& path);
 
 /// The file a string names, whichever of the two encodings it is in.
 std::filesystem::path disk_path(const std::string& path);
+
+/// The next line of a scene, a prefab or a project file: in UTF-8 and without
+/// its ending, which is two characters in a file from Windows and one in a file
+/// from Linux. False at the end of the file.
+bool read_line(std::istream& in, std::string& line);
 
 class SaveFiles {
 public:

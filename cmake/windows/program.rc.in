@@ -1,0 +1,5 @@
+// The manifest of every program (see program.manifest). The language is not
+// decoration: the compiler links a manifest of its own, without a language, and
+// the linker leaves that one out only for one that has a language.
+LANGUAGE 0x09, 0x01
+1 24 "@CMAKE_SOURCE_DIR@/cmake/windows/program.manifest"

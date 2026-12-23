@@ -1,6 +1,7 @@
 #include "project.h"
 #include "project_file.h"
 #include "entity_factory.h"
+#include "save_files.h"        // read_line
 #include "scene.h"
 #include "scene_serializer.h"
 
@@ -176,7 +177,9 @@ bool ProjectManifest::load(const std::string& manifest_path, ProjectManifest& ou
     out.features = FeatureSet::none();  // start empty; manifest is authoritative
     bool saw_features = false;
 
-    const schizo::editor::ManifestLines lines = schizo::editor::read_manifest_lines(in, {"name", "engine_version", "default_scene", "escape", "features"});
+    std::stringstream text;
+    for (std::string line; schizo::scene::read_line(in, line);) text << line << "\n";
+    const schizo::editor::ManifestLines lines = schizo::editor::read_manifest_lines(text, {"name", "engine_version", "default_scene", "escape", "features"});
     out.other_lines = lines.other;
     for (const auto& [key, val] : lines.keys) {
         if (key == "name")                out.name           = val;
@@ -303,7 +306,7 @@ void ProjectsRegistry::load() {
     std::ifstream in(config_path());
     if (!in) return;
     std::string line;
-    while (std::getline(in, line)) {
+    while (schizo::scene::read_line(in, line)) {
         std::string t = trim(line);
         if (t.empty() || t[0] == '#') continue;
         size_t tab = t.find('\t');

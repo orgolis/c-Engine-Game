@@ -43,7 +43,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **1b · A scene file you can rely on**
 
-- [ ] NEW-7 · A project in a folder with an umlaut does not open (S)
+- [x] NEW-7 · A project in a folder with an umlaut does not open (S)
 - [ ] NEW-8 · A scene renamed or copied in the asset browser loses its other files (S)
 - [ ] **5** · NEW-3 · Saved numbers keep six digits (S)
 - [ ] **6** · NEW-4 · A permanent ID for every object, a version in every scene (M)
@@ -449,11 +449,6 @@ Block 1b makes the scene file reliable: undo, prefabs and saved games build on i
 
 #### 1b. A scene file you can rely on
 
-- **NEW-7** (S) **A project in a folder with an umlaut does not open.** The editor ends at
-  the start. Windows hands paths over in the code page of its language, and the file
-  functions expect UTF-8. A manifest in every program makes Windows use UTF-8 for it.
-  *Proof:* a project in a folder `Übung ä` opens, saves, plays and exports, and the exported
-  game starts from such a folder.
 - **NEW-8** (S) **A scene renamed or copied in the asset browser loses its other files.**
   `asset_file_ops.h` moves the one file it is given. The gameplay components and the logic
   graph stay behind under the old name, and the scene opens without them. In another folder

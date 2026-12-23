@@ -365,6 +365,33 @@ if(BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
+# Every program on Windows gets cmake/windows/program.manifest: paths and arguments
+# are UTF-8 in it, so a project may lie in a folder with an umlaut.
+if(MINGW)
+    # The full path goes into the file: windres cannot take a folder with a space.
+    set(manifest_rc "${CMAKE_BINARY_DIR}/program.rc")
+    configure_file(cmake/windows/program.rc.in "${manifest_rc}" @ONLY)
+    add_library(program_manifest OBJECT "${manifest_rc}")
+    set_source_files_properties("${manifest_rc}" PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/cmake/windows/program.manifest")
+    function(gws_add_program_manifest dir)
+        get_property(targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+        foreach(t IN LISTS targets)
+            get_target_property(type ${t} TYPE)
+            if(type STREQUAL "EXECUTABLE")
+                target_sources(${t} PRIVATE $<TARGET_OBJECTS:program_manifest>)
+            endif()
+        endforeach()
+        get_property(subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+        foreach(d IN LISTS subdirs)
+            gws_add_program_manifest("${d}")
+        endforeach()
+    endfunction()
+    foreach(dir engine editor game tools)
+        gws_add_program_manifest("${CMAKE_SOURCE_DIR}/${dir}")
+    endforeach()
+endif()
+
 # Print configuration summary
 message(STATUS "")
 message(STATUS "GameWorldshaper Configuration:")
