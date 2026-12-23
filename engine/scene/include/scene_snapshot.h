@@ -38,9 +38,6 @@ public:
     /// first time. Cheap after that.
     void keep(const std::shared_ptr<Entity>& entity);
 
-    /// The world was moved by this much (floating origin): so is what is noted here.
-    void shift_origin(const glm::vec3& shift);
-
     struct Changes {
         std::size_t made = 0;        // objects that were new, taken out again
         std::size_t destroyed = 0;   // objects that were gone, back in their place

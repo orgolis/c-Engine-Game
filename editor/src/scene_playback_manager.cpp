@@ -303,6 +303,7 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
     // Snapshot BEFORE finding the player. If the user has the player
     // selected and play setup fails, we still want a clean restore path.
     { GWS_PROFILE_ZONE("play.snapshot"); before_play_.take(scene_); }
+    origin_shift_ = glm::vec3(0.0f);
 
     // Find and setup player entity
     if (!FindAndSetupPlayer()) {
@@ -808,11 +809,9 @@ void ScenePlaybackManager::ApplyOriginShift(const glm::vec3& shift) {
     if (physics_world_) physics_world_->translate_world(shift);
     last_ground_ += shift;
     world_floor_ += shift.y;
+    origin_shift_ += shift;
 
-    // 2) What Stop puts back.
-    before_play_.shift_origin(shift);
-
-    // 3) Physical water. Gathered once at play start, in world space.
+    // 2) Physical water. Gathered once at play start, in world space.
     for (WaterVolume& wv : water_volumes_) {
         wv.center_xz += glm::vec2(shift.x, shift.z);
         wv.level     += shift.y;
@@ -823,7 +822,7 @@ void ScenePlaybackManager::ApplyOriginShift(const glm::vec3& shift) {
     water_field_.origin += glm::vec2(shift.x, shift.z);
     for (float& l : water_field_.level) if (l > -1e29f) l += shift.y;
 
-    // 4) Cached world-space camera position follows the same rebase.
+    // 3) Cached world-space camera position follows the same rebase.
     camera_position_ += shift;
 }
 
@@ -1339,7 +1338,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
 uint64_t ScenePlaybackManager::PhysicsPrepareSignature(const schizo::scene::Scene& scene) {
     physics::ContentHash h;
     for (const auto& ent : scene.GetEntities()) {
-        if (!ent || !ent->IsActiveInHierarchy()) continue;
+        if (!ent || !ent->IsSwitchedOn()) continue;
         if (const auto terr = ent->GetComponent<schizo::scene::TerrainComponent>()) {
             h.value(reinterpret_cast<uintptr_t>(terr.get()));
             h.value(terr->Version());
@@ -1364,7 +1363,7 @@ std::function<void()> ScenePlaybackManager::PreparePhysics(const std::shared_ptr
     auto grounds = std::make_shared<std::vector<Ground>>();
     auto meshes  = std::make_shared<std::vector<MeshJob>>();
     if (scene) for (const auto& ent : scene->GetEntities()) {
-        if (!ent || !ent->IsActiveInHierarchy()) continue;
+        if (!ent || !ent->IsSwitchedOn()) continue;
         if (const auto terr = ent->GetComponent<schizo::scene::TerrainComponent>()) {
             Ground g;
             g.grid.res = terr->GetResolution();

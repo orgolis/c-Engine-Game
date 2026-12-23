@@ -28,9 +28,12 @@ const auto TID_I32   = gws::reflect::type_id_of<int32_t>();
 const auto TID_U32   = gws::reflect::type_id_of<uint32_t>();
 const auto TID_BOOL  = gws::reflect::type_id_of<bool>();
 
+// Three digits, and one behind the point of a large number: 3004.7, not 3e+03.
 std::string fmt_f(float v) {
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "%.3g", static_cast<double>(v));
+    int digits = 3;
+    for (float a = std::fabs(v); a >= 100.0f && digits < 9; a /= 10.0f) ++digits;
+    std::snprintf(buf, sizeof(buf), "%.*g", digits, static_cast<double>(v));
     return buf;
 }
 
@@ -132,7 +135,7 @@ void PlayModeChanges::Capture(const std::shared_ptr<schizo::scene::Scene>& scene
 
 PlayChangeReport PlayModeChanges::Diff(
         const std::shared_ptr<schizo::scene::Scene>& scene,
-        EcsSceneBridge* bridge) const {
+        EcsSceneBridge* bridge, float tolerance) const {
     PlayChangeReport report;
     if (!scene || !has_baseline_) return report;
 
@@ -154,7 +157,7 @@ PlayChangeReport PlayModeChanges::Diff(
         const glm::vec3 pos = t->GetLocalPosition();
         const glm::quat rot = t->GetLocalRotation();
         const glm::vec3 scl = t->GetLocalScale();
-        if (vec_differs(base.position, pos) || quat_differs(base.rotation, rot) ||
+        if (vec_differs(base.position, pos, tolerance) || quat_differs(base.rotation, rot) ||
             vec_differs(base.scale, scl)) {
             PlayChange c;
             c.entity_id    = id;
@@ -164,7 +167,7 @@ PlayChangeReport PlayModeChanges::Diff(
             c.position = pos; c.rotation = rot; c.scale = scl;
 
             std::string s;
-            if (vec_differs(base.position, pos)) {
+            if (vec_differs(base.position, pos, tolerance)) {
                 s = "moved to (" + fmt_f(pos.x) + ", " + fmt_f(pos.y) + ", " +
                     fmt_f(pos.z) + ")";
             }

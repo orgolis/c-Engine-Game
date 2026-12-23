@@ -48,7 +48,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] **5** · NEW-3 · Saved numbers keep six digits (S)
 - [x] **6** · NEW-4 · A permanent ID for every object, a version in every scene (M)
 - [x] **7** · [BUG-16] · Switching a parent off and on switches on all its children (M)
-- [ ] **8** · [BUG-15] · World Streaming changes the scene that is being edited (M)
+- [x] **8** · [BUG-15] · World Streaming changes the scene that is being edited (M)
 - [ ] **9** · [BUG-17] · `gws run` and `gws project` do not fit a scene's gameplay file (S)
 
 **1c · Copies, prefabs, redo**
@@ -449,11 +449,6 @@ Block 1b makes the scene file reliable: undo, prefabs and saved games build on i
 
 #### 1b. A scene file you can rely on
 
-- **8 · [BUG-15]** (M) **World Streaming changes the scene that is being edited.** Give
-  streaming a state of its own that `IsActiveInHierarchy` takes into account and that is
-  never saved. Saving also takes the moved origin back out of the positions. *Proof:* with
-  streaming on, far from the origin, a save gives the same file as without it. *After*
-  [BUG-16].
 - **9 · [BUG-17]** (S) **`gws run` and `gws project` do not fit a scene's gameplay file.**
   Let the headless run look for `main.scene.gameplay`, the name the editor writes. In a
   scene's file, `gws project` finds an object by its permanent ID and adds no Save Id.
@@ -965,8 +960,10 @@ which decides the order of the rest.
 
 - **111 · [WLD-1]** (M) **Load the world's cells in the background.** A cell becomes a file
   with its objects. It is loaded and freed by distance, with the loader of [FND-6]. What
-  changed in it stays in memory, as in a saved game. *Proof:* a flight over a world four
-  times the size of the memory limit. *After* [FND-6], [BUG-15], [GAM-6].
+  changed in it stays in memory, as in a saved game. What has no place or is larger than a
+  cell belongs to none: today the sun and a terrain are put away when they stand far from the
+  camera. *Proof:* a flight over a world four times the size of the memory limit. *After*
+  [FND-6], [BUG-15], [GAM-6].
 - **112 · [WLD-6]** (M) **Water for larger worlds.** A tile per terrain, built in the
   background (29 ms on the main thread today). The other four points of the issue each stand
   alone. *Proof:* two terrains with water at the old sharpness, and no long frame while

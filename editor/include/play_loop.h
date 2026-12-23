@@ -106,7 +106,7 @@ public:
                 case ecs::LifeEvent::Kind::Respawn:
                     if (is_player) {
                         hud_.player_dead = false;
-                        if (!load_play("quick", play, bridge)) play.TeleportPlayer(start_pos_, start_rot_);
+                        if (!load_play("quick", play, bridge)) play.TeleportPlayer(start_pos_ + play.OriginShift(), start_rot_);
                         // A save made while hurt still comes back alive.
                         if (auto* m = w.try_get<ecs::Mortal>(pe))
                             if (auto* a = w.try_get<ecs::AttributeSet>(pe)) {

@@ -532,16 +532,27 @@ int main() {
         s->AddEntity(crate);
         check(s->GetEntityCount() == count, "an object that is in the scene is not added a second time");
 
-        // The floating origin moved: the scene goes on from there, as before.
-        const glm::vec3 shift(-1000.0f, 0.0f, 250.0f);
-        const glm::vec3 at = crate->GetTransform()->GetLocalPosition(), child_at = lid->GetTransform()->GetLocalPosition(),
-                        moved_at = lock->GetTransform()->GetLocalPosition();
-        lock->SetParent(nullptr);
-        snap.shift_origin(shift);
+        // The floating origin has moved the world, and Stop comes: everything is
+        // back where it was, to the last digit.
+        const glm::vec3 shift(-1024.0f, 0.0f, 4160.0f);
+        const glm::vec3 at = crate->GetTransform()->GetLocalPosition(), child_at = lid->GetTransform()->GetLocalPosition();
+        editor::PlayModeChanges changes;
+        editor::EcsSceneBridge no_gameplay;
+        crate->GetTransform()->SetLocalPosition({0.1f, 0.2f, 0.3f});
+        snap.take(s);
+        changes.Capture(s, &no_gameplay);
+        for (const float way : {1.0f, 1.0f, -2.0f})
+            for (const auto& o : s->GetEntities())
+                if (!o->GetParent()) o->GetTransform()->SetLocalPosition(o->GetTransform()->GetLocalPosition() + way * shift);
+        const bool rounded = crate->GetTransform()->GetLocalPosition() != glm::vec3(0.1f, 0.2f, 0.3f);
+        const float tolerance = 1e-4f + 1e-6f * 2.0f * (1024.0f + 4160.0f);
+        check(rounded && changes.Diff(s, &no_gameplay, tolerance).changes.empty(), "a world that was moved and moved back is no change anybody made");
+        crate->GetTransform()->SetLocalPosition({3004.7f, 1.0f, -12.345f});
+        const auto moved = changes.Diff(s, &no_gameplay, tolerance);
+        check(moved.changes.size() == 1 && moved.changes[0].summary == "moved to (3004.7, 1, -12.3)", "a place far from the middle of the world can be read in the list");
         snap.put_back();
-        check(crate->GetTransform()->GetLocalPosition() == at + shift && lid->GetTransform()->GetLocalPosition() == child_at &&
-              lock->GetTransform()->GetLocalPosition() == moved_at && lock->GetParent() == lid,
-              "a moved origin is kept, for objects without a parent and only for them");
+        check(crate->GetTransform()->GetLocalPosition() == glm::vec3(0.1f, 0.2f, 0.3f) && lid->GetTransform()->GetLocalPosition() == child_at, "and Stop puts every position back exactly");
+        crate->GetTransform()->SetLocalPosition(at);
     }
 
     // ---- 12. in a large scene -----------------------------------------------

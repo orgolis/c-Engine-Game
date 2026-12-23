@@ -444,7 +444,7 @@ void OnlineGame::Impl::process(uint32_t peer,const std::vector<uint8_t>& data){
   else if(cmd=="install" || cmd=="remove")ecs::gear_action(w,e,cmd,index,arg);
  }else if(type==Message::UnequipSlot){ecs::unequip_to_inventory(w,e,r.str(64),&bridge->events());}
  else if(type==Message::UseItem){auto id=r.str(64);if(auto* inv=w.try_get<ecs::Inventory>(e))for(size_t i=0;i<inv->items.size();++i)if(inv->items[i].def_id==id){ecs::use_item(w,e,*inv,i,&bridge->events());break;}}
- else if(type==Message::Interact){auto stable=r.pod<uint32_t>(),runtime=r.pod<uint32_t>();uint32_t id=stable&&stable<=authored_local.size()?authored_local[stable-1]:runtime;auto target=entity(id);auto object=scene->GetEntityById(id);auto actor=scene->GetEntityById(fit->second);auto* use=w.valid(target)?w.try_get<ecs::Interactable>(target):nullptr;if(use&&object&&actor&&object->IsActiveInHierarchy()&&glm::distance(object->GetTransform()->GetWorldPosition(),actor->GetTransform()->GetWorldPosition())<=use->range+.25f){if(ecs::interact(w,e,target,&bridge->events())&&!use->enabled){object->SetActive(false);play->RemoveBodyForEntity(id);}}}
+ else if(type==Message::Interact){auto stable=r.pod<uint32_t>(),runtime=r.pod<uint32_t>();uint32_t id=stable&&stable<=authored_local.size()?authored_local[stable-1]:runtime;auto target=entity(id);auto object=scene->GetEntityById(id);auto actor=scene->GetEntityById(fit->second);auto* use=w.valid(target)?w.try_get<ecs::Interactable>(target):nullptr;if(use&&object&&actor&&object->IsSwitchedOn()&&glm::distance(object->GetTransform()->GetWorldPosition(),actor->GetTransform()->GetWorldPosition())<=use->range+.25f){if(ecs::interact(w,e,target,&bridge->events())&&!use->enabled){object->SetActive(false);play->RemoveBodyForEntity(id);}}}
  else if(type==Message::Leave){peer_ready.erase(peer);net->disconnect_peer(peer);}
 }
 
@@ -507,7 +507,7 @@ void OnlineGame::Impl::snapshot_send(){
  }
  out.pod(uint32_t(records.size()));
  for(auto& object:records){uint32_t id=object->GetId();auto e=entity(id);uint64_t avatar=0,ack=0;for(auto& [a,fid]:fighters)if(fid==id)avatar=a;for(auto& [peer,input]:inputs)if(net->peer_avatar(peer)==avatar)ack=input.seq;
-  out.pod(id);out.pod(authored.count(id)?authored[id]:0u);out.pod(avatar);out.pod(ack);out.pod(avatar?respawns[avatar]:0u);out.pod(uint32_t(object->IsActiveInHierarchy()));bool metadata=full_snapshot||!sent_metadata.count(id);out.str(metadata?object->GetName():"");
+  out.pod(id);out.pod(authored.count(id)?authored[id]:0u);out.pod(avatar);out.pod(ack);out.pod(avatar?respawns[avatar]:0u);out.pod(uint32_t(object->IsSwitchedOn()));bool metadata=full_snapshot||!sent_metadata.count(id);out.str(metadata?object->GetName():"");
   auto* mesh=std::as_const(*object).GetMeshComponent();out.str(metadata&&mesh?mesh->mesh_path:"");auto* skin=std::as_const(*object).GetSkinnedMeshComponent();out.str(metadata&&skin?skin->gltf_path:"");sent_metadata.insert(id);auto primitive=object->GetComponent<scene::MeshRendererComponent>();out.pod(uint32_t(metadata&&bool(primitive)));if(metadata&&primitive){out.pod(uint32_t(primitive->GetMeshType()));auto c=primitive->GetColor();out.pod(c.x);out.pod(c.y);out.pod(c.z);out.pod(c.w);}
   const auto* t=object->GetTransform();vec(out,t->GetWorldPosition()-net->origin_offset());auto q=t->GetWorldRotation();out.pod(q.w);out.pod(q.x);out.pod(q.y);out.pod(q.z);vec(out,t->GetLocalScale());
   out.pod(int32_t(skin?skin->clip_index:0));out.pod(skin?skin->speed:1.f);

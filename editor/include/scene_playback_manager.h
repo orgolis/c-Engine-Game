@@ -104,18 +104,20 @@ public:
      * Re-express everything play mode remembers in world space after a
      * floating-origin rebase.
      *
-     * A rebase moves the scene out from under a running simulation. Four
+     * A rebase moves the scene out from under a running simulation. Three
      * separate caches go stale, and each fails differently:
      *   - the Jolt bodies, which then write their pre-rebase positions back
      *     over the entities -- the dynamic half of the level snaps to the old
      *     origin while the static half moves, and the world tears in two;
-     *   - the restore snapshot, so pressing Stop teleports the scene back to
-     *     where it was before the rebase;
      *   - the water volumes, so buoyancy and swimming trigger over dry ground;
      *   - the cached camera world position.
-     * Only ROOT entities are shifted by a rebase, so only their snapshots are.
+     * What Stop puts back is not moved: the world goes back home first.
      */
     void ApplyOriginShift(const glm::vec3& shift);
+
+    /// How far the world has been moved in this Play. A position that is to
+    /// outlast it (a saved game, where the player starts) is noted without this.
+    const glm::vec3& OriginShift() const { return origin_shift_; }
 
     void SyncRemotePlayerBodies(const std::vector<glm::vec3>& positions, float dt);
 
@@ -328,6 +330,7 @@ private:
 
     // The scene as it was before Play. StopPlayback puts it back.
     schizo::scene::SceneSnapshot before_play_;
+    glm::vec3 origin_shift_{0.0f};
 
     // Stage-4 physics: a Jolt PhysicsWorld is rebuilt fresh on every
     // StartPlayback from the scene's ColliderComponents. `entity_bodies_` maps

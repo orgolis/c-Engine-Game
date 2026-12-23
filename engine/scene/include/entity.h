@@ -334,9 +334,25 @@ public:
     /**
      * @brief Check if entity is active in hierarchy (self and all parents)
      *
-     * Kept by SetActive and SetParent: every object is asked in every frame.
+     * Kept by SetActive, SetParent and SetStreamedOut: every object is asked in
+     * every frame.
      */
     bool IsActiveInHierarchy() const { return active_in_hierarchy_; }
+
+    /**
+     * @brief Put away by World Streaming, because the camera is far from it
+     *
+     * It is not drawn, heard and simulated then, and neither is what is below it.
+     * It is no switch of the object, and is never saved.
+     */
+    void SetStreamedOut(bool out);
+
+    /**
+     * @brief On, wherever the camera is: its own switch and those of all parents
+     *
+     * For what a file, the navmesh and the other players get to know.
+     */
+    bool IsSwitchedOn() const;
     
     // ========== Component Management ==========
     
@@ -509,6 +525,7 @@ protected:
     // ECS mirror's change test), so kept on the same cache line as it.
     bool is_active_ = true;
     bool active_in_hierarchy_ = true;
+    bool streamed_out_ = false;
     uint64_t content_stamp_ = Transform::NextChangeStamp();   // new: counts as changed
     std::vector<std::shared_ptr<Entity>> children_;
     

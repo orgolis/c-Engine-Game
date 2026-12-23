@@ -29,6 +29,7 @@
 #include "sequence.h"
 #include "timeline_panel.h"
 #include "unsaved_question.h"
+#include "world_streaming.h"
 
 #include "assets/permanent_id.h"
 #include "ecs/components.h"
@@ -359,6 +360,73 @@ void check_ids(const fs::path& dir) {
     for (const auto& f : fs::directory_iterator(dir)) if (f.is_regular_file()) fs::remove(f.path());
 }
 
+// ---- World Streaming -----------------------------------------------------------
+
+// Whether World Streaming is on, and where the camera is, is nothing the file
+// has to know. It wrote what was far away as switched off, what had been switched
+// off on purpose as on, and the places of a world it had moved.
+void check_streaming(const fs::path& dir) {
+    std::printf("\nWorld Streaming leaves the file alone:\n");
+    const fs::path without = dir / "a.scene", with = dir / "on" / "a.scene";
+    fs::create_directories(dir / "on");
+    editor::EcsSceneBridge bridge;
+    editor::EditorScene ed;
+    ed.SetEcsBridge(&bridge);
+    const auto scene = ed.GetScene();
+    for (const char* n : {"Near", "Far", "Off", "Off and far", "Child"}) scene->CreateEntity(n);
+    named(ed, "Far")->GetTransform()->SetLocalPosition({5000.1f, 0.0f, -3000.7f});
+    named(ed, "Off and far")->GetTransform()->SetLocalPosition({-4000.3f, 1.0f, 0.0f});
+    named(ed, "Child")->SetParent(named(ed, "Far"));
+    named(ed, "Child")->GetTransform()->SetLocalPosition({0.1f, 0.2f, 0.3f});
+    named(ed, "Off")->SetActive(false);
+    named(ed, "Off and far")->SetActive(false);
+    bridge.sync_and_run(scene);
+    set_health(bridge, named(ed, "Far"), 5.0f);
+    set_health(bridge, named(ed, "Off"), 6.0f);
+    check(ed.SaveScene(without.string()), "(saved without it)");
+    const auto on = [&] {
+        std::string t;
+        for (const auto& e : scene->GetEntities()) t += e->IsActiveInHierarchy() ? '1' : '0';
+        return t;
+    };
+    const auto same = [&] {
+        return ed.SaveCopy(with.string()) && read(with) == read(without) && read(with.string() + ".gameplay") == read(without.string() + ".gameplay");
+    };
+    editor::EditorWorldStreaming streaming;
+    streaming.set_enabled(true);
+    const auto fly = [&](glm::vec3 to, bool playing) {
+        glm::vec3 moved(0.0f);
+        for (int i = 0; i < 5; ++i) { const glm::vec3 s = streaming.update(scene, to, playing); to += s; moved += s; }
+        bridge.sync_and_run(scene);
+        return moved;
+    };
+    check(fly({0, 10, 0}, false) == glm::vec3(0.0f) && on() == "10000", "with the camera at the start, the far object is put away with its child");
+    check(same(), "a save gives the same files as without it");
+    check(fly({5000, 10, -3000}, false) == glm::vec3(0.0f) && on() == "01001" && named(ed, "Far")->GetTransform()->GetLocalPosition().x == 5000.1f,
+          "5.8 km away the near one is, and nothing has been moved");
+    check(same() && !ed.HasUnsavedChanges(), "the same files here as well, and flying about is no change to the scene");
+    const auto deleted = named(ed, "Far");
+    fly({0, 10, 0}, false);
+    scene->RemoveEntity(deleted);
+    streaming.set_enabled(false);
+    streaming.restore_all(scene);
+    scene->AddEntity(deleted);
+    check(on() == "10011" && deleted->IsActiveInHierarchy(), "switched off, everything is back: also what was deleted meanwhile, but not what was off on purpose");
+
+    // In a running game the world is moved, and moved back for Stop.
+    scene->RemoveEntity(deleted);
+    scene->AddEntity(deleted);
+    const glm::vec3 near_at = named(ed, "Near")->GetTransform()->GetLocalPosition();
+    streaming.set_enabled(true);
+    const glm::vec3 moved = fly({5000, 10, -3000}, true);
+    check(glm::length(moved) > 5000.0f && streaming.total_shift() == moved && glm::distance(named(ed, "Near")->GetTransform()->GetLocalPosition(), near_at + moved) < 0.01f,
+          "while playing, the world moves so that the camera is near its middle");
+    check(streaming.bring_home(scene) == -moved && streaming.total_shift() == glm::vec3(0.0f) &&
+              glm::distance(named(ed, "Near")->GetTransform()->GetLocalPosition(), near_at) < 0.01f, "and back when the game stops");
+    streaming.restore_all(scene);
+    for (const auto& f : fs::recursive_directory_iterator(dir)) if (f.is_regular_file()) fs::remove(f.path());
+}
+
 // ---- names that are not English -----------------------------------------------
 
 void check_names(const fs::path& dir) {
@@ -543,12 +611,14 @@ int main() {
     fs::create_directories(dir / "files");
     fs::create_directories(dir / "scene");
     fs::create_directories(dir / "ids");
+    fs::create_directories(dir / "streaming");
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
     ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     check_files(dir / "files");
     check_scene(dir / "scene");
     check_ids(dir / "ids");
+    check_streaming(dir / "streaming");
     ImGui::DestroyContext();
     check_names(dir);
     check_new_scene();

@@ -271,7 +271,7 @@ struct NetSession::Impl {
     // Only dynamic-collider entities (the things physics moves) qualify; the
     // local player and net proxies never do.
     bool is_prop(const std::shared_ptr<schizo::scene::Entity>& ent) const {
-        if (!ent || !ent->IsActiveInHierarchy()) return false;
+        if (!ent || !ent->IsSwitchedOn()) return false;
         if (ent->GetId() == local_player_id) return false;
         if (proxy_ids.count(ent->GetId())) return false;
         auto col = ent->GetComponent<schizo::scene::ColliderComponent>();

@@ -88,7 +88,7 @@ inline bool save_play(const std::string& slot, ScenePlaybackManager& play, EcsSc
     s.play_time = play.GetPlaybackTime();
     if (auto* pl = play.GetPlayerEntity()) {
         s.has_player = true;
-        s.position = pl->GetTransform()->GetWorldPosition();
+        s.position = pl->GetTransform()->GetWorldPosition() - play.OriginShift();
         s.rotation = pl->GetTransform()->GetWorldRotation();
         if (auto* cam = play.GetPlaybackCamera()) s.camera = cam->GetTransform()->GetLocalRotation();
     }
@@ -127,7 +127,7 @@ inline bool load_play(const std::string& slot, ScenePlaybackManager& play, EcsSc
                 if (!attrs->find(a.name)) attrs->define(a.name, a.base, a.min, a.max);
         ecs::initialize_item_rolls(world, pe);
     }
-    if (s.has_player) play.TeleportPlayer(s.position, s.rotation, &s.camera);
+    if (s.has_player) play.TeleportPlayer(s.position + play.OriginShift(), s.rotation, &s.camera);
     if (where) *where = path;
     return true;
 }

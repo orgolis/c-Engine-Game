@@ -933,7 +933,7 @@ void EcsSceneBridge::write_gameplay(
         const auto line = [&](std::string_view name, std::string_view bytes, std::string_view rest = {}) {
             if (!header) {
                 if (for_play) out << "ENTITY @" << e->GetId() << "\n";
-                else          out << "OBJECT " << gws::assets::permanent_id_text(e->EnsurePermanentId()) << (e->IsActiveInHierarchy() ? "\n" : " off\n");
+                else          out << "OBJECT " << gws::assets::permanent_id_text(e->EnsurePermanentId()) << (e->IsSwitchedOn() ? "\n" : " off\n");
                 header = true;
             }
             out << name << '\t' << bytes << rest << "\n";

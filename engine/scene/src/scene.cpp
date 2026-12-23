@@ -173,11 +173,33 @@ void Entity::SetActive(bool active) {
     RefreshActive();
 }
 
+void Entity::SetStreamedOut(bool out) {
+    if (streamed_out_ == out) {
+        return;
+    }
+    
+    streamed_out_ = out;
+    RefreshActive();
+}
+
+bool Entity::IsSwitchedOn() const {
+    if (active_in_hierarchy_) {
+        return true;
+    }
+    
+    for (const Entity* e = this; e != nullptr; e = e->parent_.get()) {
+        if (!e->is_active_) return false;
+    }
+    return true;
+}
+
 // This object was switched or hung elsewhere: is it on now, and what is below
 // it? First all of them know, then their components hear of it, so one that
 // looks at its neighbours does not find half of them as they were.
 void Entity::RefreshActive() {
-    const auto on = [](const Entity& e) { return e.is_active_ && (!e.parent_ || e.parent_->active_in_hierarchy_); };
+    const auto on = [](const Entity& e) {
+        return e.is_active_ && !e.streamed_out_ && (!e.parent_ || e.parent_->active_in_hierarchy_);
+    };
     const bool now = on(*this);
     if (now == active_in_hierarchy_) {
         return;
@@ -288,6 +310,7 @@ void Scene::AddEntity(std::shared_ptr<Entity> entity) {
     // Undoing a delete that Stop has undone already must not add it a second time.
     if (!entity || !entities_by_id_.try_emplace(entity->GetId(), entity).second) return;
     
+    entity->SetStreamedOut(false);   // it was put away in the scene it comes from
     entities_.push_back(entity);
     ++entity_list_version_;
     if (entity->GetPermanentId()) ++numbered_list_version_;
@@ -336,8 +359,11 @@ void Scene::SetEntities(std::vector<std::shared_ptr<Entity>> entities) {
         auto& tagged = entities_by_tag_[e->GetTag()];
         tagged.erase(std::remove(tagged.begin(), tagged.end(), e), tagged.end());
     }
-    for (const auto& e : entities)
-        if (!e->GetTag().empty() && !entities_by_id_.count(e->GetId())) entities_by_tag_[e->GetTag()].push_back(e);
+    for (const auto& e : entities) {
+        if (entities_by_id_.count(e->GetId())) continue;
+        e->SetStreamedOut(false);
+        if (!e->GetTag().empty()) entities_by_tag_[e->GetTag()].push_back(e);
+    }
     entities_ = std::move(entities);
     entities_by_id_ = std::move(by_id);
     ++entity_list_version_;

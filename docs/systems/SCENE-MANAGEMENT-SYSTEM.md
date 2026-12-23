@@ -474,6 +474,24 @@ std::cout << "Children: " << entity->GetChildren().size() << std::endl;
 std::cout << "Components: " << entity->GetComponents().size() << std::endl;
 ```
 
+## World Streaming
+
+**Tools > World Streaming** puts away what is far from the camera: it is not drawn, heard or
+simulated until the camera comes near (`editor/include/world_streaming.h`). The world is
+divided into cells of 64 m. A cell comes in at 160 m and goes at 240 m. While the game runs,
+the game's camera counts. It is off by default, and everything stays in memory.
+
+- Being put away is a state of its own (`Entity::SetStreamedOut`). `IsActiveInHierarchy` takes
+  it into account; the object's switch and the scene file know nothing of it. `IsSwitchedOn`
+  asks the switches alone, wherever the camera is. The scene's files, the navmesh and what
+  other players are told use that one.
+- Once the camera of a running game is more than 1,024 m from the origin, the whole world is
+  moved back under it, so that positions stay exact. Stop puts it back. A scene that is being
+  edited is never moved. What has to outlast the game, such as a saved game, notes positions
+  without the move (`ScenePlaybackManager::OriginShift`).
+- An object goes by its own position. So the sun or a terrain is put away too when it stands
+  far from the camera.
+
 ## Saving and prefabs
 
 Scenes are text files (`editor/src/scene_serializer.cpp`). What does not fit in there is

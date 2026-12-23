@@ -71,7 +71,7 @@ inline NavBakeStats bake_navmesh_from_scene(const std::shared_ptr<schizo::scene:
     std::vector<Wall> walls;
     constexpr float kAgentRadius = 0.4f, kStep = 0.6f;
     for (const auto& ent : scene->GetEntities()) {
-        if (!ent || !ent->IsActiveInHierarchy()) continue;
+        if (!ent || !ent->IsSwitchedOn()) continue;
         auto col = ent->GetComponent<schizo::scene::ColliderComponent>();
         auto* tf = ent->GetTransform();
         if (!col || !tf || col->GetShape() != schizo::scene::ColliderShape::Box || col->IsTrigger()) continue;
@@ -92,7 +92,7 @@ inline NavBakeStats bake_navmesh_from_scene(const std::shared_ptr<schizo::scene:
     };
 
     for (const auto& ent : scene->GetEntities()) {
-        if (!ent || !ent->IsActiveInHierarchy()) continue;
+        if (!ent || !ent->IsSwitchedOn()) continue;
         auto* tf = ent->GetTransform();
         if (!tf) continue;
         const glm::mat4 model = tf->GetWorldMatrix();

@@ -118,7 +118,7 @@ int main() {
     for (int i = 0; i < 400; ++i) {
         camera.x += 4.0f;
         camera.z += 2.0f;
-        const glm::vec3 shift = streaming.update(scn, camera);
+        const glm::vec3 shift = streaming.update(scn, camera, true);
         if (shift != glm::vec3(0.0f)) {
             camera += shift;
             total_shift += shift;
@@ -142,12 +142,14 @@ int main() {
     // would, and the guard has to come back with it.
     check(streaming.streamed_out() > 0,
           "streaming actually unloaded entities the camera left behind");
-    check(!guard->IsActive(),
+    check(!guard->IsActiveInHierarchy(),
           "including the guard, which is why it stopped walking");
+    check(guard->IsActive() && guard->IsSwitchedOn(),
+          "without touching its own switch, which the scene file keeps");
 
     for (int i = 0; i < 30; ++i)
-        streaming.update(scn, guard->GetTransform()->GetWorldPosition() + glm::vec3(0, 20, 0));
-    check(guard->IsActive(), "and coming back re-activates it");
+        streaming.update(scn, guard->GetTransform()->GetWorldPosition() + glm::vec3(0, 20, 0), true);
+    check(guard->IsActiveInHierarchy(), "and coming back re-activates it");
 
     // ---- 4. THE WHOLE SENTENCE, after all of that ---------------------------
     // This is the assertion the phase actually turns on: not that each piece

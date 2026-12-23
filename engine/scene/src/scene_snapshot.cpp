@@ -46,11 +46,6 @@ void SceneSnapshot::keep(const std::shared_ptr<Entity>& entity) {
     }
 }
 
-void SceneSnapshot::shift_origin(const glm::vec3& shift) {
-    for (Object& o : objects_)
-        if (!o.parent) o.position += shift;     // a child is where it is by its parent
-}
-
 // Everything that hangs in the wrong place comes off first, then each object
 // goes where it belongs. One at a time, a parent and a child that Play swapped
 // would have to be each other's child for a moment.

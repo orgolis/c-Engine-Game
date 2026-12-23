@@ -733,6 +733,7 @@ struct EditorState {
     // Off by default: streaming deactivates entities, and silently hiding parts
     // of the scene you are editing would be a bug, not a feature.
     schizo::editor::EditorWorldStreaming world_streaming;
+    glm::vec3 origin_shift{0.0f};            // the world was moved: for what only the frame loop knows (FollowOriginShift)
 
     // Particle simulation on emitter entities (3.9). The GPU draw of the
     // billboards it produces is not built yet — see particle_emitter_cache.h.
@@ -789,6 +790,33 @@ struct EditorState {
 // Play mode entry/exit — one place, so the F5 menu item and the toolbar button
 // cannot drift apart (they already had duplicated bodies).
 // ============================================================================
+// World Streaming has moved the objects of the scene by `shift` (floating origin):
+// everything else that has a place in the world goes along.
+static void FollowOriginShift(EditorState& st, const glm::vec3& shift) {
+    if (shift == glm::vec3(0.0f)) return;
+    st.viewport_camera.SetPosition(st.viewport_camera.GetPosition() + shift);
+    // The baked navmesh and everything the agents remember about it. Without this
+    // an agent walks toward where its goal used to be, over geometry that is no
+    // longer under it.
+    st.scene_navmesh.translate(shift);
+    st.npc_agents.apply_origin_shift(shift);
+    st.play_effects.apply_shift(shift);
+    if (st.scene_playback_manager) st.scene_playback_manager->ApplyOriginShift(shift);
+    st.origin_shift += shift;
+}
+
+// On or off, from the menu and from the command palette. Off, everything that was
+// put away comes back, and the world to where it is in the file.
+static void SetWorldStreaming(EditorState& st, bool on) {
+    const auto scene = st.editor_scene->GetScene();
+    st.world_streaming.set_enabled(on);
+    if (!on) {
+        st.world_streaming.restore_all(scene);
+        FollowOriginShift(st, st.world_streaming.bring_home(scene));
+    }
+    st.set_status(on ? "World streaming on -- cells follow the camera" : "World streaming off -- every object is back");
+}
+
 static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
     GWS_PROFILE_ZONE("play.begin");
     if (!st.scene_playback_manager || !scene) return;
@@ -797,6 +825,8 @@ static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::
     schizo::editor::play_ui().reset();
     st.scene_playback_manager->SetGamePaused(false);
     st.scene_playback_manager->SetUiHasInput(false);
+    // Only what is on gets a body, and the player may start far from this camera.
+    st.world_streaming.restore_all(scene);
     { GWS_PROFILE_ZONE("play.capture");
       st.play_changes.Capture(scene, st.ecs_bridge); }    // baseline BEFORE play mutates anything
     st.play_gameplay_snapshot.clear();
@@ -845,10 +875,15 @@ static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Sc
     st.online_game.end_play();
     st.play_cursor_released_by_escape = false;
     st.game_pause_open = false;
+    // The world goes back to where it is in the file: what is kept of Play, and the
+    // camera the editing goes on with, belong there.
+    const glm::vec3 home = st.world_streaming.bring_home(scene);
+    FollowOriginShift(st, home);
     // Diff BEFORE stopping: StopPlayback restores the authored transforms, so
-    // after it runs the play-end values are gone.
+    // after it runs the play-end values are gone. Moved there and back, a position
+    // differs in its last digits: that is no change somebody made.
     if (!st.play_origin && st.play_changes.has_baseline() && scene)
-        st.pending_play_changes = st.play_changes.Diff(scene, st.ecs_bridge);
+        st.pending_play_changes = st.play_changes.Diff(scene, st.ecs_bridge, 1e-4f + 1e-6f * (std::abs(home.x) + std::abs(home.z)));
     else
         st.pending_play_changes = {};
 
@@ -3562,22 +3597,13 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             // grid generated inside the animation demo, so the AI pathed around
             // an obstacle that existed nowhere and over ground that was not the
             // ground.
-            // World streaming (3.3). A toggle rather than always-on: streaming
-            // deactivates entities, and hiding parts of the scene someone is
-            // editing would be a bug.
+            // World streaming (3.3). A toggle rather than always-on: it puts
+            // objects away, and hiding parts of the scene someone is editing
+            // would be a bug.
             {
                 bool streaming = editor_state.world_streaming.enabled();
                 if (ImGui::MenuItem("World Streaming", nullptr, &streaming)) {
-                    editor_state.world_streaming.set_enabled(streaming);
-                    if (!streaming) {
-                        // Switching off must put everything back, or the scene
-                        // keeps whatever was hidden at that moment hidden.
-                        editor_state.world_streaming.restore_all(
-                            editor_state.editor_scene->GetScene());
-                        editor_state.set_status("World streaming off — all entities restored");
-                    } else {
-                        editor_state.set_status("World streaming on — cells follow the camera");
-                    }
+                    SetWorldStreaming(editor_state, streaming);
                 }
                 if (editor_state.world_streaming.enabled()) {
                     const auto& ws = editor_state.world_streaming;
@@ -5379,7 +5405,8 @@ void ShowInspector(EditorState& editor_state) {
             const schizo::scene::Entity* up = selected_entity.get();
             while (up->IsActive() && up->GetParent()) up = up->GetParent().get();
             ImGui::SameLine();
-            ImGui::TextDisabled("(but \"%s\" above it is off)", up->GetName().c_str());
+            if (up->IsActive()) ImGui::TextDisabled("(but World Streaming has put it away: the camera is far from it)");
+            else                ImGui::TextDisabled("(but \"%s\" above it is off)", up->GetName().c_str());
         }
 
         ImGui::Separator();
@@ -13741,7 +13768,13 @@ int main(int argc, char** argv) {
                         std::filesystem::path(dest_dir) / (stem + ".prefab"));
                 if (dst.empty()) return {};
                 std::string why;
-                if (!schizo::editor::SceneSerializer::SavePrefab(dst.string(), e, &why)) {
+                // While the game runs, the world may have been moved.
+                const glm::vec3 at = std::as_const(*e).GetTransform()->GetLocalPosition(), moved = editor_state.world_streaming.total_shift();
+                const bool move = !e->GetParent() && moved != glm::vec3(0.0f);
+                if (move) e->GetTransform()->SetLocalPosition(at - moved);
+                const bool saved = schizo::editor::SceneSerializer::SavePrefab(dst.string(), e, &why);
+                if (move) e->GetTransform()->SetLocalPosition(at);
+                if (!saved) {
                     editor_state.set_status("Not saved: " + why);
                     return {};
                 }
@@ -14233,7 +14266,7 @@ int main(int argc, char** argv) {
                 st.nav_stats = schizo::editor::bake_navmesh_from_scene(sc, st.scene_navmesh);
             });
             cmds.add("Toggle World Streaming", "Tools", "", [&st] {
-                st.world_streaming.set_enabled(!st.world_streaming.enabled());
+                SetWorldStreaming(st, !st.world_streaming.enabled());
             });
             cmds.add("Toggle Snapping", "Tools", "hold Ctrl", [&st] {
                 st.snap.enabled = !st.snap.enabled;
@@ -14681,50 +14714,35 @@ int main(int argc, char** argv) {
             // the scene and the GPU is legal.
             editor_state.tasks.poll();
 
-            glm::vec3 origin_shift_this_frame(0.0f);
-
-            // World streaming + floating origin, driven by the viewport camera
-            // (3.3). The rebase shift comes back out because this owns the
+            // World streaming + floating origin, driven by the camera the picture is
+            // taken with (3.3). The rebase shift comes back out because this owns the
             // camera: applying it to entities but not the camera would make the
             // world appear to teleport.
             if (editor_state.world_streaming.enabled()) {
                 GWS_PROFILE_ZONE("world_streaming");
-                const glm::vec3 shift = editor_state.world_streaming.update(
-                    editor_state.editor_scene->GetScene(),
-                    editor_state.viewport_camera.GetPosition());
-                if (shift != glm::vec3(0.0f))
-                    editor_state.viewport_camera.SetPosition(
-                        editor_state.viewport_camera.GetPosition() + shift);
-                origin_shift_this_frame = shift;
-
-                // The rebase moved the world; the baked navmesh and everything
-                // the agents remember about it are still in the old frame.
-                // Without this an agent survives a rebase by walking toward
-                // where its goal used to be, over geometry that is no longer
-                // under it -- and rebase shifts are far larger than the mesh,
-                // so it is off the navmesh entirely, not merely inaccurate.
-                if (shift != glm::vec3(0.0f)) {
-                    editor_state.scene_navmesh.translate(shift);
-                    editor_state.npc_agents.apply_origin_shift(shift);
-                    editor_state.play_effects.apply_shift(shift);
-                    if (editor_state.scene_playback_manager)
-                        editor_state.scene_playback_manager->ApplyOriginShift(shift);
-                    // The imported preview actor is not a scene entity, so the
-                    // rebase loop never reaches it -- it would sit at the old
-                    // origin while the level moved out from under it.
-                    if (imported_actor)
-                        imported_actor->set_world_pos(imported_actor->world_pos() + shift);
-                    if (anim_demo) anim_demo->apply_origin_shift(shift);
-                }
-
-                // Replication is absolute and every peer rebases on its own
-                // camera, so two clients streaming different parts of the map
-                // do not share a coordinate frame. Set every frame rather than
-                // on change: joining mid-session has to pick up the offset that
-                // already accumulated.
-                editor_state.net_session.set_origin_offset(
-                    editor_state.world_streaming.total_shift());
+                const auto* pm = editor_state.scene_playback_manager.get();
+                const bool playing = pm && pm->IsPlaying();
+                glm::vec3 eye = editor_state.viewport_camera.GetPosition();
+                if (playing)
+                    if (auto* cam = editor_state.scene_playback_manager->GetPlaybackCamera(); cam && cam->GetTransform())
+                        eye = cam->GetTransform()->GetWorldPosition();
+                FollowOriginShift(editor_state, editor_state.world_streaming.update(editor_state.editor_scene->GetScene(), eye, playing));
             }
+            // Also from a Stop, or from switching streaming off, in the last frame.
+            const glm::vec3 origin_shift_this_frame = std::exchange(editor_state.origin_shift, glm::vec3(0.0f));
+            if (origin_shift_this_frame != glm::vec3(0.0f)) {
+                // The imported preview actor is not a scene entity, so the rebase
+                // loop never reaches it -- it would sit at the old origin while the
+                // level moved out from under it.
+                if (imported_actor)
+                    imported_actor->set_world_pos(imported_actor->world_pos() + origin_shift_this_frame);
+                if (anim_demo) anim_demo->apply_origin_shift(origin_shift_this_frame);
+            }
+            // Replication is absolute and every peer rebases on its own camera, so
+            // two clients streaming different parts of the map do not share a
+            // coordinate frame. Set every frame rather than on change: joining
+            // mid-session has to pick up the offset that already accumulated.
+            editor_state.net_session.set_origin_offset(editor_state.world_streaming.total_shift());
 
             // Another scene is open for editing: the undo history and the selection
             // were the last one's. (Where an online game travels to is not edited.)
@@ -15064,6 +15082,8 @@ int main(int argc, char** argv) {
 
             if(auto path=editor_state.online_game.take_travel();!path.empty()){
                 auto old=editor_state.editor_scene->GetScene();
+                editor_state.world_streaming.restore_all(old);
+                FollowOriginShift(editor_state, editor_state.world_streaming.bring_home(old));
                 schizo::editor::clear_ability_objects(old, ecs_bridge, *editor_state.scene_playback_manager);
                 editor_state.scene_playback_manager->StopPlayback();editor_state.play_loop.end();
                 editor_state.script_system.clear();schizo::editor::play_ui().reset();editor_state.play_effects.clear();
@@ -18595,6 +18615,7 @@ int main(int argc, char** argv) {
                     for (std::string n; std::getline(names, n, '+');) {
                         if (n == "Close") glfwSetWindowShouldClose(glfw_window, GLFW_TRUE);
                         if (n == "Change") editor_state.editor_scene->MarkModified();
+                        if (n == "Streaming") SetWorldStreaming(editor_state, !editor_state.world_streaming.enabled());
                         const ImGuiKey k = n == "Ctrl" ? ImGuiMod_Ctrl : n == "Shift" ? ImGuiMod_Shift
                                          : n == "Enter" ? ImGuiKey_Enter : n == "Escape" ? ImGuiKey_Escape
                                          : n.size() == 1 && n[0] >= 'A' && n[0] <= 'Z' ? static_cast<ImGuiKey>(ImGuiKey_A + (n[0] - 'A')) : ImGuiKey_None;

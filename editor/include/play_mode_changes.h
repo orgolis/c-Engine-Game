@@ -86,9 +86,10 @@ public:
                  EcsSceneBridge* bridge);
 
     // Compare live state against the baseline. Call BEFORE StopPlayback, while
-    // the play-end values still exist.
+    // the play-end values still exist. A position that is off by no more than
+    // `tolerance` metres has not changed.
     PlayChangeReport Diff(const std::shared_ptr<schizo::scene::Scene>& scene,
-                          EcsSceneBridge* bridge) const;
+                          EcsSceneBridge* bridge, float tolerance = 1e-4f) const;
 
     // Write the chosen changes into the authored scene. Call AFTER StopPlayback
     // so the restore does not undo them. Rows with keep == false are skipped.
