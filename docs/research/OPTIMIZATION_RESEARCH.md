@@ -936,12 +936,14 @@ tools in `tools/perf_research`.
 
 ### Found by the test game (v0.8.38, docs/systems/TEST_GAME.md)
 
-13. **Navmesh bake from full-resolution terrain.** Starting Play on the test
-    game bakes 2.2 million navmesh triangles from the terrain and stalls one
-    frame for about 4.7 s (slow-frame line at Play start). Bake from a coarser
-    grid (every 2nd or 4th vertex), cache the bake with the scene, or bake on a
-    worker. Measure: the slow-frame line at Play start, and agent paths still
-    found (`npcagent_check`).
+13. **Navmesh bake from full-resolution terrain** (done in v0.9.52). Starting
+    Play on the test game baked 2.2 million navmesh triangles from the terrain
+    and stalled one frame for about 4.7 s. On a map of 16 km with 10,300 houses
+    it was 281 s, nearly all of it spent on asking every triangle about every
+    wall. Neither a coarser grid nor a worker was needed. A terrain stays a grid
+    of heights, so no list of triangles is written, and a wall only looks at the
+    cells below it. The same map takes 0.19 s, and the test game 0.01 s. The
+    paths are the same ones.
 14. **Agents look up their target by name and scan the scene every frame**
     (`GetEntityByName` per agent per frame; the play loop maps gameplay
     entities to scene entities by scanning). Fine at 9 agents; measure at 100.

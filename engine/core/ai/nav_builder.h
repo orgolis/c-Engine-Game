@@ -1,15 +1,16 @@
 #pragma once
 
 // ============================================================================
-// NavMeshBuilder — collect walkable triangles from scene geometry and bake a
+// NavMeshBuilder — collect walkable ground from scene geometry and bake a
 // NavMesh. (AI Stage 9 integration.) A triangle is walkable when its upward
 // normal is within `max_slope` of world-up; steep walls/ceilings are dropped.
-// The caller feeds terrain chunk meshes + static collider meshes (with their
-// model transforms); the builder world-transforms + slope-filters them.
+// The caller feeds terrains (their heights) and static collider meshes (with
+// their model transforms); the builder world-transforms + slope-filters them.
 // ============================================================================
 
 #include "ai/navmesh.h"
 #include <glm/glm.hpp>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -17,7 +18,7 @@ namespace schizo::ai {
 
 class NavMeshBuilder {
 public:
-    void clear() { tris_.clear(); }
+    void clear() { tris_.clear(); terrains_.clear(); terrain_tris_ = 0; }
     void set_max_slope_deg(float deg);
 
     /// Add a world-space triangle if it is walkable (slope test).
@@ -33,13 +34,22 @@ public:
     void add_indexed(const std::vector<glm::vec3>& positions,
                      const std::vector<uint32_t>& indices, const glm::mat4& model);
 
-    /// Bake into `out`. Returns false if nothing walkable was collected.
+    /// Add a terrain, slope-filtered; `closed` holds what is left out for other
+    /// reasons (holes, the ground under walls). It stays a grid of heights: no
+    /// triangle is written out, and a world of 16 km takes a tenth of a second.
+    void add_terrain(NavTerrain terrain);
+
+    /// Bake into `out`. Returns false if nothing walkable was collected; `out` is empty then.
     bool build(NavMesh& out, float weld_eps = 0.05f) const;
 
-    size_t walkable_triangle_count() const { return tris_.size() / 3; }
+    size_t walkable_triangle_count() const { return tris_.size() / 3 + terrain_tris_; }
 
 private:
-    std::vector<glm::vec3> tris_;      // flat soup (3 verts / tri)
+    bool walkable(const glm::vec3& a, const glm::vec3& b, const glm::vec3& c) const;
+
+    std::vector<glm::vec3>  tris_;      // flat soup (3 verts / tri)
+    std::vector<NavTerrain> terrains_;
+    size_t terrain_tris_ = 0;           // walkable ones in them
     float cos_max_slope_ = 0.70710678f; // cos(45°)
 };
 

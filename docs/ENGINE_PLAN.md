@@ -209,7 +209,6 @@ each other, search, shoot and fight. See
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [AI-1] | Build the navmesh in the background and keep it | Partial | the first Play builds it on the main thread: seconds on a large terrain, `BeginPlayMode` in `main.cpp` | M |
 | [AI-2] | A navmesh that changes | Missing | doors, buildings, moved obstacles | M |
 | [AI-3] | Behaviour trees for a project | Partial | the library works, and only `ai_check` uses it. Agents have fixed behaviour | M |
 | [AI-4] | Crowds | Partial | agents push apart when they touch; they do not plan round each other | M |
@@ -619,7 +618,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [WLD-6]: https://github.com/orgolis/c-Engine-Game/issues/132
 [WLD-7]: https://github.com/orgolis/c-Engine-Game/issues/131
 [WLD-8]: https://github.com/orgolis/c-Engine-Game/issues/130
-[AI-1]: https://github.com/orgolis/c-Engine-Game/issues/129
 [AI-2]: https://github.com/orgolis/c-Engine-Game/issues/128
 [AI-3]: https://github.com/orgolis/c-Engine-Game/issues/127
 [AI-4]: https://github.com/orgolis/c-Engine-Game/issues/126

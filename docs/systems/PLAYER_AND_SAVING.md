@@ -41,8 +41,8 @@ Stop puts the scene back as it was before Play. Objects that Play created (loot,
 things scripts spawned) are removed. What was destroyed, hidden, moved or put
 under another parent is as it was, and so are the colours and animation clips
 that a script set and every gameplay value (health, ammunition, inventory,
-flags). Play also bakes the navmesh by itself when the scene has agents and no
-navmesh yet.
+flags). Play also bakes the navmesh by itself when the scene has agents, each time
+it starts, so they walk on the ground as it is now.
 
 The gameplay rules run in Play only. In a scene that is only open, nothing
 regenerates, burns or fights, and a save holds what the Inspector shows. In

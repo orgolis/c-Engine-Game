@@ -6,6 +6,8 @@
 //      path that (a) connects start→end, (b) stays on the mesh, (c) detours
 //      around the wall (length > straight line), (d) is smooth (few corners).
 //   2. NavMesh: an unreachable target (isolated island) returns no path.
+//      A terrain as a grid of heights: the same answers as its triangles in a
+//      list, wherever it lies; terrains side by side are one ground.
 //   3. Behavior tree: selector(chase / patrol) with a blackboard — patrol when
 //      no target, chase (move) when a target is seen; sequence running-memory;
 //      inverter; cooldown one-shot-then-block.
@@ -18,8 +20,10 @@
 #include "ai/path_follow.h"
 
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <cmath>
 #include <cstdio>
+#include <string>
 #include <vector>
 #include <cstdint>
 
@@ -320,6 +324,103 @@ int main() {
         REQUIRE(std::fabs(nav.height_on(nav.nearest_tri(glm::vec3(112, 2.8f, 12)), glm::vec3(112, 2.8f, 12)) - 3.0f) < 1e-4f &&
                 nav.contains(glm::vec3(105.5f, 0, 5.5f)) && !nav.contains(glm::vec3(5.5f, 0, 5.5f)),
                 "the grid moves with the mesh (a rebase)");
+    }
+
+    // ---- 7. a terrain as a grid of heights ----------------------------------
+    // The same ground twice: written out as triangles, and as a grid. Every
+    // question has the same answer, wherever the terrain lies.
+    {
+        uint32_t seed = 20261223;
+        auto rnd = [&](float lo, float hi) {
+            seed = seed * 1664525u + 1013904223u;
+            return lo + (hi - lo) * static_cast<float>(seed >> 8) / 16777216.0f;
+        };
+        struct Place { const char* what; glm::mat4 m; };
+        const glm::mat4 one(1.0f);
+        const Place places[] = {
+            {"where it was made", one},
+            {"far out and turned", glm::rotate(glm::translate(one, glm::vec3(2100.0f, 30.0f, -900.0f)), 0.7f, glm::vec3(0, 1, 0))},
+            {"mirrored and stretched", glm::scale(glm::translate(one, glm::vec3(-300.0f, 0.0f, 40.0f)), glm::vec3(-1.0f, 1.0f, 1.4f))},
+            {"tilted", glm::rotate(one, 0.06f, glm::vec3(1, 0, 0))},
+        };
+        for (const Place& pl : places) {
+            NavTerrain g;
+            g.res = 48; g.size = 72.0f; g.model = pl.m;
+            for (int z = 0; z <= g.res; ++z)
+                for (int x = 0; x <= g.res; ++x) g.heights.push_back(2.5f * std::sin(0.31f * static_cast<float>(x)) * std::cos(0.23f * static_cast<float>(z)));
+            for (int z = 0; z < g.res; ++z)
+                for (int x = 0; x < g.res; ++x) {
+                    const bool wall = z == 24 && x > 5 && x < 40;   // to be walked round
+                    g.closed.push_back(static_cast<uint8_t>(wall ? 3 : rnd(0.0f, 1.0f) < 0.06f ? 1 + static_cast<int>(rnd(0.0f, 2.99f)) : 0));
+                }
+            std::vector<glm::vec3> tv; std::vector<uint32_t> idx;
+            for (int z = 0; z <= g.res; ++z) for (int x = 0; x <= g.res; ++x) tv.push_back(g.local(x, z));
+            for (int z = 0; z < g.res; ++z)
+                for (int x = 0; x < g.res; ++x) {
+                    const uint32_t p = static_cast<uint32_t>(z * (g.res + 1) + x), q = p + 1, r = p + static_cast<uint32_t>(g.res) + 1, s = r + 1;
+                    const uint8_t shut = g.closed[static_cast<size_t>(z * g.res + x)];
+                    if ((shut & 1) == 0) idx.insert(idx.end(), {p, r, q});
+                    if ((shut & 2) == 0) idx.insert(idx.end(), {q, r, s});
+                }
+            NavMeshBuilder as_list, as_grid;
+            as_list.set_max_slope_deg(24.0f); as_grid.set_max_slope_deg(24.0f);   // some of it is too steep
+            as_list.add_indexed(tv, idx, g.model);
+            as_grid.add_terrain(g);
+            NavMesh list, grid;
+            REQUIRE(as_list.build(list) && as_grid.build(grid) && list.tri_count() == grid.tri_count() &&
+                    as_grid.walkable_triangle_count() == grid.tri_count() && grid.tri_count() < 2u * 48u * 48u,
+                    (std::string("a terrain ") + pl.what + ": the same triangles are walkable").c_str());
+            for (int moved = 0; moved < 2; ++moved) {
+                const glm::vec3 by = moved ? glm::vec3(-1024.0f, 0.0f, 512.0f) : glm::vec3(0.0f);
+                if (moved) { list.translate(by); grid.translate(by); }
+                auto somewhere = [&](float beyond) {
+                    return glm::vec3(g.model * glm::vec4(rnd(-36.0f - beyond, 36.0f + beyond), rnd(-3.0f, 3.0f), rnd(-36.0f - beyond, 36.0f + beyond), 1.0f)) + by;
+                };
+                auto middle = [](const NavMesh& m, int tri) { glm::vec3 v[3]; m.corners(tri, v); return (v[0] + v[1] + v[2]) / 3.0f; };
+                int points = 0, paths = 0, found = 0;
+                for (int k = 0; k < 500; ++k) {
+                    const glm::vec3 p = somewhere(12.0f);
+                    const int l = list.nearest_tri(p), t = grid.nearest_tri(p);
+                    const bool on = list.contains(p);
+                    if (on != grid.contains(p)) continue;
+                    points += on ? std::fabs(list.height_on(l, p) - grid.height_on(t, p)) < 2e-3f
+                                 : std::fabs(glm::length(middle(list, l) - p) - glm::length(middle(grid, t) - p)) < 2e-3f;
+                }
+                for (int k = 0; k < 120; ++k) {
+                    const glm::vec3 from = somewhere(0.0f), to = somewhere(0.0f);
+                    std::vector<glm::vec3> p, q;
+                    const bool a = list.find_path(from, to, p), b = grid.find_path(from, to, q);
+                    bool same = a == b && p.size() == q.size();
+                    for (size_t i = 0; same && i < p.size(); ++i) same = glm::length(p[i] - q[i]) < 2e-3f;
+                    paths += same; found += a;
+                }
+                std::printf("       %s%s: %d of 500 points, %d of 120 paths the same (%d lead there)\n", pl.what, moved ? ", after a rebase" : "", points, paths, found);
+                REQUIRE(points == 500 && paths == 120 && found > 60, "and it answers as the list of its triangles does");
+            }
+        }
+
+        // Terrains side by side are one ground, a gap between them is not.
+        auto tile = [](float at_x) {
+            NavTerrain g;
+            g.res = 8; g.size = 16.0f; g.model = glm::translate(glm::mat4(1.0f), glm::vec3(at_x, 0.0f, 0.0f));
+            g.heights.assign(81, 1.0f); g.closed.assign(64, 0);
+            return g;
+        };
+        std::vector<glm::vec3> path;
+        NavMesh two, apart;
+        NavMeshBuilder b2, ba;
+        b2.add_terrain(tile(0.0f)); b2.add_terrain(tile(16.0f)); b2.add_terrain(tile(32.0f)); b2.build(two);
+        ba.add_terrain(tile(0.0f)); ba.add_terrain(tile(17.0f)); ba.build(apart);
+        REQUIRE(two.find_path(glm::vec3(-5, 1, -5), glm::vec3(37, 1, 5), path) && path_len(path) < 1.1f * std::sqrt(42.0f * 42.0f + 100.0f),
+                "a path goes on over three terrains that lie side by side");
+        REQUIRE(!apart.find_path(glm::vec3(-5, 1, -5), glm::vec3(20, 1, 5), path), "but not over a gap between two");
+        // The edge of a platform on the edge of a terrain: one goes on to the other.
+        NavMeshBuilder bp;
+        bp.add_terrain(tile(0.0f));
+        bp.add_indexed({{8, 1, 0}, {12, 1, 0}, {12, 1, 2}, {8, 1, 2}}, {0, 2, 1, 0, 3, 2}, glm::mat4(1.0f));
+        NavMesh plat;
+        REQUIRE(bp.build(plat) && plat.find_path(glm::vec3(-5, 1, -5), glm::vec3(11, 1, 1), path) && path_len(path) < 1.1f * std::sqrt(16.0f * 16.0f + 6.0f * 6.0f),
+                "and from a terrain onto a platform at its edge");
     }
 
     std::printf("ai_check: ALL OK (%d checks)\n", g_checks);

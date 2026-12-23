@@ -7,7 +7,9 @@ It covers all 166 issues that were open on 2026-12-22 (v0.9.47). Nine more thing
 five while it was written and four while 1a was built. They are called **NEW-1** to
 **NEW-9** here and have no issue. The last four stand in their block without a number, so
 that the numbers of the others stay. **NEW-10** to **NEW-14** are wishes that came later.
-NEW-10 has no place in the order yet. **NEW-15** turned up while 1d was built.
+NEW-10 has no place in the order yet. **NEW-15** turned up while 1d was built. **NEW-16**
+is a wish that goes first. [AI-1] and [REN-6] belong to it, so they moved up into 1e and
+kept their numbers.
 
 ## The order
 
@@ -70,7 +72,13 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] **19** · [BUG-19] · Mortal, Building and Perks have no fields (S)
 - [x] NEW-9 · Animations and particles go on in Pause (S)
 
-**1e · Dead controls and crashes**
+**1e · Large maps**
+
+- [x] **33** · [AI-1] · The navmesh in the background (M)
+- [ ] **58** · [REN-6] · Reversed depth (M)
+- [ ] NEW-16 · See farther than 1 km (M)
+
+**1f · Dead controls and crashes**
 
 - [ ] **20** · [BUG-3] · Settings in the Inspector that nothing reads (S)
 - [ ] **21** · [BUG-4] · An empty window opens by default, the VFX Stack is missing in the menu (S)
@@ -94,7 +102,6 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] **30** · [FND-1] · A smaller frame allocator (S)
 - [ ] **31** · [FND-2] · A slower editor while nobody looks (S)
 - [ ] **32** · [REN-8] · Use the pipeline cache (S)
-- [ ] **33** · [AI-1] · The navmesh in the background (M)
 - [ ] **34** · [AUD-1] · Stream long files (S)
 
 **2c · Tidying up**
@@ -150,7 +157,6 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **4b · Fewer pixels, the same picture**
 
-- [ ] **58** · [REN-6] · Reversed depth (M)
 - [ ] **59** · [REN-1] · Motion vectors and a jittered projection (M)
 - [ ] **60** · [DBG-8] · The delay from input to picture (S)
 - [ ] **61** · [REN-2] · Upscaling, then frame generation (L)
@@ -412,7 +418,7 @@ four areas share few files:
 |---|---|---|
 | Editor and scene files | `scene_serializer.cpp`, `editor_scene.cpp`, `ecs_bridge.cpp`, hierarchy, Inspector | 1a, 1b, 1c, 2a |
 | Renderer | `engine/renderer/gpu/vulkan/`, the shaders in `tools/` | [REN-8], [FND-10], then step 4 |
-| Play | `engine/core/ecs/`, `engine/core/physics/`, `play_loop.h`, script functions, `.ui` files | [FND-4], [AI-1], [AUD-1], then step 3 |
+| Play | `engine/core/ecs/`, `engine/core/physics/`, `play_loop.h`, script functions, `.ui` files | [FND-4], [AUD-1], then step 3 |
 | Tools and docs | `tools/gws/`, `.github/`, `docs/` | [SHP-3] part one, 2d, [DOC-1] |
 
 ## When an issue is done
@@ -450,7 +456,7 @@ Some issues build a piece that others wait for. Build it so that all of them can
 | A permanent ID for every object, a version in every scene | NEW-4, done | [BUG-16], [BUG-17], [GAM-6], [GAM-5], [PHY-2], [EDI-3], [SHP-5], [AST-2] | |
 | An object as text in memory | [BUG-2], done | NEW-2, [EDI-1], [EDI-10] | [EDI-3], [GAM-6], [SHP-5], [WLD-1], NEW-10 |
 | One function that saves all files of a scene | [BUG-14], done | [EDI-2] | NEW-8 |
-| Pictures without a person | [DBG-3], [DBG-2] | [REN-6], [DBG-6], [DBG-7] | all of step 4, [DBG-9] |
+| Pictures without a person | [DBG-3], [DBG-2] | [DBG-6], [DBG-7] | all of step 4, [DBG-9] |
 | One place for the camera's matrices | [REN-6] | [REN-1], [SHA-2] | [PLT-4] |
 | Motion vectors | [REN-1] | [REN-2], [REN-21], [REN-18] | |
 | A table of data types | NEW-12 | NEW-13, NEW-14, [GAM-1] | [GAM-4], [AST-1] |
@@ -463,7 +469,23 @@ Some issues build a piece that others wait for. Build it so that all of them can
 
 ### 1. Bugs and dead controls
 
-#### 1e. Dead controls and crashes
+#### 1e. Large maps
+
+- **58 · [REN-6]** (M) **Reversed depth.** Eight places build the camera's matrices today.
+  Make one function of them first, with a comparison picture. Then switch in one go: 13
+  depth comparisons, 5 clears, the sky tests, the depth pyramid, the biases, and the 27
+  shaders that work out a position from the depth. *Proof:* surfaces at 500 m stop
+  flickering. Near ones look as before.
+- **NEW-16** (M) **See farther than 1 km.** The editor shows nothing beyond 1 km, however
+  large the map is, and no setting changes that. It gets a **View distance** in the
+  **Camera** menu, kept for each person, that reaches across a map of 16 km to begin with.
+  Zooming out, framing an object and painting on the ground reach as far. A new camera for
+  a game starts with a **Far** of 10 km. Cameras in saved scenes keep theirs. Leave out
+  what is smaller than a pixel, if the measurements ask for it. *Proof:* on a map of 16 km
+  the mountains at the other end are in the picture, and the frame times at 1, 25 and
+  100 km are written down. *After* [REN-6].
+
+#### 1f. Dead controls and crashes
 
 - **20 · [BUG-3]** (S) **Settings in the Inspector that nothing reads.** Take them out: the
   **Physics** section, the light's shadow details, the collider's layer, mask and plane
@@ -548,10 +570,6 @@ comes first. 2d has to be there before steps 3 and 4.
 - **32 · [REN-8]** (S) **Use the pipeline cache.** Pass `get_pipeline_cache()` in the 57
   calls that pass `VK_NULL_HANDLE`. *Proof:* a first start with the driver's own cache
   emptied: about 2 s faster.
-- **33 · [AI-1]** (M) **The navmesh in the background.** The task **Preparing Play** already
-  builds the colliders once the scene has stood still. It builds the navmesh as well, from a
-  copy of the heights and walls, and keeps it until one of them changes. *Proof:* Play
-  starts at once on the test game's terrain, and agents take the same paths.
 - **34 · [AUD-1]** (S) **Stream long files.** A file longer than about ten seconds keeps its
   decoder open. A background thread decodes one second ahead, and the mixer reads from
   there. Short sounds stay in memory. *Proof:* four minutes of music take under 1 MB and not
@@ -700,11 +718,6 @@ Nobody can make a whole game without these, and step 5 builds on them.
 
 #### 4b. Fewer pixels, the same picture
 
-- **58 · [REN-6]** (M) **Reversed depth.** Eight places build the camera's matrices today.
-  Make one function of them first, with a comparison picture. Then switch in one go: 13
-  depth comparisons, 5 clears, the sky tests, the depth pyramid, the biases, and the 27
-  shaders that work out a position from the depth. *Proof:* surfaces at 500 m stop
-  flickering. Near ones look as before. *After* [DBG-3].
 - **59 · [REN-1]** (M) **Motion vectors and a jittered projection.** A fifth target in the
   G-buffer. First the camera's motion, then the earlier matrix of every object, the earlier
   bones of characters, and the wind of the last frame for plants. Clouds, fog and ambient

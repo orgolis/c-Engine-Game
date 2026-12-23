@@ -2,8 +2,8 @@
 
 An entity with an **NPC Agent** (Inspector) moves and fights on its own in
 Play: it patrols, notices its target, chases, fights, searches, and goes home.
-Paths come from the navmesh baked when Play starts; the physics world keeps it
-out of trees, rocks and walls and on the ground.
+Paths come from the navmesh, which every start of Play bakes from the ground as it
+is then; the physics world keeps it out of trees, rocks and walls and on the ground.
 
 ## Settings
 
@@ -58,7 +58,10 @@ at once instead of searching the whole mesh.
 A world of dozens of agents is cheap: an agent looks along its line of sight
 only when the target is in its sight range or it is chasing, and finding a
 path looks only at the navmesh near its ends (a grid over the mesh) -- 84
-agents on a 1024 m world take under 2 ms a frame.
+agents on a 1024 m world take under 2 ms a frame. A large map costs little as
+well. A terrain stays a grid of heights in the navmesh, so 16 km of ground (eight
+million triangles) with 10,000 houses are baked in 0.2 s, and a search only
+touches the triangles it looks at.
 
 ```
 ability claw

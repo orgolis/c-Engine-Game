@@ -165,6 +165,3 @@ before (Settings) keep their keys: Reset controls there gives these.
   trunks, branches and crowns, but up close they are not photographic. An
   imported tree model (a foliage layer of kind Model) looks as good as the
   model.
-- The first Play bakes the navmesh from the full-resolution terrain (about 2.2
-  million triangles) on the main thread: a pause of a few seconds. Moving that
-  off the main thread is in [ENGINE_PLAN.md](../ENGINE_PLAN.md).

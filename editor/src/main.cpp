@@ -318,17 +318,7 @@ static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::
     }
     schizo::editor::play_message() = {};          // its time counts from the start of Play
     schizo::editor::play_camera_shake() = 0.0f;
-    // Agents walk the navmesh: bake it now when there are agents and none.
-    if (st.scene_navmesh.empty()) {
-        bool agents = false;
-        for (const auto& e : scene->GetEntities())
-            if (e) if (const auto* ag = std::as_const(*e).GetNpcAgentComponent(); ag && ag->enabled) { agents = true; break; }
-        if (agents) {
-            GWS_PROFILE_ZONE("play.navmesh_bake");
-            st.nav_stats = schizo::editor::bake_navmesh_from_scene(scene, st.scene_navmesh);
-            spdlog::info("Play: baked the navmesh for the scene's agents ({} triangles)", st.nav_stats.triangles);
-        }
-    }
+    { GWS_PROFILE_ZONE("play.navmesh_bake"); schizo::editor::bake_navmesh_for_play(scene, st.scene_navmesh, st.nav_stats); }
     bool started = false;
     { GWS_PROFILE_ZONE("play.start_playback"); started = st.scene_playback_manager->StartPlayback(scene); }
     if (!started) {
@@ -9275,7 +9265,7 @@ int main(int argc, char** argv) {
                 }
                 if(editor_state.editor_scene->LoadScene(path)){
                     auto scene=editor_state.editor_scene->GetScene();editor_state.scene_playback_manager->SetNetClientMode(editor_state.online_game.client());
-                    if(!editor_state.online_game.client()){bool agents=false;for(const auto& object:scene->GetEntities())if(object){const auto* npc=std::as_const(*object).GetNpcAgentComponent();if(npc&&npc->enabled){agents=true;break;}}if(agents)editor_state.nav_stats=schizo::editor::bake_navmesh_from_scene(scene,editor_state.scene_navmesh);}
+                    if(!editor_state.online_game.client())schizo::editor::bake_navmesh_for_play(scene,editor_state.scene_navmesh,editor_state.nav_stats);
                     editor_state.scene_playback_manager->StartPlayback(scene);editor_state.net_autoplay_started=false;editor_state.net_autoplay_failed=false;
                     editor_state.online_game.scene_ready(scene,path,*editor_state.scene_playback_manager,ecs_bridge,editor_state.net_session);
                     spdlog::info("[online] scene travel completed: {}",path);trace_event("scene travel: "+path);
