@@ -131,6 +131,10 @@ for gws_asset_group in skies scripts; do
     [[ ! -d "$gws_repo_root/assets/$gws_asset_group" ]] || \
         cp -a "$gws_repo_root/assets/$gws_asset_group" "$gws_stage/assets/"
 done
+# The licences of the Engine and of everything it contains go with every game.
+mkdir -p "$gws_stage/licenses"
+install -m 644 "$gws_repo_root/LICENSE" "$gws_stage/licenses/GameWorldshaper-LICENSE.txt"
+install -m 644 "$gws_repo_root/THIRD_PARTY_NOTICES.md" "$gws_stage/licenses/THIRD_PARTY_NOTICES.md"
 mkdir -p "$gws_stage/project/assets/scripts"
 [[ ! -d "$gws_repo_root/assets/scripts" ]] || \
     cp -an "$gws_repo_root/assets/scripts/." "$gws_stage/project/assets/scripts/"

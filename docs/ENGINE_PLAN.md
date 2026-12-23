@@ -387,7 +387,7 @@ tools, and Linux for the editor, the server and exported Python games. See
 |---|---|---|---|---|
 | [SHP-1] | Steam (Hub#10) | Missing | upload, achievements, cloud saves, workshop | M |
 | [SHP-2] | Small updates for a shipped game | Missing | packages are addressed by content, so a difference is easy to find | M |
-| [SHP-3] | Licences | Partial | a legal review, the governing law and the holder are open, and the licence texts of stb, VMA, glad, meshoptimizer, pocketpy, tinygltf and glslang are not shipped | S |
+| [SHP-3] | Licences | Partial | a legal review of the engine's own licence, the governing law and the holder are open | S |
 | [SHP-4] | A module format | Missing | `module.schizo`: what it needs, and installing from Git. The format only, no shop | M |
 | [SHP-5] | Git in the editor | Missing | state of files, scene differences in words ("2 entities added"), locks for files that cannot be merged | M |
 | [SHP-6] | Crash reports from players | Partial | a report is written on the player's machine, and `gws crash` groups reports and opens one issue per cause. Missing: a way for a player to send one | M |

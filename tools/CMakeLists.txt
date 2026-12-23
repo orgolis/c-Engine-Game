@@ -397,6 +397,14 @@ if(MINGW)
     target_link_options(includes_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
+# notices_check: THIRD_PARTY_NOTICES.md has the licence of everything in third_party/, word
+# for word, and every package and exported game gets it.
+add_executable(notices_check notices_check/main.cpp)
+target_compile_features(notices_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(notices_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
 # animgraph_check: a state machine fails QUIETLY. A transition left pointing at
 # a deleted state never fires; an unreachable state is authored work that never
 # plays; a transition with no conditions fires the instant it is entered. None

@@ -150,7 +150,8 @@ exports a small project this way and reads the result back.
 The Linux editor exports a Linux game and, through a cross compiler, a Windows
 one -- from **Project > Export Game...**, choosing `Linux`, `Windows` or both:
 
-- `MyGame-linux-x86_64.run` -- one self-extracting file: `chmod +x` it and run it.
+- `MyGame-linux-x86_64.run` -- one self-extracting file: `chmod +x` it and run it. With
+  `--licenses` it prints the licences of the engine and of what the engine contains.
 - `MyGame-windows-x86_64.zip`. The first Windows export downloads a pinned
   portable llvm-mingw compiler (about 84 MB) into `build/toolchains`.
 

@@ -92,6 +92,11 @@ for gws_asset_group in skies scripts; do
     fi
 done
 
+# The licences of the Engine and of everything it contains go with every game.
+mkdir -p "$gws_stage/licenses"
+install -m 644 "$gws_repo_root/LICENSE" "$gws_stage/licenses/GameWorldshaper-LICENSE.txt"
+install -m 644 "$gws_repo_root/THIRD_PARTY_NOTICES.md" "$gws_stage/licenses/THIRD_PARTY_NOTICES.md"
+
 # Script SDK files are defaults, not project content. Merge them without
 # replacing a project file with the same name.
 mkdir -p "$gws_stage/project/assets/scripts"
@@ -121,6 +126,7 @@ printf '%s\n' \
     "Start: ./$gws_game_name" \
     "Scene: $gws_default_scene" \
     "ESC releases input; click the game to resume. Close the window to quit." \
+    "Licences: in the folder licenses, or $(basename -- "$gws_single_file") --licenses" \
     > "$gws_stage/README.txt"
 
 echo "[5/5] Creating the self-extracting single-file game"
@@ -130,12 +136,17 @@ mkdir -p "$(dirname -- "$gws_single_file")"
 #   2. the compressed game folder appended after __GWS_PAYLOAD__.
 # At startup the shell finds that marker, extracts everything after it into a
 # temporary folder, starts the real engine binary, then removes the folder.
+# Nobody sees that folder, so `MyGame.run --licenses` prints the licences in it.
 {
     printf '%s\n' \
         '#!/usr/bin/env bash' \
         'set -euo pipefail' \
         "gws_launcher=$(printf '%q' "$gws_game_name")" \
         'gws_payload_line="$(awk '\''/^__GWS_PAYLOAD__$/ { print NR + 1; exit }'\'' "$0")"' \
+        'if [[ "${1:-}" == --licenses ]]; then' \
+        '    tail -n +"$gws_payload_line" "$0" | tar -xzO ./licenses' \
+        '    exit' \
+        'fi' \
         'gws_temp_dir="$(mktemp -d /tmp/gameworldshaper-game.XXXXXX)"' \
         'gws_cleanup() { rm -rf -- "$gws_temp_dir"; }' \
         'trap gws_cleanup EXIT' \

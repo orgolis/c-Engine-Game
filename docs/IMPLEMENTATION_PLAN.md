@@ -62,7 +62,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **1d · Things that come out wrong**
 
-- [ ] **14** · [SHP-3] · Licences, part one: the seven missing texts (S)
+- [x] **14** · [SHP-3] · Licences, part one: the seven missing texts (S)
 - [x] **15** · [BUG-1] · A light loses its colour on loading (S)
 - [ ] **16** · [BUG-9] · A collider set to Trigger is solid (S)
 - [ ] **17** · [PHY-7] · Friction and bounce per collider (S)
@@ -464,10 +464,6 @@ Some issues build a piece that others wait for. Build it so that all of them can
 
 #### 1d. Things that come out wrong
 
-- **14 · [SHP-3]** (S) **Licences, part one: the seven missing texts.** Ship the licence
-  texts of stb, VMA, glad, meshoptimizer, pocketpy, tinygltf and glslang with every release.
-  Most of these licences ask for it, and the releases are public already. *Proof:* a check
-  compares the shipped texts with `third_party/`.
 - **16 · [BUG-9]** (S) **A collider set to Trigger is solid.** `BodyDesc` gets a `sensor`
   flag, which Jolt knows as `mIsSensor`. Correct the tooltip. *Proof:* a box falls through a
   trigger, and the player walks through it.
@@ -940,7 +936,7 @@ step touches its subject.
 
 - **104 · [SHP-3]** (S) **Licences, the rest.** The legal review of the engine's own
   licence, its governing law and its holder. This needs a person. *Proof:* nothing is open
-  any more in [LICENSING.md](LICENSING.md). *After* [SHP-3], part one.
+  any more in [LICENSING.md](LICENSING.md).
 - **105 · [PLT-1]** (M) **The rest of Linux.** In this order: C++ scripts (`dlopen`), C#
   scripts, call stacks in crash reports, an exporter with everything the Windows one does,
   the Hub. *Proof:* the test game, exported on Linux and played there.

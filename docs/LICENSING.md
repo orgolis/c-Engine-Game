@@ -95,24 +95,30 @@ Note what section 10 does **not** say: contributing does not waive the royalty o
 contributor's own products. That would create an incentive to contribute trivially in
 order to ship commercially free of charge.
 
+## The licences of others
+
+What the Engine contains keeps its own licence, and nearly all of these licences ask for
+their text to be passed on. So:
+
+- Every folder in `third_party/` has the licence of what is in it.
+  (`glad` and `tinygltf` have none: the code in them was written for the Engine.
+  `tinyusdz-parts` has nothing but licences, those of the code inside TinyUSDZ.)
+- [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) has a table of the components and
+  the text of every one of these licences.
+- That file and `LICENSE` are in every package of the Engine since 0.8.6, and in the folder
+  `licenses` of every exported game: from the Windows editor since 0.8.54, from Linux since
+  0.9.51. A game for Linux is one file, so `MyGame.run --licenses` prints them.
+- `notices_check` (part of `gws test`) compares the texts with `third_party/` and looks
+  whether everything that makes a package sends them along.
+
+Something new in `third_party/`? Put its licence next to it, add a row to the table and run
+`notices_check --write`.
+
 ## Open items
 
 1. **Legal review** — see above.
 2. **Governing law** — name the jurisdiction in section 12.
 3. **Copyright holder** — legal name or entity in place of the handle.
-4. **Vendored licence texts.** `stb`, `vma`, `glad`, `meshoptimizer`, `pocketpy`,
-   `tinygltf` and `glslang` are vendored as bare sources with **no upstream `LICENSE`
-   file beside them**. MIT and BSD both require the notice to travel with the code.
-   `THIRD_PARTY_NOTICES.md` currently carries that obligation alone, which is thin —
-   place each upstream licence file next to its source.
-5. ~~**Release archives should include `THIRD_PARTY_NOTICES.md` and `LICENSE`.**~~
-   **Fixed for new releases.** Both files are part of the engine install component,
-   so every package from 0.8.6 on carries them, Windows and Linux; the Linux package
-   adds them itself even when built from an older tag, so 0.8.5's has them too.
-   Windows packages up to 0.8.5 shipped without them and cannot be changed after
-   the fact. Games exported on Windows (0.8.54 on) carry both in their `licenses/`
-   folder. **Still open:** the Linux exporters (`tools/export_game_*.sh`) do not copy
-   them, and a Product that embeds the Engine has the same obligation (licence section 6).
-6. **Attribution enforcement is honour-based** and that is fine, but the engine could
+4. **Attribution enforcement is honour-based** and that is fine, but the engine could
    make compliance the path of least resistance — a built-in "Made with
    GameWorldshaper" splash that a product gets for free unless it opts out.
