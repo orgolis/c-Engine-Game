@@ -465,7 +465,7 @@ std::cout << "Components: " << entity->GetComponents().size() << std::endl;
 ## Saving and prefabs
 
 Scenes are text files (`editor/src/scene_serializer.cpp`). What does not fit in there is
-in files next to the scene that carry its name. Copy or move them together:
+in files next to the scene that carry its name:
 
 | File | Holds |
 |---|---|
@@ -476,6 +476,16 @@ in files next to the scene that carry its name. Copy or move them together:
 | `north.scene.biome_0_1.paint`, `north.scene.foliage_0_1.mask` | what was painted on it |
 
 The scene names its data files, so scenes with other names for them still open.
+
+In the asset browser they stay together. Renaming, duplicating, cutting, pasting and deleting
+a scene takes all of its files along, and the scene names them by their new names
+(`editor/include/scene_file_ops.h`). A ground file that another scene in the folder names as
+well is copied, not moved. The scene that is open goes on under its new name, and the
+project's default scene is found there too. Outside the editor, copy or move them together.
+
+Paths are UTF-8, in the files and in the programs: on Windows a manifest says so
+(`cmake/windows/program.manifest`), so a project can be in a folder such as `Übung ä`. Files
+from before v0.9.49 can have paths in the code page of the system. They open as well.
 
 **File > Save Scene** (Ctrl+S) writes all of these files or none
 (`engine/scene/include/save_files.h`). Each one is written under a temporary name first, and

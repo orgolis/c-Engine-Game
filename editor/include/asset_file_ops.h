@@ -18,7 +18,11 @@
 //      filesystem, because the failures there are silent rather than loud --
 //      trailing spaces are stripped, and the reserved device names fail in ways
 //      that read as "the editor is broken".
+//
+// A scene is more than one file; it goes with all of them (scene_file_ops.h).
 // ============================================================================
+
+#include "scene_file_ops.h"
 
 #include <algorithm>
 #include <chrono>
@@ -48,6 +52,7 @@ enum class Error {
     IntoOwnSubtree,
     SameLocation,
     Filesystem,
+    SceneFiles,
 };
 
 /// Human-facing reason, written to be shown verbatim in the UI.
@@ -64,6 +69,8 @@ inline const char* message(Error e) {
         case Error::IntoOwnSubtree:     return "A folder cannot be pasted inside itself.";
         case Error::SameLocation:       return "Source and destination are the same folder.";
         case Error::Filesystem:         return "The operating system refused the operation.";
+        case Error::SceneFiles:         return "Not all files of the scene could be written, so none was. "
+                                               "The log says which one.";
     }
     return "Unknown error.";
 }
@@ -122,11 +129,16 @@ inline void split_name(const std::string& name, std::string& stem, std::string& 
     else                          { stem = name.substr(0, dot); ext = name.substr(dot); }
 }
 
+/// Nothing is there yet that would be overwritten.
+inline bool is_free(const fs::path& p) {
+    std::error_code ec;
+    return is_scene_file(p) ? scene_name_is_free(p) : !fs::exists(p, ec);
+}
+
 /// First free path of the form "<stem>[ (n)]<ext>" beside `desired`.
 /// Returns `desired` untouched when nothing is in the way.
 inline fs::path unique_sibling(const fs::path& desired) {
-    std::error_code ec;
-    if (!fs::exists(desired, ec)) return desired;
+    if (is_free(desired)) return desired;
 
     std::string stem, ext;
     split_name(desired.filename().string(), stem, ext);
@@ -137,7 +149,7 @@ inline fs::path unique_sibling(const fs::path& desired) {
     // spin forever inside a UI frame.
     for (int n = 2; n < 10000; ++n) {
         fs::path candidate = dir / (stem + " (" + std::to_string(n) + ")" + ext);
-        if (!fs::exists(candidate, ec)) return candidate;
+        if (is_free(candidate)) return candidate;
     }
     return {};
 }
@@ -171,28 +183,23 @@ inline Error rename(const fs::path& src, const std::string& new_name, fs::path* 
     Error why = Error::None;
     if (!is_valid_filename(new_name, &why)) return why;
 
+    // "south" typed over "north.scene": without its ending it is no scene any more.
+    const bool scene = is_scene_file(src) && fs::is_regular_file(src, ec);
     fs::path dst = src.parent_path() / new_name;
+    if (scene && !is_scene_file(dst)) dst += src.extension();
 
     // A rename to the same name is success, not a collision -- otherwise
     // opening the rename box and pressing Enter reports an error.
     if (dst == src) { if (out) *out = src; return Error::None; }
 
-    // Case-only renames ("readme" -> "README") collide with themselves on
-    // Windows' case-insensitive filesystem, so they must bypass uniquifying or
-    // they would land on "README (2)".
-    const bool case_only = dst.parent_path() == src.parent_path() &&
-                           dst.filename().string().size() == src.filename().string().size() &&
-                           std::equal(dst.filename().string().begin(), dst.filename().string().end(),
-                                      src.filename().string().begin(),
-                                      [](char a, char b) {
-                                          return std::tolower(static_cast<unsigned char>(a)) ==
-                                                 std::tolower(static_cast<unsigned char>(b));
-                                      });
-    if (!case_only) dst = unique_sibling(dst);
+    // "readme" -> "README": on Windows the new name is the file itself, not
+    // another one in the way, or it would land on "README (2)".
+    if (!fs::equivalent(src, dst, ec) || ec) dst = unique_sibling(dst);
     if (dst.empty()) return Error::Filesystem;
 
-    fs::rename(src, dst, ec);
-    if (ec) return Error::Filesystem;
+    ec.clear();
+    if (scene) { if (!transfer_scene(src, dst, /*move=*/true)) return Error::SceneFiles; }
+    else       { fs::rename(src, dst, ec); if (ec) return Error::Filesystem; }
     if (out) *out = dst;
     return Error::None;
 }
@@ -208,7 +215,9 @@ inline Error duplicate(const fs::path& src, fs::path* out = nullptr) {
 
     if (fs::is_directory(src, ec))
         fs::copy(src, dst, fs::copy_options::recursive, ec);
-    else
+    else if (is_scene_file(src)) {
+        if (!transfer_scene(src, dst, /*move=*/false)) return Error::SceneFiles;
+    } else
         fs::copy_file(src, dst, ec);
 
     if (ec) return Error::Filesystem;
@@ -249,7 +258,8 @@ inline bool is_inside(const fs::path& maybe_child, const fs::path& dir) {
 
 /// Paste the clipboard into `dst_dir`. A cut clears the clipboard on success
 /// (Explorer does the same -- a cut is one move, not a stamp); a copy keeps it,
-/// so the same file can be pasted into several folders.
+/// so the same file can be pasted into several folders. `out` gets where each
+/// item is now, in the clipboard's order; after an error, those before it.
 inline Error paste(Clipboard& clip, const fs::path& dst_dir,
                    std::vector<fs::path>* out = nullptr) {
     std::error_code ec;
@@ -264,14 +274,18 @@ inline Error paste(Clipboard& clip, const fs::path& dst_dir,
         if (clip.cut && src.parent_path() == dst_dir) return Error::SameLocation;
     }
 
-    std::vector<fs::path> made;
+    std::vector<fs::path> local;
+    std::vector<fs::path>& made = out ? *out : local;
+    made.clear();
     for (const fs::path& src : clip.items) {
         const bool same_dir = (src.parent_path() == dst_dir);
         fs::path dst = same_dir ? copy_sibling(src)
                                 : unique_sibling(dst_dir / src.filename());
         if (dst.empty()) return Error::Filesystem;
 
-        if (clip.cut) {
+        if (is_scene_file(src) && !fs::is_directory(src, ec)) {
+            if (!transfer_scene(src, dst, clip.cut)) return Error::SceneFiles;
+        } else if (clip.cut) {
             fs::rename(src, dst, ec);
             if (ec) {
                 // Across volumes rename fails; fall back to copy-then-delete,
@@ -292,7 +306,6 @@ inline Error paste(Clipboard& clip, const fs::path& dst_dir,
     }
 
     if (clip.cut) clip.clear();
-    if (out) *out = made;
     return Error::None;
 }
 

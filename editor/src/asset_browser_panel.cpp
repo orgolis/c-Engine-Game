@@ -793,6 +793,30 @@ void AssetBrowserPanel::report(assetops::Error err, const std::string& ok_messag
     spdlog::info("[AssetBrowser] {}", ok_message);
 }
 
+void AssetBrowserPanel::rename_to(const std::string& new_name) {
+    const fs::path from = pending_rename_;
+    fs::path to;
+    const assetops::Error err = assetops::rename(from, new_name, &to);
+    if (err == assetops::Error::None && to != from && on_moved) on_moved(from, to);
+    report(err, "Renamed to " + to.filename().string());
+}
+
+void AssetBrowserPanel::duplicate(const AssetEntry& e) {
+    fs::path to;
+    const assetops::Error err = assetops::duplicate(e.abs_path, &to);
+    report(err, "Created " + to.filename().string());
+}
+
+void AssetBrowserPanel::paste(assetops::Clipboard& clip, const fs::path& dir) {
+    const assetops::Clipboard was = clip;
+    std::vector<fs::path> made;
+    const assetops::Error err = assetops::paste(clip, dir, &made);
+    if (was.cut && on_moved)
+        for (std::size_t i = 0; i < made.size(); ++i) on_moved(was.items[i], made[i]);
+    if (made.empty()) report(err, "Nothing to paste.");
+    else              report(err, (was.cut ? "Moved " : "Pasted ") + made[0].filename().string() + " to " + dir.filename().string());
+}
+
 void AssetBrowserPanel::begin_rename(const AssetEntry& e) {
     pending_rename_ = e.abs_path;
     std::snprintf(rename_buf_, sizeof rename_buf_, "%s", e.name.c_str());
@@ -824,20 +848,12 @@ void AssetBrowserPanel::render_edit_items(const AssetEntry* e) {
     const fs::path paste_dst = into_dir ? fs::path(e->abs_path) : current_;
     const std::string paste_label =
         into_dir ? std::string("Paste into \"") + e->name + "\"" : std::string("Paste");
-    if (ImGui::MenuItem(paste_label.c_str(), "Ctrl+V", false, !clipboard_.empty())) {
-        std::vector<fs::path> made;
-        const assetops::Error err = assetops::paste(clipboard_, paste_dst, &made);
-        report(err, made.empty() ? "Pasted." : "Pasted " + made[0].filename().string());
-    }
+    if (ImGui::MenuItem(paste_label.c_str(), "Ctrl+V", false, !clipboard_.empty())) paste(clipboard_, paste_dst);
 
     ImGui::Separator();
 
     if (ImGui::MenuItem("Rename", "F2", false, has_item)) begin_rename(*e);
-    if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, has_item)) {
-        fs::path out;
-        const assetops::Error err = assetops::duplicate(e->abs_path, &out);
-        report(err, out.empty() ? "Duplicated." : "Created " + out.filename().string());
-    }
+    if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, has_item)) duplicate(*e);
     if (ImGui::MenuItem("Delete...", "Del", false, has_item)) pending_delete_ = e->abs_path;
 }
 
@@ -888,9 +904,7 @@ void AssetBrowserPanel::render_move_target(const fs::path& dst_dir) {
             if (ImGui::AcceptDragDropPayload(tag)) {
                 assetops::Clipboard move;
                 move.cut_one(drag_abs_path_);
-                const assetops::Error err = assetops::paste(move, dst_dir);
-                report(err, "Moved " + fs::path(drag_abs_path_).filename().string() +
-                            " to " + dst_dir.filename().string());
+                paste(move, dst_dir);
                 drag_abs_path_.clear();
             }
             break;
@@ -947,20 +961,14 @@ void AssetBrowserPanel::handle_shortcuts() {
     const AssetEntry* e = selected_entry();
 
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_V, false) && !clipboard_.empty()) {
-        std::vector<fs::path> made;
-        const assetops::Error err = assetops::paste(clipboard_, current_, &made);
-        report(err, made.empty() ? "Pasted." : "Pasted " + made[0].filename().string());
+        paste(clipboard_, current_);
         return;
     }
     if (!e) return;
 
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) clipboard_.copy_one(e->abs_path);
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_X, false)) clipboard_.cut_one(e->abs_path);
-    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) {
-        fs::path out;
-        const assetops::Error err = assetops::duplicate(e->abs_path, &out);
-        report(err, out.empty() ? "Duplicated." : "Created " + out.filename().string());
-    }
+    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicate(*e);
     if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_F2, false))     begin_rename(*e);
     if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) pending_delete_ = e->abs_path;
     if (ImGui::GetIO().KeyAlt && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) begin_properties(*e);
@@ -1097,9 +1105,7 @@ void AssetBrowserPanel::render_modals() {
         }
         ImGui::BeginDisabled(!name_ok);
         if ((ImGui::Button("Rename", ImVec2(120, 0)) || (submit && name_ok)) && name_ok) {
-            fs::path out;
-            const assetops::Error err = assetops::rename(pending_rename_, rename_buf_, &out);
-            report(err, out.empty() ? "Renamed." : "Renamed to " + out.filename().string());
+            rename_to(rename_buf_);
             pending_rename_.clear();
             ImGui::CloseCurrentPopup();
         }
@@ -1141,17 +1147,26 @@ void AssetBrowserPanel::render_modals() {
     }
 
     // Delete confirmation.
-    if (!pending_delete_.empty() && !ImGui::IsPopupOpen("Delete?##ab"))
+    if (!pending_delete_.empty() && !ImGui::IsPopupOpen("Delete?##ab")) {
         ImGui::OpenPopup("Delete?##ab");
+        std::error_code ec;
+        pending_delete_more_ = is_scene_file(pending_delete_) && fs::is_regular_file(pending_delete_, ec) ? files_of_scene(pending_delete_).size() - 1 : 0;
+    }
     if (ImGui::BeginPopupModal("Delete?##ab", nullptr,
                                ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::Text("Permanently delete\n%s ?", pending_delete_.c_str());
+        if (pending_delete_more_) ImGui::TextDisabled("With its ground, gameplay values and logic (%zu more files).", pending_delete_more_);
         ImGui::Separator();
         if (ImGui::Button("Delete", ImVec2(120, 0))) {
             std::error_code ec;
-            const uintmax_t n = fs::remove_all(pending_delete_, ec);
-            if (ec) spdlog::warn("[AssetBrowser] delete failed: {}", ec.message());
-            else    spdlog::info("[AssetBrowser] deleted {} item(s): {}", n, pending_delete_);
+            if (is_scene_file(pending_delete_) && fs::is_regular_file(pending_delete_, ec)) {
+                if (delete_scene(pending_delete_)) spdlog::info("[AssetBrowser] deleted {} with its files", pending_delete_);
+                else                               report(assetops::Error::Filesystem, "");
+            } else {
+                const uintmax_t n = fs::remove_all(pending_delete_, ec);
+                if (ec) spdlog::warn("[AssetBrowser] delete failed: {}", ec.message());
+                else    spdlog::info("[AssetBrowser] deleted {} item(s): {}", n, pending_delete_);
+            }
             pending_delete_.clear();
             dirty_ = true;
             ImGui::CloseCurrentPopup();

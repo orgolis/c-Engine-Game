@@ -100,6 +100,12 @@ public:
     /// Returns the name written, or empty on failure.
     std::function<std::string(uint32_t entity_id, const std::string& dest_dir)> on_drop_entity;
 
+    /// A file or a folder has another name or another place now (absolute
+    /// paths): renamed, cut and pasted, or dragged. Whoever has it open, or a
+    /// file in it, goes on there; else the next save would bring the old one
+    /// back.
+    std::function<void(const std::filesystem::path& from, const std::filesystem::path& to)> on_moved;
+
 private:
     // ---- data ----
     struct Root { std::string label; std::filesystem::path path; };
@@ -137,6 +143,7 @@ private:
 
     // Pending modal state
     std::string pending_delete_;             // abs path awaiting confirmation
+    std::size_t pending_delete_more_ = 0;    // files that go with it (a scene's)
     char        new_folder_buf_[128] = {};
     char        new_file_buf_[128]   = {};   // filename for the "New <file>" modal
     std::string new_file_template_;          // content written to a new file
@@ -183,6 +190,9 @@ private:
     void begin_rename(const AssetEntry& e);
     void begin_properties(const AssetEntry& e);
     void report(assetops::Error err, const std::string& ok_message);
+    void rename_to(const std::string& new_name); // the file of the rename window
+    void duplicate(const AssetEntry& e);
+    void paste(assetops::Clipboard& clip, const std::filesystem::path& dir);
     const AssetEntry* selected_entry() const;
     void render_new_menu();                  // "New" items (folder / script / item-defs / text)
     void render_modals();

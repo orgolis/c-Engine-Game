@@ -68,6 +68,9 @@ public:
      * @brief Get current scene filename
      */
     const std::string& GetSceneFilepath() const { return scene_filepath_; }
+
+    /// Its file has another name or place now: the next save goes there.
+    void SetSceneFilepath(const std::string& filepath) { scene_filepath_ = filepath; }
     
     /**
      * @brief Check if scene has unsaved changes

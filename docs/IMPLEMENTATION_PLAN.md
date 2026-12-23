@@ -44,7 +44,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 **1b · A scene file you can rely on**
 
 - [x] NEW-7 · A project in a folder with an umlaut does not open (S)
-- [ ] NEW-8 · A scene renamed or copied in the asset browser loses its other files (S)
+- [x] NEW-8 · A scene renamed or copied in the asset browser loses its other files (S)
 - [ ] **5** · NEW-3 · Saved numbers keep six digits (S)
 - [ ] **6** · NEW-4 · A permanent ID for every object, a version in every scene (M)
 - [ ] **7** · [BUG-16] · Switching a parent off and on switches on all its children (M)
@@ -449,13 +449,6 @@ Block 1b makes the scene file reliable: undo, prefabs and saved games build on i
 
 #### 1b. A scene file you can rely on
 
-- **NEW-8** (S) **A scene renamed or copied in the asset browser loses its other files.**
-  `asset_file_ops.h` moves the one file it is given. The gameplay components and the logic
-  graph stay behind under the old name, and the scene opens without them. In another folder
-  the ground is missing too. Rename, duplicate, cut and paste take all files of a scene
-  along, and the scene names them by their new names. A ground file that another scene in
-  the folder names is copied, not moved. The scene that is open goes on under its new name.
-  *Proof:* `assetops_check` renames, copies and moves a scene, and it loads with everything.
 - **5 · NEW-3** (S) **Saved numbers keep six digits.** An object 12 km from the origin comes
   back 22 mm off, one at 1.2 km 2 mm. Write each number with the fewest digits that read
   back exactly (`std::to_chars`). It has to come before copying and undo, which write

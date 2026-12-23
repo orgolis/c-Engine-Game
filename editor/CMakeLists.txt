@@ -3,6 +3,7 @@
 # linker does with any library, a check takes only the parts it calls.
 add_library(editor_core STATIC
     src/ecs_bridge.cpp
+    src/scene_file_ops.cpp
     src/scene_serializer.cpp
     src/editor_scene.cpp
     src/edit_coalescer.cpp

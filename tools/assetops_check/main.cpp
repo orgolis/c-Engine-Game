@@ -12,15 +12,32 @@
 //   * Cutting a file into the folder it already occupies must not duplicate it.
 //   * A copy stays on the clipboard; a cut does not. Getting that backwards
 //     turns one move into a stamp that scatters copies.
+//   * A scene is several files. Renamed alone it still opens -- without its
+//     ground, its health values and its logic.
 //
 // Runs in a temp directory it creates and removes.
 // ============================================================================
 
 #include "asset_file_ops.h"
 
+#include "biome.h"
+#include "ecs/components.h"
+#include "ecs/gameplay_logic.h"
+#include "ecs/world.h"
+#include "ecs_bridge.h"
+#include "editor_scene.h"
+#include "entity.h"
+#include "foliage.h"
+#include "save_files.h"
+#include "scene.h"
+#include "terrain_component.h"
+
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <memory>
 #include <string>
 
 namespace ops = schizo::editor::assetops;
@@ -317,6 +334,152 @@ static void test_properties(const fs::path& dir) {
 }
 
 // ---------------------------------------------------------------------------
+// A scene with everything that lies beside it
+
+using namespace schizo;
+
+static std::string read(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+}
+
+static std::map<std::string, std::string> all_of(const fs::path& dir) {
+    std::map<std::string, std::string> m;
+    for (const auto& f : fs::directory_iterator(dir)) m[f.path().filename().string()] = read(f.path());
+    return m;
+}
+
+// The files in `dir` whose name begins with `prefix`.
+static std::size_t called(const fs::path& dir, const std::string& prefix) {
+    std::size_t n = 0;
+    for (const auto& [name, bytes] : all_of(dir)) n += name.rfind(prefix, 0) == 0;
+    return n;
+}
+
+// A ground of this height with painted plants and a painted biome, a player with
+// this much health, and a logic graph.
+static bool save_level(const fs::path& path, float height, float health) {
+    editor::EcsSceneBridge bridge;
+    editor::EditorScene ed;
+    ed.SetEcsBridge(&bridge);
+    auto ground = ed.GetScene()->CreateEntity("Ground");
+    auto& heights = ground->AddComponent<scene::TerrainComponent>()->MutableHeights();
+    std::fill(heights.begin(), heights.end(), height);
+    scene::FoliageLayer plants;
+    plants.mask.assign(static_cast<std::size_t>(scene::kFoliageMaskRes) * scene::kFoliageMaskRes, 77);
+    ground->AddComponent<scene::FoliageComponent>()->MutableLayers().push_back(plants);
+    scene::Biome biome;
+    biome.name = "Moor";
+    biome.paint.assign(static_cast<std::size_t>(scene::kBiomeRes) * scene::kBiomeRes, 99);
+    ground->AddComponent<scene::BiomeComponent>()->MutableBiomes().push_back(biome);
+    const auto player = ed.GetScene()->CreateEntity("Player");
+    bridge.sync_and_run(ed.GetScene());
+    const auto at = bridge.components_of(*player, /*make=*/true);
+    ecs::Health h;
+    h.current = h.max = health;
+    at.world->add<ecs::Health>(static_cast<ecs::Entity>(at.entity), h);
+    bridge.logic_graph().add_node(ecs::LogicNodeKind::OnStart, 0.0f, 0.0f);
+    return ed.SaveScene(path.string());
+}
+
+// Everything save_level() put into it is there.
+static bool has_all(const fs::path& path, float height, float health) {
+    editor::EcsSceneBridge bridge;
+    editor::EditorScene ed;
+    ed.SetEcsBridge(&bridge);
+    if (!ed.LoadScene(path.string())) return false;
+    const auto ground = ed.GetScene()->GetEntityByName("Ground"), player = ed.GetScene()->GetEntityByName("Player");
+    if (!ground || !player) return false;
+    const auto terrain = ground->GetComponent<scene::TerrainComponent>();
+    const auto plants = ground->GetComponent<scene::FoliageComponent>();
+    const auto biomes = ground->GetComponent<scene::BiomeComponent>();
+    const auto at = bridge.components_of(*player);
+    const auto* h = at ? at.world->try_get<ecs::Health>(static_cast<ecs::Entity>(at.entity)) : nullptr;
+    return terrain && !terrain->Heights().empty() && terrain->Heights()[0] == height &&
+           plants && plants->Layers().size() == 1 && !plants->Layers()[0].mask.empty() && plants->Layers()[0].mask[0] == 77 &&
+           biomes && biomes->Biomes().size() == 1 && !biomes->Biomes()[0].paint.empty() && biomes->Biomes()[0].paint[0] == 99 &&
+           h && h->current == health && !bridge.logic_text().empty();
+}
+
+// As versions before 0.9.48 wrote it: the ground under a name that says nothing of the scene.
+static void save_old_level(const fs::path& path, const std::string& ground) {
+    write_file(path, "SCENE_NAME=Old\r\nENTITY_COUNT=1\r\n[ENTITY_0]\r\nID=1\r\nNAME=" + ground + "\r\nTERRAIN_RES=17\r\nTERRAIN_SIZE=100\r\nTERRAIN_HEIGHTS=" + ground + "\r\n");
+}
+
+static void test_scene(const fs::path& dir) {
+    std::cout << "-- a scene goes with all its files --\n";
+    const fs::path a = dir / "scenes", b = dir / "other scenes";
+    fs::create_directories(a);
+    fs::create_directories(b);
+    fs::path out;
+
+    check(save_level(a / "north.scene", 3.0f, 42.0f) && has_all(a / "north.scene", 3.0f, 42.0f), "a scene with a ground, plants, biomes, health and logic");
+    const std::size_t files = called(a, "north.scene");
+    check(files == 7, "is seven files: " + std::to_string(files));
+
+    check(ops::rename(a / "north.scene", "south", &out) == ops::Error::None && out.filename() == "south.scene", "renamed to \"south\" it is south.scene");
+    check(called(a, "north") == 0 && called(a, "south.scene") == files, "all its files have the new name, none the old one");
+    check(has_all(a / "south.scene", 3.0f, 42.0f), "and it opens with everything");
+
+    check(ops::duplicate(a / "south.scene", &out) == ops::Error::None && out.filename() == "south - Copy.scene", "duplicated");
+    check(has_all(out, 3.0f, 42.0f) && has_all(a / "south.scene", 3.0f, 42.0f), "both open with everything");
+    check(save_level(out, 8.0f, 7.0f) && has_all(out, 8.0f, 7.0f) && has_all(a / "south.scene", 3.0f, 42.0f), "changing the copy leaves the original alone");
+
+    ops::Clipboard clip;
+    clip.copy_one(a / "south.scene");
+    check(ops::paste(clip, b) == ops::Error::None && has_all(b / "south.scene", 3.0f, 42.0f) && has_all(a / "south.scene", 3.0f, 42.0f), "copied into another folder");
+    clip.cut_one(a / "south.scene");
+    std::vector<fs::path> made;
+    check(ops::paste(clip, b, &made) == ops::Error::None && made.size() == 1 && made[0].filename() == "south (2).scene", "moved to where one of that name is: the next free name");
+    check(called(a, "south.scene") == 0 && has_all(b / "south (2).scene", 3.0f, 42.0f) && has_all(b / "south.scene", 3.0f, 42.0f), "nothing is left behind, and both are whole");
+
+    // Letters only. The folder has to show the new ones.
+    check(ops::rename(b / "south.scene", "South.scene", &out) == ops::Error::None && called(b, "South.scene") == files && called(b, "south.scene") == 0, "south -> South, for all files");
+    check(has_all(b / "South.scene", 3.0f, 42.0f), "and it opens with everything");
+
+    // The rest of a scene somebody deleted elsewhere: not the new one's.
+    write_file(a / "west.scene.gameplay", "ENTITY 0\n");
+    check(ops::rename(b / "South.scene", "east.scene") == ops::Error::None && ops::duplicate(b / "east.scene", &out) == ops::Error::None, "again under other names");
+    clip.cut_one(b / "east.scene");
+    check(ops::paste(clip, a) == ops::Error::None && ops::rename(a / "east.scene", "west.scene", &out) == ops::Error::None && out.filename() == "west (2).scene",
+          "a name with old files around is not taken: " + out.filename().string());
+    check(has_all(out, 3.0f, 42.0f) && read(a / "west.scene.gameplay") == "ENTITY 0\n", "nothing is mixed up with them");
+
+    // All of them or none.
+    const auto before_a = all_of(a), before_b = all_of(b);
+    fs::create_directories(b / "blocked.scene.gameplay.tmp" / "x");
+    check(!editor::transfer_scene(out, b / "blocked.scene", /*move=*/true), "a scene that cannot be written whole is not moved");
+    fs::remove_all(b / "blocked.scene.gameplay.tmp");
+    check(all_of(a) == before_a && all_of(b) == before_b, "and nothing has changed, here or there");
+
+    std::cout << "-- a ground two scenes share --\n";
+    const std::vector<float> flat(17 * 17, 5.0f);
+    std::ofstream(a / "terrain_11.r32", std::ios::binary).write(reinterpret_cast<const char*>(flat.data()), static_cast<std::streamsize>(flat.size() * sizeof(float)));
+    save_old_level(a / "old.scene", "terrain_11.r32");
+    save_old_level(a / "twin.scene", "terrain_11.r32");
+    check(editor::files_of_scene(a / "old.scene").size() == 2, "a scene of an older version has its ground by name");
+    clip.cut_one(a / "old.scene");
+    check(ops::paste(clip, b) == ops::Error::None && fs::exists(b / "old.scene.terrain_11.r32") && fs::exists(a / "terrain_11.r32"), "moved, it takes a copy: the other scene still needs it");
+    check(read(b / "old.scene").find("TERRAIN_HEIGHTS=old.scene.terrain_11.r32\r\n") != std::string::npos && read(b / "old.scene").find("NAME=terrain_11.r32\r\n") != std::string::npos,
+          "the scene names its ground by the new name, and an object of that name keeps its own");
+    check(editor::delete_scene(a / "twin.scene") && !fs::exists(a / "terrain_11.r32"), "deleted, the last scene takes it along");
+    check(editor::delete_scene(b / "old.scene") && called(b, "old.scene") == 0 && has_all(b / "south (2).scene", 3.0f, 42.0f), "and one that has its own leaves the others alone");
+    write_file(a / "map.scene", "");
+    write_file(a / "map.scene.old.scene", "");
+    write_file(a / "map.scene.old.scene.gameplay", "");
+    check(editor::files_of_scene(a / "map.scene").size() == 1, "map.scene.old.scene is another scene");
+
+    std::cout << "-- what is open goes on --\n";
+    const auto now = [&](const fs::path& path) { return fs::path(editor::path_after_move(path.string(), a, dir / "levels")); };
+    check(now(a / "west (2).scene") == dir / "levels" / "west (2).scene" && now(b / "x.scene") == b / "x.scene" && now(dir / "scenes 2" / "x.scene") == dir / "scenes 2" / "x.scene",
+          "a file in a renamed folder is in the new one, others stay");
+    check(editor::path_after_move((a / "x.scene").string(), a / "x.scene", b / "y.scene") == fs::weakly_canonical(b / "y.scene").string() || editor::path_after_move((a / "x.scene").string(), a / "x.scene", b / "y.scene") == (b / "y.scene").string(), "a renamed file has its new name");
+    const fs::path rel = fs::proximate(a / "x.scene");
+    if (rel.is_relative()) check(fs::path(editor::path_after_move(rel.string(), a / "x.scene", a / "y.scene")).is_relative(), "a relative path stays one");
+    check(editor::path_after_move("", a, b).empty(), "a scene without a file has none afterwards");
+}
+
+// ---------------------------------------------------------------------------
 
 int main() {
     std::cout << "=== assetops_check ===\n";
@@ -338,6 +501,7 @@ int main() {
     test_move_folder(base);
     test_paste_into_self(base);
     test_properties(base);
+    test_scene(base);
 
     fs::remove_all(base, ec);
 

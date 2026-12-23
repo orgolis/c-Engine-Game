@@ -1044,6 +1044,23 @@ static void OpenDefaultScene(EditorState& st, const std::string& path, const std
     SaveSceneTo(st, path);
 }
 
+// A file or a folder was renamed or moved in the asset browser. What is open
+// from there goes on at the new place, and the project still finds its scene.
+static void FollowMovedFile(EditorState& st, const std::filesystem::path& from, const std::filesystem::path& to) {
+    namespace ed = schizo::editor;
+    if (st.editor_scene) st.editor_scene->SetSceneFilepath(ed::path_after_move(st.editor_scene->GetSceneFilepath(), from, to));
+    for (ed::DocumentFile* d : {&st.material_graph_doc, &st.anim_graph_doc, &st.items_doc, &st.sequence_doc})
+        d->path = ed::path_after_move(d->path, from, to);
+    if (!st.project_loaded) return;
+    const std::string was = st.project.default_scene_path(), now = ed::path_after_move(was, from, to);
+    if (now == was) return;
+    std::error_code ec;
+    const std::filesystem::path in_project = std::filesystem::relative(now, st.project.project_dir, ec);
+    if (ec || in_project.empty() || *in_project.begin() == "..") return;
+    st.project.default_scene = in_project.generic_string();
+    schizo::project::ProjectManifest::save((std::filesystem::path(st.project.project_dir) / schizo::project::kManifestFilename).string(), st.project);
+}
+
 // One of the authoring documents: the material graph, the state machine, the
 // items file, the sequence.
 static bool SaveDocument(EditorState& st, schizo::editor::DocumentFile& d) {
@@ -13582,6 +13599,8 @@ int main(int argc, char** argv) {
         // Double-clicking a .scene in the browser loads it.
         editor_state.asset_browser->on_open_scene =
             [&editor_state](const std::string& p) { OpenScene(editor_state, p); };
+        editor_state.asset_browser->on_moved =
+            [&editor_state](const std::filesystem::path& from, const std::filesystem::path& to) { FollowMovedFile(editor_state, from, to); };
         // Double-clicking an authoring document opens it in ITS editor rather
         // than in Notepad (4.10). Returning false falls through to the OS, so a
         // document type not wired here still does something.
