@@ -1,0 +1,88 @@
+#pragma once
+
+// ============================================================================
+// The files of one save: all of them, or none.
+//
+// A scene is several files -- the scene itself, its gameplay components, its
+// logic graph, the ground of every terrain -- and they only fit each other: the
+// gameplay file knows an object by its place in the scene. When one of them
+// could not be written and the others were, the next load gave objects their
+// neighbour's components, and a crash in the middle of a save left half a scene.
+//
+// So every file is written under a temporary name beside the old one, and
+// commit() puts them in place once all of them are complete. If one cannot be
+// written or replaced, nothing on the disk has changed and error() says why.
+//
+//     SaveFiles files;
+//     files.open("north.scene") << ...;
+//     files.write("north.scene.terrain_0.r32", {{heights.data(), bytes}});
+//     if (!files.commit()) tell(files.error());
+// ============================================================================
+
+#include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace schizo::scene {
+
+/// `path` in UTF-8. The editor has paths in two encodings on Windows: UTF-8
+/// (projects, the asset browser, inside scene files) and the system's code page
+/// (Windows' file dialogs, the command line). std::filesystem throws on the
+/// second and a narrow stream misreads the first, so whoever opens a file by a
+/// string goes through here or through disk_path().
+std::string to_utf8(const std::string& path);
+
+/// The file a string names, whichever of the two encodings it is in.
+std::filesystem::path disk_path(const std::string& path);
+
+class SaveFiles {
+public:
+    struct Bytes { const void* data; std::size_t size; };
+
+    SaveFiles() = default;
+    ~SaveFiles();                                     // what was not committed is thrown away
+    SaveFiles(const SaveFiles&) = delete;
+    SaveFiles& operator=(const SaveFiles&) = delete;
+
+    /// A file written bit by bit; the stream lives until commit(). The first
+    /// file opened is put in place last: the scene, whose text names the others.
+    std::ofstream& open(const std::string& path, std::ios::openmode mode = std::ios::out);
+
+    /// A whole file at once. Closed at once too: a terrain can have ninety, and
+    /// a program can only hold so many open.
+    void write(const std::string& path, std::initializer_list<Bytes> parts);
+
+    /// This file is not needed any more (the logic graph is empty): commit()
+    /// deletes it.
+    void remove(const std::string& path);
+
+    /// Puts every file in place. False when that is not possible: then all of
+    /// them are what they were before.
+    bool commit();
+
+    /// Why commit() said no: "north.scene.gameplay is write-protected".
+    const std::string& error() const { return error_; }
+
+private:
+    struct File {
+        std::filesystem::path target, fresh, old;     // the file, the new one, the one to go back to
+        std::unique_ptr<std::ofstream> out;
+        bool remove = false;                          // delete it instead
+        bool had_old = false;
+        std::string problem;                          // why it could not be written
+    };
+
+    void finish(File& f);
+    bool put_in_place(File& f);
+    void put_back(File& f);
+    bool fail(const File& f, const std::string& why);
+
+    std::vector<File> files_;
+    std::string error_;
+};
+
+} // namespace schizo::scene

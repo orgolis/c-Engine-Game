@@ -3,6 +3,7 @@
 #include "scene_serializer.h"
 #include "scene.h"
 #include "ecs_bridge.h"   // gameplay-component sidecar save/load (F3)
+#include "save_files.h"
 #include <spdlog/spdlog.h>
 
 namespace schizo::editor {
@@ -21,27 +22,54 @@ void EditorScene::NewScene(const std::string& name) {
     spdlog::info("Created new scene: {}", name);
 }
 
-bool EditorScene::SaveScene(const std::string& filepath) {
+bool EditorScene::WriteFiles(const std::string& path) {
+    save_error_.clear();
     if (!scene_) {
-        spdlog::error("Cannot save: no scene loaded");
+        save_error_ = "no scene is open";
         return false;
     }
-    
-    if (SceneSerializer::SaveScene(filepath, scene_)) {
-        scene_filepath_ = filepath;
-        has_unsaved_changes_ = false;
-        // Persist authoritative gameplay ECS components alongside the scene (F3).
-        if (ecs_bridge_) {
-            ecs_bridge_->save_gameplay(scene_, filepath + ".gameplay");
-            ecs_bridge_->save_logic(filepath + ".logic");   // scene logic graph
-        }
-        return true;
+    schizo::scene::SaveFiles files;
+    if (!SceneSerializer::WriteScene(files, path, scene_)) {
+        save_error_ = "the scene could not be written (see the log)";
+        return false;
     }
+    // The gameplay components (F3) and the scene's logic graph, which the bridge holds.
+    if (ecs_bridge_) {
+        ecs_bridge_->write_gameplay(files.open(path + ".gameplay"), scene_);
+        const std::string logic = ecs_bridge_->logic_text();
+        if (logic.empty()) files.remove(path + ".logic");
+        else               files.write(path + ".logic", {{logic.data(), logic.size()}});
+    }
+    if (files.commit()) return true;
+    save_error_ = files.error();
     return false;
 }
 
-bool EditorScene::LoadScene(const std::string& filepath) {
+bool EditorScene::SaveScene(const std::string& filepath) {
+    const std::string path = schizo::scene::to_utf8(filepath);
+    if (!WriteFiles(path)) {
+        spdlog::error("Scene not saved to {}: {}", path, save_error_);
+        return false;
+    }
+    scene_filepath_ = path;
+    has_unsaved_changes_ = false;
+    ++save_count_;
+    spdlog::info("Scene saved to: {}", path);
+    return true;
+}
+
+bool EditorScene::SaveCopy(const std::string& filepath) {
+    const std::string path = schizo::scene::to_utf8(filepath);
+    if (!WriteFiles(path)) {
+        spdlog::error("Copy of the scene not saved to {}: {}", path, save_error_);
+        return false;
+    }
+    return true;
+}
+
+bool EditorScene::LoadScene(const std::string& scene_file) {
     GWS_PROFILE_ZONE("scene.load");
+    const std::string filepath = schizo::scene::to_utf8(scene_file);
     auto loaded_scene = SceneSerializer::LoadScene(filepath);
     if (loaded_scene) {
         scene_ = loaded_scene;

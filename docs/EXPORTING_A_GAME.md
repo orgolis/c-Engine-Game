@@ -26,7 +26,8 @@ many files and how much, which scripts are built, what is left out (largest
 first), and warnings -- for example a scene that uses a file a pattern leaves
 out. **Export** is enabled when nothing blocks it (a missing start scene, a
 folder inside the project). If the open scene has unsaved changes, the dialog
-offers to save it first; nothing else in the project is changed.
+offers to save it first; nothing else in the project is changed. When it
+cannot be saved, nothing is exported and a window says why.
 
 When it is done: **Play** starts the exported game as a player would, **Open
 Folder** shows it. Exporting again to the same folder replaces the earlier
@@ -55,7 +56,7 @@ always left out:
 
 | | |
 |---|---|
-| your own working files | `art_source/`, `saves/`, `script_cache/`, `cache/`, `diagnostics/`, `exports/`, `dist/`, `editor.ini`, `editor_layout.version`, the editor's `__mp_session.scene` |
+| your own working files | `art_source/`, `saves/`, `script_cache/`, `cache/`, `diagnostics/`, `exports/`, `dist/`, `editor.ini`, `editor_layout.version`, the editor's `__mp_session.*` |
 | other manifests | `*.schizo` -- the game's `project.schizo` is written fresh, with the start scene |
 | authoring files | `*.blend`, `*.blend1`, `*.psd`, `*.kra`, `*.xcf`, `*.spp`, `*.ztl`, `*.max`, `*.ma`, `*.mb`, `*.c4d` |
 | notes and launchers | `*.md`, `*.cmd`, `*.bat`, `*.ps1`, `*.sh` |

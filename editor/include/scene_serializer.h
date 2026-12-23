@@ -5,6 +5,8 @@
 #include <string>
 #include <memory>
 
+namespace schizo::scene { class SaveFiles; }
+
 namespace schizo::editor {
 
 // ============================================================================
@@ -18,12 +20,17 @@ namespace schizo::editor {
 class SceneSerializer {
 public:
     /**
-     * @brief Save scene to JSON file
-     * @param filepath Path to save the file
-     * @param scene Scene to save
-     * @return True if successful, false otherwise
+     * @brief Save a scene: the .scene file and the data files beside it, all or none
+     * @return False when one of them could not be written; then nothing has changed
+     *
+     * Without the gameplay components and the logic graph, which the ECS bridge
+     * holds: the editor saves through EditorScene, which writes those as well.
      */
     static bool SaveScene(const std::string& filepath, const std::shared_ptr<schizo::scene::Scene>& scene);
+
+    /// The scene's files into a save that the caller commits (see SaveFiles).
+    static bool WriteScene(schizo::scene::SaveFiles& files, const std::string& filepath,
+                           const std::shared_ptr<schizo::scene::Scene>& scene);
     
     /**
      * @brief Load scene from JSON file
@@ -50,10 +57,12 @@ public:
      * @brief Write an entity and ALL its descendants to a .prefab file.
      * @param filepath Destination path
      * @param root Entity to capture; its children are captured with it
-     * @return True if written
+     * @param why When it could not be written: the reason, for the user
+     * @return True if written; if not, the file is what it was
      */
     static bool SavePrefab(const std::string& filepath,
-                           const std::shared_ptr<schizo::scene::Entity>& root);
+                           const std::shared_ptr<schizo::scene::Entity>& root,
+                           std::string* why = nullptr);
 
     /**
      * @brief Instantiate a .prefab into an existing scene.

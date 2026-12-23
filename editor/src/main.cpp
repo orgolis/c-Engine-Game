@@ -111,6 +111,7 @@
 // Editor / scene headers
 #include "editor_scene.h"
 #include "scene_serializer.h"   // prefabs: SavePrefab / LoadPrefab
+#include "save_files.h"         // to_utf8: a path from a file dialog
 #include "project.h"            // modular project model (manifest + features)
 #include "project_launcher.h"  // first-run project launcher UI
 #include "project_paths.h"     // per-project content sandbox (working-dir scoping)
@@ -517,11 +518,12 @@ struct EditorState {
     bool show_grid = true;
     bool wireframe_mode = false;
 
-    // File dialog state
-    bool show_save_dialog = false;
-    bool show_open_dialog = false;
-    char save_filename[256] = "untitled.scene";
-    char open_filename[256] = "";
+    // A save that did not work, shown in a window until it is dealt with: the
+    // work is not on the disk. See SaveSceneTo and FlushPrefabEdits.
+    std::string scene_not_saved, scene_not_saved_why;     // the file, and the reason
+    std::weak_ptr<schizo::scene::Scene> scene_not_saved_of;   // of this scene: never "Try again" with another one
+    std::string prefab_not_saved_why;
+    enum class SaveRequest { None, Save, SaveAs } save_request = SaveRequest::None;   // Ctrl+S, done at the end of the frame
 
     // Rename dialog state
     bool show_rename_dialog = false;
@@ -748,7 +750,7 @@ struct EditorState {
     // arriving. Polling two watchers costs nothing; each throttles its own scan.
     gws::assets::AssetWatcher vfx_watcher;
     std::string  watched_scene_path;      // what scene_watcher is currently on
-    bool         watched_scene_dirty = false;   // last known unsaved-changes state
+    unsigned     watched_save_count = 0;  // and how often the scene had been saved then
     bool         scene_changed_on_disk = false; // set by the watcher callback
     bool         show_scene_reload_prompt = false;
 
@@ -997,6 +999,52 @@ static std::string OpenModelDialogNative(GLFWwindow*) {
 }
 #endif
 
+// ============================================================================
+// Saving the scene. Every menu item, button, shortcut and prompt comes through
+// here, so each of them says how it went: a line on the screen when the scene is
+// saved, and a window that stays when it is not (ShowNotSaved).
+// ============================================================================
+static bool SaveSceneTo(EditorState& st, const std::string& path) {
+    if (st.scene_playback_manager && st.scene_playback_manager->IsPlaying()) {
+        // What Play has moved, hurt or destroyed would be the scene from then on.
+        st.set_status("Not saved: the game is running. Stop it first, then save.");
+        return false;
+    }
+    const std::string file = schizo::scene::to_utf8(path);
+    if (st.editor_scene->SaveScene(file)) {
+        st.scene_not_saved.clear();
+        st.set_status("Saved " + file.substr(file.find_last_of("/\\") + 1));
+        return true;
+    }
+    st.scene_not_saved     = file;
+    st.scene_not_saved_why = st.editor_scene->SaveError();
+    st.scene_not_saved_of  = st.editor_scene->GetScene();
+    return false;
+}
+
+static bool SaveSceneAs(EditorState& st, GLFWwindow* window) {
+    const std::string path = SaveSceneDialogNative(window);
+    return !path.empty() && SaveSceneTo(st, path);
+}
+
+// Into the file the scene has; one that has none yet gets a name first.
+static bool SaveCurrentScene(EditorState& st, GLFWwindow* window) {
+    const std::string path = st.editor_scene->GetSceneFilepath();
+    return path.empty() ? SaveSceneAs(st, window) : SaveSceneTo(st, path);
+}
+
+// The scene a project starts with, made when it is not there yet.
+static void OpenDefaultScene(EditorState& st, const std::string& path, const std::string& project_name) {
+    std::error_code ec;
+    if (std::filesystem::exists(path, ec)) {
+        st.editor_scene->LoadScene(path);
+        return;
+    }
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+    st.editor_scene->NewScene(project_name);
+    SaveSceneTo(st, path);
+}
+
 // Stable content GUID from a path — mirrors schizo::assets::asset_id_from_path
 // (FNV-1a 64, low bit forced set) so audio clip GUIDs match the asset system
 // without pulling the asset-pipeline header into this TU.
@@ -1056,10 +1104,10 @@ void ShowSceneReloadPrompt(EditorState& editor_state) {
     ImGui::SameLine();
     if (ImGui::Button("Save mine over it", ImVec2(150, 0))) {
         const std::string path = editor_state.editor_scene->GetSceneFilepath();
-        if (!path.empty() && editor_state.editor_scene->SaveScene(path))
-            editor_state.set_status("Saved over the on-disk scene");
-        editor_state.show_scene_reload_prompt = false;
-        editor_state.scene_changed_on_disk = false;
+        if (!path.empty() && SaveSceneTo(editor_state, path)) {
+            editor_state.show_scene_reload_prompt = false;
+            editor_state.scene_changed_on_disk = false;
+        }
     }
     ImGui::SameLine();
     if (ImGui::Button("Discard mine, reload", ImVec2(160, 0))) {
@@ -2488,79 +2536,6 @@ void ShowPlayChangesDialog(EditorState& editor_state) {
     ImGui::End();
 }
 
-void ShowSaveDialog(EditorState& editor_state) {
-    if (!editor_state.show_save_dialog) return;
-
-    ImGui::SetNextWindowSize(ImVec2(400, 200), ImGuiCond_FirstUseEver);
-    if (ImGui::BeginPopupModal("Save Scene As", &editor_state.show_save_dialog)) {
-        ImGui::Text("Enter filename:");
-        ImGui::InputText("##filename", editor_state.save_filename, sizeof(editor_state.save_filename));
-
-        ImGui::Spacing();
-        ImGui::Separator();
-
-        if (ImGui::Button("Save", ImVec2(80, 0))) {
-            std::string filepath = std::string("scenes/") + editor_state.save_filename;
-            if (filepath.find(".scene") == std::string::npos) {
-                filepath += ".scene";
-            }
-            editor_state.editor_scene->SaveScene(filepath);
-            spdlog::info("Scene saved to: {}", filepath);
-            editor_state.show_save_dialog = false;
-            ImGui::CloseCurrentPopup();
-        }
-
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(80, 0))) {
-            editor_state.show_save_dialog = false;
-            ImGui::CloseCurrentPopup();
-        }
-
-        ImGui::EndPopup();
-    }
-}
-
-void ShowOpenDialog(EditorState& editor_state) {
-    if (!editor_state.show_open_dialog) return;
-
-    ImGui::SetNextWindowSize(ImVec2(400, 200), ImGuiCond_FirstUseEver);
-    if (ImGui::BeginPopupModal("Open Scene", &editor_state.show_open_dialog)) {
-        ImGui::Text("Enter filename:");
-        ImGui::InputText("##openfilename", editor_state.open_filename, sizeof(editor_state.open_filename));
-
-        ImGui::Spacing();
-        ImGui::Text("Recent scenes:");
-        if (ImGui::MenuItem("scenes/default.scene")) {
-            editor_state.editor_scene->LoadScene("scenes/default.scene");
-            editor_state.show_open_dialog = false;
-            ImGui::CloseCurrentPopup();
-        }
-
-        ImGui::Spacing();
-        ImGui::Separator();
-
-        if (ImGui::Button("Open", ImVec2(80, 0))) {
-            std::string filepath = std::string("scenes/") + editor_state.open_filename;
-            if (filepath.find(".scene") == std::string::npos) {
-                filepath += ".scene";
-            }
-            gws::diag::breadcrumb("load scene: " + filepath);
-            editor_state.editor_scene->LoadScene(filepath);
-            spdlog::info("Scene loaded from: {}", filepath);
-            editor_state.show_open_dialog = false;
-            ImGui::CloseCurrentPopup();
-        }
-
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(80, 0))) {
-            editor_state.show_open_dialog = false;
-            ImGui::CloseCurrentPopup();
-        }
-
-        ImGui::EndPopup();
-    }
-}
-
 void ShowRenameDialog(EditorState& editor_state) {
     if (!editor_state.show_rename_dialog) return;
 
@@ -2710,7 +2685,7 @@ static bool PrepareCurrentSceneForExport(EditorState& editor_state,
         return false;
     }
     if (!editor_state.editor_scene->SaveScene(scene_path.string())) {
-        error = "The current scene could not be saved.";
+        error = "The current scene could not be saved: " + editor_state.editor_scene->SaveError();
         return false;
     }
 
@@ -3231,11 +3206,10 @@ static void ShowWindowsExportDialog(EditorState& es) {
     ImGui::BeginDisabled(!can_export);
     if (ImGui::Button("Export", ImVec2(130.0f, 0.0f))) {
         gx::save_settings(proj, s);
-        if (unsaved && es.export_save_scene) {
-            const std::string sp = es.editor_scene->GetSceneFilepath();
-            if (!sp.empty()) es.editor_scene->SaveScene(sp);
-        }
-        StartWindowsGameExport(es);
+        // Not saved: no export either, it would be the scene as it was before.
+        const std::string sp = es.editor_scene->GetSceneFilepath();
+        if (!unsaved || !es.export_save_scene || sp.empty() || SaveSceneTo(es, sp))
+            StartWindowsGameExport(es);
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndDisabled();
@@ -3321,24 +3295,8 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
                     spdlog::info("Scene loaded from: {}", path);
                 }
             }
-            if (ImGui::MenuItem("Save Scene", "Ctrl+S")) {
-                auto filepath = editor_state.editor_scene->GetSceneFilepath();
-                if (filepath.empty()) {
-                    // No file backing the scene yet — fall through to Save As.
-                    filepath = SaveSceneDialogNative(glfw_window);
-                }
-                if (!filepath.empty()) {
-                    editor_state.editor_scene->SaveScene(filepath);
-                    spdlog::info("Scene saved to: {}", filepath);
-                }
-            }
-            if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S")) {
-                std::string path = SaveSceneDialogNative(glfw_window);
-                if (!path.empty()) {
-                    editor_state.editor_scene->SaveScene(path);
-                    spdlog::info("Scene saved to: {}", path);
-                }
-            }
+            if (ImGui::MenuItem("Save Scene", "Ctrl+S")) SaveCurrentScene(editor_state, glfw_window);
+            if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S")) SaveSceneAs(editor_state, glfw_window);
             ImGui::Separator();
             // Import a rigged character (.gltf/.glb) → GPU-skinned actor.
             // Gated by the Animation feature (modular project system).
@@ -4747,15 +4705,21 @@ void ShowSceneHierarchy(EditorState& editor_state) {
     }
 }
 
-// Write the staged prefab back to its file.
-void FlushPrefabEdits(EditorState& st) {
-    if (!st.prefab_dirty || !st.prefab_stage || st.prefab_edit_path.empty()) return;
-    auto root = st.prefab_stage->GetEntityById(st.prefab_root_id);
-    if (root && schizo::editor::SceneSerializer::SavePrefab(st.prefab_edit_path, root)) {
+// Write the staged prefab back to its file. False when that did not work: the
+// changes stay on the stage, and ShowNotSaved asks what to do with them.
+bool FlushPrefabEdits(EditorState& st) {
+    if (!st.prefab_dirty || !st.prefab_stage || st.prefab_edit_path.empty()) return true;
+    if (auto root = st.prefab_stage->GetEntityById(st.prefab_root_id)) {
+        if (!schizo::editor::SceneSerializer::SavePrefab(st.prefab_edit_path, root, &st.prefab_not_saved_why)) {
+            spdlog::error("Prefab not saved to {}: {}", st.prefab_edit_path, st.prefab_not_saved_why);
+            return false;
+        }
         st.set_status("Saved " + st.prefab_edit_path);
         st.asset_inspector.Refresh();   // size and timestamp changed
     }
     st.prefab_dirty = false;
+    st.prefab_not_saved_why.clear();
+    return true;
 }
 
 // Load the selected .prefab into its own scene, once. Re-selecting the same
@@ -4765,7 +4729,8 @@ bool EnsurePrefabStage(EditorState& st) {
     if (path.empty()) return false;
     if (st.prefab_edit_path == path && st.prefab_stage && st.prefab_root_id != 0) return true;
 
-    FlushPrefabEdits(st);   // don't lose edits to the prefab being left
+    // Don't lose edits to the prefab being left: while it cannot be saved, it stays.
+    if (!st.prefab_not_saved_why.empty() || !FlushPrefabEdits(st)) return false;
     st.prefab_stage = std::make_shared<schizo::scene::Scene>("prefab-stage");
     auto root = schizo::editor::SceneSerializer::LoadPrefab(path, st.prefab_stage);
     st.prefab_edit_path = path;
@@ -4790,10 +4755,53 @@ struct PrefabEditGuard {
             st->editor_scene->SetUnsavedChanges(prev_unsaved);
         }
         // Written when nothing is being dragged, not every frame: a slider held
-        // for two seconds would otherwise rewrite the file 120 times.
-        if (st->prefab_dirty && !ImGui::IsAnyItemActive()) FlushPrefabEdits(*st);
+        // for two seconds would otherwise rewrite the file 120 times. And not
+        // again and again when it does not work: ShowNotSaved has a button for that.
+        if (st->prefab_dirty && st->prefab_not_saved_why.empty() && !ImGui::IsAnyItemActive()) FlushPrefabEdits(*st);
     }
 };
+
+// What could not be saved, until it is dealt with. Closing the scene's window is
+// fine, its name keeps the star; a prefab has no other sign, so it has to be
+// saved or given up before another one can be edited.
+void ShowNotSaved(EditorState& st, GLFWwindow* window) {
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse |
+                                   ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings;
+    const auto begin = [&](const char* title, const std::string& file, const std::string& why, bool* open) {
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        ImGui::Begin(title, open, flags);
+        ImGui::Text("%s was not saved.", file.c_str());
+        ImGui::TextColored(ImVec4(0.92f, 0.72f, 0.35f, 1.0f), "%s", why.c_str());
+        ImGui::Spacing();
+        ImGui::TextUnformatted("On the disk everything is as it was before. Your changes are still open here.");
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+    };
+    if (st.scene_not_saved_of.lock() != st.editor_scene->GetScene()) st.scene_not_saved.clear();
+    if (!st.scene_not_saved.empty()) {
+        const std::string file = st.scene_not_saved;
+        bool open = true;
+        begin("The scene is not saved", file, st.scene_not_saved_why, &open);
+        if (ImGui::Button("Try again", ImVec2(120, 0))) SaveSceneTo(st, file);
+        ImGui::SameLine();
+        if (ImGui::Button("Save As...", ImVec2(120, 0))) SaveSceneAs(st, window);
+        ImGui::SameLine();
+        if (ImGui::Button("Close", ImVec2(120, 0)) || !open) st.scene_not_saved.clear();
+        ImGui::End();
+    }
+    if (!st.prefab_not_saved_why.empty()) {
+        begin("The prefab is not saved", st.prefab_edit_path, st.prefab_not_saved_why, nullptr);
+        if (ImGui::Button("Try again##prefab", ImVec2(120, 0))) FlushPrefabEdits(st);
+        ImGui::SameLine();
+        if (ImGui::Button("Discard the changes", ImVec2(160, 0))) {
+            st.prefab_edit_path.clear();   // loaded again when it is selected
+            st.prefab_dirty = false;
+            st.prefab_not_saved_why.clear();
+        }
+        ImGui::End();
+    }
+}
 
 // The Inspector's asset half. Facts and preview come from the snapshot the
 // AssetInspector took when the selection changed, never from the disk.
@@ -4930,6 +4938,7 @@ void ShowInspector(EditorState& editor_state) {
             if (ImGui::SmallButton("Reload")) {
                 editor_state.prefab_edit_path.clear();   // forces a fresh load
                 editor_state.prefab_dirty = false;
+                editor_state.prefab_not_saved_why.clear();
             }
             ImGui::SameLine();
             ImGui::TextDisabled(editor_state.prefab_dirty ? "unsaved" : "saved");
@@ -11028,10 +11037,8 @@ static void LaunchMultiplayerSession(EditorState& editor_state, int n_clients, u
     char cwd[MAX_PATH] = {0};
     GetCurrentDirectoryA(MAX_PATH, cwd);
     const std::string shared_scene = std::string(cwd) + "\\__mp_session.scene";
-    bool saved = editor_state.editor_scene &&
-                 editor_state.editor_scene->SaveScene(shared_scene);
-    if (!saved) {
-        spdlog::error("[net] launcher: failed to save shared scene to {}", shared_scene);
+    if (!editor_state.editor_scene->SaveCopy(shared_scene)) {
+        editor_state.set_status("Not started: " + editor_state.editor_scene->SaveError());
         return;
     }
     spdlog::info("[net] launcher: shared scene saved to {}", shared_scene);
@@ -11071,11 +11078,8 @@ static void LaunchMultiplayerSession(EditorState& editor_state, int n_clients, u
 #else
     const std::filesystem::path shared_scene =
         std::filesystem::current_path() / "__mp_session.scene";
-    const bool saved = editor_state.editor_scene &&
-                       editor_state.editor_scene->SaveScene(shared_scene.string());
-    if (!saved) {
-        spdlog::error("[net] launcher: failed to save shared scene to {}",
-                      shared_scene.string());
+    if (!editor_state.editor_scene->SaveCopy(shared_scene.string())) {
+        editor_state.set_status("Not started: " + editor_state.editor_scene->SaveError());
         return;
     }
     if (!editor_state.net_session.active()) editor_state.net_session.host(port);
@@ -13593,7 +13597,11 @@ int main(int argc, char** argv) {
                     schizo::editor::assetops::unique_sibling(
                         std::filesystem::path(dest_dir) / (stem + ".prefab"));
                 if (dst.empty()) return {};
-                if (!schizo::editor::SceneSerializer::SavePrefab(dst.string(), e)) return {};
+                std::string why;
+                if (!schizo::editor::SceneSerializer::SavePrefab(dst.string(), e, &why)) {
+                    editor_state.set_status("Not saved: " + why);
+                    return {};
+                }
                 return dst.filename().string();
             };
 
@@ -13998,13 +14006,7 @@ int main(int argc, char** argv) {
                 if (editor_state.asset_browser)                    // re-scope the browser to THIS project
                     editor_state.asset_browser->Reroot();          // (was rooted at the engine dir at construction)
                 const std::string scene_path = pm.default_scene_path();
-                std::error_code sec;
-                if (std::filesystem::exists(scene_path, sec))
-                    editor_state.editor_scene->LoadScene(scene_path);
-                else {
-                    editor_state.editor_scene->NewScene(pm.name);
-                    editor_state.editor_scene->SaveScene(scene_path);
-                }
+                OpenDefaultScene(editor_state, scene_path, pm.name);
                 editor_state.in_launcher = false;
                 spdlog::info("[project] opened via --project: '{}' ({})", pm.name, scene_path);
                 if(!std::getenv("GWS_ONLINE_DISABLE"))editor_state.online_game.configure(pm.project_dir);
@@ -14061,11 +14063,8 @@ int main(int argc, char** argv) {
             cmds.add("New Scene", "File", "Ctrl+N", [&st] {
                 st.editor_scene->NewScene("Untitled");
             });
-            cmds.add("Save Scene", "File", "Ctrl+S", [&st, glfw_window] {
-                auto fp = st.editor_scene->GetSceneFilepath();
-                if (fp.empty()) fp = SaveSceneDialogNative(glfw_window);
-                if (!fp.empty()) st.editor_scene->SaveScene(fp);
-            });
+            cmds.add("Save Scene", "File", "Ctrl+S", [&st, glfw_window] { SaveCurrentScene(st, glfw_window); });
+            cmds.add("Save Scene As...", "File", "Ctrl+Shift+S", [&st, glfw_window] { SaveSceneAs(st, glfw_window); });
             cmds.add("Open Scene", "File", "Ctrl+O", [&st, glfw_window] {
                 const std::string path = OpenSceneDialogNative(glfw_window);
                 if (!path.empty()) st.editor_scene->LoadScene(path);
@@ -14575,16 +14574,17 @@ int main(int argc, char** argv) {
             }
 
             // Scene-file watch. Re-seeded whenever the open file changes OR the
-            // scene was just saved -- without the second case the editor's own
-            // save would look like an external edit and prompt about itself.
+            // scene was saved -- without the second case the editor's own save
+            // would look like an external edit: it would prompt about itself, or
+            // load the scene anew and lose the selection.
             {
                 GWS_PROFILE_ZONE("scene_file_watch");
                 const std::string& spath = editor_state.editor_scene->GetSceneFilepath();
-                const bool dirty_now = editor_state.editor_scene->HasUnsavedChanges();
-                const bool just_saved = editor_state.watched_scene_dirty && !dirty_now;
-                if (spath != editor_state.watched_scene_path || just_saved) {
+                const unsigned saves = editor_state.editor_scene->SaveCount();
+                if (spath != editor_state.watched_scene_path || saves != editor_state.watched_save_count) {
                     editor_state.scene_watcher.clear();
                     editor_state.watched_scene_path = spath;
+                    editor_state.watched_save_count = saves;
                     editor_state.scene_changed_on_disk = false;
                     if (!spath.empty()) {
                         editor_state.scene_watcher.watch(spath, [&editor_state](const std::string&) {
@@ -14592,8 +14592,6 @@ int main(int argc, char** argv) {
                         });
                     }
                 }
-                editor_state.watched_scene_dirty = dirty_now;
-
                 using namespace std::chrono;
                 const double now_s =
                     duration<double>(steady_clock::now().time_since_epoch()).count();
@@ -16356,8 +16354,14 @@ int main(int argc, char** argv) {
             const bool play_owns_input = editor_state.scene_playback_manager &&
                                          editor_state.scene_playback_manager->IsPlaying() &&
                                          editor_state.scene_playback_manager->HasInputFocus();
+            // The script editor has a Save, an Undo and a Redo of its own on the same keys.
+            const ImGuiWindow* keys_go_to = ImGui::GetCurrentContext()->NavWindow;
+            const bool script_editor_has_keys = keys_go_to && std::strcmp(keys_go_to->RootWindow->Name, "Logic Script") == 0;
+            const bool save_keys_allowed =
+                app_has_input_focus && !terminal_has_input_focus && !script_editor_has_keys && !play_owns_input &&
+                !game_window_mode && !editor_state.in_launcher;
             const bool editor_shortcuts_allowed =
-                app_has_input_focus && !terminal_has_input_focus &&
+                app_has_input_focus && !terminal_has_input_focus && !script_editor_has_keys &&
                 !ImGui::GetIO().WantTextInput && !play_owns_input;
             if (editor_state.scene_playback_manager)
                 editor_state.scene_playback_manager->SetInputFocused(scene_has_input_focus);
@@ -16467,6 +16471,17 @@ int main(int argc, char** argv) {
                     static_cast<ImGuiKeyChord>(ImGuiMod_Ctrl | ImGuiKey_Y))) {
                 if (editor_state.undo_redo_manager.CanRedo())
                     editor_state.undo_redo_manager.Redo();
+            }
+            // Also from inside a text field: leaving it makes it hand over what
+            // was typed, and the save comes after that, when every panel is drawn.
+            if (save_keys_allowed) {
+                using Request = EditorState::SaveRequest;
+                const Request r = ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S) ? Request::Save
+                                : ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S) ? Request::SaveAs : Request::None;
+                if (r != Request::None) {
+                    ImGui::ClearActiveID();
+                    editor_state.save_request = r;
+                }
             }
             // --stress-ssr-toggle: flip reflection modes every 30 frames.
             if (stress_ssr_toggle && ssr && ssr->rt_available() &&
@@ -18380,6 +18395,26 @@ int main(int argc, char** argv) {
             // ------------------------------------------------------------
             // Build ImGui frame (no GPU commands yet)
             // ------------------------------------------------------------
+            // GWS_TEST_KEYS=Ctrl+S@<frame>,Ctrl+Z@<frame>,... (automation): pressed for
+            // one frame, as a person would. With GWS_TEST_ASSUME_FOCUS=1.
+            static const char* const test_keys = std::getenv("GWS_TEST_KEYS");
+            if (test_keys) {
+                static std::vector<ImGuiKey> held;
+                for (ImGuiKey k : std::exchange(held, {})) ImGui::GetIO().AddKeyEvent(k, false);
+                std::stringstream chords(test_keys);
+                for (std::string chord; std::getline(chords, chord, ',');) {
+                    const size_t at = chord.find('@');
+                    if (at == std::string::npos || std::atoi(chord.c_str() + at + 1) != static_cast<int>(frame_count)) continue;
+                    std::stringstream names(chord.substr(0, at));
+                    for (std::string n; std::getline(names, n, '+');) {
+                        const ImGuiKey k = n == "Ctrl" ? ImGuiMod_Ctrl : n == "Shift" ? ImGuiMod_Shift
+                                         : n.size() == 1 && n[0] >= 'A' && n[0] <= 'Z' ? static_cast<ImGuiKey>(ImGuiKey_A + (n[0] - 'A')) : ImGuiKey_None;
+                        if (k == ImGuiKey_None) continue;
+                        ImGui::GetIO().AddKeyEvent(k, true);
+                        held.push_back(k);
+                    }
+                }
+            }
             { GWS_PROFILE_ZONE("imgui_begin"); imgui->begin_frame(); }
 
             if (stress_click) {
@@ -18497,15 +18532,8 @@ int main(int argc, char** argv) {
                     schizo::editor::play_settings().load_for_project(chosen.project_dir, chosen.name);
                     if (editor_state.asset_browser) editor_state.asset_browser->Reroot();
 
-                    // Load the project's default scene, creating it if missing.
                     const std::string scene_path = chosen.default_scene_path();
-                    std::error_code sec;
-                    if (std::filesystem::exists(scene_path, sec)) {
-                        editor_state.editor_scene->LoadScene(scene_path);
-                    } else {
-                        editor_state.editor_scene->NewScene(chosen.name);
-                        editor_state.editor_scene->SaveScene(scene_path);
-                    }
+                    OpenDefaultScene(editor_state, scene_path, chosen.name);
                     editor_state.in_launcher = false;
                     spdlog::info("[project] opened '{}' ({}) features=0x{:x}",
                                  chosen.name, scene_path, editor_state.features.raw());
@@ -18651,8 +18679,7 @@ int main(int argc, char** argv) {
 
             // (ShowMainMenuBar is emitted above, before the dockspace.)
             { GWS_PROFILE_ZONE("ui_dialogs");
-            ShowSaveDialog(editor_state);
-            ShowOpenDialog(editor_state);
+            ShowNotSaved(editor_state, glfw_window);
             ShowRenameDialog(editor_state);
             ShowPlayChangesDialog(editor_state);
             ShowTaskPanel(editor_state);
@@ -20707,6 +20734,10 @@ int main(int argc, char** argv) {
                     [&editor_state, &ecs_bridge](const schizo::editor::CoalescedEdit& e) {
                         PushLogicGraphCommand(editor_state, &ecs_bridge, e);
                     });
+
+            if (const auto r = std::exchange(editor_state.save_request, EditorState::SaveRequest::None);
+                r != EditorState::SaveRequest::None)
+                r == EditorState::SaveRequest::Save ? SaveCurrentScene(editor_state, glfw_window) : SaveSceneAs(editor_state, glfw_window);
 
             // Synthetic sculpt for --stress-terrain-edit. Mirrors what the real
             // brush does: touch a small patch of heights, then report the rect

@@ -215,7 +215,7 @@ chosen handle.
   River ends that join nothing are held at their level (a spring, a sink);
   the sea and lakes no river runs into keep their level and their own
   current. Speeds are scaled so the rivers run as fast on average as drawn.
-  It is baked into the terrains (`terrain_<id>.flow` next to the scene,
+  It is baked into the terrains (`<scene>.terrain_0.flow` next to the scene,
   512 x 512 each) and used where there is water -- by the surface and by
   Play. One undo step; **Clear settled** goes back to the drawn current.
   Run it again after editing rivers or the ground (where a river now runs
@@ -378,7 +378,7 @@ bolder every 10 m. They are editor-only (`TerrainMaterialUniforms::overlay`,
 off in a game) and cost nothing when off.
 
 **Eight layers** (0.9.23). Painting offers Layer 1–8. Layers 5–8 are kept in a
-second map, saved next to the scene (`TERRAIN_SPLAT2=terrain_<id>.splat2`) and
+second map, saved next to the scene (`<scene>.terrain_0.splat2`) and
 written only when one of them is painted, so older scenes are unchanged and an
 older engine opening a newer scene simply shows layers 1–4. The shader skips
 any layer with no weight at a pixel, so a terrain using four layers costs what
@@ -396,7 +396,7 @@ road its gravel). With a terrain selected, their outlines show in the viewport:
 drag a centre square or a road point, Ctrl+click to add a point, Alt+click to
 remove one. **Bake into the ground** keeps the ground as it is and forgets
 them. They are saved in the scene with the ground beneath them
-(`terrain_<id>.stack`), so a reload changes nothing.
+(`<scene>.terrain_0.stack`), so a reload changes nothing.
 
 ## `gws world`
 

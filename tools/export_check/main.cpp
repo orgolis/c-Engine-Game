@@ -112,6 +112,8 @@ int main(int, char** argv) {
         check("excluded: game files stay",
               !gx::excluded(s, "scenes/start.scene", false) && !gx::excluded(s, "assets/scripts/boss.cpp", false) &&
               !gx::excluded(s, "assets/scripts/ai.py", false));
+        check("excluded: the copy of a scene that a local multiplayer session left",
+              gx::excluded(s, "__mp_session.scene", false) && gx::excluded(s, "__mp_session.scene.terrain_0.r32", false));
         check("excluded: every manifest (the game's is written fresh)", gx::excluded(s, "project.schizo", false) && gx::excluded(s, "leviathan.schizo", false));
         check("file name: Windows-safe, spaces kept, one at a time",
               gx::file_name_for("The Beacon: Part 2") == "The Beacon Part 2" && gx::file_name_for("  ") == "Game" &&

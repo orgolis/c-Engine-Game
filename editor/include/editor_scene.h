@@ -38,9 +38,26 @@ public:
     void NewScene(const std::string& name = "Untitled");
     
     /**
-     * @brief Save current scene to file
+     * @brief Save the scene with everything that belongs to it: the ground, the
+     * gameplay components, the logic graph. From then on this is the scene's file.
+     *
+     * All of its files or none: when one cannot be written, this returns false,
+     * the files on the disk are what they were, the scene still counts as
+     * changed and SaveError() says why.
      */
     bool SaveScene(const std::string& filepath);
+
+    /**
+     * @brief Write the scene somewhere else and go on with the file it has
+     */
+    bool SaveCopy(const std::string& filepath);
+
+    /// Why the last save failed, for the user: "north.scene.gameplay is write-protected".
+    const std::string& SaveError() const { return save_error_; }
+
+    /// How often this scene was saved, so that whoever watches the file can tell
+    /// the editor's own save from a change made by somebody else.
+    unsigned SaveCount() const { return save_count_; }
     
     /**
      * @brief Load scene from file
@@ -77,8 +94,12 @@ public:
     void SetEcsBridge(EcsSceneBridge* b) { ecs_bridge_ = b; }
 
 private:
+    bool WriteFiles(const std::string& path);
+
     std::shared_ptr<schizo::scene::Scene> scene_;
-    std::string scene_filepath_;
+    std::string scene_filepath_;     // UTF-8
+    std::string save_error_;
+    unsigned save_count_ = 0;
     bool has_unsaved_changes_ = false;
     EcsSceneBridge* ecs_bridge_ = nullptr;
 };

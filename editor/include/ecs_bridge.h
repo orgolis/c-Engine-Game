@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <iosfwd>
 #include <memory>
 #include <string>
 
@@ -81,6 +82,7 @@ public:
     void logic_tick(float dt);                   // drive On Tick / On Flag time-based events
     void logic_on_key(int glfw_key);             // feed a key press to On Key nodes
     void logic_on_key_up(int glfw_key);          // feed a key release to On Key Up nodes
+    std::string logic_text() const;              // the graph as its .logic file has it; "" when there is none
     bool save_logic(const std::string& path);    // write the graph to a .logic sidecar
     bool load_logic(const std::string& path);    // read a .logic sidecar (empties if missing)
 
@@ -130,7 +132,9 @@ public:
     // Switched-off objects are in the file too ("ENTITY 5 off"). `for_play` keys
     // it by object id instead, for the state Stop puts back: Play can destroy an
     // object, and with indices every one after it got its neighbour's components.
-    // False if it could not be written completely.
+    // False if it could not be written completely. A scene is saved with
+    // write_gameplay(), together with its other files: see EditorScene.
+    void write_gameplay(std::ostream& out, const std::shared_ptr<schizo::scene::Scene>& scene, bool for_play = false);
     bool save_gameplay(const std::shared_ptr<schizo::scene::Scene>& scene, const std::string& path, bool for_play = false);
     // Syncs first (to create ECS entities). Afterwards the scene's objects have
     // what the file says and nothing else: what Play put on them is gone, running

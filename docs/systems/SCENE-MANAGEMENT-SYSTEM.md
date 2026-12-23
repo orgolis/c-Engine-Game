@@ -464,6 +464,25 @@ std::cout << "Components: " << entity->GetComponents().size() << std::endl;
 
 ## Saving and prefabs
 
-Scenes are text files (`editor/src/scene_serializer.cpp`). An entity with its children
-can be saved as a prefab and placed again; a placed copy does not follow later changes
-to the prefab. What is open is in the [plan](../ENGINE_PLAN.md#editor).
+Scenes are text files (`editor/src/scene_serializer.cpp`). What does not fit in there is
+in files next to the scene that carry its name. Copy or move them together:
+
+| File | Holds |
+|---|---|
+| `north.scene` | the objects and their components |
+| `north.scene.gameplay` | the gameplay components: health, weapons, quests |
+| `north.scene.logic` | the scene's logic graph, when it has one |
+| `north.scene.terrain_0.r32`, `.splat`, `.holes` and others | the ground of the first terrain |
+| `north.scene.biome_0_1.paint`, `north.scene.foliage_0_1.mask` | what was painted on it |
+
+The scene names its data files, so scenes with other names for them still open.
+
+**File > Save Scene** (Ctrl+S) writes all of these files or none
+(`engine/scene/include/save_files.h`). Each one is written under a temporary name first, and
+they replace the old ones once all are complete. When one is write-protected or open in
+another program, a window says which one, the old files stay as they were, and the scene
+keeps the star behind its name. While the game runs nothing is saved: Stop first.
+
+An entity with its children can be saved as a prefab and placed again; a placed copy does
+not follow later changes to the prefab. What is open is in the
+[plan](../ENGINE_PLAN.md#editor).

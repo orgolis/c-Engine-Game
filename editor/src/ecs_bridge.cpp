@@ -4,6 +4,7 @@
 #include <optional>
 #include "ecs/register_all.h"
 #include "ecs/gameplay_tick.h"
+#include "save_files.h"                 // disk_path; all files of a save, or none
 
 #include "ecs/world.h"
 #include "camera_component.h"
@@ -706,16 +707,21 @@ void EcsSceneBridge::logic_tick(float dt)  { if (impl_->logic_runtime.running())
 void EcsSceneBridge::logic_on_key(int key) { if (impl_->logic_runtime.running()) impl_->logic_runtime.on_key(key); }
 void EcsSceneBridge::logic_on_key_up(int key) { if (impl_->logic_runtime.running()) impl_->logic_runtime.on_key_up(key); }
 
+std::string EcsSceneBridge::logic_text() const {
+    return impl_->logic_graph.empty() ? std::string() : ecs::logic_to_text(impl_->logic_graph);
+}
 bool EcsSceneBridge::save_logic(const std::string& path) {
-    if (impl_->logic_graph.empty()) { std::error_code ec; std::filesystem::remove(path, ec); return true; }
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    if (!f) return false;
-    f << ecs::logic_to_text(impl_->logic_graph);
-    return static_cast<bool>(f);
+    const auto file = scene::disk_path(path);
+    const std::string text = logic_text();
+    if (text.empty()) { std::error_code ec; std::filesystem::remove(file, ec); return !ec; }
+    std::ofstream f(file, std::ios::binary | std::ios::trunc);
+    f << text;
+    f.close();
+    return !f.fail();
 }
 bool EcsSceneBridge::load_logic(const std::string& path) {
     impl_->logic_runtime.stop();
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(scene::disk_path(path), std::ios::binary);
     if (!f) { impl_->logic_graph = ecs::LogicGraph{}; return false; }
     std::stringstream ss; ss << f.rdbuf();
     impl_->logic_graph = ecs::logic_from_text(ss.str());
@@ -870,8 +876,16 @@ size_t EcsSceneBridge::waiting_count() const { return impl_->waiting.size(); }
 bool EcsSceneBridge::save_gameplay(
     const std::shared_ptr<schizo::scene::Scene>& scene, const std::string& path, bool for_play) {
     if (!scene) return false;
-    std::ofstream out(path, std::ios::trunc);
+    std::ofstream out(scene::disk_path(path), std::ios::trunc);
     if (!out) return false;
+    write_gameplay(out, scene, for_play);
+    out.close();
+    return !out.fail();
+}
+
+void EcsSceneBridge::write_gameplay(
+    std::ostream& out, const std::shared_ptr<schizo::scene::Scene>& scene, bool for_play) {
+    if (!scene) return;
     out << "# GameWorldshaper gameplay components (" << (for_play ? "Play's snapshot, object-id" : "entity-index") << " keyed)\n";
     const auto& ents = scene->GetEntities();
     const auto types = impl_->types_in_use();
@@ -895,14 +909,12 @@ bool EcsSceneBridge::save_gameplay(
             out << ct.name << '\t' << ecs::to_hex(ecs::serialize_authorable(ct, comp)) << "\n";
         }
     }
-    out.flush();
-    return static_cast<bool>(out);
 }
 
 bool EcsSceneBridge::load_gameplay(
     const std::shared_ptr<schizo::scene::Scene>& scene, const std::string& path) {
     if (!scene) return false;
-    std::ifstream in(path);
+    std::ifstream in(scene::disk_path(path));
     if (!in) return true;             // no sidecar -> nothing to restore (not an error)
     sync_and_run(scene);              // create ECS entities for the freshly-loaded scene
     const auto& ents = scene->GetEntities();
@@ -961,10 +973,9 @@ bool EcsSceneBridge::save_entity_prefab(const schizo::scene::Entity& object, con
 
     const ecs::Prefab p = ecs::Prefab::capture(*at.world, static_cast<ecs::Entity>(at.entity), name);
     if (p.empty()) return false;   // nothing to save (no gameplay components on it)
-    std::ofstream out(path, std::ios::trunc);
-    if (!out) return false;
-    out << p.to_text();
-    return true;
+    scene::SaveFiles files;
+    files.open(path) << p.to_text();
+    return files.commit();
 }
 
 bool EcsSceneBridge::apply_prefab_file(const schizo::scene::Transform* tf, const std::string& path) {
