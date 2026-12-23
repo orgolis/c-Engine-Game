@@ -1398,7 +1398,6 @@ static void BuildEditorDockLayout(ImGuiID dockspace_id, ImVec2 size) {
     ImGui::DockBuilderDockWindow("Inspector",            right);
     ImGui::DockBuilderDockWindow("Asset Browser##panel", bottom);
     ImGui::DockBuilderDockWindow("Performance",          bottom);
-    ImGui::DockBuilderDockWindow("Debug Systems",        bottom);
     ImGui::DockBuilderDockWindow("Post-Processing",      bottom);
     ImGui::DockBuilderDockWindow("Scene Playback",       bottom);
     ImGui::DockBuilderDockWindow("Output",               bottom);
@@ -2149,9 +2148,7 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
                 spdlog::info("Redo: {}", editor_state.undo_redo_manager.GetUndoDescription());
             }
             ImGui::Separator();
-            if (ImGui::MenuItem("Preferences...")) {
-                editor_state.show_preferences = true;
-            }
+            if (ImGui::MenuItem("Graphics Settings...")) editor_state.show_post_processing = editor_state.focus_post_processing = true;
             ImGui::EndMenu();
         }
 
@@ -2169,6 +2166,7 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             ImGui::MenuItem("Level Tools", nullptr, &editor_state.show_level_tools);
             ImGui::MenuItem("Timeline", nullptr, &editor_state.show_timeline);
             ImGui::MenuItem("Animation State Machine", nullptr, &editor_state.show_anim_graph);
+            ImGui::MenuItem("VFX Stack", nullptr, &editor_state.show_vfx_stack);
             ImGui::MenuItem("Items and Weapons", nullptr, &editor_state.show_items);
             ImGui::MenuItem("Performance (Stage 14)", nullptr, &editor_state.show_performance);
             ImGui::MenuItem("Tracking (timeline, compare)", nullptr, &editor_state.show_tracking);
@@ -2186,7 +2184,6 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Puts \"camera = eye, target\" for a .scenario file on the clipboard\n"
                                   "(<project>/scenarios/*.scenario, run with scenario_run).");
-            ImGui::MenuItem("Debug Panels (Phase 6)", nullptr, &editor_state.show_debug_panels);
             ImGui::MenuItem("Audio Mixer", nullptr, &editor_state.show_audio_mixer);
             ImGui::MenuItem("Extensions", nullptr, &editor_state.show_extensions);
             ImGui::MenuItem("Post-Processing", nullptr, &editor_state.show_post_processing);
@@ -2206,7 +2203,6 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
                 editor_state.show_viewport        = true;
                 editor_state.show_playback_controls = true;
                 editor_state.show_performance     = true;
-                editor_state.show_debug_panels    = true;
                 editor_state.show_post_processing = true;
                 editor_state.show_terminal        = true;
                 editor_state.show_output          = true;
@@ -2219,15 +2215,6 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
 
         // Tools menu
         if (ImGui::BeginMenu("Tools")) {
-            if (ImGui::MenuItem("Build Scene")) {
-                spdlog::info("Build Scene");
-            }
-
-            // Bake a navmesh from the geometry that is actually in the scene
-            // (3.4). Until now the only navmesh in the editor was a synthetic
-            // grid generated inside the animation demo, so the AI pathed around
-            // an obstacle that existed nowhere and over ground that was not the
-            // ground.
             // World streaming (3.3). A toggle rather than always-on: it puts
             // objects away, and hiding parts of the scene someone is editing
             // would be a bug.
@@ -5220,31 +5207,6 @@ void ShowViewport(EditorState& editor_state) {
     }
 }
 
-void ShowPreferences(EditorState& editor_state) {
-    if (!editor_state.show_preferences) return;
-
-    ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove;  // Fixed position
-    if (editor_state.gizmo_dragging) {
-        flags |= ImGuiWindowFlags_NoInputs;  // Disable input when dragging in viewport
-    }
-
-    ImGui::Begin("Preferences", &editor_state.show_preferences, flags);  // docked window = child; End() must always run
-    {
-        ImGui::Text("Editor Settings");
-        ImGui::Separator();
-        ImGui::Checkbox("Vsync", nullptr);
-        ImGui::Checkbox("Show Grid", nullptr);
-        ImGui::SliderFloat("Grid Size", nullptr, 0.1f, 10.0f);
-        ImGui::Separator();
-
-        if (ImGui::Button("Close")) {
-            editor_state.show_preferences = false;
-        }
-
-        ImGui::End();
-    }
-}
-
 // ============================================================================
 // Scene Playback Controls
 // ============================================================================
@@ -5850,48 +5812,6 @@ void ShowPerformanceOverlay(EditorState& editor_state) {
     }
 
     ImGui::End();
-}
-
-// ============================================================================
-// Debug Panels Window
-// ============================================================================
-
-void ShowDebugPanels(EditorState& editor_state) {
-    if (!editor_state.show_debug_panels) return;
-
-    ImGui::SetNextWindowPos(ImVec2(1500, 40), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(400, 800), ImGuiCond_FirstUseEver);
-
-    ImGui::Begin("Debug Systems", &editor_state.show_debug_panels);  // docked window = child; End() must always run
-    {
-        ImGui::TextUnformatted("Phase 6 System Debug Tools:");
-        ImGui::Separator();
-        ImGui::TextDisabled("Debug panels temporarily disabled due to ImGui state issues.");
-        ImGui::TextDisabled("These will be re-enabled after refactoring the panel hierarchy.");
-
-        // TODO: Character Controller Panel - currently disabled due to Begin/End mismatch
-        // if (editor_state.character_panel) {
-        //     if (ImGui::CollapsingHeader("Character Controller##debug", ImGuiTreeNodeFlags_DefaultOpen)) {
-        //         editor_state.character_panel->Render(editor_state.selected_character_controller);
-        //     }
-        // }
-
-        // TODO: Ability System Panel - currently disabled due to Begin/End mismatch
-        // if (editor_state.ability_panel) {
-        //     if (ImGui::CollapsingHeader("Ability System##debug", ImGuiTreeNodeFlags_DefaultOpen)) {
-        //         editor_state.ability_panel->Render(editor_state.selected_ability_system);
-        //     }
-        // }
-
-        // TODO: Network System Panel - currently disabled due to Begin/End mismatch
-        // if (editor_state.network_panel) {
-        //     if (ImGui::CollapsingHeader("Network System##debug", ImGuiTreeNodeFlags_DefaultOpen)) {
-        //         editor_state.network_panel->Render(editor_state.network_manager);
-        //     }
-        // }
-
-        ImGui::End();
-    }
 }
 
 // ============================================================================
@@ -8356,9 +8276,7 @@ int main(int argc, char** argv) {
             cmds.add("Open Scene", "File", "Ctrl+O", [&st] { OpenSceneFromDialog(st); });
 
             cmds.add("Undo", "Edit", "Ctrl+Z", [&st] { UndoStep(st); });
-            cmds.add("VFX: Open Stack Editor", "Window", "", [&st] {
-                st.show_vfx_stack = true;
-            });
+            cmds.add("VFX Stack", "Window", "", [&st] { st.show_vfx_stack = !st.show_vfx_stack; });
             cmds.add("Redo", "Edit", "Ctrl+Y", [&st] {
                 if (st.undo_redo_manager.CanRedo()) st.undo_redo_manager.Redo();
             });
@@ -8424,9 +8342,7 @@ int main(int argc, char** argv) {
             cmds.add("Toggle Post-Processing", "Window", "", [&st] {
                 st.show_post_processing = !st.show_post_processing;
             });
-            cmds.add("Preferences", "Window", "", [&st] {
-                st.show_preferences = !st.show_preferences;
-            });
+            cmds.add("Graphics Settings", "Window", "", [&st] { st.show_post_processing = st.focus_post_processing = true; });
 
             if (stress_entities > 0) {
             if (auto sc = editor_scene.GetScene()) {
@@ -12680,7 +12596,8 @@ int main(int argc, char** argv) {
             // GWS_TEST_KEYS=Ctrl+S@<frame>,Enter@<frame>,... (automation): pressed for one
             // frame, as a person would. With GWS_TEST_ASSUME_FOCUS=1. Click:<x>:<y>@<frame>
             // and RClick:<x>:<y>@<frame> press a mouse button there. Close@<frame> is the
-            // window's X, Change@<frame> an edit that nobody has saved.
+            // window's X, Change@<frame> an edit that nobody has saved, Run:<name>@<frame> a
+            // command of the palette (Ctrl+P).
             static const char* const test_keys = std::getenv("GWS_TEST_KEYS");
             if (test_keys) {
                 static std::vector<ImGuiKey> held;
@@ -12695,6 +12612,8 @@ int main(int argc, char** argv) {
                     for (std::string n; std::getline(names, n, '+');) {
                         if (n == "Close") glfwSetWindowShouldClose(glfw_window, GLFW_TRUE);
                         if (n == "Change") editor_state.editor_scene->MarkModified();
+                        if (n.rfind("Run:", 0) == 0 && !editor_state.commands.run_by_title(n.substr(4)))
+                            spdlog::error("[test] no command is called '{}'", n.substr(4));
                         if (n == "Streaming") SetWorldStreaming(editor_state, !editor_state.world_streaming.enabled());
                         if (float x = 0, y = 0; std::sscanf(n.c_str(), n[0] == 'R' ? "RClick:%f:%f" : "Click:%f:%f", &x, &y) == 2) {
                             held_button = n[0] == 'R' ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
@@ -12999,10 +12918,6 @@ int main(int argc, char** argv) {
                 GWS_PROFILE_ZONE("ui_network");
                 ShowNetworkPanel(editor_state);
             }
-            if (editor_state.feature_on(schizo::project::Feature::Combat)) {
-                GWS_PROFILE_ZONE("ui_debug_panels");
-                ShowDebugPanels(editor_state);
-            }
             // Project Settings — add/remove features on the open project. Saving
             // the manifest persists the change for next launch.
             if (editor_state.show_project_settings) {
@@ -13037,7 +12952,6 @@ int main(int argc, char** argv) {
             if (editor_state.asset_import_dialog &&
                 editor_state.asset_import_dialog->IsOpen())
                 editor_state.asset_import_dialog->RenderDialog();
-            { GWS_PROFILE_ZONE("ui_preferences"); ShowPreferences(editor_state); }
 
             // ---- authoring documents (4.10) ------------------------------
             // Dirty is a COMPARISON against what is on disk, not a flag raised
@@ -13214,6 +13128,7 @@ int main(int argc, char** argv) {
             // EditorState). Toggles + live sliders for every effect.
             if (post_processing && editor_state.show_post_processing) {
                 GWS_PROFILE_ZONE("ui_post_processing");
+                if (std::exchange(editor_state.focus_post_processing, false)) ImGui::SetNextWindowFocus();
                 ImGui::Begin("Post-Processing", &editor_state.show_post_processing);  // docked window = child; End() must always run
 
                 // ---- Quality (performance audit F3/F4/F6/F7) ----------------

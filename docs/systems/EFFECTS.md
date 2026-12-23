@@ -142,7 +142,7 @@ The format and the built-in set are `engine/core/vfx/effects.h` (checked by
 ## `.vfx` files: a stack of modules
 
 An `effect` block is for what happens in a fight. A `.vfx` file is for an emitter
-placed in the scene. It is made in the VFX Stack window (Ctrl+P, **VFX: Open Stack Editor**) and
+placed in the scene. It is made in the VFX Stack window (**View > VFX Stack**) and
 belongs to a Particle Emitter component (`vfx_path`, with `rate_scale` to turn it up or down). It
 reloads when the file changes.
 

@@ -11,47 +11,13 @@ namespace fs = std::filesystem;
 
 namespace schizo::project {
 
-// ----------------------------------------------------------------------------
-// Feature checkboxes with dependency handling. A feature required by an enabled
-// dependent is shown checked + disabled (can't be turned off while needed).
-// ----------------------------------------------------------------------------
 static bool draw_feature_checkboxes(FeatureSet& features) {
     bool changed = false;
     for (const auto& fi : feature_table()) {
-        const char* forcer = nullptr;
-        for (const auto& g : feature_table()) {
-            if (g.depends_on == fi.id && features.has(g.id)) { forcer = g.name; break; }
-        }
         bool on = features.has(fi.id);
-
-        ImGui::PushID(static_cast<int>(fi.id));
-        if (forcer) {
-            bool forced_on = true;
-            ImGui::BeginDisabled();
-            ImGui::Checkbox(fi.name, &forced_on);
-            ImGui::EndDisabled();
-        } else {
-            if (ImGui::Checkbox(fi.name, &on)) {
-                features.set(fi.id, on);
-                if (on) features.resolve_dependencies();
-                changed = true;
-            }
-        }
+        if (ImGui::Checkbox(fi.name, &on)) { features.set(fi.id, on); changed = true; }
         ImGui::SameLine();
-        ImGui::TextDisabled("(?)");
-        if (ImGui::IsItemHovered()) {
-            std::string tip = fi.desc;
-            if (fi.depends_on != Feature::Count) {
-                tip += "\nRequires: ";
-                tip += feature_info(fi.depends_on).name;
-            }
-            if (forcer) {
-                tip += "\nRequired by: ";
-                tip += forcer;
-            }
-            ImGui::SetTooltip("%s", tip.c_str());
-        }
-        ImGui::PopID();
+        ImGui::TextDisabled("%s", fi.desc);
     }
     return changed;
 }
@@ -195,8 +161,8 @@ bool draw_launcher(ProjectsRegistry& registry, ProjectManifest& out, bool& quit)
             }
 
             ImGui::Dummy(ImVec2(0, 6));
-            ImGui::TextUnformatted("Features");
-            ImGui::TextDisabled("Core systems (Rendering, ECS, Assets, Editor) are always included.");
+            ImGui::TextUnformatted("What the menus offer");
+            ImGui::TextDisabled("Can be changed later. Everything the engine has works either way.");
             ImGui::Dummy(ImVec2(0, 2));
             ImGui::BeginChild("new_features", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 3.0f), true);
             draw_feature_checkboxes(new_features);
@@ -266,15 +232,10 @@ bool draw_feature_settings(FeatureSet& features, bool* p_open) {
     bool changed = false;
     ImGui::SetNextWindowSize(ImVec2(420, 460), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Project Settings — Features", p_open)) {
-        ImGui::TextWrapped("Toggle which engine systems this project uses. "
-                           "Core systems (Rendering, ECS, Assets, Editor) are always on.");
+        ImGui::TextWrapped("What the menus offer in this project. Everything the engine has works either way.");
         ImGui::Separator();
         ImGui::Dummy(ImVec2(0, 4));
         changed = draw_feature_checkboxes(features);
-        ImGui::Dummy(ImVec2(0, 6));
-        ImGui::Separator();
-        ImGui::TextDisabled("Panel visibility updates immediately. Systems that need engine\n"
-                            "initialization fully apply after reopening the project.");
     }
     ImGui::End();
     return changed;

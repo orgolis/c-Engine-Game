@@ -570,38 +570,6 @@ void ShowInspector(EditorState& editor_state) {
 
         ImGui::Separator();
 
-        // Model and Texture Preview Section
-        if (ImGui::TreeNode("Model Preview")) {
-            ImGui::Columns(2, "model_preview_cols", true);
-
-            // Left column: preview area
-            ImVec2 preview_size(150, 150);
-            ImGui::BeginChild("ModelPreview", preview_size, true, ImGuiWindowFlags_NoScrollbar);
-
-            // Display a simple representation of the model
-            if (mesh_comp && !mesh_comp->mesh_path.empty()) {
-                ImGui::Text("Model: %s", mesh_comp->mesh_path.c_str());
-            } else {
-                ImGui::TextDisabled("[Default Cube]");
-            }
-
-            ImGui::EndChild();
-            ImGui::NextColumn();
-
-            // Right column: controls
-            ImGui::Text("Model Scale");
-            static float mesh_scale = 1.0f;
-            if (ImGui::SliderFloat("Mesh Scale##separate", &mesh_scale, 0.1f, 5.0f)) {
-                // This scale affects only the mesh rendering, not the entity transform
-                // Store in mesh component or as a separate property
-                editor_state.editor_scene->MarkModified();
-            }
-            ImGui::TextWrapped("Adjusts model size without affecting entity transform or colliders.");
-
-            ImGui::Columns(1);
-            ImGui::TreePop();
-        }
-
         ImGui::Separator();
         ImGui::Text("Transform");
 
@@ -691,13 +659,6 @@ void ShowInspector(EditorState& editor_state) {
 
             // Add component popup menu
             if (ImGui::BeginPopupContextItem("AddComponentMenu", ImGuiPopupFlags_NoOpenOverExistingPopup)) {
-                if (ImGui::MenuItem("Transform Component")) {
-                    selected_entity->AddComponent<schizo::scene::TransformComponent>();
-                    editor_state.editor_scene->MarkModified();
-                    spdlog::info("Added TransformComponent to entity: {}", selected_entity->GetName());
-                    ImGui::CloseCurrentPopup();
-                }
-
                 if (ImGui::BeginMenu("Light##add_light")) {
                     if (ImGui::MenuItem("Directional Light")) {
                         selected_entity->AddComponent<schizo::scene::LightComponent>(
@@ -3003,12 +2964,6 @@ void ShowInspector(EditorState& editor_state) {
                             editor_state.editor_scene->MarkModified();
                         }
 
-                        float falloff = light_comp->GetSpotFalloff();
-                        if (ImGui::SliderFloat("Falloff##spot", &falloff, 0.1f, 10.0f)) {
-                            light_comp->SetSpotFalloff(falloff);
-                            editor_state.editor_scene->MarkModified();
-                        }
-
                         // Cookie / gobo — a texture projected through the cone.
                         char ck_buf[512];
                         std::snprintf(ck_buf, sizeof(ck_buf), "%s",
@@ -3052,122 +3007,23 @@ void ShowInspector(EditorState& editor_state) {
                         ImGui::TextDisabled("Emits along the entity's forward (-Z);\norient it with the Transform rotation.");
                     }
 
-                    // Shadows section
-                    ImGui::Separator();
-                    if (ImGui::TreeNode("Shadows##light")) {
+                    // An area light casts none yet (REN-5).
+                    if (light_comp->GetType() != schizo::scene::LightType::Area) {
+                        ImGui::Separator();
                         bool cast_shadow = light_comp->GetCastShadow();
                         if (ImGui::Checkbox("Cast Shadows##light", &cast_shadow)) {
                             light_comp->SetCastShadow(cast_shadow);
                             editor_state.editor_scene->MarkModified();
                         }
-
-                        if (cast_shadow) {
-                            // Shadow quality
-                            static const char* shadow_quality_names[] = {
-                                "None", "Low (512x512)", "Medium (1024x1024)", "High (2048x2048)", "Ultra (4096x4096)"
-                            };
-                            static int shadow_quality_idx = 2;  // Default: Medium
-
-                        if (light_comp->GetShadowQuality() == schizo::scene::ShadowQuality::None) {
-                            shadow_quality_idx = 0;
-                        } else if (light_comp->GetShadowQuality() == schizo::scene::ShadowQuality::Low) {
-                            shadow_quality_idx = 1;
-                        } else if (light_comp->GetShadowQuality() == schizo::scene::ShadowQuality::Medium) {
-                            shadow_quality_idx = 2;
-                        } else if (light_comp->GetShadowQuality() == schizo::scene::ShadowQuality::High) {
-                            shadow_quality_idx = 3;
-                        } else if (light_comp->GetShadowQuality() == schizo::scene::ShadowQuality::Ultra) {
-                            shadow_quality_idx = 4;
-                        }
-
-                        if (ImGui::Combo("Resolution##shadow_quality", &shadow_quality_idx, shadow_quality_names, IM_ARRAYSIZE(shadow_quality_names))) {
-                            schizo::scene::ShadowQuality qualities[] = {
-                                schizo::scene::ShadowQuality::None,
-                                schizo::scene::ShadowQuality::Low,
-                                schizo::scene::ShadowQuality::Medium,
-                                schizo::scene::ShadowQuality::High,
-                                schizo::scene::ShadowQuality::Ultra
-                            };
-                            light_comp->SetShadowQuality(qualities[shadow_quality_idx]);
-                            editor_state.editor_scene->MarkModified();
-                        }
-
-                        ImGui::Separator();
-                        ImGui::Text("Shadow Parameters");
-
-                            // Shadow bias
-                            glm::vec2 shadow_bias = light_comp->GetShadowBias();
-                            if (ImGui::SliderFloat("Bias##shadow", &shadow_bias.x, 0.0f, 0.1f)) {
-                                light_comp->SetShadowBias(shadow_bias.x, shadow_bias.y);
-                                editor_state.editor_scene->MarkModified();
-                            }
-                            ImGui::SameLine();
-                            ImGui::TextDisabled("(?)");
-                            if (ImGui::IsItemHovered()) {
-                                ImGui::SetTooltip("Reduces shadow acne artifacts");
-                            }
-
-                            // Shadow filter radius
-                            float filter_radius = light_comp->GetShadowFilterRadius();
-                            if (ImGui::SliderFloat("Filter Radius##shadow", &filter_radius, 0.5f, 4.0f)) {
-                                light_comp->SetShadowFilterRadius(filter_radius);
-                                editor_state.editor_scene->MarkModified();
-                            }
-                            ImGui::SameLine();
-                            ImGui::TextDisabled("(?)");
-                            if (ImGui::IsItemHovered()) {
-                                ImGui::SetTooltip("Softness of shadow edges (PCF)");
-                            }
-
-                            // Shadow planes
-                            glm::vec2 shadow_planes = light_comp->GetShadowPlanes();
-                            if (ImGui::SliderFloat("Near Plane##shadow", &shadow_planes.x, 0.01f, 10.0f)) {
-                                light_comp->SetShadowPlanes(shadow_planes.x, shadow_planes.y);
-                                editor_state.editor_scene->MarkModified();
-                            }
-                            if (ImGui::SliderFloat("Far Plane##shadow", &shadow_planes.y, 10.0f, 1000.0f)) {
-                                light_comp->SetShadowPlanes(shadow_planes.x, shadow_planes.y);
-                                editor_state.editor_scene->MarkModified();
-                            }
-
-                            // Cascade count for directional lights
-                            if (light_comp->GetType() == schizo::scene::LightType::Directional) {
-                                uint32_t cascade_count = light_comp->GetCascadeCount();
-                                int cascade_idx = static_cast<int>(cascade_count);
-                                if (ImGui::SliderInt("Cascades##shadow", &cascade_idx, 1, 4)) {
-                                    light_comp->SetCascadeCount(static_cast<uint32_t>(cascade_idx));
-                                    editor_state.editor_scene->MarkModified();
-                                }
-                            }
-                        }
-
-                        ImGui::TreePop();
-                    }
-
-                    // Advanced features
-                    ImGui::Separator();
-                    if (ImGui::TreeNode("Advanced##light")) {
-                        float volumetric = light_comp->GetVolumetricIntensity();
-                        if (ImGui::SliderFloat("Volumetric Intensity##light", &volumetric, 0.0f, 1.0f)) {
-                            light_comp->SetVolumetricIntensity(volumetric);
-                            editor_state.editor_scene->MarkModified();
-                        }
-                        ImGui::SameLine();
-                        ImGui::TextDisabled("(?)");
-                        if (ImGui::IsItemHovered()) {
-                            ImGui::SetTooltip("God rays / Light shafts intensity");
-                        }
-
-                        ImGui::TreePop();
+                        if (light_comp->GetType() != schizo::scene::LightType::Directional)
+                            ImGui::SetItemTooltip("Seen with ray tracing only. Without it, the sun is the one light with shadows.");
                     }
 
                 ImGui::TreePop();
             }
         }
 
-        // Collider Component Properties (Phase 1 data layer — physics not
-        // simulated yet; editing this just records authoring data that the
-        // Phase 2 PhysicsWorld lifecycle will consume on StartPlayback).
+        // Collider: what it is solid with in Play.
         ImGui::Separator();
         if (auto collider = selected_entity->GetComponent<schizo::scene::ColliderComponent>()) {
             if (ImGui::TreeNode("Collider")) {
@@ -3208,11 +3064,7 @@ void ShowInspector(EditorState& editor_state) {
                         editor_state.editor_scene->MarkModified();
                     }
                 } else if (shape == ColliderShape::Plane) {
-                    glm::vec3 n = collider->GetPlaneNormal();
-                    if (ImGui::DragFloat3("Normal##collider", &n.x, 0.05f, -1.0f, 1.0f)) {
-                        collider->SetPlaneNormal(n);
-                        editor_state.editor_scene->MarkModified();
-                    }
+                    ImGui::TextDisabled("Flat ground, 1000 x 1000 m. It lies as the object is turned.");
                 } else if (shape == ColliderShape::Mesh) {
                     // Geometry comes from the entity's MeshComponent rather
                     // than from collider fields — show the source path so
@@ -3265,38 +3117,6 @@ void ShowInspector(EditorState& editor_state) {
                         editor_state.editor_scene->MarkModified();
                     }
                     ImGui::SetItemTooltip("0 stays down, 1 comes back up as high as it was. Of two that touch, the larger counts.");
-                }
-
-                if (ImGui::TreeNode("Collision Filtering##collider")) {
-                    int layer = static_cast<int>(collider->GetLayer());
-                    if (ImGui::DragInt("Layer (0-31)##collider", &layer, 0.1f, 0, 31)) {
-                        collider->SetLayer(static_cast<uint8_t>(layer));
-                        editor_state.editor_scene->MarkModified();
-                    }
-                    uint32_t mask = collider->GetMask();
-                    bool changed = false;
-                    if (ImGui::SmallButton("All##mask"))   { mask = 0xFFFFFFFFu; changed = true; }
-                    ImGui::SameLine();
-                    if (ImGui::SmallButton("None##mask"))  { mask = 0u;          changed = true; }
-                    // 8 columns × 4 rows of layer-bit toggles.
-                    for (int row = 0; row < 4; ++row) {
-                        for (int col = 0; col < 8; ++col) {
-                            int bit = row * 8 + col;
-                            bool on = (mask >> bit) & 1u;
-                            char label[16];
-                            std::snprintf(label, sizeof(label), "L%d##m", bit);
-                            if (ImGui::Checkbox(label, &on)) {
-                                mask = on ? (mask | (1u << bit)) : (mask & ~(1u << bit));
-                                changed = true;
-                            }
-                            if (col < 7) ImGui::SameLine();
-                        }
-                    }
-                    if (changed) {
-                        collider->SetMask(mask);
-                        editor_state.editor_scene->MarkModified();
-                    }
-                    ImGui::TreePop();
                 }
 
                 ImGui::Separator();
@@ -3398,59 +3218,8 @@ void ShowInspector(EditorState& editor_state) {
                     editor_state.editor_scene->MarkModified();
                 }
 
-                glm::vec4 cc = cam->GetClearColor();
-                if (ImGui::ColorEdit4("Clear Color##cam", &cc.r,
-                                      ImGuiColorEditFlags_AlphaBar |
-                                      ImGuiColorEditFlags_AlphaPreview)) {
-                    cam->SetClearColor(cc);
-                    editor_state.editor_scene->MarkModified();
-                }
                 ImGui::TreePop();
             }
-        }
-
-        // Physics Section
-        ImGui::Separator();
-        if (ImGui::TreeNode("Physics")) {
-            static bool use_physics = false;
-            if (ImGui::Checkbox("Enable Physics##phys", &use_physics)) {
-                editor_state.editor_scene->MarkModified();
-            }
-
-            if (use_physics) {
-                ImGui::Separator();
-                ImGui::Text("Rigidbody:");
-                static float mass = 1.0f;
-                static bool gravity = true;
-
-                if (ImGui::DragFloat("Mass##phys", &mass, 0.1f, 0.01f, 100.0f)) {
-                    editor_state.editor_scene->MarkModified();
-                }
-
-                if (ImGui::Checkbox("Use Gravity##phys", &gravity)) {
-                    editor_state.editor_scene->MarkModified();
-                }
-
-                ImGui::Separator();
-                ImGui::Text("Collider:");
-                static int collider_type = 0;
-                const char* collider_types[] = { "None", "Box", "Sphere", "Capsule", "Mesh" };
-
-                if (ImGui::Combo("Collider Type##phys", &collider_type, collider_types, IM_ARRAYSIZE(collider_types))) {
-                    editor_state.editor_scene->MarkModified();
-                    spdlog::info("Set collider type to: {}", collider_types[collider_type]);
-                }
-
-                if (collider_type > 0) {
-                    static glm::vec3 collider_scale(1.0f, 1.0f, 1.0f);
-                    static bool is_trigger = false;
-
-                    ImGui::DragFloat3("Collider Scale##phys", &collider_scale[0], 0.1f);
-                    ImGui::Checkbox("Is Trigger##phys", &is_trigger);
-                }
-            }
-
-            ImGui::TreePop();
         }
 
         ImGui::Separator();

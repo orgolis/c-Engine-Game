@@ -108,8 +108,8 @@ struct EditorState {
     // the frame is recorded); the 3D frame is skipped when nothing shows it.
     bool viewport_drawn = true;
     bool show_demo_window = false;
-    bool show_preferences = false;
     bool show_post_processing = true;   // closable Post-Processing dock panel
+    bool focus_post_processing = false; // ...to the front: the graphics settings are its first part
     bool show_terminal = true;          // embedded OS shell terminal panel
     bool show_output = true;            // editor log output console panel
     bool show_audio_mixer = false;      // Audio Mixer panel (Phase 4.9)
@@ -372,8 +372,6 @@ struct EditorState {
     glm::vec2 viewport_image_min  = glm::vec2(0.0f);
     glm::vec2 viewport_image_max  = glm::vec2(0.0f);   // and bottom-right (screenshots crop to it)
 
-    // Viewport display options
-    bool show_grid = true;
     // Does the player's quality allow volumetric fog (the scene decides whether there is
     // fog to show)? The Inspector tells a fog volume's author when it does not.
     bool froxel_fog_allowed = false;
@@ -453,7 +451,6 @@ struct EditorState {
     // Scene Playback System
     std::unique_ptr<schizo::editor::ScenePlaybackManager> scene_playback_manager;
     bool show_playback_controls = true;
-    bool show_debug_panels = true;
     bool show_performance = true;   // Stage 14 unified profiler overlay
     bool show_shaders = false;      // shader hot reload: what reloaded, compile errors
     bool show_live = false;         // View > Debug switches (live_panel.h)

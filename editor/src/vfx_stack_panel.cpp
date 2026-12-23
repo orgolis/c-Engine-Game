@@ -92,6 +92,7 @@ bool VfxStackPanel::save() {
 }
 
 void VfxStackPanel::draw(bool* open) {
+    ImGui::SetNextWindowSize(ImVec2(430.0f, 720.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("VFX Stack", open)) { ImGui::End(); return; }
 
     char name[128];

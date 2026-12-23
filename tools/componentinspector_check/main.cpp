@@ -20,6 +20,11 @@
 // And three of the components on offer had no fields: whoever added one saw "(no
 // inspector for this component)". So everything the list offers must have something
 // to set, and what only the running game sets is not offered.
+//
+// Controls that did nothing were found by reading, twenty of them. So the editor's
+// source is read here: what the Inspector sets, something else has to read, and no
+// widget may get a null pointer for its value (Edit > Preferences did, and closed
+// the editor every time it was opened).
 // ============================================================================
 #include "component_inspector.h"
 #include "ecs_bridge.h"
@@ -42,11 +47,14 @@
 #include <imgui_internal.h>
 #include <spdlog/spdlog.h>
 
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <set>
 #include <string>
@@ -63,6 +71,47 @@ int g_pass = 0, g_fail = 0;
 void check(bool ok, const std::string& what) {
     if (ok) { ++g_pass; std::printf("  OK   %s\n", what.c_str()); }
     else    { ++g_fail; std::printf("  FAIL %s\n", what.c_str()); }
+}
+
+std::string read_file(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+// The names called through an object: "light->GetRange()" gives GetRange.
+void called_names(const std::string& s, std::set<std::string>& out) {
+    const auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+    for (size_t i = 1; i < s.size(); ++i) {
+        if (!word(s[i]) || !(s[i - 1] == '.' || (s[i - 1] == '>' && i > 1 && s[i - 2] == '-'))) continue;
+        size_t e = i;
+        while (e < s.size() && word(s[e])) ++e;
+        if (e < s.size() && s[e] == '(') out.insert(s.substr(i, e - i));
+        i = e;
+    }
+}
+
+// The widgets whose value is a null pointer: ImGui::Checkbox("Vsync", nullptr).
+std::vector<std::string> null_values(const std::string& s) {
+    std::vector<std::string> out;
+    for (size_t at = s.find("ImGui::"); at != std::string::npos; at = s.find("ImGui::", at + 7)) {
+        bool widget = false;
+        for (const char* w : {"Checkbox", "Slider", "Drag", "Input", "ColorEdit", "ColorPicker", "Combo", "RadioButton"})
+            widget = widget || s.compare(at + 7, std::strlen(w), w) == 0;
+        const size_t open = s.find('(', at);
+        if (!widget || open == std::string::npos) continue;
+        int depth = 0;
+        bool text = false;
+        for (size_t i = open + 1; i < s.size() && depth >= 0; ++i) {   // to the end of the label
+            if (s[i] == '"' && s[i - 1] != '\\') text = !text;
+            if (text) continue;
+            depth += s[i] == '(' ? 1 : s[i] == ')' ? -1 : 0;
+            if (s[i] != ',' || depth) continue;
+            i = s.find_first_not_of(" \n", i + 1);
+            if (i != std::string::npos && s.compare(i, 7, "nullptr") == 0) out.push_back(s.substr(at, i + 7 - at));
+            break;
+        }
+    }
+    return out;
 }
 
 constexpr float kWidth = 520.0f, kHeight = 9000.0f;   // tall: every component open at once, nothing scrolled away
@@ -552,9 +601,9 @@ int main(int, char** argv) {
     }
 
     // ---- 10. the Inspector draws it --------------------------------------------
+    const fs::path root = find_repo_root(fs::absolute(fs::path(argv[0])).parent_path());
     std::printf("[10] the editor's Inspector\n");
     {
-        const fs::path root = find_repo_root(fs::absolute(fs::path(argv[0])).parent_path());
         if (root.empty()) std::printf("  SKIP needs a source checkout\n");
         else {
             std::ifstream in(root / "editor" / "src" / "inspector_panel.cpp");
@@ -566,6 +615,38 @@ int main(int, char** argv) {
             }
             check(called, "ShowInspector in inspector_panel.cpp calls the section");
         }
+    }
+
+    // ---- 11. no control that does nothing ---------------------------------------
+    std::printf("[11] no control that does nothing\n");
+    if (root.empty()) std::printf("  SKIP needs a source checkout\n");
+    else {
+        const fs::path panel = root / "editor" / "src" / "inspector_panel.cpp", file = root / "editor" / "src" / "scene_serializer.cpp";
+        std::set<std::string> set, read;
+        called_names(read_file(panel), set);
+        std::vector<std::string> null;
+        for (const char* dir : {"editor", "engine"})
+            for (const auto& e : fs::recursive_directory_iterator(root / dir)) {
+                if (e.path().extension() != ".cpp" && e.path().extension() != ".h") continue;
+                const std::string text = read_file(e.path());
+                if (e.path() != panel && e.path() != file) called_names(text, read);
+                for (std::string& w : null_values(text)) null.push_back(e.path().filename().string() + ": " + std::move(w));
+            }
+        // The colour temperature sets the colour; the moisture is read where the biome map is made, in biome.h itself;
+        // a lake's seed is where the Inspector fills it from when its level is moved.
+        read.insert({"GetTemperature", "Moisture", "GetSeed"});
+        std::string unread;
+        size_t n = 0;
+        for (const std::string& s : set) {
+            if (s.size() < 4 || s.rfind("Set", 0) != 0 || !std::isupper(static_cast<unsigned char>(s[3]))) continue;
+            ++n;
+            const std::string what = s.substr(3);
+            bool used = read.count(what) > 0;
+            for (const char* how : {"Get", "Is", "Has", "Find"}) used = used || read.count(how + what) > 0;
+            if (!used) unread += " " + what;
+        }
+        check(n > 50 && unread.empty(), "what the Inspector sets, something reads (" + std::to_string(n) + " settings)" + (unread.empty() ? "" : ": nothing reads" + unread));
+        check(null.empty(), "every widget has a value" + (null.empty() ? std::string() : ": " + null.front()));
     }
 
     ImGui::DestroyContext();

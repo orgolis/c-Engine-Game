@@ -80,8 +80,8 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **1f · Dead controls and crashes**
 
-- [ ] **20** · [BUG-3] · Settings in the Inspector that nothing reads (S)
-- [ ] **21** · [BUG-4] · An empty window opens by default, the VFX Stack is missing in the menu (S)
+- [x] **20** · [BUG-3] · Settings in the Inspector that nothing reads (S)
+- [x] **21** · [BUG-4] · An empty window opens by default, the VFX Stack is missing in the menu (S)
 - [ ] **22** · [BUG-5] · Play crashes on a CPU without AVX2 (S)
 - [ ] **23** · [BUG-6] · A crash in v0.8.2 that was never explained (S)
 - [ ] **24** · [BUG-7] · `skinning_check` crashed at exit twice in about 90 runs (M)
@@ -471,14 +471,6 @@ Some issues build a piece that others wait for. Build it so that all of them can
 
 #### 1f. Dead controls and crashes
 
-- **20 · [BUG-3]** (S) **Settings in the Inspector that nothing reads.** Take them out: the
-  **Physics** section, the light's shadow details, the collider's layer, mask and plane
-  normal, the camera's clear colour. The scene file keeps their values.
-  [REN-5] brings back the shadow settings that then do something. *Proof:* every control
-  that is left changes the picture or the game.
-- **21 · [BUG-4]** (S) **An empty window opens by default, the VFX Stack is missing in the
-  menu.** **Debug Systems** goes until it has something to show. **VFX Stack** gets its line
-  in the **View** menu. *Proof:* by eye.
 - **22 · [BUG-5]** (S) **Play crashes on a CPU without AVX2.** Switch off Jolt's options for
   newer CPUs in `CMakeLists.txt` (`USE_AVX2`, `USE_AVX`, `USE_FMADD`, `USE_F16C`,
   `USE_LZCNT`, `USE_TZCNT`). The results of the physics stay the same, because its
@@ -737,7 +729,8 @@ Nobody can make a whole game without these, and step 5 builds on them.
 - **64 · [REN-5]** (M) **Better shadow maps.** `VulkanShadowMap` can do several cascades and
   is started with one. (1) Three cascades, picked in one shared shader file. (2) The far
   ones are kept while nothing in them moves. (3) Point and spot shadows in one atlas for
-  GPUs without ray tracing. *Proof:* with `GWS_FORCE_NO_RT`: sharp shadows near and far, and
+  GPUs without ray tracing. The Inspector shows a light's shadow settings again, the ones
+  that then do something. *Proof:* with `GWS_FORCE_NO_RT`: sharp shadows near and far, and
   a lamp that casts one. *After* [BUG-3].
 - **65 · [REN-21]** (M) **Shadow rays spread over several frames.** One ray per pixel and
   frame, gathered over the last frames along the motion vectors. Lighting is the largest

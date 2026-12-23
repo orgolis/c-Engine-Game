@@ -25,18 +25,10 @@ namespace schizo::project {
 // ============================================================================
 const std::vector<FeatureInfo>& feature_table() {
     static const std::vector<FeatureInfo> table = {
-        // id                      key               name              desc                                                    default depends_on
-        { Feature::Physics,        "Physics",        "Physics",        "Rigid bodies + character controller (Jolt).",          true,   Feature::Count },
-        { Feature::Animation,      "Animation",      "Animation",      "Skeletal animation, IK, state machines.",              true,   Feature::Count },
-        { Feature::Audio,          "Audio",          "Audio",          "Spatial mixer, occlusion, listeners.",                 true,   Feature::Count },
-        { Feature::Networking,     "Networking",     "Multiplayer",    "Networked play: replication + prediction.",            false,  Feature::Count },
-        { Feature::AI,             "AI",             "AI",             "Navmesh pathfinding + behaviour trees.",               false,  Feature::Count },
-        { Feature::Terrain,        "Terrain",        "Terrain & Water","Terrain sculpting, splat paint, water.",               true,   Feature::Count },
-        { Feature::WorldStreaming, "WorldStreaming", "World Streaming","Large-world streaming + floating origin.",             false,  Feature::Count },
-        { Feature::VFX,            "VFX",            "VFX",            "Particle and billboard effects.",                      true,   Feature::Count },
-        { Feature::Combat,         "Combat",         "Combat",         "Frame-data combat: hitboxes, i-frames.",               true,   Feature::Physics },
-        { Feature::Scripting,      "Scripting",      "Scripting",      "Python / C++ / C# scripts with hot reload.",           false,  Feature::Count },
-        { Feature::GameUI,         "GameUI",         "Game UI",        "Runtime HUD and menus.",                               true,   Feature::Count },
+        { Feature::Animation,  "Animation",  "Animation",       "File > Import Skinned Model.",                    true },
+        { Feature::Networking, "Networking", "Multiplayer",     "View > Multiplayer: host and join a session.",    false },
+        { Feature::AI,         "AI",         "AI",              "Tools > Bake Navmesh.",                           false },
+        { Feature::Terrain,    "Terrain",    "Terrain & Water", "Terrain, Water and World in + Add Entity.",       true },
     };
     return table;
 }
@@ -47,32 +39,10 @@ const FeatureInfo* feature_by_key(const std::string& key) {
     return nullptr;
 }
 
-const FeatureInfo& feature_info(Feature f) {
-    for (const auto& fi : feature_table())
-        if (fi.id == f) return fi;
-    return feature_table().front();  // unreachable for valid f
-}
-
-void FeatureSet::resolve_dependencies() {
-    // Single pass is enough for the current one-level dependency chains, but
-    // loop until stable in case a dependency itself has a dependency.
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (const auto& fi : feature_table()) {
-            if (has(fi.id) && fi.depends_on != Feature::Count && !has(fi.depends_on)) {
-                enable(fi.depends_on);
-                changed = true;
-            }
-        }
-    }
-}
-
 FeatureSet FeatureSet::defaults() {
     FeatureSet s;
     for (const auto& fi : feature_table())
         if (fi.default_on) s.enable(fi.id);
-    s.resolve_dependencies();
     return s;
 }
 
@@ -189,16 +159,13 @@ bool ProjectManifest::load(const std::string& manifest_path, ProjectManifest& ou
             while (std::getline(ss, tok, ',')) {
                 tok = trim(tok);
                 if (tok.empty()) continue;
-                if (const FeatureInfo* fi = feature_by_key(tok))
-                    out.features.enable(fi->id);
-                else
-                    spdlog::warn("[project] unknown feature in manifest: {}", tok);
+                // (Up to v0.9.50 there were seven more, which switched nothing.)
+                if (const FeatureInfo* fi = feature_by_key(tok)) out.features.enable(fi->id);
             }
         }
     }
 
     if (!saw_features) out.features = FeatureSet::defaults();
-    out.features.resolve_dependencies();
 
     out.project_dir = fs::path(manifest_path).parent_path().string();
     if (out.name.empty())
@@ -245,7 +212,6 @@ bool create_project(const std::string& parent_dir,
     m.name          = name;
     m.default_scene = "scenes/main.scene";
     m.features      = features;
-    m.features.resolve_dependencies();
     m.project_dir   = root.string();
     if (!engine_version.empty()) m.engine_version = engine_version;
 

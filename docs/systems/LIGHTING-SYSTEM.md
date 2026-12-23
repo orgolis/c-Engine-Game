@@ -26,10 +26,9 @@ direction, so the entity's rotation aims it.
 - All spot lights share one cookie texture: the last one loaded.
 - A scene without a directional light gets a default sun that casts no shadow.
 
-**Shown in the Inspector but without effect:** shadow quality, bias, filter
-radius, near and far planes, cascades, volumetric intensity, and a spot light's
-falloff. They are saved, and the renderer reads none of them. What to do about
-them is in [ENGINE_PLAN.md](../ENGINE_PLAN.md).
+A scene file also keeps a light's shadow quality, bias, filter radius, planes and
+cascades, its volumetric intensity and a spot light's falloff. The renderer reads
+none of them, so since 0.9.52 the Inspector does not show them.
 
 ## Shadows
 
