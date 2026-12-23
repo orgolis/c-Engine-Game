@@ -11749,7 +11749,8 @@ int main(int argc, char** argv) {
     // session with no manual clicking:
     //   --net-host <port>       host a session on <port>
     //   --net-join <ip:port>    join a session
-    //   --scene <path>          load this scene before connecting
+    //   --scene <path>          load this scene before connecting; with
+    //                           --project: this one instead of its default scene
     //   --net-game              game window: viewport-only fullscreen UI (no
     //                           editor panels) — used for spawned client windows
     //   --game                  exported single-player runtime: load the project,
@@ -11918,6 +11919,10 @@ int main(int argc, char** argv) {
         std::cerr << "--game requires --project <project.schizo>\n";
         return 2;
     }
+
+    // With --project, a relative --scene is a file of that project.
+    if (!startup_project.empty() && !startup_scene.empty() && std::filesystem::path(startup_scene).is_relative())
+        startup_scene = (std::filesystem::path(startup_project).parent_path() / startup_scene).string();
 
     const auto gws_startup_t0 = std::chrono::steady_clock::now();
 
@@ -12543,13 +12548,11 @@ int main(int argc, char** argv) {
                 return {};
             };
             {
-                std::string scene_path;
-                if (!startup_project.empty()) {
+                std::string scene_path = startup_scene;
+                if (scene_path.empty() && !startup_project.empty()) {
                     schizo::project::ProjectManifest pm;
                     if (schizo::project::ProjectManifest::load(startup_project, pm))
                         scene_path = pm.default_scene_path();
-                } else if (!startup_scene.empty()) {
-                    scene_path = startup_scene;
                 }
                 if (!scene_path.empty()) {
                     std::string sky = peek_scene_sky(scene_path);
@@ -14067,7 +14070,7 @@ int main(int argc, char** argv) {
         // shared scene and auto-hosts/joins so a whole session comes up with no
         // clicking. Applied after full init, before the loop.
         // ----------------------------------------------------------------
-        if (!startup_scene.empty()) {
+        if (!startup_scene.empty() && startup_project.empty()) {   // (with a project: below, once its folder is known)
             editor_state.editor_scene->LoadScene(startup_scene);
             spdlog::info("[net] startup loaded shared scene: {}", startup_scene);
         }
@@ -14097,7 +14100,8 @@ int main(int argc, char** argv) {
                 schizo::editor::play_settings().load_for_project(pm.project_dir, pm.name);
                 if (editor_state.asset_browser)                    // re-scope the browser to THIS project
                     editor_state.asset_browser->Reroot();          // (was rooted at the engine dir at construction)
-                const std::string scene_path = pm.default_scene_path();
+                // The project's own scene, unless --scene named one.
+                const std::string scene_path = startup_scene.empty() ? pm.default_scene_path() : startup_scene;
                 OpenDefaultScene(editor_state, scene_path, pm.name);
                 editor_state.in_launcher = false;
                 spdlog::info("[project] opened via --project: '{}' ({})", pm.name, scene_path);
