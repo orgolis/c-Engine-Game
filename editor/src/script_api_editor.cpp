@@ -251,12 +251,15 @@ bool api_raycast(void* ctx, const float origin[3], const float dir[3], float max
 // ---- rendering ----
 void api_set_color(void* ctx, uint32_t e, const float rgba[4]) {
     if (auto ent = ent_of(ctx, e))
-        if (auto mr = ent->GetComponent<schizo::scene::MeshRendererComponent>())
+        if (auto mr = ent->GetComponent<schizo::scene::MeshRendererComponent>()) {
+            if (auto* play = C(ctx)->playback) play->KeepForStop(ent);
             mr->SetColor(glm::vec4(rgba[0], rgba[1], rgba[2], rgba[3]));
+        }
 }
 void api_set_emissive(void* ctx, uint32_t e, const float rgb[3], float intensity) {
     if (auto ent = ent_of(ctx, e))
         if (auto mr = ent->GetComponent<schizo::scene::MeshRendererComponent>()) {
+            if (auto* play = C(ctx)->playback) play->KeepForStop(ent);
             mr->SetEmissive(glm::vec3(rgb[0], rgb[1], rgb[2]));
             mr->SetEmissiveIntensity(intensity);
         }

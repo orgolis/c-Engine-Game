@@ -101,7 +101,6 @@ public:
                     if (ent && ent->IsActive()) {
                         ent->SetActive(false);
                         play.RemoveBodyForEntity(ent->GetId());
-                        hidden_.push_back(ent->GetId());
                     }
                     break;
                 case ecs::LifeEvent::Kind::Respawn:
@@ -140,19 +139,14 @@ public:
                         if (auto ent = scene_entity_of(bridge, scene, best); ent && ent->IsActive()) {
                             ent->SetActive(false);
                             play.RemoveBodyForEntity(ent->GetId());
-                            hidden_.push_back(ent->GetId());
                         }
                 }
             }
         }
     }
 
-    /// Stop: everything Play hid is shown again; the next Play starts afresh.
-    void end(const std::shared_ptr<schizo::scene::Scene>& scene) {
-        if (scene)
-            for (uint32_t id : hidden_)
-                if (auto e = scene->GetEntityById(id)) e->SetActive(true);
-        hidden_.clear();
+    /// Stop: the next Play starts afresh.
+    void end() {
         pending_loot_.clear();
         start_known_ = false;
         hud_ = Hud{};
@@ -192,7 +186,6 @@ private:
 
     Hud hud_;
     schizo::ecs::Rng rng_{0x5eed1234u};
-    std::vector<uint32_t> hidden_;
     std::vector<std::pair<uint32_t, schizo::ecs::ItemInstance>> pending_loot_;
     std::unordered_map<uint32_t, uint32_t> ids_;
     bool      start_known_ = false;

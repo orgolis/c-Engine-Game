@@ -16,12 +16,16 @@
 // The other half of it is Stop: what Play switched off, destroyed, killed or put
 // on an object must leave the scene's gameplay components exactly as they were
 // before Play. Section 10 does what BeginPlayMode and EndPlayMode in main.cpp do.
+// Section 11 is about the objects themselves (scene_snapshot.h): what was
+// destroyed, made, moved, hidden, recoloured or put under another object.
 // ============================================================================
 #include "play_mode_changes.h"
 #include "ecs_bridge.h"
 
 #include "scene.h"
+#include "scene_snapshot.h"
 #include "entity.h"
+#include "mesh_renderer_component.h"
 #include "transform.h"
 
 #include "ecs/world.h"
@@ -39,12 +43,14 @@
 #include "ecs/gameplay_weapons.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
 #include <string>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 using namespace schizo;
@@ -322,7 +328,7 @@ int main() {
         br.sync_and_run(s);
         auto all = [&] {
             std::string t;
-            for (const auto& o : {enemy, resting, hasty, runner, dummy, plain, last}) t += o->GetName() + ": " + names(br, o) + "\n";
+            for (const auto& o : {first, enemy, resting, hasty, runner, dummy, plain, last}) t += o->GetName() + ": " + names(br, o) + "\n";
             return t;
         };
         const std::string before = all();
@@ -330,6 +336,8 @@ int main() {
         // Play begins.
         editor::PlayModeChanges pc;
         pc.Capture(s, &br);
+        scene::SceneSnapshot objects;
+        objects.take(s);
         check(br.save_gameplay(s, snapshot, /*for_play=*/true), "Play notes what is there");
 
         // The enemy dies and is hidden; two get a one-second bonus, and one of them is hidden before it ends.
@@ -366,14 +374,15 @@ int main() {
         s->RemoveEntity(first);
         br.sync_and_run(s);
 
-        // Stop: what Play hid is shown again, then the components are put back.
-        enemy->SetActive(true);
-        hasty->SetActive(true);
-        resting->SetActive(false);
-        check(br.load_gameplay(s, snapshot), "Stop puts it back");
+        // Stop: the objects are put back, then their components.
+        const auto changed = objects.put_back();
+        check(changed.destroyed == 1 && s->GetEntities().front() == first && enemy->IsActive() && hasty->IsActive() && !resting->IsActive(),
+              "what a script destroyed is back in its place, what was hidden is shown, what was off is off");
+        check(br.load_gameplay(s, snapshot), "Stop puts the components back");
         const std::string after = all();
         check(after == before, "each object has its own components again, no more and no less");
         if (after != before) std::printf("before:\n%safter:\n%s", before.c_str(), after.c_str());
+        check(component<ecs::Health>(br, first) && component<ecs::Health>(br, first)->current == 1.0f, "the destroyed object has its Health again");
         check(attribute(br, enemy, "Health") == 100.0f && !component<ecs::Mortal>(br, enemy)->dead, "the enemy lives");
         check(component<ecs::Health>(br, resting) && component<ecs::Health>(br, resting)->current == 55.0f, "the object that was off still has its Health");
         check(component<ecs::Inventory>(br, last) && component<ecs::Inventory>(br, last)->max_slots == 6, "the last one its own Inventory, not its neighbour's");
@@ -398,6 +407,174 @@ int main() {
         check(!component<ecs::Movement>(br, plain), "and so does undoing it");
         std::error_code ec;
         std::filesystem::remove(snapshot, ec);
+    }
+
+    // ---- 11. ... and the objects themselves ---------------------------------
+    std::printf("\nStop, the objects themselves:\n");
+    {
+        auto s = std::make_shared<scene::Scene>("objects");
+        const auto make = [&](const char* name, const Object& parent = nullptr) {
+            auto o = s->CreateEntity(name);
+            if (parent) o->SetParent(parent);
+            o->GetTransform()->SetLocalPosition({0.1f * static_cast<float>(o->GetId()), 2.0f, 1.0f / 3.0f});
+            o->GetTransform()->SetLocalRotation(glm::angleAxis(0.7f, glm::normalize(glm::vec3(1.0f, 2.0f, 3.0f))));
+            return o;
+        };
+        auto player = make("Player"), camera = make("PlayerCamera", player), gun = make("Gun", camera), crate = make("Crate"),
+             lid = make("Lid", crate), lock = make("Lock", lid), off = make("Off"), off_child = make("OffChild", off), lamp = make("Lamp"),
+             first_child = make("FirstChild", player);
+        off->SetActive(false);
+        lid->SetActive(false);                                       // off by itself, under a crate that is on
+        lamp->AddComponent<scene::MeshRendererComponent>(scene::MeshType::Cube, glm::vec4(0.9f, 0.1f, 0.2f, 1.0f));
+        lamp->GetComponent<scene::MeshRendererComponent>()->SetEmissive({0.0f, 0.5f, 1.0f});
+        lamp->GetComponent<scene::MeshRendererComponent>()->SetEmissiveIntensity(3.0f);
+        player->GetSkinnedMeshComponent()->gltf_path = "hero.glb";
+        player->GetSkinnedMeshComponent()->drive_from_gameplay = true;
+        // Everything the snapshot answers for, to the last bit.
+        const auto text = [&] {
+            std::string t;
+            char b[256];
+            for (const auto& o : s->GetEntities()) {
+                const auto* tf = o->GetTransform();
+                const glm::vec3 p = tf->GetLocalPosition(), c = tf->GetLocalScale();
+                const glm::quat r = tf->GetLocalRotation();
+                std::snprintf(b, sizeof b, " %a %a %a, %a %a %a %a, %a %a %a", p.x, p.y, p.z, r.w, r.x, r.y, r.z, c.x, c.y, c.z);
+                t += o->GetName() + (o->IsActive() ? " on" : " off") + b + ", under " + (o->GetParent() ? o->GetParent()->GetName() : "-") + ", over";
+                for (const auto& k : o->GetChildren()) t += " " + k->GetName();
+                if (const auto m = o->GetComponent<scene::MeshRendererComponent>()) {
+                    std::snprintf(b, sizeof b, ", colour %a %a %a, glow %a %a %a x %a", m->GetColor().r, m->GetColor().g, m->GetColor().b,
+                                  m->GetEmissive().r, m->GetEmissive().g, m->GetEmissive().b, m->GetEmissiveIntensity());
+                    t += b;
+                }
+                const auto* k = std::as_const(*o).GetSkinnedMeshComponent();
+                if (k->active()) t += ", clip " + std::to_string(k->clip_index) + (k->drive_from_gameplay ? " by what it does" : " by hand");
+                t += "\n";
+            }
+            return t;
+        };
+        const std::string before = text();
+        const auto same = [&](const char* what) {
+            const std::string now = text();
+            check(now == before, what);
+            if (now != before) std::printf("before:\n%snow:\n%s", before.c_str(), now.c_str());
+        };
+
+        scene::SceneSnapshot snap;
+        snap.take(s);
+        auto none = snap.put_back();
+        check(none.made == 0 && none.destroyed == 0, "Stop right after Play finds nothing to do");
+        same("and changes nothing");
+
+        // One after the other what a game does.
+        crate->GetTransform()->SetLocalPosition({50.0f, 0.0f, 0.0f});
+        crate->GetTransform()->SetLocalScale({2.0f, 2.0f, 2.0f});
+        s->RemoveEntity(crate);                                      // moved, then destroyed
+        auto put = snap.put_back();
+        check(put.made == 0 && put.destroyed == 1 && s->GetEntityById(crate->GetId()) == crate, "an object that was moved and then destroyed is back");
+        same("at the place in the list and in the world it had");
+
+        lid->SetParent(gun);
+        lock->SetParent(nullptr);
+        snap.put_back();
+        same("objects that were put under others are where they belong");
+
+        camera->SetParent(nullptr);
+        player->SetParent(camera);                                   // the camera now carries the player
+        first_child->SetParent(off_child);
+        first_child->SetParent(camera);
+        snap.put_back();
+        same("so are a parent and a child that changed places, and the children's order");
+
+        crate->SetActive(false);
+        lock->SetActive(true);
+        off->SetActive(true);
+        player->SetActive(false);
+        gun->SetActive(true);
+        snap.put_back();
+        same("what was switched is switched back, each object for itself");
+
+        for (int i = 0; i < 3; ++i) {                                // a lamp that flickers: only the first one counts
+            snap.keep(lamp);
+            lamp->GetComponent<scene::MeshRendererComponent>()->SetColor({0.1f * static_cast<float>(i), 1.0f, 1.0f, 1.0f});
+            lamp->GetComponent<scene::MeshRendererComponent>()->SetEmissive({1.0f, 1.0f, 1.0f});
+            lamp->GetComponent<scene::MeshRendererComponent>()->SetEmissiveIntensity(static_cast<float>(i));
+        }
+        snap.keep(player);
+        player->GetSkinnedMeshComponent()->clip_index = 7;           // a script plays a clip
+        player->GetSkinnedMeshComponent()->drive_from_gameplay = false;
+        snap.put_back();
+        same("colour, glow and the clip a character plays are what they were");
+
+        auto bullet = make("Bullet", player), loot = make("Loot");
+        lamp->SetParent(bullet);
+        auto shell = make("Shell", gun);
+        s->RemoveEntity(shell);                                      // made and destroyed again
+        put = snap.put_back();
+        check(put.made == 2 && put.destroyed == 0 && !s->GetEntityById(bullet->GetId()) && !s->GetEntityById(loot->GetId()), "what the game made is gone");
+        same("and what it had taken along is back");
+        check(!bullet->GetParent() && bullet->GetChildren().empty(), "nothing of the scene is left on it");
+
+        // An object deleted before Play that Ctrl+Z brings back during Play.
+        auto older = make("Deleted before Play");
+        auto newest = make("Newest");
+        s->RemoveEntity(older);
+        const std::string with_newest = text();
+        scene::SceneSnapshot second;
+        second.take(s);
+        s->AddEntity(older);
+        older->SetParent(player);
+        put = second.put_back();
+        check(put.made == 1 && put.destroyed == 0 && text() == with_newest, "an object that was not there when Play began is not there after it");
+        s->RemoveEntity(newest);
+
+        // Ctrl+Z after Stop, of a delete that was made during Play.
+        const auto count = s->GetEntityCount();
+        s->AddEntity(crate);
+        check(s->GetEntityCount() == count, "an object that is in the scene is not added a second time");
+
+        // The floating origin moved: the scene goes on from there, as before.
+        const glm::vec3 shift(-1000.0f, 0.0f, 250.0f);
+        const glm::vec3 at = crate->GetTransform()->GetLocalPosition(), child_at = lid->GetTransform()->GetLocalPosition(),
+                        moved_at = lock->GetTransform()->GetLocalPosition();
+        lock->SetParent(nullptr);
+        snap.shift_origin(shift);
+        snap.put_back();
+        check(crate->GetTransform()->GetLocalPosition() == at + shift && lid->GetTransform()->GetLocalPosition() == child_at &&
+              lock->GetTransform()->GetLocalPosition() == moved_at && lock->GetParent() == lid,
+              "a moved origin is kept, for objects without a parent and only for them");
+    }
+
+    // ---- 12. in a large scene -----------------------------------------------
+    {
+        auto s = std::make_shared<scene::Scene>("large");
+        std::vector<Object> all;
+        for (int i = 0; i < 20000; ++i) {
+            auto o = s->CreateEntity("Object");
+            if (i % 4) o->SetParent(all[static_cast<size_t>(i - i % 4)]);
+            all.push_back(o);
+        }
+        const auto ms = [](const auto& what) {
+            const auto t = std::chrono::steady_clock::now();
+            what();
+            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+        };
+        scene::SceneSnapshot snap;
+        const double take = ms([&] { snap.take(s); });
+        const double idle = ms([&] { snap.put_back(); });
+        std::vector<Object> kept;
+        for (size_t i = 0; i < all.size(); ++i) {
+            if (i % 2) kept.push_back(all[i]);                       // half are destroyed, the others move and are hidden
+            all[i]->GetTransform()->SetLocalPosition({1.0f, 2.0f, 3.0f});
+            if (i % 4 == 1) all[i]->SetActive(false);
+        }
+        s->SetEntities(kept);
+        for (int i = 0; i < 5000; ++i) s->CreateEntity("Bullet");
+        scene::SceneSnapshot::Changes put;
+        const double much = ms([&] { put = snap.put_back(); });
+        std::printf("  20,000 objects: noted in %.1f ms, put back in %.1f ms, with half of them destroyed and 5,000 made %.1f ms\n", take, idle, much);
+        check(put.made == 5000 && put.destroyed == 10000 && s->GetEntities() == all && all[1]->IsActive() &&
+              all[7]->GetTransform()->GetLocalPosition() == glm::vec3(0.0f), "20,000 objects are back");
+        check(take < 500.0 && idle < 500.0 && much < 1000.0, "without a wait");
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

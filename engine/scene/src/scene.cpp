@@ -237,12 +237,12 @@ std::shared_ptr<Entity> Scene::CreateEntity(const std::string& name) {
 }
 
 void Scene::AddEntity(std::shared_ptr<Entity> entity) {
-    if (!entity) return;
+    // Undoing a delete that Stop has undone already must not add it a second time.
+    if (!entity || !entities_by_id_.try_emplace(entity->GetId(), entity).second) return;
     
     entities_.push_back(entity);
     ++entity_list_version_;
     detail::bump_hierarchy_generation();
-    entities_by_id_[entity->GetId()] = entity;
 
     const auto& tag = entity->GetTag();
     if (!tag.empty()) {
@@ -274,6 +274,24 @@ void Scene::RemoveEntity(std::shared_ptr<Entity> entity) {
     }
     
     spdlog::debug("Removed entity from scene: {} (ID: {})", entity->GetName(), entity->GetId());
+}
+
+void Scene::SetEntities(std::vector<std::shared_ptr<Entity>> entities) {
+    if (entities == entities_) return;
+    std::unordered_map<uint32_t, std::shared_ptr<Entity>> by_id;
+    by_id.reserve(entities.size());
+    for (const auto& e : entities) by_id.emplace(e->GetId(), e);
+    for (const auto& e : entities_) {
+        if (e->GetTag().empty() || by_id.count(e->GetId())) continue;
+        auto& tagged = entities_by_tag_[e->GetTag()];
+        tagged.erase(std::remove(tagged.begin(), tagged.end(), e), tagged.end());
+    }
+    for (const auto& e : entities)
+        if (!e->GetTag().empty() && !entities_by_id_.count(e->GetId())) entities_by_tag_[e->GetTag()].push_back(e);
+    entities_ = std::move(entities);
+    entities_by_id_ = std::move(by_id);
+    ++entity_list_version_;
+    detail::bump_hierarchy_generation();
 }
 
 std::shared_ptr<Entity> Scene::GetEntityById(uint32_t id) const {

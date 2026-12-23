@@ -56,7 +56,10 @@ void Transform::SetLocalPosition(const glm::vec3& position) {
 
 void Transform::SetLocalRotation(const glm::quat& rotation) {
     if (local_rotation_ != rotation) {
-        local_rotation_ = glm::normalize(rotation);
+        // One that is a rotation already stays as it is, to the last bit: Stop
+        // puts back what it noted, and normalizing twice is not the same as once.
+        const bool unit = std::abs(glm::dot(rotation, rotation) - 1.0f) < 1e-6f;
+        local_rotation_ = unit ? rotation : glm::normalize(rotation);
         change_stamp_ = NextChangeStamp();
         MarkDirty();
     }

@@ -17,6 +17,7 @@
 #include "water_shape.h"          // rivers as drawn (shared with the renderer)
 #include "water_map.h"            // rivers carried on into still water
 #include "dry_volume_component.h" // water stays out of hulls and caves (W6.2)
+#include "scene_snapshot.h"       // Stop gives back the scene as it was
 
 namespace engine::character {
     class CharacterController;
@@ -61,6 +62,10 @@ public:
      * Stop playing the scene
      */
     void StopPlayback();
+
+    /// Call before the game changes an object's colour, glow or clip, so that
+    /// Stop gives back the scene's own.
+    void KeepForStop(const std::shared_ptr<schizo::scene::Entity>& entity) { before_play_.keep(entity); }
 
     /**
      * Where the last BuildPhysicsWorld() got its mesh-collider triangles.
@@ -321,16 +326,8 @@ private:
     static constexpr float GROUND_LEVEL = 0.0f;
     bool is_on_ground_ = false;
 
-    // Snapshot taken on StartPlayback and replayed on StopPlayback so play
-    // testing does not mutate the saved scene. Keyed by Entity::GetId().
-    // Only transform state is captured for now — components added/removed
-    // during play are NOT undone.
-    struct EntitySnapshot {
-        glm::vec3 local_position{0.0f};
-        glm::quat local_rotation{1.0f, 0.0f, 0.0f, 0.0f};
-        glm::vec3 local_scale{1.0f};
-    };
-    std::unordered_map<uint32_t, EntitySnapshot> entity_snapshots_;
+    // The scene as it was before Play. StopPlayback puts it back.
+    schizo::scene::SceneSnapshot before_play_;
 
     // Stage-4 physics: a Jolt PhysicsWorld is rebuilt fresh on every
     // StartPlayback from the scene's ColliderComponents. `entity_bodies_` maps
@@ -398,8 +395,6 @@ private:
     void UpdateMouseLook();
     void DriveCharacterController(float delta_time);
     void DriveMovement(float delta_time);
-    void CaptureSceneSnapshot();
-    void RestoreSceneSnapshot();
     void BuildPhysicsWorld();
     void TearDownPhysicsWorld();
     void StepPhysics(float delta_time);

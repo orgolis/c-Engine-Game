@@ -302,13 +302,13 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
 
     // Snapshot BEFORE finding the player. If the user has the player
     // selected and play setup fails, we still want a clean restore path.
-    { GWS_PROFILE_ZONE("play.snapshot"); CaptureSceneSnapshot(); }
+    { GWS_PROFILE_ZONE("play.snapshot"); before_play_.take(scene_); }
 
     // Find and setup player entity
     if (!FindAndSetupPlayer()) {
         auto logger = spdlog::get("editor");
         if (logger) logger->error("Failed to find player entity in scene");
-        entity_snapshots_.clear();
+        before_play_.clear();
         scene_ = nullptr;
         return false;
     }
@@ -317,7 +317,7 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
     if (!AttachCharacterController()) {
         auto logger = spdlog::get("editor");
         if (logger) logger->error("Failed to attach character controller");
-        entity_snapshots_.clear();
+        before_play_.clear();
         scene_ = nullptr;
         player_entity_ = nullptr;
         return false;
@@ -329,7 +329,7 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
     if (!playback_camera_) {
         auto logger = spdlog::get("editor");
         if (logger) logger->error("Failed to set up player camera");
-        entity_snapshots_.clear();
+        before_play_.clear();
         scene_ = nullptr;
         player_entity_ = nullptr;
         player_controller_ = nullptr;
@@ -376,12 +376,14 @@ void ScenePlaybackManager::StopPlayback() {
     // world don't outlive the unique_ptrs we own in entity_bodies_.
     TearDownPhysicsWorld();
 
-    // Restore scene state captured at StartPlayback. Doing this before clearing
-    // scene_ so RestoreSceneSnapshot can find the entities.
+    // The scene is again what it was at StartPlayback.
     if (is_playing_) {
-        RestoreSceneSnapshot();
+        GWS_PROFILE_ZONE("play.put_back");
+        const auto changed = before_play_.put_back();
+        if (changed.made || changed.destroyed)
+            spdlog::info("Stop: removed {} object(s) made during Play, brought back {} destroyed in it", changed.made, changed.destroyed);
     }
-    entity_snapshots_.clear();
+    before_play_.clear();
 
     is_playing_ = false;
     is_paused_ = false;
@@ -807,16 +809,8 @@ void ScenePlaybackManager::ApplyOriginShift(const glm::vec3& shift) {
     last_ground_ += shift;
     world_floor_ += shift.y;
 
-    // 2) The restore snapshot. Roots only -- a child's local position is
-    //    relative to its parent and the rebase never touched it. Shifting
-    //    children too would move them twice on Stop.
-    if (scene_) {
-        for (const auto& ent : scene_->GetEntities()) {
-            if (!ent || ent->GetParent()) continue;
-            auto it = entity_snapshots_.find(ent->GetId());
-            if (it != entity_snapshots_.end()) it->second.local_position += shift;
-        }
-    }
+    // 2) What Stop puts back.
+    before_play_.shift_origin(shift);
 
     // 3) Physical water. Gathered once at play start, in world space.
     for (WaterVolume& wv : water_volumes_) {
@@ -831,43 +825,6 @@ void ScenePlaybackManager::ApplyOriginShift(const glm::vec3& shift) {
 
     // 4) Cached world-space camera position follows the same rebase.
     camera_position_ += shift;
-}
-
-void ScenePlaybackManager::CaptureSceneSnapshot() {
-    entity_snapshots_.clear();
-    if (!scene_) return;
-    for (const auto& ent : scene_->GetEntities()) {
-        if (!ent) continue;
-        auto t = ent->GetTransform();
-        if (!t) continue;
-        EntitySnapshot snap;
-        snap.local_position = t->GetLocalPosition();
-        snap.local_rotation = t->GetLocalRotation();
-        snap.local_scale    = t->GetLocalScale();
-        entity_snapshots_[ent->GetId()] = snap;
-    }
-    auto logger = spdlog::get("editor");
-    if (logger) logger->debug("Captured snapshot of {} entity transforms",
-                              entity_snapshots_.size());
-}
-
-void ScenePlaybackManager::RestoreSceneSnapshot() {
-    if (!scene_) return;
-    size_t restored = 0;
-    for (const auto& ent : scene_->GetEntities()) {
-        if (!ent) continue;
-        auto it = entity_snapshots_.find(ent->GetId());
-        if (it == entity_snapshots_.end()) continue;
-        auto t = ent->GetTransform();
-        if (!t) continue;
-        t->SetLocalPosition(it->second.local_position);
-        t->SetLocalRotation(it->second.local_rotation);
-        t->SetLocalScale(it->second.local_scale);
-        ++restored;
-    }
-    auto logger = spdlog::get("editor");
-    if (logger) logger->debug("Restored {} entity transforms from snapshot",
-                              restored);
 }
 
 void ScenePlaybackManager::SetupPlaybackCamera() {

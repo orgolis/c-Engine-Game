@@ -135,9 +135,13 @@ public:
     std::shared_ptr<Entity> CreateEntity(const std::string& name = "Entity");
     
     /**
-     * @brief Add existing entity to scene
+     * @brief Add existing entity to scene. One that is in it already stays where it is.
      */
     void AddEntity(std::shared_ptr<Entity> entity);
+
+    /// The scene holds these objects from now on, in this order (Stop puts back
+    /// what was there before Play: scene_snapshot.h).
+    void SetEntities(std::vector<std::shared_ptr<Entity>> entities);
     
     /**
      * @brief Remove entity from scene

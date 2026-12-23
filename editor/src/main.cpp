@@ -769,11 +769,9 @@ struct EditorState {
     schizo::editor::PlayChangeReport pending_play_changes;
     bool show_play_changes_popup = false;
 
-    // What Play must give back on Stop: the entities that existed before it
-    // (Play may create more -- loot, script spawns) and every gameplay
-    // component's value (health, ammunition, inventory...).
-    std::vector<uint32_t> play_baseline_ids;
-    std::string           play_gameplay_snapshot;
+    // What Stop gives back besides the objects (scene_snapshot.h): the value of
+    // every gameplay component (health, ammunition, inventory...), in this file.
+    std::string play_gameplay_snapshot;
     std::optional<schizo::editor::EditorScene> play_origin;
 };
 
@@ -791,9 +789,6 @@ static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::
     st.scene_playback_manager->SetUiHasInput(false);
     { GWS_PROFILE_ZONE("play.capture");
       st.play_changes.Capture(scene, st.ecs_bridge); }    // baseline BEFORE play mutates anything
-    // Stop gives back what Play changes: the entities and the gameplay values.
-    st.play_baseline_ids.clear();
-    for (const auto& e : scene->GetEntities()) if (e) st.play_baseline_ids.push_back(e->GetId());
     st.play_gameplay_snapshot.clear();
     if (st.ecs_bridge) {
         std::error_code ec;
@@ -850,10 +845,7 @@ static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Sc
     st.melee_play.reset();
     st.scene_playback_manager->SetGamePaused(false);
     st.scene_playback_manager->SetUiHasInput(false);
-    // What Play hid comes back, what it made goes, the gameplay components are
-    // as they were (the snapshot names each object by its id: one that Play
-    // destroyed is not in the list any more, and must not shift the others).
-    st.play_loop.end(scene);
+    st.play_loop.end();
     auto authored = scene;
     if (st.play_origin) {
         st.script_system.clear();
@@ -865,14 +857,7 @@ static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Sc
         st.scene_navmesh = schizo::ai::NavMesh{};
     }
     st.scene_playback_manager->SetNetClientMode(false);
-    if (authored && !st.play_baseline_ids.empty()) {
-        std::vector<std::shared_ptr<schizo::scene::Entity>> made;
-        for (const auto& e : authored->GetEntities())
-            if (e && std::find(st.play_baseline_ids.begin(), st.play_baseline_ids.end(), e->GetId()) == st.play_baseline_ids.end())
-                made.push_back(e);
-        for (auto& e : made) authored->RemoveEntity(e);
-        if (!made.empty()) spdlog::info("Stop: removed {} object(s) made during Play", made.size());
-    }
+    // The objects are back since StopPlayback; now what their gameplay components were.
     if (authored && st.ecs_bridge && !st.play_gameplay_snapshot.empty())
         st.ecs_bridge->load_gameplay(authored, st.play_gameplay_snapshot);
     if (!st.play_gameplay_snapshot.empty()) {
@@ -880,7 +865,6 @@ static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Sc
         std::filesystem::remove(st.play_gameplay_snapshot, ignored);
         std::filesystem::remove(st.play_gameplay_snapshot + ".logic", ignored);
     }
-    st.play_baseline_ids.clear();
     st.play_gameplay_snapshot.clear();
     st.play_changes.Clear();
     st.show_play_changes_popup = !st.pending_play_changes.empty();
@@ -14893,7 +14877,7 @@ int main(int argc, char** argv) {
             if(auto path=editor_state.online_game.take_travel();!path.empty()){
                 auto old=editor_state.editor_scene->GetScene();
                 schizo::editor::clear_ability_objects(old, ecs_bridge, *editor_state.scene_playback_manager);
-                editor_state.scene_playback_manager->StopPlayback();editor_state.play_loop.end(old);
+                editor_state.scene_playback_manager->StopPlayback();editor_state.play_loop.end();
                 editor_state.script_system.clear();schizo::editor::play_ui().reset();editor_state.play_effects.clear();
                 editor_state.scene_navmesh=schizo::ai::NavMesh{};editor_state.script_ctx.environment_darkness=editor_state.script_ctx.environment_whiteout=0;
                 editor_state.script_ctx.feed_incoming.clear();editor_state.script_ctx.feed_current.clear();
@@ -18204,6 +18188,7 @@ int main(int argc, char** argv) {
                     auto* smc = e->GetSkinnedMeshComponent();
                     const int index = a->find_clip(clip);
                     if (!smc || index < 0) return false;
+                    editor_state.scene_playback_manager->KeepForStop(e);
                     smc->drive_from_motion = false;
                     smc->drive_from_gameplay = false;
                     smc->clip_index = index;
