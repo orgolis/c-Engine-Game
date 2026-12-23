@@ -280,6 +280,13 @@ set(PROFILER_IN_DEBUG_AND_RELEASE    OFF CACHE BOOL "" FORCE)
 set(JPH_USE_DX12                     OFF CACHE BOOL "" FORCE)
 set(JPH_USE_VK                       OFF CACHE BOOL "" FORCE)
 set(USE_ASSERTS                      OFF CACHE BOOL "" FORCE)
+# Jolt builds itself for processors with AVX2 unless it is told not to, and the
+# rest of the engine does not: on a processor without it everything started, and
+# the first Play ended the program. SSE4.2 stays: what lacks it is from 2012 or older.
+foreach(_gws_isa IN ITEMS USE_AVX512 USE_AVX2 USE_AVX USE_FMADD USE_F16C USE_LZCNT USE_TZCNT)
+    set(${_gws_isa} OFF CACHE BOOL "" FORCE)
+endforeach()
+unset(_gws_isa)
 add_subdirectory(third_party/JoltPhysics/Build)
 
 # stb_image (single-header image loader, PNG/JPG/BMP/etc.)

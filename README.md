@@ -89,7 +89,8 @@ times with the last run. Crash reports symbolise against published debug symbols
 
 Install the [Hub](https://github.com/orgolis/WorldShaper-Hub), then
 **Engine Versions → Check for Updates**. It downloads a release, manages versions and
-launches the editor. You do not need to build anything.
+launches the editor. You do not need to build anything. It needs Windows 10 or 11, a
+64-bit processor from about 2012 or later (SSE4.2) and a graphics card with Vulkan 1.3.
 
 On Linux the Hub cannot download engines yet. Take
 `engine-vX.Y.Z-linux-x86_64.tar.gz` from a

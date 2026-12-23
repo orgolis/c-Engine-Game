@@ -41,7 +41,6 @@ editor. BUG-5 to BUG-8 are older findings.
 
 | ID | What | Where | Size |
 |---|---|---|---|
-| [BUG-5] | Play crashes on a CPU without AVX2, about 5 % of machines: Jolt is built for AVX2, the engine is not | build Jolt for the baseline, or check at the start and say so | S |
 | [BUG-6] | A crash in v0.8.2 that was never explained | [OPEN_CRASH_20260830.md](research/OPEN_CRASH_20260830.md) has the first step | S |
 | [BUG-7] | `skinning_check` crashed at exit twice in about 90 runs, after every test had passed | [PERFORMANCE_AUDIT.md](research/PERFORMANCE_AUDIT.md), F16 | M |
 | [BUG-8] | The same run gives slightly different pictures while the GPU is the bottleneck | PERFORMANCE_AUDIT.md, F14 (o) | M |
@@ -536,7 +535,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 
 <!-- The issue of each row. -->
 
-[BUG-5]: https://github.com/orgolis/c-Engine-Game/issues/206
 [BUG-6]: https://github.com/orgolis/c-Engine-Game/issues/205
 [BUG-7]: https://github.com/orgolis/c-Engine-Game/issues/204
 [BUG-8]: https://github.com/orgolis/c-Engine-Game/issues/203

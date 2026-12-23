@@ -16,8 +16,8 @@ Every number below is one of three kinds, and says which:
   about this engine until measured here.
 
 **Where the 17 candidates stand (0.9.46, checked in the code on 2026-12-22):**
-17 is done (GPU foliage, 0.9.14 to 0.9.21), 10 is done (reversed depth, 0.9.52)
-and 9 is partly done (ray-traced AO at half size in 0.9.21, a cheaper blur in
+17 is done (GPU foliage, 0.9.14 to 0.9.21), 7 and 10 are done (Jolt for older
+processors, reversed depth, 0.9.52) and 9 is partly done (ray-traced AO at half size in 0.9.21, a cheaper blur in
 0.9.46). The others are open and have their place in
 [ENGINE_PLAN.md](../ENGINE_PLAN.md).
 
@@ -842,6 +842,17 @@ The choice is between two consistent states:
   also compiling the engine that way.
 
 Either is a small change. Leaving it mixed is the only wrong option.
+
+**Decided in 0.9.52: baseline.** Jolt is built for SSE4.2, which every processor
+since about 2012 has. No AVX instruction is left in the editor. Everything ends in the
+same place to the last bit, because Jolt's cross-platform mode is on. Best of 12 runs
+each, in turns:
+
+| | AVX2 | SSE4.2 |
+|---|---:|---:|
+| 1,500 crates, balls and capsules in a heap, a step | 1.97 ms | 1.94 ms |
+| 100 people walking, a step | 0.66 ms | 0.68 ms |
+| a ray | 0.95 µs | 0.98 µs |
 
 ### 7.2 Link-time and profile-guided optimization
 

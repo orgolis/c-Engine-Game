@@ -82,7 +82,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 - [x] **20** · [BUG-3] · Settings in the Inspector that nothing reads (S)
 - [x] **21** · [BUG-4] · An empty window opens by default, the VFX Stack is missing in the menu (S)
-- [ ] **22** · [BUG-5] · Play crashes on a CPU without AVX2 (S)
+- [x] **22** · [BUG-5] · Play crashes on a CPU without AVX2 (S)
 - [ ] **23** · [BUG-6] · A crash in v0.8.2 that was never explained (S)
 - [ ] **24** · [BUG-7] · `skinning_check` crashed at exit twice in about 90 runs (M)
 - [ ] NEW-15 · A glTF with nested parts or a normal map looks wrong (M)
@@ -471,12 +471,6 @@ Some issues build a piece that others wait for. Build it so that all of them can
 
 #### 1f. Dead controls and crashes
 
-- **22 · [BUG-5]** (S) **Play crashes on a CPU without AVX2.** Switch off Jolt's options for
-  newer CPUs in `CMakeLists.txt` (`USE_AVX2`, `USE_AVX`, `USE_FMADD`, `USE_F16C`,
-  `USE_LZCNT`, `USE_TZCNT`). The results of the physics stay the same, because its
-  cross-platform mode is on. Measure its speed before and after. If it loses much, check the
-  CPU at the start instead and say what is missing. *Proof:* no such instruction is left in
-  the library, and the times are written down.
 - **23 · [BUG-6]** (S) **A crash in v0.8.2 that was never explained.** Look up its four
   addresses with the symbols of v0.8.2. First suspect: a script was unloaded while a worker
   still ran its code. If the addresses name nothing useful, close it and wait for the next
