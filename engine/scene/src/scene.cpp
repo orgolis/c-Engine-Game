@@ -100,8 +100,8 @@ bool Entity::SetParent(std::shared_ptr<Entity> parent) {
     // exactly when the proposed parent is this entity or one of its
     // descendants. The walk ends because the hierarchy is acyclic -- which
     // this check is what guarantees. Before it, dropping a parent onto its own
-    // child in the hierarchy panel built A -> B -> A, and the next
-    // IsActiveInHierarchy() recursed until the stack ran out.
+    // child in the hierarchy panel built A -> B -> A, and the next walk up it
+    // never ended.
     for (const Entity* p = parent.get(); p != nullptr; p = p->parent_.get()) {
         if (p == this) {
             spdlog::warn("Refused to parent '{}' under '{}': it is that entity's ancestor "
@@ -129,6 +129,7 @@ bool Entity::SetParent(std::shared_ptr<Entity> parent) {
         transform_.SetParent(nullptr);
     }
     detail::bump_hierarchy_generation();
+    RefreshActive();
     return true;
 }
 
@@ -169,33 +170,39 @@ void Entity::SetActive(bool active) {
     
     is_active_ = active;
     TouchContent();
-    
-    if (active) {
-        for (auto& comp : components_) {
-            comp->OnEnable();
-        }
-    } else {
-        for (auto& comp : components_) {
-            comp->OnDisable();
-        }
-    }
-    
-    // Set all children active/inactive too
-    for (auto& child : children_) {
-        child->SetActive(active);
-    }
+    RefreshActive();
 }
 
-bool Entity::IsActiveInHierarchy() const {
-    if (!is_active_) {
-        return false;
+// This object was switched or hung elsewhere: is it on now, and what is below
+// it? First all of them know, then their components hear of it, so one that
+// looks at its neighbours does not find half of them as they were.
+void Entity::RefreshActive() {
+    const auto on = [](const Entity& e) { return e.is_active_ && (!e.parent_ || e.parent_->active_in_hierarchy_); };
+    const bool now = on(*this);
+    if (now == active_in_hierarchy_) {
+        return;
     }
     
-    if (parent_) {
-        return parent_->IsActiveInHierarchy();
+    std::vector<std::shared_ptr<Entity>> changed;
+    const auto change = [&](const std::shared_ptr<Entity>& e) {
+        e->active_in_hierarchy_ = now;
+        e->TouchContent();
+        changed.push_back(e);
+    };
+    change(shared_from_this());
+    for (size_t i = 0; i < changed.size(); ++i) {
+        for (const auto& child : changed[i]->children_) {
+            if (on(*child) != child->active_in_hierarchy_) change(child);
+        }
     }
     
-    return true;
+    for (const auto& e : changed) {
+        const auto components = e->components_;   // a copy: one of them may add or remove one
+        for (const auto& comp : components) {
+            if (e->active_in_hierarchy_ != now) break;   // and one may have switched it back
+            now ? comp->OnEnable() : comp->OnDisable();
+        }
+    }
 }
 
 void Entity::RemoveComponent(std::shared_ptr<Component> component) {
@@ -211,9 +218,8 @@ void Entity::RemoveComponent(std::shared_ptr<Component> component) {
     }
 }
 
-// Each of these returns before IsActiveInHierarchy -- which walks the parent
-// chain -- when no component on the entity overrides the hook, because then
-// the loop below would only call empty functions.
+// Each of these returns when no component on the entity overrides the hook,
+// because then the loop below would only call empty functions.
 void Entity::FixedUpdate(float delta_time) {
     if (!(hook_mask_ & kHookFixedUpdate) || !IsActiveInHierarchy()) {
         return;
@@ -460,7 +466,7 @@ void Scene::PrintHierarchy() const {
     
     auto print_entity = [this](const auto& print_func, const std::shared_ptr<Entity>& entity, int depth) -> void {
         std::string indent(depth * 2, ' ');
-        spdlog::info("{}[{}] {} (Active: {})", indent, entity->GetId(), entity->GetName(), entity->IsActive());
+        spdlog::info("{}[{}] {} (Active: {})", indent, entity->GetId(), entity->GetName(), entity->IsActiveInHierarchy());
         
         for (const auto& child : entity->GetChildren()) {
             print_func(print_func, child, depth + 1);

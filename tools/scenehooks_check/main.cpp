@@ -27,11 +27,15 @@
 #include "mesh_renderer_component.h"
 #include "collider_component.h"
 #include "scene.h"
+#include "scene_snapshot.h"
 
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <memory>
+#include <random>
 #include <string>
+#include <vector>
 
 using namespace schizo::scene;
 
@@ -75,6 +79,23 @@ private:
 };
 
 class Inert final : public Component {};   // overrides nothing
+
+// Remembers what it was told, and how often.
+class Listening final : public Component {
+public:
+    void OnEnable() override  { on = true;  ++told; }
+    void OnDisable() override { on = false; ++told; if (when_off) when_off(); }
+    bool on = true;
+    int  told = 0;
+    std::function<void()> when_off;
+};
+
+// Whether an object is on, asked the slow way: it and everything above it.
+bool walk(const Entity& e) {
+    for (const Entity* p = &e; p; p = p->GetParent().get())
+        if (!p->IsActive()) return false;
+    return true;
+}
 
 constexpr float kStep = 0.02f;              // SceneConfig's default fixed step
 
@@ -167,6 +188,79 @@ int main() {
         parent->SetActive(false);
         scn->Update(0.001f);
         check(child_calls.update == 0, "a child of an inactive parent does not run");
+    }
+
+    std::printf("\nA parent switched off and on leaves its children's own switches alone:\n");
+    {
+        auto s4 = std::make_shared<Scene>("switches");
+        auto house = s4->CreateEntity("house"), room = s4->CreateEntity("room"), lamp = s4->CreateEntity("lamp"), spare = s4->CreateEntity("spare");
+        room->SetParent(house);
+        lamp->SetParent(room);
+        spare->SetParent(room);
+        spare->SetActive(false);
+        auto heard = lamp->AddComponent<Listening>(), quiet = spare->AddComponent<Listening>();
+        quiet->on = false;
+        house->SetActive(false);
+        check(!house->IsActiveInHierarchy() && !room->IsActiveInHierarchy() && !lamp->IsActiveInHierarchy() && room->IsActive() && lamp->IsActive(),
+              "off with everything below it, whose own switches stay on");
+        check(!heard->on && heard->told == 1 && quiet->told == 0, "a component two levels down is told, one on an object that was off already is not");
+        house->SetActive(true);
+        check(lamp->IsActiveInHierarchy() && heard->on && heard->told == 2 && !spare->IsActive() && !spare->IsActiveInHierarchy() && !quiet->on && quiet->told == 0,
+              "on again: what was off by itself stays off");
+        house->SetActive(false);
+        spare->SetActive(true);
+        check(!spare->IsActiveInHierarchy() && quiet->told == 0, "one switched on below it waits for it");
+        const uint64_t before = lamp->ContentStamp();
+        lamp->SetParent(nullptr);
+        check(lamp->IsActiveInHierarchy() && heard->on && lamp->ContentStamp() > before, "hung elsewhere it is on, and counts as changed for the picture");
+        lamp->SetParent(room);
+        check(!lamp->IsActiveInHierarchy() && !heard->on, "and off when it is back");
+
+        // A component that reacts by switching things itself.
+        house->SetActive(true);
+        lamp->SetActive(false);
+        auto trap = room->AddComponent<Listening>();
+        trap->when_off = [&] { lamp->SetParent(nullptr); lamp->SetActive(true); s4->RemoveEntity(spare); spare->SetParent(nullptr); };
+        house->SetActive(false);
+        check(!room->IsActiveInHierarchy() && lamp->IsActiveInHierarchy() && heard->on && walk(*spare) == spare->IsActiveInHierarchy(), "what a component switches or moves while it is told ends up right too");
+    }
+    {
+        // Whatever happens to them in whatever order, the answer is the one a walk
+        // up the parents gives, and the components have heard the same.
+        std::mt19937 rng(16);
+        auto s5 = std::make_shared<Scene>("random");
+        std::vector<std::shared_ptr<Entity>> all, away;
+        std::vector<std::shared_ptr<Listening>> ears;
+        const auto add = [&] {
+            all.push_back(s5->CreateEntity("e"));
+            ears.push_back(all.back()->AddComponent<Listening>());
+        };
+        for (int i = 0; i < 60; ++i) add();
+        const auto any = [&](size_t n) { return size_t(rng() % n); };
+        SceneSnapshot snap;
+        int wrong = 0, off = 0, restored = 0;
+        for (int step = 0; step < 20000; ++step) {
+            auto& e = all[any(all.size())];
+            switch (any(12)) {
+                case 0: case 1: case 2: case 3: e->SetActive(!e->IsActive()); break;
+                case 4: case 5: case 6: e->SetParent(all[any(all.size())]); break;       // refused when it would loop
+                case 7: e->SetParent(nullptr); break;
+                case 8: s5->RemoveEntity(e); away.push_back(e); break;                   // deleted, and undone
+                case 9: if (!away.empty()) { s5->AddEntity(away.back()); away.pop_back(); } break;
+                case 10: if (all.size() < 200) add(); break;
+                case 11:                                                                 // Play and Stop
+                    if (step % 5) break;
+                    if (restored++ % 2) (void)snap.put_back();
+                    else snap.take(s5);
+                    break;
+            }
+            if (step % 20 == 0 || step > 19900)
+                for (size_t i = 0; i < all.size(); ++i) {
+                    if (all[i]->IsActiveInHierarchy() != walk(*all[i]) || ears[i]->on != walk(*all[i])) ++wrong;
+                    if (!walk(*all[i])) ++off;
+                }
+        }
+        check(wrong == 0 && off > 1000 && restored > 100, "20,000 random switches, moves, deletes, undos and Stops: always what a walk up the parents says");
     }
 
     std::printf("\nRemoval and Destroy():\n");

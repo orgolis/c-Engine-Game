@@ -155,6 +155,15 @@ int main() {
         run(em, s, 2);
         check(em.emitter_count() == 0, "disabling releases the simulation");
         check(em.vertex_count() == 0, "and stops producing billboards");
+
+        auto camp = s->CreateEntity("Camp");
+        e->GetParticleEmitterComponent()->enabled = true;
+        e->SetParent(camp);
+        run(em, s, 2);
+        const bool before = em.emitter_count() == 1;
+        camp->SetActive(false);
+        run(em, s, 2);
+        check(before && em.emitter_count() == 0, "and so does switching off what it hangs on");
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

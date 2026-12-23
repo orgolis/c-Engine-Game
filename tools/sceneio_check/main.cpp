@@ -316,6 +316,48 @@ void check_ids_by_hand() {
     fs::remove_all(dir);
 }
 
+// An object below one that is switched off: what its own switch says.
+void check_switches() {
+    using Io = editor::SceneSerializer;
+    std::printf("\nSwitched off by itself or by what is above it:\n");
+    const fs::path dir = fs::temp_directory_path() / "gws_sceneio_switches";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string at = (dir / "a.scene").string();
+    const auto state = [](const std::shared_ptr<scene::Scene>& s) {
+        std::string t;
+        if (s) for (const auto& e : s->GetEntities()) t += e->GetName() + (e->IsActive() ? "+" : "-") + (e->IsActiveInHierarchy() ? "+ " : "- ");
+        return t;
+    };
+    auto s = std::make_shared<scene::Scene>("s");
+    auto house = s->CreateEntity("House"), room = s->CreateEntity("Room"), lamp = s->CreateEntity("Lamp"), spare = s->CreateEntity("Spare");
+    room->SetParent(house);
+    lamp->SetParent(room);
+    spare->SetParent(room);
+    spare->SetActive(false);
+    house->SetActive(false);
+    check(Io::SaveScene(at, s) && state(Io::LoadScene(at)) == "House-- Room+- Lamp+- Spare-- ", "saved with the house off, each object keeps its own switch");
+
+    // The editors up to 0.9.48 wrote every object below it as off. And a child
+    // may stand before its parent.
+    const auto old = [&](const char* first_line) {
+        std::ofstream(at, std::ios::binary) << first_line <<
+            "ENTITY_COUNT=5\n\n[ENTITY_0]\nNAME=Lamp\nID=3\nACTIVE=0\nPARENT_ID=2\n\n[ENTITY_1]\nNAME=House\nID=1\nACTIVE=0\n\n"
+            "[ENTITY_2]\nNAME=Room\nID=2\nACTIVE=0\nPARENT_ID=1\n\n[ENTITY_3]\nNAME=Garden\nID=4\nACTIVE=1\n\n[ENTITY_4]\nNAME=Gnome\nID=5\nACTIVE=0\nPARENT_ID=4\n\n";
+    };
+    old("SCENE_NAME=s\n");
+    auto back = Io::LoadScene(at);
+    check(state(back) == "Lamp+- House-- Room+- Garden++ Gnome-- ", "an older file: what is below the house is off because of the house, the gnome by itself: " + state(back));
+    if (back) back->GetEntityByName("House")->SetActive(true);
+    check(state(back) == "Lamp++ House++ Room++ Garden++ Gnome-- ", "and comes on with it, as it did in the editor that wrote it");
+    auto into = std::make_shared<scene::Scene>("placed");
+    old("PREFAB_NAME=s\nPREFAB_VERSION=1\n");
+    check(Io::LoadPrefab(at, into) && state(into) == "Lamp+- House-- Room+- Garden++ Gnome-- ", "the same for an older prefab: " + state(into));
+    old("SCENE_VERSION=2\nSCENE_NAME=s\n");
+    check(state(Io::LoadScene(at)) == "Lamp-- House-- Room-- Garden++ Gnome-- ", "in a new file off means off by itself");
+    fs::remove_all(dir);
+}
+
 void check_numbers() {
     using Io = editor::SceneSerializer;
     const fs::path dir = fs::temp_directory_path() / "gws_sceneio_numbers";
@@ -480,6 +522,7 @@ int main(int argc, char** argv) {
     }
     std::printf("=== sceneio_check ===\n\n");
     check_ids_by_hand();
+    check_switches();
 
     const std::string path =
         (std::filesystem::temp_directory_path() / "gws_sceneio_check.scene").string();

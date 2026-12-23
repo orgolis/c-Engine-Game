@@ -71,24 +71,6 @@ void SceneSnapshot::put_back_links(const std::vector<std::shared_ptr<Entity>>& m
         for (const auto& child : o.children) child->SetParent(o.entity);
 }
 
-// SetActive reaches the children as well, so parents come before them.
-void SceneSnapshot::put_back_switches() {
-    if (std::none_of(objects_.begin(), objects_.end(), [](const Object& o) { return o.entity->IsActive() != o.active; })) return;
-    std::unordered_map<const Entity*, const Object*> of;
-    of.reserve(objects_.size());
-    for (const Object& o : objects_) of.emplace(o.entity.get(), &o);
-    std::vector<const Object*> next;
-    for (const Object& o : objects_)
-        if (!o.parent) next.push_back(&o);
-    while (!next.empty()) {
-        const Object* o = next.back();
-        next.pop_back();
-        o->entity->SetActive(o->active);
-        for (const auto& child : o->children)
-            if (const auto at = of.find(child.get()); at != of.end()) next.push_back(at->second);
-    }
-}
-
 SceneSnapshot::Changes SceneSnapshot::put_back() {
     if (!scene_) return {};
     std::vector<std::shared_ptr<Entity>> list, made;
@@ -112,8 +94,8 @@ SceneSnapshot::Changes SceneSnapshot::put_back() {
         t->SetLocalPosition(o.position);
         t->SetLocalRotation(o.rotation);
         t->SetLocalScale(o.scale);
+        o.entity->SetActive(o.active);
     }
-    put_back_switches();
 
     for (const auto& [_, look] : looks_) {
         *look.entity->GetSkinnedMeshComponent() = look.character;

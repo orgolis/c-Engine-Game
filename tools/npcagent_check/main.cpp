@@ -432,7 +432,9 @@ int main() {
         World w = make_world({0, 0, 0}, {0, 0, 10});
         editor::EditorNpcAgents agents;
         for (int i = 0; i < 5; ++i) agents.update(w.scene, w.nav, 1.0f / 60.0f);
-        w.target->SetActive(false);   // gone
+        auto van = w.scene->CreateEntity("Van");   // it got into a van, and that is gone
+        w.target->SetParent(van);
+        van->SetActive(false);
         bool searched = false;
         for (int i = 0; i < 400 && !searched; ++i) {
             agents.update(w.scene, w.nav, 1.0f / 60.0f);
@@ -440,6 +442,21 @@ int main() {
         }
         check(searched && dist_xz(w.agent->GetTransform()->GetLocalPosition(), {0, 0, 10}) < 3.0f,
               "a target lost from sight is looked for where it was last seen");
+    }
+
+    // ---- below a parent that is switched off it does nothing -----------------
+    {
+        World w = make_world({0, 0, 0}, {0, 0, 10});
+        auto camp = w.scene->CreateEntity("Camp");
+        w.agent->SetParent(camp);
+        camp->SetActive(false);
+        editor::EditorNpcAgents agents;
+        for (int i = 0; i < 60; ++i) agents.update(w.scene, w.nav, 1.0f / 60.0f);
+        const bool still = dist_xz(w.agent->GetTransform()->GetLocalPosition(), {0, 0, 0}) < 0.01f;
+        camp->SetActive(true);
+        for (int i = 0; i < 60; ++i) agents.update(w.scene, w.nav, 1.0f / 60.0f);
+        check(still && dist_xz(w.agent->GetTransform()->GetLocalPosition(), {0, 0, 0}) > 0.5f,
+              "an agent in a camp that is switched off stands still, and walks when it is on");
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

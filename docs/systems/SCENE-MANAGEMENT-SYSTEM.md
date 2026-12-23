@@ -144,9 +144,9 @@ class Entity {
     void RemoveComponent(std::shared_ptr<Component> component);
     
     // Lifecycle
-    bool IsActive() const;
+    bool IsActive() const;               // its own switch
     void SetActive(bool active);
-    bool IsActiveInHierarchy() const;
+    bool IsActiveInHierarchy() const;    // its own and those of everything above it
     
     void Destroy();
 };
@@ -287,10 +287,10 @@ for (const auto& entity : sphere_results) {
 ### Entity Lifecycle
 
 ```cpp
-// Disable entity (all children also disabled)
+// Switch it off, and with it everything below it
 player->SetActive(false);
 
-// Re-enable
+// On again. A child that was switched off by itself stays off
 player->SetActive(true);
 
 // Destroy (removed at end of frame)
@@ -301,6 +301,17 @@ if (player->IsActiveInHierarchy()) {
     // Entity is active and all parents are active
 }
 ```
+
+Every object has a switch of its own (**Active** in the Inspector, **Deactivate** in the
+hierarchy's menu), and that is what the scene file keeps. It is drawn, heard and simulated only
+when everything above it is on too: that is what `IsActiveInHierarchy` says, and what new code
+almost always wants to ask. In the hierarchy, an object that is off for either reason is grey,
+and `[inactive]` stands behind one that is off by its own switch. `OnEnable` and `OnDisable`
+are called when the object really goes on or off, also because of its parent.
+
+Up to v0.9.48, switching an object off or on wrote the same into everything below it. So in a
+scene or prefab saved by one of those, what is below a switched-off object counts as off
+because of that object, and comes on with it.
 
 A switched-off object keeps its gameplay components (health, inventory, running
 effects). Nothing ticks them meanwhile, and they go on where they stopped when it is

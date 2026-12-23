@@ -4597,7 +4597,10 @@ void ShowSceneHierarchy(EditorState& editor_state) {
                 }
 
                 const float row_y0 = ImGui::GetCursorPosY();
+                const bool off = !entity->IsActiveInHierarchy();   // itself or something above it
+                if (off) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
                 bool node_open = ImGui::TreeNodeEx((void*)(intptr_t)entity->GetId(), flags, "%s", label.c_str());
+                if (off) ImGui::PopStyleColor();
                 hier_row_h = ImGui::GetCursorPosY() - row_y0;
 
                 // Handle selection on click
@@ -5367,6 +5370,12 @@ void ShowInspector(EditorState& editor_state) {
         if (ImGui::Checkbox("Active", &is_active)) {
             selected_entity->SetActive(is_active);
             editor_state.editor_scene->MarkModified();
+        }
+        if (is_active && !selected_entity->IsActiveInHierarchy()) {
+            const schizo::scene::Entity* up = selected_entity.get();
+            while (up->IsActive() && up->GetParent()) up = up->GetParent().get();
+            ImGui::SameLine();
+            ImGui::TextDisabled("(but \"%s\" above it is off)", up->GetName().c_str());
         }
 
         ImGui::Separator();
@@ -17935,7 +17944,7 @@ int main(int argc, char** argv) {
                         }
                         auto fent = sc->GetEntityById(foe_id);
                         static bool logged_gone = false;
-                        if (logged_dead && fent && !fent->IsActive() && !logged_gone) {
+                        if (logged_dead && fent && !fent->IsActiveInHierarchy() && !logged_gone) {
                             logged_gone = true;
                             spdlog::info("[test] life: its body is gone at play frame {}", pf);
                         }
@@ -17964,7 +17973,7 @@ int main(int argc, char** argv) {
                                         spdlog::info("[test] life: the player carries {} potion(s); {} loot left visible",
                                                      schizo::ecs::inventory_count(*inv, "health_potion"),
                                                      [&] { int n = 0; for (const auto& e : sc->GetEntities())
-                                                               if (e && e->IsActive() && e->GetName().rfind("loot_", 0) == 0) ++n; return n; }());
+                                                               if (e && e->IsActiveInHierarchy() && e->GetName().rfind("loot_", 0) == 0) ++n; return n; }());
                                 }
                             }
                             // Then the player dies: the notice, and back at the start.
@@ -17995,7 +18004,7 @@ int main(int argc, char** argv) {
                                 const auto* fa = fid != schizo::editor::kNoEcsEntity
                                                      ? ecs_bridge.world().try_get<schizo::ecs::AttributeSet>(static_cast<schizo::ecs::Entity>(fid)) : nullptr;
                                 spdlog::info("[test] life: after Stop -- enemy {}, health {}, loot objects {}",
-                                             fe2 && fe2->IsActive() ? "back" : "missing", fa ? fa->get("Health") : -1.0f, loot_after);
+                                             fe2 && fe2->IsActiveInHierarchy() ? "back" : "missing", fa ? fa->get("Health") : -1.0f, loot_after);
                             }
                         }
                     }

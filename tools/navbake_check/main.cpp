@@ -127,6 +127,13 @@ int main() {
         const auto st = editor::bake_navmesh_from_scene(s, nav);
         check(st.terrains == 0, "an inactive terrain is not baked");
         check(!st.ok, "leaving nothing walkable");
+        auto level = s->CreateEntity("Level");
+        e->SetParent(level);
+        e->SetActive(true);
+        level->SetActive(false);
+        check(editor::bake_navmesh_from_scene(s, nav).terrains == 0, "nor one below a parent that is switched off");
+        level->SetActive(true);
+        check(editor::bake_navmesh_from_scene(s, nav).terrains == 1, "until that is on again");
     }
 
     // ---- 7. the entity's transform places the geometry ---------------------

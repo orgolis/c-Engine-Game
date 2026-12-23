@@ -44,7 +44,7 @@ public:
         // in scene order (so "first active listener" still means the same
         // one). They walked the whole scene, twice, every frame.
         for (const auto& e : scene->EntitiesWithAny<scene::AudioListenerComponent>()) {
-            if (!e || !e->IsActive()) continue;
+            if (!e || !e->IsActiveInHierarchy()) continue;
             auto al = e->GetComponent<scene::AudioListenerComponent>();
             if (al && al->IsActive()) {
                 auto t = e->GetTransform();
@@ -69,7 +69,7 @@ public:
             if (!src) continue;
             const uint32_t key = e->GetId();
             const bool want_play =
-                e->IsActive() && (src->IsPlaying() || (play_mode && src->PlayOnStart()));
+                e->IsActiveInHierarchy() && (src->IsPlaying() || (play_mode && src->PlayOnStart()));
             const auto it = voices_.find(key);
             if (!want_play) {
                 if (it != voices_.end()) { engine_.stop(it->second); voices_.erase(it); }

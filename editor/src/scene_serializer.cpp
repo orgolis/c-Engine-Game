@@ -1849,6 +1849,12 @@ std::vector<std::shared_ptr<schizo::scene::Entity>> build(ParsedFile& f, const s
             if (id == p.parent_id && copy < i) at = copy;
         made[i]->SetParent(made[at]);
     }
+    // Up to 0.9.48, switching an object off switched off all that hangs below it as
+    // well, and switching it on all of it on. So in such a file, what is below one
+    // that is off is off because of that one.
+    if (f.version < 2)
+        for (const auto& e : made)
+            if (e->GetParent() && !e->GetParent()->IsActiveInHierarchy()) e->SetActive(true);
     return made;
 }
 

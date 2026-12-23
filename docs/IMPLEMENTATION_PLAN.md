@@ -47,7 +47,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] NEW-8 · A scene renamed or copied in the asset browser loses its other files (S)
 - [x] **5** · NEW-3 · Saved numbers keep six digits (S)
 - [x] **6** · NEW-4 · A permanent ID for every object, a version in every scene (M)
-- [ ] **7** · [BUG-16] · Switching a parent off and on switches on all its children (M)
+- [x] **7** · [BUG-16] · Switching a parent off and on switches on all its children (M)
 - [ ] **8** · [BUG-15] · World Streaming changes the scene that is being edited (M)
 - [ ] **9** · [BUG-17] · `gws run` and `gws project` do not fit a scene's gameplay file (S)
 
@@ -449,17 +449,6 @@ Block 1b makes the scene file reliable: undo, prefabs and saved games build on i
 
 #### 1b. A scene file you can rely on
 
-- **7 · [BUG-16]** (M) **Switching a parent off and on switches on all its children.**
-  `SetActive` changes the object's own state only. The children keep theirs, and their
-  components still hear `OnEnable` and `OnDisable`. `IsActiveInHierarchy` asks the parents
-  already. Let it keep the answer until `hierarchy_generation` changes, and let `SetActive`
-  raise that counter. About 15 places ask `IsActive` today and have to ask that one instead:
-  play loop, agents, navmesh, sound, particles, abilities, online play. Old scenes store
-  every child of a switched-off object as off. So in a file without a version line, these
-  children load as on, as the old editor would have switched them. That only works when the
-  version line and this fix come out in the same release. *Proof:* a child that was off
-  stays off, an old scene switches on as before, and the frame time with 20,000 objects does
-  not change. *After* NEW-4.
 - **8 · [BUG-15]** (M) **World Streaming changes the scene that is being edited.** Give
   streaming a state of its own that `IsActiveInHierarchy` takes into account and that is
   never saved. Saving also takes the moved origin back out of the positions. *Proof:* with

@@ -1457,11 +1457,8 @@ inline void build_draw_items(
     const bool draw_full = ::gws::live::on(::gws::live::DrawFull);
     const bool draw_verify = ::gws::live::on(::gws::live::DrawVerify);
     const uint64_t build_begin = schizo::scene::Transform::ChangeStampCounter();
-    // Any re-parent anywhere invalidates every record: moving an ancestor under
-    // an inactive entity deactivates its whole subtree while stamping only the
-    // ancestor (and a now-inactive descendant leaves the ECS, so no world stamp
-    // reaches it either). SetActive stamps its descendants itself. Re-parenting
-    // is rare at runtime; a frame of full rebuild is the price.
+    // Any re-parent anywhere invalidates every record. It is rare at runtime; a
+    // frame of full rebuild is the price.
     const uint64_t hierarchy_gen = schizo::scene::detail::hierarchy_generation();
     const bool may_reuse = ecs != nullptr && have_records && !draw_full &&
                            hierarchy_gen == last_hierarchy_gen;

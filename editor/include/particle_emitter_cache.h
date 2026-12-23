@@ -77,7 +77,7 @@ public:
 
         std::unordered_map<uint32_t, bool> seen;
         for (const auto& ent : scene->GetEntities()) {
-            if (!ent || !ent->IsActive()) continue;
+            if (!ent || !ent->IsActiveInHierarchy()) continue;
             const auto* pe = std::as_const(*ent).GetParticleEmitterComponent();
             if (!pe || !pe->enabled) continue;
             auto* tf = ent->GetTransform();

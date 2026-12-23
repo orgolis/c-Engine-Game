@@ -135,7 +135,7 @@ public:
         std::vector<Seen> others;
         bool need_hostiles = false;
         for (const auto& ent : scene->GetEntities()) {
-            if (!ent || !ent->IsActive()) continue;
+            if (!ent || !ent->IsActiveInHierarchy()) continue;
             const auto* ag = std::as_const(*ent).GetNpcAgentComponent();
             if (!ag || !ag->enabled || !ent->GetTransform()) continue;
             if (bridge && dead(*bridge, ent->GetTransform())) continue;
@@ -151,7 +151,7 @@ public:
         std::unordered_map<std::string, std::shared_ptr<schizo::scene::Entity>> targets;
         std::vector<std::shared_ptr<schizo::scene::Entity>> player_targets;
         std::vector<std::pair<std::string, std::shared_ptr<schizo::scene::Entity>>> combat_targets;
-        if(bridge)for(const auto& object:scene->GetEntities())if(object&&object->IsActive()){
+        if(bridge)for(const auto& object:scene->GetEntities())if(object&&object->IsActiveInHierarchy()){
             auto id=bridge->ecs_entity_id(object->GetTransform());auto e=static_cast<schizo::ecs::Entity>(id);
             if (need_hostiles && bridge->world().valid(e) && bridge->world().has<schizo::ecs::CombatActor>(e)) {
                 const auto* tags = bridge->world().try_get<schizo::ecs::GameplayTags>(e);
@@ -164,7 +164,7 @@ public:
             if(id!=kNoEcsEntity&&bridge->world().valid(e))if(auto* tags=bridge->world().try_get<schizo::ecs::GameplayTags>(e);tags&&tags->has("team.player")&&!tags->has("status.hidden")&&!dead(*bridge,object->GetTransform()))player_targets.push_back(object);
         }
         for (const auto& ent : scene->GetEntities()) {
-            if (!ent || !ent->IsActive()) continue;
+            if (!ent || !ent->IsActiveInHierarchy()) continue;
             const auto* ag = std::as_const(*ent).GetNpcAgentComponent();
             if (!ag || !ag->enabled) continue;
             auto* tf = ent->GetTransform();
@@ -207,7 +207,7 @@ public:
             auto tit = targets.find(ag->target_name);
             if (tit == targets.end()) tit = targets.emplace(ag->target_name, scene->GetEntityByName(ag->target_name)).first;
             if (auto tgt = tit->second) {
-                if (tgt->IsActive() && tgt.get() != ent.get() && !(bridge && dead(*bridge, tgt->GetTransform()))) {
+                if (tgt->IsActiveInHierarchy() && tgt.get() != ent.get() && !(bridge && dead(*bridge, tgt->GetTransform()))) {
                     if (auto* ttf = tgt->GetTransform()) {
                         target_pos = ttf->GetWorldPosition();
                         has_target = true;

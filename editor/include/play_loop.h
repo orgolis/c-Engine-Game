@@ -126,7 +126,7 @@ public:
             w.each<ecs::Interactable>([&](ecs::Entity e, ecs::Interactable& it) {
                 if (!it.enabled || e == pe) return;
                 auto ent = scene_entity_of(bridge, scene, e);
-                if (!ent || !ent->IsActive()) return;
+                if (!ent || !ent->IsActiveInHierarchy()) return;
                 const glm::vec3 d = ent->GetTransform()->GetWorldPosition() - at;
                 const float d2 = glm::dot(d, d);
                 if (d2 <= it.range * it.range && (best == ecs::null_entity || d2 < best_d2)) { best = e; best_d2 = d2; }

@@ -310,7 +310,10 @@ public:
     // ========== Lifecycle ==========
     
     /**
-     * @brief Check if entity is active
+     * @brief The object's own switch: the Inspector's "Active", and what the file keeps
+     *
+     * An object below one that is switched off keeps its own switch and is off all
+     * the same. Whether it is drawn, heard and simulated: IsActiveInHierarchy.
      */
     bool IsActive() const { return is_active_; }
 
@@ -323,14 +326,17 @@ public:
     void     TouchContent() { content_stamp_ = Transform::NextChangeStamp(); }
     
     /**
-     * @brief Set entity active/inactive
+     * @brief Set the object's own switch. Those below it keep theirs, and go off
+     * and on with it
      */
     void SetActive(bool active);
     
     /**
      * @brief Check if entity is active in hierarchy (self and all parents)
+     *
+     * Kept by SetActive and SetParent: every object is asked in every frame.
      */
-    bool IsActiveInHierarchy() const;
+    bool IsActiveInHierarchy() const { return active_in_hierarchy_; }
     
     // ========== Component Management ==========
     
@@ -489,6 +495,8 @@ public:
     bool IsDestroyed() const { return is_destroyed_; }
 
 protected:
+    void RefreshActive();
+
     // Identification
     std::string name_;
     std::string tag_;
@@ -500,6 +508,7 @@ protected:
     // Read with parent_ for every entity every frame (IsActiveInHierarchy, the
     // ECS mirror's change test), so kept on the same cache line as it.
     bool is_active_ = true;
+    bool active_in_hierarchy_ = true;
     uint64_t content_stamp_ = Transform::NextChangeStamp();   // new: counts as changed
     std::vector<std::shared_ptr<Entity>> children_;
     

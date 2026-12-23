@@ -111,8 +111,8 @@ bool is_active = entity->IsActive();
 bool active_in_hierarchy = entity->IsActiveInHierarchy();
 
 // Control activity
-entity->SetActive(true);   // Enable (children inherit)
-entity->SetActive(false);  // Disable (children inherit)
+entity->SetActive(true);   // Its own switch. What is below it is on if its own switch is
+entity->SetActive(false);  // Off, and everything below it with it
 
 // Destroy (end of frame)
 entity->Destroy();
@@ -284,7 +284,7 @@ ui_panel->SetActive(true);
 // Hide all enemies
 auto enemies = scene->GetEntitiesByTag("enemy");
 for (const auto& enemy : enemies) {
-    enemy->SetActive(false);  // Also disables children
+    enemy->SetActive(false);  // Everything below it is off too
 }
 ```
 

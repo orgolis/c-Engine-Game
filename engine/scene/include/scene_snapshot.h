@@ -65,7 +65,6 @@ private:
     };
 
     void put_back_links(const std::vector<std::shared_ptr<Entity>>& made);
-    void put_back_switches();
 
     std::shared_ptr<Scene>                  scene_;
     std::vector<Object>                     objects_;
