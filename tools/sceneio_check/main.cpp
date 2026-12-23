@@ -37,11 +37,15 @@
 
 #include <cstdint>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
+#include <vector>
 
 using namespace schizo;
 
@@ -54,9 +58,160 @@ void check(bool ok, const std::string& what) {
     else    { ++g_fail; std::printf("  FAIL %s\n", what.c_str()); }
 }
 
+namespace fs = std::filesystem;
+
+std::string text_of(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+}
+
+// ---- the ground of two scenes in one folder ---------------------------------
+
+// A terrain that uses every data file a scene can have, all of it from `v`.
+std::shared_ptr<scene::Entity> add_ground(const std::shared_ptr<scene::Scene>& s, const std::string& name, int v) {
+    auto e = s->CreateEntity(name);
+    e->AddComponent<scene::TerrainComponent>();
+    auto t = e->GetComponent<scene::TerrainComponent>();
+    std::fill(t->MutableHeights().begin(), t->MutableHeights().end(), static_cast<float>(v));
+    t->PaintSplatLocal(0.0f, 0.0f, 10.0f, v % 4, 1.0f, 0.0f);          // .splat
+    t->PaintSplatLocal(20.0f, 0.0f, 10.0f, 4 + v % 4, 1.0f, 0.0f);     // .splat2
+    t->SetHole(v, 3, true);
+    t->SetSettledFlow(2, std::vector<glm::vec2>(4, glm::vec2(static_cast<float>(v))));
+    scene::TerrainStamp hill;
+    hill.shape = scene::TerrainStamp::Hill; hill.radius = 10.0f; hill.height = static_cast<float>(v);
+    t->MutableStamps().push_back(hill);
+    t->MarkStackDirty();
+    scene::rebuild_terrain_stack(*t);
+    scene::Biome b;
+    b.name = "Marsh";
+    b.paint.assign(static_cast<size_t>(scene::kBiomeRes) * scene::kBiomeRes, static_cast<uint8_t>(v));
+    e->AddComponent<scene::BiomeComponent>()->MutableBiomes() = {b};
+    scene::FoliageLayer l;
+    l.name = "Pines";
+    l.mask.assign(static_cast<size_t>(scene::kFoliageMaskRes) * scene::kFoliageMaskRes, static_cast<uint8_t>(v));
+    e->AddComponent<scene::FoliageComponent>()->MutableLayers() = {l};
+    return e;
+}
+
+// Which `v` (1 to 3) each part of that terrain has: "22222222" when all of it is from 2.
+std::string ground_of(const std::shared_ptr<scene::Scene>& s, const std::string& name = "Ground") {
+    auto e = s ? s->GetEntityByName(name) : nullptr;
+    auto t = e ? e->GetComponent<scene::TerrainComponent>() : nullptr;
+    auto b = e ? e->GetComponent<scene::BiomeComponent>() : nullptr;
+    auto f = e ? e->GetComponent<scene::FoliageComponent>() : nullptr;
+    if (!t || !b || !f || b->Biomes().empty() || f->Layers().empty()) return "no ground";
+    std::string r;
+    const auto digit = [&](double v) { r += v >= 0.0 && v < 10.0 ? static_cast<char>('0' + static_cast<int>(v + 0.5)) : '?'; };
+    digit(t->Heights().front());
+    digit(t->StackBaseHeights().empty() ? -1.0 : t->StackBaseHeights()[t->StackBaseHeights().size() / 2]);
+    int layer = -1, upper = -1, hole = -1;
+    const std::vector<uint8_t> lower4 = t->SplatRGBA(0), upper4 = t->SplatRGBA(4);
+    for (size_t p = 0; p < lower4.size() && layer < 0; ++p) if (p % 4 && lower4[p] > 200) layer = static_cast<int>(p % 4);
+    for (size_t p = 0; p < upper4.size() && upper < 0; ++p) if (upper4[p] > 200) upper = static_cast<int>(p % 4);
+    for (size_t i = 0; i < t->Holes().size() && hole < 0; ++i) if (t->Holes()[i]) hole = static_cast<int>(i % static_cast<size_t>(t->GetResolution()));
+    digit(layer); digit(upper); digit(hole);
+    digit(t->HasSettledFlow() ? t->SettledFlow()[0].x : -1.0);
+    digit(b->Biomes()[0].paint.empty() ? -1.0 : b->Biomes()[0].paint[7]);
+    digit(f->Layers()[0].mask.empty() ? -1.0 : f->Layers()[0].mask[7]);
+    return r;
+}
+
+// The program again: every run of the editor numbers its objects from 1.
+bool in_a_run_of_its_own(const char* self, const fs::path& file, int v) {
+    std::string cmd = "\"" + std::string(self) + "\" --ground \"" + file.string() + "\" " + std::to_string(v);
+#ifdef _WIN32
+    cmd = "\"" + cmd + "\"";     // cmd.exe takes the outer pair off
+#endif
+    return std::system(cmd.c_str()) == 0;
+}
+
+void check_ground_of_each_scene(const char* self) {
+    const fs::path dir = fs::temp_directory_path() / "gws_sceneio_ground";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const auto at = [&](const char* name) { return (dir / name).string(); };
+    using Io = editor::SceneSerializer;
+
+    // Two scenes, each made in a run of its own.
+    check(in_a_run_of_its_own(self, dir / "north.scene", 1) && in_a_run_of_its_own(self, dir / "south.scene", 2),
+          "(two scenes with a ground, saved into one folder)");
+    const std::string north = ground_of(Io::LoadScene(at("north.scene"))), south = ground_of(Io::LoadScene(at("south.scene")));
+    check(north == "11111111" && south == "22222222", "each scene has its own ground (" + north + ", " + south + ")");
+
+    // A copy made with Save As, and changed.
+    auto copy = Io::LoadScene(at("north.scene"));
+    check(copy && Io::SaveScene(at("north, tried out.scene"), copy), "(a copy of one, made with Save As)");
+    if (copy) {
+        copy->RemoveEntity(copy->GetEntityByName("Ground"));
+        add_ground(copy, "Ground", 3);
+        check(Io::SaveScene(at("north, tried out.scene"), copy), "(its ground changed and saved)");
+    }
+    const std::string original = ground_of(Io::LoadScene(at("north.scene"))), changed = ground_of(Io::LoadScene(at("north, tried out.scene")));
+    check(original == "11111111", "the original keeps its ground (" + original + ")");
+    check(changed == "33333333", "and the copy has the new one (" + changed + ")");
+
+    // Two in one scene, and a prefab with the scene's name.
+    {
+        auto s = std::make_shared<scene::Scene>("two");
+        add_ground(s, "West", 1);
+        add_ground(s, "East", 2);
+        check(Io::SaveScene(at("tree.scene"), s), "(a scene with two terrains)");
+        auto p = std::make_shared<scene::Scene>("prefab");
+        check(Io::SavePrefab(at("tree.prefab"), add_ground(p, "Ground", 3)), "(and a prefab of the same name)");
+        auto back = Io::LoadScene(at("tree.scene"));
+        auto into = std::make_shared<scene::Scene>("into");
+        Io::LoadPrefab(at("tree.prefab"), into);
+        const std::string got = ground_of(back, "West") + " " + ground_of(back, "East") + " " + ground_of(into);
+        check(got == "11111111 22222222 33333333", "keep all three apart (" + got + ")");
+    }
+
+    // The names say which scene a file belongs to.
+    std::string strays;
+    for (const auto& f : fs::directory_iterator(dir)) {
+        const std::string n = f.path().filename().string();
+        bool named = false;
+        for (const char* s : {"north.scene", "south.scene", "north, tried out.scene", "tree.scene", "tree.prefab"})
+            named = named || n == s || n.rfind(std::string(s) + ".", 0) == 0;
+        if (!named) strays += " " + n;
+    }
+    check(strays.empty(), "every data file is named after its scene" + strays);
+
+    // A scene from before: its files are found, and saving it leaves them to
+    // whoever else still reads them.
+    {
+        std::string old = text_of(at("north.scene"));
+        std::vector<std::pair<std::string, std::string>> files;    // the name now -> as it was before
+        for (const auto& f : fs::directory_iterator(dir)) {
+            const std::string n = f.path().filename().string();
+            if (n.rfind("north.scene.", 0) == 0) files.push_back({n, "terrain_11" + f.path().extension().string()});
+        }
+        for (const auto& [now, before] : files) {
+            fs::rename(dir / now, dir / before);
+            for (size_t i; (i = old.find(now)) != std::string::npos;) old.replace(i, now.size(), before);
+        }
+        std::ofstream(dir / "old.scene", std::ios::binary) << old;
+        auto s = Io::LoadScene(at("old.scene"));
+        check(files.size() == 8 && ground_of(s) == "11111111", "a scene with the old names still loads (" + ground_of(s) + ", " + std::to_string(files.size()) + " files)");
+        const std::string heights = text_of(dir / "terrain_11.r32");
+        if (s) {
+            s->RemoveEntity(s->GetEntityByName("Ground"));
+            add_ground(s, "Ground", 3);
+            Io::SaveScene(at("old.scene"), s);
+        }
+        check(ground_of(Io::LoadScene(at("old.scene"))) == "33333333" && !heights.empty() && text_of(dir / "terrain_11.r32") == heights,
+              "and saved again it has files of its own; the old ones are left alone");
+    }
+    fs::remove_all(dir);
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 4 && std::string(argv[1]) == "--ground") {
+        auto s = std::make_shared<scene::Scene>("made elsewhere");
+        add_ground(s, "Ground", std::atoi(argv[3]));
+        return editor::SceneSerializer::SaveScene(argv[2], s) ? 0 : 1;
+    }
     std::printf("=== sceneio_check ===\n\n");
 
     const std::string path =
@@ -615,6 +770,8 @@ int main() {
               "a terrain using only layers 0-3 writes no second splat file (0.9.23)");
         std::filesystem::remove(p2);
     }
+
+    check_ground_of_each_scene(argv[0]);
 
     std::filesystem::remove(path);
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

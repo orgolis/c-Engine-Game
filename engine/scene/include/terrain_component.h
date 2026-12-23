@@ -210,7 +210,7 @@ public:
     // over this terrain's square (res x res, local xz from -size/2; NaN where
     // it has none). The water field takes it where there is water, so it
     // bends around rocks and through confluences; re-run Settle after the
-    // water or the ground changes. Saved in a sidecar (terrain_<id>.flow).
+    // water or the ground changes. Saved in a sidecar (<scene>.terrain_<n>.flow).
     bool HasSettledFlow() const { return settled_res_ > 0; }
     int  SettledFlowRes() const { return settled_res_; }
     const std::vector<glm::vec2>& SettledFlow() const { return settled_flow_; }

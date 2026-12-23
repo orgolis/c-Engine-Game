@@ -435,7 +435,7 @@ inline bool spline_from_line(const std::string& line, TerrainSpline& sp) {
 }
 
 // ---- Sidecar: the ground without the stack ---------------------------------
-// terrain_<id>.stack: "GWSSTACK1\n", uint32 heights count, floats, uint32 splat
+// <scene>.terrain_<n>.stack: "GWSSTACK1\n", uint32 heights count, floats, uint32 splat
 // bytes count, bytes (0 when no stamp paints). Written only when HasStack().
 
 inline std::string stack_sidecar_bytes(const TerrainComponent& tc) {

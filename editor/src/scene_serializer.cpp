@@ -32,6 +32,7 @@
 #include <unordered_map>
 #include <glm/glm.hpp>
 #include <cstdint>
+#include <cctype>
 
 namespace schizo::editor {
 
@@ -41,6 +42,32 @@ static std::string dir_of(const std::string& path) {
     const size_t s = path.find_last_of("/\\");
     return (s == std::string::npos) ? std::string() : path.substr(0, s + 1);
 }
+
+namespace {
+
+// The names of a scene's data files: the ground, its paint, its plants. They
+// lie beside the scene and carry its file name -- `north.scene.terrain_0.r32`,
+// like `north.scene.gameplay` -- so a file belongs to one scene. Until 0.9.47
+// they carried the object's number (`terrain_11.r32`). That number starts at 1
+// in every run, so two scenes in one folder wrote into the same file, and a
+// copy made with Save As always did.
+//
+// The scene stores the names it was saved with, so those older files are still
+// found. Saving writes new ones and leaves the old ones alone: another scene
+// may still read them.
+struct DataFiles {
+    std::string dir;       // the scene's folder, with its slash
+    std::string prefix;    // "north.scene."
+    int grounds = 0;       // terrains written so far: the number in the name
+
+    explicit DataFiles(const std::string& scene_path) : dir(dir_of(scene_path)), prefix(scene_path.substr(dir.size()) + ".") {
+        // '|' separates the fields of the lines these names are written into.
+        for (char& c : prefix)
+            if (c == '|' || std::iscntrl(static_cast<unsigned char>(c))) c = '_';
+    }
+};
+
+}  // namespace
 
 // Line-based key=value format. Each entity is its own [ENTITY_n] block.
 // Keys added in this revision (saved-but-not-required-on-load — older files
@@ -65,7 +92,7 @@ static std::string dir_of(const std::string& path) {
 void write_entity_block(std::ofstream& file,
                        const std::shared_ptr<schizo::scene::Entity>& entity,
                        size_t i,
-                       const std::string& scene_dir,
+                       DataFiles& data,
                        const std::unordered_set<uint32_t>* subtree_ids) {
     file << "[ENTITY_" << i << "]\n";
     file << "NAME=" << entity->GetName() << "\n";
@@ -306,12 +333,15 @@ void write_entity_block(std::ofstream& file,
     }
 
     // Terrain — params inline + the heightmap in a sidecar binary
-    // (terrain_<id>.r32) next to the .scene file.
+    // (<scene>.terrain_<n>.r32) next to the .scene file. See DataFiles.
     if (auto tc = entity->GetComponent<schizo::scene::TerrainComponent>()) {
+        const std::string& scene_dir = data.dir;
+        const std::string ground  = std::to_string(data.grounds++);
+        const std::string terrain = data.prefix + "terrain_" + ground;
         file << "TERRAIN_RES="          << tc->GetResolution() << "\n";
         file << "TERRAIN_SIZE="         << tc->GetSize() << "\n";
         file << "TERRAIN_HEIGHT_SCALE=" << tc->GetHeightScale() << "\n";
-        const std::string hf = "terrain_" + std::to_string(entity->GetId()) + ".r32";
+        const std::string hf = terrain + ".r32";
         std::ofstream hb(scene_dir + hf, std::ios::binary);
         if (hb) {
             const auto& H = tc->Heights();
@@ -321,7 +351,7 @@ void write_entity_block(std::ofstream& file,
         }
 
         // Splat painting (Phase C): per-layer texture paths + tiling
-        // inline, and the RGBA splatmap in a sidecar (terrain_<id>.splat:
+        // inline, and the RGBA splatmap in a sidecar (<scene>.terrain_<n>.splat:
         // a small "res\n" header line then res*res*4 raw bytes).
         for (int i = 0; i < schizo::scene::kTerrainLayers; ++i) {
             file << "TERRAIN_LAYER" << i << "=" << tc->GetLayerPath(i) << "\n";
@@ -349,7 +379,7 @@ void write_entity_block(std::ofstream& file,
         file << "TERRAIN_TRISHARP=" << tc->GetTriplanarSharpness() << "\n";
         file << "TERRAIN_VARIATION=" << tc->GetTilingVariation() << "\n";
 
-        const std::string sf = "terrain_" + std::to_string(entity->GetId()) + ".splat";
+        const std::string sf = terrain + ".splat";
         std::ofstream sb(scene_dir + sf, std::ios::binary);
         if (sb) {
             const int sres = tc->SplatResolution();
@@ -361,7 +391,7 @@ void write_entity_block(std::ofstream& file,
         }
         // Layers 4-7 (0.9.23): a second file of the same form, only when used.
         if (tc->UsesUpperLayers()) {
-            const std::string sf2 = "terrain_" + std::to_string(entity->GetId()) + ".splat2";
+            const std::string sf2 = terrain + ".splat2";
             std::ofstream sb2(scene_dir + sf2, std::ios::binary);
             if (sb2) {
                 sb2 << tc->SplatResolution() << "\n";
@@ -376,7 +406,7 @@ void write_entity_block(std::ofstream& file,
             for (const auto& st : tc->Stamps())  file << "TERRAIN_STAMP=" << schizo::scene::stamp_to_line(st) << "\n";
             for (const auto& sp : tc->Splines()) file << "TERRAIN_SPLINE=" << schizo::scene::spline_to_line(sp) << "\n";
             if (!tc->StackBaseHeights().empty()) {
-                const std::string kf = "terrain_" + std::to_string(entity->GetId()) + ".stack";
+                const std::string kf = terrain + ".stack";
                 std::ofstream kb(scene_dir + kf, std::ios::binary);
                 if (kb) {
                     const std::string bytes = schizo::scene::stack_sidecar_bytes(*tc);
@@ -395,7 +425,7 @@ void write_entity_block(std::ofstream& file,
                 const schizo::scene::Biome& b = bs[bi];
                 std::string paint_file;
                 if (!b.paint.empty()) {
-                    paint_file = "biome_" + std::to_string(entity->GetId()) + "_" + std::to_string(bi) + ".paint";
+                    paint_file = data.prefix + "biome_" + ground + "_" + std::to_string(bi) + ".paint";
                     std::ofstream pb(scene_dir + paint_file, std::ios::binary);
                     if (pb) pb.write(reinterpret_cast<const char*>(b.paint.data()), static_cast<std::streamsize>(b.paint.size()));
                     else paint_file.clear();
@@ -417,7 +447,7 @@ void write_entity_block(std::ofstream& file,
                 const schizo::scene::TerrainLayerRule& r = l.rule;
                 std::string mask_file;
                 if (!l.mask.empty()) {
-                    mask_file = "foliage_" + std::to_string(entity->GetId()) + "_" + std::to_string(li) + ".mask";
+                    mask_file = data.prefix + "foliage_" + ground + "_" + std::to_string(li) + ".mask";
                     std::ofstream mb(scene_dir + mask_file, std::ios::binary);
                     if (mb) mb.write(reinterpret_cast<const char*>(l.mask.data()), static_cast<std::streamsize>(l.mask.size()));
                     else mask_file.clear();
@@ -452,7 +482,7 @@ void write_entity_block(std::ofstream& file,
 
         // Holes (caves) — sidecar of res*res bytes, only when any set.
         if (tc->AnyHoles()) {
-            const std::string hf2 = "terrain_" + std::to_string(entity->GetId()) + ".holes";
+            const std::string hf2 = terrain + ".holes";
             std::ofstream ob(scene_dir + hf2, std::ios::binary);
             if (ob) {
                 const auto& H2 = tc->Holes();
@@ -465,7 +495,7 @@ void write_entity_block(std::ofstream& file,
         // Settled water (W4.6): the current a Settle water run found --
         // sidecar of an int32 res, then res*res (x, z) floats (NaN: none).
         if (tc->HasSettledFlow()) {
-            const std::string ff = "terrain_" + std::to_string(entity->GetId()) + ".flow";
+            const std::string ff = terrain + ".flow";
             std::ofstream fb(scene_dir + ff, std::ios::binary);
             if (fb) {
                 const int32_t res = tc->SettledFlowRes();
@@ -575,7 +605,7 @@ bool SceneSerializer::SaveScene(const std::string& filepath,
         spdlog::error("Failed to open file for writing: {}", filepath);
         return false;
     }
-    const std::string scene_dir = dir_of(filepath);   // for terrain sidecar files
+    DataFiles data(filepath);
 
     try {
         file << "SCENE_NAME=" << scene->GetName() << "\n";
@@ -614,7 +644,7 @@ bool SceneSerializer::SaveScene(const std::string& filepath,
             const auto& entity = entities[i];
             if (!entity) continue;
 
-            write_entity_block(file, entity, i, scene_dir, nullptr);
+            write_entity_block(file, entity, i, data, nullptr);
         }
 
         file.close();
@@ -661,7 +691,7 @@ bool SceneSerializer::SavePrefab(const std::string& filepath,
         spdlog::error("Failed to open prefab for writing: {}", filepath);
         return false;
     }
-    const std::string prefab_dir = dir_of(filepath);
+    DataFiles data(filepath);
 
     try {
         file << "PREFAB_NAME=" << root->GetName() << "\n";
@@ -669,7 +699,7 @@ bool SceneSerializer::SavePrefab(const std::string& filepath,
         file << "ENTITY_COUNT=" << subtree.size() << "\n";
         file << "\n";
         for (size_t i = 0; i < subtree.size(); ++i)
-            write_entity_block(file, subtree[i], i, prefab_dir, &ids);
+            write_entity_block(file, subtree[i], i, data, &ids);
         file.close();
         spdlog::info("Prefab '{}' saved to {} ({} entities)",
                      root->GetName(), filepath, subtree.size());
