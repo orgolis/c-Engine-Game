@@ -1,5 +1,9 @@
 #include "undo_redo_manager.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <utility>
+
 namespace schizo::editor {
 
 void UndoRedoManager::PushExecuted(std::unique_ptr<EditorCommand> command) {
@@ -23,7 +27,7 @@ void UndoRedoManager::ExecuteCommand(std::unique_ptr<EditorCommand> command) {
 }
 
 void UndoRedoManager::Undo() {
-    if (undo_stack_.empty()) return;
+    if (!CanUndo()) return;
     
     // Get last command from undo stack
     auto command = std::move(undo_stack_.back());
@@ -51,7 +55,7 @@ void UndoRedoManager::Redo() {
 }
 
 std::string UndoRedoManager::GetUndoDescription() const {
-    if (undo_stack_.empty()) return "Undo";
+    if (!CanUndo()) return "Undo";
     return "Undo: " + undo_stack_.back()->GetDescription();
 }
 
@@ -60,9 +64,29 @@ std::string UndoRedoManager::GetRedoDescription() const {
     return "Redo: " + redo_stack_.back()->GetDescription();
 }
 
+void UndoRedoManager::BeginPlay() {
+    if (std::exchange(playing_, true)) return;
+    before_play_ = undo_stack_.size();
+    redo_before_play_ = std::exchange(redo_stack_, {});
+}
+
+void UndoRedoManager::EndPlay() {
+    if (!std::exchange(playing_, false)) return;
+    const auto gone = [](const auto& step) { return step->StopTakesItBack(); };
+    undo_stack_.erase(std::remove_if(undo_stack_.begin() + static_cast<std::ptrdiff_t>(before_play_), undo_stack_.end(), gone),
+                      undo_stack_.end());
+    std::erase_if(redo_stack_, gone);
+    // Nothing of this Play is left: what could be redone before it still can.
+    if (undo_stack_.size() == before_play_ && redo_stack_.empty()) redo_stack_ = std::move(redo_before_play_);
+    redo_before_play_.clear();
+    before_play_ = 0;
+}
+
 void UndoRedoManager::Clear() {
     undo_stack_.clear();
     redo_stack_.clear();
+    redo_before_play_.clear();
+    before_play_ = 0;
 }
 
 } // namespace schizo::editor

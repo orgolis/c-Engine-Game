@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
@@ -30,6 +32,13 @@ public:
      * Get command description for UI
      */
     virtual std::string GetDescription() const = 0;
+
+    /**
+     * Whether Stop takes it back when it was made while the game ran: objects that are
+     * made, deleted, moved or hung elsewhere, and their gameplay components. Not the
+     * ground, rivers and logic graphs: what Play changes there stays.
+     */
+    virtual bool StopTakesItBack() const { return false; }
 };
 
 /**
@@ -40,17 +49,20 @@ class FunctionCommand : public EditorCommand {
 public:
     FunctionCommand(std::function<void()> execute_fn,
                    std::function<void()> undo_fn,
-                   const std::string& description)
-        : execute_fn_(execute_fn), undo_fn_(undo_fn), description_(description) {}
+                   const std::string& description,
+                   bool stop_takes_it_back = false)
+        : execute_fn_(execute_fn), undo_fn_(undo_fn), description_(description), stop_takes_it_back_(stop_takes_it_back) {}
     
     void Execute() override { if (execute_fn_) execute_fn_(); }
     void Undo() override { if (undo_fn_) undo_fn_(); }
     std::string GetDescription() const override { return description_; }
+    bool StopTakesItBack() const override { return stop_takes_it_back_; }
 
 private:
     std::function<void()> execute_fn_;
     std::function<void()> undo_fn_;
     std::string description_;
+    bool stop_takes_it_back_;
 };
 
 /// Several changes that are one step: redone first to last, undone last to first.
@@ -62,6 +74,9 @@ public:
     void Execute() override { for (auto& c : commands_) c->Execute(); }
     void Undo() override { for (auto c = commands_.rbegin(); c != commands_.rend(); ++c) (*c)->Undo(); }
     std::string GetDescription() const override { return description_; }
+    bool StopTakesItBack() const override {
+        return std::all_of(commands_.begin(), commands_.end(), [](const auto& c) { return c->StopTakesItBack(); });
+    }
 
 private:
     std::vector<std::unique_ptr<EditorCommand>> commands_;
@@ -102,9 +117,20 @@ public:
     void Redo();
     
     /**
+     * Play works on the scene itself, and Stop puts it back. So while the game runs,
+     * undo goes back to where Play began and no further: a step from before it would
+     * be undone in a scene that Stop replaces, and be missing afterwards. EndPlay,
+     * once the scene is back, forgets the steps of this Play that Stop has taken back
+     * (EditorCommand::StopTakesItBack). The others stay, with what they changed.
+     */
+    void BeginPlay();
+    void EndPlay();
+    bool HasStepsFromBeforePlay() const { return before_play_ > 0; }
+
+    /**
      * Check if undo is possible
      */
-    bool CanUndo() const { return !undo_stack_.empty(); }
+    bool CanUndo() const { return undo_stack_.size() > before_play_; }
     
     /**
      * Check if redo is possible
@@ -134,6 +160,10 @@ public:
 private:
     std::vector<std::unique_ptr<EditorCommand>> undo_stack_;
     std::vector<std::unique_ptr<EditorCommand>> redo_stack_;
+    // While the game runs: how many steps are from before it, and what could be redone then.
+    bool        playing_ = false;
+    std::size_t before_play_ = 0;
+    std::vector<std::unique_ptr<EditorCommand>> redo_before_play_;
 };
 
 } // namespace schizo::editor

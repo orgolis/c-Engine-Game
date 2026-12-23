@@ -348,6 +348,12 @@ DeleteObjects(editor_state, scene, {post});
 They also select the new object, put the star behind the scene's name, and give the objects
 their bodies when they are made while the game runs.
 
+While the game runs, undo goes back to where Play began and no further. What was done before
+Play can be undone again after **Stop**. Stop puts the objects back as they were, so the steps
+that made, deleted or moved objects during Play are gone with it. What Stop leaves as it is
+keeps its step: a sculpted terrain, a river, the logic graph. A command of your own says which
+of the two it is (`EditorCommand::StopTakesItBack`, `editor/include/undo_redo_manager.h`).
+
 ### Scene Statistics
 
 ```cpp

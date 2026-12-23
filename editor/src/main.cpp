@@ -275,9 +275,26 @@ static void SetWorldStreaming(EditorState& st, bool on) {
     st.set_status(on ? "World streaming on -- cells follow the camera" : "World streaming off -- every object is back");
 }
 
+// One undo step for the whole drag: when the mouse is let go, and when Play begins
+// or ends meanwhile -- what Play has made of the object is no part of the drag.
+static void FinishGizmoDrag(EditorState& st) {
+    if (!std::exchange(st.gizmo_dragging, false)) return;
+    st.transform_gizmo.EndDrag();
+    st.gizmo_axis = 0;
+    PushGizmoTransformCommand(st, st.editor_scene->GetScene(), std::exchange(st.gizmo_undo_entity, 0u),
+                              st.gizmo_undo_position, st.gizmo_undo_rotation, st.gizmo_undo_scale);
+}
+
+// Ctrl+Z, and Undo in the command palette.
+static void UndoStep(EditorState& st) {
+    if (st.undo_redo_manager.CanUndo()) st.undo_redo_manager.Undo();
+    else if (st.undo_redo_manager.HasStepsFromBeforePlay()) st.set_status("What was done before Play can be undone after Stop");
+}
+
 static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
     GWS_PROFILE_ZONE("play.begin");
     if (!st.scene_playback_manager || !scene) return;
+    FinishGizmoDrag(st);
     st.play_cursor_released_by_escape = false;
     st.game_pause_open = false;
     schizo::editor::play_ui().reset();
@@ -323,6 +340,7 @@ static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::
         st.play_changes.Clear();
         return;
     }
+    st.undo_redo_manager.BeginPlay();
     st.set_status(st.project.escape == "game" ? "Playing -- Esc is the game's; Shift+F1 frees the mouse for the editor"
                                               : "Playing -- Esc or Shift+F1 frees the mouse for the editor");
 }
@@ -330,6 +348,7 @@ static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::
 static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
     GWS_PROFILE_ZONE("play.end");
     if (!st.scene_playback_manager) return;
+    FinishGizmoDrag(st);
     st.online_game.end_play();
     st.play_cursor_released_by_escape = false;
     st.game_pause_open = false;
@@ -374,6 +393,7 @@ static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Sc
         std::filesystem::remove(st.play_gameplay_snapshot + ".logic", ignored);
     }
     st.play_gameplay_snapshot.clear();
+    st.undo_redo_manager.EndPlay();
     st.play_changes.Clear();
     st.show_play_changes_popup = !st.pending_play_changes.empty();
 }
@@ -5205,22 +5225,7 @@ void ShowViewport(EditorState& editor_state) {
                     editor_state.editor_scene->MarkModified();
                 }
             } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-                // Mouse released, stop gizmo dragging
-                if (editor_state.gizmo_dragging) {
-                    editor_state.transform_gizmo.EndDrag();
-                    // One undo entry for the whole drag.
-                    if (editor_state.gizmo_undo_entity) {
-                        PushGizmoTransformCommand(
-                            editor_state, editor_state.editor_scene->GetScene(),
-                            editor_state.gizmo_undo_entity,
-                            editor_state.gizmo_undo_position,
-                            editor_state.gizmo_undo_rotation,
-                            editor_state.gizmo_undo_scale);
-                        editor_state.gizmo_undo_entity = 0;
-                    }
-                }
-                editor_state.gizmo_dragging = false;
-                editor_state.gizmo_axis = 0;
+                FinishGizmoDrag(editor_state);
             }
 
             // ---- Viewport navigation (0.9.26) ----------------------------------
@@ -8507,9 +8512,7 @@ int main(int argc, char** argv) {
             cmds.add("Save Scene As...", "File", "Ctrl+Shift+S", [&st, glfw_window] { SaveSceneAs(st, glfw_window); });
             cmds.add("Open Scene", "File", "Ctrl+O", [&st] { OpenSceneFromDialog(st); });
 
-            cmds.add("Undo", "Edit", "Ctrl+Z", [&st] {
-                if (st.undo_redo_manager.CanUndo()) st.undo_redo_manager.Undo();
-            });
+            cmds.add("Undo", "Edit", "Ctrl+Z", [&st] { UndoStep(st); });
             cmds.add("VFX: Open Stack Editor", "Window", "", [&st] {
                 st.show_vfx_stack = true;
             });
@@ -10929,8 +10932,7 @@ int main(int argc, char** argv) {
             if (!game_window_mode) {
             if (editor_shortcuts_allowed && ImGui::IsKeyChordPressed(
                     static_cast<ImGuiKeyChord>(ImGuiMod_Ctrl | ImGuiKey_Z))) {
-                if (editor_state.undo_redo_manager.CanUndo())
-                    editor_state.undo_redo_manager.Undo();
+                UndoStep(editor_state);
             }
             if (editor_shortcuts_allowed && ImGui::IsKeyChordPressed(
                     static_cast<ImGuiKeyChord>(ImGuiMod_Ctrl | ImGuiKey_Y))) {
@@ -11079,6 +11081,7 @@ int main(int argc, char** argv) {
                         editor_state.net_session.role() == schizo::editor::NetRole::Client);
                     if (scn && editor_state.scene_playback_manager->StartPlayback(scn)) {
                         editor_state.net_autoplay_started = true;
+                        editor_state.undo_redo_manager.BeginPlay();
                         spdlog::info("[net] entered Play mode for the multiplayer session");
                     } else {
                         editor_state.net_autoplay_failed = true;
@@ -11088,6 +11091,7 @@ int main(int argc, char** argv) {
             } else if (editor_state.net_autoplay_started &&
                        editor_state.scene_playback_manager) {
                 editor_state.scene_playback_manager->StopPlayback();
+                editor_state.undo_redo_manager.EndPlay();
                 editor_state.scene_playback_manager->SetNetClientMode(false);
                 editor_state.net_autoplay_started = false;
                 editor_state.net_autoplay_failed  = false;

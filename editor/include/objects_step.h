@@ -35,6 +35,7 @@ public:
     void Execute() override { kind_ == Kind::Made ? bring() : take(); }
     void Undo() override { kind_ == Kind::Made ? take() : bring(); }
     std::string GetDescription() const override { return description_; }
+    bool StopTakesItBack() const override { return true; }
 
 private:
     void take();

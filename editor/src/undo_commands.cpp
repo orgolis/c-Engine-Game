@@ -235,7 +235,7 @@ void PushReparentCommand(EditorState& editor_state,
             set_parent(child_id, old_parent_id);
             editor_state.editor_scene->MarkModified();
         },
-        label);
+        label, /*stop_takes_it_back=*/true);
     editor_state.undo_redo_manager.PushExecuted(std::move(cmd));   // the drop already applied it
 }
 
@@ -295,7 +295,7 @@ void PushGizmoTransformCommand(EditorState& editor_state,
             apply(before_pos, before_rot, before_scale);
             editor_state.editor_scene->MarkModified();
         },
-        "Move " + ent->GetName());
+        "Move " + ent->GetName(), /*stop_takes_it_back=*/true);
     // Already applied by the drag itself.
     editor_state.undo_redo_manager.PushExecuted(std::move(cmd));
 }
@@ -332,7 +332,7 @@ void PushComponentEditCommand(EditorState& editor_state, schizo::editor::Coalesc
     editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
         [apply, after = edit.after]() { apply(after); },
         [apply, before = edit.before]() { apply(before); },
-        what + " (" + object->GetName() + ")"));
+        what + " (" + object->GetName() + ")", /*stop_takes_it_back=*/true));
 }
 
 // ============================================================================

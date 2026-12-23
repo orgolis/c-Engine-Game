@@ -10,6 +10,10 @@
 //   - Creating a player makes three objects, and undo removed one of them.
 //   - Deleting an object left everything below it in the scene: still drawn,
 //     missing in the hierarchy, and saved with a parent that is not in the file.
+//   - Play works on the scene itself. Delete an object, Play, Ctrl+Z, Stop: Stop put
+//     back the scene without it, and the step that could bring it back was used up.
+//     And a move made in Play, undone after Stop, moved the object to where the game
+//     had it.
 //
 // The menu entries are ImGui code in the editor. What they do is here:
 // Scene::RemoveEntities and PutBack, and the undo step made of the two.
@@ -22,6 +26,7 @@
 #include "objects_step.h"
 #include "scene.h"
 #include "scene_serializer.h"
+#include "scene_snapshot.h"
 #include "transform.h"
 #include "undo_redo_manager.h"
 
@@ -244,6 +249,92 @@ int main() {
         check(shape(s) == with, "an object that is back already is not added twice");
     }
 
+    std::printf("\nUndo while the game runs:\n");
+    {
+        auto s = std::make_shared<scene::Scene>("play");
+        editor::UndoRedoManager undo;
+        auto crate = s->CreateEntity("Crate"), barrel = s->CreateEntity("Barrel");
+        int hill = 0;   // the ground: Stop leaves it as it is
+        const auto move = [&](const Object& o, float to) {
+            const float from = o->GetTransform()->GetLocalPosition().x;
+            o->GetTransform()->SetLocalPosition({to, 0, 0});
+            undo.PushExecuted(std::make_unique<editor::FunctionCommand>([o, to] { o->GetTransform()->SetLocalPosition({to, 0, 0}); },
+                [o, from] { o->GetTransform()->SetLocalPosition({from, 0, 0}); }, "Move", /*stop_takes_it_back=*/true));
+        };
+        const auto dig = [&](int by) {
+            undo.ExecuteCommand(std::make_unique<editor::FunctionCommand>([&hill, by] { hill += by; }, [&hill, by] { hill -= by; }, "Sculpt"));
+        };
+        scene::SceneSnapshot before;
+        const auto play = [&] { before.take(s); undo.BeginPlay(); };
+        const auto stop = [&] { before.put_back(); undo.EndPlay(); };
+
+        move(barrel, 2.0f);
+        remove(undo, s, {crate});
+        const std::string was = shape(s);
+        play();
+        undo.Undo();
+        check(!undo.CanUndo() && undo.GetUndoDescription() == "Undo" && !in_scene(s, crate) && barrel->GetTransform()->GetLocalPosition().x == 2.0f,
+              "what was done before Play is not undone in it");
+        move(barrel, 50.0f);
+        auto shot = s->CreateEntity("Shot");
+        made(undo, s, {shot});
+        check(undo.GetUndoCount() == 4, "what is done in Play is on the list");
+        undo.Undo();
+        undo.Undo();
+        check(!in_scene(s, shot) && barrel->GetTransform()->GetLocalPosition().x == 2.0f && !undo.CanUndo(), "and can be undone in it");
+        undo.Redo();
+        undo.Redo();
+        check(in_scene(s, shot) && barrel->GetTransform()->GetLocalPosition().x == 50.0f, "and redone");
+        stop();
+        check(shape(s) == was && undo.GetUndoCount() == 2 && undo.GetUndoDescription() == "Undo: Delete", "after Stop, which has taken it back, it is off the list");
+        undo.Undo();
+        undo.Undo();
+        check(in_scene(s, crate) && barrel->GetTransform()->GetLocalPosition().x == 0.0f, "and what was done before Play can be undone, with the values from before it");
+
+        play();
+        move(barrel, 7.0f);
+        undo.Undo();
+        stop();
+        check(undo.CanRedo() && undo.GetUndoCount() == 0, "a Play that leaves nothing on the list");
+        undo.Redo();
+        undo.Redo();
+        check(!in_scene(s, crate) && barrel->GetTransform()->GetLocalPosition().x == 2.0f, "leaves what could be redone before it");
+
+        undo.Undo();
+        play();
+        move(barrel, 9.0f);
+        dig(3);
+        move(barrel, 11.0f);
+        dig(5);
+        undo.Undo();
+        stop();
+        check(hill == 3 && undo.GetUndoDescription() == "Undo: Sculpt" && undo.GetRedoDescription() == "Redo: Sculpt",
+              "what Stop does not take back, the ground, stays on the list, undone or not");
+        undo.Redo();
+        const int dug = hill;
+        undo.Undo();
+        undo.Undo();
+        check(dug == 8 && hill == 0 && undo.GetUndoDescription() == "Undo: Move", "and is undone after Stop");
+
+        play();
+        undo.Clear();      // another scene was opened
+        move(barrel, 4.0f);
+        undo.Undo();
+        stop();
+        check(!undo.CanUndo() && !undo.CanRedo(), "another scene while the game runs starts a new list");
+        undo.EndPlay();    // Stop without a Play
+        dig(1);
+        check(undo.CanUndo(), "and it goes on as always");
+
+        std::vector<std::unique_ptr<editor::EditorCommand>> both;
+        both.push_back(std::make_unique<ObjectsStep>(ObjectsStep::Kind::Deleted, s, std::vector<Object>{barrel}, "Delete"));
+        const bool all = editor::CommandGroup(std::move(both), "x").StopTakesItBack();
+        both.clear();
+        both.push_back(std::make_unique<ObjectsStep>(ObjectsStep::Kind::Deleted, s, std::vector<Object>{barrel}, "Delete"));
+        both.push_back(std::make_unique<editor::FunctionCommand>([] {}, [] {}, "Sculpt"));
+        check(all && !editor::CommandGroup(std::move(both), "x").StopTakesItBack(), "a step of several is taken back when all of them are");
+    }
+
     std::printf("\nOutside the scene:\n");
     {
         auto s = std::make_shared<scene::Scene>("mine"), other = std::make_shared<scene::Scene>("other");
@@ -271,6 +362,7 @@ int main() {
 
     std::printf("\nWhatever is deleted, undone and redone in whatever order:\n");
     {
+        spdlog::set_level(spdlog::level::err);   // hanging one on what is below it is refused, with a warning
         std::mt19937 rng(18);
         auto s = std::make_shared<scene::Scene>("random");
         editor::UndoRedoManager undo;
