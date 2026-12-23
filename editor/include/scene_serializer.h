@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/permanent_id.h"
 #include "scene.h"
 #include "entity.h"
 #include <string>
@@ -22,7 +23,7 @@ public:
     /// The format written now, of a scene, a prefab and a scene's gameplay file.
     /// A file with a higher one is not opened, and not saved over: it would lose
     /// what this version does not know. 1: up to 0.9.48, without a version line.
-    static constexpr int kSceneFormat = 2;
+    static constexpr int kSceneFormat = gws::assets::kSceneFormat;
 
     /// The format of a file on the disk; 0 when there is none.
     static int FormatOf(const std::string& path);

@@ -578,5 +578,24 @@ small numbers that are in them (`ID=12` becomes `ID=x12`). **Versions up to v0.9
 a scene that a newer one has saved.** They say so and keep the scene they have open; everybody
 who works on a project has to update together.
 
+### From the command line
+
+`gws project` reads and changes the gameplay file without the editor. Only the line it is about
+changes:
+
+```
+gws project list --load scenes/north.scene.gameplay
+gws project set --load scenes/north.scene.gameplay --save scenes/north.scene.gameplay \
+                --entity "Town guard" --component Health --field current --value 40
+```
+
+An object goes by its ID (`x4556123987123409812`), or by its name when no other object has it.
+`add` and `remove` take every component, `set` those with plain fields (Health, Ability
+State). In a saved game, an entry goes by its Save Id.
+
+`gws run --headless --project <folder>` runs the gameplay rules without a window, on the scene
+the project starts with. What is switched off takes no part. `--save-to <file>` writes what the
+run has made of it.
+
 What is open is in the
 [plan](../ENGINE_PLAN.md#editor).

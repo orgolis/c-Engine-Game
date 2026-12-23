@@ -31,6 +31,7 @@
 #include "ecs/gameplay_quests.h"
 #include "ecs/gameplay_npc.h"
 #include "ecs/gameplay_savegame.h"
+#include "ecs/gameplay_text.h"
 #include "ecs/gameplay_social.h"
 #include "ecs/gameplay_weapons.h"
 #include "ecs/gameplay_loadout.h"
@@ -44,6 +45,7 @@
 
 #include <cstring>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -1847,26 +1849,35 @@ int main() {
               dst.has<ecs::Inventory>(restored) &&
               ecs::inventory_count(dst.get<ecs::Inventory>(restored), "g6_reward") == 3);
 
-        // A scene file's switched-off object: read as one, and written back as one.
+        // A scene's .gameplay file: its entries are the objects of the scene, whatever
+        // Save Id they have, and it is written back as one.
         ecs::World made;
         const ecs::Entity o = made.create();
         made.add<ecs::AttributeSet>(o, ecs::AttributeSet{});
-        const std::string parts = ecs::Prefab::capture(made, o, "Object").to_text();
-        const std::string scene_file = "# comment\nENTITY 0\n" + parts + "ENTITY 1 off\n" + parts;
-        ecs::World scn;
-        ecs::SaveGame::from_text(scene_file).apply(scn);
-        size_t off = 0, both = 0;
-        scn.each<ecs::SaveId>([&](ecs::Entity e, ecs::SaveId& s) {
-            both += scn.has<ecs::AttributeSet>(e);
-            off += scn.has<ecs::SwitchedOff>(e) && s.value == 1;
-        });
-        check("a switched-off object in a scene file is read with its components, and marked", both == 2 && off == 1);
-        const auto by_id = ecs::SaveGame::from_text("GAMEPLAY_VERSION=2\nOBJECT x9876543210\n" + parts + "OBJECT x12 off\n" + parts);
-        check("also when its objects go by their permanent IDs", by_id.entries.size() == 2 && by_id.entries[0].key == 9876543210ull && !by_id.entries[0].off &&
-                                                                     by_id.entries[1].key == 12 && by_id.entries[1].off && !by_id.entries[1].prefab.empty());
-        const std::string again = ecs::SaveGame::capture(scn).to_text();
-        check("and stays switched off when the file is written back",
-              again.find("ENTITY 1 off\n") != std::string::npos && again.find("ENTITY 0\n") != std::string::npos);
+        made.add<ecs::SaveId>(o, ecs::SaveId{ecs::kSaveKeyPlayer});
+        std::string parts = ecs::Prefab::capture(made, o, "Object").to_text();
+        parts.erase(0, parts.find('\n') + 1);
+        const std::string by_id = "# The gameplay components of a scene's objects, by their permanent ID\nGAMEPLAY_VERSION=2\nOBJECT x9876543210\n" + parts +
+                                  "OBJECT x12 off\n" + parts + "OBJECT x2\n" + parts;
+        const std::string by_place = "# GameWorldshaper gameplay components (entity-index keyed)\nENTITY 0\n" + parts + "ENTITY 1 off\n" + parts + "ENTITY 7\n" + parts;
+        for (const std::string& file : {by_id, by_place}) {
+            const ecs::SaveGame start = ecs::SaveGame::from_text(file);
+            ecs::World scn;
+            start.apply(scn);
+            size_t objects = 0;
+            scn.each<ecs::SceneObject>([&](ecs::Entity e, ecs::SceneObject& s) {
+                objects += scn.has<ecs::AttributeSet>(e) && scn.get<ecs::SaveId>(e).value == ecs::kSaveKeyPlayer && s.value != 12 && s.value != 1;
+            });
+            const bool ids = file == by_id;
+            check(ids ? "a scene's gameplay file is read by its objects' permanent IDs, without what is switched off" : "one of an older version by their places",
+                  objects == 2 && start.entries.size() == 3 && start.entries[1].off && start.entries[0].key == (ids ? 9876543210ull : 0ull));
+            check("and written back as it was", start.after(ecs::SaveGame::capture(scn, start.by)).to_text() == file);
+            std::vector<ecs::Entity> gone;
+            scn.each<ecs::SceneObject>([&](ecs::Entity e, ecs::SceneObject& s) { if (s.value == start.entries[0].key) gone.push_back(e); });
+            for (ecs::Entity e : gone) scn.destroy(e);
+            const std::string left = start.after(ecs::SaveGame::capture(scn, start.by)).to_text();
+            check("an object that is gone in the run is not in it", gone.size() == 1 && ecs::SaveGame::from_text(left).entries.size() == 2);
+        }
 
         // world flags
         ecs::WorldFlags wf;
@@ -1876,6 +1887,84 @@ int main() {
         check("world flags set/get + overwrite",
               ecs::world_flag(wf, "boss.dragon.killed") == 1 && ecs::world_flag(wf, "chests.opened") == 4 &&
               ecs::world_flag(wf, "missing") == 0 && wf.flags.size() == 2);
+    }
+
+    // gws project: one thing in a file changes, and one line of it (ecs/gameplay_text.h).
+    {
+        const ecs::AuthorableComponent& health = *ecs::find_authorable("Health");
+        const ecs::AuthorableComponent& ability = *ecs::find_authorable("Ability State");
+        const std::string full = ecs::to_hex(ecs::default_component_bytes(health)), idle = ecs::to_hex(ecs::default_component_bytes(ability));
+        const auto lines = [](const std::string& t) {
+            std::vector<std::string> v;
+            std::istringstream in(t);
+            for (std::string l; std::getline(in, l);) v.push_back(l);
+            return v;
+        };
+        for (const std::string nl : {"\n", "\r\n"}) {
+            const auto file = [&](std::string t) {
+                for (size_t at = 0; (at = t.find('\n', at)) != std::string::npos; at += nl.size()) t.replace(at, 1, nl);
+                return t;
+            };
+            // A component nobody here knows, and Health with a field more than here.
+            const std::string scene = file("# The gameplay components\nGAMEPLAY_VERSION=2\nOBJECT x70\nHealth\t" + full + "ff00\nWeather Sense\t0011\nOBJECT x9876543210 off\nAbility State\t" + idle + "\n");
+            ecs::GameplayText t(scene);
+            check("a gameplay file as text: its objects and what they have, and unchanged when nothing is changed",
+                  t.text() == scene && t.objects().size() == 2 && t.objects()[1].key == 9876543210ull && t.objects()[1].off && !t.objects()[0].off &&
+                      t.components(t.objects()[0]) == std::vector<std::string>{"Health", "Weather Sense"} && t.permanent_ids() && !t.saved_game() && t.problem().empty());
+
+            std::vector<uint8_t> bytes;
+            std::string why;
+            const bool set = t.read(70, "Health", bytes) && ecs::set_component_field(health, bytes, "current", "42.5", why);
+            t.write(70, "Health", bytes);
+            const auto before = lines(scene), after = lines(t.text());
+            size_t different = 0;
+            for (size_t i = 0; i < before.size() && before.size() == after.size(); ++i) different += before[i] != after[i];
+            ecs::Health now;
+            ecs::deserialize_authorable(health, &now, bytes.data(), bytes.size());
+            check("setting a field changes one line, and in it what it has to", set && before.size() == after.size() && different == 1 && now.current == 42.5f && now.max == 100.0f && now.regen == 0.0f);
+            check("what a newer version has added to the component stays", bytes.size() == ecs::default_component_bytes(health).size() + 2 && bytes.back() == 0 && bytes[bytes.size() - 2] == 0xff);
+
+            // Numbers of every kind; and what is none, or no field, changes nothing.
+            ecs::AbilityState state;
+            t.read(9876543210ull, "Ability State", bytes);
+            bool all = true;
+            for (const auto& [field, value] : {std::pair{"ability", "-3"}, {"cooldown", "1.25"}, {"charges", "4000000000"}, {"flags", "1"}})
+                all = all && ecs::set_component_field(ability, bytes, field, value, why);
+            ecs::deserialize_authorable(ability, &state, bytes.data(), bytes.size());
+            check("whole numbers are set as whole numbers", all && state.ability == -3 && state.cooldown == 1.25f && state.charges == 4000000000u && state.flags == 1);
+            const auto kept = bytes;
+            bool refused = true;
+            for (const auto& [field, value] : {std::pair{"ability", "many"}, {"cooldown", "1.5s"}, {"charges", ""}, {"mana", "5"}}) {
+                why.clear();
+                refused = refused && !ecs::set_component_field(ability, bytes, field, value, why) && !why.empty();
+            }
+            check("a value that does not fit and a field that is not there are refused, with the reason", refused && bytes == kept && why.find("cooldown") != std::string::npos);
+
+            // Added and removed again. An object without any gets its place in the scene's order.
+            ecs::GameplayText u(scene);
+            u.write(70, "Ability State", ecs::default_component_bytes(ability));
+            const auto with = u.components(u.objects()[0]);
+            const bool added = u.remove(70, "Ability State") && u.text() == scene;
+            check("an added component stands where the editor writes it, and removed again leaves nothing behind", with == std::vector<std::string>{"Health", "Ability State", "Weather Sense"} && added);
+            u.add_object(5, false, {70, 71, 9876543210ull});
+            u.add_object(71, true, {9876543210ull});
+            u.add_object(8, false, {});
+            for (uint64_t k : {5, 71, 8}) u.write(k, "Health", ecs::default_component_bytes(health));
+            std::vector<uint64_t> order;
+            for (const auto& o : u.objects()) order.push_back(o.key);
+            check("so does an object that had none", order == std::vector<uint64_t>{5, 70, 71, 9876543210ull, 8} && u.find(71)->off && !u.find(8)->off &&
+                                                         u.text().find("OBJECT x71 off" + nl + "Health\t" + full + nl + "OBJECT x9876543210 off" + nl) != std::string::npos);
+            for (uint64_t k : {5, 71, 8}) u.remove(k, "Health");
+            check("and it goes with its last component", u.text() == scene);
+            check("a file of a newer version is left alone, and one with an open merge conflict",
+                  !ecs::GameplayText(file("GAMEPLAY_VERSION=3\nOBJECT x1\n")).problem().empty() && !ecs::GameplayText(file("GAMEPLAY_VERSION=2\n<<<<<<< HEAD\nOBJECT x1\n")).problem().empty());
+
+            const std::string saved = file("SAVEGAME 1\nENTITY 500\nPREFAB Save\nHealth\t" + full + "\n");
+            ecs::GameplayText s(saved);
+            s.write(500, "Ability State", ecs::default_component_bytes(ability));
+            check("a saved game goes by its Save Ids", s.saved_game() && !s.permanent_ids() && ecs::SaveGame::from_text(s.text()).by == ecs::SaveGame::By::SaveId &&
+                                                           s.text() == saved + "Ability State\t" + idle + nl);
+        }
     }
 
     // G10: multiplayer social — parties, guilds, chat routing, trade, leaderboard.

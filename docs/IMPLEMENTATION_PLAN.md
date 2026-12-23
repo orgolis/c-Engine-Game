@@ -49,7 +49,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] **6** · NEW-4 · A permanent ID for every object, a version in every scene (M)
 - [x] **7** · [BUG-16] · Switching a parent off and on switches on all its children (M)
 - [x] **8** · [BUG-15] · World Streaming changes the scene that is being edited (M)
-- [ ] **9** · [BUG-17] · `gws run` and `gws project` do not fit a scene's gameplay file (S)
+- [x] **9** · [BUG-17] · `gws run` and `gws project` do not fit a scene's gameplay file (S)
 
 **1c · Copies, prefabs, redo**
 
@@ -449,10 +449,6 @@ Block 1b makes the scene file reliable: undo, prefabs and saved games build on i
 
 #### 1b. A scene file you can rely on
 
-- **9 · [BUG-17]** (S) **`gws run` and `gws project` do not fit a scene's gameplay file.**
-  Let the headless run look for `main.scene.gameplay`, the name the editor writes. In a
-  scene's file, `gws project` finds an object by its permanent ID and adds no Save Id.
-  *Proof:* `gws project set` changes one value in the file and nothing else. *After* NEW-4.
 
 #### 1c. Copies, prefabs, redo
 

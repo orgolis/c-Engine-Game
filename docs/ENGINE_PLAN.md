@@ -51,7 +51,6 @@ tried out; each issue says how.
 | [BUG-8] | The same run gives slightly different pictures while the GPU is the bottleneck | PERFORMANCE_AUDIT.md, F14 (o) | M |
 | [BUG-9] | A collider set to **Trigger** is still solid in Play. The navmesh leaves it out, so agents walk into it. The **Trigger Volume** component works | `BodyDesc` in `jolt_physics.h` has no such setting; the tick's tooltip names a function of the old physics, `main.cpp:7938` | S |
 | [BUG-10] | An FBX or USD file stays a cube in the editor. The asset browser lists both as meshes, and the loader knows only glTF, OBJ and `.pak` | `scene_render_bridge.h:256`; both importers exist and only `tools/assetcook` calls them | S |
-| [BUG-17] | `gws run --headless --project` looks for another file name than the editor writes, and runs an empty world. `gws project` puts an object with a Save Id in the wrong place of a scene's gameplay file | `tools/headless/main.cpp:113`; `SaveGame` in `gameplay_savegame.h` | S each |
 | [BUG-18] | Undo and redo of a created object lose what was done to it afterwards, because redo makes a new object with a new ID | the entries of **+ Add Entity** in `main.cpp`; deleting keeps the object and puts it back | S |
 | [BUG-19] | **Mortal**, **Building** and **Perks** can be added in the Inspector and have no fields there. So how long a body stays and what it drops cannot be set | end of the list in `component_inspector.cpp` | S |
 
@@ -557,7 +556,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [BUG-8]: https://github.com/orgolis/c-Engine-Game/issues/203
 [BUG-9]: https://github.com/orgolis/c-Engine-Game/issues/202
 [BUG-10]: https://github.com/orgolis/c-Engine-Game/issues/201
-[BUG-17]: https://github.com/orgolis/c-Engine-Game/issues/214
 [BUG-18]: https://github.com/orgolis/c-Engine-Game/issues/213
 [BUG-19]: https://github.com/orgolis/c-Engine-Game/issues/212
 [FND-1]: https://github.com/orgolis/c-Engine-Game/issues/200

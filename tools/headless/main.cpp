@@ -18,11 +18,14 @@
 #include "engine/core/ecs/register_all.h"
 #include "engine/core/ecs/gameplay_tick.h"
 #include "engine/core/ecs/gameplay_savegame.h"
+#include "engine/core/ecs/gameplay_text.h"
 #include "engine/core/ecs/world.h"
 
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -40,6 +43,19 @@ bool flag(int argc, char** argv, const char* name) {
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], name) == 0) return true;
     return false;
+}
+
+// The scene the project starts with, as its manifest says.
+fs::path start_scene(const fs::path& project) {
+    std::string scene = "scenes/main.scene";
+    std::ifstream manifest(project / "project.schizo");
+    for (std::string line; std::getline(manifest, line);) {
+        const size_t is = line.find('=');
+        if (is == std::string::npos || line.compare(0, 13, "default_scene") != 0) continue;
+        const size_t from = line.find_first_not_of(" \t", is + 1), to = line.find_last_not_of(" \t\r");
+        if (from != std::string::npos && from <= to) scene = line.substr(from, to - from + 1);
+    }
+    return project / scene;
 }
 
 } // namespace
@@ -96,32 +112,35 @@ int main(int argc, char** argv) {
         loaded_from = "(demo world)";
     }
 
-    if (load && *load) {
-        if (!fs::exists(load)) {
-            std::fprintf(stderr, "headless: no such file: %s\n", load);
+    fs::path file = load ? load : "";
+    if (file.empty() && project && *project) {
+        const fs::path scene = start_scene(project);
+        if (!fs::exists(scene)) {
+            std::fprintf(stderr, "headless: the project starts with %s, and there is no such file\n", scene.generic_string().c_str());
             return 1;
         }
-        if (!ecs::load_game_file(world, load)) {
-            std::fprintf(stderr, "headless: failed to load %s\n", load);
-            return 1;
+        // Beside the scene, as the editor writes it. A scene without one has no
+        // gameplay: an empty world still ticks, which tests the simulation itself.
+        file = scene.string() + ".gameplay";
+        if (!fs::exists(file)) {
+            std::fprintf(stderr, "headless: there is no %s, so the world is empty\n", file.generic_string().c_str());
+            file.clear();
         }
-        loaded_from = load;
-    } else if (project && *project) {
-        // Convention: <project>/scenes/main.gameplay is the sidecar for the
-        // default scene. Absent is not an error — an empty world still ticks,
-        // which is a legitimate smoke test of the simulation itself.
-        const fs::path guess = fs::path(project) / "scenes" / "main.gameplay";
-        if (fs::exists(guess) && ecs::load_game_file(world, guess.string()))
-            loaded_from = guess.string();
     }
-
-    // Objects that are switched off in the scene take no part in the run;
-    // --save-to writes them as they were.
-    ecs::SaveGame switched_off = ecs::SaveGame::capture(world);
-    std::erase_if(switched_off.entries, [](const auto& en) { return !en.off; });
-    std::vector<ecs::Entity> off;
-    for (auto e : world.view<ecs::SwitchedOff>()) off.push_back(e);
-    for (auto e : off) world.destroy(e);
+    ecs::SaveGame start;
+    if (!file.empty()) {
+        std::ifstream in(file, std::ios::binary);
+        const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        const std::string why = in ? ecs::GameplayText(text).problem() : "it cannot be read";
+        if (!why.empty()) {
+            std::fprintf(stderr, "headless: %s: %s\n", file.generic_string().c_str(), why.c_str());
+            return 1;
+        }
+        // Objects that are switched off in the scene take no part in the run.
+        start = ecs::SaveGame::from_text(text);
+        start.apply(world);
+        loaded_from = file.generic_string();
+    }
 
     const float dt = 1.0f / hz;
     for (int i = 0; i < frames; ++i)
@@ -140,11 +159,15 @@ int main(int argc, char** argv) {
         for (auto e : world.view<ecs::AttributeSet>())
             demo_health = world.get<ecs::AttributeSet>(e).get("Health");
     // --save-to writes the final world, so a run can produce a fixture for
-    // other tools (and for regression tests) rather than only reporting.
+    // other tools (and for regression tests) rather than only reporting. It is
+    // the same kind of file as the one that was loaded.
     if (const char* sp = opt(argc, argv, "--save-to")) {
-        switched_off.apply(world);
-        if (!ecs::save_game_file(world, sp))
+        std::ofstream f(sp, std::ios::trunc);
+        f << start.after(ecs::SaveGame::capture(world, start.by)).to_text();
+        if (!f.flush()) {
             std::fprintf(stderr, "headless: failed to write %s\n", sp);
+            return 1;
+        }
     }
 
     const float sim_seconds = static_cast<float>(frames) * dt;

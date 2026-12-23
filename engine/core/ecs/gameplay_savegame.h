@@ -10,11 +10,15 @@
 // progression and world state persist across sessions. WorldFlags is a key→int
 // store for world state (chests opened, bosses killed, quest flags). Reuses the
 // F4 Prefab (de)serialization, so any authorable component is saved for free.
+//
+// A scene's .gameplay file has the same form and is read as well (gws run). What
+// names its entries is not a Save Id but the object of the scene.
 
 #include "world.h"
 #include "prefab.h"
 #include "authorable_components.h"
 #include "component_serialize.h"
+#include "../assets/permanent_id.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -22,9 +26,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <fstream>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -33,56 +37,76 @@ namespace schizo::ecs {
 // A stable, game-assigned key so a saved entity can be matched on load.
 struct SaveId { uint64_t value = 0; };
 
-// A scene's .gameplay file has its switched-off objects too ("ENTITY 5 off").
-// Read with load_game_file they get this tag: a run leaves them out, an edit of
-// the file writes them back as they were.
-struct SwitchedOff {};
+// Which object of a scene an entity is, when it comes from the scene's .gameplay
+// file: its permanent ID, or up to 0.9.48 its place in the scene.
+struct SceneObject { uint64_t value = 0; };
 
 struct SaveGame {
+    /// What names the entries: a saved game's the Save Id, a scene file's the object.
+    enum class By : uint8_t { SaveId, PermanentId, Place };
+    By by = By::SaveId;
+
+    // off: switched off in the scene ("OBJECT x5 off"), so it takes no part in a run.
     struct Entry { uint64_t key; Prefab prefab; bool off = false; };
     std::vector<Entry> entries;
 
-    static SaveGame capture(World& w) {
+    static SaveGame capture(World& w, By by = By::SaveId) {
         SaveGame sg;
-        w.each<SaveId>([&](Entity e, SaveId& s) {
-            sg.entries.push_back({s.value, Prefab::capture(w, e, "Save"), w.has<SwitchedOff>(e)});
-        });
+        sg.by = by;
+        const auto add = [&](Entity e, const auto& key) { sg.entries.push_back({key.value, Prefab::capture(w, e, "Save")}); };
+        if (by == By::SaveId) w.each<SaveId>([&](Entity e, SaveId& s) { add(e, s); });
+        else                  w.each<SceneObject>([&](Entity e, SceneObject& s) { add(e, s); });
         return sg;
     }
 
-    // Restore onto entities matched by SaveId; create + key any missing ones.
-    void apply(World& w) const {
-        std::vector<std::pair<uint64_t, Entity>> existing;
-        w.each<SaveId>([&](Entity e, SaveId& s) { existing.push_back({s.value, e}); });
-        for (const auto& en : entries) {
-            Entity e = null_entity;
-            for (const auto& x : existing) if (x.first == en.key) { e = x.second; break; }
-            if (e == null_entity) { e = w.create(); w.add<SaveId>(e, SaveId{en.key}); existing.push_back({en.key, e}); }
-            en.prefab.apply(w, e);
-            if (en.off) w.tag<SwitchedOff>(e);
+    // Restore onto the entities with these keys; create + key any missing ones.
+    void apply(World& w) const { by == By::SaveId ? apply_by<SaveId>(w) : apply_by<SceneObject>(w); }
+
+    /// A scene's file after a run, from what the run has made of its entries: in
+    /// this order, and with what was switched off as it is here.
+    SaveGame after(SaveGame run) const {
+        SaveGame sg;
+        sg.by = by;
+        std::unordered_map<uint64_t, Entry*> made;
+        for (Entry& en : run.entries) made.emplace(en.key, &en);
+        for (const Entry& en : entries) {
+            if (en.off) { sg.entries.push_back(en); continue; }
+            const auto at = made.find(en.key);
+            if (at == made.end()) continue;      // gone in the run
+            sg.entries.push_back(std::move(*at->second));
+            made.erase(at);
         }
+        for (Entry& en : run.entries)
+            if (const auto at = made.find(en.key); at != made.end() && at->second == &en) sg.entries.push_back(std::move(en));
+        return sg;
     }
 
     std::string to_text() const {
-        std::string s = "SAVEGAME " + std::to_string(entries.size()) + "\n";
+        std::string s = by == By::SaveId        ? "SAVEGAME " + std::to_string(entries.size()) + "\n"
+                        : by == By::PermanentId ? "# The gameplay components of a scene's objects, by their permanent ID\nGAMEPLAY_VERSION=" +
+                                                      std::to_string(gws::assets::kSceneFormat) + "\n"
+                                                : "# GameWorldshaper gameplay components (entity-index keyed)\n";
         for (const auto& en : entries) {
-            s += "ENTITY " + std::to_string(en.key) + (en.off ? " off\n" : "\n");
-            s += en.prefab.to_text();   // "PREFAB ...\n<comp>\t<hex>\n..."
+            s += by == By::PermanentId ? "OBJECT " + gws::assets::permanent_id_text(en.key) : "ENTITY " + std::to_string(en.key);
+            s += en.off ? " off\n" : "\n";
+            const std::string block = en.prefab.to_text();   // "PREFAB ...\n<comp>\t<hex>\n..."
+            s += by == By::SaveId ? block : block.substr(block.find('\n') + 1);
         }
         return s;
     }
     static SaveGame from_text(const std::string& text) {
         SaveGame sg;
+        sg.by = By::Place;      // until a line says what it is
         std::istringstream in(text);
         std::string line, block;
         uint64_t key = 0; bool have = false, off = false;
         auto flush = [&] {
-            if (have) { Entry en; en.key = key; en.prefab = Prefab::from_text(block); en.off = off; sg.entries.push_back(std::move(en)); }
+            if (have) sg.entries.push_back({key, Prefab::from_text(block), off});
             block.clear(); have = false;
         };
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            // "OBJECT x12" in a scene's file: the letter is part of a permanent ID.
+            // "OBJECT x12": the letter is part of a permanent ID.
             const bool object = line.compare(0, 8, "OBJECT x") == 0;
             if (object || line.compare(0, 7, "ENTITY ") == 0) {
                 flush();
@@ -90,12 +114,26 @@ struct SaveGame {
                 key = std::strtoull(line.c_str() + (object ? 8 : 7), &end, 10);
                 off = std::string(end) == " off";
                 have = true;
+                if (object) sg.by = By::PermanentId;
             }
-            else if (line.compare(0, 9, "SAVEGAME ") == 0) continue;
+            else if (line.compare(0, 9, "SAVEGAME ") == 0) sg.by = By::SaveId;
             else if (have) { block += line; block += "\n"; }
         }
         flush();
         return sg;
+    }
+
+private:
+    template <class Key>
+    void apply_by(World& w) const {
+        std::unordered_map<uint64_t, Entity> existing;
+        w.each<Key>([&](Entity e, Key& s) { existing.emplace(s.value, e); });
+        for (const auto& en : entries) {
+            if (en.off) continue;
+            Entity& e = existing.try_emplace(en.key, null_entity).first->second;
+            if (e == null_entity) { e = w.create(); w.add<Key>(e, Key{en.key}); }
+            en.prefab.apply(w, e);
+        }
     }
 };
 
@@ -156,20 +194,6 @@ struct PlaySave {
         return true;
     }
 };
-
-inline bool save_game_file(World& w, const std::string& path) {
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    if (!f) return false;
-    f << SaveGame::capture(w).to_text();
-    return static_cast<bool>(f);
-}
-inline bool load_game_file(World& w, const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    std::stringstream ss; ss << f.rdbuf();
-    SaveGame::from_text(ss.str()).apply(w);
-    return true;
-}
 
 // ---------------- world flags (chests opened, bosses killed, quest flags) ----------------
 struct WorldFlags { std::vector<std::pair<std::string, int>> flags; };

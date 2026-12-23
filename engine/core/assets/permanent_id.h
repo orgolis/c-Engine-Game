@@ -18,6 +18,10 @@
 
 namespace gws::assets {
 
+/// The number behind SCENE_VERSION=, PREFAB_VERSION= and GAMEPLAY_VERSION=. It
+/// goes up when a line of such a file gets another meaning (scene_serializer.cpp).
+inline constexpr int kSceneFormat = 2;
+
 inline std::string permanent_id_text(uint64_t id) { return "x" + std::to_string(id); }
 
 /// The ID at the start of `text`, or 0, which no object has.
