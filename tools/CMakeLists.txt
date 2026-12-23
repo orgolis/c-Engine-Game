@@ -24,9 +24,9 @@ endif()
 # whether an entity had a collider, and could not read a camera's FOV. Asserts
 # both halves: every kind ARRIVES with its values, and no kind appears on an
 # entity that does not have one (or a query for "every light" returns the scene).
-add_executable(componentsync_check componentsync_check/main.cpp ../editor/src/ecs_bridge.cpp)
+add_executable(componentsync_check componentsync_check/main.cpp)
 target_include_directories(componentsync_check PRIVATE ../editor/include)
-target_link_libraries(componentsync_check PRIVATE gws_ecs gws_reflection gws_jobs scene gws_logging gws_profiler)
+target_link_libraries(componentsync_check PRIVATE editor_core)
 target_compile_features(componentsync_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(componentsync_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -152,9 +152,9 @@ endif()
 # covers everything -- the ways a persistent table goes quietly stale where
 # the old rebuild-every-frame maps could not. And that a switched-off object
 # keeps its gameplay components, in the scene file too.
-add_executable(ecssync_check ecssync_check/main.cpp ../editor/src/ecs_bridge.cpp)
+add_executable(ecssync_check ecssync_check/main.cpp)
 target_include_directories(ecssync_check PRIVATE ../editor/include)
-target_link_libraries(ecssync_check PRIVATE gws_ecs gws_reflection gws_jobs scene gws_logging gws_profiler)
+target_link_libraries(ecssync_check PRIVATE editor_core)
 target_compile_features(ecssync_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(ecssync_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -165,9 +165,9 @@ endif()
 # component data must stamp. Source half: every component mutator calls
 # MarkChanged(). Behaviour half: one change per component kind on the mirror's
 # parallel (skipping) path must reach the ECS; a sync must not stamp what it reads.
-add_executable(componentstamp_check componentstamp_check/main.cpp ../editor/src/ecs_bridge.cpp)
+add_executable(componentstamp_check componentstamp_check/main.cpp)
 target_include_directories(componentstamp_check PRIVATE ../editor/include)
-target_link_libraries(componentstamp_check PRIVATE gws_ecs gws_reflection gws_jobs scene gws_logging gws_profiler)
+target_link_libraries(componentstamp_check PRIVATE editor_core)
 target_compile_features(componentstamp_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(componentstamp_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -177,9 +177,9 @@ endif()
 # stamped since the last sync, propagated parent to child) must give the same
 # world matrices as the scene, through 300 frames of random edits on a 3000-
 # entity forest, and must actually run incrementally.
-add_executable(ecsincremental_check ecsincremental_check/main.cpp ../editor/src/ecs_bridge.cpp)
+add_executable(ecsincremental_check ecsincremental_check/main.cpp)
 target_include_directories(ecsincremental_check PRIVATE ../editor/include)
-target_link_libraries(ecsincremental_check PRIVATE gws_ecs gws_reflection gws_jobs scene gws_logging gws_profiler)
+target_link_libraries(ecsincremental_check PRIVATE editor_core)
 target_compile_features(ecsincremental_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(ecsincremental_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -188,9 +188,9 @@ endif()
 # ecsauthority_check: an ECS write to a Transform must survive the frame. The
 # assertions are symmetric on purpose -- a flip that quietly changed behaviour
 # for UNtagged entities would be far worse than one that did nothing.
-add_executable(ecsauthority_check ecsauthority_check/main.cpp ../editor/src/ecs_bridge.cpp)
+add_executable(ecsauthority_check ecsauthority_check/main.cpp)
 target_include_directories(ecsauthority_check PRIVATE ../editor/include)
-target_link_libraries(ecsauthority_check PRIVATE gws_ecs gws_reflection gws_jobs scene gws_logging gws_profiler)
+target_link_libraries(ecsauthority_check PRIVATE editor_core)
 target_compile_features(ecsauthority_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(ecsauthority_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -202,9 +202,9 @@ endif()
 # the car on screen did not move. Asserts the OUTCOME (the scene transform ends
 # where the drive model says) rather than the tag, since a tag-only assertion
 # would still pass with the sync running the wrong way.
-add_executable(vehiclemove_check vehiclemove_check/main.cpp ../editor/src/ecs_bridge.cpp)
+add_executable(vehiclemove_check vehiclemove_check/main.cpp)
 target_include_directories(vehiclemove_check PRIVATE ../editor/include)
-target_link_libraries(vehiclemove_check PRIVATE gws_ecs gws_reflection gws_jobs scene gws_logging gws_profiler)
+target_link_libraries(vehiclemove_check PRIVATE editor_core)
 target_compile_features(vehiclemove_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(vehiclemove_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -224,9 +224,9 @@ endif()
 # missing from it entirely. reflectio_check covers the reflection layer; this
 # covers the wiring -- a library that round-trips perfectly and a serializer
 # that never calls it look identical from the library's side.
-add_executable(sceneio_check sceneio_check/main.cpp ../editor/src/scene_serializer.cpp)
+add_executable(sceneio_check sceneio_check/main.cpp)
 target_include_directories(sceneio_check PRIVATE ../editor/include ../engine/scene/include)
-target_link_libraries(sceneio_check PRIVATE scene gws_reflection gws_ecs gws_logging glm)
+target_link_libraries(sceneio_check PRIVATE editor_core)
 target_compile_features(sceneio_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(sceneio_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -236,14 +236,9 @@ endif()
 # written (write-protected, in use, no folder) leaves the old ones as they were,
 # and the scene still counts as changed. The editor's own save code, no window.
 # And what is not saved goes only after the question about it is answered.
-add_executable(savescene_check
-    savescene_check/main.cpp
-    ../editor/src/editor_scene.cpp
-    ../editor/src/scene_serializer.cpp
-    ../editor/src/unsaved_question.cpp
-    ../editor/src/ecs_bridge.cpp)
+add_executable(savescene_check savescene_check/main.cpp)
 target_include_directories(savescene_check PRIVATE ../editor/include ../engine/scene/include)
-target_link_libraries(savescene_check PRIVATE imgui gws_ecs gws_reflection gws_jobs scene gws_logging gws_profiler glm)
+target_link_libraries(savescene_check PRIVATE editor_core)
 target_compile_features(savescene_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(savescene_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -341,9 +336,9 @@ endif()
 # npcagent_check: perception, decision and movement, connected. Each part was
 # verified separately and driven by nothing. Asserts OBSERVABLE behaviour --
 # the failure mode is an agent that ticks happily and never moves.
-add_executable(npcagent_check npcagent_check/main.cpp ../editor/src/ecs_bridge.cpp)
+add_executable(npcagent_check npcagent_check/main.cpp)
 target_include_directories(npcagent_check PRIVATE ../editor/include)
-target_link_libraries(npcagent_check PRIVATE gws_ai gws_ecs gws_reflection gws_jobs scene gws_logging gws_profiler)
+target_link_libraries(npcagent_check PRIVATE editor_core gws_ai)
 target_compile_features(npcagent_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(npcagent_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -561,9 +556,9 @@ endif()
 # parts. One scene: terrain in, navmesh baked from it, an agent walking it,
 # locomotion driven by real motion, streaming forcing a rebase -- then all of it
 # has to keep working.
-add_executable(phase3exit_check phase3exit_check/main.cpp ../editor/src/ecs_bridge.cpp)
+add_executable(phase3exit_check phase3exit_check/main.cpp)
 target_include_directories(phase3exit_check PRIVATE ../editor/include)
-target_link_libraries(phase3exit_check PRIVATE gws_ai gws_world gws_ecs gws_reflection gws_jobs scene gws_logging gws_profiler)
+target_link_libraries(phase3exit_check PRIVATE editor_core gws_ai gws_world)
 target_compile_features(phase3exit_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(phase3exit_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -618,13 +613,9 @@ endif()
 # mouse events and no window: adding, dragging, removing and equipping, each one
 # undo step that undoes exactly that; every registered component drawn; and that
 # main.cpp still calls the section, which went missing once for four months.
-add_executable(componentinspector_check
-    componentinspector_check/main.cpp
-    ../editor/src/component_inspector.cpp
-    ../editor/src/edit_coalescer.cpp
-    ../editor/src/ecs_bridge.cpp)
+add_executable(componentinspector_check componentinspector_check/main.cpp)
 target_include_directories(componentinspector_check PRIVATE ../editor/include)
-target_link_libraries(componentinspector_check PRIVATE imgui gws_ecs gws_reflection gws_jobs scene gws_logging gws_profiler)
+target_link_libraries(componentinspector_check PRIVATE editor_core)
 target_compile_features(componentinspector_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(componentinspector_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -789,12 +780,9 @@ endif()
 # editor's play_mode_changes.cpp + ecs_bridge.cpp directly; both are GPU-free, so
 # this whole feature is verifiable headless. And Stop gives every object back the
 # gameplay components it had before Play.
-add_executable(playchanges_check
-    playchanges_check/main.cpp
-    ../editor/src/play_mode_changes.cpp
-    ../editor/src/ecs_bridge.cpp)
+add_executable(playchanges_check playchanges_check/main.cpp)
 target_include_directories(playchanges_check PRIVATE ../editor/include)
-target_link_libraries(playchanges_check PRIVATE gws_ecs gws_reflection gws_jobs scene gws_profiler)
+target_link_libraries(playchanges_check PRIVATE editor_core)
 target_compile_features(playchanges_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(playchanges_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -927,17 +915,11 @@ endif()
 
 # script_check: Stage 12 scripting verification (ScriptSystem + Python backend
 # driven headlessly over a real OOP scene: lifecycle, spawn, hot reload, errors).
-add_executable(script_check script_check/main.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/script_system.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/script_host_python.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/script_host_cpp.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/script_host_cs.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/script_host_logic.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/script_params.cpp)
+add_executable(script_check script_check/main.cpp)
 target_include_directories(script_check PRIVATE
     ${CMAKE_SOURCE_DIR}/editor/include
     ${CMAKE_SOURCE_DIR}/third_party/pocketpy)
-target_link_libraries(script_check PRIVATE scene gws_vscript)
+target_link_libraries(script_check PRIVATE editor_scripting)
 target_compile_features(script_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(script_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -979,15 +961,11 @@ endif()
 # the command registry and the ScriptHost interface.
 # The REAL pocketpy host is linked in too: the fake host proves the loader, and
 # only the real one proves that a person's .py file actually reaches the editor.
-add_executable(extension_check
-    extension_check/main.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/editor_extensions.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/script_host_python.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/script_params.cpp)
+add_executable(extension_check extension_check/main.cpp)
 target_include_directories(extension_check PRIVATE
     ${CMAKE_SOURCE_DIR}/editor/include
     ${CMAKE_SOURCE_DIR}/third_party/pocketpy)
-target_link_libraries(extension_check PRIVATE scene spdlog::spdlog gws_vscript)
+target_link_libraries(extension_check PRIVATE editor_scripting spdlog::spdlog)
 target_compile_features(extension_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(extension_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -1207,9 +1185,9 @@ endif()
 # worldgen: a whole world from a preset, as a scene, without the editor
 # (scene/world_preset.h, the same build as the editor's World menu). Driven by
 # `gws world`.
-add_executable(worldgen worldgen/main.cpp ../editor/src/scene_serializer.cpp)
+add_executable(worldgen worldgen/main.cpp)
 target_include_directories(worldgen PRIVATE ../editor/include ../engine/scene/include)
-target_link_libraries(worldgen PRIVATE scene gws_reflection gws_ecs gws_logging glm)
+target_link_libraries(worldgen PRIVATE editor_core)
 target_compile_features(worldgen PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(worldgen PRIVATE -static -static-libgcc -static-libstdc++)
@@ -1299,7 +1277,7 @@ target_compile_features(bindless_check PRIVATE cxx_std_20)
 # the refusals as hard as the successes, and that a refusal leaves the disk
 # untouched. Runs in a temp directory it creates and removes.
 add_executable(assetops_check assetops_check/main.cpp)
-target_include_directories(assetops_check PRIVATE ../editor/include)
+target_link_libraries(assetops_check PRIVATE editor_core)   # a scene goes with all its files, and loads
 target_compile_features(assetops_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(assetops_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -1313,9 +1291,9 @@ endif()
 # -- produces a prefab that looks correct until the day that id exists in the
 # target scene, and then parents itself to a stranger. Also asserts fresh ids,
 # because reusing the saved ones means two copies of one prefab collide.
-add_executable(prefab_check prefab_check/main.cpp ../editor/src/scene_serializer.cpp)
+add_executable(prefab_check prefab_check/main.cpp)
 target_include_directories(prefab_check PRIVATE ../editor/include ../engine/scene/include)
-target_link_libraries(prefab_check PRIVATE scene gws_reflection gws_ecs gws_logging glm)
+target_link_libraries(prefab_check PRIVATE editor_core)
 target_compile_features(prefab_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(prefab_check PRIVATE -static -static-libgcc -static-libstdc++)

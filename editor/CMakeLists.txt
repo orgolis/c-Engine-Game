@@ -1,3 +1,38 @@
+# What the editor and the checks in tools/ share, compiled once: ecs_bridge.cpp
+# alone takes three minutes, and a full build compiled it twelve times. Like the
+# linker does with any library, a check takes only the parts it calls.
+add_library(editor_core STATIC
+    src/ecs_bridge.cpp
+    src/scene_serializer.cpp
+    src/editor_scene.cpp
+    src/edit_coalescer.cpp
+    src/play_mode_changes.cpp
+    src/unsaved_question.cpp
+    src/component_inspector.cpp)
+target_include_directories(editor_core PUBLIC include ../engine/scene/include)
+target_link_libraries(editor_core PUBLIC scene gws_ecs gws_reflection gws_jobs gws_logging gws_profiler glm imgui)
+
+# The same for the four script hosts, their parameters and the editor extensions.
+add_library(editor_scripting STATIC
+    src/script_system.cpp
+    src/script_host_python.cpp
+    src/script_host_cpp.cpp
+    src/script_host_cs.cpp
+    src/script_host_logic.cpp
+    src/script_params.cpp
+    src/editor_extensions.cpp)
+target_include_directories(editor_scripting PUBLIC include ${CMAKE_SOURCE_DIR}/third_party/pocketpy)
+target_link_libraries(editor_scripting PUBLIC scene gws_vscript gws_logging)
+
+foreach(lib editor_core editor_scripting)
+    target_compile_features(${lib} PUBLIC cxx_std_20)
+    if(MSVC)
+        target_compile_options(${lib} PRIVATE /W4)
+    else()
+        target_compile_options(${lib} PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endforeach()
+
 # Editor executable
 add_executable(editor)
 
@@ -20,6 +55,8 @@ target_include_directories(editor
 # Link libraries
 target_link_libraries(editor
     PRIVATE
+        editor_core        # scenes, gameplay components, the Inspector (above)
+        editor_scripting   # the script hosts
         engine
         gws_vscript
         scene
@@ -62,8 +99,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         "-include${CMAKE_SOURCE_DIR}/engine/renderer/gpu/vulkan/gws_vk_track.h")
 endif()
 
-# Engine version string, for the crash-report header / diagnostics.
-target_compile_definitions(editor PRIVATE GWS_ENGINE_VERSION="${PROJECT_VERSION}")
+# Engine version string, for the crash-report header / diagnostics. For the one
+# file that uses it: a new version number does not compile the others again.
+set_property(SOURCE src/main.cpp TARGET_DIRECTORY editor APPEND PROPERTY COMPILE_DEFINITIONS
+    GWS_ENGINE_VERSION="${PROJECT_VERSION}")
 
 # Add source files
 target_sources(editor
@@ -73,12 +112,7 @@ target_sources(editor
         src/project_launcher.cpp
         src/project_paths.cpp
         src/game_export.cpp
-        src/ecs_bridge.cpp
         src/ability_objects.cpp
-        src/component_inspector.cpp
-        src/play_mode_changes.cpp
-        src/edit_coalescer.cpp
-        src/unsaved_question.cpp
         src/logic_graph_panel.cpp
         src/logic_script_panel.cpp
         src/command_palette.cpp
@@ -96,13 +130,10 @@ target_sources(editor
         src/render_settings.cpp
         src/doc_io.cpp
         src/document_bar.cpp
-        src/editor_extensions.cpp
         src/extensions_panel.cpp
         src/material_graph_panel.cpp
         src/shader_compile_service.cpp
         ../engine/core/shadergraph/material_graph.cpp
-        src/editor_scene.cpp
-        src/scene_serializer.cpp
         src/mesh_generator.cpp
         src/transform_gizmo.cpp
         src/undo_redo_manager.cpp
@@ -114,13 +145,7 @@ target_sources(editor
         src/network_system_panel.cpp
         src/net_session.cpp
         src/online_game.cpp
-        src/script_system.cpp
-        src/script_host_python.cpp
-        src/script_host_cpp.cpp
-        src/script_host_cs.cpp
-        src/script_host_logic.cpp
         src/script_api_editor.cpp
-        src/script_params.cpp
         src/scene_playback_manager.cpp
         src/tracking_panel.cpp
         src/live_panel.cpp
