@@ -496,9 +496,13 @@ void PhysicsWorld::remove_body(BodyId id) {
     if (id == kInvalidBody) return;
     BodyInterface& bi = impl_->system.GetBodyInterface();
     BodyID bid(id);
+    AABox around = bi.GetTransformedShape(bid).GetWorldSpaceBounds();
     bi.RemoveBody(bid);
     bi.DestroyBody(bid);
     if (impl_->n_bodies) --impl_->n_bodies;
+    // Jolt lets what was at rest on it sleep on, in the air.
+    around.ExpandBy(Vec3::sReplicate(0.1f));
+    bi.ActivateBodiesInAABox(around, BroadPhaseLayerFilter(), ObjectLayerFilter());
 }
 
 void PhysicsWorld::step(float dt, int collision_steps) {

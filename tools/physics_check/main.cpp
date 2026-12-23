@@ -378,6 +378,33 @@ int main() {
         failures += ok ? 0 : 1;
     }
 
+    // [11] A crate asleep on a table falls when the table is taken away. One beside it that
+    // stands on the floor stays where it is.
+    {
+        PhysicsWorld w; w.init(glm::vec3(0, -9.81f, 0));
+        const auto box = [&](glm::vec3 half, glm::vec3 at, MotionType motion) {
+            BodyDesc d;
+            d.shape = ShapeType::Box;
+            d.half_extents = half;
+            d.position = at;
+            d.motion = motion;
+            return w.add_body(d);
+        };
+        box({20.0f, 0.5f, 20.0f}, {0.0f, -0.5f, 0.0f}, MotionType::Static);
+        const BodyId table = box({1.0f, 0.1f, 1.0f}, {0.0f, 2.0f, 0.0f}, MotionType::Static);
+        const BodyId crate = box(glm::vec3(0.5f), {0.0f, 2.6f, 0.0f}, MotionType::Dynamic);
+        const BodyId other = box(glm::vec3(0.5f), {3.0f, 0.5f, 0.0f}, MotionType::Dynamic);
+        for (int i = 0; i < 180; ++i) w.step(1.0f / 60.0f);
+        const float on_table = w.get_state(crate).position.y;
+        const glm::vec3 beside = w.get_state(other).position;
+        w.remove_body(table);
+        for (int i = 0; i < 180; ++i) w.step(1.0f / 60.0f);
+        const float on_floor = w.get_state(crate).position.y;
+        const bool ok = std::fabs(on_table - 2.6f) < 0.05f && std::fabs(on_floor - 0.5f) < 0.05f && w.get_state(other).position == beside;
+        std::printf("  [11] a crate whose table is taken away: %.2f m, then %.2f m (want 2.60, 0.50) -> %s\n", on_table, on_floor, ok ? "OK" : "FAIL");
+        failures += ok ? 0 : 1;
+    }
+
     std::printf("physics_check: %s\n", failures == 0 ? "ALL OK" : "FAILURES");
     return failures == 0 ? 0 : 1;
 }
