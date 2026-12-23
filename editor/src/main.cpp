@@ -168,6 +168,7 @@
 #include "dropped_files.h"        // files dropped on the window, into assets/models
 #include "transform_gizmo.h"
 #include "viewport_bar.h"
+#include "view_camera.h"
 #include "undo_redo_manager.h"
 #include "asset_manager.h"
 #include "scene_playback_manager.h"
@@ -2741,23 +2742,18 @@ static void DrawPickupLabels(EditorState& st, ImDrawList* dl, ImVec2 image_min, 
     auto* pm = st.scene_playback_manager.get();
     if (ui_menu_up || !pm || !pm->IsPlaying() || !st.ecs_bridge || !st.editor_scene) return;
     if (st.play_loop.hud().player_dead) return;
-    auto* cam_e = pm->GetPlaybackCamera();
     auto scene = st.editor_scene->GetScene();
-    if (!cam_e || !cam_e->GetTransform() || !scene) return;
+    if (!pm->GetPlaybackCamera() || !scene) return;
     const float vw = image_max.x - image_min.x, vh = image_max.y - image_min.y;
     if (vw < 50.0f || vh < 50.0f) return;
-    // The camera as the renderer has it this frame (see the frame's CameraData).
+    const schizo::editor::ViewCamera cam = schizo::editor::view_camera(st, vw / vh);
+    const glm::vec3 eye = cam.position;
+    glm::mat4 proj = cam.proj;
+    proj[1][1] *= -1.0f;   // Vulkan's y, as the image is drawn
+    const glm::mat4 vp = proj * cam.view;
     if (glm::vec3 lock_at; st.ecs_bridge && st.melee_play.lock_point(st.ecs_bridge->world(), lock_at)) {
         // Melee: what the player is locked on to -- a ring on it.
-        const glm::vec3 le = cam_e->GetTransform()->GetWorldPosition();
-        const glm::quat lr = cam_e->GetTransform()->GetWorldRotation();
-        const glm::mat4 lview = glm::lookAt(le, le + lr * glm::vec3(0.0f, 0.0f, -1.0f), lr * glm::vec3(0.0f, 1.0f, 0.0f));
-        glm::mat4 lproj = glm::perspective(glm::radians(schizo::editor::play_settings().fov > 0.0f ? schizo::editor::play_settings().fov : 45.0f),
-                                           vw / vh, 0.1f, 1000.0f);
-        if (auto lcc = cam_e->GetComponent<schizo::scene::CameraComponent>(); lcc && !(schizo::editor::play_settings().fov > 0.0f))
-            lproj = lcc->GetProjectionMatrix(vw / vh);
-        lproj[1][1] *= -1.0f;
-        const glm::vec4 c = lproj * lview * glm::vec4(lock_at, 1.0f);
+        const glm::vec4 c = vp * glm::vec4(lock_at, 1.0f);
         if (c.w > 0.05f) {
             const glm::vec3 ndc = glm::vec3(c) / c.w;
             const ImVec2 p(image_min.x + (ndc.x * 0.5f + 0.5f) * vw, image_min.y + (ndc.y * 0.5f + 0.5f) * vh);
@@ -2767,27 +2763,6 @@ static void DrawPickupLabels(EditorState& st, ImDrawList* dl, ImVec2 image_min, 
             dl->AddCircleFilled(p, 2.0f * k, schizo::editor::hud32(255, 245, 225, 235));
         }
     }
-    const glm::vec3 eye = cam_e->GetTransform()->GetWorldPosition();
-    const glm::quat er = cam_e->GetTransform()->GetWorldRotation();
-    const glm::mat4 view = glm::lookAt(eye, eye + er * glm::vec3(0.0f, 0.0f, -1.0f), er * glm::vec3(0.0f, 1.0f, 0.0f));
-    const float aspect = vw / vh;
-    glm::mat4 proj = glm::perspective(glm::radians(45.0f), aspect, 0.1f, 1000.0f);
-    std::shared_ptr<schizo::scene::CameraComponent> cc = cam_e->GetComponent<schizo::scene::CameraComponent>();
-    if (!cc)
-        if (auto par = cam_e->GetParent()) cc = par->GetComponent<schizo::scene::CameraComponent>();
-    if (cc) {
-        proj = cc->GetProjectionMatrix(aspect);
-        if (const float fov = schizo::editor::play_settings().fov;
-            fov > 0.0f && cc->GetProjection() == schizo::scene::CameraProjection::Perspective)
-            proj = glm::perspective(glm::radians(fov), aspect, cc->GetNearPlane(), cc->GetFarPlane());
-    }
-    if (st.player_weapon.hud().armed) {
-        const float z = std::max(0.1f, st.player_weapon.hud().view_zoom);
-        proj[0][0] /= z;
-        proj[1][1] /= z;
-    }
-    proj[1][1] *= -1.0f;   // Vulkan's y, as the image is drawn
-    const glm::mat4 vp = proj * view;
 
     auto& bridge = *st.ecs_bridge;
     auto& w = bridge.world();
@@ -3158,42 +3133,8 @@ void ShowViewport(EditorState& editor_state) {
             editor_state.viewport_panel_size_valid = true;
         }
 
-        glm::mat4 view_matrix;
-        glm::mat4 proj_matrix;
-
-        // Use playback camera if scene is playing
-        if (editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying()) {
-            auto playback_camera = editor_state.scene_playback_manager->GetPlaybackCamera();
-
-            if (!playback_camera) {
-                spdlog::warn("⚠️ IsPlaying=true but GetPlaybackCamera() returned nullptr!");
-                view_matrix = editor_state.viewport_camera.GetViewMatrix();
-                proj_matrix = editor_state.viewport_camera.GetProjectionMatrix(aspect);
-            } else {
-                auto camera_transform = playback_camera->GetTransform();
-                if (!camera_transform) {
-                    spdlog::warn("⚠️ Playback camera exists but has no Transform!");
-                    view_matrix = editor_state.viewport_camera.GetViewMatrix();
-                    proj_matrix = editor_state.viewport_camera.GetProjectionMatrix(aspect);
-                } else {
-                    // Use the camera's WORLD rotation (so a first-person camera
-                    // parented to a rotating player faces the player's forward,
-                    // not its own local -Z).
-                    glm::vec3 cam_pos = camera_transform->GetWorldPosition();
-                    glm::quat cam_rot = camera_transform->GetWorldRotation();
-                    glm::vec3 cam_forward = cam_rot * glm::vec3(0.0f, 0.0f, -1.0f);
-                    glm::vec3 cam_up      = cam_rot * glm::vec3(0.0f, 1.0f,  0.0f);
-
-                    view_matrix = glm::lookAt(cam_pos, cam_pos + cam_forward, cam_up);
-                    proj_matrix = glm::perspective(glm::radians(45.0f), aspect, 0.1f, 1000.0f);
-                }
-            }
-        } else {
-            // Normal editor camera
-            spdlog::debug("🎥 VIEWPORT using editor camera (not playing)");
-            view_matrix = editor_state.viewport_camera.GetViewMatrix();
-            proj_matrix = editor_state.viewport_camera.GetProjectionMatrix(aspect);
-        }
+        const schizo::editor::ViewCamera seen = schizo::editor::view_camera(editor_state, aspect);
+        const glm::mat4 view_matrix = seen.view, proj_matrix = seen.proj;
 
         // Display deferred pipeline output as viewport background
         ImVec2 image_min(0, 0), image_max(0, 0);
@@ -11015,13 +10956,18 @@ int main(int argc, char** argv) {
                                                                       glm::vec3(v[0] - v[3], v[1] - v[4], v[2] - v[5]));
                     }
                 }
-                // GWS_TEST_CAMERA_PAN=<yaw per frame>: a slow, steady pan (the
-                // foliage flicker test records it with GWS_TEST_SHOTS).
-                static const float test_pan = [] {
-                    const char* e = std::getenv("GWS_TEST_CAMERA_PAN");
-                    return e ? static_cast<float>(std::atof(e)) : 0.0f;
+                // GWS_TEST_CAMERA_PAN=<yaw>[,<right>,<up>,<forward>]: a steady move, the last
+                // three in metres a frame (tests for flicker record it with GWS_TEST_SHOTS).
+                static const glm::vec4 test_pan = [] {
+                    glm::vec4 v(0.0f);
+                    if (const char* e = std::getenv("GWS_TEST_CAMERA_PAN")) std::sscanf(e, "%f,%f,%f,%f", &v.x, &v.y, &v.z, &v.w);
+                    return v;
                 }();
-                if (test_pan != 0.0f && cam_done) editor_state.viewport_camera.Rotate(test_pan, 0.0f);
+                if (test_pan != glm::vec4(0.0f) && cam_done) {
+                    auto& cam = editor_state.viewport_camera;
+                    cam.Rotate(test_pan.x, 0.0f);
+                    cam.Translate(cam.GetRight() * test_pan.y + cam.GetUp() * test_pan.z + cam.GetForward() * test_pan.w);
+                }
             }
             // GWS_TEST_TEMPLATE=<0..4> (with GWS_TEST_PLAY): give the scene's
             // Player that template before Play starts.
@@ -14165,114 +14111,12 @@ int main(int argc, char** argv) {
             float aspect = (vp_h > 0.0f) ? vp_w / vp_h
                                           : static_cast<float>(scene_w) / static_cast<float>(scene_h);
 
-            // Use playback camera if scene is playing, otherwise use editor viewport camera
-            if (editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying()) {
+            {
                 GWS_PROFILE_ZONE("play_camera");
-                auto playback_camera = editor_state.scene_playback_manager->GetPlaybackCamera();
-                if (playback_camera) {
-                    auto camera_transform = playback_camera->GetTransform();
-                    if (camera_transform) {
-                        // Use the camera's WORLD position and rotation
-                        cam.position = camera_transform->GetWorldPosition();
-                        glm::vec3 cam_forward = camera_transform->GetWorldRotation() * glm::vec3(0.0f, 0.0f, -1.0f);
-                        glm::vec3 cam_up = camera_transform->GetWorldRotation() * glm::vec3(0.0f, 1.0f, 0.0f);
-                        // Camera shake (explosions, Shake Camera): turned and moved by the
-                        // square of how hard it shakes, smoothly -- the view only, never the aim.
-                        if (const float shake = schizo::editor::play_camera_shake(); shake > 0.0f) {
-                            const float a = shake * shake;
-                            const float t = static_cast<float>(glfwGetTime());
-                            auto wob = [t](float k) { return std::sin(t * 31.0f + k) * 0.6f + std::sin(t * 19.0f + k * 2.3f) * 0.4f; };
-                            const glm::vec3 cam_right = glm::normalize(glm::cross(cam_forward, cam_up));
-                            const glm::quat q = glm::angleAxis(glm::radians(2.4f * a * wob(1.0f)), cam_right) *
-                                                glm::angleAxis(glm::radians(2.4f * a * wob(4.0f)), cam_up) *
-                                                glm::angleAxis(glm::radians(1.6f * a * wob(7.0f)), cam_forward);
-                            cam_forward = q * cam_forward;
-                            cam_up = q * cam_up;
-                            cam.position += (cam_right * wob(9.0f) + cam_up * wob(11.0f)) * (0.05f * a);
-                        }
-                        cam.view = glm::lookAt(cam.position, cam.position + cam_forward, cam_up);
-
-                        // If the playback camera entity (or any ancestor / direct
-                        // child) carries a CameraComponent, its FOV / clip
-                        // planes / projection drive the matrix. Otherwise fall
-                        // back to a sensible 45° perspective.
-                        auto find_cam_comp = [](schizo::scene::Entity* e)
-                                -> std::shared_ptr<schizo::scene::CameraComponent> {
-                            if (!e) return nullptr;
-                            if (auto c = e->GetComponent<schizo::scene::CameraComponent>()) return c;
-                            // Walk up parents (one level — costly to walk deep
-                            // and rigs typically put the component on the camera
-                            // entity itself or on a single parent).
-                            if (auto p = e->GetParent()) {
-                                if (auto c = p->GetComponent<schizo::scene::CameraComponent>()) return c;
-                            }
-                            return nullptr;
-                        };
-                        if (auto cc = find_cam_comp(playback_camera)) {
-                            cam.proj = cc->GetProjectionMatrix(aspect);
-                            // A field of view chosen in the game's settings (vertical, degrees).
-                            if (const float fov = schizo::editor::play_settings().fov; fov > 0.0f &&
-                                cc->GetProjection() == schizo::scene::CameraProjection::Perspective)
-                                cam.proj = glm::perspective(glm::radians(fov), aspect, cc->GetNearPlane(), cc->GetFarPlane());
-                            // GWS_TEST_NEAR=<m>: a deeper near plane, so the held gun crosses it (A/B of no_near_clip).
-                            if (const char* tn = std::getenv("GWS_TEST_NEAR")) {
-                                const glm::mat4 d = glm::perspective(1.0f, 1.0f, static_cast<float>(std::atof(tn)),
-                                                                     cc->GetFarPlane());
-                                cam.proj[2][2] = d[2][2];   // only the depth rows change
-                                cam.proj[3][2] = d[3][2];
-                            }
-                        } else {
-                            cam.proj = glm::perspective(glm::radians(45.0f), aspect, 0.1f, 1000.0f);
-                        }
-                        // Aiming down the sights narrows the view.
-                        if (editor_state.player_weapon.hud().armed) {
-                            const float zoom = std::max(0.1f, editor_state.player_weapon.hud().view_zoom);
-                            cam.proj[0][0] /= zoom;
-                            cam.proj[1][1] /= zoom;
-                        }
-                        static bool logged_once = false;
-                        if (!logged_once) {
-                            spdlog::info("✓ CAMERA SWAP ACTIVE: Using playback camera '{}'", playback_camera->GetName());
-                            spdlog::info("  Position: ({:.2f}, {:.2f}, {:.2f})", cam.position.x, cam.position.y, cam.position.z);
-                            logged_once = true;
-                        }
-                    } else {
-                        // Fallback to editor camera if camera has no transform
-                        spdlog::warn("⚠️ Play mode active but playback camera has no transform, using editor camera");
-                        cam.position = editor_state.viewport_camera.GetPosition();
-                        cam.view = editor_state.viewport_camera.GetViewMatrix();
-                        cam.proj = editor_state.viewport_camera.GetProjectionMatrix(aspect);
-                    }
-                } else {
-                    // Fallback to editor camera if playback camera is null
-                    spdlog::warn("⚠️ Play mode active but playback camera is null, using editor camera");
-                    cam.position = editor_state.viewport_camera.GetPosition();
-                    cam.view = editor_state.viewport_camera.GetViewMatrix();
-                    cam.proj = editor_state.viewport_camera.GetProjectionMatrix(aspect);
-                }
-            } else {
-                // Normal edit mode - use editor viewport camera
-                cam.position = editor_state.viewport_camera.GetPosition();
-                cam.view = editor_state.viewport_camera.GetViewMatrix();
-                cam.proj = editor_state.viewport_camera.GetProjectionMatrix(aspect);
-            }
-
-            // GWS_TEST_PLAY_CAMERA=1 (with GWS_TEST_CAMERA): in Play too, draw from that
-            // fixed camera -- an encounter seen from the side. Never changes scene data.
-            if (static const bool play_cam = std::getenv("GWS_TEST_PLAY_CAMERA") != nullptr; play_cam) {
-                if (const char* tc = std::getenv("GWS_TEST_CAMERA")) {
-                    float v[6]{};
-                    if (std::sscanf(tc,"%f,%f,%f,%f,%f,%f",&v[0],&v[1],&v[2],&v[3],&v[4],&v[5])==6) {
-                        // GWS_TEST_CAMERA_FOLLOW=<entity name>: the six numbers are offsets
-                        // from that entity (camera, then the point looked at): it is kept in view.
-                        glm::vec3 base(0.0f);
-                        if (const char* follow = std::getenv("GWS_TEST_CAMERA_FOLLOW"); follow && editor_state.script_ctx.scene)
-                            if (auto who = editor_state.script_ctx.scene->GetEntityByName(follow))
-                                base = who->GetTransform()->GetWorldPosition();
-                        cam.position = base + glm::vec3(v[0],v[1],v[2]);
-                        cam.view = glm::lookAt(cam.position,base + glm::vec3(v[3],v[4],v[5]),glm::vec3(0,1,0));
-                    }
-                }
+                const schizo::editor::ViewCamera seen = schizo::editor::view_camera(editor_state, aspect);
+                cam.position = seen.position;
+                cam.view = seen.view;
+                cam.proj = seen.proj;
             }
             cam.proj[1][1] *= -1.0f;  // GL → Vulkan Y flip
             graph->set_camera(cam);

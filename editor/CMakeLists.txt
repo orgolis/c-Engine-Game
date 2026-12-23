@@ -124,6 +124,7 @@ target_sources(editor
         src/dropped_files.cpp
         src/prefabs.cpp
         src/viewport_bar.cpp
+        src/view_camera.cpp
         src/water_tools.cpp
         src/project.cpp
         src/project_launcher.cpp
