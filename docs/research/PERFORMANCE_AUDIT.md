@@ -10,9 +10,8 @@ GPU memory, the heap, struct layouts, start-up and idle cost, and ranks what is 
 `tools/perf_research/`.
 
 **What is still open here (0.9.46, checked in the code on 2026-12-22):** dynamic resolution (F7), aliasing of
-render targets (F10), the different pictures between runs when the GPU is the bottleneck (F14 o),
-`skinning_check`'s crash at exit twice in about 90 runs (F16), and ray tracing against glTF meshes with LOD
-tiers (F14 p). Those are in [ENGINE_PLAN.md](../ENGINE_PLAN.md). Two notes below are out of date: the AO
+render targets (F10), the different pictures between runs when the GPU is the bottleneck (F14 o), and ray
+tracing against glTF meshes with LOD tiers (F14 p). Those are in [ENGINE_PLAN.md](../ENGINE_PLAN.md). Two notes below are out of date: the AO
 technique is saved with the render settings now, and `VulkanGBuffer::resize()` no longer destroys anything
 twice. Finding numbers (F0 to F17) are cited in code comments.
 
@@ -110,10 +109,9 @@ and without the fix, at 20k.
 
 Mutation-tested: all seven mutations are caught.
 
-**Seen while testing, open:** `skinning_check` crashed at exit twice in about 90 runs, both times after
-every assertion had passed. It could not be reproduced under gdb, and the check uses nothing these
-changes touch beyond the device's new subgroup query and `Mesh`'s move operations. Not shown to be
-pre-existing, so recorded here.
+**Seen while testing, not seen again:** `skinning_check` crashed at exit twice in about 90 runs, both times
+after every assertion had passed. On 2026-12-23 (0.9.52) it ran 500 times in a row, with the crash reports
+on, and ended well every time.
 
 ---
 

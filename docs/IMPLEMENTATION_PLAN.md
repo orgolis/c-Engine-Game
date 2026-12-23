@@ -84,7 +84,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] **21** · [BUG-4] · An empty window opens by default, the VFX Stack is missing in the menu (S)
 - [x] **22** · [BUG-5] · Play crashes on a CPU without AVX2 (S)
 - [x] **23** · [BUG-6] · A crash in v0.8.2 that was never explained (S)
-- [ ] **24** · [BUG-7] · `skinning_check` crashed at exit twice in about 90 runs (M)
+- [x] **24** · [BUG-7] · `skinning_check` crashed at exit twice in about 90 runs (M)
 - [ ] NEW-15 · A glTF with nested parts or a normal map looks wrong (M)
 
 ### Step 2: Small and certain
@@ -471,10 +471,6 @@ Some issues build a piece that others wait for. Build it so that all of them can
 
 #### 1f. Dead controls and crashes
 
-- **24 · [BUG-7]** (M) **`skinning_check` crashed at exit twice in about 90 runs.** Run it
-  in a loop with the crash reports on until it happens. The report names the thread. First
-  suspect: the device is closed before the workers are done. *Proof:* 500 runs without a
-  crash.
 - **NEW-15** (M) **A glTF with nested parts or a normal map looks wrong.** Two things, and
   both change how existing models look, so they come with pictures from before and after.
   - *Parts below parts.* The renderer places each part only by its own node, the collider

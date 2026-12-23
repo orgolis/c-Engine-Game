@@ -41,7 +41,6 @@ editor. BUG-5 to BUG-8 are older findings.
 
 | ID | What | Where | Size |
 |---|---|---|---|
-| [BUG-7] | `skinning_check` crashed at exit twice in about 90 runs, after every test had passed | [PERFORMANCE_AUDIT.md](research/PERFORMANCE_AUDIT.md), F16 | M |
 | [BUG-8] | The same run gives slightly different pictures while the GPU is the bottleneck | PERFORMANCE_AUDIT.md, F14 (o) | M |
 | NEW-15 | A glTF looks wrong when some of its parts are nested below others (they stand in the wrong place in the picture, and somewhere else again for the collider), or when it has a normal map and no tangents (the detail is lit from the wrong side) | `GltfLoader::build`, `skinned_gltf_loader.cpp`, `LoadMeshTriangles_GLTF`; `gltf_import.cpp` places the parts right | M |
 
@@ -534,7 +533,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 
 <!-- The issue of each row. -->
 
-[BUG-7]: https://github.com/orgolis/c-Engine-Game/issues/204
 [BUG-8]: https://github.com/orgolis/c-Engine-Game/issues/203
 [FND-1]: https://github.com/orgolis/c-Engine-Game/issues/200
 [FND-2]: https://github.com/orgolis/c-Engine-Game/issues/199
