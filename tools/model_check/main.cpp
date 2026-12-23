@@ -10,21 +10,31 @@
 //   2. Runs the NEW cull_draw_items_frustum (sphere fast-path + compaction)
 //      over each model's draw list from a typical editor camera and reports
 //      kept/culled — a full cull of an on-screen model = false-cull bug.
+//   3. Loads the plate of modelimport_check in every format (OBJ, glTF, FBX,
+//      USD, USDZ), on this thread and on a worker as the editor does: its size,
+//      its picture on the graphics card, and that it follows its file. A Mesh
+//      collider of the same file has the same shape, and a file that is cut
+//      off is refused by both.
 //
 //   model_check [model files...]        (default: scans assets/models)
 
 #include "scene_render_bridge.h"   // AssetMeshCache + build path (editor header)
-#include "asset_path_util.h"       // resolve_asset_path / utf8_path (shared w/ physics)
+#include "asset_path_util.h"       // utf8_path
+#include "collider_mesh.h"         // the triangles a Mesh collider takes from a file
 #include "vulkan/vulkan_device.h"
 #include "vulkan/vulkan_scene_material.h"
 #include "vulkan/culling.h"
+#include "asset_pipeline/model_import.h"
 #include "jobs/job_system.h"
+#include "../modelimport_check/test_models.h"   // the plate in every format
 
+#include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -32,25 +42,109 @@
 using namespace gws::renderer::gpu;
 namespace fs = std::filesystem;
 
-// Mirror scene_playback_manager's LoadMeshTriangles_OBJ file access (the same
-// resolve + UTF-8 open the physics MeshCollider now uses) to prove the collider
-// path reaches the same file the renderer does. Returns triangle count, 0 on
-// open failure. .obj only (glТF collider load goes through tinygltf, verified
-// by the render load succeeding).
-static size_t probe_collider_tris(const std::string& path) {
-    std::ifstream f(schizo::editor::utf8_path(schizo::editor::resolve_asset_path(path)));
-    if (!f.is_open()) return 0;
-    size_t verts = 0, tris = 0;
-    std::string line;
-    while (std::getline(f, line)) {
-        if (line.size() > 1 && line[0] == 'v' && line[1] == ' ') ++verts;
-        else if (line.size() > 1 && line[0] == 'f' && line[1] == ' ') {
-            int n = 0; std::string s; std::istringstream ls(line.substr(2));
-            while (ls >> s) ++n;
-            if (n >= 3) tris += static_cast<size_t>(n - 2);
+/// How many triangles a Mesh collider made of this file has.
+static size_t collider_tris(const std::string& path) {
+    std::vector<glm::vec3> corners;
+    return schizo::editor::collider_triangles(path, corners) ? corners.size() / 3 : 0;
+}
+
+static int check_plates(VulkanDevice& device, VkDescriptorSetLayout layout, VkDescriptorPool pool) {
+    int failures = 0;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "gws_model_check" / fs::path(std::u8string(u8"Папка с моделями"));
+    fs::remove_all(dir, ec);
+    TextureManager textures(&device);
+    const auto is_size = [](const Scene* s, float depth) {
+        if (!s) return false;
+        const Mesh* m = nullptr;                        // a mesh without triangles has an empty place
+        for (const auto& x : s->meshes) if (x) { if (m) return false; m = x.get(); }
+        if (!m) return false;
+        const AABB& b = m->bounding_box();
+        return glm::length(b.min - glm::vec3(-0.5f, 0, 0)) < 1e-3f && glm::length(b.max - glm::vec3(0.5f, 2, depth)) < 1e-3f;
+    };
+    for (const bool worker : {false, true}) {
+        std::vector<std::string> files = testmodels::write_plates(dir);
+        for (std::string& more : testmodels::write_gltf_ways(dir)) files.push_back(std::move(more));
+        gws::tasks::TaskRunner tasks;
+        tasks.start(4);
+        schizo::editor::AssetMeshCache cache;
+        if (worker) cache.set_task_runner(&tasks);
+        const auto load = [&](const std::string& file) {
+            const Scene* s = cache.get_or_load(file, &device, layout, pool, &textures);
+            while (cache.loads_in_flight()) {
+                tasks.poll();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            return worker ? cache.get_or_load(file, &device, layout, pool, &textures) : s;
+        };
+        for (const std::string& file : files) {
+            const Scene* s = load(file);
+            const bool picture = s && s->textures.size() == 1 && s->textures[0] && s->textures[0].get() != textures.white();
+            const bool ok = is_size(s, 0.0f) && s->draw_items.size() == 1 && s->draw_items[0].model == glm::mat4(1.0f) && picture;
+            std::printf("[%s] %s, read on %s: %s\n", ok ? "OK  " : "FAIL", file.substr(file.find_last_of('/') + 1).c_str(), worker ? "a worker" : "this thread",
+                        !s ? "NOT READ (the editor would show a cube)" : !is_size(s, 0.0f) ? "the wrong size" : !picture ? "WITHOUT ITS PICTURE" : !ok ? "IN THE WRONG PLACE" : "1 x 2 m with its picture");
+            failures += ok ? 0 : 1;
         }
+        const std::vector<std::string> broken = testmodels::write_gltf_broken(dir);
+        for (const std::string& file : broken) {
+            const bool ok = load(file) == nullptr;
+            std::printf("[%s] %s, read on %s: %s\n", ok ? "OK  " : "FAIL", file.substr(file.find_last_of('/') + 1).c_str(), worker ? "a worker" : "this thread", ok ? "refused" : "TAKEN FOR A MODEL");
+            failures += ok ? 0 : 1;
+        }
+        if (!worker) {      // what collides is what is drawn
+            int wrong = 0;
+            for (const std::string& file : files) {
+                std::vector<glm::vec3> at;
+                glm::vec3 lo(1e9f), hi(-1e9f);
+                schizo::editor::collider_triangles(file, at);
+                for (const glm::vec3& p : at) { lo = glm::min(lo, p); hi = glm::max(hi, p); }
+                if (at.size() == 6 && glm::length(lo - glm::vec3(-0.5f, 0, 0)) < 1e-3f && glm::length(hi - glm::vec3(0.5f, 2, 0)) < 1e-3f) continue;
+                std::printf("[FAIL] a collider of %s has %zu corners, or stands elsewhere\n", file.substr(file.find_last_of('/') + 1).c_str(), at.size());
+                ++wrong;
+            }
+            for (const std::string& file : broken)
+                if (collider_tris(file) != 0) { std::printf("[FAIL] a collider of %s\n", file.substr(file.find_last_of('/') + 1).c_str()); ++wrong; }
+            if (wrong == 0) std::printf("[OK  ] a Mesh collider has the same shape in %zu files, and none in %zu that are cut off\n", files.size(), broken.size());
+            failures += wrong;
+        }
+        // Exported again with another shape: the picture on the screen follows.
+        for (const size_t i : {size_t{1}, size_t{2}, size_t{4}}) {   // OBJ, FBX, USD
+            testmodels::How h;
+            h.face = &testmodels::kSlanted;
+            if (i == 2) h.unit = 0.01;
+            testmodels::write(schizo::editor::utf8_path(files[i]), i == 1 ? testmodels::obj(h, "plate.mtl") : i == 2 ? testmodels::fbx(h) : testmodels::usda(h));
+            size_t dropped = 0;
+            for (int wait = 0; wait < 200 && dropped == 0; ++wait) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                dropped = cache.poll_reload([&] { vkDeviceWaitIdle(device.get_device()); });
+            }
+            const bool ok = dropped == 1 && is_size(load(files[i]), 1.0f);
+            std::printf("[%s] %s written again, read on %s: %s\n", ok ? "OK  " : "FAIL", files[i].substr(files[i].find_last_of('/') + 1).c_str(), worker ? "a worker" : "this thread",
+                        dropped == 0 ? "NOTHING NOTICED" : ok ? "the new shape" : "NOT THE NEW SHAPE");
+            failures += ok ? 0 : 1;
+        }
+        tasks.stop();
+        cache.clear();
     }
-    return verts ? tris : 0;
+    // A normal map lights the plate the same as OBJ and as glTF: the tangent along
+    // the picture, and cross(normal, tangent) * w up in it.
+    schizo::assets::ImportedScene plate;
+    bool ok = schizo::assets::import_model(testmodels::write_plates(dir)[1], plate);
+    if (ok) {
+        std::vector<SceneVertex> v(plate.meshes[0].vertices.size() / sizeof(schizo::assets::ImportedVertex));
+        const auto* from = reinterpret_cast<const schizo::assets::ImportedVertex*>(plate.meshes[0].vertices.data());
+        for (size_t i = 0; i < v.size(); ++i) {
+            v[i].position = {from[i].px, from[i].py, from[i].pz};
+            v[i].normal = {from[i].nx, from[i].ny, from[i].nz};
+            v[i].uv = {from[i].u, from[i].v};
+        }
+        schizo::editor::AssetMeshCache::generate_tangents(v, plate.meshes[0].indices);
+        for (const SceneVertex& x : v) ok = ok && glm::length(x.tangent - glm::vec4(1, 0, 0, 1)) < 1e-3f;
+    }
+    std::printf("[%s] a normal map stands the right way up on an imported model\n", ok ? "OK  " : "FAIL");
+    failures += ok ? 0 : 1;
+    fs::remove_all(dir, ec);
+    return failures;
 }
 
 int main(int argc, char** argv) {
@@ -63,14 +157,12 @@ int main(int argc, char** argv) {
         std::error_code ec;
         auto is_model = [](std::string x) {
             for (char& c : x) c = static_cast<char>(::tolower(c));
-            return x.size() > 4 && (x.substr(x.size() - 4) == ".obj" ||
-                                    x.substr(x.size() - 4) == ".glb" ||
-                                    x.substr(x.size() - 4) == ".fbx" ||
-                                    (x.size() > 5 && x.substr(x.size() - 5) == ".gltf"));
+            return x.ends_with(".glb") || x.ends_with(".gltf") || schizo::assets::can_import_model(x);
         };
-        for (const auto& e : fs::directory_iterator("assets/models", ec))
-            if (e.is_regular_file() && is_model(e.path().string()))
-                paths.push_back(e.path().string());
+        for (const char* folder : {"assets/models", "assets/test_fbx", "assets/test_usd"})
+            for (const auto& e : fs::directory_iterator(folder, ec))
+                if (e.is_regular_file() && is_model(e.path().string()))
+                    paths.push_back(e.path().string());
         if (paths.empty()) {
             std::printf("model_check: no inputs and assets/models not found (run from repo root)\n");
             return 1;
@@ -102,7 +194,7 @@ int main(int argc, char** argv) {
     gws::jobs::JobSystem::instance().init();
 
     schizo::editor::AssetMeshCache cache;
-    int failures = 0;
+    int failures = argc > 1 ? 0 : check_plates(device, layout, pool);
 
     for (const std::string& path : paths) {
         const auto* scene = cache.get_or_load(path, &device, layout, pool);
@@ -115,9 +207,13 @@ int main(int argc, char** argv) {
 
         // Report geometry + bounds.
         size_t total_lods = 0;
-        for (const auto& m : scene->meshes)
+        const Mesh* first = nullptr;
+        for (const auto& m : scene->meshes) {
+            if (!m) continue;
+            if (!first) first = m.get();
             for (const auto& sm : m->submeshes()) total_lods += sm.lods.size();
-        const AABB& bb0 = scene->meshes.empty() ? AABB{} : scene->meshes[0]->bounding_box();
+        }
+        const AABB bb0 = first ? first->bounding_box() : AABB{};
         std::printf("[OK]   %-40s meshes=%zu draws=%zu mats=%zu lods=%zu bb=(%.1f,%.1f,%.1f)..(%.1f,%.1f,%.1f)\n",
                     fs::path(path).filename().string().c_str(),
                     scene->meshes.size(), scene->draw_items.size(),
@@ -129,8 +225,8 @@ int main(int argc, char** argv) {
         std::vector<DrawItem> draws = scene->draw_items;
         // Normalize: recenter + scale the model to a ~4-unit box at origin so
         // huge city models and tiny props all sit in view identically.
-        if (!scene->meshes.empty()) {
-            const AABB& bb = scene->meshes[0]->bounding_box();
+        if (first) {
+            const AABB& bb = bb0;
             const glm::vec3 c = bb.center();
             const float r = glm::max(bb.bounding_radius(), 1e-3f);
             const float s = 2.0f / r;
@@ -186,11 +282,11 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Physics mesh-collider load (.obj): must resolve the SAME file the
-        // renderer just loaded — a mismatch = model renders but has no collider.
+        // Physics mesh-collider load: must read the SAME file the renderer just
+        // loaded, the same way — a mismatch = model renders but has no collider.
         std::string low = path; for (char& ch : low) ch = static_cast<char>(::tolower(ch));
-        if (low.size() > 4 && low.substr(low.size() - 4) == ".obj") {
-            const size_t tris = probe_collider_tris(path);
+        if (!low.ends_with(".pak")) {
+            const size_t tris = collider_tris(path);
             if (tris == 0) {
                 std::printf("       collider: LOAD FAIL (renders but NO collider!)\n");
                 ++failures;
@@ -198,29 +294,21 @@ int main(int argc, char** argv) {
                 std::printf("       collider: %zu triangles\n", tris);
             }
 
-            // The two triangle SOURCES must agree.
-            //
-            // BuildPhysicsWorld now takes mesh-collider triangles from the
-            // already-loaded MeshAsset instead of re-parsing the OBJ, which
-            // removed ~609 ms of synchronous disk parsing from the frame that
-            // enters play mode. That is only safe while the renderer's copy of
-            // the mesh and the file on disk describe the same geometry: if they
-            // ever diverge, colliders move somewhere the model is not, and
-            // nothing errors -- the player just collides with thin air.
-            //
-            // Counted from index buffers, so this compares what the renderer
-            // actually holds, not a second parse of the same text.
+            // The renderer and the physics each read the file. If they ever disagree,
+            // colliders stand somewhere the model is not, and nothing errors -- the
+            // player just collides with thin air. Counted from index buffers, so this
+            // compares what the renderer actually holds.
             size_t renderer_tris = 0;
             for (const auto& m : scene->meshes)
-                for (const auto& sm : m->submeshes())
+                if (m) for (const auto& sm : m->submeshes())
                     if (!sm.lods.empty()) renderer_tris += sm.lods[0].index_count / 3;
             if (renderer_tris != tris) {
-                std::printf("       collider: SOURCE MISMATCH — renderer %zu tris vs file %zu tris\n"
-                            "                 (physics colliders would not match the visible mesh)\n",
+                std::printf("       collider: MISMATCH — renderer %zu tris vs collider %zu tris\n"
+                            "                 (it would not match the visible mesh)\n",
                             renderer_tris, tris);
                 ++failures;
             } else {
-                std::printf("       collider: sources agree (%zu tris from asset == from file)\n",
+                std::printf("       collider: the same %zu triangles as the renderer\n",
                             renderer_tris);
             }
         }

@@ -12,10 +12,9 @@
 //   assetcook [source_dir] [out_dir] [db_path]
 //   defaults: source=assets/models  out=cooked  db=cooked/cook.db
 
-#include "asset_pipeline/obj_import.h"
+#include "asset_pipeline/obj_import.h"     // u8p, path_stem
 #include "asset_pipeline/gltf_import.h"
-#include "asset_pipeline/fbx_import.h"
-#include "asset_pipeline/usd_import.h"
+#include "asset_pipeline/model_import.h"   // OBJ, FBX, USD
 #include "asset_pipeline/scene_cook.h"
 #include "asset_pipeline/texture_cook.h"
 #include "asset_pipeline/cook_db.h"
@@ -50,7 +49,10 @@ using namespace schizo::assets;
 // v5: glTF importer + dependency-graph incremental cook (re-cook on dep change).
 // v6: per-role BC format (BC5 normals, BC7 colour/data) + raw `.ctex` sibling +
 //     `.meta` sidecar (guid/format/srgb/wrap) for the runtime TextureManager.
-static constexpr uint32_t kCookerVersion = 6;
+// v7: v = 0 at the top of a picture for OBJ, FBX and USD too (they came out upside
+//     down); USD in metres with Y up; normals and front faces right under uneven
+//     scale and mirroring; a colour factor of its own beside a picture.
+static constexpr uint32_t kCookerVersion = 7;
 
 // Per-asset compression codec for cooked bundles (LZ4 = fast runtime decode).
 static constexpr gws::compress::Codec kCookCodec = gws::compress::Codec::LZ4;
@@ -265,27 +267,27 @@ int main(int argc, char** argv) {
 
         if (is_obj || is_gltf || is_fbx || is_usd) {
             ImportedScene scene;
+            std::string why = "it cannot be read";
             bool imported = false;
             try {
-                imported = is_obj  ? import_obj(path, scene)
-                         : is_gltf ? import_gltf(path, scene)
-                         : is_fbx  ? import_fbx(path, scene)
-                                   : import_usd(path, scene);
+                imported = is_gltf ? import_gltf(path, scene, &why) : import_model(path, scene, &why);
             } catch (const std::exception& e) {
                 std::printf("  EXCEPTION   %s: %s\n", path.c_str(), e.what()); ++failed; continue;
             }
-            if (!imported) { std::printf("  FAIL import %s\n", path.c_str()); ++failed; continue; }
+            if (!imported) { std::printf("  FAIL import %s: %s\n", path.c_str(), why.c_str()); ++failed; continue; }
 
             // Cook the material-referenced albedo textures into the SAME bundle,
             // keyed by their GUID, so the material->texture link survives cook.
             std::vector<BundleAsset>        extras;
             std::unordered_set<std::string> seen_tex;
             size_t linked_tex = 0;
-            for (const CookedMaterial& m : scene.materials) {
-                const std::string tex = m.albedo_tex;   // char[128], NUL-terminated
+            for (size_t mi = 0; mi < scene.materials.size(); ++mi) {
+                // The GUID comes from the path the manifest keeps (at most 127 letters),
+                // for that is what the runtime hashes; the file is read by its whole path.
+                const std::string tex = scene.materials[mi].albedo_tex;
                 if (tex.empty() || !seen_tex.insert(tex).second) continue;
                 // Albedo is colour: BC7 sRGB.
-                std::vector<uint8_t> tb = cook_texture_file(tex, TexFormat::BC7);
+                std::vector<uint8_t> tb = cook_texture_file(albedo_path(scene, mi), TexFormat::BC7);
                 if (tb.empty()) {
                     std::printf("    (albedo texture missing/undecodable: %s)\n", tex.c_str());
                     continue;

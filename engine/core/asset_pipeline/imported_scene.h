@@ -54,11 +54,27 @@ struct CookedNode {
     float local_xform[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
 };
 
+// A picture that came inside the model file (a USDZ, an FBX with its media
+// embedded): the bytes as they are in there, a PNG or a JPEG.
+struct ImportedImage {
+    std::string          name;
+    std::vector<uint8_t> bytes;
+};
+
+// Where the base colour picture of a material is. CookedMaterial has room for
+// 127 letters of it and cannot grow: its layout is in every .pak.
+struct ImportedTexture {
+    std::string path;          // the whole path; empty when there is none, or it is inside
+    int         image = -1;    // index into ImportedScene::images
+};
+
 // In-memory scene as produced by an importer.
 struct ImportedScene {
     char                          name[64] = {0};
     std::vector<ImportedMeshData> meshes;
     std::vector<CookedMaterial>   materials;
+    std::vector<ImportedTexture>  albedo;      // of materials[i]; may be shorter
+    std::vector<ImportedImage>    images;
     std::vector<CookedNode>       nodes;
     // Source files this scene was built from BESIDES the main source itself —
     // .mtl libraries, external .bin buffers, referenced textures. The cooker
@@ -66,6 +82,12 @@ struct ImportedScene {
     // dependency changes (the dependency-graph acceptance). In-memory only.
     std::vector<std::string>      deps;
 };
+
+// The path of material `i`'s base colour picture, empty when it has none on disk.
+inline std::string albedo_path(const ImportedScene& s, size_t i) {
+    if (i < s.albedo.size()) return s.albedo[i].path;
+    return i < s.materials.size() ? std::string(s.materials[i].albedo_tex) : std::string();
+}
 
 }  // namespace schizo::assets
 

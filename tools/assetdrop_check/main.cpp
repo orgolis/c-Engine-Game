@@ -78,6 +78,20 @@ int main() {
         check(ad::kind_of("format.matter")  == ad::Kind::Unknown,  "'.matter' is not '.mat'");
     }
 
+    // Files dropped on the window from outside are copied into the project. What was
+    // refused here came in without its colours (.mtl) or not at all (.bin, USD).
+    std::printf("\nWhich files from outside go into the project:\n");
+    {
+        bool all = true;
+        for (const char* f : {"C:/x/car.obj", "car.mtl", "car.gltf", "car.bin", "car.glb", "Car.FBX", "car.usd", "car.usda", "car.usdc", "car.USDZ", "wood.png", "wood.bmp", "sky.hdr", "hit.ogg"})
+            if (!ad::belongs_in_project(f)) { all = false; std::printf("       refused: %s\n", f); }
+        check(all, "models with what they name beside themselves, pictures, sounds");
+        bool none = true;
+        for (const char* f : {"notes.txt", "setup.exe", "main.scene", "noextension", "C:/my.obj/notes", ""})
+            if (ad::belongs_in_project(f)) { none = false; std::printf("       taken: %s\n", f); }
+        check(none, "nothing else");
+    }
+
     std::printf("\nA material needs something that renders geometry:\n");
     {
         check(ad::decide(ad::Kind::Material, object()).action == ad::Action::SetObjectMaterial,

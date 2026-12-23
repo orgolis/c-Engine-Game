@@ -72,61 +72,6 @@ Mat4 compose_trs(const tinygltf::Node& n) {
     return m;
 }
 
-// Pointer to accessor element 0, plus the byte stride between elements.
-const uint8_t* accessor_base(const tinygltf::Model& m, int acc_idx,
-                             int& stride, int& comp_size, int& comp_count) {
-    if (acc_idx < 0 || acc_idx >= static_cast<int>(m.accessors.size())) return nullptr;
-    const tinygltf::Accessor& a = m.accessors[acc_idx];
-    comp_count = tinygltf::Model::GetAccessorComponentCount(a);
-    comp_size  = tinygltf::Model::GetAccessorComponentSize(a);
-    if (a.bufferView < 0 || a.bufferView >= static_cast<int>(m.bufferViews.size())) return nullptr;
-    const tinygltf::BufferView& bv = m.bufferViews[a.bufferView];
-    if (bv.buffer < 0 || bv.buffer >= static_cast<int>(m.buffers.size())) return nullptr;
-    const tinygltf::Buffer& buf = m.buffers[bv.buffer];
-    stride = bv.byteStride > 0 ? bv.byteStride : comp_count * comp_size;
-    const size_t start = static_cast<size_t>(bv.byteOffset) + a.byteOffset;
-    const size_t need  = start + static_cast<size_t>(a.count) * stride;
-    if (start >= buf.data.size() || need > buf.data.size()) return nullptr;
-    return buf.data.data() + start;
-}
-
-// Read a FLOAT VECn accessor into a flat float array (count * comps).
-std::vector<float> read_floats(const tinygltf::Model& m, int acc_idx, int want_comps) {
-    int stride = 0, csize = 0, ccount = 0;
-    const uint8_t* base = accessor_base(m, acc_idx, stride, csize, ccount);
-    if (!base) return {};
-    const int n = m.accessors[acc_idx].count;
-    const int comps = std::min(want_comps, ccount);
-    std::vector<float> out(static_cast<size_t>(n) * want_comps, 0.0f);
-    for (int i = 0; i < n; ++i) {
-        const uint8_t* e = base + static_cast<size_t>(i) * stride;
-        for (int c = 0; c < comps; ++c)
-            std::memcpy(&out[static_cast<size_t>(i) * want_comps + c], e + c * 4, 4);
-    }
-    return out;
-}
-
-// Read an index accessor (UNSIGNED_BYTE/SHORT/INT) into uint32.
-std::vector<uint32_t> read_indices(const tinygltf::Model& m, int acc_idx) {
-    int stride = 0, csize = 0, ccount = 0;
-    const uint8_t* base = accessor_base(m, acc_idx, stride, csize, ccount);
-    if (!base) return {};
-    const tinygltf::Accessor& a = m.accessors[acc_idx];
-    std::vector<uint32_t> out(a.count);
-    for (int i = 0; i < a.count; ++i) {
-        const uint8_t* e = base + static_cast<size_t>(i) * stride;
-        uint32_t v = 0;
-        switch (a.componentType) {
-            case 5121: v = *e; break;                                   // UNSIGNED_BYTE
-            case 5123: { uint16_t s; std::memcpy(&s, e, 2); v = s; } break; // UNSIGNED_SHORT
-            case 5125: std::memcpy(&v, e, 4); break;                    // UNSIGNED_INT
-            default:   std::memcpy(&v, e, std::min(csize, 4)); break;
-        }
-        out[i] = v;
-    }
-    return out;
-}
-
 // The base-color image URI for a material, made .gltf-relative (empty if none /
 // embedded). Used for texture-GUID linking.
 std::string base_color_uri(const tinygltf::Model& m, const tinygltf::Material& mat,
@@ -142,7 +87,7 @@ std::string base_color_uri(const tinygltf::Model& m, const tinygltf::Material& m
 
 }  // namespace
 
-bool import_gltf(const std::string& path, ImportedScene& out) {
+bool import_gltf(const std::string& path, ImportedScene& out, std::string* why) {
     std::string ext;
     {
         size_t dot = path.find_last_of('.');
@@ -155,7 +100,10 @@ bool import_gltf(const std::string& path, ImportedScene& out) {
     const bool ok = (ext == ".glb")
         ? loader.LoadBinaryFromFile(&model, &err, &warn, path)
         : loader.LoadASCIIFromFile(&model, &err, &warn, path);
-    if (!ok || model.meshes.empty()) return false;
+    if (!ok || model.meshes.empty()) {
+        if (why) *why = ok ? "there is no mesh in it" : err;
+        return false;
+    }
 
     out = ImportedScene{};
     std::snprintf(out.name, sizeof(out.name), "%s", path_stem(path).c_str());
@@ -173,6 +121,7 @@ bool import_gltf(const std::string& path, ImportedScene& out) {
         const std::string tex = base_color_uri(model, mat, base_dir);
         if (!tex.empty()) std::snprintf(cm.albedo_tex, sizeof(cm.albedo_tex), "%s", tex.c_str());
         out.materials.push_back(cm);
+        out.albedo.push_back(ImportedTexture{tex, -1});   // the whole path: `cm` has room for 127 letters
     }
     int default_mat = -1;
     auto ensure_default_mat = [&]() -> int {
@@ -185,17 +134,11 @@ bool import_gltf(const std::string& path, ImportedScene& out) {
     // Build a primitive (POSITION + optional NORMAL/TEXCOORD_0 + indices) into a
     // 32-byte ImportedVertex mesh; returns the new mesh index or -1.
     auto build_primitive = [&](const tinygltf::Primitive& prim) -> int {
-        auto pit = prim.attributes.find("POSITION");
-        if (pit == prim.attributes.end()) return -1;
-        std::vector<float> pos = read_floats(model, pit->second, 3);
-        if (pos.empty()) return -1;
+        const std::vector<float> pos = model.Floats(prim, "POSITION", 3);
         const size_t vcount = pos.size() / 3;
-
-        std::vector<float> nrm, uv0;
-        auto nit = prim.attributes.find("NORMAL");
-        if (nit != prim.attributes.end()) nrm = read_floats(model, nit->second, 3);
-        auto tit = prim.attributes.find("TEXCOORD_0");
-        if (tit != prim.attributes.end()) uv0 = read_floats(model, tit->second, 2);
+        std::vector<uint32_t> idx = model.Triangles(prim, vcount);
+        if (idx.empty()) return -1;
+        const std::vector<float> nrm = model.Floats(prim, "NORMAL", 3), uv0 = model.Floats(prim, "TEXCOORD_0", 2);
 
         std::vector<ImportedVertex> verts(vcount);
         for (size_t i = 0; i < vcount; ++i) {
@@ -205,14 +148,6 @@ bool import_gltf(const std::string& path, ImportedScene& out) {
             else                    { v.nx = 0; v.ny = 1; v.nz = 0; }
             if (i*2+1 < uv0.size()) { v.u = uv0[i*2+0]; v.v = uv0[i*2+1]; }
         }
-
-        std::vector<uint32_t> idx;
-        if (prim.indices >= 0) idx = read_indices(model, prim.indices);
-        if (idx.empty()) {                       // non-indexed: sequential
-            idx.resize(vcount);
-            for (uint32_t i = 0; i < vcount; ++i) idx[i] = i;
-        }
-        if (idx.empty()) return -1;
 
         ImportedMeshData md;
         md.vertex_stride = static_cast<uint32_t>(sizeof(ImportedVertex));
@@ -264,11 +199,12 @@ bool import_gltf(const std::string& path, ImportedScene& out) {
     // Dependencies: external .bin buffers + referenced textures, so an
     // incremental cook re-cooks this scene when any of them change.
     for (const tinygltf::Buffer& b : model.buffers)
-        if (!b.uri.empty() && b.uri.find("data:") == std::string::npos)
+        if (!b.uri.empty())
             out.deps.push_back(base_dir + b.uri);
-    for (const CookedMaterial& m : out.materials)
-        if (m.albedo_tex[0]) out.deps.push_back(m.albedo_tex);
+    for (const ImportedTexture& t : out.albedo)
+        if (!t.path.empty()) out.deps.push_back(t.path);
 
+    if (out.meshes.empty() && why) *why = "there are no triangles in it, or it is cut off";
     return !out.meshes.empty();
 }
 

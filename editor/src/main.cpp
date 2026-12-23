@@ -165,6 +165,7 @@
 #include "logic_graph_panel.h"   // visual node editor for the scene logic graph
 #include "material_editor_panel.h"
 #include "asset_import_dialog.h"
+#include "dropped_files.h"        // files dropped on the window, into assets/models
 #include "transform_gizmo.h"
 #include "viewport_bar.h"
 #include "undo_redo_manager.h"
@@ -12957,84 +12958,10 @@ int main(int argc, char** argv) {
                     ImGuiDockNodeFlags_NoUndocking | ImGuiDockNodeFlags_NoDockingSplit);
             }
 
-            // Consume OS-dropped files (filled by GLFW DropCallback). Copies
-            // recognised asset extensions into assets/models and refreshes
-            // the browser so they appear immediately.
-            if (!editor_state.dropped_files.empty()) {
-                namespace fs = std::filesystem;
-                const fs::path target_dir = "assets/models";
-                std::error_code ec;
-                fs::create_directories(target_dir, ec);
-                int imported = 0;
-                for (const auto& src : editor_state.dropped_files) {
-                    fs::path src_path(src);
-                    std::string ext = src_path.extension().string();
-                    std::transform(ext.begin(), ext.end(), ext.begin(),
-                                   [](unsigned char c){ return std::tolower(c); });
-                    if (ext != ".obj" && ext != ".gltf" && ext != ".glb" &&
-                        ext != ".fbx" && ext != ".png" && ext != ".jpg" &&
-                        ext != ".jpeg" && ext != ".tga" && ext != ".wav" &&
-                        ext != ".mp3" && ext != ".flac" && ext != ".ogg") {
-                        spdlog::warn("[Drop] Skipping unsupported file: {}", src);
-                        continue;
-                    }
-                    fs::path dst = target_dir / src_path.filename();
-                    // Copy on a worker. A dropped asset can be hundreds of MB
-                    // and copying it inline froze the editor for the whole
-                    // transfer, with no progress and no way out.
-                    const std::string label = "Import " + src_path.filename().string();
-                    editor_state.tasks.submit(label,
-                        [src, dst](gws::tasks::TaskContext& ctx) {
-                            std::error_code ec;
-                            const auto total = fs::file_size(fs::path(src), ec);
-                            ctx.set_progress(total ? 0.0f : -1.0f, "copying");
-
-                            // Chunked rather than fs::copy_file so the task can
-                            // report progress and honour cancellation. A big
-                            // import that cannot be stopped is only half a fix.
-                            std::ifstream in(fs::path(src), std::ios::binary);
-                            std::ofstream out(dst, std::ios::binary | std::ios::trunc);
-                            if (!in || !out) throw std::runtime_error("could not open source or destination");
-
-                            std::vector<char> buf(1 << 20);
-                            uintmax_t copied = 0;
-                            while (in) {
-                                if (ctx.cancelled()) {
-                                    out.close();
-                                    std::error_code rm;
-                                    fs::remove(dst, rm);   // never leave a partial asset behind
-                                    return;
-                                }
-                                in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
-                                const auto got = in.gcount();
-                                if (got <= 0) break;
-                                out.write(buf.data(), got);
-                                if (!out) throw std::runtime_error("write failed (disk full?)");
-                                copied += static_cast<uintmax_t>(got);
-                                if (total) ctx.set_progress(static_cast<float>(copied) /
-                                                            static_cast<float>(total));
-                            }
-                        },
-                        [&editor_state, src, dst](const gws::tasks::TaskInfo& info) {
-                            // Runs on the editor thread, so touching the asset
-                            // browser here is legal.
-                            using S = gws::tasks::TaskState;
-                            if (info.state == S::Succeeded) {
-                                spdlog::info("[Drop] Imported {} -> {}", src, dst.string());
-                                if (editor_state.asset_browser)
-                                    editor_state.asset_browser->RefreshAssets();
-                            } else if (info.state == S::Cancelled) {
-                                spdlog::info("[Drop] Import cancelled: {}", src);
-                            } else {
-                                spdlog::error("[Drop] Failed to import {} -> {}: {}",
-                                              src, dst.string(), info.error);
-                            }
-                        });
-                    ++imported;
-                }
-                editor_state.dropped_files.clear();
-                (void)imported;
-            }
+            // Files dropped on the window (DropCallback): into assets/models.
+            schizo::editor::copy_dropped_files(editor_state.dropped_files, editor_state.tasks, [&editor_state] {
+                if (editor_state.asset_browser) editor_state.asset_browser->RefreshAssets();
+            });
 
             // (ShowMainMenuBar is emitted above, before the dockspace.)
             { GWS_PROFILE_ZONE("ui_dialogs");

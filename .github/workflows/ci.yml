@@ -90,7 +90,7 @@ jobs:
           cmake --build build -j $(nproc) --target \
             gameplay_check physics_check net_check repl_check server_check \
             mp_check prediction_check audio_check profiler_check texture_check \
-            model_check anim_check skinning_check skinned_import_check \
+            model_check modelimport_check anim_check skinning_check skinned_import_check \
             ai_check ui_check world_check combat_check vfx_check crash_check \
             vscript_check vfxgraph_check emitter_check scenereflect_check sceneio_check savescene_check componentsync_check bindless_check material_check \
             animgraph_check assetdrop_check assetops_check assetpath_check assetwatch_check \
@@ -224,7 +224,7 @@ jobs:
           cmake --build --preset linux-debug --target \
             gameplay_check physics_check net_check repl_check server_check \
             mp_check prediction_check audio_check profiler_check texture_check \
-            model_check anim_check skinning_check skinned_import_check \
+            model_check modelimport_check anim_check skinning_check skinned_import_check \
             ai_check ui_check world_check combat_check vfx_check crash_check \
             vscript_check vfxgraph_check emitter_check scenereflect_check sceneio_check savescene_check componentsync_check bindless_check material_check \
             animgraph_check assetdrop_check assetops_check assetpath_check assetwatch_check \

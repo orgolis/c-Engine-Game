@@ -20,14 +20,14 @@
 #include "terrain_layer_material.h"   // one place decides a layer's surface
 #include "ecs_bridge.h"   // authoritative ECS world matrices (Stage 1.4 step 2)
 #include "assets/asset_watcher.h"   // shared hot-reload file watching
-#include "jobs/task_runner.h"       // background OBJ parsing
+#include "jobs/task_runner.h"       // background model parsing
 #include "jobs/job_system.h"        // build_draw_items phase one
 #include "profiler/profiler.h"      // draw.classify / draw.emit zones
 #include <cstdlib>
 #include <optional>
 #include <utility>
 #include <spdlog/spdlog.h>
-#include "asset_pipeline/obj_import.h"   // OBJ + .mtl (shared with the cooker)
+#include "asset_pipeline/model_import.h"   // OBJ, FBX, USD (shared with the cooker and the physics)
 
 #include <chrono>
 #include <functional>
@@ -104,8 +104,8 @@ inline gws::assets::MaterialDesc resolve_entity_material(
 }
 
 /// Lazily-loaded cache of mesh assets, keyed by file path. Dispatches on
-/// extension: .gltf/.glb → tinygltf; .obj → built-in parser. Failure is
-/// cached as nullptr so we don't retry every frame.
+/// extension: .gltf/.glb → tinygltf; .obj, .fbx and USD → import_model; .pak →
+/// cooked. Failure is cached as nullptr so we don't retry every frame.
 class AssetMeshCache {
 public:
     const gws::renderer::gpu::Scene* get_or_load(
@@ -137,13 +137,12 @@ public:
         std::transform(ext.begin(), ext.end(), ext.begin(),
                        [](unsigned char c){ return std::tolower(c); });
 
-        // ---- OBJ: parse on a worker, upload here -------------------------
-        // parse_obj_file is pure CPU and is the expensive half for a large
+        // ---- parse on a worker, upload here ------------------------------
+        // Reading the file is pure CPU and is the expensive half for a large
         // model; Mesh::create / Material::create touch the device and must stay
         // on this thread. Splitting them is the whole reason the editor no
-        // longer stalls on a big drop. glTF and .pak stay synchronous: the glTF
-        // loader interleaves parsing with device calls, and .pak is already the
-        // mmap zero-parse fast path.
+        // longer stalls on a big drop. .pak stays synchronous: it is already
+        // the mmap zero-parse fast path.
         if ((ext == ".gltf" || ext == ".glb") && device && tasks_) {
             if (loading_.count(path)) return nullptr;
             loading_.insert(path);
@@ -177,21 +176,23 @@ public:
                     spdlog::info("[AssetMeshCache] Loaded {} (async): {} draw items, {} meshes",
                                  key, built->draw_items.size(), built->meshes.size());
                     entries_[key] = std::move(built);
+                    watch_file(key, disk_path);
                 });
             return nullptr;
         }
 
-        if (ext == ".obj" && device && tasks_) {
+        const bool model_file = schizo::assets::can_import_model(path);   // OBJ, FBX, USD
+        if (model_file && device && tasks_) {
             if (loading_.count(path)) return nullptr;   // already in flight
             loading_.insert(path);
 
             const std::string key = path;
-            auto parsed = std::make_shared<ParsedObj>();
+            auto parsed = std::make_shared<ParsedModel>();
 
             tasks_->submit("Load " + std::filesystem::path(utf8_path(disk_path)).filename().string(),
                 [disk_path, parsed](gws::tasks::TaskContext& ctx) {
                     ctx.set_progress(-1.0f, "parsing");
-                    parsed->ok = schizo::assets::import_obj(disk_path, parsed->scene);
+                    parsed->ok = schizo::assets::import_model(disk_path, parsed->scene, &parsed->why);
                     if (ctx.cancelled()) parsed->ok = false;
                 },
                 [this, key, disk_path, parsed, device, mat_layout, mat_pool, textures](const gws::tasks::TaskInfo& info) {
@@ -208,18 +209,20 @@ public:
                         // nobody can act on.
                         std::error_code ec2;
                         const bool on_disk = std::filesystem::exists(utf8_path(disk_path), ec2);
-                        spdlog::error("[AssetMeshCache] Failed to load '{}' (resolved '{}', file {})"
+                        spdlog::error("[AssetMeshCache] Failed to load '{}' (resolved '{}', file {}): {}"
                                       " — the object keeps its primitive shape",
                                       key, disk_path,
-                                      on_disk ? "present but parse failed" : "NOT FOUND on disk");
+                                      on_disk ? "present but parse failed" : "NOT FOUND on disk",
+                                      parsed->why.empty() ? info.error : parsed->why);
                         return;
                     }
-                    auto built = build_obj_scene(parsed->scene, disk_path,
-                                                 device, mat_layout, mat_pool, textures);
+                    auto built = build_imported_scene(parsed->scene, disk_path,
+                                                      device, mat_layout, mat_pool, textures);
                     if (!built) { entries_[key] = nullptr; return; }
                     spdlog::info("[AssetMeshCache] Loaded {} (async): {} draw items, {} meshes",
                                  key, built->draw_items.size(), built->meshes.size());
                     entries_[key] = std::move(built);
+                    watch_file(key, disk_path);
                 });
 
             // Null this frame: the caller already falls back to the entity's
@@ -239,9 +242,9 @@ public:
             } else {
                 spdlog::error("[AssetMeshCache] Device is null for {}", path);
             }
-        } else if (ext == ".obj") {
+        } else if (model_file) {
             if (device) {
-                scene = load_obj_scene(disk_path, device, mat_layout, mat_pool, textures);
+                scene = load_model_scene(disk_path, device, mat_layout, mat_pool, textures);
             } else {
                 spdlog::error("[AssetMeshCache] Device is null for {}", path);
             }
@@ -279,19 +282,7 @@ public:
         spdlog::info("[AssetMeshCache] Loaded {}: {} draw items, {} meshes",
                      path, scene->draw_items.size(), scene->meshes.size());
 
-        // Watch the file this came from. Re-export the model from Blender and
-        // the viewport follows — the reason this cache existed without reload
-        // was that nothing invalidated it, not that reloading was hard.
-        // Keyed on the ORIGINAL path so cache identity stays stable, but the
-        // RESOLVED path is what gets watched, since that is the real file.
-        if (!watched_.count(path)) {
-            watched_.insert(path);
-            const std::string key = path;
-            watcher_.watch(disk_path, [this, key](const std::string&) {
-                dirty_.push_back(key);
-            });
-        }
-
+        watch_file(path, disk_path);
         const auto* raw = scene.get();
         entries_[path] = std::move(scene);
         return raw;
@@ -338,7 +329,7 @@ public:
     /// indicator rather than a UI that looks like it missed the edit.
     size_t reloads_pending() const { return watcher_.pending_count(); }
 
-    /// Opt in to background OBJ parsing. Without this the cache is fully
+    /// Opt in to background parsing. Without this the cache is fully
     /// synchronous — which is what headless tools want, and keeps the async
     /// path from being a hidden dependency of merely constructing the cache.
     void set_task_runner(gws::tasks::TaskRunner* runner) { tasks_ = runner; }
@@ -378,13 +369,23 @@ private:
     std::unordered_set<std::string> watched_;   // paths already registered
     std::vector<std::string>        dirty_;     // cache keys to drop next poll
 
-    // CPU-side result of an OBJ parse, handed from a worker to the editor thread.
-    struct ParsedObj {
+    // Watch the file a model came from. Re-export the model from Blender and
+    // the viewport follows. Keyed on the ORIGINAL path so cache identity stays
+    // stable, but the RESOLVED path is what gets watched, since that is the real
+    // file.
+    void watch_file(const std::string& key, const std::string& disk_path) {
+        if (!watched_.insert(key).second) return;
+        watcher_.watch(disk_path, [this, key](const std::string&) { dirty_.push_back(key); });
+    }
+
+    // CPU-side result of a parse, handed from a worker to the editor thread.
+    struct ParsedModel {
         schizo::assets::ImportedScene scene;
+        std::string why;       // when it failed
         bool ok = false;
     };
 
-    static std::unique_ptr<gws::renderer::gpu::Scene> load_obj_scene(
+    static std::unique_ptr<gws::renderer::gpu::Scene> load_model_scene(
         const std::string& path,
         gws::renderer::gpu::VulkanDevice* device,
         VkDescriptorSetLayout mat_layout,
@@ -392,23 +393,22 @@ private:
         gws::renderer::gpu::TextureManager* textures)
     {
         schizo::assets::ImportedScene imp;
-        if (!schizo::assets::import_obj(path, imp)) return nullptr;
-        return build_obj_scene(imp, path, device, mat_layout, mat_pool, textures);
+        std::string why;
+        if (!schizo::assets::import_model(path, imp, &why)) {
+            spdlog::error("[AssetMeshCache] '{}': {}", path, why);
+            return nullptr;
+        }
+        return build_imported_scene(imp, path, device, mat_layout, mat_pool, textures);
     }
 
     // Everything after the parse. Device-touching, so it runs on the editor
     // thread in both the sync and async paths — one implementation, so an
     // async-loaded mesh is byte-identical to a synchronously loaded one.
     //
-    // This consumes the asset-pipeline importer's ImportedScene rather than the
-    // editor's old geometry-only parser. That parser ignored `mtllib`/`usemtl`
-    // outright and built ONE grey material with all five texture slots null, so
-    // no OBJ could ever show a texture from any direction — while a complete
-    // OBJ+MTL importer (map_Kd, per-material submeshes, Ns→roughness, welded
-    // indices) already existed for the cook pipeline. Sharing it means an OBJ
+    // The importers (OBJ, FBX, USD) are the ones the cooker uses, so a model
     // looks the same in the viewport as it will after cooking, and there is one
-    // OBJ parser to keep correct instead of two that disagree.
-    static std::unique_ptr<gws::renderer::gpu::Scene> build_obj_scene(
+    // parser for each format to keep correct instead of two that disagree.
+    static std::unique_ptr<gws::renderer::gpu::Scene> build_imported_scene(
         const schizo::assets::ImportedScene& imp,
         const std::string& source_path,
         gws::renderer::gpu::VulkanDevice* device,
@@ -419,7 +419,7 @@ private:
         using namespace gws::renderer::gpu;
         if (imp.meshes.empty()) return nullptr;
 
-        // The importer emits one ImportedMeshData per material bucket, each
+        // The OBJ importer emits one ImportedMeshData per material bucket, each
         // carrying a COPY of the shared vertex pool (the offline cook drops the
         // unused vertices per mesh; nothing does that here). Uploading N copies
         // of the same pool would multiply a large model's VRAM by its material
@@ -443,7 +443,7 @@ private:
         std::vector<uint32_t>    idx;
         // Submesh i corresponds to imp.meshes[i]; the DrawItem for a node picks
         // its submesh by the node's mesh index, so materials stay attached to
-        // the geometry the .mtl assigned them to.
+        // the geometry the file assigned them to.
         std::vector<Submesh>     submeshes;
 
         auto append_pool = [&](const schizo::assets::ImportedMeshData& m) -> uint32_t {
@@ -476,21 +476,18 @@ private:
         }
         if (verts.empty() || idx.empty()) return nullptr;
 
-        // Tangents. OBJ carries none, and the old loader wrote a constant
-        // (1,0,0,1) into every vertex — which is fine while nothing samples a
-        // normal map and silently wrong the moment something does, because the
-        // TBN basis then bears no relation to the UV layout. Now that a material
-        // can name a normal map, they have to be real.
+        // Tangents. The importers give none, and a constant (1,0,0,1) in every
+        // vertex is fine while nothing samples a normal map and silently wrong
+        // the moment something does, because the TBN basis then bears no
+        // relation to the UV layout.
         generate_tangents(verts, idx);
 
         auto mesh = Mesh::create(device, verts, idx, submeshes);
         if (!mesh) return nullptr;
 
-        // OBJ has no standardised winding, so this used to flag EVERY OBJ
-        // double-sided — which means every imported model in the project
-        // rasterises both faces of every triangle forever. That is the right
-        // default only when the winding is genuinely unknowable; it usually is
-        // not. Vote: compare each triangle's geometric normal against the
+        // OBJ has no standardised winding. Drawing both faces of every triangle
+        // is the right default only when the winding is genuinely unknowable; it
+        // usually is not. Vote: compare each triangle's geometric normal against the
         // normals the file supplied. If they agree overwhelmingly, the winding
         // is trustworthy and back-face culling is safe.
         //
@@ -521,16 +518,17 @@ private:
         auto out = std::make_unique<Scene>();
         out->meshes.push_back(std::move(mesh));
 
-        // One gpu::Material per CookedMaterial, including its map_Kd texture.
-        // Texture paths from a .mtl are relative to the .obj, which the importer
-        // has already resolved; they still go through the TextureManager so they
-        // are mipped, sRGB-correct, deduplicated and hot-reloadable like every
-        // other texture in the editor.
+        // One gpu::Material per CookedMaterial, including its base colour picture.
+        // One on disk goes through the TextureManager, so it is mipped,
+        // sRGB-correct, deduplicated and hot-reloadable like every other texture
+        // in the editor. One inside the model file belongs to this scene alone.
         const Texture* dw = textures ? textures->white()  : nullptr;
         const Texture* dn = textures ? textures->normal() : nullptr;
         const Texture* db = textures ? textures->black()  : nullptr;
         std::vector<std::shared_ptr<Texture>> kept_textures;
-        for (const auto& cm : imp.materials) {
+        std::vector<std::shared_ptr<Texture>> inside(imp.images.size());
+        for (size_t mi = 0; mi < imp.materials.size(); ++mi) {
+            const auto& cm = imp.materials[mi];
             MaterialUniforms params{};
             params.base_color_factor = glm::vec4(cm.base_color[0], cm.base_color[1],
                                                  cm.base_color[2], cm.base_color[3]);
@@ -538,18 +536,31 @@ private:
             params.roughness_factor  = std::clamp(cm.roughness, 0.04f, 1.0f);
 
             std::shared_ptr<Texture> albedo;
-            if (textures && cm.albedo_tex[0]) {
+            const int         image   = mi < imp.albedo.size() ? imp.albedo[mi].image : -1;
+            const std::string picture = schizo::assets::albedo_path(imp, mi);
+            if (image >= 0 && image < static_cast<int>(imp.images.size())) {
+                auto& tex = inside[static_cast<size_t>(image)];
+                const auto& im = imp.images[static_cast<size_t>(image)];
+                if (!tex)
+                    tex = Texture::create_from_memory(device, im.bytes.data(), im.bytes.size(),
+                                                      /*srgb=*/true, /*gen_mips=*/true,
+                                                      textures ? textures->sampler({}) : VK_NULL_HANDLE);
+                if (!tex)
+                    spdlog::warn("[AssetMeshCache] '{}': the picture '{}' inside it cannot be read",
+                                 source_path, im.name);
+                albedo = tex;
+            } else if (textures && !picture.empty()) {
                 TextureImportSettings st;
                 st.srgb = true; st.gen_mips = true;
-                albedo = textures->load(cm.albedo_tex, st);
+                albedo = textures->load(picture, st);
                 if (albedo && albedo.get() == textures->white()) {
                     // The manager substitutes shared white on failure, which as
                     // an albedo map is indistinguishable from success. Say so:
-                    // a .mtl pointing at a texture that did not ship with the
-                    // model is the single most common OBJ import complaint.
+                    // a model pointing at a texture that did not ship with it
+                    // is the single most common import complaint.
                     spdlog::warn("[AssetMeshCache] '{}': material '{}' references "
                                  "texture '{}' which failed to load",
-                                 source_path, cm.name, cm.albedo_tex);
+                                 source_path, cm.name, picture);
                     albedo.reset();
                 }
             }
@@ -568,7 +579,7 @@ private:
         out->textures = std::move(kept_textures);
 
         // One DrawItem per node: node.mesh selects the submesh, node.material
-        // selects the material the .mtl assigned to it.
+        // selects the material the file assigned to it.
         for (const auto& node : imp.nodes) {
             if (node.mesh < 0 || node.mesh >= static_cast<int>(submeshes.size())) continue;
             const int mi = (node.material >= 0 &&
@@ -588,11 +599,14 @@ private:
         return out;
     }
 
+public:
     /// Per-vertex tangents from the UV layout (Lengyel's method): accumulate each
     /// triangle's tangent onto its three vertices, then Gram-Schmidt against the
     /// normal. Degenerate UVs (a face whose texture coordinates are collinear)
     /// contribute nothing rather than a NaN — one such face would otherwise
     /// poison an entire smoothing group with black shading.
+    /// The bitangent points UP in the picture, where v gets smaller: glTF's rule,
+    /// so a normal map lights an imported model like the same model as glTF.
     static void generate_tangents(std::vector<gws::renderer::gpu::SceneVertex>& verts,
                                   const std::vector<uint32_t>& idx) {
         std::vector<glm::vec3> tan(verts.size(), glm::vec3(0.0f));
@@ -608,7 +622,7 @@ private:
             if (std::abs(det) < 1e-12f) continue;      // degenerate UVs
             const float r = 1.0f / det;
             const glm::vec3 t = (e1 * d2.y - e2 * d1.y) * r;
-            const glm::vec3 b = (e2 * d1.x - e1 * d2.x) * r;
+            const glm::vec3 b = (e1 * d2.x - e2 * d1.x) * r;
             tan[i0] += t; tan[i1] += t; tan[i2] += t;
             bitan[i0] += b; bitan[i1] += b; bitan[i2] += b;
         }
@@ -632,6 +646,7 @@ private:
         }
     }
 
+private:
     std::unordered_map<std::string, std::unique_ptr<gws::renderer::gpu::Scene>> entries_;
 };
 

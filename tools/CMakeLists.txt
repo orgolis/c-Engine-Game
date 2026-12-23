@@ -1,16 +1,12 @@
 # Offline content tools (Master Plan Stage 2.2)
 
 # assetcook: import -> cook -> bundle, with incremental cook DB.
-# gltf_import / fbx_import / usd_import are the single TUs compiling
-# tinygltf / ufbx / tinyusdz respectively.
+# gltf_import is the single TU compiling tinygltf here; OBJ, FBX and USD come
+# from gws_model_import, as in the editor.
 add_executable(assetcook
     assetcook/main.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../engine/core/asset_pipeline/gltf_import.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../engine/core/asset_pipeline/fbx_import.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../engine/core/asset_pipeline/usd_import.cpp)
-target_link_libraries(assetcook PRIVATE gws_asset_pipeline bc7enc stb_image tinygltf ufbx tinyusdz_static)
-# tinyusdz exports its headers PRIVATE, so add its src dir for usd_import.cpp.
-target_include_directories(assetcook PRIVATE ${CMAKE_SOURCE_DIR}/third_party/tinyusdz/src)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../engine/core/asset_pipeline/gltf_import.cpp)
+target_link_libraries(assetcook PRIVATE gws_model_import bc7enc stb_image tinygltf)
 target_compile_features(assetcook PRIVATE cxx_std_20)
 
 # Self-contained on MinGW so the CLI runs without the toolchain's runtime DLLs
@@ -1098,10 +1094,23 @@ target_compile_features(gbufferresize_check PRIVATE cxx_std_20)
 # through the editor's own AssetMeshCache (scene_render_bridge.h) and runs the
 # CPU frustum cull over the results. Diagnoses "model falls back to a cube"
 # (load failure) and false-cull regressions without launching the editor.
-add_executable(model_check model_check/main.cpp)
+add_executable(model_check model_check/main.cpp ${CMAKE_SOURCE_DIR}/editor/src/collider_mesh.cpp)
 target_include_directories(model_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
-target_link_libraries(model_check PRIVATE renderer scene gws_ecs gws_jobs gws_serialization meshoptimizer gws_asset_pipeline)
+target_link_libraries(model_check PRIVATE renderer scene gws_ecs gws_jobs gws_serialization meshoptimizer gws_model_import tinygltf)
 target_compile_features(model_check PRIVATE cxx_std_20)
+
+# modelimport_check: one plate with a picture, written in every model format
+# (OBJ, glTF, FBX, USD, USDZ), must come out of the importers the same: size, up,
+# front, normals, which corner of the picture is where, and the picture itself --
+# also under turned, mirrored and unevenly scaled nodes.
+add_executable(modelimport_check
+    modelimport_check/main.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../engine/core/asset_pipeline/gltf_import.cpp)
+target_link_libraries(modelimport_check PRIVATE gws_model_import tinygltf)
+target_compile_features(modelimport_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(modelimport_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
 
 # anim_check: Stage 5 animation verification (headless, no device) — two-bone
 # + foot IK, and the data-driven AnimationStateMachine (transitions / blend /

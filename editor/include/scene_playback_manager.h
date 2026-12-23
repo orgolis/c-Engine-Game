@@ -75,7 +75,6 @@ public:
      * is the fix. A non-zero disk count means a collider re-read a file in the
      * frame that entered play mode — the 609 ms stall, back.
      */
-    size_t LastMeshCollidersFromAsset() const { return last_mesh_from_asset_; }
     size_t LastMeshCollidersFromDisk()  const { return last_mesh_from_disk_; }
     size_t LastMeshCollidersFromMemo()  const { return last_mesh_from_memo_; }
 
@@ -298,7 +297,6 @@ public:
 
 private:
     // Mesh-collider triangle provenance from the last BuildPhysicsWorld().
-    size_t last_mesh_from_asset_ = 0;
     size_t last_mesh_from_disk_  = 0;
     size_t last_mesh_from_memo_  = 0;
 
@@ -402,15 +400,5 @@ private:
     void TearDownPhysicsWorld();
     void StepPhysics(float delta_time);
 };
-
-/// Mesh-collider triangles from the already-loaded MeshAsset. False when no
-/// asset is resident, which is when the disk path below is the fallback.
-bool collider_triangles_from_asset(const schizo::scene::MeshComponent& mc,
-                                   std::vector<glm::vec3>& out);
-
-/// Mesh-collider triangles by re-parsing the file. Kept as the fallback, and
-/// exposed so physmesh_check can assert the two sources agree -- a collider
-/// silently in the wrong place is far worse than a slow one.
-bool collider_triangles_from_disk(const std::string& path, std::vector<glm::vec3>& out);
 
 } // namespace schizo::editor

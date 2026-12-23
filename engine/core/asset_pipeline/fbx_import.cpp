@@ -2,7 +2,7 @@
 // in ufbx, so its API is isolated here.
 
 #include "fbx_import.h"
-#include "obj_import.h"   // path_stem / path_dir (shared path helpers)
+#include "obj_import.h"   // path_stem / path_dir / find_texture (shared path helpers)
 
 #include "ufbx.h"
 
@@ -11,6 +11,7 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace schizo::assets {
@@ -44,17 +45,27 @@ void map_color(const ufbx_material_map& m, float out[4], float dr, float dg, flo
     }
 }
 
-std::string texture_ref(const ufbx_material_map& m, const std::string& base_dir) {
-    if (!m.texture) return {};
-    const ufbx_string& rel = m.texture->relative_filename.length ? m.texture->relative_filename
-                                                                 : m.texture->filename;
-    if (!rel.length) return {};
-    return base_dir + std::string(rel.data, rel.length);
+// The picture of a material: inside the file, or beside it. `inside` maps the
+// bytes in the file to their place in `out.images`, so that several materials
+// share one.
+ImportedTexture picture_of(const ufbx_texture& t, const std::string& base_dir, ImportedScene& out,
+                           std::unordered_map<const void*, int>& inside) {
+    const ufbx_string& name = t.relative_filename.length ? t.relative_filename : t.filename;
+    const std::string ref(name.data, name.length);
+    if (t.content.size) {
+        const auto [it, fresh] = inside.try_emplace(t.content.data, static_cast<int>(out.images.size()));
+        if (fresh) {
+            const uint8_t* b = static_cast<const uint8_t*>(t.content.data);
+            out.images.push_back(ImportedImage{ref, std::vector<uint8_t>(b, b + t.content.size)});
+        }
+        return ImportedTexture{std::string(), it->second};
+    }
+    return ImportedTexture{ref.empty() ? std::string() : find_texture(base_dir, ref), -1};
 }
 
 }  // namespace
 
-bool import_fbx(const std::string& path, ImportedScene& out) {
+bool import_fbx(const std::string& path, ImportedScene& out, std::string* why) {
     ufbx_load_opts opts{};
     opts.target_axes            = ufbx_axes_right_handed_y_up;  // match OBJ/glTF
     opts.target_unit_meters     = 1.0f;
@@ -62,7 +73,10 @@ bool import_fbx(const std::string& path, ImportedScene& out) {
 
     ufbx_error err{};
     ufbx_scene* scene = ufbx_load_file(path.c_str(), &opts, &err);
-    if (!scene) return false;
+    if (!scene) {
+        if (why) *why = std::string(err.description.data, err.description.length);
+        return false;
+    }
 
     out = ImportedScene{};
     std::snprintf(out.name, sizeof(out.name), "%s", path_stem(path).c_str());
@@ -70,19 +84,32 @@ bool import_fbx(const std::string& path, ImportedScene& out) {
 
     // --- materials (global list; map ufbx_material* -> index) ---
     std::unordered_map<const ufbx_material*, int> mat_index;
+    std::vector<const ufbx_texture*>              mat_texture;   // per material, null = none
+    std::unordered_map<const void*, int>          inside;
     for (size_t i = 0; i < scene->materials.count; ++i) {
         const ufbx_material* m = scene->materials.data[i];
         CookedMaterial cm{};
         std::snprintf(cm.name, sizeof(cm.name), "%s",
                       m->name.length ? std::string(m->name.data, m->name.length).c_str() : "material");
         // ufbx normalises every shading model into `pbr`, so base_color is set
-        // even for classic Phong FBX (mapped from diffuse).
-        map_color(m->pbr.base_color, cm.base_color, 1, 1, 1, 1);
+        // even for classic Phong FBX (mapped from diffuse). A picture takes the
+        // place of the colour: exporters write a grey nobody sees beside it.
+        // The factor counts for both.
+        const ufbx_material_map& base = m->pbr.base_color;
+        const ufbx_texture* t = base.texture_enabled ? base.texture : nullptr;
+        if (t && t->file_textures.count) t = t->file_textures.data[0];   // under layers or shader nodes
+        ImportedTexture albedo;
+        if (t) albedo = picture_of(*t, base_dir, out, inside);
+        else   map_color(base, cm.base_color, 1, 1, 1, 1);
+        if (m->pbr.base_factor.has_value)
+            for (int c = 0; c < 3; ++c) cm.base_color[c] *= r2f(m->pbr.base_factor.value_real);
         cm.metallic  = r2f(m->pbr.metalness.value_real);
-        cm.roughness = r2f(m->pbr.roughness.value_real);
-        const std::string tex = texture_ref(m->pbr.base_color, base_dir);
-        if (!tex.empty()) std::snprintf(cm.albedo_tex, sizeof(cm.albedo_tex), "%s", tex.c_str());
+        // A file that names no roughness reads as 0, a mirror.
+        cm.roughness = m->pbr.roughness.has_value ? r2f(m->pbr.roughness.value_real) : 1.0f;
+        std::snprintf(cm.albedo_tex, sizeof(cm.albedo_tex), "%s", albedo.path.c_str());
         mat_index[m] = static_cast<int>(out.materials.size());
+        mat_texture.push_back(t);
+        out.albedo.push_back(std::move(albedo));
         out.materials.push_back(cm);
     }
     int default_mat = -1;
@@ -99,6 +126,9 @@ bool import_fbx(const std::string& path, ImportedScene& out) {
         if (node->is_root || !node->mesh) continue;
         const ufbx_mesh* mesh = node->mesh;
         const ufbx_matrix geo = node->geometry_to_world;
+        // A normal does not turn like a direction once a node is scaled unevenly.
+        const ufbx_matrix geo_normal = ufbx_matrix_for_normals(&geo);
+        const bool mirrored = ufbx_matrix_determinant(&geo) < 0;
 
         for (size_t pi = 0; pi < mesh->material_parts.count; ++pi) {
             const ufbx_mesh_part& part = mesh->material_parts.data[pi];
@@ -112,6 +142,7 @@ bool import_fbx(const std::string& path, ImportedScene& out) {
             } else {
                 mat_idx = ensure_default_mat();
             }
+            const ufbx_texture* tex = mat_idx < (int)mat_texture.size() ? mat_texture[mat_idx] : nullptr;
 
             std::vector<ImportedVertex> verts;
             std::vector<uint32_t>       indices;
@@ -131,15 +162,19 @@ bool import_fbx(const std::string& path, ImportedScene& out) {
                     ufbx_vec3 n{0, 1, 0};
                     if (mesh->vertex_normal.exists) {
                         n = ufbx_get_vertex_vec3(&mesh->vertex_normal, corner);
-                        n = ufbx_transform_direction(&geo, n);
+                        n = ufbx_vec3_normalize(ufbx_transform_direction(&geo_normal, n));
                     }
                     ufbx_vec2 uv{0, 0};
                     if (mesh->vertex_uv.exists) uv = ufbx_get_vertex_vec2(&mesh->vertex_uv, corner);
+                    if (tex && tex->has_uv_transform) {   // tiled or shifted in the material
+                        const ufbx_vec3 moved = ufbx_transform_position(&tex->uv_to_texture, {uv.x, uv.y, 0});
+                        uv = {moved.x, moved.y};
+                    }
 
                     VKey key{};
                     key.p[0] = r2f(p.x); key.p[1] = r2f(p.y); key.p[2] = r2f(p.z);
                     key.n[0] = r2f(n.x); key.n[1] = r2f(n.y); key.n[2] = r2f(n.z);
-                    key.t[0] = r2f(uv.x); key.t[1] = r2f(uv.y);
+                    key.t[0] = r2f(uv.x); key.t[1] = 1.0f - r2f(uv.y);   // from the top (model_import.h)
 
                     auto it = dedup.find(key);
                     uint32_t vid;
@@ -158,6 +193,8 @@ bool import_fbx(const std::string& path, ImportedScene& out) {
             }
 
             if (verts.empty() || indices.empty()) continue;
+            if (mirrored)   // else the front of every triangle would be its back
+                for (size_t t = 0; t + 2 < indices.size(); t += 3) std::swap(indices[t + 1], indices[t + 2]);
 
             ImportedMeshData md;
             md.vertex_stride = static_cast<uint32_t>(sizeof(ImportedVertex));
@@ -177,10 +214,11 @@ bool import_fbx(const std::string& path, ImportedScene& out) {
     }
 
     // Dependencies: referenced textures (the .fbx itself is the source).
-    for (const CookedMaterial& m : out.materials)
-        if (m.albedo_tex[0]) out.deps.push_back(m.albedo_tex);
+    for (const ImportedTexture& t : out.albedo)
+        if (!t.path.empty()) out.deps.push_back(t.path);
 
     ufbx_free_scene(scene);
+    if (out.meshes.empty() && why) *why = "there is no geometry in it";
     return !out.meshes.empty();
 }
 

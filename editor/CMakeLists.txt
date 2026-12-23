@@ -82,6 +82,7 @@ target_link_libraries(editor
         gws_ecs            # ECS World + components (Stage 1)
         gws_serialization  # reflection-driven archive (net snapshots, Stage 7)
         gws_asset_pipeline # cooked-asset bundles (Stage 2)
+        gws_model_import   # OBJ, FBX and USD files
         gws_physics        # Jolt-backed rigid bodies + character (Stage 4)
         gws_audio          # miniaudio device + spatial voice mixer (Stage 6)
         gws_ai             # navmesh + behavior trees (Stage 9)
@@ -120,6 +121,7 @@ target_sources(editor
         src/hierarchy_panel.cpp
         src/undo_commands.cpp
         src/asset_drop.cpp
+        src/dropped_files.cpp
         src/prefabs.cpp
         src/viewport_bar.cpp
         src/water_tools.cpp
@@ -157,6 +159,7 @@ target_sources(editor
         src/online_game.cpp
         src/script_api_editor.cpp
         src/scene_playback_manager.cpp
+        src/collider_mesh.cpp
         src/tracking_panel.cpp
         src/live_panel.cpp
         src/console_panel.cpp

@@ -1,9 +1,8 @@
 /**
  * @file vulkan_gltf_loader.cpp
  * @brief glTF loader implementation using the in-tree mini-tinygltf and
- *        stb_image. Common-case glTF only (static meshes, separate
- *        accessors, uint16/uint32 indices, no skinning/animation, no
- *        sparse accessors, no data-URI images).
+ *        stb_image. Common-case glTF only (static meshes, float
+ *        attributes, no skinning/animation, no sparse accessors).
  */
 
 #include "vulkan_gltf_loader.h"
@@ -34,18 +33,6 @@ Scene::~Scene() = default;
 
 namespace {
 
-// glTF componentType constants
-constexpr int kCompUnsignedShort = 5123;
-constexpr int kCompUnsignedInt   = 5125;
-constexpr int kCompFloat         = 5126;
-
-// Pull a typed pointer to the start of an accessor's data, given the
-// already-extracted bytes from `Model::GetAccessorData`.
-template <typename T>
-const T* as(const std::vector<uint8_t>& bytes) {
-    return reinterpret_cast<const T*>(bytes.data());
-}
-
 // Given a glTF image entry, decode its pixels via stb_image and return
 // (rgba_pixels, width, height). On success, caller MUST `stbi_image_free`.
 struct DecodedImage {
@@ -55,8 +42,7 @@ struct DecodedImage {
 };
 
 DecodedImage decode_glb_image(const tinygltf::Model& model,
-                              const tinygltf::Image& img,
-                              const std::string& gltf_dir) {
+                              const tinygltf::Image& img) {
     DecodedImage out;
     int comp = 0;
 
@@ -65,22 +51,17 @@ DecodedImage decode_glb_image(const tinygltf::Model& model,
         const auto& view = model.bufferViews[img.bufferView];
         if (view.buffer < 0 || view.buffer >= (int)model.buffers.size()) return out;
         const auto& buf  = model.buffers[view.buffer];
-        if (view.byteOffset + view.byteLength > (int)buf.data.size())   return out;
+        if (view.byteOffset < 0 || view.byteLength < 0 ||
+            static_cast<size_t>(view.byteOffset) + view.byteLength > buf.data.size()) return out;
 
         const uint8_t* src = buf.data.data() + view.byteOffset;
         out.pixels = stbi_load_from_memory(src, view.byteLength,
                                            &out.width, &out.height, &comp,
                                            STBI_rgb_alpha);
-    } else if (!img.uri.empty()) {
-        // External file relative to the .gltf.
-        const auto path = std::filesystem::path(gltf_dir) / img.uri;
-        out.pixels = stbi_load(path.string().c_str(),
-                               &out.width, &out.height, &comp, STBI_rgb_alpha);
     }
 
     if (!out.pixels) {
-        spdlog::warn("glTF: failed to decode image '{}': {}",
-                     img.uri.empty() ? img.name : img.uri,
+        spdlog::warn("glTF: failed to decode image '{}': {}", img.name,
                      stbi_failure_reason() ? stbi_failure_reason() : "(no reason)");
     }
     return out;
@@ -184,7 +165,7 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
     if (!parsed) return nullptr;
     tinygltf::Model& model = parsed->model;
 
-    const std::string gltf_dir = std::filesystem::path(path).parent_path().string();
+    const std::string gltf_dir = path.substr(0, path.find_last_of("/\\") + 1);   // with its slash; UTF-8
 
     auto scene = std::make_unique<Scene>();
 
@@ -228,24 +209,25 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
         const bool        srgb = tex_is_srgb[ti];
         const SamplerDesc sd   = sampler_desc_for(gt.sampler);
 
-        const bool external_file = !img.uri.empty() && img.bufferView < 0 &&
-                                   img.uri.rfind("data:", 0) != 0;
-
         std::shared_ptr<Texture> tex;
-        if (textures && external_file) {
-            // Route external files through the manager: dedup across scenes,
-            // cooked-`.ctex` support, hot reload.
-            TextureImportSettings st;
-            st.srgb     = srgb;
-            st.gen_mips = true;
-            st.sampler  = sd;
-            const std::string p =
-                (std::filesystem::path(gltf_dir) / img.uri).lexically_normal().generic_string();
-            tex = textures->load(p, st);
+        if (!img.uri.empty() && img.bufferView < 0) {
+            // A file beside the model. Through the manager when there is one:
+            // dedup across scenes, cooked-`.ctex` support, hot reload.
+            const std::u8string file = tinygltf::detail::utf8_path(gltf_dir + img.uri).lexically_normal().generic_u8string();
+            const std::string p(file.begin(), file.end());
+            if (textures) {
+                TextureImportSettings st;
+                st.srgb     = srgb;
+                st.gen_mips = true;
+                st.sampler  = sd;
+                tex = textures->load(p, st);
+            } else {
+                tex = Texture::create_from_file(device, p, srgb, /*gen_mips=*/true);
+            }
         } else {
-            // Embedded/data-URI image, or no manager: decode + upload directly,
-            // borrowing a cached sampler when a manager is present.
-            DecodedImage di = decode_glb_image(model, img, gltf_dir);
+            // Inside the model: decode + upload directly, borrowing a cached
+            // sampler when a manager is present.
+            DecodedImage di = decode_glb_image(model, img);
             if (di.pixels) {
                 const VkSampler s = textures ? textures->sampler(sd) : VK_NULL_HANDLE;
                 tex = Texture::create_from_pixels(device, di.pixels,
@@ -331,6 +313,7 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
     }
 
     // 3) Build meshes (one Mesh per glTF mesh; submeshes per primitive).
+    size_t parts_without_triangles = 0;
     scene->meshes.reserve(model.meshes.size());
     for (const auto& gmesh : model.meshes) {
         std::vector<SceneVertex> vertices;
@@ -341,72 +324,30 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
             const uint32_t vert_base = static_cast<uint32_t>(vertices.size());
             const uint32_t index_base = static_cast<uint32_t>(indices.size());
 
-            // Required: POSITION accessor.
-            auto pos_it = prim.attributes.find("POSITION");
-            if (pos_it == prim.attributes.end()) continue;
-            const auto& pos_accessor = model.accessors[pos_it->second];
-            const auto pos_bytes     = model.GetAccessorData(pos_it->second);
-            if (pos_accessor.type != "VEC3" || pos_accessor.componentType != kCompFloat) continue;
-
-            const size_t vcount = static_cast<size_t>(pos_accessor.count);
-
-            // Optional accessors.
-            std::vector<uint8_t> norm_bytes, uv_bytes, tan_bytes;
-            const tinygltf::Accessor* norm_acc = nullptr;
-            const tinygltf::Accessor* uv_acc   = nullptr;
-            const tinygltf::Accessor* tan_acc  = nullptr;
-
-            if (auto it = prim.attributes.find("NORMAL"); it != prim.attributes.end()) {
-                norm_acc   = &model.accessors[it->second];
-                norm_bytes = model.GetAccessorData(it->second);
-            }
-            if (auto it = prim.attributes.find("TEXCOORD_0"); it != prim.attributes.end()) {
-                uv_acc   = &model.accessors[it->second];
-                uv_bytes = model.GetAccessorData(it->second);
-            }
-            if (auto it = prim.attributes.find("TANGENT"); it != prim.attributes.end()) {
-                tan_acc   = &model.accessors[it->second];
-                tan_bytes = model.GetAccessorData(it->second);
-            }
-
-            const float* pos_p  = as<float>(pos_bytes);
-            const float* norm_p = !norm_bytes.empty() ? as<float>(norm_bytes) : nullptr;
-            const float* uv_p   = !uv_bytes.empty()   ? as<float>(uv_bytes)   : nullptr;
-            const float* tan_p  = !tan_bytes.empty()  ? as<float>(tan_bytes)  : nullptr;
+            const std::vector<float> pos = model.Floats(prim, "POSITION", 3);
+            const size_t vcount = pos.size() / 3;
+            const std::vector<uint32_t> corners = model.Triangles(prim, vcount);
+            if (corners.empty()) { ++parts_without_triangles; continue; }
+            std::vector<float> norm = model.Floats(prim, "NORMAL", 3), uv = model.Floats(prim, "TEXCOORD_0", 2),
+                               tan = model.Floats(prim, "TANGENT", 4);
+            if (norm.size() != vcount * 3) norm.clear();
+            if (uv.size() != vcount * 2)   uv.clear();
+            if (tan.size() != vcount * 4)  tan.clear();
 
             vertices.reserve(vertices.size() + vcount);
             for (size_t i = 0; i < vcount; ++i) {
                 SceneVertex v{};
-                v.position = {pos_p[i * 3 + 0], pos_p[i * 3 + 1], pos_p[i * 3 + 2]};
-                v.normal   = norm_p ? glm::vec3{norm_p[i * 3 + 0], norm_p[i * 3 + 1], norm_p[i * 3 + 2]}
-                                    : glm::vec3{0.0f, 1.0f, 0.0f};
-                v.uv       = uv_p ? glm::vec2{uv_p[i * 2 + 0], uv_p[i * 2 + 1]} : glm::vec2{0.0f};
-                v.tangent  = tan_p ? glm::vec4{tan_p[i * 4 + 0], tan_p[i * 4 + 1],
-                                                 tan_p[i * 4 + 2], tan_p[i * 4 + 3]}
-                                    : glm::vec4{1.0f, 0.0f, 0.0f, 1.0f};
+                v.position = {pos[i * 3 + 0], pos[i * 3 + 1], pos[i * 3 + 2]};
+                v.normal   = !norm.empty() ? glm::vec3{norm[i * 3 + 0], norm[i * 3 + 1], norm[i * 3 + 2]}
+                                           : glm::vec3{0.0f, 1.0f, 0.0f};
+                v.uv       = !uv.empty() ? glm::vec2{uv[i * 2 + 0], uv[i * 2 + 1]} : glm::vec2{0.0f};
+                v.tangent  = !tan.empty() ? glm::vec4{tan[i * 4 + 0], tan[i * 4 + 1], tan[i * 4 + 2], tan[i * 4 + 3]}
+                                          : glm::vec4{1.0f, 0.0f, 0.0f, 1.0f};
                 vertices.push_back(v);
             }
-
-            // Indices: required for indexed draws. Re-index against vert_base
-            // so multiple primitives can share one VBO.
-            if (prim.indices < 0 || prim.indices >= (int)model.accessors.size()) continue;
-            const auto& idx_accessor = model.accessors[prim.indices];
-            const auto  idx_bytes    = model.GetAccessorData(prim.indices);
-            const size_t icount = static_cast<size_t>(idx_accessor.count);
-            indices.reserve(indices.size() + icount);
-
-            if (idx_accessor.componentType == kCompUnsignedShort) {
-                const uint16_t* p = reinterpret_cast<const uint16_t*>(idx_bytes.data());
-                for (size_t i = 0; i < icount; ++i) indices.push_back(vert_base + p[i]);
-            } else if (idx_accessor.componentType == kCompUnsignedInt) {
-                const uint32_t* p = reinterpret_cast<const uint32_t*>(idx_bytes.data());
-                for (size_t i = 0; i < icount; ++i) indices.push_back(vert_base + p[i]);
-            } else {
-                spdlog::warn("glTF: unsupported index component type {}, primitive skipped",
-                             idx_accessor.componentType);
-                vertices.resize(vert_base); // rollback the vertex inserts
-                continue;
-            }
+            // Counted from vert_base, so several primitives can share one VBO.
+            indices.reserve(indices.size() + corners.size());
+            for (const uint32_t c : corners) indices.push_back(vert_base + c);
 
             Submesh sm{};
             sm.material_index = (prim.material >= 0)
@@ -416,7 +357,7 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
             // appends decimated tiers in place.
             MeshLod lod0{};
             lod0.index_offset       = index_base;
-            lod0.index_count        = static_cast<uint32_t>(icount);
+            lod0.index_count        = static_cast<uint32_t>(corners.size());
             lod0.distance_threshold = 0.0f;
             sm.lods.push_back(lod0);
             submeshes.push_back(std::move(sm));
@@ -438,8 +379,11 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
             Mesh::generate_lods(vertices, indices, submeshes, lod_ratios, lod_distances);
         }
 
-        scene->meshes.push_back(Mesh::create(device, vertices, indices, std::move(submeshes)));
+        // One place for every mesh of the file, null when it has no triangles: the nodes count them.
+        scene->meshes.push_back(indices.empty() ? nullptr : Mesh::create(device, vertices, indices, std::move(submeshes)));
     }
+    if (parts_without_triangles > 0)
+        spdlog::warn("GltfLoader: {}: {} part(s) have no triangles, or the file is cut off", path, parts_without_triangles);
 
     // 4) Walk nodes (flat for now, no hierarchy composition) and emit one
     //    DrawItem per submesh.
@@ -483,6 +427,11 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
                 scene->draw_items.push_back(d);
             }
         }
+    }
+
+    if (scene->draw_items.empty()) {
+        spdlog::error("GltfLoader: {}: nothing in it can be drawn", path);
+        return nullptr;
     }
 
     spdlog::info("GltfLoader: loaded {} ({} meshes, {} materials, {} textures, {} draws)",

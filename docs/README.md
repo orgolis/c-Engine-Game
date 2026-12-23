@@ -30,6 +30,7 @@
 | Page | What it covers |
 |---|---|
 | [Worlds and water](systems/WORLDS_AND_WATER.md) | terrain, biomes, presets, rivers, lakes, the sea |
+| [Models and colliders](systems/MODELS_AND_COLLIDERS.md) | which model files work, their size and pictures; triggers, friction, bounce |
 | [Foliage](systems/FOLIAGE.md) | trees, grass and rocks, wind |
 | [Lighting](systems/LIGHTING-SYSTEM.md) | lights, shadows, ambient light, caustics, fog, clouds |
 | [Materials](systems/MATERIAL-AND-PBR-SYSTEM.md) | surfaces, glass, `.mat` files |

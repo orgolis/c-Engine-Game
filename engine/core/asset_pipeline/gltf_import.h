@@ -23,9 +23,8 @@
 
 namespace schizo::assets {
 
-// Import a .gltf/.glb into `out`. Returns false on parse failure or when no
-// geometry could be read (e.g. a .gltf whose external .bin / data-URI buffer is
-// missing — tinygltf only resolves external .bin and embedded .glb buffers).
-bool import_gltf(const std::string& path, ImportedScene& out);
+// Import a .gltf/.glb into `out`. False with a reason in `why` when it cannot be
+// read: a file beside it is missing or cut off, or there are no triangles in it.
+bool import_gltf(const std::string& path, ImportedScene& out, std::string* why = nullptr);
 
 }  // namespace schizo::assets

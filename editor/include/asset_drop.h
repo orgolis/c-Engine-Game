@@ -52,6 +52,21 @@ inline Kind kind_of(const std::string& path) {
     return Kind::Unknown;
 }
 
+/// May a file dropped on the window from outside be copied into the project? What
+/// an object can use, and what a model names beside itself: an OBJ's materials, a
+/// glTF's numbers. Without those the model comes in grey, or not at all.
+inline bool belongs_in_project(const std::string& path) {
+    switch (kind_of(path)) {
+        case Kind::Mesh: case Kind::Texture: case Kind::Hdr: case Kind::Audio: return true;
+        default: break;
+    }
+    const size_t dot = path.find_last_of('.');
+    std::string e = dot == std::string::npos ? std::string() : path.substr(dot);
+    std::transform(e.begin(), e.end(), e.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return e == ".mtl" || e == ".bin";
+}
+
 // ---------------------------------------------------------------------------
 // What it landed on
 // ---------------------------------------------------------------------------

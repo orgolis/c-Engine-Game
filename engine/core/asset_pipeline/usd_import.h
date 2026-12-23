@@ -11,8 +11,10 @@
 //
 // Backed by the in-tree `tinyusdz` loader + its Tydra render-data converter
 // (third_party/tinyusdz). The declaration lives here; the implementation
-// (usd_import.cpp) is the only TU that includes tinyusdz. Link `tinyusdz_static`
-// into whatever builds it.
+// (usd_import.cpp) is the only TU that includes tinyusdz. Link `gws_model_import`.
+//
+// Not read: what a file refers to in other files (references, payloads, layers),
+// and copies made by a point instancer.
 
 #include "imported_scene.h"
 
@@ -21,7 +23,8 @@
 namespace schizo::assets {
 
 // Import a .usd/.usda/.usdc/.usdz into `out`. Returns false on parse failure or
-// when no geometry could be read.
-bool import_usd(const std::string& path, ImportedScene& out);
+// when no geometry could be read; `why` then says which. Call it through
+// model_import.h. One file at a time: a second call waits for the first.
+bool import_usd(const std::string& path, ImportedScene& out, std::string* why = nullptr);
 
 }  // namespace schizo::assets

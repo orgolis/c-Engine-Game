@@ -5,7 +5,7 @@
 // ====================
 //
 // Parses a Wavefront .obj into the neutral ImportedScene the cooker consumes —
-// the one importer we can ship without vendoring (FBX/USD need assimp/tinyusdz).
+// the one importer that needs no library. Call it through model_import.h.
 // Welds face corners by their (position, uv, normal) triple into a properly
 // indexed mesh (good LOD simplification downstream), interleaved as
 // position(3) + normal(3) + uv(2) = 32-byte vertices, position @ offset 0.
@@ -101,6 +101,15 @@ inline float ns_to_roughness(float ns) {
     float r = std::sqrt(2.0f / (ns + 2.0f));
     return r < 0.04f ? 0.04f : (r > 1.0f ? 1.0f : r);
 }
+
+// What follows the keyword on its line, without the blanks around it: a file or
+// a material may have a space in its name.
+inline std::string rest_of(std::istringstream& s) {
+    std::string r;
+    std::getline(s >> std::ws, r);
+    while (!r.empty() && (r.back() == '\r' || r.back() == ' ' || r.back() == '\t')) r.pop_back();
+    return r;
+}
 }  // namespace detail
 
 // Parse a Wavefront .mtl into CookedMaterials. `name_to_index` maps each
@@ -115,8 +124,24 @@ inline std::filesystem::path u8p(const std::string& s) {
         std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
 }
 
+// The picture a model names, as a path from here. The name was written on the
+// computer of whoever made the model: with the slashes of its system, often with
+// a whole path that is not here. So as it is written, else a file of that name
+// beside the model. When neither is there it is returned as written, for the
+// message that says what is missing.
+inline std::string find_texture(const std::string& base_dir, std::string ref) {
+    for (char& c : ref) if (c == '\\') c = '/';
+    while (ref.rfind("./", 0) == 0) ref.erase(0, 2);
+    const bool whole = !ref.empty() && (ref[0] == '/' || (ref.size() > 1 && ref[1] == ':'));
+    const std::string as_written = whole ? ref : base_dir + ref;
+    std::error_code ec;
+    if (std::filesystem::exists(u8p(as_written), ec)) return as_written;
+    const std::string beside = base_dir + ref.substr(ref.find_last_of('/') + 1);
+    return std::filesystem::exists(u8p(beside), ec) ? beside : as_written;
+}
+
 inline bool import_mtl(const std::string& mtl_path, const std::string& base_dir,
-                       std::vector<CookedMaterial>& out,
+                       std::vector<CookedMaterial>& out, std::vector<ImportedTexture>& albedo,
                        std::unordered_map<std::string, int>& name_to_index) {
     std::ifstream f(u8p(mtl_path));
     if (!f) return false;
@@ -126,11 +151,12 @@ inline bool import_mtl(const std::string& mtl_path, const std::string& base_dir,
         std::istringstream s(line);
         std::string key; s >> key;
         if (key == "newmtl") {
-            std::string name; s >> name;
+            const std::string name = detail::rest_of(s);
             name_to_index[name] = static_cast<int>(out.size());
             CookedMaterial m{};
             std::snprintf(m.name, sizeof(m.name), "%s", name.c_str());
             out.push_back(m);
+            albedo.resize(out.size());
             cur = static_cast<int>(out.size()) - 1;
         } else if (cur < 0) {
             continue;
@@ -148,13 +174,16 @@ inline bool import_mtl(const std::string& mtl_path, const std::string& base_dir,
         } else if (key == "Pm") {              // PBR metallic (exporter extension)
             float pm = 0; s >> pm; out[cur].metallic = pm;
         } else if (key == "map_Kd") {
-            // Take the last whitespace-token as the path (skips any map options
-            // like `-s 1 1 1`); covers the overwhelmingly common simple form.
-            std::string tok, last;
-            while (s >> tok) last = tok;
-            if (!last.empty()) {
-                const std::string ref = base_dir + last;
+            // The whole rest of the line when there is such a file (a name with
+            // spaces), else its last word: that skips options like `-s 1 1 1`.
+            const std::string rest = detail::rest_of(s);
+            if (!rest.empty()) {
+                std::string ref = find_texture(base_dir, rest);
+                std::error_code ec;
+                if (!std::filesystem::exists(u8p(ref), ec))
+                    ref = find_texture(base_dir, rest.substr(rest.find_last_of(" \t") + 1));
                 std::snprintf(out[cur].albedo_tex, sizeof(out[cur].albedo_tex), "%s", ref.c_str());
+                albedo[cur].path = std::move(ref);
             }
         }
     }
@@ -176,6 +205,7 @@ inline bool import_obj(const std::string& path, ImportedScene& out) {
     // emitted per non-empty bucket so each carries its own material.
     const std::string                 base_dir = path_dir(path);
     std::vector<CookedMaterial>       materials;
+    std::vector<ImportedTexture>      albedo;
     std::unordered_map<std::string, int> mat_name_to_index;
     std::map<int, std::vector<uint32_t>> mat_indices;
     int                               current_mat = -1;
@@ -208,19 +238,21 @@ inline bool import_obj(const std::string& path, ImportedScene& out) {
             positions.push_back({x, y, z});
         } else if (line[0] == 'v' && line[1] == 't') {
             std::istringstream s(line.substr(3)); float u = 0, v = 0; s >> u >> v;
-            uvs.push_back({u, v});
+            uvs.push_back({u, 1.0f - v});   // from the top (model_import.h)
         } else if (line[0] == 'v' && line[1] == 'n') {
             std::istringstream s(line.substr(3)); float x = 0, y = 0, z = 0; s >> x >> y >> z;
             normals.push_back({x, y, z});
         } else if (line.rfind("mtllib", 0) == 0) {
-            std::istringstream s(line); std::string key, name; s >> key >> name;
+            std::istringstream s(line); std::string key; s >> key;
+            const std::string name = detail::rest_of(s);
             if (!name.empty()) {
-                deps.push_back(base_dir + name);   // the .mtl is a dependency
-                import_mtl(base_dir + name, base_dir, materials, mat_name_to_index);
+                const std::string mtl = find_texture(base_dir, name);
+                deps.push_back(mtl);   // the .mtl is a dependency
+                import_mtl(mtl, base_dir, materials, albedo, mat_name_to_index);
             }
         } else if (line.rfind("usemtl", 0) == 0) {
-            std::istringstream s(line); std::string key, name; s >> key >> name;
-            auto it = mat_name_to_index.find(name);
+            std::istringstream s(line); std::string key; s >> key;
+            auto it = mat_name_to_index.find(detail::rest_of(s));
             current_mat = (it != mat_name_to_index.end()) ? it->second : -1;
         } else if (line[0] == 'f' && line[1] == ' ') {
             std::istringstream s(line.substr(2)); std::string tok;
@@ -251,6 +283,7 @@ inline bool import_obj(const std::string& path, ImportedScene& out) {
     // shipped none. The default sits at the end so real materials keep their
     // .mtl indices.
     out.materials = std::move(materials);
+    out.albedo    = std::move(albedo);
     int default_mat = -1;
     auto ensure_default_mat = [&]() -> int {
         if (default_mat < 0) {
@@ -289,8 +322,8 @@ inline bool import_obj(const std::string& path, ImportedScene& out) {
     // Record dependencies (the .mtl libraries + every referenced texture) so an
     // incremental cook re-cooks this scene when any of them change.
     out.deps = std::move(deps);
-    for (const CookedMaterial& m : out.materials)
-        if (m.albedo_tex[0]) out.deps.push_back(m.albedo_tex);
+    for (const ImportedTexture& t : out.albedo)
+        if (!t.path.empty()) out.deps.push_back(t.path);
 
     return true;
 }

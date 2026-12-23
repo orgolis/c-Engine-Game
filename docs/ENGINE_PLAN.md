@@ -36,9 +36,8 @@ renumbered.
 
 ## Bugs and dead controls
 
-BUG-1 to BUG-4, BUG-9, BUG-10 and BUG-19 were found by reading the code and have not been
-tried out in the running editor. BUG-5 to BUG-8 are older findings. BUG-15 to BUG-18 were
-tried out; each issue says how.
+BUG-3 and BUG-4 were found by reading the code and have not been tried out in the running
+editor. BUG-5 to BUG-8 are older findings.
 
 | ID | What | Where | Size |
 |---|---|---|---|
@@ -48,7 +47,7 @@ tried out; each issue says how.
 | [BUG-6] | A crash in v0.8.2 that was never explained | [OPEN_CRASH_20260830.md](research/OPEN_CRASH_20260830.md) has the first step | S |
 | [BUG-7] | `skinning_check` crashed at exit twice in about 90 runs, after every test had passed | [PERFORMANCE_AUDIT.md](research/PERFORMANCE_AUDIT.md), F16 | M |
 | [BUG-8] | The same run gives slightly different pictures while the GPU is the bottleneck | PERFORMANCE_AUDIT.md, F14 (o) | M |
-| [BUG-10] | An FBX or USD file stays a cube in the editor. The asset browser lists both as meshes, and the loader knows only glTF, OBJ and `.pak` | `scene_render_bridge.h:256`; both importers exist and only `tools/assetcook` calls them | S |
+| NEW-15 | A glTF looks wrong when some of its parts are nested below others (they stand in the wrong place in the picture, and somewhere else again for the collider), or when it has a normal map and no tangents (the detail is lit from the wrong side) | `GltfLoader::build`, `skinned_gltf_loader.cpp`, `LoadMeshTriangles_GLTF`; `gltf_import.cpp` places the parts right | M |
 
 ## What there is and what is missing
 
@@ -73,10 +72,9 @@ serialization, a frame allocator, live debug switches, crash and hang reports, a
 
 ### Assets
 
-**There is** import of glTF and OBJ in the background (FBX and USD only through the
-`assetcook` tool), a cook with a content-hash database, BC1/3/5/7 textures, LZ4
-packages, mesh LODs, hot reload of textures, meshes, materials, shaders and scenes, and
-`gws cook`.
+**There is** import of glTF, OBJ, FBX and USD in the background, a cook with a content-hash
+database, BC1/3/5/7 textures, LZ4 packages, mesh LODs, hot reload of textures, meshes,
+materials, shaders and scenes, and `gws cook`.
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
@@ -548,7 +546,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [BUG-6]: https://github.com/orgolis/c-Engine-Game/issues/205
 [BUG-7]: https://github.com/orgolis/c-Engine-Game/issues/204
 [BUG-8]: https://github.com/orgolis/c-Engine-Game/issues/203
-[BUG-10]: https://github.com/orgolis/c-Engine-Game/issues/201
 [FND-1]: https://github.com/orgolis/c-Engine-Game/issues/200
 [FND-2]: https://github.com/orgolis/c-Engine-Game/issues/199
 [FND-3]: https://github.com/orgolis/c-Engine-Game/issues/198

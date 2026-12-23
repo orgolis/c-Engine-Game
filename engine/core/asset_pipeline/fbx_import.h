@@ -16,7 +16,7 @@
 // requirement; broader format coverage (USD, etc.) can add Assimp later.
 //
 // The declaration lives here; the implementation (fbx_import.cpp) is the only
-// TU that includes ufbx. Link the `ufbx` target into whatever builds it.
+// TU that includes ufbx. Link `gws_model_import`.
 
 #include "imported_scene.h"
 
@@ -25,7 +25,7 @@
 namespace schizo::assets {
 
 // Import a .fbx into `out`. Returns false on parse failure or when no geometry
-// could be read.
-bool import_fbx(const std::string& path, ImportedScene& out);
+// could be read; `why` then says which. Call it through model_import.h.
+bool import_fbx(const std::string& path, ImportedScene& out, std::string* why = nullptr);
 
 }  // namespace schizo::assets

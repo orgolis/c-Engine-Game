@@ -7,7 +7,7 @@ It covers all 166 issues that were open on 2026-12-22 (v0.9.47). Nine more thing
 five while it was written and four while 1a was built. They are called **NEW-1** to
 **NEW-9** here and have no issue. The last four stand in their block without a number, so
 that the numbers of the others stay. **NEW-10** to **NEW-14** are wishes that came later.
-NEW-10 has no place in the order yet.
+NEW-10 has no place in the order yet. **NEW-15** turned up while 1d was built.
 
 ## The order
 
@@ -66,7 +66,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] **15** · [BUG-1] · A light loses its colour on loading (S)
 - [x] **16** · [BUG-9] · A collider set to Trigger is solid (S)
 - [x] **17** · [PHY-7] · Friction and bounce per collider (S)
-- [ ] **18** · [BUG-10] · FBX and USD files stay a cube (S)
+- [x] **18** · [BUG-10] · FBX and USD files stay a cube (S)
 - [x] **19** · [BUG-19] · Mortal, Building and Perks have no fields (S)
 - [x] NEW-9 · Animations and particles go on in Pause (S)
 
@@ -77,6 +77,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] **22** · [BUG-5] · Play crashes on a CPU without AVX2 (S)
 - [ ] **23** · [BUG-6] · A crash in v0.8.2 that was never explained (S)
 - [ ] **24** · [BUG-7] · `skinning_check` crashed at exit twice in about 90 runs (M)
+- [ ] NEW-15 · A glTF with nested parts or a normal map looks wrong (M)
 
 ### Step 2: Small and certain
 
@@ -462,13 +463,6 @@ Some issues build a piece that others wait for. Build it so that all of them can
 
 ### 1. Bugs and dead controls
 
-#### 1d. Things that come out wrong
-
-- **18 · [BUG-10]** (S) **FBX and USD files stay a cube.** Call `import_fbx` and
-  `import_usd` in the editor's mesh loader, as `tools/assetcook` does. If the USD library
-  makes the editor much larger, connect FBX only and stop listing USD files as meshes.
-  *Proof:* one file of each kind shows its shape.
-
 #### 1e. Dead controls and crashes
 
 - **20 · [BUG-3]** (S) **Settings in the Inspector that nothing reads.** Take them out: the
@@ -493,6 +487,21 @@ Some issues build a piece that others wait for. Build it so that all of them can
   in a loop with the crash reports on until it happens. The report names the thread. First
   suspect: the device is closed before the workers are done. *Proof:* 500 runs without a
   crash.
+- **NEW-15** (M) **A glTF with nested parts or a normal map looks wrong.** Two things, and
+  both change how existing models look, so they come with pictures from before and after.
+  - *Parts below parts.* The renderer places each part only by its own node, the collider
+    by none, and the cooker by all of them. A lens below a scope lands in the wrong place.
+    One function that walks from the scene's roots down, for all three.
+  - *Normal maps.* A file may leave the tangents out, and most do. The renderer then takes
+    the same direction for every point, and the surface detail is lit from the wrong side.
+    Calculate them as for OBJ and FBX (`generate_tangents`), also in the skinned loader and
+    on the worker that reads the file.
+  - Along with them: normals for a file without any, numbers kept in one or two bytes
+    (`KHR_mesh_quantization`, such a file is a cube today), and parts that hang on a bone
+    of a skinned model, which are not drawn at all.
+
+  *Proof:* a nested plate lies in the same place in the picture, the collider and the cooked
+  file; a normal map looks the same on a glTF with tangents and on one without.
 
 ### 2. Small and certain
 
@@ -552,8 +561,9 @@ comes first. 2d has to be there before steps 3 and 4.
 
 - **35 · [FND-8]** (M) **Remove code nothing uses.** Three commits: first the files that are
   not compiled, then the 41 that still are, then the headers that only three switched-off
-  panels include, together with those panels. *Proof:* all programs build, all checks pass,
-  and the build is shorter.
+  panels include, together with those panels. Since v0.9.51 nothing calls
+  `engine/core/assets` either (`AssetManager`, `MeshAsset`, and `GetMeshAsset` of the mesh
+  component). *Proof:* all programs build, all checks pass, and the build is shorter.
 - **36 · [FND-10]** (S) **One place for each shader.** As the issue says: two files move to
   `tools/`, nine files and 17 texts go, and `gws shaders` uses `tools/`. *Proof:*
   `shadersource_check` fails when a shader has two sources.

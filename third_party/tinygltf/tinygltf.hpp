@@ -1,25 +1,68 @@
 #ifndef TINYGLTF_HEADER_ONLY_DEFINITION
 #define TINYGLTF_HEADER_ONLY_DEFINITION
 
+#include <algorithm>
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <map>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <filesystem>
+#include <utility>
 
 // Open a file whose name is UTF-8 (the project's convention). A narrow
 // std::ifstream goes through the ANSI codepage on Windows and fails for
 // non-ASCII filenames (e.g. Cyrillic); constructing the path from UTF-8 uses
-// the wide Win32 API. Shared by the ASCII + binary loaders below.
+// the wide Win32 API. Shared by the ASCII + binary loaders below. A name that is
+// not UTF-8 (an old exporter's) is the name of no file.
 namespace tinygltf { namespace detail {
 inline std::filesystem::path utf8_path(const std::string& s) {
+    try {
 #if defined(__cpp_char8_t)
-    return std::filesystem::path(
-        std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+        return std::filesystem::path(
+            std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
 #else
-    return std::filesystem::u8path(s);
+        return std::filesystem::u8path(s);
 #endif
+    } catch (const std::exception&) { return {}; }
+}
+
+// The name of a file in a glTF is a URI: "My%20model.bin" is "My model.bin".
+inline std::string file_of_uri(const std::string& uri) {
+    auto hex = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+    std::string s;
+    for (size_t i = 0; i < uri.size(); ++i) {
+        const int hi = uri[i] == '%' && i + 2 < uri.size() ? hex(uri[i + 1]) : -1;
+        const int lo = hi >= 0 ? hex(uri[i + 2]) : -1;
+        if (lo < 0) { s += uri[i]; continue; }
+        s += static_cast<char>(hi * 16 + lo);
+        i += 2;
+    }
+    return s;
+}
+
+// "data:image/png;base64,iVBO...": the file itself, written into the glTF as text.
+// False when `uri` is the name of a file.
+inline bool bytes_of_uri(const std::string& uri, std::vector<uint8_t>& out, std::string* mime = nullptr) {
+    if (uri.rfind("data:", 0) != 0) return false;
+    const size_t comma = uri.find(',');
+    if (mime) *mime = uri.substr(5, std::min(uri.find(';'), comma) - 5);
+    out.clear();
+    if (comma == std::string::npos) return true;
+    out.reserve((uri.size() - comma) / 4 * 3);
+    uint32_t bits = 0;
+    int have = 0;
+    for (size_t i = comma + 1; i < uri.size(); ++i) {
+        const char c = uri[i];
+        const int v = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+        if (v < 0) continue;   // '=' at the end
+        bits = bits << 6 | static_cast<uint32_t>(v);
+        have += 6;
+        if (have >= 8) { have -= 8; out.push_back(static_cast<uint8_t>(bits >> have)); }
+    }
+    return true;
 }
 }}  // namespace tinygltf::detail
 #include <sstream>
@@ -296,31 +339,60 @@ struct Model {
     int scene = 0;
     std::string path;
 
-    std::vector<uint8_t> GetAccessorData(int accessor_idx) const {
-        if (accessor_idx < 0 || accessor_idx >= accessors.size()) {
-            return {};
-        }
+    /// The first element of an accessor and the way to the next one. Null when there is
+    /// none, or less than it says: the file is cut off.
+    const uint8_t* Elements(int accessor, size_t& stride) const {
+        if (accessor < 0 || accessor >= static_cast<int>(accessors.size())) return nullptr;
+        const Accessor& a = accessors[accessor];
+        if (a.count <= 0 || a.byteOffset < 0 || a.bufferView < 0 || a.bufferView >= static_cast<int>(bufferViews.size())) return nullptr;
+        const BufferView& view = bufferViews[a.bufferView];
+        if (view.byteOffset < 0 || view.buffer < 0 || view.buffer >= static_cast<int>(buffers.size())) return nullptr;
+        const std::vector<uint8_t>& data = buffers[view.buffer].data;
+        const size_t element = static_cast<size_t>(GetAccessorComponentCount(a)) * GetAccessorComponentSize(a);
+        stride = view.byteStride > 0 ? static_cast<size_t>(view.byteStride) : element;
+        const size_t first = static_cast<size_t>(view.byteOffset) + a.byteOffset;
+        return first + (static_cast<size_t>(a.count) - 1) * stride + element <= data.size() ? data.data() + first : nullptr;
+    }
 
-        const auto& accessor = accessors[accessor_idx];
-        if (accessor.bufferView < 0 || accessor.bufferView >= bufferViews.size()) {
-            return {};
-        }
+    /// The numbers of a primitive's attribute, `components` floats for each point. Empty
+    /// when it has none of that kind.
+    std::vector<float> Floats(const Primitive& p, const char* attribute, size_t components) const {
+        const auto it = p.attributes.find(attribute);
+        size_t stride = 0;
+        const uint8_t* from = it != p.attributes.end() ? Elements(it->second, stride) : nullptr;
+        if (!from) return {};
+        const Accessor& a = accessors[it->second];
+        if (a.componentType != 5126 || GetAccessorComponentCount(a) != static_cast<int>(components)) return {};
+        std::vector<float> out(static_cast<size_t>(a.count) * components);
+        for (size_t i = 0; i < static_cast<size_t>(a.count); ++i)
+            std::memcpy(&out[i * components], from + i * stride, components * sizeof(float));
+        return out;
+    }
 
-        const auto& bufferView = bufferViews[accessor.bufferView];
-        if (bufferView.buffer < 0 || bufferView.buffer >= buffers.size()) {
-            return {};
+    /// The triangles of a primitive, three corners each: from its list of indices, or its
+    /// `points` in their order when it has none. A triangle with a corner beyond the points
+    /// is left out. Empty for lines and points, and when the list is cut off.
+    std::vector<uint32_t> Triangles(const Primitive& p, size_t points) const {
+        std::vector<uint32_t> list, out;
+        if (p.mode < 4 || p.mode > 6) return out;
+        if (p.indices < 0) {
+            for (size_t i = 0; i < points; ++i) list.push_back(static_cast<uint32_t>(i));
+        } else {
+            size_t stride = 0;
+            const uint8_t* from = Elements(p.indices, stride);
+            if (!from) return out;
+            const Accessor& a = accessors[p.indices];
+            const size_t size = static_cast<size_t>(GetAccessorComponentSize(a));
+            list.resize(static_cast<size_t>(a.count));
+            for (size_t i = 0; i < list.size(); ++i) std::memcpy(&list[i], from + i * stride, size);
         }
-
-        const auto& buffer = buffers[bufferView.buffer];
-        int stride = bufferView.byteStride > 0 ? bufferView.byteStride : GetAccessorComponentCount(accessor) * GetAccessorComponentSize(accessor);
-        int start = bufferView.byteOffset + accessor.byteOffset;
-        int size = accessor.count * stride;
-
-        std::vector<uint8_t> result;
-        if (start + size <= buffer.data.size()) {
-            result.insert(result.end(), buffer.data.begin() + start, buffer.data.begin() + start + size);
+        out.reserve(p.mode == 4 ? list.size() : list.size() * 3);
+        for (size_t i = 0; i + 2 < list.size(); i += p.mode == 4 ? 3 : 1) {     // 4 = a list, 5 = a strip, 6 = a fan
+            uint32_t a = list[p.mode == 6 ? 0 : i], b = list[i + 1], c = list[i + 2];
+            if (p.mode == 5 && i % 2 == 1) std::swap(a, b);                     // every second one of a strip is turned round
+            if (a < points && b < points && c < points) out.insert(out.end(), {a, b, c});
         }
-        return result;
+        return out;
     }
 
     static int GetAccessorComponentCount(const Accessor& accessor) {
@@ -564,6 +636,14 @@ public:
             return false;
         }
 
+        ifs.seekg(0, std::ios::end);
+        const uint64_t file_size = static_cast<uint64_t>(ifs.tellg());
+        ifs.seekg(0, std::ios::beg);
+        if (file_size < 20) {
+            if (err) *err = "the file is cut off";
+            return false;
+        }
+
         // Read glTF binary header
         uint32_t magic;
         ifs.read(reinterpret_cast<char*>(&magic), 4);
@@ -593,6 +673,10 @@ public:
             return false;
         }
 
+        if (chunkLength > file_size - 20) {
+            if (err) *err = "the file is cut off";
+            return false;
+        }
         std::vector<char> json_data_raw(chunkLength);
         ifs.read(json_data_raw.data(), chunkLength);
         std::string json_str(json_data_raw.begin(), json_data_raw.end());
@@ -607,11 +691,18 @@ public:
         // parsed by LoadFromJson below), so we must inject the BIN data AFTER
         // the JSON is parsed — otherwise .glb geometry is silently dropped.
         std::vector<uint8_t> bin_data;
-        ifs.read(reinterpret_cast<char*>(&chunkLength), 4);
-        ifs.read(reinterpret_cast<char*>(&chunkType), 4);
-        if (chunkType == 0x004E4942) { // 'BIN\0'
-            bin_data.resize(chunkLength);
-            ifs.read(reinterpret_cast<char*>(bin_data.data()), chunkLength);
+        const uint64_t bin_at = 20 + static_cast<uint64_t>(chunkLength) + 8;
+        if (bin_at <= file_size) {
+            ifs.read(reinterpret_cast<char*>(&chunkLength), 4);
+            ifs.read(reinterpret_cast<char*>(&chunkType), 4);
+            if (chunkType == 0x004E4942) { // 'BIN\0'
+                if (chunkLength > file_size - bin_at) {
+                    if (err) *err = "the file is cut off";
+                    return false;
+                }
+                bin_data.resize(chunkLength);
+                ifs.read(reinterpret_cast<char*>(bin_data.data()), chunkLength);
+            }
         }
 
         if (!LoadFromJson(model, json_data, filename, err, warn)) return false;
@@ -644,16 +735,24 @@ private:
                 buffer.uri = buf_json.GetStringAsString("uri", "");
                 buffer.byteLength = buf_json.GetNumberAsInt("byteLength", 0);
                 
-                // Load external binary file if URI is provided
-                if (!buffer.uri.empty() && buffer.uri.find("data:") == std::string::npos) {
+                if (detail::bytes_of_uri(buffer.uri, buffer.data)) {
+                    buffer.uri.clear();
+                } else if (!buffer.uri.empty()) {   // a file beside this one
+                    buffer.uri = detail::file_of_uri(buffer.uri);
                     std::string bin_path = filename.substr(0, filename.find_last_of("/\\") + 1) + buffer.uri;
-                    std::ifstream bin_file(bin_path, std::ios::binary);
-                    if (bin_file) {
-                        bin_file.seekg(0, std::ios::end);
-                        size_t file_size = bin_file.tellg();
-                        bin_file.seekg(0, std::ios::beg);
-                        buffer.data.resize(file_size);
-                        bin_file.read(reinterpret_cast<char*>(buffer.data.data()), file_size);
+                    std::ifstream bin_file(detail::utf8_path(bin_path), std::ios::binary);
+                    if (!bin_file) {
+                        if (err) *err = "its file '" + buffer.uri + "' is not there";
+                        return false;
+                    }
+                    bin_file.seekg(0, std::ios::end);
+                    size_t file_size = bin_file.tellg();
+                    bin_file.seekg(0, std::ios::beg);
+                    buffer.data.resize(file_size);
+                    bin_file.read(reinterpret_cast<char*>(buffer.data.data()), file_size);
+                    if (buffer.byteLength > 0 && file_size < static_cast<size_t>(buffer.byteLength)) {
+                        if (err) *err = "its file '" + buffer.uri + "' is cut off";
+                        return false;
                     }
                 }
                 model->buffers.push_back(buffer);
@@ -789,6 +888,19 @@ private:
                 image.uri        = img_json.GetStringAsString("uri", "");
                 image.mimeType   = img_json.GetStringAsString("mimeType", "");
                 image.bufferView = img_json.GetNumberAsInt("bufferView", -1);
+                // Written into the file as text: like one in a .glb from here on.
+                Buffer inside;
+                if (detail::bytes_of_uri(image.uri, inside.data, &image.mimeType)) {
+                    BufferView view;
+                    view.buffer     = static_cast<int>(model->buffers.size());
+                    view.byteLength = static_cast<int>(inside.data.size());
+                    image.uri.clear();
+                    image.bufferView = static_cast<int>(model->bufferViews.size());
+                    model->buffers.push_back(std::move(inside));
+                    model->bufferViews.push_back(view);
+                } else {
+                    image.uri = detail::file_of_uri(image.uri);
+                }
                 model->images.push_back(image);
             }
         }

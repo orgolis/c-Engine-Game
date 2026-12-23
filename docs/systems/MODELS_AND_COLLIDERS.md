@@ -1,0 +1,84 @@
+# Models and colliders
+
+## Which files work
+
+| File | Shape | Colour | Movement |
+|---|---|---|---|
+| `.glb`, `.gltf` | yes | every picture a glTF can have: colour, normals, metal, roughness, glow | yes, see [Characters](CHARACTERS.md) |
+| `.fbx` | yes | the colour, metal and roughness, and the colour's picture | no |
+| `.usd`, `.usda`, `.usdc`, `.usdz` | yes | the same | no |
+| `.obj` with its `.mtl` | yes | the same | no |
+
+So glTF is the best choice when the program that made the model can write it, and the only
+one for anything with bones. FBX and USD are read since v0.9.51.
+
+**To bring a model in**, drop its files on the editor window. They are copied to
+`assets/models`. Drop everything that belongs together at once: the `.obj` with its `.mtl`
+and pictures, the `.gltf` with its `.bin`. A `.glb`, a `.usdz` and an FBX with embedded
+media have it all in one file. Then drag the model from the asset browser onto an object,
+for example a new cube: it gets that shape.
+
+**When the file changes**, the model in the editor changes with it. Export it again from
+Blender and look.
+
+**While an object is still a cube**, its model has not been read. The log says why: the file
+is not there, or a `.gltf` came without its `.bin`, or it is damaged. When only the picture
+is missing, the log names the picture.
+
+## Size and direction
+
+- 1 unit is 1 metre, and Y is up. FBX and USD files say what their own unit and up axis are,
+  and the model is turned and scaled to fit: 180 cm in the file are 1.8 m in the scene. A USD
+  file that names no unit is in centimetres; that is the rule of the format.
+- An OBJ says neither. Its numbers are taken as metres with Y up, so choose that in the
+  export.
+- A model faces +Z.
+
+## Pictures
+
+A picture is looked for where the file names it, and then beside the model. The path is
+often one of the computer the model was made on, so putting the picture next to the model
+is enough. Names may have spaces and letters of any language.
+
+The picture replaces the colour of the material. For more than one picture on an FBX, USD
+or OBJ (normals, roughness, glow), give the object a [`.mat` file](MATERIAL-AND-PBR-SYSTEM.md).
+
+## What is not read from glTF yet
+
+- Parts that are nested below other parts keep only their own position. Apply the transforms
+  in the export, or join the parts.
+- A normal map needs the tangents in the file. In Blender's export: **Data > Mesh >
+  Tangents**.
+- Compressed files (Draco, meshopt) and those with numbers in two bytes
+  (`KHR_mesh_quantization`). They stay a cube, and the log says so.
+
+## What is not read from FBX and USD
+
+- bones, animations, cameras and lights
+- in USD, what a file refers to in other files (references, payloads, layers) and the copies
+  of a point instancer. Export the scene as one flat file, or as USDZ.
+
+## Colliders
+
+A collider is what other things bump into. Its shape is a box, a sphere, a capsule, a
+cylinder, a plane, or the model itself (**Mesh**). A model that moves collides as if a
+cloth were pulled tight around it, without its holes and dents.
+
+| Setting | What it does |
+|---|---|
+| **Trigger** | Not solid. People, crates and bullets go through it, and gravity leaves it alone, so the settings below are gone. To notice who is inside, add a **Trigger Volume** component. |
+| **Dynamic** | Falls, rolls and gets pushed. Off: it never moves. |
+| **Mass** | In kilograms, for a dynamic one. |
+| **Friction** | 0 is ice, 1 is rubber. Both that touch count. After the same push of 5 m/s a crate slides 14 m in three seconds on 0, and stops after 1.7 m on 1. Starts at 0.5. |
+| **Bounce** | 0 stays down, 1 comes back up as high as it was. Of two that touch, the larger counts. Starts at 0.2. |
+
+People do not slide: friction and bounce are for things. Before v0.9.51 a trigger was solid.
+
+## For programmers
+
+`import_model` (`engine/core/asset_pipeline/model_import.h`) reads OBJ, FBX and USD for the
+editor, the physics and the cooker alike. A glTF goes through `Model::Floats` and
+`Model::Triangles` (`third_party/tinygltf/tinygltf.hpp`, which is our own code) in all
+three. The triangles of a Mesh collider come from `collider_triangles`
+(`editor/src/collider_mesh.cpp`). `modelimport_check` writes one plate in every format and
+compares what comes out; `model_check` loads it as the editor does, with its collider.

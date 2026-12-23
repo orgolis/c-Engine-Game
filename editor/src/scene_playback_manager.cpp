@@ -8,22 +8,18 @@
 #include "collider_component.h"
 #include "camera_component.h"
 #include "mesh_component.h"
-#include "assets/mesh_asset.h"       // MeshAsset primitives â€” collider triangles without a disk read
 #include "asset_path_util.h"       // resolve_asset_path / utf8_path (shared w/ render loader)
+#include "collider_mesh.h"         // the triangles of a Mesh collider
 #include "terrain_component.h"
 #include "foliage.h"                 // solid trees and rocks in Play
 #include "water_component.h"
 #include "jobs/job_system.h"        // collider meshes parsed side by side
-#include "asset_manager.h"
 #include "physics/jolt_physics.h"   // Stage 4 â€” Jolt-backed PhysicsWorld
-#include "tinygltf.hpp"
 #include <algorithm>
-#include <charconv>
 #include <cctype>
 #include <cfloat>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -37,253 +33,6 @@
 #include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace schizo::editor {
-
-namespace {
-
-// ----------------------------------------------------------------------------
-// Triangle loader for Mesh colliders.
-// Output: flat 3N-vertex list, every three consecutive vertices form one
-// triangle. Coordinates are in the mesh asset's own local space (no node
-// hierarchy transforms applied â€” assumes the asset's mesh is already at
-// origin, which is the common case for prop / level chunks).
-// ----------------------------------------------------------------------------
-
-bool LoadMeshTriangles_OBJ(const std::string& path, std::vector<glm::vec3>& out) {
-    // utf8_path: non-ASCII filenames (Cyrillic etc.) fail with a narrow ifstream.
-    // The whole file in one read, then parsed in place with from_chars: no
-    // stream or string per line (a per-line istringstream made a 30 MB model
-    // take 100+ ms, and far longer when several files parse side by side --
-    // they all queue on the locale and the heap).
-    std::ifstream f(utf8_path(path), std::ios::binary);
-    if (!f.is_open()) return false;
-    std::string buf;
-    f.seekg(0, std::ios::end);
-    const std::streamoff size = f.tellg();
-    if (size <= 0) return false;
-    buf.resize(static_cast<size_t>(size));
-    f.seekg(0, std::ios::beg);
-    f.read(buf.data(), size);
-    buf.resize(static_cast<size_t>(f.gcount()));
-
-    const char* p   = buf.data();
-    const char* end = p + buf.size();
-    auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
-    auto skip_blank = [&](const char* q) { while (q < end && blank(*q)) ++q; return q; };
-    auto read_float = [&](const char*& q) {
-        q = skip_blank(q);
-        if (q < end && *q == '+') ++q;
-        float v = 0.0f;
-        auto r = std::from_chars(q, end, v);
-        if (r.ec == std::errc()) q = r.ptr;
-        return v;
-    };
-
-    std::vector<glm::vec3> positions;
-    std::vector<int> verts;
-    while (p < end) {
-        const char* eol = static_cast<const char*>(std::memchr(p, '\n', static_cast<size_t>(end - p)));
-        if (!eol) eol = end;
-        if (eol - p >= 2 && p[1] == ' ' && (p[0] == 'v' || p[0] == 'f')) {
-            const char* q = p + 2;
-            if (p[0] == 'v') {
-                glm::vec3 v;
-                v.x = read_float(q); v.y = read_float(q); v.z = read_float(q);
-                positions.push_back(v);
-            } else {
-                // Face: each "vertex/uv/normal" spec, just the position
-                // index, fan-triangulated.
-                verts.clear();
-                while (true) {
-                    while (q < eol && blank(*q)) ++q;
-                    if (q >= eol) break;
-                    const char* spec_end = q;
-                    while (spec_end < eol && !blank(*spec_end)) ++spec_end;
-                    int vi = 0;
-                    const char* num = (*q == '+') ? q + 1 : q;
-                    std::from_chars(num, spec_end, vi);   // stops at the '/' (0 when it is not a number)
-                    q = spec_end;
-                    if (vi > 0) vi -= 1;
-                    else if (vi < 0) vi += static_cast<int>(positions.size());
-                    else continue;
-                    if (vi < 0 || vi >= static_cast<int>(positions.size())) continue;
-                    verts.push_back(vi);
-                }
-                for (size_t i = 1; i + 1 < verts.size(); ++i) {
-                    out.push_back(positions[verts[0]]);
-                    out.push_back(positions[verts[i]]);
-                    out.push_back(positions[verts[i + 1]]);
-                }
-            }
-        }
-        p = eol + 1;
-    }
-    return !out.empty();
-}
-
-bool LoadMeshTriangles_GLTF(const std::string& path, std::vector<glm::vec3>& out) {
-    tinygltf::Model model;
-    std::string err, warn;
-    tinygltf::TinyGLTF loader;
-    bool ok = false;
-
-    // Sniff the extension (case-insensitive) to decide which loader to use.
-    std::string ext;
-    size_t dot = path.find_last_of('.');
-    if (dot != std::string::npos) ext = path.substr(dot);
-    for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-
-    if (ext == ".glb") {
-        ok = loader.LoadBinaryFromFile(&model, &err, &warn, path);
-    } else {
-        ok = loader.LoadASCIIFromFile(&model, &err, &warn, path);
-    }
-    if (!ok) {
-        auto logger = spdlog::get("editor");
-        if (logger) logger->warn("MeshCollider load failed for '{}': {}", path, err);
-        return false;
-    }
-
-    auto fetch_positions = [&](int accessor_idx) -> std::vector<glm::vec3> {
-        std::vector<glm::vec3> result;
-        if (accessor_idx < 0 ||
-            accessor_idx >= static_cast<int>(model.accessors.size())) return result;
-        const auto& acc = model.accessors[accessor_idx];
-        if (acc.type != "VEC3") return result;
-        auto bytes = model.GetAccessorData(accessor_idx);
-        if (bytes.size() < acc.count * sizeof(float) * 3) return result;
-        const float* fp = reinterpret_cast<const float*>(bytes.data());
-        result.reserve(acc.count);
-        for (size_t i = 0; i < acc.count; ++i) {
-            result.emplace_back(fp[i * 3 + 0], fp[i * 3 + 1], fp[i * 3 + 2]);
-        }
-        return result;
-    };
-
-    auto fetch_indices = [&](int accessor_idx) -> std::vector<uint32_t> {
-        std::vector<uint32_t> result;
-        if (accessor_idx < 0 ||
-            accessor_idx >= static_cast<int>(model.accessors.size())) return result;
-        const auto& acc = model.accessors[accessor_idx];
-        auto bytes = model.GetAccessorData(accessor_idx);
-        result.reserve(acc.count);
-        if (acc.componentType == 5121 || acc.componentType == 5120) {
-            // UNSIGNED_BYTE / BYTE
-            for (size_t i = 0; i < acc.count; ++i) result.push_back(bytes[i]);
-        } else if (acc.componentType == 5123 || acc.componentType == 5122) {
-            // UNSIGNED_SHORT / SHORT
-            const uint16_t* sp = reinterpret_cast<const uint16_t*>(bytes.data());
-            for (size_t i = 0; i < acc.count; ++i) result.push_back(sp[i]);
-        } else if (acc.componentType == 5125) {
-            // UNSIGNED_INT
-            const uint32_t* up = reinterpret_cast<const uint32_t*>(bytes.data());
-            for (size_t i = 0; i < acc.count; ++i) result.push_back(up[i]);
-        }
-        return result;
-    };
-
-    for (const auto& mesh : model.meshes) {
-        for (const auto& prim : mesh.primitives) {
-            auto it = prim.attributes.find("POSITION");
-            if (it == prim.attributes.end()) continue;
-            auto positions = fetch_positions(it->second);
-            if (positions.empty()) continue;
-
-            std::vector<uint32_t> indices = fetch_indices(prim.indices);
-            if (indices.empty()) {
-                // Non-indexed primitive: vertices are already in triangle order.
-                for (size_t i = 0; i + 2 < positions.size(); i += 3) {
-                    out.push_back(positions[i + 0]);
-                    out.push_back(positions[i + 1]);
-                    out.push_back(positions[i + 2]);
-                }
-            } else {
-                for (size_t i = 0; i + 2 < indices.size(); i += 3) {
-                    if (indices[i] >= positions.size() ||
-                        indices[i+1] >= positions.size() ||
-                        indices[i+2] >= positions.size()) continue;
-                    out.push_back(positions[indices[i + 0]]);
-                    out.push_back(positions[indices[i + 1]]);
-                    out.push_back(positions[indices[i + 2]]);
-                }
-            }
-        }
-    }
-    return !out.empty();
-}
-
-bool LoadMeshTriangles(const std::string& path, std::vector<glm::vec3>& out) {
-    out.clear();
-    if (path.empty()) return false;
-    // Resolve CWD-independently (the editor runs from build-editor/bin) â€” MUST
-    // match the render mesh loader (scene_render_bridge.h) or a model renders
-    // while its collider silently fails to load.
-    const std::string disk = resolve_asset_path(path);
-    std::string ext;
-    size_t dot = disk.find_last_of('.');
-    if (dot != std::string::npos) ext = disk.substr(dot);
-    for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (ext == ".obj")  return LoadMeshTriangles_OBJ(disk, out);
-    if (ext == ".gltf" || ext == ".glb") return LoadMeshTriangles_GLTF(disk, out);
-    auto logger = spdlog::get("editor");
-    if (logger) logger->warn("MeshCollider: unsupported extension '{}' for '{}'", ext, path);
-    return false;
-}
-
-} // anonymous namespace
-
-// ----------------------------------------------------------------------------
-// Collider triangles: two sources, and why the cheap one has to be tried first.
-//
-// BuildPhysicsWorld used to call LoadMeshTriangles() per mesh collider, which
-// re-parses the OBJ off disk with getline + istringstream per line. Measured on
-// a real project: Porsche 341 ms, building_04 238 ms, and a tree mesh 5 ms that
-// three colliders each paid separately -- 609 ms of synchronous disk parsing in
-// the frame that enters play mode.
-//
-// It was invisible because BeginPlayMode is called from inside ShowViewport, so
-// the whole cost was billed to a profile zone named "ui_viewport" and read as a
-// UI problem for six releases. The published play_mode_entry metric says 7 ms
-// because the headless probe scene has no mesh colliders.
-//
-// A MeshAsset already in memory is used when there is one (a walk instead of
-// a file read). Usually there is none: the renderer parses its models on a
-// worker and keeps no CPU copy, so the first Play reads the files -- all of
-// them at once on the job workers, with a parser that reads the file in one
-// go (building_04 206 -> 5 ms) -- and later Plays reuse those triangles until
-// a file changes (BuildPhysicsWorld, collider_meshes_).
-//
-// The RISK is that the two sources disagree on geometry -- a collider silently
-// in the wrong place is far worse than a slow one: the OBJ reader was checked
-// against the per-line one it replaced on every model in MyGame (the same
-// triangles, bit for bit).
-// ----------------------------------------------------------------------------
-
-bool collider_triangles_from_disk(const std::string& path, std::vector<glm::vec3>& out) {
-    return LoadMeshTriangles(path, out);
-}
-
-bool collider_triangles_from_asset(const schizo::scene::MeshComponent& mc,
-                                   std::vector<glm::vec3>& out) {
-    out.clear();
-    auto asset = mc.GetMeshAsset();
-    if (!asset) return false;
-    for (const auto& prim : asset->GetPrimitives()) {
-        // Indexed triangles only. A primitive with no indices would need its
-        // own draw-mode handling, and guessing would fabricate geometry.
-        if (prim.indices.size() < 3) continue;
-        out.reserve(out.size() + prim.indices.size());
-        for (size_t i = 0; i + 2 < prim.indices.size(); i += 3) {
-            const uint32_t a = prim.indices[i], b = prim.indices[i + 1], c = prim.indices[i + 2];
-            if (a >= prim.vertices.size() || b >= prim.vertices.size() ||
-                c >= prim.vertices.size())
-                continue;                       // corrupt index: drop the tri, not the mesh
-            out.push_back(prim.vertices[a].position);
-            out.push_back(prim.vertices[b].position);
-            out.push_back(prim.vertices[c].position);
-        }
-    }
-    return !out.empty();
-}
 
 ScenePlaybackManager::ScenePlaybackManager() = default;
 
@@ -914,12 +663,12 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
     TearDownPhysicsWorld();
     if (!scene_) return;
 
-    // Triangle sources for this build. Counted rather than merely used, because
+    // Where the triangles came from. Counted rather than merely used, because
     // "it got faster" and "it stopped reading the disk" are different claims and
     // only the second one is the fix â€” a silent fallback to the disk path would
     // restore the 609 ms stall with nothing in the log to say so.
     std::unordered_map<std::string, std::vector<glm::vec3>> tri_memo;
-    size_t stats_from_asset = 0, stats_from_disk = 0, stats_from_memo = 0;
+    size_t stats_from_disk = 0, stats_from_memo = 0;
 
     using namespace schizo::physics;
     physics_world_ = std::make_unique<PhysicsWorld>();
@@ -934,11 +683,11 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
     auto logger = spdlog::get("editor");
 
     // Mesh colliders' triangles, before the bodies: from the last Play when
-    // the file has not changed, from a mesh asset already in memory, or else
-    // parsed from disk -- all the files at once, on the job workers, instead
-    // of one after another on this thread (the renderer parses its meshes on
-    // a worker and keeps no CPU copy, so this used to be a synchronous load
-    // per file in the frame that entered Play).
+    // the file has not changed, or else parsed from disk -- all the files at
+    // once, on the job workers, instead of one after another on this thread
+    // (the renderer parses its meshes on a worker and keeps no CPU copy, so
+    // this used to be a synchronous load per file in the frame that entered
+    // Play: 609 ms in a real project).
     {
         GWS_PROFILE_ZONE("physics.collider_meshes");
         std::vector<std::string> to_parse;
@@ -956,21 +705,12 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                 ++stats_from_memo;
                 continue;
             }
-            if (mc->use_asset_mesh && schizo::assets::AssetManager::GetInstance().GetMesh(path)) {
-                std::vector<glm::vec3> tris;
-                if (collider_triangles_from_asset(*mc, tris) && !tris.empty()) {
-                    collider_meshes_[path] = {ec ? std::filesystem::file_time_type{} : stamp, tris};
-                    tri_memo.emplace(path, std::move(tris));
-                    ++stats_from_asset;
-                    continue;
-                }
-            }
             if (std::find(to_parse.begin(), to_parse.end(), path) == to_parse.end()) to_parse.push_back(path);
         }
         std::vector<std::vector<glm::vec3>> parsed(to_parse.size());
         auto parse = [&](size_t i) {
             GWS_PROFILE_ZONE("physics.collider_parse");
-            if (!collider_triangles_from_disk(to_parse[i], parsed[i])) parsed[i].clear();
+            collider_triangles(to_parse[i], parsed[i]);
         };
         auto& js = gws::jobs::JobSystem::instance();
         if (js.initialized() && to_parse.size() > 1)
@@ -978,7 +718,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
         else
             for (size_t i = 0; i < to_parse.size(); ++i) parse(i);
         for (size_t i = 0; i < to_parse.size(); ++i) {
-            if (parsed[i].empty()) continue;   // the per-body path tries again, and says why it fails
+            if (parsed[i].empty()) continue;   // the log has said why
             std::error_code ec;
             const auto stamp = std::filesystem::last_write_time(utf8_path(resolve_asset_path(to_parse[i])), ec);
             collider_meshes_[to_parse[i]] = {ec ? std::filesystem::file_time_type{} : stamp, parsed[i]};
@@ -1189,18 +929,8 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                 tris = cached->second;
                 ++stats_from_memo;
             } else {
-                // Cached asset first, disk only as the fallback. See the note
-                // above collider_triangles_from_asset.
-                GWS_PROFILE_ZONE("physics.collider_triangles");
-                if (collider_triangles_from_asset(*mc, tris) && !tris.empty()) {
-                    ++stats_from_asset;
-                } else if (collider_triangles_from_disk(mc->mesh_path, tris) && !tris.empty()) {
-                    ++stats_from_disk;
-                } else {
-                    if (logger) logger->warn("MeshCollider on '{}' unavailable â€” skipped", ent->GetName());
-                    continue;
-                }
-                tri_memo.emplace(mc->mesh_path, tris);
+                if (logger) logger->warn("MeshCollider on '{}' unavailable â€” skipped", ent->GetName());
+                continue;
             }
             for (auto& v : tris) v *= world_scale;           // bake scale into the verts
             // Jolt's triangle meshes cannot move: what moves gets their convex hull.
@@ -1318,16 +1048,14 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
     // Far enough under everything that nothing there can be stood on.
     world_floor_ = built ? physics_world_->lowest_point() - 50.0f : -FLT_MAX;
     if (player_entity_ && player_entity_->GetTransform()) last_ground_ = player_entity_->GetTransform()->GetWorldPosition();
-    last_mesh_from_asset_ = stats_from_asset;
     last_mesh_from_disk_  = stats_from_disk;
     last_mesh_from_memo_  = stats_from_memo;
     if (logger) logger->info("Jolt PhysicsWorld built: {} bodies, {} dynamic, player={}",
                              built, dynamic_entities_.size(),
                              player_char_id_ != 0xFFFFFFFFu ? "yes" : "no");
-    if (logger && (stats_from_asset || stats_from_disk || stats_from_memo)) {
+    if (logger && (stats_from_disk || stats_from_memo)) {
         // Read from disk: the first Play, or a file that changed since.
-        logger->info("  mesh colliders: {} from a loaded asset, {} kept from before or shared, {} read from disk",
-                     stats_from_asset, stats_from_memo, stats_from_disk);
+        logger->info("  mesh colliders: {} kept from before or shared, {} read from disk", stats_from_memo, stats_from_disk);
     }
 }
 
@@ -1373,9 +1101,6 @@ std::function<void()> ScenePlaybackManager::PreparePhysics(const std::shared_ptr
         const auto col = ent->GetComponent<schizo::scene::ColliderComponent>();
         const auto* mc = ent->GetMeshComponent();
         if (!col || col->GetShape() != schizo::scene::ColliderShape::Mesh || !mc || mc->mesh_path.empty() || !ent->GetTransform()) continue;
-        // Meshes with an asset in memory take their triangles from it in Play
-        // (its contents may differ from the file's): left to Play.
-        if (mc->use_asset_mesh && schizo::assets::AssetManager::GetInstance().GetMesh(mc->mesh_path)) continue;
         auto it = std::find_if(meshes->begin(), meshes->end(), [&](const MeshJob& j) { return j.path == mc->mesh_path; });
         if (it == meshes->end()) { meshes->push_back({mc->mesh_path, {}, {}}); it = std::prev(meshes->end()); }
         it->uses.push_back({ent->GetTransform()->GetWorldScale(), col->IsSimulated()});
@@ -1392,7 +1117,7 @@ std::function<void()> ScenePlaybackManager::PreparePhysics(const std::shared_ptr
             // The stamp first: a file saved while it is read is read again in Play.
             std::error_code ec;
             const auto stamp = std::filesystem::last_write_time(utf8_path(resolve_asset_path(j.path)), ec);
-            if (ec || !collider_triangles_from_disk(j.path, j.tris) || j.tris.empty()) continue;
+            if (ec || !collider_triangles(j.path, j.tris)) continue;
             for (const auto& [scale, dynamic] : j.uses) {
                 std::vector<glm::vec3> tris = j.tris;
                 for (auto& v : tris) v *= scale;   // as BuildPhysicsWorld bakes it
@@ -1582,11 +1307,20 @@ bool ScenePlaybackManager::AddRuntimeBody(const std::shared_ptr<schizo::scene::E
     const bool shaped = collider_body(*col, *t, net_client_mode_, d);
     BodyId id = kInvalidBody;
     if (col->GetShape() == schizo::scene::ColliderShape::Mesh) {
+        // Kept like those of the scene's own objects: a script that throws ten crates
+        // reads their file once, and again when it has changed.
         const auto* mesh = std::as_const(*ent).GetMeshComponent();
-        std::vector<glm::vec3> triangles;
-        if (!mesh || mesh->mesh_path.empty() ||
-            (!collider_triangles_from_asset(*mesh, triangles) && !collider_triangles_from_disk(mesh->mesh_path, triangles)) ||
-            triangles.empty()) return false;
+        if (!mesh || mesh->mesh_path.empty()) return false;
+        std::error_code ec;
+        const auto stamp = std::filesystem::last_write_time(utf8_path(resolve_asset_path(mesh->mesh_path)), ec);
+        ColliderMesh& kept = collider_meshes_[mesh->mesh_path];
+        if (ec || kept.stamp != stamp || kept.tris.empty()) {
+            GWS_PROFILE_ZONE("physics.collider_parse");
+            collider_triangles(mesh->mesh_path, kept.tris);
+            kept.stamp = ec ? std::filesystem::file_time_type{} : stamp;
+        }
+        std::vector<glm::vec3> triangles = kept.tris;
+        if (triangles.empty()) return false;
         for (auto& vertex : triangles) vertex *= t->GetWorldScale();
         id = col->IsSimulated() ? physics_world_->add_convex_body(triangles, d) : physics_world_->add_mesh_body(triangles, d);
     } else if (shaped) {

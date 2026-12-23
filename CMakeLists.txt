@@ -257,6 +257,11 @@ if(NOT MSVC)
     # <cstdint> is a C++ header, so an unguarded flag fails those with
     # "fatal error: cstdint: No such file or directory".
     add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-include;cstdint>")
+    # It also reads numbers through pointers of another type (stream-reader.hh,
+    # read_double). At -O3 GCC then drops the read, and every number a binary
+    # USD file keeps in eight bytes came out as 0: the unit 0.01, for one, which
+    # made the model nothing.
+    add_compile_options(-fno-strict-aliasing)
 endif()
 add_subdirectory(third_party/tinyusdz)
 set_directory_properties(PROPERTIES COMPILE_OPTIONS "${_gws_prev_copts}")
