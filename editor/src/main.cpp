@@ -5358,12 +5358,16 @@ void ShowInspector(EditorState& editor_state) {
 
         ImGui::Separator();
 
-        // Entity name editing
-        static char entity_name_buf[256];
-        if (ImGui::InputText("Name", entity_name_buf, sizeof(entity_name_buf))) {
-            selected_entity->SetName(entity_name_buf);
+        // Entity name editing. The field belongs to this object: typing that goes on
+        // while another one gets selected must not reach that one.
+        char name[256];
+        std::snprintf(name, sizeof name, "%s", selected_entity->GetName().c_str());
+        ImGui::PushID(static_cast<int>(selected_entity->GetId()));
+        if (ImGui::InputText("Name", name, sizeof name)) {
+            selected_entity->SetName(name);
             editor_state.editor_scene->MarkModified();
         }
+        ImGui::PopID();
 
         // Active toggle
         bool is_active = selected_entity->IsActive();
