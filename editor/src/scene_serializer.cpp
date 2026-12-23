@@ -1661,6 +1661,80 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
     return e;
 }
 
+// ---- a file as a whole ----
+
+// What a scene or a prefab file says, before anything is made of it. A prefab
+// has the form of a scene, only a shorter header, so both are read here.
+struct ParsedFile {
+    std::string scene_name = "Loaded_Scene";
+    std::string sky_hdr;
+    float sky_intensity = 1.0f;
+    bool  sky_fixed_exposure = false;
+    schizo::scene::SceneAtmosphere atmosphere;
+    std::vector<ParsedEntity> objects;
+};
+
+void apply_line_to_header(ParsedFile& f, const std::string& line) {
+    std::string v;
+    schizo::scene::SceneAtmosphere& a = f.atmosphere;
+    if (starts_with(line, "SCENE_NAME", v))         { f.scene_name = v; return; }
+    if (starts_with(line, "SKY_HDR", v))            { f.sky_hdr = v; return; }
+    if (starts_with(line, "SKY_INTENSITY", v))      { read_float(v, f.sky_intensity); return; }
+    if (starts_with(line, "SKY_FIXED_EXPOSURE", v)) { f.sky_fixed_exposure = std::atoi(v.c_str()) != 0; return; }
+    // The scene's air (0.9.4).
+    if (starts_with(line, "FOG", v)) {
+        int on = 0;
+        std::sscanf(v.c_str(), "%d,%f,%f,%f,%f", &on, &a.density, &a.height_base, &a.height_falloff, &a.range);
+        a.fog = on != 0;
+        return;
+    }
+    if (starts_with(line, "FOG_COLOUR", v))  { std::sscanf(v.c_str(), "%f,%f,%f", &a.colour.r, &a.colour.g, &a.colour.b); return; }
+    if (starts_with(line, "FOG_AMBIENT", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &a.ambient.r, &a.ambient.g, &a.ambient.b); return; }
+    if (starts_with(line, "FOG_LIGHT", v)) {
+        std::sscanf(v.c_str(), "%f,%f,%f,%f", &a.sun_scatter, &a.anisotropy, &a.back_scatter, &a.local_lights);
+        return;
+    }
+    if (starts_with(line, "FOG_WISPS", v)) {
+        std::sscanf(v.c_str(), "%f,%f,%f,%f,%f", &a.wisps, &a.wisp_size, &a.wind.x, &a.wind.y, &a.wind.z);
+        return;
+    }
+    if (starts_with(line, "WIND", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &a.foliage_wind, &a.gusts, &a.tree_stiffness); return; }
+}
+
+// The header first, then a block for each object. Read from any stream: a file,
+// or text in memory.
+ParsedFile parse(std::istream& in) {
+    ParsedFile f;
+    std::string line;
+    while (schizo::scene::read_line(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        if (line.compare(0, 8, "[ENTITY_") == 0) { f.objects.emplace_back(); continue; }
+        if (f.objects.empty()) apply_line_to_header(f, line);
+        else                   apply_line_to_entity(f.objects.back(), line);
+    }
+    return f;
+}
+
+// The objects of a file, in its order and hanging on each other as it says. `dir`
+// is where the ground of its terrains lies.
+std::vector<std::shared_ptr<schizo::scene::Entity>> build(const ParsedFile& f, const std::string& dir) {
+    std::unordered_map<uint32_t, std::shared_ptr<schizo::scene::Entity>> by_id;
+    std::vector<std::shared_ptr<schizo::scene::Entity>> made;
+    made.reserve(f.objects.size());
+    for (const ParsedEntity& p : f.objects) {
+        made.push_back(construct_entity(p, dir));
+        if (p.saved_id != 0) by_id[p.saved_id] = made.back();
+    }
+    // A parent may come later in the file than its child, so the links are last.
+    for (size_t i = 0; i < made.size(); ++i) {
+        const ParsedEntity& p = f.objects[i];
+        if (p.parent_id == 0) continue;
+        if (const auto parent = by_id.find(p.parent_id); parent != by_id.end()) made[i]->SetParent(parent->second);
+        else spdlog::warn("Entity '{}' refers to unknown parent_id {} -- left without a parent", p.name, p.parent_id);
+    }
+    return made;
+}
+
 } // namespace
 
 std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::string& filepath) {
@@ -1671,115 +1745,18 @@ std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::stri
     }
 
     try {
-        std::string scene_name = "Loaded_Scene";
-        std::string sky_hdr;
-        float sky_intensity = 1.0f;
-        bool  sky_fixed_exposure = false;
-        schizo::scene::SceneAtmosphere atmosphere;
-        std::string line;
-
-        // Read the scene header (SCENE_NAME + scene-bound environment). Stop at
-        // ENTITY_COUNT (the last header key) so we don't consume entity lines.
-        while (schizo::scene::read_line(file, line)) {
-            std::string v;
-            if (starts_with(line, "SCENE_NAME", v))    { scene_name = v; continue; }
-            if (starts_with(line, "SKY_HDR", v))        { sky_hdr = v; continue; }
-            if (starts_with(line, "SKY_INTENSITY", v))  { read_float(v, sky_intensity); continue; }
-            if (starts_with(line, "SKY_FIXED_EXPOSURE", v)) { sky_fixed_exposure = std::atoi(v.c_str()) != 0; continue; }
-            // The scene's air (0.9.4).
-            if (starts_with(line, "FOG", v)) {
-                int on = 0;
-                std::sscanf(v.c_str(), "%d,%f,%f,%f,%f", &on, &atmosphere.density, &atmosphere.height_base,
-                            &atmosphere.height_falloff, &atmosphere.range);
-                atmosphere.fog = on != 0;
-                continue;
-            }
-            if (starts_with(line, "FOG_COLOUR", v)) {
-                std::sscanf(v.c_str(), "%f,%f,%f", &atmosphere.colour.r, &atmosphere.colour.g, &atmosphere.colour.b);
-                continue;
-            }
-            if (starts_with(line, "FOG_AMBIENT", v)) {
-                std::sscanf(v.c_str(), "%f,%f,%f", &atmosphere.ambient.r, &atmosphere.ambient.g, &atmosphere.ambient.b);
-                continue;
-            }
-            if (starts_with(line, "FOG_LIGHT", v)) {
-                std::sscanf(v.c_str(), "%f,%f,%f,%f", &atmosphere.sun_scatter, &atmosphere.anisotropy,
-                            &atmosphere.back_scatter, &atmosphere.local_lights);
-                continue;
-            }
-            if (starts_with(line, "FOG_WISPS", v)) {
-                std::sscanf(v.c_str(), "%f,%f,%f,%f,%f", &atmosphere.wisps, &atmosphere.wisp_size, &atmosphere.wind.x,
-                            &atmosphere.wind.y, &atmosphere.wind.z);
-                continue;
-            }
-            if (starts_with(line, "WIND", v)) {
-                std::sscanf(v.c_str(), "%f,%f,%f", &atmosphere.foliage_wind, &atmosphere.gusts, &atmosphere.tree_stiffness);
-                continue;
-            }
-            if (starts_with(line, "ENTITY_COUNT", v))   { break; }
-        }
-
-        auto scene = std::make_shared<schizo::scene::Scene>(scene_name);
-        scene->SetSkyHdr(sky_hdr);
-        scene->SetSkyIntensity(sky_intensity);
-        scene->SetSkyFixedExposure(sky_fixed_exposure);
-        scene->SetAtmosphere(atmosphere);
-
-        // Pass 1: parse every entity block into a ParsedEntity. We can't wire
-        // parent_id yet — parent entity may appear later in the file.
-        std::vector<ParsedEntity> parsed;
-        ParsedEntity current;
-        bool in_entity = false;
-
-        auto finish_current = [&]() {
-            if (in_entity) parsed.push_back(current);
-            current = ParsedEntity{};
-            in_entity = false;
-        };
-
-        while (schizo::scene::read_line(file, line)) {
-            if (line.empty() || line[0] == '#') continue;
-            if (line.compare(0, 8, "[ENTITY_") == 0) {
-                finish_current();
-                in_entity = true;
-                continue;
-            }
-            if (in_entity) apply_line_to_entity(current, line);
-        }
-        finish_current();
+        const ParsedFile f = parse(file);
         file.close();
 
-        // Pass 2a: build entities + register them in the saved-id map.
-        std::unordered_map<uint32_t, std::shared_ptr<schizo::scene::Entity>> id_map;
-        std::vector<std::shared_ptr<schizo::scene::Entity>> entities;
-        entities.reserve(parsed.size());
-        const std::string scene_dir = dir_of(schizo::scene::to_utf8(filepath));   // for terrain sidecar files
-        for (const auto& p : parsed) {
-            auto e = construct_entity(p, scene_dir);
-            if (p.saved_id != 0) id_map[p.saved_id] = e;
-            entities.push_back(e);
-        }
-
-        // Pass 2b: resolve parent references. Done after all entities exist
-        // so the saved-id graph can be wired regardless of file order.
-        for (size_t i = 0; i < parsed.size(); ++i) {
-            uint32_t pid = parsed[i].parent_id;
-            if (pid == 0) continue;
-            auto it = id_map.find(pid);
-            if (it == id_map.end()) {
-                spdlog::warn("Entity '{}' refers to unknown parent_id {} — left at scene root",
-                             parsed[i].name, pid);
-                continue;
-            }
-            entities[i]->SetParent(it->second);
-        }
-
-        // Pass 3: register with the scene. Order doesn't affect hierarchy.
-        for (auto& e : entities) scene->AddEntity(e);
+        auto scene = std::make_shared<schizo::scene::Scene>(f.scene_name);
+        scene->SetSkyHdr(f.sky_hdr);
+        scene->SetSkyIntensity(f.sky_intensity);
+        scene->SetSkyFixedExposure(f.sky_fixed_exposure);
+        scene->SetAtmosphere(f.atmosphere);
+        for (auto& e : build(f, dir_of(schizo::scene::to_utf8(filepath)))) scene->AddEntity(e);
 
         scene->Initialize();
-        spdlog::info("Scene loaded successfully from: {} ({} entities)",
-                     filepath, entities.size());
+        spdlog::info("Scene loaded successfully from: {} ({} entities)", filepath, f.objects.size());
         return scene;
     } catch (const std::exception& e) {
         spdlog::error("Exception while loading scene: {}", e.what());
@@ -1802,79 +1779,32 @@ std::shared_ptr<schizo::scene::Entity> SceneSerializer::LoadPrefab(
     }
 
     try {
-        std::string line;
-        // Skip the header. ENTITY_COUNT is its last key in both formats, so a
-        // scene file dropped in here loads as a prefab rather than failing --
-        // which is the useful behaviour: it instantiates the whole scene as a
-        // group of roots, and the first is returned.
-        while (schizo::scene::read_line(file, line)) {
-            std::string v;
-            if (starts_with(line, "ENTITY_COUNT", v)) break;
-        }
-
-        std::vector<ParsedEntity> parsed;
-        ParsedEntity current;
-        bool in_entity = false;
-        auto finish_current = [&]() {
-            if (in_entity) parsed.push_back(current);
-            current = ParsedEntity{};
-            in_entity = false;
-        };
-        while (schizo::scene::read_line(file, line)) {
-            if (line.empty() || line[0] == '#') continue;
-            if (line.compare(0, 8, "[ENTITY_") == 0) { finish_current(); in_entity = true; continue; }
-            if (in_entity) apply_line_to_entity(current, line);
-        }
-        finish_current();
+        // A scene dropped in here is placed like a prefab: its objects as a group
+        // of roots, of which the first is returned.
+        const ParsedFile f = parse(file);
         file.close();
-
-        if (parsed.empty()) {
+        if (f.objects.empty()) {
             spdlog::warn("Prefab '{}' contains no entities", filepath);
             return nullptr;
         }
 
-        const std::string prefab_dir = dir_of(schizo::scene::to_utf8(filepath));
-        std::unordered_map<uint32_t, std::shared_ptr<schizo::scene::Entity>> id_map;
-        std::vector<std::shared_ptr<schizo::scene::Entity>> entities;
-        entities.reserve(parsed.size());
-        for (const auto& p : parsed) {
-            auto e = construct_entity(p, prefab_dir);
-            // The saved id keys the parent map ONLY. The entity gets a fresh id
-            // of its own, so instantiating one prefab twice does not produce two
-            // entities claiming the same id.
-            if (p.saved_id != 0) id_map[p.saved_id] = e;
-            entities.push_back(e);
-        }
+        // The numbers in the file only link its objects to each other. Each one gets
+        // a number of its own, so a prefab can be placed twice.
+        const auto entities = build(f, dir_of(schizo::scene::to_utf8(filepath)));
 
-        std::shared_ptr<schizo::scene::Entity> root;
-        for (size_t i = 0; i < parsed.size(); ++i) {
-            const uint32_t pid = parsed[i].parent_id;
-            if (pid == 0) {
-                // No parent inside the file: a root. The FIRST one is the
-                // prefab's root, since the writer emits depth-first.
-                if (!root) root = entities[i];
-                continue;
-            }
-            auto it = id_map.find(pid);
-            if (it == id_map.end()) {
-                spdlog::warn("Prefab entity '{}' refers to unknown parent {} - left at the root",
-                             parsed[i].name, pid);
-                if (!root) root = entities[i];
-                continue;
-            }
-            entities[i]->SetParent(it->second);
-        }
-
+        // The first without a parent in the file is the prefab's root: the writer
+        // puts parents before their children.
+        const auto is_root = [](const auto& e) { return !e->GetParent(); };
+        const auto first = std::find_if(entities.begin(), entities.end(), is_root);
+        const auto root = first != entities.end() ? *first : entities.front();
         if (instance) {
             // Runtime ownership and placement require one rooted subtree in file order.
-            if (root != entities.front() ||
-                std::any_of(entities.begin() + 1, entities.end(), [](const auto& e) { return !e->GetParent(); }))
-                return nullptr;
+            if (root != entities.front() || std::any_of(entities.begin() + 1, entities.end(), is_root)) return nullptr;
             *instance = entities;
         }
-        for (auto& e : entities) scene->AddEntity(e);
+        for (const auto& e : entities) scene->AddEntity(e);
         spdlog::info("Prefab '{}' instantiated ({} entities)", filepath, entities.size());
-        return root ? root : entities.front();
+        return root;
     } catch (const std::exception& e) {
         spdlog::error("Exception while instantiating prefab: {}", e.what());
         return nullptr;
