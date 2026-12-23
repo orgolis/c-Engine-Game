@@ -18,7 +18,7 @@ direction, so the entity's rotation aims it.
 | Area (a rectangle) | size, range, two-sided | none |
 
 - All of them have a colour, an intensity and **Cast Shadows**. **Temperature**
-  (in Kelvin) sets the colour.
+  (in Kelvin) sets the colour; a colour picked after it stays, also in the file.
 - Up to 128 lights are lit in a frame. A light whose range cannot reach the view
   is left out before that.
 - Every lit pixel goes through every light in the list, so the cost grows with

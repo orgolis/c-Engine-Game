@@ -61,7 +61,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 **1d · Things that come out wrong**
 
 - [ ] **14** · [SHP-3] · Licences, part one: the seven missing texts (S)
-- [ ] **15** · [BUG-1] · A light loses its colour on loading (S)
+- [x] **15** · [BUG-1] · A light loses its colour on loading (S)
 - [ ] **16** · [BUG-9] · A collider set to Trigger is solid (S)
 - [ ] **17** · [PHY-7] · Friction and bounce per collider (S)
 - [ ] **18** · [BUG-10] · FBX and USD files stay a cube (S)
@@ -517,8 +517,6 @@ Block 1b makes the scene file reliable: undo, prefabs and saved games build on i
   texts of stb, VMA, glad, meshoptimizer, pocketpy, tinygltf and glslang with every release.
   Most of these licences ask for it, and the releases are public already. *Proof:* a check
   compares the shipped texts with `third_party/`.
-- **15 · [BUG-1]** (S) **A light loses its colour on loading.** In `construct_entity`, set
-  the temperature first and the colour after it. *Proof:* a red lamp in `sceneio_check`.
 - **16 · [BUG-9]** (S) **A collider set to Trigger is solid.** `BodyDesc` gets a `sensor`
   flag, which Jolt knows as `mIsSensor`. Correct the tooltip. *Proof:* a box falls through a
   trigger, and the player walks through it.

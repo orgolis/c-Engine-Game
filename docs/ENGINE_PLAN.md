@@ -42,7 +42,6 @@ tried out; each issue says how.
 
 | ID | What | Where | Size |
 |---|---|---|---|
-| [BUG-1] | A light loses its colour when the scene is loaded: the colour is set first, then the temperature works it out again. A red lamp comes back white | `scene_serializer.cpp:1385` | S |
 | [BUG-2] | **Duplicate** in the hierarchy makes an empty entity: it copies the name, the transform and the parent, and no components. **Copy** next to it only writes a line in the log | `main.cpp:4580`; `clone_entity` in `level_tools_panel.cpp` copies more | S |
 | [BUG-3] | Settings in the Inspector that nothing reads: the whole **Physics** section (what works is under **Collider**); a light's shadow quality, bias, filter radius, planes, cascades, volumetric intensity and spot falloff; a collider's layer, mask and plane normal; a camera's clear colour; the viewport's **Wireframe Mode** | connect or remove them; the physics has three fixed layers | S |
 | [BUG-4] | Two windows: **Debug Systems** is open by default and only says that it is disabled. The **VFX Stack** is missing in the View menu and opens from the command palette alone | `main.cpp:11533`, `main.cpp:14045` | S |
@@ -551,7 +550,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 
 <!-- The issue of each row. -->
 
-[BUG-1]: https://github.com/orgolis/c-Engine-Game/issues/210
 [BUG-2]: https://github.com/orgolis/c-Engine-Game/issues/209
 [BUG-3]: https://github.com/orgolis/c-Engine-Game/issues/208
 [BUG-4]: https://github.com/orgolis/c-Engine-Game/issues/207

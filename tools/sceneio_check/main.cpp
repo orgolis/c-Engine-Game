@@ -166,7 +166,7 @@ std::shared_ptr<scene::Scene> scene_of_odd_numbers() {
 
     for (const auto type : {scene::LightType::Directional, scene::LightType::Point, scene::LightType::Spot, scene::LightType::Area}) {
         auto l = object("Light " + std::to_string(static_cast<int>(type)))->AddComponent<scene::LightComponent>(type, "Light");
-        l->SetTemperature(odd(1500.0f, 9500.0f));
+        l->SetTemperature(odd(1500.0f, 9500.0f)); l->SetColor(odd.v3(0.0f, 1.0f));
         l->SetIntensity(odd(0.1f, 90000.0f)); l->SetRange(odd(1.0f, 200.0f));
         l->SetSpotAngles(odd(5.0f, 30.0f), odd(31.0f, 80.0f)); l->SetSpotFalloff(odd(0.2f, 4.0f));
         l->SetShadowBias(odd(0.0001f, 0.01f), odd(0.0001f, 0.01f)); l->SetShadowFilterRadius(odd(0.6f, 4.0f));
@@ -304,6 +304,24 @@ void check_numbers() {
     check(Io::SaveScene((dir / "again" / "a.scene").string(), back), "(the loaded one saved again)");
     const std::string first = lines_of(dir / "a.scene"), second = lines_of(dir / "again" / "a.scene");
     check(first == second, "saving it again gives the same file: " + first_difference(first, second));
+
+    // A lamp's colour does not give way to the one its temperature makes.
+    auto lamp = std::make_shared<scene::Scene>("lamp");
+    lamp->CreateEntity("Red")->AddComponent<scene::LightComponent>(scene::LightType::Point, "Light")->SetColor(glm::vec3(0.9f, 0.1f, 0.05f));
+    check(Io::SaveScene(at("lamp.scene"), lamp), "(a red lamp saved)");
+    const auto lamp_of = [&](const char* name) {
+        auto l = Io::LoadScene(at(name));
+        auto e = l ? l->GetEntityByName("Red") : nullptr;
+        auto c = e ? e->GetComponent<scene::LightComponent>() : nullptr;
+        return c ? c->GetColor() : glm::vec3(-1.0f);
+    };
+    check(lamp_of("lamp.scene") == glm::vec3(0.9f, 0.1f, 0.05f), "a red lamp is still red after loading");
+    std::string warm = text_of(dir / "lamp.scene");
+    warm.erase(warm.find("LIGHT_COLOR="), warm.find("LIGHT_INTENSITY=") - warm.find("LIGHT_COLOR="));
+    warm.replace(warm.find("LIGHT_TEMPERATURE="), std::string("LIGHT_TEMPERATURE=6500").size(), "LIGHT_TEMPERATURE=2000");
+    std::ofstream(dir / "warm.scene", std::ios::binary) << warm;
+    const glm::vec3 w = lamp_of("warm.scene");
+    check(w.r > 0.9f && w.g < 0.7f && w.b < 0.2f, "one with nothing but a temperature shines in that");
 
     // Numbers a person typed, and those of an older file, stay as they are.
     std::string changed;

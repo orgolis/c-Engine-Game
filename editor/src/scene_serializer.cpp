@@ -756,6 +756,7 @@ struct ParsedEntity {
     bool has_light = false;
     int  light_type = 0;
     glm::vec3 light_color{1.0f};
+    bool light_has_color = false;
     float light_intensity = 1.0f;
     float light_temperature = 0.0f;
     float light_range = 10.0f;
@@ -994,6 +995,7 @@ void apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         float r = 1, g = 1, b = 1;
         std::sscanf(v.c_str(), "%f,%f,%f", &r, &g, &b);
         p.light_color = {r, g, b};
+        p.light_has_color = true;
         return;
     }
     if (starts_with(line, "LIGHT_INTENSITY", v))   { read_float(v, p.light_intensity); return; }
@@ -1394,9 +1396,10 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p,
         auto lc = e->AddComponent<LightComponent>(
             static_cast<LightType>(p.light_type), "Light");
         if (lc) {
-            lc->SetColor(p.light_color);
-            lc->SetIntensity(p.light_intensity);
+            // First the temperature: it works a colour out, and the lamp's own one is to stay.
             lc->SetTemperature(p.light_temperature);
+            if (p.light_has_color) lc->SetColor(p.light_color);
+            lc->SetIntensity(p.light_intensity);
             lc->SetRange(p.light_range);
             lc->SetSpotAngles(p.light_spot_angles.x, p.light_spot_angles.y);
             lc->SetSpotFalloff(p.light_spot_falloff);
