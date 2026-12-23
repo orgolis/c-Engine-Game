@@ -122,10 +122,12 @@ jobs:
             echo "These binaries are UNSTRIPPED and match the stripped ones in the"
             echo "engine package for this exact tag. To resolve a crash report:"
             echo ""
-            echo "  addr2line -f -C -e <module-from-report> <RVA-from-report>"
+            echo "  run the line that starts with addr2line at the end of the report"
+            echo "  in this folder."
             echo ""
-            echo "The module name and RVA are printed in the crash report written to"
-            echo "%LOCALAPPDATA%/GameWorldshaper/diagnostics/."
+            echo "The reports are in %LOCALAPPDATA%/GameWorldshaper/diagnostics/."
+            echo "Up to v0.9.51 that line lacked the base address and names nothing:"
+            echo "add 0x140000000 to each of its numbers."
           } > symbols/BUILDINFO.txt
           ls -la symbols
 

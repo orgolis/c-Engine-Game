@@ -61,8 +61,7 @@ What was measured or read before something was built:
 [performance audit](research/PERFORMANCE_AUDIT.md) ·
 [optimization candidates](research/OPTIMIZATION_RESEARCH.md) ·
 [dense foliage](research/NANITE_FOLIAGE.md) ·
-[natural animation](research/NATURAL_ANIMATION.md) ·
-[an open crash](research/OPEN_CRASH_20260830.md)
+[natural animation](research/NATURAL_ANIMATION.md)
 
 ## Also here
 

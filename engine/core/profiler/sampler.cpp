@@ -1,5 +1,6 @@
 #include "profiler/sampler.h"
 #include "profiler/profiler.h"
+#include "diagnostics/image_base.h"
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -133,21 +134,6 @@ int walk(HANDLE th, const std::vector<Module>& mods, uint64_t* out) {
     return n;
 }
 
-// The image's preferred base (from the file: a debugger's addresses are
-// relative to it, not to where ASLR put it).
-uint64_t preferred_base(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return 0;
-    IMAGE_DOS_HEADER dos{};
-    f.read(reinterpret_cast<char*>(&dos), sizeof dos);
-    if (!f || dos.e_magic != IMAGE_DOS_SIGNATURE) return 0;
-    f.seekg(dos.e_lfanew);
-    IMAGE_NT_HEADERS64 nt{};
-    f.read(reinterpret_cast<char*>(&nt), sizeof nt);
-    if (!f || nt.Signature != IMAGE_NT_SIGNATURE) return 0;
-    return nt.OptionalHeader.ImageBase;
-}
-
 std::string find_addr2line() {
     if (const char* v = std::getenv("GWS_ADDR2LINE"); v && *v) return v;
     char buf[MAX_PATH] = {};
@@ -193,7 +179,7 @@ std::unordered_map<uint64_t, Named> name_in_exe(const Module& exe, const std::ve
     std::unordered_map<uint64_t, Named> out;
     const std::string tool = find_addr2line();
     if (tool.empty()) { note = "no addr2line found (set GWS_ADDR2LINE): addresses only"; return out; }
-    const uint64_t pref = preferred_base(exe.path);
+    const uint64_t pref = diag::preferred_image_base(exe.path);
     if (!pref) { note = "could not read " + exe.path; return out; }
     std::error_code ec;
     const auto dir = std::filesystem::temp_directory_path(ec);

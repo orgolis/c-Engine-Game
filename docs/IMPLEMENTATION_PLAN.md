@@ -83,7 +83,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] **20** · [BUG-3] · Settings in the Inspector that nothing reads (S)
 - [x] **21** · [BUG-4] · An empty window opens by default, the VFX Stack is missing in the menu (S)
 - [x] **22** · [BUG-5] · Play crashes on a CPU without AVX2 (S)
-- [ ] **23** · [BUG-6] · A crash in v0.8.2 that was never explained (S)
+- [x] **23** · [BUG-6] · A crash in v0.8.2 that was never explained (S)
 - [ ] **24** · [BUG-7] · `skinning_check` crashed at exit twice in about 90 runs (M)
 - [ ] NEW-15 · A glTF with nested parts or a normal map looks wrong (M)
 
@@ -471,10 +471,6 @@ Some issues build a piece that others wait for. Build it so that all of them can
 
 #### 1f. Dead controls and crashes
 
-- **23 · [BUG-6]** (S) **A crash in v0.8.2 that was never explained.** Look up its four
-  addresses with the symbols of v0.8.2. First suspect: a script was unloaded while a worker
-  still ran its code. If the addresses name nothing useful, close it and wait for the next
-  report. *Proof:* a named cause, or a closed issue.
 - **24 · [BUG-7]** (M) **`skinning_check` crashed at exit twice in about 90 runs.** Run it
   in a loop with the crash reports on until it happens. The report names the thread. First
   suspect: the device is closed before the workers are done. *Proof:* 500 runs without a

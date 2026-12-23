@@ -1,4 +1,5 @@
 #include "crash_handler.h"
+#include "image_base.h"
 
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/rotating_file_sink.h>
@@ -32,6 +33,9 @@ namespace {
 
 CrashConfig                                    g_config;
 std::atomic<bool>                              g_installed{false};
+// The program's base address as its file has it, read at the start: a crash is
+// no moment to go looking for files.
+uint64_t                                       g_exe_base = 0;
 
 // Create a directory tree (all intermediate components), no-throw.
 void ensure_dir(const std::string& dir) {
@@ -231,7 +235,7 @@ void append_stack(std::ostringstream& out, CONTEXT ctx, HANDLE thread_in = nullp
     out << "\n--- call stack ("
         << (what != nullptr ? what : (thread_in != nullptr ? "hung thread" : "crashing thread"))
         << ") ---\n";
-    std::ostringstream rvas;   // collect module-relative addresses for the addr2line hint
+    std::ostringstream addresses;   // the program's own frames, for the addr2line line below
     std::string main_module;
 
     alignas(SYMBOL_INFO) char sym_buf[sizeof(SYMBOL_INFO) + MAX_SYM_NAME] = {};
@@ -281,17 +285,19 @@ void append_stack(std::ostringstream& out, CONTEXT ctx, HANDLE thread_in = nullp
         std::snprintf(tail, sizeof tail, "   [0x%016llX]", static_cast<unsigned long long>(addr));
         out << tail << "\n";
 
-        // Collect RVAs for the main app module so we can symbolize a stripped build.
+        // The program's own frames, as addr2line wants them: it counts from the base
+        // the file names, and finds nothing for an offset alone.
         if (std::strstr(modname, ".exe")) {
             if (main_module.empty()) main_module = modname;
-            char r[24]; std::snprintf(r, sizeof r, "0x%llX ", static_cast<unsigned long long>(rva));
-            rvas << r;
+            char r[24];
+            std::snprintf(r, sizeof r, "0x%llX ", static_cast<unsigned long long>(g_exe_base + rva));
+            addresses << r;
         }
     }
 
     if (!main_module.empty()) {
         out << "\n--- symbolize offline (dev machine, matching UNSTRIPPED build) ---\n";
-        out << "addr2line -f -C -e " << main_module << " " << rvas.str() << "\n";
+        out << "addr2line -f -C -e " << main_module << " " << addresses.str() << "\n";
     }
     SymCleanup(proc);
 }
@@ -688,6 +694,8 @@ void install_crash_handler(const CrashConfig& cfg) {
     g_config = cfg;
     ensure_dir(g_config.report_dir);
 #if defined(_WIN32)
+    if (char exe[MAX_PATH] = {}; GetModuleFileNameA(nullptr, exe, MAX_PATH))
+        g_exe_base = preferred_image_base(exe);
     SetUnhandledExceptionFilter(seh_filter);
     // Route CRT fatal errors (invalid-parameter, pure-virtual) through abort→SIGABRT.
     SetErrorMode(SetErrorMode(0) | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
