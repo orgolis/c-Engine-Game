@@ -18,7 +18,8 @@ void EditorScene::NewScene(const std::string& name) {
     scene_ = schizo::scene::Scene::Create(config);
     scene_filepath_.clear();
     has_unsaved_changes_ = false;
-    
+    if (ecs_bridge_) ecs_bridge_->clear_logic();   // saved with it, it would have the last scene's
+
     spdlog::info("Created new scene: {}", name);
 }
 

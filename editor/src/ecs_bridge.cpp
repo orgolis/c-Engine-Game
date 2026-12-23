@@ -750,10 +750,14 @@ bool EcsSceneBridge::save_logic(const std::string& path) {
     f.close();
     return !f.fail();
 }
-bool EcsSceneBridge::load_logic(const std::string& path) {
+void EcsSceneBridge::clear_logic() {
     impl_->logic_runtime.stop();
+    impl_->logic_graph = ecs::LogicGraph{};
+}
+bool EcsSceneBridge::load_logic(const std::string& path) {
+    clear_logic();
     std::ifstream f(scene::disk_path(path), std::ios::binary);
-    if (!f) { impl_->logic_graph = ecs::LogicGraph{}; return false; }
+    if (!f) return false;
     std::stringstream ss; ss << f.rdbuf();
     impl_->logic_graph = ecs::logic_from_text(ss.str());
     return true;

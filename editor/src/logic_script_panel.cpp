@@ -1823,10 +1823,22 @@ void add_logic_script_breakpoint(const std::string& path, int graph, int node) {
     st.push_breakpoints();
 }
 
-bool logic_scripts_unsaved() {
-    for (const auto& s : docs().list)
-        if (s->dirty) return true;
-    return false;
+std::vector<UnsavedWork> unsaved_logic_scripts() {
+    std::vector<UnsavedWork> out;
+    for (const auto& s : docs().list) {
+        if (!s->dirty) continue;
+        out.push_back({s->tab_name(), [uid = s->uid] {
+            Docs& d = docs();
+            for (size_t i = 0; i < d.list.size(); ++i) {
+                if (d.list[i]->uid != uid) continue;
+                if (d.list[i]->save()) return true;
+                d.select = static_cast<int>(i);   // its tab says why: no name yet, or not written
+                return false;
+            }
+            return true;
+        }});
+    }
+    return out;
 }
 
 void draw_logic_script_panel(bool* open) {

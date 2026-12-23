@@ -483,6 +483,12 @@ they replace the old ones once all are complete. When one is write-protected or 
 another program, a window says which one, the old files stay as they were, and the scene
 keeps the star behind its name. While the game runs nothing is saved: Stop first.
 
+**New Scene** (Ctrl+N), **Open Scene** (Ctrl+O), **Close Project** and closing the editor ask
+first when a change would be lost: **Save**, **Don't save** or **Cancel**
+(`editor/include/unsaved_question.h`). The last two also ask about an open prefab, material,
+state machine, item list, sequence, effect or logic script. When a save fails, everything
+stays open.
+
 An entity with its children can be saved as a prefab and placed again; a placed copy does
 not follow later changes to the prefab. What is open is in the
 [plan](../ENGINE_PLAN.md#editor).

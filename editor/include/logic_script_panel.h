@@ -12,9 +12,12 @@
 // ran, and the value of a pin under the mouse.
 // ============================================================================
 
+#include "unsaved_question.h"
+
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace schizo::editor {
 
@@ -26,8 +29,8 @@ void open_logic_script(const std::string& path, bool* open_flag);
 /// The text of a new, empty logic script (Begin Play and Tick, nothing wired),
 /// for whoever creates the file: the asset browser, the Inspector.
 std::string new_logic_script_text(const std::string& name);
-/// Whether any open script has changes that were not saved.
-bool logic_scripts_unsaved();
+/// The open scripts with changes that are not saved, each with what saves it.
+std::vector<UnsavedWork> unsaved_logic_scripts();
 /// How the panel names an object in its debugger ("Running on ..."): given an
 /// entity id, its name. Without one the panel shows the id alone.
 void set_logic_entity_namer(std::function<std::string(uint32_t)> name_of);

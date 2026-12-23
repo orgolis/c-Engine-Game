@@ -78,6 +78,7 @@ target_sources(editor
         src/component_inspector.cpp
         src/play_mode_changes.cpp
         src/edit_coalescer.cpp
+        src/unsaved_question.cpp
         src/logic_graph_panel.cpp
         src/logic_script_panel.cpp
         src/command_palette.cpp

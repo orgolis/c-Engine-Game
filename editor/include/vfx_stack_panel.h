@@ -30,6 +30,9 @@ public:
     const std::string& path() const { return path_; }
     void set_path(const std::string& p) { path_ = p; }
 
+    bool unsaved() const { return dirty_; }
+    bool save();   // false without a path, or when the file cannot be written
+
 private:
     void draw_stage(schizo::vfx::VfxStage stage, const char* label);
     void draw_module_params(schizo::vfx::VfxModule& m);

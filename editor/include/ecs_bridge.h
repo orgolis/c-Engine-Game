@@ -100,6 +100,7 @@ public:
     std::string logic_text() const;              // the graph as its .logic file has it; "" when there is none
     bool save_logic(const std::string& path);    // write the graph to a .logic sidecar
     bool load_logic(const std::string& path);    // read a .logic sidecar (empties if missing)
+    void clear_logic();                          // a new scene has none
 
     // --- Demo / testing helpers ---
     // Register a small demo item catalog + a set bonus (idempotent) so the

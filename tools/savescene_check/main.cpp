@@ -12,13 +12,18 @@
 // they were, byte for byte; the editor still counts the scene as changed and
 // keeps the file it had; and there is a reason to show.
 //
-// Built from the editor's own editor_scene.cpp, scene_serializer.cpp and
-// ecs_bridge.cpp: no window, no GPU.
+// And what is not saved is not lost without a question: New Scene, Open Scene and
+// closing the editor used to go ahead at once. The question is answered here with
+// the mouse and the keys, as a person does.
+//
+// Built from the editor's own editor_scene.cpp, scene_serializer.cpp,
+// ecs_bridge.cpp and unsaved_question.cpp: no window, no GPU.
 // ============================================================================
 #include "ecs_bridge.h"
 #include "editor_scene.h"
 #include "save_files.h"
 #include "scene_serializer.h"
+#include "unsaved_question.h"
 
 #include "ecs/components.h"
 #include "ecs/gameplay_logic.h"
@@ -27,6 +32,9 @@
 #include "scene.h"
 #include "terrain_component.h"
 #include "transform.h"
+
+#include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -249,6 +257,126 @@ void check_names(const fs::path& dir) {
     }
 }
 
+// ---- a new scene is empty ----------------------------------------------------
+void check_new_scene() {
+    std::printf("\nA new scene:\n");
+    editor::EcsSceneBridge bridge;
+    editor::EditorScene ed;
+    ed.SetEcsBridge(&bridge);
+    bridge.logic_graph().add_node(ecs::LogicNodeKind::OnStart, 0.0f, 0.0f);
+    check(!bridge.logic_text().empty(), "the open scene has a logic graph");
+    ed.NewScene("next");
+    check(bridge.logic_text().empty(), "a new one does not take it over");
+}
+
+// ---- unsaved work goes only when somebody said so ----------------------------
+struct Screen {
+    editor::UnsavedQuestion question;
+
+    void frame() {
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(900, 500);
+        io.DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        question.frame();
+        ImGui::Render();
+        for (ImTextureData* t : *ImGui::GetDrawData()->Textures)   // "uploaded"
+            if (t->Status == ImTextureStatus_WantDestroy) { t->SetTexID(ImTextureID_Invalid); t->SetStatus(ImTextureStatus_Destroyed); }
+            else if (t->Status != ImTextureStatus_OK)     { t->SetTexID(static_cast<ImTextureID>(1)); t->SetStatus(ImTextureStatus_OK); }
+    }
+    ImGuiWindow* window() const {
+        ImGuiContext& g = *ImGui::GetCurrentContext();
+        return g.OpenPopupStack.empty() ? nullptr : g.OpenPopupStack.back().Window;
+    }
+    // Clicks the button with this label. False when there is none.
+    bool press(const char* label) {
+        for (int i = 0; i < 3; ++i) frame();   // the window finds its size
+        ImGuiWindow* w = window();
+        if (!w) return false;
+        const ImGuiID id = ImHashStr(label, 0, w->ID);
+        const ImRect r = w->Rect();
+        for (float y = r.Min.y; y < r.Max.y; y += 6.0f)
+            for (float x = r.Min.x + 6.0f; x < r.Max.x; x += 12.0f) {
+                ImGui::GetIO().AddMousePosEvent(x, y);
+                frame();
+                if (ImGui::GetCurrentContext()->HoveredId != id) continue;
+                ImGui::GetIO().AddMouseButtonEvent(0, true);  frame();
+                ImGui::GetIO().AddMouseButtonEvent(0, false); frame();
+                ImGui::GetIO().AddMousePosEvent(-100.0f, -100.0f); frame();
+                return true;
+            }
+        return false;
+    }
+    void key(ImGuiKey k) {
+        for (int i = 0; i < 3; ++i) frame();
+        ImGui::GetIO().AddKeyEvent(k, true);  frame();
+        ImGui::GetIO().AddKeyEvent(k, false); frame();
+    }
+};
+
+void check_question() {
+    std::printf("\nUnsaved work goes only when somebody said so:\n");
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;   // as the editor has it
+
+    Screen s;
+    bool changed = true, writable = true;
+    int saved = 0, gone = 0, other = 0;
+    const auto unsaved = [&] {
+        std::vector<editor::UnsavedWork> w;
+        if (changed) w.push_back({"north.scene", [&] { ++saved; if (writable) changed = false; return writable; }});
+        return w;
+    };
+    const auto leave = [&] { changed = true; saved = gone = other = 0; s.question.ask("Opening south.scene closes it.", unsaved, [&] { ++gone; }); };
+
+    leave();
+    changed = false;
+    s.frame();
+    check(gone == 1 && !s.question.open() && !s.window(), "everything is saved: it happens at once, in the same frame");
+
+    leave();
+    for (int i = 0; i < 30; ++i) s.frame();
+    check(gone == 0 && s.window(), "something is not: nothing happens until there is an answer");
+    check(s.press("Cancel") && gone == 0 && saved == 0 && changed && !s.window(), "Cancel: everything stays as it is");
+    for (int i = 0; i < 5; ++i) s.frame();
+    check(gone == 0 && !s.question.open(), "  and the question does not come back");
+
+    leave();
+    check(s.press("Don't save") && gone == 1 && saved == 0 && !s.window(), "Don't save: it goes ahead without saving");
+
+    leave();
+    check(s.press("Save") && gone == 1 && saved == 1 && !s.window(), "Save: saved first, then it goes ahead");
+
+    leave();
+    writable = false;
+    check(s.press("Save") && gone == 0 && saved == 1 && changed && !s.question.open(), "it cannot be saved: it stays open");
+    writable = true;
+
+    leave();
+    s.key(ImGuiKey_Escape);
+    for (int i = 0; i < 5; ++i) s.frame();
+    check(gone == 0 && saved == 0 && !s.question.open() && !s.window(), "Escape is Cancel");
+
+    leave();
+    s.key(ImGuiKey_Enter);
+    check(gone == 1 && saved == 1, "Enter is Save, once");
+
+    leave();
+    s.frame();
+    s.question.ask("The editor is about to close.", unsaved, [&] { ++other; });
+    check(s.press("Don't save") && gone == 0 && other == 1, "asked for something else in the meantime: only that happens");
+
+    leave();
+    for (int i = 0; i < 3; ++i) s.frame();
+    changed = false;   // saved some other way
+    s.frame();
+    s.frame();
+    check(gone == 1 && !s.window(), "saved in the meantime: there is nothing left to ask");
+    ImGui::DestroyContext();
+}
+
 }  // namespace
 
 int main() {
@@ -263,6 +391,8 @@ int main() {
     check_files(dir / "files");
     check_scene(dir / "scene");
     check_names(dir);
+    check_new_scene();
+    check_question();
     std::error_code ec;
     fs::remove_all(dir, ec);
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

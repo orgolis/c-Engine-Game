@@ -85,6 +85,12 @@ void VfxStackPanel::draw_stage(VfxStage stage, const char* label) {
     }
 }
 
+bool VfxStackPanel::save() {
+    if (path_.empty() || !schizo::vfx::save_vfx(path_, graph_)) return false;
+    dirty_ = false;
+    return true;
+}
+
 void VfxStackPanel::draw(bool* open) {
     if (!ImGui::Begin("VFX Stack", open)) { ImGui::End(); return; }
 
@@ -120,9 +126,7 @@ void VfxStackPanel::draw(bool* open) {
     if (ImGui::InputText("Asset path", pathbuf, sizeof(pathbuf))) path_ = pathbuf;
 
     ImGui::BeginDisabled(path_.empty());
-    if (ImGui::Button("Save")) {
-        if (schizo::vfx::save_vfx(path_, graph_)) dirty_ = false;
-    }
+    if (ImGui::Button("Save")) save();
     ImGui::EndDisabled();
     if (dirty_) { ImGui::SameLine(); ImGui::TextUnformatted("(unsaved)"); }
 

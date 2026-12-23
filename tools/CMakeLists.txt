@@ -235,13 +235,15 @@ endif()
 # savescene_check: a save is all of a scene's files or none. One that cannot be
 # written (write-protected, in use, no folder) leaves the old ones as they were,
 # and the scene still counts as changed. The editor's own save code, no window.
+# And what is not saved goes only after the question about it is answered.
 add_executable(savescene_check
     savescene_check/main.cpp
     ../editor/src/editor_scene.cpp
     ../editor/src/scene_serializer.cpp
+    ../editor/src/unsaved_question.cpp
     ../editor/src/ecs_bridge.cpp)
 target_include_directories(savescene_check PRIVATE ../editor/include ../engine/scene/include)
-target_link_libraries(savescene_check PRIVATE gws_ecs gws_reflection gws_jobs scene gws_logging gws_profiler glm)
+target_link_libraries(savescene_check PRIVATE imgui gws_ecs gws_reflection gws_jobs scene gws_logging gws_profiler glm)
 target_compile_features(savescene_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(savescene_check PRIVATE -static -static-libgcc -static-libstdc++)

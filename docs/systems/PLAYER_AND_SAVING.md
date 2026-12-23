@@ -37,10 +37,16 @@ Give anything that can die **Inspector > Gameplay Components > Mortal**
 what E would do ("E  Pick up Health Potion") when something is in reach.
 Pulling the trigger on an empty magazine reloads.
 
-Stop puts the scene back as it was before Play: objects Play created (loot,
-things scripts spawned) are removed, hidden ones come back, and every gameplay
-value (health, ammunition, inventory, flags) returns to what it was. Play also
-bakes the navmesh by itself when the scene has agents and no navmesh yet.
+Stop puts the scene back as it was before Play. Objects that Play created (loot,
+things scripts spawned) are removed. What was destroyed, hidden, moved or put
+under another parent is as it was, and so are the colours and animation clips
+that a script set and every gameplay value (health, ammunition, inventory,
+flags). Play also bakes the navmesh by itself when the scene has agents and no
+navmesh yet.
+
+The gameplay rules run in Play only. In a scene that is only open, nothing
+regenerates, burns or fights, and a save holds what the Inspector shows. The
+editor's **Pause** stops the rules and the creatures too.
 
 ## Saving and loading in Play
 
