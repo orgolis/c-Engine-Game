@@ -394,6 +394,7 @@ static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Sc
     }
     st.play_gameplay_snapshot.clear();
     st.undo_redo_manager.EndPlay();
+    if (authored && !authored->GetEntityById(st.selected_entity_id)) st.selected_entity_id = 0;   // only Play had it
     st.play_changes.Clear();
     st.show_play_changes_popup = !st.pending_play_changes.empty();
 }
