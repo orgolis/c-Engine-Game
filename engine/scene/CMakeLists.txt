@@ -41,6 +41,7 @@ target_sources(scene PRIVATE
     src/camera_component.cpp
     src/save_files.cpp
     src/scene_snapshot.cpp
+    src/terrain_tree.cpp
     # src/physics_demo_scene.cpp  # TODO: Resolve circular dependency with renderer
     # src/animation_demo_scene.cpp  # TODO: Resolve circular dependency with renderer
     # src/octree.cpp  # Disabled - experimental spatial partitioning

@@ -1,0 +1,436 @@
+// ============================================================================
+// terraintree_check -- a terrain in pieces that get coarser with the distance
+// (scene/terrain_tree.h, scene/terrain_piece_mesh.h).
+//
+// Whatever the eye does, every cell of the ground is in exactly one piece, no
+// piece is further off the ground than its distance allows, there are never more
+// than there may be, and nobody can see through between two of them. How far a
+// piece is off is measured here on its triangles, not taken from the tree.
+// ============================================================================
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "terrain_component.h"
+#include "terrain_piece_mesh.h"
+#include "terrain_tree.h"
+
+using namespace schizo::scene;
+
+namespace {
+
+int g_pass = 0, g_fail = 0;
+void check(bool ok, const std::string& what) {
+    if (ok) ++g_pass; else ++g_fail;
+    std::printf("  [%s] %s\n", ok ? "OK" : "FAIL", what.c_str());
+}
+
+struct Dice {
+    std::uint32_t state = 4711u;
+    float operator()(float low, float high) {
+        state = state * 1664525u + 1013904223u;
+        return low + (high - low) * (static_cast<float>(state >> 8) / 16777216.0f);
+    }
+    int whole(int low, int high) { return std::clamp(low + static_cast<int>((*this)(0.0f, static_cast<float>(high - low + 1))), low, high); }
+};
+
+struct Vertex { glm::vec3 position, normal; glm::vec2 uv; glm::vec4 tangent; };
+using Mesh = TerrainPieceMesh<Vertex>;
+
+// Hills, a cliff, and everywhere something small.
+float ground_at(double x, double z) {
+    const double hills = 60.0 * std::sin(x * 0.004) * std::cos(z * 0.0031), cliff = x > 300.0 && x < 420.0 ? 45.0 : 0.0;
+    return static_cast<float>(hills + cliff + 0.6 * std::sin(x * 1.3 + z * 0.7) + 0.05 * std::sin(x * 2.9) * std::sin(z * 3.1));
+}
+void shape(TerrainComponent& t) {
+    const int n = t.GetResolution();
+    const double cell = t.CellSize();
+    for (int z = 0; z <= n; ++z) for (int x = 0; x <= n; ++x) t.SetHeightAt(x, z, ground_at(x * cell, z * cell));
+}
+
+// Every 64 x 64 cells in exactly one piece.
+bool covers(const std::vector<TerrainPiece>& pieces, int res) {
+    const int side = (res + 63) / 64;
+    std::vector<int> times(static_cast<std::size_t>(side) * side, 0);
+    for (const TerrainPiece& p : pieces)
+        for (int z = p.z << p.level; z < std::min((p.z + 1) << p.level, side); ++z)
+            for (int x = p.x << p.level; x < std::min((p.x + 1) << p.level, side); ++x) ++times[static_cast<std::size_t>(z) * side + x];
+    return std::all_of(times.begin(), times.end(), [](int n) { return n == 1; });
+}
+
+// The height a mesh has over a point of the ground, from its triangles; without the skirts, which stand.
+struct Surface {
+    const Mesh& m;
+    bool at(float x, float z, float& y) const {
+        for (std::size_t i = 0; i + 2 < m.idx.size(); i += 3) {
+            const glm::vec3 &a = m.verts[m.idx[i]].position, &b = m.verts[m.idx[i + 1]].position, &c = m.verts[m.idx[i + 2]].position;
+            const double area = double(b.x - a.x) * (c.z - a.z) - double(c.x - a.x) * (b.z - a.z);
+            if (std::abs(area) < 1e-9) continue;
+            const double u = (double(x - a.x) * (c.z - a.z) - double(c.x - a.x) * (z - a.z)) / area, v = (double(b.x - a.x) * (z - a.z) - double(x - a.x) * (b.z - a.z)) / area;
+            if (u < -1e-6 || v < -1e-6 || u + v > 1.0 + 1e-6) continue;
+            y = static_cast<float>(a.y + u * (b.y - a.y) + v * (c.y - a.y));
+            return true;
+        }
+        return false;
+    }
+};
+
+// How far the ground is from a piece at most, measured at every point of the ground under its triangles.
+double measured(const TerrainComponent& t, const Mesh& m) {
+    const double cell = t.CellSize(), half = t.GetSize() * 0.5;
+    double most = 0.0;
+    for (std::size_t i = 0; i + 2 < m.idx.size(); i += 3) {
+        const glm::vec3 &a = m.verts[m.idx[i]].position, &b = m.verts[m.idx[i + 1]].position, &c = m.verts[m.idx[i + 2]].position;
+        const double area = double(b.x - a.x) * (c.z - a.z) - double(c.x - a.x) * (b.z - a.z);
+        if (std::abs(area) < 1e-6 * cell * cell) continue;
+        const auto cells = [&](float v) { return static_cast<int>(std::lround((v + half) / cell)); };
+        const int x0 = cells(std::min({a.x, b.x, c.x})), x1 = cells(std::max({a.x, b.x, c.x})), z0 = cells(std::min({a.z, b.z, c.z})), z1 = cells(std::max({a.z, b.z, c.z}));
+        for (int z = z0; z <= z1; ++z)
+            for (int x = x0; x <= x1; ++x) {
+                const double px = x * cell - half, pz = z * cell - half;
+                const double u = ((px - a.x) * (c.z - a.z) - (c.x - a.x) * (pz - a.z)) / area, v = ((b.x - a.x) * (pz - a.z) - (px - a.x) * (b.z - a.z)) / area;
+                if (u < -1e-6 || v < -1e-6 || u + v > 1.0 + 1e-6) continue;
+                most = std::max(most, std::abs(a.y + u * (b.y - a.y) + v * (c.y - a.y) - double(t.HeightAt(x, z)) * t.GetHeightScale()));
+            }
+    }
+    return most;
+}
+
+bool same(const TerrainTree& a, const TerrainTree& b, int res) {
+    for (int level = 0; level < TerrainPiece::kLevels; ++level) {
+        const int side = ((res + 63) / 64 + (1 << level) - 1) >> level;
+        for (int z = 0; z < side; ++z)
+            for (int x = 0; x < side; ++x) {
+                const auto &p = a.shape({level, x, z}), &q = b.shape({level, x, z});
+                if (p.low != q.low || p.high != q.high || p.off != q.off) return false;
+            }
+    }
+    return a.any_holes() == b.any_holes();
+}
+
+void choice() {
+    std::printf("Which pieces:\n");
+    Dice dice;
+    for (const int res : {8, 33, 64, 100, 128, 650, 1000, 1024, 2048}) {
+        TerrainComponent t(res, res * 2.0f);
+        shape(t);
+        TerrainTree tree;
+        tree.look(t);
+        const float half = t.GetSize() * 0.5f;
+        std::vector<TerrainPiece> pieces;
+        bool all = true, near_enough = true, counted = true, coarsest = true;
+        std::size_t most = 0;
+        for (int i = 0; i < 60; ++i) {
+            const glm::vec3 eye(dice(-1.5f, 1.5f) * half, dice(-50.0f, 400.0f), dice(-1.5f, 1.5f) * half);
+            const float reach = std::exp2(dice(-3.0f, 2.0f));
+            counted = counted && tree.count(eye, reach, 1u << 30) > 0;
+            const std::size_t n = tree.count(eye, reach, 1u << 30);
+            tree.cut(eye, reach, pieces);
+            counted = counted && pieces.size() == n && tree.count(eye, reach, 3) == std::min<std::size_t>(n, 4);
+            all = all && covers(pieces, res);
+            most = std::max(most, n);
+            for (const TerrainPiece& p : pieces) {
+                near_enough = near_enough && (p.level == 0 || tree.distance(p, eye) >= tree.away(p) * reach);
+                // No finer than it has to be: the piece it is a part of would be too coarse here, also a tenth nearer.
+                const TerrainPiece up{p.level + 1, p.x / 2, p.z / 2};
+                if (up.level < TerrainPiece::kLevels) coarsest = coarsest && tree.distance(up, eye) < tree.away(up) * reach * 1.1001f;
+            }
+        }
+        const std::string of = std::to_string(res) + " cells: ";
+        check(all, of + "every cell is in exactly one piece (up to " + std::to_string(most) + " pieces)");
+        check(near_enough, of + "none is nearer than it may be");
+        check(coarsest, of + "and none is finer than it has to be");
+        check(counted, of + "counting them gives the same");
+    }
+    {   // With all of it far away or with no reach a terrain is few pieces, with a long one all of the finest.
+        TerrainComponent t(1024, 1024.0f);
+        shape(t);
+        TerrainTree tree;
+        tree.look(t);
+        std::vector<TerrainPiece> pieces;
+        tree.cut(glm::vec3(0.0f, 1e6f, 0.0f), 1.0f, pieces);
+        check(pieces.size() == 1 && pieces[0].level == 6, "from very far away 1,024 cells are one piece");
+        tree.cut(glm::vec3(0.0f), 1e6f, pieces);
+        check(pieces.size() == 256 && pieces[0].level == 0, "with any distance as the reach they are the 256 finest");
+        // Going to and fro at the edge of a piece's distance.
+        tree.cut(glm::vec3(10.0f, 80.0f, 0.0f), 0.5f, pieces);
+        std::size_t changes = 0;
+        for (int i = 0; i < 40; ++i) {
+            const auto before = pieces;
+            tree.cut(glm::vec3(i % 2 ? 10.0f : 14.0f, 80.0f, 0.0f), 0.5f, pieces);
+            if (i > 0) changes += pieces == before ? 0 : 1;
+        }
+        check(changes == 0, "a step to and fro changes no piece again (" + std::to_string(changes) + " times in 39)");
+    }
+}
+
+void budget() {
+    std::printf("No more than there may be:\n");
+    Dice dice;
+    std::vector<TerrainComponent> grounds;
+    for (int i = 0; i < 4; ++i) { grounds.emplace_back(1024, 1024.0f); shape(grounds.back()); }
+    std::vector<TerrainTree> trees(grounds.size());
+    for (std::size_t i = 0; i < grounds.size(); ++i) trees[i].look(grounds[i]);
+    std::vector<TerrainPiece> pieces;
+    for (const std::size_t most : {100u, 400u}) {
+        int less = 0;
+        bool holds = true, full = true;
+        float least = 1e9f;
+        for (int step = 0; step < 80; ++step) {
+            const glm::vec3 eye(-900.0f + 25.0f * static_cast<float>(step), 60.0f + dice(-20.0f, 20.0f), 100.0f);
+            std::vector<TerrainView> views;
+            for (std::size_t i = 0; i < trees.size(); ++i) views.push_back({&trees[i], eye - glm::vec3(i % 2 ? 512.0f : -512.0f, 0.0f, i / 2 ? 512.0f : -512.0f)});
+            const float reach = shared_reach(views, 4.0f, most, less);
+            std::size_t n = 0;
+            for (std::size_t i = 0; i < trees.size(); ++i) { trees[i].cut(views[i].eye, reach, pieces); n += pieces.size(); holds = holds && covers(pieces, 1024); }
+            holds = holds && n <= most;
+            full = full && (less == 0 || n * 3 > most);
+            least = std::min(least, reach);
+        }
+        check(holds, "four terrains have " + std::to_string(most) + " pieces at most together, on the whole way over them");
+        check(full && least < 4.0f, "and use what they may have (the reach went down from 4 to " + std::to_string(least) + ")");
+    }
+    int less = 7;
+    const TerrainView one{&trees[0], glm::vec3(0.0f, 1e5f, 0.0f)};
+    check(shared_reach({&one, 1}, 2.0f, 1024, less) == 2.0f && less == 0, "with room for all of them the reach is what was asked for");
+}
+
+void look_of_a_piece() {
+    std::printf("What a piece looks like:\n");
+    for (const int res : {64, 100, 650}) {
+        TerrainComponent t(res, res * 1.5f);
+        shape(t);
+        t.SetHeightScale(1.4f);
+        TerrainTree tree;
+        tree.look(t);
+        bool right = true, up = true, inside = true;
+        double worst = 0.0;
+        std::size_t n = 0;
+        for (int level = 0; level < TerrainPiece::kLevels; ++level) {
+            const int side = ((res + 63) / 64 + (1 << level) - 1) >> level;
+            for (int z = 0; z < side; ++z)
+                for (int x = 0; x < side; ++x, ++n) {
+                    const TerrainPiece p{level, x, z};
+                    const Mesh m = terrain_piece_mesh<Vertex>(t, tree, p);
+                    const double is = measured(t, m), says = tree.shape(p).off;
+                    worst = std::max(worst, std::abs(is - says));
+                    right = right && std::abs(is - says) < 0.002;
+                    const float half = t.GetSize() * 0.5f, x1 = static_cast<float>(std::min(p.first_x() + p.cells(), res)) * t.CellSize() - half;
+                    double area = 0.0;
+                    for (std::size_t i = 0; i + 2 < m.idx.size(); i += 3) {
+                        const glm::vec3 &a = m.verts[m.idx[i]].position, &b = m.verts[m.idx[i + 1]].position, &c = m.verts[m.idx[i + 2]].position;
+                        const float y = glm::cross(b - a, c - a).y;
+                        up = up && y > -1e-3f;
+                        area += 0.5 * std::max(0.0f, y);
+                    }
+                    const double want = (double(x1) + half - p.first_x() * double(t.CellSize())) * (std::min(p.first_z() + p.cells(), res) - p.first_z()) * t.CellSize();
+                    inside = inside && std::abs(area - want) < 1e-3 * want;
+                    for (const Vertex& v : m.verts)
+                        up = up && std::abs(glm::length(v.normal) - 1.0f) < 1e-4f && v.normal.y > 0.0f && v.position.y <= tree.shape(p).high + 1e-3f && v.uv.x >= 0.0f && v.uv.x <= 1.0f;
+                }
+        }
+        const std::string of = std::to_string(res) + " cells, " + std::to_string(n) + " pieces: ";
+        check(right, of + "each is as far off the ground as the tree says (" + std::to_string(worst) + " m apart at most)");
+        check(inside, of + "the triangles cover the ground once and end where it ends");
+        check(up, of + "all of them look up");
+    }
+    {   // The finest pieces are the ground itself, with the slope of its heights as the light's.
+        TerrainComponent t(128, 128.0f);
+        shape(t);
+        TerrainTree tree;
+        tree.look(t);
+        const Mesh m = terrain_piece_mesh<Vertex>(t, tree, {0, 1, 0});
+        const Vertex& v = m.verts[10u * 65u + 20u];
+        const glm::vec3 slope = glm::normalize(glm::vec3(t.HeightAt(83, 10) - t.HeightAt(85, 10), 2.0f, t.HeightAt(84, 9) - t.HeightAt(84, 11)));
+        check(v.position == glm::vec3(84.0f - 64.0f, t.HeightAt(84, 10), 10.0f - 64.0f) && glm::length(v.normal - slope) < 1e-5f && m.idx.size() == 6u * (64u * 64u + 4u * 64u) && m.verts.size() == 65u * 65u + 4u * 65u,
+              "a piece near the eye has every point of the ground (" + std::to_string(m.verts.size()) + " points, " + std::to_string(m.idx.size() / 3) + " triangles)");
+    }
+}
+
+// Between two pieces beside each other: the skirt of the higher one reaches the other one's edge.
+void seams() {
+    std::printf("Between two pieces:\n");
+    TerrainComponent t(650, 650.0f);
+    shape(t);
+    TerrainTree tree;
+    tree.look(t);
+    std::vector<TerrainPiece> pieces;
+    Dice dice;
+    std::size_t edges = 0, open = 0, uneven = 0;
+    for (int turn = 0; turn < 6; ++turn) {
+        tree.cut(glm::vec3(dice(-300.0f, 300.0f), 70.0f, dice(-300.0f, 300.0f)), 0.35f, pieces);
+        // Along x = const lines between pieces: heights and the foot of the skirt of the one on each side.
+        struct Side { std::map<int, float> top, foot; };       // by the cell along the edge, in quarters
+        std::map<std::pair<int, int>, std::vector<std::pair<TerrainPiece, Side>>> lines;
+        for (const TerrainPiece& p : pieces) {
+            const Mesh m = terrain_piece_mesh<Vertex>(t, tree, p);
+            const int x1 = std::min(p.first_x() + p.cells(), 650), z1 = std::min(p.first_z() + p.cells(), 650);
+            for (const int line : {p.first_x(), x1}) {
+                // The points on this line: of two at one place the lower one is the skirt's foot.
+                std::map<int, std::pair<float, float>> at;
+                for (const Vertex& v : m.verts)
+                    if (std::abs(v.position.x + 325.0f - static_cast<float>(line)) < 1e-3f) {
+                        const int z = static_cast<int>(std::lround(v.position.z + 325.0f));
+                        auto [it, is_new] = at.try_emplace(z, v.position.y, v.position.y);
+                        it->second.first = std::max(it->second.first, v.position.y);
+                        it->second.second = std::min(it->second.second, v.position.y);
+                    }
+                Side s;
+                for (int z = p.first_z(); z < z1; ++z) {
+                    auto hi = at.upper_bound(z);
+                    if (hi == at.end() || hi == at.begin()) continue;
+                    auto lo = std::prev(hi);
+                    const float share = (static_cast<float>(z) + 0.5f - static_cast<float>(lo->first)) / static_cast<float>(hi->first - lo->first);
+                    s.top[z]  = lo->second.first + (hi->second.first - lo->second.first) * share;
+                    s.foot[z] = lo->second.second + (hi->second.second - lo->second.second) * share;
+                }
+                for (int z = p.first_z() / 64; z * 64 < z1; ++z) lines[{line, z}].push_back({p, s});
+            }
+        }
+        for (const auto& [where, sides] : lines) {
+            if (sides.size() != 2) continue;         // the end of the terrain
+            const auto &[p, a] = sides[0];
+            const auto &[q, b] = sides[1];
+            if (p.level == q.level) continue;
+            ++edges;
+            for (int z = where.second * 64; z < std::min(where.second * 64 + 64, 650); ++z) {
+                const float ya = a.top.at(z), yb = b.top.at(z);
+                uneven += std::abs(ya - yb) > 1e-3f ? 1 : 0;
+                if (ya > yb ? a.foot.at(z) > yb : b.foot.at(z) > ya) ++open;
+            }
+        }
+    }
+    check(edges > 50 && uneven > 1000, "(" + std::to_string(edges) + " edges between pieces of two sizes, which do not meet at " + std::to_string(uneven) + " places)");
+    check(open == 0, "nobody can look through anywhere (" + std::to_string(open) + " open places)");
+}
+
+void changes() {
+    std::printf("After a change:\n");
+    Dice dice;
+    for (const int res : {100, 650}) {
+        TerrainComponent t(res, static_cast<float>(res));
+        shape(t);
+        TerrainTree tree;
+        tree.look(t);
+        bool equal = true;
+        for (int i = 0; i < 30; ++i) {
+            const int x = dice.whole(0, res), z = dice.whole(0, res), r = dice.whole(0, 40);
+            const int x0 = std::max(0, x - r), x1 = std::min(res, x + r), z0 = std::max(0, z - r), z1 = std::min(res, z + r);
+            for (int k = z0; k <= z1; ++k) for (int j = x0; j <= x1; ++j) t.SetHeightAt(j, k, t.HeightAt(j, k) + dice(-3.0f, 3.0f));
+            if (i % 3 == 0) { t.SetHole(x, z, i % 2 == 0); t.SetHole(x / 2, z / 2, i % 2 != 0); tree.look(t, x / 2, z / 2, x / 2, z / 2); }
+            tree.look(t, x0, z0, x1, z1);
+            TerrainTree fresh;
+            fresh.look(t);
+            equal = equal && same(tree, fresh, res);
+        }
+        check(equal, std::to_string(res) + " cells: looking at what has changed gives the same as looking at everything");
+    }
+    TerrainComponent t(256, 256.0f);
+    TerrainTree tree;
+    tree.look(t);
+    t.Resize(1000, 500.0f);
+    shape(t);
+    tree.look(t, 3, 3, 5, 5);
+    TerrainTree fresh;
+    fresh.look(t);
+    check(same(tree, fresh, 1000), "and with another number of cells it looks at everything");
+}
+
+void holes() {
+    std::printf("Holes:\n");
+    TerrainComponent t(512, 512.0f);
+    TerrainTree tree;
+    for (int z = 100; z < 140; ++z) for (int x = 200; x < 240; ++x) t.SetHole(x, z, true);       // a pit of 40 x 40 cells
+    t.SetHole(300, 300, true);                                                                    // and the way into a cave
+    tree.look(t);
+    check(tree.any_holes() && tree.holes_around(210, 110) && !tree.holes_around(10, 10), "the tree knows where there are some");
+    const auto closed = [&](int level, float x, float z) {
+        const int cells = 64 << level;
+        const Mesh m = terrain_piece_mesh<Vertex>(t, tree, {level, static_cast<int>(x) / cells, static_cast<int>(z) / cells});
+        float y = 0.0f;
+        return Surface{m}.at(x - 256.0f, z - 256.0f, y);
+    };
+    check(!closed(0, 300.5f, 300.5f) && closed(0, 301.5f, 300.5f) && !closed(0, 220.3f, 120.2f) && closed(0, 199.5f, 120.5f), "near the eye they are as they were made");
+    check(!closed(3, 220.3f, 120.2f) && closed(3, 190.3f, 120.2f), "from further away a pit is still one");
+    check(closed(3, 300.5f, 300.5f) && tree.away({3, 0, 0}) >= 8.0f * 192.0f * 0.999f, "and a cell closes only where a quad is a few pixels");
+    TerrainComponent none(64, 64.0f);
+    for (int z = 0; z < 64; ++z) for (int x = 0; x < 64; ++x) none.SetHole(x, z, true);
+    tree.look(none);
+    const Mesh m = terrain_piece_mesh<Vertex>(none, tree, {0, 0, 0});
+    check(m.idx.empty() && m.verts.empty(), "a piece with nothing but holes is nothing");
+}
+
+void taking_over() {
+    std::printf("While pieces are missing:\n");
+    TerrainComponent t(1024, 1024.0f);
+    shape(t);
+    TerrainTree tree;
+    tree.look(t);
+    Dice dice;
+    std::vector<TerrainPiece> shown, wanted, next;
+    tree.cut(glm::vec3(0.0f, 100.0f, 0.0f), 0.3f, shown);
+    std::set<std::uint32_t> there;
+    for (const auto& p : shown) there.insert(p.key());
+    bool covered = true, only_there = true, arrived = true;
+    std::size_t most_waiting = 0;
+    for (int step = 0; step < 300; ++step) {
+        const float to = static_cast<float>(step / 20);
+        tree.cut(glm::vec3(400.0f * std::sin(to), 60.0f + 300.0f * std::abs(std::sin(to * 0.4f)), 400.0f * std::cos(to * 0.7f)), 0.3f, wanted);
+        int made = 0;
+        for (const auto& p : wanted) if (!there.count(p.key()) && made < 5 && dice(0.0f, 1.0f) < 0.7f) { there.insert(p.key()); ++made; }
+        TerrainTree::take_over(shown, wanted, [&](const TerrainPiece& p) { return there.count(p.key()) != 0; }, next);
+        shown = next;
+        covered = covered && covers(shown, 1024);
+        std::size_t waiting = 0;
+        for (const auto& p : shown) only_there = only_there && there.count(p.key());
+        for (const auto& p : wanted) waiting += there.count(p.key()) ? 0 : 1;
+        most_waiting = std::max(most_waiting, waiting);
+        if (waiting == 0) arrived = arrived && shown == wanted;
+        // What is neither drawn nor wanted is thrown away.
+        std::set<std::uint32_t> kept;
+        for (const auto& p : shown) kept.insert(p.key());
+        for (const auto& p : wanted) if (there.count(p.key())) kept.insert(p.key());
+        there = kept;
+    }
+    check(most_waiting > 15, "(up to " + std::to_string(most_waiting) + " pieces were not there yet)");
+    check(covered, "the ground has no gap and nothing twice");
+    check(only_there, "only pieces that are there are drawn");
+    check(arrived, "and once all are there it is the right ones");
+}
+
+void time_for_a_large_one() {
+    TerrainComponent t(2048, 16384.0f);
+    shape(t);
+    TerrainTree tree;
+    const auto ms = [](auto&& f) { const auto t0 = std::chrono::steady_clock::now(); f(); return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
+    const double look = ms([&] { tree.look(t); }), stroke = ms([&] { for (int i = 0; i < 20; ++i) tree.look(t, 1000, 1000, 1024, 1024); }) / 20.0;
+    std::vector<TerrainPiece> pieces;
+    const double cut = ms([&] { for (int i = 0; i < 100; ++i) tree.cut(glm::vec3(static_cast<float>(i), 300.0f, 0.0f), 4.0f, pieces); }) / 100.0;
+    std::size_t points = 0;
+    const double make = ms([&] { for (std::size_t i = 0; i < pieces.size(); ++i) points += terrain_piece_mesh<Vertex>(t, tree, pieces[i]).verts.size(); }) / static_cast<double>(pieces.size());
+    std::printf("  (2,048 cells on one core: looking at all of it %.0f ms, at a stroke %.2f ms, choosing %zu pieces %.3f ms, making one %.3f ms)\n", look, stroke, pieces.size(), cut, make);
+    check(points > 0, "(made)");
+}
+
+}  // namespace
+
+int main() {
+    std::printf("=== terraintree_check ===\n\n");
+    choice();
+    budget();
+    look_of_a_piece();
+    seams();
+    changes();
+    holes();
+    taking_over();
+    time_for_a_large_one();
+    std::printf("\n%d passed, %d failed\n%s terraintree_check\n", g_pass, g_fail, g_fail ? "FAIL" : "PASS");
+    return g_fail ? 1 : 0;
+}

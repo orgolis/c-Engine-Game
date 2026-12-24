@@ -499,6 +499,16 @@ if(MINGW)
     target_link_options(terrainbrush_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
+# terraintree_check: a terrain in pieces that get coarser with the distance
+# (scene/terrain_tree.h): every cell in exactly one, none too coarse for its
+# distance, never too many, and no gap between two of them.
+add_executable(terraintree_check terraintree_check/main.cpp)
+target_link_libraries(terraintree_check PRIVATE scene)
+target_compile_features(terraintree_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(terraintree_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
 # foliage_check: the voxel bake of grown trees (scene/foliage_voxels.h): every
 # surface lands in a filled voxel, coarser levels keep the projected coverage,
 # bakes are deterministic, and the cache file round-trips and refuses damage.
