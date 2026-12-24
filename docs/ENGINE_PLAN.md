@@ -277,7 +277,6 @@ audio mixer, and a choice of what to keep after Play.
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [EDI-1] | Copy, paste and duplicate by keyboard | Missing | only Delete works. All of them are in the menu of the hierarchy | S |
 | [EDI-2] | Autosave, recovery after a crash, a safe start without scripts | Missing | the crash handler exists; it does not save the work | M |
 | [EDI-3] | Placed prefabs follow their file | Missing | copies are baked today. Needs overrides per copy. A prefab on its stage is also not drawn in the viewport | L |
 | [EDI-4] | "Why can I not see this?" | Missing | walk the chain: active, size, material, light, culled, behind the camera | M |
@@ -630,7 +629,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [UI-4]: https://github.com/orgolis/c-Engine-Game/issues/51
 [UI-5]: https://github.com/orgolis/c-Engine-Game/issues/108
 [UI-6]: https://github.com/orgolis/c-Engine-Game/issues/107
-[EDI-1]: https://github.com/orgolis/c-Engine-Game/issues/106
 [EDI-2]: https://github.com/orgolis/c-Engine-Game/issues/105
 [EDI-3]: https://github.com/orgolis/c-Engine-Game/issues/104
 [EDI-4]: https://github.com/orgolis/c-Engine-Game/issues/41

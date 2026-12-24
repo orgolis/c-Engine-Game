@@ -10,6 +10,7 @@ add_library(editor_core STATIC
     src/undo_redo_manager.cpp
     src/objects_step.cpp
     src/object_copies.cpp
+    src/object_clipboard.cpp
     src/play_mode_changes.cpp
     src/unsaved_question.cpp
     src/component_inspector.cpp
@@ -120,6 +121,7 @@ target_sources(editor
         src/inspector_panel.cpp
         src/hierarchy_panel.cpp
         src/undo_commands.cpp
+        src/edit_commands.cpp
         src/asset_drop.cpp
         src/dropped_files.cpp
         src/prefabs.cpp

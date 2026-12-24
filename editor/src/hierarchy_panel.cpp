@@ -211,8 +211,9 @@ void ShowSceneHierarchy(EditorState& editor_state) {
 
         // In the menu of a row, and in the one of the empty part below the rows.
         const auto paste_entry = [&] {
-            const bool any = !editor_state.copied.empty();
-            if (ImGui::MenuItem(any ? ("Paste " + editor_state.copied.what).c_str() : "Paste", nullptr, false, any))
+            if (ImGui::IsWindowAppearing()) LookAtClipboard(editor_state);
+            const auto& copied = editor_state.clipboard.copied();
+            if (ImGui::MenuItem(copied.empty() ? "Paste" : ("Paste " + copied.what).c_str(), "Ctrl+V", false, !copied.empty()))
                 PasteObjects(editor_state, scene);
         };
 
@@ -247,7 +248,8 @@ void ShowSceneHierarchy(EditorState& editor_state) {
                 hier_row_h = ImGui::GetCursorPosY() - row_y0;
 
                 // Handle selection on click
-                if (ImGui::IsItemClicked()) {
+                // (with the right button too: its menu names the keys, and they are for the selected one)
+                if (ImGui::IsItemClicked() || ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
                     editor_state.selected_entity_id = entity->GetId();
                     spdlog::debug("Selected entity: {} (ID: {})", entity->GetName(), entity->GetId());
                 }
@@ -304,7 +306,7 @@ void ShowSceneHierarchy(EditorState& editor_state) {
                           entity->GetName().c_str());
                     }
 
-                    if (ImGui::MenuItem("Duplicate")) DuplicateObjects(editor_state, scene, {entity});
+                    if (ImGui::MenuItem("Duplicate", "Ctrl+D")) DuplicateObjects(editor_state, scene, {entity});
 
                     if (ImGui::MenuItem("Create Child"))
                         AddObjects(editor_state, scene, "Create child of " + entity->GetName(), [&] {
@@ -313,9 +315,10 @@ void ShowSceneHierarchy(EditorState& editor_state) {
 
                     ImGui::Separator();
 
-                    if (ImGui::MenuItem("Copy")) CopyObjects(editor_state, scene, {entity});
+                    if (ImGui::MenuItem("Cut", "Ctrl+X")) CutObjects(editor_state, scene, {entity});
+                    if (ImGui::MenuItem("Copy", "Ctrl+C")) CopyObjects(editor_state, scene, {entity});
                     paste_entry();
-                    if (ImGui::MenuItem("Paste as Child", nullptr, false, !editor_state.copied.empty()))
+                    if (ImGui::MenuItem("Paste as Child", nullptr, false, !editor_state.clipboard.copied().empty()))
                         PasteObjects(editor_state, scene, entity);
                     if (ImGui::MenuItem("Save as Prefab")) SaveAsPrefab(editor_state, entity);
 

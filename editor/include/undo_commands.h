@@ -46,13 +46,19 @@ void DeleteObjects(EditorState& editor_state, const std::shared_ptr<schizo::scen
 void DuplicateObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
                       const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects);
 
-/// Copy keeps the objects in the editor as they are now. Paste makes new ones of them, in
-/// the same place in the world or as children of `parent`: as often as you like, and in
-/// another scene too.
+/// Copy keeps the objects as they are now, in the editor and as a text on the computer's
+/// clipboard (object_clipboard.h). Paste makes new ones of them, in the same place in the
+/// world or as children of `parent`: as often as you like, in another scene and in another
+/// editor too. Cut is Copy and then Delete.
 void CopyObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
                  const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects);
+void CutObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
+                const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects);
 void PasteObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
                   const std::shared_ptr<schizo::scene::Entity>& parent = nullptr);
+/// For a menu that names what Paste would take: something may have been copied in another
+/// editor since. Returns what the user should know about it, or nothing.
+std::string LookAtClipboard(EditorState& editor_state);
 
 void PushLogicGraphCommand(EditorState& editor_state,
                            schizo::editor::EcsSceneBridge* bridge,

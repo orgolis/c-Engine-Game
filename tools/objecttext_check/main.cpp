@@ -18,6 +18,8 @@
 //   4. Copy and Paste: as it was when it was copied, into another scene, below another
 //      object, and with the world moved by World Streaming.
 //   5. The copy of a terrain has a ground of its own.
+//   6. Through the computer's clipboard into another editor: the same objects. And any
+//      other text there does no harm.
 // ============================================================================
 #include "audio_components.h"
 #include "biome.h"
@@ -35,6 +37,7 @@
 #include "foliage.h"
 #include "light_component.h"
 #include "mesh_renderer_component.h"
+#include "object_clipboard.h"
 #include "object_copies.h"
 #include "objects_step.h"
 #include "scene.h"
@@ -940,16 +943,22 @@ void sculpt(scene::Entity& e, float height, uint8_t paint) {
     e.GetComponent<Foliage>()->MutableLayers()[0].mask.assign(static_cast<std::size_t>(scene::kFoliageMaskRes) * scene::kFoliageMaskRes, paint);
 }
 
-void terrains(const fs::path& dir) {
-    std::printf("\n5. The ground of a terrain:\n");
-    const Scene s = new_scene("land");
-    const Object land = s->CreateEntity("Land");
+// A terrain that has one of everything.
+Object full_terrain(const Scene& s, const char* name, float height, uint8_t paint) {
+    const Object land = s->CreateEntity(name);
     small_terrain(*land);
     land->GetComponent<Terrain>()->MutableStamps().emplace_back();
     land->GetComponent<Terrain>()->StackBaseHeights().assign(kGroundPoints, 0.0f);
     land->AddComponent<Biomes>()->MutableBiomes().emplace_back();
     land->AddComponent<Foliage>()->MutableLayers().emplace_back();
-    sculpt(*land, 2.5f, 90);
+    sculpt(*land, height, paint);
+    return land;
+}
+
+void terrains(const fs::path& dir) {
+    std::printf("\n5. The ground of a terrain:\n");
+    const Scene s = new_scene("land");
+    const Object land = full_terrain(s, "Land", 2.5f, 90);
 
     const Object copy = copy_beside(s, {land}, 1, nullptr).front();
     copy->SetName("Land");
@@ -977,6 +986,114 @@ void terrains(const fs::path& dir) {
     check(third && said({third}) == was[1], "one that came from a file is copied from memory: the file is gone by now");
 }
 
+// ---------------------------------------------------------------------------
+// 6. The computer's clipboard
+// ---------------------------------------------------------------------------
+
+bool same(const editor::CopiedObjects& a, const editor::CopiedObjects& b) {
+    return a.what == b.what && a.text.text == b.text.text && a.text.data == b.text.data &&
+           std::equal(a.places.begin(), a.places.end(), b.places.begin(), b.places.end(), [](const auto& x, const auto& y) {
+               return x.position == y.position && x.rotation == y.rotation && x.scale == y.scale && x.had_parent == y.had_parent;
+           });
+}
+
+void clipboard() {
+    std::printf("\n6. The computer's clipboard:\n");
+    const Scene s = new_scene("workshop");
+    const Object cart = s->CreateEntity("Cart"), wheel = s->CreateEntity("Wheel"), bolt = s->CreateEntity("Bolt");
+    const Object hill = full_terrain(s, "Hill", 0.1f, 200);
+    wheel->SetParent(cart);
+    bolt->SetParent(wheel);
+    cart->GetTransform()->SetLocalPosition({0.1f, -12345.678f, 3.0e-7f});
+    cart->GetTransform()->SetLocalRotation(glm::normalize(glm::quat(0.3f, -0.7f, 0.2f, 0.6f)));
+    bolt->AddComponent<Light>()->SetIntensity(0.7f);
+
+    // Two editors, and what the computer's clipboard has.
+    editor::ObjectClipboard here, there;
+    std::string computer = here.put(copy_objects(*s, {cart}, nullptr));
+    check(there.look(computer).empty() && same(there.copied(), here.copied()) && there.copied().what == "Cart", "what was copied in one editor is there in another one");
+    const Scene other = new_scene("other");
+    const Object first = paste_objects(other, there.copied(), nullptr).front();
+    paste_objects(other, there.copied(), nullptr);
+    check(rows(other) == "Cart(Wheel), Wheel(Bolt), Bolt, Cart 2(Wheel), Wheel(Bolt), Bolt" && said({first}) == said({cart}) &&
+              first->GetTransform()->GetLocalPosition() == cart->GetTransform()->GetLocalPosition(),
+          "pasted there twice, with all that is below it, and exactly where it was");
+
+    std::string bytes;
+    for (int i = 0; i < 256; ++i) bytes += static_cast<char>(i);
+    bool exact = true;
+    for (std::size_t n = 0; n <= bytes.size(); ++n) {
+        editor::CopiedObjects c = here.copied();
+        c.text.data["a|b"] = bytes.substr(bytes.size() - n);
+        std::string note;
+        exact &= same(editor::from_clipboard_text(editor::to_clipboard_text(c), note), c) && note.empty();
+    }
+    check(exact, "bytes of every value and any number of them get through");
+    const editor::CopiedObjects land = copy_objects(*s, {hill, wheel}, nullptr);
+    computer = here.put(land);
+    there.look(computer);
+    const Scene third = new_scene("third");
+    const Objects both = paste_objects(third, there.copied(), nullptr);
+    check(!land.text.data.empty() && same(there.copied(), land) && both.size() == 2 && said({both[1]}) == said({hill}), "a terrain comes with its ground and its paint");
+
+    // It can go through a message, which ends lines in its own way.
+    std::string note, sent = "GameWorldshaper objects 1\r\n";
+    for (std::size_t i = computer.find('\n') + 1; i < computer.size(); ++i) sent += computer[i] == '\n' ? std::string("\r\n") : std::string(1, computer[i]);
+    const Scene fourth = new_scene("fourth");
+    check(said(paste_objects(fourth, editor::from_clipboard_text(sent, note), nullptr)) == said(both) && note.empty(), "lines may end as they do in Windows");
+
+    there.look("Buy milk");
+    there.look("");
+    check(there.look(std::string("GameWorldshaper\0objects 1", 25)).empty() && same(there.copied(), land), "any other text there changes nothing: the last objects can still be pasted");
+
+    // Left out, and said so. In the editor that has them nothing is missing.
+    const std::string shortened = editor::to_clipboard_text(land, 100);
+    editor::CopiedObjects flat = editor::from_clipboard_text(shortened, note);
+    check(shortened.size() < land.text.text.size() + 300 && flat.text.data.empty() && flat.text.text == land.text.text && note.find("too large") != std::string::npos,
+          "ground that is too large for the clipboard stays behind, and the user is told");
+    check(here.look(computer).empty() && same(here.copied(), land), "the editor that copied it still has all of it");
+
+    const std::string newer = "GameWorldshaper objects 2\nWHAT=Crate\nSHAPE=round\n";
+    check(there.look(newer).find("newer version") != std::string::npos && there.copied().empty() && there.look(newer).find("newer version") != std::string::npos,
+          "what a newer version has copied is not pasted, and the user is told each time");
+
+    // Cut off anywhere, or with something else in it: it is refused, or makes objects.
+    spdlog::set_level(spdlog::level::off);
+    const Scene bin = new_scene("bin");
+    std::string small = editor::to_clipboard_text(copy_objects(*s, {cart, wheel}, nullptr));
+    std::size_t refused = 0, tries = 0;
+    const auto attempt = [&](const std::string& text) {
+        std::string why;
+        const auto c = editor::from_clipboard_text(text, why);
+        refused += c.empty();
+        ++tries;
+        if (c.empty() && why.empty()) return false;
+        paste_objects(bin, c, nullptr);
+        for (const auto& e : bin->GetEntities())
+            if (!std::isfinite(glm::length(e->GetTransform()->GetWorldPosition()))) return false;
+        bin->Clear();
+        return true;
+    };
+    bool fine = true;
+    for (std::size_t n = 0; n < small.size(); ++n) fine &= attempt(small.substr(0, n));
+    std::uint32_t r = 7;
+    const auto next = [&r] { return r = r * 1664525u + 1013904223u, r >> 8; };
+    for (int i = 0; i < 3000; ++i) {
+        std::string text = small;
+        for (std::uint32_t k = next() % 4 + 1; k > 0; --k) {
+            const std::size_t at = next() % text.size();
+            switch (next() % 3) {
+                case 0:  text[at] = static_cast<char>(next()); break;
+                case 1:  text.erase(at, next() % 40); break;
+                default: text.insert(at, text.substr(next() % text.size(), next() % 60)); break;
+            }
+        }
+        fine &= attempt(text);
+    }
+    spdlog::set_level(spdlog::level::warn);
+    check(fine && refused > 100 && refused < tries - 1000, "cut off or changed anywhere it does no harm: " + std::to_string(refused) + " of " + std::to_string(tries) + " are refused");
+}
+
 }  // namespace
 
 int main(int, char** argv) {
@@ -998,6 +1115,7 @@ int main(int, char** argv) {
     where_they_go();
     copy_and_paste();
     terrains(dir);
+    clipboard();
 
     fs::remove_all(dir, ec);
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

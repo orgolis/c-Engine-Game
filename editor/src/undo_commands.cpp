@@ -14,6 +14,7 @@
 #include "transform_component.h"
 #include "undo_redo_manager.h"
 
+#include <imgui.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -410,8 +411,8 @@ void DeleteObjects(EditorState& editor_state, const std::shared_ptr<schizo::scen
                    std::unique_ptr<EditorCommand> with) {
     const auto all = scene ? scene->WithAllBelow(objects).objects.size() : 0;
     if (all == 0) return;
-    const bool plain = what.empty();
-    if (plain) what = "Delete " + (objects.size() == 1 ? objects.front()->GetName() : std::to_string(objects.size()) + " objects");
+    const bool plain = !with;      // the objects are what it is about, not a part of something else
+    if (what.empty()) what = "Delete " + (objects.size() == 1 ? objects.front()->GetName() : std::to_string(objects.size()) + " objects");
     if (plain && all > objects.size()) what += " and " + std::to_string(all - objects.size()) + " below";
     editor_state.undo_redo_manager.ExecuteCommand(Together(std::move(with),
         std::make_unique<ObjectsStep>(ObjectsStep::Kind::Deleted, scene, objects, what, FollowObjects(editor_state, scene, plain),
@@ -432,19 +433,43 @@ void DuplicateObjects(EditorState& editor_state, const std::shared_ptr<schizo::s
                [&] { schizo::editor::copy_beside(scene, objects, 1, editor_state.bridge_of(scene)); });
 }
 
+// Onto the clipboard. False when there is nothing to copy: then it has what it had.
+static bool TakeCopy(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
+                     const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects) {
+    if (!scene) return false;
+    auto copied = schizo::editor::copy_objects(*scene, objects, editor_state.bridge_of(scene), editor_state.moved_by(scene));
+    if (copied.empty()) return false;
+    ImGui::SetClipboardText(editor_state.clipboard.put(std::move(copied)).c_str());
+    return true;
+}
+
 void CopyObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
                  const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects) {
-    if (!scene) return;
-    auto copied = schizo::editor::copy_objects(*scene, objects, editor_state.bridge_of(scene), editor_state.moved_by(scene));
-    if (copied.empty()) return;
-    editor_state.copied = std::move(copied);
-    editor_state.set_status("Copied " + editor_state.copied.what);
+    if (TakeCopy(editor_state, scene, objects)) editor_state.set_status("Copied " + editor_state.clipboard.copied().what);
+}
+
+void CutObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
+                const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects) {
+    if (!TakeCopy(editor_state, scene, objects)) return;
+    const std::string what = "Cut " + editor_state.clipboard.copied().what;
+    editor_state.set_status(what);
+    DeleteObjects(editor_state, scene, objects, what);
+}
+
+std::string LookAtClipboard(EditorState& editor_state) {
+    const char* text = ImGui::GetClipboardText();
+    return text ? editor_state.clipboard.look(text) : std::string();
 }
 
 void PasteObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
                   const std::shared_ptr<schizo::scene::Entity>& parent) {
-    const auto& copied = editor_state.copied;
-    if (copied.empty()) return;
-    AddObjects(editor_state, scene, "Paste " + copied.what,
-               [&] { schizo::editor::paste_objects(scene, copied, editor_state.bridge_of(scene), parent, editor_state.moved_by(scene)); });
+    const std::string note = LookAtClipboard(editor_state);
+    const auto& copied = editor_state.clipboard.copied();
+    const auto made = AddObjects(editor_state, scene, "Paste " + copied.what, [&] {
+        schizo::editor::paste_objects(scene, copied, editor_state.bridge_of(scene), parent, editor_state.moved_by(scene));
+    });
+    editor_state.set_status(!note.empty()    ? note
+                            : !made.empty()  ? "Pasted " + copied.what
+                            : copied.empty() ? std::string("Nothing has been copied yet")
+                                             : copied.what + " could not be pasted: the Output panel says why");
 }

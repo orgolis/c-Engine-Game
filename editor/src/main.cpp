@@ -112,6 +112,7 @@
 #include "editor_state.h"
 #include "editor_windows.h"
 #include "undo_commands.h"
+#include "edit_commands.h"
 #include "water_tools.h"
 #include "editor_scene.h"
 #include "prefabs.h"            // SaveAsPrefab, FlushPrefabEdits
@@ -287,12 +288,6 @@ static void FinishGizmoDrag(EditorState& st) {
     st.gizmo_axis = 0;
     PushGizmoTransformCommand(st, st.editor_scene->GetScene(), std::exchange(st.gizmo_undo_entity, 0u),
                               st.gizmo_undo_position, st.gizmo_undo_rotation, st.gizmo_undo_scale);
-}
-
-// Ctrl+Z, and Undo in the command palette.
-static void UndoStep(EditorState& st) {
-    if (st.undo_redo_manager.CanUndo()) st.undo_redo_manager.Undo();
-    else if (st.undo_redo_manager.HasStepsFromBeforePlay()) st.set_status("What was done before Play can be undone after Stop");
 }
 
 static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
@@ -2134,21 +2129,7 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
 
         // Edit menu
         if (ImGui::BeginMenu("Edit")) {
-            bool can_undo = editor_state.undo_redo_manager.CanUndo();
-            if (ImGui::MenuItem(editor_state.undo_redo_manager.GetUndoDescription().c_str(),
-                              "Ctrl+Z", false, can_undo)) {
-                editor_state.undo_redo_manager.Undo();
-                spdlog::info("Undo: {}", editor_state.undo_redo_manager.GetRedoDescription());
-            }
-
-            bool can_redo = editor_state.undo_redo_manager.CanRedo();
-            if (ImGui::MenuItem(editor_state.undo_redo_manager.GetRedoDescription().c_str(),
-                              "Ctrl+Y", false, can_redo)) {
-                editor_state.undo_redo_manager.Redo();
-                spdlog::info("Redo: {}", editor_state.undo_redo_manager.GetUndoDescription());
-            }
-            ImGui::Separator();
-            if (ImGui::MenuItem("Graphics Settings...")) editor_state.show_post_processing = editor_state.focus_post_processing = true;
+            ShowEditMenu(editor_state);
             ImGui::EndMenu();
         }
 
@@ -7495,6 +7476,7 @@ int main(int argc, char** argv) {
         // user's layout, so the viewport is the size they actually work at, but
         // never writes it back. It used to save editor.ini on every exit --
         // into the project folder of whoever ran a benchmark against it.
+        if (frame_limit > 0) LeaveClipboardAlone();
         if (frame_limit > 0 && !game_window_mode) {
             // GWS_EDITOR_INI=<file> (scenario_run): the layout from this copy,
             // so a panel the user moves since does not change the viewport a
@@ -8275,11 +8257,8 @@ int main(int argc, char** argv) {
             cmds.add("Save Scene As...", "File", "Ctrl+Shift+S", [&st, glfw_window] { SaveSceneAs(st, glfw_window); });
             cmds.add("Open Scene", "File", "Ctrl+O", [&st] { OpenSceneFromDialog(st); });
 
-            cmds.add("Undo", "Edit", "Ctrl+Z", [&st] { UndoStep(st); });
+            AddEditCommands(st);
             cmds.add("VFX Stack", "Window", "", [&st] { st.show_vfx_stack = !st.show_vfx_stack; });
-            cmds.add("Redo", "Edit", "Ctrl+Y", [&st] {
-                if (st.undo_redo_manager.CanRedo()) st.undo_redo_manager.Redo();
-            });
 
             cmds.add("Play", "Run", "", [&st] {
                 if (st.scene_playback_manager && !st.scene_playback_manager->IsPlaying())
@@ -10689,20 +10668,7 @@ int main(int argc, char** argv) {
                 prev_left_mouse_down = left_mouse_down;
             }
             if (!game_window_mode) {
-            if (editor_shortcuts_allowed && ImGui::IsKeyChordPressed(
-                    static_cast<ImGuiKeyChord>(ImGuiMod_Ctrl | ImGuiKey_Z))) {
-                UndoStep(editor_state);
-            }
-            if (editor_shortcuts_allowed && ImGui::IsKeyChordPressed(
-                    static_cast<ImGuiKeyChord>(ImGuiMod_Ctrl | ImGuiKey_Y))) {
-                if (editor_state.undo_redo_manager.CanRedo())
-                    editor_state.undo_redo_manager.Redo();
-            }
-            if (editor_shortcuts_allowed && (scene_has_input_focus || hierarchy_has_keys) &&
-                ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
-                auto sc = editor_state.editor_scene->GetScene();
-                if (auto o = FindEntityById(sc, editor_state.selected_entity_id)) DeleteObjects(editor_state, sc, {o});
-            }
+            EditKeys(editor_state, editor_shortcuts_allowed, scene_has_input_focus || hierarchy_has_keys);
             // Also from inside a text field: leaving it makes it hand over what
             // was typed, and the save comes after that, when every panel is drawn.
             if (save_keys_allowed) {

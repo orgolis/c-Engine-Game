@@ -146,7 +146,8 @@ SceneObjects paste_objects(const std::shared_ptr<scene::Scene>& scene, const Cop
         for (const auto& e : copies.front()) {
             scene->AddEntity(e);
             if (e->GetParent()) continue;      // it hangs on one of the others
-            const CopiedObjects::Place& was = copied.places[made.size()];
+            // (Copy has a place for each. A text from the clipboard can be anything.)
+            const CopiedObjects::Place was = made.size() < copied.places.size() ? copied.places[made.size()] : CopiedObjects::Place{};
             made.push_back(e);
             e->SetName(names.next(e->GetName()));
             if (!parent || !was.had_parent) {

@@ -34,7 +34,7 @@
 #include "network_system_panel.h"
 #include "node_canvas.h"
 #include "npc_agents.h"
-#include "object_copies.h"
+#include "object_clipboard.h"
 #include "online_game.h"
 #include "particle_emitter_cache.h"
 #include "play_effects.h"
@@ -259,7 +259,7 @@ struct EditorState {
 
     // Scene/Entity data
     uint32_t selected_entity_id = 0;  // 0 = no selection
-    schizo::editor::CopiedObjects copied;  // what Copy took, for Paste (undo_commands.h)
+    schizo::editor::ObjectClipboard clipboard;   // what Copy took, for Paste (undo_commands.h)
 
     // Asset selection. An entity and an asset are ONE selection between them,
     // the way Unity treats them: picking either replaces the other, so the

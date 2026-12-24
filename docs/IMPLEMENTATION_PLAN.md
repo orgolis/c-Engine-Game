@@ -92,7 +92,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **2a · Safe while you edit**
 
-- [ ] **25** · [EDI-1] · Copy, paste and duplicate by keyboard (S)
+- [x] **25** · [EDI-1] · Copy, paste and duplicate by keyboard (S)
 - [ ] **26** · [EDI-2] · Autosave, recovery after a crash, a safe start (M)
 - [ ] **27** · [EDI-10] · Undo for changes in the Inspector (M)
 
@@ -482,10 +482,6 @@ comes first. 2d has to be there before steps 3 and 4.
 
 #### 2a. Safe while you edit
 
-- **25 · [EDI-1]** (S) **Copy, paste and duplicate by keyboard.** Ctrl+C, X, V and D call
-  what [BUG-2] built. The text goes to the system's clipboard, so copying works between two
-  open editors as well. *Proof:* a scripted run copies an object with children and pastes it
-  twice. *After* [BUG-2].
 - **26 · [EDI-2]** (M) **Autosave, recovery after a crash, a safe start.** Every few
   minutes, if something has changed and Play is not running, save into `.autosave/` in the
   project. A clean exit deletes it, and one that is left over is offered at the next start.

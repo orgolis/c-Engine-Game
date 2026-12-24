@@ -535,13 +535,21 @@ the game's camera counts. It is off by default, and everything stays in memory.
 
 ## Duplicate, Copy and Paste
 
-They are in the menu of an object in the hierarchy (right-click its row):
+They are in the **Edit** menu and in the menu of an object in the hierarchy (right-click its
+row). The keys work after a click into the view or the hierarchy:
 
-- **Duplicate** makes a copy right after the object, with all its components and everything
-  below it. The copy of "Crate" is called "Crate 2".
-- **Copy** keeps the object as it is at that moment. **Paste** makes a new one of it, in the
-  same place in the world, and **Paste as Child** hangs it below the object whose menu it is.
-  You can paste as often as you like, and into another scene as well.
+- **Duplicate** (Ctrl+D) makes a copy right after the object, with all its components and
+  everything below it. The copy of "Crate" is called "Crate 2".
+- **Copy** (Ctrl+C) keeps the object as it is at that moment, and **Cut** (Ctrl+X) also takes it
+  out of the scene.
+- **Paste** (Ctrl+V) makes a new one of it, in the same place in the world, and **Paste as
+  Child** hangs it below the object whose menu it is. You can paste as often as you like.
+
+What is copied goes to the computer's clipboard, as text (`editor/include/object_clipboard.h`).
+So it can be pasted into another scene, into a second editor that is open, or into a message
+to somebody. The text names models and textures by their path in the project, so another
+project needs these files too. The ground of a terrain above 16 MB stays out of it: pasted in
+another editor, that terrain is flat. A prefab has all of it.
 
 The **Level Tools** (menu **View**) make the same full copies for an array, a scatter or a
 row along a spline. Undo takes back all copies of one action at once.
