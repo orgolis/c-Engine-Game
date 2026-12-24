@@ -11,6 +11,7 @@ add_library(editor_core STATIC
     src/objects_step.cpp
     src/object_copies.cpp
     src/object_clipboard.cpp
+    src/autosave_folder.cpp
     src/play_mode_changes.cpp
     src/unsaved_question.cpp
     src/component_inspector.cpp

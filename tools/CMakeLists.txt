@@ -240,6 +240,16 @@ if(MINGW)
     target_link_options(savescene_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
+# autosave_check: what was not saved is there after the editor went down. The editors
+# are processes that are ended the hard way; the next one finds the last whole copy, and
+# nothing of one that runs or was closed.
+add_executable(autosave_check autosave_check/main.cpp)
+target_link_libraries(autosave_check PRIVATE editor_core gws_diagnostics)
+target_compile_features(autosave_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(autosave_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
 add_executable(reflectio_check reflectio_check/main.cpp)
 target_include_directories(reflectio_check PRIVATE ../engine/scene/include)
 target_link_libraries(reflectio_check PRIVATE gws_reflection gws_ecs glm)

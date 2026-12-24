@@ -454,14 +454,17 @@ void flush_logs() {
 std::string handle_fatal(const std::string& reason, void* ep) {
     bool expected = false;
     if (!g_in_handler.compare_exchange_strong(expected, true)) return {};  // already crashing
+    const char* more = g_config.on_crash ? g_config.on_crash() : nullptr;
     flush_logs();
     const std::string path = do_write_report(reason, ep);
     flush_logs();
+    (void)more;
 #if defined(_WIN32)
     if (g_config.show_dialog) {
         std::string msg = g_config.app_name + " crashed.\n\n" + reason + "\n\n";
         msg += path.empty() ? "Could not write a crash report."
                             : ("A crash report was saved to:\n" + path);
+        if (more != nullptr && *more != '\0') msg += std::string("\n\n") + more;
         MessageBoxA(nullptr, msg.c_str(), (g_config.app_name + " — crash").c_str(),
                     MB_OK | MB_ICONERROR | MB_TOPMOST);
     }
