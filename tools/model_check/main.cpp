@@ -17,6 +17,7 @@
 //      off is refused by both.
 //   4. Builds the ray-traced scene of a model with several materials: one thing
 //      for the rays, and a record with its own colour and triangles for each part.
+//   5. Makes room for more materials than any fixed number.
 //
 //   model_check [model files...]        (default: scans assets/models)
 
@@ -37,7 +38,9 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -126,7 +129,7 @@ static std::vector<uint8_t> read_back(VulkanDevice& device, VkBuffer from, VkDev
 
 /// What rays meet of a model with several materials. Each part used to be the whole model
 /// for them, once more for every material: a reflection had wrong colours, and glass was solid.
-static int check_rays(VulkanDevice& device, VkDescriptorSetLayout layout, VkDescriptorPool pool) {
+static int check_rays(VulkanDevice& device, MaterialPool* pool) {
     const auto rays = VulkanRtScene::create(&device);
     if (!rays) {
         std::printf("[--  ] this graphics card has no ray tracing: what rays meet is not checked\n");
@@ -146,7 +149,7 @@ static int check_rays(VulkanDevice& device, VkDescriptorSetLayout layout, VkDesc
     colour[0].base_color_factor = {1, 0, 0, 1};
     colour[1].base_color_factor = {0, 1, 0, 1};
     std::unique_ptr<Material> material[2];
-    for (int i = 0; i < 2; ++i) material[i] = Material::create(&device, layout, pool, colour[i], nullptr, nullptr, nullptr, nullptr, nullptr);
+    for (int i = 0; i < 2; ++i) material[i] = Material::create(pool, colour[i], nullptr, nullptr, nullptr, nullptr, nullptr);
 
     // The model twice, without its glass, and once more its last part alone.
     std::vector<DrawItem> draws;
@@ -190,7 +193,46 @@ static int check_rays(VulkanDevice& device, VkDescriptorSetLayout layout, VkDesc
     return failures;
 }
 
-static int check_plates(VulkanDevice& device, VkDescriptorSetLayout layout, VkDescriptorPool pool) {
+/// A map with more materials than any fixed number: each has a place of its own, and what is
+/// given back is used again.
+static int check_pool(VulkanDevice& device, VkDescriptorSetLayout layout) {
+    int failures = 0;
+    const auto check = [&](bool ok, const char* what) {
+        std::printf("[%s] %s\n", ok ? "OK  " : "FAIL", what);
+        failures += ok ? 0 : 1;
+    };
+    constexpr uint32_t kMany = 5000;      // more than the 4,096 allocations many cards allow, one for each before
+    const auto pool = Material::create_pool(device, layout);
+    std::vector<MaterialPool::Place> places(kMany);
+    for (auto& p : places) p = pool->take();
+    std::set<VkDescriptorSet> sets;
+    std::set<const void*> rooms;
+    for (const auto& p : places) { sets.insert(p.set); rooms.insert(p.memory); }
+    bool apart = sets.size() == kMany && rooms.size() == kMany && !sets.count(VK_NULL_HANDLE);
+    for (auto a = rooms.begin(), b = a == rooms.end() ? a : std::next(a); apart && b != rooms.end(); ++a, ++b)
+        apart = static_cast<const char*>(*b) - static_cast<const char*>(*a) >= static_cast<std::ptrdiff_t>(sizeof(MaterialUniforms));
+    check(apart && pool->in_use() == kMany, "five thousand materials, a set and a room for each");
+
+    const size_t blocks = pool->blocks();
+    for (uint32_t i = 0; i < kMany; i += 2) pool->give_back(places[i]);
+    std::set<VkDescriptorSet> kept;
+    for (const auto& p : places) if (p) kept.insert(p.set);
+    bool own = kept.size() == kMany / 2;
+    for (uint32_t i = 0; i < kMany; i += 2) { places[i] = pool->take(); own = own && places[i] && !kept.count(places[i].set); }
+    check(own && pool->blocks() == blocks && pool->in_use() == kMany, "places given back are used again, and nobody's twice");
+    for (auto& p : places) pool->give_back(p);
+    check(pool->in_use() == 0, "and none is left over");
+    // What was drawn a moment ago may still be with the card: its place is the last to be given out again.
+    auto first = pool->take();
+    const VkDescriptorSet was = first.set;
+    pool->give_back(first);
+    bool late = true;
+    for (int i = 0; i < 200; ++i) { auto p = pool->take(); late = late && p && p.set != was; pool->give_back(p); }
+    check(late, "one given back is not the next to be given out");
+    return failures;
+}
+
+static int check_plates(VulkanDevice& device, MaterialPool* pool) {
     int failures = 0;
     std::error_code ec;
     const fs::path dir = fs::temp_directory_path(ec) / "gws_model_check" / fs::path(std::u8string(u8"Папка с моделями"));
@@ -209,12 +251,12 @@ static int check_plates(VulkanDevice& device, VkDescriptorSetLayout layout, VkDe
         schizo::editor::AssetMeshCache cache;
         if (worker) cache.set_task_runner(&tasks);
         const auto load = [&](const std::string& file) {
-            const Scene* s = cache.get_or_load(file, &device, layout, pool, &textures);
+            const Scene* s = cache.get_or_load(file, &device, pool, &textures);
             while (cache.loads_in_flight()) {
                 tasks.poll();
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-            return worker ? cache.get_or_load(file, &device, layout, pool, &textures) : s;
+            return worker ? cache.get_or_load(file, &device, pool, &textures) : s;
         };
         for (const std::string& file : files) {
             const Scene* s = load(file);
@@ -350,7 +392,8 @@ int main(int argc, char** argv) {
     }
 
     VkDescriptorSetLayout layout = Material::create_descriptor_set_layout(device.get_device());
-    VkDescriptorPool      pool   = Material::create_descriptor_pool(device.get_device(), 64);
+    std::unique_ptr<MaterialPool> places = Material::create_pool(device, layout);
+    MaterialPool* const pool = places.get();
 
     // Typical editor camera: a few units up/back, looking at the origin.
     const glm::mat4 view = glm::lookAt(glm::vec3(6.0f, 5.0f, 10.0f),
@@ -363,10 +406,10 @@ int main(int argc, char** argv) {
     gws::jobs::JobSystem::instance().init();
 
     schizo::editor::AssetMeshCache cache;
-    int failures = argc > 1 ? 0 : check_plates(device, layout, pool) + check_rays(device, layout, pool);
+    int failures = argc > 1 ? 0 : check_plates(device, pool) + check_rays(device, pool) + check_pool(device, layout);
 
     for (const std::string& path : paths) {
-        const auto* scene = cache.get_or_load(path, &device, layout, pool);
+        const auto* scene = cache.get_or_load(path, &device, pool);
         if (!scene) {
             std::printf("[LOAD FAIL] %s  -> get_or_load returned null (editor would show a CUBE)\n",
                         path.c_str());
@@ -500,7 +543,7 @@ int main(int argc, char** argv) {
     // the device — otherwise their destructors run at function-scope exit after
     // shutdown() and hit a dead VkDevice ("Invalid device" loader error).
     cache.clear();
-    vkDestroyDescriptorPool(device.get_device(), pool, nullptr);
+    places.reset();
     vkDestroyDescriptorSetLayout(device.get_device(), layout, nullptr);
     device.shutdown();
 

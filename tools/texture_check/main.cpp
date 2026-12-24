@@ -235,9 +235,9 @@ int main() {
 
         // ---- 6. Material with shared defaults + rewrite -------------------
         VkDescriptorSetLayout layout = Material::create_descriptor_set_layout(device.get_device());
-        VkDescriptorPool      pool   = Material::create_descriptor_pool(device.get_device(), 4);
+        auto                  pool   = Material::create_pool(device, layout);
         MaterialUniforms mu{};
-        auto mat = Material::create(&device, layout, pool, mu,
+        auto mat = Material::create(pool.get(), mu,
                                     t1.get(), nullptr, nullptr, nullptr, nullptr,
                                     mgr.white(), mgr.normal(), mgr.black());
         REQUIRE(mat != nullptr, "Material::create with shared defaults");
@@ -250,7 +250,7 @@ int main() {
         check(true, "rewrite_textures() after reload");
         ++g_checks;
         mat.reset();
-        vkDestroyDescriptorPool(device.get_device(), pool, nullptr);
+        pool.reset();
         vkDestroyDescriptorSetLayout(device.get_device(), layout, nullptr);
 
         // ---- 7. Streamable `.vt` ------------------------------------------

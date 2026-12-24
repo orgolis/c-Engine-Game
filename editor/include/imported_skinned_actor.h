@@ -82,7 +82,7 @@ struct SharedSkinnedAsset {
     schizo::renderer::SpringFile springs;
 
     /// The model's pictures and materials, onto the graphics card.
-    bool upload_look(gws::renderer::gpu::VulkanDevice* device, VkDescriptorSetLayout layout, VkDescriptorPool pool,
+    bool upload_look(gws::renderer::gpu::VulkanDevice* device, gws::renderer::gpu::MaterialPool* pool,
                      gws::renderer::gpu::TextureManager* shared) {
         using namespace gws::renderer::gpu;
         const VkSampler sampler = shared ? shared->sampler(SamplerDesc{}) : VK_NULL_HANDLE;
@@ -106,7 +106,7 @@ struct SharedSkinnedAsset {
             // Glass throws no caustics here: their map is stretched over everything that does,
             // and a lens on somebody's rifle would cost that whole pass for a spot nobody sees.
             look.attenuation.w = 2.0f;
-            materials.push_back(Material::create(device, layout, pool, look, texture(m.base_color, true), texture(m.normal, false),
+            materials.push_back(Material::create(pool, look, texture(m.base_color, true), texture(m.normal, false),
                                                  texture(m.metallic_roughness, false), texture(m.occlusion, false), texture(m.emissive, true),
                                                  shared ? shared->white() : nullptr, shared ? shared->normal() : nullptr,
                                                  shared ? shared->black() : nullptr));
@@ -192,13 +192,13 @@ class ImportedSkinnedActor {
 public:
     static std::unique_ptr<ImportedSkinnedActor> create(
         gws::renderer::gpu::VulkanDevice* device,
-        VkDescriptorSetLayout mat_layout, VkDescriptorPool mat_pool,
+        gws::renderer::gpu::MaterialPool* mat_pool,
         gws::renderer::gpu::TextureManager* textures,
         const std::string& gltf_path,
         const glm::vec3& world_pos,
         std::string* out_error = nullptr) {
         auto a = std::unique_ptr<ImportedSkinnedActor>(new ImportedSkinnedActor());
-        if (!a->build(device, mat_layout, mat_pool, textures, gltf_path, world_pos, out_error))
+        if (!a->build(device, mat_pool, textures, gltf_path, world_pos, out_error))
             return nullptr;
         return a;
     }
@@ -964,7 +964,7 @@ private:
     }
 
     bool build(gws::renderer::gpu::VulkanDevice* device,
-               VkDescriptorSetLayout mat_layout, VkDescriptorPool mat_pool,
+               gws::renderer::gpu::MaterialPool* mat_pool,
                gws::renderer::gpu::TextureManager* textures,
                const std::string& gltf_path, const glm::vec3& world_pos,
                std::string* out_error) {
@@ -974,7 +974,7 @@ private:
             auto sa = std::make_shared<SharedSkinnedAsset>();
             sa->model = gws::renderer::gpu::load_skinned_gltf(gltf_path);
             if (!sa->model.valid) { if (out_error) *out_error = sa->model.error; return false; }
-            if (!sa->upload_look(device, mat_layout, mat_pool, textures)) { if (out_error) *out_error = "no room for its materials"; return false; }
+            if (!sa->upload_look(device, mat_pool, textures)) { if (out_error) *out_error = "no room for its materials"; return false; }
             add_clip_libraries(sa->model, gltf_path);
             load_clip_events(*sa, gltf_path, sa->model.animations);
             load_springs(*sa, gltf_path);

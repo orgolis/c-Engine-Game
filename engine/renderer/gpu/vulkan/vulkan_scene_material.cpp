@@ -1,8 +1,7 @@
 /**
  * @file vulkan_scene_material.cpp
- * @brief Material implementation. Allocates a host-coherent UBO for the
- *        factors and writes 5 combined-image-sampler bindings + 1 UBO
- *        binding to the descriptor set on construction.
+ * @brief Material implementation. Takes a place in the pool, writes the
+ *        factors into its uniform buffer and binds the 8 pictures.
  */
 
 #include "vulkan_scene_material.h"
@@ -43,86 +42,15 @@ VkDescriptorSetLayout Material::create_descriptor_set_layout(VkDevice device) {
     return layout;
 }
 
-VkDescriptorPool Material::create_descriptor_pool(VkDevice device, uint32_t max_materials) {
-    std::array<VkDescriptorPoolSize, 2> sizes{};
-    sizes[0].type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    sizes[0].descriptorCount = max_materials;
-    sizes[1].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    sizes[1].descriptorCount = max_materials * 8;   // 5 PBR + 2 detail + height
-
-    VkDescriptorPoolCreateInfo ci{};
-    ci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    ci.maxSets       = max_materials;
-    ci.poolSizeCount = static_cast<uint32_t>(sizes.size());
-    ci.pPoolSizes    = sizes.data();
-    ci.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-
-    VkDescriptorPool pool = VK_NULL_HANDLE;
-    if (vkCreateDescriptorPool(device, &ci, nullptr, &pool) != VK_SUCCESS) {
-        throw std::runtime_error("Material: descriptor pool creation failed");
-    }
-    return pool;
+std::unique_ptr<MaterialPool> Material::create_pool(VulkanDevice& device, VkDescriptorSetLayout layout) {
+    return std::make_unique<MaterialPool>(device, layout, static_cast<uint32_t>(sizeof(MaterialUniforms)), kPictures);
 }
 
-Material::~Material() { destroy(); }
-
-Material::Material(Material&& other) noexcept
-    : device_(other.device_),
-      pool_(other.pool_),
-      descriptor_set_(other.descriptor_set_),
-      ubo_(other.ubo_),
-      ubo_memory_(other.ubo_memory_),
-      fallback_white_(std::move(other.fallback_white_)),
-      fallback_normal_(std::move(other.fallback_normal_)),
-      fallback_black_(std::move(other.fallback_black_)) {
-    for (int i = 0; i < 5; ++i) { tex_[i] = other.tex_[i]; other.tex_[i] = nullptr; }
-    other.device_         = nullptr;
-    other.pool_           = VK_NULL_HANDLE;
-    other.descriptor_set_ = VK_NULL_HANDLE;
-    other.ubo_            = VK_NULL_HANDLE;
-    other.ubo_memory_     = VK_NULL_HANDLE;
+Material::~Material() {
+    if (pool_) pool_->give_back(place_);
 }
 
-Material& Material::operator=(Material&& other) noexcept {
-    if (this != &other) {
-        destroy();
-        device_         = other.device_;
-        pool_           = other.pool_;
-        descriptor_set_ = other.descriptor_set_;
-        ubo_            = other.ubo_;
-        ubo_memory_     = other.ubo_memory_;
-        fallback_white_  = std::move(other.fallback_white_);
-        fallback_normal_ = std::move(other.fallback_normal_);
-        fallback_black_  = std::move(other.fallback_black_);
-        for (int i = 0; i < 5; ++i) { tex_[i] = other.tex_[i]; other.tex_[i] = nullptr; }
-        other.device_         = nullptr;
-        other.pool_           = VK_NULL_HANDLE;
-        other.descriptor_set_ = VK_NULL_HANDLE;
-        other.ubo_            = VK_NULL_HANDLE;
-        other.ubo_memory_     = VK_NULL_HANDLE;
-    }
-    return *this;
-}
-
-void Material::destroy() {
-    if (!device_) return;
-    VkDevice vkdev = device_->get_device();
-
-    if (descriptor_set_ != VK_NULL_HANDLE && pool_ != VK_NULL_HANDLE) {
-        vkFreeDescriptorSets(vkdev, pool_, 1, &descriptor_set_);
-        descriptor_set_ = VK_NULL_HANDLE;
-    }
-    if (ubo_        != VK_NULL_HANDLE) { vkDestroyBuffer(vkdev, ubo_, nullptr);     ubo_ = VK_NULL_HANDLE; }
-    if (ubo_memory_ != VK_NULL_HANDLE) { vkFreeMemory(vkdev, ubo_memory_, nullptr); ubo_memory_ = VK_NULL_HANDLE; }
-    fallback_white_.reset();
-    fallback_normal_.reset();
-    fallback_black_.reset();
-    device_ = nullptr;
-}
-
-std::unique_ptr<Material> Material::create(VulkanDevice* device,
-                                           VkDescriptorSetLayout layout,
-                                           VkDescriptorPool pool,
+std::unique_ptr<Material> Material::create(MaterialPool* pool,
                                            const MaterialUniforms& params,
                                            const Texture* base_color,
                                            const Texture* normal,
@@ -135,65 +63,21 @@ std::unique_ptr<Material> Material::create(VulkanDevice* device,
                                            const Texture* detail_albedo,
                                            const Texture* detail_normal,
                                            const Texture* height) {
-    if (!device || layout == VK_NULL_HANDLE || pool == VK_NULL_HANDLE) {
-        spdlog::error("Material::create: missing device/layout/pool");
+    if (!pool) {
+        spdlog::error("Material::create: no pool");
         return nullptr;
     }
-
     auto out     = std::unique_ptr<Material>(new Material());
-    out->device_ = device;
     out->pool_   = pool;
     out->params_ = params; // cache for the RT reflection pass
 
-    VkDevice vkdev = device->get_device();
+    // 1) A place in the pool: its descriptor set, and room for the numbers.
+    out->place_ = pool->take();
+    if (!out->place_) return nullptr;      // the log has said why
+    std::memcpy(out->place_.memory, &params, sizeof(MaterialUniforms));
+    pool->flush(out->place_);
 
-    // 1) Uniform buffer (host-coherent for simple updates)
-    {
-        VkBufferCreateInfo bi{};
-        bi.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        bi.size        = sizeof(MaterialUniforms);
-        bi.usage       = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
-        bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        if (vkCreateBuffer(vkdev, &bi, nullptr, &out->ubo_) != VK_SUCCESS) {
-            spdlog::error("Material: vkCreateBuffer (UBO) failed");
-            return nullptr;
-        }
-
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(vkdev, out->ubo_, &req);
-
-        VkMemoryAllocateInfo ai{};
-        ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize  = req.size;
-        ai.memoryTypeIndex = device->find_memory_type(
-            req.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (vkAllocateMemory(vkdev, &ai, nullptr, &out->ubo_memory_) != VK_SUCCESS) {
-            spdlog::error("Material: vkAllocateMemory (UBO) failed");
-            return nullptr;
-        }
-        vkBindBufferMemory(vkdev, out->ubo_, out->ubo_memory_, 0);
-
-        void* mapped = nullptr;
-        vkMapMemory(vkdev, out->ubo_memory_, 0, sizeof(MaterialUniforms), 0, &mapped);
-        std::memcpy(mapped, &params, sizeof(MaterialUniforms));
-        vkUnmapMemory(vkdev, out->ubo_memory_);
-    }
-
-    // 2) Allocate descriptor set
-    {
-        VkDescriptorSetAllocateInfo ai{};
-        ai.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        ai.descriptorPool     = pool;
-        ai.descriptorSetCount = 1;
-        ai.pSetLayouts        = &layout;
-        if (vkAllocateDescriptorSets(vkdev, &ai, &out->descriptor_set_) != VK_SUCCESS) {
-            spdlog::error("Material: vkAllocateDescriptorSets failed");
-            return nullptr;
-        }
-    }
-
-    // 3) Resolve each slot. Preference: supplied texture → shared engine-wide
+    // 2) Resolve each slot. Preference: supplied texture → shared engine-wide
     //    default (from the TextureManager) → a material-owned 1×1 fallback.
     //    Using the shared defaults avoids one 1×1 texture + sampler per
     //    material for the common "no emissive / no AO" case.
@@ -203,7 +87,7 @@ std::unique_ptr<Material> Material::create(VulkanDevice* device,
                     auto fallback_factory) -> const Texture* {
         if (supplied)       return supplied;
         if (shared_default) return shared_default;
-        if (!fallback)      fallback = fallback_factory(device);
+        if (!fallback)      fallback = fallback_factory(&pool->device());
         return fallback.get();
     };
 
@@ -246,72 +130,30 @@ std::unique_ptr<Material> Material::create(VulkanDevice* device,
     out->tex_[6] = dtl_nrm_tex;
     out->tex_[7] = height_tex;
 
-    // 4) Write descriptor set
-    VkDescriptorBufferInfo bufinfo{};
-    bufinfo.buffer = out->ubo_;
-    bufinfo.offset = 0;
-    bufinfo.range  = sizeof(MaterialUniforms);
-
-    auto make_image_info = [](const Texture* t) {
-        VkDescriptorImageInfo info{};
-        info.sampler     = t->sampler();
-        info.imageView   = t->view();
-        info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        return info;
-    };
-
-    std::array<VkDescriptorImageInfo, 8> imgs = {
-        make_image_info(base_tex),
-        make_image_info(normal_tex),
-        make_image_info(mr_tex),
-        make_image_info(ao_tex),
-        make_image_info(emis_tex),
-        make_image_info(dtl_alb_tex),
-        make_image_info(dtl_nrm_tex),
-        make_image_info(height_tex),
-    };
-
-    std::array<VkWriteDescriptorSet, 9> writes{};
-    writes[0].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[0].dstSet          = out->descriptor_set_;
-    writes[0].dstBinding      = 0;
-    writes[0].descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    writes[0].descriptorCount = 1;
-    writes[0].pBufferInfo     = &bufinfo;
-
-    for (uint32_t i = 0; i < 8; ++i) {
-        writes[i + 1].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i + 1].dstSet          = out->descriptor_set_;
-        writes[i + 1].dstBinding      = i + 1;
-        writes[i + 1].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[i + 1].descriptorCount = 1;
-        writes[i + 1].pImageInfo      = &imgs[i];
-    }
-
-    vkUpdateDescriptorSets(vkdev, static_cast<uint32_t>(writes.size()),
-                           writes.data(), 0, nullptr);
+    // 3) Its pictures (its numbers are bound already).
+    out->rewrite_textures();
     return out;
 }
 
 void Material::rewrite_textures() {
-    if (!device_ || descriptor_set_ == VK_NULL_HANDLE) return;
+    if (!place_) return;
     for (const Texture* t : tex_) if (!t) return;  // never fully resolved
 
-    std::array<VkDescriptorImageInfo, 5> imgs{};
-    std::array<VkWriteDescriptorSet, 5>  writes{};
-    for (uint32_t i = 0; i < 5; ++i) {
+    std::array<VkDescriptorImageInfo, kPictures> imgs{};
+    std::array<VkWriteDescriptorSet, kPictures>  writes{};
+    for (uint32_t i = 0; i < kPictures; ++i) {
         imgs[i].sampler     = tex_[i]->sampler();
         imgs[i].imageView   = tex_[i]->view();
         imgs[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
         writes[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i].dstSet          = descriptor_set_;
-        writes[i].dstBinding      = i + 1;  // bindings 1..5 (0 is the UBO)
+        writes[i].dstSet          = place_.set;
+        writes[i].dstBinding      = i + 1;  // 0 is the numbers
         writes[i].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         writes[i].descriptorCount = 1;
         writes[i].pImageInfo      = &imgs[i];
     }
-    vkUpdateDescriptorSets(device_->get_device(),
+    vkUpdateDescriptorSets(pool_->device().get_device(),
                            static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
 }
 
@@ -319,7 +161,7 @@ void Material::bind(VkCommandBuffer cmd, VkPipelineLayout pipeline_layout,
                     uint32_t set_index) const {
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             pipeline_layout, set_index, 1,
-                            &descriptor_set_, 0, nullptr);
+                            &place_.set, 0, nullptr);
 }
 
 } // namespace gws::renderer::gpu

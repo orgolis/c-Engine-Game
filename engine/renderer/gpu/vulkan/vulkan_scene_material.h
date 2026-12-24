@@ -9,13 +9,15 @@
  *      - bindings 1-5: combined image samplers
  *        (baseColor, normal, metallicRoughness, occlusion, emissive)
  *
- * Descriptor-set *layout* and *pool* are externally owned. Use
- * `Material::create_descriptor_set_layout()` and `Material::create_descriptor_pool()`
- * to build them, then thread them into `Material::create()` and into the
- * geometry pipeline at construction time.
+ * The descriptor-set *layout* and the *pool* belong to somebody else. Use
+ * `Material::create_descriptor_set_layout()` for the first (the geometry pipeline needs
+ * it too) and `Material::create_pool()` for the second; `Material::create()` takes its
+ * place out of that pool, which grows with the scene.
  */
 
 #pragma once
+
+#include "vulkan_material_pool.h"
 
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
@@ -104,17 +106,15 @@ public:
 
     Material(const Material&) = delete;
     Material& operator=(const Material&) = delete;
-    Material(Material&&) noexcept;
-    Material& operator=(Material&&) noexcept;
 
     /// One-shot helper to build the descriptor-set layout used by every
     /// Material instance and by the geometry pipeline. Caller owns the
     /// returned layout (destroy with `vkDestroyDescriptorSetLayout`).
     static VkDescriptorSetLayout create_descriptor_set_layout(VkDevice device);
 
-    /// One-shot helper to build a descriptor pool sized for `max_materials`
-    /// instances of this layout. Caller owns the pool.
-    static VkDescriptorPool create_descriptor_pool(VkDevice device, uint32_t max_materials);
+    /// The pool materials of this layout come from, as many as a scene has. It has to
+    /// outlive them.
+    static std::unique_ptr<MaterialPool> create_pool(VulkanDevice& device, VkDescriptorSetLayout layout);
 
     /// Build a material. Any null texture pointer falls back to a default:
     /// if the matching `default_*` (shared, engine-wide — from the
@@ -122,9 +122,7 @@ public:
     /// own 1×1 default (white for color/MR/AO, flat-blue normal, black for
     /// emissive). Passing the shared defaults avoids one 1×1 texture + sampler
     /// per material.
-    static std::unique_ptr<Material> create(VulkanDevice* device,
-                                            VkDescriptorSetLayout layout,
-                                            VkDescriptorPool pool,
+    static std::unique_ptr<Material> create(MaterialPool* pool,
                                             const MaterialUniforms& params,
                                             const Texture* base_color,
                                             const Texture* normal,
@@ -152,12 +150,12 @@ public:
     /// been built with the same layout returned by `create_descriptor_set_layout`.
     void bind(VkCommandBuffer cmd, VkPipelineLayout pipeline_layout, uint32_t set_index) const;
 
-    /// The 5 textures this material references (base, normal, MR, AO, emissive),
-    /// in binding order. Entries may point at shared defaults. For hot-reload
-    /// dependency checks.
+    /// The 8 textures this material references (base, normal, MR, AO, emissive,
+    /// detail albedo, detail normal, height), in binding order. Entries may point at
+    /// shared defaults. For hot-reload dependency checks.
     const Texture* const* bound_textures() const { return tex_; }
 
-    VkDescriptorSet descriptor_set() const { return descriptor_set_; }
+    VkDescriptorSet descriptor_set() const { return place_.set; }
 
     /// CPU-side copy of the PBR factors this material was built with.
     /// Used by the RT reflection pass to shade hit points (which can't
@@ -165,12 +163,10 @@ public:
     const MaterialUniforms& params() const { return params_; }
 
 private:
-    VulkanDevice*    device_         = nullptr;
-    VkDescriptorPool pool_           = VK_NULL_HANDLE; // Not owned; for free path
-    VkDescriptorSet  descriptor_set_ = VK_NULL_HANDLE;
-    VkBuffer         ubo_            = VK_NULL_HANDLE;
-    VkDeviceMemory   ubo_memory_     = VK_NULL_HANDLE;
-    MaterialUniforms params_{};
+    static constexpr uint32_t kPictures = 8;   // bindings 1 to 8
+    MaterialPool*       pool_ = nullptr;       // not its own
+    MaterialPool::Place place_;
+    MaterialUniforms    params_{};
 
     // Default fallback textures owned by the material when the caller
     // didn't supply one AND no shared default was provided. We keep them on
@@ -179,12 +175,10 @@ private:
     std::unique_ptr<Texture> fallback_normal_;
     std::unique_ptr<Texture> fallback_black_;
 
-    // Resolved textures bound to slots 1..5 (base, normal, MR, AO, emissive).
+    // Resolved textures bound to slots 1..8, in the order of bound_textures().
     // Non-owning — may point at supplied textures, shared defaults, or the
     // fallbacks above. Used by rewrite_textures()/bound_textures().
-    const Texture* tex_[8] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
-
-    void destroy();
+    const Texture* tex_[kPictures] = {};
 };
 
 } // namespace gws::renderer::gpu

@@ -38,8 +38,7 @@ public:
     ImportedSkinnedActor* get_or_create(uint32_t entity_id,
                                         const std::string& gltf_path,
                                         gws::renderer::gpu::VulkanDevice* device,
-                                        VkDescriptorSetLayout mat_layout,
-                                        VkDescriptorPool mat_pool,
+                                        gws::renderer::gpu::MaterialPool* mat_pool,
                                         gws::renderer::gpu::TextureManager* textures) {
         auto it = entries_.find(entity_id);
         if (it != entries_.end()) {
@@ -54,7 +53,7 @@ public:
         Entry e;
         e.path = gltf_path;
         std::string err;
-        e.actor = ImportedSkinnedActor::create(device, mat_layout, mat_pool, textures,
+        e.actor = ImportedSkinnedActor::create(device, mat_pool, textures,
                                                gltf_path, glm::vec3(0.0f), &err);
         if (!e.actor) {
             // Cache the failure. Without this a bad path re-parses a glTF every

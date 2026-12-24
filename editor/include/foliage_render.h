@@ -561,7 +561,7 @@ public:
     /// Append the visible foliage of every active FoliageComponent in `scene`.
     void append(const std::shared_ptr<schizo::scene::Scene>& scene, const gws::renderer::gpu::CameraData& cam,
                 const PrimitiveMeshCache& prims, MaterialGpuCache& mats, AssetMeshCache& assets,
-                gws::renderer::gpu::VulkanDevice* device, VkDescriptorSetLayout mat_layout, VkDescriptorPool mat_pool,
+                gws::renderer::gpu::VulkanDevice* device, gws::renderer::gpu::MaterialPool* mat_pool,
                 gws::renderer::gpu::TextureManager* textures, std::vector<gws::renderer::gpu::DrawItem>& out,
                 MaterialAssetCache* mat_assets = nullptr) {
         using namespace schizo::scene;
@@ -587,7 +587,7 @@ public:
                     !skip.empty() && (skip.find("," + l.name + ",") != std::string::npos ||
                                       skip.find(",kind" + std::to_string(static_cast<int>(l.kind)) + ",") != std::string::npos))
                     continue;
-                const std::vector<Part> parts = parts_of(l, prims, mats, device, mat_layout, mat_pool, textures);
+                const std::vector<Part> parts = parts_of(l, prims, mats, device, mat_pool, textures);
                 // A grown tree's materials: leaves and bark in the layer's colours.
                 const int tree_kind = l.kind == FoliageKind::Conifer ? 0 : l.kind == FoliageKind::Broadleaf ? 1 : -1;
                 // Its crown's tree set (0.9.19): grown now if no layer used this shape yet.
@@ -607,7 +607,7 @@ public:
                     rdsc.base_color = glm::vec4(l.color_a, 1.0f);
                     rdsc.roughness = 0.9f;
                     rdsc.reflectance = 0.5f;
-                    rock_mat = mats.get_or_create(surface ? *surface : rdsc, device, mat_layout, mat_pool, textures);
+                    rock_mat = mats.get_or_create(surface ? *surface : rdsc, mat_pool, textures);
                 }
                 if (tree_kind >= 0 || bush) {
                     gws::assets::MaterialDesc ld;
@@ -626,7 +626,7 @@ public:
                         ld = *surface;
                         if (ld.near_fade <= 0.0f) ld.near_fade = fade;   // still walked through
                     }
-                    leaf_mat = mats.get_or_create(ld, device, mat_layout, mat_pool, textures);
+                    leaf_mat = mats.get_or_create(ld, mat_pool, textures);
                     gws::assets::MaterialDesc bd;
                     bd.name = "foliage";
                     bd.base_color = glm::vec4(l.color_b, 1.0f);
@@ -639,7 +639,7 @@ public:
                         bd.near_fade = 0.0f;
                     }
                     // Bark stays: a trunk is solid, the camera never gets inside it.
-                    bark_mat = mats.get_or_create(bd, device, mat_layout, mat_pool, textures);
+                    bark_mat = mats.get_or_create(bd, mat_pool, textures);
                     // Far trees as voxels (0.9.15): the leaf material, carrying the
                     // bark colour in its sheen (foliage_voxel.frag mixes the two).
                     if (tree_kind >= 0 && gpu_ && voxel_far) {
@@ -647,7 +647,7 @@ public:
                         vd.name = "foliage_voxel";
                         vd.sheen_color = glm::clamp(glm::vec3(bd.base_color), glm::vec3(0.0f), glm::vec3(1.0f));
                         vd.near_fade = 0.0f;
-                        voxel_mat = mats.get_or_create(vd, device, mat_layout, mat_pool, textures);
+                        voxel_mat = mats.get_or_create(vd, mat_pool, textures);
                     }
                 }
                 // Grass: three tints of the layer's colour, one per clump by
@@ -662,13 +662,13 @@ public:
                         gd.roughness = 0.95f;   // no sheen: blades are matte --
                         gd.reflectance = 0.0f;  // and their normals lean up: no grazing mirror either
                         gd.occlusion = 0.55f;   // a clump shades itself: less sky in it
-                        grass_mat[gi] = mats.get_or_create(surface ? *surface : gd, device, mat_layout, mat_pool, textures);
+                        grass_mat[gi] = mats.get_or_create(surface ? *surface : gd, mat_pool, textures);
                     }
                 }
                 const gws::renderer::gpu::Scene* model = nullptr;
                 if (l.kind == FoliageKind::Model) {
                     if (l.model_path.empty()) continue;
-                    model = assets.get_or_load(l.model_path, device, mat_layout, mat_pool, textures);
+                    model = assets.get_or_load(l.model_path, device, mat_pool, textures);
                     if (!model || model->draw_items.empty()) continue;
                 } else if (parts.empty()) {
                     continue;
@@ -1042,7 +1042,7 @@ private:
     }
 
     std::vector<Part> parts_of(const schizo::scene::FoliageLayer& l, const PrimitiveMeshCache& prims, MaterialGpuCache& mats,
-                               gws::renderer::gpu::VulkanDevice* device, VkDescriptorSetLayout mat_layout, VkDescriptorPool mat_pool,
+                               gws::renderer::gpu::VulkanDevice* device, gws::renderer::gpu::MaterialPool* mat_pool,
                                gws::renderer::gpu::TextureManager* textures) {
         using schizo::scene::FoliageKind;
         auto mat = [&](const glm::vec3& c, float rough, float reflectance = 0.25f) {
@@ -1051,7 +1051,7 @@ private:
             d.base_color = glm::vec4(c, 1.0f);
             d.roughness = rough;
             d.reflectance = reflectance;   // crowns, needles, blades: cards, mostly occluded (see the leaves above)
-            return mats.get_or_create(d, device, mat_layout, mat_pool, textures);
+            return mats.get_or_create(d, mat_pool, textures);
         };
         std::vector<Part> p;
         switch (l.kind) {

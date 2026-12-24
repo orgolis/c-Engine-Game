@@ -33,6 +33,8 @@
 
 #pragma once
 
+#include "vulkan_material_pool.h"
+
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 #include <array>
@@ -114,28 +116,21 @@ public:
 
     TerrainMaterial(const TerrainMaterial&)            = delete;
     TerrainMaterial& operator=(const TerrainMaterial&) = delete;
-    TerrainMaterial(TerrainMaterial&&) noexcept;
-    TerrainMaterial& operator=(TerrainMaterial&&) noexcept;
 
     /// Descriptor-set layout used by every TerrainMaterial and by the terrain
     /// pipeline. Fourteen bindings: UBO, splat map, then 4 albedo, 4 normal and
     /// 4 metal/rough samplers. Caller owns the result.
     static VkDescriptorSetLayout create_descriptor_set_layout(VkDevice device);
 
-    /// Pool sized for `max_materials` terrain materials. Terrain materials are
-    /// far rarer than scene materials (one per terrain entity, not one per
-    /// object), but each consumes thirteen image descriptors — so this pool is
-    /// deliberately separate from the scene one rather than sharing a budget
-    /// where one terrain costs as much as thirteen objects.
-    static VkDescriptorPool create_descriptor_pool(VkDevice device, uint32_t max_materials);
+    /// The pool terrain materials come from, one of its own: there is one for each terrain
+    /// and not one for each object, and each has three times the pictures.
+    static std::unique_ptr<MaterialPool> create_pool(VulkanDevice& device, VkDescriptorSetLayout layout);
 
     /// Build a terrain material. `splat` is required — without per-texel weights
     /// there is nothing to blend, and defaulting it to white would silently make
     /// every layer fully present everywhere.
     static std::unique_ptr<TerrainMaterial> create(
-        VulkanDevice* device,
-        VkDescriptorSetLayout layout,
-        VkDescriptorPool pool,
+        MaterialPool* pool,
         const TerrainMaterialUniforms& params,
         const Texture* splat,
         const Texture* splat2,   // layers 4-7 (0.9.23)
@@ -159,16 +154,12 @@ public:
 
     void bind(VkCommandBuffer cmd, VkPipelineLayout pipeline_layout, uint32_t set_index) const;
 
-    VkDescriptorSet descriptor_set() const { return descriptor_set_; }
+    VkDescriptorSet descriptor_set() const { return place_.set; }
     const TerrainMaterialUniforms& params() const { return params_; }
 
 private:
-    VulkanDevice*    device_         = nullptr;
-    VkDescriptorPool pool_           = VK_NULL_HANDLE;  // not owned
-    VkDescriptorSet  descriptor_set_ = VK_NULL_HANDLE;
-    VkBuffer         ubo_            = VK_NULL_HANDLE;
-    VkDeviceMemory   ubo_memory_     = VK_NULL_HANDLE;
-    void*            ubo_mapped_     = nullptr;   // persistently mapped, host-coherent
+    MaterialPool*       pool_ = nullptr;   // not its own
+    MaterialPool::Place place_;
     TerrainMaterialUniforms params_{};
 
     /// Resolved textures for bindings 1..13, in binding order:

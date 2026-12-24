@@ -269,7 +269,7 @@ int main() {
     // Material layout + pool first — the G-Buffer needs the layout to build
     // its scene pipeline, so we have to allocate before the G-Buffer.
     VkDescriptorSetLayout mat_layout = Material::create_descriptor_set_layout(vk);
-    VkDescriptorPool      mat_pool   = Material::create_descriptor_pool(vk, /*max_materials=*/16);
+    auto                  mat_pool   = Material::create_pool(device, mat_layout);
     std::cout << "[OK] material layout + pool created\n";
 
     GBufferConfig g_config{};
@@ -320,7 +320,7 @@ int main() {
     mu.base_color_factor = glm::vec4(1.0f);
     mu.metallic_factor   = 0.0f;
     mu.roughness_factor  = 0.6f;
-    auto material = Material::create(&device, mat_layout, mat_pool, mu,
+    auto material = Material::create(mat_pool.get(), mu,
                                      albedo.get(),  // baseColor
                                      nullptr,       // normal → fallback flat
                                      nullptr,       // mr     → fallback white
@@ -348,7 +348,7 @@ int main() {
     // glTF loader exercise (optional — only if a path is given).
     std::unique_ptr<Scene> gltf_scene;
     if (const char* p = std::getenv("GLTF_TEST_FILE")) {
-        gltf_scene = GltfLoader::load(&device, mat_layout, mat_pool, p);
+        gltf_scene = GltfLoader::load(&device, mat_pool.get(), p);
         std::cout << "[OK] glTF loaded: " << p
                   << " (draws=" << (gltf_scene ? gltf_scene->draw_items.size() : 0) << ")\n";
     }
@@ -402,7 +402,7 @@ int main() {
         graph.reset(); post.reset(); shadow_map.reset();
         lighting.reset(); g_buffer.reset();
         cube.reset(); grid.reset(); material.reset(); albedo.reset(); gltf_scene.reset();
-        vkDestroyDescriptorPool(vk, mat_pool, nullptr);
+        mat_pool.reset();
         vkDestroyDescriptorSetLayout(vk, mat_layout, nullptr);
         device.shutdown();
         return EXIT_FAILURE;
@@ -425,7 +425,7 @@ int main() {
     graph.reset(); post.reset(); shadow_map.reset();
     lighting.reset(); g_buffer.reset();
     cube.reset(); grid.reset(); material.reset(); albedo.reset(); gltf_scene.reset();
-    vkDestroyDescriptorPool(vk, mat_pool, nullptr);
+    mat_pool.reset();
     vkDestroyDescriptorSetLayout(vk, mat_layout, nullptr);
     device.shutdown();
 

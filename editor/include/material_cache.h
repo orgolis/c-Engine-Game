@@ -12,12 +12,9 @@
 //                       and textures already do.
 //
 //   MaterialGpuCache    content hash -> gpu::Material.  NOT keyed by entity.
-//                       Fifty crates sharing one material used to allocate fifty
-//                       descriptor sets holding byte-identical data, against a
-//                       pool of 64 — so a scene could run the pool dry and start
-//                       rendering untextured with one line in the log. Keyed by
-//                       content, they share one set, and two entities that merely
-//                       *happen* to match share it too.
+//                       Fifty crates with one material share one descriptor set,
+//                       and two entities that merely *happen* to match share it
+//                       too.
 //
 // WHY A FRAME SWEEP RATHER THAN REFCOUNTS. The GPU cache cannot prune against
 // the scene's entity list the way the old per-entity cache did: a material is no
@@ -41,7 +38,6 @@
 #include "vulkan/vulkan_texture.h"
 #include "vulkan/vulkan_texture_manager.h"
 
-#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <utility>
@@ -67,15 +63,8 @@ namespace schizo::editor {
 /// is what makes freeing safe without stalling the GPU (see end_frame).
 inline constexpr uint64_t kMaterialGpuGraceFrames = 90;
 
-/// Above this many live materials, the oldest are freed early rather than
-/// waiting out the grace period. Exists because content keying makes a slider
-/// drag mint one material per frame; without a cap a long drag walks the
-/// descriptor pool to exhaustion, which surfaces as objects going untextured.
-inline constexpr size_t kMaterialGpuSoftCap = 192;
-
-/// An entry used this recently is never freed by the cap, at any cache size.
-/// Comfortably above frames-in-flight, so the cap can never race the GPU.
-inline constexpr uint64_t kMaterialGpuMinAgeFrames = 8;
+/// Unused ones are looked for in one frame of this many: a large map has thousands in use.
+inline constexpr uint64_t kMaterialGpuSweepFrames = 16;
 
 class MaterialGpuCache {
 public:
@@ -96,13 +85,11 @@ public:
     /// Build (or fetch) the GPU material for `desc`. Materials with equal
     /// content share one descriptor set.
     ///
-    /// Returns nullptr only when the descriptor pool is exhausted or a device
-    /// call failed — the caller must skip the draw rather than bind garbage.
+    /// Returns nullptr only when the card has no memory for more of them — the
+    /// caller must skip the draw rather than bind garbage.
     gws::renderer::gpu::Material* get_or_create(
         const gws::assets::MaterialDesc& desc,
-        gws::renderer::gpu::VulkanDevice* device,
-        VkDescriptorSetLayout layout,
-        VkDescriptorPool pool,
+        gws::renderer::gpu::MaterialPool* pool,
         gws::renderer::gpu::TextureManager* textures)
     {
         using namespace gws::renderer::gpu;
@@ -187,18 +174,17 @@ public:
                                         static_cast<float>(static_cast<int>(desc.caustics)));
 
         e.material = Material::create(
-            device, layout, pool, params,
+            pool, params,
             e.tex[0].get(), e.tex[1].get(), e.tex[2].get(), e.tex[3].get(), e.tex[4].get(),
             textures ? textures->white()  : nullptr,
             textures ? textures->normal() : nullptr,
             textures ? textures->black()  : nullptr,
             e.tex[5].get(), e.tex[6].get(), e.tex[7].get());
         if (!e.material) {
-            // Do NOT cache the failure. Unlike a bad file path, pool exhaustion
-            // is transient — the next sweep frees sets — and caching it would
+            // Do NOT cache the failure. Unlike a bad file path, no memory is
+            // transient — the next sweep frees some — and caching it would
             // make one bad frame permanent.
-            spdlog::error("[MaterialCache] could not build GPU material '{}' "
-                          "(descriptor pool exhausted?)", desc.name);
+            spdlog::error("[MaterialCache] could not build GPU material '{}'", desc.name);
             return nullptr;
         }
 
@@ -224,40 +210,14 @@ public:
         ++frame_;
         size_t freed = 0;
 
-        if (frame_ > kMaterialGpuGraceFrames) {
+        // (Dragging a colour slider makes a new material every frame: the grace period
+        // is also how many of them there are at most.)
+        if (frame_ > kMaterialGpuGraceFrames && frame_ % kMaterialGpuSweepFrames == 0) {
             const uint64_t cutoff = frame_ - kMaterialGpuGraceFrames;
             for (auto it = entries_.begin(); it != entries_.end();) {
                 if (it->second.last_used > cutoff) { ++it; continue; }
                 it = entries_.erase(it);
                 ++freed;
-            }
-        }
-
-        // Churn guard. Dragging a colour or roughness slider produces a NEW
-        // content hash every frame — that is inherent to content keying, and it
-        // means a long drag can mint hundreds of short-lived materials while the
-        // grace period holds every one of them. Against a finite descriptor pool
-        // that ends as allocation failure, and allocation failure looks like
-        // objects turning untextured, which nobody would connect to a slider.
-        //
-        // So above a soft cap the oldest entries go early. Anything used within
-        // the last few frames is never touched, so this can never free a set the
-        // GPU might still be reading.
-        if (entries_.size() > kMaterialGpuSoftCap) {
-            std::vector<std::pair<uint64_t, uint64_t>> by_age;  // (last_used, key)
-            by_age.reserve(entries_.size());
-            for (const auto& [key, e] : entries_) by_age.emplace_back(e.last_used, key);
-            std::sort(by_age.begin(), by_age.end());
-
-            const uint64_t protect = (frame_ > kMaterialGpuMinAgeFrames)
-                                   ? frame_ - kMaterialGpuMinAgeFrames : 0;
-            size_t excess = entries_.size() - kMaterialGpuSoftCap;
-            for (const auto& [last_used, key] : by_age) {
-                if (excess == 0) break;
-                if (last_used > protect) break;   // sorted: nothing older remains
-                entries_.erase(key);
-                ++freed;
-                --excess;
             }
         }
         return freed;

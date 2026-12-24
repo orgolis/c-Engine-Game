@@ -41,11 +41,11 @@ class SkinnedAnimDemo {
 public:
     static std::unique_ptr<SkinnedAnimDemo> create(
         gws::renderer::gpu::VulkanDevice* device,
-        VkDescriptorSetLayout mat_layout, VkDescriptorPool mat_pool,
+        gws::renderer::gpu::MaterialPool* mat_pool,
         gws::renderer::gpu::TextureManager* textures,
         const glm::vec3& world_pos) {
         auto d = std::unique_ptr<SkinnedAnimDemo>(new SkinnedAnimDemo());
-        if (!d->build(device, mat_layout, mat_pool, textures, world_pos)) return nullptr;
+        if (!d->build(device, mat_pool, textures, world_pos)) return nullptr;
         return d;
     }
 
@@ -179,7 +179,7 @@ private:
     }
 
     bool build(gws::renderer::gpu::VulkanDevice* device,
-               VkDescriptorSetLayout mat_layout, VkDescriptorPool mat_pool,
+               gws::renderer::gpu::MaterialPool* mat_pool,
                gws::renderer::gpu::TextureManager* textures,
                const glm::vec3& world_pos) {
         using namespace schizo::renderer;
@@ -331,7 +331,7 @@ private:
         const gws::renderer::gpu::Texture* dw = textures ? textures->white()  : nullptr;
         const gws::renderer::gpu::Texture* dn = textures ? textures->normal() : nullptr;
         const gws::renderer::gpu::Texture* db = textures ? textures->black()  : nullptr;
-        mat_ = gws::renderer::gpu::Material::create(device, mat_layout, mat_pool, mu,
+        mat_ = gws::renderer::gpu::Material::create(mat_pool, mu,
                                                     nullptr, nullptr, nullptr, nullptr, nullptr,
                                                     dw, dn, db);
         return mat_ != nullptr;

@@ -234,21 +234,19 @@ std::vector<SceneVertex> GltfLoader::corners(const ParsedGltfModel& parsed) {
 }
 
 std::unique_ptr<Scene> GltfLoader::load(VulkanDevice* device,
-                                        VkDescriptorSetLayout material_layout,
-                                        VkDescriptorPool material_pool,
+                                        MaterialPool* material_pool,
                                         const std::string& path,
                                         TextureManager* textures) {
     auto parsed = parse(path);
     if (!parsed) return nullptr;
-    return build(device, material_layout, material_pool, path, parsed, textures);
+    return build(device, material_pool, path, parsed, textures);
 }
 
 // Everything that touches the device. Must run on the thread that owns it --
 // which is why the async path hands the parsed model back and calls this from
 // the task completion callback, not from the worker.
 std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
-                                         VkDescriptorSetLayout material_layout,
-                                         VkDescriptorPool material_pool,
+                                         MaterialPool* material_pool,
                                          const std::string& path,
                                          const std::shared_ptr<ParsedGltfModel>& parsed,
                                          TextureManager* textures) {
@@ -359,7 +357,7 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
         const MaterialUniforms u = gltf_material(gm, resolve_tex(gm.emissiveTexture.index) != nullptr);
         material_is_blend.push_back(gltf_see_through(gm, u));
 
-        auto mat = Material::create(device, material_layout, material_pool, u,
+        auto mat = Material::create(material_pool, u,
                                     resolve_tex(gm.pbrMetallicRoughness.baseColorTexture.index),
                                     resolve_tex(gm.normalTexture.index),
                                     resolve_tex(gm.pbrMetallicRoughness.metallicRoughnessTexture.index),
@@ -376,7 +374,7 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
     if (some_without) {
         material_is_blend.push_back(false);
         scene->materials.push_back(
-            Material::create(device, material_layout, material_pool, MaterialUniforms{},
+            Material::create(material_pool, MaterialUniforms{},
                              nullptr, nullptr, nullptr, nullptr, nullptr,
                              def_white, def_normal, def_black));
     }

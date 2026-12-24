@@ -127,7 +127,7 @@ public:
     size_t count() const { return effects_.size(); }
 
     void append(const PrimitiveMeshCache& prims, MaterialGpuCache& mats, gws::renderer::gpu::VulkanDevice* device,
-                VkDescriptorSetLayout layout, VkDescriptorPool pool, gws::renderer::gpu::TextureManager* textures,
+                gws::renderer::gpu::MaterialPool* pool, gws::renderer::gpu::TextureManager* textures,
                 std::vector<gws::renderer::gpu::DrawItem>& out) {
         auto glow = [&](const glm::vec3& c, float intensity) {
             gws::assets::MaterialDesc d;
@@ -135,13 +135,13 @@ public:
             d.base_color = glm::vec4(c, 1.0f);
             d.emissive = c;
             d.emissive_intensity = intensity;
-            return mats.get_or_create(d, device, layout, pool, textures);
+            return mats.get_or_create(d, pool, textures);
         };
         gws::assets::MaterialDesc mark;
         mark.name = "shot_mark";
         mark.base_color = glm::vec4(0.04f, 0.04f, 0.04f, 1.0f);
         mark.roughness = 1.0f;
-        gws::renderer::gpu::Material* mark_mat = mats.get_or_create(mark, device, layout, pool, textures);
+        gws::renderer::gpu::Material* mark_mat = mats.get_or_create(mark, pool, textures);
         for (const Effect& e : effects_) {
             gws::renderer::gpu::DrawItem di;
             switch (e.kind) {

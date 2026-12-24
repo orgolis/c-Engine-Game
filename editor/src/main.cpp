@@ -5119,25 +5119,14 @@ int main(int argc, char** argv) {
         // ----------------------------------------------------------------
         VkDescriptorSetLayout mat_layout =
             Material::create_descriptor_set_layout(device.get_device());
-        // 64 sets was enough only because every entity shared one material by
-        // accident; a scene with per-material imported models, .mat assets and
-        // terrain runs it dry, and exhaustion shows up as objects rendering
-        // untextured with a single line in the log. Content-keyed caching keeps
-        // the real count well under this — the headroom is so the failure mode
-        // stays impossible rather than merely unlikely.
-        VkDescriptorPool mat_pool =
-            Material::create_descriptor_pool(device.get_device(), 512);
+        // They grow with the scene. (A fixed number was a limit twice: 64, then 512.)
+        std::unique_ptr<MaterialPool> mat_pool_owner = Material::create_pool(device, mat_layout);
+        MaterialPool* const           mat_pool       = mat_pool_owner.get();
 
-        // Terrain has its own layout and pool: fourteen bindings where the scene
-        // material has six. Sharing one layout would make every ordinary
-        // material carry eight sampler descriptors it never uses, and sharing
-        // one pool would make a single terrain cost as much budget as thirteen
-        // objects. 32 is generous — one terrain material per terrain ENTITY, and
-        // a scene with more than a handful of terrains has other problems.
+        // Terrain has its own layout and pool: three times the pictures of the scene's material.
         VkDescriptorSetLayout terrain_mat_layout =
             gws::renderer::gpu::TerrainMaterial::create_descriptor_set_layout(device.get_device());
-        VkDescriptorPool terrain_mat_pool =
-            gws::renderer::gpu::TerrainMaterial::create_descriptor_pool(device.get_device(), 32);
+        std::unique_ptr<MaterialPool> terrain_mat_pool = TerrainMaterial::create_pool(device, terrain_mat_layout);
 
         // ----------------------------------------------------------------
         // Runtime texture handling (Master Plan Stage 2). Owns the shared
@@ -5557,7 +5546,7 @@ int main(int argc, char** argv) {
         // foot IK → GPU compute skinning → G-buffer draw). Off by default;
         // toggle in the Post-Processing panel ("Animation Demo").
         auto anim_demo = schizo::editor::SkinnedAnimDemo::create(
-            &device, mat_layout, mat_pool, &texture_manager, glm::vec3(0.0f, 0.0f, 0.0f));
+            &device, mat_pool, &texture_manager, glm::vec3(0.0f, 0.0f, 0.0f));
         if (anim_demo) anim_demo->set_enabled(false);
 
         // Path B: a rigged character imported from a real .gltf/.glb at runtime
@@ -7058,8 +7047,7 @@ int main(int argc, char** argv) {
                 const gws::renderer::gpu::Scene* loaded = nullptr;
                 for (int i = 0; i < 20000 && !loaded; ++i) {
                     editor_state.tasks.poll();
-                    loaded = asset_cache.get_or_load(mesh, &device, mat_layout,
-                                                     mat_pool, &texture_manager);
+                    loaded = asset_cache.get_or_load(mesh, &device, mat_pool, &texture_manager);
                     if (!loaded) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
                 if (loaded && !loaded->draw_items.empty()) asset_ms = ms_since(t0);
@@ -7075,8 +7063,7 @@ int main(int argc, char** argv) {
                 const gws::renderer::gpu::Scene* loaded = nullptr;
                 for (int i = 0; i < 20000 && !loaded; ++i) {
                     editor_state.tasks.poll();
-                    loaded = asset_cache.get_or_load(gmesh, &device, mat_layout,
-                                                     mat_pool, &texture_manager);
+                    loaded = asset_cache.get_or_load(gmesh, &device, mat_pool, &texture_manager);
                     if (!loaded) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
                 if (loaded && !loaded->draw_items.empty()) gltf_ms = ms_since(t0);
@@ -7963,7 +7950,7 @@ int main(int argc, char** argv) {
                     if (sk_playing && !ent->IsActiveInHierarchy()) continue;
                     auto* actor = skinned_actors.get_or_create(
                         ent->GetId(), smc->gltf_path, &device,
-                        mat_layout, mat_pool, &texture_manager);
+                        mat_pool, &texture_manager);
                     if (!actor) continue;
                     auto* sk_tf = ent->GetTransform();
                     if (!sk_tf) continue;
@@ -7977,7 +7964,7 @@ int main(int argc, char** argv) {
                         // Held: drawn at the parent's bone.
                         auto* parent_actor = skinned_actors.get_or_create(
                             ent->GetParent()->GetId(), std::as_const(*ent->GetParent()).GetSkinnedMeshComponent()->gltf_path,
-                            &device, mat_layout, mat_pool, &texture_manager);
+                            &device, mat_pool, &texture_manager);
                         glm::mat4 at = sk_tf->GetWorldMatrix();
                         if (parent_actor) {
                             const int bone = parent_actor->find_bone(smc->attach_bone);
@@ -8773,7 +8760,7 @@ int main(int argc, char** argv) {
                     auto& held = held_models[hwd->model];
                     if (!held && held_tried.insert(hwd->model).second) {
                         std::string err;
-                        held = schizo::editor::ImportedSkinnedActor::create(&device, mat_layout, mat_pool, &texture_manager, hwd->model,
+                        held = schizo::editor::ImportedSkinnedActor::create(&device, mat_pool, &texture_manager, hwd->model,
                                                                             glm::vec3(0.0f), &err);
                         if (!held) spdlog::error("[held] '{}' failed to load: {}", hwd->model, err);
                     }
@@ -8799,7 +8786,7 @@ int main(int argc, char** argv) {
                     if (!slot.tried) {
                         slot.tried = true;
                         std::string err;
-                        slot.actor = schizo::editor::ImportedSkinnedActor::create(&device, mat_layout, mat_pool, &texture_manager,
+                        slot.actor = schizo::editor::ImportedSkinnedActor::create(&device, mat_pool, &texture_manager,
                                                                                   vwd->model, glm::vec3(0.0f), &err);
                         if (!slot.actor) spdlog::error("[viewmodel] '{}' failed to load: {}", vwd->model, err);
                         else {
@@ -8927,7 +8914,7 @@ int main(int argc, char** argv) {
                             if (!fp_body.tried) {
                                 fp_body.tried = true;
                                 std::string ferr;
-                                fp_body.actor = schizo::editor::ImportedSkinnedActor::create(&device, mat_layout, mat_pool, &texture_manager,
+                                fp_body.actor = schizo::editor::ImportedSkinnedActor::create(&device, mat_pool, &texture_manager,
                                                                                              fp_body.path, glm::vec3(0.0f), &ferr);
                                 if (!fp_body.actor) spdlog::error("[fp-arms] '{}' failed to load: {}", fp_body.path, ferr);
                                 else {
@@ -12401,7 +12388,7 @@ int main(int argc, char** argv) {
                         continue;   // a removed body in Play
                     if (auto* a = skinned_actors.get_or_create(
                             ent->GetId(), std::as_const(*ent).GetSkinnedMeshComponent()->gltf_path, &device,
-                            mat_layout, mat_pool, &texture_manager)) {
+                            mat_pool, &texture_manager)) {
                         if (skin_now(*a, ent->GetId())) a->record_skin(cmd);
                         if (span_pool && frame_skinned.empty())
                             vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, span_pool, current_frame * 6 + 4);
@@ -13163,9 +13150,9 @@ int main(int argc, char** argv) {
             { GWS_PROFILE_ZONE("build_draw_items");
               schizo::editor::build_draw_items(
                   editor_scene.GetScene(), prim_cache, mat_cache, asset_cache,
-                  terrain_cache, terrain_gpu_cache, &device, mat_layout, mat_pool,
+                  terrain_cache, terrain_gpu_cache, &device, mat_pool,
                   opaque_draws, transparent_draws, &texture_manager, &ecs_bridge,
-                  &material_assets, terrain_mat_layout, terrain_mat_pool); }
+                  &material_assets, terrain_mat_pool.get()); }
             if (render_scene) {
                 // Biome atmosphere: blend each biome's ambient light and fog in
                 // by how much of it is under the camera. Fog is changed only
@@ -13247,11 +13234,11 @@ int main(int argc, char** argv) {
                   foliage_renderer.set_gpu(gpu_instances.get());
                   gpu_foliage_frame = gpu_instances != nullptr;
                   foliage_renderer.append(editor_scene.GetScene(), cam, prim_cache, mat_cache, asset_cache, &device,
-                                          mat_layout, mat_pool, &texture_manager, opaque_draws,
+                                          mat_pool, &texture_manager, opaque_draws,
                                           editor_state.material_assets);
                   g_foliage_cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fol_t0).count(); }
                 if (editor_state.shot_effects.count())
-                    editor_state.shot_effects.append(prim_cache, mat_cache, &device, mat_layout, mat_pool, &texture_manager, opaque_draws);
+                    editor_state.shot_effects.append(prim_cache, mat_cache, &device, mat_pool, &texture_manager, opaque_draws);
                 static int foliage_log = 0;
                 if (foliage_renderer.stats().instances && ++foliage_log % 120 == 0)
                     spdlog::debug("[foliage] {} cells, {} instances, {} draw items", foliage_renderer.stats().cells_seen,
@@ -14917,9 +14904,9 @@ int main(int argc, char** argv) {
         fp_body.actor.reset();
         skinned_actors.clear();
         schizo::editor::clear_skinned_asset_cache();
-        vkDestroyDescriptorPool(device.get_device(), terrain_mat_pool, nullptr);
+        terrain_mat_pool.reset();
         vkDestroyDescriptorSetLayout(device.get_device(), terrain_mat_layout, nullptr);
-        vkDestroyDescriptorPool(device.get_device(), mat_pool, nullptr);
+        mat_pool_owner.reset();
         vkDestroyDescriptorSetLayout(device.get_device(), mat_layout, nullptr);
 
         // EVERY Vulkan-resource object must be destroyed BEFORE the device.

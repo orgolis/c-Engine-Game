@@ -29,6 +29,7 @@ namespace gws::renderer::gpu {
 struct ParsedGltfModel;
 
 class VulkanDevice;
+class MaterialPool;
 class Mesh;
 class Material;
 class Texture;
@@ -68,9 +69,8 @@ public:
      *        and produce GPU-resident meshes/materials/textures.
      *
      * @param device                  Vulkan device.
-     * @param material_layout         Descriptor-set layout from `Material::create_descriptor_set_layout`.
-     *                                Same layout the geometry pipeline was built against.
-     * @param material_pool           Descriptor pool sized for at least the number of glTF materials.
+     * @param material_pool           Where its materials get their place (`Material::create_pool`), made
+     *                                with the layout the geometry pipeline was built against.
      * @param path                    File path. Format is detected by extension.
      * @param textures                Optional TextureManager. When supplied, external-file
      *                                images are loaded (and deduplicated) through it, materials
@@ -93,8 +93,7 @@ public:
      *        must run on the thread that owns it.
      */
     static std::unique_ptr<Scene> build(VulkanDevice* device,
-                                        VkDescriptorSetLayout material_layout,
-                                        VkDescriptorPool material_pool,
+                                        MaterialPool* material_pool,
                                         const std::string& path,
                                         const std::shared_ptr<ParsedGltfModel>& parsed,
                                         TextureManager* textures = nullptr);
@@ -106,8 +105,7 @@ public:
     static std::vector<SceneVertex> corners(const ParsedGltfModel& parsed);
 
     static std::unique_ptr<Scene> load(VulkanDevice* device,
-                                       VkDescriptorSetLayout material_layout,
-                                       VkDescriptorPool material_pool,
+                                       MaterialPool* material_pool,
                                        const std::string& path,
                                        TextureManager* textures = nullptr);
 };

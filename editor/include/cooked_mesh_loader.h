@@ -233,8 +233,7 @@ inline bool inspect_cooked_pak(const std::string& pak_path, CookedSceneStats& st
 inline std::unique_ptr<gws::renderer::gpu::Scene> load_cooked_pak_scene(
     const std::string& pak_path,
     gws::renderer::gpu::VulkanDevice* device,
-    VkDescriptorSetLayout mat_layout,
-    VkDescriptorPool mat_pool,
+    gws::renderer::gpu::MaterialPool* mat_pool,
     CookedSceneStats* out_stats = nullptr)
 {
     if (!device) { spdlog::error("[CookedLoader] null device"); return nullptr; }
@@ -324,7 +323,7 @@ inline std::unique_ptr<gws::renderer::gpu::Scene> load_cooked_pak_scene(
         }
 
         auto mat = gws::renderer::gpu::Material::create(
-            device, mat_layout, mat_pool, params,
+            mat_pool, params,
             albedo, nullptr, nullptr, nullptr, nullptr);
         scene->materials.push_back(std::move(mat));
     }

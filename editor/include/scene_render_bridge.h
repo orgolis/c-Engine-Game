@@ -112,8 +112,7 @@ public:
     const gws::renderer::gpu::Scene* get_or_load(
         const std::string& path,
         gws::renderer::gpu::VulkanDevice* device,
-        VkDescriptorSetLayout mat_layout,
-        VkDescriptorPool mat_pool,
+        gws::renderer::gpu::MaterialPool* mat_pool,
         gws::renderer::gpu::TextureManager* textures = nullptr)
     {
         auto it = entries_.find(path);
@@ -157,7 +156,7 @@ public:
                     auto m = gws::renderer::gpu::GltfLoader::parse(disk_path);
                     if (!ctx.cancelled()) *parsed = std::move(m);
                 },
-                [this, key, disk_path, parsed, device, mat_layout, mat_pool, textures]
+                [this, key, disk_path, parsed, device, mat_pool, textures]
                 (const gws::tasks::TaskInfo& info) {
                     loading_.erase(key);
                     if (info.state != gws::tasks::TaskState::Succeeded || !*parsed) {
@@ -172,7 +171,7 @@ public:
                     }
                     // GPU work on the editor thread, per the TaskRunner contract.
                     auto built = gws::renderer::gpu::GltfLoader::build(
-                        device, mat_layout, mat_pool, disk_path, *parsed, textures);
+                        device, mat_pool, disk_path, *parsed, textures);
                     if (!built || built->draw_items.empty()) { entries_[key] = nullptr; return; }
                     spdlog::info("[AssetMeshCache] Loaded {} (async): {} draw items, {} meshes",
                                  key, built->draw_items.size(), built->meshes.size());
@@ -196,7 +195,7 @@ public:
                     parsed->ok = schizo::assets::import_model(disk_path, parsed->scene, &parsed->why);
                     if (ctx.cancelled()) parsed->ok = false;
                 },
-                [this, key, disk_path, parsed, device, mat_layout, mat_pool, textures](const gws::tasks::TaskInfo& info) {
+                [this, key, disk_path, parsed, device, mat_pool, textures](const gws::tasks::TaskInfo& info) {
                     using namespace gws::renderer::gpu;
                     loading_.erase(key);
                     if (info.state != gws::tasks::TaskState::Succeeded || !parsed->ok ||
@@ -218,7 +217,7 @@ public:
                         return;
                     }
                     auto built = build_imported_scene(parsed->scene, disk_path,
-                                                      device, mat_layout, mat_pool, textures);
+                                                      device, mat_pool, textures);
                     if (!built) { entries_[key] = nullptr; return; }
                     spdlog::info("[AssetMeshCache] Loaded {} (async): {} draw items, {} meshes",
                                  key, built->draw_items.size(), built->meshes.size());
@@ -239,20 +238,20 @@ public:
                 // mipped, per-slot-sRGB-correct, hot-reloadable, and use the
                 // shared default textures (cooked `.ctex` when present).
                 scene = gws::renderer::gpu::GltfLoader::load(
-                    device, mat_layout, mat_pool, disk_path, textures);
+                    device, mat_pool, disk_path, textures);
             } else {
                 spdlog::error("[AssetMeshCache] Device is null for {}", path);
             }
         } else if (model_file) {
             if (device) {
-                scene = load_model_scene(disk_path, device, mat_layout, mat_pool, textures);
+                scene = load_model_scene(disk_path, device, mat_pool, textures);
             } else {
                 spdlog::error("[AssetMeshCache] Device is null for {}", path);
             }
         } else if (ext == ".pak") {
             // Cooked bundle: mmap + zero-parse load (the Stage 2 fast path).
             if (device) {
-                scene = load_cooked_pak_scene(disk_path, device, mat_layout, mat_pool);
+                scene = load_cooked_pak_scene(disk_path, device, mat_pool);
             } else {
                 spdlog::error("[AssetMeshCache] Device is null for {}", path);
             }
@@ -389,8 +388,7 @@ private:
     static std::unique_ptr<gws::renderer::gpu::Scene> load_model_scene(
         const std::string& path,
         gws::renderer::gpu::VulkanDevice* device,
-        VkDescriptorSetLayout mat_layout,
-        VkDescriptorPool mat_pool,
+        gws::renderer::gpu::MaterialPool* mat_pool,
         gws::renderer::gpu::TextureManager* textures)
     {
         schizo::assets::ImportedScene imp;
@@ -399,7 +397,7 @@ private:
             spdlog::error("[AssetMeshCache] '{}': {}", path, why);
             return nullptr;
         }
-        return build_imported_scene(imp, path, device, mat_layout, mat_pool, textures);
+        return build_imported_scene(imp, path, device, mat_pool, textures);
     }
 
     // Everything after the parse. Device-touching, so it runs on the editor
@@ -413,8 +411,7 @@ private:
         const schizo::assets::ImportedScene& imp,
         const std::string& source_path,
         gws::renderer::gpu::VulkanDevice* device,
-        VkDescriptorSetLayout mat_layout,
-        VkDescriptorPool mat_pool,
+        gws::renderer::gpu::MaterialPool* mat_pool,
         gws::renderer::gpu::TextureManager* textures)
     {
         using namespace gws::renderer::gpu;
@@ -565,7 +562,7 @@ private:
                     albedo.reset();
                 }
             }
-            auto mat = Material::create(device, mat_layout, mat_pool, params,
+            auto mat = Material::create(mat_pool, params,
                                         albedo.get(), nullptr, nullptr, nullptr, nullptr,
                                         dw, dn, db);
             if (!mat) {
@@ -1111,15 +1108,13 @@ public:
         uint32_t entity_id,
         const schizo::scene::TerrainComponent* tc,
         gws::renderer::gpu::VulkanDevice* device,
-        VkDescriptorSetLayout terrain_layout,
-        VkDescriptorPool terrain_pool,
-        VkDescriptorSetLayout mat_layout,
-        VkDescriptorPool mat_pool,
+        gws::renderer::gpu::MaterialPool* terrain_pool,
+        gws::renderer::gpu::MaterialPool* mat_pool,
         gws::renderer::gpu::TextureManager* textures,
         MaterialAssetCache* material_assets)
     {
         using namespace gws::renderer::gpu;
-        if (terrain_layout == VK_NULL_HANDLE || terrain_pool == VK_NULL_HANDLE)
+        if (!terrain_pool)
             return {};
 
         // Earthy base for layers with no albedo (UNORM so the bytes are sampled
@@ -1227,7 +1222,7 @@ public:
         }
 
         e.terrain = TerrainMaterial::create(
-            device, terrain_layout, terrain_pool, params,
+            terrain_pool, params,
             e.splat_tex.get(), e.splat2_tex.get(), layer_tex,
             textures ? textures->white()  : nullptr,
             textures ? textures->normal() : nullptr);
@@ -1242,7 +1237,7 @@ public:
             p.metallic_factor   = 0.0f;
             p.roughness_factor  = 0.95f;             // representative ground
             p.emissive_factor   = glm::vec4(0.0f);   // .a = 0 -> no discard
-            e.proxy = Material::create(device, mat_layout, mat_pool, p,
+            e.proxy = Material::create(mat_pool, p,
                                        nullptr, nullptr, nullptr, nullptr, nullptr,
                                        textures ? textures->white()  : nullptr,
                                        textures ? textures->normal() : nullptr,
@@ -1377,15 +1372,13 @@ inline void build_draw_items(
     TerrainMeshCache& terrain_cache,
     TerrainGpuCache& terrain_gpu_cache,
     gws::renderer::gpu::VulkanDevice* device,
-    VkDescriptorSetLayout mat_layout,
-    VkDescriptorPool mat_pool,
+    gws::renderer::gpu::MaterialPool* mat_pool,
     std::vector<gws::renderer::gpu::DrawItem>& out_opaque,
     std::vector<gws::renderer::gpu::DrawItem>& out_transparent,
     gws::renderer::gpu::TextureManager* textures = nullptr,
     const schizo::editor::EcsSceneBridge* ecs = nullptr,
     MaterialAssetCache* material_assets = nullptr,
-    VkDescriptorSetLayout terrain_layout = VK_NULL_HANDLE,
-    VkDescriptorPool terrain_pool = VK_NULL_HANDLE)
+    gws::renderer::gpu::MaterialPool* terrain_pool = nullptr)
 {
     out_opaque.clear();
     out_transparent.clear();
@@ -1535,7 +1528,7 @@ inline void build_draw_items(
                 // which can consume a 14-binding set.
                 const TerrainGpuCache::Built built = terrain_gpu_cache.get_or_build(
                     ent->GetId(), tc.get(), device,
-                    terrain_layout, terrain_pool, mat_layout, mat_pool,
+                    terrain_pool, mat_pool,
                     textures, material_assets);
 
                 // Without a terrain material — no terrain layout on this device,
@@ -1550,8 +1543,7 @@ inline void build_draw_items(
                     fallback.name       = "Terrain (fallback)";
                     fallback.base_color = glm::vec4(0.42f, 0.48f, 0.34f, 1.0f);
                     fallback.roughness  = 0.95f;
-                    proxy = mat_cache.get_or_create(fallback, device, mat_layout,
-                                                    mat_pool, textures);
+                    proxy = mat_cache.get_or_create(fallback, mat_pool, textures);
                 }
                 if (proxy) {
                     for (const auto& cm : chunk_meshes) {
@@ -1580,7 +1572,7 @@ inline void build_draw_items(
         if (r.kind == EntityDraw::kAsset) {
             const auto* mc = std::as_const(*ent).GetMeshComponent();
             const auto* loaded = asset_cache.get_or_load(
-                mc->mesh_path, device, mat_layout, mat_pool, textures);
+                mc->mesh_path, device, mat_pool, textures);
             if (loaded && !loaded->draw_items.empty()) {
                 // Entity material override. An imported model ships its own
                 // materials and they are usually why it looks right, so this is
@@ -1592,8 +1584,7 @@ inline void build_draw_items(
                 gws::renderer::gpu::Material* override_mat = nullptr;
                 if (mr && mr->GetOverrideAssetMaterial()) {
                     override_mat = mat_cache.get_or_create(
-                        resolve_entity_material(mr, material_assets),
-                        device, mat_layout, mat_pool, textures);
+                        resolve_entity_material(mr, material_assets), mat_pool, textures);
                 }
 
                 // If the entity has an explicit MeshRendererComponent with
@@ -1640,8 +1631,7 @@ inline void build_draw_items(
             mat = (last_mat && r.material_key == last_key) ? last_mat
                                                             : mat_cache.find(r.material_key);
         if (!mat)
-            mat = mat_cache.get_or_create(resolve_entity_material(mr, material_assets),
-                                          device, mat_layout, mat_pool, textures);
+            mat = mat_cache.get_or_create(resolve_entity_material(mr, material_assets), mat_pool, textures);
         if (!mat) continue;
         if (r.has_key) { last_key = r.material_key; last_mat = mat; }
 
