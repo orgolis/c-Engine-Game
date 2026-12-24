@@ -41,9 +41,8 @@ struct Spot {
 std::optional<glm::vec3> GroundUnderMouse(const EditorState& st, const ViewportPicture& picture, const TerrainComponent& terrain,
                                           const glm::vec3& base) {
     const ImVec2 mouse = ImGui::GetIO().MousePos;
-    const float x = mouse.x - picture.min.x, y = mouse.y - picture.min.y;
-    if (x < 0.0f || y < 0.0f || x >= picture.size.x || y >= picture.size.y) return std::nullopt;
-    const auto [from, along] = st.viewport_camera.GetPickingRay(x, y, picture.size.x, picture.size.y);
+    if (!picture.has(mouse)) return std::nullopt;
+    const auto [from, along] = st.viewport_camera.GetPickingRay(mouse.x - picture.min.x, mouse.y - picture.min.y, picture.size.x, picture.size.y);
     const float half = terrain.GetSize() * 0.5f;
     const float step = std::max(0.2f, terrain.CellSize() * 0.5f), reach = terrain.GetSize() * 4.0f + 200.0f;
     for (float t = 0.0f; t < reach; t += step) {
@@ -57,14 +56,8 @@ std::optional<glm::vec3> GroundUnderMouse(const EditorState& st, const ViewportP
 // Rings that lie on the ground: the outer one is how far the brush reaches, the inner one
 // where it begins to fade. Its name and size stand beside the mouse.
 void DrawRing(const EditorState& st, const ViewportPicture& picture, const Spot& spot, float radius, ImU32 colour, const std::string& name) {
-    glm::mat4 projection = picture.projection;
-    projection[1][1] *= -1.0f;
-    const glm::mat4 to_picture = projection * picture.view;
-    const auto on_screen = [&](float x, float z) -> std::optional<ImVec2> {
-        const float y = spot.base.y + spot.terrain.SampleHeightLocal(x - spot.base.x, z - spot.base.z) + 0.08f;
-        const glm::vec4 c = to_picture * glm::vec4(x, y, z, 1.0f);
-        if (c.w <= 0.0f) return std::nullopt;
-        return ImVec2(picture.min.x + (c.x / c.w * 0.5f + 0.5f) * picture.size.x, picture.min.y + (c.y / c.w * 0.5f + 0.5f) * picture.size.y);
+    const auto on_screen = [&](float x, float z) {
+        return picture.on_screen(glm::vec3(x, spot.base.y + spot.terrain.SampleHeightLocal(x - spot.base.x, z - spot.base.z) + 0.08f, z));
     };
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const auto ring = [&](float r, float thick, ImU32 c) {
@@ -194,6 +187,12 @@ void PaintBiome(EditorState& st, const ViewportPicture& picture, const Spot& spo
 }
 
 }  // namespace
+
+std::optional<ImVec2> ViewportPicture::on_screen(const glm::vec3& place) const {
+    const glm::vec4 c = projection * view * glm::vec4(place, 1.0f);
+    if (c.w <= 0.05f) return std::nullopt;
+    return ImVec2(min.x + (0.5f + c.x / c.w * 0.5f) * size.x, min.y + (0.5f - c.y / c.w * 0.5f) * size.y);
+}
 
 std::shared_ptr<Entity> SelectedTerrain(const EditorState& st) {
     const auto object = st.editor_scene ? FindEntityById(st.editor_scene->GetScene(), st.selected_entity_id) : nullptr;

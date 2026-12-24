@@ -338,8 +338,7 @@ void ShowWater(EditorState& st, const Entity& object, const TerrainComponent& te
 
 void Keys(EditorState& st, const ViewportPicture& picture) {
     const ImGuiIO& io = ImGui::GetIO();
-    const float x = io.MousePos.x - picture.min.x, y = io.MousePos.y - picture.min.y;
-    if (st.terrain_tool == TerrainTool::None || io.WantTextInput || x < 0.0f || y < 0.0f || x >= picture.size.x || y >= picture.size.y) return;
+    if (st.terrain_tool == TerrainTool::None || io.WantTextInput || !picture.has(io.MousePos)) return;
 
     if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         if (st.terrain_tool == TerrainTool::Water && !st.water_draw_pts.empty()) st.water_draw_pts.clear();   // first the river that is drawn

@@ -7,6 +7,7 @@
 //
 //     Ctrl+S@60                    keys, for one frame
 //     Click:<x>:<y>@60             the left mouse button there; RClick is the right one
+//     Alt+Click:<x>:<y>@60         both
 //     Drag:<x>:<y>:<x2>:<y2>@60    held from there to there, which takes 20 frames
 //     Type:<text>@60               into the field that has the keyboard
 //     Run:<name>@60                a command of the palette (Ctrl+P)

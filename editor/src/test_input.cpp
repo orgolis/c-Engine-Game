@@ -20,6 +20,7 @@
 static ImGuiKey KeyOf(const std::string& name) {
     if (name == "Ctrl")   return ImGuiMod_Ctrl;
     if (name == "Shift")  return ImGuiMod_Shift;
+    if (name == "Alt")    return ImGuiMod_Alt;
     if (name == "Enter")  return ImGuiKey_Enter;
     if (name == "Escape") return ImGuiKey_Escape;
     if (name == "Delete") return ImGuiKey_Delete;
@@ -58,11 +59,7 @@ void PressTestKeys(EditorState& st, GLFWwindow* window, int frame) {
             continue;
         }
         if (since != 0) continue;
-        if (std::sscanf(what.c_str(), "Click:%f:%f", &x, &y) == 2 || std::sscanf(what.c_str(), "RClick:%f:%f", &x, &y) == 2) {
-            held_button = what[0] == 'R' ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
-            io.AddMousePosEvent(x, y);
-            io.AddMouseButtonEvent(held_button, true);
-        } else if (what.starts_with("Type:")) {
+        if (what.starts_with("Type:")) {
             io.AddInputCharactersUTF8(what.c_str() + 5);
         } else if (what.starts_with("Run:")) {
             if (!st.commands.run_by_title(what.substr(4))) spdlog::error("[test] no command is called '{}'", what.substr(4));
@@ -75,6 +72,12 @@ void PressTestKeys(EditorState& st, GLFWwindow* window, int frame) {
         } else {
             std::stringstream names(what);
             for (std::string name; std::getline(names, name, '+');) {
+                if (std::sscanf(name.c_str(), "Click:%f:%f", &x, &y) == 2 || std::sscanf(name.c_str(), "RClick:%f:%f", &x, &y) == 2) {
+                    held_button = name[0] == 'R' ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
+                    io.AddMousePosEvent(x, y);
+                    io.AddMouseButtonEvent(held_button, true);
+                    continue;
+                }
                 const ImGuiKey k = KeyOf(name);
                 if (k == ImGuiKey_None) { spdlog::error("[test] no key is called '{}'", name); continue; }
                 io.AddKeyEvent(k, true);

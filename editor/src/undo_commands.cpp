@@ -7,6 +7,7 @@
 #include "entity.h"
 #include "grid_change.h"
 #include "logic_graph_panel.h"     // apply_logic_graph_text
+#include "material_asset_cache.h"
 #include "object_copies.h"
 #include "objects_step.h"
 #include "prefabs.h"
@@ -30,6 +31,7 @@
 #include <string>
 #include <utility>
 
+using gws::assets::MaterialDesc;
 using schizo::editor::EditorCommand;
 using schizo::editor::FieldChange;
 using schizo::editor::FieldChanges;
@@ -193,15 +195,22 @@ void EditObject(EditorState& st, const std::shared_ptr<Entity>& object, const st
     PushChange(st, object, std::move(made), what, st.moved_by(SceneOf(st, in_prefab)), /*of_open_edit=*/false);
 }
 
-bool IsOpenEdit(const EditorState& st, const Entity& object, const std::string& what) {
+// `object`: its number, or 0 for what belongs to no object.
+static bool IsOpen(const EditorState& st, uint32_t object, const std::string& what) {
     const ImGuiID id = ImGui::GetActiveID();
     const auto& e = st.value_edit;
-    return e.finish && e.object == object.GetId() && e.what == what && (id == 0 || e.widget == 0 || e.widget == id);
+    return e.finish && e.object == object && e.what == what && (id == 0 || e.widget == 0 || e.widget == id);
 }
 
-void BeginEdit(EditorState& st, const Entity& object, const std::string& what, std::function<void()> finish, bool brush) {
+static void Begin(EditorState& st, uint32_t object, const std::string& what, std::function<void()> finish, bool brush) {
     st.undo_redo_manager.FinishOpenEdits();
-    st.value_edit = {object.GetId(), brush ? 0 : ImGui::GetActiveID(), what, std::move(finish)};
+    st.value_edit = {object, brush ? 0 : ImGui::GetActiveID(), what, std::move(finish)};
+}
+
+bool IsOpenEdit(const EditorState& st, const Entity& object, const std::string& what) { return IsOpen(st, object.GetId(), what); }
+
+void BeginEdit(EditorState& st, const Entity& object, const std::string& what, std::function<void()> finish, bool brush) {
+    Begin(st, object.GetId(), what, std::move(finish), brush);
 }
 
 void FinishEdits(EditorState& st) {
@@ -295,30 +304,81 @@ void PushPaintStep(EditorState& st, const std::shared_ptr<Entity>& terrain, cons
     PushObjectStep(st, terrain, what, put(true), put(false));
 }
 
-// One undo step for a terrain's stamps and splines (0.9.24): `before` -> as
-// they are now. The ground follows by rebuilding from what lies beneath them.
-void PushTerrainStackCommand(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
-                             uint32_t entity_id, std::vector<schizo::scene::TerrainStamp> before_stamps,
-                             std::vector<schizo::scene::TerrainSpline> before_splines, const char* what) {
-    auto e = FindEntityById(scene, entity_id);
-    auto t = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
-    if (!t) return;
-    std::weak_ptr<schizo::scene::Scene> wsc = scene;
-    auto set = [wsc, entity_id, &editor_state](const std::vector<schizo::scene::TerrainStamp>& s,
-                                               const std::vector<schizo::scene::TerrainSpline>& p) {
-        if (auto en = FindEntityById(wsc.lock(), entity_id))
-            if (auto tc = en->GetComponent<schizo::scene::TerrainComponent>()) {
-                tc->MutableStamps() = s;
-                tc->MutableSplines() = p;
-                tc->MarkStackDirty();
-                schizo::scene::rebuild_terrain_stack(*tc);
-                editor_state.editor_scene->MarkModified();
-            }
+// Two resolutions have no rectangle in common, so here it is the whole ground, and the paint
+// as well when shapes stand on it: with another size theirs is somewhere else.
+void ResizeTerrain(EditorState& st, const std::shared_ptr<Entity>& terrain, int resolution, float size) {
+    const auto now = terrain->GetComponent<TerrainComponent>();
+    if (!now) return;
+    struct Ground {
+        int                  resolution;
+        float                size;
+        std::vector<float>   heights, beneath, built;            // the last two: terrain_stamps.h
+        std::vector<uint8_t> holes, paint, paint_beneath, paint_built;
     };
-    editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
-        [set, as = t->Stamps(), ap = t->Splines()] { set(as, ap); },
-        [set, bs = std::move(before_stamps), bp = std::move(before_splines)] { set(bs, bp); }, what));
-    editor_state.editor_scene->MarkModified();
+    const TerrainComponent& is = *now;
+    const auto before = std::make_shared<Ground>(Ground{is.GetResolution(), is.GetSize(), is.Heights(), is.StackBaseHeights(), is.StackLastHeights(), is.Holes(), {}, {}, {}});
+    if (is.HasStack()) {
+        before->paint         = is.Splat();
+        before->paint_beneath = is.StackBaseSplat();
+        before->paint_built   = is.StackLastSplat();
+    }
+    const auto resize = [resolution, size](Entity& o) {
+        const auto t = o.GetComponent<TerrainComponent>();
+        if (!t) return;
+        t->Resize(resolution, size);
+        schizo::scene::rebuild_terrain_stack(*t);
+    };
+    resize(*terrain);
+    st.editor_scene->MarkModified();
+    PushObjectStep(st, terrain, "Resize the terrain", resize, [before](Entity& o) {
+        const auto t = o.GetComponent<TerrainComponent>();
+        if (!t) return;
+        t->Resize(before->resolution, before->size);
+        t->MutableHeights()   = before->heights;
+        t->MutableHoles()     = before->holes;
+        t->StackBaseHeights() = before->beneath;
+        t->StackLastHeights() = before->built;
+        t->SetStackBuiltVersion(t->StackVersion());
+        if (before->paint.empty()) return;
+        t->MutableSplat()   = before->paint;
+        t->StackBaseSplat() = before->paint_beneath;
+        t->StackLastSplat() = before->paint_built;
+        t->MarkSplatDirty();
+    });
+}
+
+// ============================================================================
+// Undo for a material file.
+//
+// The file is no part of a scene and everything that uses it shares it, so the step holds its
+// path. In a drag the change is in memory only (MaterialAssetCache::set), and the file is
+// written once, at its end.
+// ============================================================================
+static void PutMaterial(EditorState& st, const std::string& path, const MaterialDesc& from, const MaterialDesc& to) {
+    const MaterialDesc* now = st.material_assets->get(path);
+    if (!now)                                      st.set_status("Nothing changed: " + path + " cannot be read");
+    else if (*now != from)                         st.set_status("Nothing changed: " + path + " is another file by now");
+    else if (!st.material_assets->save(path, to))  st.set_status("Nothing changed: " + path + " cannot be written");
+}
+
+void EditMaterial(EditorState& st, const std::string& path, const MaterialDesc& now) {
+    const MaterialDesc* is = st.material_assets ? st.material_assets->get(path) : nullptr;
+    if (!is) return;
+    const std::string what = "Edit " + path;
+    if (!IsOpen(st, 0, what))
+        Begin(st, 0, what, [&st, path, what, before = *is] {
+            const MaterialDesc* is_now = st.material_assets->get(path);
+            if (!is_now || *is_now == before) return;
+            const MaterialDesc after = *is_now;
+            if (!st.material_assets->save(path, after)) {
+                st.material_assets->set(path, before);       // what is seen is what the file says
+                st.set_status("Nothing changed: " + path + " cannot be written");
+                return;
+            }
+            Push(st, std::make_unique<FunctionCommand>([&st, path, before, after] { PutMaterial(st, path, before, after); },
+                                                       [&st, path, before, after] { PutMaterial(st, path, after, before); }, what), /*of_open_edit=*/true);
+        }, /*brush=*/false);
+    st.material_assets->set(path, now);
 }
 
 // ============================================================================

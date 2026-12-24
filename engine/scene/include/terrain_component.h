@@ -56,6 +56,8 @@ struct TerrainStamp {
     float roughness = 0.5f;     // Mountain: how broken the peaks are
     uint32_t seed  = 1;
     int   paint_layer = -1;     // texture layer painted where it stands, -1 = none
+
+    bool operator==(const TerrainStamp&) const = default;
 };
 
 /// A path laid on the ground that stays editable (0.9.24). A Road brings the
@@ -71,6 +73,8 @@ struct TerrainSpline {
     std::vector<glm::vec4> points;   // (x, z, y, half width), see above
     float shoulder = 4.0f;           // metres over which the edge fades into the ground
     int   paint_layer = -1;          // texture layer painted along it, -1 = none
+
+    bool operator==(const TerrainSpline&) const = default;
 };
 
 // ============================================================================
@@ -106,13 +110,16 @@ public:
     int   VertsPerSide() const { return resolution_ + 1; }
 
     /// Re-allocate the heightmap to `res` cells / `size` units, cleared flat.
-    /// Also clears the hole mask and marks the whole terrain dirty.
+    /// Also clears the hole mask and marks the whole terrain dirty. Stamps and splines
+    /// stay: the next rebuild_terrain_stack() puts them on the new ground.
     void Resize(int res, float size) { MarkChanged();
         resolution_ = std::max(1, std::min(res, 2048));
         size_       = (size > 0.1f) ? size : 0.1f;
         const int n = VertsPerSide();
         heights_.assign(static_cast<size_t>(n) * n, 0.0f);
         holes_.assign(static_cast<size_t>(resolution_) * resolution_, 0);
+        stack_base_.clear();
+        stack_last_.clear();
         MarkAllDirty();
     }
 

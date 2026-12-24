@@ -27,7 +27,6 @@
 #include "jobs/task_runner.h"
 #include "level_tools.h"
 #include "locomotion_clip.h"
-#include "material_editor_panel.h"
 #include "material_graph.h"
 #include "melee_play.h"
 #include "nav_bake.h"
@@ -218,21 +217,19 @@ struct EditorState {
     int   river_edit_point       = -1;     // the handle chosen (path index)
     bool  river_dragging         = false;
     bool  river_carve_on_edit    = true;
-    bool  test_open_stack_panel  = false;   // GWS_TEST_TERRAIN_STACK
     uint32_t river_drag_terrain  = 0;
     glm::vec2 river_drag_from    = glm::vec2(0.0f);
     std::vector<glm::vec4> river_path_before;
     std::vector<float>     river_heights_before;
-    // Terrain stamps and splines (0.9.24): the one chosen (handles in the
-    // viewport), and the stack as it was when a drag or a field edit began.
+    // Terrain stamps and splines (terrain_stamp_tools.h): the one chosen, and a drag of its
+    // handle in the viewport.
     int   stack_sel_stamp        = -1;
     int   stack_sel_spline       = -1;
     int   stack_sel_point        = -1;
-    bool  stack_dragging         = false;
     bool  stack_handles          = true;    // show them in the viewport while the terrain is selected
-    glm::vec2 stack_drag_from    = glm::vec2(0.0f);
-    std::vector<schizo::scene::TerrainStamp>  stack_before_stamps;
-    std::vector<schizo::scene::TerrainSpline> stack_before_splines;
+    bool  stack_dragging         = false;
+    glm::vec2 stack_drag_from{0.0f}, stack_drag_place{0.0f};   // where the mouse and the handle were when it began...
+    float stack_drag_level       = 0.0f;                       // ...and how high
     int   terrain_paint_layer    = 0;      // active layer 0..7 (0..3 before 0.9.23)
     int   biome_paint_index      = 0;
     int   biome_last_seen        = -2;     // the player's biome last frame ("biome.enter")
@@ -403,9 +400,6 @@ struct EditorState {
     // "Output" log console (mirrors the editor's own spdlog output). Lazy —
     // the capture sink runs from startup regardless, so no logs are missed.
     std::unique_ptr<schizo::editor::ConsolePanel> console;
-
-    // Material Editor
-    std::unique_ptr<schizo::editor::MaterialEditorPanel> material_editor;
 
     // .mat assets, owned by main() (it also drives the per-frame reload poll and
     // the GPU cache built from these). Borrowed here so the inspector can edit a

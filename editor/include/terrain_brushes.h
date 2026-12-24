@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 
 struct EditorState;                         // editor_state.h
@@ -32,6 +33,11 @@ TerrainTool ToolInHand(const EditorState& st);
 struct ViewportPicture {
     ImVec2    min, size;
     glm::mat4 view, projection;
+
+    /// Whether this point of the screen is on it.
+    bool has(ImVec2 at) const { return at.x >= min.x && at.y >= min.y && at.x < min.x + size.x && at.y < min.y + size.y; }
+    /// Where a place in the world is on the screen. Nothing when it is behind the camera.
+    std::optional<ImVec2> on_screen(const glm::vec3& place) const;
 };
 
 /// Once a frame, while the mouse is over the picture and not on a button there.

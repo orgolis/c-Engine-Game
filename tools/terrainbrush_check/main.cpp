@@ -1070,6 +1070,22 @@ int main() {
               "the ground under the stamps loads back, and nothing is rebuilt on load");
         u.MutableStamps().clear(); u.MarkStackDirty(); rebuild_terrain_stack(u);
         check(std::abs(u.HeightAt(22, 32) - ground[32 * 65 + 22]) < 1e-4f, "a loaded stamp still lifts off cleanly");
+        // Another size makes the ground flat, and what stood on the old one stands on the new one.
+        for (const int cells : {64, 128}) {
+            TerrainComponent v(64, 64.0f);
+            v.SetHeightAt(50, 50, 4.0f);
+            v.MutableStamps().push_back(hill);
+            v.MarkStackDirty();
+            rebuild_terrain_stack(v);
+            v.Resize(cells, 128.0f);
+            rebuild_terrain_stack(v);
+            check(std::abs(v.SampleHeightLocal(hill.x, hill.z) - hill.height) < 0.3f && std::abs(v.SampleHeightLocal(40, 40)) < 1e-4f,
+                  cells == 64 ? "after another size a stamp stands on the new ground" : "after another resolution too");
+            v.MutableStamps().clear();
+            v.MarkStackDirty();
+            rebuild_terrain_stack(v);
+            check(std::all_of(v.Heights().begin(), v.Heights().end(), [](float h) { return h == 0.0f; }), "without it that is flat");
+        }
         TerrainStamp cr; cr.shape = TerrainStamp::Crater; cr.radius = 12; cr.height = 5;
         TerrainStamp mt; mt.shape = TerrainStamp::Mountain; mt.radius = 12; mt.height = 20;
         float d0, w0, d1, w1, d2, w2;

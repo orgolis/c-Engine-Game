@@ -20,6 +20,7 @@
 #include "scene.h"
 #include "script_component.h"
 #include "terrain_component.h"
+#include "undo_commands.h"
 
 #include <imgui.h>
 #include <spdlog/spdlog.h>
@@ -127,7 +128,8 @@ void apply_asset_drop(EditorState& editor_state,
                 if (const gws::assets::MaterialDesc* cur = editor_state.material_assets->get(mat_path)) {
                     gws::assets::MaterialDesc next = *cur;
                     next.albedo_map = path;
-                    editor_state.material_assets->save(mat_path, next);
+                    EditMaterial(editor_state, mat_path, next);
+                    editor_state.undo_redo_manager.FinishOpenEdits();
                 }
             }
             touched_scene = false;

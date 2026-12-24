@@ -18,6 +18,7 @@
 #include <vector>
 
 struct EditorState;                                    // editor_state.h
+namespace gws::assets { struct MaterialDesc; }
 namespace schizo::scene { class Entity; class Scene; }
 namespace schizo::editor { class EcsSceneBridge; }
 
@@ -88,6 +89,12 @@ void PushGroundStep(EditorState& st, const std::shared_ptr<schizo::scene::Entity
                     const std::vector<float>& heights, const std::vector<std::uint8_t>& holes);
 void PushPaintStep(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& terrain, const std::string& what,
                    const std::vector<std::uint8_t>& paint);
+/// Another resolution or size for a terrain. Its ground is flat then, so the step keeps the old one.
+void ResizeTerrain(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& terrain, int resolution, float size);
+
+/// A material file is changed: whatever uses it looks like `now` from this frame on. When the
+/// drag is over the file is written, and that is one step.
+void EditMaterial(EditorState& st, const std::string& path, const gws::assets::MaterialDesc& now);
 
 /// What is being changed by hand right now is complete: a slider that is held, a name that is
 /// being typed, a drag at the gizmo. Undo, Redo, Play and every new step do this first
@@ -139,10 +146,6 @@ std::string LookAtClipboard(EditorState& editor_state);
 void PushLogicGraphCommand(EditorState& editor_state,
                            schizo::editor::EcsSceneBridge* bridge,
                            const schizo::editor::CoalescedEdit& edit);
-
-void PushTerrainStackCommand(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
-                             uint32_t entity_id, std::vector<schizo::scene::TerrainStamp> before_stamps,
-                             std::vector<schizo::scene::TerrainSpline> before_splines, const char* what);
 
 void PushReparentCommand(EditorState& editor_state,
                          const std::shared_ptr<schizo::scene::Scene>& scene,

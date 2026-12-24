@@ -26,6 +26,7 @@
 #include "mesh_renderer_component.h"
 #include "npc_agent_component.h"
 #include "particle_emitter_component.h"
+#include "pending_value.h"
 #include "prefabs.h"
 #include "scene.h"
 #include "scene_component_reflect.h"
@@ -36,7 +37,7 @@
 #include "terrain_brushes.h"
 #include "terrain_component.h"
 #include "terrain_hydrology.h"
-#include "terrain_stamps.h"
+#include "terrain_stamp_tools.h"
 #include "transform_component.h"
 #include "undo_commands.h"
 #include "vscript/value.h"       // a logic script's fields
@@ -129,32 +130,6 @@ struct PrefabEditGuard {
     }
 };
 
-// What a widget shows while its object does not have it yet: a slider that is applied when it is
-// let go, a path that is taken over when its field is left. It is the object's own value again
-// as soon as that is another one: another object is shown, or an undo has changed it.
-template <class T>
-struct Pending {
-    T        value{};
-    T        seen{};
-    uint32_t of = 0;
-    void follow(uint32_t object, const T& now) {
-        if (object == of && now == seen) return;
-        value = seen = now;
-        of = object;
-    }
-};
-struct PendingPath {
-    char        text[260] = {};
-    std::string seen;
-    uint32_t    of = 0;
-    void follow(uint32_t object, const std::string& now) {
-        if (object == of && now == seen) return;
-        std::snprintf(text, sizeof text, "%s", now.c_str());
-        seen = now;
-        of = object;
-    }
-};
-
 // A checkbox for a tool of the terrain's. The mouse has one of them at a time.
 static void ToolSwitch(EditorState& st, const char* label, TerrainTool tool) {
     bool on = st.terrain_tool == tool;
@@ -200,9 +175,9 @@ static void DrawAssetInspector(EditorState& editor_state) {
     // them meant selecting an object that already had this material assigned --
     // impossible for a material not yet on anything, and impossible forever for
     // a terrain layer, since terrain carries no MeshRenderer.
-    if (p.type == "Material" && editor_state.material_editor && editor_state.material_assets) {
+    if (p.type == "Material" && editor_state.material_assets) {
         ImGui::Separator();
-        editor_state.material_editor->RenderForPath(ai.rel_path(), editor_state.material_assets);
+        ShowMaterialFile(editor_state, ai.rel_path());
         ImGui::Separator();
         if (ImGui::Button("Reveal")) schizo::editor::AssetBrowserPanel::OsReveal(ai.abs_path());
         ImGui::SameLine();
@@ -1445,10 +1420,8 @@ void ShowInspector(EditorState& editor_state) {
                 // "terrain above resolution 300 generates extreme lag". Now a
                 // drag costs exactly one rebuild, on release.
                 //
-                // Resolution and Size are also DESTRUCTIVE (Resize flattens the
-                // heightmap), so per-tick application wiped the user's sculpt
-                // once per frame while dragging. Deferring fixes that too: the
-                // heightmap is cleared once, when the value is actually chosen.
+                // Resolution and Size also make the ground flat, which one undo step
+                // brings back (ResizeTerrain).
                 static Pending<int>   terr_pending_res;
                 static Pending<float> terr_pending_size, terr_pending_hs;
                 terr_pending_res.follow(selected_entity->GetId(), terrain_comp->GetResolution());
@@ -1465,7 +1438,8 @@ void ShowInspector(EditorState& editor_state) {
                     ImGui::SetTooltip("Applied when you release the slider — a full re-mesh of a\n"
                                       "large terrain takes seconds, so it must not run every frame\n"
                                       "of a drag.\n\n"
-                                      "Changing resolution or size RESETS the heightmap to flat.\n"
+                                      "Another resolution or size makes the ground flat; Ctrl+Z\n"
+                                      "brings it back. Stamps and splines stay.\n"
                                       "Sculpting only rebuilds the chunks the brush touches.");
 
                 ImGui::SliderFloat("Size (m)##terrain", &terr_pending_size.value, 4.0f, 8000.0f,
@@ -1473,14 +1447,11 @@ void ShowInspector(EditorState& editor_state) {
                 const bool size_commit = ImGui::IsItemDeactivatedAfterEdit();
 
                 if (res_commit || size_commit) {
-                    // Resize is destructive and expensive; skip it entirely when
-                    // the released value matches what the terrain already has
-                    // (clicking a slider without moving it should not flatten a
-                    // sculpted terrain).
+                    // Not for a click on a slider that has moved nothing: the ground
+                    // would be flat.
                     if (terr_pending_res.value != terrain_comp->GetResolution() ||
                         std::abs(terr_pending_size.value - terrain_comp->GetSize()) > 1e-3f) {
-                        terrain_comp->Resize(terr_pending_res.value, terr_pending_size.value);
-                        editor_state.editor_scene->MarkModified();
+                        ResizeTerrain(editor_state, selected_entity, terr_pending_res.value, terr_pending_size.value);
                     }
                 }
 
@@ -1612,275 +1583,7 @@ void ShowInspector(EditorState& editor_state) {
                     ImGui::TreePop();
                 }
 
-                // ── Stamps and splines (0.9.24): shapes and paths that stay editable ──
-                if (editor_state.test_open_stack_panel) {
-                    ImGui::SetNextItemOpen(true);
-                    ImGui::SetScrollHereY(0.0f);
-                }
-                if (ImGui::TreeNode("Stamps and splines##terrainstack")) {
-                    using schizo::scene::TerrainStamp;
-                    using schizo::scene::TerrainSpline;
-                    auto& stamps  = terrain_comp->MutableStamps();
-                    auto& splines = terrain_comp->MutableSplines();
-                    const auto st0 = stamps;
-                    const auto sp0 = splines;
-                    const uint32_t stack_eid = selected_entity->GetId();
-                    // One undo step: the stack before -> as it is now.
-                    auto push_stack = [&](const char* what, std::vector<TerrainStamp> bs, std::vector<TerrainSpline> bp) {
-                        PushTerrainStackCommand(editor_state, editor_state.editor_scene->GetScene(), stack_eid,
-                                                std::move(bs), std::move(bp), what);
-                    };
-                    auto changed_now = [&](const char* what) {   // buttons, checkboxes, combos
-                        terrain_comp->MarkStackDirty();
-                        push_stack(what, st0, sp0);
-                    };
-                    auto track_drag = [&](bool changed, const char* what) {   // drags: one step per drag
-                        if (ImGui::IsItemActivated()) {
-                            editor_state.stack_before_stamps = st0;
-                            editor_state.stack_before_splines = sp0;
-                        }
-                        if (changed) { terrain_comp->MarkStackDirty(); editor_state.editor_scene->MarkModified(); }
-                        if (ImGui::IsItemDeactivatedAfterEdit())
-                            push_stack(what, editor_state.stack_before_stamps, editor_state.stack_before_splines);
-                    };
-                    // New things go where the camera looks at the ground, else the middle.
-                    glm::vec2 drop(0.0f);
-                    {
-                        const glm::vec3 tb = selected_entity->GetTransform()->GetWorldPosition();
-                        const glm::vec3 ro = editor_state.viewport_camera.GetPosition();
-                        const glm::vec3 rd = -glm::vec3(glm::inverse(editor_state.viewport_camera.GetViewMatrix())[2]);
-                        const float half = terrain_comp->GetSize() * 0.5f;
-                        const float reach = editor_state.viewport_camera.GetViewDistance();
-                        for (float t = 1.0f; t < reach; t += std::max(0.5f, terrain_comp->CellSize())) {
-                            const glm::vec3 lp = ro + rd * t - tb;
-                            if (lp.x < -half || lp.x > half || lp.z < -half || lp.z > half) continue;
-                            if (lp.y <= terrain_comp->SampleHeightLocal(lp.x, lp.z)) { drop = glm::vec2(lp.x, lp.z); break; }
-                        }
-                    }
-                    ImGui::TextDisabled("Shapes and paths kept apart from the ground: move, resize or delete\n"
-                                        "them any time and the ground beneath comes back, with your sculpting.");
-                    static const char* kShapes[] = {"Hill", "Mountain", "Crater", "Plateau", "Flatten"};
-                    static const char* kBlends[] = {"Add", "Raise only (max)", "Lower only (min)"};
-                    static const char* kKinds[]  = {"Road", "Ridge / valley"};
-                    for (int k = 0; k < TerrainStamp::kShapeCount; ++k) {
-                        if (k) ImGui::SameLine();
-                        char lbl[48];
-                        std::snprintf(lbl, sizeof lbl, "+ %s##stampadd%d", kShapes[k], k);
-                        if (ImGui::SmallButton(lbl)) {
-                            TerrainStamp ns;
-                            ns.shape = k;
-                            ns.x = drop.x; ns.z = drop.y;
-                            const float sz = terrain_comp->GetSize();
-                            ns.radius = std::clamp(sz * 0.08f, 4.0f, 200.0f);
-                            ns.height = k == TerrainStamp::Mountain ? ns.radius * 0.9f
-                                      : k == TerrainStamp::Crater   ? ns.radius * 0.25f
-                                      : k == TerrainStamp::Flatten  ? terrain_comp->SampleHeightLocal(drop.x, drop.y)
-                                                                    : ns.radius * 0.35f;
-                            ns.seed = static_cast<uint32_t>(stamps.size() * 7919u + 13u);
-                            ns.name = std::string(kShapes[k]) + " " + std::to_string(stamps.size() + 1);
-                            stamps.push_back(ns);
-                            editor_state.stack_sel_stamp = static_cast<int>(stamps.size()) - 1;
-                            editor_state.stack_sel_spline = -1;
-                            changed_now("Add a stamp");
-                        }
-                    }
-                    for (int k = 0; k < TerrainSpline::kKindCount; ++k) {
-                        if (k) ImGui::SameLine();
-                        char lbl[48];
-                        std::snprintf(lbl, sizeof lbl, "+ %s##splineadd%d", k == 0 ? "Road" : "Ridge", k);
-                        if (ImGui::SmallButton(lbl)) {
-                            TerrainSpline ns;
-                            ns.kind = k;
-                            const float len = std::clamp(terrain_comp->GetSize() * 0.15f, 10.0f, 300.0f);
-                            const float hw  = k == 0 ? 3.0f : len * 0.08f;
-                            for (int q = 0; q < 3; ++q) {
-                                const float px = drop.x + (q - 1) * len * 0.5f;
-                                const float y = k == 0 ? terrain_comp->SampleHeightLocal(px, drop.y)
-                                                       : len * 0.08f;
-                                ns.points.emplace_back(px, drop.y, y, hw);
-                            }
-                            ns.shoulder = k == 0 ? 4.0f : len * 0.1f;
-                            ns.name = std::string(k == 0 ? "Road " : "Ridge ") + std::to_string(splines.size() + 1);
-                            splines.push_back(ns);
-                            editor_state.stack_sel_spline = static_cast<int>(splines.size()) - 1;
-                            editor_state.stack_sel_stamp = -1;
-                            changed_now("Add a spline");
-                        }
-                    }
-                    ImGui::Checkbox("Handles in the viewport##stack", &editor_state.stack_handles);
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("Drag a stamp's centre or a spline's point to move it.\n"
-                                          "Ctrl+click a spline to add a point there; Alt+click a point to remove it.");
-                    int del_stamp = -1, del_spline = -1;
-                    for (int i = 0; i < static_cast<int>(stamps.size()); ++i) {
-                        TerrainStamp& s = stamps[static_cast<size_t>(i)];
-                        ImGui::PushID(i);
-                        const bool open = ImGui::TreeNodeEx("##stamp", editor_state.stack_sel_stamp == i ? ImGuiTreeNodeFlags_Selected : 0,
-                                                            "%s  (%s)", s.name.c_str(), kShapes[std::clamp(s.shape, 0, 4)]);
-                        if (ImGui::IsItemClicked()) { editor_state.stack_sel_stamp = i; editor_state.stack_sel_spline = -1; }
-                        if (open) {
-                            char nb[64];
-                            std::snprintf(nb, sizeof nb, "%s", s.name.c_str());
-                            if (ImGui::InputText("Name", nb, sizeof nb)) s.name = nb;
-                            if (ImGui::IsItemDeactivatedAfterEdit()) push_stack("Rename a stamp", st0, sp0);
-                            if (ImGui::Checkbox("On", &s.enabled)) changed_now("Turn a stamp on/off");
-                            ImGui::SameLine();
-                            if (ImGui::Combo("Shape", &s.shape, kShapes, TerrainStamp::kShapeCount)) changed_now("Change a stamp's shape");
-                            if (s.shape != TerrainStamp::Flatten && ImGui::Combo("Meets the ground", &s.blend, kBlends, TerrainStamp::kBlendCount))
-                                changed_now("Change how a stamp meets the ground");
-                            float xz[2] = {s.x, s.z};
-                            track_drag(ImGui::DragFloat2("Position", xz, 0.25f) && ((s.x = xz[0]), (s.z = xz[1]), true), "Move a stamp");
-                            track_drag(ImGui::DragFloat("Radius", &s.radius, 0.1f, 0.5f, 5000.0f), "Resize a stamp");
-                            track_drag(ImGui::DragFloat(s.shape == TerrainStamp::Flatten ? "Level" : s.shape == TerrainStamp::Crater ? "Depth" : "Height",
-                                                        &s.height, 0.1f), "Change a stamp's height");
-                            track_drag(ImGui::SliderFloat("Soft edge", &s.falloff, 0.0f, 1.0f), "Change a stamp's edge");
-                            track_drag(ImGui::DragFloat("Turn", &s.rotation, 0.5f, -360.0f, 360.0f, "%.0f deg"), "Turn a stamp");
-                            track_drag(ImGui::DragFloat("Stretch", &s.stretch, 0.01f, 0.2f, 8.0f), "Stretch a stamp");
-                            if (s.shape == TerrainStamp::Mountain) {
-                                track_drag(ImGui::SliderFloat("Roughness", &s.roughness, 0.0f, 1.0f), "Change a mountain's roughness");
-                                int seed = static_cast<int>(s.seed);
-                                if (ImGui::InputInt("Seed", &seed)) { s.seed = static_cast<uint32_t>(seed); changed_now("Change a mountain's seed"); }
-                            }
-                            int pl = s.paint_layer + 1;
-                            if (ImGui::SliderInt("Paints layer", &pl, 0, schizo::scene::kTerrainLayers, pl == 0 ? "none" : "%d")) {
-                                s.paint_layer = pl - 1;
-                                terrain_comp->MarkStackDirty();
-                            }
-                            if (ImGui::IsItemActivated()) { editor_state.stack_before_stamps = st0; editor_state.stack_before_splines = sp0; }
-                            if (ImGui::IsItemDeactivatedAfterEdit())
-                                push_stack("Change what a stamp paints", editor_state.stack_before_stamps, editor_state.stack_before_splines);
-                            if (ImGui::SmallButton("Delete")) del_stamp = i;
-                            ImGui::SameLine();
-                            if (ImGui::SmallButton("Copy")) {
-                                TerrainStamp c = s;
-                                c.x += s.radius; c.name += " copy";
-                                stamps.push_back(c);
-                                ImGui::TreePop(); ImGui::PopID();
-                                changed_now("Copy a stamp");
-                                break;
-                            }
-                            ImGui::TreePop();
-                        }
-                        ImGui::PopID();
-                    }
-                    for (int i = 0; i < static_cast<int>(splines.size()); ++i) {
-                        TerrainSpline& sp = splines[static_cast<size_t>(i)];
-                        ImGui::PushID(1000 + i);
-                        const bool open = ImGui::TreeNodeEx("##spline", editor_state.stack_sel_spline == i ? ImGuiTreeNodeFlags_Selected : 0,
-                                                            "%s  (%s, %d points)", sp.name.c_str(), kKinds[std::clamp(sp.kind, 0, 1)],
-                                                            static_cast<int>(sp.points.size()));
-                        if (ImGui::IsItemClicked()) { editor_state.stack_sel_spline = i; editor_state.stack_sel_stamp = -1; }
-                        if (open) {
-                            char nb[64];
-                            std::snprintf(nb, sizeof nb, "%s", sp.name.c_str());
-                            if (ImGui::InputText("Name", nb, sizeof nb)) sp.name = nb;
-                            if (ImGui::IsItemDeactivatedAfterEdit()) push_stack("Rename a spline", st0, sp0);
-                            if (ImGui::Checkbox("On", &sp.enabled)) changed_now("Turn a spline on/off");
-                            ImGui::SameLine();
-                            if (ImGui::Combo("Kind", &sp.kind, kKinds, TerrainSpline::kKindCount)) changed_now("Change a spline's kind");
-                            track_drag(ImGui::DragFloat("Shoulder", &sp.shoulder, 0.05f, 0.1f, 500.0f, "%.1f m"), "Change a spline's shoulder");
-                            // Width and height for the whole path at once (each point keeps its own).
-                            float hw = 0.0f, hy = 0.0f;
-                            for (const auto& q : sp.points) { hw += q.w; hy += q.z; }
-                            const float np = static_cast<float>(std::max<size_t>(1, sp.points.size()));
-                            hw /= np; hy /= np;
-                            float nhw = hw * 2.0f;
-                            if (ImGui::DragFloat("Width", &nhw, 0.05f, 0.2f, 1000.0f, "%.1f m")) {
-                                const float f = (nhw * 0.5f) / std::max(hw, 0.01f);
-                                for (auto& q : sp.points) q.w = std::max(0.1f, q.w * f);
-                                track_drag(true, "Widen a spline");
-                            } else track_drag(false, "Widen a spline");
-                            float nhy = hy;
-                            if (ImGui::DragFloat(sp.kind == TerrainSpline::Road ? "Height (all points)" : "Raise (all points; < 0 cuts)", &nhy, 0.05f)) {
-                                for (auto& q : sp.points) q.z += nhy - hy;
-                                track_drag(true, "Raise a spline");
-                            } else track_drag(false, "Raise a spline");
-                            int pl = sp.paint_layer + 1;
-                            if (ImGui::SliderInt("Paints layer", &pl, 0, schizo::scene::kTerrainLayers, pl == 0 ? "none" : "%d")) {
-                                sp.paint_layer = pl - 1;
-                                terrain_comp->MarkStackDirty();
-                            }
-                            if (ImGui::IsItemActivated()) { editor_state.stack_before_stamps = st0; editor_state.stack_before_splines = sp0; }
-                            if (ImGui::IsItemDeactivatedAfterEdit())
-                                push_stack("Change what a spline paints", editor_state.stack_before_stamps, editor_state.stack_before_splines);
-                            if (ImGui::TreeNode("Points")) {
-                                for (size_t q = 0; q < sp.points.size(); ++q) {
-                                    ImGui::PushID(static_cast<int>(q));
-                                    glm::vec4& pt = sp.points[q];
-                                    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
-                                    float v2[2] = {pt.x, pt.y};
-                                    track_drag(ImGui::DragFloat2("##xz", v2, 0.25f) && ((pt.x = v2[0]), (pt.y = v2[1]), true), "Move a spline point");
-                                    ImGui::SameLine();
-                                    ImGui::SetNextItemWidth(60.0f);
-                                    track_drag(ImGui::DragFloat("##y", &pt.z, 0.05f, 0.0f, 0.0f, "y %.1f"), "Raise a spline point");
-                                    ImGui::SameLine();
-                                    ImGui::SetNextItemWidth(60.0f);
-                                    track_drag(ImGui::DragFloat("##w", &pt.w, 0.05f, 0.1f, 500.0f, "w %.1f"), "Widen a spline point");
-                                    ImGui::PopID();
-                                }
-                                if (ImGui::SmallButton("+ Point at the end") && !sp.points.empty()) {
-                                    glm::vec4 e = sp.points.back();
-                                    if (sp.points.size() >= 2) {
-                                        const glm::vec4 d = e - sp.points[sp.points.size() - 2];
-                                        e.x += d.x; e.y += d.y;
-                                    } else e.x += 10.0f;
-                                    sp.points.push_back(e);
-                                    changed_now("Add a spline point");
-                                }
-                                ImGui::TreePop();
-                            }
-                            if (ImGui::SmallButton("Delete")) del_spline = i;
-                            ImGui::TreePop();
-                        }
-                        ImGui::PopID();
-                    }
-                    if (del_stamp >= 0 && del_stamp < static_cast<int>(stamps.size())) {
-                        stamps.erase(stamps.begin() + del_stamp);
-                        editor_state.stack_sel_stamp = -1;
-                        changed_now("Delete a stamp");
-                    }
-                    if (del_spline >= 0 && del_spline < static_cast<int>(splines.size())) {
-                        splines.erase(splines.begin() + del_spline);
-                        editor_state.stack_sel_spline = -1;
-                        changed_now("Delete a spline");
-                    }
-                    if (!terrain_comp->HasStack() && !terrain_comp->StackBaseHeights().empty())
-                        terrain_comp->MarkStackDirty();   // the last one went: the ground beneath is freed on rebuild
-                    if (terrain_comp->HasStack()) {
-                        if (ImGui::Button("Bake into the ground##stack")) {
-                            // Keep the ground as it is now and forget the stamps. Undo
-                            // brings them back with the ground that was beneath them.
-                            struct Kept { std::vector<TerrainStamp> s; std::vector<TerrainSpline> p;
-                                          std::vector<float> base, last; std::vector<uint8_t> sbase, slast; };
-                            auto kept = std::make_shared<Kept>(Kept{stamps, splines, terrain_comp->StackBaseHeights(),
-                                                                    terrain_comp->StackLastHeights(), terrain_comp->StackBaseSplat(),
-                                                                    terrain_comp->StackLastSplat()});
-                            std::weak_ptr<schizo::scene::Scene> wsc = editor_state.editor_scene->GetScene();
-                            auto bake = [wsc, stack_eid](bool on, const std::shared_ptr<Kept>& k) {
-                                auto e = FindEntityById(wsc.lock(), stack_eid);
-                                auto t = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
-                                if (!t) return;
-                                t->MutableStamps()  = on ? std::vector<TerrainStamp>{}  : k->s;
-                                t->MutableSplines() = on ? std::vector<TerrainSpline>{} : k->p;
-                                t->StackBaseHeights() = on ? std::vector<float>{} : k->base;
-                                t->StackLastHeights() = on ? std::vector<float>{} : k->last;
-                                t->StackBaseSplat()   = on ? std::vector<uint8_t>{} : k->sbase;
-                                t->StackLastSplat()   = on ? std::vector<uint8_t>{} : k->slast;
-                                t->MarkStackDirty();
-                                t->SetStackBuiltVersion(t->StackVersion());   // the ground itself is unchanged
-                            };
-                            bake(true, kept);
-                            editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
-                                [bake, kept] { bake(true, kept); }, [bake, kept] { bake(false, kept); },
-                                "Bake stamps into the ground"));
-                            editor_state.editor_scene->MarkModified();
-                        }
-                        if (ImGui::IsItemHovered())
-                            ImGui::SetTooltip("The ground stays as it is; the stamps and splines can no longer be moved.");
-                    }
-                    schizo::scene::rebuild_terrain_stack(*terrain_comp);
-                    ImGui::TreePop();
-                }
+                ShowStampsAndSplines(editor_state, selected_entity);
 
                 // ── Texture splat painting (Phase C) ──
                 ImGui::Separator();
@@ -3083,14 +2786,7 @@ void ShowInspector(EditorState& editor_state) {
         ImGui::Separator();
         if (ImGui::TreeNodeEx("Material##inspector", ImGuiTreeNodeFlags_DefaultOpen)) {
             if (std::getenv("GWS_TEST_SELECT") && !test_gameplay_section) ImGui::SetScrollHereY(0.0f);   // test: show this section
-            if (editor_state.material_editor) {
-                if (editor_state.material_editor->Render(
-                        selected_entity, editor_state.material_assets,
-                        editor_state.editor_scene->GetScene()))
-                    editor_state.editor_scene->MarkModified();
-            } else {
-                ImGui::TextDisabled("Material editor not initialized");
-            }
+            if (ShowMaterial(editor_state, selected_entity)) editor_state.editor_scene->MarkModified();
             ImGui::TreePop();
         }
 

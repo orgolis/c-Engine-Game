@@ -34,8 +34,8 @@ with the environment (`VulkanEnvironmentMap`).
 
 ## Materials
 
-A material is a `.mat` file (text, one key per line; Material Editor, or by
-hand). The surface model's keys:
+A material is a `.mat` file: text, one key per line, changed in the Inspector
+or by hand. The surface model's keys:
 
 ```
 BASE_COLOR=0.55,0.02,0.03,1
@@ -69,6 +69,17 @@ attenuation distance, dispersion)` and `attenuation = (colour, caustics mode)`
 follow the original factors. Every shader that
 declares the block (`gbuffer_scene.frag`, `transparent_pass.frag`, the shader
 graph's preamble) mirrors it; `tools/regen_spirv.py` rebuilds them together.
+
+### Changing one in the Inspector
+
+Select an object that uses it, or the file itself in the Asset Browser. While a slider
+is dragged, everything that uses the file shows it. When the drag ends the file is
+written, and that is one undo step (0.9.53). If the file has been changed somewhere else
+since, undo leaves it alone, and the status line says so.
+
+An object without a file has a few settings of its own: a colour, metallic, roughness,
+occlusion, glow and one texture. **Create** writes them into a new `.mat` and gives it to
+the object. It never writes over a file that is there (0.9.53).
 
 ### glTF
 

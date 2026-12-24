@@ -377,6 +377,9 @@ and Fill all (0.9.53; painting textures, Flatten and Clear Painting had none bef
 A step keeps only the part of the map that has changed. Ctrl+Z while the button is
 still held takes back what the stroke has done so far.
 
+Another **Resolution** or **Size** in the Inspector makes the ground flat. Ctrl+Z brings
+it back as it was (0.9.53).
+
 Holding the mouse keeps the brush working (0.9.25; before, the toolbar counted
 as "under the mouse" while the viewport was held, and every brush stopped after
 one frame).
@@ -423,11 +426,14 @@ without baking into it: hills, mountains, craters, plateaus and flat pads, and
 roads and ridges drawn through points. Each can be moved, resized, turned or
 deleted at any time, and the ground it leaves behind is what was there, plus
 anything sculpted since. A stamp or spline can also paint a texture layer (a
-road its gravel). With a terrain selected, their outlines show in the viewport:
-drag a centre square or a road point, Ctrl+click to add a point, Alt+click to
-remove one. **Bake into the ground** keeps the ground as it is and forgets
-them. They are saved in the scene with the ground beneath them
+road its gravel). With a terrain selected and no tool in hand, their outlines show
+in the viewport: drag a centre square or a road point, Ctrl+click to add a point to
+the chosen road, Alt+click to remove one. **Bake into the ground** keeps the ground
+as it is and forgets them. They are saved in the scene with the ground beneath them
 (`<scene>.terrain_0.stack`), so a reload changes nothing.
+
+Each change is one undo step, a drag from its beginning to its end (0.9.53). When the
+terrain gets another size or resolution, they stand on the new ground.
 
 ## `gws world`
 
