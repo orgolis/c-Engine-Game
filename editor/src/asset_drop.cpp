@@ -14,6 +14,7 @@
 #include "editor_scene.h"
 #include "editor_state.h"
 #include "editor_windows.h"
+#include "open_documents.h"
 #include "mesh_renderer_component.h"
 #include "prefabs.h"
 #include "scene.h"

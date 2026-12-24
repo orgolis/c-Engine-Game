@@ -1,0 +1,157 @@
+#include "play_mode.h"
+
+#include "ability_objects.h"
+#include "ecs/gameplay_places.h"
+#include "ecs_bridge.h"
+#include "editor_scene.h"
+#include "editor_state.h"
+#include "nav_bake.h"
+#include "play_save.h"
+#include "play_ui.h"
+#include "play_wind.h"
+#include "profiler/profiler.h"
+#include "scene.h"
+#include "scene_playback_manager.h"
+#include "undo_commands.h"
+
+#include <spdlog/spdlog.h>
+
+#include <chrono>
+#include <filesystem>
+#include <string>
+#include <system_error>
+#include <utility>
+
+void FollowOriginShift(EditorState& st, const glm::vec3& shift) {
+    if (shift == glm::vec3(0.0f)) return;
+    st.viewport_camera.SetPosition(st.viewport_camera.GetPosition() + shift);
+    // The baked navmesh and everything the agents remember about it. Without this
+    // an agent walks toward where its goal used to be, over geometry that is no
+    // longer under it.
+    st.scene_navmesh.translate(shift);
+    st.npc_agents.apply_origin_shift(shift);
+    if (st.scene_playback_manager) st.scene_playback_manager->ApplyOriginShift(shift);
+    if (st.ecs_bridge) schizo::ecs::move_gameplay_places(st.ecs_bridge->world(), shift);
+    st.play_changes.ApplyOriginShift(st.editor_scene->GetScene(), shift);
+    st.player_weapon.apply_shift(shift);
+    st.play_effects.apply_shift(shift);
+    st.shot_effects.apply_shift(shift);
+    schizo::editor::play_wind().apply_shift(shift);
+    for (auto& blast : st.blasts) blast.at += shift;
+    for (auto& hit : st.hud_hits) hit.from += shift;
+    st.origin_shift += shift;
+}
+
+void FinishGizmoDrag(EditorState& st) {
+    if (!std::exchange(st.gizmo_dragging, false)) return;
+    st.transform_gizmo.EndDrag();
+    st.gizmo_axis = 0;
+    PushGizmoTransformCommand(st, st.editor_scene->GetScene(), std::exchange(st.gizmo_undo_entity, 0u),
+                              st.gizmo_undo_position, st.gizmo_undo_rotation, st.gizmo_undo_scale);
+}
+
+void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
+    GWS_PROFILE_ZONE("play.begin");
+    if (!st.scene_playback_manager || !scene) return;
+    FinishGizmoDrag(st);
+    st.play_cursor_released_by_escape = false;
+    st.game_pause_open = false;
+    schizo::editor::play_ui().reset();
+    st.scene_playback_manager->SetGamePaused(false);
+    st.scene_playback_manager->SetUiHasInput(false);
+    // Only what is on gets a body, and the player may start far from this camera.
+    st.world_streaming.restore_all(scene);
+    { GWS_PROFILE_ZONE("play.capture");
+      st.play_changes.Capture(scene, st.ecs_bridge); }    // baseline BEFORE play mutates anything
+    st.play_gameplay_snapshot.clear();
+    if (st.ecs_bridge) {
+        std::error_code ec;
+        const auto snap = std::filesystem::temp_directory_path(ec) / ("gws_play_" + std::to_string(std::chrono::high_resolution_clock::now().time_since_epoch().count()) + ".gameplay");
+        {
+            GWS_PROFILE_ZONE("play.gameplay_snapshot");
+            if (!ec && st.ecs_bridge->save_gameplay(scene, snap.string(), /*for_play=*/true)) st.play_gameplay_snapshot = snap.string();
+        }
+        st.ecs_bridge->clear_play();
+    }
+    schizo::editor::play_message() = {};          // its time counts from the start of Play
+    schizo::editor::play_camera_shake() = 0.0f;
+    { GWS_PROFILE_ZONE("play.navmesh_bake"); schizo::editor::bake_navmesh_for_play(scene, st.scene_navmesh, st.nav_stats); }
+    bool started = false;
+    { GWS_PROFILE_ZONE("play.start_playback"); started = st.scene_playback_manager->StartPlayback(scene); }
+    if (!started) {
+        // Said where the person is looking: with only the log, Play just did nothing.
+        const bool no_player = !scene->GetEntityByName("Player");
+        const char* why = no_player
+            ? "Can't play: this scene has no entity named \"Player\". Add one in the Hierarchy: + Add Entity > Player"
+            : "Can't play: the player or its camera could not be set up (see the log)";
+        spdlog::warn("Failed to start scene playback -- {}", why);
+        st.set_status(why);
+        st.play_changes.Clear();
+        return;
+    }
+    st.undo_redo_manager.BeginPlay();
+    st.set_status(st.project.escape == "game" ? "Playing -- Esc is the game's; Shift+F1 frees the mouse for the editor"
+                                              : "Playing -- Esc or Shift+F1 frees the mouse for the editor");
+}
+
+void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
+    GWS_PROFILE_ZONE("play.end");
+    if (!st.scene_playback_manager) return;
+    FinishGizmoDrag(st);
+    st.online_game.end_play();
+    st.play_cursor_released_by_escape = false;
+    st.game_pause_open = false;
+    // The world goes back to where it is in the file: what is kept of Play, and the
+    // camera the editing goes on with, belong there.
+    FollowOriginShift(st, st.world_streaming.bring_home(scene));
+    // Diff BEFORE stopping: StopPlayback restores the authored transforms, so
+    // after it runs the play-end values are gone.
+    if (!st.play_origin && st.play_changes.has_baseline() && scene)
+        st.pending_play_changes = st.play_changes.Diff(scene, st.ecs_bridge);
+    else
+        st.pending_play_changes = {};
+
+    if (st.ecs_bridge) schizo::editor::clear_ability_objects(scene, *st.ecs_bridge, *st.scene_playback_manager);
+    st.scene_playback_manager->StopPlayback();
+    schizo::editor::play_ui().reset();
+    st.melee_play.reset();
+    st.scene_playback_manager->SetGamePaused(false);
+    st.scene_playback_manager->SetUiHasInput(false);
+    st.play_loop.end();
+    auto authored = scene;
+    if (st.play_origin) {
+        st.script_system.clear();
+        *st.editor_scene = std::move(*st.play_origin);
+        st.play_origin.reset();
+        authored = st.editor_scene->GetScene();
+        spdlog::info("Stop: returned to edited scene {}",st.editor_scene->GetSceneFilepath());
+        if(st.ecs_bridge)st.ecs_bridge->load_logic(st.play_gameplay_snapshot + ".logic");
+        st.scene_navmesh = schizo::ai::NavMesh{};
+    }
+    st.scene_playback_manager->SetNetClientMode(false);
+    if (st.ecs_bridge) {
+        st.ecs_bridge->stop_logic();
+        st.ecs_bridge->clear_play();
+    }
+    // The objects are back since StopPlayback; now what their gameplay components were.
+    if (authored && st.ecs_bridge && !st.play_gameplay_snapshot.empty())
+        st.ecs_bridge->load_gameplay(authored, st.play_gameplay_snapshot);
+    if (!st.play_gameplay_snapshot.empty()) {
+        std::error_code ignored;
+        std::filesystem::remove(st.play_gameplay_snapshot, ignored);
+        std::filesystem::remove(st.play_gameplay_snapshot + ".logic", ignored);
+    }
+    st.play_gameplay_snapshot.clear();
+    st.undo_redo_manager.EndPlay();
+    if (authored && !authored->GetEntityById(st.selected_entity_id)) st.selected_entity_id = 0;   // only Play had it
+    st.play_changes.Clear();
+    st.show_play_changes_popup = !st.pending_play_changes.empty();
+}
+
+void TogglePlay(EditorState& st) {
+    GWS_PROFILE_ZONE("play_mode_toggle");   // its own: it builds the physics world
+    if (!st.scene_playback_manager) return;
+    const auto scene = st.editor_scene->GetScene();
+    if (st.scene_playback_manager->IsPlaying()) EndPlayMode(st, scene);
+    else                                        BeginPlayMode(st, scene);
+}

@@ -28,9 +28,6 @@ void apply_asset_drop(EditorState& editor_state,
 
 // ---- main.cpp ----
 
-/// Opens a scene, and asks first when the open one is not saved.
-void OpenScene(EditorState& st, const std::string& path);
-
 /// The system's "Open" dialog for a sound; empty when it was closed.
 std::string OpenAudioDialogNative();
 

@@ -113,6 +113,8 @@
 #include "editor_windows.h"
 #include "undo_commands.h"
 #include "edit_commands.h"
+#include "open_documents.h"
+#include "play_mode.h"
 #include "water_tools.h"
 #include "editor_scene.h"
 #include "prefabs.h"            // SaveAsPrefab, FlushPrefabEdits
@@ -242,32 +244,6 @@
 
 using namespace gws::renderer::gpu;
 
-// ============================================================================
-// Play mode entry/exit — one place, so the F5 menu item and the toolbar button
-// cannot drift apart (they already had duplicated bodies).
-// ============================================================================
-// World Streaming has moved the objects of the scene by `shift` (floating origin):
-// everything else that has a place in the world goes along.
-static void FollowOriginShift(EditorState& st, const glm::vec3& shift) {
-    if (shift == glm::vec3(0.0f)) return;
-    st.viewport_camera.SetPosition(st.viewport_camera.GetPosition() + shift);
-    // The baked navmesh and everything the agents remember about it. Without this
-    // an agent walks toward where its goal used to be, over geometry that is no
-    // longer under it.
-    st.scene_navmesh.translate(shift);
-    st.npc_agents.apply_origin_shift(shift);
-    if (st.scene_playback_manager) st.scene_playback_manager->ApplyOriginShift(shift);
-    if (st.ecs_bridge) schizo::ecs::move_gameplay_places(st.ecs_bridge->world(), shift);
-    st.play_changes.ApplyOriginShift(st.editor_scene->GetScene(), shift);
-    st.player_weapon.apply_shift(shift);
-    st.play_effects.apply_shift(shift);
-    st.shot_effects.apply_shift(shift);
-    schizo::editor::play_wind().apply_shift(shift);
-    for (auto& blast : st.blasts) blast.at += shift;
-    for (auto& hit : st.hud_hits) hit.from += shift;
-    st.origin_shift += shift;
-}
-
 // On or off, from the menu and from the command palette. Off, everything that was
 // put away comes back, and the world to where it is in the file.
 static void SetWorldStreaming(EditorState& st, bool on) {
@@ -278,123 +254,6 @@ static void SetWorldStreaming(EditorState& st, bool on) {
         FollowOriginShift(st, st.world_streaming.bring_home(scene));
     }
     st.set_status(on ? "World streaming on -- cells follow the camera" : "World streaming off -- every object is back");
-}
-
-// One undo step for the whole drag: when the mouse is let go, and when Play begins
-// or ends meanwhile -- what Play has made of the object is no part of the drag.
-static void FinishGizmoDrag(EditorState& st) {
-    if (!std::exchange(st.gizmo_dragging, false)) return;
-    st.transform_gizmo.EndDrag();
-    st.gizmo_axis = 0;
-    PushGizmoTransformCommand(st, st.editor_scene->GetScene(), std::exchange(st.gizmo_undo_entity, 0u),
-                              st.gizmo_undo_position, st.gizmo_undo_rotation, st.gizmo_undo_scale);
-}
-
-static void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
-    GWS_PROFILE_ZONE("play.begin");
-    if (!st.scene_playback_manager || !scene) return;
-    FinishGizmoDrag(st);
-    st.play_cursor_released_by_escape = false;
-    st.game_pause_open = false;
-    schizo::editor::play_ui().reset();
-    st.scene_playback_manager->SetGamePaused(false);
-    st.scene_playback_manager->SetUiHasInput(false);
-    // Only what is on gets a body, and the player may start far from this camera.
-    st.world_streaming.restore_all(scene);
-    { GWS_PROFILE_ZONE("play.capture");
-      st.play_changes.Capture(scene, st.ecs_bridge); }    // baseline BEFORE play mutates anything
-    st.play_gameplay_snapshot.clear();
-    if (st.ecs_bridge) {
-        std::error_code ec;
-        const auto snap = std::filesystem::temp_directory_path(ec) / ("gws_play_" + std::to_string(std::chrono::high_resolution_clock::now().time_since_epoch().count()) + ".gameplay");
-        {
-            GWS_PROFILE_ZONE("play.gameplay_snapshot");
-            if (!ec && st.ecs_bridge->save_gameplay(scene, snap.string(), /*for_play=*/true)) st.play_gameplay_snapshot = snap.string();
-        }
-        st.ecs_bridge->clear_play();
-    }
-    schizo::editor::play_message() = {};          // its time counts from the start of Play
-    schizo::editor::play_camera_shake() = 0.0f;
-    { GWS_PROFILE_ZONE("play.navmesh_bake"); schizo::editor::bake_navmesh_for_play(scene, st.scene_navmesh, st.nav_stats); }
-    bool started = false;
-    { GWS_PROFILE_ZONE("play.start_playback"); started = st.scene_playback_manager->StartPlayback(scene); }
-    if (!started) {
-        // Said where the person is looking: with only the log, Play just did nothing.
-        const bool no_player = !scene->GetEntityByName("Player");
-        const char* why = no_player
-            ? "Can't play: this scene has no entity named \"Player\". Add one in the Hierarchy: + Add Entity > Player"
-            : "Can't play: the player or its camera could not be set up (see the log)";
-        spdlog::warn("Failed to start scene playback -- {}", why);
-        st.set_status(why);
-        st.play_changes.Clear();
-        return;
-    }
-    st.undo_redo_manager.BeginPlay();
-    st.set_status(st.project.escape == "game" ? "Playing -- Esc is the game's; Shift+F1 frees the mouse for the editor"
-                                              : "Playing -- Esc or Shift+F1 frees the mouse for the editor");
-}
-
-static void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
-    GWS_PROFILE_ZONE("play.end");
-    if (!st.scene_playback_manager) return;
-    FinishGizmoDrag(st);
-    st.online_game.end_play();
-    st.play_cursor_released_by_escape = false;
-    st.game_pause_open = false;
-    // The world goes back to where it is in the file: what is kept of Play, and the
-    // camera the editing goes on with, belong there.
-    FollowOriginShift(st, st.world_streaming.bring_home(scene));
-    // Diff BEFORE stopping: StopPlayback restores the authored transforms, so
-    // after it runs the play-end values are gone.
-    if (!st.play_origin && st.play_changes.has_baseline() && scene)
-        st.pending_play_changes = st.play_changes.Diff(scene, st.ecs_bridge);
-    else
-        st.pending_play_changes = {};
-
-    if (st.ecs_bridge) schizo::editor::clear_ability_objects(scene, *st.ecs_bridge, *st.scene_playback_manager);
-    st.scene_playback_manager->StopPlayback();
-    schizo::editor::play_ui().reset();
-    st.melee_play.reset();
-    st.scene_playback_manager->SetGamePaused(false);
-    st.scene_playback_manager->SetUiHasInput(false);
-    st.play_loop.end();
-    auto authored = scene;
-    if (st.play_origin) {
-        st.script_system.clear();
-        *st.editor_scene = std::move(*st.play_origin);
-        st.play_origin.reset();
-        authored = st.editor_scene->GetScene();
-        spdlog::info("Stop: returned to edited scene {}",st.editor_scene->GetSceneFilepath());
-        if(st.ecs_bridge)st.ecs_bridge->load_logic(st.play_gameplay_snapshot + ".logic");
-        st.scene_navmesh = schizo::ai::NavMesh{};
-    }
-    st.scene_playback_manager->SetNetClientMode(false);
-    if (st.ecs_bridge) {
-        st.ecs_bridge->stop_logic();
-        st.ecs_bridge->clear_play();
-    }
-    // The objects are back since StopPlayback; now what their gameplay components were.
-    if (authored && st.ecs_bridge && !st.play_gameplay_snapshot.empty())
-        st.ecs_bridge->load_gameplay(authored, st.play_gameplay_snapshot);
-    if (!st.play_gameplay_snapshot.empty()) {
-        std::error_code ignored;
-        std::filesystem::remove(st.play_gameplay_snapshot, ignored);
-        std::filesystem::remove(st.play_gameplay_snapshot + ".logic", ignored);
-    }
-    st.play_gameplay_snapshot.clear();
-    st.undo_redo_manager.EndPlay();
-    if (authored && !authored->GetEntityById(st.selected_entity_id)) st.selected_entity_id = 0;   // only Play had it
-    st.play_changes.Clear();
-    st.show_play_changes_popup = !st.pending_play_changes.empty();
-}
-
-// F5, and Play / Stop in the menu bar.
-static void TogglePlay(EditorState& st) {
-    GWS_PROFILE_ZONE("play_mode_toggle");   // its own: it builds the physics world
-    if (!st.scene_playback_manager) return;
-    const auto scene = st.editor_scene->GetScene();
-    if (st.scene_playback_manager->IsPlaying()) EndPlayMode(st, scene);
-    else                                        BeginPlayMode(st, scene);
 }
 
 // ============================================================================
@@ -442,32 +301,6 @@ static void DropCallback(GLFWwindow* window, int count, const char** paths) {
 // Filter is *.scene; default extension is added when the user types just
 // "foo" into the Save dialog.
 #ifdef _WIN32
-static std::string OpenSceneDialogNative(GLFWwindow* window) {
-    char buf[MAX_PATH * 3] = {0};   // in UTF-8: up to three bytes a character
-    OPENFILENAMEA ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner   = window ? glfwGetWin32Window(window) : NULL;
-    ofn.lpstrFile   = buf;
-    ofn.nMaxFile    = sizeof(buf);
-    ofn.lpstrFilter = "Scene Files (*.scene)\0*.scene\0All Files\0*.*\0";
-    ofn.lpstrTitle  = "Open Scene";
-    ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    return GetOpenFileNameA(&ofn) ? std::string(buf) : std::string();
-}
-
-static std::string SaveSceneDialogNative(GLFWwindow* window) {
-    char buf[MAX_PATH * 3] = {0};   // in UTF-8: up to three bytes a character
-    OPENFILENAMEA ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner   = window ? glfwGetWin32Window(window) : NULL;
-    ofn.lpstrFile   = buf;
-    ofn.nMaxFile    = sizeof(buf);
-    ofn.lpstrFilter = "Scene Files (*.scene)\0*.scene\0All Files\0*.*\0";
-    ofn.lpstrTitle  = "Save Scene As";
-    ofn.lpstrDefExt = "scene";
-    ofn.Flags       = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    return GetSaveFileNameA(&ofn) ? std::string(buf) : std::string();
-}
 std::string OpenAudioDialogNative() {
     char buf[MAX_PATH * 3] = {0};   // in UTF-8: up to three bytes a character
     OPENFILENAMEA ofn{};
@@ -494,14 +327,6 @@ static std::string OpenModelDialogNative(GLFWwindow* window) {
     return GetOpenFileNameA(&ofn) ? std::string(buf) : std::string();
 }
 #else
-static std::string OpenSceneDialogNative(GLFWwindow*) {
-    return gws::platform::browse_file("Open Scene");
-}
-static std::string SaveSceneDialogNative(GLFWwindow*) {
-    std::string path = gws::platform::save_file("Save Scene As", "scenes/scene.scene");
-    if (!path.empty() && std::filesystem::path(path).extension() != ".scene") path += ".scene";
-    return path;
-}
 std::string OpenAudioDialogNative() {
     return gws::platform::browse_file("Select Audio Clip");
 }
@@ -509,52 +334,6 @@ static std::string OpenModelDialogNative(GLFWwindow*) {
     return gws::platform::browse_file("Import Skinned Model");
 }
 #endif
-
-// ============================================================================
-// Saving the scene. Every menu item, button, shortcut and prompt comes through
-// here, so each of them says how it went: a line on the screen when the scene is
-// saved, and a window that stays when it is not (ShowNotSaved).
-// ============================================================================
-static bool SaveSceneTo(EditorState& st, const std::string& path) {
-    if (st.scene_playback_manager && st.scene_playback_manager->IsPlaying()) {
-        // What Play has moved, hurt or destroyed would be the scene from then on.
-        st.set_status("Not saved: the game is running. Stop it first, then save.");
-        return false;
-    }
-    const std::string file = schizo::scene::to_utf8(path);
-    if (st.editor_scene->SaveScene(file)) {
-        st.scene_not_saved.clear();
-        st.set_status("Saved " + file.substr(file.find_last_of("/\\") + 1));
-        return true;
-    }
-    st.scene_not_saved     = file;
-    st.scene_not_saved_why = st.editor_scene->SaveError();
-    st.scene_not_saved_of  = st.editor_scene->GetScene();
-    return false;
-}
-
-static bool SaveSceneAs(EditorState& st, GLFWwindow* window) {
-    const std::string path = SaveSceneDialogNative(window);
-    return !path.empty() && SaveSceneTo(st, path);
-}
-
-// Into the file the scene has; one that has none yet gets a name first.
-static bool SaveCurrentScene(EditorState& st, GLFWwindow* window) {
-    const std::string path = st.editor_scene->GetSceneFilepath();
-    return path.empty() ? SaveSceneAs(st, window) : SaveSceneTo(st, path);
-}
-
-// Every way to open a scene ends here. When it does not work, the one that was
-// open stays, and a window says why (ShowNotSaved): the empty scene of an editor
-// that has just started looks as if everything were gone.
-static bool OpenSceneFile(EditorState& st, const std::string& path) {
-    st.scene_not_opened.clear();
-    if (st.editor_scene->LoadScene(path)) return true;
-    st.scene_not_opened     = path;
-    st.scene_not_opened_why = st.editor_scene->LoadError();
-    if (!st.scene_not_opened_why.empty()) st.scene_not_opened_why[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(st.scene_not_opened_why[0])));
-    return false;
-}
 
 // The scene a project starts with, made when it is not there yet.
 static void OpenDefaultScene(EditorState& st, const std::string& path, const std::string& project_name) {
@@ -566,112 +345,6 @@ static void OpenDefaultScene(EditorState& st, const std::string& path, const std
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
     st.editor_scene->NewScene(project_name);
     SaveSceneTo(st, path);
-}
-
-// A file or a folder was renamed or moved in the asset browser. What is open
-// from there goes on at the new place, and the project still finds its scene.
-static void FollowMovedFile(EditorState& st, const std::filesystem::path& from, const std::filesystem::path& to) {
-    namespace ed = schizo::editor;
-    if (st.editor_scene) st.editor_scene->SetSceneFilepath(ed::path_after_move(st.editor_scene->GetSceneFilepath(), from, to));
-    for (ed::DocumentFile* d : {&st.material_graph_doc, &st.anim_graph_doc, &st.items_doc, &st.sequence_doc})
-        d->path = ed::path_after_move(d->path, from, to);
-    if (!st.project_loaded) return;
-    const std::string was = st.project.default_scene_path(), now = ed::path_after_move(was, from, to);
-    if (now == was) return;
-    std::error_code ec;
-    const std::filesystem::path in_project = std::filesystem::relative(now, st.project.project_dir, ec);
-    if (ec || in_project.empty() || *in_project.begin() == "..") return;
-    st.project.default_scene = in_project.generic_string();
-    schizo::project::ProjectManifest::save((std::filesystem::path(st.project.project_dir) / schizo::project::kManifestFilename).string(), st.project);
-}
-
-// One of the authoring documents: the material graph, the state machine, the
-// items file, the sequence.
-static bool SaveDocument(EditorState& st, schizo::editor::DocumentFile& d) {
-    namespace ed = schizo::editor;
-    bool ok = false;
-    std::string now;
-    if (&d == &st.material_graph_doc) { ok = ed::save_material_graph(d.path, st.material_graph); now = ed::material_graph_to_text(st.material_graph); }
-    if (&d == &st.anim_graph_doc)     { ok = ed::save_anim_graph(d.path, st.anim_graph);         now = ed::anim_graph_to_text(st.anim_graph); }
-    if (&d == &st.items_doc)          { ok = ed::save_items_doc(d.path, st.items_panel.doc);     now = schizo::ecs::items_doc_to_text(st.items_panel.doc); }
-    if (&d == &st.sequence_doc)       { ok = ed::save_sequence(d.path, st.sequence);             now = ed::sequence_to_text(st.sequence); }
-    d.save_requested = false;
-    d.status = ok ? "saved" : "SAVE FAILED";
-    if (ok) { d.saved_text = now; d.dirty = false; }
-    return ok;
-}
-
-// ============================================================================
-// Leaving the scene: for another one, another project, or for good. A running
-// game is stopped on the way: what is saved is the scene as it was edited, not
-// what the game has made of it.
-// ============================================================================
-static void StopGame(EditorState& st) {
-    if (!st.scene_playback_manager || !st.scene_playback_manager->IsPlaying()) return;
-    EndPlayMode(st, st.editor_scene->GetScene());
-    st.pending_play_changes = {};              // "Keep changes from Play?" would be about a scene that is gone
-    st.show_play_changes_popup = false;
-}
-
-// What is not saved. `everything`: also what is open beside the scene, which only
-// closing the editor takes away.
-static std::vector<schizo::editor::UnsavedWork> UnsavedOf(EditorState& st, bool everything) {
-    std::vector<schizo::editor::UnsavedWork> out;
-    const auto name = [](const std::string& path) { return path.substr(path.find_last_of("/\\") + 1); };
-    // The scene being edited, not the one an online game has gone on to.
-    const auto& scene = st.play_origin ? *st.play_origin : *st.editor_scene;
-    if (scene.HasUnsavedChanges())
-        out.push_back({scene.GetSceneFilepath().empty() ? std::string("The new scene") : name(scene.GetSceneFilepath()),
-                       [&st] { StopGame(st); return SaveCurrentScene(st, st.window); }});
-    if (!everything) return out;
-    if (st.prefab_dirty) out.push_back({name(st.prefab_edit_path), [&st] { return FlushPrefabEdits(st); }});
-    for (auto* d : {&st.material_graph_doc, &st.anim_graph_doc, &st.items_doc, &st.sequence_doc})
-        if (d->dirty) out.push_back({name(d->path), [&st, d, name] {
-            if (SaveDocument(st, *d)) return true;
-            st.set_status("Not saved: " + name(d->path) + " could not be written");
-            return false;
-        }});
-    if (st.vfx_stack.unsaved())
-        out.push_back({st.vfx_stack.path().empty() ? std::string("The new effect") : name(st.vfx_stack.path()), [&st] {
-            if (st.vfx_stack.save()) return true;
-            st.show_vfx_stack = true;
-            st.set_status("The effect is not saved: give it an asset path that can be written, then save");
-            return false;
-        }});
-    for (auto& script : schizo::editor::unsaved_logic_scripts())
-        out.push_back({script.name, [&st, save = script.save] {
-            if (save()) return true;
-            st.show_logic_script = true;
-            st.set_status("A logic script is not saved: its tab says why");
-            return false;
-        }});
-    return out;
-}
-
-static void LeaveScene(EditorState& st, bool everything, std::string what, std::function<void()> then) {
-    auto& pm = st.scene_playback_manager;
-    if (pm && pm->IsCursorCaptured() && !UnsavedOf(st, everything).empty()) {   // the question needs the mouse
-        pm->SetCursorCaptured(false);
-        st.play_cursor_released_by_escape = true;
-    }
-    st.unsaved_question.ask(std::move(what), [&st, everything] { return UnsavedOf(st, everything); },
-                            [&st, then = std::move(then)] { StopGame(st); then(); });
-}
-
-static void NewScene(EditorState& st) {
-    LeaveScene(st, false, "A new scene takes its place.", [&st] { st.editor_scene->NewScene("Untitled"); });
-}
-
-void OpenScene(EditorState& st, const std::string& path) {
-    const std::string name = path.substr(path.find_last_of("/\\") + 1);
-    LeaveScene(st, false, "Opening " + name + " closes it.", [&st, path, name] {
-        st.set_status(OpenSceneFile(st, path) ? "Opened " + name : "Could not open " + name);
-    });
-}
-
-static void OpenSceneFromDialog(EditorState& st) {
-    const std::string path = OpenSceneDialogNative(st.window);
-    if (!path.empty()) OpenScene(st, path);
 }
 
 // Stable content GUID from a path — mirrors schizo::assets::asset_id_from_path

@@ -122,6 +122,8 @@ target_sources(editor
         src/hierarchy_panel.cpp
         src/undo_commands.cpp
         src/edit_commands.cpp
+        src/open_documents.cpp
+        src/play_mode.cpp
         src/asset_drop.cpp
         src/dropped_files.cpp
         src/prefabs.cpp

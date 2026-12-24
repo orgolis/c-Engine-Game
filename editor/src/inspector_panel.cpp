@@ -1,4 +1,5 @@
 #include "editor_windows.h"
+#include "open_documents.h"
 
 #include "asset_browser_panel.h"
 #include "asset_file_ops.h"
