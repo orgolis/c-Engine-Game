@@ -1,9 +1,11 @@
 #pragma once
 
 #include "assets/permanent_id.h"
+#include "field_edits.h"
 #include "object_text.h"
 #include "scene.h"
 #include "entity.h"
+#include <glm/glm.hpp>
 #include <cstddef>
 #include <functional>
 #include <string>
@@ -133,6 +135,30 @@ public:
     /// and after it they get their gameplay components.
     static std::vector<Objects> ReadObjects(const ObjectText& text, size_t times, ObjectGameplay* gameplay,
                                             const std::function<void(std::vector<Objects>&)>& add);
+
+    // ------------------------------------------------------------------
+    // The settings of an object that exists, for undo
+    // ------------------------------------------------------------------
+
+    /// What a file says about an object, as far as it is a setting: a line for each, also
+    /// for those that a file leaves out, because they are as always or do nothing right now.
+    ///
+    /// Not in it are the things that have undo steps of their own: which components it has,
+    /// its gameplay components, what it hangs on, the ground of a terrain with its size,
+    /// paint, stamps, biomes and plants, and the shape of a river or a lake.
+    static std::string WriteSettings(const schizo::scene::Entity& object);
+
+    /// Makes these lines of WriteSettings what they were before or after a change, and
+    /// touches nothing else on the object.
+    /// @param moved What World Streaming has moved the world by since the change was made
+    /// @return False when the object does not say afterwards what it should: a setting that
+    ///         is written and not read, or one that changes another
+    static bool ChangeSettings(schizo::scene::Entity& object, const FieldChanges& changes, bool after,
+                               const glm::vec3& moved = glm::vec3(0.0f));
+
+    /// The same for the scene's own settings: sky, fog and wind.
+    static std::string WriteEnvironment(const schizo::scene::Scene& scene);
+    static bool ChangeEnvironment(schizo::scene::Scene& scene, const FieldChanges& changes, bool after);
     
 private:
     SceneSerializer() = default;

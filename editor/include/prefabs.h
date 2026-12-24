@@ -34,3 +34,11 @@ bool EnsurePrefabStage(EditorState& st);
 /// Writes what is on the stage back to its file. False when that did not work: the changes
 /// stay on the stage, and ShowNotSaved asks what to do with them.
 bool FlushPrefabEdits(EditorState& st);
+
+/// Something on the stage has been changed. That goes to the file at once, or when the mouse
+/// is let go: also by Undo, when the Inspector shows something else by now.
+void PrefabChanged(EditorState& st);
+
+/// Whether the stage has what is in the file. Not when somebody else has saved it since,
+/// and the Inspector has not shown it again.
+bool PrefabStageIsCurrent(const EditorState& st);

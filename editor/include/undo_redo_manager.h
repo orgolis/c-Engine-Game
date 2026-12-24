@@ -107,6 +107,21 @@ public:
     void PushExecuted(std::unique_ptr<EditorCommand> command);
 
     /**
+     * What is being changed by hand right now -- a slider that is held, a name that is
+     * being typed -- is no step yet. `finish` makes one of it, with PushFinished. It runs
+     * before anything else happens to the history, or the steps would come in the wrong
+     * order: Undo in the middle of a drag takes back the drag. `drop` forgets it, when the
+     * history is cleared.
+     */
+    void SetOpenEdits(std::function<void()> finish, std::function<void()> drop);
+    void FinishOpenEdits();
+
+    /**
+     * PushExecuted for the step of an open edit. It leaves the others open.
+     */
+    void PushFinished(std::unique_ptr<EditorCommand> command);
+
+    /**
      * Undo last command
      */
     void Undo();
@@ -164,6 +179,8 @@ private:
     bool        playing_ = false;
     std::size_t before_play_ = 0;
     std::vector<std::unique_ptr<EditorCommand>> redo_before_play_;
+    std::function<void()> finish_open_, drop_open_;
+    bool finishing_ = false;      // the steps that finish_open_ makes come here, too
 };
 
 } // namespace schizo::editor

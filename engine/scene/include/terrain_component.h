@@ -31,6 +31,8 @@ struct TerrainLayerRule {
     float noise = 0.0f;                                  // 0 = solid, 1 = heavily broken up
     float noise_scale = 12.0f;                           // world size of a patch
     float weight = 1.0f;                                 // against the other layers' rules
+
+    bool operator==(const TerrainLayerRule&) const = default;
 };
 
 /// A shape pressed into the ground that stays editable (0.9.24): move it,

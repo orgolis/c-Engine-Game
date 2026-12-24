@@ -21,6 +21,7 @@
 #include "edit_coalescer.h"
 #include "editor_extensions.h"
 #include "editor_scene.h"
+#include "field_edits.h"
 #include "game_export.h"
 #include "items_panel.h"
 #include "jobs/task_runner.h"
@@ -70,6 +71,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -435,6 +437,7 @@ struct EditorState {
     glm::vec3 gizmo_undo_position{0.0f};
     glm::quat gizmo_undo_rotation{1.0f, 0.0f, 0.0f, 0.0f};
     glm::vec3 gizmo_undo_scale{1.0f};
+    glm::vec3 gizmo_undo_moved{0.0f};     // what World Streaming had moved the world by then
     char gizmo_axis = 0;  // 0=none, 'x', 'y', 'z'
     glm::vec2 gizmo_drag_start = glm::vec2(0.0f);
     // Where the selection stood when the drag began. Relative snapping
@@ -623,9 +626,19 @@ struct EditorState {
     bool         scene_changed_on_disk = false; // set by the watcher callback
     bool         show_scene_reload_prompt = false;
 
-    // Coalesces edits of gameplay components in the Inspector so one drag is one
-    // undo entry rather than one per frame. See edit_coalescer.h.
+    // What is being changed by hand and is no undo step yet, so that a drag is one step
+    // and not one per frame (undo_commands.h, FinishEdits). The gameplay components of the
+    // object in the Inspector, all its other settings or those of the scene, and a value
+    // that is not in its text (EditValue).
     schizo::editor::EditCoalescer field_edits;
+    schizo::editor::FieldGesture  object_edits;
+    glm::vec3 object_edits_moved{0.0f};   // what World Streaming had moved the world by when it began
+    struct ValueEdit {
+        uint32_t object = 0, widget = 0;
+        std::string what;
+        std::function<void()> finish;     // makes the step; none: nothing is going on
+    } value_edit;
+    uint32_t last_widget = 0;             // the one that has the mouse or the keyboard, or had it last
     // Separate coalescer: the logic graph is scene-scoped, and sharing one with
     // the inspector would make editing a node mid-drag look like "switched
     // target" and commit the wrong thing.

@@ -1,4 +1,5 @@
 #include "scene_serializer.h"
+#include "field_edits.h"
 #include "entity.h"
 #include "transform.h"
 #include "transform_component.h"
@@ -150,35 +151,20 @@ bool is_conflict(const std::string& line) { return line.compare(0, 8, "<<<<<<< "
 // Save
 // ============================================================================
 
-// Write one entity as an [ENTITY_x] block. Extracted from SaveScene so that
-// PREFABS use the identical writer -- a prefab is a scene file holding one
-// subtree, and two writers would drift the moment a component gained a field.
+// All that an object is by itself: where it is, its components and their settings.
 //
-// `subtree_ids`, when given, is the set of ids being written: a prefab, or a copy.
-// PARENT_ID is emitted only for a parent INSIDE that set, which is what detaches a
-// prefab's root from whatever it was parented to in the scene it came from. And the
-// gameplay components stand in the block; a scene has them in a file of their own.
-// Passing nullptr writes the parent unconditionally, which is the scene-save case.
-void write_entity_block(std::ostream& file,
-                       const std::shared_ptr<schizo::scene::Entity>& entity,
-                       DataFiles& data,
-                       const std::unordered_set<uint32_t>* subtree_ids, ObjectGameplay* gameplay = nullptr) {
-    const std::string id = permanent_id_text(entity->EnsurePermanentId());
-    file << "[ENTITY_" << id << "]\n";
-    file << "NAME=" << entity->GetName() << "\n";
-    file << "ID=" << id << "\n";
-    file << "ACTIVE=" << (entity->IsActive() ? "1" : "0") << "\n";
-    file << "TAG=" << entity->GetTag() << "\n";
-
-    if (auto parent = entity->GetParent()) {
-        if (!subtree_ids || subtree_ids->count(parent->GetId()))
-            file << "PARENT_ID=" << permanent_id_text(parent->EnsurePermanentId()) << "\n";
-    }
-
-    if (auto t = entity->GetTransform()) {
-        auto pos   = t->GetLocalPosition();
-        auto rot   = t->GetLocalRotation();
-        auto scale = t->GetLocalScale();
+// With `data` as a file has them: what is not set is left out, and the ground of a
+// terrain goes into files of its own. Without `data` it is the text of WriteSettings:
+// every setting, also those that a file leaves out because they do nothing right now
+// (the water of a terrain that is switched off), and none of the things that are not
+// settings.
+static void write_settings(std::ostream& file, const schizo::scene::Entity& entity, DataFiles* data) {
+    const bool every = !data;
+    {
+        const schizo::scene::Transform& t = *entity.GetTransform();
+        auto pos   = t.GetLocalPosition();
+        auto rot   = t.GetLocalRotation();
+        auto scale = t.GetLocalScale();
         file << "TRANSFORM_POS="   << pos.x   << "," << pos.y   << "," << pos.z   << "\n";
         file << "TRANSFORM_ROT="   << rot.x   << "," << rot.y   << "," << rot.z   << "," << rot.w << "\n";
         file << "TRANSFORM_SCALE=" << scale.x << "," << scale.y << "," << scale.z << "\n";
@@ -186,33 +172,33 @@ void write_entity_block(std::ostream& file,
 
     // Built-in MeshComponent (always present on Entity; only emit when
     // a mesh path is actually assigned to keep saves terse).
-    if (auto mc = entity->GetMeshComponent()) {
-        if (!mc->mesh_path.empty()) {
-            file << "MESH_PATH="       << mc->mesh_path << "\n";
-            file << "MESH_USE_ASSET="  << (mc->use_asset_mesh ? "1" : "0") << "\n";
-        }
+    if (const auto& mc = *entity.GetMeshComponent(); every || !mc.mesh_path.empty()) {
+        file << "MESH_PATH="       << mc.mesh_path << "\n";
+        file << "MESH_USE_ASSET="  << (mc.use_asset_mesh ? "1" : "0") << "\n";
     }
 
     // Rigged character (3.8). Written only when set, like MESH_PATH, so
     // a scene without one round-trips byte-identical.
-    if (auto smc = entity->GetSkinnedMeshComponent()) {
-        if (smc->active()) {
-            file << "SKINNED_PATH="  << smc->gltf_path  << "\n";
-            file << "SKINNED_CLIP="  << smc->clip_index << "\n";
-            file << "SKINNED_PLAY="  << (smc->playing ? "1" : "0") << "\n";
-            file << "SKINNED_SPEED=" << smc->speed      << "\n";
-            if (smc->drive_from_motion)
-                file << "SKINNED_MOTION=" << smc->idle_clip << "," << smc->move_clip << "," << smc->move_threshold << "\n";
-            if (smc->drive_from_gameplay) {
-                file << "SKINNED_GAMEPLAY=" << smc->run_speed << "\n";
-                file << "SKINNED_CLIPS=" << smc->clips << "\n";
-                if (!smc->upper_body.empty()) file << "SKINNED_UPPER=" << smc->upper_body << "\n";
-                if (!smc->graph.empty()) file << "SKINNED_GRAPH=" << smc->graph << "\n";
-            }
-            if (!smc->attach_bone.empty())
-                file << "SKINNED_ATTACH=" << smc->attach_bone << "|" << smc->attach_pos.x << "," << smc->attach_pos.y << ","
-                     << smc->attach_pos.z << "|" << smc->attach_rot.x << "," << smc->attach_rot.y << "," << smc->attach_rot.z << "\n";
+    if (const auto& smc = *entity.GetSkinnedMeshComponent(); every || smc.active()) {
+        file << "SKINNED_PATH="  << smc.gltf_path  << "\n";
+        file << "SKINNED_CLIP="  << smc.clip_index << "\n";
+        file << "SKINNED_PLAY="  << (smc.playing ? "1" : "0") << "\n";
+        file << "SKINNED_SPEED=" << smc.speed      << "\n";
+        if (every || smc.drive_from_motion)
+            file << "SKINNED_MOTION=" << smc.idle_clip << "," << smc.move_clip << "," << smc.move_threshold << "\n";
+        if (every || smc.drive_from_gameplay) {
+            file << "SKINNED_GAMEPLAY=" << smc.run_speed << "\n";
+            file << "SKINNED_CLIPS=" << smc.clips << "\n";
+            if (!smc.upper_body.empty()) file << "SKINNED_UPPER=" << smc.upper_body << "\n";
+            if (!smc.graph.empty()) file << "SKINNED_GRAPH=" << smc.graph << "\n";
         }
+        if (every) {
+            file << "SKINNED_MOTION_ON="   << (smc.drive_from_motion ? "1" : "0") << "\n";
+            file << "SKINNED_GAMEPLAY_ON=" << (smc.drive_from_gameplay ? "1" : "0") << "\n";
+        }
+        if (every || !smc.attach_bone.empty())
+            file << "SKINNED_ATTACH=" << smc.attach_bone << "|" << smc.attach_pos.x << "," << smc.attach_pos.y << ","
+                 << smc.attach_pos.z << "|" << smc.attach_rot.x << "," << smc.attach_rot.y << "," << smc.attach_rot.z << "\n";
     }
 
     // Particle emitters (3.9) and NPC agents (3.5), written through
@@ -224,7 +210,7 @@ void write_entity_block(std::ostream& file,
     //
     // Written when there is anything to it: a switched-off emitter keeps its
     // settings, and an object that never was one adds no lines.
-    if (auto* pec = std::as_const(*entity).GetParticleEmitterComponent(); *pec != schizo::scene::ParticleEmitterComponent{}) {
+    if (auto* pec = entity.GetParticleEmitterComponent(); every || *pec != schizo::scene::ParticleEmitterComponent{}) {
         schizo::scene::write_reflected(
             file, "EMITTER", pec,
             *gws::reflect::reflect<schizo::scene::ParticleEmitterComponent>());
@@ -235,7 +221,7 @@ void write_entity_block(std::ostream& file,
         if (!pec->vfx_path.empty())
             file << "EMITTER_VFX_PATH=" << pec->vfx_path << "\n";
     }
-    if (auto* nac = std::as_const(*entity).GetNpcAgentComponent(); *nac != schizo::scene::NpcAgentComponent{}) {
+    if (auto* nac = entity.GetNpcAgentComponent(); every || *nac != schizo::scene::NpcAgentComponent{}) {
         schizo::scene::write_reflected(
             file, "NPCAGENT", nac,
             *gws::reflect::reflect<schizo::scene::NpcAgentComponent>());
@@ -248,13 +234,13 @@ void write_entity_block(std::ostream& file,
 
     // TransformComponent (separate Component-derived wrapper users can
     // explicitly Add; presence-only marker, no extra data).
-    if (entity->GetComponent<schizo::scene::TransformComponent>()) {
+    if (entity.GetComponent<schizo::scene::TransformComponent>()) {
         file << "HAS_TRANSFORM_COMP=1\n";
     }
 
     // MeshRendererComponent — primitive type + color, used by the
     // editor's "+ Add Entity → Cube/Sphere/..." path.
-    if (auto mr = entity->GetComponent<schizo::scene::MeshRendererComponent>()) {
+    if (auto mr = entity.GetComponent<schizo::scene::MeshRendererComponent>()) {
         const auto& col = mr->GetColor();
         file << "HAS_MESH_RENDERER=1\n";
         file << "MESH_RENDERER_TYPE="  << static_cast<int>(mr->GetMeshType()) << "\n";
@@ -262,7 +248,7 @@ void write_entity_block(std::ostream& file,
         file << "MESH_RENDERER_ALPHA_MODE="   << static_cast<int>(mr->GetAlphaMode()) << "\n";
         // Preserve the old key for one cycle so scenes saved before
         // the AlphaMode enum still load — handled in the parser too.
-        file << "MESH_RENDERER_TRANSPARENT=" << (mr->IsTransparent() ? "1" : "0") << "\n";
+        if (data) file << "MESH_RENDERER_TRANSPARENT=" << (mr->IsTransparent() ? "1" : "0") << "\n";
         file << "MESH_RENDERER_ALPHA_CUTOFF=" << mr->GetAlphaCutoff() << "\n";
         file << "MESH_RENDERER_METALLIC="    << mr->GetMetallic()    << "\n";
         file << "MESH_RENDERER_ROUGHNESS="   << mr->GetRoughness()   << "\n";
@@ -298,7 +284,7 @@ void write_entity_block(std::ostream& file,
 
     // LightComponent — full property emission (previous version emitted
     // these keys but the load path ignored them).
-    if (auto light_comp = entity->GetComponent<schizo::scene::LightComponent>()) {
+    if (auto light_comp = entity.GetComponent<schizo::scene::LightComponent>()) {
         file << "LIGHT_TYPE="        << static_cast<int>(light_comp->GetType()) << "\n";
         if (!light_comp->IsEnabled()) file << "LIGHT_ENABLED=0\n";
         auto color = light_comp->GetColor();
@@ -306,11 +292,11 @@ void write_entity_block(std::ostream& file,
         file << "LIGHT_INTENSITY="   << light_comp->GetIntensity() << "\n";
         file << "LIGHT_TEMPERATURE=" << light_comp->GetTemperature() << "\n";
 
-        if (light_comp->GetType() != schizo::scene::LightType::Directional) {
+        if (every || light_comp->GetType() != schizo::scene::LightType::Directional) {
             file << "LIGHT_RANGE=" << light_comp->GetRange() << "\n";
         }
 
-        if (light_comp->GetType() == schizo::scene::LightType::Spot) {
+        if (every || light_comp->GetType() == schizo::scene::LightType::Spot) {
             auto angles = light_comp->GetSpotAngles();
             file << "LIGHT_SPOT_INNER="   << angles.x << "\n";
             file << "LIGHT_SPOT_OUTER="   << angles.y << "\n";
@@ -325,12 +311,12 @@ void write_entity_block(std::ostream& file,
         auto shadow_planes = light_comp->GetShadowPlanes();
         file << "LIGHT_SHADOW_PLANES="  << shadow_planes.x << "," << shadow_planes.y << "\n";
 
-        if (light_comp->GetType() == schizo::scene::LightType::Directional) {
+        if (every || light_comp->GetType() == schizo::scene::LightType::Directional) {
             file << "LIGHT_CASCADE_COUNT=" << light_comp->GetCascadeCount() << "\n";
         }
 
         file << "LIGHT_VOLUMETRIC=" << light_comp->GetVolumetricIntensity() << "\n";
-        if (light_comp->GetType() == schizo::scene::LightType::Area) {
+        if (every || light_comp->GetType() == schizo::scene::LightType::Area) {
             auto sz = light_comp->GetAreaSize();
             file << "LIGHT_AREA_SIZE=" << sz.x << "," << sz.y << "\n";
             file << "LIGHT_TWO_SIDED=" << (light_comp->IsTwoSided() ? "1" : "0") << "\n";
@@ -340,7 +326,7 @@ void write_entity_block(std::ostream& file,
     }
 
     // CameraComponent — intrinsic camera attached to the entity.
-    if (auto cam = entity->GetComponent<schizo::scene::CameraComponent>()) {
+    if (auto cam = entity.GetComponent<schizo::scene::CameraComponent>()) {
         file << "HAS_CAMERA=1\n";
         file << "CAMERA_PROJECTION=" << static_cast<int>(cam->GetProjection()) << "\n";
         file << "CAMERA_FOV="        << cam->GetFOV()                << "\n";
@@ -354,7 +340,7 @@ void write_entity_block(std::ostream& file,
     // ColliderComponent — authoring data for Phase 2 physics. The sizes that
     // its shape uses are written, and any other that was set: a cylinder's, and
     // what is left of a shape that was chosen before.
-    if (auto col = entity->GetComponent<schizo::scene::ColliderComponent>()) {
+    if (auto col = entity.GetComponent<schizo::scene::ColliderComponent>()) {
         file << "HAS_COLLIDER=1\n";
         file << "COLLIDER_SHAPE=" << static_cast<int>(col->GetShape()) << "\n";
         auto off = col->GetOffset();
@@ -381,7 +367,7 @@ void write_entity_block(std::ostream& file,
     }
 
     // Audio Source
-    if (auto as = entity->GetComponent<schizo::scene::AudioSourceComponent>()) {
+    if (auto as = entity.GetComponent<schizo::scene::AudioSourceComponent>()) {
         file << "HAS_AUDIO_SRC=1\n";
         file << "AUDIO_SRC_CLIP="          << as->GetClipPath() << "\n";
         file << "AUDIO_SRC_VOLUME="        << as->GetVolume() << "\n";
@@ -394,7 +380,7 @@ void write_entity_block(std::ostream& file,
     }
 
     // Audio Listener
-    if (auto al = entity->GetComponent<schizo::scene::AudioListenerComponent>()) {
+    if (auto al = entity.GetComponent<schizo::scene::AudioListenerComponent>()) {
         file << "HAS_AUDIO_LISTENER=1\n";
         file << "AUDIO_LISTENER_GAIN="   << al->GetMasterGain() << "\n";
         file << "AUDIO_LISTENER_ACTIVE=" << (al->IsActive() ? "1" : "0") << "\n";
@@ -402,15 +388,19 @@ void write_entity_block(std::ostream& file,
 
     // Terrain — params inline + the heightmap in a sidecar binary
     // (<scene>.terrain_<n>.r32) next to the .scene file. See DataFiles.
-    if (auto tc = entity->GetComponent<schizo::scene::TerrainComponent>()) {
-        const std::string ground  = std::to_string(data.grounds++);
-        const std::string terrain = data.prefix + "terrain_" + ground;
-        file << "TERRAIN_RES="          << tc->GetResolution() << "\n";
-        file << "TERRAIN_SIZE="         << tc->GetSize() << "\n";
+    if (auto tc = entity.GetComponent<schizo::scene::TerrainComponent>()) {
+        const std::string ground  = data ? std::to_string(data->grounds++) : std::string();
+        const std::string terrain = data ? data->prefix + "terrain_" + ground : std::string();
+        if (data) {
+            file << "TERRAIN_RES="      << tc->GetResolution() << "\n";
+            file << "TERRAIN_SIZE="     << tc->GetSize() << "\n";
+        }
         file << "TERRAIN_HEIGHT_SCALE=" << tc->GetHeightScale() << "\n";
-        const auto& H = tc->Heights();
-        data.write(terrain + ".r32", {{H.data(), H.size() * sizeof(float)}});
-        file << "TERRAIN_HEIGHTS=" << terrain << ".r32\n";
+        if (data) {
+            const auto& H = tc->Heights();
+            data->write(terrain + ".r32", {{H.data(), H.size() * sizeof(float)}});
+            file << "TERRAIN_HEIGHTS=" << terrain << ".r32\n";
+        }
 
         // Splat painting (Phase C): per-layer texture paths + tiling
         // inline, and the RGBA splatmap in a sidecar (<scene>.terrain_<n>.splat:
@@ -432,48 +422,51 @@ void write_entity_block(std::ostream& file,
             // Where the layer belongs by rule. Written only when it has one, so
             // a scene without rules is byte-for-byte what it was.
             const schizo::scene::TerrainLayerRule& lr = tc->GetLayerRule(i);
-            if (lr.enabled)
+            if (every || lr.enabled)
                 file << "TERRAIN_RULE" << i << "=" << lr.min_height << " " << lr.max_height << " " << lr.height_blend << " "
                      << lr.min_slope << " " << lr.max_slope << " " << lr.slope_blend << " " << lr.noise << " "
                      << lr.noise_scale << " " << lr.weight << "\n";
+            if (every) file << "TERRAIN_RULE_ON" << i << "=" << (lr.enabled ? "1" : "0") << "\n";
         }
         file << "TERRAIN_TRIPLANAR=" << (tc->GetTriplanar() ? 1 : 0) << "\n";
         file << "TERRAIN_TRISHARP=" << tc->GetTriplanarSharpness() << "\n";
         file << "TERRAIN_VARIATION=" << tc->GetTilingVariation() << "\n";
 
-        const std::string splat_head = std::to_string(tc->SplatResolution()) + "\n";
-        const std::vector<uint8_t> S = tc->SplatRGBA(0);   // layers 0-3, the file as before 0.9.23
-        data.write(terrain + ".splat", {{splat_head.data(), splat_head.size()}, {S.data(), S.size()}});
-        file << "TERRAIN_SPLAT=" << terrain << ".splat\n";
-        // Layers 4-7 (0.9.23): a second file of the same form, only when used.
-        if (tc->UsesUpperLayers()) {
-            const std::vector<uint8_t> S2 = tc->SplatRGBA(4);
-            data.write(terrain + ".splat2", {{splat_head.data(), splat_head.size()}, {S2.data(), S2.size()}});
-            file << "TERRAIN_SPLAT2=" << terrain << ".splat2\n";
+        if (data) {
+            const std::string splat_head = std::to_string(tc->SplatResolution()) + "\n";
+            const std::vector<uint8_t> S = tc->SplatRGBA(0);   // layers 0-3, the file as before 0.9.23
+            data->write(terrain + ".splat", {{splat_head.data(), splat_head.size()}, {S.data(), S.size()}});
+            file << "TERRAIN_SPLAT=" << terrain << ".splat\n";
+            // Layers 4-7 (0.9.23): a second file of the same form, only when used.
+            if (tc->UsesUpperLayers()) {
+                const std::vector<uint8_t> S2 = tc->SplatRGBA(4);
+                data->write(terrain + ".splat2", {{splat_head.data(), splat_head.size()}, {S2.data(), S2.size()}});
+                file << "TERRAIN_SPLAT2=" << terrain << ".splat2\n";
+            }
         }
         // Stamps and splines (0.9.24): one line each, and the ground without
         // them in a sidecar so they stay editable after a reload.
-        if (tc->HasStack()) {
+        if (data && tc->HasStack()) {
             for (const auto& st : tc->Stamps())  file << "TERRAIN_STAMP=" << schizo::scene::stamp_to_line(st) << "\n";
             for (const auto& sp : tc->Splines()) file << "TERRAIN_SPLINE=" << schizo::scene::spline_to_line(sp) << "\n";
             if (!tc->StackBaseHeights().empty()) {
                 const std::string bytes = schizo::scene::stack_sidecar_bytes(*tc);
-                data.write(terrain + ".stack", {{bytes.data(), bytes.size()}});
+                data->write(terrain + ".stack", {{bytes.data(), bytes.size()}});
                 file << "TERRAIN_STACK=" << terrain << ".stack\n";
             }
         }
 
         // Biomes: one line each, paint in a sidecar; moisture settings.
-        if (auto bc = entity->GetComponent<schizo::scene::BiomeComponent>()) {
+        if (auto bc = entity.GetComponent<schizo::scene::BiomeComponent>()) {
             const auto& ms = bc->Moisture();
             file << "BIOME_MOISTURE=" << ms.reach << " " << ms.noise << " " << ms.noise_scale << " " << ms.seed << "\n";
             const auto& bs = bc->Biomes();
-            for (size_t bi = 0; bi < bs.size(); ++bi) {
+            for (size_t bi = 0; data && bi < bs.size(); ++bi) {
                 const schizo::scene::Biome& b = bs[bi];
                 std::string paint_file;
                 if (!b.paint.empty()) {
-                    paint_file = data.prefix + "biome_" + ground + "_" + std::to_string(bi) + ".paint";
-                    data.write(paint_file, {{b.paint.data(), b.paint.size()}});
+                    paint_file = data->prefix + "biome_" + ground + "_" + std::to_string(bi) + ".paint";
+                    data->write(paint_file, {{b.paint.data(), b.paint.size()}});
                 }
                 file << "BIOME=" << b.color.r << " " << b.color.g << " " << b.color.b << " " << b.min_height << " " << b.max_height << " "
                      << b.height_blend << " " << b.min_moisture << " " << b.max_moisture << " " << b.moisture_blend << " " << b.weight << " "
@@ -485,15 +478,15 @@ void write_entity_block(std::ostream& file,
         }
 
         // Foliage layers: settings inline, a painted density mask in a sidecar.
-        if (auto fc = entity->GetComponent<schizo::scene::FoliageComponent>()) {
+        if (auto fc = data ? entity.GetComponent<schizo::scene::FoliageComponent>() : nullptr) {
             const auto& layers = fc->Layers();
             for (size_t li = 0; li < layers.size(); ++li) {
                 const schizo::scene::FoliageLayer& l = layers[li];
                 const schizo::scene::TerrainLayerRule& r = l.rule;
                 std::string mask_file;
                 if (!l.mask.empty()) {
-                    mask_file = data.prefix + "foliage_" + ground + "_" + std::to_string(li) + ".mask";
-                    data.write(mask_file, {{l.mask.data(), l.mask.size()}});
+                    mask_file = data->prefix + "foliage_" + ground + "_" + std::to_string(li) + ".mask";
+                    data->write(mask_file, {{l.mask.data(), l.mask.size()}});
                 }
                 // Numbers first, then the three strings, '|'-separated (a name
                 // or a path may hold spaces; neither holds a '|').
@@ -524,23 +517,23 @@ void write_entity_block(std::ostream& file,
         }
 
         // Holes (caves) — sidecar of res*res bytes, only when any set.
-        if (tc->AnyHoles()) {
+        if (data && tc->AnyHoles()) {
             const auto& H2 = tc->Holes();
-            data.write(terrain + ".holes", {{H2.data(), H2.size()}});
+            data->write(terrain + ".holes", {{H2.data(), H2.size()}});
             file << "TERRAIN_HOLES=" << terrain << ".holes\n";
         }
 
         // Settled water (W4.6): the current a Settle water run found --
         // sidecar of an int32 res, then res*res (x, z) floats (NaN: none).
-        if (tc->HasSettledFlow()) {
+        if (data && tc->HasSettledFlow()) {
             const int32_t res = tc->SettledFlowRes();
             const auto& F = tc->SettledFlow();
-            data.write(terrain + ".flow", {{&res, sizeof(res)}, {F.data(), F.size() * sizeof(glm::vec2)}});
+            data->write(terrain + ".flow", {{&res, sizeof(res)}, {F.data(), F.size() * sizeof(glm::vec2)}});
             file << "TERRAIN_FLOW=" << terrain << ".flow\n";
         }
 
         // Integrated water.
-        if (tc->IsWaterEnabled()) {
+        if (every || tc->IsWaterEnabled()) {
             const auto& wd = tc->GetWaterDeepColor();
             const auto& ws = tc->GetWaterShallowColor();
             file << "TERRAIN_WATER=" << (tc->IsWaterPhysical() ? 1 : 0)
@@ -552,11 +545,12 @@ void write_entity_block(std::ostream& file,
             if (tc->IsWaterToHorizon()) file << "TERRAIN_WATER_HORIZON=1\n";
             file << "TERRAIN_WATER_LOOK=" << tc->GetWaterClarity() << ","
                  << tc->GetWaterReflectivity() << "\n";
+            if (every) file << "TERRAIN_WATER_ON=" << (tc->IsWaterEnabled() ? "1" : "0") << "\n";
         }
     }
 
     // Script component (Stage 12).
-    if (auto sc = entity->GetComponent<schizo::scene::ScriptComponent>()) {
+    if (auto sc = entity.GetComponent<schizo::scene::ScriptComponent>()) {
         file << "SCRIPT_PATH="    << sc->GetScriptPath() << "\n";
         file << "SCRIPT_ENABLED=" << (sc->IsEnabled() ? "1" : "0") << "\n";
         for (const auto& [k, v] : sc->Params())
@@ -564,7 +558,7 @@ void write_entity_block(std::ostream& file,
     }
 
     // Water component (terrain expansion).
-    if (auto wc = entity->GetComponent<schizo::scene::WaterComponent>()) {
+    if (auto wc = entity.GetComponent<schizo::scene::WaterComponent>()) {
         file << "WATER_PHYSICAL=" << (wc->IsPhysical() ? "1" : "0") << "\n";
         const auto& sz = wc->GetSize();
         const auto& dc = wc->GetDeepColor();
@@ -577,8 +571,8 @@ void write_entity_block(std::ostream& file,
         file << "WATER_LOOK="    << wc->GetClarity() << "," << wc->GetReflectivity() << "\n";
         if (wc->GetPriority() != 0) file << "WATER_PRIORITY=" << wc->GetPriority() << "\n";
         if (wc->GetRiverBed() != 0) file << "WATER_BED=" << wc->GetRiverBed() << "\n";
-        if (wc->HasSeed()) file << "WATER_SEED=" << wc->GetSeed().x << "," << wc->GetSeed().y << "\n";
-        if (wc->HasMask()) {
+        if (data && wc->HasSeed()) file << "WATER_SEED=" << wc->GetSeed().x << "," << wc->GetSeed().y << "\n";
+        if (data && wc->HasMask()) {
             // nx,nz, then run lengths: water-free, water, water-free, ... row by row
             file << "WATER_MASK=" << wc->GetMaskNx() << "," << wc->GetMaskNz() << ",";
             const auto& m = wc->GetMask();
@@ -595,7 +589,7 @@ void write_entity_block(std::ostream& file,
             }
             file << "\n";
         }
-        if (wc->IsRiver()) {
+        if (data && wc->IsRiver()) {
             // x,z,level,half-width per point, ';' between them
             file << "WATER_PATH=";
             for (size_t i = 0; i < wc->GetPath().size(); ++i) {
@@ -607,7 +601,7 @@ void write_entity_block(std::ostream& file,
     }
 
     // Fog volume (0.9.3): shape + size; colour + density; glow + soft edge.
-    if (auto fv = entity->GetComponent<schizo::scene::FogVolumeComponent>()) {
+    if (auto fv = entity.GetComponent<schizo::scene::FogVolumeComponent>()) {
         const auto& sz = fv->GetSize();
         const auto& c  = fv->GetColor();
         const auto& g  = fv->GetGlow();
@@ -617,10 +611,38 @@ void write_entity_block(std::ostream& file,
     }
 
     // Dry volume (W6.2): shape + size -- water stays out of it.
-    if (auto dv = entity->GetComponent<schizo::scene::DryVolumeComponent>()) {
+    if (auto dv = entity.GetComponent<schizo::scene::DryVolumeComponent>()) {
         const auto& sz = dv->GetSize();
         file << "DRY_VOLUME=" << static_cast<int>(dv->GetShape()) << "," << sz.x << "," << sz.y << "," << sz.z << "\n";
     }
+}
+
+// Write one entity as an [ENTITY_x] block. Extracted from SaveScene so that
+// PREFABS use the identical writer -- a prefab is a scene file holding one
+// subtree, and two writers would drift the moment a component gained a field.
+//
+// `subtree_ids`, when given, is the set of ids being written: a prefab, or a copy.
+// PARENT_ID is emitted only for a parent INSIDE that set, which is what detaches a
+// prefab's root from whatever it was parented to in the scene it came from. And the
+// gameplay components stand in the block; a scene has them in a file of their own.
+// Passing nullptr writes the parent unconditionally, which is the scene-save case.
+void write_entity_block(std::ostream& file,
+                       const std::shared_ptr<schizo::scene::Entity>& entity,
+                       DataFiles& data,
+                       const std::unordered_set<uint32_t>* subtree_ids, ObjectGameplay* gameplay = nullptr) {
+    const std::string id = permanent_id_text(entity->EnsurePermanentId());
+    file << "[ENTITY_" << id << "]\n";
+    file << "NAME=" << entity->GetName() << "\n";
+    file << "ID=" << id << "\n";
+    file << "ACTIVE=" << (entity->IsActive() ? "1" : "0") << "\n";
+    file << "TAG=" << entity->GetTag() << "\n";
+
+    if (auto parent = entity->GetParent()) {
+        if (!subtree_ids || subtree_ids->count(parent->GetId()))
+            file << "PARENT_ID=" << permanent_id_text(parent->EnsurePermanentId()) << "\n";
+    }
+
+    write_settings(file, *entity, &data);
 
     const auto* kept = entity->GetKeptText();
     if (kept)
@@ -674,6 +696,28 @@ bool SceneSerializer::SaveScene(const std::string& filepath,
     return true;
 }
 
+// The sky, the air and the wind. `every`: also what is as it always is (see write_settings).
+static void write_environment(std::ostream& file, const schizo::scene::Scene& scene, bool every) {
+    // Empty SKY_HDR = procedural sky.
+    file << "SKY_HDR=" << scene.GetSkyHdr() << "\n";
+    file << "SKY_INTENSITY=" << scene.GetSkyIntensity() << "\n";
+    if (every || scene.GetSkyFixedExposure()) file << "SKY_FIXED_EXPOSURE=" << (scene.GetSkyFixedExposure() ? 1 : 0) << "\n";   // 0.9.20
+    // The scene's air (0.9.4). Written only when it has fog or is not the default,
+    // so a scene without one reads as before.
+    const schizo::scene::SceneAtmosphere& a = scene.GetAtmosphere();
+    if (every || a != schizo::scene::SceneAtmosphere{}) {
+        file << "FOG=" << (a.fog ? 1 : 0) << "," << a.density << "," << a.height_base << "," << a.height_falloff
+             << "," << a.range << "\n";
+        file << "FOG_COLOUR=" << a.colour.r << "," << a.colour.g << "," << a.colour.b << "\n";
+        file << "FOG_AMBIENT=" << a.ambient.r << "," << a.ambient.g << "," << a.ambient.b << "\n";
+        file << "FOG_LIGHT=" << a.sun_scatter << "," << a.anisotropy << "," << a.back_scatter << "," << a.local_lights
+             << "\n";
+        file << "FOG_WISPS=" << a.wisps << "," << a.wisp_size << "," << a.wind.x << "," << a.wind.y << "," << a.wind.z
+             << "\n";
+        file << "WIND=" << a.foliage_wind << "," << a.gusts << "," << a.tree_stiffness << "\n";   // 0.9.13 sway; 0.9.14 stiffness
+    }
+}
+
 bool SceneSerializer::WriteScene(schizo::scene::SaveFiles& files, const std::string& filepath,
                                  const std::shared_ptr<schizo::scene::Scene>& scene, std::string* why) {
     const std::string path = schizo::scene::to_utf8(filepath);
@@ -688,33 +732,7 @@ bool SceneSerializer::WriteScene(schizo::scene::SaveFiles& files, const std::str
     try {
         file << "SCENE_VERSION=" << kSceneFormat << "\n";
         file << "SCENE_NAME=" << scene->GetName() << "\n";
-        // Scene-bound environment (sky). Empty SKY_HDR = procedural sky.
-        file << "SKY_HDR=" << scene->GetSkyHdr() << "\n";
-        file << "SKY_INTENSITY=" << scene->GetSkyIntensity() << "\n";
-        if (scene->GetSkyFixedExposure()) file << "SKY_FIXED_EXPOSURE=1\n";   // 0.9.20: only when on
-        // The scene's air (0.9.4). Written only when it has fog or is not the default,
-        // so a scene without one reads as before.
-        {
-            const schizo::scene::SceneAtmosphere& a = scene->GetAtmosphere();
-            const schizo::scene::SceneAtmosphere d{};
-            const bool same = !a.fog && a.density == d.density && a.height_base == d.height_base &&
-                              a.height_falloff == d.height_falloff && a.range == d.range && a.colour == d.colour &&
-                              a.ambient == d.ambient && a.sun_scatter == d.sun_scatter && a.anisotropy == d.anisotropy &&
-                              a.back_scatter == d.back_scatter && a.local_lights == d.local_lights && a.wisps == d.wisps &&
-                              a.wisp_size == d.wisp_size && a.wind == d.wind && a.foliage_wind == d.foliage_wind && a.tree_stiffness == d.tree_stiffness &&
-                              a.gusts == d.gusts;
-            if (!same) {
-                file << "FOG=" << (a.fog ? 1 : 0) << "," << a.density << "," << a.height_base << "," << a.height_falloff
-                     << "," << a.range << "\n";
-                file << "FOG_COLOUR=" << a.colour.r << "," << a.colour.g << "," << a.colour.b << "\n";
-                file << "FOG_AMBIENT=" << a.ambient.r << "," << a.ambient.g << "," << a.ambient.b << "\n";
-                file << "FOG_LIGHT=" << a.sun_scatter << "," << a.anisotropy << "," << a.back_scatter << "," << a.local_lights
-                     << "\n";
-                file << "FOG_WISPS=" << a.wisps << "," << a.wisp_size << "," << a.wind.x << "," << a.wind.y << "," << a.wind.z
-                     << "\n";
-                file << "WIND=" << a.foliage_wind << "," << a.gusts << "," << a.tree_stiffness << "\n";   // 0.9.13 sway; 0.9.14 stiffness
-            }
-        }
+        write_environment(file, *scene, /*every=*/false);
         const schizo::scene::KeptText& kept = std::as_const(*scene).GetKeptText();
         for (const std::string& line : kept.lines) file << line << "\n";
         file << "ENTITY_COUNT=\n";
@@ -847,19 +865,9 @@ struct ParsedEntity {
     // one where forgetting produced no symptom at all.
     schizo::scene::ParticleEmitterComponent emitter;
     schizo::scene::NpcAgentComponent        npc;
+    schizo::scene::SkinnedMeshComponent     rig;
     bool                                    has_emitter = false;
     bool                                    has_npc     = false;
-
-    std::string skinned_path;
-    int         skinned_clip  = 0;
-    bool        skinned_play  = true;
-    float       skinned_speed = 1.0f;
-    bool        skinned_motion = false;
-    glm::vec3   skinned_motion_v{0.0f, 1.0f, 0.15f};   // idle clip, move clip, threshold
-    bool        skinned_gameplay = false;
-    float       skinned_run = 3.2f;
-    std::string skinned_clips, skinned_upper, skinned_attach_bone, skinned_graph;
-    glm::vec3   skinned_attach_pos{0.0f}, skinned_attach_rot{0.0f};
     bool mesh_use_asset = false;
 
     bool has_transform_comp = false;
@@ -1071,28 +1079,34 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         p.has_npc = true; return true;
     }
 
-    if (starts_with(line, "SKINNED_PATH", v))  { p.skinned_path = v; return true; }
-    if (starts_with(line, "SKINNED_CLIP", v))  { p.skinned_clip = std::atoi(v.c_str()); return true; }
-    if (starts_with(line, "SKINNED_PLAY", v))  { p.skinned_play = (v == "1"); return true; }
-    if (starts_with(line, "SKINNED_SPEED", v)) { p.skinned_speed = static_cast<float>(std::atof(v.c_str())); return true; }
+    if (starts_with(line, "SKINNED_PATH", v))  { p.rig.gltf_path = v; return true; }
+    if (starts_with(line, "SKINNED_CLIP", v))  { p.rig.clip_index = std::atoi(v.c_str()); return true; }
+    if (starts_with(line, "SKINNED_PLAY", v))  { p.rig.playing = (v == "1"); return true; }
+    if (starts_with(line, "SKINNED_SPEED", v)) { p.rig.speed = static_cast<float>(std::atof(v.c_str())); return true; }
     if (starts_with(line, "SKINNED_MOTION", v)) {
-        p.skinned_motion = true;
-        std::sscanf(v.c_str(), "%f,%f,%f", &p.skinned_motion_v.x, &p.skinned_motion_v.y, &p.skinned_motion_v.z);
+        p.rig.drive_from_motion = true;
+        float idle = 0.0f, move = 1.0f;
+        std::sscanf(v.c_str(), "%f,%f,%f", &idle, &move, &p.rig.move_threshold);
+        p.rig.idle_clip = static_cast<int>(idle);
+        p.rig.move_clip = static_cast<int>(move);
         return true;
     }
-    if (starts_with(line, "SKINNED_GAMEPLAY", v)) { p.skinned_gameplay = true; p.skinned_run = static_cast<float>(std::atof(v.c_str())); return true; }
-    if (starts_with(line, "SKINNED_CLIPS", v))    { p.skinned_clips = v; return true; }
-    if (starts_with(line, "SKINNED_UPPER", v))    { p.skinned_upper = v; return true; }
-    if (starts_with(line, "SKINNED_GRAPH", v))    { p.skinned_graph = v; return true; }
+    if (starts_with(line, "SKINNED_GAMEPLAY", v)) { p.rig.drive_from_gameplay = true; p.rig.run_speed = static_cast<float>(std::atof(v.c_str())); return true; }
+    if (starts_with(line, "SKINNED_CLIPS", v))    { p.rig.clips = v; return true; }
+    if (starts_with(line, "SKINNED_UPPER", v))    { p.rig.upper_body = v; return true; }
+    if (starts_with(line, "SKINNED_GRAPH", v))    { p.rig.graph = v; return true; }
     if (starts_with(line, "SKINNED_ATTACH", v)) {
         const size_t a = v.find('|'), b = a == std::string::npos ? std::string::npos : v.find('|', a + 1);
-        p.skinned_attach_bone = v.substr(0, a);
+        p.rig.attach_bone = v.substr(0, a);
         if (a != std::string::npos)
-            std::sscanf(v.c_str() + a + 1, "%f,%f,%f", &p.skinned_attach_pos.x, &p.skinned_attach_pos.y, &p.skinned_attach_pos.z);
+            std::sscanf(v.c_str() + a + 1, "%f,%f,%f", &p.rig.attach_pos.x, &p.rig.attach_pos.y, &p.rig.attach_pos.z);
         if (b != std::string::npos)
-            std::sscanf(v.c_str() + b + 1, "%f,%f,%f", &p.skinned_attach_rot.x, &p.skinned_attach_rot.y, &p.skinned_attach_rot.z);
+            std::sscanf(v.c_str() + b + 1, "%f,%f,%f", &p.rig.attach_rot.x, &p.rig.attach_rot.y, &p.rig.attach_rot.z);
         return true;
     }
+    // A file has the settings of what is on. In the text for undo they always stand, and this behind them.
+    if (starts_with(line, "SKINNED_MOTION_ON", v))   { p.rig.drive_from_motion = (v == "1"); return true; }
+    if (starts_with(line, "SKINNED_GAMEPLAY_ON", v)) { p.rig.drive_from_gameplay = (v == "1"); return true; }
     if (starts_with(line, "MESH_PATH", v))      { p.mesh_path = v; return true; }
     if (starts_with(line, "MESH_USE_ASSET", v)) { p.mesh_use_asset = (v == "1"); return true; }
 
@@ -1255,6 +1269,7 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
         const std::string rk = "TERRAIN_LAYERROUGH"  + std::to_string(i);
         const std::string nk = "TERRAIN_LAYERNSCALE" + std::to_string(i);
         const std::string uk = "TERRAIN_RULE" + std::to_string(i);
+        const std::string ok = "TERRAIN_RULE_ON" + std::to_string(i);
         if (starts_with(line, uk.c_str(), v)) {
             schizo::scene::TerrainLayerRule& lr = p.terrain_rule[i];
             std::istringstream rs(v);
@@ -1262,6 +1277,7 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
                                            lr.max_slope >> lr.slope_blend >> lr.noise >> lr.noise_scale >> lr.weight);
             return true;
         }
+        if (starts_with(line, ok.c_str(), v)) { p.terrain_rule[i].enabled = (v == "1"); return true; }
         if (starts_with(line, mk.c_str(), v)) { p.terrain_layer_mat[i] = v; return true; }
         if (starts_with(line, ek.c_str(), v)) { read_float(v, p.terrain_layer_metal[i]); return true; }
         if (starts_with(line, rk.c_str(), v)) { read_float(v, p.terrain_layer_rough[i]); return true; }
@@ -1379,6 +1395,7 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     if (starts_with(line, "TERRAIN_WATER_WAVES", v))   { std::sscanf(v.c_str(), "%f,%f,%f", &p.terrain_water_waves.x, &p.terrain_water_waves.y, &p.terrain_water_waves.z); return true; }
     if (starts_with(line, "TERRAIN_WATER_HORIZON", v)) { p.terrain_water_horizon = v == "1"; return true; }
     if (starts_with(line, "TERRAIN_WATER_LOOK", v))    { std::sscanf(v.c_str(), "%f,%f", &p.terrain_water_look.x, &p.terrain_water_look.y); return true; }
+    if (starts_with(line, "TERRAIN_WATER_ON", v))      { p.terrain_water = (v == "1"); return true; }
     if (starts_with(line, "TERRAIN_WATER", v)) {
         int phys = 1; float lvl = 0.5f;
         std::sscanf(v.c_str(), "%d,%f", &phys, &lvl);
@@ -1455,59 +1472,132 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     return false;
 }
 
-std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p, const DataSource& data) {
-    using namespace schizo::scene;
-
-    auto e = std::make_shared<Entity>(p.name);
-    e->SetTag(p.tag);
-    e->SetActive(p.active);
-
-    if (auto t = e->GetTransform()) {
-        t->SetLocalPosition(p.local_pos);
-        t->SetLocalRotation(p.local_rot);
-        t->SetLocalScale(p.local_scale);
-    }
-
-    if (auto mc = e->GetMeshComponent(); !p.mesh_path.empty() && mc) {
-        mc->mesh_path       = p.mesh_path;
-        mc->use_asset_mesh  = p.mesh_use_asset;
-    }
-
-    if (p.has_emitter)
-        if (auto* pec = e->GetParticleEmitterComponent()) *pec = p.emitter;
-    if (p.has_npc)
-        if (auto* nac = e->GetNpcAgentComponent()) *nac = p.npc;
-
-    if (auto smc = e->GetSkinnedMeshComponent(); !p.skinned_path.empty() && smc) {
-        smc->gltf_path  = p.skinned_path;
-        smc->clip_index = p.skinned_clip;
-        smc->playing    = p.skinned_play;
-        smc->speed      = p.skinned_speed;
-        smc->drive_from_motion = p.skinned_motion;
-        if (p.skinned_motion) {
-            smc->idle_clip      = static_cast<int>(p.skinned_motion_v.x);
-            smc->move_clip      = static_cast<int>(p.skinned_motion_v.y);
-            smc->move_threshold = p.skinned_motion_v.z;
+// The ground of a new terrain, out of its files.
+void read_ground(schizo::scene::TerrainComponent& tc, const ParsedEntity& p, const DataSource& data) {
+    if (!p.terrain_heights_file.empty()) {
+        if (const auto hb = data.open(p.terrain_heights_file)) {
+            auto& H = tc.MutableHeights();
+            hb->read(reinterpret_cast<char*>(H.data()),
+                    static_cast<std::streamsize>(H.size() * sizeof(float)));
+            tc.MarkDirty();
+        } else {
+            spdlog::warn("Terrain '{}' is flat: its file {}{} is missing", p.name, data.dir, p.terrain_heights_file);
         }
-        smc->drive_from_gameplay = p.skinned_gameplay;
-        smc->run_speed   = p.skinned_run;
-        smc->clips       = p.skinned_clips;
-        smc->upper_body  = p.skinned_upper;
-        smc->graph       = p.skinned_graph;
-        smc->attach_bone = p.skinned_attach_bone;
-        smc->attach_pos  = p.skinned_attach_pos;
-        smc->attach_rot  = p.skinned_attach_rot;
     }
-
-    if (p.has_transform_comp) {
-        e->AddComponent<TransformComponent>();
+    // Holes (caves).
+    if (!p.terrain_holes_file.empty()) {
+        if (const auto ob = data.open(p.terrain_holes_file)) {
+            auto& H2 = tc.MutableHoles();
+            ob->read(reinterpret_cast<char*>(H2.data()),
+                    static_cast<std::streamsize>(H2.size()));
+            tc.MarkDirty();
+        }
     }
+    if (!p.terrain_flow_file.empty()) {   // settled water (W4.6)
+        const auto fb = data.open(p.terrain_flow_file);
+        int32_t res = 0;
+        if (fb && fb->read(reinterpret_cast<char*>(&res), sizeof(res)) && res > 0 && res <= 4096) {
+            std::vector<glm::vec2> F(static_cast<size_t>(res) * res);
+            if (fb->read(reinterpret_cast<char*>(F.data()), static_cast<std::streamsize>(F.size() * sizeof(glm::vec2))))
+                tc.SetSettledFlow(res, std::move(F));
+        }
+    }
+    if (!p.terrain_splat_file.empty()) {
+        if (const auto sb = data.open(p.terrain_splat_file)) {
+            int sres = 0;
+            *sb >> sres;
+            sb->get(); // consume the newline after the header
+            if (sres > 0) {
+                tc.ResizeSplat(sres);
+                std::vector<uint8_t> S(static_cast<size_t>(sres) * sres * 4, 0);
+                sb->read(reinterpret_cast<char*>(S.data()), static_cast<std::streamsize>(S.size()));
+                tc.SetSplatRGBA(0, S);
+                if (!p.terrain_splat2_file.empty()) {
+                    const auto sb2 = data.open(p.terrain_splat2_file);
+                    int r2 = 0;
+                    if (sb2 && (*sb2 >> r2) && r2 == sres) {
+                        sb2->get();
+                        std::vector<uint8_t> S2(S.size(), 0);
+                        sb2->read(reinterpret_cast<char*>(S2.data()), static_cast<std::streamsize>(S2.size()));
+                        tc.SetSplatRGBA(4, S2);
+                    }
+                }
+            }
+        }
+    }
+    // Stamps and splines (0.9.24). The saved heights already hold them;
+    // the sidecar gives back the ground beneath so they stay editable.
+    if (!p.terrain_stamps.empty() || !p.terrain_splines.empty()) {
+        tc.MutableStamps()  = p.terrain_stamps;
+        tc.MutableSplines() = p.terrain_splines;
+        bool based = false;
+        if (!p.terrain_stack_file.empty()) {
+            if (const auto kb = data.open(p.terrain_stack_file)) {
+                const std::string bytes((std::istreambuf_iterator<char>(*kb)), std::istreambuf_iterator<char>());
+                based = schizo::scene::load_stack_sidecar(tc, bytes);
+            }
+        }
+        // No sidecar: estimate the ground beneath. Taking the saved
+        // heights as both base and "stamps applied twice" makes the next
+        // rebuild subtract one application: exact for added shapes;
+        // flattened ground stays flat (it is lost, not doubled).
+        if (!based) {
+            tc.StackBaseHeights() = tc.Heights();
+            std::vector<float> twice = tc.Heights();
+            schizo::scene::apply_terrain_stack(tc, twice);
+            tc.StackLastHeights() = std::move(twice);
+            tc.MarkStackDirty();
+        }
+    }
+}
 
-    if (p.has_mesh_renderer) {
-        auto mr = e->AddComponent<MeshRendererComponent>(
-            static_cast<MeshType>(p.mesh_renderer_type),
-            p.mesh_renderer_color);
-        if (mr) {
+// The component that a block has settings for: a new object gets it, any other has it or not.
+template <class T, class... Args>
+std::shared_ptr<T> component_of(schizo::scene::Entity& e, bool is_new, bool in_block, Args&&... args) {
+    if (!is_new) return e.GetComponent<T>();
+    return in_block ? e.AddComponent<T>(std::forward<Args>(args)...) : nullptr;
+}
+
+// Puts what a block says onto an object.
+//
+// A new one gets all of it, and its ground, plants and the like out of `data`. For one
+// that exists `was` is what it says itself (WriteSettings), and only what differs from
+// that is set. So nothing else on it is touched -- where Play has moved it, the clip a
+// script plays -- and nothing is built again that has not changed. Its components are the
+// ones it has.
+void apply_block(schizo::scene::Entity& e, const ParsedEntity& p, const ParsedEntity* was, const DataSource* data) {
+    using namespace schizo::scene;
+    using P = ParsedEntity;
+    const bool is_new = !was;
+    const auto set    = [&](auto... value) { return is_new || (... || (p.*value != was->*value)); };
+    const auto set_at = [&](auto values, int i) { return is_new || (p.*values)[i] != (was->*values)[i]; };
+
+    if (set(&P::name))   e.SetName(p.name);
+    if (set(&P::tag))    e.SetTag(p.tag);
+    if (set(&P::active)) e.SetActive(p.active);
+
+    Transform& t = *e.GetTransform();
+    if (set(&P::local_pos))   t.SetLocalPosition(p.local_pos);
+    if (set(&P::local_rot))   t.SetLocalRotation(p.local_rot);
+    if (set(&P::local_scale)) t.SetLocalScale(p.local_scale);
+
+    if (set(&P::mesh_path, &P::mesh_use_asset) && (!is_new || !p.mesh_path.empty())) {
+        MeshComponent& mc = *e.GetMeshComponent();
+        if (mc.mesh_path != p.mesh_path) mc.InvalidateCache();
+        mc.mesh_path      = p.mesh_path;
+        mc.use_asset_mesh = p.mesh_use_asset;
+    }
+    if (is_new ? p.has_emitter : p.emitter != was->emitter) *e.GetParticleEmitterComponent() = p.emitter;
+    if (is_new ? p.has_npc : p.npc != was->npc)             *e.GetNpcAgentComponent() = p.npc;
+    if (is_new ? p.rig.active() : p.rig != was->rig)        *e.GetSkinnedMeshComponent() = p.rig;
+
+    component_of<TransformComponent>(e, is_new, p.has_transform_comp);
+
+    if (auto mr = component_of<MeshRendererComponent>(e, is_new, p.has_mesh_renderer,
+                                                      static_cast<MeshType>(p.mesh_renderer_type), p.mesh_renderer_color)) {
+        if (set(&P::mesh_renderer_type))  mr->SetMeshType(static_cast<MeshType>(p.mesh_renderer_type));
+        if (set(&P::mesh_renderer_color)) mr->SetColor(p.mesh_renderer_color);
+        if (set(&P::mesh_renderer_alpha_mode, &P::mesh_renderer_has_alpha_mode, &P::mesh_renderer_transparent)) {
             // Prefer the new MESH_RENDERER_ALPHA_MODE key if present; fall
             // back to the legacy transparent bool so old saves still work.
             if (p.mesh_renderer_has_alpha_mode &&
@@ -1517,289 +1607,207 @@ std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p, c
             } else {
                 mr->SetTransparent(p.mesh_renderer_transparent);
             }
-            mr->SetAlphaCutoff(p.mesh_renderer_alpha_cutoff);
-            mr->SetMetallic(p.mesh_renderer_metallic);
-            mr->SetRoughness(p.mesh_renderer_roughness);
-            mr->SetOcclusion(p.mesh_renderer_occlusion);
-            mr->SetEmissive(p.mesh_renderer_emissive);
-            mr->SetEmissiveIntensity(p.mesh_renderer_emissive_intensity);
-            mr->SetAlbedoTexturePath(p.mesh_renderer_albedo_tex);
-            mr->SetMaterialPath(p.mesh_renderer_material);
-            mr->SetOverrideAssetMaterial(p.mesh_renderer_override_asset_mat);
-            mr->SetMaterialOverrides(p.mesh_renderer_matovr);
-            mr->SetUvScale(p.mesh_renderer_uv_scale);
-            mr->SetUvOffset(p.mesh_renderer_uv_offset);
         }
+        if (set(&P::mesh_renderer_alpha_cutoff))       mr->SetAlphaCutoff(p.mesh_renderer_alpha_cutoff);
+        if (set(&P::mesh_renderer_metallic))           mr->SetMetallic(p.mesh_renderer_metallic);
+        if (set(&P::mesh_renderer_roughness))          mr->SetRoughness(p.mesh_renderer_roughness);
+        if (set(&P::mesh_renderer_occlusion))          mr->SetOcclusion(p.mesh_renderer_occlusion);
+        if (set(&P::mesh_renderer_emissive))           mr->SetEmissive(p.mesh_renderer_emissive);
+        if (set(&P::mesh_renderer_emissive_intensity)) mr->SetEmissiveIntensity(p.mesh_renderer_emissive_intensity);
+        if (set(&P::mesh_renderer_albedo_tex))         mr->SetAlbedoTexturePath(p.mesh_renderer_albedo_tex);
+        if (set(&P::mesh_renderer_material))           mr->SetMaterialPath(p.mesh_renderer_material);
+        if (set(&P::mesh_renderer_override_asset_mat)) mr->SetOverrideAssetMaterial(p.mesh_renderer_override_asset_mat);
+        if (set(&P::mesh_renderer_matovr))             mr->SetMaterialOverrides(p.mesh_renderer_matovr);
+        if (set(&P::mesh_renderer_uv_scale))           mr->SetUvScale(p.mesh_renderer_uv_scale);
+        if (set(&P::mesh_renderer_uv_offset))          mr->SetUvOffset(p.mesh_renderer_uv_offset);
     }
 
     // Bounds-check the saved light type against the enum range to avoid
     // constructing a LightComponent with garbage that would UB downstream.
-    if (p.has_light && p.light_type >= 0 &&
-        p.light_type < static_cast<int>(LightType::MAX_TYPES)) {
-        auto lc = e->AddComponent<LightComponent>(
-            static_cast<LightType>(p.light_type), "Light");
-        if (lc) {
-            lc->SetEnabled(p.light_enabled);
+    const bool known_light = p.has_light && p.light_type >= 0 && p.light_type < static_cast<int>(LightType::MAX_TYPES);
+    if (auto lc = component_of<LightComponent>(e, is_new, known_light, static_cast<LightType>(p.light_type), "Light")) {
+        if (set(&P::light_enabled)) lc->SetEnabled(p.light_enabled);
+        if (set(&P::light_temperature, &P::light_color, &P::light_has_color)) {
             // First the temperature: it works a colour out, and the lamp's own one is to stay.
             lc->SetTemperature(p.light_temperature);
             if (p.light_has_color) lc->SetColor(p.light_color);
-            lc->SetIntensity(p.light_intensity);
-            lc->SetRange(p.light_range);
-            lc->SetSpotAngles(p.light_spot_angles.x, p.light_spot_angles.y);
-            lc->SetSpotFalloff(p.light_spot_falloff);
-            lc->SetCastShadow(p.light_cast_shadow);
-            lc->SetShadowQuality(static_cast<ShadowQuality>(p.light_shadow_quality));
-            lc->SetShadowBias(p.light_shadow_bias.x, p.light_shadow_bias.y);
-            lc->SetShadowFilterRadius(p.light_shadow_filter);
-            lc->SetShadowPlanes(p.light_shadow_planes.x, p.light_shadow_planes.y);
-            lc->SetCascadeCount(static_cast<uint32_t>(std::max(1, p.light_cascade_count)));
-            lc->SetVolumetricIntensity(p.light_volumetric);
-            lc->SetAreaSize(p.light_area_size);
-            lc->SetTwoSided(p.light_two_sided);
-            lc->SetCookiePath(p.light_cookie);
         }
+        if (set(&P::light_intensity))      lc->SetIntensity(p.light_intensity);
+        if (set(&P::light_range))          lc->SetRange(p.light_range);
+        if (set(&P::light_spot_angles))    lc->SetSpotAngles(p.light_spot_angles.x, p.light_spot_angles.y);
+        if (set(&P::light_spot_falloff))   lc->SetSpotFalloff(p.light_spot_falloff);
+        if (set(&P::light_cast_shadow))    lc->SetCastShadow(p.light_cast_shadow);
+        if (set(&P::light_shadow_quality)) lc->SetShadowQuality(static_cast<ShadowQuality>(p.light_shadow_quality));
+        if (set(&P::light_shadow_bias))    lc->SetShadowBias(p.light_shadow_bias.x, p.light_shadow_bias.y);
+        if (set(&P::light_shadow_filter))  lc->SetShadowFilterRadius(p.light_shadow_filter);
+        if (set(&P::light_shadow_planes))  lc->SetShadowPlanes(p.light_shadow_planes.x, p.light_shadow_planes.y);
+        if (set(&P::light_cascade_count))  lc->SetCascadeCount(static_cast<uint32_t>(std::max(1, p.light_cascade_count)));
+        if (set(&P::light_volumetric))     lc->SetVolumetricIntensity(p.light_volumetric);
+        if (set(&P::light_area_size))      lc->SetAreaSize(p.light_area_size);
+        if (set(&P::light_two_sided))      lc->SetTwoSided(p.light_two_sided);
+        if (set(&P::light_cookie))         lc->SetCookiePath(p.light_cookie);
     }
 
-    if (p.has_collider &&
-        p.collider_shape >= 0 &&
-        p.collider_shape < static_cast<int>(ColliderShape::MAX_SHAPES))
-    {
-        auto col = e->AddComponent<ColliderComponent>(
-            static_cast<ColliderShape>(p.collider_shape));
-        if (col) {
-            col->SetHalfExtents(p.collider_half_extents);
-            col->SetRadius(p.collider_radius);
-            col->SetHeight(p.collider_height);
-            col->SetPlaneNormal(p.collider_plane_normal);
-            col->SetOffset(p.collider_offset);
-            col->SetDynamic(p.collider_dynamic);
-            col->SetMass(p.collider_mass);
-            col->SetFriction(p.collider_friction);
-            col->SetBounce(p.collider_bounce);
-            col->SetTrigger(p.collider_trigger);
-            col->SetLayer(static_cast<uint8_t>(p.collider_layer));
-            col->SetMask(p.collider_mask);
-        }
+    const bool known_shape = p.collider_shape >= 0 && p.collider_shape < static_cast<int>(ColliderShape::MAX_SHAPES);
+    if (auto col = component_of<ColliderComponent>(e, is_new, p.has_collider && known_shape, static_cast<ColliderShape>(p.collider_shape))) {
+        if (set(&P::collider_shape) && known_shape) col->SetShape(static_cast<ColliderShape>(p.collider_shape));
+        if (set(&P::collider_half_extents)) col->SetHalfExtents(p.collider_half_extents);
+        if (set(&P::collider_radius))       col->SetRadius(p.collider_radius);
+        if (set(&P::collider_height))       col->SetHeight(p.collider_height);
+        if (set(&P::collider_plane_normal)) col->SetPlaneNormal(p.collider_plane_normal);
+        if (set(&P::collider_offset))       col->SetOffset(p.collider_offset);
+        if (set(&P::collider_dynamic))      col->SetDynamic(p.collider_dynamic);
+        if (set(&P::collider_mass))         col->SetMass(p.collider_mass);
+        if (set(&P::collider_friction))     col->SetFriction(p.collider_friction);
+        if (set(&P::collider_bounce))       col->SetBounce(p.collider_bounce);
+        if (set(&P::collider_trigger))      col->SetTrigger(p.collider_trigger);
+        if (set(&P::collider_layer))        col->SetLayer(static_cast<uint8_t>(p.collider_layer));
+        if (set(&P::collider_mask))         col->SetMask(p.collider_mask);
     }
 
-    if (p.has_camera) {
-        auto cam = e->AddComponent<CameraComponent>();
-        if (cam) {
-            cam->SetProjection(p.camera_projection == 1
-                                   ? CameraProjection::Orthographic
-                                   : CameraProjection::Perspective);
-            cam->SetFOV(p.camera_fov);
+    if (auto cam = component_of<CameraComponent>(e, is_new, p.has_camera)) {
+        if (set(&P::camera_projection))
+            cam->SetProjection(p.camera_projection == 1 ? CameraProjection::Orthographic : CameraProjection::Perspective);
+        if (set(&P::camera_fov)) cam->SetFOV(p.camera_fov);
+        if (set(&P::camera_near, &P::camera_far)) {      // a near plane pushes the far one
             cam->SetNearPlane(p.camera_near);
             cam->SetFarPlane(p.camera_far);
-            cam->SetOrthographicSize(p.camera_ortho_size);
-            cam->SetClearColor(p.camera_clear_color);
         }
+        if (set(&P::camera_ortho_size))  cam->SetOrthographicSize(p.camera_ortho_size);
+        if (set(&P::camera_clear_color)) cam->SetClearColor(p.camera_clear_color);
     }
 
-    if (p.has_audio_src) {
-        auto as = e->AddComponent<AudioSourceComponent>();
-        if (as) {
-            as->SetClipPath(p.audio_src_clip);   // also derives the clip GUID
-            as->SetVolume(p.audio_src_volume);
-            as->SetPitch(p.audio_src_pitch);
-            as->SetRadius(p.audio_src_radius);
-            as->SetLooping(p.audio_src_loop);
-            as->SetSpatial(p.audio_src_spatial);
-            as->SetPlayOnStart(p.audio_src_play_on_start);
-            as->SetBus(p.audio_src_bus);
-        }
+    if (auto as = component_of<AudioSourceComponent>(e, is_new, p.has_audio_src)) {
+        if (set(&P::audio_src_clip))          as->SetClipPath(p.audio_src_clip);   // also derives the clip GUID
+        if (set(&P::audio_src_volume))        as->SetVolume(p.audio_src_volume);
+        if (set(&P::audio_src_pitch))         as->SetPitch(p.audio_src_pitch);
+        if (set(&P::audio_src_radius))        as->SetRadius(p.audio_src_radius);
+        if (set(&P::audio_src_loop))          as->SetLooping(p.audio_src_loop);
+        if (set(&P::audio_src_spatial))       as->SetSpatial(p.audio_src_spatial);
+        if (set(&P::audio_src_play_on_start)) as->SetPlayOnStart(p.audio_src_play_on_start);
+        if (set(&P::audio_src_bus))           as->SetBus(p.audio_src_bus);
     }
 
-    if (p.has_biomes) {
-        auto bc = e->AddComponent<schizo::scene::BiomeComponent>();
-        bc->SetMoisture(p.biome_moisture);
-        auto& bs = bc->MutableBiomes();
-        for (size_t bi = 0; bi < p.biomes.size(); ++bi) {
-            schizo::scene::Biome b = p.biomes[bi];
+    if (auto bc = component_of<BiomeComponent>(e, is_new, p.has_biomes)) {
+        if (set(&P::biome_moisture)) bc->SetMoisture(p.biome_moisture);
+        for (size_t bi = 0; is_new && bi < p.biomes.size(); ++bi) {
+            Biome b = p.biomes[bi];
             if (bi < p.biome_paints.size() && !p.biome_paints[bi].empty()) {
-                const auto pb = data.open(p.biome_paints[bi]);
-                std::vector<uint8_t> px(static_cast<size_t>(schizo::scene::kBiomeRes) * schizo::scene::kBiomeRes);
+                const auto pb = data->open(p.biome_paints[bi]);
+                std::vector<uint8_t> px(static_cast<size_t>(kBiomeRes) * kBiomeRes);
                 if (pb && pb->read(reinterpret_cast<char*>(px.data()), static_cast<std::streamsize>(px.size()))) b.paint = std::move(px);
             }
-            bs.push_back(std::move(b));
+            bc->MutableBiomes().push_back(std::move(b));
         }
     }
 
-    if (!p.foliage.empty()) {
-        auto fc = e->AddComponent<schizo::scene::FoliageComponent>();
+    if (is_new && !p.foliage.empty()) {
+        auto fc = e.AddComponent<FoliageComponent>();
         auto& layers = fc->MutableLayers();
         for (size_t li = 0; li < p.foliage.size(); ++li) {
-            schizo::scene::FoliageLayer l = p.foliage[li];
+            FoliageLayer l = p.foliage[li];
             if (li < p.foliage_masks.size() && !p.foliage_masks[li].empty()) {
-                const auto mb = data.open(p.foliage_masks[li]);
-                std::vector<uint8_t> m(static_cast<size_t>(schizo::scene::kFoliageMaskRes) * schizo::scene::kFoliageMaskRes);
+                const auto mb = data->open(p.foliage_masks[li]);
+                std::vector<uint8_t> m(static_cast<size_t>(kFoliageMaskRes) * kFoliageMaskRes);
                 if (mb && mb->read(reinterpret_cast<char*>(m.data()), static_cast<std::streamsize>(m.size()))) l.mask = std::move(m);
             }
             layers.push_back(std::move(l));
         }
     }
 
-    if (p.has_audio_listener) {
-        auto al = e->AddComponent<AudioListenerComponent>();
-        if (al) {
-            al->SetMasterGain(p.audio_listener_gain);
-            al->SetActive(p.audio_listener_active);
-        }
+    if (auto al = component_of<AudioListenerComponent>(e, is_new, p.has_audio_listener)) {
+        if (set(&P::audio_listener_gain))   al->SetMasterGain(p.audio_listener_gain);
+        if (set(&P::audio_listener_active)) al->SetActive(p.audio_listener_active);
     }
 
-    if (p.has_terrain) {
-        auto tc = e->AddComponent<TerrainComponent>(p.terrain_res, p.terrain_size);
-        if (tc) {
-            tc->SetHeightScale(p.terrain_height_scale);
-            if (!p.terrain_heights_file.empty()) {
-                if (const auto hb = data.open(p.terrain_heights_file)) {
-                    auto& H = tc->MutableHeights();
-                    hb->read(reinterpret_cast<char*>(H.data()),
-                            static_cast<std::streamsize>(H.size() * sizeof(float)));
-                    tc->MarkDirty();
-                } else {
-                    spdlog::warn("Terrain '{}' is flat: its file {}{} is missing", p.name, data.dir, p.terrain_heights_file);
-                }
-            }
-            // Splat layers + tiling + the painted splatmap.
-            tc->SetTriplanar(p.terrain_triplanar);
-            tc->SetTriplanarSharpness(p.terrain_tri_sharp);
-            tc->SetTilingVariation(p.terrain_variation);
-            for (int i = 0; i < schizo::scene::kTerrainLayers; ++i) {
-                tc->SetLayerPath(i, p.terrain_layer[i]);
-                tc->SetLayerMaterial(i, p.terrain_layer_mat[i]);
-                tc->SetTiling(i, p.terrain_tiling[i]);
-                tc->SetLayerMetallic(i,    p.terrain_layer_metal[i]);
-                tc->SetLayerRoughness(i,   p.terrain_layer_rough[i]);
-                tc->SetLayerNormalScale(i, p.terrain_layer_nscale[i]);
-                tc->SetLayerRule(i, p.terrain_rule[i]);
-            }
-            // Holes (caves).
-            if (!p.terrain_holes_file.empty()) {
-                if (const auto ob = data.open(p.terrain_holes_file)) {
-                    auto& H2 = tc->MutableHoles();
-                    ob->read(reinterpret_cast<char*>(H2.data()),
-                            static_cast<std::streamsize>(H2.size()));
-                    tc->MarkDirty();
-                }
-            }
-            if (!p.terrain_flow_file.empty()) {   // settled water (W4.6)
-                const auto fb = data.open(p.terrain_flow_file);
-                int32_t res = 0;
-                if (fb && fb->read(reinterpret_cast<char*>(&res), sizeof(res)) && res > 0 && res <= 4096) {
-                    std::vector<glm::vec2> F(static_cast<size_t>(res) * res);
-                    if (fb->read(reinterpret_cast<char*>(F.data()), static_cast<std::streamsize>(F.size() * sizeof(glm::vec2))))
-                        tc->SetSettledFlow(res, std::move(F));
-                }
-            }
-            // Integrated water.
-            if (p.terrain_water) {
-                tc->SetWaterEnabled(true);
-                tc->SetWaterPhysical(p.terrain_water_physical);
-                tc->SetWaterLevel(p.terrain_water_level);
-                tc->SetWaterDeepColor(p.terrain_water_deep);
-                tc->SetWaterShallowColor(p.terrain_water_shallow);
+    if (auto tc = component_of<TerrainComponent>(e, is_new, p.has_terrain, p.terrain_res, p.terrain_size)) {
+        if (set(&P::terrain_height_scale)) tc->SetHeightScale(p.terrain_height_scale);
+        // Splat layers + tiling (the painted splatmap follows below).
+        if (set(&P::terrain_triplanar)) tc->SetTriplanar(p.terrain_triplanar);
+        if (set(&P::terrain_tri_sharp)) tc->SetTriplanarSharpness(p.terrain_tri_sharp);
+        if (set(&P::terrain_variation)) tc->SetTilingVariation(p.terrain_variation);
+        for (int i = 0; i < kTerrainLayers; ++i) {
+            if (set_at(&P::terrain_layer, i))        tc->SetLayerPath(i, p.terrain_layer[i]);
+            if (set_at(&P::terrain_layer_mat, i))    tc->SetLayerMaterial(i, p.terrain_layer_mat[i]);
+            if (set_at(&P::terrain_tiling, i))       tc->SetTiling(i, p.terrain_tiling[i]);
+            if (set_at(&P::terrain_layer_metal, i))  tc->SetLayerMetallic(i,    p.terrain_layer_metal[i]);
+            if (set_at(&P::terrain_layer_rough, i))  tc->SetLayerRoughness(i,   p.terrain_layer_rough[i]);
+            if (set_at(&P::terrain_layer_nscale, i)) tc->SetLayerNormalScale(i, p.terrain_layer_nscale[i]);
+            if (set_at(&P::terrain_rule, i))         tc->SetLayerRule(i, p.terrain_rule[i]);
+        }
+        // Integrated water.
+        if (!is_new || p.terrain_water) {
+            if (set(&P::terrain_water))          tc->SetWaterEnabled(p.terrain_water);
+            if (set(&P::terrain_water_physical)) tc->SetWaterPhysical(p.terrain_water_physical);
+            if (set(&P::terrain_water_level))    tc->SetWaterLevel(p.terrain_water_level);
+            if (set(&P::terrain_water_deep))     tc->SetWaterDeepColor(p.terrain_water_deep);
+            if (set(&P::terrain_water_shallow))  tc->SetWaterShallowColor(p.terrain_water_shallow);
+            if (set(&P::terrain_water_waves)) {
                 tc->SetWaterWaveHeight(p.terrain_water_waves.x);
                 tc->SetWaterWaveSpeed(p.terrain_water_waves.y);
                 tc->SetWaterWaveScale(p.terrain_water_waves.z);
+            }
+            if (set(&P::terrain_water_look)) {
                 tc->SetWaterClarity(p.terrain_water_look.x);
                 tc->SetWaterReflectivity(p.terrain_water_look.y);
-                tc->SetWaterToHorizon(p.terrain_water_horizon);
             }
-            if (!p.terrain_splat_file.empty()) {
-                if (const auto sb = data.open(p.terrain_splat_file)) {
-                    int sres = 0;
-                    *sb >> sres;
-                    sb->get(); // consume the newline after the header
-                    if (sres > 0) {
-                        tc->ResizeSplat(sres);
-                        std::vector<uint8_t> S(static_cast<size_t>(sres) * sres * 4, 0);
-                        sb->read(reinterpret_cast<char*>(S.data()), static_cast<std::streamsize>(S.size()));
-                        tc->SetSplatRGBA(0, S);
-                        if (!p.terrain_splat2_file.empty()) {
-                            const auto sb2 = data.open(p.terrain_splat2_file);
-                            int r2 = 0;
-                            if (sb2 && (*sb2 >> r2) && r2 == sres) {
-                                sb2->get();
-                                std::vector<uint8_t> S2(S.size(), 0);
-                                sb2->read(reinterpret_cast<char*>(S2.data()), static_cast<std::streamsize>(S2.size()));
-                                tc->SetSplatRGBA(4, S2);
-                            }
-                        }
-                    }
-                }
-            }
-            // Stamps and splines (0.9.24). The saved heights already hold them;
-            // the sidecar gives back the ground beneath so they stay editable.
-            if (!p.terrain_stamps.empty() || !p.terrain_splines.empty()) {
-                tc->MutableStamps()  = p.terrain_stamps;
-                tc->MutableSplines() = p.terrain_splines;
-                bool based = false;
-                if (!p.terrain_stack_file.empty()) {
-                    if (const auto kb = data.open(p.terrain_stack_file)) {
-                        const std::string bytes((std::istreambuf_iterator<char>(*kb)), std::istreambuf_iterator<char>());
-                        based = schizo::scene::load_stack_sidecar(*tc, bytes);
-                    }
-                }
-                // No sidecar: estimate the ground beneath. Taking the saved
-                // heights as both base and "stamps applied twice" makes the next
-                // rebuild subtract one application: exact for added shapes;
-                // flattened ground stays flat (it is lost, not doubled).
-                if (!based) {
-                    tc->StackBaseHeights() = tc->Heights();
-                    std::vector<float> twice = tc->Heights();
-                    schizo::scene::apply_terrain_stack(*tc, twice);
-                    tc->StackLastHeights() = std::move(twice);
-                    tc->MarkStackDirty();
-                }
-            }
+            if (set(&P::terrain_water_horizon)) tc->SetWaterToHorizon(p.terrain_water_horizon);
         }
+        if (is_new) read_ground(*tc, p, *data);
     }
 
-    if (p.has_script) {
-        if (auto sc = e->AddComponent<ScriptComponent>(p.script_path)) {
-            sc->SetEnabled(p.script_enabled);
+    if (auto sc = component_of<ScriptComponent>(e, is_new, p.has_script, p.script_path)) {
+        if (!is_new && set(&P::script_path)) sc->SetScriptPath(p.script_path);
+        if (set(&P::script_enabled)) sc->SetEnabled(p.script_enabled);
+        if (set(&P::script_params)) {
+            sc->ClearParams();
             for (const auto& [k, val] : p.script_params) sc->SetParam(k, val);
         }
     }
 
-    if (p.has_water) {
-        if (auto wc = e->AddComponent<WaterComponent>()) {
-            wc->SetPhysical(p.water_physical);
-            wc->SetSize(p.water_size);
-            wc->SetDeepColor(p.water_deep);
-            wc->SetShallowColor(p.water_shallow);
+    if (auto wc = component_of<WaterComponent>(e, is_new, p.has_water)) {
+        if (set(&P::water_physical)) wc->SetPhysical(p.water_physical);
+        if (set(&P::water_size))     wc->SetSize(p.water_size);
+        if (set(&P::water_deep))     wc->SetDeepColor(p.water_deep);
+        if (set(&P::water_shallow))  wc->SetShallowColor(p.water_shallow);
+        if (set(&P::water_waves)) {
             wc->SetWaveHeight(p.water_waves.x);
             wc->SetWaveSpeed(p.water_waves.y);
             wc->SetWaveScale(p.water_waves.z);
+        }
+        if (set(&P::water_look)) {
             wc->SetClarity(p.water_look.x);
             wc->SetReflectivity(p.water_look.y);
-            wc->SetPriority(p.water_priority);
-            wc->SetRiverBed(p.water_bed);
-            if (p.has_water_seed) wc->SetSeed(p.water_seed);
-            if (p.water_path.size() >= 2) wc->SetPath(p.water_path);
-            if (p.water_mask_nx > 0) wc->SetMask(p.water_mask_nx, p.water_mask_nz, p.water_mask);
         }
+        if (set(&P::water_priority)) wc->SetPriority(p.water_priority);
+        if (set(&P::water_bed))      wc->SetRiverBed(p.water_bed);
+        if (is_new && p.has_water_seed)         wc->SetSeed(p.water_seed);
+        if (is_new && p.water_path.size() >= 2) wc->SetPath(p.water_path);
+        if (is_new && p.water_mask_nx > 0)      wc->SetMask(p.water_mask_nx, p.water_mask_nz, p.water_mask);
     }
 
-    if (p.has_fog_volume) {
-        if (auto fv = e->AddComponent<FogVolumeComponent>()) {
-            fv->SetShape(p.fog_shape == 1 ? FogVolumeComponent::Shape::Sphere : FogVolumeComponent::Shape::Box);
-            fv->SetSize(p.fog_size);
+    if (auto fv = component_of<FogVolumeComponent>(e, is_new, p.has_fog_volume)) {
+        if (set(&P::fog_shape)) fv->SetShape(p.fog_shape == 1 ? FogVolumeComponent::Shape::Sphere : FogVolumeComponent::Shape::Box);
+        if (set(&P::fog_size))  fv->SetSize(p.fog_size);
+        if (set(&P::fog_look)) {
             fv->SetColor(glm::vec3(p.fog_look));
             fv->SetDensity(p.fog_look.w);
+        }
+        if (set(&P::fog_glow)) {
             fv->SetGlow(glm::vec3(p.fog_glow));
             fv->SetEdge(p.fog_glow.w);
         }
     }
 
-    if (p.has_dry_volume) {
-        if (auto dv = e->AddComponent<DryVolumeComponent>()) {
-            dv->SetShape(p.dry_shape == 1 ? DryVolumeComponent::Shape::Ellipsoid : DryVolumeComponent::Shape::Box);
-            dv->SetSize(p.dry_size);
-        }
+    if (auto dv = component_of<DryVolumeComponent>(e, is_new, p.has_dry_volume)) {
+        if (set(&P::dry_shape)) dv->SetShape(p.dry_shape == 1 ? DryVolumeComponent::Shape::Ellipsoid : DryVolumeComponent::Shape::Box);
+        if (set(&P::dry_size))  dv->SetSize(p.dry_size);
     }
+}
 
+std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p, const DataSource& data) {
+    auto e = std::make_shared<schizo::scene::Entity>(p.name);
+    apply_block(*e, p, nullptr, &data);
     return e;
 }
 
@@ -1848,6 +1856,13 @@ bool apply_line_to_header(ParsedFile& f, const std::string& line) {
     }
     if (starts_with(line, "WIND", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &a.foliage_wind, &a.gusts, &a.tree_stiffness); return true; }
     return false;
+}
+
+void set_environment(schizo::scene::Scene& scene, const ParsedFile& f) {
+    scene.SetSkyHdr(f.sky_hdr);
+    scene.SetSkyIntensity(f.sky_intensity);
+    scene.SetSkyFixedExposure(f.sky_fixed_exposure);
+    scene.SetAtmosphere(f.atmosphere);
 }
 
 // Up to 0.9.49 "Save as Prefab" in the Inspector wrote files of another kind, also with
@@ -1958,7 +1973,50 @@ void give_components(const ParsedFile& f, const std::vector<SceneSerializer::Obj
     else for (auto& c : all) c.object->KeepText().components = std::move(c.lines);
 }
 
+// The lines of WriteSettings, one by one.
+template <class Line>
+void each_line(const std::string& text, Line&& line) {
+    std::istringstream in(text);
+    for (std::string l; std::getline(in, l);) line(l);
+}
+
 } // namespace
+
+std::string SceneSerializer::WriteSettings(const schizo::scene::Entity& object) {
+    std::ostringstream text;
+    gws::assets::exact_numbers(text);
+    text << "NAME=" << object.GetName() << "\n";
+    text << "ACTIVE=" << (object.IsActive() ? "1" : "0") << "\n";
+    text << "TAG=" << object.GetTag() << "\n";
+    write_settings(text, object, nullptr);
+    return std::move(text).str();
+}
+
+bool SceneSerializer::ChangeSettings(schizo::scene::Entity& object, const FieldChanges& changes, bool after, const glm::vec3& moved) {
+    const std::string now = WriteSettings(object), wanted = with_fields(now, changes, after);
+    ParsedEntity was, to;
+    each_line(now, [&](const std::string& line) { apply_line_to_entity(was, line); });
+    each_line(wanted, [&](const std::string& line) { apply_line_to_entity(to, line); });
+    const bool elsewhere = moved != glm::vec3(0.0f) && !object.GetParent() && to.local_pos != was.local_pos;
+    if (elsewhere) to.local_pos += moved;
+    apply_block(object, to, &was, nullptr);
+    return elsewhere || changed_fields(WriteSettings(object), wanted).empty();
+}
+
+std::string SceneSerializer::WriteEnvironment(const schizo::scene::Scene& scene) {
+    std::ostringstream text;
+    gws::assets::exact_numbers(text);
+    write_environment(text, scene, /*every=*/true);
+    return std::move(text).str();
+}
+
+bool SceneSerializer::ChangeEnvironment(schizo::scene::Scene& scene, const FieldChanges& changes, bool after) {
+    const std::string wanted = with_fields(WriteEnvironment(scene), changes, after);
+    ParsedFile to;
+    each_line(wanted, [&](const std::string& line) { apply_line_to_header(to, line); });
+    set_environment(scene, to);
+    return changed_fields(WriteEnvironment(scene), wanted).empty();
+}
 
 std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::string& filepath, std::string* why) {
     const auto no = [&](const char* reason) {
@@ -1975,10 +2033,7 @@ std::shared_ptr<schizo::scene::Scene> SceneSerializer::LoadScene(const std::stri
         if (f.problem) return no(f.problem);
 
         auto scene = std::make_shared<schizo::scene::Scene>(f.scene_name);
-        scene->SetSkyHdr(f.sky_hdr);
-        scene->SetSkyIntensity(f.sky_intensity);
-        scene->SetSkyFixedExposure(f.sky_fixed_exposure);
-        scene->SetAtmosphere(f.atmosphere);
+        set_environment(*scene, f);
         scene->GetKeptText().lines = std::move(f.unknown);
         scene->GetKeptText().sections = std::move(f.sections);
         const auto objects = build(f, {dir_of(schizo::scene::to_utf8(filepath))}, /*keep_ids=*/true);

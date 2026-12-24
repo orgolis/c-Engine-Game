@@ -7,6 +7,8 @@ add_library(editor_core STATIC
     src/scene_serializer.cpp
     src/editor_scene.cpp
     src/edit_coalescer.cpp
+    src/field_edits.cpp
+    src/object_edits.cpp
     src/undo_redo_manager.cpp
     src/objects_step.cpp
     src/object_copies.cpp
@@ -134,6 +136,7 @@ target_sources(editor
         src/dropped_files.cpp
         src/prefabs.cpp
         src/viewport_bar.cpp
+        src/test_input.cpp
         src/view_camera.cpp
         src/water_tools.cpp
         src/project.cpp

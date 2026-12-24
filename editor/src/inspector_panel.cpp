@@ -128,6 +128,32 @@ struct PrefabEditGuard {
     }
 };
 
+// What a widget shows while its object does not have it yet: a slider that is applied when it is
+// let go, a path that is taken over when its field is left. It is the object's own value again
+// as soon as that is another one: another object is shown, or an undo has changed it.
+template <class T>
+struct Pending {
+    T        value{};
+    T        seen{};
+    uint32_t of = 0;
+    void follow(uint32_t object, const T& now) {
+        if (object == of && now == seen) return;
+        value = seen = now;
+        of = object;
+    }
+};
+struct PendingPath {
+    char        text[260] = {};
+    std::string seen;
+    uint32_t    of = 0;
+    void follow(uint32_t object, const std::string& now) {
+        if (object == of && now == seen) return;
+        std::snprintf(text, sizeof text, "%s", now.c_str());
+        seen = now;
+        of = object;
+    }
+};
+
 // The Inspector's asset half. Facts and preview come from the snapshot the
 // AssetInspector took when the selection changed, never from the disk.
 static void DrawAssetInspector(EditorState& editor_state) {
@@ -303,6 +329,7 @@ void ShowInspector(EditorState& editor_state) {
         if (!scene || inspect_id == 0) {
             ImGui::TextDisabled("No entity selected.");
             if (scene) {
+                const UndoScope undo(editor_state, nullptr);   // the scene's own settings
                 // ---- Scene Environment (scene-bound sky) ----
                 ImGui::Separator();
                 ImGui::TextUnformatted("Scene Environment");
@@ -395,6 +422,10 @@ void ShowInspector(EditorState& editor_state) {
             ImGui::End();
             return;
         }
+        // Everything below that changes the object's settings or its components is undone by
+        // this. What its text does not have (SceneSerializer::WriteSettings: the ground, plants,
+        // biomes, a river's path) makes a step of its own, with EditValue or PushObjectStep.
+        UndoScope undo(editor_state, selected_entity);
 
         ImGui::Text("Entity: %s (ID: %u)", selected_entity->GetName().c_str(), selected_entity->GetId());
         ImGui::Separator();
@@ -648,7 +679,7 @@ void ShowInspector(EditorState& editor_state) {
                 ImGui::Separator();
                 ImGui::Text("Attached Components:");
                 for (size_t i = 0; i < components.size(); ++i) {
-                    ImGui::Text("  [%zu] %s", i, typeid(*components[i]).name());
+                    if (components[i]) ImGui::Text("  [%zu] %s", i, schizo::editor::component_name(*components[i]).c_str());
                 }
             }
 
@@ -661,41 +692,22 @@ void ShowInspector(EditorState& editor_state) {
             // Add component popup menu
             if (ImGui::BeginPopupContextItem("AddComponentMenu", ImGuiPopupFlags_NoOpenOverExistingPopup)) {
                 if (ImGui::BeginMenu("Light##add_light")) {
-                    if (ImGui::MenuItem("Directional Light")) {
-                        selected_entity->AddComponent<schizo::scene::LightComponent>(
-                            schizo::scene::LightType::Directional,
-                            "Directional Light"
-                        );
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Added Directional LightComponent to entity: {}", selected_entity->GetName());
-                        ImGui::CloseCurrentPopup();
-                    }
-                    if (ImGui::MenuItem("Point Light")) {
-                        selected_entity->AddComponent<schizo::scene::LightComponent>(
-                            schizo::scene::LightType::Point,
-                            "Point Light"
-                        );
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Added Point LightComponent to entity: {}", selected_entity->GetName());
-                        ImGui::CloseCurrentPopup();
-                    }
-                    if (ImGui::MenuItem("Spot Light")) {
-                        selected_entity->AddComponent<schizo::scene::LightComponent>(
-                            schizo::scene::LightType::Spot,
-                            "Spot Light"
-                        );
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Added Spot LightComponent to entity: {}", selected_entity->GetName());
-                        ImGui::CloseCurrentPopup();
-                    }
-                    if (ImGui::MenuItem("Area Light")) {
-                        selected_entity->AddComponent<schizo::scene::LightComponent>(
-                            schizo::scene::LightType::Area,
-                            "Area Light"
-                        );
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Added Area LightComponent to entity: {}", selected_entity->GetName());
-                        ImGui::CloseCurrentPopup();
+                    // One light per entity: a second would not be drawn, saved or shown here.
+                    using schizo::scene::LightType;
+                    const bool has_light = selected_entity->GetComponent<schizo::scene::LightComponent>() != nullptr;
+                    ImGui::BeginDisabled(has_light);
+                    for (const auto& [type, label] : {std::pair{LightType::Directional, "Directional Light"}, {LightType::Point, "Point Light"},
+                                                      {LightType::Spot, "Spot Light"}, {LightType::Area, "Area Light"}})
+                        if (ImGui::MenuItem(label)) {
+                            selected_entity->AddComponent<schizo::scene::LightComponent>(type, label);
+                            editor_state.editor_scene->MarkModified();
+                            spdlog::info("Added {} to entity: {}", label, selected_entity->GetName());
+                            ImGui::CloseCurrentPopup();
+                        }
+                    ImGui::EndDisabled();
+                    if (has_light) {
+                        ImGui::Separator();
+                        ImGui::TextDisabled("(already has a Light)");
                     }
                     ImGui::EndMenu();
                 }
@@ -1137,7 +1149,6 @@ void ShowInspector(EditorState& editor_state) {
             ImGui::Separator();
             if (ImGui::Button("Apply biomes##biome")) {
                 // Ground textures and foliage density, as one undo step.
-                const uint32_t eid = selected_entity->GetId();
                 const std::vector<uint8_t> splat_before = terrain_comp->Splat();
                 std::vector<sc::FoliageLayer> fol_before;
                 if (foliage_comp) fol_before = foliage_comp->Layers();
@@ -1145,20 +1156,16 @@ void ShowInspector(EditorState& editor_state) {
                 const std::vector<uint8_t> splat_after = terrain_comp->Splat();
                 std::vector<sc::FoliageLayer> fol_after;
                 if (foliage_comp) fol_after = foliage_comp->Layers();
-                auto set = [&editor_state, eid](const std::vector<uint8_t>& sp, const std::vector<sc::FoliageLayer>& fl) {
-                    auto scn = editor_state.editor_scene->GetScene();
-                    auto en = scn ? scn->GetEntityById(eid) : nullptr;
-                    if (!en) return;
-                    if (auto tcx = en->GetComponent<sc::TerrainComponent>(); tcx && tcx->Splat().size() == sp.size()) {
-                        tcx->MutableSplat() = sp;
-                        tcx->MarkSplatDirty();
-                    }
-                    if (auto fcx = en->GetComponent<sc::FoliageComponent>(); fcx && fcx->Layers().size() == fl.size()) fcx->MutableLayers() = fl;
-                    editor_state.editor_scene->MarkModified();
+                const auto put = [](std::vector<uint8_t> sp, std::vector<sc::FoliageLayer> fl) {
+                    return [sp = std::move(sp), fl = std::move(fl)](sc::Entity& o) {
+                        if (auto tcx = o.GetComponent<sc::TerrainComponent>(); tcx && tcx->Splat().size() == sp.size()) {
+                            tcx->MutableSplat() = sp;
+                            tcx->MarkSplatDirty();
+                        }
+                        if (auto fcx = o.GetComponent<sc::FoliageComponent>(); fcx && fcx->Layers().size() == fl.size()) fcx->MutableLayers() = fl;
+                    };
                 };
-                editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
-                    [set, splat_after, fol_after] { set(splat_after, fol_after); },
-                    [set, splat_before, fol_before] { set(splat_before, fol_before); }, "Apply biomes"));
+                PushObjectStep(editor_state, selected_entity, "Apply biomes", put(splat_after, fol_after), put(splat_before, fol_before));
                 editor_state.editor_scene->MarkModified();
                 editor_state.set_status("Biomes applied to the ground textures and the foliage");
             }
@@ -1184,23 +1191,12 @@ void ShowInspector(EditorState& editor_state) {
             }
 
             if (changed || committed) {
-                static std::vector<sc::Biome> drag_before;
-                static bool dragging = false;
-                if (!dragging) { drag_before = biome_comp->Biomes(); dragging = true; }
+                EditValue(editor_state, selected_entity, "Edit biomes (" + selected_entity->GetName() + ")",
+                          [](const sc::Entity& o) { const auto c = o.GetComponent<sc::BiomeComponent>(); return c ? c->Biomes() : std::vector<sc::Biome>{}; },
+                          [](sc::Entity& o, const std::vector<sc::Biome>& v) { if (auto c = o.GetComponent<sc::BiomeComponent>()) c->MutableBiomes() = v; });
                 biome_comp->MutableBiomes() = biomes;
                 editor_state.editor_scene->MarkModified();
-                if (committed || !ImGui::IsAnyItemActive()) {
-                    const uint32_t eid = selected_entity->GetId();
-                    auto set = [&editor_state, eid](const std::vector<sc::Biome>& bs) {
-                        auto scn = editor_state.editor_scene->GetScene();
-                        auto en = scn ? scn->GetEntityById(eid) : nullptr;
-                        if (auto b2 = en ? en->GetComponent<sc::BiomeComponent>() : nullptr) b2->MutableBiomes() = bs;
-                        editor_state.editor_scene->MarkModified();
-                    };
-                    editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
-                        [set, after = biomes] { set(after); }, [set, before = drag_before] { set(before); }, "Edit biomes"));
-                    dragging = false;
-                }
+                if (committed) editor_state.undo_redo_manager.FinishOpenEdits();
             }
             ImGui::TreePop();
         }
@@ -1424,28 +1420,14 @@ void ShowInspector(EditorState& editor_state) {
             }
 
             // Write back. A drag (colour, slider) changes the forest live but is
-            // one undo step, recorded when the widget is let go.
+            // one undo step, made when the widget is let go.
             if (changed || committed) {
-                static std::vector<sc::FoliageLayer> drag_before;
-                static bool dragging = false;
-                if (!dragging) { drag_before = foliage_comp->Layers(); dragging = true; }
+                EditValue(editor_state, selected_entity, "Edit foliage (" + selected_entity->GetName() + ")",
+                          [](const sc::Entity& o) { const auto c = o.GetComponent<sc::FoliageComponent>(); return c ? c->Layers() : std::vector<sc::FoliageLayer>{}; },
+                          [](sc::Entity& o, const std::vector<sc::FoliageLayer>& v) { if (auto c = o.GetComponent<sc::FoliageComponent>()) c->MutableLayers() = v; });
                 foliage_comp->MutableLayers() = layers;
                 editor_state.editor_scene->MarkModified();
-                if (committed || !ImGui::IsAnyItemActive()) {
-                    const uint32_t eid = selected_entity->GetId();
-                    auto set = [&editor_state, eid](const std::vector<sc::FoliageLayer>& ls) {
-                        auto scn = editor_state.editor_scene->GetScene();
-                        auto en = scn ? scn->GetEntityById(eid) : nullptr;
-                        if (auto f = en ? en->GetComponent<sc::FoliageComponent>() : nullptr) f->MutableLayers() = ls;
-                        editor_state.editor_scene->MarkModified();
-                    };
-                    editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
-                        [set, after = layers] { set(after); }, [set, before = drag_before] { set(before); }, "Edit foliage"));
-                    dragging = false;
-                }
-            } else if (!ImGui::IsAnyItemActive()) {
-                // A drag that ended this frame without a further change.
-                static bool* none = nullptr; (void)none;
+                if (committed) editor_state.undo_redo_manager.FinishOpenEdits();
             }
             ImGui::TreePop();
         }
@@ -1469,23 +1451,17 @@ void ShowInspector(EditorState& editor_state) {
                 // heightmap), so per-tick application wiped the user's sculpt
                 // once per frame while dragging. Deferring fixes that too: the
                 // heightmap is cleared once, when the value is actually chosen.
-                static uint32_t terr_dim_synced_id = 0xFFFFFFFFu;
-                static int      terr_pending_res   = 64;
-                static float    terr_pending_size  = 100.0f;
-                static float    terr_pending_hs    = 1.0f;
-                const uint32_t  terr_dim_eid = selected_entity->GetId();
-                if (terr_dim_synced_id != terr_dim_eid) {
-                    terr_pending_res  = terrain_comp->GetResolution();
-                    terr_pending_size = terrain_comp->GetSize();
-                    terr_pending_hs   = terrain_comp->GetHeightScale();
-                    terr_dim_synced_id = terr_dim_eid;
-                }
+                static Pending<int>   terr_pending_res;
+                static Pending<float> terr_pending_size, terr_pending_hs;
+                terr_pending_res.follow(selected_entity->GetId(), terrain_comp->GetResolution());
+                terr_pending_size.follow(selected_entity->GetId(), terrain_comp->GetSize());
+                terr_pending_hs.follow(selected_entity->GetId(), terrain_comp->GetHeightScale());
 
                 ImGui::Text("Grid: %d x %d cells over %.0f m",
                             terrain_comp->GetResolution(), terrain_comp->GetResolution(),
                             terrain_comp->GetSize());
 
-                ImGui::SliderInt("Resolution##terrain", &terr_pending_res, 8, 1024);
+                ImGui::SliderInt("Resolution##terrain", &terr_pending_res.value, 8, 1024);
                 const bool res_commit = ImGui::IsItemDeactivatedAfterEdit();
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Applied when you release the slider — a full re-mesh of a\n"
@@ -1494,7 +1470,7 @@ void ShowInspector(EditorState& editor_state) {
                                       "Changing resolution or size RESETS the heightmap to flat.\n"
                                       "Sculpting only rebuilds the chunks the brush touches.");
 
-                ImGui::SliderFloat("Size (m)##terrain", &terr_pending_size, 4.0f, 8000.0f,
+                ImGui::SliderFloat("Size (m)##terrain", &terr_pending_size.value, 4.0f, 8000.0f,
                                    "%.0f", ImGuiSliderFlags_Logarithmic);
                 const bool size_commit = ImGui::IsItemDeactivatedAfterEdit();
 
@@ -1503,17 +1479,17 @@ void ShowInspector(EditorState& editor_state) {
                     // the released value matches what the terrain already has
                     // (clicking a slider without moving it should not flatten a
                     // sculpted terrain).
-                    if (terr_pending_res != terrain_comp->GetResolution() ||
-                        std::abs(terr_pending_size - terrain_comp->GetSize()) > 1e-3f) {
-                        terrain_comp->Resize(terr_pending_res, terr_pending_size);
+                    if (terr_pending_res.value != terrain_comp->GetResolution() ||
+                        std::abs(terr_pending_size.value - terrain_comp->GetSize()) > 1e-3f) {
+                        terrain_comp->Resize(terr_pending_res.value, terr_pending_size.value);
                         editor_state.editor_scene->MarkModified();
                     }
                 }
 
-                ImGui::SliderFloat("Height Scale##terrain", &terr_pending_hs, 0.1f, 10.0f);
+                ImGui::SliderFloat("Height Scale##terrain", &terr_pending_hs.value, 0.1f, 10.0f);
                 if (ImGui::IsItemDeactivatedAfterEdit() &&
-                    std::abs(terr_pending_hs - terrain_comp->GetHeightScale()) > 1e-4f) {
-                    terrain_comp->SetHeightScale(terr_pending_hs);
+                    std::abs(terr_pending_hs.value - terrain_comp->GetHeightScale()) > 1e-4f) {
+                    terrain_comp->SetHeightScale(terr_pending_hs.value);
                     editor_state.editor_scene->MarkModified();
                 }
                 if (ImGui::IsItemHovered())
@@ -1522,9 +1498,9 @@ void ShowInspector(EditorState& editor_state) {
 
                 // Say so when a pending value differs from what is on screen, so
                 // "I moved the slider and nothing happened" has an answer.
-                if (terr_pending_res != terrain_comp->GetResolution() ||
-                    std::abs(terr_pending_size - terrain_comp->GetSize()) > 1e-3f ||
-                    std::abs(terr_pending_hs - terrain_comp->GetHeightScale()) > 1e-4f) {
+                if (terr_pending_res.value != terrain_comp->GetResolution() ||
+                    std::abs(terr_pending_size.value - terrain_comp->GetSize()) > 1e-3f ||
+                    std::abs(terr_pending_hs.value - terrain_comp->GetHeightScale()) > 1e-4f) {
                     ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.35f, 1.0f),
                                        "Pending — release the slider to apply.");
                 }
@@ -1953,21 +1929,17 @@ void ShowInspector(EditorState& editor_state) {
                         any_rule = any_rule || terrain_comp->GetLayerRule(ri).enabled;
                     ImGui::BeginDisabled(!any_rule);
                     if (ImGui::Button("Apply layer rules##terrain")) {
-                        const uint32_t eid = selected_entity->GetId();
                         const std::vector<uint8_t> before = terrain_comp->Splat();
                         schizo::scene::apply_terrain_layer_rules(*terrain_comp);
-                        const std::vector<uint8_t> after = terrain_comp->Splat();
-                        auto set = [&editor_state, eid](const std::vector<uint8_t>& px) {
-                            auto sc = editor_state.editor_scene->GetScene();
-                            auto en = sc ? sc->GetEntityById(eid) : nullptr;
-                            auto tcx = en ? en->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
-                            if (!tcx || tcx->Splat().size() != px.size()) return;   // resized since: leave it
-                            tcx->MutableSplat() = px;
-                            tcx->MarkSplatDirty();
-                            editor_state.editor_scene->MarkModified();
+                        const auto put = [](std::vector<uint8_t> px) {
+                            return [px = std::move(px)](schizo::scene::Entity& o) {
+                                auto tcx = o.GetComponent<schizo::scene::TerrainComponent>();
+                                if (!tcx || tcx->Splat().size() != px.size()) return;   // resized since: leave it
+                                tcx->MutableSplat() = px;
+                                tcx->MarkSplatDirty();
+                            };
                         };
-                        editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
-                            [set, after] { set(after); }, [set, before] { set(before); }, "Apply terrain layer rules"));
+                        PushObjectStep(editor_state, selected_entity, "Apply terrain layer rules", put(terrain_comp->Splat()), put(before));
                         editor_state.editor_scene->MarkModified();
                         editor_state.set_status("Layers placed by rule");
                     }
@@ -2036,20 +2008,12 @@ void ShowInspector(EditorState& editor_state) {
                 // one, so putting it in the .mat would make a shared rock
                 // unusable on two terrains of different sizes.
                 ImGui::TextDisabled("Drop a .mat for full PBR, or a texture for a quick blockout.");
-                static uint32_t terr_synced_id = 0xFFFFFFFFu;
-                static char     terr_layer_buf[schizo::scene::kTerrainLayers][260];
-                static char     terr_mat_buf[schizo::scene::kTerrainLayers][260];
-                const uint32_t  terr_eid = selected_entity->GetId();
-                if (terr_synced_id != terr_eid) {
-                    for (int i = 0; i < schizo::scene::kTerrainLayers; ++i) {
-                        std::snprintf(terr_layer_buf[i], sizeof terr_layer_buf[i],
-                                      "%s", terrain_comp->GetLayerPath(i).c_str());
-                        std::snprintf(terr_mat_buf[i], sizeof terr_mat_buf[i],
-                                      "%s", terrain_comp->GetLayerMaterial(i).c_str());
-                    }
-                    terr_synced_id = terr_eid;
-                }
+                static PendingPath terr_textures[schizo::scene::kTerrainLayers], terr_materials[schizo::scene::kTerrainLayers];
                 for (int i = 0; i < schizo::scene::kTerrainLayers; ++i) {
+                    PendingPath& texture = terr_textures[i];
+                    PendingPath& material = terr_materials[i];
+                    texture.follow(selected_entity->GetId(), terrain_comp->GetLayerPath(i));
+                    material.follow(selected_entity->GetId(), terrain_comp->GetLayerMaterial(i));
                     ImGui::PushID(i);
                     ImGui::Separator();
                     ImGui::Text("Layer %d%s", i,
@@ -2058,9 +2022,9 @@ void ShowInspector(EditorState& editor_state) {
                     // Material slot.
                     ImGui::SetNextItemWidth(-70.0f);
                     ImGui::InputTextWithHint("##mat", "no material — using the texture below",
-                                             terr_mat_buf[i], sizeof terr_mat_buf[i]);
+                                             material.text, sizeof material.text);
                     if (ImGui::IsItemDeactivatedAfterEdit()) {
-                        terrain_comp->SetLayerMaterial(i, terr_mat_buf[i]);
+                        terrain_comp->SetLayerMaterial(i, material.text);
                         editor_state.editor_scene->MarkModified();
                     }
                     if (ImGui::BeginDragDropTarget()) {
@@ -2069,7 +2033,6 @@ void ShowInspector(EditorState& editor_state) {
                             const char* mp = static_cast<const char*>(pl->Data);
                             if (mp && mp[0]) {
                                 terrain_comp->SetLayerMaterial(i, mp);
-                                std::snprintf(terr_mat_buf[i], sizeof terr_mat_buf[i], "%s", mp);
                                 editor_state.editor_scene->MarkModified();
                             }
                         }
@@ -2083,7 +2046,6 @@ void ShowInspector(EditorState& editor_state) {
                             // Detach only. The .mat stays on disk; other layers
                             // and other objects may still be using it.
                             terrain_comp->SetLayerMaterial(i, "");
-                            terr_mat_buf[i][0] = '\0';
                             editor_state.editor_scene->MarkModified();
                         }
                     }
@@ -2095,9 +2057,9 @@ void ShowInspector(EditorState& editor_state) {
                     ImGui::BeginDisabled(has_mat);
                     ImGui::SetNextItemWidth(-70.0f);
                     ImGui::InputTextWithHint("##path", "albedo texture",
-                                             terr_layer_buf[i], sizeof terr_layer_buf[i]);
+                                             texture.text, sizeof texture.text);
                     if (!has_mat && ImGui::IsItemDeactivatedAfterEdit()) {
-                        terrain_comp->SetLayerPath(i, terr_layer_buf[i]);
+                        terrain_comp->SetLayerPath(i, texture.text);
                         editor_state.editor_scene->MarkModified();
                     }
                     if (!has_mat && ImGui::BeginDragDropTarget()) {
@@ -2106,7 +2068,6 @@ void ShowInspector(EditorState& editor_state) {
                             const char* tp = static_cast<const char*>(pl->Data);
                             if (tp && tp[0]) {
                                 terrain_comp->SetLayerPath(i, tp);
-                                std::snprintf(terr_layer_buf[i], sizeof terr_layer_buf[i], "%s", tp);
                                 editor_state.editor_scene->MarkModified();
                             }
                         }
@@ -2291,17 +2252,11 @@ void ShowInspector(EditorState& editor_state) {
         auto script_comp = selected_entity->GetComponent<schizo::scene::ScriptComponent>();
         if (script_comp) {
             if (ImGui::TreeNodeEx("Script", ImGuiTreeNodeFlags_DefaultOpen)) {
-                // Path field — synced per selected entity, committed on defocus.
-                static uint32_t scr_synced_id = 0xFFFFFFFFu;
-                static char     scr_path_buf[260];
-                if (scr_synced_id != selected_entity->GetId()) {
-                    std::snprintf(scr_path_buf, sizeof scr_path_buf, "%s",
-                                  script_comp->GetScriptPath().c_str());
-                    scr_synced_id = selected_entity->GetId();
-                }
-                ImGui::InputText("Script File##script", scr_path_buf, sizeof scr_path_buf);
+                static PendingPath script_path;
+                script_path.follow(selected_entity->GetId(), script_comp->GetScriptPath());
+                ImGui::InputText("Script File##script", script_path.text, sizeof script_path.text);
                 if (ImGui::IsItemDeactivatedAfterEdit()) {
-                    script_comp->SetScriptPath(scr_path_buf);
+                    script_comp->SetScriptPath(script_path.text);
                     editor_state.script_system.force_reload(selected_entity->GetId());
                     editor_state.editor_scene->MarkModified();
                 }
@@ -2311,7 +2266,6 @@ void ShowInspector(EditorState& editor_state) {
                         const char* sp = static_cast<const char*>(pl->Data);
                         if (sp && sp[0]) {
                             script_comp->SetScriptPath(sp);
-                            std::snprintf(scr_path_buf, sizeof scr_path_buf, "%s", sp);
                             editor_state.script_system.force_reload(selected_entity->GetId());
                             editor_state.editor_scene->MarkModified();
                         }
@@ -2344,7 +2298,6 @@ void ShowInspector(EditorState& editor_state) {
                                 nf << schizo::editor::new_logic_script_text(stem);
                                 nf.close();
                                 script_comp->SetScriptPath(made);
-                                std::snprintf(scr_path_buf, sizeof scr_path_buf, "%s", made.c_str());
                                 editor_state.script_system.force_reload(selected_entity->GetId());
                                 editor_state.editor_scene->MarkModified();
                                 schizo::editor::open_logic_script(made, &editor_state.show_logic_script);
@@ -2522,6 +2475,10 @@ void ShowInspector(EditorState& editor_state) {
                     if (hp >= 0 && hp < static_cast<int>(wpath.size())) {
                         float wdt = wpath[static_cast<size_t>(hp)].w * 2.0f;
                         if (ImGui::DragFloat("Width at handle (m)##water", &wdt, 0.1f, 0.5f, 60.0f, "%.1f")) {
+                            using schizo::scene::WaterComponent;
+                            EditValue(editor_state, selected_entity, "Width of a river (" + selected_entity->GetName() + ")",
+                                      [](const schizo::scene::Entity& o) { const auto w = o.GetComponent<WaterComponent>(); return w ? w->GetPath() : std::vector<glm::vec4>{}; },
+                                      [](schizo::scene::Entity& o, const std::vector<glm::vec4>& p) { if (auto w = o.GetComponent<WaterComponent>()) w->SetPath(p); });
                             // Around the handle, fading out over the same reach as a drag.
                             std::vector<glm::vec4> np = wpath;
                             const float f = (wdt * 0.5f) / std::max(np[static_cast<size_t>(hp)].w, 0.05f);
@@ -2671,7 +2628,10 @@ void ShowInspector(EditorState& editor_state) {
                                 return true;
                             };
                             static bool s_spilled = false;
-                            if (moved && !set_level(lv, &s_spilled)) s_spilled = false;
+                            if (moved) {
+                                undo.leave_out();            // the step below is the one for it: it fills the hollow again
+                                if (!set_level(lv, &s_spilled)) s_spilled = false;
+                            }
                             if (ImGui::IsItemDeactivatedAfterEdit()) {
                                 const float from = s_before, to = selected_entity->GetTransform()->GetWorldPosition().y;
                                 if (from != to)
@@ -2700,31 +2660,18 @@ void ShowInspector(EditorState& editor_state) {
                 {
                     auto pscene = editor_state.editor_scene ? editor_state.editor_scene->GetScene() : nullptr;
                     const uint32_t pid = selected_entity->GetId();
-                    auto apply_look = [pscene, pid, &editor_state](const schizo::scene::WaterComponent& look) {
-                        if (auto e = FindEntityById(pscene, pid))
-                            if (auto w = e->GetComponent<schizo::scene::WaterComponent>()) CopyWaterLookOnly(look, *w);
-                        editor_state.editor_scene->MarkModified();
-                    };
-                    auto push_look = [&](const std::shared_ptr<schizo::scene::WaterComponent>& after, const char* what) {
-                        auto before = std::make_shared<schizo::scene::WaterComponent>();
-                        CopyWaterLookOnly(*water_comp, *before);
-                        apply_look(*after);
-                        editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
-                            [apply_look, after] { apply_look(*after); }, [apply_look, before] { apply_look(*before); }, what));
-                    };
                     ImGui::SetNextItemWidth(150.0f);
-                    if (pscene && FindEntityById(pscene, pid) && ImGui::BeginCombo("##waterpreset", "Look like...")) {
+                    if (ImGui::BeginCombo("##waterpreset", "Look like...")) {
                         for (const WaterPreset& wp : kWaterPresets)
                             if (ImGui::Selectable(wp.name)) {
-                                auto after = std::make_shared<schizo::scene::WaterComponent>();
-                                after->SetDeepColor(wp.deep);
-                                after->SetShallowColor(wp.shallow);
-                                after->SetWaveHeight(wp.height);
-                                after->SetWaveSpeed(water_comp->IsRiver() ? wp.speed : water_comp->GetWaveSpeed());
-                                after->SetWaveScale(wp.length);
-                                after->SetClarity(wp.clarity);
-                                after->SetReflectivity(wp.reflect);
-                                push_look(after, "Water look preset");
+                                water_comp->SetDeepColor(wp.deep);
+                                water_comp->SetShallowColor(wp.shallow);
+                                water_comp->SetWaveHeight(wp.height);
+                                if (water_comp->IsRiver()) water_comp->SetWaveSpeed(wp.speed);
+                                water_comp->SetWaveScale(wp.length);
+                                water_comp->SetClarity(wp.clarity);
+                                water_comp->SetReflectivity(wp.reflect);
+                                editor_state.editor_scene->MarkModified();
                                 editor_state.set_status(std::string("Looks like: ") + wp.name);
                             }
                         ImGui::EndCombo();
@@ -2758,11 +2705,11 @@ void ShowInspector(EditorState& editor_state) {
                         ImGui::SameLine();
                         ImGui::BeginDisabled(!target);
                         if (ImGui::Button("Match what it joins##water") && target) {
-                            auto after = std::make_shared<schizo::scene::WaterComponent>();
-                            CopyWaterLookOnly(*target, *after);
-                            after->SetWaveSpeed(water_comp->GetWaveSpeed());   // its own flow
-                            after->SetWaveHeight(water_comp->GetWaveHeight());
-                            push_look(after, "Match the water a river joins");
+                            const float speed = water_comp->GetWaveSpeed(), height = water_comp->GetWaveHeight();
+                            CopyWaterLookOnly(*target, *water_comp);
+                            water_comp->SetWaveSpeed(speed);   // its own flow
+                            water_comp->SetWaveHeight(height);
+                            editor_state.editor_scene->MarkModified();
                             editor_state.set_status("Looks like " + sw.name(sh) + " now");
                         }
                         ImGui::EndDisabled();

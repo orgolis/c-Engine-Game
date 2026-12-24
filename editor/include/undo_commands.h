@@ -6,16 +6,15 @@
 // ============================================================================
 
 #include "edit_coalescer.h"
+#include "object_edits.h"
 #include "terrain_component.h"
 #include "undo_redo_manager.h"
-
-#include <glm/glm.hpp>
-#include <glm/gtc/quaternion.hpp>
 
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct EditorState;                                    // editor_state.h
@@ -24,6 +23,75 @@ namespace schizo::editor { class EcsSceneBridge; }
 
 std::shared_ptr<schizo::scene::Entity> FindEntityById(
         const std::shared_ptr<schizo::scene::Scene>& scene, uint32_t id);
+
+// ---- an object that exists is changed ----
+
+/// Stands round the widgets for an object, or without one for the scene's own settings (sky,
+/// fog, wind): whatever they change on it becomes an undo step, one for a whole drag. The
+/// widgets themselves do nothing for it.
+class UndoScope {
+public:
+    UndoScope(EditorState& st, std::shared_ptr<schizo::scene::Entity> object);
+    ~UndoScope();
+    UndoScope(const UndoScope&) = delete;
+    UndoScope& operator=(const UndoScope&) = delete;
+
+    /// What changes in this frame has a step of its own.
+    void leave_out() { left_out_ = true; }
+
+private:
+    schizo::editor::ObjectState now() const;
+
+    EditorState&                           st_;
+    std::shared_ptr<schizo::scene::Entity> object_;
+    std::shared_ptr<schizo::scene::Scene>  scene_;      // without an object
+    schizo::editor::ObjectState            before_;
+    bool                                   left_out_ = false;
+};
+
+/// The same for a change that is made at once, anywhere in the editor: runs it, and what it
+/// has changed on the object is one step. `what` names it; else its name is worked out.
+void EditObject(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& object,
+                const std::function<void()>& change, const std::string& what = {});
+
+/// A step with functions of its own, for what an object's text does not have (its ground, its
+/// plants, its path). They are given the object when it is where it was: in the open scene, or
+/// in the prefab that is open in the Inspector, whose file is then written. Otherwise nothing
+/// happens, and the status line says why. The change has been made already.
+/// `stop_takes_it_back`: see EditorCommand::StopTakesItBack.
+using ObjectAction = std::function<void(schizo::scene::Entity&)>;
+void PushObjectStep(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& object, const std::string& what,
+                    ObjectAction redo, ObjectAction undo, bool stop_takes_it_back = false);
+
+/// Whether this is what is being changed by hand, with the widget that is in use now.
+bool IsOpenEdit(const EditorState& st, const schizo::scene::Entity& object, const std::string& what);
+/// It is, from now on: `finish` makes the step when it is over.
+void BeginEdit(EditorState& st, const schizo::scene::Entity& object, const std::string& what, std::function<void()> finish);
+
+/// For such a value that a widget changes. Call it in each frame before it is changed: a whole
+/// drag is one step. `get` reads the value from the object, `set` puts one there.
+template <class Get, class Set>
+void EditValue(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& object, const std::string& what, Get get, Set set) {
+    if (IsOpenEdit(st, *object, what)) return;
+    BeginEdit(st, *object, what, [&st, object, what, get, set, before = get(std::as_const(*object))] {
+        const auto after = get(std::as_const(*object));
+        if (after == before) return;
+        PushObjectStep(st, object, what, [set, after](schizo::scene::Entity& o) { set(o, after); },
+                       [set, before](schizo::scene::Entity& o) { set(o, before); });
+    });
+}
+
+/// What is being changed by hand right now is complete: a slider that is held, a name that is
+/// being typed, a drag at the gizmo. Undo, Redo, Play and every new step do this first
+/// (UndoRedoManager::SetOpenEdits). DropEdits forgets it: another scene is open.
+void FinishEdits(EditorState& st);
+void DropEdits(EditorState& st);
+/// Once a frame, after the Inspector: what it no longer shows is complete, too.
+void EndEditFrame(EditorState& st);
+/// The drag at the gizmo is over: one step.
+void FinishGizmoDrag(EditorState& st);
+
+// ---- objects are made or deleted ----
 
 /// Runs `make`, and everything it has added to the scene is one undo step. For
 /// whatever makes objects in the editor: menus, tools, dropped files. The first of
@@ -79,12 +147,5 @@ void PushReparentCommand(EditorState& editor_state,
                          uint32_t child_id,
                          uint32_t old_parent_id,
                          uint32_t new_parent_id);
-
-void PushGizmoTransformCommand(EditorState& editor_state,
-                               const std::shared_ptr<schizo::scene::Scene>& scene,
-                               uint32_t entity_id,
-                               const glm::vec3& before_pos,
-                               const glm::quat& before_rot,
-                               const glm::vec3& before_scale);
 
 void PushComponentEditCommand(EditorState& editor_state, schizo::editor::CoalescedEdit edit);

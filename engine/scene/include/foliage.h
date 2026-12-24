@@ -89,6 +89,8 @@ struct FoliageLayer {
     float       leafiness = 1.0f;   // 0.9.20: leaves per twig and their size, x (0.5..2)
     std::vector<uint8_t> mask;                         // kFoliageMaskRes^2, 255 = full density; empty = all full
 
+    bool operator==(const FoliageLayer&) const = default;
+
     float mask_at(float u, float v) const {            // u, v in 0..1 across the terrain
         if (mask.empty()) return 1.0f;
         const int x = std::clamp(static_cast<int>(u * kFoliageMaskRes), 0, kFoliageMaskRes - 1);

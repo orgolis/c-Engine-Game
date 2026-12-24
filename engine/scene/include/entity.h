@@ -474,6 +474,14 @@ public:
      * @brief Remove component
      */
     void RemoveComponent(std::shared_ptr<Component> component);
+
+    /**
+     * @brief Its components are these from now on, in this order
+     *
+     * For undo: a component that was removed comes back itself, with all it has, and
+     * one that was added goes out again. What stays is not touched.
+     */
+    void SetComponents(std::vector<std::shared_ptr<Component>> components);
     
     /**
      * @brief Get all components

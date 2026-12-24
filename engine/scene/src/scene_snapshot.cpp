@@ -32,8 +32,10 @@ void SceneSnapshot::clear() {
     last_id_ = 0;
 }
 
+bool SceneSnapshot::newer(const Entity& entity) const { return scene_ && entity.GetId() > last_id_; }
+
 void SceneSnapshot::keep(const std::shared_ptr<Entity>& entity) {
-    if (!scene_ || !entity || entity->GetId() > last_id_) return;
+    if (!scene_ || !entity || newer(*entity)) return;
     const auto [at, first] = looks_.try_emplace(entity.get());
     if (!first) return;
     Look& look = at->second;

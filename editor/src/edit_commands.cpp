@@ -45,6 +45,7 @@ void to_selected(EditorState& st) {
 }
 
 void undo(EditorState& st) {
+    st.undo_redo_manager.FinishOpenEdits();       // the first one there is may be going on right now
     if (st.undo_redo_manager.CanUndo()) st.undo_redo_manager.Undo();
     else if (st.undo_redo_manager.HasStepsFromBeforePlay()) st.set_status("What was done before Play can be undone after Stop");
 }

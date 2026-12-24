@@ -6,15 +6,33 @@
 
 namespace schizo::editor {
 
-void UndoRedoManager::PushExecuted(std::unique_ptr<EditorCommand> command) {
+void UndoRedoManager::SetOpenEdits(std::function<void()> finish, std::function<void()> drop) {
+    finish_open_ = std::move(finish);
+    drop_open_ = std::move(drop);
+}
+
+void UndoRedoManager::FinishOpenEdits() {
+    if (!finish_open_ || std::exchange(finishing_, true)) return;
+    finish_open_();
+    finishing_ = false;
+}
+
+void UndoRedoManager::PushFinished(std::unique_ptr<EditorCommand> command) {
     if (!command) return;
-    // Deliberately does NOT call Execute() — see the header.
     undo_stack_.push_back(std::move(command));
     redo_stack_.clear();
 }
 
+void UndoRedoManager::PushExecuted(std::unique_ptr<EditorCommand> command) {
+    if (!command) return;
+    // Deliberately does NOT call Execute() — see the header.
+    FinishOpenEdits();
+    PushFinished(std::move(command));
+}
+
 void UndoRedoManager::ExecuteCommand(std::unique_ptr<EditorCommand> command) {
     if (!command) return;
+    FinishOpenEdits();
     
     // Execute the command
     command->Execute();
@@ -27,6 +45,7 @@ void UndoRedoManager::ExecuteCommand(std::unique_ptr<EditorCommand> command) {
 }
 
 void UndoRedoManager::Undo() {
+    FinishOpenEdits();
     if (!CanUndo()) return;
     
     // Get last command from undo stack
@@ -41,6 +60,7 @@ void UndoRedoManager::Undo() {
 }
 
 void UndoRedoManager::Redo() {
+    FinishOpenEdits();       // a new step: then there is nothing to redo any more
     if (redo_stack_.empty()) return;
     
     // Get last command from redo stack
@@ -83,6 +103,7 @@ void UndoRedoManager::EndPlay() {
 }
 
 void UndoRedoManager::Clear() {
+    if (drop_open_) drop_open_();
     undo_stack_.clear();
     redo_stack_.clear();
     redo_before_play_.clear();

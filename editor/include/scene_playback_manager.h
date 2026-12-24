@@ -66,6 +66,7 @@ public:
     /// Call before the game changes an object's colour, glow or clip, so that
     /// Stop gives back the scene's own.
     void KeepForStop(const std::shared_ptr<schizo::scene::Entity>& entity) { before_play_.keep(entity); }
+    const schizo::scene::SceneSnapshot& BeforePlay() const { return before_play_; }
 
     /**
      * Where the last BuildPhysicsWorld() got its mesh-collider triangles.

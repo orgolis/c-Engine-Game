@@ -51,6 +51,8 @@ struct Biome {
     float     fog_scale = 1.0f;                            // times the volumetric fog density
     glm::vec3 fog_color = glm::vec3(0.10f, 0.12f, 0.16f);  // the fog's ambient colour here
     std::vector<uint8_t> paint;                            // kBiomeRes^2 painted extra weight (0..255); empty = none
+
+    bool operator==(const Biome&) const = default;
 };
 
 struct MoistureSettings {
@@ -58,6 +60,8 @@ struct MoistureSettings {
     float noise = 0.25f;        // how much patchiness is mixed in
     float noise_scale = 60.0f;  // world size of a wet or dry patch
     uint32_t seed = 3;
+
+    bool operator==(const MoistureSettings&) const = default;
 };
 
 /// A rectangle of standing water in the terrain's local space (a lake or a

@@ -175,6 +175,7 @@
 #include "dropped_files.h"        // files dropped on the window, into assets/models
 #include "transform_gizmo.h"
 #include "viewport_bar.h"
+#include "test_input.h"
 #include "view_camera.h"
 #include "undo_redo_manager.h"
 #include "asset_manager.h"
@@ -4568,6 +4569,7 @@ void ShowViewport(EditorState& editor_state) {
                                             editor_state.gizmo_undo_position = gt->GetLocalPosition();
                                             editor_state.gizmo_undo_rotation = gt->GetLocalRotation();
                                             editor_state.gizmo_undo_scale    = gt->GetLocalScale();
+                                            editor_state.gizmo_undo_moved    = editor_state.moved_by(gsc);
                                         }
                                     }
                                 }
@@ -7364,6 +7366,8 @@ int main(int argc, char** argv) {
         projects_registry.load();
 
         g_editor_state = &editor_state;
+        editor_state.undo_redo_manager.SetOpenEdits([&editor_state] { FinishEdits(editor_state); },
+                                                    [&editor_state] { DropEdits(editor_state); });
         glfwSetDropCallback(glfw_window, DropCallback);
         g_prev_scroll_callback = glfwSetScrollCallback(glfw_window, ScrollCallback);
         // A --frames run takes no real mouse: whoever is using the computer would
@@ -10302,6 +10306,7 @@ int main(int argc, char** argv) {
                     // replicated transforms (so collisions match what's drawn).
                     editor_state.scene_playback_manager->SetNetClientMode(
                         editor_state.net_session.role() == schizo::editor::NetRole::Client);
+                    editor_state.undo_redo_manager.FinishOpenEdits();
                     if (scn && editor_state.scene_playback_manager->StartPlayback(scn)) {
                         editor_state.net_autoplay_started = true;
                         editor_state.undo_redo_manager.BeginPlay();
@@ -10313,6 +10318,7 @@ int main(int argc, char** argv) {
                 }
             } else if (editor_state.net_autoplay_started &&
                        editor_state.scene_playback_manager) {
+                editor_state.undo_redo_manager.FinishOpenEdits();
                 editor_state.scene_playback_manager->StopPlayback();
                 editor_state.undo_redo_manager.EndPlay();
                 editor_state.scene_playback_manager->SetNetClientMode(false);
@@ -12064,44 +12070,7 @@ int main(int argc, char** argv) {
             // ------------------------------------------------------------
             // Build ImGui frame (no GPU commands yet)
             // ------------------------------------------------------------
-            // GWS_TEST_KEYS=Ctrl+S@<frame>,Enter@<frame>,... (automation): pressed for one
-            // frame, as a person would. With GWS_TEST_ASSUME_FOCUS=1. Click:<x>:<y>@<frame>
-            // and RClick:<x>:<y>@<frame> press a mouse button there. Close@<frame> is the
-            // window's X, Change@<frame> an edit that nobody has saved, Run:<name>@<frame> a
-            // command of the palette (Ctrl+P).
-            static const char* const test_keys = std::getenv("GWS_TEST_KEYS");
-            if (test_keys) {
-                static std::vector<ImGuiKey> held;
-                static int held_button = -1;
-                for (ImGuiKey k : std::exchange(held, {})) ImGui::GetIO().AddKeyEvent(k, false);
-                if (const int b = std::exchange(held_button, -1); b >= 0) ImGui::GetIO().AddMouseButtonEvent(b, false);
-                std::stringstream chords(test_keys);
-                for (std::string chord; std::getline(chords, chord, ',');) {
-                    const size_t at = chord.find('@');
-                    if (at == std::string::npos || std::atoi(chord.c_str() + at + 1) != static_cast<int>(frame_count)) continue;
-                    std::stringstream names(chord.substr(0, at));
-                    for (std::string n; std::getline(names, n, '+');) {
-                        if (n == "Close") glfwSetWindowShouldClose(glfw_window, GLFW_TRUE);
-                        if (n == "Change") editor_state.editor_scene->MarkModified();
-                        if (n.rfind("Run:", 0) == 0 && !editor_state.commands.run_by_title(n.substr(4)))
-                            spdlog::error("[test] no command is called '{}'", n.substr(4));
-                        if (n == "Streaming") SetWorldStreaming(editor_state, !editor_state.world_streaming.enabled());
-                        if (float x = 0, y = 0; std::sscanf(n.c_str(), n[0] == 'R' ? "RClick:%f:%f" : "Click:%f:%f", &x, &y) == 2) {
-                            held_button = n[0] == 'R' ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
-                            ImGui::GetIO().AddMousePosEvent(x, y);
-                            ImGui::GetIO().AddMouseButtonEvent(held_button, true);
-                        }
-                        const ImGuiKey k = n == "Ctrl" ? ImGuiMod_Ctrl : n == "Shift" ? ImGuiMod_Shift
-                                         : n == "Enter" ? ImGuiKey_Enter : n == "Escape" ? ImGuiKey_Escape
-                                         : n == "Delete" ? ImGuiKey_Delete
-                                         : n.size() == 1 && n[0] >= 'A' && n[0] <= 'Z' ? static_cast<ImGuiKey>(ImGuiKey_A + (n[0] - 'A'))
-                                         : n.size() == 1 && n[0] >= '0' && n[0] <= '9' ? static_cast<ImGuiKey>(ImGuiKey_0 + (n[0] - '0')) : ImGuiKey_None;
-                        if (k == ImGuiKey_None) continue;
-                        ImGui::GetIO().AddKeyEvent(k, true);
-                        held.push_back(k);
-                    }
-                }
-            }
+            PressTestKeys(editor_state, glfw_window, frame_count);
             { GWS_PROFILE_ZONE("imgui_begin"); imgui->begin_frame(); }
 
             if (stress_click) {
@@ -12306,8 +12275,7 @@ int main(int argc, char** argv) {
             { GWS_PROFILE_ZONE("ui_viewport");    ShowViewport(editor_state); }
             { GWS_PROFILE_ZONE("ui_hierarchy");   ShowSceneHierarchy(editor_state); }
             { GWS_PROFILE_ZONE("ui_inspector");   ShowInspector(editor_state);
-              // An edit open on something the Inspector no longer shows is complete.
-              if (auto edit = editor_state.field_edits.end_frame()) PushComponentEditCommand(editor_state, std::move(*edit)); }
+              EndEditFrame(editor_state); }
             { GWS_PROFILE_ZONE("ui_assetbrowser"); ShowAssetBrowser(editor_state); }
             { GWS_PROFILE_ZONE("ui_playback");    ShowPlaybackControls(editor_state); }
             if (editor_state.show_audio_mixer) {

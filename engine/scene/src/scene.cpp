@@ -234,16 +234,30 @@ void Entity::RefreshActive() {
 }
 
 void Entity::RemoveComponent(std::shared_ptr<Component> component) {
-    TouchContent();
-    auto it = std::find(components_.begin(), components_.end(), component);
-    if (it != components_.end()) {
-        (*it)->OnDetach();
-        components_.erase(it);
-        hook_mask_ = 0;
-        for (const auto& c : components_)
-            if (c) hook_mask_ |= c->hooks_;
-        detail::bump_component_set_generation();
+    auto left = components_;
+    std::erase(left, component);
+    SetComponents(std::move(left));
+}
+
+void Entity::SetComponents(std::vector<std::shared_ptr<Component>> components) {
+    if (components == components_) return;
+    const auto in = [](const auto& list, const auto& c) { return std::find(list.begin(), list.end(), c) != list.end(); };
+    for (const auto& c : components_)
+        if (c && !in(components, c)) {
+            c->OnDetach();
+            c->entity_ = nullptr;
+        }
+    const auto before = std::exchange(components_, std::move(components));
+    hook_mask_ = 0;
+    for (const auto& c : components_) {
+        if (!c) continue;
+        hook_mask_ |= c->hooks_;
+        if (in(before, c)) continue;
+        c->entity_ = this;
+        c->OnAttach();
     }
+    detail::bump_component_set_generation();
+    TouchContent();
 }
 
 // Each of these returns when no component on the entity overrides the hook,

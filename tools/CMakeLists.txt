@@ -250,6 +250,16 @@ if(MINGW)
     target_link_options(autosave_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
+# objectedit_check: undo for what the Inspector changes on an object. It reads the
+# editor's source for every setter that is called there, sets it, takes it back, and
+# compares the object's text.
+add_executable(objectedit_check objectedit_check/main.cpp)
+target_link_libraries(objectedit_check PRIVATE editor_core)
+target_compile_features(objectedit_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(objectedit_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
 add_executable(reflectio_check reflectio_check/main.cpp)
 target_include_directories(reflectio_check PRIVATE ../engine/scene/include)
 target_link_libraries(reflectio_check PRIVATE gws_reflection gws_ecs glm)

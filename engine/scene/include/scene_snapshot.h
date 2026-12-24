@@ -37,6 +37,10 @@ public:
     /// Remember an object's colour, glow and clip before they change for the
     /// first time. Cheap after that.
     void keep(const std::shared_ptr<Entity>& entity);
+    /// Whether it has: then these go back to what they were.
+    bool keeps(const Entity& entity) const { return looks_.count(&entity) != 0; }
+    /// Whether the object was made later: put_back() takes it out again.
+    bool newer(const Entity& entity) const;
 
     struct Changes {
         std::size_t made = 0;        // objects that were new, taken out again

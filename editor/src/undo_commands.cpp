@@ -8,14 +8,20 @@
 #include "logic_graph_panel.h"     // apply_logic_graph_text
 #include "object_copies.h"
 #include "objects_step.h"
+#include "prefabs.h"
 #include "scene.h"
 #include "scene_playback_manager.h"
+#include "scene_serializer.h"
 #include "terrain_stamps.h"        // rebuild_terrain_stack
 #include "transform_component.h"
 #include "undo_redo_manager.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>        // GetActiveID
 #include <spdlog/spdlog.h>
+
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -24,11 +30,194 @@
 #include <utility>
 
 using schizo::editor::EditorCommand;
+using schizo::editor::FieldChange;
+using schizo::editor::FieldChanges;
+using schizo::editor::FieldGesture;
+using schizo::editor::FunctionCommand;
+using schizo::editor::ObjectChange;
 using schizo::editor::ObjectsStep;
+using schizo::editor::ObjectState;
+using schizo::editor::SceneSerializer;
+using schizo::scene::Entity;
+using schizo::scene::Scene;
 
 std::shared_ptr<schizo::scene::Entity> FindEntityById(
         const std::shared_ptr<schizo::scene::Scene>& scene, uint32_t id) {
     return scene && id ? scene->GetEntityById(id) : nullptr;
+}
+
+// ============================================================================
+// Undo for an object that is changed.
+//
+// The step holds the OBJECT, as deleting does, and asks each time whether it is still
+// where it was: deleted meanwhile, or in a prefab that is no longer the open one, it is
+// left alone. No two objects have the same number, in whichever scene they are.
+// ============================================================================
+static std::shared_ptr<Scene> SceneOf(const EditorState& st, bool in_prefab) {
+    return in_prefab ? st.prefab_stage : st.editor_scene->GetScene();
+}
+
+static bool InPrefab(const EditorState& st, const Entity& object) {
+    return st.prefab_stage && st.prefab_stage->GetEntityById(object.GetId()).get() == &object;
+}
+
+static bool Playing(const EditorState& st) { return st.scene_playback_manager && st.scene_playback_manager->IsPlaying(); }
+
+static std::unique_ptr<EditorCommand> ObjectStep(EditorState& st, const std::shared_ptr<Entity>& object, const std::string& what,
+                                                 ObjectAction redo, ObjectAction undo, bool stop_takes_it_back) {
+    const bool in_prefab = InPrefab(st, *object);
+    // One that Play has made is gone after Stop, and what was done to it with it.
+    stop_takes_it_back |= !in_prefab && Playing(st) && st.scene_playback_manager->BeforePlay().newer(*object);
+    const auto run = [&st, object, in_prefab](const ObjectAction& action) {
+        if (FindEntityById(SceneOf(st, in_prefab), object->GetId()) != object) {
+            st.set_status("Nothing changed: " + object->GetName() + (in_prefab ? " is not in the open prefab" : " is not in this scene"));
+        } else if (in_prefab && !PrefabStageIsCurrent(st)) {
+            st.set_status("Nothing changed: " + st.prefab_edit_path + " is another file by now");
+        } else {
+            action(*object);
+            if (in_prefab) PrefabChanged(st);
+            else           st.editor_scene->MarkModified();
+        }
+    };
+    return std::make_unique<FunctionCommand>([run, redo = std::move(redo)] { run(redo); },
+                                             [run, undo = std::move(undo)] { run(undo); }, what, stop_takes_it_back);
+}
+
+// `of_open_edit`: the step of an edit that is complete now. Another one may have begun in the
+// same frame, and goes on.
+static void Push(EditorState& st, std::unique_ptr<EditorCommand> step, bool of_open_edit) {
+    if (of_open_edit) st.undo_redo_manager.PushFinished(std::move(step));
+    else              st.undo_redo_manager.PushExecuted(std::move(step));
+}
+
+void PushObjectStep(EditorState& st, const std::shared_ptr<Entity>& object, const std::string& what,
+                    ObjectAction redo, ObjectAction undo, bool stop_takes_it_back) {
+    st.undo_redo_manager.PushExecuted(ObjectStep(st, object, what, std::move(redo), std::move(undo), stop_takes_it_back));
+}
+
+// The steps for a change of an object. `began`: what World Streaming had moved the world by when
+// the first of it was made.
+static void PushChange(EditorState& st, const std::shared_ptr<Entity>& object, ObjectChange change, const std::string& what,
+                       const glm::vec3& began, bool of_open_edit) {
+    const bool in_prefab = InPrefab(st, *object);
+    const auto moved = [&st, in_prefab] { return st.moved_by(SceneOf(st, in_prefab)); };
+    // The world was moved in the middle of the drag: then its two ends are not in the same place.
+    if (moved() != began) std::erase_if(change.fields, [](const FieldChange& c) { return c.key == "TRANSFORM_POS"; });
+
+    const auto one = [&](ObjectChange part, bool stop_takes_it_back) {
+        if (part.empty()) return;
+        const std::string name = what.empty() ? part.name(object->GetName()) : what;
+        const auto put = [&st, moved, began, part = std::make_shared<const ObjectChange>(std::move(part))](bool after) {
+            return [&st, moved, began, part, after](Entity& o) {
+                if (!part->apply(o, after, moved() - began))
+                    spdlog::warn("Undo: not every setting of '{}' came back as it was", o.GetName());
+                if (std::any_of(part->fields.begin(), part->fields.end(), [](const FieldChange& c) { return c.key == "SCRIPT_PATH"; }))
+                    st.script_system.force_reload(o.GetId());
+            };
+        };
+        Push(st, ObjectStep(st, object, name, put(true), put(false), stop_takes_it_back), of_open_edit);
+    };
+    // Where an object is and a few things more Stop gives back by itself, and the rest stays as
+    // Play has changed it. So they are steps of their own.
+    if (!in_prefab && Playing(st)) {
+        const bool look = st.scene_playback_manager->BeforePlay().keeps(*object);
+        ObjectChange back;
+        auto& f = change.fields;
+        const auto rest = std::stable_partition(f.begin(), f.end(), [&](const FieldChange& c) { return !schizo::editor::stop_gives_back(c.key, look); });
+        back.fields.assign(std::make_move_iterator(rest), std::make_move_iterator(f.end()));
+        f.erase(rest, f.end());
+        one(std::move(back), true);
+    }
+    one(std::move(change), false);
+}
+
+// The same for the scene's own settings.
+static void PushSceneChange(EditorState& st, const FieldChanges& changes) {
+    if (changes.empty()) return;
+    const auto put = [&st, scene = std::weak_ptr<Scene>(st.editor_scene->GetScene()), changes](bool after) {
+        return [&st, scene, changes, after] {
+            const auto it = scene.lock();
+            if (!it || it != st.editor_scene->GetScene()) return;
+            if (!SceneSerializer::ChangeEnvironment(*it, changes, after)) spdlog::warn("Undo: not every setting of the scene came back as it was");
+            st.editor_scene->MarkModified();
+        };
+    };
+    Push(st, std::make_unique<FunctionCommand>(put(true), put(false), schizo::editor::name_of(changes)), /*of_open_edit=*/true);
+}
+
+// An edit of an object's lines, or of the scene's, is complete (field_edits.h).
+static void PushGesture(EditorState& st, FieldGesture::Step step) {
+    if (step.object == 0) return PushSceneChange(st, step.changes);
+    auto object = FindEntityById(st.editor_scene->GetScene(), step.object);
+    if (!object) object = FindEntityById(st.prefab_stage, step.object);
+    if (object) PushChange(st, object, {std::move(step.changes), {}, {}}, {}, st.object_edits_moved, /*of_open_edit=*/true);
+}
+
+UndoScope::UndoScope(EditorState& st, std::shared_ptr<Entity> object)
+    : st_(st), object_(std::move(object)), scene_(object_ ? nullptr : st.editor_scene->GetScene()), before_(now()) {}
+
+ObjectState UndoScope::now() const {
+    return object_ ? ObjectState::of(*object_) : ObjectState{SceneSerializer::WriteEnvironment(*scene_), {}};
+}
+
+UndoScope::~UndoScope() {
+    if (const ImGuiID id = ImGui::GetActiveID()) st_.last_widget = id;
+    if (left_out_) return;
+    const ObjectState after = now();
+    const glm::vec3 moved = object_ ? st_.moved_by(SceneOf(st_, InPrefab(st_, *object_))) : glm::vec3(0.0f);
+    if (after.components != before_.components) {
+        // One click, so what was going on before it is complete.
+        PushChange(st_, object_, ObjectChange::between(before_, after), {}, moved, /*of_open_edit=*/false);
+        return;
+    }
+    const bool went_on = st_.object_edits.going_on();
+    auto step = st_.object_edits.update(object_ ? object_->GetId() : 0, st_.last_widget, before_.settings, after.settings, ImGui::IsAnyItemActive());
+    const bool complete = step.has_value();
+    if (step) PushGesture(st_, std::move(*step));
+    if (complete || !went_on) st_.object_edits_moved = moved;
+}
+
+void EditObject(EditorState& st, const std::shared_ptr<Entity>& object, const std::function<void()>& change, const std::string& what) {
+    if (!object) return;
+    st.undo_redo_manager.FinishOpenEdits();
+    const ObjectState before = ObjectState::of(*object);
+    change();
+    auto made = ObjectChange::between(before, ObjectState::of(*object));
+    if (made.empty()) return;
+    const bool in_prefab = InPrefab(st, *object);
+    if (in_prefab) PrefabChanged(st);
+    else           st.editor_scene->MarkModified();
+    PushChange(st, object, std::move(made), what, st.moved_by(SceneOf(st, in_prefab)), /*of_open_edit=*/false);
+}
+
+bool IsOpenEdit(const EditorState& st, const Entity& object, const std::string& what) {
+    const ImGuiID id = ImGui::GetActiveID();
+    const auto& e = st.value_edit;
+    return e.finish && e.object == object.GetId() && e.what == what && (id == 0 || e.widget == id);
+}
+
+void BeginEdit(EditorState& st, const Entity& object, const std::string& what, std::function<void()> finish) {
+    st.undo_redo_manager.FinishOpenEdits();
+    st.value_edit = {object.GetId(), ImGui::GetActiveID(), what, std::move(finish)};
+}
+
+void FinishEdits(EditorState& st) {
+    FinishGizmoDrag(st);
+    if (auto edit = st.field_edits.flush()) PushComponentEditCommand(st, std::move(*edit));
+    if (auto step = st.object_edits.finish()) PushGesture(st, std::move(*step));
+    if (const auto finish = std::exchange(st.value_edit.finish, {})) finish();
+}
+
+void DropEdits(EditorState& st) {
+    st.field_edits.cancel();
+    st.object_edits.drop();
+    st.value_edit.finish = {};
+}
+
+void EndEditFrame(EditorState& st) {
+    if (auto edit = st.field_edits.end_frame()) PushComponentEditCommand(st, std::move(*edit));
+    if (auto step = st.object_edits.end_frame()) PushGesture(st, std::move(*step));
+    if (st.value_edit.finish && !ImGui::IsAnyItemActive()) st.undo_redo_manager.FinishOpenEdits();
 }
 
 // ============================================================================
@@ -244,62 +433,41 @@ void PushReparentCommand(EditorState& editor_state,
 // ============================================================================
 // Undo for a gizmo drag.
 //
-// Moving something is the most common edit in any editor, and it was not
-// undoable. The gizmo already has explicit BeginDrag/EndDrag, so unlike
-// inspector fields there is no coalescing to infer — the gesture boundaries are
-// stated by the code. Capture on begin, push on release.
-//
-// Looks the entity up by id at apply time rather than capturing a pointer: it
-// may have been deleted and restored by an undo of its own since this entry was
-// recorded.
+// The gizmo has a beginning and an end of its own, so there is nothing to infer: where the
+// object was is kept when the drag begins. The step is made when the mouse is let go, and
+// when Play begins or ends meanwhile -- what Play has made of the object is no part of it.
 // ============================================================================
-void PushGizmoTransformCommand(EditorState& editor_state,
-                               const std::shared_ptr<schizo::scene::Scene>& scene,
-                               uint32_t entity_id,
-                               const glm::vec3& before_pos,
-                               const glm::quat& before_rot,
-                               const glm::vec3& before_scale) {
-    if (!scene || !entity_id) return;
-    auto ent = FindEntityById(scene, entity_id);
-    if (!ent) return;
-    auto* t = ent->GetTransform();
-    if (!t) return;
+void FinishGizmoDrag(EditorState& st) {
+    if (!std::exchange(st.gizmo_dragging, false)) return;
+    st.transform_gizmo.EndDrag();
+    st.gizmo_axis = 0;
+    const auto scene = st.editor_scene->GetScene();
+    const auto object = FindEntityById(scene, std::exchange(st.gizmo_undo_entity, 0u));
+    if (!object || st.moved_by(scene) != st.gizmo_undo_moved) return;
 
-    const glm::vec3 after_pos   = t->GetLocalPosition();
-    const glm::quat after_rot   = t->GetLocalRotation();
-    const glm::vec3 after_scale = t->GetLocalScale();
+    struct Place { glm::vec3 position; glm::quat rotation; glm::vec3 scale; };
+    const Place was{st.gizmo_undo_position, st.gizmo_undo_rotation, st.gizmo_undo_scale};
+    const auto& t = *std::as_const(*object).GetTransform();
+    const Place is{t.GetLocalPosition(), t.GetLocalRotation(), t.GetLocalScale()};
 
     // A click that selects without moving anything is not an edit. Recording it
     // would put no-ops on the undo stack, which reads as Ctrl+Z being broken.
     const float eps = 1e-5f;
-    const bool moved =
-        glm::length(after_pos   - before_pos)   > eps ||
-        glm::length(after_scale - before_scale) > eps ||
-        std::fabs(std::fabs(glm::dot(after_rot, before_rot)) - 1.0f) > eps;
-    if (!moved) return;
+    const bool moved  = glm::length(is.position - was.position) > eps;
+    const bool scaled = glm::length(is.scale - was.scale) > eps;
+    const bool turned = std::fabs(std::fabs(glm::dot(is.rotation, was.rotation)) - 1.0f) > eps;
+    if (!moved && !scaled && !turned) return;
 
-    auto apply = [scene, entity_id](const glm::vec3& p, const glm::quat& r, const glm::vec3& sc) {
-        auto e = FindEntityById(scene, entity_id);
-        if (!e) return;
-        if (auto* tr = e->GetTransform()) {
-            tr->SetLocalPosition(p);
-            tr->SetLocalRotation(r);
-            tr->SetLocalScale(sc);
-        }
+    const auto put = [&st, scene, then = st.gizmo_undo_moved](const Place& p) {
+        return [&st, scene, then, p](Entity& o) {
+            auto& to = *o.GetTransform();
+            to.SetLocalPosition(o.GetParent() ? p.position : p.position + st.moved_by(scene) - then);
+            to.SetLocalRotation(p.rotation);
+            to.SetLocalScale(p.scale);
+        };
     };
-
-    auto cmd = std::make_unique<schizo::editor::FunctionCommand>(
-        [apply, after_pos, after_rot, after_scale, &editor_state]() {
-            apply(after_pos, after_rot, after_scale);
-            editor_state.editor_scene->MarkModified();
-        },
-        [apply, before_pos, before_rot, before_scale, &editor_state]() {
-            apply(before_pos, before_rot, before_scale);
-            editor_state.editor_scene->MarkModified();
-        },
-        "Move " + ent->GetName(), /*stop_takes_it_back=*/true);
-    // Already applied by the drag itself.
-    editor_state.undo_redo_manager.PushExecuted(std::move(cmd));
+    PushObjectStep(st, object, (moved ? "Move " : turned ? "Rotate " : "Scale ") + object->GetName(), put(is), put(was),
+                   /*stop_takes_it_back=*/true);
 }
 
 // ============================================================================
@@ -311,36 +479,25 @@ void PushGizmoTransformCommand(EditorState& editor_state,
 // component with no per-component code, the same property that made play-mode
 // change keeping cheap.
 //
-// The step holds the OBJECT, as deleting does, and its components are looked up
-// when it is applied: a delete and its undo give the same object a new ECS
-// entity, so an id kept from before would write into nothing.
+// The components are looked up when it is applied: a delete and its undo give the
+// same object a new ECS entity, so an id kept from before would write into nothing.
 // ============================================================================
 void PushComponentEditCommand(EditorState& editor_state, schizo::editor::CoalescedEdit edit) {
     if (!editor_state.ecs_bridge || !editor_state.editor_scene) return;
-    // No two objects have the same number, in whichever scene they are.
     auto object = FindEntityById(editor_state.editor_scene->GetScene(), edit.entity_id);
     const bool in_prefab = !object;                         // the one open in the Inspector
     if (in_prefab) object = FindEntityById(editor_state.prefab_stage, edit.entity_id);
     if (!object) return;
     const std::string what = schizo::editor::keep_changed_components(edit);
 
-    auto apply = [&editor_state, object, in_prefab](const std::vector<uint8_t>& state) {
-        auto* bridge = in_prefab ? editor_state.prefab_bridge.get() : editor_state.ecs_bridge;
-        if (!bridge || !schizo::editor::apply_component_state(*bridge, *object, state))
-            editor_state.set_status("Nothing changed: " + object->GetName() + (in_prefab ? " is not in the open prefab" : " is not in this scene"));
-        else if (in_prefab)
-            editor_state.prefab_dirty = true;
-        else
-            editor_state.editor_scene->MarkModified();
+    const auto put = [&editor_state, in_prefab](std::vector<uint8_t> state) {
+        return [&editor_state, in_prefab, state = std::move(state)](Entity& o) {
+            auto* bridge = in_prefab ? editor_state.prefab_bridge.get() : editor_state.ecs_bridge;
+            if (bridge) schizo::editor::apply_component_state(*bridge, o, state);
+        };
     };
-    // Already applied by the widget as the user dragged it. Routing this
-    // through ExecuteCommand would re-apply it -- harmless for an idempotent
-    // write, wrong in principle, and wrong outright the moment a command is not
-    // idempotent.
-    editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
-        [apply, after = edit.after]() { apply(after); },
-        [apply, before = edit.before]() { apply(before); },
-        what + " (" + object->GetName() + ")", /*stop_takes_it_back=*/!in_prefab));
+    Push(editor_state, ObjectStep(editor_state, object, what + " (" + object->GetName() + ")", put(std::move(edit.after)),
+                                  put(std::move(edit.before)), /*stop_takes_it_back=*/!in_prefab), /*of_open_edit=*/true);
 }
 
 // ============================================================================
@@ -358,7 +515,7 @@ static ObjectsStep::Changed FollowObjects(EditorState& st, const std::shared_ptr
         for (const auto& o : objects)
             if (!here && selected == o->GetId()) selected = prefab ? st.prefab_root_id : 0;
         if (here && select && !objects.empty()) selected = objects.front()->GetId();
-        if (prefab) { st.prefab_dirty = true; return; }
+        if (prefab) { PrefabChanged(st); return; }
 
         st.editor_scene->MarkModified();
         auto* play = st.scene_playback_manager.get();

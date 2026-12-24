@@ -11,6 +11,7 @@
 #include "transform.h"
 #include "undo_commands.h"
 
+#include <imgui.h>
 #include <spdlog/spdlog.h>
 
 #include <cstddef>
@@ -114,4 +115,13 @@ bool FlushPrefabEdits(EditorState& st) {
     st.prefab_dirty = false;
     st.prefab_not_saved_why.clear();
     return true;
+}
+
+void PrefabChanged(EditorState& st) {
+    st.prefab_dirty = true;
+    if (st.prefab_not_saved_why.empty() && !ImGui::IsAnyItemActive()) FlushPrefabEdits(st);
+}
+
+bool PrefabStageIsCurrent(const EditorState& st) {
+    return st.prefab_dirty || (!st.prefab_edit_path.empty() && file_now(st.prefab_edit_path) == st.prefab_file);
 }

@@ -89,6 +89,8 @@ struct SkinnedMeshComponent {
     explicit SkinnedMeshComponent(std::string path) : gltf_path(std::move(path)) {}
 
     bool active() const { return !gltf_path.empty(); }
+
+    bool operator==(const SkinnedMeshComponent&) const = default;
 };
 
 }  // namespace schizo::scene

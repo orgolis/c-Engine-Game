@@ -14,7 +14,6 @@
 #include "profiler/profiler.h"
 #include "scene.h"
 #include "scene_playback_manager.h"
-#include "undo_commands.h"
 
 #include <spdlog/spdlog.h>
 
@@ -44,18 +43,10 @@ void FollowOriginShift(EditorState& st, const glm::vec3& shift) {
     st.origin_shift += shift;
 }
 
-void FinishGizmoDrag(EditorState& st) {
-    if (!std::exchange(st.gizmo_dragging, false)) return;
-    st.transform_gizmo.EndDrag();
-    st.gizmo_axis = 0;
-    PushGizmoTransformCommand(st, st.editor_scene->GetScene(), std::exchange(st.gizmo_undo_entity, 0u),
-                              st.gizmo_undo_position, st.gizmo_undo_rotation, st.gizmo_undo_scale);
-}
-
 void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
     GWS_PROFILE_ZONE("play.begin");
     if (!st.scene_playback_manager || !scene) return;
-    FinishGizmoDrag(st);
+    st.undo_redo_manager.FinishOpenEdits();       // a step from before Play, and Stop goes back to after it
     schizo::editor::autosave().before_play([&st] { return UnsavedOf(st, true); });
     st.play_cursor_released_by_escape = false;
     st.game_pause_open = false;
@@ -101,7 +92,7 @@ void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>&
 void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
     GWS_PROFILE_ZONE("play.end");
     if (!st.scene_playback_manager) return;
-    FinishGizmoDrag(st);
+    st.undo_redo_manager.FinishOpenEdits();       // while the snapshot can say what of it Stop takes back
     st.online_game.end_play();
     st.play_cursor_released_by_escape = false;
     st.game_pause_open = false;
