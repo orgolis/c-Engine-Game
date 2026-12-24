@@ -32,6 +32,7 @@ add_library(editor_scripting STATIC
     src/script_host_cs.cpp
     src/script_host_logic.cpp
     src/script_params.cpp
+    src/project_paths.cpp
     src/editor_extensions.cpp)
 target_include_directories(editor_scripting PUBLIC include ${CMAKE_SOURCE_DIR}/third_party/pocketpy)
 target_link_libraries(editor_scripting PUBLIC scene gws_vscript gws_logging)
@@ -137,7 +138,6 @@ target_sources(editor
         src/water_tools.cpp
         src/project.cpp
         src/project_launcher.cpp
-        src/project_paths.cpp
         src/game_export.cpp
         src/ability_objects.cpp
         src/logic_graph_panel.cpp

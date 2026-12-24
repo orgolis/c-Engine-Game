@@ -31,6 +31,12 @@ const std::filesystem::path& base_dir();
 // process working directory.
 std::filesystem::path executable_dir();
 
+// The engine's own assets/scripts, with what every script is built with:
+// schizo_script.h and SchizoScript.cs. Beside the program in an installed engine,
+// above it in the source tree; empty if there is none. A new project has neither
+// file, and needs none: a copy of its own would only grow old.
+std::filesystem::path engine_scripts_dir();
+
 // Open a project: make `project_dir` the working directory (so all content is
 // project-scoped) and ensure the standard subfolders exist. Returns false if
 // the directory can't be entered.

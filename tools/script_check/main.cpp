@@ -15,6 +15,7 @@
 #include "script_system.h"
 #include "script_api.h"
 #include "script_params.h"
+#include "project_paths.h"
 
 #include "vscript/io.h"
 
@@ -25,6 +26,7 @@
 #include "script_component.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -212,17 +214,23 @@ int main() {
 
     // ================= native C++ backend (g++ -> DLL) =================
     // Uses the REAL compile pipeline; needs g++ on PATH (present on the dev
-    // machine — the engine itself builds with it). The SDK header is copied
-    // next to the script so `#include "schizo_script.h"` resolves.
+    // machine — the engine itself builds with it). In a folder like that of a
+    // new project: it has no schizo_script.h, the engine's is used.
+    const fs::path engine_scripts = editor::engine_scripts_dir();
+    const bool sdk_ok = fs::is_regular_file(engine_scripts / "schizo_script.h", mec) &&
+                        fs::is_regular_file(engine_scripts / "SchizoScript.cs", mec);
+    std::printf("  the engine's own script files are found: %s\n", sdk_ok ? "OK" : "FAIL");
     bool cpp_ok = true;
     if (auto cpp_host = editor::make_cpp_host()) {
-        std::error_code cec;
-        std::filesystem::copy_file("../../assets/scripts/schizo_script.h",
-                                   "schizo_script.h",
-                                   std::filesystem::copy_options::overwrite_existing, cec);
+        const fs::path before = fs::current_path();
+        const fs::path project = fs::temp_directory_path() /
+            ("script_check_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::create_directories(project / "assets" / "scripts");
+        fs::current_path(project);
+        const char* const script = "assets/scripts/script_check_tmp.cpp";
         auto cobj = scn->CreateEntity("CppObj");
-        cobj->AddComponent<scene::ScriptComponent>(std::string("script_check_tmp.cpp"));
-        write_file("script_check_tmp.cpp",
+        cobj->AddComponent<scene::ScriptComponent>(std::string(script));
+        write_file(script,
                    "#include \"schizo_script.h\"\n"
                    "SCHIZO_SCRIPT void on_update(const SchizoScriptApi* api, unsigned e, float dt) {\n"
                    "    const float p[3] = {5.0f, 6.0f, 7.0f};\n"
@@ -234,10 +242,18 @@ int main() {
         for (int i = 0; i < 2; ++i) csys.update(scn, true, 0.016f, api);
         const glm::vec3 cp1 = cobj->GetTransform()->GetWorldPosition();
         const bool cpp_moved = std::fabs(cp1.x - 5) < 1e-4f && std::fabs(cp1.y - 6) < 1e-4f;
+        std::string export_error;
+        const bool exported = editor::export_cpp_script(script, "game/script.dll", export_error);
 
+        // A project's own copy of the header comes before the engine's.
+        fs::copy_file(engine_scripts / "schizo_script.h", "assets/scripts/schizo_script.h", mec);
+        std::ofstream("assets/scripts/schizo_script.h", std::ios::app) << "\n#define OF_THE_PROJECT 1\n";
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        write_file("script_check_tmp.cpp",
+        write_file(script,
                    "#include \"schizo_script.h\"\n"
+                   "#ifndef OF_THE_PROJECT\n"
+                   "#error the header of the engine\n"
+                   "#endif\n"
                    "SCHIZO_SCRIPT void on_start(const SchizoScriptApi* api, unsigned e) {\n"
                    "    const float p[3] = {11.0f, 22.0f, 33.0f};\n"
                    "    api->set_position(api->ctx, e, p);\n"
@@ -249,11 +265,11 @@ int main() {
         const glm::vec3 cp2 = cobj->GetTransform()->GetWorldPosition();
         const bool cpp_reloaded = std::fabs(cp2.y - 22.0f) < 1e-4f;
         csys.update(scn, false, 0.016f, api);   // frees + deletes the dlls
-        std::printf("  cpp: moved %s | hot reload %s\n",
-                    cpp_moved ? "OK" : "FAIL", cpp_reloaded ? "OK" : "FAIL");
-        cpp_ok = cpp_moved && cpp_reloaded;
-        std::remove("script_check_tmp.cpp");
-        std::remove("schizo_script.h");
+        std::printf("  cpp: moved %s | hot reload with the project's own header %s | built for a game %s %s\n",
+                    cpp_moved ? "OK" : "FAIL", cpp_reloaded ? "OK" : "FAIL", exported ? "OK" : "FAIL", export_error.c_str());
+        cpp_ok = cpp_moved && cpp_reloaded && exported;
+        fs::current_path(before);
+        fs::remove_all(project, mec);
     } else {
         std::printf("  cpp: backend unavailable on this platform — skipped\n");
     }
@@ -834,7 +850,7 @@ int main() {
     std::remove("script_check_tmp.py");
     std::remove("script_check_bad.py");
     const bool ok = moved && spawned && running && reloaded && errored && torn_down &&
-                    cpp_ok && cs_ok && params_ok && fields_ok && api2_ok && animation_api_ok && logic_ok;
+                    sdk_ok && cpp_ok && cs_ok && params_ok && fields_ok && api2_ok && animation_api_ok && logic_ok;
     std::printf("script_check: %s\n", ok ? "ALL OK" : "FAIL");
     return ok ? 0 : 1;
 }

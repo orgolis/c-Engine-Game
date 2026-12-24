@@ -18,6 +18,7 @@
 
 #include "script_system.h"
 #include "game_export.h"     // prebuilt_key
+#include "project_paths.h"   // engine_scripts_dir
 
 #include <spdlog/spdlog.h>
 #include <atomic>
@@ -189,15 +190,12 @@ private:
     std::unordered_map<std::string, CsCommandFn> commands_;
 };
 
-// The SDK source compiled with every script (the NativeApi mirror + Bridge).
+// The SDK source compiled with every script (the NativeApi mirror + Bridge): the
+// project's own copy, else the engine's.
 std::string find_cs_sdk() {
     namespace fs = std::filesystem;
     std::error_code ec;
-    // Beside the running program: an installed engine's assets/scripts.
-    wchar_t exe[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    for (const fs::path& c : { fs::path("assets/scripts/SchizoScript.cs"), fs::path("../../assets/scripts/SchizoScript.cs"),
-                               fs::path(exe).parent_path() / "assets" / "scripts" / "SchizoScript.cs" })
+    for (const fs::path& c : { fs::path("assets/scripts/SchizoScript.cs"), engine_scripts_dir() / "SchizoScript.cs" })
         if (fs::exists(c, ec)) return c.string();
     return {};
 }

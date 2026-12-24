@@ -14,7 +14,8 @@
 // the documented trade-off of the native backend.
 
 #include "script_system.h"
-#include "game_export.h"   // prebuilt_key
+#include "game_export.h"     // prebuilt_key
+#include "project_paths.h"   // engine_scripts_dir
 
 #include <spdlog/spdlog.h>
 #include <atomic>
@@ -156,6 +157,16 @@ std::string script_compiler() {
     return "g++";
 }
 
+// Where a script finds its headers: the project's scripts, its own folder, and last the
+// engine's, for `#include "schizo_script.h"` in a project that has no copy of it.
+std::string include_folders(const std::string& script) {
+    namespace fs = std::filesystem;
+    std::string s = " -I \"assets/scripts\"";
+    if (const std::string own = fs::path(script).parent_path().string(); !own.empty()) s += " -I \"" + own + "\"";
+    if (const std::string engine = engine_scripts_dir().string(); !engine.empty()) s += " -I \"" + engine + "\"";
+    return s;
+}
+
 // The script's path as the export keyed it: project-relative.
 std::string project_relative(const std::string& source_path) {
     namespace fs = std::filesystem;
@@ -197,9 +208,6 @@ bool build_cpp_script(const std::string& source_path, std::string& dll, std::str
         dll = "script_cache/" + stem + "_" +
                                  std::to_string(GetCurrentProcessId()) + "_" + std::to_string(gen++) + ".dll";
 
-        // -I the script's own dir + assets/scripts so `#include
-        // "schizo_script.h"` resolves wherever the script lives.
-        const std::string src_dir = fs::path(source_path).parent_path().string();
         const std::string compiler = script_compiler();
         // Hash the preprocessed translation unit. GCC resolves nested includes,
         // conditionals and SDK headers exactly as it will for the real build.
@@ -211,9 +219,8 @@ bool build_cpp_script(const std::string& source_path, std::string& dll, std::str
             fs::path path;
             ~TempFile() { std::error_code ignored; fs::remove(path, ignored); }
         } cleanup{preprocessed};
-        std::string preprocess = prefix + "-E \"" + source_path + "\" -o \"" +
-                                 preprocessed.string() + "\" -I \"assets/scripts\"";
-        if (!src_dir.empty()) preprocess += " -I \"" + src_dir + "\"";
+        const std::string preprocess = prefix + "-E \"" + source_path + "\" -o \"" +
+                                       preprocessed.string() + "\"" + include_folders(source_path);
         std::string output;
         if (run_capture(preprocess, output) != 0) {
             err = "preprocessing failed: " + output.substr(0, 600);
@@ -295,10 +302,8 @@ bool export_cpp_script(const std::string& rel_source, const std::string& out_dll
     // -static: the C++ runtime inside the DLL, so it depends on nothing but
     // Windows (the compiler's own runtime DLLs are not the engine's). -s: no
     // symbols in a shipped game.
-    const std::string src_dir = fs::path(rel_source).parent_path().string();
-    std::string cmd = "\"" + script_compiler() + "\" -std=c++17 -O2 -shared -static -s -o \"" + out_dll + "\" \"" +
-                      rel_source + "\" -I \"assets/scripts\"";
-    if (!src_dir.empty()) cmd += " -I \"" + src_dir + "\"";
+    const std::string cmd = "\"" + script_compiler() + "\" -std=c++17 -O2 -shared -static -s -o \"" + out_dll + "\" \"" +
+                            rel_source + "\"" + include_folders(rel_source);
     std::string output;
     if (run_capture(cmd, output) != 0 || !fs::is_regular_file(out_dll, ec)) {
         error = output.empty() ? std::string("the compiler did not run (is g++ installed? GWS_SCRIPT_CXX names it)")

@@ -4,10 +4,11 @@
 // Project Schizo — native C++ script SDK (Stage 12)
 // ============================================================
 //
-// Write a .cpp next to this header, implement one or both hooks, attach the
-// file to an entity via Inspector -> Add Component -> Script. The editor
-// compiles it with g++ into a DLL, loads it live, and recompiles + reloads
-// whenever you save the file during Play.
+// Write a .cpp in the project's assets/scripts, implement one or both hooks,
+// attach the file to an entity via Inspector -> Add Component -> Script. The
+// editor compiles it with g++ into a DLL, loads it live, and recompiles +
+// reloads whenever you save the file during Play. The project needs no copy of
+// this header: the engine's own is found.
 //
 //   #include "schizo_script.h"
 //   SCHIZO_SCRIPT void on_start(const SchizoScriptApi* api, unsigned entity) { ... }

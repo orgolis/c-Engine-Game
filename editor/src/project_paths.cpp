@@ -64,6 +64,19 @@ const fs::path& base_dir() { return g_base_dir; }
 
 fs::path executable_dir() { return detect_executable_dir(); }
 
+fs::path engine_scripts_dir() {
+    static const fs::path dir = [] {
+        std::error_code ec;
+        for (fs::path p = detect_executable_dir(); !p.empty(); p = p.parent_path()) {
+            const fs::path scripts = p / "assets" / "scripts";
+            if (fs::is_regular_file(scripts / "schizo_script.h", ec)) return scripts;
+            if (p == p.parent_path()) break;
+        }
+        return fs::path();
+    }();
+    return dir;
+}
+
 bool set_project_root(const fs::path& project_dir) {
     std::error_code ec;
     if (project_dir.empty() || !fs::exists(project_dir, ec)) {
