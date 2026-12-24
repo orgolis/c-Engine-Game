@@ -277,7 +277,7 @@ graph, a VFX stack, a timeline, an audio mixer, and a choice of what to keep aft
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [EDI-3] | Placed prefabs follow their file | Missing | copies are baked today. Needs overrides per copy. A prefab on its stage is also not drawn in the viewport | L |
+| [EDI-3] | Placed prefabs follow their file | Missing | copies are baked today. Needs overrides per copy. A prefab on its stage is also not drawn in the viewport, and one dropped into the viewport stands where it was saved, not under the mouse | L |
 | [EDI-4] | "Why can I not see this?" | Missing | walk the chain: active, size, material, light, culled, behind the camera | M |
 | [EDI-5] | Material graph preview on one object | Partial | it replaces the whole scene's material, and the Time node stands still | S |
 | [EDI-6] | Retire the old Logic Graph panel | Partial | it still runs `gameplay_logic.h`, next to `.lgraph` scripts | S |

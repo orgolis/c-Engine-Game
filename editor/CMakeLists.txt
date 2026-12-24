@@ -13,6 +13,7 @@ add_library(editor_core STATIC
     src/objects_step.cpp
     src/object_copies.cpp
     src/object_clipboard.cpp
+    src/viewport_pick.cpp
     src/autosave_folder.cpp
     src/autosave.cpp
     src/project_question.cpp

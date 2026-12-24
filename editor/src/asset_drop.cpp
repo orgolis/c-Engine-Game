@@ -21,6 +21,7 @@
 #include "script_component.h"
 #include "terrain_component.h"
 #include "undo_commands.h"
+#include "viewport_pick.h"
 
 #include <imgui.h>
 #include <spdlog/spdlog.h>
@@ -179,4 +180,14 @@ void apply_asset_drop(EditorState& editor_state,
     editor_state.set_status(d.message);
     if (d.action == ad::Action::Reject) spdlog::info("[drop] refused: {}", d.message);
     else                                spdlog::info("[drop] {} -> {}", path, d.message);
+}
+
+void drop_on_viewport(EditorState& editor_state, const std::string& path, float x, float y, float width, float height) {
+    namespace ad = schizo::editor::assetdrop;
+    const auto scene = editor_state.editor_scene ? editor_state.editor_scene->GetScene() : nullptr;
+    // A prefab stands by itself. What is under the mouse is nearly always the ground, and below
+    // that it would get its scale: sixty times as wide on the ground of a new project.
+    const auto target = ad::kind_of(path) == ad::Kind::Prefab ? nullptr :
+        schizo::editor::DropTargetAt(scene, editor_state.viewport_camera, x, y, width, height);
+    apply_asset_drop(editor_state, target, path);
 }

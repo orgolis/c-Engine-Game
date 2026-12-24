@@ -1387,8 +1387,9 @@ endif()
 # shared material repaints every object using it, and an .hdr treated as an
 # ordinary texture sets an albedo to an equirectangular sky, which renders --
 # as nonsense. Asserts that no combination of kind and target is ever silent.
+# And what a drop into the viewport is for: the object or the terrain under the mouse.
 add_executable(assetdrop_check assetdrop_check/main.cpp)
-target_include_directories(assetdrop_check PRIVATE ../editor/include)
+target_link_libraries(assetdrop_check PRIVATE editor_core)
 target_compile_features(assetdrop_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(assetdrop_check PRIVATE -static -static-libgcc -static-libstdc++)

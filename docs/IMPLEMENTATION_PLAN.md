@@ -822,8 +822,9 @@ What daily work on a larger project needs. The three blocks do not depend on eac
 - **87 · [EDI-3]** (L) **Placed prefabs follow their file.** A copy stores the file, and the
   fields that differ, per object by permanent ID. The Inspector marks these fields, with
   **Reset** and **Apply to prefab**. When the file changes, open scenes follow. A prefab on
-  its stage is drawn in the viewport. *Proof:* change the prefab: 20 copies follow and keep
-  their own colours. *After* NEW-4, NEW-2, [EDI-10].
+  its stage is drawn in the viewport, and one dropped there stands under the mouse, on what
+  is there. *Proof:* change the prefab: 20 copies follow and keep their own colours.
+  *After* NEW-4, NEW-2, [EDI-10].
 - **88 · [EDI-4]** (M) **"Why can I not see this?"** Go through the issue's list of reasons
   for the selected object, and give each one a button that fixes it. *Proof:* a scene with
   one object per reason.

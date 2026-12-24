@@ -19,7 +19,15 @@
 
 #include "asset_drop.h"
 
+#include "entity.h"
+#include "scene.h"
+#include "terrain_component.h"
+#include "viewport_camera.h"
+#include "viewport_pick.h"
+
+#include <cmath>
 #include <cstdio>
+#include <memory>
 #include <string>
 
 namespace ad = schizo::editor::assetdrop;
@@ -53,6 +61,29 @@ ad::Target bare() {           // a light, a camera, an empty
     return t;
 }
 ad::Target nothing() { return ad::Target{}; }
+
+// A terrain of 100 m whose middle is 3 m down, a crate over it, and a picture of 800 x 600.
+struct View {
+    std::shared_ptr<schizo::scene::Scene> scene = std::make_shared<schizo::scene::Scene>("view");
+    std::shared_ptr<schizo::scene::Entity> hill = scene->CreateEntity("Hill"), crate = scene->CreateEntity("Crate");
+    std::shared_ptr<schizo::scene::TerrainComponent> ground = hill->AddComponent<schizo::scene::TerrainComponent>();
+    schizo::editor::ViewportCamera camera;
+    View() {
+        ground->Resize(64, 100.0f);
+        hill->GetTransform()->SetLocalPosition({0.0f, -3.0f, 0.0f});
+        crate->GetTransform()->SetLocalPosition({0.0f, 2.0f, 0.0f});
+        crate->GetTransform()->SetLocalScale({2.0f, 2.0f, 2.0f});
+    }
+    std::string dropped(const glm::vec3& eye, const glm::vec3& at) {
+        camera.LookAt(eye, at);
+        const auto e = schizo::editor::DropTargetAt(scene, camera, 400.0f, 300.0f, 800.0f, 600.0f);
+        return e ? e->GetName() : "nobody";
+    }
+    std::string clicked() const {
+        const auto e = schizo::editor::PickEntityAt(scene, camera, 400.0f, 300.0f, 800.0f, 600.0f);
+        return e ? e->GetName() : "nobody";
+    }
+};
 
 }  // namespace
 
@@ -184,6 +215,28 @@ int main() {
               "and the refusal says what to do instead");
         check(ad::decide(ad::Kind::Scene, nothing()).action == ad::Action::LoadScene,
               "a scene onto empty space opens it");
+    }
+
+    std::printf("\nIn the viewport it is for what is under the mouse:\n");
+    {
+        View v;
+        check(v.dropped({0, 6, 20}, {0, 2, 0}) == "Crate" && v.clicked() == "Crate", "an object: the one that a click chooses");
+        check(v.dropped({0, 6, 20}, {10, -3, 0}) == "Hill", "the ground beside it: the terrain, all of it and not only its middle");
+        check(v.clicked() == "nobody", "a click there still leaves the terrain alone");
+        check(v.dropped({0, 6, 20}, {0, 30, 0}) == "nobody", "the sky: nobody");
+        check(v.dropped({0, 6, 200}, {0, 4, 199}) == "nobody", "the ground outside the terrain, looking towards it: nobody");
+        check(v.dropped({0, 6, 200}, {0, -3, 40}) == "Hill", "its far side from there: the terrain");
+        check(v.dropped({0, -20, 20}, {0, 2, 0}) == "Crate", "from below the ground: what stands on it");
+        for (int z = 0; z < 64; ++z) for (int x = 40; x < 48; ++x) v.ground->SetHole(x, z, true);   // a ditch, x 12.5 to 25
+        check(v.dropped({18, 6, 0}, {18, -3, 0}) == "nobody" && v.dropped({10, 6, 0}, {10, -3, 0}) == "Hill", "a hole in it: nobody, and beside the hole the terrain");
+        for (float& h : v.ground->MutableHeights()) h = 20.0f;
+        check(v.dropped({0, 30, 20}, {0, 2, 0}) == "Hill", "an object below the ground: the terrain is in front of it");
+        std::shared_ptr<schizo::scene::Entity> hit;
+        const float down = schizo::editor::GroundHit(v.scene, {5, 40, 5}, {0, -1, 0}, 1000.0f, &hit);
+        check(std::abs(down - 23.0f) < 0.01f && hit == v.hill, "straight down from 40 m to ground at 17 m: 23 m");
+        check(std::abs(schizo::editor::HeightOverGround(v.scene, {5, 40, 5}) - 23.0f) < 0.01f, "and that is the height over the ground");
+        const float plane = schizo::editor::GroundHit(v.scene, {500, 40, 5}, {0, -1, 0}, 1000.0f, &hit);
+        check(std::abs(plane - 40.0f) < 0.01f && !hit, "where no terrain is, the ground is y = 0 and nobody's");
     }
 
     std::printf("\nEvery decision explains itself:\n");

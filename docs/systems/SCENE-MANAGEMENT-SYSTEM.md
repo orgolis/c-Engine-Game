@@ -328,10 +328,10 @@ parent that is not in the file.
 
 ### Undo for what is changed on an object
 
-Whatever the Inspector changes on an object can be undone, and so can the scene's own sky and
-fog (0.9.53): a typed position, a colour, a component that is added or removed. A drag is one
-step from its beginning to its end, and a text field from the first letter to the last. In a
-prefab that is open in the Inspector, undo changes the prefab.
+Whatever the Inspector changes on an object can be undone, and so can the scene's own sky, fog
+and wind (0.9.53): a typed position, a colour, a component that is added or removed. A drag is
+one step from its beginning to its end, and a text field from the first letter to the last. In
+a prefab that is open in the Inspector, undo changes the prefab.
 
 A field in the Inspector needs nothing for that. The Inspector compares the text of the object
 before and after it is drawn (`UndoScope`, `editor/include/undo_commands.h`), and a step holds
@@ -674,8 +674,8 @@ from one has its health, its side, its weapon and its loot.
   row there in the Asset Browser. No file is written over: the second Guard becomes
   `Guard (2).prefab`.
 - **Place** it with **+ Add Entity > From Prefab**, which lists every prefab in `assets`, or
-  drag the file into the scene. It stands where it was saved. Dropped on an object, it hangs
-  below that one.
+  drag the file into the viewport or the hierarchy. It stands where it was saved. Dropped on an
+  object in the hierarchy, it hangs below that one.
 - **Edit** it with a click on the file in the Asset Browser. The Inspector shows it like any
   object, gameplay components included, and writes the file when you let go of a control. The
   3D view does not show it.

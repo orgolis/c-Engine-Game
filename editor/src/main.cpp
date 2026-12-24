@@ -176,6 +176,7 @@
 #include "terrain_brushes.h"
 #include "terrain_toolbar.h"
 #include "viewport_bar.h"
+#include "viewport_pick.h"
 #include "test_input.h"
 #include "view_camera.h"
 #include "undo_redo_manager.h"
@@ -2119,98 +2120,6 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
     }
 }
 
-// The entity under a viewport point, or null. Same ray and same AABB test the
-// click path uses, so a drop and a click at the same pixel resolve to the same
-// object -- if they used different tests, aiming a drag would be guesswork.
-//
-// Coordinates are pixels relative to the rendered image, not to the window.
-std::shared_ptr<schizo::scene::Entity> PickEntityAt(
-        const std::shared_ptr<schizo::scene::Scene>& scene,
-        const schizo::editor::ViewportCamera& camera,
-        float x, float y, float width, float height) {
-    if (!scene || width <= 0.0f || height <= 0.0f) return nullptr;
-    if (x < 0.0f || y < 0.0f || x >= width || y >= height) return nullptr;
-
-    auto [ray_origin, ray_direction] = camera.GetPickingRay(x, y, width, height);
-
-    std::shared_ptr<schizo::scene::Entity> closest;
-    float closest_distance = std::numeric_limits<float>::max();
-    for (const auto& entity : scene->GetEntities()) {
-        if (!entity) continue;
-        auto transform = entity->GetTransform();
-        if (!transform) continue;
-        const glm::vec3 pos   = transform->GetWorldPosition();
-        const glm::vec3 scale = transform->GetLocalScale() * 0.5f;
-        const float distance = schizo::editor::ViewportCamera::RayAABBIntersection(
-            ray_origin, ray_direction, pos - scale, pos + scale);
-        if (distance > 0.0f && distance < closest_distance) {
-            closest_distance = distance;
-            closest = entity;
-        }
-    }
-    return closest;
-}
-
-// ---- Viewport navigation helpers (0.9.26) ----------------------------------
-// Where a ray meets the ground: any terrain, else the y = 0 plane. Returns the
-// distance along the ray, or -1. Steps grow with distance (a far hit needs no
-// centimetre accuracy) and the last step is refined, so a ray of 25 km costs some
-// thousand height samples.
-static float NavGroundHit(const std::shared_ptr<schizo::scene::Scene>& scene,
-                          const glm::vec3& ro, const glm::vec3& rd, float max_t) {
-    float best = -1.0f;
-    if (scene) {
-        for (const auto& e : scene->GetEntities()) {
-            auto tc = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
-            if (!tc || !e->GetTransform()) continue;
-            const glm::vec3 base = e->GetTransform()->GetWorldPosition();
-            const float half = tc->GetSize() * 0.5f;
-            const float cell = std::max(0.1f, tc->CellSize());
-            const float lim = best > 0.0f ? best : max_t;
-            auto below = [&](float t) {
-                const glm::vec3 lp = ro + rd * t - base;
-                if (lp.x < -half || lp.x > half || lp.z < -half || lp.z > half) return false;
-                return lp.y <= tc->SampleHeightLocal(lp.x, lp.z);
-            };
-            float prev = 0.0f;
-            for (float t = 0.0f; t < lim;) {
-                if (below(t)) {
-                    float a = prev, b = t;   // above at a, below at b
-                    for (int i = 0; i < 12; ++i) { const float m = 0.5f * (a + b); (below(m) ? b : a) = m; }
-                    best = b;
-                    break;
-                }
-                prev = t;
-                t += std::max(cell * 0.5f, t * 0.004f);
-            }
-        }
-    }
-    if (best < 0.0f && rd.y < -1e-4f) {
-        const float t = -ro.y / rd.y;
-        if (t > 0.0f && t < max_t) best = t;
-    }
-    return best;
-}
-
-// Height of the camera over the ground below it (terrain or y = 0), at least 0.
-static float NavAltitude(const std::shared_ptr<schizo::scene::Scene>& scene, const glm::vec3& p) {
-    float ground = 0.0f;
-    bool any = false;
-    if (scene) {
-        for (const auto& e : scene->GetEntities()) {
-            auto tc = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
-            if (!tc || !e->GetTransform()) continue;
-            const glm::vec3 lp = p - e->GetTransform()->GetWorldPosition();
-            const float half = tc->GetSize() * 0.5f;
-            if (lp.x < -half || lp.x > half || lp.z < -half || lp.z > half) continue;
-            const float g = e->GetTransform()->GetWorldPosition().y + tc->SampleHeightLocal(lp.x, lp.z);
-            ground = any ? std::max(ground, g) : g;
-            any = true;
-        }
-    }
-    return std::max(0.0f, p.y - ground);
-}
-
 // What could not be opened or saved, until it is dealt with. Closing the scene's window is
 // fine, its name keeps the star; a prefab has no other sign, so it has to be
 // saved or given up before another one can be edited.
@@ -2774,17 +2683,13 @@ void ShowViewport(EditorState& editor_state) {
                 ImGui::Image((ImTextureID)(void*)editor_state.viewport_texture_id, viewport_size);
                 image_min = ImGui::GetItemRectMin();
                 image_max = ImGui::GetItemRectMax();
-                // A file dropped on the picture goes to the object under the mouse, not to the
-                // selected one; on empty space an .hdr is the sky and a prefab stands by itself.
                 // Here, not with the clicks further down: while something is dragged from another
                 // panel, the mouse does not count as being over this window.
                 if (!viewport_playing && ImGui::BeginDragDropTarget()) {
                     if (const std::string dropped = accept_any_asset_payload(); !dropped.empty() && scene) {
                         const ImVec2 at = ImGui::GetMousePos();
-                        apply_asset_drop(editor_state,
-                                         PickEntityAt(scene, editor_state.viewport_camera, at.x - image_min.x, at.y - image_min.y,
-                                                      viewport_size.x, viewport_size.y),
-                                         dropped);
+                        drop_on_viewport(editor_state, dropped, at.x - image_min.x, at.y - image_min.y, viewport_size.x, viewport_size.y);
+                        scene = editor_state.editor_scene->GetScene();   // a .scene has opened another one
                     }
                     ImGui::EndDragDropTarget();
                 }
@@ -3703,9 +3608,7 @@ void ShowViewport(EditorState& editor_state) {
                                 }
                             } else {
                                 // No gizmo hit, select entity normally
-                                // Shared with the viewport's drag-and-drop target, so a drop and a
-                                // click at the same pixel always resolve to the same object.
-                                auto picked = PickEntityAt(scene, editor_state.viewport_camera,
+                                auto picked = schizo::editor::PickEntityAt(scene, editor_state.viewport_camera,
                                                            viewport_x, viewport_y,
                                                            viewport_size.x, viewport_size.y);
                                 const uint32_t closest_entity_id = picked ? picked->GetId() : 0;
@@ -3720,9 +3623,7 @@ void ShowViewport(EditorState& editor_state) {
                         }
                     } else {
                         // No gizmo visible or no selection, do normal entity picking
-                        // Shared with the viewport's drag-and-drop target, so a drop and a
-                        // click at the same pixel always resolve to the same object.
-                        auto picked = PickEntityAt(scene, editor_state.viewport_camera,
+                        auto picked = schizo::editor::PickEntityAt(scene, editor_state.viewport_camera,
                                                    viewport_x, viewport_y,
                                                    viewport_size.x, viewport_size.y);
                         const uint32_t closest_entity_id = picked ? picked->GetId() : 0;
@@ -3869,9 +3770,9 @@ void ShowViewport(EditorState& editor_state) {
                 const float vy = std::clamp(io.MousePos.y - image_min.y, 0.0f, std::max(1.0f, viewport_size.y - 1.0f));
                 auto [o, d] = vcam.GetPickingRay(vx, vy, viewport_size.x, viewport_size.y);
                 ro = o; rd = d;
-                const float t = NavGroundHit(scene, ro, rd, vcam.GetViewDistance());
+                const float t = schizo::editor::GroundHit(scene, ro, rd, vcam.GetViewDistance());
                 if (t > 0.0f) return t;
-                return std::clamp(NavAltitude(scene, ro) * 2.0f, 10.0f, 600.0f);
+                return std::clamp(schizo::editor::HeightOverGround(scene, ro) * 2.0f, 10.0f, 600.0f);
             };
 
             if (!nav_locked && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
@@ -9350,7 +9251,7 @@ int main(int argc, char** argv) {
                     const float r = (key(GLFW_KEY_D) || key(GLFW_KEY_RIGHT) ? 1.0f : 0.0f) - (key(GLFW_KEY_A) || key(GLFW_KEY_LEFT)  ? 1.0f : 0.0f);
                     const float u = (key(GLFW_KEY_E) || key(GLFW_KEY_SPACE) ? 1.0f : 0.0f) - (key(GLFW_KEY_Q) ? 1.0f : 0.0f);
                     if (f != 0.0f || r != 0.0f || u != 0.0f) {
-                        const float alt = NavAltitude(editor_state.editor_scene ? editor_state.editor_scene->GetScene() : nullptr,
+                        const float alt = schizo::editor::HeightOverGround(editor_state.editor_scene ? editor_state.editor_scene->GetScene() : nullptr,
                                                       vcam.GetPosition());
                         const bool shift = key(GLFW_KEY_LEFT_SHIFT) || key(GLFW_KEY_RIGHT_SHIFT);
                         const float spd = vcam.GetFlySpeed() * std::clamp(alt / 15.0f, 1.0f, 20.0f) * (shift ? 4.0f : 1.0f);
