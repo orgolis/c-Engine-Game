@@ -181,30 +181,6 @@ std::size_t TerrainTree::count(const glm::vec3& eye, float reach, std::size_t mo
     return n;
 }
 
-// Both lists have the order of cut(), so of the two pieces that come next one contains the other.
-void TerrainTree::take_over(const std::vector<TerrainPiece>& before, const std::vector<TerrainPiece>& wanted,
-                            const std::function<bool(const TerrainPiece&)>& ready, std::vector<TerrainPiece>& out) {
-    out.clear();
-    auto b = before.begin();
-    auto w = wanted.begin();
-    while (b != before.end() && w != wanted.end()) {
-        if (w->contains(*b)) {                     // the new one is as large or larger
-            const auto last = std::find_if(b, before.end(), [&](const TerrainPiece& p) { return !w->contains(p); });
-            if (*w == *b || ready(*w)) out.push_back(*w);
-            else                       out.insert(out.end(), b, last);
-            b = last;
-            ++w;
-        } else {                                   // smaller ones take its place, all of them or none
-            const auto last = std::find_if(w, wanted.end(), [&](const TerrainPiece& p) { return !b->contains(p); });
-            if (last == w) { out = before; return; }       // they are of two terrains
-            if (std::all_of(w, last, ready)) out.insert(out.end(), w, last);
-            else                             out.push_back(*b);
-            w = last;
-            ++b;
-        }
-    }
-}
-
 float shared_reach(std::span<const TerrainView> views, float reach, std::size_t most, int& less) {
     constexpr int kLeast = 48;                     // a four-thousandth: nothing but the coarsest
     const auto with = [&](int steps) { return reach * std::exp2(-0.25f * static_cast<float>(steps)); };

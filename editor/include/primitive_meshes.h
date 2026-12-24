@@ -284,7 +284,7 @@ inline float uv_sphere_error(float r, int around, int meridian) {
 
 /// The distance (in units of the mesh's own size) beyond which a surface
 /// deviation of `err` projects to under kMaxErrorPx.
-inline float switch_distance(float err) {
+constexpr float switch_distance(float err) {
     return err * kPixelsPerUnitAt1m / kMaxErrorPx;
 }
 

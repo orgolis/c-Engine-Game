@@ -190,11 +190,11 @@ Post-Processing > Quality:
   lit and no shadow ray is traced. Carried in the directional light's record (its unused radius).
   Without ray tracing the shadow map covers about 30 m around the camera; its edge now fades
   instead of cutting off. Contact shadows stop at 40 m.
-- **Detail distance** (`DETAIL_DISTANCE`, a multiplier; x0.75 / 1 / 1.5): every mesh's and
-  terrain chunk's LOD distances (`Mesh::set_lod_distance_scale`), every foliage layer's draw
+- **Detail distance** (`DETAIL_DISTANCE`, a multiplier; x0.75 / 1 / 1.5): every mesh's LOD
+  distances (`Mesh::set_lod_distance_scale`), how far out the ground stays fine
+  ([The ground](WORLDS_AND_WATER.md#how-it-is-stored-and-drawn)), every foliage layer's draw
   distance (and the instance budget with it), the light shafts' reach. glTF and cooked meshes
-  switch LOD by their own size (16, 40, 90 times their bounding radius) instead of fixed metres;
-  terrain chunks at 3x their size per tier.
+  switch LOD by their own size (16, 40, 90 times their bounding radius) instead of fixed metres.
 - Caustics cover 16 / 24 / 36 m around the camera at Low / Medium / High.
 
 Ray-traced shadow rays start lifted off the surface by an amount that also grows with the

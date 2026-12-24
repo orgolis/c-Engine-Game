@@ -138,6 +138,7 @@ target_sources(editor
         src/dropped_files.cpp
         src/prefabs.cpp
         src/terrain_brushes.cpp
+        src/terrain_meshes.cpp
         src/terrain_stamp_tools.cpp
         src/terrain_toolbar.cpp
         src/viewport_bar.cpp

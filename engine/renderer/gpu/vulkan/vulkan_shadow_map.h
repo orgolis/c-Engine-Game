@@ -39,8 +39,8 @@ enum class ShadowMapType {
 ///
 /// TERRAIN MUST NOT. A terrain LOD tier is not a decimated copy of the same
 /// shape -- it is a DIFFERENT HEIGHTFIELD, with peaks cut off and hollows
-/// filled in (see kTerrainMaxLods in scene_render_bridge.h: four tiers, each
-/// sampling the heightmap at a coarser step). Rendering a coarser tier into the
+/// filled in (scene/terrain_tree.h: every piece samples the heightmap at its own
+/// step). Rendering a coarser tier into the
 /// shadow map records depth for a surface that is not the surface being shaded,
 /// and the depth comparison is then against the wrong height: false shadow
 /// wherever the coarse tier rises above the fine one, light leaking wherever it

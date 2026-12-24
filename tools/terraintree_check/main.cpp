@@ -1,6 +1,6 @@
 // ============================================================================
 // terraintree_check -- a terrain in pieces that get coarser with the distance
-// (scene/terrain_tree.h, scene/terrain_piece_mesh.h).
+// (scene/terrain_tree.h, scene/terrain_piece_mesh.h, scene/terrain_pieces.h).
 //
 // Whatever the eye does, every cell of the ground is in exactly one piece, no
 // piece is further off the ground than its distance allows, there are never more
@@ -14,12 +14,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "terrain_component.h"
 #include "terrain_piece_mesh.h"
+#include "terrain_pieces.h"
 #include "terrain_tree.h"
 
 using namespace schizo::scene;
@@ -169,6 +171,21 @@ void choice() {
         }
         check(changes == 0, "a step to and fro changes no piece again (" + std::to_string(changes) + " times in 39)");
     }
+    {   // On flat ground no piece is off by anything. But the light goes from corner to corner of a quad.
+        TerrainComponent t(2048, 2048.0f);
+        TerrainTree tree;
+        tree.look(t);
+        std::vector<TerrainPiece> pieces;
+        float widest = 0.0f;
+        for (float x = -9000.0f; x <= 0.0f; x += 100.0f) {
+            const glm::vec3 eye(x, 100.0f, 0.0f);
+            tree.cut(eye, 1.0f, pieces);
+            for (const TerrainPiece& p : pieces)
+                if (p.step() > 8) widest = std::max(widest, 1738.0f * static_cast<float>(p.step()) * t.CellSize() / tree.distance(p, eye));
+        }
+        const bool of_eight = std::all_of(pieces.begin(), pieces.end(), [](const TerrainPiece& p) { return p.step() == 8; });
+        check(widest > 12.0f && widest < 16.01f && of_eight, "on flat ground a quad of more than 8 cells is 16 pixels wide at most (" + std::to_string(widest) + ")");
+    }
 }
 
 void budget() {
@@ -251,6 +268,18 @@ void look_of_a_piece() {
         const glm::vec3 slope = glm::normalize(glm::vec3(t.HeightAt(83, 10) - t.HeightAt(85, 10), 2.0f, t.HeightAt(84, 9) - t.HeightAt(84, 11)));
         check(v.position == glm::vec3(84.0f - 64.0f, t.HeightAt(84, 10), 10.0f - 64.0f) && glm::length(v.normal - slope) < 1e-5f && m.idx.size() == 6u * (64u * 64u + 4u * 64u) && m.verts.size() == 65u * 65u + 4u * 65u,
               "a piece near the eye has every point of the ground (" + std::to_string(m.verts.size()) + " points, " + std::to_string(m.idx.size() / 3) + " triangles)");
+    }
+    {   // Ripples of 4 cells on a slope: a point of a far piece is on one of them, and stands for all.
+        TerrainComponent t(512, 512.0f);
+        const float ripple[4] = {0.0f, 0.5f, 0.0f, -0.5f};
+        for (int z = 0; z <= 512; ++z) for (int x = 0; x <= 512; ++x) t.SetHeightAt(x, z, 0.25f * static_cast<float>(x) + ripple[x % 4]);
+        TerrainTree tree;
+        tree.look(t);
+        const glm::vec3 slope = glm::normalize(glm::vec3(-0.25f, 1.0f, 0.0f));
+        float worst = 0.0f;
+        for (const int level : {2, 3})
+            for (const Vertex& v : terrain_piece_mesh<Vertex>(t, tree, {level, 0, 0}).verts) worst = std::max(worst, glm::length(v.normal - slope));
+        check(worst < 1e-4f, "the light on a far piece is that of the slope, not of a ripple on it (" + std::to_string(worst) + " off)");
     }
 }
 
@@ -335,6 +364,11 @@ void changes() {
     TerrainComponent t(256, 256.0f);
     TerrainTree tree;
     tree.look(t);
+    t.SetHeightAt(64, 128, 500.0f);
+    tree.look(t, 64, 128, 64, 128);
+    bool all_four = true;
+    for (const int z : {1, 2}) for (const int x : {0, 1}) all_four = all_four && tree.shape({0, x, z}).high == 500.0f;
+    check(all_four, "a point where four pieces meet belongs to all of them");
     t.Resize(1000, 500.0f);
     shape(t);
     tree.look(t, 3, 3, 5, 5);
@@ -360,6 +394,16 @@ void holes() {
     check(!closed(0, 300.5f, 300.5f) && closed(0, 301.5f, 300.5f) && !closed(0, 220.3f, 120.2f) && closed(0, 199.5f, 120.5f), "near the eye they are as they were made");
     check(!closed(3, 220.3f, 120.2f) && closed(3, 190.3f, 120.2f), "from further away a pit is still one");
     check(closed(3, 300.5f, 300.5f) && tree.away({3, 0, 0}) >= 8.0f * 192.0f * 0.999f, "and a cell closes only where a quad is a few pixels");
+    TerrainComponent some(128, 128.0f);
+    for (int n = 0; n <= 4; ++n) for (int i = 0; i < n; ++i) some.SetHole(20 * n + i % 2, 40 + i / 2, true);       // quads of four cells, n of them holes
+    tree.look(some);
+    const Mesh quads = terrain_piece_mesh<Vertex>(some, tree, {1, 0, 0});
+    std::string open;
+    for (int n = 0; n <= 4; ++n) { float y = 0.0f; if (!Surface{quads}.at(20.0f * static_cast<float>(n) + 1.0f - 64.0f, 41.1f - 64.0f, y)) open += std::to_string(n); }
+    check(open == "234", "a quad is left out when half of it is a hole (with " + open + " of 4 cells)");
+    for (int n = 0; n <= 4; ++n) for (int i = 0; i < n; ++i) some.SetHole(20 * n + i % 2, 40 + i / 2, false);
+    tree.look(some, 0, 40, 127, 41);
+    check(!tree.any_holes(), "and once they are filled there are none");
     TerrainComponent none(64, 64.0f);
     for (int z = 0; z < 64; ++z) for (int x = 0; x < 64; ++x) none.SetHole(x, z, true);
     tree.look(none);
@@ -367,42 +411,85 @@ void holes() {
     check(m.idx.empty() && m.verts.empty(), "a piece with nothing but holes is nothing");
 }
 
+// A terrain's pieces (scene/terrain_pieces.h) while the eye and the ground change, and only some of the
+// missing ones are made in a step.
 void taking_over() {
     std::printf("While pieces are missing:\n");
+    using Pieces = TerrainPieces<std::shared_ptr<const Mesh>>;
     TerrainComponent t(1024, 1024.0f);
     shape(t);
-    TerrainTree tree;
-    tree.look(t);
+    Pieces pieces;
+    pieces.look(t);
     Dice dice;
-    std::vector<TerrainPiece> shown, wanted, next;
-    tree.cut(glm::vec3(0.0f, 100.0f, 0.0f), 0.3f, shown);
-    std::set<std::uint32_t> there;
-    for (const auto& p : shown) there.insert(p.key());
-    bool covered = true, only_there = true, arrived = true;
-    std::size_t most_waiting = 0;
-    for (int step = 0; step < 300; ++step) {
-        const float to = static_cast<float>(step / 20);
-        tree.cut(glm::vec3(400.0f * std::sin(to), 60.0f + 300.0f * std::abs(std::sin(to * 0.4f)), 400.0f * std::cos(to * 0.7f)), 0.3f, wanted);
+    std::vector<Pieces::Missing> missing;
+    std::set<const Mesh*> there;                             // made and not handed back
+    bool covered = true, is_the_ground = true, arrived = true, handed_back = true, only_there = true, at_once = true;
+    std::size_t most_waiting = 0, looked_at = 0;
+    for (int step = 0; step < 420; ++step) {
+        const float to = static_cast<float>(step / 20), half = t.GetSize() * 0.5f;
+        const glm::vec3 eye(0.8f * half * std::sin(to), 60.0f + 300.0f * std::abs(std::sin(to * 0.4f)), 0.8f * half * std::cos(to * 0.7f));
+        if (step == 200) { t.Refit(650, 900.0f); pieces.look(t); }
+        if (step == 300) { t.SetHeightScale(0.7f); pieces.look(t); }
+        if (step % 7 == 3) {
+            const int res = t.GetResolution(), x = dice.whole(0, res), z = dice.whole(0, res), r = dice.whole(0, 30);
+            const int x0 = std::max(0, x - r), x1 = std::min(res, x + r), z0 = std::max(0, z - r), z1 = std::min(res, z + r);
+            for (int k = z0; k <= z1; ++k) for (int j = x0; j <= x1; ++j) t.SetHeightAt(j, k, t.HeightAt(j, k) + dice(-2.0f, 2.0f));
+            if (step % 3 == 0) t.SetHole(x, z, true);
+            pieces.look(t, x0, z0, x1, z1);
+        }
+        pieces.want(eye, 0.3f);
+        pieces.missing(missing);
         int made = 0;
-        for (const auto& p : wanted) if (!there.count(p.key()) && made < 5 && dice(0.0f, 1.0f) < 0.7f) { there.insert(p.key()); ++made; }
-        TerrainTree::take_over(shown, wanted, [&](const TerrainPiece& p) { return there.count(p.key()) != 0; }, next);
-        shown = next;
-        covered = covered && covers(shown, 1024);
-        std::size_t waiting = 0;
-        for (const auto& p : shown) only_there = only_there && there.count(p.key());
-        for (const auto& p : wanted) waiting += there.count(p.key()) ? 0 : 1;
-        most_waiting = std::max(most_waiting, waiting);
-        if (waiting == 0) arrived = arrived && shown == wanted;
-        // What is neither drawn nor wanted is thrown away.
-        std::set<std::uint32_t> kept;
-        for (const auto& p : shown) kept.insert(p.key());
-        for (const auto& p : wanted) if (there.count(p.key())) kept.insert(p.key());
-        there = kept;
+        for (const Pieces::Missing& m : missing) {
+            if (!m.now && (made >= 5 || dice(0.0f, 1.0f) > 0.7f)) continue;
+            made += m.now ? 0 : 1;
+            auto mesh = std::make_shared<const Mesh>(terrain_piece_mesh<Vertex>(t, pieces.tree(), m.piece));
+            there.insert(mesh.get());
+            pieces.put(m.piece, std::move(mesh));
+        }
+        pieces.take_over();
+        for (const auto& g : pieces.gone()) handed_back = handed_back && there.erase(g.get()) == 1;
+        pieces.gone().clear();
+        handed_back = handed_back && there.size() == pieces.size();
+        covered = covered && covers(pieces.shown(), t.GetResolution());
+        for (const TerrainPiece& p : pieces.shown()) {
+            only_there = only_there && there.count(pieces.at(p).get());
+            if (step % 6 != 3) continue;
+            const Mesh is = terrain_piece_mesh<Vertex>(t, pieces.tree(), p);
+            const Mesh& has = *pieces.at(p);
+            is_the_ground = is_the_ground && is.idx == has.idx && is.verts.size() == has.verts.size() &&
+                            std::equal(is.verts.begin(), is.verts.end(), has.verts.begin(), [](const Vertex& a, const Vertex& b) { return a.position == b.position && a.normal == b.normal; });
+            ++looked_at;
+        }
+        pieces.missing(missing);
+        at_once = at_once && std::none_of(missing.begin(), missing.end(), [](const Pieces::Missing& m) { return m.now; });
+        most_waiting = std::max(most_waiting, missing.size());
+        if (missing.empty()) arrived = arrived && pieces.shown() == pieces.wanted();
     }
     check(most_waiting > 15, "(up to " + std::to_string(most_waiting) + " pieces were not there yet)");
     check(covered, "the ground has no gap and nothing twice");
     check(only_there, "only pieces that are there are drawn");
-    check(arrived, "and once all are there it is the right ones");
+    check(is_the_ground, "and each of them is the ground as it is, also right after a stroke (" + std::to_string(looked_at) + " looked at)");
+    check(at_once, "what the picture would be wrong without never waits for the next one");
+    check(arrived, "once all are there it is the right ones");
+    check(handed_back, "what is not needed any more is handed back, once, and nothing else is kept");
+
+    // A stroke makes what it touches again, and no more.
+    while (!missing.empty()) {
+        for (const Pieces::Missing& m : missing) pieces.put(m.piece, std::make_shared<const Mesh>(terrain_piece_mesh<Vertex>(t, pieces.tree(), m.piece)));
+        pieces.take_over();
+        pieces.missing(missing);
+    }
+    check(!pieces.take_over() && pieces.shown() == pieces.wanted(), "with nothing to do there is nothing to do");
+    const TerrainPiece one = pieces.shown()[pieces.shown().size() / 2];
+    const int x = one.first_x() + one.cells() / 2, z = one.first_z() + one.cells() / 2;
+    t.SetHeightAt(x, z, t.HeightAt(x, z) + 0.001f);
+    pieces.look(t, x, z, x, z);
+    pieces.missing(missing);
+    check(missing.size() == 1 && missing[0].now && missing[0].piece == one, "a small stroke makes the piece it is on again (" + std::to_string(missing.size()) + " of " + std::to_string(pieces.shown().size()) + ")");
+    pieces.clear();
+    pieces.missing(missing);
+    check(pieces.size() == 0 && pieces.shown().empty(), "and after clear() nothing is drawn");
 }
 
 void time_for_a_large_one() {

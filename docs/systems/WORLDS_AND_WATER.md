@@ -69,8 +69,8 @@ The ragged line where water met a steep bank was the ground, not the water:
 every terrain cell was split along the same diagonal, so a steep bank running
 the other way became a row of alternating facets -- a sawtooth wall, and a
 stepped waterline where the flat surface cut it. Each cell is now split along
-the diagonal whose corners differ least in height (`build_terrain_chunk_mesh`,
-every LOD tier). Not yet handled: two lakes that overlap at the same level
+the diagonal whose corners differ least in height (`terrain_piece_mesh.h`,
+however coarse the piece). Not yet handled: two lakes that overlap at the same level
 with different waves still meet in the nearest-surface test; and a joined end
 has no depth test against other water, so it can show over nearer water in
 front of it.
@@ -346,6 +346,7 @@ Ctrl+D). Before, every move was a fixed few centimetres a frame. Test hook:
 |---|---|---|
 | The editor's picture | 25 km to begin with, 100 m to 100 km. It belongs to you, not to the scene | **Camera > View distance** (`EDITOR_VIEW_DISTANCE` in the render settings) |
 | The game's picture | the camera's **Far**: 10 km on a new camera. A scene from before keeps its own; one that names none keeps 1 km | Inspector > Camera |
+| The ground's detail | as far as anything can be seen of it, then coarser and coarser, to the end of the map (0.9.54) | Post-Processing > Quality, **Detail distance** |
 | Plants, rocks and trees | each layer's **Draw distance**: 70 to 300 m on a new layer, up to 2 km | Inspector > Terrain > Foliage |
 | The sun's shadows | 60, 120 or 250 m at Low, Medium and High, up to 1 km | Post-Processing > Quality, **Shadow distance** |
 | Fog | the scene's **Range**, 20 m to 20 km. What lies farther gets as much fog as at that distance | Inspector > Scene Environment > Atmosphere |
@@ -467,6 +468,27 @@ Checked by `tools/terrainbrush_check` and `tools/sceneio_check`.
 ## How it is stored and drawn
 
 For anyone changing the code.
+
+**The ground** (0.9.54) is drawn in pieces of 64 x 64 quads. Near the camera a quad is
+one cell of the terrain, further away 2, then 4, up to 64, so the number of pieces
+depends on what there is to see and hardly on the size of the terrain.
+
+- `terrain_tree.h` chooses. A piece may be used from where the ground is half a pixel off it
+  at most (a picture 1,440 high, 45 degrees from top to bottom); a quad of more than 8 cells is
+  16 pixels wide at most, because the light goes from corner to corner. *Detail distance* moves
+  all of this in or out. All terrains together have 1,024 pieces at most
+  (`TerrainMeshes::kMost`); where that is too few, everything gets coarser a little sooner.
+- `terrain_pieces.h` keeps what has been made. It goes over to new pieces only where all of
+  them are there, so the ground never has a gap. What a brush has touched is made again in the
+  same frame; the rest comes 8 to 64 pieces a frame, the nearest first.
+- `terrain_piece_mesh.h` makes the triangles. Between pieces of two sizes a skirt closes the
+  gap. A quad is a hole where at least half of its cells are.
+- `terrain_meshes.h` (editor) puts them on the graphics card, about 0.8 MB each with ray
+  tracing. The copies go along with the frame's own commands, so nothing waits for them.
+
+`GWS_TERRAIN_FULL=1`, also in the window with the debug switches, draws every piece at its
+finest, to compare. Checked by `tools/terraintree_check` and, on a real graphics card,
+`tools/terrainmesh_check`.
 
 **The water field** (`water_map.h`, `WaterField`) is one top-down grid of 512 x
 512 texels over all the terrains together. Each texel holds which body is there,

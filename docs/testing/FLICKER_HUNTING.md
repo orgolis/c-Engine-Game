@@ -29,6 +29,7 @@ run in the same place; A/B switches find the cause:
 | | |
 |---|---|
 | `GWS_NO_HZB=1` | no occlusion culling |
+| `GWS_TERRAIN_FULL=1` | the ground in full detail, however far away (*live*; slow on a large terrain) |
 | `GWS_NO_INDIRECT=1` | every draw direct (no indirect draw buffer) |
 | `GWS_NO_INSTANCING=1` | every draw per object |
 | `GWS_TEST_NO_NEAR_FADE=1` | foliage leaves do not fade near the camera |

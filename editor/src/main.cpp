@@ -6013,9 +6013,8 @@ int main(int argc, char** argv) {
         std::unordered_set<const schizo::editor::ImportedSkinnedActor*> view_actors;
         std::vector<schizo::editor::ImportedSkinnedActor*> extra_skinned;
 
-        // Per-terrain-entity GPU mesh cache. Rebuilds a terrain's grid mesh
-        // only when its heightmap version changes (each sculpt edit).
-        schizo::editor::TerrainMeshCache terrain_cache;
+        // The ground of every terrain, in pieces that get coarser with the distance.
+        schizo::editor::TerrainMeshes terrain_meshes;
         // Per-terrain-entity splat material cache (splatmap + 4 tiling layers).
         // Rebuilds when the splatmap / layer paths / tiling change.
         schizo::editor::TerrainGpuCache terrain_gpu_cache;
@@ -12547,8 +12546,7 @@ int main(int argc, char** argv) {
             // Build per-frame draw list from the editor scene's entities.
             // Entities with a MeshRendererComponent become DrawItems; others
             // (lights, empty parents) are skipped.
-            { GWS_PROFILE_ZONE("terrain_prune"); terrain_cache.prune(editor_scene.GetScene());
-            terrain_gpu_cache.prune(editor_scene.GetScene()); }
+            { GWS_PROFILE_ZONE("terrain_prune"); terrain_gpu_cache.prune(editor_scene.GetScene()); }
 
             // Materials edited on disk. A save that rewrites identical bytes
             // reports 0 and rebuilds nothing; a real edit invalidates the GPU
@@ -13009,9 +13007,14 @@ int main(int argc, char** argv) {
                 transparent_draws.clear();
             } else
             { GWS_PROFILE_ZONE("build_draw_items");
+              if (const auto scene = editor_scene.GetScene())
+                  terrain_meshes.frame(*scene, device, cmd, cam.position, [&](const schizo::scene::Entity& e) {
+                      const glm::mat4* place = ecs_bridge.world_matrix(e.GetTransform());
+                      return place ? *place : e.GetTransform()->GetWorldMatrix();
+                  });
               schizo::editor::build_draw_items(
                   editor_scene.GetScene(), prim_cache, mat_cache, asset_cache,
-                  terrain_cache, terrain_gpu_cache, &device, mat_pool,
+                  terrain_meshes, terrain_gpu_cache, &device, mat_pool,
                   opaque_draws, transparent_draws, &texture_manager, &ecs_bridge,
                   &material_assets, terrain_mat_pool.get()); }
             if (render_scene) {
@@ -14739,7 +14742,7 @@ int main(int argc, char** argv) {
         mat_cache.clear();
         material_assets.clear();
         asset_cache.clear();
-        terrain_cache.clear();        // terrain chunk meshes (GPU buffers)
+        terrain_meshes.clear();       // the ground's pieces (GPU buffers)
         terrain_gpu_cache.clear();    // splat materials + textures
         prim_cache.cube.reset();
         prim_cache.plane.reset();

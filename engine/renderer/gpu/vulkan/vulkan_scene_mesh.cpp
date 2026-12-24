@@ -26,7 +26,6 @@
 #include "vulkan_device.h"
 #include "vk_mem_alloc.h"
 #include "profiler/profiler.h"
-#include <optional>
 #include "culling.h"
 
 #include <meshoptimizer.h>
@@ -35,6 +34,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <cstdint>
+#include <utility>
 
 namespace gws::renderer::gpu {
 
@@ -52,8 +52,9 @@ void create_device_buffer(VulkanDevice* device, VkBufferUsageFlags usage,
     VkBufferCreateInfo bi{};
     bi.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bi.size        = size;
-    // TRANSFER_DST: the only way into device-local memory is a copy.
-    bi.usage       = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    // TRANSFER_DST: the only way into device-local memory is a copy. And out of it: checks look at
+    // what has arrived.
+    bi.usage       = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
     // Sub-allocated from the device's VMA: one vkAllocateMemory per mesh
@@ -71,7 +72,7 @@ void create_device_buffer(VulkanDevice* device, VkBufferUsageFlags usage,
         throw std::runtime_error("Mesh: vmaCreateBuffer failed");
     }
 
-    batch.stage(out_buf, src, size);
+    if (!batch.stage(out_buf, src, size)) throw std::runtime_error("Mesh: no staging memory");
 }
 
 } // namespace
@@ -88,118 +89,135 @@ MeshUploadBatch::~MeshUploadBatch() {
     if (!copies_.empty()) flush();
 }
 
-void MeshUploadBatch::stage(VkBuffer dst, const void* src, VkDeviceSize size) {
-    if (dst == VK_NULL_HANDLE || src == nullptr || size == 0) return;
-    Copy c;
-    c.dst    = dst;
-    c.offset = static_cast<VkDeviceSize>(blob_.size());
-    c.size   = size;
-    blob_.resize(blob_.size() + static_cast<size_t>(size));
-    std::memcpy(blob_.data() + static_cast<size_t>(c.offset), src,
-                static_cast<size_t>(size));
-    copies_.push_back(c);
+MeshUploadBatch::Memory::Memory(Memory&& o) noexcept
+    : device_(std::exchange(o.device_, nullptr)), blocks_(std::exchange(o.blocks_, {})) {}
+
+MeshUploadBatch::Memory& MeshUploadBatch::Memory::operator=(Memory&& o) noexcept {
+    if (this != &o) {
+        release();
+        device_ = std::exchange(o.device_, nullptr);
+        blocks_ = std::exchange(o.blocks_, {});
+    }
+    return *this;
 }
 
-bool MeshUploadBatch::flush() {
-    if (copies_.empty()) return true;
-    GWS_PROFILE_ZONE("mesh.upload_flush");
-    if (!device_) { copies_.clear(); blob_.clear(); return false; }
+void MeshUploadBatch::Memory::release() {
+    for (const Block& b : blocks_) vmaDestroyBuffer(device_->allocator(), b.buffer, b.memory);
+    blocks_.clear();
+}
 
-    VkDevice vkdev = device_->get_device();
+// Room for `size` bytes in the last block. The caller holds the lock.
+bool MeshUploadBatch::make_room(VkDeviceSize size) {
+    std::vector<Memory::Block>& blocks = memory_.blocks_;
+    if (!blocks.empty() && blocks.back().size - blocks.back().used >= size) return true;
+    if (!device_) return false;
+    // Each block is twice as large as the one before, so that many small meshes do not need many.
+    constexpr VkDeviceSize kLargest = 64ull << 20;
+    if (!blocks.empty()) size = std::max(size, std::min(blocks.back().size * 2, kLargest));
 
-    // ---- One staging buffer for the whole batch ---------------------------
-    VkBuffer      staging       = VK_NULL_HANDLE;
-    VmaAllocation staging_alloc = nullptr;
-    bool ok = true;
-
+    Memory::Block b;
     VkBufferCreateInfo bi{};
     bi.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bi.size        = static_cast<VkDeviceSize>(blob_.size());
+    bi.size        = size;
     bi.usage       = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
     ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
     VmaAllocationInfo info{};
-    std::optional<gws::profile::ScopedZone> staging_zone(std::in_place, "mesh.upload_staging");
-    if (vmaCreateBuffer(device_->allocator(), &bi, &ai, &staging, &staging_alloc, &info) != VK_SUCCESS ||
-        info.pMappedData == nullptr) {
-        ok = false;
-    } else {
-        std::memcpy(info.pMappedData, blob_.data(), blob_.size());
-        // A no-op on host-coherent memory, required on memory that is not.
-        vmaFlushAllocation(device_->allocator(), staging_alloc, 0, VK_WHOLE_SIZE);
+    const bool got = vmaCreateBuffer(device_->allocator(), &bi, &ai, &b.buffer, &b.memory, &info) == VK_SUCCESS;
+    if (!got || info.pMappedData == nullptr) {
+        if (got) vmaDestroyBuffer(device_->allocator(), b.buffer, b.memory);
+        spdlog::error("MeshUploadBatch: no staging memory of {:.1f} MB", static_cast<double>(size) / 1048576.0);
+        return false;
     }
+    b.at   = static_cast<uint8_t*>(info.pMappedData);
+    b.size = size;
+    memory_.device_ = device_;
+    blocks.push_back(b);
+    return true;
+}
 
-    staging_zone.reset();
-    // ---- One command buffer, one submit, one wait -------------------------
-    if (ok) {
-        VkCommandBufferAllocateInfo ca{};
-        ca.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-        ca.commandPool        = device_->get_command_pool();
-        ca.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        ca.commandBufferCount = 1;
+void MeshUploadBatch::reserve(size_t more_bytes) {
+    if (more_bytes == 0) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    make_room(static_cast<VkDeviceSize>(more_bytes));
+}
 
-        VkCommandBuffer cmd = VK_NULL_HANDLE;
-        if (vkAllocateCommandBuffers(vkdev, &ca, &cmd) == VK_SUCCESS) {
-            VkCommandBufferBeginInfo begin{};
-            begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            vkBeginCommandBuffer(cmd, &begin);
-
-            for (const Copy& c : copies_) {
-                VkBufferCopy region{};
-                region.srcOffset = c.offset;
-                region.dstOffset = 0;
-                region.size      = c.size;
-                vkCmdCopyBuffer(cmd, staging, c.dst, 1, &region);
-            }
-
-            // One barrier for the whole batch: every copy must be visible to
-            // vertex/index fetch and to acceleration-structure builds before
-            // anything reads these buffers.
-            VkMemoryBarrier mb{};
-            mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-            mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            mb.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
-                               VK_ACCESS_INDEX_READ_BIT |
-                               VK_ACCESS_SHADER_READ_BIT;
-            vkCmdPipelineBarrier(
-                cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
-                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                0, 1, &mb, 0, nullptr, 0, nullptr);
-
-            vkEndCommandBuffer(cmd);
-
-            VkSubmitInfo submit{};
-            submit.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-            submit.commandBufferCount = 1;
-            submit.pCommandBuffers    = &cmd;
-            vkQueueSubmit(device_->get_graphics_queue(), 1, &submit, VK_NULL_HANDLE);
-            // Waiting once per BATCH is the whole point. The alternative —
-            // waiting per mesh — is what made a 256-chunk terrain rebuild
-            // unacceptable.
-            { GWS_PROFILE_ZONE("mesh.upload_wait"); vkQueueWaitIdle(device_->get_graphics_queue()); }
-            vkFreeCommandBuffers(vkdev, device_->get_command_pool(), 1, &cmd);
-        } else {
-            ok = false;
-        }
+bool MeshUploadBatch::stage(VkBuffer dst, const void* src, VkDeviceSize size) {
+    if (dst == VK_NULL_HANDLE || src == nullptr || size == 0) return false;
+    uint8_t* to = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!make_room(size)) return false;
+        Memory::Block& b = memory_.blocks_.back();
+        to = b.at + b.used;
+        copies_.push_back({dst, b.buffer, b.used, size});
+        b.used = std::min((b.used + size + 15) / 16 * 16, b.size);
     }
+    std::memcpy(to, src, static_cast<size_t>(size));      // side by side: everyone has room of their own
+    return true;
+}
 
-    if (!ok) {
-        spdlog::error("MeshUploadBatch: staging upload failed ({} copies, {} bytes) — "
-                      "meshes built through this batch will render empty",
-                      copies_.size(), blob_.size());
-    } else {
-        spdlog::debug("MeshUploadBatch: uploaded {} buffers, {:.2f} MB, 1 submit",
-                      copies_.size(), blob_.size() / 1048576.0);
+// Every copy, and one barrier for all of them: whatever reads vertices, indices or, for ray
+// tracing, both, comes after it.
+void MeshUploadBatch::copy_with(VkCommandBuffer cmd) {
+    for (const Memory::Block& b : memory_.blocks_)
+        vmaFlushAllocation(device_->allocator(), b.memory, 0, b.used);      // needed only where memory is not coherent
+    for (const Copy& c : copies_) {
+        VkBufferCopy region{};
+        region.srcOffset = c.offset;
+        region.size      = c.size;
+        vkCmdCopyBuffer(cmd, c.from, c.dst, 1, &region);
     }
-
-    if (staging != VK_NULL_HANDLE) vmaDestroyBuffer(device_->allocator(), staging, staging_alloc);
+    VkMemoryBarrier mb{};
+    mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_SHADER_READ_BIT |
+                       VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     copies_.clear();
-    blob_.clear();
+}
+
+MeshUploadBatch::Memory MeshUploadBatch::record(VkCommandBuffer cmd) {
+    if (!copies_.empty()) copy_with(cmd);
+    return std::exchange(memory_, Memory{});
+}
+
+bool MeshUploadBatch::flush() {
+    if (copies_.empty()) return true;
+    GWS_PROFILE_ZONE("mesh.upload_flush");
+    const size_t copies = copies_.size();
+    VkDevice     vkdev  = device_->get_device();
+
+    VkCommandBufferAllocateInfo ca{};
+    ca.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    ca.commandPool        = device_->get_command_pool();
+    ca.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ca.commandBufferCount = 1;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    const bool      ok  = vkAllocateCommandBuffers(vkdev, &ca, &cmd) == VK_SUCCESS;
+    if (ok) {
+        VkCommandBufferBeginInfo begin{};
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cmd, &begin);
+        copy_with(cmd);
+        vkEndCommandBuffer(cmd);
+
+        VkSubmitInfo submit{};
+        submit.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers    = &cmd;
+        vkQueueSubmit(device_->get_graphics_queue(), 1, &submit, VK_NULL_HANDLE);
+        { GWS_PROFILE_ZONE("mesh.upload_wait"); vkQueueWaitIdle(device_->get_graphics_queue()); }
+        vkFreeCommandBuffers(vkdev, device_->get_command_pool(), 1, &cmd);
+        spdlog::debug("MeshUploadBatch: uploaded {} buffers, 1 submit", copies);
+    } else {
+        spdlog::error("MeshUploadBatch: no command buffer for {} copies -- the meshes of this batch hold nothing", copies);
+        copies_.clear();
+    }
+    memory_ = {};
     return ok;
 }
 
@@ -337,7 +355,7 @@ std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
     // benefit, and reordering them would invalidate the LOD index
     // sequence.
     // -----------------------------------------------------------------------
-    std::vector<uint32_t> mutable_indices = indices;
+    std::vector<uint32_t> mutable_indices = bake_meshlets ? indices : std::vector<uint32_t>{};
     constexpr size_t MAX_MESHLET_VERTICES  = 64;
     constexpr size_t MAX_MESHLET_TRIANGLES = 124;
     constexpr float  CONE_WEIGHT           = 0.5f;
@@ -426,13 +444,15 @@ std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
         // caller owns the flush and pays for one submit across many meshes.
         MeshUploadBatch local(device);
         MeshUploadBatch& up = batch ? *batch : local;
+        const std::vector<uint32_t>& ordered = bake_meshlets ? mutable_indices : indices;
+        if (!batch) up.reserve(sizeof(SceneVertex) * vertices.size() + sizeof(uint32_t) * ordered.size() + 16);
         create_device_buffer(device, vbo_usage,
                              sizeof(SceneVertex) * vertices.size(),
                              vertices.data(), up,
                              out->vbo_, out->vbo_alloc_);
         create_device_buffer(device, ibo_usage,
-                             sizeof(uint32_t) * mutable_indices.size(),
-                             mutable_indices.data(), up,
+                             sizeof(uint32_t) * ordered.size(),
+                             ordered.data(), up,
                              out->ibo_, out->ibo_alloc_);
     } catch (const std::exception& e) {
         spdlog::error("Mesh::create: {}", e.what());

@@ -85,11 +85,25 @@ public:
     /// Whether there is a hole in the square of 64 x 64 cells around this one.
     bool holes_around(int cell_x, int cell_z) const { return blocks_[index(cell_x / TerrainPiece::kQuads, cell_z / TerrainPiece::kQuads)].holes; }
 
-    /// What to draw while pieces are missing. `before` is what was drawn last and `wanted` what
-    /// cut() says now. Where all of the new ones are there, they are drawn; everywhere else what
-    /// was there before. Every cell is in exactly one again.
-    static void take_over(const std::vector<TerrainPiece>& before, const std::vector<TerrainPiece>& wanted,
-                          const std::function<bool(const TerrainPiece&)>& ready, std::vector<TerrainPiece>& out);
+    int resolution() const { return resolution_; }
+
+    /// Goes through two lists of the same terrain beside each other, both in the order of cut(). For each
+    /// part of the ground in which one of them has one piece and the other one the same or all that are in
+    /// it: `f(first, last, first, last)` with those of `a` and those of `b`.
+    template <class F>
+    static void pair_up(const std::vector<TerrainPiece>& a, const std::vector<TerrainPiece>& b, F&& f) {
+        auto i = a.begin();
+        auto k = b.begin();
+        while (i != a.end() && k != b.end()) {
+            auto i_end = i + 1;
+            auto k_end = k + 1;
+            if (k->contains(*i)) while (i_end != a.end() && k->contains(*i_end)) ++i_end;
+            else                 while (k_end != b.end() && i->contains(*k_end)) ++k_end;
+            f(i, i_end, k, k_end);
+            i = i_end;
+            k = k_end;
+        }
+    }
 
 private:
     // The ground in squares of 64 x 64 cells. A quad of a coarser piece is never larger, so what

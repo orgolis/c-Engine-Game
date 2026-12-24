@@ -638,7 +638,7 @@ inline void build_draw_items(
     const PrimitiveMeshCache& meshes,
     MaterialGpuCache& mat_cache,
     AssetMeshCache& asset_cache,
-    TerrainMeshCache& terrain_cache,
+    const TerrainMeshes& terrain_meshes,
     TerrainGpuCache& terrain_gpu_cache,
     gws::renderer::gpu::VulkanDevice* device,
     gws::renderer::gpu::MaterialPool* mat_pool,
@@ -785,13 +785,12 @@ inline void build_draw_items(
         const auto& ent = ents[i];
         const glm::mat4 model = r.has_model ? r.model : ent->GetTransform()->GetWorldMatrix();
 
-        // Terrain takes precedence over mesh/primitive components. Chunked:
-        // one DrawItem per (non-fully-holed) chunk mesh.
+        // Terrain takes precedence over mesh/primitive components. One DrawItem
+        // for each piece of its ground (terrain_meshes.h).
         if (r.kind == EntityDraw::kTerrain) {
             auto tc = ent->GetComponent<schizo::scene::TerrainComponent>();
-            const auto& chunk_meshes =
-                terrain_cache.get_or_build(ent->GetId(), tc.get(), device);
-            if (!chunk_meshes.empty()) {
+            const auto& pieces = terrain_meshes.of(ent->GetId());
+            if (!pieces.empty()) {
                 // The terrain material drives the splat pipeline; the proxy is
                 // what the shadow caster binds and the RT pass reads, neither of
                 // which can consume a 14-binding set.
@@ -815,10 +814,9 @@ inline void build_draw_items(
                     proxy = mat_cache.get_or_create(fallback, mat_pool, textures);
                 }
                 if (proxy) {
-                    for (const auto& cm : chunk_meshes) {
-                        if (!cm) continue;   // fully carved chunk
+                    for (const gws::renderer::gpu::Mesh* piece : pieces) {
                         gws::renderer::gpu::DrawItem di;
-                        di.mesh             = cm.get();
+                        di.mesh             = piece;
                         di.material         = proxy;
                         di.terrain_material = is_terrain ? built.terrain : nullptr;
                         di.model            = model;

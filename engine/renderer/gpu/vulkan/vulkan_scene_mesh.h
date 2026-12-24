@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 typedef struct VmaAllocation_T* VmaAllocation;   // as vk_mem_alloc.h declares it
@@ -78,22 +79,15 @@ struct Submesh {
     uint32_t index_count()  const { return lods.empty() ? 0u : lods[0].index_count;  }
 };
 
-/// Batches the staging uploads of many meshes into ONE submit.
+/// Puts the data of meshes on the graphics card, of many at once.
 ///
-/// WHY THIS EXISTS. Mesh geometry now lives in DEVICE_LOCAL memory, which can
-/// only be written through a staging copy on the queue. The obvious shape —
-/// one command buffer, submit, `vkQueueWaitIdle`, per mesh — is what the
-/// texture path does, and it is fine for one texture. A terrain rebuild creates
-/// up to 256 chunk meshes in a burst; stalling the queue 256 times would trade
-/// the bandwidth problem for a worse latency one.
+/// Geometry lives in the card's own memory, where only the card writes. So the bytes go into staging
+/// memory, and the card copies them from there: those of a whole batch with one submit and one wait
+/// (flush), or with the commands of the frame that is being recorded, and then nobody waits (record).
+/// A submit and a wait for each mesh would be hundreds of them for a scene.
 ///
-/// So a batch accumulates every mesh's bytes into ONE host staging buffer,
-/// records one `vkCmdCopyBuffer` per destination, and submits once. That also
-/// keeps the allocation count down: one staging allocation per batch rather
-/// than one per mesh.
-///
-/// Not thread-safe, and deliberately scope-shaped: build meshes, let the batch
-/// go out of scope, and the flush happens in the destructor.
+/// Several threads may make meshes with one batch at the same time. flush() and record() come after
+/// all of them. A batch that goes out of scope with neither flushes itself.
 class MeshUploadBatch {
 public:
     explicit MeshUploadBatch(VulkanDevice* device) : device_(device) {}
@@ -102,20 +96,38 @@ public:
     MeshUploadBatch(const MeshUploadBatch&)            = delete;
     MeshUploadBatch& operator=(const MeshUploadBatch&) = delete;
 
-    /// Queue `size` bytes from `src` to be copied into `dst` at flush time.
-    /// The bytes are copied into the batch immediately, so `src` need not
-    /// outlive this call.
-    void stage(VkBuffer dst, const void* src, VkDeviceSize size);
-    /// Room for this many bytes of staged data more, at once: a caller that
-    /// knows the total (a terrain's chunks, ~90 MB) saves the growing buffer's
-    /// repeated copies.
-    void reserve(size_t more_bytes) { blob_.reserve(blob_.size() + more_bytes); }
+    /// `size` bytes from `src` will be copied into `dst`. They are taken over now, so `src` may go
+    /// afterwards. False: there is no memory for them.
+    bool stage(VkBuffer dst, const void* src, VkDeviceSize size);
+    /// Room for this many bytes more, in one piece: for a caller that knows how many there will be.
+    void reserve(size_t more_bytes);
 
-    /// Upload everything queued and wait for it. Returns false if the staging
-    /// buffer could not be created — callers should treat the meshes built
-    /// through this batch as failed. Safe to call more than once; a flush with
-    /// nothing queued is a no-op.
+    /// Upload everything queued and wait for it. False when that was not possible: the meshes made
+    /// through this batch hold nothing then. With nothing queued it does nothing.
     bool flush();
+
+    /// The staging memory of copies that were recorded. It has to live until the card has done them.
+    class Memory {
+    public:
+        Memory() = default;
+        ~Memory() { release(); }
+        Memory(Memory&& o) noexcept;
+        Memory& operator=(Memory&& o) noexcept;
+    private:
+        friend class MeshUploadBatch;
+        struct Block {
+            VkBuffer      buffer = VK_NULL_HANDLE;
+            VmaAllocation memory = nullptr;
+            uint8_t*      at     = nullptr;
+            VkDeviceSize  size   = 0, used = 0;
+        };
+        void release();
+        VulkanDevice*      device_ = nullptr;
+        std::vector<Block> blocks_;
+    };
+    /// Upload everything queued with these commands, which must not be within a render pass. All that
+    /// comes after it sees the meshes.
+    Memory record(VkCommandBuffer cmd);
 
     /// How many copies are waiting. Used by tests and diagnostics.
     size_t pending() const { return copies_.size(); }
@@ -123,12 +135,17 @@ public:
 private:
     struct Copy {
         VkBuffer     dst    = VK_NULL_HANDLE;
-        VkDeviceSize offset = 0;   // into the staging blob
+        VkBuffer     from   = VK_NULL_HANDLE;
+        VkDeviceSize offset = 0;
         VkDeviceSize size   = 0;
     };
-    VulkanDevice*        device_ = nullptr;
-    std::vector<uint8_t> blob_;    // CPU-side staging contents
-    std::vector<Copy>    copies_;
+    bool make_room(VkDeviceSize size);
+    void copy_with(VkCommandBuffer cmd);
+
+    VulkanDevice*     device_ = nullptr;
+    std::mutex        mutex_;
+    Memory            memory_;
+    std::vector<Copy> copies_;
 };
 
 class Mesh {

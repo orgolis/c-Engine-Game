@@ -1133,6 +1133,15 @@ add_executable(gbufferresize_check gbufferresize_check/main.cpp)
 target_link_libraries(gbufferresize_check PRIVATE renderer)
 target_compile_features(gbufferresize_check PRIVATE cxx_std_20)
 
+# terrainmesh_check: the ground of the terrains on a real device
+# (editor/terrain_meshes.h): flies over two of them and sculpts, two frames at a
+# time, and reads back what the card has: each point as high as the ground is,
+# the ground covered once, and nothing destroyed too early.
+add_executable(terrainmesh_check terrainmesh_check/main.cpp ${CMAKE_SOURCE_DIR}/editor/src/terrain_meshes.cpp)
+target_include_directories(terrainmesh_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
+target_link_libraries(terrainmesh_check PRIVATE renderer scene gws_jobs)
+target_compile_features(terrainmesh_check PRIVATE cxx_std_20)
+
 # model_check: headless custom-model load + culling verification — loads models
 # through the editor's own AssetMeshCache (scene_render_bridge.h) and runs the
 # CPU frustum cull over the results. Diagnoses "model falls back to a cube"
