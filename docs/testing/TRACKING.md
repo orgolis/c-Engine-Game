@@ -102,7 +102,13 @@ To switch it off: Debug switches > Tracking > No spike catcher.
 After 5 seconds without a frame the hang report starts with "what was running":
 each thread's open zones with how long each has been open, then the last events,
 warnings and errors. It is readable without symbols and is in the log before the
-stack samples are taken.
+stack samples are taken. Then come three stacks of the main thread, two seconds
+apart, and one of each other thread.
+
+Crash and hang reports are text files in
+`%LOCALAPPDATA%/GameWorldshaper/diagnostics`; the newest 50 of each kind are kept.
+The last line of a stack is a command for `addr2line` that names its functions. There
+is no memory dump beside them any more: writing one could freeze the editor for good.
 
 ### Down to the line
 

@@ -16612,7 +16612,7 @@ int main(int argc, char** argv) {
         spdlog::error("Exception: {}", e.what());
         std::cerr << "ERROR: " << e.what() << std::endl;
         // Caught here, so it never reached std::terminate — write a report anyway
-        // (stack from this point + recent log + minidump) so it's diagnosable.
+        // (stack from this point + recent log) so it's diagnosable.
         gws::diag::write_report(std::string("caught std::exception: ") + e.what());
         return 1;
     }

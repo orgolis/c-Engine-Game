@@ -13,10 +13,12 @@
 //   * a call stack (symbolized where symbols exist; module+RVA otherwise, so a
 //     stripped release build can still be symbolized offline against the
 //     matching unstripped editor.exe via addr2line)
-//   * a Windows minidump (.dmp) for post-mortem debugging
 //   * the last N log lines (from the in-memory ring buffer — what the engine
 //     was doing right before it died)
 //   * system info + caller-supplied app context (project / scene / GPU)
+//   * what the other threads were doing
+//
+// The folder keeps the newest 50 reports of each kind.
 //
 // Install ONCE, as early in main() as possible:
 //
@@ -27,7 +29,7 @@
 //   cfg.context_provider = []{ return "project: ...\nscene: ..."; };
 //   gws::diag::install_crash_handler(cfg);
 //
-// Windows-only bodies (SEH / DbgHelp / MiniDump); on other platforms the calls
+// Windows-only bodies (SEH / DbgHelp); on other platforms the calls
 // compile to safe no-ops (signal + terminate handlers still installed).
 
 #include <functional>
@@ -40,8 +42,7 @@ struct CrashConfig {
     std::string app_name   = "app";
     std::string version;                 // e.g. engine version string
     std::string build_info;              // e.g. "Debug MinGW" (optional)
-    std::string report_dir;              // dir for crash_report_*.txt / *.dmp (created if missing)
-    bool        write_minidump = true;   // also emit a .dmp next to the report
+    std::string report_dir;              // dir for crash_report_*.txt, hang_report_*.txt (created if missing)
     bool        show_dialog    = true;   // pop a MessageBox pointing at the report (Windows)
     // Called at crash time to append app-specific context to the report. MUST be
     // crash-safe: read-only, no locking, no heavy allocation. May be empty.
@@ -68,8 +69,8 @@ std::string write_report(const std::string& reason);
 // install_hang_watchdog() starts a thread that watches a heartbeat the main
 // loop stamps once per frame. If the heartbeat goes stale for `seconds`, it
 // suspends the main thread just long enough to grab its CONTEXT, then writes a
-// hang_report_*.txt with the stack it was stuck in -- three samples a couple of
-// seconds apart, so a spin (same stack every time) is distinguishable from slow
+// hang_report_*.txt with the stack it was stuck in -- three samples, two seconds
+// apart for the usual five, so a spin (same stack every time) is distinguishable from slow
 // progress (stack moves). Reports once per stall, then re-arms when the
 // heartbeat resumes.
 //

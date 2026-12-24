@@ -544,6 +544,7 @@ bool parse_crash_report(const fs::path& p, CrashReport& out) {
     std::string line;
     std::vector<std::pair<std::string, std::string>> frames;
     while (std::getline(f, line)) {
+        if (line.rfind("=== other threads", 0) == 0) break;   // not where it crashed
         auto field = [&](const char* key, std::string& dst) {
             const std::string k = std::string(key) + ":";
             if (line.rfind(k, 0) == 0) {

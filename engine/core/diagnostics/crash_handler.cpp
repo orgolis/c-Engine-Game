@@ -5,6 +5,7 @@
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/sinks/ringbuffer_sink.h>
 
+#include <algorithm>
 #include <atomic>
 #include <csignal>
 #include <cstdint>
@@ -17,7 +18,10 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <string_view>
 #include <thread>
+#include <utility>
+#include <vector>
 #include <chrono>
 
 #if defined(_WIN32)
@@ -25,6 +29,8 @@
 #  include <windows.h>
 #  include <dbghelp.h>
 #  include <tlhelp32.h>
+#else
+#  include <unistd.h>
 #endif
 
 namespace gws::diag {
@@ -43,6 +49,23 @@ void ensure_dir(const std::string& dir) {
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
 }
+
+// Of the files in `dir` named <start>...<end>, only the `keep` newest stay.
+void keep_newest(const std::string& dir, std::string_view start, std::string_view end, size_t keep) {
+    namespace fs = std::filesystem;
+    const fs::path first(start), last(end);     // (compared as the system has them: any name is possible)
+    std::vector<std::pair<fs::file_time_type, fs::path>> files;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), none; !ec && it != none; it.increment(ec)) {
+        const fs::path name = it->path().filename();
+        std::error_code no;
+        if (name.native().starts_with(first.native()) && name.native().ends_with(last.native()) && it->is_regular_file(no))
+            files.emplace_back(it->last_write_time(no), it->path());
+    }
+    if (files.size() <= keep) return;
+    std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (size_t i = keep; i < files.size(); ++i) fs::remove(files[i].second, ec);
+}
 std::atomic<bool>                              g_in_handler{false};
 std::shared_ptr<spdlog::sinks::ringbuffer_sink_mt> g_ring;
 
@@ -60,15 +83,16 @@ spdlog::filename_t to_filename(const std::string& s) {
 #endif
 }
 
-// A monotonic, allocation-light timestamp for filenames + report headers.
+// The time, for the head of a report. In a file name the number of this process
+// follows: two programs that stop in the same second write two reports.
 std::string timestamp(bool for_filename) {
 #if defined(_WIN32)
     SYSTEMTIME t;
     GetLocalTime(&t);
-    char buf[32];
+    char buf[48];
     if (for_filename)
-        std::snprintf(buf, sizeof buf, "%04d%02d%02d_%02d%02d%02d",
-                      t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+        std::snprintf(buf, sizeof buf, "%04d%02d%02d_%02d%02d%02d_%lu",
+                      t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, GetCurrentProcessId());
     else
         std::snprintf(buf, sizeof buf, "%04d-%02d-%02d %02d:%02d:%02d",
                       t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
@@ -83,7 +107,7 @@ std::string timestamp(bool for_filename) {
 #  endif
     char buf[32];
     std::strftime(buf, sizeof buf, for_filename ? "%Y%m%d_%H%M%S" : "%Y-%m-%d %H:%M:%S", &tm);
-    return buf;
+    return for_filename ? buf + ("_" + std::to_string(getpid())) : buf;
 #endif
 }
 
@@ -203,38 +227,98 @@ std::string exception_code_string(DWORD code) {
     }
 }
 
-// Append a symbolized call stack. `ctx_in` may be a crash context (from SEH) or
+// Another thread as it was at one moment: its registers and a copy of its stack.
+struct Stopped {
+    CONTEXT           ctx{};
+    uint64_t          from = 0;      // where the copy starts: the innermost end
+    std::vector<char> stack;
+};
+
+// Stops the thread just long enough to copy that. It runs on while the copy is read: a
+// thread that is busy, not stuck, would pull its stack away from under the reader.
+// Between stopping and resuming nothing may allocate or lock, also not inside a call to
+// the system: the thread may be in the heap at that moment, and then both wait forever.
+//
+// This is also why no report comes with a memory dump. MiniDumpWriteDump stops every
+// thread of the process and then allocates, so a standstill of five seconds while a
+// scene loaded became one without end, about 1 in 50 times until v0.9.51. A snapshot of
+// the process (PssCaptureSnapshot) does not help, the threads are stopped all the same.
+// Another process could do it, but nobody could read the dump: GCC leaves no symbols
+// that the debuggers of Windows know.
+bool stop_and_copy(HANDLE thread, Stopped& out) {
+    out.ctx.ContextFlags = CONTEXT_FULL;
+    out.stack.resize(size_t{1} << 20);          // the outer end of a larger one is read where it is
+    if (SuspendThread(thread) == DWORD(-1)) return false;
+    size_t used = 0;
+    const BOOL got = GetThreadContext(thread, &out.ctx);
+    if (got) {
+        out.from = out.ctx.Rsp;
+        uint64_t end = out.from;
+        const void* of = nullptr;
+        MEMORY_BASIC_INFORMATION m{};
+        while (VirtualQuery(reinterpret_cast<const void*>(end), &m, sizeof m) == sizeof m && m.State == MEM_COMMIT &&
+               (of == nullptr || of == m.AllocationBase)) {
+            of = m.AllocationBase;
+            end = reinterpret_cast<uint64_t>(m.BaseAddress) + m.RegionSize;
+        }
+        used = std::min<size_t>(end - out.from, out.stack.size());
+        std::memcpy(out.stack.data(), reinterpret_cast<const void*>(out.from), used);
+    }
+    ResumeThread(thread);
+    out.stack.resize(used);
+    return got != FALSE;
+}
+
+// DbgHelp works for one thread at a time, and does not say whose stack it reads.
+std::recursive_mutex g_dbghelp_mutex;
+const Stopped*       g_reading = nullptr;
+
+BOOL CALLBACK read_memory(HANDLE proc, DWORD64 at, PVOID to, DWORD size, LPDWORD read) {
+    if (g_reading != nullptr && at >= g_reading->from && at + size <= g_reading->from + g_reading->stack.size()) {
+        std::memcpy(to, g_reading->stack.data() + (at - g_reading->from), size);
+        *read = size;
+        return TRUE;
+    }
+    SIZE_T n = 0;
+    const BOOL ok = ReadProcessMemory(proc, reinterpret_cast<LPCVOID>(at), to, size, &n);
+    *read = static_cast<DWORD>(n);
+    return ok;
+}
+
+// Append a symbolized call stack. `ctx` may be a crash context (from SEH) or
 // a freshly captured one. Frames print module+RVA always (works on stripped
 // builds → symbolize offline with addr2line) plus symbol/file:line when DbgHelp
 // can resolve them.
-// `thread` defaults to the caller, but the hang watchdog passes the SUSPENDED
-// main thread's handle -- walking a stack that is not your own is the whole
-// point when the thread you care about is the one that stopped responding.
-void append_stack(std::ostringstream& out, CONTEXT ctx, HANDLE thread_in = nullptr,
-                  const char* what = nullptr) {
+// `thread` defaults to the caller; the stack of another one comes as a copy.
+void append_stack(std::ostringstream& out, CONTEXT ctx, const char* what,
+                  HANDLE thread_in = nullptr, const Stopped* copy = nullptr) {
     const HANDLE proc = GetCurrentProcess();
     const HANDLE thread = (thread_in != nullptr) ? thread_in : GetCurrentThread();
+    std::lock_guard<std::recursive_mutex> one_at_a_time(g_dbghelp_mutex);
 
     // ONCE per process, not once per stack. SymInitialize with
     // fInvadeProcess=TRUE enumerates and loads symbols for every loaded
     // module -- including the ~100MB NVIDIA driver DLLs. A hang report walks
     // 3 main-thread samples plus up to 16 other threads, so calling it per
     // stack ran it 19 times and made the report itself consume gigabytes and
-    // seconds, inflating the very stall it was measuring.
-    static std::atomic<bool> sym_ready{false};
-    if (!sym_ready.exchange(true)) {
+    // seconds, inflating the very stall it was measuring. No SymCleanup either:
+    // without the list of modules StackWalk64 guesses, and gets lost after a frame.
+    static bool sym_ready = false;
+    if (!sym_ready) {
         SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
         SymInitialize(proc, nullptr, TRUE);
+        sym_ready = true;
+    } else {
+        SymRefreshModuleList(proc);             // (what was loaded since: scripts, a driver)
     }
+    g_reading = copy;
 
     STACKFRAME64 frame{};
     frame.AddrPC.Offset    = ctx.Rip; frame.AddrPC.Mode    = AddrModeFlat;
     frame.AddrFrame.Offset = ctx.Rbp; frame.AddrFrame.Mode = AddrModeFlat;
     frame.AddrStack.Offset = ctx.Rsp; frame.AddrStack.Mode = AddrModeFlat;
 
-    out << "\n--- call stack ("
-        << (what != nullptr ? what : (thread_in != nullptr ? "hung thread" : "crashing thread"))
-        << ") ---\n";
+    out << "\n--- call stack (" << what << ") ---\n";
     std::ostringstream addresses;   // the program's own frames, for the addr2line line below
     std::string main_module;
 
@@ -245,7 +329,7 @@ void append_stack(std::ostringstream& out, CONTEXT ctx, HANDLE thread_in = nullp
 
     for (int i = 0; i < 64; ++i) {
         if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, proc, thread, &frame, &ctx,
-                         nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr))
+                         read_memory, SymFunctionTableAccess64, SymGetModuleBase64, nullptr))
             break;
         const DWORD64 addr = frame.AddrPC.Offset;
         if (addr == 0) break;
@@ -271,10 +355,15 @@ void append_stack(std::ostringstream& out, CONTEXT ctx, HANDLE thread_in = nullp
                       i, modname, static_cast<unsigned long long>(rva));
         out << head;
 
-        // Best-effort symbol + line.
+        // Best-effort symbol + line. Of our own program Windows knows the few names
+        // it exports, and would put the nearest one on every frame.
+        const bool own = std::strstr(modname, ".exe") != nullptr;
         DWORD64 disp = 0;
-        if (SymFromAddr(proc, addr, &disp, sym))
-            out << "  " << sym->Name;
+        if (!own && SymFromAddr(proc, addr, &disp, sym)) {
+            char far_in[24];
+            std::snprintf(far_in, sizeof far_in, "+0x%llX", static_cast<unsigned long long>(disp));
+            out << "  " << sym->Name << far_in;
+        }
         IMAGEHLP_LINE64 line{}; line.SizeOfStruct = sizeof(line);
         DWORD ld = 0;
         if (SymGetLineFromAddr64(proc, addr, &ld, &line)) {
@@ -287,7 +376,7 @@ void append_stack(std::ostringstream& out, CONTEXT ctx, HANDLE thread_in = nullp
 
         // The program's own frames, as addr2line wants them: it counts from the base
         // the file names, and finds nothing for an offset alone.
-        if (std::strstr(modname, ".exe")) {
+        if (own) {
             if (main_module.empty()) main_module = modname;
             char r[24];
             std::snprintf(r, sizeof r, "0x%llX ", static_cast<unsigned long long>(g_exe_base + rva));
@@ -299,24 +388,10 @@ void append_stack(std::ostringstream& out, CONTEXT ctx, HANDLE thread_in = nullp
         out << "\n--- symbolize offline (dev machine, matching UNSTRIPPED build) ---\n";
         out << "addr2line -f -C -e " << main_module << " " << addresses.str() << "\n";
     }
-    SymCleanup(proc);
+    g_reading = nullptr;
 }
 
-void write_minidump(const std::string& path, EXCEPTION_POINTERS* ep) {
-    HANDLE f = CreateFileA(path.c_str(), GENERIC_WRITE, 0, nullptr,
-                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return;
-    MINIDUMP_EXCEPTION_INFORMATION mei{};
-    mei.ThreadId          = GetCurrentThreadId();
-    mei.ExceptionPointers = ep;
-    mei.ClientPointers    = FALSE;
-    const auto type = static_cast<MINIDUMP_TYPE>(
-        MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory |
-        MiniDumpWithDataSegs);
-    MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f, type,
-                      ep ? &mei : nullptr, nullptr, nullptr);
-    CloseHandle(f);
-}
+std::string other_threads(HANDLE but = nullptr);   // defined with the watchdog below
 #endif  // _WIN32
 
 // The single place a report is built + written. `ep` is non-null only for SEH.
@@ -335,22 +410,15 @@ std::string do_write_report(const std::string& reason, void* ep_void) {
                               << (ctx.back() == '\n' ? "" : "\n");
     }
 
-    std::string dump_path;
 #if defined(_WIN32)
     auto* ep = static_cast<EXCEPTION_POINTERS*>(ep_void);
     CONTEXT ctx{};
     if (ep && ep->ContextRecord) ctx = *ep->ContextRecord;
     else                          RtlCaptureContext(&ctx);
-    append_stack(out, ctx);
-
-    if (g_config.write_minidump && !g_config.report_dir.empty()) {
-        dump_path = g_config.report_dir + "/crash_" + timestamp(true) + ".dmp";
-        write_minidump(dump_path, ep);
-        out << "\nminidump: " << dump_path << "\n";
-    }
+    append_stack(out, ctx, "crashing thread");
 #else
     (void)ep_void;
-    out << "\n(stack trace + minidump are Windows-only)\n";
+    out << "\n(the call stack is Windows-only)\n";
 #endif
 
     append_frame_history(out);
@@ -363,13 +431,17 @@ std::string do_write_report(const std::string& reason, void* ep_void) {
     if (!g_config.report_dir.empty())
         report_path = g_config.report_dir + "/crash_report_" + timestamp(true) + ".txt";
     const std::string text = out.str();
-    if (!report_path.empty()) {
-        std::ofstream f(report_path, std::ios::trunc);
-        if (f) f << text;
-    }
+    std::ofstream f;
+    if (!report_path.empty()) f.open(report_path, std::ios::trunc);
+    if (f) f << text << std::flush;
     // Always mirror to stderr so a terminal run shows it even if the file failed.
     std::fputs(text.c_str(), stderr);
     std::fflush(stderr);
+#if defined(_WIN32)
+    // What the others were doing. Last, and what is above is in the file by now: a
+    // process that is broken enough can crash once more while its stacks are read.
+    if (f) f << "\n=== other threads ===\n" << other_threads() << std::flush;
+#endif
     return report_path;
 }
 
@@ -455,10 +527,6 @@ uint64_t mono_ns() {
 }
 
 #if defined(_WIN32)
-// Grab the stuck thread's stack. Suspend only long enough to copy its CONTEXT
-// -- walking the stack while it is suspended risks deadlocking on a CRT or
-// heap lock the suspended thread happens to hold, and a hung thread's stack is
-// not moving anyway.
 // Best-effort thread name (Win10 1607+). Resolved dynamically because MinGW's
 // import libs do not always carry it.
 std::string thread_name_of(HANDLE th) {
@@ -478,10 +546,11 @@ std::string thread_name_of(HANDLE th) {
 // vkWaitForFences or a job-system wait, its own stack says only "waiting" --
 // the answer is on whichever thread is not finishing. Sampling only the stuck
 // thread would have made this whole exercise say "it is waiting" and stop.
-std::string sample_all_other_threads() {
+// (Without the calling thread, and without `but`.)
+std::string other_threads(HANDLE but) {
     std::ostringstream out;
-    const DWORD me = GetCurrentThreadId();          // the watchdog itself
-    const DWORD main_tid = g_main_thread != nullptr ? GetThreadId(g_main_thread) : 0;
+    const DWORD me = GetCurrentThreadId();
+    const DWORD but_id = but != nullptr ? GetThreadId(but) : 0;
 
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) return "(thread snapshot failed)\n";
@@ -492,25 +561,19 @@ std::string sample_all_other_threads() {
     if (Thread32First(snap, &te)) {
         do {
             if (te.th32OwnerProcessID != GetCurrentProcessId()) continue;
-            if (te.th32ThreadID == me || te.th32ThreadID == main_tid) continue;
+            if (te.th32ThreadID == me || te.th32ThreadID == but_id) continue;
             if (++sampled > 16) break;              // keep the report bounded
 
             HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
                                    THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
             if (th == nullptr) continue;
 
-            CONTEXT ctx{};
-            ctx.ContextFlags = CONTEXT_FULL;
-            if (SuspendThread(th) != DWORD(-1)) {
-                const BOOL got = GetThreadContext(th, &ctx);
-                ResumeThread(th);                   // resume BEFORE walking
-                if (got) {
-                    const std::string nm = thread_name_of(th);
-                    out << "\n[thread " << te.th32ThreadID;
-                    if (!nm.empty()) out << " \"" << nm << "\"";
-                    out << "]\n";
-                    append_stack(out, ctx, th, "other thread");
-                }
+            if (Stopped was; stop_and_copy(th, was)) {
+                const std::string nm = thread_name_of(th);
+                out << "\n[thread " << te.th32ThreadID;
+                if (!nm.empty()) out << " \"" << nm << "\"";
+                out << "]\n";
+                append_stack(out, was.ctx, "other thread", th, &was);
             }
             CloseHandle(th);
         } while (Thread32Next(snap, &te));
@@ -522,15 +585,10 @@ std::string sample_all_other_threads() {
 
 std::string sample_hung_stack() {
     if (g_main_thread == nullptr) return "(no main thread handle)\n";
-    CONTEXT ctx{};
-    ctx.ContextFlags = CONTEXT_FULL;
-    if (SuspendThread(g_main_thread) == DWORD(-1)) return "(SuspendThread failed)\n";
-    const BOOL got = GetThreadContext(g_main_thread, &ctx);
-    ResumeThread(g_main_thread);
-    if (!got) return "(GetThreadContext failed)\n";
-
+    Stopped was;
+    if (!stop_and_copy(g_main_thread, was)) return "(it could not be stopped)\n";
     std::ostringstream out;
-    append_stack(out, ctx, g_main_thread);
+    append_stack(out, was.ctx, "hung thread", g_main_thread, &was);
     return out.str();
 }
 #endif
@@ -546,15 +604,14 @@ std::string sample_hung_stack() {
 //     NtUserWaitMessage <- IsDialogMessageA <- DialogBoxIndirectParamW <- comdlg32
 //
 // which is a file-open dialog sitting there while somebody reads it. Each of
-// those wrote an 8-9 MB minidump and a report titled HANG.
+// those wrote a report titled HANG.
 //
 // NtUserWaitMessage is a sound discriminator rather than a guess: a thread
 // inside it is blocked waiting for INPUT and is by definition consuming
 // nothing. A genuine freeze parks somewhere else entirely -- a fence wait, a
 // lock, or a spin -- and still reports.
 //
-// Costs one suspend-and-walk, versus the 4 s of sampling plus a minidump it
-// avoids.
+// Costs one suspend-and-walk, versus the 4 s of sampling it avoids.
 bool main_thread_is_parked_on_input() {
     const std::string top = sample_hung_stack();
     // Look only at the innermost frame: deeper frames are the app's own code,
@@ -569,7 +626,8 @@ bool main_thread_is_parked_on_input() {
 }
 #endif
 
-void write_hang_report(double stalled_seconds) {
+// `apart`: the time between two samples of the stack.
+void write_hang_report(double stalled_seconds, [[maybe_unused]] std::chrono::duration<double> apart) {
     // Announce BEFORE sampling. Collecting three stacks takes about four
     // seconds, and a frozen editor is usually killed by the user long before
     // that -- so the detection itself has to reach the log immediately, or the
@@ -611,16 +669,11 @@ void write_hang_report(double stalled_seconds) {
     for (int i = 0; i < 3; ++i) {
         out << "\n=== sample " << (i + 1) << " of 3 ===\n";
         out << sample_hung_stack();
-        if (i < 2) std::this_thread::sleep_for(std::chrono::seconds(2));
+        if (i < 2) std::this_thread::sleep_for(apart);
     }
     // Once is enough for the rest: if the main thread is blocked, what matters
     // is which other thread is holding things up, not how it evolves.
-    out << "\n=== other threads ===\n" << sample_all_other_threads();
-    if (g_config.write_minidump && !g_config.report_dir.empty()) {
-        const std::string dump = g_config.report_dir + "/hang_" + timestamp(true) + ".dmp";
-        write_minidump(dump, nullptr);
-        out << "\nminidump: " << dump << "\n";
-    }
+    out << "\n=== other threads ===\n" << other_threads(g_main_thread);
 #else
     out << "\n(stack sampling is Windows-only)\n";
 #endif
@@ -674,14 +727,14 @@ void watchdog_loop(double threshold_s) {
             if (main_thread_is_parked_on_input()) {
                 // Not a hang: a modal dialog is open, or the window is simply
                 // waiting for input. Say it once so the gap in the timeline is
-                // explained, and write no report and no 8 MB minidump.
+                // explained, and write no report.
                 spdlog::info("[hang] main loop idle {:.1f}s waiting on window messages "
                              "(modal dialog or no input) — not a hang, no report written",
                              stalled);
                 continue;
             }
 #endif
-            write_hang_report(stalled);
+            write_hang_report(stalled, std::chrono::duration<double>(threshold_s * 0.4));   // (2 s for the usual 5)
         }
     }
 }
@@ -693,6 +746,13 @@ void watchdog_loop(double threshold_s) {
 void install_crash_handler(const CrashConfig& cfg) {
     g_config = cfg;
     ensure_dir(g_config.report_dir);
+    if (!g_config.report_dir.empty()) {
+        keep_newest(g_config.report_dir, "crash_report_", ".txt", 50);
+        keep_newest(g_config.report_dir, "hang_report_", ".txt", 50);
+        // Up to v0.9.51 each had a memory dump of 8 MB and more beside it, and all of them stayed.
+        keep_newest(g_config.report_dir, "crash_", ".dmp", 0);
+        keep_newest(g_config.report_dir, "hang_", ".dmp", 0);
+    }
 #if defined(_WIN32)
     if (char exe[MAX_PATH] = {}; GetModuleFileNameA(nullptr, exe, MAX_PATH))
         g_exe_base = preferred_image_base(exe);
@@ -847,6 +907,7 @@ void init_logging(const std::string& log_dir, const std::string& app_name, size_
                     second_instance = true;
             }
             if (second_instance) {
+                keep_newest(log_dir, app_name + "-", ".log", 20);
                 path = log_dir + "/" + app_name + "-" +
                        std::to_string(static_cast<unsigned long>(GetCurrentProcessId())) + ".log";
             }

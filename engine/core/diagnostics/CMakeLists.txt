@@ -17,7 +17,7 @@ target_link_libraries(gws_diagnostics PUBLIC
     spdlog::spdlog
 )
 
-# Windows: DbgHelp for StackWalk64 / SymFromAddr / MiniDumpWriteDump.
+# Windows: DbgHelp for StackWalk64 / SymFromAddr.
 if(WIN32)
     target_link_libraries(gws_diagnostics PUBLIC dbghelp)
 endif()
