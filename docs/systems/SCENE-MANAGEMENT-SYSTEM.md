@@ -607,6 +607,40 @@ first when a change would be lost: **Save**, **Don't save** or **Cancel**
 state machine, item list, sequence, effect or logic script. When a save fails, everything
 stays open.
 
+### Autosave, and what is left after a crash
+
+Two minutes after a change the editor makes a copy of everything that is not saved, and one
+more right before Play: the scene with all of its files, and the material, state machine, item
+list, sequence, effect and logic scripts that are open. The copy goes to `.autosave/` in the
+project. Your own files are only written when you save. When everything is saved, or the
+project is closed, there is no copy.
+
+When the editor goes down, the next start of the project asks before it opens anything:
+
+- **Open the copy** brings back what was not saved. It still is not saved: save what you want
+  to keep.
+- **Open what was saved** leaves the copy where it is. It is offered again at the next start.
+- **Open an empty scene** is for a scene that brings the editor down.
+- **Without scripts and editor extensions** is the *safe start*. Play runs no scripts, and
+  nothing in `editor_scripts/` is loaded, until you choose **Tools > Load Scripts and
+  Extensions**. The box is already ticked when the editor stopped while it was opening the
+  project. The launcher has the same box, and so has the command line:
+  `editor --project <project.schizo> --safe-start`.
+
+**File > Autosave** sets the minutes, or switches the copies off, and shows when the last one
+was made. What it cannot do:
+
+- What you did after the last copy is gone. In Play none are made, so there it is the one from
+  before Play.
+- A power cut can take the copy with it: the system may still have it in memory.
+
+Every editor that has the project open has a folder of its own in `.autosave/`. Exported games,
+git and the asset browser leave that folder out.
+
+`editor/include/autosave.h` decides when a copy is made, `autosave_folder.h` has the files,
+`project_question.h` asks, and `open_project.h` opens the project. `autosave_check` ends real
+processes in the middle of their work and looks at what the next one finds.
+
 ### Prefabs
 
 A prefab is an object with all it has and everything below it, as a file of its own: meshes,

@@ -93,7 +93,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 **2a · Safe while you edit**
 
 - [x] **25** · [EDI-1] · Copy, paste and duplicate by keyboard (S)
-- [ ] **26** · [EDI-2] · Autosave, recovery after a crash, a safe start (M)
+- [x] **26** · [EDI-2] · Autosave, recovery after a crash, a safe start (M)
 - [ ] **27** · [EDI-10] · Undo for changes in the Inspector (M)
 
 **2b · Speed and memory, each in one place**
@@ -482,12 +482,6 @@ comes first. 2d has to be there before steps 3 and 4.
 
 #### 2a. Safe while you edit
 
-- **26 · [EDI-2]** (M) **Autosave, recovery after a crash, a safe start.** Every few
-  minutes, if something has changed and Play is not running, save into `.autosave/` in the
-  project. A clean exit deletes it, and one that is left over is offered at the next start.
-  The export leaves the folder out (`default_excludes`). The safe start loads no scripts and
-  no editor extensions; the editor offers it after a crash during loading. *Proof:* a
-  scripted run kills the editor and gets the work back.
 - **27 · [EDI-10]** (M) **Undo for changes in the Inspector.** One undo step is the object's
   text before and after the change; `edit_coalescer.h` already makes one step of a drag.
   What is new: writing a text onto an object that exists. It keeps its ID, and components

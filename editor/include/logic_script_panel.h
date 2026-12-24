@@ -31,6 +31,12 @@ void open_logic_script(const std::string& path, bool* open_flag);
 std::string new_logic_script_text(const std::string& name);
 /// The open scripts with changes that are not saved, each with what saves it.
 std::vector<UnsavedWork> unsaved_logic_scripts();
+/// Their kind in a copy of what is not saved (autosave.h), and one of those open again: in
+/// a tab, as the script `path`, and still not saved. False when it cannot be read.
+inline constexpr const char* kLogicScriptKind = "logic script";
+bool open_logic_script_copy(const std::string& path, const std::string& copy, bool* open_flag);
+/// No script is open any more: the project they belong to is closed.
+void close_logic_scripts();
 /// How the panel names an object in its debugger ("Running on ..."): given an
 /// entity id, its name. Without one the panel shows the id alone.
 void set_logic_entity_namer(std::function<std::string(uint32_t)> name_of);

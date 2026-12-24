@@ -36,6 +36,7 @@
 #include "npc_agents.h"
 #include "object_clipboard.h"
 #include "online_game.h"
+#include "open_project.h"
 #include "particle_emitter_cache.h"
 #include "play_effects.h"
 #include "play_loop.h"
@@ -522,7 +523,11 @@ struct EditorState {
     // is set from its manifest, and the editor proper takes over. Non-launcher
     // runtime modes (net-spawned game windows) default `features` to all-on.
     bool                        in_launcher = true;      // showing the project launcher?
+    bool                        is_game = false;         // a game window, and nothing of the editor in it
     bool                        project_loaded = false;
+    std::optional<WaitingProject> waiting_project;       // the launcher asks how to open it
+    bool                        safe_start = false;      // opened without its scripts and its editor extensions
+    int                         viewport_takes_keys = 0; // in so many frames: when every window is there
     schizo::project::ProjectManifest project;
     schizo::project::FeatureSet  features = schizo::project::FeatureSet::all();
     bool                        show_project_settings = false;

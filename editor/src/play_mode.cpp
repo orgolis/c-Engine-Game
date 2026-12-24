@@ -1,11 +1,13 @@
 #include "play_mode.h"
 
 #include "ability_objects.h"
+#include "autosave.h"
 #include "ecs/gameplay_places.h"
 #include "ecs_bridge.h"
 #include "editor_scene.h"
 #include "editor_state.h"
 #include "nav_bake.h"
+#include "open_documents.h"
 #include "play_save.h"
 #include "play_ui.h"
 #include "play_wind.h"
@@ -54,6 +56,7 @@ void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>&
     GWS_PROFILE_ZONE("play.begin");
     if (!st.scene_playback_manager || !scene) return;
     FinishGizmoDrag(st);
+    schizo::editor::autosave().before_play([&st] { return UnsavedOf(st, true); });
     st.play_cursor_released_by_escape = false;
     st.game_pause_open = false;
     schizo::editor::play_ui().reset();
@@ -90,8 +93,9 @@ void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>&
         return;
     }
     st.undo_redo_manager.BeginPlay();
-    st.set_status(st.project.escape == "game" ? "Playing -- Esc is the game's; Shift+F1 frees the mouse for the editor"
-                                              : "Playing -- Esc or Shift+F1 frees the mouse for the editor");
+    st.set_status(st.safe_start ? "Playing without scripts -- Tools > Load Scripts and Extensions brings them back"
+                  : st.project.escape == "game" ? "Playing -- Esc is the game's; Shift+F1 frees the mouse for the editor"
+                                                : "Playing -- Esc or Shift+F1 frees the mouse for the editor");
 }
 
 void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {

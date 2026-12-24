@@ -37,6 +37,7 @@ static void check(const char* name, bool ok) {
 //   FAIL_START              -- on_start reports an error
 //   FAIL_CREATE             -- the script will not load at all
 //   BADTOKEN <token>        -- invoke() refuses this token
+// A token "run:<title>" runs that command of the editor.
 // ---------------------------------------------------------------------------
 struct FakeInstance final : public ScriptInstance {
     std::vector<std::pair<std::string, std::string>> cmds;   // token, title
@@ -65,6 +66,7 @@ struct FakeInstance final : public ScriptInstance {
             return false;
         }
         invoked.push_back(token);
+        if (const std::string t = token; t.rfind("run:", 0) == 0) return api->run_command(api->ctx, t.c_str() + 4);
         return true;
     }
 };
@@ -435,6 +437,40 @@ int main() {
         check("the removed one is listed with a reason", sys.failed_count() == 1);
     }
 
+    std::printf("\n[group] the folder as it is now\n");
+    {
+        CommandRegistry cmds;
+        ExtensionSystem sys;
+        ctx.cmds = &cmds; ctx.sys = &sys;
+        sys.register_host(".fake", std::make_unique<FakeHost>());
+        fs::remove_all(root, ec); fs::create_directories(root / "other", ec);
+        cmds.add("Reload", "Script", "", [&] { sys.reload_all(cmds, api); });
+        write_script(root / "first.fake", "CMD one First\nCMD run:Reload From Inside\n");
+        write_script(root / "gone.fake", "CMD two Gone\n");
+        write_script(root / "other" / "third.fake", "CMD three Third\n");
+        sys.load_all(root, cmds, api);
+
+        write_script(root / "added.fake", "CMD four Added\n");
+        fs::remove(root / "gone.fake", ec);
+        cmds.run_by_title("Reload");
+        check("a reload finds a file that is new", count_titled(cmds, "Added") == 1);
+        check("and forgets one that is gone", count_titled(cmds, "Gone") == 0 && sys.extensions().size() == 2 && sys.failed_count() == 0);
+
+        // An extension that asks for it is one of those that are loaded again: not while it runs.
+        write_script(root / "late.fake", "CMD five Late\n");
+        FakeInstance::invoked.clear();
+        check("an extension may ask for it too", cmds.run_by_title("From Inside") && FakeInstance::invoked.size() == 1 && sys.failed_count() == 0);
+        const bool waits = count_titled(cmds, "Late") == 0;
+        sys.poll(cmds, api, 0.01f);
+        check("that happens in the next frame, when it does not run any more", waits && count_titled(cmds, "Late") == 1 && sys.extensions().size() == 3);
+
+        sys.load_all(root / "other", cmds, api);
+        check("another project has its own, and only those", sys.extensions().size() == 1 && count_titled(cmds, "Third") == 1 && count_titled(cmds, "First") == 0);
+        sys.unload_all(cmds);
+        sys.poll(cmds, api, 10.0f);
+        cmds.run_by_title("Reload");
+        check("without a project there are none, and no commands of them", sys.extensions().empty() && sys.dir().empty() && cmds.size() == 1);
+    }
 
     fs::remove_all(root, ec);
     std::printf("\n%s — %d failure(s)\n", g_failures ? "FAILED" : "PASSED", g_failures);

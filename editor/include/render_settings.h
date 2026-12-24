@@ -83,6 +83,9 @@ struct RenderSettings {
     /// Far. The default reaches from corner to corner of a map of 16 km. In no preset:
     /// what it costs depends on the map, not on the machine.
     float editor_view_distance = 25000.0f;
+    /// How many minutes after a change the editor makes a copy of what is not saved
+    /// (autosave.h); 0: never. In no preset either.
+    int  autosave_minutes = 2;
     /// Foliage drawn as GPU-culled instances (0.9.14, FOLIAGE_PATH=gpu) instead
     /// of one draw item per plant (classic). GWS_FOLIAGE_GPU=1/0 overrides it.
     bool foliage_gpu = false;
@@ -130,6 +133,7 @@ struct RenderSettings {
     static constexpr float kMaxScale = 1.0f;
     static constexpr float kMinViewDistance = 100.0f;
     static constexpr float kMaxViewDistance = 100000.0f;
+    static constexpr int   kMaxAutosaveMinutes = 60;
 };
 
 /// Serialise to the same shape every other document in this engine uses:

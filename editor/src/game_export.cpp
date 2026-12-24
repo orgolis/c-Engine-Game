@@ -252,8 +252,9 @@ const std::vector<std::string>& default_excludes() {
     static const std::vector<std::string> d = {
         // version control and IDE folders
         ".git/", ".svn/", ".hg/", ".vs/", ".vscode/", ".idea/",
-        // the developer's own: source art, saves, caches, editor layout
+        // the developer's own: source art, saves, caches, the editor's copies, extensions and layout
         "art_source/", "saves/", "script_cache/", "cache/", "diagnostics/", "exports/", "dist/",
+        ".autosave/", "editor_scripts/",
         "editor.ini", "editor_layout.version", "__mp_session.*",
         // the manifest is written for the game; other manifests are launch variants
         "*.schizo",

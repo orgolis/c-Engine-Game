@@ -3,6 +3,7 @@
 #include "logic_debug.h"
 #include "logic_nodes.h"
 #include "node_canvas.h"   // CanvasView: the pan/zoom arithmetic
+#include "save_files.h"
 
 #include "vscript/io.h"
 #include "vscript/link.h"
@@ -25,6 +26,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace schizo::editor {
@@ -199,8 +201,9 @@ struct PanelState {
         redo.pop_back();
         restore(t);
     }
-    bool load(const std::string& p) {
-        std::ifstream f(p, std::ios::binary);
+    /// `copy`: read from there instead, a copy of what was not saved.
+    bool load(const std::string& p, const std::string& copy = {}) {
+        std::ifstream f(copy.empty() ? p : copy, std::ios::binary);
         if (!f) return false;
         std::stringstream ss;
         ss << f.rdbuf();
@@ -218,8 +221,9 @@ struct PanelState {
         undo.clear();
         redo.clear();
         last_snapshot = to_text(script);
-        dirty = false;
-        status = "opened " + p;
+        dirty = !copy.empty();
+        status = copy.empty() ? "opened " + p : "from a copy, not saved yet";
+        std::snprintf(path_buf, sizeof path_buf, "%s", p.c_str());
         recompile();
         return true;
     }
@@ -231,12 +235,10 @@ struct PanelState {
         std::error_code ec;
         const std::filesystem::path parent = std::filesystem::path(path).parent_path();
         if (!parent.empty()) std::filesystem::create_directories(parent, ec);
-        std::ofstream f(path, std::ios::binary | std::ios::trunc);
-        if (!f) {
-            status = "could not write " + path;
+        if (const std::string why = schizo::scene::write_file(path, to_text(script)); !why.empty()) {
+            status = "not saved: " + why;
             return false;
         }
-        f << to_text(script);
         dirty = false;
         status = "saved " + path;
         push_breakpoints();   // the file may have just got its name
@@ -291,9 +293,7 @@ PanelState& open_doc(const std::string& path) {
     PanelState&     st = *d.list[static_cast<size_t>(at)];
     std::error_code ec;
     const bool      exists = std::filesystem::exists(path, ec);
-    if (st.load(path)) {
-        std::snprintf(st.path_buf, sizeof st.path_buf, "%s", path.c_str());
-    } else if (!exists) {
+    if (!st.load(path) && !exists) {
         st.new_script();
         st.path = path;
         st.script.name = std::filesystem::path(path).stem().string();
@@ -1823,10 +1823,24 @@ void add_logic_script_breakpoint(const std::string& path, int graph, int node) {
     st.push_breakpoints();
 }
 
+bool open_logic_script_copy(const std::string& path, const std::string& copy, bool* open_flag) {
+    Docs& d = docs();
+    auto  st = std::make_unique<PanelState>();
+    if (!st->load(path, copy)) return false;
+    if (d.list.size() == 1 && d.list.front()->untouched()) d.list.clear();
+    d.list.push_back(std::move(st));
+    d.select = static_cast<int>(d.list.size()) - 1;
+    if (open_flag) *open_flag = true;
+    return true;
+}
+
+void close_logic_scripts() { docs() = Docs{}; }
+
 std::vector<UnsavedWork> unsaved_logic_scripts() {
     std::vector<UnsavedWork> out;
     for (const auto& s : docs().list) {
         if (!s->dirty) continue;
+        const std::string text = to_text(s->script);
         out.push_back({s->tab_name(), [uid = s->uid] {
             Docs& d = docs();
             for (size_t i = 0; i < d.list.size(); ++i) {
@@ -1836,7 +1850,8 @@ std::vector<UnsavedWork> unsaved_logic_scripts() {
                 return false;
             }
             return true;
-        }});
+        }, kLogicScriptKind, s->path, std::hash<std::string>{}(text),
+           [text](const std::string& file) { return schizo::scene::write_file(file, text); }});
     }
     return out;
 }

@@ -172,6 +172,8 @@ int main(int, char** argv) {
     write(proj / "art_source/ref.png", std::string(5000, 'y'));
     write(proj / "art_source/hero.blend", std::string(9000, 'z'));
     write(proj / "saves/quick.sav", "save");
+    write(proj / ".autosave/20261224_154210_51144/copy_7/1_main.scene", "ENTITY Player\nSCRIPT assets/scripts/helper.cpp\n");
+    write(proj / "editor_scripts/tool.py", "import engine\n");
     write(proj / "NOTES.md", "notes");
     write(proj / "Play.cmd", "@echo off");
     write(proj / "editor.ini", "[layout]");
@@ -194,6 +196,8 @@ int main(int, char** argv) {
               !has(p.files, "art_source/ref.png") && !has(p.files, "saves/quick.sav") && !has(p.files, "NOTES.md") &&
               !has(p.files, "Play.cmd") && !has(p.files, "editor.ini") && !has(p.files, "script_cache/old.dll") &&
               !has(p.files, "project.schizo") && !has(p.files, "launch.schizo"));
+        check("plan: the editor's own out, its copies of what was not saved and its extensions",
+              !has(p.files, ".autosave/20261224_154210_51144/copy_7/1_main.scene") && !has(p.files, "editor_scripts/tool.py"));
         check("plan: the C++ scripts the game names are built; a helper nothing names is not",
               p.native_scripts == std::vector<std::string>{"assets/scripts/boss.cpp"} && has(p.files, "assets/scripts/helper.cpp"));
         check("plan: the C# SDK is never built on its own", p.csharp_scripts.empty());

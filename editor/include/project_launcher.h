@@ -10,10 +10,10 @@
 namespace schizo::project {
 
 // Draws the fullscreen launcher over the whole window. Returns true ONCE, on the
-// frame a project is chosen to open (its manifest is loaded into `out`). Sets
-// `quit` if the user asked to exit. `registry` (recent list) is updated + saved
-// on create/open.
-bool draw_launcher(ProjectsRegistry& registry, ProjectManifest& out, bool& quit);
+// frame a project is chosen to open (its manifest is loaded into `out`).
+// `without_scripts` is the box beside it. Sets `quit` if the user asked to exit.
+// `registry` (recent list) is updated + saved on create/open.
+bool draw_launcher(ProjectsRegistry& registry, ProjectManifest& out, bool& without_scripts, bool& quit);
 
 // Draws a "Features" window that edits `features` in place (used by the launcher's
 // New tab and by the in-editor Project Settings). Returns true if any toggle

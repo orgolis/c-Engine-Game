@@ -11,14 +11,18 @@
 #include "play_mode.h"
 #include "prefabs.h"
 #include "project.h"
+#include "project_paths.h"
 #include "save_files.h"
 #include "scene.h"
 #include "scene_playback_manager.h"
+#include "vfx/vfx_io.h"
 
 #include <GLFW/glfw3.h>
 
 #include <cctype>
+#include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -74,6 +78,64 @@ static std::string SaveSceneDialogNative(GLFWwindow*) {
 }
 #endif
 
+namespace {
+
+namespace ed = schizo::editor;
+using schizo::scene::write_file;
+
+std::string file_name(const std::string& path) { return path.substr(path.find_last_of("/\\") + 1); }
+
+std::uint64_t version_of(const std::string& text) { return std::hash<std::string>{}(text); }
+
+constexpr const char* kScene  = "scene";       // the kinds in a copy, beside the ones below
+constexpr const char* kEffect = "effect";
+
+// The editors that hold one file each. What the file is, they need not know.
+struct DocumentKind {
+    const char*                      name;     // as the user calls it, and in a copy
+    const char*                      extension;
+    ed::DocumentFile EditorState::*  file;
+    bool EditorState::*              window;
+    std::string (*text)(const EditorState& st);
+    bool (*load)(EditorState& st, const std::string& path);
+    void (*clear)(EditorState& st);
+    void (*saved)(const std::string& text);    // who else has to know
+};
+
+const DocumentKind kDocuments[] = {
+    {"material graph", ed::kMaterialGraphExtension, &EditorState::material_graph_doc, &EditorState::show_material_graph,
+     [](const EditorState& st) { return ed::material_graph_to_text(st.material_graph); },
+     [](EditorState& st, const std::string& path) {
+         st.material_graph_dirty = true;       // its shader is that of the last one
+         return ed::load_material_graph(path, st.material_graph);
+     },
+     [](EditorState& st) { st.material_graph = gws::shadergraph::MaterialGraph{}; }, nullptr},
+    {"state machine", ed::kAnimGraphExtension, &EditorState::anim_graph_doc, &EditorState::show_anim_graph,
+     [](const EditorState& st) { return ed::anim_graph_to_text(st.anim_graph); },
+     [](EditorState& st, const std::string& path) { return ed::load_anim_graph(path, st.anim_graph); },
+     [](EditorState& st) { st.anim_graph = ed::AnimGraph{}; }, nullptr},
+    {"items file", ed::kItemsExtension, &EditorState::items_doc, &EditorState::show_items,
+     [](const EditorState& st) { return schizo::ecs::items_doc_to_text(st.items_panel.doc); },
+     [](EditorState& st, const std::string& path) {
+         st.items_panel.selected = 0;
+         return ed::load_items_doc(path, st.items_panel.doc);
+     },
+     [](EditorState& st) { st.items_panel = ed::ItemsPanelState{}; },
+     [](const std::string& text) { schizo::ecs::register_items_text(text); }},   // Play and the Inspector see it now
+    {"sequence", ed::kSequenceExtension, &EditorState::sequence_doc, &EditorState::show_timeline,
+     [](const EditorState& st) { return ed::sequence_to_text(st.sequence); },
+     [](EditorState& st, const std::string& path) { return ed::load_sequence(path, st.sequence); },
+     [](EditorState& st) { st.sequence = ed::Sequence{}; }, nullptr},
+};
+
+ed::UnsavedWork unsaved(EditorState& st, const DocumentKind& k) {
+    return {file_name((st.*k.file).path), [&st, &k] { return SaveDocument(st, st.*k.file); },
+            k.name, (st.*k.file).path, version_of(k.text(st)),
+            [&st, &k](const std::string& file) { return write_file(file, k.text(st)); }};
+}
+
+}  // namespace
+
 bool SaveSceneTo(EditorState& st, const std::string& path) {
     if (st.scene_playback_manager && st.scene_playback_manager->IsPlaying()) {
         // What Play has moved, hurt or destroyed would be the scene from then on.
@@ -112,10 +174,8 @@ bool OpenSceneFile(EditorState& st, const std::string& path) {
 }
 
 void FollowMovedFile(EditorState& st, const std::filesystem::path& from, const std::filesystem::path& to) {
-    namespace ed = schizo::editor;
     if (st.editor_scene) st.editor_scene->SetSceneFilepath(ed::path_after_move(st.editor_scene->GetSceneFilepath(), from, to));
-    for (ed::DocumentFile* d : {&st.material_graph_doc, &st.anim_graph_doc, &st.items_doc, &st.sequence_doc})
-        d->path = ed::path_after_move(d->path, from, to);
+    for (const DocumentKind& k : kDocuments) (st.*k.file).path = ed::path_after_move((st.*k.file).path, from, to);
     if (!st.project_loaded) return;
     const std::string was = st.project.default_scene_path(), now = ed::path_after_move(was, from, to);
     if (now == was) return;
@@ -126,18 +186,123 @@ void FollowMovedFile(EditorState& st, const std::filesystem::path& from, const s
     schizo::project::ProjectManifest::save((std::filesystem::path(st.project.project_dir) / schizo::project::kManifestFilename).string(), st.project);
 }
 
-bool SaveDocument(EditorState& st, schizo::editor::DocumentFile& d) {
-    namespace ed = schizo::editor;
-    bool ok = false;
-    std::string now;
-    if (&d == &st.material_graph_doc) { ok = ed::save_material_graph(d.path, st.material_graph); now = ed::material_graph_to_text(st.material_graph); }
-    if (&d == &st.anim_graph_doc)     { ok = ed::save_anim_graph(d.path, st.anim_graph);         now = ed::anim_graph_to_text(st.anim_graph); }
-    if (&d == &st.items_doc)          { ok = ed::save_items_doc(d.path, st.items_panel.doc);     now = schizo::ecs::items_doc_to_text(st.items_panel.doc); }
-    if (&d == &st.sequence_doc)       { ok = ed::save_sequence(d.path, st.sequence);             now = ed::sequence_to_text(st.sequence); }
-    d.save_requested = false;
-    d.status = ok ? "saved" : "SAVE FAILED";
-    if (ok) { d.saved_text = now; d.dirty = false; }
-    return ok;
+bool SaveDocument(EditorState& st, ed::DocumentFile& d) {
+    for (const DocumentKind& k : kDocuments) {
+        if (&(st.*k.file) != &d) continue;
+        const std::string text = k.text(st);
+        const std::string why  = write_file(d.path, text);
+        d.save_requested = false;
+        d.status = why.empty() ? "saved" : "NOT SAVED: " + why;
+        if (!why.empty()) {
+            st.set_status("Not saved: " + why);
+            return false;
+        }
+        if (k.saved) k.saved(text);
+        d.saved_text = text;
+        d.dirty      = false;
+        return true;
+    }
+    return false;
+}
+
+void SaveRequestedDocuments(EditorState& st) {
+    for (const DocumentKind& k : kDocuments)
+        if ((st.*k.file).save_requested) SaveDocument(st, st.*k.file);
+}
+
+// Compared, and not marked by whoever changes something: the place that forgets it would
+// leave work unsaved, and nobody would know until the editor is closed.
+void CompareDocuments(EditorState& st) {
+    for (const DocumentKind& k : kDocuments) {
+        ed::DocumentFile& d = st.*k.file;
+        // (An items file is long: it cannot change while its window is closed.)
+        if (k.file == &EditorState::items_doc && !st.show_items && !d.dirty) continue;
+        d.dirty = !d.path.empty() && k.text(st) != d.saved_text;
+    }
+}
+
+bool OpenDocument(EditorState& st, const std::string& path, const std::string& in_project) {
+    const std::string name = file_name(path), extension = schizo::scene::disk_path(path).extension().string();
+    if (extension == ".lgraph") {
+        ed::open_logic_script(in_project.empty() ? path : in_project, &st.show_logic_script);
+        st.set_status("Opened " + name);
+        return true;
+    }
+    for (const DocumentKind& k : kDocuments) {
+        if (extension != k.extension) continue;
+        ed::DocumentFile& d = st.*k.file;
+        if (d.dirty && schizo::scene::disk_path(d.path) == schizo::scene::disk_path(path)) {   // reading it again would take the changes away
+            st.*k.window = true;
+            st.set_status(name + " is open, with changes that are not saved");
+            return true;
+        }
+        st.unsaved_question.ask("Opening " + name + " closes it.",
+            [&st, &k] { return (st.*k.file).dirty ? std::vector<ed::UnsavedWork>{unsaved(st, k)} : std::vector<ed::UnsavedWork>{}; },
+            [&st, &k, path, name] {
+                st.*k.window = true;
+                if (!k.load(st, path)) {
+                    st.set_status("Could not open " + name);
+                    return;
+                }
+                ed::DocumentFile& opened = st.*k.file;
+                opened            = {};
+                opened.path       = path;
+                opened.saved_text = k.text(st);
+                st.set_status("Opened " + name);
+            });
+        return true;
+    }
+    return false;
+}
+
+bool OpenCopied(EditorState& st, const ed::CopiedDocument& document, const std::filesystem::path& copy) {
+    using schizo::scene::path_text;
+    const std::string file = path_text(copy / schizo::scene::disk_path(document.file));
+    const std::string own  = document.original.empty() ? std::string() : path_text(ed::project_root() / schizo::scene::disk_path(document.original));
+    if (document.kind == kScene) {
+        if (!OpenSceneFile(st, file)) return false;
+        st.editor_scene->SetSceneFilepath(own);
+        st.editor_scene->MarkModified();
+        return true;
+    }
+    if (document.kind == kEffect) {
+        schizo::vfx::VfxGraph effect;
+        if (!schizo::vfx::load_vfx(file, effect)) return false;
+        st.vfx_stack.restore(std::move(effect), document.original);
+        st.show_vfx_stack = true;
+        return true;
+    }
+    if (document.kind == ed::kLogicScriptKind) return ed::open_logic_script_copy(document.original, file, &st.show_logic_script);
+    for (const DocumentKind& k : kDocuments) {
+        if (document.kind != k.name) continue;
+        const std::string saved = k.load(st, own) ? k.text(st) : std::string();   // what it is compared with from now on
+        if (!k.load(st, file)) {
+            k.clear(st);
+            return false;
+        }
+        ed::DocumentFile& d = st.*k.file;
+        d            = {};
+        d.path       = own;
+        d.saved_text = saved;
+        d.dirty      = true;
+        st.*k.window = true;
+        return true;
+    }
+    return false;                                // from an editor that knows more kinds
+}
+
+void CloseDocuments(EditorState& st) {
+    for (const DocumentKind& k : kDocuments) {
+        k.clear(st);
+        st.*k.file   = {};
+        st.*k.window = false;
+    }
+    st.vfx_stack      = {};
+    st.show_vfx_stack = false;
+    ed::close_logic_scripts();
+    st.show_logic_script = false;
+    st.prefab_edit_path.clear();                 // read again when one is selected
+    st.prefab_dirty = false;
 }
 
 static void StopGame(EditorState& st) {
@@ -147,36 +312,42 @@ static void StopGame(EditorState& st) {
     st.show_play_changes_popup = false;
 }
 
-std::vector<schizo::editor::UnsavedWork> UnsavedOf(EditorState& st, bool everything) {
-    std::vector<schizo::editor::UnsavedWork> out;
-    const auto name = [](const std::string& path) { return path.substr(path.find_last_of("/\\") + 1); };
+std::vector<ed::UnsavedWork> UnsavedOf(EditorState& st, bool everything) {
+    std::vector<ed::UnsavedWork> out;
     // The scene being edited, not the one an online game has gone on to.
     const auto& scene = st.play_origin ? *st.play_origin : *st.editor_scene;
-    if (scene.HasUnsavedChanges())
-        out.push_back({scene.GetSceneFilepath().empty() ? std::string("The new scene") : name(scene.GetSceneFilepath()),
-                       [&st] { StopGame(st); return SaveCurrentScene(st, st.window); }});
+    if (scene.HasUnsavedChanges()) {
+        const std::string& file = scene.GetSceneFilepath();
+        out.push_back({file.empty() ? std::string("The new scene") : file_name(file),
+                       [&st] { StopGame(st); return SaveCurrentScene(st, st.window); },
+                       kScene, file, scene.Changes(), [&st](const std::string& to) {
+                           return st.editor_scene->SaveCopy(to) ? std::string() : st.editor_scene->SaveError();
+                       }});
+    }
     if (!everything) return out;
-    if (st.prefab_dirty) out.push_back({name(st.prefab_edit_path), [&st] { return FlushPrefabEdits(st); }});
-    for (auto* d : {&st.material_graph_doc, &st.anim_graph_doc, &st.items_doc, &st.sequence_doc})
-        if (d->dirty) out.push_back({name(d->path), [&st, d, name] {
-            if (SaveDocument(st, *d)) return true;
-            st.set_status("Not saved: " + name(d->path) + " could not be written");
-            return false;
-        }});
-    if (st.vfx_stack.unsaved())
-        out.push_back({st.vfx_stack.path().empty() ? std::string("The new effect") : name(st.vfx_stack.path()), [&st] {
+    // (A prefab goes into its file after every change. No copy: it is not saved only when that did not work.)
+    if (st.prefab_dirty) out.push_back({file_name(st.prefab_edit_path), [&st] { return FlushPrefabEdits(st); }});
+    for (const DocumentKind& k : kDocuments)
+        if ((st.*k.file).dirty) out.push_back(unsaved(st, k));
+    if (st.vfx_stack.unsaved()) {
+        const std::string& file = st.vfx_stack.path();
+        const std::string  text = schizo::vfx::vfx_to_text(st.vfx_stack.graph());
+        out.push_back({file.empty() ? std::string("The new effect") : file_name(file), [&st] {
             if (st.vfx_stack.save()) return true;
             st.show_vfx_stack = true;
-            st.set_status("The effect is not saved: give it an asset path that can be written, then save");
+            st.set_status("The effect is not saved: its window says why");
             return false;
-        }});
-    for (auto& script : schizo::editor::unsaved_logic_scripts())
-        out.push_back({script.name, [&st, save = script.save] {
+        }, kEffect, file, version_of(text), [text](const std::string& to) { return write_file(to, text); }});
+    }
+    for (ed::UnsavedWork& script : ed::unsaved_logic_scripts()) {
+        script.save = [&st, save = std::move(script.save)] {
             if (save()) return true;
             st.show_logic_script = true;
             st.set_status("A logic script is not saved: its tab says why");
             return false;
-        }});
+        };
+        out.push_back(std::move(script));
+    }
     return out;
 }
 

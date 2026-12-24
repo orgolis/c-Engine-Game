@@ -23,18 +23,6 @@ bool load_items_doc(const std::string& path, ecs::ItemsDoc& out) {
     return true;
 }
 
-bool save_items_doc(const std::string& path, const ecs::ItemsDoc& doc) {
-    const std::string text = ecs::items_doc_to_text(doc);
-    {
-        std::ofstream f(path, std::ios::binary | std::ios::trunc);
-        if (!f) return false;
-        f << text;
-        if (!f) return false;
-    }
-    ecs::register_items_text(text);   // Play and the Inspector see it now
-    return true;
-}
-
 namespace {
 
 // A text field on a std::string.

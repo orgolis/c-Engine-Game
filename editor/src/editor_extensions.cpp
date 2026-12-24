@@ -24,7 +24,15 @@ uint64_t mtime_of(const fs::path& p) {
 
 }  // namespace
 
+void ExtensionSystem::unload_all(CommandRegistry& cmds) {
+    for (const LoadedExtension& e : exts_) cmds.remove_owned_by(e.name);
+    exts_.clear();
+    dir_.clear();
+    reload_ = false;
+}
+
 void ExtensionSystem::load_all(const fs::path& dir, CommandRegistry& cmds, const ScriptApi& api) {
+    unload_all(cmds);
     dir_ = dir;
     std::error_code ec;
     if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return;   // no extensions: normal
@@ -98,10 +106,13 @@ void ExtensionSystem::reload(size_t index, CommandRegistry& cmds, const ScriptAp
 }
 
 void ExtensionSystem::reload_all(CommandRegistry& cmds, const ScriptApi& api) {
-    for (size_t i = 0; i < exts_.size(); ++i) load_one(i, cmds, api);
+    if (dir_.empty()) return;
+    reload_ = loading_ < exts_.size() || running_ < exts_.size();
+    if (!reload_) load_all(fs::path(dir_), cmds, api);
 }
 
 void ExtensionSystem::poll(CommandRegistry& cmds, const ScriptApi& api, float dt) {
+    if (reload_) reload_all(cmds, api);
     watch_timer_ += dt;
     if (watch_timer_ < kWatchInterval) return;
     watch_timer_ = 0.0f;

@@ -226,8 +226,13 @@ def count_entities():
 ```
 
 Commands appear in the palette (Ctrl+P) and in **View → Extensions**, and the file
-hot-reloads when you save it. The same works in C++ and C# on Windows. Use
-**View → Extensions → New Extension…** for a working starting point.
+hot-reloads when you save it. **Reload All** in that window also finds new files. The same
+works in C++ and C# on Windows. Use **View → Extensions → New Extension…** for a working
+starting point.
+
+If an extension brings the editor down, the next start of the project offers to open it
+without its scripts and extensions
+([Autosave, and what is left after a crash](docs/systems/SCENE-MANAGEMENT-SYSTEM.md#autosave-and-what-is-left-after-a-crash)).
 
 ---
 

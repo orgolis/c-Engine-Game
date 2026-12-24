@@ -12,12 +12,20 @@
 //
 // And nothing in .autosave is touched that no editor has put there.
 //
+// Then when a copy is made, with a clock that this check sets, and what the next start
+// asks, answered with the mouse and the keys.
+//
 //   autosave_check                    the check
 //   autosave_check --editor <what> <project>     one of the children
 // ============================================================================
+#include "autosave.h"
 #include "autosave_folder.h"
-
 #include "diagnostics/crash_handler.h"
+#include "project_question.h"
+#include "save_files.h"
+
+#include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <chrono>
@@ -29,8 +37,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
+#include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -392,6 +403,414 @@ void what_is_in_the_folder() {
     f.end();
 }
 
+// ---- when there is a copy -------------------------------------------------------
+
+// An editor without windows: some files that are open in it, and a clock.
+struct Desk {
+    struct Document {
+        std::string kind, file, text;
+        int         version = 1;
+        bool        unsaved = false;
+    };
+
+    explicit Desk(const std::string& name, bool saves = true) : project(name) {
+        fs::create_directories(project.folder / "scenes");
+        documents = {{"scene", utf8(project.folder / "scenes/main.scene"), "as saved"}, {"effect", utf8(project.folder / "fire.vfx"), "as saved"}};
+        for (Document& d : documents) save(d);
+        autosave.on = saves;
+        autosave.begin(project.folder);
+        wait(30.0);                                  // it is open, and not only just
+    }
+
+    void change(Document& d, const std::string& text) {
+        d.text    = text;
+        d.unsaved = true;
+        ++d.version;
+    }
+    void save(Document& d) {
+        write(from_utf8(d.file), d.text);
+        // (Two in one tick of the file system would have the same time.)
+        fs::last_write_time(from_utf8(d.file), fs::file_time_type::clock::now() + std::chrono::seconds(++saves_));
+        d.unsaved = false;
+    }
+    std::vector<UnsavedWork> unsaved() {
+        std::vector<UnsavedWork> out;
+        for (Document& d : documents) {
+            if (!d.unsaved) continue;
+            UnsavedWork w{"", {}};
+            w.kind     = d.kind;
+            w.original = d.file;
+            w.version  = static_cast<std::uint64_t>(d.version);
+            w.copy     = [this, &d](const std::string& to) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(copy_takes));
+                return fails.empty() ? schizo::scene::write_file(to, d.text) : fails;
+            };
+            out.push_back(std::move(w));
+        }
+        return out;
+    }
+    void frame() {
+        autosave.frame({now, loading, playing, busy}, [this] { return unsaved(); });
+        now += 0.25;
+        if (const fs::path at = copy(); !at.empty() && at != last_) {
+            last_ = at;
+            ++copies;
+        }
+    }
+    void wait(double seconds) { for (const double until = now + seconds; now < until;) frame(); }
+    // A copy that does not wait for the two minutes. How soon it comes depends on how long
+    // the last one took: on a busy computer that can be a while.
+    bool soon() {
+        const int before = copies;
+        for (const double until = now + 90.0; now < until && copies == before;) frame();
+        return copies == before + 1;
+    }
+
+    // Its own folder in .autosave, and the copy in there.
+    fs::path own() const {
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(project.autosave(), ec))
+            if (e.is_directory() && e.path() != kept) return e.path();
+        return {};
+    }
+    fs::path copy() const {
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(own(), ec))
+            if (fs::exists(e.path() / "copy.txt")) return e.path();
+        return {};
+    }
+    std::string in_copy(const std::string& file) const { return copy().empty() ? "" : read(copy() / file); }
+
+    Project               project;
+    Autosave              autosave;
+    std::vector<Document> documents;
+    double                now = 1000.0;
+    bool                  loading = false, playing = false, busy = false;
+    int                   copies = 0, copy_takes = 0;
+    std::string           fails;
+    fs::path              kept;                      // of an editor before this one
+
+private:
+    int      saves_ = 0;
+    fs::path last_;
+};
+
+void when_there_is_a_copy() {
+    std::printf("When there is a copy (autosave after 2 minutes):\n");
+    {
+        Desk d("when");
+        Desk::Document &scene = d.documents[0], &effect = d.documents[1];
+        d.wait(1200.0);
+        check(d.copies == 0 && !d.own().empty(), "nothing has changed for twenty minutes: none");
+        d.change(scene, "one");
+        d.wait(118.0);
+        check(d.copies == 0, "two minutes after the first change...");
+        d.wait(4.0);
+        check(d.copies == 1 && d.in_copy("1_main.scene") == "one", "...there is one, with the change");
+        check(read(from_utf8(scene.file)) == "as saved", "the scene's own file is as it was saved");
+        d.wait(1200.0);
+        check(d.copies == 1, "nothing has changed since: no other one for twenty minutes");
+
+        for (int i = 0; i < 600; ++i) { d.change(scene, "two " + std::to_string(i)); d.wait(1.0); }
+        check(d.copies == 5 || d.copies == 6, "changed for ten minutes without a stop: one every two minutes (" + std::to_string(d.copies - 1) + ")");
+        d.wait(130.0);
+        const int before = d.copies;
+        d.change(effect, "burns");
+        d.wait(130.0);
+        check(d.copies == before + 1 && d.in_copy("1_main.scene") == "two 599" && d.in_copy("2_fire.vfx") == "burns", "with an effect that is not saved either: both are in the next one");
+
+        d.busy = true;
+        d.change(scene, "three");
+        d.wait(600.0);
+        const bool waited = d.copies == before + 1;
+        d.busy = false;
+        d.frame();
+        check(waited && d.copies == before + 2, "while somebody drags or types it waits, and comes in the first frame after that");
+
+        d.change(scene, "four");
+        d.save(scene);
+        d.change(scene, "five");
+        check(d.soon() && d.in_copy("1_main.scene") == "five", "the scene was saved and changed again: at once, the copy was older than the file");
+        d.save(effect);
+        check(d.soon() && !fs::exists(d.copy() / "2_fire.vfx"), "the effect was saved: at once, one without it");
+        d.save(scene);
+        d.wait(1.0);
+        check(d.copy().empty() && !d.own().empty(), "everything is saved: none");
+
+        d.change(scene, "six");
+        d.autosave.before_play([&] { return d.unsaved(); });
+        const bool at_once = d.in_copy("1_main.scene") == "six";
+        d.playing = true;
+        const int then = d.copies;
+        for (int i = 0; i < 600; ++i) { d.change(scene, "in Play"); d.wait(1.0); }
+        check(at_once && d.copies <= then + 1 && d.in_copy("1_main.scene") == "six", "Play begins: one at once, and none of what the game makes of the scene");
+        d.playing = false;
+
+        d.autosave.minutes = 0;
+        d.wait(600.0);
+        check(d.copy().empty(), "switched off: none");
+        d.autosave.minutes = 2;
+        d.wait(130.0);
+        check(!d.copy().empty(), "and on again: there is one");
+        d.autosave.end();
+        check(!fs::exists(d.project.autosave()), "the project is closed: nothing is left of it, whatever was not saved");
+    }
+    {
+        Desk d("trouble");
+        d.change(d.documents[0], "one");
+        d.wait(130.0);
+        d.fails = "the disk is full";
+        d.change(d.documents[0], "two");
+        d.wait(130.0);
+        check(d.in_copy("1_main.scene") == "one" && d.autosave.problem() == "the disk is full", "one that cannot be written: the one before it stays, and it says why");
+        d.fails.clear();
+        d.wait(130.0);
+        check(d.in_copy("1_main.scene") == "two" && d.autosave.problem().empty(), "it is tried again");
+        check(d.autosave.crashed(), "the editor goes down: it can say that there is a copy");
+        const auto found = left_overs(d.project.folder);
+        check(found.size() == 1 && found[0].documents.size() == 1 && found[0].documents[0].kind == "scene" && found[0].documents[0].original == "scenes/main.scene",
+              "which file it was is written from the project's folder");
+    }
+    {
+        Desk d("slow");
+        d.copy_takes = 25;                           // 200 times that is the least there is between two
+        for (int i = 0; i < 60; ++i) {               // saved and changed every second
+            d.change(d.documents[0], std::to_string(i));
+            d.save(d.documents[0]);
+            d.change(d.documents[0], std::to_string(i) + "+");
+            if (i == 0) d.autosave.copy_now([&] { return d.unsaved(); });
+            d.wait(1.0);
+        }
+        check(d.copies >= 2 && d.copies <= 13, "one that takes 25 ms is not made more often than every 5 seconds (" + std::to_string(d.copies) + " in a minute)");
+    }
+    {
+        Desk d("a game", false);
+        d.change(d.documents[0], "one");
+        d.wait(600.0);
+        d.autosave.before_play([&] { return d.unsaved(); });
+        check(!fs::exists(d.project.autosave()) && !d.autosave.crashed(), "in a game, or a run that nobody watches: never");
+    }
+
+    std::printf("While the project is opened:\n");
+    const auto still_opening = [](const Desk& d) { return fs::exists(d.own() / "opening"); };
+    {
+        Desk d("opening");
+        d.autosave.end();
+        d.autosave.begin(d.project.folder);
+        const bool at_first = still_opening(d);
+        d.wait(9.0);
+        const bool soon_after = still_opening(d);
+        d.wait(2.0);
+        check(at_first && soon_after && !still_opening(d), "a crash within ten seconds is one of opening it");
+        d.autosave.end();
+        d.autosave.begin(d.project.folder);
+        d.loading = true;
+        d.wait(100.0);
+        const bool while_loading = still_opening(d);
+        d.wait(25.0);
+        check(while_loading && !still_opening(d), "with files that are still being read it takes longer, but not for ever");
+        d.autosave.end();
+        d.autosave.begin(d.project.folder);
+        d.frame();
+        d.autosave.before_play([&] { return d.unsaved(); });
+        check(!still_opening(d), "Play has begun: from then on it is one of the game");
+    }
+    std::printf("Opened again from a copy:\n");
+    for (const bool saved : {false, true}) {
+        Desk d(saved ? "again, saved" : "again");
+        d.autosave.end();
+        {
+            AutosaveFolder gone;
+            gone.begin(d.project.folder);
+            gone.opened();
+            make_copy(gone, "one");
+            gone.crashed();
+        }
+        auto found = left_overs(d.project.folder);
+        if (found.size() != 1) { check(false, "(there is one)"); return; }
+        const fs::path old = d.kept = found[0].folder;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        d.autosave.begin(d.project.folder);
+        d.autosave.keep(std::move(found[0]));
+        d.change(d.documents[0], "one");
+        d.wait(60.0);
+        const bool stays = fs::exists(old) && d.copies == 0;
+        if (saved) {
+            d.save(d.documents[0]);
+            d.wait(1.0);
+            check(stays && !fs::exists(old), "it is saved: the copy is not needed any more");
+        } else {
+            d.wait(70.0);
+            check(stays && !fs::exists(old) && d.in_copy("1_main.scene") == "one", "that copy stays until there is a new one");
+        }
+    }
+    {
+        Desk d("again, crashed");
+        d.autosave.end();
+        {
+            AutosaveFolder gone;
+            gone.begin(d.project.folder);
+            gone.opened();
+            make_copy(gone, "one");
+            gone.crashed();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        d.autosave.begin(d.project.folder);
+        d.autosave.keep(std::move(left_overs(d.project.folder).at(0)));
+        d.change(d.documents[0], "one");
+        d.wait(20.0);
+        const bool said = d.autosave.crashed();
+        const auto found = left_overs(d.project.folder);
+        check(said && found.size() == 1 && is_the_copy(found[0], "one"), "the editor goes down again before that: it is offered again");
+    }
+
+    std::tm t{};
+    t.tm_year = 101; t.tm_mon = 11; t.tm_mday = 3; t.tm_hour = 9; t.tm_min = 5; t.tm_isdst = -1;
+    check(when_text(std::mktime(&t)) == "3 December, 09:05" && when_text(std::time(nullptr)).rfind("today, ", 0) == 0, "when that was, for the user: " + when_text(std::time(nullptr)));
+
+    Project p("one file");
+    const std::string file = utf8(p.folder / "a.txt");
+    const bool        ok = schizo::scene::write_file(file, "first").empty() && schizo::scene::write_file(file, "second").empty();
+    fs::create_directories(p.folder / "folder.txt" / "in it");
+    const std::string why = schizo::scene::write_file(utf8(p.folder / "folder.txt"), "text");
+    check(ok && read(p.folder / "a.txt") == "second" && how_many_in(p.folder) == 2 && !why.empty(), "a file is written whole, or it says why not: " + why);
+}
+
+// ---- what the next start asks ---------------------------------------------------
+
+struct Screen {
+    std::optional<ProjectQuestion> question;
+    ProjectQuestion::Answer        answer = ProjectQuestion::Answer::None;
+    std::string                    text;             // what is to be read in the window
+
+    void frame() {
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(1200, 700);
+        io.DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        ImGui::LogToBuffer();
+        if (question && answer == ProjectQuestion::Answer::None) answer = question->frame();
+        text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+        ImGui::LogFinish();
+        ImGui::Render();
+        for (ImTextureData* t : *ImGui::GetDrawData()->Textures)   // "uploaded"
+            if (t->Status == ImTextureStatus_WantDestroy) { t->SetTexID(ImTextureID_Invalid); t->SetStatus(ImTextureStatus_Destroyed); }
+            else if (t->Status != ImTextureStatus_OK)     { t->SetTexID(static_cast<ImTextureID>(1)); t->SetStatus(ImTextureStatus_OK); }
+    }
+    // As when the project is opened. False: there is nothing to ask.
+    bool ask(const Project& p, bool without_scripts = false) {
+        question.reset();
+        frame();
+        question = ProjectQuestion::before(p.folder, "My Game", without_scripts);
+        answer   = ProjectQuestion::Answer::None;
+        for (int i = 0; i < 4; ++i) frame();         // the window finds its size
+        return question.has_value();
+    }
+    // Clicks what has this label. False when there is no such thing.
+    bool press(const char* label) {
+        for (int i = 0; i < 3; ++i) frame();
+        ImGuiContext& g = *ImGui::GetCurrentContext();
+        if (g.OpenPopupStack.empty()) return false;
+        ImGuiWindow* w = g.OpenPopupStack.back().Window;
+        const ImGuiID id = ImHashStr(label, 0, w->ID);
+        const ImRect r = w->Rect();
+        for (float y = r.Min.y; y < r.Max.y; y += 5.0f)
+            for (float x = r.Min.x + 6.0f; x < r.Max.x; x += 12.0f) {
+                ImGui::GetIO().AddMousePosEvent(x, y);
+                frame();
+                if (g.HoveredId != id) continue;
+                ImGui::GetIO().AddMouseButtonEvent(0, true);  frame();
+                ImGui::GetIO().AddMouseButtonEvent(0, false); frame();
+                ImGui::GetIO().AddMousePosEvent(-100.0f, -100.0f); frame();
+                return true;
+            }
+        return false;
+    }
+    void key(ImGuiKey k) {
+        for (int i = 0; i < 3; ++i) frame();
+        ImGui::GetIO().AddKeyEvent(k, true);  frame();
+        ImGui::GetIO().AddKeyEvent(k, false); frame();
+    }
+    bool says(const std::string& what) const { return text.find(what) != std::string::npos; }
+};
+
+// An editor went down with this project: `what` was not saved, nothing when that is empty.
+void went_down(const Project& p, const std::string& what, bool opening) {
+    AutosaveFolder f;
+    f.begin(p.folder);
+    if (!opening) f.opened();
+    if (!what.empty()) make_copy(f, what);
+    f.crashed();
+}
+
+void the_question() {
+    std::printf("What the next start asks:\n");
+    using Answer = ProjectQuestion::Answer;
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;   // as the editor has it
+    Screen s;
+    {
+        Project p("question");
+        check(!s.ask(p), "nothing, when nothing happened");
+        went_down(p, "", false);
+        check(!s.ask(p) && !fs::exists(p.autosave()), "nothing, when everything was saved");
+
+        fs::create_directories(p.folder / "scenes");
+        write(p.folder / "scenes/main.scene", "x");
+        fs::last_write_time(p.folder / "scenes/main.scene", fs::file_time_type::clock::now() - std::chrono::hours(1));
+        went_down(p, "one", false);
+        check(s.ask(p) && s.says("My Game was not closed properly") && s.says("main.scene") && !s.says("newer") && !s.question->without_scripts,
+              "what was not saved is offered, by the names of its files");
+        check(s.says("fire.vfx   (its file is not there any more)"), "a file that is gone by now is said to be");
+        fs::last_write_time(p.folder / "scenes/main.scene", fs::file_time_type::clock::now() + std::chrono::seconds(30));
+        s.ask(p);
+        check(s.says("main.scene   (its file is newer than the copy: "), "and one that was written since the copy as well");
+        for (int i = 0; i < 100; ++i) s.frame();
+        check(s.answer == Answer::None && !left_overs(p.folder).size(), "it waits, and no second editor is asked the same");
+        s.key(ImGuiKey_Escape);
+        check(s.answer == Answer::Back, "Escape: not opened");
+        check(s.ask(p) && s.press("Back to the projects") && s.answer == Answer::Back, "and so does the button");
+        check(s.ask(p) && s.press("Open what was saved") && s.answer == Answer::Saved, "opened as it was saved");
+        check(s.ask(p) && s.press("Open an empty scene") && s.answer == Answer::Empty, "opened without a scene");
+        check(s.ask(p) && s.press("Without scripts and editor extensions") && s.answer == Answer::None && s.question->without_scripts && s.press("Without scripts and editor extensions") && !s.question->without_scripts,
+              "without scripts and extensions, when somebody ticks that");
+        s.ask(p);
+        s.key(ImGuiKey_Enter);
+        LeftOver l = s.question->take_copy();
+        check(s.answer == Answer::Copy && is_the_copy(l, "one"), "until then the copy was still there each time; Enter opens it");
+        l = {};
+        check(s.ask(p, true) && s.question->without_scripts && s.press("Open the copy") && s.answer == Answer::Copy, "the button too; and --safe-start has ticked the box");
+        check(s.ask(p) && s.press("Delete the copy...") && s.answer == Answer::None && s.press("Keep it") && s.press("Delete the copy...") && s.press("Delete it") && s.answer == Answer::None,
+              "deleting it is asked twice");
+        check(!s.says("in a copy") && s.press("Open") && s.answer == Answer::Saved && !s.ask(p) && !fs::exists(p.autosave()), "it is gone then, and the project can be opened");
+    }
+    {
+        Project p("stopped while opening");
+        went_down(p, "", true);
+        check(s.ask(p) && s.says("while it was opening this project") && s.question->without_scripts, "it went down while it opened the project: the box is ticked");
+        s.key(ImGuiKey_Escape);
+        check(s.ask(p), "not opened, that is asked again");
+        s.key(ImGuiKey_Enter);
+        check(s.answer == Answer::Saved && s.question->without_scripts && !s.ask(p), "opened, it is not");
+    }
+    {
+        Project p("two of them");
+        went_down(p, "older", false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        went_down(p, "newer", true);
+        check(s.ask(p) && s.says("older copies too (1)") && s.question->without_scripts, "two of them: the newer one is offered");
+        s.key(ImGuiKey_Enter);
+        LeftOver l = s.question->take_copy();
+        const bool newer = is_the_copy(l, "newer");
+        delete_left_over(l);
+        check(newer && s.ask(p) && !s.question->without_scripts && is_the_copy(s.question->take_copy(), "older"), "and the older one at the next start");
+    }
+    s.question.reset();
+    ImGui::DestroyContext();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -408,6 +827,8 @@ int main(int argc, char** argv) {
     editors_that_end();
     several();
     what_is_in_the_folder();
+    when_there_is_a_copy();
+    the_question();
 
     std::error_code ec;
     fs::remove_all("autosave_check_tmp", ec);

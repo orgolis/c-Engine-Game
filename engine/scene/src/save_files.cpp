@@ -54,6 +54,11 @@ fs::path disk_path(const std::string& path) {
     return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
 }
 
+std::string path_text(const fs::path& path) {
+    const std::u8string s = path.generic_u8string();
+    return {reinterpret_cast<const char*>(s.data()), s.size()};
+}
+
 bool read_line(std::istream& in, std::string& line) {
     if (!std::getline(in, line)) return false;
     if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -207,6 +212,12 @@ bool SaveFiles::commit() {
         if (f.had_old) fs::remove(f.old, ec);
     files_.clear();
     return true;
+}
+
+std::string write_file(const std::string& path, const std::string& text) {
+    SaveFiles file;
+    file.write(path, {{text.data(), text.size()}});
+    return file.commit() ? std::string() : file.error();
 }
 
 } // namespace schizo::scene

@@ -79,12 +79,7 @@ constexpr const char* kList    = "copy.txt";
 constexpr const char* kHead    = "GameWorldshaper autosave ";
 constexpr int         kFormat  = 1;
 
-std::string utf8(const fs::path& p) {
-    const std::u8string s = p.u8string();
-    return {reinterpret_cast<const char*>(s.data()), s.size()};
-}
-
-std::string name_of(const fs::path& p) { return utf8(p.filename()); }
+std::string name_of(const fs::path& p) { return schizo::scene::path_text(p.filename()); }
 
 // "20261224_154210_51144", and "..._2" for a second one in the same second. Anything
 // else in there is not ours, and is left alone.
@@ -274,7 +269,7 @@ bool AutosaveFolder::finish_copy(const std::vector<CopiedDocument>& documents) {
 
     // All of it or nothing: a list that ends in the middle would name fewer files than there are.
     schizo::scene::SaveFiles list;
-    list.write(utf8(copy / kList), {{text.data(), text.size()}});
+    list.write(schizo::scene::path_text(copy / kList), {{text.data(), text.size()}});
     if (!list.commit()) {
         why_ = list.error();
         remove_folder(copy);

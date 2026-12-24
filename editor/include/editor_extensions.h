@@ -60,15 +60,23 @@ public:
     }
     bool has_host(const std::string& ext) const { return hosts_.count(ext) != 0; }
 
-    /// Load every script in `dir` that has a registered backend. Safe to call
-    /// when the folder does not exist -- most projects have no extensions.
+    /// Load every script in `dir` that has a registered backend, in place of what is
+    /// loaded. Safe to call when the folder does not exist -- most projects have no
+    /// extensions.
     void load_all(const std::filesystem::path& dir, CommandRegistry& cmds, const ScriptApi& api);
+
+    /// None of them, and none of their commands: the project is closed, or it was opened
+    /// without them (a safe start). dir() is empty then.
+    void unload_all(CommandRegistry& cmds);
 
     /// Re-run any extension whose file changed on disk. Call once per frame;
     /// the stat is throttled internally.
     void poll(CommandRegistry& cmds, const ScriptApi& api, float dt);
 
     void reload(size_t index, CommandRegistry& cmds, const ScriptApi& api);
+    /// The folder as it is now: with the files that are new, without those that are gone.
+    /// When it is an extension that asks for it, that happens in the next poll(): a script
+    /// cannot be taken away while it runs.
     void reload_all(CommandRegistry& cmds, const ScriptApi& api);
 
     /// Where register_command lands while an extension's on_start is running.
@@ -99,6 +107,7 @@ private:
     float  watch_timer_ = 0.0f;
     size_t loading_     = static_cast<size_t>(-1);   // index whose on_start is running
     size_t running_     = static_cast<size_t>(-1);   // index whose command is running
+    bool   reload_      = false;                     // asked for by one of them
 };
 
 /// Draw the Extensions window: what loaded, what each registered, what failed,

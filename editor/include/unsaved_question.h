@@ -11,6 +11,7 @@
 // with what saves it. savescene_check answers it with the mouse.
 // ============================================================================
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -20,6 +21,12 @@ namespace schizo::editor {
 struct UnsavedWork {
     std::string           name;   // "north.scene"
     std::function<bool()> save;   // false when that did not work; it says why itself
+
+    // For the copies that are made as long as it is not saved (autosave.h).
+    std::string   kind = {};          // "scene", "logic script", ...: who can open a copy again
+    std::string   original = {};      // its own file. Empty: it has none yet
+    std::uint64_t version = 0;        // another number after every change
+    std::function<std::string(const std::string& file)> copy = {};   // writes it there; what it returns is why that did not work
 };
 
 class UnsavedQuestion {

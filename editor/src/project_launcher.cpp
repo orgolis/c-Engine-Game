@@ -42,7 +42,7 @@ static bool open_manifest(const std::string& manifest_path,
     return true;
 }
 
-bool draw_launcher(ProjectsRegistry& registry, ProjectManifest& out, bool& quit) {
+bool draw_launcher(ProjectsRegistry& registry, ProjectManifest& out, bool& without_scripts, bool& quit) {
     quit = false;
     bool chosen = false;
 
@@ -223,6 +223,11 @@ bool draw_launcher(ProjectsRegistry& registry, ProjectManifest& out, bool& quit)
     if (ImGui::Button("Quit", ImVec2(100, 0))) {
         quit = true;
     }
+    ImGui::SameLine(0.0f, 24.0f);
+    ImGui::Checkbox("Open without scripts and editor extensions", &without_scripts);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("For a project whose script or extension brings the editor down.\n"
+                          "Later, Tools > Load Scripts and Extensions brings them back.");
 
     ImGui::End();
     return chosen;

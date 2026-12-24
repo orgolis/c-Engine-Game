@@ -101,9 +101,10 @@ int main() {
         s.clouds = true;
         check("editing back onto High is detected", s.detect_preset() == QualityPreset::High);
         s.editor_view_distance = 3000.0f;
-        check("how far the editor shows belongs to no preset", s.detect_preset() == QualityPreset::High);
+        s.autosave_minutes     = 10;
+        check("how far the editor shows and how often it copies belong to no preset", s.detect_preset() == QualityPreset::High);
         s.apply_preset(QualityPreset::Low);
-        check("and choosing a preset leaves it alone", approx(s.editor_view_distance, 3000.0f));
+        check("and choosing a preset leaves them alone", approx(s.editor_view_distance, 3000.0f) && s.autosave_minutes == 10);
     }
 
     std::printf("\n[group] round trip\n");
@@ -117,6 +118,7 @@ int main() {
         a.shadow_distance = 333.0f;   // 0.9.5: no preset's
         a.detail_distance = 2.25f;
         a.editor_view_distance = 6400.0f;
+        a.autosave_minutes = 5;
 
         RenderSettings b;
         render_settings_from_text(render_settings_to_text(a), b);
@@ -130,6 +132,7 @@ int main() {
         check("the shadow and detail distances survive (0.9.5)",
               approx(b.shadow_distance, 333.0f) && approx(b.detail_distance, 2.25f));
         check("how far the editor shows survives", approx(b.editor_view_distance, 6400.0f));
+        check("how often it copies what is not saved survives", b.autosave_minutes == 5);
         check("text is stable", render_settings_to_text(b) == render_settings_to_text(a));
     }
 
@@ -176,6 +179,15 @@ int main() {
         check("a view distance of 0 is clamped", approx(far_s.editor_view_distance, RenderSettings::kMinViewDistance));
         render_settings_from_text("EDITOR_VIEW_DISTANCE=1e12\n", far_s);
         check("and one without end too", approx(far_s.editor_view_distance, RenderSettings::kMaxViewDistance));
+
+        RenderSettings copies;
+        check("a file from before autosave existed has it on", copies.autosave_minutes > 0);
+        render_settings_from_text("AUTOSAVE_MINUTES=0\n", copies);
+        check("0 minutes switches it off", copies.autosave_minutes == 0);
+        render_settings_from_text("AUTOSAVE_MINUTES=-5\n", copies);
+        check("fewer than none is none", copies.autosave_minutes == 0);
+        render_settings_from_text("AUTOSAVE_MINUTES=1e12\n", copies);
+        check("and never more than an hour", copies.autosave_minutes == RenderSettings::kMaxAutosaveMinutes);
 
         RenderSettings nan_s;
         render_settings_from_text("RENDER_SCALE=notanumber\n", nan_s);

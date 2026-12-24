@@ -40,6 +40,9 @@ std::string to_utf8(const std::string& path);
 /// The file a string names, whichever of the two encodings it is in.
 std::filesystem::path disk_path(const std::string& path);
 
+/// The other way round: in UTF-8, with '/' between the folders.
+std::string path_text(const std::filesystem::path& path);
+
 /// The next line of a scene, a prefab or a project file: in UTF-8 and without
 /// its ending, which is two characters in a file from Windows and one in a file
 /// from Linux. False at the end of the file.
@@ -90,5 +93,9 @@ private:
     std::vector<File> files_;
     std::string error_;
 };
+
+/// One file, whole or as it was before. Returns why it could not be written; nothing:
+/// it is.
+std::string write_file(const std::string& path, const std::string& text);
 
 } // namespace schizo::scene

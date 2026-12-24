@@ -116,8 +116,12 @@ public:
     /// Run a command by exact title. Returns false when no such command exists,
     /// which is what lets one extension call another's command by name.
     bool run_by_title(const std::string& title) const {
-        for (const Command& c : commands_)
-            if (c.title == title) { if (c.run) c.run(); return true; }
+        for (const Command& c : commands_) {
+            if (c.title != title) continue;
+            const std::function<void()> run = c.run;    // a copy: "Reload Editor Extensions" changes this list
+            if (run) run();
+            return true;
+        }
         return false;
     }
 

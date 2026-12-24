@@ -27,8 +27,6 @@ struct ItemsPanelState {
 
 /// Read a .items file into the document. False when it cannot be read.
 bool load_items_doc(const std::string& path, ecs::ItemsDoc& out);
-/// Write the document to `path` and register its items and weapons.
-bool save_items_doc(const std::string& path, const ecs::ItemsDoc& doc);
 
 /// The panel. `doc` is the file it edits (path, dirty, Save button).
 void draw_items_panel(bool& open, ItemsPanelState& st, DocumentFile* doc);

@@ -4,6 +4,7 @@
 
 #include "vfx_stack_panel.h"
 #include "curve_editor.h"
+#include "save_files.h"
 #include "vfx/vfx_io.h"
 
 #include <imgui.h>
@@ -86,7 +87,8 @@ void VfxStackPanel::draw_stage(VfxStage stage, const char* label) {
 }
 
 bool VfxStackPanel::save() {
-    if (path_.empty() || !schizo::vfx::save_vfx(path_, graph_)) return false;
+    not_saved_ = path_.empty() ? "give it an asset path first" : schizo::scene::write_file(path_, schizo::vfx::vfx_to_text(graph_));
+    if (!not_saved_.empty()) return false;
     dirty_ = false;
     return true;
 }
@@ -130,6 +132,7 @@ void VfxStackPanel::draw(bool* open) {
     if (ImGui::Button("Save")) save();
     ImGui::EndDisabled();
     if (dirty_) { ImGui::SameLine(); ImGui::TextUnformatted("(unsaved)"); }
+    if (!not_saved_.empty()) ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "Not saved: %s", not_saved_.c_str());
 
     ImGui::End();
 }

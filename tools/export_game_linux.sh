@@ -80,6 +80,8 @@ tar -C "$gws_project_dir" \
     --exclude='./dist' \
     --exclude='./cache' \
     --exclude='./diagnostics' \
+    --exclude='./.autosave' \
+    --exclude='./editor_scripts' \
     --exclude='./editor.ini' \
     --exclude='./editor_layout.version' \
     --exclude='./.git' \

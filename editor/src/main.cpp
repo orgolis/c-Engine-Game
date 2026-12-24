@@ -112,7 +112,10 @@
 #include "editor_state.h"
 #include "editor_windows.h"
 #include "undo_commands.h"
+#include "autosave.h"
 #include "edit_commands.h"
+#include "editor_commands.h"
+#include "open_project.h"
 #include "open_documents.h"
 #include "play_mode.h"
 #include "water_tools.h"
@@ -244,18 +247,6 @@
 
 using namespace gws::renderer::gpu;
 
-// On or off, from the menu and from the command palette. Off, everything that was
-// put away comes back, and the world to where it is in the file.
-static void SetWorldStreaming(EditorState& st, bool on) {
-    const auto scene = st.editor_scene->GetScene();
-    st.world_streaming.set_enabled(on);
-    if (!on) {
-        st.world_streaming.restore_all(scene);
-        FollowOriginShift(st, st.world_streaming.bring_home(scene));
-    }
-    st.set_status(on ? "World streaming on -- cells follow the camera" : "World streaming off -- every object is back");
-}
-
 // ============================================================================
 // Global State for GLFW Callbacks
 // ============================================================================
@@ -334,18 +325,6 @@ static std::string OpenModelDialogNative(GLFWwindow*) {
     return gws::platform::browse_file("Import Skinned Model");
 }
 #endif
-
-// The scene a project starts with, made when it is not there yet.
-static void OpenDefaultScene(EditorState& st, const std::string& path, const std::string& project_name) {
-    std::error_code ec;
-    if (std::filesystem::exists(path, ec)) {
-        OpenSceneFile(st, path);
-        return;
-    }
-    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
-    st.editor_scene->NewScene(project_name);
-    SaveSceneTo(st, path);
-}
 
 // Stable content GUID from a path — mirrors schizo::assets::asset_id_from_path
 // (FNV-1a 64, low bit forced set) so audio clip GUIDs match the asset system
@@ -1746,6 +1725,7 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             if (ImGui::MenuItem("Open Scene", "Ctrl+O")) OpenSceneFromDialog(editor_state);
             if (ImGui::MenuItem("Save Scene", "Ctrl+S")) SaveCurrentScene(editor_state, glfw_window);
             if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S")) SaveSceneAs(editor_state, glfw_window);
+            schizo::editor::autosave().menu();
             ImGui::Separator();
             // Import a rigged character (.gltf/.glb) → GPU-skinned actor.
             // Gated by the Animation feature (modular project system).
@@ -1791,12 +1771,8 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
                     ImGui::SetTooltip("Save the current scene and choose an export folder.");
             }
             if (ImGui::MenuItem("Close Project (back to Launcher)", nullptr, false,
-                                editor_state.project_loaded && !editor_state.game_export_running)) {
-                LeaveScene(editor_state, false, "Closing the project closes it.", [&editor_state] {
-                    editor_state.editor_scene->SetUnsavedChanges(false);   // saved, or given up
-                    editor_state.in_launcher = true;
-                });
-            }
+                                editor_state.project_loaded && !editor_state.game_export_running))
+                CloseProject(editor_state);
             ImGui::EndMenu();
         }
 
@@ -1869,6 +1845,11 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
 
         // Tools menu
         if (ImGui::BeginMenu("Tools")) {
+            if (editor_state.safe_start) {
+                const bool playing = editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying();
+                if (ImGui::MenuItem("Load Scripts and Extensions", nullptr, false, !playing)) LoadScriptsAndExtensions(editor_state);
+                ImGui::Separator();
+            }
             // World streaming (3.3). A toggle rather than always-on: it puts
             // objects away, and hiding parts of the scene someone is editing
             // would be a bug.
@@ -1975,9 +1956,10 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             const bool playing = editor_state.scene_playback_manager &&
                                  editor_state.scene_playback_manager->IsPlaying();
             const bool paused  = playing && editor_state.scene_playback_manager->IsPaused();
-            char mode[32] = "EDIT";
+            char mode[64] = "EDIT";
             if (playing) std::snprintf(mode, sizeof mode, "%s %.1f s", paused ? "PAUSED" : "PLAY",
                                        editor_state.scene_playback_manager->GetPlaybackTime());
+            if (editor_state.safe_start) std::strcat(mode, "   NO SCRIPTS");
             const ImVec4 mode_color = playing
                 ? (paused ? ImVec4(0.98f, 0.70f, 0.25f, 1.0f)
                           : ImVec4(0.30f, 0.86f, 0.54f, 1.0f))
@@ -1998,6 +1980,9 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             if (right_x > ImGui::GetCursorPosX() + 12.0f)
                 ImGui::SetCursorPosX(right_x);
             ImGui::TextColored(mode_color, "%s", mode);
+            if (editor_state.safe_start && ImGui::IsItemHovered())
+                ImGui::SetTooltip("This project was opened without its scripts and editor extensions.\n"
+                                  "Tools > Load Scripts and Extensions brings them back.");
             ImGui::SameLine(0.0f, 12.0f);
             if (editor_state.editor_scene && editor_state.editor_scene->HasUnsavedChanges())
                 ImGui::TextColored(ImVec4(0.98f, 0.70f, 0.25f, 1.0f), "%s", context.c_str());
@@ -2359,10 +2344,12 @@ static void SetGameWindowIcon(GLFWwindow* w, const std::filesystem::path& dir) {
 [[noreturn]] static void GpuDeviceLost(const char* where, const std::string& title, bool game) {
     spdlog::critical("[gpu] the GPU device was lost ({}) -- the driver was reset. Last GPU checkpoints: {}", where,
                      gws::gpu_ckpt::report());
+    const bool kept = !game && g_editor_state && KeepWorkForNextStart(*g_editor_state);
     spdlog::default_logger()->flush();
 #if defined(_WIN32)
     const std::string msg = (game ? title : std::string("The editor")) +
-        " has to close: the graphics driver stopped responding and was reset.\n\n"
+        " has to close: the graphics driver stopped responding and was reset.\n\n" +
+        (kept ? schizo::editor::kWorkIsKept + std::string("\n\n") : std::string()) +
         "If this happens again here, turn ray tracing off in the graphics settings" +
         (game ? std::string(".") : std::string(" (Render Settings), and send the log in %LOCALAPPDATA%\\GameWorldshaper\\diagnostics."));
     const int wn = MultiByteToWideChar(CP_UTF8, 0, msg.c_str(), -1, nullptr, 0);
@@ -2371,7 +2358,7 @@ static void SetGameWindowIcon(GLFWwindow* w, const std::filesystem::path& dir) {
     if (!std::getenv("GWS_TEST_ASSUME_FOCUS"))   // never a dialog in an automated run
         MessageBoxW(nullptr, wmsg.c_str(), L"Graphics driver reset", MB_OK | MB_ICONERROR);
 #else
-    (void)title; (void)game;
+    (void)title; (void)kept;
 #endif
     std::_Exit(3);
 }
@@ -2755,6 +2742,7 @@ void ShowViewport(EditorState& editor_state) {
         const bool play_holds_mouse = editor_state.scene_playback_manager &&
                                       editor_state.scene_playback_manager->IsPlaying() &&
                                       editor_state.scene_playback_manager->IsCursorCaptured();
+        if (editor_state.viewport_takes_keys > 0 && --editor_state.viewport_takes_keys == 0) ImGui::SetWindowFocus();
         editor_state.viewport_imgui_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
         if (play_holds_mouse && !editor_state.viewport_imgui_focused) {
             ImGui::SetWindowFocus();
@@ -5558,6 +5546,7 @@ int main(int argc, char** argv) {
     std::string startup_project;
     uint16_t    startup_join_port = 0;
     uint16_t    startup_host_port = 0;
+    bool        startup_safe      = false;   // --safe-start: without the project's scripts and editor extensions
     bool        game_window_mode  = false;
     bool        standalone_game_mode = false;
     std::string export_game_dir;                 // --export-game <folder>: export, no window
@@ -5631,6 +5620,8 @@ int main(int argc, char** argv) {
             startup_scene = argv[++i];
         } else if (a == "--project" && i + 1 < argc) {
             startup_project = argv[++i];
+        } else if (a == "--safe-start") {
+            startup_safe = true;
         } else if (a == "--net-game") {
             game_window_mode = true;
         } else if (a == "--export-game" && i + 1 < argc) {
@@ -5756,10 +5747,16 @@ int main(int argc, char** argv) {
         };
         startup_phase("startup");
         {
+            // Copies of what is not saved (autosave.h): in the editor somebody works with. Not in
+            // a game, and not in a run that nobody watches, but for one that is about them.
+            schizo::editor::autosave().on = std::getenv("GWS_TEST_AUTOSAVE") ||
+                (!game_window_mode && frame_limit == 0 && !startup_probe && !probe_inner_loop && !probe_indirect && !probe_shadergraph);
             gws::diag::CrashConfig cc;
-            cc.app_name   = "editor";
-            cc.version    = GWS_ENGINE_VERSION;
-            cc.report_dir = diag_dir;
+            cc.app_name    = "editor";
+            cc.version     = GWS_ENGINE_VERSION;
+            cc.report_dir  = diag_dir;
+            cc.show_dialog = frame_limit == 0;       // nobody is there to close it
+            cc.on_crash    = [] { return schizo::editor::autosave().crashed() ? schizo::editor::kWorkIsKept : nullptr; };
             cc.context_provider = [sp = startup_project, ss = startup_scene]() {
                 std::string s;
                 s += std::string("project: ") + (sp.empty() ? "(none / launcher)" : sp) + "\n";
@@ -5881,6 +5878,7 @@ int main(int argc, char** argv) {
         const bool rs_seed = rs_file && *rs_file && !std::filesystem::exists(rs_file);
         if (rs_file && *rs_file && !rs_seed) schizo::editor::set_render_settings_file(rs_file);
         const bool had_settings = schizo::editor::load_render_settings(render_settings);
+        schizo::editor::autosave().minutes = render_settings.autosave_minutes;
 
         // First launch: decide the preset HERE, before anything below reads
         // render_settings -- not after device.initialize(), which the code
@@ -6326,6 +6324,19 @@ int main(int argc, char** argv) {
         // compares this to the active scene's GetSkyHdr() and live-reloads on a
         // change (covers both editing the field AND switching scenes).
         std::string applied_sky_hdr;
+        // --project: opened below, when the editor is ready for it. But an editor may have gone
+        // down with it: then the launcher asks first, and nothing of the project is read before.
+        std::optional<schizo::project::ProjectManifest> startup_manifest;
+        std::optional<WaitingProject>                   startup_question;
+        if (!startup_project.empty()) {
+            schizo::project::ProjectManifest pm;
+            if (schizo::project::ProjectManifest::load(startup_project, pm)) {
+                startup_question = AskFirst(pm, startup_scene, startup_safe);
+                startup_manifest = std::move(pm);
+            } else {
+                spdlog::error("[project] --project load failed: {}", startup_project);
+            }
+        }
         {
             namespace fs = std::filesystem;
             std::error_code ec;
@@ -6342,13 +6353,9 @@ int main(int argc, char** argv) {
                 }
                 return {};
             };
-            {
+            if (!startup_question) {
                 std::string scene_path = startup_scene;
-                if (scene_path.empty() && !startup_project.empty()) {
-                    schizo::project::ProjectManifest pm;
-                    if (schizo::project::ProjectManifest::load(startup_project, pm))
-                        scene_path = pm.default_scene_path();
-                }
+                if (scene_path.empty() && startup_manifest) scene_path = startup_manifest->default_scene_path();
                 if (!scene_path.empty()) {
                     std::string sky = peek_scene_sky(scene_path);
                     applied_sky_hdr = sky;   // seed so frame 1 doesn't redundantly reload
@@ -7263,6 +7270,8 @@ int main(int argc, char** argv) {
         editor_state.viewport_camera.SetViewDistance(render_settings.editor_view_distance);
         editor_state.editor_scene       = &editor_scene;
         editor_state.viewport_texture_id = viewport_ds;
+        editor_state.window             = glfw_window;
+        editor_state.is_game            = game_window_mode;
         schizo::editor::live_panel().init(&device);
 
         // ----------------------------------------------------------------
@@ -7401,65 +7410,10 @@ int main(int argc, char** argv) {
             [&editor_state](const std::string& p) { OpenScene(editor_state, p); };
         editor_state.asset_browser->on_moved =
             [&editor_state](const std::filesystem::path& from, const std::filesystem::path& to) { FollowMovedFile(editor_state, from, to); };
-        // Double-clicking an authoring document opens it in ITS editor rather
-        // than in Notepad (4.10). Returning false falls through to the OS, so a
-        // document type not wired here still does something.
+        // Double-clicking a document opens it in its editor. False: it has none here, and
+        // the system opens it.
         editor_state.asset_browser->on_open_document =
-            [&editor_state](const schizo::editor::AssetEntry& e) -> bool {
-                namespace ed = schizo::editor;
-                const std::string ext = std::filesystem::path(e.abs_path).extension().string();
-
-                // A logic script opens in the graph editor, under the path a
-                // Script component would name it by.
-                if (ext == ".lgraph") {
-                    ed::open_logic_script(e.rel_path.empty() ? e.abs_path : e.rel_path, &editor_state.show_logic_script);
-                    editor_state.set_status("Opened " + e.name);
-                    return true;
-                }
-
-                auto opened = [&](ed::DocumentFile& doc, const std::string& fresh, bool ok) {
-                    if (!ok) {
-                        editor_state.set_status("Could not open " + e.name);
-                        return false;
-                    }
-                    doc.path       = e.abs_path;
-                    doc.saved_text = fresh;      // just-loaded == on disk, so not dirty
-                    doc.dirty      = false;
-                    doc.status.clear();
-                    editor_state.set_status("Opened " + e.name);
-                    return true;
-                };
-
-                if (ext == ed::kMaterialGraphExtension) {
-                    const bool ok = ed::load_material_graph(e.abs_path, editor_state.material_graph);
-                    editor_state.show_material_graph = true;
-                    // Force a recompile: the graph the panel is about to draw is
-                    // not the one whose GLSL is cached.
-                    editor_state.material_graph_dirty = true;
-                    return opened(editor_state.material_graph_doc,
-                                  ed::material_graph_to_text(editor_state.material_graph), ok);
-                }
-                if (ext == ed::kItemsExtension) {
-                    const bool ok = ed::load_items_doc(e.abs_path, editor_state.items_panel.doc);
-                    editor_state.items_panel.selected = 0;
-                    editor_state.show_items = true;
-                    return opened(editor_state.items_doc,
-                                  schizo::ecs::items_doc_to_text(editor_state.items_panel.doc), ok);
-                }
-                if (ext == ed::kAnimGraphExtension) {
-                    const bool ok = ed::load_anim_graph(e.abs_path, editor_state.anim_graph);
-                    editor_state.show_anim_graph = true;
-                    return opened(editor_state.anim_graph_doc,
-                                  ed::anim_graph_to_text(editor_state.anim_graph), ok);
-                }
-                if (ext == ed::kSequenceExtension) {
-                    const bool ok = ed::load_sequence(e.abs_path, editor_state.sequence);
-                    editor_state.show_timeline = true;
-                    return opened(editor_state.sequence_doc,
-                                  ed::sequence_to_text(editor_state.sequence), ok);
-                }
-                return false;
-            };
+            [&editor_state](const schizo::editor::AssetEntry& e) { return OpenDocument(editor_state, e.abs_path, e.rel_path); };
 
         // Dragging a hierarchy entity onto the browser saves it, and every
         // descendant, as a .prefab. The browser hands over the destination
@@ -7794,13 +7748,6 @@ int main(int argc, char** argv) {
         // The Inspector needs the bus names to offer routing, so it gets the
         // engine the same way it gets the ECS bridge.
         editor_state.audio = &audio;
-        {
-            // A project with no layout file keeps BusGraph's seeded defaults --
-            // that is a working mixer, not a failure, so this never warns.
-            std::string berr;
-            if (schizo::editor::load_audio_buses(audio, &berr))
-                spdlog::info("[audio] project bus layout applied");
-        }
 
         if (::gws::live::on(::gws::live::SelfChecks)) {
             // One-time live self-check that the parallel path works end-to-end
@@ -7834,6 +7781,8 @@ int main(int argc, char** argv) {
         bool ecs_persist_logged = false;
         bool ecs_snapshot_logged = false;
 
+        AddEditorCommands(editor_state);
+
         // ----------------------------------------------------------------
         // Multiplayer startup (PIE launcher): a spawned instance loads the
         // shared scene and auto-hosts/joins so a whole session comes up with no
@@ -7852,32 +7801,14 @@ int main(int argc, char** argv) {
         }
 
         // --project <path>: the Hub opens a project directly in its bound engine
-        // version — load the manifest (features + scene) and skip the launcher.
-        if (!startup_project.empty()) {
-            schizo::project::ProjectManifest pm;
-            if (schizo::project::ProjectManifest::load(startup_project, pm)) {
-                editor_state.project        = pm;
-                editor_state.features       = pm.features;
-                editor_state.project_loaded = true;
-                schizo::editor::set_project_root(pm.project_dir);  // sandbox CWD
-                // The project's own gameplay data (items, weapons, abilities):
-                // the start-up load ran before the project folder was known.
-                {
-                    const int n = ecs_bridge.load_gameplay_data("assets/gameplay");
-                    spdlog::info("[project] {} gameplay definition(s) from assets/gameplay", n);
-                }
-                schizo::editor::play_settings().load_for_project(pm.project_dir, pm.name);
-                if (editor_state.asset_browser)                    // re-scope the browser to THIS project
-                    editor_state.asset_browser->Reroot();          // (was rooted at the engine dir at construction)
-                // The project's own scene, unless --scene named one.
-                const std::string scene_path = startup_scene.empty() ? pm.default_scene_path() : startup_scene;
-                OpenDefaultScene(editor_state, scene_path, pm.name);
-                editor_state.in_launcher = false;
-                spdlog::info("[project] opened via --project: '{}' ({})", pm.name, scene_path);
-                if(!std::getenv("GWS_ONLINE_DISABLE"))editor_state.online_game.configure(pm.project_dir);
-            } else {
-                spdlog::error("[project] --project load failed: {}", startup_project);
-            }
+        // version, and there is no launcher -- unless there is something to ask first.
+        if (startup_question) {
+            editor_state.waiting_project = std::move(startup_question);
+        } else if (startup_manifest) {
+            HowToOpen how;
+            how.scene           = startup_scene;
+            how.without_scripts = startup_safe;
+            OpenProject(editor_state, *startup_manifest, how);
         }
 
         // Exported games reuse the proven renderer/playback path but skip every
@@ -7908,95 +7839,12 @@ int main(int argc, char** argv) {
         // Net-spawned / game-window instances skip the launcher and run with
         // every feature on (they load the shared scene above or from CLI args).
         // A normal launch starts in the launcher (in_launcher defaults true).
-        if (game_window_mode || !startup_scene.empty() ||
-            startup_host_port != 0 || startup_join_port != 0) {
+        if (!editor_state.waiting_project && (game_window_mode || !startup_scene.empty() ||
+                                              startup_host_port != 0 || startup_join_port != 0)) {
             editor_state.in_launcher = false;
         }
 
-        // ----------------------------------------------------------------
-        // Command palette (4.2)
-        // ----------------------------------------------------------------
-        // Registered here rather than beside each menu item on purpose: the
-        // point of the palette is that there is ONE list of what the editor can
-        // do. A command that only exists inside a menu callback is invisible to
-        // it, and to anything else that wants to drive the editor by name.
-        {
-            GWS_PROFILE_ZONE("commands.register");
-            auto& cmds = editor_state.commands;
-            auto& st   = editor_state;
-
-            cmds.add("New Scene", "File", "Ctrl+N", [&st] { NewScene(st); });
-            cmds.add("Save Scene", "File", "Ctrl+S", [&st, glfw_window] { SaveCurrentScene(st, glfw_window); });
-            cmds.add("Save Scene As...", "File", "Ctrl+Shift+S", [&st, glfw_window] { SaveSceneAs(st, glfw_window); });
-            cmds.add("Open Scene", "File", "Ctrl+O", [&st] { OpenSceneFromDialog(st); });
-
-            AddEditCommands(st);
-            cmds.add("VFX Stack", "Window", "", [&st] { st.show_vfx_stack = !st.show_vfx_stack; });
-
-            cmds.add("Play", "Run", "", [&st] {
-                if (st.scene_playback_manager && !st.scene_playback_manager->IsPlaying())
-                    BeginPlayMode(st, st.editor_scene->GetScene());
-            });
-            cmds.add("Stop", "Run", "", [&st] {
-                if (st.scene_playback_manager && st.scene_playback_manager->IsPlaying())
-                    EndPlayMode(st, st.editor_scene->GetScene());
-            });
-
-            cmds.add("Bake Navmesh", "Tools", "", [&st] {
-                auto sc = st.editor_scene->GetScene();
-                st.nav_stats = schizo::editor::bake_navmesh_from_scene(sc, st.scene_navmesh);
-            });
-            cmds.add("Toggle World Streaming", "Tools", "", [&st] {
-                SetWorldStreaming(st, !st.world_streaming.enabled());
-            });
-            cmds.add("Toggle Snapping", "Tools", "hold Ctrl", [&st] {
-                st.snap.enabled = !st.snap.enabled;
-            });
-            cmds.add("Toggle Relative Snapping", "Tools", "", [&st] {
-                st.snap.relative = !st.snap.relative;
-            });
-
-            cmds.add("Toggle Scene Hierarchy", "Window", "", [&st] {
-                st.show_scene_hierarchy = !st.show_scene_hierarchy;
-            });
-            cmds.add("Toggle Inspector", "Window", "", [&st] {
-                st.show_inspector = !st.show_inspector;
-            });
-            cmds.add("Toggle Audio Mixer", "Window", "", [&st] {
-                st.show_audio_mixer = !st.show_audio_mixer;
-            });
-            cmds.add("Toggle Extensions", "Window", "", [&st] {
-                st.show_extensions = !st.show_extensions;
-            });
-            cmds.add("Reload Editor Extensions", "Script", "", [&st] {
-                st.extensions.reload_all(st.commands, st.extension_api);
-                st.set_status("Reloaded " + std::to_string(st.extensions.extensions().size()) +
-                              " editor extension(s)");
-            });
-            cmds.add("Toggle Asset Browser", "Window", "", [&st] {
-                st.show_asset_browser = !st.show_asset_browser;
-            });
-            cmds.add("Toggle Logic Graph", "Window", "", [&st] {
-                st.show_logic_graph = !st.show_logic_graph;
-            });
-            cmds.add("Material Graph", "Window", "", [&st] {
-                st.show_material_graph = !st.show_material_graph;
-            });
-            cmds.add("Level Tools", "Window", "", [&st] {
-                st.show_level_tools = !st.show_level_tools;
-            });
-            cmds.add("Timeline", "Window", "", [&st] {
-                st.show_timeline = !st.show_timeline;
-            });
-            cmds.add("Animation State Machine", "Window", "", [&st] {
-                st.show_anim_graph = !st.show_anim_graph;
-            });
-            cmds.add("Toggle Post-Processing", "Window", "", [&st] {
-                st.show_post_processing = !st.show_post_processing;
-            });
-            cmds.add("Graphics Settings", "Window", "", [&st] { st.show_post_processing = st.focus_post_processing = true; });
-
-            if (stress_entities > 0) {
+        if (stress_entities > 0) {
             if (auto sc = editor_scene.GetScene()) {
                 const auto t0 = std::chrono::steady_clock::now();
                 // A grid in front of the default camera (at z=5 looking down
@@ -8035,21 +7883,6 @@ int main(int argc, char** argv) {
         if (startup_select != 0) {
             editor_state.selected_entity_id = startup_select;
             spdlog::info("[select] entity {} selected at startup", startup_select);
-        }
-
-        spdlog::info("[palette] {} commands registered", cmds.size());
-
-        // Editor extensions load LAST, after every built-in command exists --
-        // an extension may call run_command("Save Scene") from its on_start, and
-        // loading first would make that depend on registration order.
-        {
-            GWS_PROFILE_ZONE("extensions.load_all");
-            editor_state.extensions.load_all(
-                schizo::editor::project_root() / "editor_scripts",
-                editor_state.commands, editor_state.extension_api);
-        }
-        if (!editor_state.extensions.extensions().empty())
-            spdlog::info("[palette] {} commands after extensions", cmds.size());
         }
 
         // Shader compiler for material graphs (4.1). Looked for beside the
@@ -8274,7 +8107,6 @@ int main(int argc, char** argv) {
             });
             return false;
         };
-        editor_state.window = glfw_window;
         while (!closing()) {
             { GWS_PROFILE_ZONE("poll_events"); glfwPollEvents(); }
             // F11 (not while typing), or the Full screen button: the game view
@@ -12133,7 +11965,7 @@ int main(int argc, char** argv) {
                 const bool script_paused = script_play &&
                                            editor_state.scene_playback_manager->IsPaused();
                 if (!script_paused)
-                    editor_state.script_system.update(ctx.scene, script_play,
+                    editor_state.script_system.update(ctx.scene, script_play && !editor_state.safe_start,
                                                       ctx.dt, editor_state.script_api);
 
                 // A logic script stopped at a breakpoint stops the game with it
@@ -12372,27 +12204,9 @@ int main(int argc, char** argv) {
                 // --------------------------------------------------------
                 schizo::project::ProjectManifest chosen;
                 bool launcher_quit = false;
-                if (schizo::project::draw_launcher(projects_registry, chosen, launcher_quit)) {
-                    editor_state.project        = chosen;
-                    editor_state.features       = chosen.features;
-                    editor_state.project_loaded = true;
-                    // Enter the project sandbox (project folder becomes the CWD)
-                    // and re-scope the asset browser to it.
-                    schizo::editor::set_project_root(chosen.project_dir);
-                    if(!std::getenv("GWS_ONLINE_DISABLE"))editor_state.online_game.configure(chosen.project_dir);
-                    if (editor_state.ecs_bridge) {
-                        const int n = editor_state.ecs_bridge->load_gameplay_data("assets/gameplay");
-                        spdlog::info("[project] {} gameplay definition(s) from assets/gameplay", n);
-                    }
-                    schizo::editor::play_settings().load_for_project(chosen.project_dir, chosen.name);
-                    if (editor_state.asset_browser) editor_state.asset_browser->Reroot();
-
-                    const std::string scene_path = chosen.default_scene_path();
-                    OpenDefaultScene(editor_state, scene_path, chosen.name);
-                    editor_state.in_launcher = false;
-                    spdlog::info("[project] opened '{}' ({}) features=0x{:x}",
-                                 chosen.name, scene_path, editor_state.features.raw());
-                }
+                if (schizo::project::draw_launcher(projects_registry, chosen, startup_safe, launcher_quit))
+                    OpenProjectOrAsk(editor_state, chosen, std::exchange(startup_safe, false));   // for this time only
+                AskAboutProject(editor_state);
                 if (launcher_quit)
                     glfwSetWindowShouldClose(glfw_window, GLFW_TRUE);
             } else {
@@ -12427,10 +12241,12 @@ int main(int argc, char** argv) {
             // a panel makes its neighbours expand to refill the window.
             // ------------------------------------------------------------
             if (!editor_state.game_fullscreen) { GWS_PROFILE_ZONE("ui_menubar"); ShowMainMenuBar(editor_state, glfw_window); }
-            // The view distance chosen in its Camera menu, kept once the slider is let go.
-            if (const float reach = editor_state.viewport_camera.GetViewDistance();
-                reach != render_settings.editor_view_distance && !ImGui::IsAnyItemActive()) {
+            // The view distance of the Camera menu and the minutes of File > Autosave, kept once
+            // the mouse is let go.
+            if (const float reach = editor_state.viewport_camera.GetViewDistance(); !ImGui::IsAnyItemActive() &&
+                (reach != render_settings.editor_view_distance || schizo::editor::autosave().minutes != render_settings.autosave_minutes)) {
                 render_settings.editor_view_distance = reach;
+                render_settings.autosave_minutes     = schizo::editor::autosave().minutes;
                 schizo::editor::save_render_settings(render_settings);
             }
             ViewportToolKeys(editor_state);
@@ -12592,27 +12408,7 @@ int main(int argc, char** argv) {
                 editor_state.asset_import_dialog->IsOpen())
                 editor_state.asset_import_dialog->RenderDialog();
 
-            // ---- authoring documents (4.10) ------------------------------
-            // Dirty is a COMPARISON against what is on disk, not a flag raised
-            // at each edit site. A flag has to be set everywhere the document
-            // can change, and the site that gets missed leaves the document
-            // permanently clean -- which silently discards work on close, the
-            // exact failure this item exists to end.
-            {
-                GWS_PROFILE_ZONE("ui_documents_dirty");
-                using schizo::editor::DocumentFile;
-                const std::string mg_now = schizo::editor::material_graph_to_text(editor_state.material_graph);
-                const std::string ag_now = schizo::editor::anim_graph_to_text(editor_state.anim_graph);
-                const std::string sq_now = schizo::editor::sequence_to_text(editor_state.sequence);
-                auto mark = [](DocumentFile& d, const std::string& now) {
-                    d.dirty = !d.path.empty() && now != d.saved_text;
-                };
-                mark(editor_state.material_graph_doc, mg_now);
-                mark(editor_state.anim_graph_doc,     ag_now);
-                mark(editor_state.sequence_doc,       sq_now);
-                if (editor_state.show_items || editor_state.items_doc.dirty)
-                    mark(editor_state.items_doc, schizo::ecs::items_doc_to_text(editor_state.items_panel.doc));
-            }
+            { GWS_PROFILE_ZONE("ui_documents_dirty"); CompareDocuments(editor_state); }
 
             // Animation state machine (4.6). GWS_TEST_ANIMGRAPH=<file.animgraph>: open
             // it at start, its first blend state selected -- for a screenshot.
@@ -12670,14 +12466,7 @@ int main(int argc, char** argv) {
                     &editor_state.sequence_doc);
             }
 
-            // Saves requested by a document bar this frame. Performed here
-            // because main owns both the document and its serialiser -- giving a
-            // panel the serialiser would drag all three document headers into
-            // every panel and put the filesystem back inside the UI.
-            {
-                for (auto* d : {&editor_state.material_graph_doc, &editor_state.anim_graph_doc, &editor_state.items_doc, &editor_state.sequence_doc})
-                    if (d->save_requested) SaveDocument(editor_state, *d);
-            }
+            SaveRequestedDocuments(editor_state);
 
             // Level tools (4.7).
             if (editor_state.show_level_tools) {
@@ -14393,6 +14182,7 @@ int main(int argc, char** argv) {
                 case EditorState::FileKey::None:   break;
             }
             editor_state.unsaved_question.frame();   // last: it may put another scene in this one's place
+            AutosaveFrame(editor_state);
 
             // Synthetic sculpt for --stress-terrain-edit. Mirrors what the real
             // brush does: touch a small patch of heights, then report the rect
@@ -16112,6 +15902,7 @@ int main(int argc, char** argv) {
         // ----------------------------------------------------------------
         // Cleanup
         // ----------------------------------------------------------------
+        schizo::editor::autosave().end();   // closed, not gone down: what is not saved was given up
         // Panels that own OS resources/threads go first: the ConPTY terminal
         // joins its reader thread + kills the shell child.
         spdlog::info("[exit] panels (terminal/console)...");

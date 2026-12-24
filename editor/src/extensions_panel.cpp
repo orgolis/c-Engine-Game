@@ -29,6 +29,12 @@ void ShowExtensionsPanel(bool* open, ExtensionSystem& sys, CommandRegistry& cmds
 
     ImGui::SetNextWindowSize(ImVec2(560, 380), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Extensions", open)) { ImGui::End(); return; }
+    if (sys.dir().empty()) {
+        ImGui::TextWrapped("No editor extensions are loaded.\n\n"
+                           "When the project was opened without them, Tools > Load Scripts and Extensions brings them back.");
+        ImGui::End();
+        return;
+    }
 
     ImGui::TextDisabled("Editor scripts in %s", sys.dir().string().c_str());
     ImGui::Text("%zu extension(s), %zu command(s)", sys.extensions().size(), sys.total_commands());

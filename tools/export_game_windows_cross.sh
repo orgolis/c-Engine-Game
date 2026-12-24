@@ -114,6 +114,7 @@ mkdir -p "$gws_stage/project" "$gws_stage/assets"
 echo "[5/8] Copying the saved project"
 tar -C "$gws_project_dir" --exclude='./dist' --exclude='./cache' \
     --exclude='./diagnostics' --exclude='./editor.ini' \
+    --exclude='./.autosave' --exclude='./editor_scripts' \
     --exclude='./editor_layout.version' --exclude='./.git' -cf - . | \
     tar -C "$gws_stage/project" -xf -
 

@@ -12,6 +12,8 @@ add_library(editor_core STATIC
     src/object_copies.cpp
     src/object_clipboard.cpp
     src/autosave_folder.cpp
+    src/autosave.cpp
+    src/project_question.cpp
     src/play_mode_changes.cpp
     src/unsaved_question.cpp
     src/component_inspector.cpp
@@ -123,7 +125,9 @@ target_sources(editor
         src/hierarchy_panel.cpp
         src/undo_commands.cpp
         src/edit_commands.cpp
+        src/editor_commands.cpp
         src/open_documents.cpp
+        src/open_project.cpp
         src/play_mode.cpp
         src/asset_drop.cpp
         src/dropped_files.cpp

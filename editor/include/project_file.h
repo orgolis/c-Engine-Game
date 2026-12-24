@@ -78,7 +78,7 @@ inline std::string logic_answering_escape(const std::string& project_dir) {
     namespace fs = std::filesystem;
     std::error_code ec;
     const fs::path root(project_dir);
-    static const char* skip[] = {"art_source", "saves", "cooked", "script_cache", "builds", "build", ".git"};
+    static const char* skip[] = {"art_source", "saves", "cooked", "script_cache", "builds", "build", ".git", ".autosave"};
     std::vector<fs::path> found;
     for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
          !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {

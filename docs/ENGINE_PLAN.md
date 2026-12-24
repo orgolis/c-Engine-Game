@@ -270,14 +270,13 @@ See [GAME_UI.md](systems/GAME_UI.md).
 
 ### Editor
 
-**There is** undo, a command palette, extensions in three script
-languages, prefabs with their own stage, snapping, arrays, scatter, splines and
-greyboxing, curve and gradient editors, a material graph, a VFX stack, a timeline, an
-audio mixer, and a choice of what to keep after Play.
+**There is** undo, copy and paste, autosave that brings the work back after a crash, a
+command palette, extensions in three script languages, prefabs with their own stage,
+snapping, arrays, scatter, splines and greyboxing, curve and gradient editors, a material
+graph, a VFX stack, a timeline, an audio mixer, and a choice of what to keep after Play.
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [EDI-2] | Autosave, recovery after a crash, a safe start without scripts | Missing | the crash handler exists; it does not save the work | M |
 | [EDI-3] | Placed prefabs follow their file | Missing | copies are baked today. Needs overrides per copy. A prefab on its stage is also not drawn in the viewport | L |
 | [EDI-4] | "Why can I not see this?" | Missing | walk the chain: active, size, material, light, culled, behind the camera | M |
 | [EDI-5] | Material graph preview on one object | Partial | it replaces the whole scene's material, and the Time node stands still | S |
@@ -629,7 +628,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [UI-4]: https://github.com/orgolis/c-Engine-Game/issues/51
 [UI-5]: https://github.com/orgolis/c-Engine-Game/issues/108
 [UI-6]: https://github.com/orgolis/c-Engine-Game/issues/107
-[EDI-2]: https://github.com/orgolis/c-Engine-Game/issues/105
 [EDI-3]: https://github.com/orgolis/c-Engine-Game/issues/104
 [EDI-4]: https://github.com/orgolis/c-Engine-Game/issues/41
 [EDI-5]: https://github.com/orgolis/c-Engine-Game/issues/103

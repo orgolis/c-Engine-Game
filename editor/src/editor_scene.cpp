@@ -18,6 +18,7 @@ void EditorScene::NewScene(const std::string& name) {
     scene_ = schizo::scene::Scene::Create(config);
     scene_filepath_.clear();
     has_unsaved_changes_ = false;
+    ++changes_;
     if (ecs_bridge_) ecs_bridge_->clear_logic();   // saved with it, it would have the last scene's
 
     spdlog::info("Created new scene: {}", name);
@@ -80,6 +81,7 @@ bool EditorScene::LoadScene(const std::string& scene_file) {
         scene_ = loaded_scene;
         scene_filepath_ = filepath;
         has_unsaved_changes_ = false;
+        ++changes_;
         // Restore authoritative gameplay ECS components (F3); no-op if no sidecar.
         if (ecs_bridge_) {
             ecs_bridge_->load_gameplay(scene_, filepath + ".gameplay");

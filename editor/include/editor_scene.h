@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -84,7 +85,11 @@ public:
     /**
      * @brief Mark scene as modified
      */
-    void MarkModified() { has_unsaved_changes_ = true; }
+    void MarkModified() { has_unsaved_changes_ = true; ++changes_; }
+
+    /// Another number after every change, and for another scene: whoever has made a copy
+    /// sees that it is not the scene any more.
+    std::uint64_t Changes() const { return changes_; }
 
     /// Force the flag, used to RESTORE it rather than to set it.
     ///
@@ -108,6 +113,7 @@ private:
     std::string save_error_;
     std::string load_error_;
     unsigned save_count_ = 0;
+    std::uint64_t changes_ = 0;
     bool has_unsaved_changes_ = false;
     EcsSceneBridge* ecs_bridge_ = nullptr;
 };

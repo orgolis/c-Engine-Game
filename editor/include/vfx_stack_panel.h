@@ -16,6 +16,7 @@
 #include "vfx/vfx_graph.h"
 
 #include <string>
+#include <utility>
 
 namespace schizo::editor {
 
@@ -31,7 +32,15 @@ public:
     void set_path(const std::string& p) { path_ = p; }
 
     bool unsaved() const { return dirty_; }
-    bool save();   // false without a path, or when the file cannot be written
+    bool save();   // false without a path, or when the file cannot be written: the panel says why
+
+    /// From a copy of what was not saved when the editor went down (autosave.h). It still
+    /// is not.
+    void restore(schizo::vfx::VfxGraph g, std::string path) {
+        graph_ = std::move(g);
+        path_  = std::move(path);
+        dirty_ = true;
+    }
 
 private:
     void draw_stage(schizo::vfx::VfxStage stage, const char* label);
@@ -39,6 +48,7 @@ private:
 
     schizo::vfx::VfxGraph graph_ = schizo::vfx::VfxGraph::default_stack();
     std::string           path_;
+    std::string           not_saved_;   // why, the last time
     bool                  dirty_ = false;
 };
 

@@ -38,6 +38,12 @@ float as_float(const std::string& v, float fallback) {
     try { return std::stof(v); } catch (...) { return fallback; }
 }
 
+// What does not fit into a whole number stays large, or small.
+int as_int(const std::string& v, float fallback) {
+    const float f = as_float(v, fallback);
+    return static_cast<int>(std::clamp(f == f ? f : fallback, -1e9f, 1e9f));
+}
+
 }  // namespace
 
 const char* quality_preset_name(QualityPreset p) {
@@ -136,6 +142,8 @@ void RenderSettings::sanitize() {
     if (detail_distance > 4.0f) detail_distance = 4.0f;
     if (!(editor_view_distance >= kMinViewDistance)) editor_view_distance = kMinViewDistance;   // also catches NaN
     if (editor_view_distance > kMaxViewDistance) editor_view_distance = kMaxViewDistance;
+    if (autosave_minutes < 0) autosave_minutes = 0;
+    if (autosave_minutes > kMaxAutosaveMinutes) autosave_minutes = kMaxAutosaveMinutes;
 }
 
 std::string render_settings_to_text(const RenderSettings& s) {
@@ -157,6 +165,7 @@ std::string render_settings_to_text(const RenderSettings& s) {
     o << "SHADOW_DISTANCE=" << s.shadow_distance << "\n";
     o << "DETAIL_DISTANCE=" << s.detail_distance << "\n";
     o << "EDITOR_VIEW_DISTANCE=" << s.editor_view_distance << "\n";
+    o << "AUTOSAVE_MINUTES=" << s.autosave_minutes << "\n";
     o << "FOLIAGE_PATH=" << (s.foliage_gpu ? "gpu" : "classic") << "\n";
     // 2 (0.9.4): FROXEL means "volumetric fog allowed" -- see load_render_settings.
     o << "SETTINGS_VERSION=2\n";
@@ -182,14 +191,15 @@ void render_settings_from_text(const std::string& text, RenderSettings& out) {
         else if (k == "VOLUMETRIC")   out.volumetric   = as_bool(v);
         else if (k == "FROXEL")       out.froxel       = as_bool(v);
         else if (k == "DDGI")         out.ddgi         = as_bool(v);
-        else if (k == "CAUSTICS")     out.caustics     = static_cast<int>(as_float(trim(v), 2.0f));
+        else if (k == "CAUSTICS")     out.caustics     = as_int(trim(v), 2.0f);
         else if (k == "RAY_TRACING")  out.ray_tracing  = as_bool(v);
-        else if (k == "SHADOW_RAYS")  out.shadow_rays  = static_cast<int>(as_float(trim(v), 8.0f));
+        else if (k == "SHADOW_RAYS")  out.shadow_rays  = as_int(trim(v), 8.0f);
         else if (k == "VSYNC")        out.vsync        = as_bool(v);
-        else if (k == "AO_TECHNIQUE") out.ao_technique = static_cast<int>(as_float(trim(v), 3.0f));
+        else if (k == "AO_TECHNIQUE") out.ao_technique = as_int(trim(v), 3.0f);
         else if (k == "SHADOW_DISTANCE") out.shadow_distance = as_float(trim(v), out.shadow_distance);
         else if (k == "DETAIL_DISTANCE") out.detail_distance = as_float(trim(v), out.detail_distance);
         else if (k == "EDITOR_VIEW_DISTANCE") out.editor_view_distance = as_float(trim(v), out.editor_view_distance);
+        else if (k == "AUTOSAVE_MINUTES") out.autosave_minutes = as_int(trim(v), static_cast<float>(out.autosave_minutes));
         else if (k == "FOLIAGE_PATH") out.foliage_gpu = trim(v) == "gpu";
     }
     out.sanitize();

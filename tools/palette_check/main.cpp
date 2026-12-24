@@ -142,6 +142,22 @@ int main() {
         check(r.search("e", 3).size() == 3, "the result limit is honoured");
     }
 
+    // ---- 10. a command may change the list it stands in ----------------------
+    // "Reload Editor Extensions" takes commands out and puts others in, while it runs.
+    {
+        CommandRegistry changing;
+        int reloaded = 0, next = 0;
+        changing.add_owned("Old", "Script", "", [] {}, "an extension");
+        changing.add("Reload", "Script", "", [&changing, n = &reloaded] {
+            changing.remove_owned_by("an extension");
+            for (int i = 0; i < 100; ++i) changing.add_owned("New", "Script", "", [] {}, "an extension");
+            ++*n;
+        });
+        changing.add("Next", "Script", "", [&changing, n = &next] { (void)changing; ++*n; });
+        check(changing.run_by_title("Reload") && reloaded == 1 && next == 0 && changing.size() == 102,
+              "a command that changes the list goes on as itself");
+    }
+
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     if (g_fail) std::printf("FAIL palette_check\n");
     return g_fail ? 1 : 0;

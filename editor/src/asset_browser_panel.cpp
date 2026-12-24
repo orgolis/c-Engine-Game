@@ -6,6 +6,7 @@
 
 #include "logic_script_panel.h"
 #include "asset_browser_paths.h"
+#include "autosave_folder.h"
 #include "doc_io.h"        // Phase 4 document templates + the .matgraph/.animgraph/.seq types
 
 #include "scene.h"
@@ -201,7 +202,7 @@ const char* AssetBrowserPanel::classify(const std::string& e) {
 }
 
 bool AssetBrowserPanel::search_skip_dir(const std::string& name) {
-    return name == ".git" || name == ".vs" || name == "CMakeFiles" ||
+    return name == ".git" || name == ".vs" || name == kAutosaveFolder || name == "CMakeFiles" ||
            name == "third_party" || name == "script_cache" ||
            name.rfind("build", 0) == 0;   // build, build-msvc, build-editor...
 }
@@ -344,7 +345,7 @@ void AssetBrowserPanel::list_current() {
         for (fs::directory_iterator it(
                  current_, fs::directory_options::skip_permission_denied, ec), end;
              !ec && it != end; it.increment(ec)) {
-            push(*it, false);
+            if (it->path().filename() != kAutosaveFolder) push(*it, false);
         }
         const int mode = sort_mode_;
         std::sort(entries_.begin(), entries_.end(),
@@ -581,7 +582,7 @@ void AssetBrowserPanel::render_tree_dir(const fs::path& dir, int depth) {
         for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
              !ec && it != end; it.increment(ec)) {
             std::error_code e2;
-            if (it->is_directory(e2)) subdirs.push_back(it->path());
+            if (it->is_directory(e2) && it->path().filename() != kAutosaveFolder) subdirs.push_back(it->path());
         }
         std::sort(subdirs.begin(), subdirs.end(), [](const fs::path& a, const fs::path& b) {
             return lower(a.filename().string()) < lower(b.filename().string());

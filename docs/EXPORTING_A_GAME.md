@@ -56,7 +56,7 @@ always left out:
 
 | | |
 |---|---|
-| your own working files | `art_source/`, `saves/`, `script_cache/`, `cache/`, `diagnostics/`, `exports/`, `dist/`, `editor.ini`, `editor_layout.version`, the editor's `__mp_session.*` |
+| your own working files | `art_source/`, `saves/`, `script_cache/`, `cache/`, `diagnostics/`, `exports/`, `dist/`, `editor_scripts/`, `.autosave/`, `editor.ini`, `editor_layout.version`, the editor's `__mp_session.*` |
 | other manifests | `*.schizo` -- the game's `project.schizo` is written fresh, with the start scene |
 | authoring files | `*.blend`, `*.blend1`, `*.psd`, `*.kra`, `*.xcf`, `*.spp`, `*.ztl`, `*.max`, `*.ma`, `*.mb`, `*.c4d` |
 | notes and launchers | `*.md`, `*.cmd`, `*.bat`, `*.ps1`, `*.sh` |

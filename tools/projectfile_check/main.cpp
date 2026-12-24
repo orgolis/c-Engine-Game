@@ -64,8 +64,9 @@ int main() {
         fs::remove_all(root, ec);
         write(root / "testgame" / "Checkpoint.lgraph", "VSCRIPT 2\nnode\t1\tevent.begin_play\t0\t0\t\tnone\t0\t\n");
         write(root / "art_source" / "old" / "GameRules.lgraph", "node\t15\tevent.key_pressed\t0\t0\tEscape\tnone\t0\t\n");
+        write(root / ".autosave" / "20261224_154210_51144" / "copy_7" / "2_GameRules.lgraph", "node\t15\tevent.key_pressed\t0\t0\tEscape\tnone\t0\t\n");
         check(logic_answering_escape(root.string()).empty(),
-              "a project whose logic does not answer Esc (a copy in art_source does not count): none");
+              "a project whose logic does not answer Esc (a copy in art_source or .autosave does not count): none");
         write(root / "testgame" / "GameRules.lgraph", "VSCRIPT 2\nnode\t15\tevent.key_pressed\t0.0\t1130.0\tEscape\tnone\t0\t\n");
         check(logic_answering_escape(root.string()) == "testgame/GameRules.lgraph",
               "one whose GameRules answers Esc: that graph, project-relative");
