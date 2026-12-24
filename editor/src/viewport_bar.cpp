@@ -2,6 +2,7 @@
 
 #include "editor_state.h"
 #include "render_settings.h"
+#include "terrain_brushes.h"
 
 #include <imgui.h>
 
@@ -113,7 +114,7 @@ void ViewportToolKeys(EditorState& st) {
     const ImGuiIO& io = ImGui::GetIO();
     if (Playing(st) || !st.viewport_input_focused || st.gizmo_dragging || io.WantTextInput || io.KeyCtrl || io.KeyAlt) return;
     // A terrain tool has its own use for them: its brushes and layers.
-    if (st.terrain_sculpt_active || st.terrain_paint_active || st.terrain_water_active || st.foliage_paint_active) return;
+    if (ToolInHand(st) != TerrainTool::None) return;
     if (ImGui::IsKeyPressed(ImGuiKey_1, false)) Choose(st, GizmoMode::Translate);
     if (ImGui::IsKeyPressed(ImGuiKey_2, false)) Choose(st, GizmoMode::Rotate);
     if (ImGui::IsKeyPressed(ImGuiKey_3, false)) Choose(st, GizmoMode::Scale);

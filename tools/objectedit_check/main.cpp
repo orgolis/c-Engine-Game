@@ -16,6 +16,7 @@
 // selected, the panel is closed, somebody presses Ctrl+Z.
 // ============================================================================
 #include "field_edits.h"
+#include "grid_change.h"
 #include "object_edits.h"
 #include "scene_serializer.h"
 #include "undo_redo_manager.h"
@@ -793,6 +794,57 @@ int main() {
         check(stop_gives_back("TRANSFORM_POS", false) && stop_gives_back("ACTIVE", false) && !stop_gives_back("LIGHT_INTENSITY", true) &&
               !stop_gives_back("MESH_RENDERER_COLOR", false) && stop_gives_back("MESH_RENDERER_COLOR", true) && stop_gives_back("SKINNED_CLIP", true) &&
               !stop_gives_back("MESH_RENDERER_ROUGHNESS", true), "where an object is, and its look when a script has changed it");
+    }
+
+    // ---- 10. the ground: a step keeps the rectangle that has changed --------------
+    {
+        const auto grid = [](int side, int each) {
+            std::vector<uint8_t> out(static_cast<size_t>(side) * side * each);
+            for (size_t i = 0; i < out.size(); ++i) out[i] = static_cast<uint8_t>(i * 31 + i / 7);
+            return out;
+        };
+        unsigned seed = 5;
+        const auto any = [&](int below) { seed = seed * 1103515245u + 12345u; return static_cast<int>((seed >> 16) % static_cast<unsigned>(below)); };
+        std::string wrong;
+        size_t kept = 0, whole = 0;
+        for (int round = 0; round < 400; ++round) {
+            const int side = 1 + any(40), each = round % 3 == 0 ? 8 : 1;
+            const auto was = grid(side, each);
+            auto is = was;
+            // A stroke: some cells near each other, in one of the values of each.
+            const int cx = any(side), cz = any(side), reach = 1 + any(6), touched = 1 + any(12);
+            int x0 = side, x1 = -1, z0 = side, z1 = -1;
+            for (int k = 0; k < touched; ++k) {
+                const int x = std::min(side - 1, cx + any(reach)), z = std::min(side - 1, cz + any(reach));
+                is[(static_cast<size_t>(z) * side + x) * each + any(each)] += 100;
+            }
+            for (int z = 0; z < side; ++z)
+                for (int x = 0; x < side; ++x)
+                    for (int v = 0; v < each; ++v)
+                        if (const size_t at = (static_cast<size_t>(z) * side + x) * each + v; was[at] != is[at]) {
+                            x0 = std::min(x0, x); x1 = std::max(x1, x); z0 = std::min(z0, z); z1 = std::max(z1, z);
+                        }
+            const auto change = GridChange<uint8_t>::between(was, is, side, each);
+            const bool nothing = x1 < 0;
+            auto one = is, other = was;
+            const bool back = change.put(one, false), there = change.put(other, true);
+            if (change.empty() != nothing || back == nothing || there == nothing || one != was || other != is) wrong += " round " + std::to_string(round);
+            else if (!nothing && (change.x != x0 || change.z != z0 || change.w != x1 - x0 + 1 || change.h != z1 - z0 + 1)) wrong += " larger than needed in round " + std::to_string(round);
+            kept += change.before.size() + change.after.size();
+            whole += was.size() * 2;
+        }
+        check(wrong.empty(), "taken back and put there again, every value is right, and the rectangle is no larger than it has to be" + wrong.substr(0, 200));
+        check(kept * 4 < whole, "a stroke keeps a small part of the map: " + std::to_string(kept) + " of " + std::to_string(whole) + " values");
+
+        const auto small = grid(8, 1);
+        auto changed = small;
+        changed[20] = 0;
+        const auto change = GridChange<uint8_t>::between(small, changed, 8);
+        auto resized = grid(9, 1);
+        const auto as_it_was = resized;
+        check(!change.put(resized, false) && resized == as_it_was, "a map of another size by now stays as it is");
+        check(GridChange<uint8_t>::between(small, grid(9, 1), 9).empty() && GridChange<float>::between({}, {}, 0).empty(),
+              "two maps of different sizes: no rectangle");
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

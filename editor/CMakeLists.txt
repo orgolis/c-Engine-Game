@@ -135,6 +135,8 @@ target_sources(editor
         src/asset_drop.cpp
         src/dropped_files.cpp
         src/prefabs.cpp
+        src/terrain_brushes.cpp
+        src/terrain_toolbar.cpp
         src/viewport_bar.cpp
         src/test_input.cpp
         src/view_camera.cpp

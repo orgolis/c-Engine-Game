@@ -358,12 +358,24 @@ It costs what there is to draw out there. On a map of 16 km with 10,000 objects 
 ### Shaping the ground in the viewport
 
 With a terrain selected, a toolbar sits at the top left of the viewport (0.9.22):
-**Select / Sculpt / Paint / Water / Foliage**, the brushes (or the layers
-when painting), and **Size**, **Strength** and **Soft**. Keys while the mouse
-is over the viewport: `[` `]` size, `-` `=` strength, `1`–`0` brush (`1`–`8`
-layer when painting), Shift smooths, Ctrl does the opposite (raise/lower,
-dig/fill), Esc goes back to Select. The brush shows as an outer ring on the
-ground and an inner ring where the softness starts; lowering shows orange.
+**Select / Sculpt / Paint / Water / Foliage**, and **Biome** when the terrain has
+biomes (0.9.53); then the brushes (or the layers when painting), and **Size**,
+**Strength** and **Soft**. Keys while the mouse is over the viewport: `[` `]` size
+and `-` `=` strength of the tool in use, `1`–`0` brush (`1`–`8` layer when
+painting), Shift smooths, Ctrl does the opposite (raise/lower, dig/fill), Esc goes
+back to Select. The brush shows as an outer ring on the ground and an inner ring
+where the softness starts; lowering shows orange.
+
+The mouse has one tool at a time (0.9.53; two brushes could be on at once before).
+With one in hand a click is for the ground: it selects nothing and moves nothing.
+While something else than a terrain is selected, clicks select as always, and the
+tool is back with the terrain.
+
+Every stroke is one undo step, and so is each button that changes the whole terrain:
+Flatten, Generate hills, Erode, Import, Apply layer rules, Clear Painting, Clear all
+and Fill all (0.9.53; painting textures, Flatten and Clear Painting had none before).
+A step keeps only the part of the map that has changed. Ctrl+Z while the button is
+still held takes back what the stroke has done so far.
 
 Holding the mouse keeps the brush working (0.9.25; before, the toolbar counted
 as "under the mouse" while the viewport was held, and every brush stopped after
@@ -371,9 +383,12 @@ one frame).
 
 **Foliage** (0.9.25). The row shows the layer the brush grows. A terrain without
 foliage gets a **+ Add foliage to this terrain** button, which adds a bare layer
-the brush paints in. **Clear all** and **Fill all** are one undo step each. The
-foliage brush has its own size (20 m to start; trees are metres apart, so a
-sculpting-sized brush grew none), and the hint says about how many grow under it.
+the brush paints in. The foliage brush has its own size (20 m to start; trees are
+metres apart, so a sculpting-sized brush grew none), and the hint says about how
+many grow under it.
+
+**Biome** (0.9.53). The row shows the biome the brush paints. Dragging says that it is
+here whatever its rules say, Shift+drag takes that back.
 
 **Water** (0.9.25) has three modes:
 - **Draw river**: click points on the ground. A double-click, Enter or

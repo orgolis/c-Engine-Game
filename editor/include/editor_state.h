@@ -81,6 +81,7 @@
 #include <vector>
 
 struct GLFWwindow;
+enum class TerrainTool : int;             // terrain_brushes.h
 namespace gws::audio { class AudioEngine; }
 namespace schizo::editor { class EcsSceneBridge; class MaterialAssetCache; }
 
@@ -150,9 +151,9 @@ struct EditorState {
     // disagree about what "SFX" means.
     gws::audio::AudioEngine* audio = nullptr;
 
-    // Terrain sculpting (Phase A). Brush state shared by the Inspector's
-    // Terrain section and the viewport sculpt handler.
-    bool  terrain_sculpt_active  = false;  // LMB-drag sculpts the selected terrain
+    // What the left mouse button does on the terrain that is selected (terrain_brushes.h), and
+    // its brushes, for the toolbar over the viewport and for the Inspector.
+    TerrainTool terrain_tool{};            // none
     int   terrain_brush_mode     = 0;      // schizo::scene::TerrainBrush
     float terrain_brush_step     = 2.0f;   // Terrace: height of one step
     float terrain_brush_noise    = 4.0f;   // Noise: size of a bump
@@ -168,13 +169,7 @@ struct EditorState {
     float terrain_brush_radius   = 6.0f;   // world units
     float terrain_brush_strength = 0.5f;   // per stroke-application
     float terrain_brush_falloff  = 0.6f;   // 0 hard edge .. 1 soft
-    glm::vec3 terrain_brush_hit  = glm::vec3(0.0f);  // last sculpt hit (for the ring overlay)
-    bool  terrain_brush_valid    = false;  // is terrain_brush_hit current this frame
 
-    // Terrain texture splat painting (Phase C). When paint mode is on, LMB-drag
-    // paints the active layer's weight into the splatmap instead of sculpting.
-    bool  terrain_paint_active   = false;  // paint splat layers (mutually excl. w/ sculpt)
-    bool  terrain_water_active   = false;  // a click on the terrain lets water out there
     float terrain_river_width    = 3.0f;
     float terrain_river_depth    = 1.5f;
     int   terrain_river_bed      = 0;      // W6.3: the bed's shape across (RiverBed)
@@ -202,6 +197,8 @@ struct EditorState {
     float river_drag_snap_level  = std::numeric_limits<float>::quiet_NaN();   // an end handle dragged into water
     std::string river_drag_snap_name;
     int   river_drag_snap_still  = -1, river_drag_snap_river = -1;   // which (CollectSnapWater order)
+    // The water as the renderer last built it, for what is drawn over it and for Settle water.
+    std::shared_ptr<const schizo::scene::water::WaterField> water_field;
     // Water tool overlays (W4.5): current arrows, depth colours, where rivers join.
     bool  water_show_flow  = false;
     bool  water_show_depth = false;
@@ -237,21 +234,11 @@ struct EditorState {
     std::vector<schizo::scene::TerrainStamp>  stack_before_stamps;
     std::vector<schizo::scene::TerrainSpline> stack_before_splines;
     int   terrain_paint_layer    = 0;      // active layer 0..7 (0..3 before 0.9.23)
-    bool  foliage_paint_active   = false;  // LMB grows the active foliage layer, Shift+LMB clears it
-    bool  biome_paint_active     = false;  // LMB paints the active biome, Shift+LMB removes paint
     int   biome_paint_index      = 0;
-    std::vector<uint8_t> biome_stroke_paint;   // the biome's paint when the stroke began (undo)
-    bool  biome_stroke_active    = false;
-    uint32_t biome_stroke_entity = 0;
-    int   biome_stroke_index     = 0;
     int   biome_last_seen        = -2;     // the player's biome last frame ("biome.enter")
     int   foliage_paint_layer    = 0;
     float foliage_paint_strength = 0.5f;
     float foliage_brush_radius   = 20.0f;   // its own: trees are metres apart, a sculpting size grows none
-    std::vector<uint8_t> foliage_stroke_mask;   // the layer's mask when the stroke began (undo)
-    bool  foliage_stroke_active  = false;
-    uint32_t foliage_stroke_entity = 0;
-    int   foliage_stroke_layer   = 0;
     float terrain_paint_strength = 0.5f;   // 0..1 per stroke-application
     int   terrain_overlay_bits = 0;        // 0.9.23: 1 slope colours, 2 height lines (while sculpting/painting)
 
@@ -573,17 +560,6 @@ struct EditorState {
     // GPU safely. See jobs/task_runner.h.
     gws::tasks::TaskRunner tasks;
     bool show_task_panel = true;
-
-    // Terrain sculpt undo. A stroke spans many frames, so the heightmap is
-    // snapshotted when the mouse goes DOWN and diffed when it comes up — one
-    // undo entry per stroke, not one per frame. The full snapshot is transient
-    // (one at a time, ~17 KB at the default 64-cell resolution); only the
-    // rectangle that actually changed is kept in the undo entry.
-    bool                 terrain_stroke_active = false;
-    bool                 terrain_stroke_fresh  = false;    // its first application is still to come
-    uint32_t             terrain_stroke_entity = 0;
-    std::vector<float>   terrain_stroke_heights;   // heightmap at stroke start
-    std::vector<uint8_t> terrain_stroke_holes;     // hole mask at stroke start
 
     // Scene-file hot reload. Watches the CURRENT scene file so a change made
     // outside the editor (a git pull, a teammate, an agent) is noticed. It is

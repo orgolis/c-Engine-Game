@@ -65,21 +65,29 @@ void PushObjectStep(EditorState& st, const std::shared_ptr<schizo::scene::Entity
 
 /// Whether this is what is being changed by hand, with the widget that is in use now.
 bool IsOpenEdit(const EditorState& st, const schizo::scene::Entity& object, const std::string& what);
-/// It is, from now on: `finish` makes the step when it is over.
-void BeginEdit(EditorState& st, const schizo::scene::Entity& object, const std::string& what, std::function<void()> finish);
+/// It is, from now on: `finish` makes the step when it is over. `brush`: it is made with the
+/// mouse in the viewport and with no widget, until the button is let go.
+void BeginEdit(EditorState& st, const schizo::scene::Entity& object, const std::string& what, std::function<void()> finish, bool brush = false);
 
-/// For such a value that a widget changes. Call it in each frame before it is changed: a whole
-/// drag is one step. `get` reads the value from the object, `set` puts one there.
+/// For such a value that a widget or a brush changes. Call it in each frame before it is
+/// changed: a whole drag is one step. `get` reads the value from the object, `set` puts one there.
 template <class Get, class Set>
-void EditValue(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& object, const std::string& what, Get get, Set set) {
+void EditValue(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& object, const std::string& what, Get get, Set set, bool brush = false) {
     if (IsOpenEdit(st, *object, what)) return;
     BeginEdit(st, *object, what, [&st, object, what, get, set, before = get(std::as_const(*object))] {
         const auto after = get(std::as_const(*object));
         if (after == before) return;
         PushObjectStep(st, object, what, [set, after](schizo::scene::Entity& o) { set(o, after); },
                        [set, before](schizo::scene::Entity& o) { set(o, before); });
-    });
+    }, brush);
 }
+
+/// The step for a terrain's ground, of which these were the heights and the holes, and for what
+/// is painted on it. They keep the part that has changed; when nothing has, there is no step.
+void PushGroundStep(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& terrain, const std::string& what,
+                    const std::vector<float>& heights, const std::vector<std::uint8_t>& holes);
+void PushPaintStep(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& terrain, const std::string& what,
+                   const std::vector<std::uint8_t>& paint);
 
 /// What is being changed by hand right now is complete: a slider that is held, a name that is
 /// being typed, a drag at the gizmo. Undo, Redo, Play and every new step do this first
@@ -131,12 +139,6 @@ std::string LookAtClipboard(EditorState& editor_state);
 void PushLogicGraphCommand(EditorState& editor_state,
                            schizo::editor::EcsSceneBridge* bridge,
                            const schizo::editor::CoalescedEdit& edit);
-
-bool PushTerrainStrokeCommand(EditorState& editor_state,
-                              const std::shared_ptr<schizo::scene::Scene>& scene,
-                              uint32_t entity_id,
-                              const std::vector<float>& before_heights,
-                              const std::vector<uint8_t>& before_holes);
 
 void PushTerrainStackCommand(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
                              uint32_t entity_id, std::vector<schizo::scene::TerrainStamp> before_stamps,

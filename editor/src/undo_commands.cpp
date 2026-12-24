@@ -5,6 +5,7 @@
 #include "editor_scene.h"
 #include "editor_state.h"
 #include "entity.h"
+#include "grid_change.h"
 #include "logic_graph_panel.h"     // apply_logic_graph_text
 #include "object_copies.h"
 #include "objects_step.h"
@@ -34,12 +35,14 @@ using schizo::editor::FieldChange;
 using schizo::editor::FieldChanges;
 using schizo::editor::FieldGesture;
 using schizo::editor::FunctionCommand;
+using schizo::editor::GridChange;
 using schizo::editor::ObjectChange;
 using schizo::editor::ObjectsStep;
 using schizo::editor::ObjectState;
 using schizo::editor::SceneSerializer;
 using schizo::scene::Entity;
 using schizo::scene::Scene;
+using schizo::scene::TerrainComponent;
 
 std::shared_ptr<schizo::scene::Entity> FindEntityById(
         const std::shared_ptr<schizo::scene::Scene>& scene, uint32_t id) {
@@ -193,12 +196,12 @@ void EditObject(EditorState& st, const std::shared_ptr<Entity>& object, const st
 bool IsOpenEdit(const EditorState& st, const Entity& object, const std::string& what) {
     const ImGuiID id = ImGui::GetActiveID();
     const auto& e = st.value_edit;
-    return e.finish && e.object == object.GetId() && e.what == what && (id == 0 || e.widget == id);
+    return e.finish && e.object == object.GetId() && e.what == what && (id == 0 || e.widget == 0 || e.widget == id);
 }
 
-void BeginEdit(EditorState& st, const Entity& object, const std::string& what, std::function<void()> finish) {
+void BeginEdit(EditorState& st, const Entity& object, const std::string& what, std::function<void()> finish, bool brush) {
     st.undo_redo_manager.FinishOpenEdits();
-    st.value_edit = {object.GetId(), ImGui::GetActiveID(), what, std::move(finish)};
+    st.value_edit = {object.GetId(), brush ? 0 : ImGui::GetActiveID(), what, std::move(finish)};
 }
 
 void FinishEdits(EditorState& st) {
@@ -217,7 +220,7 @@ void DropEdits(EditorState& st) {
 void EndEditFrame(EditorState& st) {
     if (auto edit = st.field_edits.end_frame()) PushComponentEditCommand(st, std::move(*edit));
     if (auto step = st.object_edits.end_frame()) PushGesture(st, std::move(*step));
-    if (st.value_edit.finish && !ImGui::IsAnyItemActive()) st.undo_redo_manager.FinishOpenEdits();
+    if (st.value_edit.finish && !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) st.undo_redo_manager.FinishOpenEdits();
 }
 
 // ============================================================================
@@ -247,121 +250,49 @@ void PushLogicGraphCommand(EditorState& editor_state,
 }
 
 // ============================================================================
-// Undo for a terrain sculpt stroke.
+// Undo for a terrain's ground and the paint on it.
 //
-// Two problems, and the second is the one that made this the last undo item.
-//
-// A stroke spans many frames while the mouse is held, so it must be coalesced
-// like a gizmo drag — mouse-down to mouse-up is one entry.
-//
-// And a heightmap is big. Storing a full copy per stroke is the obvious
-// implementation and the wrong one: at higher resolutions that is megabytes per
-// entry, so a session of sculpting would quietly consume hundreds of MB. But a
-// brush only touches a small disc. So the stroke keeps ONE transient full
-// snapshot (cheap, and only while the mouse is down) and the entry that
-// survives stores just the bounding rectangle of what actually changed.
-//
-// Returns false when nothing changed, so a click that sculpts nothing does not
-// push a no-op onto the stack.
+// These maps are big: megabytes at the higher resolutions, and a whole one in each step would
+// be hundreds of them after an hour of sculpting. A brush touches a small part. So a step keeps
+// the rectangle that has changed (grid_change.h), and a whole copy is only there while a stroke
+// goes on.
 // ============================================================================
-bool PushTerrainStrokeCommand(EditorState& editor_state,
-                              const std::shared_ptr<schizo::scene::Scene>& scene,
-                              uint32_t entity_id,
-                              const std::vector<float>& before_heights,
-                              const std::vector<uint8_t>& before_holes) {
-    if (!scene || !entity_id) return false;
-    auto ent = FindEntityById(scene, entity_id);
-    if (!ent) return false;
-    auto tc = ent->GetComponent<schizo::scene::TerrainComponent>();
-    if (!tc) return false;
-
-    const std::vector<float>& now_h = tc->Heights();
-    if (now_h.size() != before_heights.size()) return false;   // resized mid-stroke
-
-    const int n = tc->VertsPerSide();
-    int x0 = n, x1 = -1, z0 = n, z1 = -1;
-    for (int z = 0; z < n; ++z)
-        for (int x = 0; x < n; ++x) {
-            const size_t i = static_cast<size_t>(z) * n + x;
-            if (now_h[i] != before_heights[i]) {
-                if (x < x0) x0 = x;
-                if (x > x1) x1 = x;
-                if (z < z0) z0 = z;
-                if (z > z1) z1 = z;
-            }
-        }
-
-    // Holes are a separate, cell-resolution mask; a hole brush changes no
-    // heights at all, so it needs its own comparison or digging would be
-    // silently un-undoable.
-    const int res = tc->GetResolution();
-    std::vector<uint8_t> now_holes(static_cast<size_t>(res) * res, 0);
-    for (int z = 0; z < res; ++z)
-        for (int x = 0; x < res; ++x)
-            now_holes[static_cast<size_t>(z) * res + x] = tc->HasHole(x, z) ? 1u : 0u;
-    const bool holes_changed = (now_holes != before_holes) && before_holes.size() == now_holes.size();
-
-    if (x1 < x0 && !holes_changed) return false;   // the stroke did nothing
-
-    // Copy out only the changed rectangle.
-    struct Rect { int x0, z0, w, h; };
-    Rect r{0, 0, 0, 0};
-    std::vector<float> before_rect, after_rect;
-    if (x1 >= x0) {
-        r = Rect{x0, z0, x1 - x0 + 1, z1 - z0 + 1};
-        before_rect.reserve(static_cast<size_t>(r.w) * r.h);
-        after_rect.reserve(static_cast<size_t>(r.w) * r.h);
-        for (int z = r.z0; z < r.z0 + r.h; ++z)
-            for (int x = r.x0; x < r.x0 + r.w; ++x) {
-                const size_t i = static_cast<size_t>(z) * n + x;
-                before_rect.push_back(before_heights[i]);
-                after_rect.push_back(now_h[i]);
-            }
-    }
-
-    auto holes_before = holes_changed ? before_holes : std::vector<uint8_t>{};
-    auto holes_after  = holes_changed ? now_holes    : std::vector<uint8_t>{};
-
-    auto apply = [scene, entity_id, r, n, res](const std::vector<float>& rect,
-                                               const std::vector<uint8_t>& holes) {
-        auto e = FindEntityById(scene, entity_id);
-        if (!e) return;
-        auto t = e->GetComponent<schizo::scene::TerrainComponent>();
-        if (!t || t->VertsPerSide() != n) return;   // resized since; refuse rather than corrupt
-        if (!rect.empty()) {
-            auto& h = t->MutableHeights();
-            size_t k = 0;
-            for (int z = r.z0; z < r.z0 + r.h; ++z)
-                for (int x = r.x0; x < r.x0 + r.w; ++x)
-                    h[static_cast<size_t>(z) * n + x] = rect[k++];
-        }
-        if (!holes.empty() && t->GetResolution() == res) {
-            for (int z = 0; z < res; ++z)
-                for (int x = 0; x < res; ++x)
-                    t->SetHole(x, z, holes[static_cast<size_t>(z) * res + x] != 0);
-            t->MarkAllDirty();          // a hole mask is compared whole, so it is
-        } else if (!rect.empty()) {
-            // Dirty only the cells the rect touches, so undoing a small stroke
-            // rebuilds a few chunks instead of the entire terrain. The rect is
-            // in VERTEX coords; a vertex influences the cells on either side.
-            t->MarkDirtyRect(r.x0 - 1, r.z0 - 1, r.x0 + r.w, r.z0 + r.h);
-        } else {
-            t->MarkAllDirty();
-        }
+void PushGroundStep(EditorState& st, const std::shared_ptr<Entity>& terrain, const std::string& what,
+                    const std::vector<float>& heights, const std::vector<uint8_t>& holes) {
+    const auto now = terrain->GetComponent<TerrainComponent>();
+    if (!now) return;
+    const TerrainComponent& is = *now;
+    // The holes are a map of their own: the brush that digs them changes no height.
+    struct Ground { GridChange<float> heights; GridChange<uint8_t> holes; };
+    const auto changed = std::make_shared<const Ground>(Ground{GridChange<float>::between(heights, is.Heights(), is.VertsPerSide()),
+                                                               GridChange<uint8_t>::between(holes, is.Holes(), is.GetResolution())});
+    if (changed->heights.empty() && changed->holes.empty()) return;
+    const auto put = [changed](bool after) {
+        return [changed, after](Entity& o) {
+            const auto t = o.GetComponent<TerrainComponent>();
+            if (!t) return;
+            const auto& [h, gaps] = *changed;
+            // Only the cells it touches are built again. A vertex belongs to those on either side.
+            if (h.put(t->MutableHeights(), after))  t->MarkDirtyRect(h.x - 1, h.z - 1, h.x + h.w, h.z + h.h);
+            if (gaps.put(t->MutableHoles(), after)) t->MarkDirtyRect(gaps.x, gaps.z, gaps.x + gaps.w, gaps.z + gaps.h);
+        };
     };
+    PushObjectStep(st, terrain, what, put(true), put(false));
+}
 
-    auto cmd = std::make_unique<schizo::editor::FunctionCommand>(
-        [apply, after_rect, holes_after, &editor_state]() {
-            apply(after_rect, holes_after);
-            editor_state.editor_scene->MarkModified();
-        },
-        [apply, before_rect, holes_before, &editor_state]() {
-            apply(before_rect, holes_before);
-            editor_state.editor_scene->MarkModified();
-        },
-        "Sculpt terrain");
-    editor_state.undo_redo_manager.PushExecuted(std::move(cmd));   // the stroke already applied it
-    return true;
+void PushPaintStep(EditorState& st, const std::shared_ptr<Entity>& terrain, const std::string& what, const std::vector<uint8_t>& paint) {
+    const auto now = terrain->GetComponent<TerrainComponent>();
+    if (!now) return;
+    const TerrainComponent& is = *now;
+    const auto changed = std::make_shared<const GridChange<uint8_t>>(
+        GridChange<uint8_t>::between(paint, is.Splat(), is.SplatResolution(), schizo::scene::kSplatChannels));
+    if (changed->empty()) return;
+    const auto put = [changed](bool after) {
+        return [changed, after](Entity& o) {
+            if (const auto t = o.GetComponent<TerrainComponent>(); t && changed->put(t->MutableSplat(), after)) t->MarkSplatDirty();
+        };
+    };
+    PushObjectStep(st, terrain, what, put(true), put(false));
 }
 
 // One undo step for a terrain's stamps and splines (0.9.24): `before` -> as

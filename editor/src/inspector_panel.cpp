@@ -33,6 +33,7 @@
 #include "script_component.h"
 #include "script_params.h"
 #include "terrain_brush.h"
+#include "terrain_brushes.h"
 #include "terrain_component.h"
 #include "terrain_hydrology.h"
 #include "terrain_stamps.h"
@@ -153,6 +154,12 @@ struct PendingPath {
         of = object;
     }
 };
+
+// A checkbox for a tool of the terrain's. The mouse has one of them at a time.
+static void ToolSwitch(EditorState& st, const char* label, TerrainTool tool) {
+    bool on = st.terrain_tool == tool;
+    if (ImGui::Checkbox(label, &on)) st.terrain_tool = on ? tool : TerrainTool::None;
+}
 
 // The Inspector's asset half. Facts and preview come from the snapshot the
 // AssetInspector took when the selection changed, never from the disk.
@@ -1171,15 +1178,10 @@ void ShowInspector(EditorState& editor_state) {
             }
             ImGui::SameLine();
             ImGui::TextDisabled("(ground textures + foliage density)");
-            if (ImGui::Checkbox("Paint Biome##biome", &editor_state.biome_paint_active) && editor_state.biome_paint_active) {
-                editor_state.terrain_sculpt_active = false;
-                editor_state.terrain_paint_active = false;
-                editor_state.terrain_water_active = false;
-                editor_state.foliage_paint_active = false;
-            }
+            ToolSwitch(editor_state, "Paint Biome##biome", TerrainTool::Biome);
             ImGui::SameLine();
             ImGui::TextDisabled("(drag: paint; Shift-drag: unpaint)");
-            if (editor_state.biome_paint_active && !biomes.empty()) {
+            if (editor_state.terrain_tool == TerrainTool::Biome && !biomes.empty()) {
                 editor_state.biome_paint_index = std::clamp(editor_state.biome_paint_index, 0, static_cast<int>(biomes.size()) - 1);
                 if (ImGui::BeginCombo("Biome##bpaint", biomes[static_cast<size_t>(editor_state.biome_paint_index)].name.c_str())) {
                     for (int b = 0; b < static_cast<int>(biomes.size()); ++b)
@@ -1399,14 +1401,10 @@ void ShowInspector(EditorState& editor_state) {
             }
 
             ImGui::Separator();
-            if (ImGui::Checkbox("Paint Foliage##fol", &editor_state.foliage_paint_active) && editor_state.foliage_paint_active) {
-                editor_state.terrain_sculpt_active = false;
-                editor_state.terrain_paint_active = false;
-                editor_state.terrain_water_active = false;
-            }
+            ToolSwitch(editor_state, "Paint Foliage##fol", TerrainTool::Foliage);
             ImGui::SameLine();
             ImGui::TextDisabled("(drag: more; Shift-drag: clear)");
-            if (editor_state.foliage_paint_active && !layers.empty()) {
+            if (editor_state.terrain_tool == TerrainTool::Foliage && !layers.empty()) {
                 editor_state.foliage_paint_layer = std::clamp(editor_state.foliage_paint_layer, 0, static_cast<int>(layers.size()) - 1);
                 if (ImGui::BeginCombo("Layer##folpaint", layers[static_cast<size_t>(editor_state.foliage_paint_layer)].name.c_str())) {
                     for (int li = 0; li < static_cast<int>(layers.size()); ++li)
@@ -1415,7 +1413,7 @@ void ShowInspector(EditorState& editor_state) {
                             editor_state.foliage_paint_layer = li;
                     ImGui::EndCombo();
                 }
-                ImGui::SliderFloat("Brush radius##folpaint", &editor_state.terrain_brush_radius, 0.5f, 80.0f);
+                ImGui::SliderFloat("Brush radius##folpaint", &editor_state.foliage_brush_radius, 0.5f, 200.0f);
                 ImGui::SliderFloat("Strength##folpaint", &editor_state.foliage_paint_strength, 0.05f, 1.0f);
             }
 
@@ -1504,18 +1502,19 @@ void ShowInspector(EditorState& editor_state) {
                     ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.35f, 1.0f),
                                        "Pending — release the slider to apply.");
                 }
-                if (ImGui::Button("Flatten##terrain")) {
-                    terrain_comp->Flatten(0.0f);
+                // A tool for the whole terrain: one undo step.
+                const auto whole = [&](const char* what, const char* done, const std::function<void()>& edit) {
+                    const auto heights = std::as_const(*terrain_comp).Heights();
+                    const auto holes   = std::as_const(*terrain_comp).Holes();
+                    edit();
+                    PushGroundStep(editor_state, selected_entity, what, heights, holes);
                     editor_state.editor_scene->MarkModified();
-                }
+                    editor_state.set_status(done);
+                };
+                if (ImGui::Button("Flatten##terrain")) whole("Flatten the terrain", "The terrain is flat", [&] { terrain_comp->Flatten(0.0f); });
 
                 ImGui::Separator();
-                if (ImGui::Checkbox("Sculpt Mode##terrain", &editor_state.terrain_sculpt_active)) {
-                    if (editor_state.terrain_sculpt_active) {
-                        editor_state.terrain_paint_active = false;
-                        editor_state.terrain_water_active = false;
-                    }
-                }
+                ToolSwitch(editor_state, "Sculpt Mode##terrain", TerrainTool::Sculpt);
                 ImGui::SameLine();
                 ImGui::TextDisabled("(Left-drag over terrain)");
                 ImGui::Combo("Brush##terrain", &editor_state.terrain_brush_mode,
@@ -1551,15 +1550,10 @@ void ShowInspector(EditorState& editor_state) {
 
                 // ── Water: let it out at a spring and see where it goes ──
                 ImGui::Separator();
-                if (ImGui::Checkbox("Water Source Mode##terrain", &editor_state.terrain_water_active)) {
-                    if (editor_state.terrain_water_active) {
-                        editor_state.terrain_sculpt_active = false;
-                        editor_state.terrain_paint_active = false;
-                    }
-                }
+                ToolSwitch(editor_state, "Water Source Mode##terrain", TerrainTool::Water);
                 ImGui::SameLine();
                 ImGui::TextDisabled("(click a spot on the terrain)");
-                if (editor_state.terrain_water_active) {
+                if (editor_state.terrain_tool == TerrainTool::Water) {
                     ImGui::TextDisabled("The water runs downhill, fills hollows into lakes up to\n"
                                         "their rim, and runs on to the sea or the edge of the land.");
                     ImGui::SliderFloat("River width##terrainwater", &editor_state.terrain_river_width, 0.5f, 20.0f);
@@ -1568,34 +1562,20 @@ void ShowInspector(EditorState& editor_state) {
                     ImGui::Checkbox("Cut the bed into the terrain##terrainwater", &editor_state.terrain_river_carve);
                 }
 
-                // ── Whole-terrain tools: each is one undo step ──
+                // ── Whole-terrain tools ──
                 if (ImGui::TreeNode("Whole terrain##terraintools")) {
-                    // Run `edit` on the terrain and record it as one undoable step.
-                    auto whole = [&](const char* what, const std::function<void()>& edit) {
-                        const std::vector<float> before = terrain_comp->Heights();
-                        const int hres = terrain_comp->GetResolution();
-                        std::vector<uint8_t> holes(static_cast<size_t>(hres) * hres, 0);
-                        for (int hz = 0; hz < hres; ++hz)
-                            for (int hx = 0; hx < hres; ++hx)
-                                holes[static_cast<size_t>(hz) * hres + hx] = terrain_comp->HasHole(hx, hz) ? 1u : 0u;
-                        edit();
-                        PushTerrainStrokeCommand(editor_state, editor_state.editor_scene->GetScene(),
-                                                 selected_entity->GetId(), before, holes);
-                        editor_state.editor_scene->MarkModified();
-                        editor_state.set_status(what);
-                    };
                     ImGui::SliderFloat("Height##terraingen", &editor_state.terrain_gen_height, 1.0f, 300.0f);
                     ImGui::SliderFloat("Hill size##terraingen", &editor_state.terrain_gen_feature, 5.0f, 500.0f);
                     ImGui::InputInt("Seed##terraingen", &editor_state.terrain_gen_seed);
                     if (ImGui::Button("Generate hills##terraingen"))
-                        whole("Generated hills", [&] {
+                        whole("Generate hills", "Generated hills", [&] {
                             schizo::scene::generate_terrain_noise(*terrain_comp, editor_state.terrain_gen_height,
                                                                   editor_state.terrain_gen_feature,
                                                                   static_cast<uint32_t>(editor_state.terrain_gen_seed));
                         });
                     ImGui::SameLine();
                     if (ImGui::Button("Erode##terraingen"))
-                        whole("Eroded the terrain", [&] {
+                        whole("Erode the terrain", "Eroded the terrain", [&] {
                             schizo::scene::erode_terrain(*terrain_comp, 60, editor_state.terrain_brush_talus);
                         });
                     if (ImGui::IsItemHovered())
@@ -1620,7 +1600,7 @@ void ShowInspector(EditorState& editor_state) {
                     if (ImGui::Button("Import##terrainhm")) {
                         std::string why;
                         bool ok = false;
-                        whole("Imported heightmap", [&] {
+                        whole("Import a heightmap", "Imported heightmap", [&] {
                             ok = schizo::scene::load_terrain_heightmap(*terrain_comp, editor_state.terrain_heightmap_path,
                                                                        editor_state.terrain_import_lo,
                                                                        editor_state.terrain_import_hi, &why);
@@ -1904,10 +1884,7 @@ void ShowInspector(EditorState& editor_state) {
 
                 // ── Texture splat painting (Phase C) ──
                 ImGui::Separator();
-                if (ImGui::Checkbox("Paint Mode##terrain", &editor_state.terrain_paint_active)) {
-                    if (editor_state.terrain_paint_active) editor_state.terrain_water_active = false;
-                    if (editor_state.terrain_paint_active) editor_state.terrain_sculpt_active = false;
-                }
+                ToolSwitch(editor_state, "Paint Mode##terrain", TerrainTool::Paint);
                 ImGui::SameLine();
                 ImGui::TextDisabled("(Left-drag paints active layer)");
 
@@ -1931,15 +1908,7 @@ void ShowInspector(EditorState& editor_state) {
                     if (ImGui::Button("Apply layer rules##terrain")) {
                         const std::vector<uint8_t> before = terrain_comp->Splat();
                         schizo::scene::apply_terrain_layer_rules(*terrain_comp);
-                        const auto put = [](std::vector<uint8_t> px) {
-                            return [px = std::move(px)](schizo::scene::Entity& o) {
-                                auto tcx = o.GetComponent<schizo::scene::TerrainComponent>();
-                                if (!tcx || tcx->Splat().size() != px.size()) return;   // resized since: leave it
-                                tcx->MutableSplat() = px;
-                                tcx->MarkSplatDirty();
-                            };
-                        };
-                        PushObjectStep(editor_state, selected_entity, "Apply terrain layer rules", put(terrain_comp->Splat()), put(before));
+                        PushPaintStep(editor_state, selected_entity, "Apply terrain layer rules", before);
                         editor_state.editor_scene->MarkModified();
                         editor_state.set_status("Layers placed by rule");
                     }
@@ -2172,7 +2141,9 @@ void ShowInspector(EditorState& editor_state) {
                 }
                 ImGui::Separator();
                 if (ImGui::Button("Clear Painting##terrain")) {
+                    const std::vector<uint8_t> before = terrain_comp->Splat();
                     terrain_comp->ResizeSplat(terrain_comp->SplatResolution());
+                    PushPaintStep(editor_state, selected_entity, "Clear the terrain's painting", before);
                     editor_state.editor_scene->MarkModified();
                 }
                 ImGui::SameLine();
