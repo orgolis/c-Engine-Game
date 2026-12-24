@@ -129,8 +129,6 @@ void PlayModeChanges::Capture(const std::shared_ptr<schizo::scene::Scene>& scene
     }
 
     has_baseline_ = true;
-    if (auto log = spdlog::get("editor"))
-        log->debug("[play-changes] baselined {} entities", baseline_.size());
 }
 
 void PlayModeChanges::ApplyOriginShift(const std::shared_ptr<schizo::scene::Scene>& scene, const glm::vec3& shift) {
@@ -331,9 +329,7 @@ size_t PlayModeChanges::Apply(const std::vector<PlayChange>& changes,
         }
     }
 
-    if (auto log = spdlog::get("editor"))
-        log->info("[play-changes] kept {} of {} change(s) from play mode",
-                  applied, changes.size());
+    spdlog::info("[play-changes] kept {} of {} change(s) from play mode", applied, changes.size());
     return applied;
 }
 

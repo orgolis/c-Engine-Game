@@ -5,6 +5,8 @@
 #include <string>   // the step as a zone (the tracking tool)
 #include "jolt_physics.h"
 
+#include <spdlog/spdlog.h>
+
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
@@ -27,6 +29,7 @@
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/Ragdoll/Ragdoll.h>
@@ -90,31 +93,28 @@ public:
     KeptShapes find_or_build(const ContentHash& key, const std::function<KeptShapes()>& build) {
         {
             std::lock_guard<std::mutex> lk(m_);
-            for (Entry& e : entries_)
-                if (e.key == key) { e.used = ++clock_; return e.shapes; }
+            if (const auto e = entries_.find(key); e != entries_.end()) { e->second.used = ++clock_; return e->second.shapes; }
         }
         KeptShapes s = build();   // outside the lock: two threads building the same one is only wasted work
         if (!s.shape) return s;
         size_t bytes = s.shape->GetStats().mSizeBytes + (s.patch ? s.patch->GetStats().mSizeBytes : 0);
         std::lock_guard<std::mutex> lk(m_);
-        for (Entry& e : entries_)
-            if (e.key == key) { e.used = ++clock_; return e.shapes; }
-        entries_.push_back({key, s, bytes, ++clock_});
+        const auto [mine, first] = entries_.try_emplace(key, Entry{s, bytes, ++clock_});
+        if (!first) { mine->second.used = clock_; return mine->second.shapes; }
         bytes_ += bytes;
         while (entries_.size() > 1 && (entries_.size() > kMaxShapes || bytes_ > kMaxBytes)) {   // the longest unused goes
-            size_t old = 0;
-            for (size_t i = 1; i < entries_.size(); ++i)
-                if (entries_[i].used < entries_[old].used) old = i;
-            bytes_ -= entries_[old].bytes;
-            entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(old));
+            const auto old = std::min_element(entries_.begin(), entries_.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
+            bytes_ -= old->second.bytes;
+            entries_.erase(old);
         }
         return s;
     }
 private:
-    static constexpr size_t kMaxShapes = 128, kMaxBytes = 128u * 1024 * 1024;
-    struct Entry { ContentHash key; KeptShapes shapes; size_t bytes; uint64_t used; };
+    static constexpr size_t kMaxShapes = 1024, kMaxBytes = 128u * 1024 * 1024;
+    struct Entry { KeptShapes shapes; size_t bytes; uint64_t used; };
+    struct Slot { size_t operator()(const ContentHash& k) const { return static_cast<size_t>(k.a); } };
     std::mutex m_;
-    std::vector<Entry> entries_;
+    std::unordered_map<ContentHash, Entry, Slot> entries_;
     size_t bytes_ = 0;
     uint64_t clock_ = 0;
 };
@@ -174,6 +174,8 @@ glm::vec3 to_glm(Vec3Arg v) { return glm::vec3(v.GetX(), v.GetY(), v.GetZ()); }
 glm::quat to_glm(QuatArg q) { return glm::quat(q.GetW(), q.GetX(), q.GetY(), q.GetZ()); }
 }  // namespace
 
+struct PhysicsWorld::ModelShape { RefConst<Shape> shape; };
+
 struct PhysicsWorld::Impl {
     std::unique_ptr<TempAllocatorImpl>   temp_alloc;
     std::unique_ptr<JobSystemThreadPool> jobs;
@@ -187,6 +189,8 @@ struct PhysicsWorld::Impl {
     std::vector<glm::vec2>               char_dims;  // per character: radius, cylinder height
     glm::vec3                            gravity{0.0f, -9.81f, 0.0f};
     size_t                               n_bodies = 0;
+    size_t                               refused = 0;      // found no room
+    EPhysicsUpdateError                  too_much = EPhysicsUpdateError::None;   // what the log has already told
     std::unordered_map<uint32_t, Ref<Ragdoll>> ragdolls;   // after `system`: gone before it
     uint32_t                             next_ragdoll = 1;
     uint64_t                             serial = 0;
@@ -200,13 +204,20 @@ struct PhysicsWorld::Impl {
         bcs.mFriction    = d.friction;
         bcs.mRestitution = d.restitution;
         bcs.mIsSensor    = d.sensor;
-        bcs.mEnhancedInternalEdgeRemoval = shape->GetSubType() == EShapeSubType::Mesh;   // as in add_terrain_body
+        bcs.mEnhancedInternalEdgeRemoval = shape->MustBeStatic();   // triangles, in any size: as in add_terrain_body
         if (!is_static) {
             bcs.mOverrideMassProperties = EOverrideMassProperties::CalculateInertia;
             bcs.mMassPropertiesOverride.mMass = d.mass;
         }
-        const BodyID id = system.GetBodyInterface().CreateAndAddBody(bcs, is_static ? EActivation::DontActivate : EActivation::Activate);
-        if (id.IsInvalid()) return kInvalidBody;
+        return place(bcs, is_static ? EActivation::DontActivate : EActivation::Activate);
+    }
+    BodyId place(const BodyCreationSettings& bcs, EActivation activation) {
+        const BodyID id = system.GetBodyInterface().CreateAndAddBody(bcs, activation);
+        if (id.IsInvalid()) {      // the only reason there is
+            if (refused++ == 0)
+                spdlog::error("[physics] no room for another body: this world was made for {}. Nothing collides with what comes from here on.", system.GetMaxBodies());
+            return kInvalidBody;
+        }
         ++n_bodies;
         return id.GetIndexAndSequenceNumber();
     }
@@ -284,10 +295,32 @@ BodyId PhysicsWorld::add_body(const BodyDesc& d) {
     return impl_->add(res.Get(), d, d.motion);
 }
 
+size_t PhysicsWorld::refused() const { return impl_->refused; }
+
+void PhysicsWorld::optimize() {
+    GWS_PROFILE_ZONE("physics.optimize");
+    impl_->system.OptimizeBroadPhase();
+}
+
 BodyId PhysicsWorld::add_mesh_body(const std::vector<glm::vec3>& tris, const BodyDesc& d) {
-    if (tris.size() < 3) return kInvalidBody;
-    const RefConst<Shape> shape = mesh_shape(tris);
-    return shape ? impl_->add(shape, d, MotionType::Static) : kInvalidBody;
+    return add_model_body(make_model_shape(tris), glm::vec3(1.0f), d);
+}
+
+PhysicsWorld::ModelShapeRef PhysicsWorld::make_model_shape(const std::vector<glm::vec3>& tris) {
+    GWS_PROFILE_ZONE("physics.model_shape");
+    if (tris.size() < 3) return nullptr;
+    auto made = std::make_shared<ModelShape>();
+    made->shape = mesh_shape(tris);
+    return made->shape ? made : nullptr;
+}
+
+BodyId PhysicsWorld::add_model_body(const ModelShapeRef& model, const glm::vec3& scale, const BodyDesc& d) {
+    if (!model) return kInvalidBody;
+    const Vec3 asked(scale.x, scale.y, scale.z);
+    if (asked.IsClose(Vec3::sOne(), 1.0e-12f)) return impl_->add(model->shape, d, MotionType::Static);
+    // Jolt takes no size of zero, and a ground plate has one now and then: it is as flat either way.
+    const Vec3 size = asked.GetSign() * Vec3::sMax(asked.Abs(), Vec3::sReplicate(1.0e-4f));
+    return impl_->add(new ScaledShape(model->shape, size), d, MotionType::Static);
 }
 
 namespace {
@@ -417,31 +450,22 @@ BodyId PhysicsWorld::add_terrain_body(const TerrainGrid& g, const glm::vec3& cen
     // kicked it aside, on flat ground too: half of them, up to two metres. With this Jolt leaves
     // out the edge of a triangle when the one beside it is touched from above.
     bcs.mEnhancedInternalEdgeRemoval = true;
-    BodyInterface& bi = m.system.GetBodyInterface();
-    const BodyID id = bi.CreateAndAddBody(bcs, EActivation::DontActivate);
-    if (id.IsInvalid()) return kInvalidBody;
-    ++m.n_bodies;
+    const BodyId id = m.place(bcs, EActivation::DontActivate);
+    if (id == kInvalidBody) return kInvalidBody;
     if (s.patch) {
         m.shapes.push_back(s.patch);
         BodyCreationSettings pcs(s.patch, RVec3(center.x, center.y, center.z), Quat::sIdentity(),
                                  EMotionType::Static, LAYER_STATIC);
         pcs.mEnhancedInternalEdgeRemoval = true;
-        const BodyID pid = bi.CreateAndAddBody(pcs, EActivation::DontActivate);
-        if (!pid.IsInvalid()) {
-            ++m.n_bodies;
-            if (patch) *patch = pid.GetIndexAndSequenceNumber();
-        }
+        const BodyId pid = m.place(pcs, EActivation::DontActivate);
+        if (patch) *patch = pid;
     }
-    return id.GetIndexAndSequenceNumber();
+    return id;
 }
 
 void PhysicsWorld::prepare_terrain(const TerrainGrid& g) {
     GWS_PROFILE_ZONE("physics.prepare_terrain");
     if (g.res >= 1 && g.heights) terrain_shapes(g);
-}
-void PhysicsWorld::prepare_mesh(const std::vector<glm::vec3>& tris) {
-    GWS_PROFILE_ZONE("physics.prepare_mesh");
-    if (tris.size() >= 3) mesh_shape(tris);
 }
 void PhysicsWorld::prepare_convex(const std::vector<glm::vec3>& points) {
     GWS_PROFILE_ZONE("physics.prepare_convex");
@@ -482,7 +506,14 @@ void PhysicsWorld::remove_body(BodyId id) {
 
 void PhysicsWorld::step(float dt, int collision_steps) {
     GWS_PROFILE_ZONE("physics.step");
-    impl_->system.Update(dt, collision_steps, impl_->temp_alloc.get(), impl_->jobs.get());
+    const EPhysicsUpdateError error = impl_->system.Update(dt, collision_steps, impl_->temp_alloc.get(), impl_->jobs.get());
+    if (error != EPhysicsUpdateError::None && (impl_->too_much | error) != impl_->too_much) {
+        impl_->too_much |= error;
+        spdlog::warn("[physics] too much touches at once ({}{}{}): some contacts were left out of this step",
+                     (error & EPhysicsUpdateError::BodyPairCacheFull) != EPhysicsUpdateError::None ? "pairs of bodies " : "",
+                     (error & EPhysicsUpdateError::ManifoldCacheFull) != EPhysicsUpdateError::None ? "places where they touch " : "",
+                     (error & EPhysicsUpdateError::ContactConstraintsFull) != EPhysicsUpdateError::None ? "contacts" : "");
+    }
 }
 
 BodyState PhysicsWorld::get_state(BodyId id) const {

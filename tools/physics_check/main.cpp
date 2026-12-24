@@ -499,7 +499,10 @@ int main() {
             for (int x = 0; x < kSide; ++x)
                 for (const auto& [i, k] : {std::pair{0, 0}, {0, 1}, {1, 0}, {1, 0}, {0, 1}, {1, 1}}) soup.push_back({x + i - kSide / 2.0f, 0.0f, z + k - kSide / 2.0f});
         const std::vector<float> flat((kSide + 1) * (kSide + 1), 0.0f);
-        for (const char* kind : {"box", "mesh", "terrain"}) {
+        std::vector<glm::vec3> small_soup = soup;      // the same floor out of a smaller model, which is put there mirrored
+        for (glm::vec3& v : small_soup) v = {v.x * 0.25f, v.y, v.z * -0.5f};
+        for (size_t i = 0; i < small_soup.size(); i += 3) std::swap(small_soup[i], small_soup[i + 1]);      // its upper side is up
+        for (const char* kind : {"box", "mesh", "terrain", "scaled mesh"}) {
             PhysicsWorld w; w.init(glm::vec3(0, -9.81f, 0));
             BodyDesc floor = at({0.0f, 0.0f, 0.0f});
             floor.motion = MotionType::Static;
@@ -507,6 +510,7 @@ int main() {
             grid.res = kSide; grid.cell = 1.0f; grid.heights = flat.data();
             if (kind[0] == 'm') w.add_mesh_body(soup, floor);
             else if (kind[0] == 't') w.add_terrain_body(grid, glm::vec3(0.0f));
+            else if (kind[0] == 's') w.add_model_body(PhysicsWorld::make_model_shape(small_soup), {4.0f, 1.0f, -2.0f}, floor);
             else { floor.position.y = -0.5f; floor.half_extents = {16.0f, 0.5f, 16.0f}; w.add_body(floor); }
             std::vector<std::pair<BodyId, glm::vec3>> dropped;
             for (int i = 0; i < 128; ++i) {      // balls and crates, each beside another part of a triangle
@@ -534,6 +538,72 @@ int main() {
                         kind, aside, walked, high - low, ok ? "OK" : "FAIL");
             failures += ok ? 0 : 1;
         }
+    }
+
+    // [15] One shape for a model, placed in many sizes, is what a copy of its triangles in each
+    // size is: a ray from any side ends in the same place on the same surface.
+    {
+        std::vector<glm::vec3> house;      // four walls, and a roof that is no plane
+        const auto corner = [](int x, int z) { return glm::vec3(x * 0.1f - 0.5f, 0.8f + 0.15f * std::sin(x * 1.3f) * std::cos(z * 0.9f), z * 0.1f - 0.5f); };
+        const auto quad = [&](const glm::vec3& a, const glm::vec3& b, const glm::vec3& c, const glm::vec3& d) { house.insert(house.end(), {a, b, c, a, c, d}); };
+        const auto foot = [](const glm::vec3& v) { return glm::vec3(v.x, 0.0f, v.z); };
+        for (int i = 0; i < 10; ++i) {
+            for (int k = 0; k < 10; ++k) quad(corner(i, k), corner(i, k + 1), corner(i + 1, k + 1), corner(i + 1, k));
+            const glm::vec3 edge[4][2] = {{corner(i + 1, 0), corner(i, 0)}, {corner(i, 10), corner(i + 1, 10)}, {corner(0, i), corner(0, i + 1)}, {corner(10, i + 1), corner(10, i)}};
+            for (const auto& e : edge) quad(foot(e[0]), foot(e[1]), e[1], e[0]);
+        }
+        const glm::vec3 sizes[] = {{1.0f, 1.0f, 1.0f}, {12.0f, 12.0f, 12.0f}, {9.0f, 30.0f, 6.5f}, {-8.0f, 11.0f, 14.0f}, {7.0f, -9.0f, 7.0f}, {-6.0f, 5.0f, -10.0f}, {0.3f, 0.2f, 0.25f}, {20.0f, 0.0f, 20.0f}};
+        PhysicsWorld placed, copied;
+        placed.init(); copied.init();
+        const auto model = PhysicsWorld::make_model_shape(house);
+        int n = 0, made = 0;
+        for (const glm::vec3& size : sizes) {
+            BodyDesc d = at({60.0f * n, 2.0f, 5.0f});
+            d.rotation = glm::normalize(glm::quat(1.0f, 0.13f * n, 0.4f * n, -0.09f * n));
+            std::vector<glm::vec3> own = house;
+            for (glm::vec3& v : own) v *= size;
+            made += placed.add_model_body(model, size, d) != kInvalidBody && copied.add_mesh_body(own, d) != kInvalidBody;
+            ++n;
+        }
+        placed.optimize();
+        uint32_t rs = 977u;
+        const auto rnd = [&rs] { rs = rs * 1664525u + 1013904223u; return float(rs >> 8) / float(1u << 24) * 2.0f - 1.0f; };
+        int rays = 0, hits = 0, same = 0;
+        float worst = 0.0f;
+        for (int i = 0; i < 24000; ++i) {
+            const int k = i % n;
+            const glm::vec3 size = glm::max(glm::abs(sizes[k]), glm::vec3(0.2f)), middle(60.0f * k, 2.0f, 5.0f);
+            const glm::vec3 from = middle + glm::vec3(rnd(), rnd(), rnd()) * 45.0f, to = middle + glm::vec3(rnd(), rnd(), rnd()) * size * 0.5f;
+            if (glm::distance(from, to) < 1.0f) continue;
+            const glm::vec3 dir = glm::normalize(to - from);
+            const RayHit a = placed.raycast(from, dir, 200.0f), b = copied.raycast(from, dir, 200.0f);
+            ++rays;
+            hits += b.hit;
+            const float off = a.hit && b.hit ? std::fabs(a.distance - b.distance) : 0.0f;
+            // Along an edge the two may each take another one of its triangles.
+            const bool one_surface = !b.hit || glm::dot(a.normal, b.normal) > 0.999f || off < 1.0e-4f;
+            same += a.hit == b.hit && off < 0.01f && one_surface;
+            worst = std::max(worst, off);
+        }
+        const bool ok = model && made == n && hits > rays / 4 && same >= rays - rays / 2000;
+        std::printf("  [15] one model in %d sizes: %d of %d rays end as on copies of its triangles (%d hit something; %.4f m off at most) -> %s\n", n, same, rays, hits, worst, ok ? "OK" : "FAIL");
+        failures += ok ? 0 : 1;
+    }
+
+    // [16] A world that is full says how many found no room, and has room again for what comes
+    // after something went.
+    {
+        PhysicsWorld w; w.init(glm::vec3(0, -9.81f, 0), 64);
+        std::vector<BodyId> in;
+        for (int i = 0; i < 80; ++i)
+            if (const BodyId id = w.add_body(at({3.0f * i, 0.0f, 0.0f})); id != kInvalidBody) in.push_back(id);
+        const size_t found = in.size(), refused = w.refused();
+        for (int i = 0; i < 10; ++i) w.remove_body(in[static_cast<size_t>(i)]);
+        size_t again = 0;
+        for (int i = 0; i < 10; ++i) again += w.add_body(at({3.0f * i, 50.0f, 0.0f})) != kInvalidBody;
+        const bool ok = found == 64 && refused == 16 && again == 10 && w.refused() == 16;
+        std::printf("  [16] room for 64: %zu of 80 found a place, %zu were refused; after 10 went, %zu of 10 more -> %s\n", found, refused, again, ok ? "OK" : "FAIL");
+        failures += ok ? 0 : 1;
     }
 
     std::printf("physics_check: %s\n", failures == 0 ? "ALL OK" : "FAILURES");

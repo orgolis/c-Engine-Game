@@ -84,7 +84,9 @@ void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>&
         return;
     }
     st.undo_redo_manager.BeginPlay();
-    st.set_status(st.safe_start ? "Playing without scripts -- Tools > Load Scripts and Extensions brings them back"
+    if (const size_t n = st.scene_playback_manager->WithoutCollision())
+        st.set_status("Playing, but " + std::to_string(n) + (n == 1 ? " object has" : " objects have") + " no collision: the log says why");
+    else st.set_status(st.safe_start ? "Playing without scripts -- Tools > Load Scripts and Extensions brings them back"
                   : st.project.escape == "game" ? "Playing -- Esc is the game's; Shift+F1 frees the mouse for the editor"
                                                 : "Playing -- Esc or Shift+F1 frees the mouse for the editor");
 }

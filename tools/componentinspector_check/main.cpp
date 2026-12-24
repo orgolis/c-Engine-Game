@@ -635,6 +635,7 @@ int main(int, char** argv) {
         // The colour temperature sets the colour; the moisture is read where the biome map is made, in biome.h itself;
         // a lake's seed is where the Inspector fills it from when its level is moved.
         read.insert({"GetTemperature", "Moisture", "GetSeed"});
+        if (read.count("IsSimulated")) read.insert("IsDynamic");     // (IsSimulated: dynamic, and no trigger)
         std::string unread;
         size_t n = 0;
         for (const std::string& s : set) {

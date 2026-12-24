@@ -103,8 +103,11 @@ public:
     PhysicsWorld& operator=(const PhysicsWorld&) = delete;
 
     // Bring up the Jolt world (process-global Jolt state is initialised once,
-    // lazily, across all PhysicsWorld instances).
+    // lazily, across all PhysicsWorld instances). It has room for `max_bodies` at
+    // once: a body more than that is refused, and nothing collides with it.
     bool init(glm::vec3 gravity = glm::vec3(0.0f, -9.81f, 0.0f), uint32_t max_bodies = 65536);
+    // How many bodies found no room so far (the log said so once).
+    size_t refused() const;
 
     // Create + add a body; returns its id (kInvalidBody on failure).
     BodyId add_body(const BodyDesc& desc);
@@ -112,6 +115,13 @@ public:
     // `triangles` is a soup: every 3 consecutive verts form one triangle.
     // `desc.shape` and `desc.motion` are ignored.
     BodyId add_mesh_body(const std::vector<glm::vec3>& triangles, const BodyDesc& desc);
+    // The shape of a model that stays where it is, made once and placed as often as
+    // wanted, in any size (a mirrored one too): a city of eight thousand houses has a
+    // hundred models. Null when nothing in it is solid. From any thread.
+    struct ModelShape;
+    using ModelShapeRef = std::shared_ptr<const ModelShape>;
+    static ModelShapeRef make_model_shape(const std::vector<glm::vec3>& triangles);
+    BodyId add_model_body(const ModelShapeRef& model, const glm::vec3& scale, const BodyDesc& desc);
     // Add a body whose shape is the CONVEX HULL of `points` — the standard way
     // to give a DYNAMIC object a custom mesh shape (Jolt triangle meshes can
     // only be static). `desc.shape` is ignored; motion/mass/friction/etc. apply.
@@ -136,8 +146,11 @@ public:
     // terrains, triangle meshes and hulls are kept (by what they are made of),
     // so the add_* call with the same data only places it.
     static void prepare_terrain(const TerrainGrid& grid);
-    static void prepare_mesh(const std::vector<glm::vec3>& triangles);
     static void prepare_convex(const std::vector<glm::vec3>& points);
+    // Once after many bodies were added: the tree that rays and contacts find them
+    // by is built for all of them. Without it the first steps and rays go through
+    // them one after another.
+    void   optimize();
     // The lowest point of any body now in the world (0 without bodies).
     float  lowest_point() const;
     // A STATIC terrain collider centred on `center` (vertex (0,0) at

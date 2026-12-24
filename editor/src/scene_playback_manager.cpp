@@ -34,6 +34,31 @@
 
 namespace schizo::editor {
 
+namespace {
+/// When the file was last written, or the beginning of time when it is not there.
+std::filesystem::file_time_type file_stamp(const std::string& path) {
+    std::error_code ec;
+    const auto stamp = std::filesystem::last_write_time(utf8_path(resolve_asset_path(path)), ec);
+    return ec ? std::filesystem::file_time_type{} : stamp;
+}
+
+std::vector<glm::vec3> in_size(std::vector<glm::vec3> points, const glm::vec3& scale) {
+    for (glm::vec3& p : points) p *= scale;
+    return points;
+}
+
+/// Every tree and rock that is solid in Play: `each(layer, instance)`.
+template <typename Each>
+void for_each_solid_plant(schizo::scene::FoliageComponent& foliage, const schizo::scene::TerrainComponent& terrain, const Each& each) {
+    const auto& layers  = foliage.Layers();
+    const auto& scatter = foliage.Scatter(terrain);
+    for (size_t l = 0; l < layers.size() && l < scatter.size(); ++l)
+        if (schizo::scene::foliage_solid(layers[l]))
+            for (const auto& cell : scatter[l].cells)
+                for (const auto& instance : cell.items) each(layers[l], instance);
+}
+}  // namespace
+
 ScenePlaybackManager::ScenePlaybackManager() = default;
 
 ScenePlaybackManager::~ScenePlaybackManager() {
@@ -42,8 +67,7 @@ ScenePlaybackManager::~ScenePlaybackManager() {
 
 bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> scene) {
     if (is_playing_) {
-        auto logger = spdlog::get("editor");
-        if (logger) logger->warn("Scene already playing");
+        spdlog::warn("Scene already playing");
         return false;
     }
 
@@ -56,8 +80,7 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
 
     // Find and setup player entity
     if (!FindAndSetupPlayer()) {
-        auto logger = spdlog::get("editor");
-        if (logger) logger->error("Failed to find player entity in scene");
+        spdlog::error("Failed to find player entity in scene");
         before_play_.clear();
         scene_ = nullptr;
         return false;
@@ -65,8 +88,7 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
 
     // Attach character controller
     if (!AttachCharacterController()) {
-        auto logger = spdlog::get("editor");
-        if (logger) logger->error("Failed to attach character controller");
+        spdlog::error("Failed to attach character controller");
         before_play_.clear();
         scene_ = nullptr;
         player_entity_ = nullptr;
@@ -77,8 +99,7 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
     // first-person, third-person, top-down, etc.; that is game code.
     { GWS_PROFILE_ZONE("play.camera"); SetupPlaybackCamera(); }
     if (!playback_camera_) {
-        auto logger = spdlog::get("editor");
-        if (logger) logger->error("Failed to set up player camera");
+        spdlog::error("Failed to set up player camera");
         before_play_.clear();
         scene_ = nullptr;
         player_entity_ = nullptr;
@@ -114,8 +135,7 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
         }
     }
 
-    auto logger = spdlog::get("editor");
-    if (logger) logger->info("Scene playback started with camera: {}",
+    spdlog::info("Scene playback started with camera: {}",
                              playback_camera_ ? playback_camera_->GetName() : "none");
 
     return true;
@@ -148,8 +168,7 @@ void ScenePlaybackManager::StopPlayback() {
     player_controller_ = nullptr;
     scene_ = nullptr;
 
-    auto logger = spdlog::get("editor");
-    if (logger) logger->info("Scene playback stopped");
+    spdlog::info("Scene playback stopped");
 }
 
 void ScenePlaybackManager::Update(float delta_time) {
@@ -181,13 +200,10 @@ bool ScenePlaybackManager::FindAndSetupPlayer() {
     player_entity_ = scene_->GetEntityByName("Player");
     
     if (!player_entity_) {
-        auto logger = spdlog::get("editor");
-        if (logger) logger->warn("No entity named 'Player' found in scene");
+        spdlog::warn("No entity named 'Player' found in scene");
         return false;
     }
     
-    auto logger = spdlog::get("editor");
-    if (logger) logger->info("Player entity found: {}", player_entity_->GetName());
     
     return true;
 }
@@ -203,13 +219,9 @@ bool ScenePlaybackManager::AttachCharacterController() {
         player_controller_ = std::make_shared<engine::character::CharacterController>(
             entt::null);
 
-        auto logger = spdlog::get("editor");
-        if (logger) logger->info("CharacterController attached to player '{}'",
-                                 player_entity_->GetName());
         return true;
     } catch (const std::exception& e) {
-        auto logger = spdlog::get("editor");
-        if (logger) logger->error("Exception when attaching CharacterController: {}",
+        spdlog::error("Exception when attaching CharacterController: {}",
                                   e.what());
         return false;
     }
@@ -577,9 +589,8 @@ void ScenePlaybackManager::ApplyOriginShift(const glm::vec3& shift) {
 }
 
 void ScenePlaybackManager::SetupPlaybackCamera() {
-    auto logger = spdlog::get("editor");
     if (!player_entity_ || !scene_) {
-        if (logger) logger->error("SetupPlaybackCamera: player or scene is null");
+        spdlog::error("SetupPlaybackCamera: player or scene is null");
         return;
     }
 
@@ -602,7 +613,6 @@ void ScenePlaybackManager::SetupPlaybackCamera() {
         if (!playback_camera_) return;
         playback_camera_->SetParent(player_entity_);
         playback_camera_->SetTag("Camera");
-        if (logger) logger->info("Playback camera: created PlayerCamera");
     }
 
     // Preserve the authored transform exactly. Playback only ensures that the
@@ -610,8 +620,15 @@ void ScenePlaybackManager::SetupPlaybackCamera() {
     if (!playback_camera_->GetComponent<schizo::scene::CameraComponent>())
         playback_camera_->AddComponent<schizo::scene::CameraComponent>();
 
-    if (logger) logger->info("Playback camera: '{}' (authored transform preserved)",
+    spdlog::info("Playback camera: '{}' (authored transform preserved)",
                              playback_camera_->GetName());
+}
+
+// How large an object is along its axes, negative where it is mirrored: GetWorldScale() has no
+// signs, and a mirrored house was solid where the other half of it would be.
+static glm::vec3 mirrored_size(const schizo::scene::Transform& at) {
+    const glm::mat3 is(at.GetWorldMatrix()), turned = glm::mat3_cast(at.GetWorldRotation());
+    return {glm::dot(is[0], turned[0]), glm::dot(is[1], turned[1]), glm::dot(is[2], turned[2])};
 }
 
 // The body a collider makes. False: its shape is a mesh, whose triangles the caller has.
@@ -661,70 +678,66 @@ static bool collider_body(const schizo::scene::ColliderComponent& c, const schiz
 
 void ScenePlaybackManager::BuildPhysicsWorld() {
     TearDownPhysicsWorld();
+    without_ = 0;
     if (!scene_) return;
 
-    // Where the triangles came from. Counted rather than merely used, because
-    // "it got faster" and "it stopped reading the disk" are different claims and
-    // only the second one is the fix â€” a silent fallback to the disk path would
-    // restore the 609 ms stall with nothing in the log to say so.
-    std::unordered_map<std::string, std::vector<glm::vec3>> tri_memo;
-    size_t stats_from_disk = 0, stats_from_memo = 0;
-
     using namespace schizo::physics;
+    // Room for all there is, and for what a game makes while it plays. With a fixed number
+    // the trees of a large map took every place, and its houses had no collision.
+    size_t bodies = 0;
+    for (const auto& ent : scene_->GetEntities()) {
+        if (!ent || !ent->IsActiveInHierarchy()) continue;
+        if (const auto terr = ent->GetComponent<schizo::scene::TerrainComponent>()) {
+            bodies += 2;      // the ground, and the patch round its holes
+            if (const auto fol = ent->GetComponent<schizo::scene::FoliageComponent>()) for_each_solid_plant(*fol, *terr, [&](const auto&, const auto&) { ++bodies; });
+        } else if (ent->GetComponent<schizo::scene::ColliderComponent>()) ++bodies;
+    }
+    constexpr size_t kForTheGame = 16384, kAtLeast = 65536;
     physics_world_ = std::make_unique<PhysicsWorld>();
-    if (!physics_world_->init(glm::vec3(0.0f, -9.81f, 0.0f))) {
-        auto logger = spdlog::get("editor");
-        if (logger) logger->error("BuildPhysicsWorld: Jolt PhysicsWorld init failed");
+    if (!physics_world_->init(glm::vec3(0.0f, -9.81f, 0.0f), static_cast<uint32_t>(std::max(kAtLeast, bodies + kForTheGame)))) {
+        spdlog::error("BuildPhysicsWorld: Jolt PhysicsWorld init failed");
         physics_world_.reset();
         return;
     }
 
-    size_t built = 0;
-    auto logger = spdlog::get("editor");
+    size_t built = 0, without = 0;      // without: a collider that came to nothing
+    std::string without_name;
 
-    // Mesh colliders' triangles, before the bodies: from the last Play when
-    // the file has not changed, or else parsed from disk -- all the files at
-    // once, on the job workers, instead of one after another on this thread
-    // (the renderer parses its meshes on a worker and keeps no CPU copy, so
-    // this used to be a synchronous load per file in the frame that entered
-    // Play: 609 ms in a real project).
+    // The models of Mesh colliders, before the bodies: from the last Play when the file has
+    // not changed, or else from disk -- all of them at once, on the job workers. One shape
+    // for each file, whatever sizes it stands there in: made for every object anew they took
+    // 14 s of the start in a city of 8,300 houses.
+    models_read_ = models_kept_ = 0;
     {
         GWS_PROFILE_ZONE("physics.collider_meshes");
-        std::vector<std::string> to_parse;
+        struct Use { bool still = false, moving = false; };
+        std::unordered_map<std::string, Use> uses;
         for (const auto& ent : scene_->GetEntities()) {
             if (!ent || !ent->IsActiveInHierarchy()) continue;
-            auto col = ent->GetComponent<schizo::scene::ColliderComponent>();
-            auto* mc = ent->GetMeshComponent();
+            const auto col = ent->GetComponent<schizo::scene::ColliderComponent>();
+            const auto* mc = std::as_const(*ent).GetMeshComponent();
             if (!col || col->GetShape() != schizo::scene::ColliderShape::Mesh || !mc || mc->mesh_path.empty()) continue;
-            const std::string& path = mc->mesh_path;
-            if (tri_memo.count(path)) continue;
-            std::error_code ec;
-            const auto stamp = std::filesystem::last_write_time(utf8_path(resolve_asset_path(path)), ec);
-            if (auto it = collider_meshes_.find(path); it != collider_meshes_.end() && !ec && it->second.stamp == stamp) {
-                tri_memo.emplace(path, it->second.tris);
-                ++stats_from_memo;
-                continue;
-            }
-            if (std::find(to_parse.begin(), to_parse.end(), path) == to_parse.end()) to_parse.push_back(path);
+            Use& use = uses[mc->mesh_path];
+            (col->IsSimulated() ? use.moving : use.still) = true;
         }
-        std::vector<std::vector<glm::vec3>> parsed(to_parse.size());
-        auto parse = [&](size_t i) {
+        std::vector<std::pair<const std::string*, ColliderMesh>> to_read;
+        for (const auto& [path, use] : uses) {
+            const auto kept = collider_meshes_.find(path);
+            if (kept != collider_meshes_.end() && kept->second.has(use.still, use.moving) && file_stamp(path) == kept->second.stamp) ++models_kept_;
+            else to_read.push_back({&path, {}});
+        }
+        const auto read = [&](size_t i) {
             GWS_PROFILE_ZONE("physics.collider_parse");
-            collider_triangles(to_parse[i], parsed[i]);
+            const Use& use = uses.at(*to_read[i].first);
+            to_read[i].second = ColliderMesh::read(*to_read[i].first, use.still, use.moving);
         };
         auto& js = gws::jobs::JobSystem::instance();
-        if (js.initialized() && to_parse.size() > 1)
-            js.parallel_for(0, to_parse.size(), parse, 1);
+        if (js.initialized() && to_read.size() > 1)
+            js.parallel_for(0, to_read.size(), read, 1);
         else
-            for (size_t i = 0; i < to_parse.size(); ++i) parse(i);
-        for (size_t i = 0; i < to_parse.size(); ++i) {
-            if (parsed[i].empty()) continue;   // the log has said why
-            std::error_code ec;
-            const auto stamp = std::filesystem::last_write_time(utf8_path(resolve_asset_path(to_parse[i])), ec);
-            collider_meshes_[to_parse[i]] = {ec ? std::filesystem::file_time_type{} : stamp, parsed[i]};
-            tri_memo.emplace(to_parse[i], std::move(parsed[i]));
-            ++stats_from_disk;
-        }
+            for (size_t i = 0; i < to_read.size(); ++i) read(i);
+        for (auto& [path, model] : to_read) collider_meshes_[*path] = std::move(model);
+        models_read_ = to_read.size();
     }
     // Rivers are shaped as the renderer shapes them (water_shape.h): from all
     // the scene's still water, rivers and ground.
@@ -782,8 +795,6 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                         v.half_size = (hi - lo) * 0.5f;
                     }
                     water_volumes_.push_back(v);
-                    if (logger) logger->info("  +water volume '{}' (level {:.2f})",
-                                             ent->GetName(), v.level);
                 }
             }
             // Water entities have no collider â€” nothing else to build.
@@ -814,10 +825,9 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                     const BodyId tid = physics_world_->add_terrain_body(g, tt->GetWorldPosition(), &patch);
                     if (tid != kInvalidBody) {
                         entity_bodies_.emplace(ent->GetId(), tid);
-                        if (patch != kInvalidBody) extra_bodies_.emplace(patch, ent->GetId());
+                        body_entities_.emplace(tid, ent->GetId());
+                        if (patch != kInvalidBody) body_entities_.emplace(patch, ent->GetId());
                         ++built;
-                        if (logger) logger->info("  +terrain collider '{}' ({}x{} height field{})",
-                                                 ent->GetName(), g.res, g.res, patch != kInvalidBody ? " + hole patch" : "");
                         // Automated runs: the collider stands where the terrain is drawn
                         // (down-rays at a few grid points against its heights).
                         if (std::getenv("GWS_TEST_PLAY")) {
@@ -841,26 +851,20 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                 }
                 // Solid foliage: a static capsule per trunk, a sphere per rock.
                 if (auto fol = ent->GetComponent<schizo::scene::FoliageComponent>()) {
-                    const auto& layers = fol->Layers();
-                    const auto& scatter = fol->Scatter(*terr);
                     const glm::vec3 origin = tt->GetWorldPosition();
                     size_t solid = 0;
-                    for (size_t li = 0; li < layers.size() && li < scatter.size(); ++li) {
-                        if (!schizo::scene::foliage_solid(layers[li])) continue;
-                        for (const auto& cell : scatter[li].cells)
-                            for (const auto& in : cell.items) {
-                                const auto c = schizo::scene::foliage_collider(layers[li], in);
-                                BodyDesc d;
-                                d.shape    = c.sphere ? ShapeType::Sphere : ShapeType::Capsule;
-                                d.radius   = c.radius;
-                                d.height   = c.height;
-                                d.position = origin + c.center;
-                                d.motion   = MotionType::Static;
-                                d.mass     = 0.0f;
-                                d.friction = 0.7f;
-                                if (physics_world_->add_body(d) != kInvalidBody) ++solid;
-                            }
-                    }
+                    for_each_solid_plant(*fol, *terr, [&](const schizo::scene::FoliageLayer& layer, const schizo::scene::FoliageInstance& in) {
+                        const auto c = schizo::scene::foliage_collider(layer, in);
+                        BodyDesc d;
+                        d.shape    = c.sphere ? ShapeType::Sphere : ShapeType::Capsule;
+                        d.radius   = c.radius;
+                        d.height   = c.height;
+                        d.position = origin + c.center;
+                        d.motion   = MotionType::Static;
+                        d.mass     = 0.0f;
+                        d.friction = 0.7f;
+                        if (physics_world_->add_body(d) != kInvalidBody) ++solid;
+                    });
                     if (solid > 0) spdlog::info("[physics] solid foliage on '{}': {} trunks and rocks", ent->GetName(), solid);
                 }
                 {
@@ -878,8 +882,6 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                     v.half_size = glm::vec2(terr->IsWaterToHorizon() ? 40000.0f : terr->GetSize() * 0.5f);
                     v.level     = wp.y + terr->GetWaterLevel();
                     water_volumes_.push_back(v);
-                    if (logger) logger->info("  +terrain water volume '{}' (level {:.2f})",
-                                             ent->GetName(), v.level);
                 }
             }
             continue;
@@ -911,47 +913,27 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
             player_collider_offset_ = col->GetOffset();
             player_movement_.state = schizo::ecs::MovementState{};
             climbable_bodies_.clear();
-            if (logger) logger->info("  +player character (capsule r={:.2f} h={:.2f})", cd.radius, cd.height);
             continue;
         }
 
         BodyId id = kInvalidBody;
         if (col->GetShape() == schizo::scene::ColliderShape::Mesh) {
-            auto* mc = ent->GetMeshComponent();
-            std::vector<glm::vec3> tris;
-            if (!mc || mc->mesh_path.empty()) {
-                if (logger) logger->warn("MeshCollider on '{}' unavailable â€” skipped", ent->GetName());
-                continue;
-            }
-            // Memoised for this build: three colliders sharing one mesh used to
-            // parse the same file three times.
-            if (auto cached = tri_memo.find(mc->mesh_path); cached != tri_memo.end()) {
-                tris = cached->second;
-                ++stats_from_memo;
-            } else {
-                if (logger) logger->warn("MeshCollider on '{}' unavailable â€” skipped", ent->GetName());
-                continue;
-            }
-            for (auto& v : tris) v *= world_scale;           // bake scale into the verts
-            // Jolt's triangle meshes cannot move: what moves gets their convex hull.
-            if (col->IsSimulated()) {
-                GWS_PROFILE_ZONE("physics.convex_body");
-                id = physics_world_->add_convex_body(tris, d);
-            } else {
-                GWS_PROFILE_ZONE("physics.mesh_body");
-                id = physics_world_->add_mesh_body(tris, d);
-            }
+            const auto* mc = std::as_const(*ent).GetMeshComponent();
+            const auto model = mc ? collider_meshes_.find(mc->mesh_path) : collider_meshes_.end();
+            if (model != collider_meshes_.end()) id = AddModelBody(model->second, col->IsSimulated(), mirrored_size(*t), d);
         } else if (shaped) {
             id = physics_world_->add_body(d);
         }
-        if (id == kInvalidBody) continue;
-
+        if (id == kInvalidBody) {
+            if (without++ == 0) without_name = ent->GetName();
+            continue;
+        }
         entity_bodies_.emplace(ent->GetId(), id);
+        body_entities_.emplace(id, ent->GetId());
         if (col->IsSimulated()) dynamic_entities_.push_back(ent->GetId());  // incl. dynamic mesh (convex)
-        if (logger) logger->info("  +body '{}' [{}] shape={}", ent->GetName(),
-                                 col->IsTrigger() ? "Trigger" : col->IsDynamic() ? "Dynamic" : "Static", static_cast<int>(col->GetShape()));
         ++built;
     }
+    physics_world_->optimize();
     // The physical rivers, shaped as they show: level, width and current.
     bodies_zone.reset();
     water_set.ground = [ground_terrains](float x, float z, float& h) {
@@ -1048,15 +1030,10 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
     // Far enough under everything that nothing there can be stood on.
     world_floor_ = built ? physics_world_->lowest_point() - 50.0f : -FLT_MAX;
     if (player_entity_ && player_entity_->GetTransform()) last_ground_ = player_entity_->GetTransform()->GetWorldPosition();
-    last_mesh_from_disk_  = stats_from_disk;
-    last_mesh_from_memo_  = stats_from_memo;
-    if (logger) logger->info("Jolt PhysicsWorld built: {} bodies, {} dynamic, player={}",
-                             built, dynamic_entities_.size(),
-                             player_char_id_ != 0xFFFFFFFFu ? "yes" : "no");
-    if (logger && (stats_from_disk || stats_from_memo)) {
-        // Read from disk: the first Play, or a file that changed since.
-        logger->info("  mesh colliders: {} kept from before or shared, {} read from disk", stats_from_memo, stats_from_disk);
-    }
+    without_ = without;
+    if (without) spdlog::warn("[physics] {} objects have a collider that nothing collides with (no room, no size, or a model that is missing or empty): '{}'{}", without, without_name, without > 1 ? " and others" : "");
+    spdlog::info("[physics] {} bodies ({} that move), room for {}; models of Mesh colliders: {} here from before, {} read",
+                 physics_world_->body_count(), dynamic_entities_.size(), std::max(kAtLeast, bodies + kForTheGame), models_kept_, models_read_);
 }
 
 uint64_t ScenePlaybackManager::PhysicsPrepareSignature(const schizo::scene::Scene& scene) {
@@ -1075,17 +1052,17 @@ uint64_t ScenePlaybackManager::PhysicsPrepareSignature(const schizo::scene::Scen
         const auto* mc = ent->GetMeshComponent();
         if (!col || col->GetShape() != schizo::scene::ColliderShape::Mesh || !mc || mc->mesh_path.empty() || !ent->GetTransform()) continue;
         h.add(mc->mesh_path.data(), mc->mesh_path.size());
-        h.value(ent->GetTransform()->GetWorldScale());
         h.value(col->IsSimulated());
+        if (col->IsSimulated()) h.value(mirrored_size(*ent->GetTransform()));   // (what stays put is one shape in every size)
     }
     return h.a;
 }
 
 std::function<void()> ScenePlaybackManager::PreparePhysics(const std::shared_ptr<schizo::scene::Scene>& scene) {
     struct Ground { physics::PhysicsWorld::TerrainGrid grid; std::vector<float> heights; std::vector<uint8_t> holes; };
-    struct MeshJob { std::string path; std::vector<std::pair<glm::vec3, bool>> uses; std::vector<glm::vec3> tris; };   // uses: scale, dynamic
+    struct MeshJob { bool still = false; std::vector<glm::vec3> moving; ColliderMesh kept; };   // moving: the sizes of what does
     auto grounds = std::make_shared<std::vector<Ground>>();
-    auto meshes  = std::make_shared<std::vector<MeshJob>>();
+    auto meshes  = std::make_shared<std::unordered_map<std::string, MeshJob>>();
     if (scene) for (const auto& ent : scene->GetEntities()) {
         if (!ent || !ent->IsSwitchedOn()) continue;
         if (const auto terr = ent->GetComponent<schizo::scene::TerrainComponent>()) {
@@ -1101,11 +1078,13 @@ std::function<void()> ScenePlaybackManager::PreparePhysics(const std::shared_ptr
         const auto col = ent->GetComponent<schizo::scene::ColliderComponent>();
         const auto* mc = ent->GetMeshComponent();
         if (!col || col->GetShape() != schizo::scene::ColliderShape::Mesh || !mc || mc->mesh_path.empty() || !ent->GetTransform()) continue;
-        auto it = std::find_if(meshes->begin(), meshes->end(), [&](const MeshJob& j) { return j.path == mc->mesh_path; });
-        if (it == meshes->end()) { meshes->push_back({mc->mesh_path, {}, {}}); it = std::prev(meshes->end()); }
-        it->uses.push_back({ent->GetTransform()->GetWorldScale(), col->IsSimulated()});
+        MeshJob& job = (*meshes)[mc->mesh_path];
+        if (col->IsSimulated()) job.moving.push_back(mirrored_size(*ent->GetTransform()));
+        else                    job.still = true;
     }
     if (grounds->empty() && meshes->empty()) return {};
+    for (auto& [path, job] : *meshes)
+        if (const auto kept = collider_meshes_.find(path); kept != collider_meshes_.end() && kept->second.has(job.still, !job.moving.empty())) job.kept = kept->second;
     prepared_ = std::make_shared<PreparedMeshes>();
     return [grounds, meshes, out = prepared_] {
         for (Ground& g : *grounds) {
@@ -1113,20 +1092,43 @@ std::function<void()> ScenePlaybackManager::PreparePhysics(const std::shared_ptr
             g.grid.holes = g.holes.data();
             physics::PhysicsWorld::prepare_terrain(g.grid);
         }
-        for (MeshJob& j : *meshes) {
-            // The stamp first: a file saved while it is read is read again in Play.
-            std::error_code ec;
-            const auto stamp = std::filesystem::last_write_time(utf8_path(resolve_asset_path(j.path)), ec);
-            if (ec || !collider_triangles(j.path, j.tris)) continue;
-            for (const auto& [scale, dynamic] : j.uses) {
-                std::vector<glm::vec3> tris = j.tris;
-                for (auto& v : tris) v *= scale;   // as BuildPhysicsWorld bakes it
-                if (dynamic) physics::PhysicsWorld::prepare_convex(tris);
-                else         physics::PhysicsWorld::prepare_mesh(tris);
-            }
-            out->meshes.push_back({j.path, {stamp, std::move(j.tris)}});
+        for (auto& [path, job] : *meshes) {
+            ColliderMesh& model = job.kept;
+            if (!model.has(job.still, !job.moving.empty()) || file_stamp(path) != model.stamp) model = ColliderMesh::read(path, job.still, !job.moving.empty());
+            if (!model.has(job.still, !job.moving.empty())) continue;
+            for (const glm::vec3& scale : job.moving) physics::PhysicsWorld::prepare_convex(in_size(*model.points, scale));
+            out->meshes.push_back({path, std::move(model)});
         }
     };
+}
+
+ScenePlaybackManager::ColliderMesh ScenePlaybackManager::ColliderMesh::read(const std::string& path, bool for_still, bool for_moving) {
+    ColliderMesh model;
+    model.stamp = file_stamp(path);      // first: a file saved while it is read is read again
+    std::vector<glm::vec3> triangles;
+    if (!collider_triangles(path, triangles)) return model;      // the log has said why
+    if (for_still) model.still = physics::PhysicsWorld::make_model_shape(triangles);
+    // A small one is kept for what a game may throw later; a part of a city is not (36 bytes a triangle).
+    constexpr size_t kSmall = 3 * 20000;
+    if (for_moving || triangles.size() <= kSmall) model.points = std::make_shared<const std::vector<glm::vec3>>(std::move(triangles));
+    return model;
+}
+
+const ScenePlaybackManager::ColliderMesh& ScenePlaybackManager::ColliderMeshOf(const std::string& path, bool for_still, bool for_moving) {
+    ColliderMesh& kept = collider_meshes_[path];
+    if (!kept.has(for_still, for_moving) || kept.stamp != file_stamp(path)) {
+        GWS_PROFILE_ZONE("physics.collider_parse");
+        kept = ColliderMesh::read(path, for_still || kept.still, for_moving || kept.points);
+    }
+    return kept;
+}
+
+uint32_t ScenePlaybackManager::AddModelBody(const ColliderMesh& model, bool moves, const glm::vec3& scale, const schizo::physics::BodyDesc& desc) {
+    if (!moves) return physics_world_->add_model_body(model.still, scale, desc);
+    if (!model.points) return schizo::physics::kInvalidBody;
+    // Jolt's triangle meshes cannot move: what moves gets their convex hull. Made in its own
+    // size, because a scaled hull has its rounded edges scaled too.
+    { GWS_PROFILE_ZONE("physics.convex_body"); return physics_world_->add_convex_body(in_size(*model.points, scale), desc); }
 }
 
 void ScenePlaybackManager::MergePreparedColliders() {
@@ -1145,7 +1147,7 @@ void ScenePlaybackManager::ReturnPlayerToWorld() {
 
 void ScenePlaybackManager::TearDownPhysicsWorld() {
     entity_bodies_.clear();
-    extra_bodies_.clear();
+    body_entities_.clear();
     dynamic_entities_.clear();
     remote_player_bodies_.clear();
     water_volumes_.clear();
@@ -1289,10 +1291,8 @@ int ScenePlaybackManager::PushBodies(const glm::vec3& at, float radius, float fo
 }
 
 uint32_t ScenePlaybackManager::EntityForBody(uint32_t body_id) const {
-    for (const auto& [eid, bid] : entity_bodies_)
-        if (bid == body_id) return eid;
-    auto it = extra_bodies_.find(body_id);
-    return it != extra_bodies_.end() ? it->second : 0;
+    const auto it = body_entities_.find(body_id);
+    return it != body_entities_.end() ? it->second : 0;
 }
 
 bool ScenePlaybackManager::AddRuntimeBody(const std::shared_ptr<schizo::scene::Entity>& ent) {
@@ -1311,23 +1311,14 @@ bool ScenePlaybackManager::AddRuntimeBody(const std::shared_ptr<schizo::scene::E
         // reads their file once, and again when it has changed.
         const auto* mesh = std::as_const(*ent).GetMeshComponent();
         if (!mesh || mesh->mesh_path.empty()) return false;
-        std::error_code ec;
-        const auto stamp = std::filesystem::last_write_time(utf8_path(resolve_asset_path(mesh->mesh_path)), ec);
-        ColliderMesh& kept = collider_meshes_[mesh->mesh_path];
-        if (ec || kept.stamp != stamp || kept.tris.empty()) {
-            GWS_PROFILE_ZONE("physics.collider_parse");
-            collider_triangles(mesh->mesh_path, kept.tris);
-            kept.stamp = ec ? std::filesystem::file_time_type{} : stamp;
-        }
-        std::vector<glm::vec3> triangles = kept.tris;
-        if (triangles.empty()) return false;
-        for (auto& vertex : triangles) vertex *= t->GetWorldScale();
-        id = col->IsSimulated() ? physics_world_->add_convex_body(triangles, d) : physics_world_->add_mesh_body(triangles, d);
+        const bool moves = col->IsSimulated();
+        id = AddModelBody(ColliderMeshOf(mesh->mesh_path, !moves, moves), moves, mirrored_size(*t), d);
     } else if (shaped) {
         id = physics_world_->add_body(d);
     }
     if (id == kInvalidBody) return false;
     entity_bodies_.emplace(ent->GetId(), id);
+    body_entities_.emplace(id, ent->GetId());
     if (col->IsSimulated()) dynamic_entities_.push_back(ent->GetId());
     return true;
 }
@@ -1336,6 +1327,7 @@ void ScenePlaybackManager::RemoveBodyForEntity(uint32_t entity_id) {
     auto it = entity_bodies_.find(entity_id);
     if (it == entity_bodies_.end()) return;
     if (physics_world_) physics_world_->remove_body(it->second);
+    body_entities_.erase(it->second);
     entity_bodies_.erase(it);
     dynamic_entities_.erase(
         std::remove(dynamic_entities_.begin(), dynamic_entities_.end(), entity_id),

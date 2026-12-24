@@ -78,12 +78,23 @@ glm::vec3 Transform::GetWorldPosition() const {
 }
 
 glm::quat Transform::GetWorldRotation() const {
-    glm::vec3 scale = GetWorldScale();
-    glm::mat4 rotmat = GetWorldMatrix();
-    rotmat[0] /= scale.x;
-    rotmat[1] /= scale.y;
-    rotmat[2] /= scale.z;
-    return glm::quat_cast(rotmat);
+    const glm::vec3 scale = GetWorldScale();
+    // Flat: its matrix does not say any more how it is turned.
+    if (std::min({scale.x, scale.y, scale.z}) < 1e-12f)
+        return parent_ ? parent_->GetWorldRotation() * local_rotation_ : local_rotation_;
+    glm::mat3 turned(GetWorldMatrix());
+    turned[0] /= scale.x;
+    turned[1] /= scale.y;
+    turned[2] /= scale.z;
+    // Mirrored, that is no turn, and a quaternion made of it is worth nothing. The mirroring
+    // comes out where its own size has it, or along x when it is a parent's.
+    if (glm::determinant(turned) < 0.0f) {
+        const glm::bvec3 own = glm::lessThan(local_scale_, glm::vec3(0.0f));
+        const int axis = own.y && !own.x ? 1 : own.z && !own.x ? 2 : 0;
+        if (glm::all(own)) turned = -turned;
+        else turned[axis] = -turned[axis];
+    }
+    return glm::quat_cast(turned);
 }
 
 glm::vec3 Transform::GetWorldScale() const {

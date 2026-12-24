@@ -87,6 +87,16 @@ cloth were pulled tight around it, without its holes and dents.
 
 People do not slide: friction and bounce are for things. Before v0.9.51 a trigger was solid.
 
+A size below zero mirrors an object, and it is solid where you see it. Until v0.9.52 a mirrored
+object with a Mesh collider was solid turned the wrong way.
+
+**Many of them.** A map may have as many solid things as it needs, solid plants included.
+A model that is placed a thousand times is read once, whatever sizes it is placed in, and not
+again when you press Play the next time. When something has a Mesh collider and its model is
+missing, a message says so as Play starts, and the log names the object. Until v0.9.52 there
+was room for 65,535 solid things: on a map with more trees than that, the houses had no
+collision and nothing said so.
+
 ## For programmers
 
 `import_model` (`engine/core/asset_pipeline/model_import.h`) reads OBJ, FBX and USD for the
@@ -95,8 +105,12 @@ mesh is shown where) and `Model::ShapeOf` (its points, whatever the file keeps t
 `third_party/tinygltf/tinygltf.hpp`, which is our own code. The renderer, the physics and
 the cooker all use those two. `generate_tangents` (`engine/renderer/include/mesh_tangents.h`)
 is what a normal map gets when the file has no tangents. The triangles of a Mesh collider come
-from `collider_triangles` (`editor/src/collider_mesh.cpp`).
+from `collider_triangles` (`editor/src/collider_mesh.cpp`). `ScenePlaybackManager` keeps the
+finished shape of each model and gives it to the physics as often as it is placed
+(`PhysicsWorld::add_model_body`).
 
 `modelimport_check` writes one plate in every format and in every way a glTF can keep it, and
 compares the picture, the collider and the cooked file with it; `model_check` loads it as the
 editor does, on the graphics card. `skinned_import_check` does the same for a model with bones.
+`playphysics_check` starts Play with 66,000 trees and with one model in 2,000 sizes, and asks
+with rays what is solid.

@@ -1148,6 +1148,19 @@ if(MINGW)
     target_link_options(modelimport_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
+# playphysics_check: the editor's play manager builds its physics world out of large
+# scenes: every collider gets its place, and a model is read and shaped once however
+# many sizes it stands there in.
+add_executable(playphysics_check
+    playphysics_check/main.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/scene_playback_manager.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/collider_mesh.cpp)
+target_link_libraries(playphysics_check PRIVATE editor_core gws_physics character renderer gws_model_import tinygltf)
+target_compile_features(playphysics_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(playphysics_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
 # anim_check: Stage 5 animation verification (headless, no device) — two-bone
 # + foot IK, and the data-driven AnimationStateMachine (transitions / blend /
 # root motion). The animation classes live in the renderer lib (pure CPU math).

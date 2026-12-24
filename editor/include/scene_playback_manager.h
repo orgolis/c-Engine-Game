@@ -68,16 +68,13 @@ public:
     void KeepForStop(const std::shared_ptr<schizo::scene::Entity>& entity) { before_play_.keep(entity); }
     const schizo::scene::SceneSnapshot& BeforePlay() const { return before_play_; }
 
-    /**
-     * Where the last BuildPhysicsWorld() got its mesh-collider triangles.
-     *
-     * Exposed because "play mode got faster" and "play mode stopped parsing
-     * OBJ files on the main thread" are different claims, and only the second
-     * is the fix. A non-zero disk count means a collider re-read a file in the
-     * frame that entered play mode — the 609 ms stall, back.
-     */
-    size_t LastMeshCollidersFromDisk()  const { return last_mesh_from_disk_; }
-    size_t LastMeshCollidersFromMemo()  const { return last_mesh_from_memo_; }
+    /// How many model files of Mesh colliders the last Play had to read, and how many it
+    /// still had from before. One read means a stall in the frame that enters Play.
+    size_t ModelsRead() const { return models_read_; }
+    size_t ModelsKept() const { return models_kept_; }
+    /// How many objects of the scene have a collider that came to nothing when Play began: no
+    /// room, no size, or a model that is missing or empty. (Solid plants without room are not in it.)
+    size_t WithoutCollision() const { return without_; }
 
     /**
      * Pause/resume playback
@@ -297,9 +294,7 @@ public:
     }
 
 private:
-    // Mesh-collider triangle provenance from the last BuildPhysicsWorld().
-    size_t last_mesh_from_disk_  = 0;
-    size_t last_mesh_from_memo_  = 0;
+    size_t models_read_ = 0, models_kept_ = 0, without_ = 0;   // the last BuildPhysicsWorld()
 
     std::shared_ptr<schizo::scene::Scene> scene_;
     std::shared_ptr<schizo::scene::Entity> player_entity_;
@@ -347,12 +342,20 @@ private:
     glm::vec3 fp_cam_local_{0.0f};                          // the camera's place on the player as authored
     bool      fp_cam_known_ = false, rig_was_third_ = false;
     std::unordered_map<uint32_t, uint32_t> entity_bodies_;   // entity id -> BodyId
-    std::unordered_map<uint32_t, uint32_t> extra_bodies_;    // BodyId -> entity id: an entity's second body (a terrain's hole patch)
-    // Collider triangles per mesh file, kept from one Play to the next (the
-    // renderer keeps no CPU copy of what it loads): parsed again only when
-    // the file changes.
-    struct ColliderMesh { std::filesystem::file_time_type stamp{}; std::vector<glm::vec3> tris; };
+    std::unordered_map<uint32_t, uint32_t> body_entities_;   // BodyId -> entity id: every body, an entity's second one too (a terrain's hole patch)
+    // What a model file collides as, kept from one Play to the next (the renderer keeps
+    // no CPU copy of what it loads) and read again only when the file changes.
+    struct ColliderMesh {
+        std::filesystem::file_time_type stamp{};
+        schizo::physics::PhysicsWorld::ModelShapeRef still;   // for what stays where it is: one shape, placed in any size
+        std::shared_ptr<const std::vector<glm::vec3>> points; // for what moves: its hull is another one in each size
+        bool has(bool for_still, bool for_moving) const { return (!for_still || still) && (!for_moving || points); }
+        static ColliderMesh read(const std::string& path, bool for_still, bool for_moving);
+    };
     std::unordered_map<std::string, ColliderMesh> collider_meshes_;
+    /// The one for this file, read now when it is not here or the file has changed.
+    const ColliderMesh& ColliderMeshOf(const std::string& path, bool for_still, bool for_moving);
+    uint32_t AddModelBody(const ColliderMesh& model, bool moves, const glm::vec3& scale, const schizo::physics::BodyDesc& desc);
     struct PreparedMeshes { std::vector<std::pair<std::string, ColliderMesh>> meshes; };
     std::shared_ptr<PreparedMeshes>        prepared_;             // parsed in the background, not merged yet
     schizo::physics::ContentHash           water_field_hash_;     // what water_field_kept_ was built from

@@ -1,0 +1,286 @@
+// ============================================================================
+// playphysics_check -- what has a collider collides, however large the map is.
+//
+// Play builds a physics world out of the scene. On a large map two things went wrong in
+// there without a word. Its trees took every place that world had, and the houses that came
+// after them were air. And every house made the shape of its model anew, in its own size,
+// so that a city of eight thousand of them took a quarter of a minute to start.
+//
+// The editor's own play manager is started here, without a window:
+//   [1] a wood with more trees than there used to be places, and houses behind it
+//   [2] one model in two thousand sizes, turned and mirrored: rays hit each of them where
+//       its triangles are, and its file is read once
+//   [3] a crate that a game throws: there at once, and new when its file has changed
+//   [4] a model that is missing is said, one without any height is as solid as the others
+//   [5] an object that is mirrored, by itself or by a parent, has a turn that is one
+// ============================================================================
+#include "scene_playback_manager.h"
+
+#include "collider_component.h"
+#include "entity.h"
+#include "foliage.h"
+#include "mesh_component.h"
+#include "scene.h"
+#include "terrain_component.h"
+#include "transform.h"
+
+#include "jobs/job_system.h"
+#include "physics/jolt_physics.h"
+
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
+
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <vector>
+
+using namespace schizo::scene;
+using schizo::editor::ScenePlaybackManager;
+namespace fs = std::filesystem;
+
+namespace {
+
+int g_passed = 0, g_failed = 0;
+void check(bool ok, const std::string& what) {
+    std::printf("  %s %s\n", ok ? "OK  " : "FAIL", what.c_str());
+    (ok ? g_passed : g_failed)++;
+}
+
+double ms_since(std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); }
+
+constexpr int kSide = 40;      // squares a side of the hilly roof below
+
+float roof(int x, int z) { return 0.6f + 0.1f * std::sin(0.7f * static_cast<float>(x)) * std::cos(0.9f * static_cast<float>(z)); }
+
+/// A box one metre wide with a hilly roof of 3,200 triangles, its floor at y = 0.
+void write_house(const fs::path& file, float height = 1.0f) {
+    std::ofstream f(file, std::ios::binary | std::ios::trunc);
+    for (int z = 0; z <= kSide; ++z)
+        for (int x = 0; x <= kSide; ++x)
+            f << "v " << static_cast<float>(x) / kSide - 0.5f << ' ' << roof(x, z) * height << ' ' << static_cast<float>(z) / kSide - 0.5f << '\n';
+    const auto at = [](int x, int z) { return z * (kSide + 1) + x + 1; };
+    for (int z = 0; z < kSide; ++z)
+        for (int x = 0; x < kSide; ++x)
+            f << "f " << at(x, z) << ' ' << at(x, z + 1) << ' ' << at(x + 1, z + 1) << ' ' << at(x + 1, z) << '\n';
+    f << "v -0.5 0 -0.5\nv 0.5 0 -0.5\nv 0.5 0 0.5\nv -0.5 0 0.5\nf -4 -3 -2 -1\n";
+}
+
+std::shared_ptr<Scene> new_scene(const char* name) {
+    auto scene = std::make_shared<Scene>(name);
+    auto player = scene->CreateEntity("Player");
+    player->GetTransform()->SetWorldPosition({0.0f, 200.0f, 0.0f});
+    player->AddComponent<ColliderComponent>(ColliderShape::Capsule);
+    return scene;
+}
+
+std::shared_ptr<Entity> put(Scene& scene, const std::string& name, const glm::vec3& at, ColliderShape shape, const std::string& model = {}) {
+    auto e = scene.CreateEntity(name);
+    e->GetTransform()->SetWorldPosition(at);
+    e->AddComponent<ColliderComponent>(shape);
+    if (!model.empty()) e->GetMeshComponent()->mesh_path = model;
+    return e;
+}
+
+/// Whose is what a ray straight down meets, and how high up?
+struct Below { uint32_t whose = 0; float y = 0.0f; };
+Below below(ScenePlaybackManager& play, const glm::vec3& from) {
+    const auto hit = play.GetPhysicsWorld()->raycast(from, {0.0f, -1.0f, 0.0f}, 2000.0f);
+    return hit.hit ? Below{play.EntityForBody(hit.body), hit.position.y} : Below{};
+}
+
+}  // namespace
+
+int main() {
+    gws::jobs::JobSystem::instance().init();
+    const fs::path folder = fs::temp_directory_path() / "gws_playphysics_check";
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    fs::create_directories(folder);
+    const std::string house = (folder / "house.obj").generic_string(), crate = (folder / "crate.obj").generic_string();
+    write_house(folder / "house.obj");
+    write_house(folder / "crate.obj");
+
+    std::printf("playphysics_check\n[1] a wood, and houses behind it\n");
+    {
+        auto scene = new_scene("Wood");
+        auto ground = scene->CreateEntity("Ground");
+        auto terrain = ground->AddComponent<TerrainComponent>(64, 1000.0f);
+        auto wood = ground->AddComponent<FoliageComponent>();
+        FoliageLayer trees;
+        trees.density = 8.0f;
+        wood->MutableLayers().assign(1, trees);
+        const size_t count = wood->Scatter(*terrain)[0].count;
+        std::vector<std::shared_ptr<Entity>> houses;
+        for (int i = 0; i < 100; ++i) {
+            houses.push_back(put(*scene, "House", {(i % 10) * 90.0f - 405.0f, 30.0f, (i / 10) * 90.0f - 405.0f}, ColliderShape::Box));
+            houses.back()->GetComponent<ColliderComponent>()->SetHalfExtents(glm::vec3(10.0f));
+        }
+        ScenePlaybackManager play;
+        const auto t = std::chrono::steady_clock::now();
+        const bool started = play.StartPlayback(scene);
+        std::printf("     %zu trees, ready to play after %.0f ms\n", count, ms_since(t));
+        size_t solid = 0, trunks = 0, tried = 0;
+        for (const auto& h : houses) solid += started && below(play, h->GetTransform()->GetWorldPosition() + glm::vec3(3.0f, 50.0f, 2.0f)).whose == h->GetId();
+        if (started) for (const auto& cell : wood->Scatter(*terrain)[0].cells)
+            for (size_t i = 0; i < cell.items.size(); i += 97, ++tried)     // a ray into the side of some trunks
+                trunks += play.GetPhysicsWorld()->raycast(cell.items[i].pos + glm::vec3(3.0f, 1.0f, 0.0f), {-1.0f, 0.0f, 0.0f}, 3.0f).hit;
+        check(started && count > 66000, "there are more trees than the 65,536 places there used to be");
+        check(solid == houses.size(), std::to_string(solid) + " of 100 houses stop a ray");
+        check(tried > 500 && trunks == tried, std::to_string(trunks) + " of " + std::to_string(tried) + " trunks stop one");
+        check(started && play.WithoutCollision() == 0, "nothing was left without a place");
+        const auto late = put(*scene, "Late", {0.0f, 80.0f, 0.0f}, ColliderShape::Box);
+        check(started && play.AddRuntimeBody(late) && below(play, {0.1f, 100.0f, 0.1f}).whose == late->GetId(), "and there is one for what the game makes");
+        play.StopPlayback();
+    }
+
+    std::printf("[2] one model in two thousand sizes\n");
+    {
+        auto scene = new_scene("City");
+        std::vector<std::shared_ptr<Entity>> houses;
+        for (int i = 0; i < 2000; ++i) {
+            auto h = put(*scene, "House", {(i % 50) * 30.0f, 0.01f * static_cast<float>(i % 7), (i / 50) * 30.0f}, ColliderShape::Mesh, house);
+            const float mirrored = i % 5 == 4 ? -1.0f : 1.0f;
+            h->GetTransform()->SetLocalScale({mirrored * (3.0f + 0.005f * static_cast<float>(i)), 2.0f + 0.01f * static_cast<float>(i % 900), 15.0f - 0.004f * static_cast<float>(i)});
+            h->GetTransform()->SetWorldRotation(glm::angleAxis(0.37f * static_cast<float>(i), glm::vec3(0.0f, 1.0f, 0.0f)));
+            if (i % 11 == 0) h->GetTransform()->SetLocalScale(glm::vec3(1.0f));
+            houses.push_back(h);
+        }
+        ScenePlaybackManager play;
+        const auto look = [&](ScenePlaybackManager& playing, const char* when) {
+            size_t rays = 0, right = 0;
+            float worst = 0.0f;
+            for (size_t i = 0; i < houses.size(); ++i)
+                for (int k = 0; k < 3; ++k) {
+                    const int x = 1 + static_cast<int>((i * 7 + static_cast<size_t>(k) * 13) % (kSide - 1)), z = 1 + static_cast<int>((i * 3 + static_cast<size_t>(k) * 17) % (kSide - 1));
+                    // A hair beside the corner of the roof: exactly there a ray may find the gap between its triangles.
+                    const glm::vec3 want(houses[i]->GetTransform()->GetWorldMatrix() * glm::vec4((static_cast<float>(x) + 0.002f) / kSide - 0.5f, roof(x, z), (static_cast<float>(z) + 0.003f) / kSide - 0.5f, 1.0f));
+                    const Below b = below(playing, {want.x, 100.0f, want.z});
+                    ++rays;
+                    right += b.whose == houses[i]->GetId() && std::fabs(b.y - want.y) < 0.01f;
+                    if (b.whose == houses[i]->GetId()) worst = std::max(worst, std::fabs(b.y - want.y));
+                }
+            check(right == rays, std::string(when) + ": " + std::to_string(right) + " of " + std::to_string(rays) + " rays end on the roof they should (" + std::to_string(worst) + " m off at most)");
+        };
+        auto t = std::chrono::steady_clock::now();
+        const bool started = play.StartPlayback(scene);
+        const double first = ms_since(t);
+        check(started && play.ModelsRead() == 1 && play.ModelsKept() == 0, "its file is read once");
+        if (started) look(play, "the first Play");
+        play.StopPlayback();
+        t = std::chrono::steady_clock::now();
+        const bool again = play.StartPlayback(scene);
+        const double second = ms_since(t);
+        check(again && play.ModelsRead() == 0 && play.ModelsKept() == 1, "and not again for the next Play");
+        if (again) look(play, "the second");
+        play.StopPlayback();
+        // Each house's own copy of the 3,200 triangles took 1.7 ms and more: about four seconds.
+        std::printf("     ready to play after %.0f ms, the second time after %.0f ms\n", first, second);
+        check(first < 1500.0 && second < 1500.0, "in a moment both times");
+
+        // Got ready while somebody edits.
+        ScenePlaybackManager other;
+        const uint64_t sign = ScenePlaybackManager::PhysicsPrepareSignature(*scene);
+        houses[3]->GetTransform()->SetLocalScale(glm::vec3(4.0f));
+        check(ScenePlaybackManager::PhysicsPrepareSignature(*scene) == sign, "another size of a house is nothing to get ready for");
+        if (auto work = other.PreparePhysics(scene)) work();
+        other.MergePreparedColliders();
+        const bool ready = other.StartPlayback(scene);
+        check(ready && other.ModelsRead() == 0 && other.ModelsKept() == 1, "what was got ready before is not read in Play");
+        if (ready) look(other, "got ready before");
+        other.StopPlayback();
+    }
+
+    std::printf("[3] a crate that is thrown\n");
+    {
+        auto scene = new_scene("Hall");
+        put(*scene, "Floor", {0.0f, -10.0f, 0.0f}, ColliderShape::Box)->GetComponent<ColliderComponent>()->SetHalfExtents({50.0f, 10.0f, 50.0f});
+        put(*scene, "Still crate", {20.0f, 0.0f, 0.0f}, ColliderShape::Mesh, crate);
+        ScenePlaybackManager play;
+        const bool started = play.StartPlayback(scene);
+        const auto thrown = [&](float x, float size) {      // how high up is its middle when it lies still?
+            auto c = put(*scene, "Crate", {x, 6.0f, 0.0f}, ColliderShape::Mesh, crate);
+            c->GetTransform()->SetLocalScale(glm::vec3(size));
+            c->GetComponent<ColliderComponent>()->SetDynamic(true);
+            c->GetComponent<ColliderComponent>()->SetBounce(0.0f);
+            if (!started || !play.AddRuntimeBody(c)) return -1.0f;
+            for (int i = 0; i < 240; ++i) play.GetPhysicsWorld()->step(1.0f / 60.0f);
+            return play.GetPhysicsWorld()->get_state(play.BodyForEntity(c->GetId())).position.y;
+        };
+        const float small = thrown(0.0f, 1.0f), large = thrown(5.0f, 3.0f);
+        check(std::fabs(small) < 0.05f && std::fabs(large) < 0.05f, "it falls and lies on its floor, in two sizes");
+        const Below on_large = below(play, {5.0f, 20.0f, 0.0f});
+        check(on_large.y > 1.5f && on_large.y < 2.2f, "three times the size is three times as high (" + std::to_string(on_large.y) + " m)");
+        write_house(folder / "crate.obj", 3.0f);
+        fs::last_write_time(folder / "crate.obj", fs::last_write_time(folder / "crate.obj") + std::chrono::seconds(3), ec);
+        thrown(10.0f, 1.0f);
+        const Below tall = below(play, {10.0f, 20.0f, 0.0f});
+        check(tall.y > 1.5f && tall.y < 2.2f, "after its file has changed the next one is the new crate (" + std::to_string(tall.y) + " m high)");
+        play.StopPlayback();
+    }
+
+    std::printf("[4] a model that is missing, and one without any height\n");
+    {
+        auto scene = new_scene("Odd");
+        put(*scene, "Missing", {0.0f, 0.0f, 0.0f}, ColliderShape::Mesh, (folder / "not_there.obj").generic_string());
+        put(*scene, "No model", {5.0f, 0.0f, 0.0f}, ColliderShape::Mesh);
+        const auto flat = put(*scene, "Flat", {10.0f, 0.0f, 0.0f}, ColliderShape::Mesh, house);
+        flat->GetTransform()->SetLocalScale({1.0f, 0.0f, 1.0f});
+        const auto good = put(*scene, "Good", {15.0f, 0.0f, 0.0f}, ColliderShape::Mesh, house);
+        ScenePlaybackManager play;
+        const bool started = play.StartPlayback(scene);
+        check(started && below(play, {15.0f, 20.0f, 0.0f}).whose == good->GetId() && below(play, {0.0f, 20.0f, 0.0f}).whose == 0, "the one beside them is there, and Play goes on");
+        check(started && play.WithoutCollision() == 2, std::to_string(play.WithoutCollision()) + " are said to have no collision (2: the two without a model)");
+        const Below plate = started ? below(play, {10.0f, 20.0f, 0.0f}) : Below{};
+        check(plate.whose == flat->GetId() && std::fabs(plate.y) < 0.01f, "the flat one is something to stand on");
+        play.StopPlayback();
+    }
+
+    std::printf("[5] the turn of what is mirrored\n");
+    {
+        // The turn, and along its axes the size with its signs: together they are the matrix.
+        const auto off = [](const Transform& t) {
+            const glm::mat3 is(t.GetWorldMatrix()), turned = glm::mat3_cast(t.GetWorldRotation());
+            float worst = std::fabs(glm::determinant(turned) - 1.0f);
+            for (int i = 0; i < 3; ++i) worst = std::max(worst, glm::length(is[i] - turned[i] * glm::dot(is[i], turned[i])));
+            return worst;
+        };
+        auto scene = new_scene("Mirrors");
+        float own = 0.0f, parents = 0.0f, back = 0.0f, flat = 0.0f;
+        for (int i = 0; i < 64; ++i) {
+            const auto sign = [&](int bit) { return (i >> bit) & 1 ? -1.0f : 1.0f; };
+            const auto turn = [&](float k) { return glm::angleAxis(k * static_cast<float>(i + 1), glm::normalize(glm::vec3(std::sin(k * 7.0f), 0.4f, std::cos(k * 3.0f)))); };
+            const auto parent = scene->CreateEntity("Parent"), child = scene->CreateEntity("Child");
+            parent->GetTransform()->SetLocalScale(glm::vec3(sign(3), sign(4), sign(5)) * 2.0f);      // (as large along each axis: no shear)
+            parent->GetTransform()->SetLocalRotation(turn(0.7f));
+            child->GetTransform()->SetLocalScale({sign(0) * 0.5f, sign(1) * 3.0f, sign(2) * 1.5f});
+            child->GetTransform()->SetLocalRotation(turn(1.3f));
+            own = std::max(own, off(*child->GetTransform()));
+            // Given its own turn again, an object that is mirrored along one axis stays as it is.
+            if ((i & 7) == 0 || (i & 7) == 1 || (i & 7) == 2 || (i & 7) == 4 || (i & 7) == 7) {
+                const glm::mat4 was = child->GetTransform()->GetWorldMatrix();
+                child->GetTransform()->SetWorldRotation(child->GetTransform()->GetWorldRotation());
+                for (int c = 0; c < 3; ++c) back = std::max(back, glm::length(was[c] - child->GetTransform()->GetWorldMatrix()[c]));
+            }
+            child->SetParent(parent);
+            parents = std::max(parents, off(*child->GetTransform()));
+            child->GetTransform()->SetLocalScale({1.0f, 0.0f, 1.0f});
+            const glm::quat q = child->GetTransform()->GetWorldRotation();
+            flat = std::max(flat, std::isfinite(q.w) ? std::fabs(glm::dot(q, q) - 1.0f) : 1.0f);
+        }
+        check(own < 1e-4f, "eight ways to be mirrored (" + std::to_string(own) + " off at most)");
+        check(back < 1e-4f, "and none is changed by being given its own turn (" + std::to_string(back) + ")");
+        check(parents < 1e-4f, "by a parent as well (" + std::to_string(parents) + ")");
+        check(flat < 1e-4f, "one without any height has one too");
+    }
+
+    fs::remove_all(folder, ec);
+    gws::jobs::JobSystem::instance().shutdown();
+    std::printf("\n%d passed, %d failed\n", g_passed, g_failed);
+    return g_failed ? 1 : 0;
+}

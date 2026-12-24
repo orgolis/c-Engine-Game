@@ -137,8 +137,7 @@ bool collider_triangles(const std::string& path, std::vector<glm::vec3>& out) {
     }
     if (read && !out.empty()) return true;
     out.clear();
-    if (auto logger = spdlog::get("editor"))
-        logger->warn("MeshCollider: '{}' was not read: {}", path, read ? "there are no triangles in it, or it is cut off" : why);
+    spdlog::warn("[physics] the Mesh collider of '{}' was not read: {}", path, read ? "there are no triangles in it, or it is cut off" : why);
     return false;
 }
 
