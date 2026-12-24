@@ -1115,11 +1115,14 @@ target_compile_features(model_check PRIVATE cxx_std_20)
 # modelimport_check: one plate with a picture, written in every model format
 # (OBJ, glTF, FBX, USD, USDZ), must come out of the importers the same: size, up,
 # front, normals, which corner of the picture is where, and the picture itself --
-# also under turned, mirrored and unevenly scaled nodes.
+# also under turned, mirrored and unevenly scaled nodes. A glTF is read by the
+# cooker, the renderer and the Mesh collider: all three are compared (no device).
 add_executable(modelimport_check
     modelimport_check/main.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/collider_mesh.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../engine/core/asset_pipeline/gltf_import.cpp)
-target_link_libraries(modelimport_check PRIVATE gws_model_import tinygltf)
+target_include_directories(modelimport_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
+target_link_libraries(modelimport_check PRIVATE renderer gws_model_import tinygltf)
 target_compile_features(modelimport_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(modelimport_check PRIVATE -static -static-libgcc -static-libstdc++)

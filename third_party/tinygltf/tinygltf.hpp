@@ -2,6 +2,7 @@
 #define TINYGLTF_HEADER_ONLY_DEFINITION
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -175,6 +176,7 @@ struct Accessor {
     int byteOffset = 0;
     int componentType = 0; // 5120-BYTE, 5121-UNSIGNED_BYTE, etc
     int count = 0;
+    bool normalized = false; // whole numbers that stand for 0 .. 1 (or -1 .. 1)
     std::string type; // "SCALAR", "VEC2", "VEC3", "VEC4", "MAT2", "MAT3", "MAT4"
     std::vector<double> maxValues;
     std::vector<double> minValues;
@@ -285,17 +287,18 @@ struct Texture {
 struct TextureInfo {
     int index   = -1; // index into Model::textures
     int texCoord = 0; // TEXCOORD_<n> attribute selector
+    // KHR_texture_transform: where the picture lies. Files with small numbers for
+    // the points (KHR_mesh_quantization) stretch the picture back with it.
+    float offset[2] = {0.0f, 0.0f};
+    float stretch[2] = {1.0f, 1.0f};
+    float turn = 0.0f;
 };
 
-struct NormalTextureInfo {
-    int index   = -1;
-    int texCoord = 0;
+struct NormalTextureInfo : TextureInfo {
     float scale = 1.0f;
 };
 
-struct OcclusionTextureInfo {
-    int index   = -1;
-    int texCoord = 0;
+struct OcclusionTextureInfo : TextureInfo {
     float strength = 1.0f;
 };
 
@@ -354,18 +357,235 @@ struct Model {
         return first + (static_cast<size_t>(a.count) - 1) * stride + element <= data.size() ? data.data() + first : nullptr;
     }
 
-    /// The numbers of a primitive's attribute, `components` floats for each point. Empty
-    /// when it has none of that kind.
-    std::vector<float> Floats(const Primitive& p, const char* attribute, size_t components) const {
-        const auto it = p.attributes.find(attribute);
+    /// The numbers of an accessor, `components` floats for each element, whatever the file
+    /// keeps them in. Empty when it has another number of components.
+    std::vector<float> Floats(int accessor, size_t components) const {
         size_t stride = 0;
-        const uint8_t* from = it != p.attributes.end() ? Elements(it->second, stride) : nullptr;
+        const uint8_t* from = Elements(accessor, stride);
         if (!from) return {};
-        const Accessor& a = accessors[it->second];
-        if (a.componentType != 5126 || GetAccessorComponentCount(a) != static_cast<int>(components)) return {};
+        const Accessor& a = accessors[accessor];
+        if (GetAccessorComponentCount(a) != static_cast<int>(components)) return {};
         std::vector<float> out(static_cast<size_t>(a.count) * components);
-        for (size_t i = 0; i < static_cast<size_t>(a.count); ++i)
-            std::memcpy(&out[i * components], from + i * stride, components * sizeof(float));
+        for (size_t i = 0; i < static_cast<size_t>(a.count); ++i) {
+            const uint8_t* p = from + i * stride;
+            float* to = &out[i * components];
+            switch (a.componentType) {
+                case 5126: std::memcpy(to, p, components * sizeof(float)); break;
+                case 5120: Widen<int8_t>(p, components, a.normalized ? 127.0f : 0.0f, to); break;
+                case 5121: Widen<uint8_t>(p, components, a.normalized ? 255.0f : 0.0f, to); break;
+                case 5122: Widen<int16_t>(p, components, a.normalized ? 32767.0f : 0.0f, to); break;
+                case 5123: Widen<uint16_t>(p, components, a.normalized ? 65535.0f : 0.0f, to); break;
+                case 5125: Widen<uint32_t>(p, components, 0.0f, to); break;
+                default: return {};
+            }
+        }
+        return out;
+    }
+    /// The same for a primitive's attribute. Empty when it has none of that name.
+    std::vector<float> Floats(const Primitive& p, const std::string& attribute, size_t components) const {
+        const auto it = p.attributes.find(attribute);
+        return it != p.attributes.end() ? Floats(it->second, components) : std::vector<float>{};
+    }
+
+    /// Where a primitive's points lie in its material's picture, two numbers for each: the
+    /// set the picture is laid out on, moved, turned and stretched as the material says. The
+    /// colour's picture decides for all of the material's, or the first there is. Empty
+    /// without any.
+    std::vector<float> PicturePlaces(const Primitive& p) const {
+        TextureInfo info;
+        if (p.material >= 0 && p.material < static_cast<int>(materials.size())) {
+            const Material& m = materials[p.material];
+            for (const TextureInfo* t : {&m.pbrMetallicRoughness.baseColorTexture, static_cast<const TextureInfo*>(&m.normalTexture),
+                                         &m.pbrMetallicRoughness.metallicRoughnessTexture, &m.emissiveTexture,
+                                         static_cast<const TextureInfo*>(&m.occlusionTexture)})
+                if (t->index >= 0) { info = *t; break; }
+        }
+        std::vector<float> uv = Floats(p, "TEXCOORD_" + std::to_string(info.texCoord), 2);
+        if (uv.empty() && info.texCoord != 0) uv = Floats(p, "TEXCOORD_0", 2);
+        if (info.offset[0] != 0.0f || info.offset[1] != 0.0f || info.stretch[0] != 1.0f || info.stretch[1] != 1.0f || info.turn != 0.0f) {
+            const float c = std::cos(info.turn), s = std::sin(info.turn);
+            for (size_t i = 0; i + 1 < uv.size(); i += 2) {
+                const float u = uv[i] * info.stretch[0], v = uv[i + 1] * info.stretch[1];
+                uv[i]     = c * u + s * v + info.offset[0];
+                uv[i + 1] = c * v - s * u + info.offset[1];
+            }
+        }
+        return uv;
+    }
+
+    /// A primitive as it is drawn. Without triangles everything in it is empty.
+    struct Shape {
+        std::vector<float>    position, normal;   // three numbers for each point
+        std::vector<float>    uv;                 // two, or empty
+        std::vector<float>    tangent;            // four, or empty
+        std::vector<uint32_t> corners;            // three for each triangle
+        std::vector<uint32_t> from;               // which of the file's points each one is
+        size_t points() const { return from.size(); }
+    };
+    /// A file may leave the normals out: then its triangles are flat, and a point is there once
+    /// for each direction the triangles around it face.
+    Shape ShapeOf(const Primitive& p) const {
+        Shape s;
+        s.position = Floats(p, "POSITION", 3);
+        const size_t points = s.position.size() / 3;
+        s.corners = Triangles(p, points);
+        if (s.corners.empty()) return {};
+        s.normal  = Floats(p, "NORMAL", 3);
+        s.uv      = PicturePlaces(p);
+        s.tangent = Floats(p, "TANGENT", 4);
+        if (s.uv.size() != points * 2) s.uv.clear();
+        if (s.tangent.size() != points * 4) s.tangent.clear();
+        if (s.normal.size() == points * 3) {
+            s.from.resize(points);
+            for (size_t i = 0; i < points; ++i) s.from[i] = static_cast<uint32_t>(i);
+            return s;
+        }
+        Shape flat;
+        constexpr uint32_t kNone = ~0u;
+        std::vector<uint32_t> last(points, kNone), before;   // of a point of the file: the latest of ours, and the one before each
+        for (size_t i = 0; i + 2 < s.corners.size(); i += 3) {
+            const float *a = &s.position[s.corners[i] * 3], *b = &s.position[s.corners[i + 1] * 3], *c = &s.position[s.corners[i + 2] * 3];
+            const float e[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, f[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+            float n[3] = {e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]};
+            const float length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            if (length > 0.0f) for (float& x : n) x /= length;
+            else n[1] = 1.0f;
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t point = s.corners[i + static_cast<size_t>(k)];
+                uint32_t same = last[point];
+                for (int tries = 0; same != kNone; same = tries < 64 ? before[same] : kNone, ++tries) {
+                    const float* m = &flat.normal[same * 3];
+                    if (m[0] * n[0] + m[1] * n[1] + m[2] * n[2] > 0.99999f) break;
+                }
+                if (same != kNone) { flat.corners.push_back(same); continue; }
+                before.push_back(last[point]);
+                last[point] = static_cast<uint32_t>(flat.from.size());
+                flat.corners.push_back(last[point]);
+                flat.from.push_back(point);
+                flat.position.insert(flat.position.end(), &s.position[point * 3], &s.position[point * 3] + 3);
+                flat.normal.insert(flat.normal.end(), n, n + 3);
+                if (!s.uv.empty()) flat.uv.insert(flat.uv.end(), &s.uv[point * 2], &s.uv[point * 2] + 2);
+            }
+        }
+        return flat;
+    }
+
+    /// A place in the file: 16 numbers, column by column.
+    using Matrix = std::array<float, 16>;
+    static Matrix Under(const Matrix& above, const Matrix& own) {
+        Matrix m{};
+        for (int c = 0; c < 4; ++c)
+            for (int r = 0; r < 4; ++r)
+                for (int k = 0; k < 4; ++k) m[c * 4 + r] += above[k * 4 + r] * own[c * 4 + k];
+        return m;
+    }
+    /// A node's own transform, below its parent's.
+    static Matrix OwnPlace(const Node& n) {
+        Matrix m{};
+        if (n.matrix.size() == 16) {
+            std::copy(n.matrix.begin(), n.matrix.end(), m.begin());
+            return m;
+        }
+        const float x = n.rotation[0], y = n.rotation[1], z = n.rotation[2], w = n.rotation[3];
+        const float turn[9] = {1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y),
+                               2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x),
+                               2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)};
+        for (int c = 0; c < 3; ++c)
+            for (int r = 0; r < 3; ++r) m[c * 4 + r] = turn[c * 3 + r] * n.scale[c];
+        for (int r = 0; r < 3; ++r) m[12 + r] = n.translation[r];
+        m[15] = 1.0f;
+        return m;
+    }
+
+    /// The nodes as a tree: what each hangs on, where it stands, and whether the scene shows it.
+    struct Tree {
+        std::vector<int>    parent;   // -1: on nothing
+        std::vector<Matrix> place;    // with the transforms of everything above it
+        std::vector<char>   shown;    // it, or something above it, is in the file's scene
+        std::vector<int>    order;    // every node, what it hangs on before it
+    };
+    Tree NodeTree() const {
+        const int count = static_cast<int>(nodes.size());
+        Tree t;
+        t.parent.assign(nodes.size(), -1);
+        t.place.resize(nodes.size());
+        t.shown.assign(nodes.size(), 0);
+        for (int n = 0; n < count; ++n)
+            for (const int c : nodes[n].children)
+                if (c >= 0 && c < count) t.parent[c] = n;
+        if (!scenes.empty())
+            for (const int n : scenes[scene >= 0 && scene < static_cast<int>(scenes.size()) ? scene : 0].nodes)
+                if (n >= 0 && n < count) t.shown[n] = 1;
+        // Upward from each node to the first one that is done, then down again. In a broken
+        // file a node can be above itself: the way up ends where it comes round.
+        std::vector<char> state(nodes.size(), 0);   // 1: on the way up, 2: done
+        std::vector<int> way;
+        for (int first = 0; first < count; ++first) {
+            int n = first;
+            for (; n >= 0 && state[n] == 0; n = t.parent[n]) { state[n] = 1; way.push_back(n); }
+            if (n >= 0 && state[n] == 1) { t.parent[way.back()] = -1; n = -1; }
+            for (; !way.empty(); way.pop_back()) {
+                const int at = way.back();
+                const Matrix own = OwnPlace(nodes[at]);
+                t.place[at] = n >= 0 ? Under(t.place[n], own) : own;
+                if (n >= 0 && t.shown[n]) t.shown[at] = 1;
+                t.order.push_back(at);
+                state[at] = 2;
+                n = at;
+            }
+        }
+        return t;
+    }
+
+    /// Where a mesh of the file is shown.
+    struct PlacedMesh {
+        int    node = -1;   // -1: the file has no nodes for its meshes
+        int    mesh = -1;
+        Matrix place{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        /// A mirror turns the triangles' corners round.
+        bool mirrored() const {
+            const Matrix& m = place;
+            return m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]) < 0.0f;
+        }
+    };
+    /// Everything the file shows, once for each node with a mesh, in the nodes' order. The
+    /// picture, the collider and the cooked file all take their places from here. Files that
+    /// break the rules are shown as far as possible: all nodes when the scene names none with
+    /// a mesh, all meshes when there is no such node.
+    std::vector<PlacedMesh> PlacedMeshes() const {
+        const Tree tree = NodeTree();
+        std::vector<PlacedMesh> out;
+        for (const bool all : {false, true}) {
+            if (!out.empty()) break;
+            for (size_t n = 0; n < nodes.size(); ++n) {
+                if (nodes[n].mesh < 0 || nodes[n].mesh >= static_cast<int>(meshes.size()) || !(all || tree.shown[n])) continue;
+                PlacedMesh p;
+                p.node  = static_cast<int>(n);
+                p.mesh  = nodes[n].mesh;
+                p.place = tree.place[n];
+                // A mesh with bones stands where they put it, wherever its own node is.
+                if (nodes[n].skin >= 0 && nodes[n].skin < static_cast<int>(skins.size())) {
+                    const Skin& skin = skins[nodes[n].skin];
+                    const int joint = skin.joints.empty() ? -1 : skin.joints[0];
+                    if (joint >= 0 && joint < static_cast<int>(nodes.size())) {
+                        const std::vector<float> bind = Floats(skin.inverseBindMatrices, 16);
+                        p.place = tree.place[joint];
+                        if (bind.size() >= 16) {
+                            Matrix m;
+                            std::copy(bind.begin(), bind.begin() + 16, m.begin());
+                            p.place = Under(p.place, m);
+                        }
+                    }
+                }
+                out.push_back(p);
+            }
+        }
+        if (out.empty())
+            for (size_t m = 0; m < meshes.size(); ++m) {
+                PlacedMesh p;
+                p.mesh = static_cast<int>(m);
+                out.push_back(p);
+            }
         return out;
     }
 
@@ -415,6 +635,17 @@ struct Model {
             case 5125: return 4; // UNSIGNED_INT
             case 5126: return 4; // FLOAT
             default: return 1;
+        }
+    }
+
+private:
+    // `most` is the number that stands for 1, 0 when the numbers stand for themselves.
+    template <class Whole>
+    static void Widen(const uint8_t* p, size_t components, float most, float* to) {
+        for (size_t c = 0; c < components; ++c) {
+            Whole v;
+            std::memcpy(&v, p + c * sizeof v, sizeof v);
+            to[c] = most > 0.0f ? std::max(static_cast<float>(v) / most, -1.0f) : static_cast<float>(v);
         }
     }
 };
@@ -717,6 +948,20 @@ public:
     }
 
 private:
+    static void ReadTexture(const tinygltf::json& from, const char* name, TextureInfo& out) {
+        if (!from.Has(name)) return;
+        const auto& t = from.Get(name);
+        out.index    = t.GetNumberAsInt("index", -1);
+        out.texCoord = t.GetNumberAsInt("texCoord", 0);
+        const auto& place = t.Get("extensions").Get("KHR_texture_transform");
+        if (place.type != json::OBJECT_TYPE) return;
+        out.texCoord = place.GetNumberAsInt("texCoord", out.texCoord);
+        out.turn     = static_cast<float>(place.GetNumberAsDouble("rotation", 0.0));
+        const auto &offset = place.GetArrayAsArray("offset"), &scale = place.GetArrayAsArray("scale");
+        for (size_t i = 0; i < 2 && i < offset.size(); ++i) out.offset[i] = static_cast<float>(offset[i].number_value);
+        for (size_t i = 0; i < 2 && i < scale.size(); ++i) out.stretch[i] = static_cast<float>(scale[i].number_value);
+    }
+
     bool LoadFromJson(Model* model, const tinygltf::json& json_data, const std::string& filename, std::string* err, std::string* warn) {
         model->path = filename;
 
@@ -782,6 +1027,7 @@ private:
                 accessor.byteOffset = acc_json.GetNumberAsInt("byteOffset", 0);
                 accessor.componentType = acc_json.GetNumberAsInt("componentType", 5126);
                 accessor.count = acc_json.GetNumberAsInt("count", 0);
+                accessor.normalized = acc_json.Get("normalized").bool_value;
                 accessor.type = acc_json.GetStringAsString("type", "SCALAR");
                 model->accessors.push_back(accessor);
             }
@@ -959,35 +1205,15 @@ private:
                     out.metallicFactor  = static_cast<float>(pbr.GetNumberAsDouble("metallicFactor",  1.0));
                     out.roughnessFactor = static_cast<float>(pbr.GetNumberAsDouble("roughnessFactor", 1.0));
 
-                    if (pbr.Has("baseColorTexture")) {
-                        const auto& t = pbr.Get("baseColorTexture");
-                        out.baseColorTexture.index    = t.GetNumberAsInt("index", -1);
-                        out.baseColorTexture.texCoord = t.GetNumberAsInt("texCoord", 0);
-                    }
-                    if (pbr.Has("metallicRoughnessTexture")) {
-                        const auto& t = pbr.Get("metallicRoughnessTexture");
-                        out.metallicRoughnessTexture.index    = t.GetNumberAsInt("index", -1);
-                        out.metallicRoughnessTexture.texCoord = t.GetNumberAsInt("texCoord", 0);
-                    }
+                    ReadTexture(pbr, "baseColorTexture", out.baseColorTexture);
+                    ReadTexture(pbr, "metallicRoughnessTexture", out.metallicRoughnessTexture);
                 }
 
-                if (m_json.Has("normalTexture")) {
-                    const auto& t = m_json.Get("normalTexture");
-                    mat.normalTexture.index    = t.GetNumberAsInt("index", -1);
-                    mat.normalTexture.texCoord = t.GetNumberAsInt("texCoord", 0);
-                    mat.normalTexture.scale    = static_cast<float>(t.GetNumberAsDouble("scale", 1.0));
-                }
-                if (m_json.Has("occlusionTexture")) {
-                    const auto& t = m_json.Get("occlusionTexture");
-                    mat.occlusionTexture.index    = t.GetNumberAsInt("index", -1);
-                    mat.occlusionTexture.texCoord = t.GetNumberAsInt("texCoord", 0);
-                    mat.occlusionTexture.strength = static_cast<float>(t.GetNumberAsDouble("strength", 1.0));
-                }
-                if (m_json.Has("emissiveTexture")) {
-                    const auto& t = m_json.Get("emissiveTexture");
-                    mat.emissiveTexture.index    = t.GetNumberAsInt("index", -1);
-                    mat.emissiveTexture.texCoord = t.GetNumberAsInt("texCoord", 0);
-                }
+                ReadTexture(m_json, "normalTexture", mat.normalTexture);
+                ReadTexture(m_json, "occlusionTexture", mat.occlusionTexture);
+                ReadTexture(m_json, "emissiveTexture", mat.emissiveTexture);
+                mat.normalTexture.scale       = static_cast<float>(m_json.Get("normalTexture").GetNumberAsDouble("scale", 1.0));
+                mat.occlusionTexture.strength = static_cast<float>(m_json.Get("occlusionTexture").GetNumberAsDouble("strength", 1.0));
                 if (m_json.Has("extensions")) {
                     const auto& ex = m_json.Get("extensions");
                     if (ex.type == json::OBJECT_TYPE) mat.extensions = ex.object_value;

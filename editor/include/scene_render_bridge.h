@@ -28,6 +28,7 @@
 #include <utility>
 #include <spdlog/spdlog.h>
 #include "asset_pipeline/model_import.h"   // OBJ, FBX, USD (shared with the cooker and the physics)
+#include "mesh_tangents.h"                 // tangents for a file without any
 
 #include <chrono>
 #include <functional>
@@ -480,7 +481,7 @@ private:
         // vertex is fine while nothing samples a normal map and silently wrong
         // the moment something does, because the TBN basis then bears no
         // relation to the UV layout.
-        generate_tangents(verts, idx);
+        gws::renderer::generate_tangents(verts, idx);
 
         auto mesh = Mesh::create(device, verts, idx, submeshes);
         if (!mesh) return nullptr;
@@ -597,53 +598,6 @@ private:
                      source_path, submeshes.size(), out->materials.size(),
                      out->textures.size());
         return out;
-    }
-
-public:
-    /// Per-vertex tangents from the UV layout (Lengyel's method): accumulate each
-    /// triangle's tangent onto its three vertices, then Gram-Schmidt against the
-    /// normal. Degenerate UVs (a face whose texture coordinates are collinear)
-    /// contribute nothing rather than a NaN — one such face would otherwise
-    /// poison an entire smoothing group with black shading.
-    /// The bitangent points UP in the picture, where v gets smaller: glTF's rule,
-    /// so a normal map lights an imported model like the same model as glTF.
-    static void generate_tangents(std::vector<gws::renderer::gpu::SceneVertex>& verts,
-                                  const std::vector<uint32_t>& idx) {
-        std::vector<glm::vec3> tan(verts.size(), glm::vec3(0.0f));
-        std::vector<glm::vec3> bitan(verts.size(), glm::vec3(0.0f));
-        for (size_t i = 0; i + 2 < idx.size(); i += 3) {
-            const uint32_t i0 = idx[i], i1 = idx[i + 1], i2 = idx[i + 2];
-            if (i0 >= verts.size() || i1 >= verts.size() || i2 >= verts.size()) continue;
-            const glm::vec3 e1 = verts[i1].position - verts[i0].position;
-            const glm::vec3 e2 = verts[i2].position - verts[i0].position;
-            const glm::vec2 d1 = verts[i1].uv - verts[i0].uv;
-            const glm::vec2 d2 = verts[i2].uv - verts[i0].uv;
-            const float det = d1.x * d2.y - d2.x * d1.y;
-            if (std::abs(det) < 1e-12f) continue;      // degenerate UVs
-            const float r = 1.0f / det;
-            const glm::vec3 t = (e1 * d2.y - e2 * d1.y) * r;
-            const glm::vec3 b = (e1 * d2.x - e2 * d1.x) * r;
-            tan[i0] += t; tan[i1] += t; tan[i2] += t;
-            bitan[i0] += b; bitan[i1] += b; bitan[i2] += b;
-        }
-        for (size_t v = 0; v < verts.size(); ++v) {
-            const glm::vec3 n = verts[v].normal;
-            glm::vec3 t = tan[v] - n * glm::dot(n, tan[v]);      // Gram-Schmidt
-            if (glm::dot(t, t) < 1e-12f) {
-                // No usable UV gradient here (unwrapped seam, untextured face).
-                // Any tangent perpendicular to the normal is as good as another;
-                // pick one deterministically so the mesh is reproducible.
-                const glm::vec3 axis = std::abs(n.x) < 0.9f ? glm::vec3(1, 0, 0)
-                                                            : glm::vec3(0, 1, 0);
-                t = glm::normalize(glm::cross(axis, n));
-            } else {
-                t = glm::normalize(t);
-            }
-            // Handedness: which way the bitangent runs, so mirrored UV islands
-            // light correctly instead of inverting.
-            const float w = (glm::dot(glm::cross(n, t), bitan[v]) < 0.0f) ? -1.0f : 1.0f;
-            verts[v].tangent = glm::vec4(t, w);
-        }
     }
 
 private:

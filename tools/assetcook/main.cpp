@@ -52,7 +52,9 @@ using namespace schizo::assets;
 // v7: v = 0 at the top of a picture for OBJ, FBX and USD too (they came out upside
 //     down); USD in metres with Y up; normals and front faces right under uneven
 //     scale and mirroring; a colour factor of its own beside a picture.
-static constexpr uint32_t kCookerVersion = 7;
+// v8: glTF: flat faces for a file without normals, the front of mirrored parts, numbers
+//     kept in one or two bytes, pictures the material moves or turns.
+static constexpr uint32_t kCookerVersion = 8;
 
 // Per-asset compression codec for cooked bundles (LZ4 = fast runtime decode).
 static constexpr gws::compress::Codec kCookCodec = gws::compress::Codec::LZ4;

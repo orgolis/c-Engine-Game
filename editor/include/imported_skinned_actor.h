@@ -6,8 +6,8 @@
 // skin → DrawItem into the normal G-buffer/shadow/cull path), but from a real
 // asset instead of a procedural rig. Layer 1 of "Path B" (rigged-asset import).
 //
-// It draws with the asset's own material (base colour, roughness/metal and
-// normal textures and their factors), and plays clips the way a character
+// It draws with the asset's own materials, one draw for each (the glass of a
+// lens with the see-through surfaces), and plays clips the way a character
 // needs them:
 //   - by name ("Walk" finds "01_Walk"), looping or once (a once clip holds
 //     its last frame: a death stays down);
@@ -49,21 +49,24 @@
 #include <sstream>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace schizo::editor {
 
-/// One rigged file, parsed and its textures uploaded ONCE for every actor that
-/// shows it: twenty soldiers of one kind parse one file, not twenty (each
+/// One rigged file, parsed and its textures and materials uploaded ONCE for every
+/// actor that shows it: twenty soldiers of one kind parse one file, not twenty (each
 /// takes a fifth of a second and its own copy of the textures). Each actor
 /// keeps its own skeleton (its pose) and its own skinned GPU mesh.
 struct SharedSkinnedAsset {
-    gws::renderer::gpu::LoadedSkinnedModel model;
-    std::unique_ptr<gws::renderer::gpu::Texture> albedo, mr, normal, emissive;
+    gws::renderer::gpu::LoadedSkinnedModel model;   // (its pictures are dropped once uploaded)
+    std::vector<std::unique_ptr<gws::renderer::gpu::Texture>>  textures;
+    std::vector<std::unique_ptr<gws::renderer::gpu::Material>> materials;   // as model.materials
     /// Clip events (animation notifies), by clip index: what happens at which
     /// second of a clip -- a footstep, the jaws closing, a bolt leaving its port.
     using ClipEvent = anim::ClipEvent;
@@ -77,6 +80,42 @@ struct SharedSkinnedAsset {
     bool sync_done = false;
     // Spring chains (`<model>.springs` beside the model): secondary motion.
     schizo::renderer::SpringFile springs;
+
+    /// The model's pictures and materials, onto the graphics card.
+    bool upload_look(gws::renderer::gpu::VulkanDevice* device, VkDescriptorSetLayout layout, VkDescriptorPool pool,
+                     gws::renderer::gpu::TextureManager* shared) {
+        using namespace gws::renderer::gpu;
+        const VkSampler sampler = shared ? shared->sampler(SamplerDesc{}) : VK_NULL_HANDLE;
+        // Colours are stored as sRGB and everything else as plain numbers, so a picture used
+        // as both is there twice.
+        std::map<std::pair<int, bool>, const Texture*> known;
+        const auto texture = [&](int image, bool colour) -> const Texture* {
+            if (image < 0 || static_cast<size_t>(image) >= model.images.size()) return nullptr;
+            const LoadedImage& im = model.images[static_cast<size_t>(image)];
+            if (im.empty()) return nullptr;
+            const auto [at, first] = known.try_emplace({image, colour}, nullptr);
+            if (first)
+                if (auto t = Texture::create_from_pixels(device, im.rgba.data(), im.width, im.height, colour, /*gen_mips=*/true, sampler)) {
+                    at->second = t.get();
+                    textures.push_back(std::move(t));
+                }
+            return at->second;
+        };
+        for (const LoadedSkinnedMaterial& m : model.materials) {
+            MaterialUniforms look = m.look;
+            // Glass throws no caustics here: their map is stretched over everything that does,
+            // and a lens on somebody's rifle would cost that whole pass for a spot nobody sees.
+            look.attenuation.w = 2.0f;
+            materials.push_back(Material::create(device, layout, pool, look, texture(m.base_color, true), texture(m.normal, false),
+                                                 texture(m.metallic_roughness, false), texture(m.occlusion, false), texture(m.emissive, true),
+                                                 shared ? shared->white() : nullptr, shared ? shared->normal() : nullptr,
+                                                 shared ? shared->black() : nullptr));
+            if (!materials.back()) return false;
+        }
+        model.images.clear();   // they are on the card now, and decoded they are large
+        model.images.shrink_to_fit();
+        return true;
+    }
 };
 
 /// Clip libraries: `<model>@<anything>.glb` (or .gltf) beside a model adds its
@@ -574,16 +613,23 @@ public:
     void gather_root_motion() {
         rm_root_ = -1;
         if (rm_clip_ < 0 || static_cast<size_t>(rm_clip_) >= clips_.size()) { rm_inplace_ = glm::vec3(0.0f); return; }
-        const int root = find_bone("root") >= 0 ? find_bone("root") : 0;
-        const auto& clip = *clips_[static_cast<size_t>(rm_clip_)];
+        const int root = find_bone("root") >= 0 ? find_bone("root") : shared_->model.root_bone;
+        // What stands above the root may turn and scale it (an armature lying down and made
+        // to stand): the way it goes in the model, and back into its own numbers.
+        const int over = skeleton_->GetAllBones()[static_cast<size_t>(root)].parent_id;
+        const glm::mat3 out = over >= 0 ? glm::mat3(skeleton_->GetWorldMatrix(static_cast<uint16_t>(over))) : glm::mat3(1.0f);
+        const float size = glm::determinant(out);
+        const glm::mat3 back = size != 0.0f && std::isfinite(1.0f / size) ? glm::inverse(out) : glm::mat3(0.0f);
+        const auto along = [&](float from, float to, bool loop) {
+            const glm::vec3 d = out * schizo::renderer::root_travel(*clips_[static_cast<size_t>(rm_clip_)], static_cast<uint16_t>(root), from, to, loop);
+            return glm::vec3(d.x, 0.0f, d.z);
+        };
         bool live = false;
         for (const auto& a : graph_.active()) {
             if (a.slot != rm_slot_ || a.clip != rm_clip_) continue;
             live = true;
-            const glm::vec3 d = schizo::renderer::root_travel(clip, static_cast<uint16_t>(root), a.fresh ? 0.0f : a.was, a.now, a.loop);
-            rm_delta_ += glm::vec3(d.x, 0.0f, d.z) * a.weight;
-            const glm::vec3 since = schizo::renderer::root_travel(clip, static_cast<uint16_t>(root), 0.0f, a.now, a.loop);
-            rm_inplace_ = glm::vec3(since.x, 0.0f, since.z) * a.weight;
+            rm_delta_ += along(a.fresh ? 0.0f : a.was, a.now, a.loop) * a.weight;
+            rm_inplace_ = back * (along(0.0f, a.now, a.loop) * a.weight);
             rm_root_ = root;
         }
         if (!live) { rm_clip_ = rm_slot_ = -1; rm_inplace_ = glm::vec3(0.0f); }
@@ -722,15 +768,29 @@ public:
         mesh_->skin(cmd, globals);
     }
 
-    gws::renderer::gpu::DrawItem draw_item() const {
+    /// How an actor goes into the frame.
+    struct ShownAs {
+        bool only_shadow = false;   // the player's own body in first person: nothing but its shadow
+        bool no_shadow   = false;   // what the player holds up to the eye
+        bool near_eye    = false;   // ... of which nothing is cut off by the near plane
+    };
+    /// Its draws, one for each of its materials, to the lists they belong in.
+    void add_draws(const ShownAs& how, std::vector<gws::renderer::gpu::DrawItem>& opaque,
+                   std::vector<gws::renderer::gpu::DrawItem>& see_through,
+                   std::vector<gws::renderer::gpu::DrawItem>& only_shadows) const {
         gws::renderer::gpu::DrawItem d{};
-        d.mesh          = mesh_->output_mesh();
-        d.material      = mat_.get();
-        d.model         = model();
-        d.submesh_index = 0;
-        d.is_blend      = false;
-        d.is_terrain    = false;
-        return d;
+        d.mesh         = mesh_->output_mesh();
+        d.model        = model();
+        d.casts_shadow = how.only_shadow || !how.no_shadow;
+        d.no_near_clip = how.near_eye;
+        const auto& parts = d.mesh->submeshes();
+        for (size_t i = 0; i < parts.size(); ++i) {
+            const size_t m  = parts[i].material_index;
+            d.submesh_index = static_cast<uint32_t>(i);
+            d.material      = shared_->materials[m].get();
+            d.is_blend      = shared_->model.materials[m].see_through;
+            (how.only_shadow ? only_shadows : d.is_blend ? see_through : opaque).push_back(d);
+        }
     }
 
     const std::string& name() const { return name_; }
@@ -829,10 +889,8 @@ private:
             graph_.evaluate(graph_src_, pose_a_);
             // Root motion: the montage's travel since it began is the character's, not the
             // pose's -- the root kept where the clip started (as much as the montage shows).
-            if (rm_root_ >= 0 && static_cast<size_t>(rm_root_) < pose_a_.size()) {
-                pose_a_[static_cast<size_t>(rm_root_)].position.x -= rm_inplace_.x;
-                pose_a_[static_cast<size_t>(rm_root_)].position.z -= rm_inplace_.z;
-            }
+            if (rm_root_ >= 0 && static_cast<size_t>(rm_root_) < pose_a_.size())
+                pose_a_[static_cast<size_t>(rm_root_)].position -= rm_inplace_;
         } else {
             sample(base_, pose_a_);
             if (upper_.clip >= 0 && upper_w_ > 0.0f && !upper_mask_.empty()) {
@@ -916,17 +974,7 @@ private:
             auto sa = std::make_shared<SharedSkinnedAsset>();
             sa->model = gws::renderer::gpu::load_skinned_gltf(gltf_path);
             if (!sa->model.valid) { if (out_error) *out_error = sa->model.error; return false; }
-            const auto& lm0 = sa->model.material;
-            const VkSampler s = textures ? textures->sampler(gws::renderer::gpu::SamplerDesc{}) : VK_NULL_HANDLE;
-            auto upload = [&](const gws::renderer::gpu::LoadedImage& im, bool srgb) {
-                return im.empty() ? std::unique_ptr<gws::renderer::gpu::Texture>()
-                                  : gws::renderer::gpu::Texture::create_from_pixels(device, im.rgba.data(), im.width, im.height,
-                                                                                    srgb, /*gen_mips=*/true, s);
-            };
-            sa->albedo = upload(lm0.base_color, true);
-            sa->mr     = upload(lm0.metallic_roughness, false);
-            sa->normal = upload(lm0.normal, false);
-            sa->emissive = upload(lm0.emissive, true);
+            if (!sa->upload_look(device, mat_layout, mat_pool, textures)) { if (out_error) *out_error = "no room for its materials"; return false; }
             add_clip_libraries(sa->model, gltf_path);
             load_clip_events(*sa, gltf_path, sa->model.animations);
             load_springs(*sa, gltf_path);
@@ -949,36 +997,13 @@ private:
         mesh_ = gws::renderer::gpu::SkinnedMesh::create(
             device, loaded.vertices, loaded.indices, loaded.submeshes, loaded.inverse_bind);
         if (!mesh_) { if (out_error) *out_error = "GPU SkinnedMesh creation failed"; return false; }
-
-        // The asset's own material when it has one; a neutral grey otherwise.
-        gws::renderer::gpu::MaterialUniforms mu{};
-        mu.base_color_factor = glm::vec4(0.80f, 0.80f, 0.82f, 1.0f);
-        mu.metallic_factor   = 0.0f;
-        mu.roughness_factor  = 0.7f;
-        const auto& lm = loaded.material;
-        if (lm.present) {
-            mu.base_color_factor = lm.base_color_factor;
-            mu.metallic_factor   = lm.metallic_factor;
-            mu.roughness_factor  = lm.roughness_factor;
-            mu.emissive_factor = glm::vec4(lm.emissive_factor * lm.emissive_strength, 0.0f);
-            mu.parallax.w = lm.emissive.empty() ? 0.0f : 1.0f;
-            mu.pbr   = glm::vec4(lm.reflectance, lm.clearcoat, lm.clearcoat_roughness, lm.sheen_roughness);
-            mu.sheen = glm::vec4(lm.sheen_color, 0.0f);
-        }
-        const gws::renderer::gpu::Texture* dw = textures ? textures->white()  : nullptr;
-        const gws::renderer::gpu::Texture* dn = textures ? textures->normal() : nullptr;
-        const gws::renderer::gpu::Texture* db = textures ? textures->black()  : nullptr;
-        mat_ = gws::renderer::gpu::Material::create(device, mat_layout, mat_pool, mu,
-                                                    shared_->albedo.get(), shared_->normal.get(), shared_->mr.get(), nullptr, shared_->emissive.get(),
-                                                    dw, dn, db);
-        return mat_ != nullptr;
+        return true;
     }
 
     std::shared_ptr<schizo::renderer::Skeleton> skeleton_;
     std::vector<std::shared_ptr<schizo::renderer::AnimationClip>> clips_;
     std::unique_ptr<gws::renderer::gpu::SkinnedMesh> mesh_;
-    std::shared_ptr<SharedSkinnedAsset>              shared_;   // the file and its textures (shared)
-    std::unique_ptr<gws::renderer::gpu::Material>    mat_;
+    std::shared_ptr<SharedSkinnedAsset>              shared_;   // the file, its textures and materials (shared)
     std::vector<schizo::renderer::BoneTransform>     bind_, pose_a_, pose_b_;
     std::vector<glm::quat> procedural_;
     // place_feet: the legs, the pelvis and their springs.

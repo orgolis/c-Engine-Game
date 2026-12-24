@@ -4,6 +4,7 @@
 #include "asset_pipeline/model_import.h"    // FBX and USD
 #include "tinygltf.hpp"
 
+#include <glm/gtc/type_ptr.hpp>
 #include <spdlog/spdlog.h>
 
 #include <cctype>
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <utility>
 
 namespace schizo::editor {
 namespace {
@@ -93,12 +95,17 @@ bool from_gltf(const std::string& path, const std::string& ext, std::vector<glm:
     std::string warn;
     if (!(ext == ".glb" ? loader.LoadBinaryFromFile(&model, &why, &warn, path) : loader.LoadASCIIFromFile(&model, &why, &warn, path)))
         return false;
-    for (const auto& mesh : model.meshes)
-        for (const auto& prim : mesh.primitives) {
+    for (const auto& placed : model.PlacedMeshes()) {
+        const glm::mat4 place = glm::make_mat4(placed.place.data());
+        for (const auto& prim : model.meshes[placed.mesh].primitives) {
             const std::vector<float> at = model.Floats(prim, "POSITION", 3);
+            const size_t first = out.size();
             for (const uint32_t i : model.Triangles(prim, at.size() / 3))
-                out.emplace_back(at[i * 3], at[i * 3 + 1], at[i * 3 + 2]);
+                out.push_back(glm::vec3(place * glm::vec4(at[i * 3], at[i * 3 + 1], at[i * 3 + 2], 1.0f)));
+            if (placed.mirrored())   // a mirror turns the corners round, and with them the side one stands on
+                for (size_t t = first; t + 2 < out.size(); t += 3) std::swap(out[t + 1], out[t + 2]);
         }
+    }
     return true;
 }
 

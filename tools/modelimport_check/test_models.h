@@ -9,6 +9,7 @@
 // and USDZ. 1 m wide, 2 m high, standing, its front towards +Z. The picture shows
 // what is up and left: red above, blue below, a white square at the top left.
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -104,45 +105,143 @@ inline std::string mtl(const How& h) {
     return "newmtl The paint\nKd 1 1 1\n" + (h.picture.empty() ? std::string() : "map_Kd " + h.picture + "\n");
 }
 
-// glTF has v = 0 at the top.
+/// A node of a glTF: first its size, then the turn about an axis, then the move.
+struct Node {
+    V3     move{0, 0, 0};
+    V3     axis{0, 1, 0};           // one long
+    double degrees = 0;
+    V3     size{1, 1, 1};
+    bool   matrix = false;          // the file has it as 16 numbers
+};
+/// Where something stands: its x, y and z axis, and its origin.
+struct Place { V3 x{1, 0, 0}, y{0, 1, 0}, z{0, 0, 1}, at{0, 0, 0}; };
+
+inline V3 cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+inline double dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline V3 unit(V3 a) { const double l = std::sqrt(dot(a, a)); return {a.x / l, a.y / l, a.z / l}; }
+inline V3 turned(const Place& p, V3 v) { return {p.x.x * v.x + p.y.x * v.y + p.z.x * v.z, p.x.y * v.x + p.y.y * v.y + p.z.y * v.z, p.x.z * v.x + p.y.z * v.y + p.z.z * v.z}; }
+inline V3 placed(const Place& p, V3 v) { const V3 t = turned(p, v); return {t.x + p.at.x, t.y + p.at.y, t.z + p.at.z}; }
+
+/// Where the last of these nodes stands, each below the one before it.
+inline Place place_of(const std::vector<Node>& chain) {
+    Place all;
+    for (const Node& n : chain) {
+        const double a = n.degrees * 3.14159265358979323846 / 180, c = std::cos(a), s = std::sin(a), t = 1 - c;
+        const V3 k = n.axis, by = n.size;
+        const V3 x = {(k.x * k.x * t + c) * by.x, (k.y * k.x * t + k.z * s) * by.x, (k.z * k.x * t - k.y * s) * by.x};
+        const V3 y = {(k.x * k.y * t - k.z * s) * by.y, (k.y * k.y * t + c) * by.y, (k.z * k.y * t + k.x * s) * by.y};
+        const V3 z = {(k.x * k.z * t + k.y * s) * by.z, (k.y * k.z * t - k.x * s) * by.z, (k.z * k.z * t + c) * by.z};
+        all = {turned(all, x), turned(all, y), turned(all, z), placed(all, n.move)};
+    }
+    return all;
+}
+/// The face as the file has to hold it, so that a node at `p` shows it where `f` is.
+inline Face brought_back(const Place& p, const Face& f) {
+    Face out;
+    const double size = dot(p.x, cross(p.y, p.z));
+    for (int c = 0; c < 4; ++c) {
+        const V3 d = {f.corner[c].x - p.at.x, f.corner[c].y - p.at.y, f.corner[c].z - p.at.z};
+        out.corner[c] = {dot(d, cross(p.y, p.z)) / size, dot(p.x, cross(d, p.z)) / size, dot(p.x, cross(p.y, d)) / size};
+    }
+    out.normal = unit({dot(p.x, f.normal), dot(p.y, f.normal), dot(p.z, f.normal)});
+    return out;
+}
+/// The nodes as the file writes them, the mesh on the last.
+inline std::string nodes_json(const std::vector<Node>& chain) {
+    std::string s = "[";
+    for (size_t i = 0; i < chain.size(); ++i) {
+        const Node& n = chain[i];
+        s += i ? ",{" : "{";
+        if (n.matrix) {
+            const Place p = place_of({n});
+            const V3 columns[4] = {p.x, p.y, p.z, p.at};
+            s += "\"matrix\":[";
+            for (int c = 0; c < 4; ++c) s += (c ? "," : "") + num(columns[c].x) + "," + num(columns[c].y) + "," + num(columns[c].z) + (c == 3 ? ",1" : ",0");
+            s += "]";
+        } else {
+            const double half = n.degrees * 3.14159265358979323846 / 360, by = std::sin(half);
+            s += "\"translation\":[" + num(n.move.x) + "," + num(n.move.y) + "," + num(n.move.z) + "],\"rotation\":[" + num(n.axis.x * by) + "," + num(n.axis.y * by) + "," + num(n.axis.z * by) + "," + num(std::cos(half)) +
+                 "],\"scale\":[" + num(n.size.x) + "," + num(n.size.y) + "," + num(n.size.z) + "]";
+        }
+        s += i + 1 < chain.size() ? ",\"children\":[" + std::to_string(i + 1) + "]}" : ",\"mesh\":0}";
+    }
+    return s + "]";
+}
+
 /// How a glTF keeps the numbers of the plate.
 struct Kept {
-    int              mode = 4;                       // 4 = a list of triangles, 5 = a strip, 6 = a fan
-    std::vector<int> order = {0, 1, 2, 0, 2, 3};     // its corners
-    int              index_bytes = 2;                // 1, 2 or 4; 0 = no list of indices, the points lie in that order
-    bool             mixed = false;                  // everything about one point side by side
+    int                 mode = 4;                       // 4 = a list of triangles, 5 = a strip, 6 = a fan
+    std::vector<int>    order = {0, 1, 2, 0, 2, 3};     // its corners
+    int                 index_bytes = 2;                // 1, 2 or 4; 0 = no list of indices, the points lie in that order
+    bool                mixed = false;                  // everything about one point side by side
+    bool                normals = true;                 // false leaves them out
+    std::vector<double> tangent = {};                   // four numbers, the same for every point; none = left out
+    bool                small = false;                  // the numbers in one and two bytes, and the picture stretched back
+    std::string         nodes = R"([{"mesh":0}])";      // the scene shows the first
 };
 
+// glTF has v = 0 at the top.
 inline std::string gltf(const How& h, const Kept& k = {}) {
     static const double uv[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
     const std::vector<int> points = k.index_bytes ? std::vector<int>{0, 1, 2, 3} : k.order;
     const size_t n = points.size();
+    auto s = [](size_t v) { return std::to_string(v); };
+    // What the file has of each point. In small numbers the picture is a quarter of its size
+    // there, turned by 90 degrees and moved, and its texture says how to undo that.
+    struct Attribute { const char* name; size_t numbers; int type; };   // 5120 a byte, 5122 two, 5123 two without a sign, 5126 a float
+    std::vector<Attribute> attributes = {{"POSITION", 3, k.small ? 5122 : 5126}};
+    if (k.normals)          attributes.push_back({"NORMAL", 3, k.small ? 5120 : 5126});
+    attributes.push_back({"TEXCOORD_0", 2, k.small ? 5123 : 5126});
+    if (!k.tangent.empty()) attributes.push_back({"TANGENT", 4, k.small ? 5120 : 5126});
+    auto value = [&](const Attribute& a, int corner, size_t i) {
+        const std::string name = a.name;
+        const V3 v = name == "NORMAL" ? h.face->normal : h.face->corner[corner];
+        if (name == "TANGENT") return k.tangent[i];
+        if (name != "TEXCOORD_0") return i == 0 ? v.x : i == 1 ? v.y : v.z;
+        return !k.small ? uv[corner][i] : i == 0 ? (1.5 - uv[corner][1]) / 2 : (uv[corner][0] + 0.5) / 2;
+    };
+    auto bytes_of = [](const Attribute& a) { return (a.numbers * (a.type == 5120 ? 1 : a.type == 5126 ? 4 : 2) + 3) / 4 * 4; };   // each point's begin at a multiple of 4
     std::vector<uint8_t> b;
     auto put = [&](const void* p, size_t size) { const uint8_t* c = static_cast<const uint8_t*>(p); b.insert(b.end(), c, c + size); };
-    auto f = [&](std::initializer_list<double> v) { for (const double d : v) { const float x = static_cast<float>(d); put(&x, 4); } };
-    auto kind = [&](int c, int i) {
-        const V3 v = i == 0 ? h.face->corner[c] : h.face->normal;
-        i == 2 ? f({uv[c][0], uv[c][1]}) : f({v.x, v.y, v.z});
+    auto write_point = [&](const Attribute& a, int corner) {
+        const size_t end = b.size() + bytes_of(a);
+        for (size_t i = 0; i < a.numbers; ++i) {
+            const double v = value(a, corner, i);
+            if (a.type == 5120)      { const int8_t   x = static_cast<int8_t>(std::lround(v * 127));     put(&x, 1); }
+            else if (a.type == 5122) { const int16_t  x = static_cast<int16_t>(std::lround(v * 32767));  put(&x, 2); }
+            else if (a.type == 5123) { const uint16_t x = static_cast<uint16_t>(std::lround(v * 65535)); put(&x, 2); }
+            else                     { const float    x = static_cast<float>(v);                         put(&x, 4); }
+        }
+        b.resize(end);
     };
-    if (k.mixed) { for (const int c : points) for (int i = 0; i < 3; ++i) kind(c, i); }
-    else         { for (int i = 0; i < 3; ++i) for (const int c : points) kind(c, i); }
-    if (k.index_bytes) for (const int c : k.order) put(&c, static_cast<size_t>(k.index_bytes));
-    auto s = [](size_t v) { return std::to_string(v); };
-    const size_t at[3] = {0, 12, 24}, size[3] = {12, 12, 8};
-    std::string views, lists;
-    for (size_t i = 0; i < 3; ++i) {
-        if (!k.mixed)    views += (i ? "," : "") + (R"({"buffer":0,"byteOffset":)" + s(at[i] * n)) + R"(,"byteLength":)" + s(size[i] * n) + "}";
-        else if (i == 0) views = R"({"buffer":0,"byteLength":)" + s(32 * n) + R"(,"byteStride":32})";
-        lists += (i ? "," : "") + (R"({"bufferView":)" + s(k.mixed ? 0 : i)) + R"(,"byteOffset":)" + s(k.mixed ? at[i] : 0) + R"(,"componentType":5126,"count":)" + s(n)
-               + (i == 0 ? R"(,"min":[-0.5,0,0],"max":[0.5,2,1])" : "") + R"(,"type":")" + (i == 2 ? "VEC2" : "VEC3") + "\"}";
+    size_t together = 0;
+    for (const Attribute& a : attributes) together += bytes_of(a);
+    std::string views, lists, names;
+    if (k.mixed) {
+        for (const int c : points) for (const Attribute& a : attributes) write_point(a, c);
+        views = R"({"buffer":0,"byteLength":)" + s(b.size()) + R"(,"byteStride":)" + s(together) + "}";
+    }
+    size_t at = 0;      // among the numbers of one point
+    for (size_t i = 0; i < attributes.size(); ++i) {
+        const Attribute& a = attributes[i];
+        if (!k.mixed) {
+            views += (i ? "," : "") + (R"({"buffer":0,"byteOffset":)" + s(b.size())) + R"(,"byteLength":)" + s(bytes_of(a) * n) + R"(,"byteStride":)" + s(bytes_of(a)) + "}";
+            for (const int c : points) write_point(a, c);
+        }
+        lists += (i ? "," : "") + (R"({"bufferView":)" + s(k.mixed ? 0 : i)) + R"(,"byteOffset":)" + s(k.mixed ? at : 0) + R"(,"componentType":)" + s(static_cast<size_t>(a.type)) + R"(,"count":)" + s(n)
+               + (a.type != 5126 ? R"(,"normalized":true)" : "") + R"(,"type":"VEC)" + s(a.numbers) + "\"}";
+        names += (i ? ",\"" : "\"") + std::string(a.name) + "\":" + s(i);
+        at += bytes_of(a);
     }
     if (k.index_bytes) {
-        views += R"(,{"buffer":0,"byteOffset":)" + s(32 * n) + R"(,"byteLength":)" + s(k.order.size() * static_cast<size_t>(k.index_bytes)) + "}";
-        lists += R"(,{"bufferView":)" + s(k.mixed ? 1 : 3) + R"(,"componentType":)" + (k.index_bytes == 1 ? "5121" : k.index_bytes == 2 ? "5123" : "5125") + R"(,"count":)" + s(k.order.size()) + R"(,"type":"SCALAR"})";
+        views += R"(,{"buffer":0,"byteOffset":)" + s(b.size()) + R"(,"byteLength":)" + s(k.order.size() * static_cast<size_t>(k.index_bytes)) + "}";
+        for (const int c : k.order) put(&c, static_cast<size_t>(k.index_bytes));
+        lists += R"(,{"bufferView":)" + s(k.mixed ? 1 : attributes.size()) + R"(,"componentType":)" + (k.index_bytes == 1 ? "5121" : k.index_bytes == 2 ? "5123" : "5125") + R"(,"count":)" + s(k.order.size()) + R"(,"type":"SCALAR"})";
     }
-    return R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
-"meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2},"mode":)" + s(static_cast<size_t>(k.mode)) + (k.index_bytes ? R"(,"indices":3)" : "") + R"(,"material":0}]}],
-"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicFactor":0,"roughnessFactor":1}}],
+    return R"({"asset":{"version":"2.0"},)" + std::string(k.small ? R"("extensionsUsed":["KHR_mesh_quantization","KHR_texture_transform"],"extensionsRequired":["KHR_mesh_quantization","KHR_texture_transform"],)" : "") +
+R"("scene":0,"scenes":[{"nodes":[0]}],"nodes":)" + k.nodes + R"(,
+"meshes":[{"primitives":[{"attributes":{)" + names + R"(},"mode":)" + s(static_cast<size_t>(k.mode)) + (k.index_bytes ? R"(,"indices":)" + s(attributes.size()) : "") + R"(,"material":0}]}],
+"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0)" + (k.small ? R"(,"extensions":{"KHR_texture_transform":{"offset":[-0.5,1.5],"rotation":1.5707963267948966,"scale":[2,2]}})" : "") + R"(},"metallicFactor":0,"roughnessFactor":1}}],
 "textures":[{"source":0}],"images":[{"uri":")" + h.picture + R"("}],
 "bufferViews":[)" + views + R"(],
 "accessors":[)" + lists + R"(],
@@ -279,13 +378,38 @@ inline std::vector<std::string> write_gltf_ways(const std::filesystem::path& fol
     write(folder / "fan.gltf", gltf(beside, {6, {0, 1, 2, 3}, 0, false}));
     write(folder / "mixed.gltf", gltf(beside, {4, {0, 1, 2, 0, 2, 3}, 1, true}));
     // A mesh of points before the plate, on a node after it and somewhere else.
-    s = gltf(beside);
+    s = gltf(beside, {.nodes = R"([{"mesh":1},{"mesh":0,"translation":[10,0,0]}])"});
     auto swap = [&](const std::string& a, const std::string& b) { s.replace(s.find(a), a.size(), b); };
-    swap(R"("scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}])", R"("scenes":[{"nodes":[0,1]}],"nodes":[{"mesh":1},{"mesh":0,"translation":[10,0,0]}])");
+    swap(R"("scenes":[{"nodes":[0]}])", R"("scenes":[{"nodes":[0,1]}])");
     swap(R"("meshes":[)", R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},"mode":0}]},)");
     write(folder / "points.gltf", s);
+    // Without normals, and with tangents.
+    write(folder / "flat.gltf", gltf(beside, {.normals = false}));
+    write(folder / "tangents.gltf", gltf(beside, {.tangent = {1, 0, 0, 1}}));
+    // Parts below parts: somewhere else in the file, and brought to their place by nodes.
+    const auto below = [&](const std::vector<Node>& chain, Kept k = {}) {
+        const Face f = brought_back(place_of(chain), kPlate);
+        How h = beside;
+        h.face = &f;
+        k.nodes = nodes_json(chain);
+        return gltf(h, k);
+    };
+    const std::vector<int> other_way = {0, 2, 1, 0, 3, 2};    // in a mirror it is the right one
+    std::vector<Node> chain = {{{3, -1, 2}, {0, 1, 0}, 90, {2, 1, 0.5}}, {{1, 4, 0}, {1, 0, 0}, -90, {1, 3, 1}}, {{0, 0.5, -2}, {0, 0, 1}, 90, {0.25, 1, 2}}};
+    write(folder / "nested.gltf", below(chain));
+    chain[1].matrix = true;
+    write(folder / "matrix.gltf", below(chain));
+    chain[1].size.x = -1;
+    write(folder / "mirrored_matrix.gltf", below(chain, {.order = other_way}));
+    chain[1].matrix = false;
+    write(folder / "mirrored.gltf", below(chain, {.order = other_way, .normals = false}));
+    write(folder / "small.gltf", below({{{0, 1, 0}, {0, 1, 0}, 180, {2, 4, 1}}}, {.small = true}));
+    // A second plate that the scene does not show, and two nodes that are above each other.
+    write(folder / "not_shown.gltf", gltf(beside, {.nodes = R"([{"mesh":0},{"mesh":0,"translation":[10,0,0]}])"}));
+    write(folder / "ring.gltf", gltf(beside, {.nodes = R"([{"children":[1]},{"mesh":0,"children":[0]}])"}));
     std::vector<std::string> names;
-    for (const char* n : {"beside.gltf", "text.gltf", "binary.glb", "no_list.gltf", "strip.gltf", "fan.gltf", "mixed.gltf", "points.gltf"})
+    for (const char* n : {"beside.gltf", "text.gltf", "binary.glb", "no_list.gltf", "strip.gltf", "fan.gltf", "mixed.gltf", "points.gltf", "flat.gltf", "tangents.gltf",
+                          "nested.gltf", "matrix.gltf", "mirrored_matrix.gltf", "mirrored.gltf", "small.gltf", "not_shown.gltf", "ring.gltf"})
         names.push_back(utf8_name(folder / n));
     return names;
 }

@@ -79,7 +79,11 @@ and these extensions' factors (`gltf_pbr_extensions.h`):
 not kept), `KHR_materials_clearcoat`, `KHR_materials_sheen`,
 `KHR_materials_transmission`, `KHR_materials_volume` (thickness, attenuation),
 `KHR_materials_dispersion`. A transmissive primitive is drawn with the
-transparent surfaces. Their textures are not read yet.
+transparent surfaces. Their textures are not read yet. Both kinds of model get
+their numbers from `gltf_material.h`. Where a picture lies on the model
+(`KHR_texture_transform`, a second layout) is worked into the points; the base
+colour's picture decides for all of a material's. A picture that is named but
+not found counts as none, and the log names the file.
 
 ## The G-buffer
 
@@ -106,6 +110,11 @@ tent filter. A miss changes nothing: the image light already is the
 reflection. Rough surfaces (from roughness 0.7, a clearcoat by its coat) keep
 the image light. Without a baked environment (no DFG table) the reflection
 pass does not run.
+
+A ray-traced reflection also finds what is not on the screen, and the bounced
+light (DDGI) looks things up the same way. There a model has the base colour,
+metal, roughness and glow of each of its materials, but not their pictures. A
+part that is seen through is not there for rays: no reflection, no shadow.
 
 ## Transparent surfaces
 

@@ -15,6 +15,8 @@
 //      its picture on the graphics card, and that it follows its file. A Mesh
 //      collider of the same file has the same shape, and a file that is cut
 //      off is refused by both.
+//   4. Builds the ray-traced scene of a model with several materials: one thing
+//      for the rays, and a record with its own colour and triangles for each part.
 //
 //   model_check [model files...]        (default: scans assets/models)
 
@@ -22,6 +24,7 @@
 #include "asset_path_util.h"       // utf8_path
 #include "collider_mesh.h"         // the triangles a Mesh collider takes from a file
 #include "vulkan/vulkan_device.h"
+#include "vulkan/vulkan_rt_scene.h"
 #include "vulkan/vulkan_scene_material.h"
 #include "vulkan/culling.h"
 #include "asset_pipeline/model_import.h"
@@ -32,7 +35,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -48,18 +53,152 @@ static size_t collider_tris(const std::string& path) {
     return schizo::editor::collider_triangles(path, corners) ? corners.size() / 3 : 0;
 }
 
+/// The box around everything a model draws, where it draws it.
+static AABB drawn_box(const Scene& s) {
+    AABB all{glm::vec3(1e30f), glm::vec3(-1e30f)};
+    for (const DrawItem& d : s.draw_items) {
+        const AABB& b = d.mesh->bounding_box();
+        for (int i = 0; i < 8; ++i) {
+            const glm::vec3 corner(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z);
+            const glm::vec3 at = glm::vec3(d.model * glm::vec4(corner, 1.0f));
+            all.min = glm::min(all.min, at);
+            all.max = glm::max(all.max, at);
+        }
+    }
+    return all;
+}
+
+/// Runs commands on the graphics card and waits for them.
+template <class Record>
+static void run_now(VulkanDevice& device, const Record& record) {
+    VkCommandBufferAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    ai.commandPool        = device.get_command_pool();
+    ai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = 1;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    vkAllocateCommandBuffers(device.get_device(), &ai, &cmd);
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &bi);
+    record(cmd);
+    vkEndCommandBuffer(cmd);
+    VkSubmitInfo si{};
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers    = &cmd;
+    vkQueueSubmit(device.get_graphics_queue(), 1, &si, VK_NULL_HANDLE);
+    vkQueueWaitIdle(device.get_graphics_queue());
+    vkFreeCommandBuffers(device.get_device(), device.get_command_pool(), 1, &cmd);
+}
+
+/// The first `size` bytes of a buffer on the graphics card.
+static std::vector<uint8_t> read_back(VulkanDevice& device, VkBuffer from, VkDeviceSize size) {
+    std::vector<uint8_t> out(static_cast<size_t>(size));
+    VkDevice vk = device.get_device();
+    VkBufferCreateInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bi.size  = size;
+    bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    vkCreateBuffer(vk, &bi, nullptr, &buffer);
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(vk, buffer, &req);
+    VkMemoryAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize  = req.size;
+    ai.memoryTypeIndex = device.find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    vkAllocateMemory(vk, &ai, nullptr, &memory);
+    vkBindBufferMemory(vk, buffer, memory, 0);
+    run_now(device, [&](VkCommandBuffer cmd) {
+        VkBufferCopy region{};
+        region.size = size;
+        vkCmdCopyBuffer(cmd, from, buffer, 1, &region);
+    });
+    void* at = nullptr;
+    if (vkMapMemory(vk, memory, 0, size, 0, &at) == VK_SUCCESS) std::memcpy(out.data(), at, out.size());
+    vkFreeMemory(vk, memory, nullptr);
+    vkDestroyBuffer(vk, buffer, nullptr);
+    return out;
+}
+
+/// What rays meet of a model with several materials. Each part used to be the whole model
+/// for them, once more for every material: a reflection had wrong colours, and glass was solid.
+static int check_rays(VulkanDevice& device, VkDescriptorSetLayout layout, VkDescriptorPool pool) {
+    const auto rays = VulkanRtScene::create(&device);
+    if (!rays) {
+        std::printf("[--  ] this graphics card has no ray tracing: what rays meet is not checked\n");
+        return 0;
+    }
+    // Three faces: a red one, one of glass, a green one of two triangles.
+    std::vector<SceneVertex> points(12);
+    for (size_t i = 0; i < points.size(); ++i) points[i].position = {float(i / 4), float(i % 4 / 2), float(i % 2)};
+    const std::vector<uint32_t> corners = {0, 1, 2, 4, 5, 6, 8, 9, 10, 9, 10, 11};
+    std::vector<Submesh> parts(3);
+    for (uint32_t p = 0; p < 3; ++p) {
+        parts[p].material_index = p;
+        parts[p].lods.push_back({p * 3, p == 2 ? 6u : 3u, 0.0f});
+    }
+    const auto mesh = Mesh::create(&device, points, corners, parts);
+    MaterialUniforms colour[2];
+    colour[0].base_color_factor = {1, 0, 0, 1};
+    colour[1].base_color_factor = {0, 1, 0, 1};
+    std::unique_ptr<Material> material[2];
+    for (int i = 0; i < 2; ++i) material[i] = Material::create(&device, layout, pool, colour[i], nullptr, nullptr, nullptr, nullptr, nullptr);
+
+    // The model twice, without its glass, and once more its last part alone.
+    std::vector<DrawItem> draws;
+    for (const auto& [part, x] : {std::pair{0u, 0.0f}, {2u, 0.0f}, {0u, 5.0f}, {2u, 5.0f}, {2u, 10.0f}}) {
+        DrawItem d{};
+        d.mesh          = mesh.get();
+        d.material      = material[part / 2].get();
+        d.model         = glm::translate(glm::mat4(1.0f), glm::vec3(x, 0, 0));
+        d.submesh_index = part;
+        draws.push_back(d);
+    }
+    int failures = 0;
+    const auto check = [&](bool ok, const char* what) {
+        std::printf("[%s] %s\n", ok ? "OK  " : "FAIL", what);
+        failures += ok ? 0 : 1;
+    };
+    const auto update = [&] { run_now(device, [&](VkCommandBuffer cmd) { rays->update(cmd, draws.data(), draws.size()); }); };
+    struct Record { uint64_t points, corners; float colour[4], metallic, roughness; uint32_t corner_count, point_count; float glow[4]; };
+    static_assert(sizeof(Record) == 64);
+    const auto records = [&] {
+        std::vector<Record> r(rays->get_record_count());
+        if (!r.empty()) std::memcpy(r.data(), read_back(device, rays->get_instance_data_buffer(), r.size() * sizeof(Record)).data(), r.size() * sizeof(Record));
+        return r;
+    };
+    update();
+    check(rays->get_instance_count() == 3 && rays->get_record_count() == 5, "a model with two materials is one thing for the rays, with a record for each of its parts");
+    std::vector<Record> r = records();
+    if (r.size() == 5) {
+        const auto is = [&](const Record& x, int green, uint32_t first) {
+            return x.colour[0] == float(1 - green) && x.colour[1] == float(green) && x.corner_count == (green ? 6u : 3u) && x.point_count == 12 &&
+                   x.points == r[0].points && x.corners == r[0].corners + first * sizeof(uint32_t);
+        };
+        check(is(r[0], 0, 0) && is(r[1], 1, 6) && is(r[2], 0, 0) && is(r[3], 1, 6) && is(r[4], 1, 6), "each record has its part's colour and its part's triangles");
+    }
+    update();
+    check(rays->last_update_skipped(), "nothing is done again when nothing has changed");
+    draws[1].material = material[0].get();
+    update();
+    r = records();
+    check(!rays->last_update_skipped() && r.size() == 5 && r[1].colour[0] == 1.0f && r[1].colour[1] == 0.0f && r[3].colour[1] == 1.0f, "a part with another material has another colour, and no other part has");
+    return failures;
+}
+
 static int check_plates(VulkanDevice& device, VkDescriptorSetLayout layout, VkDescriptorPool pool) {
     int failures = 0;
     std::error_code ec;
     const fs::path dir = fs::temp_directory_path(ec) / "gws_model_check" / fs::path(std::u8string(u8"Папка с моделями"));
     fs::remove_all(dir, ec);
     TextureManager textures(&device);
-    const auto is_size = [](const Scene* s, float depth) {
-        if (!s) return false;
-        const Mesh* m = nullptr;                        // a mesh without triangles has an empty place
-        for (const auto& x : s->meshes) if (x) { if (m) return false; m = x.get(); }
-        if (!m) return false;
-        const AABB& b = m->bounding_box();
+    const auto is_there = [](const Scene* s, float depth) {      // one plate, and where it belongs
+        if (!s || s->draw_items.size() != 1) return false;
+        const AABB b = drawn_box(*s);
         return glm::length(b.min - glm::vec3(-0.5f, 0, 0)) < 1e-3f && glm::length(b.max - glm::vec3(0.5f, 2, depth)) < 1e-3f;
     };
     for (const bool worker : {false, true}) {
@@ -80,9 +219,38 @@ static int check_plates(VulkanDevice& device, VkDescriptorSetLayout layout, VkDe
         for (const std::string& file : files) {
             const Scene* s = load(file);
             const bool picture = s && s->textures.size() == 1 && s->textures[0] && s->textures[0].get() != textures.white();
-            const bool ok = is_size(s, 0.0f) && s->draw_items.size() == 1 && s->draw_items[0].model == glm::mat4(1.0f) && picture;
+            const bool ok = is_there(s, 0.0f) && picture;
             std::printf("[%s] %s, read on %s: %s\n", ok ? "OK  " : "FAIL", file.substr(file.find_last_of('/') + 1).c_str(), worker ? "a worker" : "this thread",
-                        !s ? "NOT READ (the editor would show a cube)" : !is_size(s, 0.0f) ? "the wrong size" : !picture ? "WITHOUT ITS PICTURE" : !ok ? "IN THE WRONG PLACE" : "1 x 2 m with its picture");
+                        !s ? "NOT READ (the editor would show a cube)" : !is_there(s, 0.0f) ? "THE WRONG SIZE OR PLACE" : !picture ? "WITHOUT ITS PICTURE" : "1 x 2 m with its picture");
+            failures += ok ? 0 : 1;
+        }
+        // The same mesh on three nodes, one of them a mirror, and without a material: the
+        // graphics card has it once, and once more for the mirror.
+        const std::string three = testmodels::utf8_name(dir / "three.gltf");
+        std::string text = testmodels::gltf({}, {.nodes = R"([{"children":[1,2,3]},{"mesh":0},{"mesh":0,"translation":[2,0,0]},{"mesh":0,"scale":[-1,1,1],"translation":[4,0,0]}])"});
+        const std::string names_one = R"(,"material":0)";
+        text.erase(text.find(names_one), names_one.size());
+        testmodels::write(dir / "three.gltf", text);
+        {
+            const Scene* s = load(three);
+            bool ok = s && s->meshes.size() == 2 && s->draw_items.size() == 3 && glm::length(drawn_box(*s).max - glm::vec3(4.5f, 2, 0)) < 1e-3f;
+            for (size_t i = 0; ok && i < 3; ++i) ok = s->draw_items[i].material != nullptr && (s->draw_items[i].mesh == s->draw_items[0].mesh) == (i < 2);
+            std::printf("[%s] three.gltf, read on %s: %s\n", ok ? "OK  " : "FAIL", worker ? "a worker" : "this thread",
+                        ok ? "one mesh on two nodes, and turned round for the third, a mirror" : "NOT THREE PLATES OF TWO MESHES");
+            failures += ok ? 0 : 1;
+        }
+        // Pictures of the relief and of the glow that are not there are none, not white ones:
+        // those would tilt the whole surface, and make it glow.
+        {
+            text = testmodels::gltf({});
+            for (const auto& [a, b] : {std::pair{R"("textures":[{"source":0}],"images":[)", R"("textures":[{"source":1},{"source":0}],"images":[{"uri":"not here.png"},)"},
+                                       {R"("materials":[{)", R"("materials":[{"normalTexture":{"index":1},"emissiveTexture":{"index":1},"emissiveFactor":[1,1,1],)"}})
+                text.replace(text.find(a), std::strlen(a), b);
+            testmodels::write(dir / "lost.gltf", text);
+            const Scene* s = load(testmodels::utf8_name(dir / "lost.gltf"));
+            const bool ok = is_there(s, 0.0f) && s->textures.size() == 2 && s->textures[0] && !s->textures[1] && glm::vec3(s->materials[0]->params().emissive_factor) == glm::vec3(0.0f);
+            std::printf("[%s] lost.gltf, read on %s: %s\n", ok ? "OK  " : "FAIL", worker ? "a worker" : "this thread",
+                        ok ? "a picture that is not there is none" : "A PICTURE THAT IS NOT THERE IS TAKEN FOR ONE");
             failures += ok ? 0 : 1;
         }
         const std::vector<std::string> broken = testmodels::write_gltf_broken(dir);
@@ -118,7 +286,7 @@ static int check_plates(VulkanDevice& device, VkDescriptorSetLayout layout, VkDe
                 std::this_thread::sleep_for(std::chrono::milliseconds(25));
                 dropped = cache.poll_reload([&] { vkDeviceWaitIdle(device.get_device()); });
             }
-            const bool ok = dropped == 1 && is_size(load(files[i]), 1.0f);
+            const bool ok = dropped == 1 && is_there(load(files[i]), 1.0f);
             std::printf("[%s] %s written again, read on %s: %s\n", ok ? "OK  " : "FAIL", files[i].substr(files[i].find_last_of('/') + 1).c_str(), worker ? "a worker" : "this thread",
                         dropped == 0 ? "NOTHING NOTICED" : ok ? "the new shape" : "NOT THE NEW SHAPE");
             failures += ok ? 0 : 1;
@@ -138,7 +306,8 @@ static int check_plates(VulkanDevice& device, VkDescriptorSetLayout layout, VkDe
             v[i].normal = {from[i].nx, from[i].ny, from[i].nz};
             v[i].uv = {from[i].u, from[i].v};
         }
-        schizo::editor::AssetMeshCache::generate_tangents(v, plate.meshes[0].indices);
+        std::vector<uint32_t> corners(plate.meshes[0].indices.begin(), plate.meshes[0].indices.end());
+        gws::renderer::generate_tangents(v, corners);
         for (const SceneVertex& x : v) ok = ok && glm::length(x.tangent - glm::vec4(1, 0, 0, 1)) < 1e-3f;
     }
     std::printf("[%s] a normal map stands the right way up on an imported model\n", ok ? "OK  " : "FAIL");
@@ -194,7 +363,7 @@ int main(int argc, char** argv) {
     gws::jobs::JobSystem::instance().init();
 
     schizo::editor::AssetMeshCache cache;
-    int failures = argc > 1 ? 0 : check_plates(device, layout, pool);
+    int failures = argc > 1 ? 0 : check_plates(device, layout, pool) + check_rays(device, layout, pool);
 
     for (const std::string& path : paths) {
         const auto* scene = cache.get_or_load(path, &device, layout, pool);
@@ -226,7 +395,7 @@ int main(int argc, char** argv) {
         // Normalize: recenter + scale the model to a ~4-unit box at origin so
         // huge city models and tiny props all sit in view identically.
         if (first) {
-            const AABB& bb = bb0;
+            const AABB bb = drawn_box(*scene);
             const glm::vec3 c = bb.center();
             const float r = glm::max(bb.bounding_radius(), 1e-3f);
             const float s = 2.0f / r;
@@ -299,9 +468,7 @@ int main(int argc, char** argv) {
             // player just collides with thin air. Counted from index buffers, so this
             // compares what the renderer actually holds.
             size_t renderer_tris = 0;
-            for (const auto& m : scene->meshes)
-                if (m) for (const auto& sm : m->submeshes())
-                    if (!sm.lods.empty()) renderer_tris += sm.lods[0].index_count / 3;
+            for (const DrawItem& d : scene->draw_items) renderer_tris += d.mesh->submeshes()[d.submesh_index].index_count() / 3;
             if (renderer_tris != tris) {
                 std::printf("       collider: MISMATCH — renderer %zu tris vs collider %zu tris\n"
                             "                 (it would not match the visible mesh)\n",
@@ -310,6 +477,21 @@ int main(int argc, char** argv) {
             } else {
                 std::printf("       collider: the same %zu triangles as the renderer\n",
                             renderer_tris);
+            }
+            if (low.ends_with(".glb") || low.ends_with(".gltf")) {   // and each in the same place
+                std::vector<glm::vec3> solid;
+                schizo::editor::collider_triangles(path, solid);
+                const auto parsed = GltfLoader::parse(path);
+                const std::vector<SceneVertex> drawn = parsed ? GltfLoader::corners(*parsed) : std::vector<SceneVertex>{};
+                const float near_enough = 1e-5f * glm::length(drawn_box(*scene).max - drawn_box(*scene).min) + 1e-6f;
+                size_t elsewhere = drawn.size() == solid.size() ? 0 : std::max(drawn.size(), solid.size());
+                for (size_t i = 0; elsewhere == 0 && i < solid.size(); ++i) elsewhere = glm::length(drawn[i].position - solid[i]) < near_enough ? 0 : i + 1;
+                if (elsewhere == 0) {
+                    std::printf("       collider: every one of them where the picture has it\n");
+                } else {
+                    std::printf("       collider: MISMATCH — corner %zu is somewhere else than in the picture\n", elsewhere);
+                    ++failures;
+                }
             }
         }
     }

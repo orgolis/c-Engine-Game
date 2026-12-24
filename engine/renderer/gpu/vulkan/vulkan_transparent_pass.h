@@ -156,6 +156,9 @@ private:
     VkRenderPass     accum_render_pass_      = VK_NULL_HANDLE;
     VkFramebuffer    accum_framebuffer_      = VK_NULL_HANDLE;
     VkPipeline       accum_pipeline_         = VK_NULL_HANDLE;
+    /// The same with depth clamping, for DrawItem::no_near_clip (the glass of a sight held
+    /// up to the eye). Null where the device cannot; then it is cut off at the near plane.
+    VkPipeline       accum_pipeline_clamp_   = VK_NULL_HANDLE;
     VkPipelineLayout accum_pipeline_layout_  = VK_NULL_HANDLE;
 
     // Two extra render targets owned by the pass.
@@ -213,6 +216,7 @@ private:
     VkRenderPass   back_render_pass_  = VK_NULL_HANDLE;
     VkFramebuffer  back_framebuffer_  = VK_NULL_HANDLE;
     VkPipeline     back_pipeline_     = VK_NULL_HANDLE;
+    VkPipeline     back_pipeline_clamp_ = VK_NULL_HANDLE; // as accum_pipeline_clamp_
     bool           back_ready_        = false;            // in SHADER_READ_ONLY at least once
 
     VkFormat hdr_format_   = VK_FORMAT_UNDEFINED;

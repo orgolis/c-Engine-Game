@@ -13,10 +13,15 @@ the engine: models, clip names and where things are held are project data.
 Drop a `.glb` / `.gltf` with a skin into the project and give an entity a
 Skinned Mesh with its path. What comes with it:
 
-- the mesh, the skeleton (four bones a vertex) and every animation clip;
-- its material: base colour, metal and roughness, the base colour, metal /
-  roughness and normal textures -- embedded in the GLB or files next to it.
-  A model uses its first primitive's material.
+- every mesh the file shows, the skeleton (four bones a vertex) and every
+  animation clip. A part without a skin that hangs on a bone -- a lens on a
+  gun, a buckle on a belt -- moves with that bone. An armature that is turned
+  or scaled, as Blender writes it, is fine;
+- all its materials, each on its own parts: base colour, metal and roughness,
+  occlusion, glow and normal textures -- embedded in the GLB or files next to
+  it -- and the [glTF extensions](MATERIAL-AND-PBR-SYSTEM.md#gltf). Glass is
+  drawn as glass, also right in front of the eye. Each material costs one draw,
+  so twenty of them on a character are too many.
 
 The same model used by many entities is loaded once: they share its mesh data,
 clips and textures, and each has its own pose.
@@ -464,7 +469,6 @@ library, `player@melee.glb` (a copy beside rifleman.glb for the swordsmen), made
 - Walking and running do not use root motion: characters move by their
   controller or agent and the clip's speed follows. A montage can (see *Root
   motion* above).
-- One material per model.
 - The editor's Inspector shows the pose of the clip set in **Clip** while not
   playing; the gameplay states are seen in Play.
 

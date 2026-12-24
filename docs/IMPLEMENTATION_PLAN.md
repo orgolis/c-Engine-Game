@@ -9,7 +9,7 @@ five while it was written and four while 1a was built. They are called **NEW-1**
 that the numbers of the others stay. **NEW-10** to **NEW-14** are wishes that came later.
 NEW-10 has no place in the order yet. **NEW-15** turned up while 1d was built. **NEW-16**
 is a wish that goes first. [AI-1] and [REN-6] belong to it, so they moved up into 1e and
-kept their numbers.
+kept their numbers. **NEW-17** to **NEW-20** turned up while 1f was built.
 
 ## The order
 
@@ -85,7 +85,8 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] **22** · [BUG-5] · Play crashes on a CPU without AVX2 (S)
 - [x] **23** · [BUG-6] · A crash in v0.8.2 that was never explained (S)
 - [x] **24** · [BUG-7] · `skinning_check` crashed at exit twice in about 90 runs (M)
-- [ ] NEW-15 · A glTF with nested parts or a normal map looks wrong (M)
+- [x] NEW-15 · A glTF with nested parts or a normal map looks wrong (M)
+- [x] NEW-19 · A short standstill could freeze the editor for good (S)
 
 ### Step 2: Small and certain
 
@@ -97,12 +98,14 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **2b · Speed and memory, each in one place**
 
+- [ ] NEW-20 · Rivers and plants of a large map cost 13 ms in every frame (M)
 - [ ] **28** · [FND-4] · A list of scripted entities (S)
 - [ ] **29** · [FND-3] · One "nothing changed" test (S)
 - [ ] **30** · [FND-1] · A smaller frame allocator (S)
 - [ ] **31** · [FND-2] · A slower editor while nobody looks (S)
 - [ ] **32** · [REN-8] · Use the pipeline cache (S)
 - [ ] **34** · [AUD-1] · Stream long files (S)
+- [ ] NEW-18 · A level of detail as large as the one before it is kept anyway (S)
 
 **2c · Tidying up**
 
@@ -114,6 +117,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] **40** · [EDI-5] · Material graph preview on one object (S)
 - [ ] **41** · [GAM-11] · Abilities with charges (S)
 - [ ] **42** · [REN-24] · Fade between levels of detail (S)
+- [ ] NEW-17 · The back of a two-sided surface is not drawn (M)
 
 **2d · Pictures that are checked without a person**
 
@@ -305,7 +309,7 @@ Each group matters for one kind of game. **The group you choose moves up to righ
 **G3 · Open-world role-playing games**
 
 - [ ] **140** · [PHY-3] · Real vehicles (L)
-- [ ] **141** · [ANI-6] · More than one material per rigged model (M)
+- [x] **141** · [ANI-6] · More than one material per rigged model (M)
 - [ ] **142** · [ANI-5] · Compress and stream clips (M)
 - [ ] **143** · [ANI-4] · Blend shapes (M)
 - [ ] **144** · [ANI-3] · Motion matching (L)
@@ -467,22 +471,6 @@ Some issues build a piece that others wait for. Build it so that all of them can
 | Loading in the background | [FND-6] | [AST-4], [WLD-1] | |
 | Textures by number | [REN-13] | [REN-12], [ANI-8], [REN-14] | [REN-15] |
 
-### 1. Bugs and dead controls
-
-#### 1f. Dead controls and crashes
-
-- **NEW-15** (M) **A glTF with nested parts or a normal map looks wrong.** Two things, and
-  both change how existing models look, so they come with pictures from before and after.
-  - *Parts below parts.* The renderer places each part only by its own node, the collider
-    by none, and the cooker by all of them. A lens below a scope lands in the wrong place.
-    One function that walks from the scene's roots down, for all three.
-  - *Normal maps.* A file may leave the tangents out, and most do. The renderer then takes
-    the same direction for every point, and the surface detail is lit from the wrong side.
-    Calculate them as for OBJ and FBX (`generate_tangents`), also in the skinned loader and
-    on the worker that reads the file.
-  - Along with them: normals for a file without any, numbers kept in one or two bytes
-    (`KHR_mesh_quantization`, such a file is a cube today), and parts that hang on a bone
-    of a skinned model, which are not drawn at all.
 
   *Proof:* a nested plate lies in the same place in the picture, the collider and the cooked
   file; a normal map looks the same on a glTF with tangents and on one without.
@@ -514,6 +502,13 @@ comes first. 2d has to be there before steps 3 and 4.
 
 #### 2b. Speed and memory, each in one place
 
+- **NEW-20** (M) **Rivers and plants of a large map cost 13 ms in every frame.** Measured on
+  a map of 16 km with a city, rivers and woods: 25 ms of main thread a frame, 4.4 of them
+  for rivers and 8.7 for plants, while nothing moves.
+  `VulkanWaterPass::upload_rivers` copies the finished rivers, compares them by hashing all
+  of them, and sends all their points to the graphics card again. Keep the buffer while
+  nothing has changed. For the plants, measure first what the time goes on. *Proof:* the
+  same picture, and the times before and after. A river that is moved is still redrawn.
 - **28 · [FND-4]** (S) **A list of scripted entities.** The scene has it already:
   `EntitiesWithAny<ScriptComponent>()`. Copy that short list in `ScriptSystem::update`, not
   the list of all objects. *Proof:* Play with 20,000 objects: 2 ms a frame less.
@@ -536,6 +531,12 @@ comes first. 2d has to be there before steps 3 and 4.
   decoder open. A background thread decodes one second ahead, and the mixer reads from
   there. Short sounds stay in memory. *Proof:* four minutes of music take under 1 MB and not
   85, without a gap while a scene loads.
+- **NEW-18** (S) **A level of detail as large as the one before it is kept anyway.**
+  `Mesh::generate_lods` compares a new level only with the full mesh. The tiles of a city
+  cannot get simpler than two thirds, so their second and third level repeat the first:
+  about 90 MB for 362 tiles, and the time to calculate them. Stop when a level is less than
+  a tenth smaller than the one before. *Proof:* a check with a shape that cannot get
+  simpler, the memory before and after, and the same picture.
 
 #### 2c. Tidying up
 
@@ -566,6 +567,11 @@ comes first. 2d has to be there before steps 3 and 4.
 - **42 · [REN-24]** (S) **Fade between levels of detail.** `gbuffer_scene.frag` can do it
   already, and only plants use it. Draw an ordinary mesh in both levels for a moment.
   *Proof:* a slow drive past a mesh shows no jump.
+- **NEW-17** (M) **The back of a two-sided surface is not drawn.** A glTF can say that a
+  material has two sides, and Blender does so unless told otherwise. FBX and USD can say it
+  too. Draw such a material without leaving out the backs, with the normal turned to the
+  eye: in the picture, in shadows and for rays. *Proof:* a flag seen from behind, and the
+  same times in a scene without such a material.
 
 #### 2d. Pictures that are checked without a person
 
@@ -741,11 +747,12 @@ Nobody can make a whole game without these, and step 5 builds on them.
 - **70 · [REN-11]** (M) **Smaller geometry.** First one index buffer for all terrain chunks,
   the simple half (35 MiB). Then terrain vertices of 16 bytes (35 MiB), then 16-bit indices
   for small meshes. *Proof:* the same picture, and the memory after each part.
-- **71 · [FND-6]** (M) **Load without a freeze.** (1) Read a scene and build its objects in
-  the background, and add them in small portions. (2) Spread terrain and ray-tracing builds
-  over several frames. (3) Cook an imported model once into the project's cache and read it
-  from there, as `.pak` files are read already. *Proof:* no frame over 33 ms while the test
-  game loads.
+- **71 · [FND-6]** (M) **Load without a freeze.** (1) Read a scene and build its objects
+  in the background, and add them in small portions. (2) Spread terrain and ray-tracing
+  builds over several frames, and scatter plants in the background: on a map of 16 km the
+  first frame waits 4 s for them. (3) Cook an imported model once into the project's cache
+  and read it from there, as `.pak` files are read already. *Proof:* no frame over 33 ms
+  while the test game loads.
 
 ### 5. Finish what is half there
 
@@ -1049,9 +1056,6 @@ Each group matters for one kind of game. **The group you choose moves up to righ
   ready. A car with suspension and gears first, then getting in and out, the camera, damage.
   Boats, aircraft and animals are pieces of their own. *Proof:* a drive over the test game's
   hills.
-- **141 · [ANI-6]** (M) **More than one material per rigged model.** The loader takes the
-  first part's material for everything. Keep one per part, and draw the parts one after
-  another. *Proof:* a figure with skin, cloth and eyes.
 - **142 · [ANI-5]** (M) **Compress and stream clips.** Compress when cooking, and measure
   the error at hands and feet. Then load long clips in pieces. *Proof:* a tenth of the
   memory and no foot that slides.

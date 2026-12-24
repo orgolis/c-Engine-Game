@@ -33,6 +33,7 @@ class Mesh;
 class Material;
 class Texture;
 class TextureManager;
+struct SceneVertex;
 
 /**
  * @struct Scene
@@ -80,9 +81,10 @@ public:
      * @return                        Owned scene, or nullptr on parse / GPU upload failure.
      */
     /**
-     * @brief Read a glTF/glb into a tinygltf::Model. CPU only -- no device, no
-     *        Vulkan calls -- so it is safe to run on a worker thread while the
-     *        editor keeps rendering. Pair with build() on the device's thread.
+     * @brief Read a glTF/glb and make its meshes ready to upload. CPU only -- no
+     *        device, no Vulkan calls -- so it is safe to run on a worker thread
+     *        while the editor keeps rendering. Pair with build() on the device's
+     *        thread.
      */
     static std::shared_ptr<ParsedGltfModel> parse(const std::string& path);
 
@@ -96,6 +98,12 @@ public:
                                         const std::string& path,
                                         const std::shared_ptr<ParsedGltfModel>& parsed,
                                         TextureManager* textures = nullptr);
+
+    /**
+     * @brief Everything a parsed file shows, three corners for each triangle at full
+     *        detail, where build() draws them. For the checks: it needs no device.
+     */
+    static std::vector<SceneVertex> corners(const ParsedGltfModel& parsed);
 
     static std::unique_ptr<Scene> load(VulkanDevice* device,
                                        VkDescriptorSetLayout material_layout,

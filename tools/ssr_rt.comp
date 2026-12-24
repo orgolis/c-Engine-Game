@@ -179,7 +179,9 @@ void main() {
     if (rayQueryGetIntersectionTypeEXT(rq, true) !=
         gl_RayQueryCommittedIntersectionNoneEXT) {
         // --- Re-shade the hit point ---
-        int   inst_idx = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+        // An object's records stand one after the other, one for each of its parts.
+        int   inst_idx = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true) +
+                         rayQueryGetIntersectionGeometryIndexEXT(rq, true);
         int   prim_idx = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
         vec2  bary     = rayQueryGetIntersectionBarycentricsEXT(rq, true);
         float t        = rayQueryGetIntersectionTEXT(rq, true);

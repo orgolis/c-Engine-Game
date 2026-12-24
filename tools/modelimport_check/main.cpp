@@ -7,11 +7,18 @@
 // large, and the picture of an OBJ stood on its head beside the same model as
 // glTF. So this writes one plate in every format (test_models.h) and compares
 // what comes out with the plate itself.
+//
+// A glTF is read by three: the picture, the Mesh collider and the cooked file.
+// Each used to place a part by other nodes, so a part below a part stood in three
+// places. All three are compared with the plate, without a graphics card.
 // ============================================================================
 
 #include "asset_pipeline/gltf_import.h"
 #include "asset_pipeline/model_import.h"
+#include "collider_mesh.h"                  // the triangles a Mesh collider takes from a file
 #include "test_models.h"
+#include "vulkan/vulkan_gltf_loader.h"      // what the renderer draws
+#include "vulkan/vulkan_scene_mesh.h"
 
 #include <cmath>
 #include <cstdint>
@@ -40,9 +47,6 @@ void check(bool ok, const std::string& what) {
 std::string utf8(const fs::path& p) { const std::u8string s = p.generic_u8string(); return std::string(s.begin(), s.end()); }
 bool near(double a, double b, double by = 1e-3) { return std::fabs(a - b) < by; }
 V3 minus(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-V3 cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
-double dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-V3 unit(V3 a) { const double l = std::sqrt(dot(a, a)); return {a.x / l, a.y / l, a.z / l}; }
 
 std::vector<ImportedVertex> corners(const ImportedMeshData& m) {
     std::vector<ImportedVertex> v(m.vertices.size() / sizeof(ImportedVertex));
@@ -55,9 +59,19 @@ std::vector<ImportedVertex> corners(const ImportedMeshData& m) {
 std::string wrong(const ImportedScene& s, const V3 (&at)[4], V3 normal, bool textured = true) {
     static const double uv[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};   // v = 0 is the top
     if (s.meshes.size() != 1) return std::to_string(s.meshes.size()) + " meshes";
-    const std::vector<ImportedVertex> v = corners(s.meshes[0]);
+    if (s.nodes.size() != 1) return std::to_string(s.nodes.size()) + " nodes";
+    std::vector<ImportedVertex> v = corners(s.meshes[0]);
     const std::vector<uint32_t>& idx = s.meshes[0].indices;
     if (idx.size() != 6) return std::to_string(idx.size()) + " indices";
+    const float* m = s.nodes[0].local_xform;              // where the node puts it
+    const Place p = {{m[0], m[1], m[2]}, {m[4], m[5], m[6]}, {m[8], m[9], m[10]}, {m[12], m[13], m[14]}};
+    const double size = dot(p.x, cross(p.y, p.z));
+    const Place normals = {cross(p.y, p.z), cross(p.z, p.x), cross(p.x, p.y), {}};   // the inverse transpose, but for the size
+    for (ImportedVertex& c : v) {
+        const V3 q = placed(p, {c.px, c.py, c.pz}), n = unit(turned(normals, {c.nx * size, c.ny * size, c.nz * size}));
+        c.px = static_cast<float>(q.x); c.py = static_cast<float>(q.y); c.pz = static_cast<float>(q.z);
+        c.nx = static_cast<float>(n.x); c.ny = static_cast<float>(n.y); c.nz = static_cast<float>(n.z);
+    }
     char b[200];
     bool seen[4] = {};
     int without[2] = {0 + 1 + 2 + 3, 0 + 1 + 2 + 3};     // the corner each triangle leaves out
@@ -86,6 +100,52 @@ std::string wrong(const ImportedScene& s, const V3 (&at)[4], V3 normal, bool tex
 void check_face(const std::string& what, const ImportedScene& s, const V3 (&at)[4], V3 normal, bool textured = true) {
     const std::string w = wrong(s, at, normal, textured);
     check(w.empty(), what + (w.empty() ? "" : ": " + w));
+}
+
+/// Corners that lie where they are, three for each triangle, as a model to judge.
+ImportedScene as_model(const std::vector<ImportedVertex>& v) {
+    ImportedScene s;
+    ImportedMeshData m;
+    m.vertices.resize(v.size() * sizeof(ImportedVertex));
+    if (!v.empty()) std::memcpy(m.vertices.data(), v.data(), m.vertices.size());
+    for (size_t i = 0; i < v.size(); ++i) m.indices.push_back(static_cast<uint32_t>(i));
+    s.meshes.push_back(std::move(m));
+    s.nodes.push_back(CookedNode{});
+    return s;
+}
+/// What is wrong with this face in any of the three that read a glTF: the cooked file, the
+/// picture and the Mesh collider. In the picture the tangents count too, along `across`, and
+/// cross(normal, tangent) * w up in the picture: a normal map is lit by them.
+std::string wrong_in_any(const std::string& file, const V3 (&at)[4], V3 normal, V3 across = {1, 0, 0}) {
+    std::string why;
+    ImportedScene cooked;
+    if (!import_gltf(file, cooked, &why)) return "not read: " + why;
+    if (const std::string w = wrong(cooked, at, normal); !w.empty()) return "the cooked file has " + w;
+
+    const auto parsed = gws::renderer::gpu::GltfLoader::parse(file);
+    if (!parsed) return "the renderer does not read it";
+    std::vector<ImportedVertex> drawn;
+    std::string tangents;
+    for (const gws::renderer::gpu::SceneVertex& v : gws::renderer::gpu::GltfLoader::corners(*parsed)) {
+        drawn.push_back({v.position.x, v.position.y, v.position.z, v.normal.x, v.normal.y, v.normal.z, v.uv.x, v.uv.y});
+        if (dot({v.tangent.x, v.tangent.y, v.tangent.z}, across) < 0.9999 || v.tangent.w != 1.0f) {
+            char b[120];
+            std::snprintf(b, sizeof b, "the picture has a tangent %.3f %.3f %.3f, %.0f", v.tangent.x, v.tangent.y, v.tangent.z, v.tangent.w);
+            tangents = b;
+        }
+    }
+    if (const std::string w = wrong(as_model(drawn), at, normal); !w.empty()) return "the picture has " + w;
+    if (!tangents.empty()) return tangents;
+
+    std::vector<glm::vec3> solid;
+    if (!schizo::editor::collider_triangles(file, solid)) return "the collider does not read it";
+    std::vector<ImportedVertex> touched;
+    for (size_t i = 0; i + 2 < solid.size(); i += 3) {
+        const glm::vec3 n = glm::normalize(glm::cross(solid[i + 1] - solid[i], solid[i + 2] - solid[i]));
+        for (size_t k = 0; k < 3; ++k) touched.push_back({solid[i + k].x, solid[i + k].y, solid[i + k].z, n.x, n.y, n.z, 0, 0});
+    }
+    if (const std::string w = wrong(as_model(touched), at, normal, false); !w.empty()) return "the collider has " + w;
+    return {};
 }
 
 /// The material of the first mesh, and its picture: "" = none, the file, or "inside".
@@ -182,6 +242,15 @@ int run() {
             import_model(utf8(dir / file), s, &why);
             check_face(std::string(file) + ": corners, normals, front", s, at, normal);
         }
+        // glTF: three nodes below each other, turned any way and scaled unevenly between the
+        // turns, one of them a mirror. The face lies somewhere in the file, and they bring it back.
+        const std::vector<Node> chain = {{{3, -1, 2}, {0, 1, 0}, 30, {2, 1, 0.5}}, {{1, 4, 0}, unit({1, 2, 2}), 40, {1, -3, 1}}, {{0, 0.5, -2}, unit({2, -1, 0}), -65, {0.5, 1, 2}}};
+        const Face lies = brought_back(place_of(chain), kSlanted);
+        How g;
+        g.face = &lies;
+        write(dir / "placed.gltf", gltf(g, {.order = {0, 2, 1, 0, 3, 2}, .nodes = nodes_json(chain)}));
+        const std::string w = wrong_in_any(utf8(dir / "placed.gltf"), kSlanted.corner, kSlanted.normal);
+        check(w.empty(), "placed.gltf: the picture, the collider and the cooked file" + (w.empty() ? "" : ": " + w));
     }
 
     std::printf("[4] A left-handed USD mesh, and one with two materials:\n");
@@ -271,13 +340,43 @@ int run() {
         }
     }
 
-    std::printf("[6] The ways a glTF keeps its triangles, and files that are not what they say (refused with a reason, never a crash):\n");
+    std::printf("[6] The ways a glTF keeps its triangles and places them, the same in the picture, the collider and the cooked file,\n"
+                "    and files that are not what they say (refused with a reason, never a crash):\n");
     {
         for (const std::string& file : write_gltf_ways(dir / "ways")) {
+            const std::string w = wrong_in_any(file, kPlate.corner, kPlate.normal);
+            check(w.empty(), file.substr(file.find_last_of('/') + 1) + (w.empty() ? "" : ": " + w));
+        }
+        // Without normals a triangle is flat. Two that face the same way share the points where
+        // they meet: a city without normals would be half as large again. Two that do not, don't.
+        Face folded = kPlate;
+        folded.corner[3].z = 1;
+        How bent;
+        bent.face = &folded;
+        write(dir / "ways" / "folded.gltf", gltf(bent, {.normals = false}));
+        for (const auto& [n, points] : {std::pair<const char*, size_t>{"flat.gltf", 4}, {"folded.gltf", 6}}) {
             ImportedScene s;
-            why.clear();
-            import_gltf(file, s, &why);
-            check_face(file.substr(file.find_last_of('/') + 1) + (why.empty() ? "" : " (" + why + ")"), s, kPlate.corner, kPlate.normal);
+            const bool ok = import_gltf(utf8(dir / "ways" / n), s) && s.meshes.size() == 1;
+            const std::vector<ImportedVertex> v = ok ? corners(s.meshes[0]) : std::vector<ImportedVertex>{};
+            bool own = v.size() == points && s.meshes[0].indices.size() == 6;
+            for (size_t t = 0; own && t < 6; t += 3) {
+                const auto at = [&](size_t k) { const ImportedVertex& c = v[s.meshes[0].indices[t + k]]; return V3{c.px, c.py, c.pz}; };
+                const V3 facing = unit(cross(minus(at(1), at(0)), minus(at(2), at(0))));
+                for (size_t k = 0; k < 3; ++k) { const ImportedVertex& c = v[s.meshes[0].indices[t + k]]; own = own && dot({c.nx, c.ny, c.nz}, facing) > 0.9999; }
+            }
+            check(own, std::string(n) + ": two flat triangles have " + std::to_string(v.size()) + " points, and each its own direction");
+        }
+        // Tangents that are in the file are taken as they are, also where others would be
+        // calculated. The second file has them in one byte each.
+        const std::vector<Node> up = {{{0, 1, 0}, {0, 1, 0}, 180, {2, 4, 1}}};
+        const Face lies = brought_back(place_of(up), kPlate);
+        How g;
+        g.face = &lies;
+        write(dir / "ways" / "own_tangents.gltf", gltf(How{}, {.tangent = {0, 1, 0, 1}}));
+        write(dir / "ways" / "small_tangents.gltf", gltf(g, {.tangent = {0, 1, 0, 1}, .small = true, .nodes = nodes_json(up)}));
+        for (const char* n : {"own_tangents.gltf", "small_tangents.gltf"}) {
+            const std::string w = wrong_in_any(utf8(dir / "ways" / n), kPlate.corner, kPlate.normal, {0, 1, 0});
+            check(w.empty(), std::string(n) + ": the file's tangents, not calculated ones" + (w.empty() ? "" : ": " + w));
         }
         const std::vector<std::string> broken = write_gltf_broken(dir / "broken");
         const char* reason[] = {"'not here.bin' is not there", "'short.bin' is cut off", "cut off", "cut off", "is not there"};

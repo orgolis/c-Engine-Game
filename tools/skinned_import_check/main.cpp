@@ -6,16 +6,24 @@
 // .bin, loads it through gws::renderer::gpu::load_skinned_gltf, and checks the
 // skeleton hierarchy, joint remap, inverse-bind, and animation sampling.
 //
+// Then a gun, with everything that rig does not have: parts that only hang on a
+// bone, several materials, an armature that is turned and scaled, a second skin.
+// Every point is compared with where the file's nodes put it, at rest and in its
+// clip.
+//
 // Usage: skinned_import_check [output.gltf]
 //   With a path, the rig is written there and kept (so the editor can Import
 //   it). Without, it goes to a temp file and is deleted after the check.
 // ============================================================================
+#include "../modelimport_check/test_models.h"   // the plate, and numbers as text
 #include "clip_library.h"
 #include "vulkan/skinned_gltf_loader.h"
 
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -181,6 +189,177 @@ static void check(const char* what, bool ok) {
 }
 static bool approx(float a, float b, float eps = 1e-3f) { return std::abs(a - b) < eps; }
 
+// ---- a gun ----
+//
+// As Blender writes one: the armature turned, and its bones in centimetres. A lens of glass
+// and a muzzle flash hang on the barrel without a skin of their own; the lens is mirrored,
+// the flash has no size until it fires. The cap's skin was bound in another pose than the
+// body's. The body has a second part that names no material, the cap has no normals.
+namespace gun {
+
+const struct { const char* name; glm::dvec3 move; double degrees; glm::dvec3 axis, size; int above; const char* mesh; } kNodes[] = {
+    {"armature", {0, 0, 0}, -90, {1, 0, 0}, {0.01, 0.01, 0.01}, -1, ""},
+    {"grip", {0, 5, 100}, 20, {0, 0, 1}, {1, 1, 1}, 0, ""},
+    {"barrel", {30, 0, 0}, 0, {0, 0, 1}, {1, 1, 1}, 1, ""},
+    {"rail", {10, 5, 0}, 0, {0, 0, 1}, {50, 25, 20}, 2, ""},
+    {"lens", {0, 0, 0}, 70, {0, 1, 0}, {1, 1, -1}, 3, R"(,"mesh":1)"},
+    {"flash", {60, 0, 0}, 0, {0, 0, 1}, {0, 0, 0}, 2, R"(,"mesh":2)"},
+    {"body", {0, 0, 0}, 0, {0, 0, 1}, {1, 1, 1}, 0, R"(,"mesh":0,"skin":0)"},
+    {"cap", {7, 0, 0}, 0, {0, 0, 1}, {1, 1, 1}, 0, R"(,"mesh":3,"skin":1)"},
+};
+enum { Armature, Grip, Barrel, Rail, Lens, Flash };
+
+/// Where a node is, `t` seconds into the clip: the grip turns by 90 degrees, the barrel comes back, the flash grows.
+glm::dmat4 place(int n, double t) {
+    const auto& k = kNodes[n];
+    const glm::dmat4 own = glm::translate(glm::dmat4(1.0), k.move - glm::dvec3(n == Barrel ? 10 * t : 0, 0, 0)) * glm::rotate(glm::dmat4(1.0), glm::radians(k.degrees + (n == Grip ? 90 * t : 0)), k.axis) *
+                           glm::scale(glm::dmat4(1.0), n == Flash ? glm::dvec3(100 * t) : k.size);
+    return k.above >= 0 ? place(k.above, t) * own : own;
+}
+
+std::string file() {
+    std::vector<uint8_t> numbers;
+    std::string views, lists;
+    int count = 0;
+    const auto s = [](size_t v) { return std::to_string(v); };
+    const auto add = [&](const auto& v, int type, size_t of, const char* shape, const char* more = "") {
+        const size_t bytes = v.size() * sizeof(v[0]);
+        views += (count ? "," : "") + (R"({"buffer":0,"byteOffset":)" + s(numbers.size())) + R"(,"byteLength":)" + s(bytes) + "}";
+        lists += (count ? "," : "") + (R"({"bufferView":)" + s(static_cast<size_t>(count))) + R"(,"componentType":)" + s(static_cast<size_t>(type)) + R"(,"count":)" + s(of) + R"(,"type":")" + shape + "\"" + more + "}";
+        const auto* from = reinterpret_cast<const uint8_t*>(v.data());
+        numbers.insert(numbers.end(), from, from + bytes);
+        numbers.resize((numbers.size() + 3) / 4 * 4);
+        return s(static_cast<size_t>(count++));
+    };
+    std::vector<float> points, normals, picture = {0, 0, 0, 1, 1, 1, 1, 0};   // it lies on its side
+    for (const testmodels::V3& c : testmodels::kPlate.corner)
+        for (const double v : {c.x, c.y, c.z}) points.push_back(static_cast<float>(v));
+    for (int i = 0; i < 4; ++i) normals.insert(normals.end(), {0, 0, 1});
+    const auto bound = [](double t) {   // the inverse of where the two bones were
+        std::vector<float> out;
+        for (const int bone : {Grip, Barrel}) {
+            const glm::dmat4 m = glm::inverse(place(bone, t));
+            for (int i = 0; i < 16; ++i) out.push_back(static_cast<float>(m[i / 4][i % 4]));
+        }
+        return out;
+    };
+    std::vector<float> turns;
+    for (const double t : {0.0, 1.0}) {
+        const glm::dquat q = glm::angleAxis(glm::radians(kNodes[Grip].degrees + 90 * t), kNodes[Grip].axis);
+        for (const double v : {q.x, q.y, q.z, q.w}) turns.push_back(static_cast<float>(v));
+    }
+    const std::string shape = R"("POSITION":)" + add(points, 5126, 4, "VEC3") + R"(,"TEXCOORD_0":)" + add(picture, 5126, 4, "VEC2"),
+                      straight = R"(,"NORMAL":)" + add(normals, 5126, 4, "VEC3"),
+                      bones = R"(,"JOINTS_0":)" + add(std::vector<uint8_t>{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}, 5121, 4, "VEC4") +      // below the grip, above the barrel
+                              R"(,"WEIGHTS_0":)" + add(std::vector<uint8_t>{255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0}, 5121, 4, "VEC4", R"(,"normalized":true)"),
+                      corners = R"(},"indices":)" + add(std::vector<uint16_t>{0, 1, 2, 0, 2, 3}, 5123, 6, "SCALAR"),
+                      from_the_top = R"(},"indices":)" + add(std::vector<uint16_t>{2, 3, 0, 2, 0, 1}, 5123, 6, "SCALAR"),
+                      skins = R"([{"joints":[1,2],"inverseBindMatrices":)" + add(bound(0), 5126, 2, "MAT4") + R"(},{"joints":[1,2],"inverseBindMatrices":)" + add(bound(0.5), 5126, 2, "MAT4") + "}]",
+                      times = add(std::vector<float>{0, 1}, 5126, 2, "SCALAR"),
+                      turn = add(turns, 5126, 2, "VEC4"), back = add(std::vector<float>{30, 0, 0, 20, 0, 0}, 5126, 2, "VEC3"), grow = add(std::vector<float>{0, 0, 0, 100, 100, 100}, 5126, 2, "VEC3");
+    const std::string painted = "data:image/png;base64," + testmodels::base64(testmodels::kPicture);
+    const auto part = [&](const std::string& attributes, const std::string& list, const char* material) { return R"({"attributes":{)" + attributes + list + material + "}"; };
+    std::string nodes;
+    for (size_t n = 0; n < std::size(kNodes); ++n) {
+        const auto& k = kNodes[n];
+        const glm::dquat q = glm::angleAxis(glm::radians(k.degrees), k.axis);
+        const auto list = [](std::initializer_list<double> v) { std::string out; for (const double d : v) out += (out.empty() ? "[" : ",") + testmodels::num(d); return out + "]"; };
+        std::string below;
+        for (size_t c = 0; c < std::size(kNodes); ++c) if (kNodes[c].above == static_cast<int>(n)) below += (below.empty() ? "" : ",") + s(c);
+        nodes += (n ? "," : "") + (R"({"name":")" + std::string(k.name)) + R"(","translation":)" + list({k.move.x, k.move.y, k.move.z}) + R"(,"rotation":)" + list({q.x, q.y, q.z, q.w}) +
+                 R"(,"scale":)" + list({k.size.x, k.size.y, k.size.z}) + (below.empty() ? "" : R"(,"children":[)" + below + "]") + k.mesh + "}";
+    }
+    return R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[)" + nodes + R"(],"skins":)" + skins + R"(,
+"meshes":[{"primitives":[)" + part(shape + straight + bones, corners, R"(,"material":0)") + "," + part(shape + straight + bones, corners, "") + R"(]},
+{"primitives":[)" + part(shape + straight, corners, R"(,"material":1)") + R"(]},{"primitives":[)" + part(shape + straight, corners, R"(,"material":0)") + R"(]},
+{"primitives":[)" + part(shape + bones, from_the_top, R"(,"material":0)") + R"(]}],
+"images":[{"uri":")" + painted + R"("},{"uri":")" + painted + R"("},{"uri":"not here.png"}],"textures":[{"source":0},{"source":1},{"source":0},{"source":2}],
+"materials":[{"name":"steel","pbrMetallicRoughness":{"metallicFactor":1,"roughnessFactor":0.3,"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":2}}},{"name":"glass","pbrMetallicRoughness":{"metallicFactor":0,"roughnessFactor":0.05,"baseColorTexture":{"index":1}},"emissiveFactor":[1,1,1],"emissiveTexture":{"index":3},"extensions":{"KHR_materials_transmission":{"transmissionFactor":1}}}],
+"animations":[{"name":"fire","samplers":[{"input":)" + times + R"(,"output":)" + turn + R"(},{"input":)" + times + R"(,"output":)" + grow + R"(},{"input":)" + times + R"(,"output":)" + back + R"(}],
+"channels":[{"sampler":0,"target":{"node":)" + s(Grip) + R"(,"path":"rotation"}},{"sampler":1,"target":{"node":)" + s(Flash) + R"(,"path":"scale"}},{"sampler":2,"target":{"node":)" + s(Barrel) + R"(,"path":"translation"}}]}],
+"accessors":[)" + lists + R"(],"bufferViews":[)" + views + R"(],"buffers":[{"byteLength":)" + s(numbers.size()) + R"(,"uri":"data:application/octet-stream;base64,)" + testmodels::base64(numbers) + "\"}]}";
+}
+
+/// Where the file says each of its points is: the corner of the plate it is, and what it goes with.
+struct Point { int corner; glm::dmat4 at; };
+std::vector<Point> points(double t) {
+    std::vector<Point> out;
+    const auto on_bones = [&](int corner, double bound) {
+        const int bone = corner < 2 ? Grip : Barrel;
+        out.push_back({corner, place(bone, t) * glm::inverse(place(bone, bound))});
+    };
+    for (int part = 0; part < 2; ++part) for (int c = 0; c < 4; ++c) on_bones(c, 0);
+    for (const int c : {2, 3, 0, 1}) on_bones(c, 0.5);      // without normals: in the order its triangles name them
+    for (const int n : {Lens, Flash}) for (int c = 0; c < 4; ++c) out.push_back({c, place(n, t)});
+    return out;
+}
+
+/// What is wrong with the model at this time, empty when nothing is.
+std::string wrong(const LoadedSkinnedModel& R, double t) {
+    const std::vector<Point> file = points(t);
+    if (R.vertices.size() != file.size()) return std::to_string(R.vertices.size()) + " points, not " + std::to_string(file.size());
+    R.animations.at(0)->Sample(*R.skeleton, static_cast<float>(t), false);
+    R.skeleton->UpdateWorldTransforms();
+    const auto along = [](const glm::dvec3& a, const glm::dvec3& b) { return glm::dot(glm::normalize(a), glm::normalize(b)) > 0.9999; };
+    std::vector<glm::dvec3> at, facing;
+    for (size_t i = 0; i < file.size(); ++i) {
+        const SkinnedVertex& v = R.vertices[i];
+        const auto which = [&](const char* what) { return std::string(what) + " of point " + std::to_string(i) + " at " + std::to_string(t) + " s"; };
+        glm::dmat4 m(0.0);
+        for (int k = 0; k < 4; ++k)
+            if (v.weights[k] > 0.0f) m += static_cast<double>(v.weights[k]) * glm::dmat4(R.skeleton->GetWorldMatrix(static_cast<uint16_t>(v.joints[k])) * R.inverse_bind.at(v.joints[k]));
+        const testmodels::V3 c = testmodels::kPlate.corner[file[i].corner];
+        at.push_back(glm::dvec3(m * glm::dvec4(v.position, 1.0)));
+        facing.emplace_back(0.0);
+        if (glm::length(at.back() - glm::dvec3(file[i].at * glm::dvec4(c.x, c.y, c.z, 1.0))) > 1e-4) return which("the place");
+        const glm::dmat3 want(file[i].at), have(m);
+        if (std::abs(glm::determinant(want)) < 1e-9) continue;       // the flash, without a size
+        facing.back() = glm::transpose(glm::inverse(have)) * glm::dvec3(v.normal);
+        if (!along(facing.back(), glm::transpose(glm::inverse(want)) * glm::dvec3(0, 0, 1))) return which("the normal");
+        const glm::dvec3 across = have * glm::dvec3(v.tangent);
+        if (!along(across, want[1]) || !along(glm::cross(facing.back(), across) * static_cast<double>(v.tangent.w), -want[0])) return which("the tangent");
+        const float picture[4][2] = {{0, 0}, {0, 1}, {1, 1}, {1, 0}};
+        if (!approx(v.uv.x, picture[file[i].corner][0]) || !approx(v.uv.y, picture[file[i].corner][1])) return which("the picture's place");
+    }
+    for (size_t i = 0; i + 2 < R.indices.size(); i += 3) {
+        const uint32_t a = R.indices[i], b = R.indices[i + 1], c = R.indices[i + 2];
+        const glm::dvec3 front = glm::cross(at[b] - at[a], at[c] - at[a]);
+        if (glm::length(front) > 1e-9 && glm::dot(front, facing[a]) <= 0) return "the front of triangle " + std::to_string(i / 3) + " is its back";
+    }
+    return {};
+}
+
+void run() {
+    const fs::path at = fs::temp_directory_path() / "gws_test_gun.gltf";
+    testmodels::write(at, file());
+    const LoadedSkinnedModel R = load_skinned_gltf(testmodels::utf8_name(at));
+    std::error_code ec;
+    fs::remove(at, ec);
+    check("a gun with a turned armature, parts that hang on a bone, and two skins", R.valid);
+    if (!R.valid) { std::cout << "  error: " << R.error << "\n"; return; }
+    for (const double t : {0.0, 0.5, 1.0}) {
+        const std::string w = wrong(R, t);
+        check(("  " + std::to_string(t).substr(0, 3) + " s into its clip every point is where the file's nodes put it, with its normal, its tangent and its front" + (w.empty() ? "" : ": NOT " + w)).c_str(), w.empty());
+    }
+    std::string sizes;
+    for (const Submesh& p : R.submeshes) sizes += (sizes.empty() ? "" : "/") + std::to_string(p.index_count() / 3);
+    check(("  a part for each material: steel, none, glass (" + sizes + " triangles)").c_str(), sizes == "6/2/2" && R.materials.size() == 3);
+    if (R.materials.size() == 3) {
+        check("  the steel is metal, the part without a material a plain grey, and the lens is seen through",
+              R.materials[0].look.metallic_factor == 1.0f && !R.materials[0].see_through && R.materials[1].look.metallic_factor == 0.0f && !R.materials[1].see_through &&
+                  approx(R.materials[1].look.base_color_factor.x, 0.8f) && R.materials[2].see_through);
+        check("  each material has its own pictures, and a picture that two of them name is there once",
+              R.images.size() == 2 && R.materials[0].base_color == 0 && R.materials[0].metallic_roughness == 0 && R.materials[1].base_color == -1 && R.materials[2].base_color == 1);
+        check("  a picture of a glow that is not there glows nowhere", R.materials[2].emissive == -1 && glm::vec3(R.materials[2].look.emissive_factor) == glm::vec3(0.0f));
+    }
+    std::string names;
+    for (const auto& b : R.skeleton->GetAllBones()) names += (names.empty() ? "" : " ") + b.name;
+    check(("  its bones: " + names).c_str(), names == "armature__0 grip__1 barrel__2 grip__1~1 barrel__2~2 flash__5");
+    check("  the grip carries it, not the armature above", R.root_bone == R.skeleton->GetBoneId("grip__1"));
+}
+
+}  // namespace gun
+
 int main(int argc, char** argv) {
     // Validate an existing production asset without overwriting it with the
     // fixture. This also exercises the loader's real bone remapping and poses.
@@ -189,7 +368,8 @@ int main(int argc, char** argv) {
         check("asset imported", r.valid);
         if (!r.valid) { std::cout << r.error << "\n"; return 1; }
         check("skinned geometry", !r.vertices.empty() && !r.indices.empty());
-        check("embedded texture decoded", r.material.present && !r.material.base_color.rgba.empty());
+        check("a material for each part", !r.materials.empty() && r.materials.size() == r.submeshes.size());
+        check("embedded pictures decoded", !r.images.empty());
         check("animation clips", !r.animations.empty());
         for (const auto& clip : r.animations) {
             bool sane = clip->GetDuration() > 0.0f;
@@ -227,20 +407,23 @@ int main(int argc, char** argv) {
     LoadedSkinnedModel R = load_skinned_gltf(gltf_path);
 
     check("import succeeded", R.valid);
+    if (!R.valid) { std::cout << "  error: " << R.error << "\n"; return 1; }
     // The material comes with it: factors, and the base colour image decoded.
-    check("the material: its factors", R.material.present && approx(R.material.base_color_factor.y, 0.25f) &&
-                                       approx(R.material.metallic_factor, 0.2f) && approx(R.material.roughness_factor, 0.7f));
+    check("one part, with its material", R.submeshes.size() == 1 && R.materials.size() == 1);
+    if (R.materials.size() != 1) return 1;
+    const LoadedSkinnedMaterial& mat = R.materials[0];
+    check("the material: its factors", approx(mat.look.base_color_factor.y, 0.25f) && approx(mat.look.metallic_factor, 0.2f) &&
+                                       approx(mat.look.roughness_factor, 0.7f) && !mat.see_through);
     // 0.9.2: the KHR material extensions -- emissive strength, IOR (as a reflectance: water's
     // 1.33 is F0 0.02, reflectance ~0.35), clearcoat, sheen.
-    check("the material: its KHR extensions (emissive strength 4, IOR 1.33, clearcoat 0.6 / 0.1, sheen colour and roughness)",
-          approx(R.material.emissive_strength, 4.0f) && R.material.reflectance > 0.33f && R.material.reflectance < 0.37f &&
-              approx(R.material.clearcoat, 0.6f) && approx(R.material.clearcoat_roughness, 0.1f) &&
-              approx(R.material.sheen_color.z, 0.6f) && approx(R.material.sheen_roughness, 0.5f) &&
-              approx(R.material.emissive_factor.x, 0.5f));
-    check("and its base colour image, decoded (an embedded PNG)",
-          R.material.base_color.width == 1 && R.material.base_color.height == 1 && R.material.base_color.rgba.size() == 4 &&
-              R.material.base_color.rgba[0] == 200 && R.material.base_color.rgba[1] == 100 && R.material.base_color.rgba[2] == 50);
-    if (!R.valid) { std::cout << "  error: " << R.error << "\n"; return 1; }
+    check("the material: its KHR extensions (emissive 0.5 x 4, IOR 1.33, clearcoat 0.6 / 0.1, sheen colour and roughness)",
+          approx(mat.look.emissive_factor.x, 2.0f) && mat.look.pbr.x > 0.33f && mat.look.pbr.x < 0.37f && approx(mat.look.pbr.y, 0.6f) &&
+              approx(mat.look.pbr.z, 0.1f) && approx(mat.look.pbr.w, 0.5f) && approx(mat.look.sheen.z, 0.6f));
+    check("and its base colour image, decoded (an embedded PNG)", mat.base_color >= 0 && R.images.size() == 1);
+    if (mat.base_color >= 0) {
+        const LoadedImage& image = R.images[mat.base_color];
+        check("...with its one pixel", image.width == 1 && image.height == 1 && image.rgba.size() == 4 && image.rgba[0] == 200 && image.rgba[1] == 100 && image.rgba[2] == 50);
+    }
 
     check("2 bones", R.skeleton && R.skeleton->GetBoneCount() == 2);
     int root = R.skeleton->GetBoneId("root__0");
@@ -345,6 +528,8 @@ int main(int argc, char** argv) {
               "round adds the lap (0.2 + 0.2 m)",
               approx(half.z, 1.0f) && approx(held.z, 0.2f) && approx(wrap.z, 0.4f));
     }
+
+    gun::run();
 
     if (!keep) {
         std::error_code ec;

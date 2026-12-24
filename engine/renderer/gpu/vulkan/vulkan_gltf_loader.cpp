@@ -1,8 +1,8 @@
 /**
  * @file vulkan_gltf_loader.cpp
  * @brief glTF loader implementation using the in-tree mini-tinygltf and
- *        stb_image. Common-case glTF only (static meshes, float
- *        attributes, no skinning/animation, no sparse accessors).
+ *        stb_image. Static meshes: a model with bones is shown as it was
+ *        bound to them (skinned_gltf_loader.h moves it). No sparse accessors.
  */
 
 #include "vulkan_gltf_loader.h"
@@ -12,19 +12,19 @@
 #include "vulkan_texture.h"
 #include "vulkan_texture_manager.h"
 
+#include "gltf_material.h"
+#include "../../include/mesh_tangents.h"
 #include "tinygltf.hpp"
-#include "../../include/gltf_pbr_extensions.h"   // KHR material extensions (0.9.2)
 #include <stb_image.h>
 
 #include <spdlog/spdlog.h>
-#include <glm/gtc/quaternion.hpp>
-#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <cstdint>
 
 namespace gws::renderer::gpu {
@@ -67,23 +67,6 @@ DecodedImage decode_glb_image(const tinygltf::Model& model,
     return out;
 }
 
-glm::mat4 build_node_transform(const tinygltf::Node& node) {
-    if (node.matrix.size() == 16) {
-        // Column-major; glm matches.
-        return glm::make_mat4(node.matrix.data());
-    }
-    glm::vec3 t = node.translation.size() == 3
-                  ? glm::vec3(node.translation[0], node.translation[1], node.translation[2])
-                  : glm::vec3(0.0f);
-    glm::quat r = node.rotation.size() == 4
-                  ? glm::quat(node.rotation[3], node.rotation[0], node.rotation[1], node.rotation[2])
-                  : glm::quat(1, 0, 0, 0);
-    glm::vec3 s = node.scale.size() == 3
-                  ? glm::vec3(node.scale[0], node.scale[1], node.scale[2])
-                  : glm::vec3(1.0f);
-    return glm::translate(glm::mat4(1.0f), t) * glm::mat4_cast(r) * glm::scale(glm::mat4(1.0f), s);
-}
-
 // glTF wrap mode (GL enum) → Vulkan address mode.
 VkSamplerAddressMode gltf_wrap(int mode) {
     switch (mode) {
@@ -107,13 +90,90 @@ void gltf_min_filter(int mode, VkFilter& out_filter, VkSamplerMipmapMode& out_mi
     }
 }
 
+// A mesh of the file, ready to be uploaded. Without triangles it is empty.
+struct MeshData {
+    std::vector<SceneVertex> vertices;
+    std::vector<uint32_t>    indices;
+    std::vector<Submesh>     submeshes;   // one for each primitive with triangles
+};
+
+MeshData mesh_data(const tinygltf::Model& model, const tinygltf::Mesh& mesh, size_t& parts_without_triangles) {
+    MeshData out;
+    for (const auto& prim : mesh.primitives) {
+        const tinygltf::Model::Shape shape = model.ShapeOf(prim);
+        if (shape.corners.empty()) { ++parts_without_triangles; continue; }
+
+        std::vector<SceneVertex> points(shape.points());
+        for (size_t i = 0; i < points.size(); ++i) {
+            SceneVertex& v = points[i];
+            v.position = glm::make_vec3(&shape.position[i * 3]);
+            v.normal   = glm::make_vec3(&shape.normal[i * 3]);
+            v.uv       = shape.uv.empty() ? glm::vec2(0.0f) : glm::make_vec2(&shape.uv[i * 2]);
+            v.tangent  = shape.tangent.empty() ? glm::vec4(1.0f, 0.0f, 0.0f, 1.0f) : glm::make_vec4(&shape.tangent[i * 4]);
+        }
+        std::vector<uint32_t> corners = shape.corners;
+        if (shape.tangent.empty()) gws::renderer::generate_tangents(points, corners);
+
+        Submesh sm{};
+        // One past the file's materials: the plain one, for a part that names none.
+        sm.material_index = prim.material >= 0 && prim.material < static_cast<int>(model.materials.size())
+                            ? static_cast<uint32_t>(prim.material) : static_cast<uint32_t>(model.materials.size());
+        // LOD 0 = the source primitive. `Mesh::generate_lods` (below) appends
+        // decimated tiers in place.
+        MeshLod lod0{};
+        lod0.index_offset = static_cast<uint32_t>(out.indices.size());
+        lod0.index_count  = static_cast<uint32_t>(corners.size());
+        sm.lods.push_back(lod0);
+        out.submeshes.push_back(std::move(sm));
+
+        // Several primitives share one vertex buffer.
+        const uint32_t base = static_cast<uint32_t>(out.vertices.size());
+        out.indices.reserve(out.indices.size() + corners.size());
+        for (const uint32_t corner : corners) out.indices.push_back(base + corner);
+        out.vertices.insert(out.vertices.end(), points.begin(), points.end());
+    }
+
+    // Generate 3 progressively-decimated LODs per submesh. They switch by how big
+    // the mesh looks (0.9.5): at 16, 40 and 90 times its bounding radius -- a
+    // tier at a little over 10%, 4% and 2% of a 60-degree view's height. The
+    // fixed 5 / 15 / 30 m before halved a soldier's triangles 5 m away and
+    // dropped a building to a tenth of them at 30. The player's detail distance
+    // scales all of them (Mesh::set_lod_distance_scale). Skip generation for very
+    // small meshes (meshopt has nothing to simplify).
+    if (out.vertices.size() >= 24 && out.indices.size() >= 64) {
+        glm::vec3 lo(1e30f), hi(-1e30f);
+        for (const SceneVertex& v : out.vertices) { lo = glm::min(lo, v.position); hi = glm::max(hi, v.position); }
+        const float radius = std::max(0.25f, 0.5f * glm::length(hi - lo));
+        Mesh::generate_lods(out.vertices, out.indices, out.submeshes, {0.50f, 0.25f, 0.10f},
+                            {16.0f * radius, 40.0f * radius, 90.0f * radius});
+    }
+    return out;
+}
+
+// The same mesh for a node that mirrors it: a mirror turns the corners of every
+// triangle round, so they are turned back here -- the renderer leaves out what
+// is turned away from it. The picture's up is mirrored too.
+MeshData mirrored(const MeshData& mesh) {
+    MeshData out = mesh;
+    for (size_t i = 0; i + 2 < out.indices.size(); i += 3) std::swap(out.indices[i + 1], out.indices[i + 2]);
+    for (SceneVertex& v : out.vertices) v.tangent.w = -v.tangent.w;
+    return out;
+}
+
 } // namespace
 
 // Parse only. No device, no Vulkan call, nothing thread-affine -- which is what
-// lets a big .glb be read on a worker while the editor keeps drawing. The split
-// point is exactly where the device first appears; everything above this line
-// was already device-free, it simply had no way to be called on its own.
-struct ParsedGltfModel { tinygltf::Model model; };
+// lets a big .glb be read on a worker while the editor keeps drawing. The points,
+// their tangents and the coarser LOD tiers are made here too: build() uploads.
+struct ParsedGltfModel {
+    tinygltf::Model       model;
+    std::vector<MeshData> meshes;   // the file's, then the mirrored ones; only what is shown
+    struct Placed {
+        int       mesh = 0;
+        glm::mat4 at{1.0f};
+    };
+    std::vector<Placed>   placed;   // everything the file shows, in the nodes' order
+};
 
 std::shared_ptr<ParsedGltfModel> GltfLoader::parse(const std::string& path) {
     if (!std::filesystem::exists(path)) {
@@ -136,6 +196,40 @@ std::shared_ptr<ParsedGltfModel> GltfLoader::parse(const std::string& path) {
         return nullptr;
     }
     if (!warn.empty()) spdlog::warn("GltfLoader::parse({}): {}", path, warn);
+
+    std::map<int, int> ours[2];   // the file's mesh -> its place in `meshes`; [1]: mirrored
+    size_t parts_without_triangles = 0;
+    for (const auto& p : model.PlacedMeshes()) {
+        const int mirror = p.mirrored() ? 1 : 0;
+        auto [it, fresh] = ours[mirror].try_emplace(p.mesh, static_cast<int>(out->meshes.size()));
+        if (fresh) {
+            const auto other = ours[1 - mirror].find(p.mesh);
+            MeshData mesh = other != ours[1 - mirror].end() ? mirrored(out->meshes[other->second])
+                                                            : mesh_data(model, model.meshes[p.mesh], parts_without_triangles);
+            if (mirror == 1 && other == ours[0].end()) mesh = mirrored(mesh);
+            out->meshes.push_back(std::move(mesh));
+        }
+        out->placed.push_back({it->second, glm::make_mat4(p.place.data())});
+    }
+    if (parts_without_triangles > 0)
+        spdlog::warn("GltfLoader: {}: {} part(s) have no triangles, or the file is cut off", path, parts_without_triangles);
+    return out;
+}
+
+std::vector<SceneVertex> GltfLoader::corners(const ParsedGltfModel& parsed) {
+    std::vector<SceneVertex> out;
+    for (const auto& p : parsed.placed) {
+        const MeshData& mesh = parsed.meshes[p.mesh];
+        const glm::mat3 turn(p.at), normals = glm::transpose(glm::inverse(turn));
+        for (const Submesh& part : mesh.submeshes)
+            for (uint32_t i = 0; i < part.lods[0].index_count; ++i) {
+                SceneVertex v = mesh.vertices[mesh.indices[part.lods[0].index_offset + i]];
+                v.position = glm::vec3(p.at * glm::vec4(v.position, 1.0f));
+                v.normal   = glm::normalize(normals * v.normal);
+                v.tangent  = glm::vec4(glm::normalize(turn * glm::vec3(v.tangent)), v.tangent.w);
+                out.push_back(v);
+            }
+    }
     return out;
 }
 
@@ -221,6 +315,9 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
                 st.gen_mips = true;
                 st.sampler  = sd;
                 tex = textures->load(p, st);
+                // One that is not there comes back as plain white. As a normal map that
+                // tilts every surface: no picture at all is right for each slot.
+                if (tex.get() == textures->white()) tex.reset();
             } else {
                 tex = Texture::create_from_file(device, p, srgb, /*gen_mips=*/true);
             }
@@ -259,40 +356,8 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
     material_is_blend.reserve(model.materials.size());
     scene->materials.reserve(model.materials.size());
     for (const auto& gm : model.materials) {
-        MaterialUniforms u{};
-        u.base_color_factor = glm::vec4(gm.pbrMetallicRoughness.baseColorFactor[0],
-                                         gm.pbrMetallicRoughness.baseColorFactor[1],
-                                         gm.pbrMetallicRoughness.baseColorFactor[2],
-                                         gm.pbrMetallicRoughness.baseColorFactor[3]);
-        u.metallic_factor    = gm.pbrMetallicRoughness.metallicFactor;
-        u.roughness_factor   = gm.pbrMetallicRoughness.roughnessFactor;
-        u.occlusion_strength = gm.occlusionTexture.strength;
-        u.normal_scale       = gm.normalTexture.scale;
-        // emissive_factor.a doubles as alpha_cutoff. MASK uses the file's
-        // value, BLEND gets 0.5 so it casts binarised shadows (the shadow
-        // pass shares this field). OPAQUE leaves it at 0.
-        const float cutoff = (gm.alphaMode == "MASK")  ? gm.alphaCutoff
-                          : (gm.alphaMode == "BLEND") ? 0.5f
-                          : 0.0f;
-        u.emissive_factor    = glm::vec4(gm.emissiveFactor[0],
-                                          gm.emissiveFactor[1],
-                                          gm.emissiveFactor[2],
-                                          cutoff);
-
-        // glTF emissive factors multiply their texture; primitive colors add.
-        u.parallax.w = resolve_tex(gm.emissiveTexture.index) ? 1.0f : 0.0f;
-        // The KHR extensions (0.9.2): emissive strength, IOR / specular, clearcoat, sheen.
-        {
-            const auto px = gws::renderer::read_gltf_pbr_extensions(gm);
-            u.emissive_factor = glm::vec4(glm::vec3(u.emissive_factor) * px.emissive_strength, u.emissive_factor.a);
-            u.pbr   = glm::vec4(px.reflectance, px.clearcoat, px.clearcoat_roughness, px.sheen_roughness);
-            u.sheen = glm::vec4(px.sheen_color, 0.0f);
-            // 0.9.3: transmission and volume -- a transmissive material is drawn with the
-            // transparent surfaces (it refracts what is behind it).
-            u.transmission = glm::vec4(px.transmission, px.thickness, px.attenuation_distance, px.dispersion);
-            u.attenuation  = glm::vec4(px.attenuation_color, 0.0f);
-        }
-        material_is_blend.push_back(gm.alphaMode == "BLEND" || u.transmission.x > 0.0f);
+        const MaterialUniforms u = gltf_material(gm, resolve_tex(gm.emissiveTexture.index) != nullptr);
+        material_is_blend.push_back(gltf_see_through(gm, u));
 
         auto mat = Material::create(device, material_layout, material_pool, u,
                                     resolve_tex(gm.pbrMetallicRoughness.baseColorTexture.index),
@@ -303,129 +368,38 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
                                     def_white, def_normal, def_black);
         scene->materials.push_back(std::move(mat));
     }
-    // Always have at least one fallback material so meshes with material=-1
-    // still draw with sensible defaults.
-    if (scene->materials.empty()) {
+    // The plain one, for the parts that name no material.
+    const bool some_without = std::any_of(parsed->meshes.begin(), parsed->meshes.end(), [&](const MeshData& m) {
+        return std::any_of(m.submeshes.begin(), m.submeshes.end(),
+                           [&](const Submesh& s) { return s.material_index >= model.materials.size(); });
+    });
+    if (some_without) {
+        material_is_blend.push_back(false);
         scene->materials.push_back(
             Material::create(device, material_layout, material_pool, MaterialUniforms{},
                              nullptr, nullptr, nullptr, nullptr, nullptr,
                              def_white, def_normal, def_black));
     }
 
-    // 3) Build meshes (one Mesh per glTF mesh; submeshes per primitive).
-    size_t parts_without_triangles = 0;
-    scene->meshes.reserve(model.meshes.size());
-    for (const auto& gmesh : model.meshes) {
-        std::vector<SceneVertex> vertices;
-        std::vector<uint32_t>    indices;
-        std::vector<Submesh>     submeshes;
+    // 3) Upload the meshes. One place for each, null when it has no triangles:
+    //    `placed` counts them.
+    scene->meshes.reserve(parsed->meshes.size());
+    for (const MeshData& m : parsed->meshes)
+        scene->meshes.push_back(m.indices.empty() ? nullptr : Mesh::create(device, m.vertices, m.indices, m.submeshes));
 
-        for (const auto& prim : gmesh.primitives) {
-            const uint32_t vert_base = static_cast<uint32_t>(vertices.size());
-            const uint32_t index_base = static_cast<uint32_t>(indices.size());
-
-            const std::vector<float> pos = model.Floats(prim, "POSITION", 3);
-            const size_t vcount = pos.size() / 3;
-            const std::vector<uint32_t> corners = model.Triangles(prim, vcount);
-            if (corners.empty()) { ++parts_without_triangles; continue; }
-            std::vector<float> norm = model.Floats(prim, "NORMAL", 3), uv = model.Floats(prim, "TEXCOORD_0", 2),
-                               tan = model.Floats(prim, "TANGENT", 4);
-            if (norm.size() != vcount * 3) norm.clear();
-            if (uv.size() != vcount * 2)   uv.clear();
-            if (tan.size() != vcount * 4)  tan.clear();
-
-            vertices.reserve(vertices.size() + vcount);
-            for (size_t i = 0; i < vcount; ++i) {
-                SceneVertex v{};
-                v.position = {pos[i * 3 + 0], pos[i * 3 + 1], pos[i * 3 + 2]};
-                v.normal   = !norm.empty() ? glm::vec3{norm[i * 3 + 0], norm[i * 3 + 1], norm[i * 3 + 2]}
-                                           : glm::vec3{0.0f, 1.0f, 0.0f};
-                v.uv       = !uv.empty() ? glm::vec2{uv[i * 2 + 0], uv[i * 2 + 1]} : glm::vec2{0.0f};
-                v.tangent  = !tan.empty() ? glm::vec4{tan[i * 4 + 0], tan[i * 4 + 1], tan[i * 4 + 2], tan[i * 4 + 3]}
-                                          : glm::vec4{1.0f, 0.0f, 0.0f, 1.0f};
-                vertices.push_back(v);
-            }
-            // Counted from vert_base, so several primitives can share one VBO.
-            indices.reserve(indices.size() + corners.size());
-            for (const uint32_t c : corners) indices.push_back(vert_base + c);
-
-            Submesh sm{};
-            sm.material_index = (prim.material >= 0)
-                                ? static_cast<uint32_t>(prim.material)
-                                : 0u;
-            // LOD 0 = the source primitive. `Mesh::generate_lods` (below)
-            // appends decimated tiers in place.
-            MeshLod lod0{};
-            lod0.index_offset       = index_base;
-            lod0.index_count        = static_cast<uint32_t>(corners.size());
-            lod0.distance_threshold = 0.0f;
-            sm.lods.push_back(lod0);
-            submeshes.push_back(std::move(sm));
-        }
-
-        // Generate 3 progressively-decimated LODs per submesh. They switch by how big
-        // the mesh looks (0.9.5): at 16, 40 and 90 times its bounding radius -- a
-        // tier at a little over 10%, 4% and 2% of a 60-degree view's height. The
-        // fixed 5 / 15 / 30 m before halved a soldier's triangles 5 m away and
-        // dropped a building to a tenth of them at 30. The player's detail distance
-        // scales all of them (Mesh::set_lod_distance_scale). Skip generation for very
-        // small meshes (meshopt has nothing to simplify).
-        if (vertices.size() >= 24 && indices.size() >= 64) {
-            glm::vec3 lo(1e30f), hi(-1e30f);
-            for (const SceneVertex& v : vertices) { lo = glm::min(lo, v.position); hi = glm::max(hi, v.position); }
-            const float radius = std::max(0.25f, 0.5f * glm::length(hi - lo));
-            const std::vector<float> lod_ratios   = { 0.50f, 0.25f, 0.10f };
-            const std::vector<float> lod_distances = { 16.0f * radius, 40.0f * radius, 90.0f * radius };
-            Mesh::generate_lods(vertices, indices, submeshes, lod_ratios, lod_distances);
-        }
-
-        // One place for every mesh of the file, null when it has no triangles: the nodes count them.
-        scene->meshes.push_back(indices.empty() ? nullptr : Mesh::create(device, vertices, indices, std::move(submeshes)));
-    }
-    if (parts_without_triangles > 0)
-        spdlog::warn("GltfLoader: {}: {} part(s) have no triangles, or the file is cut off", path, parts_without_triangles);
-
-    // 4) Walk nodes (flat for now, no hierarchy composition) and emit one
-    //    DrawItem per submesh.
-    for (const auto& node : model.nodes) {
-        if (node.mesh < 0 || node.mesh >= (int)scene->meshes.size()) continue;
-        const auto* mesh = scene->meshes[node.mesh].get();
+    // 4) One draw for each part of every mesh the file shows.
+    for (const auto& p : parsed->placed) {
+        const Mesh* mesh = scene->meshes[p.mesh].get();
         if (!mesh) continue;
-        const glm::mat4 xform = build_node_transform(node);
-
         for (size_t si = 0; si < mesh->submeshes().size(); ++si) {
-            const uint32_t mat_idx = mesh->submeshes()[si].material_index;
-            const Material* mat = (mat_idx < scene->materials.size())
-                                  ? scene->materials[mat_idx].get()
-                                  : (scene->materials.empty() ? nullptr : scene->materials[0].get());
+            const uint32_t material = mesh->submeshes()[si].material_index;
             DrawItem d{};
             d.mesh          = mesh;
-            d.material      = mat;
-            d.model         = xform;
+            d.material      = scene->materials[material].get();
+            d.model         = p.at;
             d.submesh_index = static_cast<uint32_t>(si);
-            d.is_blend      = (mat_idx < material_is_blend.size()) && material_is_blend[mat_idx];
+            d.is_blend      = material_is_blend[material];
             scene->draw_items.push_back(d);
-        }
-    }
-
-    // If no nodes existed (e.g. headless meshes-only file), synthesise one
-    // DrawItem per submesh of every loaded mesh at identity transform.
-    if (scene->draw_items.empty()) {
-        for (const auto& mesh_ptr : scene->meshes) {
-            if (!mesh_ptr) continue;
-            for (size_t si = 0; si < mesh_ptr->submeshes().size(); ++si) {
-                const uint32_t mat_idx = mesh_ptr->submeshes()[si].material_index;
-                const Material* mat = (mat_idx < scene->materials.size())
-                                      ? scene->materials[mat_idx].get()
-                                      : (scene->materials.empty() ? nullptr : scene->materials[0].get());
-                DrawItem d{};
-                d.mesh          = mesh_ptr.get();
-                d.material      = mat;
-                d.model         = glm::mat4(1.0f);
-                d.submesh_index = static_cast<uint32_t>(si);
-                d.is_blend      = (mat_idx < material_is_blend.size()) && material_is_blend[mat_idx];
-                scene->draw_items.push_back(d);
-            }
         }
     }
 

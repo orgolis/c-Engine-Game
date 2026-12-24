@@ -7,7 +7,8 @@
 // Parses a glTF 2.0 file (.gltf + external .bin, or self-contained .glb) into
 // the neutral ImportedScene the cooker consumes — geometry in the canonical
 // ImportedVertex layout, PBR materials (base color / metallic / roughness +
-// base-color texture reference), and the baked node hierarchy.
+// base-color texture reference), and a node for each part, with its place in the
+// whole model.
 //
 // The declaration lives here; the implementation (gltf_import.cpp) is the only
 // TU that includes the in-tree tinygltf, so its header-only IMPLEMENTATION is

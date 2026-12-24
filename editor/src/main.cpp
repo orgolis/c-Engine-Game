@@ -14909,23 +14909,19 @@ int main(int argc, char** argv) {
             // are conservative for culling.
             if (anim_demo && anim_demo->enabled())
                 opaque_draws.push_back(anim_demo->draw_item());
-            if (imported_actor)
-                opaque_draws.push_back(imported_actor->draw_item());
-            // Per-entity skinned characters join the opaque list like any other
-            // draw, so they get culling, shadows and the G-buffer for free.
+            // Per-entity skinned characters join the lists like any other draw, so
+            // they get culling, shadows and the G-buffer for free.
             // The actors were found (and skinned) by the scan before recording.
             static std::vector<gws::renderer::gpu::DrawItem> shadow_only_draws;
             shadow_only_draws.clear();
-            for (auto* a : frame_skinned) {
-                gws::renderer::gpu::DrawItem d = a->draw_item();
-                if (fp_hidden_actors.count(a)) { shadow_only_draws.push_back(d); continue; }   // seen only as a shadow
-                if (no_shadow_actors.count(a)) d.casts_shadow = false;
-                // The gun held up to the eye: a part nearer than the near plane is
-                // drawn, not cut off (depth clamping, G-buffer).
-                const bool keep_near_clip = ::gws::live::on(::gws::live::KeepNearClip);   // A/B
-                if (view_actors.count(a) && !keep_near_clip) d.no_near_clip = true;
-                opaque_draws.push_back(d);
-            }
+            if (imported_actor)
+                imported_actor->add_draws({}, opaque_draws, transparent_draws, shadow_only_draws);
+            const bool keep_near_clip = ::gws::live::on(::gws::live::KeepNearClip);   // A/B
+            for (auto* a : frame_skinned)
+                a->add_draws({.only_shadow = fp_hidden_actors.count(a) != 0,
+                              .no_shadow   = no_shadow_actors.count(a) != 0,
+                              .near_eye    = view_actors.count(a) != 0 && !keep_near_clip},
+                             opaque_draws, transparent_draws, shadow_only_draws);
 
             // DDGI grid auto-fit: enclose the scene's world AABB (from the
             // opaque draw list) with the fixed probe grid so probes actually
@@ -15488,7 +15484,7 @@ int main(int argc, char** argv) {
                         // shader dereferencing a stale instance slot, and a stale
                         // device address there faults the GPU rather than shading
                         // something wrong.
-                        ssr->set_instance_count(rt_scene->get_instance_count());
+                        ssr->set_instance_count(rt_scene->get_record_count());
                         // Feed the RT reflection re-shade the same sun + ambient
                         // the deferred lighting uses, so reflected geometry is
                         // lit consistently with what's directly visible.
@@ -16080,7 +16076,18 @@ int main(int argc, char** argv) {
                 { GWS_PROFILE_ZONE("stage_transparent");
                 graph->execute_stage(cmd, RenderGraphStage::Transparent,
                     [&](VkCommandBuffer rec_cmd) {
-                        transparent->execute(rec_cmd, transparent_draws, graph->get_camera());
+                        // Only what is in view: one pane of glass there makes the pass copy the
+                        // whole picture to look through it.
+                        static std::vector<gws::renderer::gpu::DrawItem> in_view;
+                        const auto* list = &transparent_draws;
+                        if (graph->is_frustum_culling_enabled()) {
+                            in_view.clear();
+                            gws::renderer::gpu::cull_draw_items_frustum_into(
+                                transparent_draws.data(), transparent_draws.size(), in_view,
+                                gws::renderer::gpu::Frustum::from_matrix(graph->get_camera().proj * graph->get_camera().view));
+                            list = &in_view;
+                        }
+                        transparent->execute(rec_cmd, *list, graph->get_camera());
 
                         // Particles last, so they blend over everything that
                         // already resolved. The simulation half has existed for a

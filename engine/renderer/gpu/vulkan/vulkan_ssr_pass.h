@@ -78,13 +78,13 @@ public:
     /// changes even if the handle value did not (a re-created TLAS may reuse it).
     void set_tlas(VkAccelerationStructureKHR tlas, uint64_t generation = 0);
 
-    /// Bind the per-instance shading-data SSBO (binding 8) for RT hit
-    /// re-shading. From VulkanRtScene::get_instance_data_buffer().
+    /// Bind the shading-data SSBO (binding 8) for RT hit re-shading.
+    /// From VulkanRtScene::get_instance_data_buffer().
     void set_instance_data_buffer(VkBuffer buffer);
 
     /// How many entries of that SSBO are valid this frame
-    /// (VulkanRtScene::get_instance_count()). The shader refuses to read an
-    /// instance at or beyond this index: a ray hit can carry an
+    /// (VulkanRtScene::get_record_count()). The shader refuses to read a
+    /// record at or beyond this index: a ray hit can carry an
     /// instanceCustomIndex from an older TLAS than the buffer's contents, and
     /// reading that stale slot yields a stale device address, which faults the
     /// GPU. Must be set every frame, before execute().

@@ -450,7 +450,12 @@ bool VulkanTransparentPass::create_back_pipeline(VkShaderModule vert) {
     gpi.pRasterizationState = &rs; gpi.pMultisampleState = &ms; gpi.pDepthStencilState = &ds;
     gpi.pColorBlendState = &cb; gpi.pDynamicState = &dyn;
     gpi.layout = accum_pipeline_layout_; gpi.renderPass = back_render_pass_; gpi.subpass = 0;
-    return vkCreateGraphicsPipelines(device_->get_device(), VK_NULL_HANDLE, 1, &gpi, nullptr, &back_pipeline_) == VK_SUCCESS;
+    if (vkCreateGraphicsPipelines(device_->get_device(), VK_NULL_HANDLE, 1, &gpi, nullptr, &back_pipeline_) != VK_SUCCESS) return false;
+    rs.depthClampEnable = VK_TRUE;
+    if (device_->depth_clamp_enabled() &&
+        vkCreateGraphicsPipelines(device_->get_device(), VK_NULL_HANDLE, 1, &gpi, nullptr, &back_pipeline_clamp_) != VK_SUCCESS)
+        back_pipeline_clamp_ = VK_NULL_HANDLE;
+    return true;
 }
 
 // Every transmissive volume's nearest back face. Run in frames that have one (and once
@@ -473,12 +478,14 @@ void VulkanTransparentPass::draw_backs(VkCommandBuffer cmd, const std::vector<Dr
         vkCmdSetViewport(cmd, 0, 1, &vp);
         VkRect2D sc{}; sc.extent = {width_, height_};
         vkCmdSetScissor(cmd, 0, 1, &sc);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, back_pipeline_);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, accum_pipeline_layout_, 0, 1, &light_env_set_, 0, nullptr);
+        VkPipeline bound = VK_NULL_HANDLE;
         for (const auto& d : items) {
             if (!d.mesh || !d.material) continue;
             const auto& p = d.material->params();
             if (p.transmission.x <= 0.0f || p.transmission.y <= 0.0f) continue;
+            const VkPipeline want = d.no_near_clip && back_pipeline_clamp_ != VK_NULL_HANDLE ? back_pipeline_clamp_ : back_pipeline_;
+            if (want != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = want);
             d.material->bind(cmd, accum_pipeline_layout_, 1);
             d.mesh->bind(cmd);
             TransparentPushConstants pc{};
@@ -497,7 +504,8 @@ void VulkanTransparentPass::destroy() {
     VkDevice vk = device_->get_device();
     destroy_scene_copy();
     destroy_back_targets();
-    if (back_pipeline_    != VK_NULL_HANDLE) { vkDestroyPipeline  (vk, back_pipeline_,    nullptr); back_pipeline_    = VK_NULL_HANDLE; }
+    for (VkPipeline* p : {&back_pipeline_, &back_pipeline_clamp_, &accum_pipeline_clamp_})
+        if (*p != VK_NULL_HANDLE) { vkDestroyPipeline(vk, *p, nullptr); *p = VK_NULL_HANDLE; }
     if (back_render_pass_ != VK_NULL_HANDLE) { vkDestroyRenderPass(vk, back_render_pass_, nullptr); back_render_pass_ = VK_NULL_HANDLE; }
     if (scene_sampler_ != VK_NULL_HANDLE) { vkDestroySampler(vk, scene_sampler_, nullptr); scene_sampler_ = VK_NULL_HANDLE; }
     if (depth_sampler_ != VK_NULL_HANDLE) { vkDestroySampler(vk, depth_sampler_, nullptr); depth_sampler_ = VK_NULL_HANDLE; }
@@ -1245,6 +1253,10 @@ bool VulkanTransparentPass::initialize(VulkanDevice* device,
     if (vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gpi, nullptr, &accum_pipeline_) != VK_SUCCESS) {
         spdlog::error("VulkanTransparentPass: failed to create accum pipeline"); return false;
     }
+    rs.depthClampEnable = VK_TRUE;
+    if (device_->depth_clamp_enabled() &&
+        vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gpi, nullptr, &accum_pipeline_clamp_) != VK_SUCCESS)
+        accum_pipeline_clamp_ = VK_NULL_HANDLE;
     if (!create_back_pipeline(vert->handle))
         spdlog::warn("VulkanTransparentPass: no back-face pipeline -- transmissive volumes refract once");
 
@@ -1274,12 +1286,6 @@ void VulkanTransparentPass::execute(VkCommandBuffer cmd,
     // And where an eye ray leaves a transmissive volume: its back faces.
     if (any_volume || !back_ready_) draw_backs(cmd, items, view_proj_);
 
-    static size_t last_logged_count = SIZE_MAX;
-    if (items.size() != last_logged_count) {
-        spdlog::info("[Transparent/WBOIT] {} draw item(s) this frame", items.size());
-        last_logged_count = items.size();
-    }
-
     // ---- Accumulation pass ----
     std::array<VkClearValue, 3> clears{};
     clears[0].color = {{0.0f, 0.0f, 0.0f, 0.0f}};  // accum: zero
@@ -1304,15 +1310,17 @@ void VulkanTransparentPass::execute(VkCommandBuffer cmd,
         VkRect2D sc{}; sc.extent = {width_, height_};
         vkCmdSetScissor(cmd, 0, 1, &sc);
 
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, accum_pipeline_);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 accum_pipeline_layout_, /*set=*/0, 1, &light_env_set_, 0, nullptr);
 
         const glm::mat4 view_proj = camera.proj * camera.view;
+        VkPipeline      bound     = VK_NULL_HANDLE;
         const Mesh*     last_mesh = nullptr;
         const Material* last_mat  = nullptr;
         for (const auto& d : items) {
             if (!d.mesh || !d.material) continue;
+            const VkPipeline want = d.no_near_clip && accum_pipeline_clamp_ != VK_NULL_HANDLE ? accum_pipeline_clamp_ : accum_pipeline_;
+            if (want != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = want);
             if (d.material != last_mat) {
                 d.material->bind(cmd, accum_pipeline_layout_, /*set=*/1);
                 last_mat = d.material;

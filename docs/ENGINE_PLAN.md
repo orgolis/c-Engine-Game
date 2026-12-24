@@ -36,13 +36,11 @@ renumbered.
 
 ## Bugs and dead controls
 
-BUG-3 and BUG-4 were found by reading the code and have not been tried out in the running
-editor. BUG-5 to BUG-8 are older findings.
+One is left. It has its place in step 6, beside the recording of a session.
 
 | ID | What | Where | Size |
 |---|---|---|---|
 | [BUG-8] | The same run gives slightly different pictures while the GPU is the bottleneck | PERFORMANCE_AUDIT.md, F14 (o) | M |
-| NEW-15 | A glTF looks wrong when some of its parts are nested below others (they stand in the wrong place in the picture, and somewhere else again for the collider), or when it has a normal map and no tangents (the detail is lit from the wrong side) | `GltfLoader::build`, `skinned_gltf_loader.cpp`, `LoadMeshTriangles_GLTF`; `gltf_import.cpp` places the parts right | M |
 
 ## What there is and what is missing
 
@@ -112,9 +110,12 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-19] | Keep the look with the scene | Partial | colour effects, bloom, ambient strength, shadow softness and the clouds' look last until the editor closes and never reach a game | S |
 | [REN-20] | Drawn styles: outlines, cel shading | Missing | posterize is the only one. The material graph is the base for the rest | M |
 | [REN-21] | Shadow rays spread over several frames | Missing | needs REN-1 | M |
+| NEW-20 | Rivers and plants of a large map only when something changes | Missing | on a map of 16 km they take 13 of 25 ms on the main thread in every frame | M |
 | [REN-22] | Cheaper water and caustics | Partial | under the sea the caustics cost 2.4 ms, the water's surface 2.4 ns a pixel, and the caustics hold 257 MB | M |
 | [REN-23] | Ray tracing sees the LOD that is drawn | Missing | glTF meshes with LOD tiers: one acceleration structure per tier | M |
 | [REN-24] | Fade between the LODs of ordinary meshes | Partial | foliage fades, meshes jump | S |
+| NEW-17 | Draw both sides of a two-sided surface | Missing | a glTF, FBX or USD can ask for it, and Blender does so unless told otherwise. The back of a flag or a leaf cannot be seen | M |
+| NEW-18 | Leave out a level of detail that is no smaller | Missing | a city tile that cannot get simpler than two thirds keeps the same triangles three times: 90 MB for 362 tiles | S |
 
 ### Physics
 
@@ -144,7 +145,6 @@ libraries. See [CHARACTERS.md](systems/CHARACTERS.md).
 | [ANI-3] | Motion matching | Missing | [NATURAL_ANIMATION.md](research/NATURAL_ANIMATION.md) has the research | L |
 | [ANI-4] | Blend shapes | Missing | faces | M |
 | [ANI-5] | Compress and stream clips | Missing | | M |
-| [ANI-6] | More than one material per model | Missing | | M |
 | [ANI-7] | Feet stay on moving platforms | Missing | they are held in the world until the next step | S |
 | [ANI-8] | Draw many characters of one model together | Missing | each one is its own draw. Matters for crowds | M |
 
@@ -584,7 +584,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [ANI-3]: https://github.com/orgolis/c-Engine-Game/issues/154
 [ANI-4]: https://github.com/orgolis/c-Engine-Game/issues/153
 [ANI-5]: https://github.com/orgolis/c-Engine-Game/issues/152
-[ANI-6]: https://github.com/orgolis/c-Engine-Game/issues/151
 [ANI-7]: https://github.com/orgolis/c-Engine-Game/issues/150
 [ANI-8]: https://github.com/orgolis/c-Engine-Game/issues/149
 [AUD-1]: https://github.com/orgolis/c-Engine-Game/issues/148

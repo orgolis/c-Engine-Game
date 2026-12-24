@@ -9,11 +9,15 @@
  *   1. Maintains a per-mesh BLAS cache. The first time a `Mesh*` is seen,
  *      a BLAS is built from its LOD-0 vertex/index data and stored.
  *   2. Each `update()` call rebuilds the TLAS from the supplied draw
- *      items. One instance per draw item, referencing the cached BLAS for
- *      that draw's mesh with the draw's world-space transform.
+ *      items: one instance for each object.
  *
- * Phase 3 will read the TLAS device address in a shader-side ray query for
- * shadows. Phase 4 will do the same for AO.
+ * An OBJECT is the draws of one mesh in one place, each another part of it (a
+ * model has one for each of its materials). Its parts are the geometries of ONE
+ * BLAS, and each has a record of its own -- where its triangles are and what
+ * they are made of -- so a hit is told by the instance and the geometry:
+ * record = instanceCustomIndex + geometry index. A part that is not among the
+ * draws (the glass of a lens: see-through) is not in the BLAS either, so no ray
+ * stops at it.
  */
 #pragma once
 
@@ -46,12 +50,6 @@ struct AccelerationStructure {
     VmaAllocator               vma       = nullptr;
     VmaAllocation              vma_alloc = nullptr;
     VkDeviceAddress            device_address = 0;
-    // The source VBO this BLAS was built from. Used to validate cache
-    // entries: if a Mesh* key gets reused (an old mesh destroyed and a
-    // new mesh allocated at the same address), the cached BLAS's source
-    // VBO will no longer match the mesh's current VBO and the entry is
-    // rebuilt instead of returned as a stale hit.
-    VkBuffer                   source_vbo = VK_NULL_HANDLE;
 
     void destroy(VkDevice device, const VulkanRtFunctions* fns);
 };
@@ -66,13 +64,14 @@ public:
     VulkanRtScene(const VulkanRtScene&) = delete;
     VulkanRtScene& operator=(const VulkanRtScene&) = delete;
 
-    /// Per-frame: ensure each draw item's mesh has a BLAS, then rebuild
-    /// the TLAS with one instance per draw item. The TLAS becomes valid
-    /// for ray queries after this call (synchronised against the
-    /// downstream lighting pass via the standard render-graph barriers).
+    /// Per-frame: ensure each object has a BLAS, then rebuild the TLAS with
+    /// one instance per object. The TLAS becomes valid for ray queries after
+    /// this call (synchronised against the downstream lighting pass via the
+    /// standard render-graph barriers).
     ///
     /// @param cmd   Command buffer to record build commands into.
-    /// @param items Pointer to the draw item array.
+    /// @param items Pointer to the draw item array. The parts of a model stand
+    ///              next to each other in it, as its loader lists them.
     /// @param count Number of draw items.
     void update(VkCommandBuffer cmd, const DrawItem* items, size_t count);
 
@@ -94,17 +93,61 @@ public:
     /// ray walks garbage; the driver resets the GPU).
     uint64_t get_tlas_generation() const { return tlas_generation_; }
 
-    /// Number of instances written into the most recent TLAS build.
+    /// Number of instances (objects) written into the most recent TLAS build.
     uint32_t get_instance_count() const { return last_instance_count_; }
+    /// Number of shading records that go with it: one for each part of an object.
+    /// 0 while the two do not belong together (one of them could not be built).
+    uint32_t get_record_count() const { return last_record_count_; }
 
-    /// Per-instance shading data SSBO (vbo/ibo addresses + PBR factors),
-    /// indexed by the TLAS instanceCustomIndex. Bound by the RT reflection
-    /// pass so it can re-shade hit points. Null before the first update().
+    /// Shading data SSBO, one record for each part of an object (where its
+    /// triangles are + PBR factors), indexed by the TLAS instanceCustomIndex +
+    /// the geometry index. Bound by the RT reflection pass so it can re-shade
+    /// hit points. Null before the first update().
     VkBuffer get_instance_data_buffer() const { return instance_data_buffer_; }
 
 private:
+    /// The triangles of one part of a mesh, at full detail.
+    struct Part {
+        uint32_t index_offset = 0;   // in the mesh's index buffer
+        uint32_t index_count  = 0;
+        bool operator==(const Part&) const = default;
+    };
+    /// What was built of a mesh.
+    struct MeshStructures {
+        // The buffer it was built from. If a Mesh* gets reused (an old mesh
+        // destroyed and a new one allocated at the same address), this no longer
+        // matches the mesh's, and the structures are built again.
+        VkBuffer        source_vbo = VK_NULL_HANDLE;
+        VkDeviceAddress vertices   = 0;
+        VkDeviceAddress indices    = 0;
+        // Nearly always one: the same parts of a mesh are drawn wherever it stands.
+        struct Built {
+            std::vector<Part>     parts;
+            AccelerationStructure blas;
+        };
+        std::vector<Built> built;
+    };
+    /// One instance of the TLAS, and its records in records_.
+    struct Object {
+        uint32_t              draw   = 0;   // the first of its draws: its mesh and its place
+        uint32_t              record = 0;   // the first of its records
+        uint32_t              parts  = 0;   // how many
+        const MeshStructures* mesh   = nullptr;
+        VkDeviceAddress       blas   = 0;   // 0: not built, no instance
+    };
+    struct Record {
+        uint32_t draw = 0;    // whose material it has
+        Part     part;
+    };
+    std::vector<Object> objects_;   // this frame's (kept: no allocation in steady state)
+    std::vector<Record> records_;
+
     bool initialize(VulkanDevice* device);
-    bool ensure_blas(VkCommandBuffer cmd, const Mesh* mesh);
+    /// Sorts the draws into objects_ and records_, and makes sure each object has its BLAS.
+    void collect_objects(const DrawItem* items, size_t count);
+    /// The BLAS of these parts of `mesh`; 0 when it cannot have one.
+    VkDeviceAddress ensure_blas(const Mesh* mesh, const Record* parts, uint32_t part_count, const MeshStructures*& of);
+    void destroy_structures(MeshStructures& of);
     /// Records every BLAS build ensure_blas queued this frame: side by side,
     /// each in its own part of the scratch buffer, one barrier per batch.
     /// One build at a time with a barrier after each was 74 ms of GPU for a
@@ -112,6 +155,7 @@ private:
     void flush_blas_builds(VkCommandBuffer cmd);
     struct PendingBlas {
         const Mesh*                                           mesh = nullptr;
+        VkDeviceAddress                                       blas = 0;
         std::vector<VkAccelerationStructureGeometryKHR>       geoms;
         std::vector<VkAccelerationStructureBuildRangeInfoKHR> ranges;
         VkAccelerationStructureBuildGeometryInfoKHR           build{};
@@ -119,7 +163,7 @@ private:
     };
     std::vector<PendingBlas> pending_blas_;
     VkDeviceSize scratch_align_ = 256;   // minAccelerationStructureScratchOffsetAlignment
-    void rebuild_tlas(VkCommandBuffer cmd, const DrawItem* items, size_t count);
+    void rebuild_tlas(VkCommandBuffer cmd, const DrawItem* items);
     std::vector<DrawItem> casting_;   // this frame's draws without the ones that cast no shadow
 
     // Helpers — buffer with usage bits and device address allocated.
@@ -135,7 +179,7 @@ private:
 
     // Per-mesh BLAS cache. Key is the raw Mesh* identity — same lifetime
     // contract as the rest of the renderer (caller keeps meshes alive).
-    std::unordered_map<const Mesh*, AccelerationStructure> blas_cache_;
+    std::unordered_map<const Mesh*, MeshStructures> blas_cache_;
 
     AccelerationStructure tlas_{};
     // Capacity of the currently-allocated TLAS storage buffer. We only
@@ -163,8 +207,7 @@ private:
     // so it can change every frame without touching a descriptor.
     HostSlot instance_ring_[kHostRing];
 
-    // Per-instance shading data SSBO, parallel to the TLAS instances, indexed
-    // by DrawItem index = instanceCustomIndex. DEVICE-LOCAL with a stable
+    // Shading data SSBO, records_ as the shaders read them. DEVICE-LOCAL with a stable
     // handle, because the reflection and DDGI passes bind it through
     // descriptor sets that a frame in flight may still be using; each frame's
     // records are written to a staging slot and copied in on the GPU timeline,
@@ -211,6 +254,7 @@ private:
     uint32_t                   rt_frame_ = 0;
 
     uint32_t        last_instance_count_   = 0;
+    uint32_t        last_record_count_     = 0;
 
     /// What the TLAS and the instance data were last built from, per draw. A
     /// frame whose list matches it field for field changes nothing the GPU
@@ -222,6 +266,7 @@ private:
         const Mesh*     mesh     = nullptr;
         const Material* material = nullptr;
         VkBuffer        vbo      = VK_NULL_HANDLE;
+        uint32_t        part     = 0;
         glm::mat4       model{1.0f};
     };
     std::vector<BuiltFrom> built_from_;

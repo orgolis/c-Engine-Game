@@ -106,8 +106,14 @@ void VulkanRtScene::on_mesh_destroyed(void* self, const Mesh* mesh) {
     auto* rt = static_cast<VulkanRtScene*>(self);
     auto it = rt->blas_cache_.find(mesh);
     if (it == rt->blas_cache_.end()) return;
-    rt->retired_blas_.push_back(RetiredBlas{std::move(it->second), rt->rt_frame_});
+    for (const MeshStructures::Built& b : it->second.built)
+        rt->retired_blas_.push_back(RetiredBlas{b.blas, rt->rt_frame_});
     rt->blas_cache_.erase(it);
+}
+
+void VulkanRtScene::destroy_structures(MeshStructures& of) {
+    for (MeshStructures::Built& b : of.built) b.blas.destroy(device_->get_device(), fns_);
+    of.built.clear();
 }
 
 void VulkanRtScene::clear() {
@@ -119,9 +125,7 @@ void VulkanRtScene::clear() {
     // referenced by an unfinished command buffer causes a GPU hang.
     vkDeviceWaitIdle(vk);
 
-    for (auto& [_, blas] : blas_cache_) {
-        blas.destroy(vk, fns_);
-    }
+    for (auto& [_, structures] : blas_cache_) destroy_structures(structures);
     blas_cache_.clear();
     for (auto& r : retired_blas_) r.blas.destroy(vk, fns_);
     retired_blas_.clear();
@@ -129,6 +133,7 @@ void VulkanRtScene::clear() {
     ++tlas_generation_;
     tlas_capacity_       = 0;
     last_instance_count_ = 0;
+    last_record_count_   = 0;
     // Keep scratch + instance buffers — they're untyped and will be
     // reused on the next update. They can stay valid across scene loads.
 
@@ -140,9 +145,7 @@ VulkanRtScene::~VulkanRtScene() {
     if (device_ == nullptr) return;
     VkDevice vk = device_->get_device();
 
-    for (auto& [_, blas] : blas_cache_) {
-        blas.destroy(vk, fns_);
-    }
+    for (auto& [_, structures] : blas_cache_) destroy_structures(structures);
     blas_cache_.clear();
     for (auto& r : retired_blas_) r.blas.destroy(vk, fns_);
     retired_blas_.clear();
@@ -279,10 +282,18 @@ void VulkanRtScene::flush_blas_builds(VkCommandBuffer cmd) {
             // Never built: out of the cache, so no TLAS points at them (and a
             // later frame tries again).
             for (size_t i = first; i < pending_blas_.size(); ++i) {
+                const VkDeviceAddress gone = pending_blas_[i].blas;
+                for (Object& o : objects_)
+                    if (o.blas == gone) o.blas = 0;
                 auto it = blas_cache_.find(pending_blas_[i].mesh);
                 if (it == blas_cache_.end()) continue;
-                it->second.destroy(device_->get_device(), fns_);
-                blas_cache_.erase(it);
+                auto& built = it->second.built;
+                for (auto b = built.begin(); b != built.end(); ++b)
+                    if (b->blas.device_address == gone) {
+                        b->blas.destroy(device_->get_device(), fns_);
+                        built.erase(b);
+                        break;
+                    }
             }
             break;
         }
@@ -318,9 +329,52 @@ void VulkanRtScene::flush_blas_builds(VkCommandBuffer cmd) {
     pending_blas_.clear();
 }
 
-bool VulkanRtScene::ensure_blas(VkCommandBuffer cmd, const Mesh* mesh) {
-    (void)cmd;   // the build is recorded by flush_blas_builds
-    if (mesh == nullptr) return false;
+void VulkanRtScene::collect_objects(const DrawItem* items, size_t count) {
+    objects_.clear();
+    records_.clear();
+    for (size_t i = 0; i < count;) {
+        const Mesh* mesh = items[i].mesh;
+        size_t end = i + 1;
+        if (mesh == nullptr) { i = end; continue; }
+        // The draws behind it that are later parts of the same mesh in the same place.
+        while (end < count && items[end].mesh == mesh && items[end].submesh_index > items[end - 1].submesh_index &&
+               items[end].model == items[i].model)
+            ++end;
+
+        Object o;
+        o.draw   = static_cast<uint32_t>(i);
+        o.record = static_cast<uint32_t>(records_.size());
+        const auto& submeshes = mesh->submeshes();
+        if (submeshes.empty()) {   // a mesh that names no parts: all of it
+            if (mesh->index_count() >= 3) records_.push_back({o.draw, {0, mesh->index_count()}});
+        } else {
+            for (size_t k = i; k < end; ++k) {
+                if (items[k].submesh_index >= submeshes.size()) continue;
+                const Submesh& sm = submeshes[items[k].submesh_index];
+                if (sm.index_count() >= 3) records_.push_back({static_cast<uint32_t>(k), {sm.index_offset(), sm.index_count()}});
+            }
+        }
+        o.parts = static_cast<uint32_t>(records_.size()) - o.record;
+        i = end;
+        if (o.parts == 0) continue;
+
+        // Things often stand beside more of the same: then there is nothing to look up.
+        const Object* last = objects_.empty() ? nullptr : &objects_.back();
+        if (last != nullptr && items[last->draw].mesh == mesh && last->parts == o.parts &&
+            std::equal(records_.begin() + o.record, records_.end(), records_.begin() + last->record,
+                       [](const Record& x, const Record& y) { return x.part == y.part; })) {
+            o.mesh = last->mesh;
+            o.blas = last->blas;
+        } else {
+            o.blas = ensure_blas(mesh, records_.data() + o.record, o.parts, o.mesh);
+        }
+        if (o.blas == 0) records_.resize(o.record);   // it cannot have one: rays do not meet it
+        else             objects_.push_back(o);
+    }
+}
+
+VkDeviceAddress VulkanRtScene::ensure_blas(const Mesh* mesh, const Record* parts, uint32_t part_count,
+                                           const MeshStructures*& of) {
     const VkBuffer current_vbo = mesh->get_vertex_buffer();
 
     // Cache lookup with stale-entry detection. A cached entry whose
@@ -328,23 +382,27 @@ bool VulkanRtScene::ensure_blas(VkCommandBuffer cmd, const Mesh* mesh) {
     // been invalidated by mesh destruction — the Mesh* pointer was reused
     // by the allocator. Drop it and rebuild.
     auto it = blas_cache_.find(mesh);
-    if (it != blas_cache_.end()) {
-        if (it->second.source_vbo == current_vbo) {
-            return true;
-        }
-        // Stale entry — wait for the GPU to drain before destroying the
-        // old BLAS, since the previous frame's lighting pass may still be
-        // using it via the TLAS. Without this, we'd destroy a live AS and
-        // hang on the next ray query.
+    if (it != blas_cache_.end() && it->second.source_vbo != current_vbo) {
+        // Wait for the GPU to drain before destroying the old BLAS, since the
+        // previous frame's lighting pass may still be using it via the TLAS.
+        // Without this, we'd destroy a live AS and hang on the next ray query.
         vkDeviceWaitIdle(device_->get_device());
-        it->second.destroy(device_->get_device(), fns_);
+        destroy_structures(it->second);
         blas_cache_.erase(it);
+        it = blas_cache_.end();
+    }
+    if (it != blas_cache_.end()) {
+        of = &it->second;
+        for (const MeshStructures::Built& b : it->second.built)
+            if (std::equal(b.parts.begin(), b.parts.end(), parts, parts + part_count,
+                           [](const Part& x, const Record& y) { return x == y.part; }))
+                return b.blas.device_address;
     }
 
     VkDevice vk = device_->get_device();
     if (current_vbo == VK_NULL_HANDLE || mesh->get_index_buffer() == VK_NULL_HANDLE) {
         spdlog::warn("VulkanRtScene::ensure_blas: mesh has null vertex/index buffer; skipping");
-        return false;
+        return 0;
     }
     const VkDeviceAddress vbo_addr = buffer_device_address(current_vbo);
     const VkDeviceAddress ibo_addr = buffer_device_address(mesh->get_index_buffer());
@@ -357,21 +415,12 @@ bool VulkanRtScene::ensure_blas(VkCommandBuffer cmd, const Mesh* mesh) {
             "VulkanRtScene::ensure_blas: mesh buffer missing device-address usage "
             "(vbo_addr=0x{:x} ibo_addr=0x{:x}). Skipping BLAS build.",
             vbo_addr, ibo_addr);
-        return false;
+        return 0;
     }
-    const uint32_t triangle_count = mesh->index_count() / 3;
-    if (triangle_count == 0) {
-        spdlog::warn("VulkanRtScene::ensure_blas: mesh has 0 triangles; skipping");
-        return false;
-    }
-    spdlog::debug("VulkanRtScene: building BLAS for mesh with {} tri in its buffer (every LOD tier; "
-                  "the BLAS takes LOD 0)", triangle_count);
+    spdlog::debug("VulkanRtScene: building BLAS for {} part(s) of a mesh with {} tri in its buffer (every LOD "
+                  "tier; the BLAS takes LOD 0)", part_count, mesh->index_count() / 3);
 
-    // Geometry description — a single triangle geometry per BLAS. Stride
-    // must match SceneVertex exactly (pos+normal+uv+tangent = 12 floats);
-    // any mismatch makes the builder walk past valid data into random
-    // memory and either produce garbage geometry or hang.
-    // LOD 0 ONLY, and one geometry per submesh.
+    // LOD 0 ONLY, and one geometry for each part.
     //
     // An index buffer holds EVERY LOD tier back to back, and this used to hand
     // the builder the whole thing. Every coarser tier is the same surface
@@ -419,17 +468,7 @@ bool VulkanRtScene::ensure_blas(VkCommandBuffer cmd, const Mesh* mesh) {
         max_prims.push_back(r.primitiveCount);
     };
 
-    for (const auto& sm : mesh->submeshes()) {
-        if (sm.lods.empty() || sm.lods[0].index_count < 3) continue;
-        make_geometry(sm.lods[0].index_offset, sm.lods[0].index_count);
-    }
-    // A mesh that declares no submeshes still has to cast a shadow; fall back
-    // to the whole buffer, which is what every mesh used to get.
-    if (geoms.empty()) make_geometry(0, mesh->index_count());
-    if (geoms.empty()) {
-        spdlog::warn("VulkanRtScene::ensure_blas: mesh has no buildable geometry; skipping");
-        return false;
-    }
+    for (uint32_t k = 0; k < part_count; ++k) make_geometry(parts[k].part.index_offset, parts[k].part.index_count);
 
     VkAccelerationStructureBuildGeometryInfoKHR build{};
     build.sType                      = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
@@ -476,7 +515,7 @@ bool VulkanRtScene::ensure_blas(VkCommandBuffer cmd, const Mesh* mesh) {
                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                        blas.buffer, blas.memory)) {
-        spdlog::error("VulkanRtScene: BLAS buffer allocation failed"); return false;
+        spdlog::error("VulkanRtScene: BLAS buffer allocation failed"); return 0;
     }
     VkAccelerationStructureCreateInfoKHR ci{};
     ci.sType   = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
@@ -486,32 +525,39 @@ bool VulkanRtScene::ensure_blas(VkCommandBuffer cmd, const Mesh* mesh) {
     if (fns_->createAccelerationStructure(vk, &ci, nullptr, &blas.handle) != VK_SUCCESS) {
         spdlog::error("VulkanRtScene: createAccelerationStructure(BLAS) failed");
         blas.destroy(vk, fns_);
-        return false;
+        return 0;
     }
+
+    VkAccelerationStructureDeviceAddressInfoKHR addr_info{};
+    addr_info.sType                = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
+    addr_info.accelerationStructure = blas.handle;
+    blas.device_address = fns_->getAccelerationStructureDeviceAddress(vk, &addr_info);
 
     build.dstAccelerationStructure = blas.handle;
     // Recorded later, with the rest of this frame's new structures (flush_blas_builds).
     PendingBlas pb;
     pb.mesh         = mesh;
+    pb.blas         = blas.device_address;
     pb.geoms        = std::move(geoms);
     pb.ranges       = std::move(ranges);
     pb.build        = build;
     pb.scratch_size = size_info.buildScratchSize;
     pending_blas_.push_back(std::move(pb));
 
-    VkAccelerationStructureDeviceAddressInfoKHR addr_info{};
-    addr_info.sType                = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
-    addr_info.accelerationStructure = blas.handle;
-    blas.device_address = fns_->getAccelerationStructureDeviceAddress(vk, &addr_info);
-    blas.source_vbo     = current_vbo;
-
-    blas_cache_.emplace(mesh, std::move(blas));
-    return true;
+    MeshStructures& structures = blas_cache_[mesh];
+    structures.source_vbo = current_vbo;
+    structures.vertices   = vbo_addr;
+    structures.indices    = ibo_addr;
+    MeshStructures::Built& built = structures.built.emplace_back();
+    for (uint32_t k = 0; k < part_count; ++k) built.parts.push_back(parts[k].part);
+    built.blas = blas;
+    of = &structures;
+    return blas.device_address;
 }
 
 // ---- TLAS construction ----------------------------------------------------
 
-void VulkanRtScene::rebuild_tlas(VkCommandBuffer cmd, const DrawItem* items, size_t count) {
+void VulkanRtScene::rebuild_tlas(VkCommandBuffer cmd, const DrawItem* items) {
     VkDevice vk = device_->get_device();
     tlas_build_ok_ = false;
     last_instance_count_ = 0;
@@ -526,7 +572,7 @@ void VulkanRtScene::rebuild_tlas(VkCommandBuffer cmd, const DrawItem* items, siz
     // Ensure the instance buffer can hold N records (min 1 so the buffer
     // is always valid even for an empty scene). Each instance is
     // VkAccelerationStructureInstanceKHR (64 bytes).
-    const size_t       alloc_count = count > 0 ? count : 1;
+    const size_t       alloc_count = std::max<size_t>(objects_.size(), 1);
     const VkDeviceSize required = sizeof(VkAccelerationStructureInstanceKHR) * alloc_count;
     HostSlot& inst_slot = instance_ring_[rt_frame_ % kHostRing];
     if (!ensure_host_slot(inst_slot, required,
@@ -538,11 +584,9 @@ void VulkanRtScene::rebuild_tlas(VkCommandBuffer cmd, const DrawItem* items, siz
     // Fill the instance records.
     auto* dst = static_cast<VkAccelerationStructureInstanceKHR*>(inst_slot.mapped);
     uint32_t written = 0;
-    for (size_t i = 0; i < count; ++i) {
-        const DrawItem& d = items[i];
-        if (d.mesh == nullptr) continue;
-        auto it = blas_cache_.find(d.mesh);
-        if (it == blas_cache_.end()) continue;
+    for (const Object& o : objects_) {
+        if (o.blas == 0) continue;
+        const DrawItem& d = items[o.draw];
 
         // Built in ordinary memory, then stored whole. This used to assign the
         // fields one by one straight into `dst` -- mapped, host-coherent
@@ -561,11 +605,11 @@ void VulkanRtScene::rebuild_tlas(VkCommandBuffer cmd, const DrawItem* items, siz
                 inst.transform.matrix[row][col] = d.model[col][row];
             }
         }
-        inst.instanceCustomIndex                    = static_cast<uint32_t>(i);
+        inst.instanceCustomIndex                    = o.record;   // + the geometry a ray hits
         inst.mask                                   = 0xFF;
         inst.instanceShaderBindingTableRecordOffset = 0;
         inst.flags                                  = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
-        inst.accelerationStructureReference         = it->second.device_address;
+        inst.accelerationStructureReference         = o.blas;
         std::memcpy(&dst[written], &inst, sizeof inst);   // stores only, never a load
         ++written;
     }
@@ -762,7 +806,7 @@ void VulkanRtScene::update(VkCommandBuffer cmd, const DrawItem* items, size_t co
                 if ((i & 255) == 0 && differs.load(std::memory_order_relaxed)) return;
                 const DrawItem& d = items[i];
                 const BuiltFrom& b = built_from_[i];
-                if (!(d.mesh == b.mesh && d.material == b.material && d.model == b.model &&
+                if (!(d.mesh == b.mesh && d.submesh_index == b.part && d.material == b.material && d.model == b.model &&
                       (d.mesh == nullptr || d.mesh->get_vertex_buffer() == b.vbo))) {
                     differs.store(true, std::memory_order_relaxed);
                     return;
@@ -780,6 +824,7 @@ void VulkanRtScene::update(VkCommandBuffer cmd, const DrawItem* items, size_t co
         }
     }
     have_built_ = false;   // set again only once this frame's build completes
+    last_record_count_ = 0;
 
     // Order this frame's builds after the previous frame's use of the same
     // memory. The TLAS is rebuilt IN PLACE and every build shares one scratch
@@ -804,27 +849,25 @@ void VulkanRtScene::update(VkCommandBuffer cmd, const DrawItem* items, size_t co
                              0, 1, &pre, 0, nullptr, 0, nullptr);
     }
 
-    // Build BLAS for any meshes we haven't seen yet.
+    // This frame's objects, and a BLAS for any we haven't seen yet.
     { GWS_PROFILE_ZONE("rt.ensure_blas");
-    for (size_t i = 0; i < count; ++i) {
-        ensure_blas(cmd, items[i].mesh);
-    }
+    collect_objects(items, count);
     flush_blas_builds(cmd);
     }
 
     // Rebuild the TLAS with this frame's instance list.
     { GWS_PROFILE_ZONE("rt.rebuild_tlas");
-    rebuild_tlas(cmd, items, count);
+    rebuild_tlas(cmd, items);
     }
 
-    // Build the per-instance shading data SSBO (indexed by DrawItem index =
-    // instanceCustomIndex). The RT reflection pass reads this to re-shade
-    // hit points without depending on screen-space colour.
-    bool instance_data_ok = (count == 0);
-    if (count > 0) {
+    // Build the shading data SSBO (indexed by instanceCustomIndex + geometry
+    // index). The RT reflection pass reads this to re-shade hit points without
+    // depending on screen-space colour.
+    bool instance_data_ok = records_.empty();
+    if (!records_.empty()) {
         GWS_PROFILE_ZONE("rt.instance_data");
         VkDevice vk = device_->get_device();
-        const VkDeviceSize required = sizeof(RtInstanceDataGpu) * count;
+        const VkDeviceSize required = sizeof(RtInstanceDataGpu) * records_.size();
         if (required > instance_data_capacity_) {
             // Bound through descriptor sets the frame in flight may still be
             // using; drain before replacing it (rare: the scene grew).
@@ -834,6 +877,7 @@ void VulkanRtScene::update(VkCommandBuffer cmd, const DrawItem* items, size_t co
             if (!create_buffer(instance_data_capacity_,
                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                               VK_BUFFER_USAGE_TRANSFER_SRC_BIT |   // model_check reads it back
                                VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                                instance_data_buffer_, instance_data_memory_))
@@ -843,19 +887,19 @@ void VulkanRtScene::update(VkCommandBuffer cmd, const DrawItem* items, size_t co
         if (instance_data_buffer_ != VK_NULL_HANDLE &&
             ensure_host_slot(staging, required, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
             auto* dst = static_cast<RtInstanceDataGpu*>(staging.mapped);
-            for (size_t i = 0; i < count; ++i) {
+            for (const Object& o : objects_)
+            for (uint32_t i = o.record; i < o.record + o.parts; ++i) {
                 RtInstanceDataGpu d{};
-                const DrawItem& it = items[i];
-                if (it.mesh != nullptr) {
-                    d.vbo_addr = buffer_device_address(it.mesh->get_vertex_buffer());
-                    d.ibo_addr = buffer_device_address(it.mesh->get_index_buffer());
-                    // Publish the extents the shader validates against. These
-                    // describe the SAME snapshot of the mesh as the addresses
-                    // on the line above, which is the property that makes the
-                    // check meaningful.
-                    d.index_count  = it.mesh->index_count();
-                    d.vertex_count = it.mesh->vertex_count();
-                }
+                const Part&     part = records_[i].part;
+                const DrawItem& it   = items[records_[i].draw];
+                d.vbo_addr = o.mesh->vertices;
+                d.ibo_addr = o.mesh->indices + VkDeviceSize{part.index_offset} * sizeof(uint32_t);
+                // Publish the extents the shader validates against. These
+                // describe the SAME snapshot of the mesh as the addresses
+                // on the line above, which is the property that makes the
+                // check meaningful.
+                d.index_count  = part.index_count;
+                d.vertex_count = it.mesh->vertex_count();
                 if (it.material != nullptr) {
                     const auto& p = it.material->params();
                     d.base_color[0] = p.base_color_factor.x;
@@ -898,12 +942,13 @@ void VulkanRtScene::update(VkCommandBuffer cmd, const DrawItem* items, size_t co
     // Remember what the GPU now holds -- only when all of it was built, so a
     // failed allocation is retried next frame rather than skipped forever.
     if (tlas_build_ok_ && instance_data_ok) {
+        last_record_count_ = static_cast<uint32_t>(records_.size());
         built_from_.resize(count);
         for (size_t i = 0; i < count; ++i) {
             const DrawItem& d = items[i];
             built_from_[i] = BuiltFrom{d.mesh, d.material,
                                        d.mesh ? d.mesh->get_vertex_buffer() : VK_NULL_HANDLE,
-                                       d.model};
+                                       d.submesh_index, d.model};
         }
         have_built_ = true;
     }

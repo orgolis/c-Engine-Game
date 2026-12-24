@@ -43,14 +43,26 @@ is enough. Names may have spaces and letters of any language.
 The picture replaces the colour of the material. For more than one picture on an FBX, USD
 or OBJ (normals, roughness, glow), give the object a [`.mat` file](MATERIAL-AND-PBR-SYSTEM.md).
 
+## A model of several parts
+
+A glTF can have parts below parts: a scope on a gun, a lens in the scope. Each stands where
+the file puts it, turned, scaled and mirrored by everything above it, and a Mesh collider has
+it in the same place. What the file's scene leaves out is not shown. In a model with bones,
+a part that merely hangs on a bone moves with that bone.
+
+Nothing has to be ticked in the export for a normal map: when the file has no tangents, they
+are calculated. A file without normals gets flat faces.
+
+Until v0.9.51 a part below another one stood in the wrong place, and somewhere else again for
+its collider. A model joined into one part to avoid that still works.
+
 ## What is not read from glTF yet
 
-- Parts that are nested below other parts keep only their own position. Apply the transforms
-  in the export, or join the parts.
-- A normal map needs the tangents in the file. In Blender's export: **Data > Mesh >
-  Tangents**.
-- Compressed files (Draco, meshopt) and those with numbers in two bytes
-  (`KHR_mesh_quantization`). They stay a cube, and the log says so.
+- Compressed files (Draco, meshopt). They stay a cube, and the log says so. Pictures as KTX2
+  or WebP: the model is there without them.
+- Blend shapes, vertex colours, cameras and lights.
+- A layout of its own for one of a material's pictures: all of them lie as the colour's does.
+- *Double sided*: only the front of a face is drawn.
 
 ## What is not read from FBX and USD
 
@@ -77,8 +89,13 @@ People do not slide: friction and bounce are for things. Before v0.9.51 a trigge
 ## For programmers
 
 `import_model` (`engine/core/asset_pipeline/model_import.h`) reads OBJ, FBX and USD for the
-editor, the physics and the cooker alike. A glTF goes through `Model::Floats` and
-`Model::Triangles` (`third_party/tinygltf/tinygltf.hpp`, which is our own code) in all
-three. The triangles of a Mesh collider come from `collider_triangles`
-(`editor/src/collider_mesh.cpp`). `modelimport_check` writes one plate in every format and
-compares what comes out; `model_check` loads it as the editor does, with its collider.
+editor, the physics and the cooker alike. A glTF goes through `Model::PlacedMeshes` (which
+mesh is shown where) and `Model::ShapeOf` (its points, whatever the file keeps them in) in
+`third_party/tinygltf/tinygltf.hpp`, which is our own code. The renderer, the physics and
+the cooker all use those two. `generate_tangents` (`engine/renderer/include/mesh_tangents.h`)
+is what a normal map gets when the file has no tangents. The triangles of a Mesh collider come
+from `collider_triangles` (`editor/src/collider_mesh.cpp`).
+
+`modelimport_check` writes one plate in every format and in every way a glTF can keep it, and
+compares the picture, the collider and the cooked file with it; `model_check` loads it as the
+editor does, on the graphics card. `skinned_import_check` does the same for a model with bones.

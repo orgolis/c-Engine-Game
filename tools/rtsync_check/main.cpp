@@ -21,6 +21,11 @@
 //   - replacing a grown TLAS or SSBO first drains the GPU;
 //   - the SSBO the passes bind stays device-local and is filled by a GPU copy
 //     ordered after the previous frame's reads.
+//
+// And which record a hit belongs to: every part of a model is a geometry of its
+// own with a record of its own, so a shader that looks one up has to add the
+// geometry's number to the instance's, and has to know how many records there
+// are, not how many instances. (What the records hold: model_check.)
 // ============================================================================
 #include <cstdio>
 #include <filesystem>
@@ -86,7 +91,7 @@ int main(int, char** argv) {
     std::printf("\nThe pre-build barrier:\n");
     const size_t update_at = cpp.find("void VulkanRtScene::update(VkCommandBuffer cmd");
     const size_t barrier_at = cpp.find("VkMemoryBarrier pre{};", update_at);
-    const size_t first_build = cpp.find("ensure_blas(cmd, items[i].mesh);", update_at);
+    const size_t first_build = cpp.find("collect_objects(items, count);", update_at);
     check(update_at != std::string::npos && barrier_at != std::string::npos && first_build != std::string::npos &&
           barrier_at < first_build,
           "update() records a barrier BEFORE any BLAS/TLAS build");
@@ -135,6 +140,24 @@ int main(int, char** argv) {
         size_t n = 0;
         for (size_t at = 0; (at = editor.find("rt_scene->get_tlas_generation()", at)) != std::string::npos; ++at) ++n;
         check(n >= 4, "the frame hands every ray-tracing pass the TLAS generation (" + std::to_string(n) + " of 4)");
+    }
+
+    std::printf("\nA hit finds the record of the part it hit:\n");
+    {
+        int shaders = 0;
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(root / "tools", ec)) {
+            const std::string ext = e.path().extension().string();
+            if (ext != ".comp" && ext != ".frag" && ext != ".vert" && ext != ".glsl") continue;
+            const std::string src = read_file(e.path());
+            if (src.find("rayQueryGetIntersectionInstanceCustomIndexEXT(") == std::string::npos) continue;
+            ++shaders;
+            check(std::regex_search(src, std::regex(R"(rayQueryGetIntersectionInstanceCustomIndexEXT\(rq, true\) \+\s*rayQueryGetIntersectionGeometryIndexEXT\(rq, true\))")),
+                  e.path().filename().string() + ": the instance's number and the part's");
+        }
+        check(shaders == 2, "two shaders look a hit up, reflections and bounced light (" + std::to_string(shaders) + ")");
+        check(editor.find("ssr->set_instance_count(rt_scene->get_record_count());") != std::string::npos,
+              "the reflections are told how many records there are");
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
