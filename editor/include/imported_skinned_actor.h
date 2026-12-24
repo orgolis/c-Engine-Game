@@ -27,6 +27,7 @@
 
 #include "skeleton.h"
 #include "two_bone_ik.h"
+#include "arm_bones.h"
 #include "foot_placement.h"
 #include "pose_layers.h"
 #include "ragdoll_rig.h"
@@ -387,7 +388,7 @@ public:
 
     /// GPU: record the skinning dispatch from the current pose. Call right after
     /// the frame command buffer begins (before shadow/geometry read the vbo).
-    // ---- first person ------------------------------------------------------
+    // ---- arms ---------------------------------------------------------------
     /// An arm to bend: its three bones (upper arm, forearm, hand), where the
     /// hand is to be (world, with its orientation), and which way the elbow
     /// points (a world direction).
@@ -396,18 +397,20 @@ public:
         glm::mat4 target{1.0f};
         glm::vec3 pole{0.0f, -1.0f, 0.0f};
     };
-    /// After advance(): fold `fold` bones away (scaled to nothing -- the head
-    /// the eye sits in) and bend each arm so its hand is at its target. The
-    /// skinning then draws this pose. Model first (set_model).
-    void pose_first_person(const std::vector<int>& fold, const ArmTarget* arms, int count) {
+    /// Draws nothing but the arms (arm_bones.h) from now on. The bones themselves stay
+    /// where they are: what is held or measured by one is where it was.
+    void show_only_arms(const std::vector<int>& upper_arms, int head) {
+        if (skeleton_) shown_ = schizo::renderer::arm_bones(*skeleton_, upper_arms, head);
+    }
+    /// Where the rest goes, shrunk to that point of the world. The shoulders lead to it, so
+    /// it has to be where they lead out of the picture.
+    void put_rest_at(const glm::vec3& point) { rest_ = point; }
+
+    /// After advance(): bend each arm so its hand is at its target. The skinning then
+    /// draws this pose. Model first (set_model).
+    void bend_arms(const ArmTarget* arms, int count) {
         if (!skeleton_) return;
         const auto n = static_cast<int>(skeleton_->GetBoneCount());
-        for (int b : fold)
-            if (b >= 0 && b < n) {
-                schizo::renderer::BoneTransform tf = skeleton_->GetBone(static_cast<uint16_t>(b))->local_transform;
-                tf.scale = glm::vec3(1e-3f);
-                skeleton_->SetBoneLocalTransform(static_cast<uint16_t>(b), tf);
-            }
         skeleton_->UpdateWorldTransforms();
         const glm::mat4 inv = glm::inverse(model());
         auto rot = [](const glm::mat4& m) {
@@ -765,6 +768,12 @@ public:
         std::vector<glm::mat4> globals(n);
         for (uint32_t i = 0; i < n; ++i)
             globals[i] = skeleton_->GetWorldMatrix(static_cast<uint16_t>(i));
+        if (!shown_.empty()) {   // (a thousandth of its size: a normal of nothing would be no number)
+            const glm::vec3 point(glm::inverse(model()) * glm::vec4(rest_, 1.0f));
+            const glm::mat4 gone = glm::scale(glm::translate(glm::mat4(1.0f), point), glm::vec3(1e-3f));
+            for (uint32_t i = 0; i < n && i < shown_.size(); ++i)
+                if (!shown_[i]) globals[i] = gone;
+        }
         mesh_->skin(cmd, globals);
     }
 
@@ -1048,6 +1057,9 @@ private:
     Track base_, upper_;
     float upper_w_ = 0.0f, upper_target_ = 0.0f, upper_blend_ = 0.15f;
     std::vector<uint8_t> upper_mask_;
+
+    std::vector<uint8_t> shown_;   // show_only_arms: 1 for each bone whose mesh is drawn (empty: all)
+    glm::vec3 rest_{0.0f};         // ... and where the rest goes (put_rest_at)
 
     glm::mat4 model_{1.0f};
     bool skinned_once_ = false;

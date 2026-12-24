@@ -7,6 +7,7 @@
 //   2. Foot IK: on flat ground both ankles end at ~foot_height above y=0.
 //   3. State machine: parameter-driven transitions (idle<->walk), cross-fade
 //      blending, trigger one-shot semantics, and root-motion accumulation.
+//   4. The bones of the arms, which is all that first person draws of the player.
 //
 // Pure CPU (no Vulkan device). Prints "anim_check: ALL OK" + exits 0 on pass.
 
@@ -16,12 +17,16 @@
 #include "anim_pose.h"
 #include "ik.h"
 #include "animation_state_machine.h"
+#include "arm_bones.h"
 
 #include <glm/glm.hpp>
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 #include <memory>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 using namespace schizo::renderer;
 
@@ -197,6 +202,40 @@ int main() {
         sm2.SetTrigger("jump");
         for (int i = 0; i < 10; ++i) sm2.Update(1.0f / 60.0f);
         REQUIRE(sm2.CurrentStateName() == "b", "trigger fires A → B once, then auto-resets");
+    }
+
+    // ---- 4. The bones of the arms ---------------------------------------
+    {
+        struct Of { const char* name; const char* parent; };
+        const auto body = [](std::initializer_list<Of> bones) {
+            Skeleton s;
+            for (const Of& b : bones) s.AddBone(b.name, b.parent, bt(glm::vec3(0.0f, 0.1f, 0.0f)));
+            return s;
+        };
+        // The names of the bones that are arms, in the order of the skeleton.
+        const auto arms = [](const Skeleton& s, const char* right, const char* left, const char* head) {
+            const auto find = [&](const char* name) {
+                for (int b = 0; b < static_cast<int>(s.GetBoneCount()); ++b)
+                    if (s.GetBone(static_cast<uint16_t>(b))->name == name) return b;
+                return -1;
+            };
+            const std::vector<uint8_t> is = arm_bones(s, {find(right), find(left)}, find(head));
+            std::string names;
+            for (size_t b = 0; b < is.size(); ++b)
+                if (is[b]) names += (names.empty() ? "" : " ") + s.GetBone(static_cast<uint16_t>(b))->name;
+            return names;
+        };
+        const Skeleton person = body({{"root", ""}, {"hips", "root"}, {"thigh.L", "hips"}, {"shin.L", "thigh.L"}, {"thigh.R", "hips"}, {"spine", "hips"}, {"chest", "spine"},
+                                      {"neck", "chest"}, {"head", "neck"}, {"clavicle.L", "chest"}, {"upper_arm.L", "clavicle.L"}, {"forearm.L", "upper_arm.L"}, {"hand.L", "forearm.L"},
+                                      {"clavicle.R", "chest"}, {"upper_arm.R", "clavicle.R"}, {"forearm.R", "upper_arm.R"}, {"hand.R", "forearm.R"}, {"weapon_socket", "hand.R"}, {"pack", "chest"}});
+        const std::string right = "clavicle.R upper_arm.R forearm.R hand.R weapon_socket", left = "clavicle.L upper_arm.L forearm.L hand.L";
+        REQUIRE(arms(person, "upper_arm.R", "upper_arm.L", "head") == left + " " + right, "both arms with their collar bones, nothing of the neck and the chest");
+        REQUIRE(arms(person, "upper_arm.R", "upper_arm.L", "") == left + " " + right, "the same without a bone for the head");
+        REQUIRE(arms(person, "upper_arm.R", "", "head") == right, "one arm alone ends where the neck begins");
+        REQUIRE(arms(person, "upper_arm.R", "", "") == "upper_arm.R forearm.R hand.R weapon_socket", "with nothing to tell it from the body, an arm is its upper arm and what hangs on it");
+        REQUIRE(arms(person, "", "", "head").empty(), "no arms, no bones");
+        const Skeleton short_one = body({{"chest", ""}, {"head", "chest"}, {"arm.R", "chest"}, {"hand.R", "arm.R"}, {"arm.L", "chest"}});
+        REQUIRE(arms(short_one, "arm.R", "arm.L", "head") == "arm.R hand.R arm.L", "a model without collar bones");
     }
 
     std::printf("anim_check: ALL OK (%d checks)\n", g_checks);

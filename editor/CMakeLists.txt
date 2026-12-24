@@ -134,6 +134,7 @@ target_sources(editor
         src/open_project.cpp
         src/play_mode.cpp
         src/asset_drop.cpp
+        src/first_person_arms.cpp
         src/dropped_files.cpp
         src/prefabs.cpp
         src/terrain_brushes.cpp

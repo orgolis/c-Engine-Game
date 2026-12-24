@@ -402,12 +402,14 @@ placed from the camera as it is drawn that frame (placed before the player
 moved, it shook while running: 15 mm a frame at a sprint).
 
 **The player's arms hold it.** In first person a second copy of the player's
-model is drawn fixed to the eye, its head folded away, posed by the player's
-clips for the way the gun is held (`aim`, `fire`, `reload`; `aim_pistol=` ...
+model is drawn fixed to the eye, posed by the player's clips for the way the
+gun is held (`aim`, `fire`, `reload`; `aim_pistol=` ...
 for a pistol -- the weapon's `hold`). Each arm is bent (two-bone inverse
 kinematics, the elbow down and out) so the right hand is where the weapon's
 `grip` puts it on the gun and the left where the clip holds it relative to a
-gun in the right hand: on the handguard of a rifle, cupping a pistol. The
+gun in the right hand: on the handguard of a rifle, cupping a pistol. Only the
+arms are drawn, from the collar bones to the fingers: the eye sits in the
+head, and what is left of the neck would stand in the picture. The
 hands follow the gun's `weapon` bone, so they kick, tilt in a reload and swing
 a sword with it. A long gun is held bladed (the body turned 30 degrees, the
 left shoulder forward); a melee weapon is held in the right hand alone. The

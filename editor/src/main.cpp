@@ -43,6 +43,7 @@
 #include "vulkan/vulkan_texture_manager.h"  // runtime texture handling (Stage 2)
 #include "vulkan/vulkan_bindless_textures.h" // bindless table (material Foundation A)
 #include "imported_skinned_actor.h"          // rigged-glTF import → GPU skin (Path B)
+#include "first_person_arms.h"
 #include "skinned_demo.h"                    // Stage 5 skinned-animation test rig
 #include "skinned_actor_cache.h"             // per-entity skinned actors (3.8)
 #include "nav_bake.h"                        // navmesh from real scene geometry (3.4)
@@ -6000,16 +6001,8 @@ int main(int argc, char** argv) {
         // where it is held, in the camera's space).
         schizo::editor::ImportedSkinnedActor* vm_follow = nullptr;
         glm::mat4 vm_local(1.0f);
-        // The player's own arms holding the gun in first person: a second copy
-        // of the player's model, fixed to the eye, its head folded away, its
-        // arms bent so its hands hold the gun where its third-person hands would.
-        struct FpBody {
-            std::unique_ptr<schizo::editor::ImportedSkinnedActor> actor;
-            std::string path, clip_key;
-            bool tried = false;
-            int  aim = -1, fire = -1, reload = -1;
-            int  head = -1, hand_r = -1, fore_r = -1, upper_r = -1, hand_l = -1, fore_l = -1, upper_l = -1;
-        } fp_body;
+        // The player's own arms holding the gun in first person.
+        schizo::editor::FirstPersonArms fp_arms;
         std::string fp_src_path, fp_src_clips;                 // the player's model this frame
         const schizo::ecs::WeaponDef* fp_def = nullptr;        // the gun it holds this frame (null: no arms)
         // Per frame: actors drawn only into shadows (the player's own model in
@@ -8725,7 +8718,7 @@ int main(int argc, char** argv) {
                         arm.target = hand;
                         arm.target[3] = glm::vec4(glm::mix(hand_p, grip_p, hc.support_w), 1.0f);
                         arm.pole = elbow - (shoulder + hand_p) * 0.5f;
-                        holder->pose_first_person({}, &arm, 1);
+                        holder->bend_arms(&arm, 1);
                     }
 
                 // ---- an agent with a gun fires from its muzzle --------------------
@@ -8906,78 +8899,15 @@ int main(int argc, char** argv) {
                         view_actors.insert(va);
                         vm_drawn = va;
                         vm_follow = va;
-                        // The arms: the player's model, posed by its clips for this gun
-                        // (<state>_<weapon id>, then <state>_<hold>, then <state>).
+                        // The arms, posed by the player's clips for this gun.
                         const bool no_arms = ::gws::live::on(::gws::live::NoArms);   // A/B: the gun alone
-                        if (!no_arms && !fp_src_path.empty()) {
-                            if (fp_body.path != fp_src_path) { fp_body.actor.reset(); fp_body = FpBody{}; fp_body.path = fp_src_path; }
-                            if (!fp_body.tried) {
-                                fp_body.tried = true;
-                                std::string ferr;
-                                fp_body.actor = schizo::editor::ImportedSkinnedActor::create(&device, mat_pool, &texture_manager,
-                                                                                             fp_body.path, glm::vec3(0.0f), &ferr);
-                                if (!fp_body.actor) spdlog::error("[fp-arms] '{}' failed to load: {}", fp_body.path, ferr);
-                                else {
-                                    auto* fa = fp_body.actor.get();
-                                    auto mirror = [](std::string n) {
-                                        for (auto [a, b] : {std::pair<const char*, const char*>{".R", ".L"}, {"_R", "_L"}, {"Right", "Left"},
-                                                            {"right", "left"}, {"_r", "_l"}})
-                                            if (const size_t at = n.rfind(a); at != std::string::npos) return n.replace(at, std::strlen(a), b);
-                                        return n;
-                                    };
-                                    const auto& bones_r = fa;   // (names through find_bone)
-                                    fp_body.hand_r = bones_r->find_bone("hand.R");
-                                    if (fp_body.hand_r < 0) fp_body.hand_r = fa->find_bone("RightHand");
-                                    fp_body.fore_r = fp_body.hand_r >= 0 ? fa->bone_parent(fp_body.hand_r) : -1;
-                                    fp_body.upper_r = fp_body.fore_r >= 0 ? fa->bone_parent(fp_body.fore_r) : -1;
-                                    if (fp_body.hand_r >= 0) fp_body.hand_l = fa->find_bone(mirror(fa->bone_name(fp_body.hand_r)));
-                                    fp_body.fore_l = fp_body.hand_l >= 0 ? fa->bone_parent(fp_body.hand_l) : -1;
-                                    fp_body.upper_l = fp_body.fore_l >= 0 ? fa->bone_parent(fp_body.fore_l) : -1;
-                                    fp_body.head = fa->find_bone("head");
-                                    if (fp_body.head < 0) fp_body.head = fa->find_bone("Head");
-                                    spdlog::info("[fp-arms] '{}': right arm {}/{}/{}, left {}/{}/{}, head {}", fp_body.path, fp_body.upper_r,
-                                                 fp_body.fore_r, fp_body.hand_r, fp_body.upper_l, fp_body.fore_l, fp_body.hand_l, fp_body.head);
-                                }
-                            }
-                            if (auto* fa = fp_body.actor.get(); fa && fp_body.hand_r >= 0 && fp_body.upper_r >= 0) {
-                                const std::string hold = vwd->hold.empty() ? std::string("rifle") : vwd->hold;
-                                const std::string key = vwd->id + "|" + hold;
-                                auto clip_named = [](const std::string& clips, const std::string& state) {
-                                    size_t at = 0;
-                                    while (at < clips.size()) {
-                                        const size_t endp = clips.find(',', at);
-                                        const std::string item = clips.substr(at, endp == std::string::npos ? std::string::npos : endp - at);
-                                        const size_t eq = item.find('=');
-                                        if (eq != std::string::npos && item.substr(0, eq) == state) return item.substr(eq + 1);
-                                        if (endp == std::string::npos) break;
-                                        at = endp + 1;
-                                    }
-                                    return std::string();
-                                };
-                                auto pick = [&](const std::string& state, const char* last) {
-                                    for (const std::string& k : {state + "_" + vwd->id, state + "_" + hold, std::string(last)}) {
-                                        const std::string n = clip_named(fp_src_clips, k);
-                                        if (!n.empty())
-                                            if (const int c = fa->find_clip(n); c >= 0) return c;
-                                    }
-                                    return -1;
-                                };
-                                if (fp_body.clip_key != key) {
-                                    fp_body.clip_key = key;
-                                    fp_body.aim = pick("aim", hold == "melee" ? "idle" : "aim");
-                                    fp_body.fire = pick("fire", hold == "melee" ? "" : "fire");
-                                    fp_body.reload = pick("reload", "reload");
-                                    if (fp_body.aim >= 0) fa->play(fp_body.aim, true, 0.0f);
-                                }
-                                if (pw_hud.fired && fp_body.fire >= 0) fa->play(fp_body.fire, false, 0.02f, 1.0f, true);
-                                else if (fp_reload_start && fp_body.reload >= 0) fa->play(fp_body.reload, false, 0.1f, 1.0f, true);
-                                else if (fa->finished() && fp_body.aim >= 0) fa->play(fp_body.aim, true, 0.15f);
-                                fa->advance(world_dt);
-                                fp_def = vwd;
-                                if (!no_vm) extra_skinned.push_back(fa);
-                                no_shadow_actors.insert(fa);
-                                view_actors.insert(fa);
-                            }
+                        if (!no_arms && !fp_src_path.empty() && fp_arms.use(fp_src_path, &device, mat_pool, &texture_manager)) {
+                            fp_arms.animate(*vwd, fp_src_clips, pw_hud.fired, fp_reload_start, world_dt);
+                            auto* fa = fp_arms.actor();
+                            fp_def = vwd;
+                            if (!no_vm) extra_skinned.push_back(fa);
+                            no_shadow_actors.insert(fa);
+                            view_actors.insert(fa);
                         }
                     }
                 } else {
@@ -12253,77 +12183,8 @@ int main(int argc, char** argv) {
                     vm_follow->set_model(fcw * vm_local);
                     if (const int mb = vm_follow->find_bone("muzzle"); mb >= 0)
                         editor_state.player_weapon.set_view_muzzle(glm::vec3(vm_follow->bone_world(mb)[3]));
-                    // The arms: the body fixed to the eye (facing where the camera
-                    // looks), its hands on the gun -- the right where it holds the gun
-                    // (the gun's `grip`), the left where its clip has it relative to
-                    // the gun (on a rifle: at the gun's support grip).
-                    if (auto* fa = fp_body.actor.get(); fa && fp_def) {
-                        const auto* fd = fp_def;
-                        fa->set_model(glm::mat4(1.0f));
-                        const glm::vec3 head = fp_body.head >= 0 ? glm::vec3(fa->bone_world(fp_body.head)[3]) : glm::vec3(0.0f, 1.6f, 0.0f);
-                        // The eye a little behind the head (it is folded away): the
-                        // shoulders come forward, so the hands reach a rifle's front
-                        // grip as they do when it is shouldered. The model faces +Z.
-                        static const glm::vec3 eye_off = [] {
-                            glm::vec3 v(0.0f, 0.06f, -0.08f);
-                            if (const char* e = std::getenv("GWS_TEST_FP_EYE")) std::sscanf(e, "%f,%f,%f", &v.x, &v.y, &v.z);
-                            return v;
-                        }();
-                        const glm::vec3 eye = head + eye_off;
-                        // A long gun is held bladed: the body turned so the left
-                        // shoulder comes forward (a pistol: nearly square).
-                        static const float blade_rifle = [] { const char* e = std::getenv("GWS_TEST_FP_BLADE"); return e ? static_cast<float>(std::atof(e)) : 30.0f; }();
-                        const bool long_gun = fp_def->hold.empty() || fp_def->hold == "rifle";
-                        const float blade = long_gun ? blade_rifle : fp_def->hold == "pistol" ? 8.0f : 0.0f;
-                        fa->set_model(fcw * glm::rotate(glm::mat4(1.0f), glm::radians(-blade), glm::vec3(0, 1, 0)) *
-                                      glm::rotate(glm::mat4(1.0f), glm::radians(180.0f), glm::vec3(0, 1, 0)) *
-                                      glm::translate(glm::mat4(1.0f), -eye));
-                        // The gun as drawn: its `weapon` bone's movement (a kick, a reload's
-                        // tilt, a sword's swing) carries the hands with it.
-                        const int gwb = vm_follow->find_bone("weapon");
-                        const glm::mat4 gun = gwb >= 0 ? vm_follow->bone_skin(gwb) : vm_follow->model();
-                        // The gun's root relative to the bone holding it.
-                        const int gb = fa->find_bone(fd->grip_bone.empty() ? std::string("weapon_socket") : fd->grip_bone);
-                        const glm::mat4 grip = glm::translate(glm::mat4(1.0f), fd->grip_pos) *
-                                               glm::mat4_cast(glm::quat(glm::radians(fd->grip_rot)));
-                        // Where that bone sits on the hand, as the model has it.
-                        const glm::mat4 bone_in_hand = gb >= 0 ? glm::inverse(fa->bone_world(fp_body.hand_r)) * fa->bone_world(gb) : glm::mat4(1.0f);
-                        const glm::mat4 hand_r = gun * glm::inverse(grip) * glm::inverse(bone_in_hand);
-                        // The left hand: where the clip holds it relative to a gun in the right hand.
-                        const glm::mat4 gun_in_clip = fa->bone_world(fp_body.hand_r) * bone_in_hand * grip;
-                        glm::mat4 hand_l = gun * glm::inverse(gun_in_clip) * (fp_body.hand_l >= 0 ? fa->bone_world(fp_body.hand_l) : glm::mat4(1.0f));
-                        const bool rifle = fd->hold.empty() || fd->hold == "rifle";
-                        // GWS_TEST_FP_SUPPORT=1: the wrist at the gun's support grip, not where the clip holds it.
-                        static const bool to_support = std::getenv("GWS_TEST_FP_SUPPORT") != nullptr;
-                        if (rifle && to_support)
-                            if (const int sg = vm_follow->find_bone("support_grip"); sg >= 0) hand_l[3] = glm::vec4(glm::vec3(vm_follow->bone_world(sg)[3]), 1.0f);
-                        const glm::mat3 cr(fcw);
-                        schizo::editor::ImportedSkinnedActor::ArmTarget arms[2];
-                        arms[0].upper = fp_body.upper_r; arms[0].fore = fp_body.fore_r; arms[0].hand = fp_body.hand_r;
-                        arms[0].target = hand_r;
-                        arms[0].pole = cr * glm::normalize(glm::vec3(0.5f, -1.0f, 0.25f));
-                        int n_arms = 1;
-                        if (fd->hold != "melee" && fp_body.hand_l >= 0 && fp_body.upper_l >= 0) {
-                            arms[1].upper = fp_body.upper_l; arms[1].fore = fp_body.fore_l; arms[1].hand = fp_body.hand_l;
-                            arms[1].target = hand_l;
-                            arms[1].pole = cr * glm::normalize(glm::vec3(-0.5f, -1.0f, 0.25f));
-                            n_arms = 2;
-                        }
-                        fa->pose_first_person({fp_body.head}, arms, n_arms);
-                        // GWS_TEST_LOG_ARMS=1: the arms in the eye's space (x right, y up, -z ahead), once a second.
-                        if (const bool log_arms = ::gws::live::on(::gws::live::LogArms); log_arms && frame_count % 60 == 0) {
-                            const glm::mat4 ie = glm::inverse(fcw);
-                            auto at = [&](const glm::vec3& w) { return glm::vec3(ie * glm::vec4(w, 1.0f)); };
-                            const glm::vec3 sh = at(glm::vec3(fa->bone_world(fp_body.upper_r)[3]));
-                            const glm::vec3 tr = at(glm::vec3(hand_r[3])), hr = at(glm::vec3(fa->bone_world(fp_body.hand_r)[3]));
-                            const glm::vec3 tl = at(glm::vec3(hand_l[3])), hl = at(glm::vec3(fp_body.hand_l >= 0 ? fa->bone_world(fp_body.hand_l)[3] : glm::vec4(0.0f)));
-                            const glm::vec3 gp = at(glm::vec3(gun[3]));
-                            spdlog::info("[test] arms: gun ({:.2f},{:.2f},{:.2f}) shoulder R ({:.2f},{:.2f},{:.2f}) hand R target ({:.2f},{:.2f},{:.2f}) "
-                                         "at ({:.2f},{:.2f},{:.2f}) | hand L target ({:.2f},{:.2f},{:.2f}) at ({:.2f},{:.2f},{:.2f}) | eye model ({:.2f},{:.2f},{:.2f})",
-                                         gp.x, gp.y, gp.z, sh.x, sh.y, sh.z, tr.x, tr.y, tr.z, hr.x, hr.y, hr.z, tl.x, tl.y, tl.z, hl.x, hl.y, hl.z,
-                                         eye.x, eye.y, eye.z);
-                        }
-                    }
+                    if (fp_def)
+                        fp_arms.hold(*fp_def, *vm_follow, fcw, ::gws::live::on(::gws::live::LogArms) && frame_count % 60 == 0);   // GWS_TEST_LOG_ARMS=1: once a second
                 }
             // Record the skinned-rig compute skinning FIRST, so its output
             // vertex buffer is ready before the RT-BLAS build, shadow pass, and
@@ -14901,7 +14762,7 @@ int main(int argc, char** argv) {
         }
         viewmodels.clear();
         held_models.clear();
-        fp_body.actor.reset();
+        fp_arms.clear();
         skinned_actors.clear();
         schizo::editor::clear_skinned_asset_cache();
         terrain_mat_pool.reset();
