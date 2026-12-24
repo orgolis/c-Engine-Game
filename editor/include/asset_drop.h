@@ -119,7 +119,8 @@ inline Decision decide(Kind k, const Target& t, const std::string& name = "this 
         // technically defensible and useless: there is exactly one thing a
         // person means by dragging a sky into a scene.
         case Kind::Hdr:
-            return ok(Action::SetSceneSky, "Set the scene sky. An .hdr is the environment, "
+            return ok(Action::SetSceneSky, !t.exists ? std::string("Set the scene sky.") :
+                                           "Set the scene sky. An .hdr is the environment, "
                                            "not a surface -- it applies to the scene, not to " + name + ".");
 
         case Kind::Prefab:

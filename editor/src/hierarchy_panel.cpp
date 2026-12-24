@@ -325,11 +325,8 @@ void ShowSceneHierarchy(EditorState& editor_state) {
                     ImGui::Separator();
 
                     bool is_active = entity->IsActive();
-                    if (ImGui::MenuItem(is_active ? "Deactivate" : "Activate")) {
-                        entity->SetActive(!is_active);
-                        spdlog::info("Toggled active state for: {}", entity->GetName());
-                        editor_state.editor_scene->MarkModified();
-                    }
+                    if (ImGui::MenuItem(is_active ? "Deactivate" : "Activate"))
+                        EditObject(editor_state, entity, [&] { entity->SetActive(!is_active); });
 
                     ImGui::Separator();
 

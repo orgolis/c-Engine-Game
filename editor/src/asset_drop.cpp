@@ -25,6 +25,7 @@
 #include <imgui.h>
 #include <spdlog/spdlog.h>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -86,65 +87,63 @@ void apply_asset_drop(EditorState& editor_state,
     }
 
     const ad::Decision d = ad::decide(kind, t, name);
-    bool touched_scene = true;
+    // Each of these is one undo step.
+    const auto edit = [&](const std::function<void()>& change) { EditObject(editor_state, target, change); };
+    // An imported model ignores the object's material until told to use it; dropping one on it
+    // is that instruction (0.9.24).
+    const auto use_it = [&] {
+        if (const auto* mc = std::as_const(*target).GetMeshComponent(); mc && !mc->mesh_path.empty()) mr->SetOverrideAssetMaterial(true);
+    };
 
     switch (d.action) {
         case ad::Action::Reject:
-            touched_scene = false;
             break;
 
         case ad::Action::SetSceneSky:
-            scene->SetSkyHdr(path);
+            EditScene(editor_state, [&] { scene->SetSkyHdr(path); });
             break;
 
         case ad::Action::SetObjectMaterial:
-            mr->SetMaterialPath(path);
-            // An imported model ignores the object's material until told to use
-            // it; dropping one on it is that instruction (0.9.24).
-            if (const auto* mc = std::as_const(*target).GetMeshComponent(); mc && !mc->mesh_path.empty())
-                mr->SetOverrideAssetMaterial(true);
+            edit([&] { mr->SetMaterialPath(path); use_it(); });
             break;
 
         case ad::Action::SetTerrainLayerMaterial:
-            terrain->SetLayerMaterial(editor_state.terrain_paint_layer, path);
+            edit([&] { terrain->SetLayerMaterial(editor_state.terrain_paint_layer, path); });
             break;
 
         case ad::Action::SetTerrainLayerTexture:
-            terrain->SetLayerPath(editor_state.terrain_paint_layer, path);
+            edit([&] { terrain->SetLayerPath(editor_state.terrain_paint_layer, path); });
             break;
 
         case ad::Action::SetInlineAlbedo:
-            mr->SetAlbedoTexturePath(path);
-            if (const auto* mc = std::as_const(*target).GetMeshComponent(); mc && !mc->mesh_path.empty())
-                mr->SetOverrideAssetMaterial(true);
+            edit([&] { mr->SetAlbedoTexturePath(path); use_it(); });
             break;
 
         case ad::Action::SetMaterialAlbedo: {
-            // Edits the shared ASSET, so it goes through the cache and the file
-            // rather than the component -- and the scene is NOT dirtied, because
-            // the scene file holds only the path, not these values.
+            // Changes the file, and not the scene, which has only its path.
             const std::string mat_path = mr->GetMaterialPath();
-            if (editor_state.material_assets) {
-                if (const gws::assets::MaterialDesc* cur = editor_state.material_assets->get(mat_path)) {
-                    gws::assets::MaterialDesc next = *cur;
-                    next.albedo_map = path;
-                    EditMaterial(editor_state, mat_path, next);
-                    editor_state.undo_redo_manager.FinishOpenEdits();
-                }
+            const auto read = [&] { return editor_state.material_assets ? editor_state.material_assets->get(mat_path) : nullptr; };
+            const gws::assets::MaterialDesc* const now = read();
+            if (!now) {
+                editor_state.set_status("Nothing changed: " + mat_path + " cannot be read");
+                return;
             }
-            touched_scene = false;
+            gws::assets::MaterialDesc next = *now;
+            next.albedo_map = path;
+            EditMaterial(editor_state, mat_path, next);
+            editor_state.undo_redo_manager.FinishOpenEdits();
+            if (const auto* done = read(); !done || done->albedo_map != path) return;   // the status line says why
             break;
         }
 
-        case ad::Action::AddScript: {
-            auto sc = target->GetComponent<ScriptComponent>();
-            if (!sc) { target->AddComponent<ScriptComponent>(); sc = target->GetComponent<ScriptComponent>(); }
-            if (sc) {
+        case ad::Action::AddScript:
+            edit([&] {
+                auto sc = target->GetComponent<ScriptComponent>();
+                if (!sc) sc = target->AddComponent<ScriptComponent>();
                 sc->SetScriptPath(path);
-                editor_state.script_system.force_reload(target->GetId());
-            }
+            });
+            editor_state.script_system.force_reload(target->GetId());
             break;
-        }
 
         case ad::Action::SetMesh: {
             // Meshes are dragged with their ABSOLUTE path so they can be
@@ -155,19 +154,18 @@ void apply_asset_drop(EditorState& editor_state,
                 editor_state.set_status("Mesh not found on disk: " + path);
                 return;
             }
-            target->SetMesh(proj);
+            edit([&] { target->SetMesh(proj); });
             break;
         }
 
-        case ad::Action::AttachAudio: {
-            auto src = target->GetComponent<AudioSourceComponent>();
-            if (!src) { target->AddComponent<AudioSourceComponent>(); src = target->GetComponent<AudioSourceComponent>(); }
-            if (src) {
+        case ad::Action::AttachAudio:
+            edit([&] {
+                auto src = target->GetComponent<AudioSourceComponent>();
+                if (!src) src = target->AddComponent<AudioSourceComponent>();
                 src->SetClipPath(path);
                 src->SetClipGuid(AudioGuidFromPath(path));
-            }
+            });
             break;
-        }
 
         case ad::Action::InstantiatePrefab:
             if (!PlacePrefab(editor_state, path, target)) return;      // the status line says why
@@ -175,11 +173,9 @@ void apply_asset_drop(EditorState& editor_state,
 
         case ad::Action::LoadScene:
             OpenScene(editor_state, path);
-            touched_scene = false;
             break;
     }
 
-    if (touched_scene) editor_state.editor_scene->MarkModified();
     editor_state.set_status(d.message);
     if (d.action == ad::Action::Reject) spdlog::info("[drop] refused: {}", d.message);
     else                                spdlog::info("[drop] {} -> {}", path, d.message);

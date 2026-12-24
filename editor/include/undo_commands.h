@@ -54,6 +54,8 @@ private:
 /// has changed on the object is one step. `what` names it; else its name is worked out.
 void EditObject(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& object,
                 const std::function<void()>& change, const std::string& what = {});
+/// And for the scene's own settings: the sky, the fog.
+void EditScene(EditorState& st, const std::function<void()>& change);
 
 /// A step with functions of its own, for what an object's text does not have (its ground, its
 /// plants, its path). They are given the object when it is where it was: in the open scene, or

@@ -195,6 +195,17 @@ void EditObject(EditorState& st, const std::shared_ptr<Entity>& object, const st
     PushChange(st, object, std::move(made), what, st.moved_by(SceneOf(st, in_prefab)), /*of_open_edit=*/false);
 }
 
+void EditScene(EditorState& st, const std::function<void()>& change) {
+    st.undo_redo_manager.FinishOpenEdits();
+    const auto scene = st.editor_scene->GetScene();
+    const std::string before = SceneSerializer::WriteEnvironment(*scene);
+    change();
+    const FieldChanges changes = schizo::editor::changed_fields(before, SceneSerializer::WriteEnvironment(*scene));
+    if (changes.empty()) return;
+    st.editor_scene->MarkModified();
+    PushSceneChange(st, changes);
+}
+
 // `object`: its number, or 0 for what belongs to no object.
 static bool IsOpen(const EditorState& st, uint32_t object, const std::string& what) {
     const ImGuiID id = ImGui::GetActiveID();

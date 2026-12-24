@@ -16,7 +16,8 @@ one for anything with bones. FBX and USD are read since v0.9.51.
 `assets/models`. Drop everything that belongs together at once: the `.obj` with its `.mtl`
 and pictures, the `.gltf` with its `.bin`. A `.glb`, a `.usdz` and an FBX with embedded
 media have it all in one file. Then drag the model from the asset browser onto an object,
-for example a new cube: it gets that shape.
+for example a new cube: it gets that shape. The object can be in the hierarchy or, since
+v0.9.53, in the viewport.
 
 **When the file changes**, the model in the editor changes with it. Export it again from
 Blender and look.

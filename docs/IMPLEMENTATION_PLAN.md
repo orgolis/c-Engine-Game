@@ -94,7 +94,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 - [x] **25** · [EDI-1] · Copy, paste and duplicate by keyboard (S)
 - [x] **26** · [EDI-2] · Autosave, recovery after a crash, a safe start (M)
-- [ ] **27** · [EDI-10] · Undo for changes in the Inspector (M)
+- [x] **27** · [EDI-10] · Undo for changes in the Inspector (M)
 
 **2b · Speed and memory, each in one place**
 
@@ -471,24 +471,10 @@ Some issues build a piece that others wait for. Build it so that all of them can
 | Loading in the background | [FND-6] | [AST-4], [WLD-1] | |
 | Textures by number | [REN-13] | [REN-12], [ANI-8], [REN-14] | [REN-15] |
 
-
-  *Proof:* a nested plate lies in the same place in the picture, the collider and the cooked
-  file; a normal map looks the same on a glTF with tangents and on one without.
-
 ### 2. Small and certain
 
-2a protects the work of every day. 2b and 2c are small, and it hardly matters which one
-comes first. 2d has to be there before steps 3 and 4.
-
-#### 2a. Safe while you edit
-
-- **27 · [EDI-10]** (M) **Undo for changes in the Inspector.** One undo step is the object's
-  text before and after the change; `edit_coalescer.h` already makes one step of a drag.
-  What is new: writing a text onto an object that exists. It keeps its ID, and components
-  that are not in the text are removed. That covers all fields and added components. Terrain
-  keeps its own undo. In a prefab that is open in the Inspector, undo has to change the
-  prefab's file, as it does for gameplay components already. *Proof:* change every kind of
-  component, undo, redo, and compare the texts. *After* [BUG-2], NEW-5.
+2b and 2c are small, and it hardly matters which one comes first. 2d has to be there before
+steps 3 and 4.
 
 #### 2b. Speed and memory, each in one place
 

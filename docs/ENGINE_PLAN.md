@@ -284,7 +284,6 @@ graph, a VFX stack, a timeline, an audio mixer, and a choice of what to keep aft
 | [EDI-7] | 100,000 objects in a scene | Partial | 20,000 are measured and fine | M |
 | [EDI-8] | Select several objects, and find one by name in the hierarchy | Missing | one object is selected at a time, so moving or deleting ten means ten times | M |
 | [EDI-9] | Extensions that add panels, Inspector sections, property fields and importers | Partial | a script in the project's `editor_scripts/` folder can add commands to the command palette, and nothing else | M |
-| [EDI-10] | Undo for changes in the Inspector | Partial | creating, deleting, renaming and moving objects with the gizmo can be undone, and so can gameplay components, terrain, biomes, foliage, rivers and logic graphs. Other changes in the Inspector cannot: a typed position, a light, a camera, a collider, water, fog, sound, particles, an added component | M |
 | NEW-10 | Several people editing one scene together | Missing | a wish without a date: see [decision 7](IMPLEMENTATION_PLAN.md#decisions) | L |
 
 ### Scripting and logic graphs
@@ -635,7 +634,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [EDI-7]: https://github.com/orgolis/c-Engine-Game/issues/101
 [EDI-8]: https://github.com/orgolis/c-Engine-Game/issues/100
 [EDI-9]: https://github.com/orgolis/c-Engine-Game/issues/36
-[EDI-10]: https://github.com/orgolis/c-Engine-Game/issues/99
 [LOG-1]: https://github.com/orgolis/c-Engine-Game/issues/98
 [LOG-2]: https://github.com/orgolis/c-Engine-Game/issues/97
 [LOG-3]: https://github.com/orgolis/c-Engine-Game/issues/96

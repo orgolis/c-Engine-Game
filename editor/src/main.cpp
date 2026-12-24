@@ -2774,6 +2774,20 @@ void ShowViewport(EditorState& editor_state) {
                 ImGui::Image((ImTextureID)(void*)editor_state.viewport_texture_id, viewport_size);
                 image_min = ImGui::GetItemRectMin();
                 image_max = ImGui::GetItemRectMax();
+                // A file dropped on the picture goes to the object under the mouse, not to the
+                // selected one; on empty space an .hdr is the sky and a prefab stands by itself.
+                // Here, not with the clicks further down: while something is dragged from another
+                // panel, the mouse does not count as being over this window.
+                if (!viewport_playing && ImGui::BeginDragDropTarget()) {
+                    if (const std::string dropped = accept_any_asset_payload(); !dropped.empty() && scene) {
+                        const ImVec2 at = ImGui::GetMousePos();
+                        apply_asset_drop(editor_state,
+                                         PickEntityAt(scene, editor_state.viewport_camera, at.x - image_min.x, at.y - image_min.y,
+                                                      viewport_size.x, viewport_size.y),
+                                         dropped);
+                    }
+                    ImGui::EndDragDropTarget();
+                }
                 // View > Debug switches: the kept picture left of its divider.
                 schizo::editor::live_panel().draw_viewport_overlay(ImGui::GetWindowDrawList(), image_min, image_max,
                                                                    ImGui::IsItemHovered());
@@ -3923,30 +3937,6 @@ void ShowViewport(EditorState& editor_state) {
                 ImDrawList* ndl = ImGui::GetWindowDrawList();
                 ndl->AddRectFilled(ImVec2(at.x - 8, at.y - 4), ImVec2(at.x + ts.x + 8, at.y + ts.y + 4), IM_COL32(10, 12, 16, 200), 4.0f);
                 ndl->AddText(at, IM_COL32(240, 240, 240, 255), note);
-            }
-
-            // Gizmo drag handling
-
-            // DROP TARGET - the viewport applies an asset to the object UNDER
-            // THE CURSOR, not to the current selection. A drag is aimed with the
-            // mouse; applying it to whatever happened to be selected is the one
-            // behaviour that guarantees the wrong object gets the texture.
-            //
-            // Missing everything is a legitimate outcome: dropping an .hdr on
-            // empty sky sets the scene sky, which is exactly right.
-            if (ImGui::BeginDragDropTarget()) {
-                if (const std::string dropped = accept_any_asset_payload(); !dropped.empty() && scene) {
-                    // image_min, not GetCursorScreenPos -- the same anchor the
-                    // click path uses. GetCursorScreenPos points BELOW the image
-                    // and once made every pick off by the image height.
-                    const ImVec2 m = ImGui::GetMousePos();
-                    apply_asset_drop(editor_state,
-                                     PickEntityAt(scene, editor_state.viewport_camera,
-                                                  m.x - image_min.x, m.y - image_min.y,
-                                                  viewport_size.x, viewport_size.y),
-                                     dropped);
-                }
-                ImGui::EndDragDropTarget();
             }
         }
         ImGui::End();
@@ -7487,13 +7477,15 @@ int main(int argc, char** argv) {
             }
 
             {
-                // The spike catcher follows its switch; a spike saved says so
-                // in the status bar (its cause and its file).
+                // The spike catcher follows its switch; a spike saved says so (its cause and
+                // its file) when no other message is there: it comes seconds after its frame,
+                // often into the answer to what somebody has just done.
                 static int was_catch = -1;
                 const int want_catch = !standalone_game_mode && !::gws::live::on(::gws::live::NoSpikeCatcher) ? 1 : 0;
                 if (was_catch >= 0 && want_catch != was_catch) gws::trace::set_spike_catcher("", want_catch != 0);
                 was_catch = want_catch;
-                for (const std::string& n : gws::trace::take_spike_notices()) editor_state.set_status("Spike saved: " + n);
+                if (editor_state.status_message.empty())
+                    for (const std::string& n : gws::trace::take_spike_notices()) editor_state.set_status("Spike saved: " + n);
                 // GWS_TEST_SPIKE=<frame>,<ms> (automation): that frame works
                 // <ms> longer inside the zone "test_spike" -- a spike of known
                 // cause, for the catcher and the verdicts to find.
@@ -7761,7 +7753,7 @@ int main(int argc, char** argv) {
                         spdlog::info("[skinned] '{}' assigned to entity '{}'", rig, target->GetName());
                     };
                     const std::string name = schizo::editor::utf8_path(rig).stem().string();
-                    if (auto selected = FindEntityById(sc, editor_state.selected_entity_id)) rig_on(selected);
+                    if (auto selected = FindEntityById(sc, editor_state.selected_entity_id)) EditObject(editor_state, selected, [&] { rig_on(selected); });
                     else AddObjects(editor_state, sc, "Create " + name, [&] { rig_on(sc->CreateEntity(name)); });
                 }
             }

@@ -326,6 +326,28 @@ script as well. During Play their physics bodies go with them. Until v0.9.49 onl
 deleted. What was below it stayed: still drawn, missing in the hierarchy, and saved with a
 parent that is not in the file.
 
+### Undo for what is changed on an object
+
+Whatever the Inspector changes on an object can be undone, and so can the scene's own sky and
+fog (0.9.53): a typed position, a colour, a component that is added or removed. A drag is one
+step from its beginning to its end, and a text field from the first letter to the last. In a
+prefab that is open in the Inspector, undo changes the prefab.
+
+A field in the Inspector needs nothing for that. The Inspector compares the text of the object
+before and after it is drawn (`UndoScope`, `editor/include/undo_commands.h`), and a step holds
+the lines that are different. So what is saved in the scene is also undone, and what has
+happened to the other fields since then stays as it is.
+
+Code in other places of the editor says that it changes an object:
+
+```cpp
+EditObject(editor_state, lamp, [&] { lamp->GetComponent<LightComponent>()->SetIntensity(5.0f); });
+```
+
+`EditScene` is the same for the scene's own settings. What is not in the object's text makes a
+step of its own, with `EditValue` or `PushObjectStep`: the ground of a terrain, its stamps, its
+plants and biomes, the path of a river. A `.mat` file does so with `EditMaterial`.
+
 ### Undo for objects that are made or deleted
 
 One undo step holds the objects themselves (`editor/include/objects_step.h`). Undo takes them
