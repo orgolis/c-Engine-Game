@@ -56,6 +56,7 @@ serialization, a frame allocator, live debug switches, crash and hang reports, a
 | [FND-2] | Slow the editor down while it is idle or in the background | Missing | it sleeps only while minimised. An idle editor uses 41 % of a core and 30 points of GPU load that nobody sees | S |
 | [FND-3] | One "nothing changed" test before the passes over all entities | Missing | 2 ms a frame at 20,000 entities | S |
 | [FND-4] | The script system keeps a list of scripted entities | Missing | it copies the whole entity list every Play frame; 2 ms at 20,000 entities | S |
+| NEW-24 | Objects at rest cost nothing | Partial | plain shapes hardly do. For each object with a model or a material of its own both are looked up again in every frame: 13 ms with 36,180 objects | M |
 | [FND-5] | The ECS owns the data | Partial | scene objects own it and are mirrored into the ECS each frame. Only a driven vehicle works the other way (`EcsAuthoritative`). With it: one Inspector and one way of saving for all components, hot data in dense arrays, draw lists as handles instead of 96-byte copies | L |
 | [FND-6] | Load without a freeze | Partial | a scene is read on the main thread, terrain and ray-tracing builds cost one 325 ms frame, and each imported model is read again at every start | M |
 | [FND-7] | Generate the reflection code | Missing | fields are registered by hand. Worth it only if that becomes a burden | M |
@@ -103,7 +104,7 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-12] | Cull ordinary meshes on the GPU; mesh shaders | Partial | only foliage is culled there. Factory games with huge numbers of objects need it | L |
 | [REN-13] | Bindless textures | Partial | the table is created and nothing reads it. It opens the way to layered materials and REN-14 | M |
 | [REN-14] | Stream textures | Partial | the tiled format, its cook and its reader exist. Missing: the page table, the feedback, the atlas, the streamer, and streaming mips of ordinary textures | L |
-| [REN-15] | More kinds of surface | Partial | missing: skin, hair, brushed metal (anisotropy), a coat with its own normals, layered materials, vertex colours (the graph's node returns 1), more than one layer of refraction, the glTF extensions' textures | M each |
+| [REN-15] | More kinds of surface | Partial | missing: skin, hair, brushed metal (anisotropy), a coat with its own normals, layered materials, vertex colours (NEW-27; the graph's node returns 1), more than one layer of refraction, the glTF extensions' textures | M each |
 | [REN-16] | Decals projected on surfaces | Missing | bullet holes, dirt, blood | M |
 | [REN-17] | Reflection and light probes | Missing | without ray tracing, light from the surroundings is only the sky | M |
 | [REN-18] | Depth of field, motion blur, HDR displays, a photo mode | Missing | photo mode is nearly free after DBG-1 | M |
@@ -112,10 +113,11 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-21] | Shadow rays spread over several frames | Missing | needs REN-1 | M |
 | NEW-20 | Rivers and plants of a large map only when something changes | Missing | on a map of 16 km they take 13 of 25 ms on the main thread in every frame | M |
 | [REN-22] | Cheaper water and caustics | Partial | under the sea the caustics cost 2.4 ms, the water's surface 2.4 ns a pixel, and the caustics hold 257 MB | M |
+| NEW-28 | A largest distance to see an object from | Missing | per object, for large maps | S |
 | [REN-23] | Ray tracing sees the LOD that is drawn | Missing | glTF meshes with LOD tiers: one acceleration structure per tier | M |
 | [REN-24] | Fade between the LODs of ordinary meshes | Partial | foliage fades, meshes jump | S |
 | NEW-17 | Draw both sides of a two-sided surface | Missing | a glTF, FBX or USD can ask for it, and Blender does so unless told otherwise. The back of a flag or a leaf cannot be seen | M |
-| NEW-18 | Leave out a level of detail that is no smaller | Missing | a city tile that cannot get simpler than two thirds keeps the same triangles three times: 90 MB for 362 tiles | S |
+| NEW-18 | Levels of detail for what cannot get simpler | Partial | a tile of a city stops at two thirds of its triangles, and keeps those three times: 90 MB for 362 tiles. From above the whole city is drawn in full | M |
 
 ### Physics
 
@@ -131,6 +133,7 @@ ragdolls.
 | [PHY-4] | Cloth, ropes, soft bodies | Missing | | L |
 | [PHY-5] | Destruction | Missing | | L |
 | [PHY-6] | Hits per body part | Partial | a character is one sphere or capsule. A script can add parts that share its health and move them with the bones. Missing: hitboxes set up in the Inspector | M |
+| NEW-30 | Keep the shapes of Mesh colliders on disk | Missing | they are made again after every start of the editor and of a game. The 285 tiles of a large city take 24 s in the background | S |
 
 ### Animation
 
@@ -189,6 +192,8 @@ GPU; and a floating origin for large worlds. See
 | [WLD-1] | Load the world's cells in the background | Partial | a cell is the entities inside it, switched on and off; nothing is loaded or freed | M |
 | [WLD-2] | Merged far geometry (HLOD), simpler far materials | Missing | | L |
 | [WLD-3] | Several terrains as one large world | Partial | needs WLD-1 and WLD-6 | L |
+| NEW-29 | Plants on a large terrain | Partial | a mask has 128 squares a side whatever the terrain's size, and another size is read wrong without a word. A layer ends at 400,000 plants. Spreading them over 32 km takes a minute | M |
+| NEW-26 | Terrains of more than 2,048 cells a side | Missing | on 16 km a cell is 8 m wide. A larger one loads with wrong heights, without a word | M |
 | [WLD-4] | Day and night | Missing | a clock that moves the sun, the sky and the fog, and that a game can read | M |
 | [WLD-5] | Weather | Missing | rain, snow, wetness, wind | M |
 | [WLD-6] | Water for larger worlds | Partial | one 512² map covers all terrains and is rebuilt on the main thread (29 ms). Wanted: a tile per terrain, built in the background. Also: a depth per river point, finer flow in streams under 2 m, Settle that runs again by itself, two lakes at one level | M |
@@ -327,6 +332,7 @@ crash reports grouped by cause. See [testing/](testing/).
 | [DBG-7] | Budgets that fail the build | Partial | exists for the editor's own speed. Missing: memory, draws, texture size, build size, the time of a clean build | M |
 | [DBG-8] | Show the delay from input to picture | Missing | | S |
 | [DBG-9] | See colliders, trigger volumes, a light's reach, the navmesh, what agents sense and the fog cells in the viewport | Missing | the numbers are in the Inspector, nothing is drawn | M |
+| NEW-25 | Loading is not a hang | Missing | more than five seconds of loading write a report of 14 MB, and the log never says fewer than 20 frames a second | S |
 
 ### Platforms
 

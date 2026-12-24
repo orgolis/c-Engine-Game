@@ -9,7 +9,8 @@ five while it was written and four while 1a was built. They are called **NEW-1**
 that the numbers of the others stay. **NEW-10** to **NEW-14** are wishes that came later.
 NEW-10 has no place in the order yet. **NEW-15** turned up while 1d was built. **NEW-16**
 is a wish that goes first. [AI-1] and [REN-6] belong to it, so they moved up into 1e and
-kept their numbers. **NEW-17** to **NEW-20** turned up while 1f was built.
+kept their numbers. **NEW-17** to **NEW-20** turned up while 1f was built. **NEW-21** to
+**NEW-30** come from tests on maps of 16 and 32 km with up to 36,000 objects. They go first in 2b.
 
 ## The order
 
@@ -96,16 +97,26 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] **26** · [EDI-2] · Autosave, recovery after a crash, a safe start (M)
 - [x] **27** · [EDI-10] · Undo for changes in the Inspector (M)
 
-**2b · Speed and memory, each in one place**
+**2b · Large maps, speed and memory**
 
+- [x] NEW-21 · A map with very many objects runs out of collision and of materials (M)
+- [x] NEW-22 · What is behind something is drawn while the camera moves (M)
+- [x] NEW-23 · The player's own neck is in the picture in first person (S)
+- [ ] NEW-26 · A terrain has at most 2,048 cells a side, and nothing says so (M)
 - [ ] NEW-20 · Rivers and plants of a large map cost 13 ms in every frame (M)
+- [ ] NEW-18 · What cannot get simpler has no levels of detail (M)
+- [ ] NEW-24 · Every object costs time in every frame, also when nothing changes (M)
 - [ ] **28** · [FND-4] · A list of scripted entities (S)
 - [ ] **29** · [FND-3] · One "nothing changed" test (S)
+- [ ] NEW-29 · Plants on a large terrain: masks, their number, the time to spread them (M)
+- [ ] NEW-30 · Mesh colliders are made ready again after every start (S)
+- [ ] NEW-25 · Loading for more than five seconds counts as a hang (S)
+- [ ] NEW-27 · The colours of a model's corners are ignored (S)
+- [ ] NEW-28 · A largest distance to see an object from (S)
 - [ ] **30** · [FND-1] · A smaller frame allocator (S)
 - [ ] **31** · [FND-2] · A slower editor while nobody looks (S)
 - [ ] **32** · [REN-8] · Use the pipeline cache (S)
 - [ ] **34** · [AUD-1] · Stream long files (S)
-- [ ] NEW-18 · A level of detail as large as the one before it is kept anyway (S)
 
 **2c · Tidying up**
 
@@ -476,8 +487,14 @@ Some issues build a piece that others wait for. Build it so that all of them can
 2b and 2c are small, and it hardly matters which one comes first. 2d has to be there before
 steps 3 and 4.
 
-#### 2b. Speed and memory, each in one place
+#### 2b. Large maps, speed and memory
 
+- **NEW-26** (M) **A terrain has at most 2,048 cells a side, and nothing says so.** A scene
+  with 4,096 loads: the numbers of the first rows fill the whole terrain, so all heights are
+  wrong. First say so, and read the file by its own size. Then allow 4,096 and 8,192. What
+  has to grow with it: the time to build and to sculpt, the physics' height field, and the
+  memory for the pieces near and far. *Proof:* the same hill at 2,048 and at 4,096 has the
+  same height at the same place, for the picture and for the player.
 - **NEW-20** (M) **Rivers and plants of a large map cost 13 ms in every frame.** Measured on
   a map of 16 km with a city, rivers and woods: 25 ms of main thread a frame, 4.4 of them
   for rivers and 8.7 for plants, while nothing moves.
@@ -485,6 +502,24 @@ steps 3 and 4.
   of them, and sends all their points to the graphics card again. Keep the buffer while
   nothing has changed. For the plants, measure first what the time goes on. *Proof:* the
   same picture, and the times before and after. A river that is moved is still redrawn.
+- **NEW-18** (M) **What cannot get simpler has no levels of detail.** `Mesh::generate_lods`
+  keeps every edge, so the tiles of a city, thousands of small boxes in one mesh, cannot get
+  simpler than two thirds. It compares a level only with the full mesh, so the second and the
+  third repeat the first: about 90 MB for 362 tiles, and the time to calculate them. From
+  320 m above a city of 11.5 million triangles 6.8 million are drawn, and they alone take 67
+  to 77 ms. Stop when a level is less than a tenth smaller than the one before. For what is
+  far away use a coarser method that may join walls which do not touch
+  (`meshopt_simplifySloppy`), as long as its error is under a pixel. *Proof:* a check with a
+  shape that cannot get simpler, the memory and the triangles before and after, the times
+  from above, and the same picture.
+- **NEW-24** (M) **Every object costs time in every frame, also when nothing changes.** With
+  36,180 objects at rest the main thread needs 43 ms a frame. 13 of them make the list of
+  what is drawn: for each object with a model of its own, the model and the material are
+  looked up by their names. Keep what was found out about an object until the object, its
+  model or its material changes, and fill the list on all cores. Other loops go over all
+  objects as well: scripts, particles, characters, terrains. *Proof:* a check that changes a
+  scene at random and compares the list with one made from nothing. The same picture. The
+  times before and after, with 36,180 objects and with a `.mat` for each of 10,000.
 - **28 · [FND-4]** (S) **A list of scripted entities.** The scene has it already:
   `EntitiesWithAny<ScriptComponent>()`. Copy that short list in `ScriptSystem::update`, not
   the list of all objects. *Proof:* Play with 20,000 objects: 2 ms a frame less.
@@ -492,6 +527,34 @@ steps 3 and 4.
   the scene's list, `component_set_generation`, `hierarchy_generation`, the change stamp of
   the transforms. A pass that has already seen these numbers returns at once. *Proof:*
   20,000 objects at rest: 2 ms a frame less. A moved object still arrives everywhere.
+- **NEW-29** (M) **Plants on a large terrain.** A mask has 128 x 128 squares for each layer,
+  however large the terrain is: on 16 km each is 128 m wide. A file of another size is read
+  wrong, and nothing says so. A layer ends at 400,000 plants and leaves the south of the
+  terrain empty, without a word either. Spreading them over 32 km takes a minute on one core,
+  nearly all of it for the height and the slope of places where the mask lets nothing grow.
+  Read masks of any size. Ask the cheap questions first, skip squares where nothing can grow,
+  and use all cores. Say when a layer is full, and thin it evenly. Then a layer that takes its
+  places from a file. *Proof:* the same plants as before for the same settings, the times
+  before and after, masks of 128 and of 4,096.
+- **NEW-30** (S) **Mesh colliders are made ready again after every start.** Play reads and
+  shapes the models on all cores since NEW-21, but the background still does it one after
+  the other: 24 s for the 285 tiles of a city with 11.5 million triangles. Use several cores
+  there too, and keep the finished shapes on disk. *Proof:* the same rays hit the same
+  places. The times of the first start and of the second.
+- **NEW-25** (S) **Loading for more than five seconds counts as a hang.** Every start of a
+  large map writes a report of 14 MB. While a scene is loaded, Play begins and the first
+  frames are made, wait a minute and not five seconds. The `[health]` line in the log counts
+  with frame times that were cut off at 50 ms, so it never says fewer than 20 frames a
+  second. Use the real time. *Proof:* a scene that takes eight seconds leaves no report, one
+  that stands still for good leaves one. The line is right at 12 frames a second.
+- **NEW-27** (S) **The colours of a model's corners are ignored.** `COLOR_0` in a glTF, and
+  the same in FBX and USD. A city gets thousands of house colours from one picture that way.
+  Multiply them with the base colour, also in what rays meet. Keep them only for a model
+  that has some. It is a part of [REN-15]. *Proof:* a file with a different colour at each
+  corner looks as in Blender, and a model without them needs no more memory.
+- **NEW-28** (S) **A largest distance to see an object from.** A field in the Inspector,
+  empty by default. Farther away the object is not drawn and casts no shadow. *Proof:* a
+  check at the distance and just behind it, and the draw calls of a city before and after.
 - **30 · [FND-1]** (S) **A smaller frame allocator.** Reserve what was measured as the peak
   and add a block when it is not enough. Log the peak. *Proof:* 190 MB less memory after the
   start, and the same frame time.
@@ -507,12 +570,6 @@ steps 3 and 4.
   decoder open. A background thread decodes one second ahead, and the mixer reads from
   there. Short sounds stay in memory. *Proof:* four minutes of music take under 1 MB and not
   85, without a gap while a scene loads.
-- **NEW-18** (S) **A level of detail as large as the one before it is kept anyway.**
-  `Mesh::generate_lods` compares a new level only with the full mesh. The tiles of a city
-  cannot get simpler than two thirds, so their second and third level repeat the first:
-  about 90 MB for 362 tiles, and the time to calculate them. Stop when a level is less than
-  a tenth smaller than the one before. *Proof:* a check with a shape that cannot get
-  simpler, the memory before and after, and the same picture.
 
 #### 2c. Tidying up
 
