@@ -1409,16 +1409,8 @@ void ShowInspector(EditorState& editor_state) {
                 // These three sliders APPLY ON RELEASE, not on every tick.
                 //
                 // Each of them dirties the whole terrain, and a full rebuild
-                // re-meshes every chunk: regenerating LODs and meshlets and
-                // allocating two GPU buffers per chunk. Measured on an RTX 3060,
-                // one full rebuild costs roughly 0.1 s at resolution 128, 0.6 s
-                // at 320, 1.5 s at 512 and 5.7 s at 1024.
-                //
-                // Applying per tick meant a drag paid that on EVERY FRAME of the
-                // gesture, so past about resolution 300 the editor stopped
-                // responding for as long as the mouse was down — reported as
-                // "terrain above resolution 300 generates extreme lag". Now a
-                // drag costs exactly one rebuild, on release.
+                // re-meshes every chunk and uploads it: too much for every frame
+                // of a drag above a resolution of about 300.
                 //
                 // Resolution and Size also make the ground flat, which one undo step
                 // brings back (ResizeTerrain).
@@ -1432,7 +1424,7 @@ void ShowInspector(EditorState& editor_state) {
                             terrain_comp->GetResolution(), terrain_comp->GetResolution(),
                             terrain_comp->GetSize());
 
-                ImGui::SliderInt("Resolution##terrain", &terr_pending_res.value, 8, 1024);
+                ImGui::SliderInt("Resolution##terrain", &terr_pending_res.value, 8, 2048, "%d", ImGuiSliderFlags_Logarithmic);
                 const bool res_commit = ImGui::IsItemDeactivatedAfterEdit();
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Applied when you release the slider — a full re-mesh of a\n"
@@ -1442,7 +1434,7 @@ void ShowInspector(EditorState& editor_state) {
                                       "brings it back. Stamps and splines stay.\n"
                                       "Sculpting only rebuilds the chunks the brush touches.");
 
-                ImGui::SliderFloat("Size (m)##terrain", &terr_pending_size.value, 4.0f, 8000.0f,
+                ImGui::SliderFloat("Size (m)##terrain", &terr_pending_size.value, 4.0f, 64000.0f,
                                    "%.0f", ImGuiSliderFlags_Logarithmic);
                 const bool size_commit = ImGui::IsItemDeactivatedAfterEdit();
 
