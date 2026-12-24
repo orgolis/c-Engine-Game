@@ -17,7 +17,8 @@ GWS_FLICKER_DIR=<dir> editor.exe --project <project.schizo>
 
 Keeps the last 240 frames -- the picture at half size, read back without
 waiting for anything, and a line of numbers each (`frames.csv`: the camera,
-frame time, draws, what occlusion culling dropped and why, foliage) -- and
+frame time, draws, what occlusion culling dropped and why, how far the camera
+had moved since the depth picture it asked (`moved_m`), foliage) -- and
 writes them to `<dir>/<n>/` when **F10** is pressed and when the editor
 closes. A person plays; right after something flickers they press F10.
 

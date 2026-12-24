@@ -757,7 +757,7 @@ struct FlickerRecorder {
             write_held_shots(shots, out + "/f.tga");
             std::ofstream csv(out + "/frames.csv", std::ios::trunc);
             csv << "frame,t_ms,dt_ms,cam_x,cam_y,cam_z,fwd_x,fwd_y,fwd_z,draws,drawn,hzb_off,hzb_partly,hzb_behind,pyramid,"
-                   "moved_fast,foliage_instances,foliage_draws,playing\n";
+                   "moved_m,foliage_instances,foliage_draws,playing\n";
             for (const auto& l : ls) csv << l << "\n";
         }).detach();
     }
@@ -6049,10 +6049,10 @@ int main(int argc, char** argv) {
         // camera. (One shared buffer used to be read while the last frame was
         // still writing it, and tested with a camera it was not built from.)
         struct HzbSlot {
-            glm::mat4 vp{1.0f};
+            glm::mat4 view{1.0f}, proj{1.0f};
             glm::vec3 pos{0.0f};
-            glm::vec3 fwd{0.0f, 0.0f, -1.0f};
             bool      valid = false;
+            glm::mat4 vp() const { return proj * view; }
         };
         std::array<HzbSlot, VulkanHzbCuller::kReadbackSlots> hzb_slots{};
         auto hzb_invalidate = [&hzb_slots] { for (auto& s : hzb_slots) s.valid = false; };
@@ -6184,7 +6184,7 @@ int main(int argc, char** argv) {
             flicker.dir = fd;
             spdlog::info("[flicker] recording the last {} frames; F10 writes them to {}", FlickerRecorder::kRing, flicker.dir);
         }
-        struct { float cam[6] = {}; uint32_t draws = 0, drawn = 0, why[4] = {}; int pyramid = -1; bool fast = false; } rec_now;
+        struct { float cam[6] = {}; uint32_t draws = 0, drawn = 0, why[4] = {}; int pyramid = -1; float moved = 0.0f; } rec_now;
         VkCommandBuffer frame_cmds[kMaxFrames]    = {};
         VkSemaphore     acquire_sems[kMaxFrames]  = {};
         VkFence         frame_fences[kMaxFrames]  = {};
@@ -7238,6 +7238,7 @@ int main(int argc, char** argv) {
             // Also from a Stop, or from switching streaming off, in the last frame.
             const glm::vec3 origin_shift_this_frame = std::exchange(editor_state.origin_shift, glm::vec3(0.0f));
             if (origin_shift_this_frame != glm::vec3(0.0f)) {
+                hzb_invalidate();   // its camera and everything in it stood elsewhere
                 // The imported preview actor is not a scene entity, so the rebase
                 // loop never reaches it -- it would sit at the old origin while the
                 // level moved out from under it.
@@ -13519,8 +13520,8 @@ int main(int argc, char** argv) {
                     auto& mx = fc_max[use_slot];
                     fc_total = static_cast<int>(mn.size());
                     if (!mn.empty()) {
-                        hzb_culler->test_visibility(mn.data(), mx.data(), mn.size(), hzb_slots[static_cast<size_t>(use_slot)].vp,
-                                                    &hzb_slots[static_cast<size_t>(use_slot)].vp);
+                        const glm::mat4 own = hzb_slots[static_cast<size_t>(use_slot)].vp();
+                        hzb_culler->test_visibility(mn.data(), mx.data(), mn.size(), own, &own);
                         fc_false = static_cast<int>(hzb_culler->get_visible_count());
                         for (size_t j = 0; j < mn.size(); ++j)
                             if (hzb_culler->was_visible(static_cast<uint32_t>(j))) ++fc_false_why[fc_why[use_slot][j] & 3];
@@ -13530,30 +13531,32 @@ int main(int argc, char** argv) {
                     fc_why[use_slot].clear();
                 }
                 const HzbSlot* hs = use_slot >= 0 ? &hzb_slots[static_cast<size_t>(use_slot)] : nullptr;
-                // Camera-motion gate: the pyramid is a frame or two old, so on
-                // a cut or fast pan/rotation the test would falsely cull
-                // objects the old depth never saw. Skip occlusion those
-                // frames (frustum culling still applies).
+                // The pyramid is a frame or two old. What it hid is still hidden however the
+                // camera has turned since; where it has moved to says what may have come out
+                // (HzbMoved). It used to be left aside after a metre or 5 degrees, and flying
+                // over a map or looking round quickly drew everything. A jump is another
+                // matter: that may be another scene.
+                const float hzb_metres = hs ? glm::distance(cam.position, hs->pos) : 0.0f;
+                if (hzb_metres > 50.0f) hs = nullptr;
+                const auto hzb_by = hs ? gws::renderer::gpu::hzb_moved(hs->view, hs->proj, cam.position)
+                                       : gws::renderer::gpu::HzbMoved{};
                 const glm::vec3 view_fwd = glm::normalize(
                     glm::vec3(-cam.view[0][2], -cam.view[1][2], -cam.view[2][2]));
                 std::function<uint8_t(size_t)> hzb_streak_of_last = [](size_t) { return uint8_t(0); };
-                const bool camera_moved_fast = hs != nullptr &&
-                    (glm::length(cam.position - hs->pos) > 1.0f ||
-                     glm::dot(view_fwd, hs->fwd) < 0.996f);
-                if (hs != nullptr && !camera_moved_fast && hzb_culler->cpu_hzb_valid()) {
+                if (hs != nullptr && hzb_culler->cpu_hzb_valid()) {
                     gpu_occlusion.depth  = hzb_culler->cpu_hzb().data();
                     gpu_occlusion.width  = hzb_culler->readback_width();
                     gpu_occlusion.height = hzb_culler->readback_height();
-                    gpu_occlusion.view_proj = hs->vp;
+                    gpu_occlusion.view_proj = hs->vp();
+                    gpu_occlusion.moved = hzb_by;
                 }
 
-                if (draw_n && aabb_mins && aabb_maxs &&
-                    hs != nullptr && !camera_moved_fast) {
+                if (draw_n && aabb_mins && aabb_maxs && hs != nullptr) {
                     // Test with the view-proj of the frame that BUILT the
                     // pyramid -- never the current camera.
                     lap_.reset(); lap_.emplace("hzb.test");
                     const glm::mat4 now_vp = cam.proj * cam.view;
-                    hzb_culler->test_visibility(aabb_mins, aabb_maxs, draw_n, hs->vp, &now_vp);
+                    hzb_culler->test_visibility(aabb_mins, aabb_maxs, draw_n, hs->vp(), &now_vp, hzb_by);
                     lap_.reset(); lap_.emplace("hzb.filter");
 
                     // Filter with 2-frame hysteresis: only drop a draw that
@@ -13621,7 +13624,7 @@ int main(int argc, char** argv) {
                 rec_now.draws = static_cast<uint32_t>(draw_n);
                 rec_now.drawn = static_cast<uint32_t>(hzb_did_filter ? geometry_draws.size() : draw_n);
                 rec_now.pyramid = use_slot;
-                rec_now.fast = camera_moved_fast;
+                rec_now.moved = hzb_metres;
                 rec_now.cam[0] = cam.position.x; rec_now.cam[1] = cam.position.y; rec_now.cam[2] = cam.position.z;
                 rec_now.cam[3] = view_fwd.x; rec_now.cam[4] = view_fwd.y; rec_now.cam[5] = view_fwd.z;
                 if (flicker.enabled() && !cull_log) {
@@ -13642,9 +13645,9 @@ int main(int argc, char** argv) {
                                 fc_max[slot_now].push_back(aabb_maxs[i]);
                                 fc_why[slot_now].push_back(hzb_culler->cull_reason(static_cast<uint32_t>(i)));
                             }
-                    spdlog::info("[cull] frame {} draws {} drawn {} pyramid {} moved_fast {} filtered {} culled off {} partly {} behind {} "
+                    spdlog::info("[cull] frame {} draws {} drawn {} pyramid {} moved {:.3f} m filtered {} culled off {} partly {} behind {} "
                                  "| an earlier frame: culled {} of them not hidden {} (off {} partly {} behind {}) | cam {:.4f} {:.4f} {:.4f} fwd {:.5f} {:.5f} {:.5f}",
-                                 frame_count, draw_n, hzb_did_filter ? geometry_draws.size() : draw_n, use_slot, camera_moved_fast,
+                                 frame_count, draw_n, hzb_did_filter ? geometry_draws.size() : draw_n, use_slot, hzb_metres,
                                  hzb_did_filter, why[1], why[2], why[3], fc_total, fc_false, fc_false_why[1], fc_false_why[2], fc_false_why[3],
                                  cam.position.x, cam.position.y, cam.position.z, view_fwd.x, view_fwd.y, view_fwd.z);
                 }
@@ -13652,7 +13655,7 @@ int main(int argc, char** argv) {
                 // This frame's pyramid (built from THIS frame's depth, in the
                 // geometry stage) goes to this frame's slot, with this camera.
                 hzb_culler->set_write_slot(slot_now);
-                hzb_slots[slot_now] = HzbSlot{cam.proj * cam.view, cam.position, view_fwd, true};
+                hzb_slots[slot_now] = HzbSlot{cam.view, cam.proj, cam.position, true};
             }
             // The filtered list is handed over by swap: nothing reads
             // geometry_draws after this, and copying it into the graph was a
@@ -14616,10 +14619,10 @@ int main(int argc, char** argv) {
             if (flicker.enabled()) {
                 const double t_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - flicker.t0).count();
                 char line[512];
-                std::snprintf(line, sizeof line, "%u,%.1f,%.2f,%.3f,%.3f,%.3f,%.4f,%.4f,%.4f,%u,%u,%u,%u,%u,%d,%d,%zu,%zu,%d",
+                std::snprintf(line, sizeof line, "%u,%.1f,%.2f,%.3f,%.3f,%.3f,%.4f,%.4f,%.4f,%u,%u,%u,%u,%u,%d,%.3f,%zu,%zu,%d",
                               static_cast<unsigned>(frame_count + 1), t_ms, delta_time * 1000.0f, rec_now.cam[0], rec_now.cam[1],
                               rec_now.cam[2], rec_now.cam[3], rec_now.cam[4], rec_now.cam[5], rec_now.draws, rec_now.drawn,
-                              rec_now.why[1], rec_now.why[2], rec_now.why[3], rec_now.pyramid, rec_now.fast ? 1 : 0,
+                              rec_now.why[1], rec_now.why[2], rec_now.why[3], rec_now.pyramid, rec_now.moved,
                               foliage_renderer.stats().instances, foliage_renderer.stats().draws,
                               (editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying()) ? 1 : 0);
                 flicker.record(device, swapchain, image_index, cmd, flicker.slots[current_frame], static_cast<uint32_t>(frame_count + 1), line);

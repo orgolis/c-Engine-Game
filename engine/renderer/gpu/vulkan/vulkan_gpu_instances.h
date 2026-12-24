@@ -25,6 +25,7 @@
  * the G-buffer and shadow map, inside their passes).
  */
 
+#include "hzb_test.h"
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 
@@ -126,6 +127,7 @@ public:
         const float* depth = nullptr;
         uint32_t     width = 0, height = 0;
         glm::mat4    view_proj{1.0f};
+        HzbMoved     moved;   ///< the camera since then (hzb_test.h)
     };
     void     record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_proj, const glm::vec3& cam_pos,
                          const glm::mat4* light_view_proj, const Occlusion* occlusion = nullptr);

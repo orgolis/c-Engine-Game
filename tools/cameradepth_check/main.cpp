@@ -15,7 +15,8 @@
 //   [6] a far plane too far for a float is one at infinity, not a NaN
 //   [7] the same view with a farther far plane (the water's)
 //   [8] what an earlier frame hid: behind a wall yes, the wall itself never
-//   [9] no shader goes by the old numbers
+//   [9] and after the camera has moved on, what it may have uncovered no longer
+//   [10] no shader goes by the old numbers
 // ============================================================================
 
 #include "camera_depth.h"
@@ -252,7 +253,92 @@ int main(int, char** argv) {
               "beside the picture, round the eye and half out of it are said as such");
     }
 
-    std::printf("[9] in the shaders\n");
+    std::printf("[9] what it hid, after the camera has turned and moved\n");
+    {
+        // A street of blocks and things between them, many times over. The old picture is
+        // ray cast, and so is what the camera sees from its new place.
+        struct Box { glm::vec3 mn, mx; };
+        constexpr int CELL = 4, W = 60, H = 32, PW = W * CELL, PH = H * CELL;
+        const glm::mat4 p = camera_depth(glm::perspective(glm::radians(60.0f), float(PW) / float(PH), 0.1f, 25000.0f));
+        const float tan_y = std::tan(glm::radians(30.0f)), tan_x = tan_y * float(PW) / float(PH);
+        const auto hit = [](const Box& b, const glm::vec3& from, const glm::vec3& ray) {   // times the ray, or a lot
+            const glm::vec3 a = (b.mn - from) / ray, c = (b.mx - from) / ray, lo = glm::min(a, c), hi = glm::max(a, c);
+            const float enter = std::max(std::max(lo.x, lo.y), std::max(lo.z, 0.0f)), leave = std::min(std::min(hi.x, hi.y), hi.z);
+            return enter <= leave ? enter : 1e30f;
+        };
+        std::mt19937 random(7);
+        const auto between = [&](float a, float b) { return a + (b - a) * (static_cast<float>(random() >> 8) / 16777216.0f); };
+        struct Count { int hidden = 0, wrong = 0; };
+        const auto go = [&](int scenes, float step, Count& still, Count& now) {   // `still`: as if it had only turned
+            for (int scene = 0; scene < scenes; ++scene) {
+                std::vector<Box> walls{{glm::vec3(-5000.0f, -2.7f, -5000.0f), glm::vec3(5000.0f, -1.7f, 5000.0f)}}, things;
+                for (int i = 0; i < 40; ++i) {
+                    const float d = 3.0f * std::pow(100.0f, between(0.0f, 1.0f)), x = between(-1.2f, 1.2f) * d;
+                    const float across = between(0.04f, 0.4f) * d, deep = between(0.04f, 0.4f) * d, high = between(2.0f, 25.0f);
+                    walls.push_back({glm::vec3(x - across, -1.7f, -d - deep), glm::vec3(x + across, high, -d + deep)});
+                }
+                for (int i = 0; i < 60; ++i) {
+                    const float d = 5.0f * std::pow(200.0f, between(0.0f, 1.0f)), x = between(-1.0f, 1.0f) * d;
+                    const float s = between(0.3f, 1.0f) * (0.5f + d * 0.05f);
+                    things.push_back({glm::vec3(x - s, -1.7f, -d - s), glm::vec3(x + s, -1.7f + 2.0f * s, -d + s)});
+                }
+                const float way = between(0.0f, 6.2831f), turn = between(-0.3f, 0.3f);
+                const glm::vec3 to = step * glm::vec3(std::cos(way), between(-0.1f, 0.1f), std::sin(way));
+                bool blocked = false;   // it stands in no wall and goes through none
+                for (const Box& b : walls)
+                    for (const glm::vec3& at : {glm::vec3(0.0f), to})
+                        blocked = blocked || (glm::all(glm::greaterThan(at, b.mn - 0.3f)) && glm::all(glm::lessThan(at, b.mx + 0.3f)));
+                for (const Box& b : walls) blocked = blocked || (step > 0.0f && hit(b, glm::vec3(0.0f), to) < 1.0f + 0.3f / step);
+                if (blocked) continue;
+                std::vector<float> seen(static_cast<size_t>(W) * H, 1.0f);
+                for (int y = 0; y < PH; ++y)
+                    for (int x = 0; x < PW; ++x) {
+                        const glm::vec3 ray((2.0f * (x + 0.5f) / PW - 1.0f) * tan_x, (2.0f * (y + 0.5f) / PH - 1.0f) * tan_y, -1.0f);
+                        float d = 1e30f;
+                        for (const Box& b : walls) d = std::min(d, hit(b, glm::vec3(0.0f), ray));
+                        float& cell = seen[static_cast<size_t>(y / CELL) * W + static_cast<size_t>(x / CELL)];
+                        cell = std::min(cell, d < 1e29f ? std::max(depth_at(p, d), kFarDepth) : kFarDepth);
+                    }
+                const HzbMoved moved = hzb_moved(glm::mat4(1.0f), p, to);
+                for (const Box& b : things) {
+                    const bool a = hzb_test_box(seen.data(), W, H, p, b.mn, b.mx) == HzbVerdict::Hidden;
+                    const bool c = hzb_test_box(seen.data(), W, H, p, b.mn, b.mx, moved) == HzbVerdict::Hidden;
+                    if (!a && !c) continue;
+                    bool shows = false;
+                    for (int k = 0; k < 300 && !shows; ++k) {
+                        const glm::vec3 at(between(b.mn.x, b.mx.x), between(b.mn.y, b.mx.y), between(b.mn.z, b.mx.z)), ray = at - to;
+                        const glm::vec3 v(std::cos(turn) * ray.x - std::sin(turn) * ray.z, ray.y, std::sin(turn) * ray.x + std::cos(turn) * ray.z);
+                        if (v.z > -0.1f || std::fabs(v.x) > -v.z * tan_x || std::fabs(v.y) > -v.z * tan_y) continue;
+                        const float own = hit(b, to, ray);
+                        shows = std::none_of(walls.begin(), walls.end(), [&](const Box& w) { return hit(w, to, ray) < own; });
+                    }
+                    still.hidden += a;
+                    still.wrong += a && shows;
+                    now.hidden += c;
+                    now.wrong += c && shows;
+                }
+            }
+        };
+        const auto say = [](const char* what, const Count& still, const Count& now) {
+            std::printf("     %s: %d hidden, %d of them show; without asking where it is %d, %d\n", what, now.hidden, now.wrong, still.hidden, still.wrong);
+        };
+        Count turned, turned_now, walk, walk_now, fly, fly_now;
+        go(20, 0.0f, turned, turned_now);
+        say("turned on the spot", turned, turned_now);
+        go(150, 0.5f, walk, walk_now);
+        say("half a metre", walk, walk_now);
+        go(150, 1.5f, fly, fly_now);
+        say("a metre and a half", fly, fly_now);
+        check(turned.hidden > 500 && turned_now.hidden == turned.hidden && turned.wrong == 0, "turning on the spot uncovers nothing of it");
+        // What is left are gaps that something near stood in front of: that picture cannot know them.
+        check(walk.wrong >= 10 && walk_now.wrong * 2 < walk.wrong && walk_now.wrong * 500 < walk_now.hidden && walk_now.hidden > walk.hidden * 85 / 100,
+              "after half a metre next to nothing that shows is taken for hidden, and most is still known to be");
+        check(fly.wrong >= 15 && fly_now.wrong * 2 < fly.wrong && fly_now.hidden > fly.hidden * 65 / 100, "after a metre and a half less than half of it, and most is known");
+        const HzbMoved flat = hzb_moved(glm::mat4(1.0f), camera_depth(glm::ortho(-10.0f, 10.0f, -10.0f, 10.0f, 0.1f, 100.0f)), glm::vec3(5.0f, 0.0f, 0.0f));
+        check(!flat.any, "without perspective nothing shifts");
+    }
+
+    std::printf("[10] in the shaders\n");
     {
         std::filesystem::path tools;
         std::error_code ec;

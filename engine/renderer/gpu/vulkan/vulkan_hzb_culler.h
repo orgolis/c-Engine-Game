@@ -31,6 +31,7 @@
  */
 #pragma once
 
+#include "hzb_test.h"
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 #include <cstdint>
@@ -73,12 +74,14 @@ public:
     // overload below forwards to it.
     /// `now_view_proj` (optional): THIS frame's camera. A box off the
     /// pyramid's screen is not hidden -- the pyramid knows nothing there --
-    /// unless it is off this frame's screen as well.
+    /// unless it is off this frame's screen as well. `moved`: where this
+    /// frame's camera is, seen from the pyramid's (hzb_test.h).
     void test_visibility(const glm::vec3* aabb_mins,
                          const glm::vec3* aabb_maxs,
                          size_t count,
                          const glm::mat4& view_proj,
-                         const glm::mat4* now_view_proj = nullptr);
+                         const glm::mat4* now_view_proj = nullptr,
+                         const HzbMoved& moved = {});
     void test_visibility(const std::vector<glm::vec3>& aabb_mins,
                          const std::vector<glm::vec3>& aabb_maxs,
                          const glm::mat4& view_proj) {

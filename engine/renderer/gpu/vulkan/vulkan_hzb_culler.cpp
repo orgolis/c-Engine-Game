@@ -506,7 +506,8 @@ void VulkanHzbCuller::test_visibility(const glm::vec3* aabb_mins,
                                       const glm::vec3* aabb_maxs,
                                       size_t count,
                                       const glm::mat4& view_proj,
-                                      const glm::mat4* now_view_proj) {
+                                      const glm::mat4* now_view_proj,
+                                      const HzbMoved& moved) {
     // Every draw is tested. This used to stop at config_.max_draws (4096): on
     // a front-to-back list that meant only the NEAREST 4096 draws were ever
     // occlusion-tested and every draw past them -- the far ones, the likeliest
@@ -546,7 +547,7 @@ void VulkanHzbCuller::test_visibility(const glm::vec3* aabb_mins,
         const glm::vec3& mn = aabb_mins[i];
         const glm::vec3& mx = aabb_maxs[i];
 
-        const HzbVerdict v = hzb_test_box(cpu_hzb_.data(), readback_width_, readback_height_, view_proj, mn, mx);
+        const HzbVerdict v = hzb_test_box(cpu_hzb_.data(), readback_width_, readback_height_, view_proj, mn, mx, moved);
         if (v == HzbVerdict::AtTheEye) return 1;
         reason_[i] = v == HzbVerdict::OffScreen ? 1 : v == HzbVerdict::PartlyOff ? 2 : 3;
         // Off the old picture's screen it knew nothing about it: drawn, unless it is

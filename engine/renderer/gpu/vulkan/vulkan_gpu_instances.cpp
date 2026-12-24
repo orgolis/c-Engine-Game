@@ -444,7 +444,7 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
     if (total == 0) return;
 
     // Tables.
-    std::vector<glm::vec4> t(20);
+    std::vector<glm::vec4> t(22);
     side_planes(cam_view_proj, &t[0]);
     if (light_view_proj) side_planes(*light_view_proj, &t[6]);
     t[12] = glm::vec4(cam_pos, light_view_proj ? 1.0f : 0.0f);
@@ -485,7 +485,8 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
     }
     t[13] = glm::vec4(bits(nb), bits(protos_base), bits(lods_base), bits(entries_base));
     t[14] = glm::vec4(bits(blocks_base), bits(bases_base), shadow_reach_.x, shadow_reach_.y);
-    // Occlusion: t[15] {on, width, height, first depth row}, t[16..19] its view-projection.
+    // Occlusion: t[15] {on, width, height, first depth row}, t[16..19] its view-projection,
+    // t[20..21] how the camera has moved since.
     if (occlusion && occlusion->depth && occlusion->width && occlusion->height) {
         const uint32_t depth_base = static_cast<uint32_t>(t.size());
         const size_t n = static_cast<size_t>(occlusion->width) * occlusion->height;
@@ -493,6 +494,9 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
         std::memcpy(&t[depth_base], occlusion->depth, n * sizeof(float));
         t[15] = glm::vec4(bits(1u), bits(occlusion->width), bits(occlusion->height), bits(depth_base));
         for (int c = 0; c < 4; ++c) t[16 + c] = occlusion->view_proj[c];
+        const HzbMoved& m = occlusion->moved;
+        t[20] = glm::vec4(m.by, m.any ? 1.0f : 0.0f);
+        t[21] = glm::vec4(m.a, m.b, m.lens);
         stats_.occlusion = true;
     }
 
