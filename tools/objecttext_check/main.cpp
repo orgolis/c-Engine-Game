@@ -387,7 +387,7 @@ void every_setting() {
     });
 
     component("TerrainComponent", {}, small_terrain, {
-        SET(Terrain, Resize(kGround * 2, 77.7f)), SET(Terrain, ResizeSplat(kGround * 2)), SET(Terrain, SetHeightScale(2.5f)),
+        SET(Terrain, Resize(kGround * 2, 77.7f)), SET(Terrain, Refit(kGround * 2, 66.6f)), SET(Terrain, ResizeSplat(kGround * 2)), SET(Terrain, SetHeightScale(2.5f)),
         SET(Terrain, SetHeightAt(2, 3, 0.7f)), SET(Terrain, MutableHeights()[4] = 1.1f), SET(Terrain, SetHole(1, 2, true)),
         SET(Terrain, MutableHoles()[4] = 1), SET(Terrain, SetSettledFlow(2, {{0.1f, 0.2f}, {0.3f, 0.4f}, {0.5f, 0.6f}, {0.7f, 0.8f}})),
         SET(Terrain, MutableSplat()[9] = 44), SET(Terrain, SetSplatRGBA(4, std::vector<uint8_t>(4 * 4 * kGround * kGround, 11))),

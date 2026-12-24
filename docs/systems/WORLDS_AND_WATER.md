@@ -377,8 +377,17 @@ and Fill all (0.9.53; painting textures, Flatten and Clear Painting had none bef
 A step keeps only the part of the map that has changed. Ctrl+Z while the button is
 still held takes back what the stroke has done so far.
 
-Another **Resolution** or **Size** in the Inspector makes the ground flat. Ctrl+Z brings
-it back as it was (0.9.53).
+**Resolution** and **Size** in the Inspector keep the ground (0.9.54; before, both made it
+flat). Another resolution puts more or fewer cells on the same hills: with more there is
+room for finer detail, with fewer what lies between them is lost. Another size stretches
+the ground, its paint and its plants; the heights stay, and so do the places of stamps,
+roads and water. Ctrl+Z brings the old ground back exactly.
+
+The files beside the scene may have another size than the terrain: somebody has changed
+`TERRAIN_RES` in the scene, or made the heights with a program. The heights, the holes and
+the paint are then fitted to the terrain, and the log says so. The heights are 32-bit
+numbers row by row, `(cells + 1)` a side. A file whose length is no square is used as far
+as it goes, and the rest is flat.
 
 Holding the mouse keeps the brush working (0.9.25; before, the toolbar counted
 as "under the mouse" while the viewport was held, and every brush stopped after

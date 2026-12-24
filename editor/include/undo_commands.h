@@ -91,7 +91,8 @@ void PushGroundStep(EditorState& st, const std::shared_ptr<schizo::scene::Entity
                     const std::vector<float>& heights, const std::vector<std::uint8_t>& holes);
 void PushPaintStep(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& terrain, const std::string& what,
                    const std::vector<std::uint8_t>& paint);
-/// Another resolution or size for a terrain. Its ground is flat then, so the step keeps the old one.
+/// Another resolution or size for a terrain, with the same ground (TerrainComponent::Refit). Fewer
+/// cells lose some of it, so the step keeps the old one.
 void ResizeTerrain(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& terrain, int resolution, float size);
 
 /// A material file is changed: whatever uses it looks like `now` from this frame on. When the

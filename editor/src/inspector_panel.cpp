@@ -1411,9 +1411,6 @@ void ShowInspector(EditorState& editor_state) {
                 // Each of them dirties the whole terrain, and a full rebuild
                 // re-meshes every chunk and uploads it: too much for every frame
                 // of a drag above a resolution of about 300.
-                //
-                // Resolution and Size also make the ground flat, which one undo step
-                // brings back (ResizeTerrain).
                 static Pending<int>   terr_pending_res;
                 static Pending<float> terr_pending_size, terr_pending_hs;
                 terr_pending_res.follow(selected_entity->GetId(), terrain_comp->GetResolution());
@@ -1424,23 +1421,25 @@ void ShowInspector(EditorState& editor_state) {
                             terrain_comp->GetResolution(), terrain_comp->GetResolution(),
                             terrain_comp->GetSize());
 
-                ImGui::SliderInt("Resolution##terrain", &terr_pending_res.value, 8, 2048, "%d", ImGuiSliderFlags_Logarithmic);
+                ImGui::SliderInt("Resolution##terrain", &terr_pending_res.value, 8, schizo::scene::TerrainComponent::kMaxResolution, "%d", ImGuiSliderFlags_Logarithmic);
                 const bool res_commit = ImGui::IsItemDeactivatedAfterEdit();
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Applied when you release the slider — a full re-mesh of a\n"
-                                      "large terrain takes seconds, so it must not run every frame\n"
-                                      "of a drag.\n\n"
-                                      "Another resolution or size makes the ground flat; Ctrl+Z\n"
-                                      "brings it back. Stamps and splines stay.\n"
-                                      "Sculpting only rebuilds the chunks the brush touches.");
+                    ImGui::SetTooltip("How many cells the ground has along a side. It keeps its\n"
+                                      "shape: with more cells there is room for finer detail, with\n"
+                                      "fewer the detail between them is lost. Ctrl+Z brings it back.\n\n"
+                                      "Applied when you release the slider.");
 
                 ImGui::SliderFloat("Size (m)##terrain", &terr_pending_size.value, 4.0f, 64000.0f,
                                    "%.0f", ImGuiSliderFlags_Logarithmic);
                 const bool size_commit = ImGui::IsItemDeactivatedAfterEdit();
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("How long a side is. The ground is stretched to it, with its\n"
+                                      "paint and its plants; the heights stay. Stamps, roads and\n"
+                                      "water stay where they are.\n\n"
+                                      "Applied when you release the slider.");
 
                 if (res_commit || size_commit) {
-                    // Not for a click on a slider that has moved nothing: the ground
-                    // would be flat.
+                    // Not for a click on a slider that has moved nothing.
                     if (terr_pending_res.value != terrain_comp->GetResolution() ||
                         std::abs(terr_pending_size.value - terrain_comp->GetSize()) > 1e-3f) {
                         ResizeTerrain(editor_state, selected_entity, terr_pending_res.value, terr_pending_size.value);

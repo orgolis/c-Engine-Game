@@ -1070,7 +1070,50 @@ int main() {
               "the ground under the stamps loads back, and nothing is rebuilt on load");
         u.MutableStamps().clear(); u.MarkStackDirty(); rebuild_terrain_stack(u);
         check(std::abs(u.HeightAt(22, 32) - ground[32 * 65 + 22]) < 1e-4f, "a loaded stamp still lifts off cleanly");
-        // Another size makes the ground flat, and what stood on the old one stands on the new one.
+        // Another number of cells, and another size: the same ground, with its holes.
+        {
+            const auto hilly = [](double x, double z) { return static_cast<float>(3.0 * std::sin(x * 7.0) + 2.0 * z); };
+            const auto made = [&](int cells) {
+                TerrainComponent v(cells, 64.0f);
+                for (int z = 0; z <= cells; ++z) for (int x = 0; x <= cells; ++x) v.SetHeightAt(x, z, hilly(double(x) / cells, double(z) / cells));
+                v.SetHole(cells / 4, cells / 2, true);
+                return v;
+            };
+            TerrainComponent v = made(64);
+            const std::vector<float> was = v.Heights();
+            v.Refit(256, 64.0f);
+            bool kept = v.Heights().size() == 257u * 257u, straight = kept;
+            for (int z = 0; kept && z <= 64; ++z) for (int x = 0; x <= 64; ++x) kept = kept && v.HeightAt(4 * x, 4 * z) == was[static_cast<size_t>(z) * 65 + x];
+            for (int x = 0; straight && x < 256; ++x) straight = std::abs(v.HeightAt(x, 7) - (v.HeightAt(x / 4 * 4, 7) * (4 - x % 4) + v.HeightAt(x / 4 * 4 + 4, 7) * (x % 4)) / 4.0f) < 1e-5f;
+            check(kept && straight, "four times the cells: every height there was is still there, and between them it is straight");
+            int holes = 0;
+            for (int z = 0; z < 256; ++z) for (int x = 0; x < 256; ++x) if (v.HasHole(x, z)) { ++holes; if (x / 4 != 16 || z / 4 != 32) holes += 1000; }
+            check(holes == 16, "and the hole is as large as it was");
+            v.Refit(64, 64.0f);
+            check(v.Heights() == was && v.HasHole(16, 32), "back to as many as before it is the ground from before");
+            v.Refit(64, 640.0f);
+            check(v.Heights() == was && std::abs(v.SampleHeightLocal(-160.0f, 0.0f) - hilly(0.25, 0.5)) < 1e-3f, "ten times as long, it is stretched");
+            v.Refit(100, 64.0f);
+            double worst = 0.0;
+            for (int z = 0; z <= 100; ++z) for (int x = 0; x <= 100; ++x) worst = std::max(worst, std::abs(double(v.HeightAt(x, z)) - hilly(x / 100.0, z / 100.0)));
+            check(worst < 0.02, "a number of cells that does not divide it: nowhere more than 2 cm off");
+        }
+        // Stamps stand where they are in metres, on the ground as it lies then, and hand edits stay.
+        {
+            TerrainComponent v(64, 64.0f);
+            v.MutableStamps().push_back(hill);
+            v.MarkStackDirty();
+            rebuild_terrain_stack(v);
+            v.SetHeightAt(60, 60, 5.0f);
+            v.Refit(128, 64.0f);
+            rebuild_terrain_stack(v);
+            check(std::abs(v.SampleHeightLocal(hill.x, hill.z) - hill.height) < 0.3f && std::abs(v.HeightAt(120, 120) - 5.0f) < 1e-4f, "with more cells a stamp is as high as it was, and so is what was sculpted");
+            v.MutableStamps().clear();
+            v.MarkStackDirty();
+            rebuild_terrain_stack(v);
+            check(std::abs(v.SampleHeightLocal(hill.x, hill.z)) < 1e-4f && std::abs(v.HeightAt(120, 120) - 5.0f) < 1e-4f, "and comes off again");
+        }
+        // Resize() makes the ground flat, and what stood on the old one stands on the new one.
         for (const int cells : {64, 128}) {
             TerrainComponent v(64, 64.0f);
             v.SetHeightAt(50, 50, 4.0f);

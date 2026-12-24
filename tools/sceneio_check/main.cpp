@@ -512,6 +512,95 @@ void check_ground_of_each_scene(const char* self) {
     fs::remove_all(dir);
 }
 
+// A terrain's files with more or fewer values than the terrain has: the scene was changed
+// by hand, or the files were made with a program.
+void check_ground_of_another_size() {
+    std::printf("\nA terrain whose files have another size:\n");
+    using Io = editor::SceneSerializer;
+    using Terrain = scene::TerrainComponent;
+    const fs::path dir = fs::temp_directory_path() / "gws_sceneio_size";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const fs::path file = dir / "map.scene", heights = dir / "map.scene.terrain_0.r32", holes = dir / "map.scene.terrain_0.holes", paint = dir / "map.scene.terrain_0.splat";
+    const auto put = [](const fs::path& p, const void* bytes, size_t n) { std::ofstream(p, std::ios::binary).write(static_cast<const char*>(bytes), static_cast<std::streamsize>(n)); };
+
+    // 8 cells: a height that says where it is, a hole in cell (6, 2), layer 3 along one side.
+    const auto height = [](double x, double z) { return static_cast<float>(100.0 * z + 4.0 * x); };
+    {
+        auto s = std::make_shared<scene::Scene>("map");
+        auto e = s->CreateEntity("Ground");
+        e->AddComponent<Terrain>(8, 80.0f);
+        auto t = e->GetComponent<Terrain>();
+        for (int z = 0; z <= 8; ++z) for (int x = 0; x <= 8; ++x) t->SetHeightAt(x, z, height(x, z));
+        t->SetHole(6, 2, true);
+        t->ResizeSplat(16);
+        for (int z = 0; z < 16; ++z) { auto* dot = &t->MutableSplat()[static_cast<size_t>(z * 16 + 15) * scene::kSplatChannels]; dot[0] = 0; dot[3] = 255; }
+        check(Io::SaveScene(file.string(), s), "(a scene with a terrain of 8 cells)");
+    }
+    const std::string text = text_of(file), as_saved = text_of(heights);
+    // The scene read again, and whether every point of its terrain has the height that belongs there.
+    const auto read = [&](const std::string& scene_text, const char* what) {
+        put(file, scene_text.data(), scene_text.size());
+        auto s = Io::LoadScene(file.string());
+        auto e = s ? s->GetEntityByName("Ground") : nullptr;
+        auto t = e ? e->GetComponent<Terrain>() : nullptr;
+        check(t != nullptr, std::string("(") + what + ")");
+        return t ? t : std::make_shared<Terrain>(1, 1.0f);
+    };
+    const auto worst = [&](const Terrain& t) {
+        double most = 0.0;
+        const int res = t.GetResolution();
+        for (int z = 0; z <= res; ++z) for (int x = 0; x <= res; ++x) most = std::max(most, std::abs(double(t.HeightAt(x, z)) - height(8.0 * x / res, 8.0 * z / res)));
+        return most;
+    };
+    const auto with_cells = [&](const std::string& n) { std::string s = text; s.replace(s.find("TERRAIN_RES=8"), 13, "TERRAIN_RES=" + n); return s; };
+
+    for (const char* cells : {"16", "24", "4", "20"}) {
+        auto t = read(with_cells(cells), (std::string("TERRAIN_RES changed to ") + cells).c_str());
+        const int res = t->GetResolution();
+        const int hx = static_cast<int>(6.5 * res / 8), hz = static_cast<int>(2.5 * res / 8);
+        check(res == std::atoi(cells) && worst(*t) < 1e-3, "its ground is the same, with " + std::string(cells) + " cells");
+        check(t->HasHole(hx, hz) && !t->HasHole(res - 1, res - 1) && !t->HasHole(0, 0), "and the hole is where it was");
+    }
+    {
+        auto t = read(with_cells("16"), "and saved with 16");
+        auto s = std::make_shared<scene::Scene>("again");
+        auto e = s->CreateEntity("Ground");
+        e->AddComponent<Terrain>(16, 80.0f);
+        e->GetComponent<Terrain>()->MutableHeights() = t->Heights();
+        check(Io::SaveScene((dir / "again.scene").string(), s) && text_of(dir / "again.scene.terrain_0.r32").size() == 17u * 17u * 4u, "its file has 17 x 17 heights then");
+    }
+    {   // Heights that are no square: what is there is used, and the rest is flat.
+        put(heights, as_saved.data(), 40 * 4);
+        auto t = read(text, "a heights file cut short");
+        bool right = t->GetResolution() == 8;
+        for (int i = 0; i < 81 && right; ++i) right = t->Heights()[static_cast<size_t>(i)] == (i < 40 ? height(i % 9, i / 9) : 0.0f);
+        check(right, "the heights it has are where they belong, and the rest is flat");
+        put(heights, as_saved.data(), 0);
+        check(worst(*read(text, "an empty one")) > 1.0, "an empty one is flat and breaks nothing");
+        put(heights, as_saved.data(), as_saved.size());
+    }
+    {   // The paint: another number of dots, one that lies about it, and one that is missing.
+        const auto layer3 = [](const Terrain& t, double u, double v) {
+            const int r = t.SplatResolution();
+            return int(t.Splat()[(static_cast<size_t>(v * r) * r + static_cast<size_t>(u * r)) * scene::kSplatChannels + 3]);
+        };
+        std::string small = "4\n";
+        for (int i = 0; i < 16; ++i) small += i % 4 == 3 ? std::string("\0\0\0\xff", 4) : std::string("\xff\0\0\0", 4);
+        put(paint, small.data(), small.size());
+        auto t = read(text, "paint of 4 x 4 dots, fewer than a terrain has");
+        check(t->SplatResolution() == 8 && layer3(*t, 0.9, 0.1) == 255 && layer3(*t, 0.9, 0.9) == 255 && layer3(*t, 0.6, 0.5) == 0, "it is where it was");
+        for (const char* wrong : {"99999\nabc", "-3\n", "x", ""}) {
+            put(paint, wrong, std::string(wrong).size());
+            t = read(text, "broken paint");
+            check(worst(*t) < 1e-3 && layer3(*t, 0.9, 0.9) == 0 && t->Splat()[0] == 255, "the terrain has its first layer everywhere");
+        }
+        fs::remove(paint);
+        check(worst(*read(text, "and none at all")) < 1e-3, "that changes nothing on the ground");
+    }
+    fs::remove_all(dir);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -523,6 +612,7 @@ int main(int argc, char** argv) {
     std::printf("=== sceneio_check ===\n\n");
     check_ids_by_hand();
     check_switches();
+    check_ground_of_another_size();
 
     const std::string path =
         (std::filesystem::temp_directory_path() / "gws_sceneio_check.scene").string();

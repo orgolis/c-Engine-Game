@@ -10,6 +10,7 @@
 #include "camera_component.h"
 #include "audio_components.h"
 #include "terrain_component.h"
+#include "terrain_fit.h"
 #include "terrain_stamps.h"
 #include "foliage.h"
 #include "biome.h"
@@ -1428,7 +1429,8 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     if (starts_with(line, "WATER_MASK", v)) {
         p.water_mask.clear();
         int nx = 0, nz = 0, used = 0;
-        if (std::sscanf(v.c_str(), "%d,%d,%n", &nx, &nz, &used) >= 2 && nx > 0 && nz > 0 && nx * nz <= 16 * 1024 * 1024) {
+        // As many as the largest terrain has points, and some more: a broken line must not take all of the memory.
+        if (std::sscanf(v.c_str(), "%d,%d,%n", &nx, &nz, &used) >= 2 && nx > 0 && nz > 0 && static_cast<int64_t>(nx) * nz <= 128 * 1024 * 1024) {
             std::istringstream runs(v.substr(static_cast<size_t>(used)));
             const size_t total = static_cast<size_t>(nx) * nz;
             size_t  r = 0;
@@ -1472,13 +1474,41 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     return false;
 }
 
+// Everything from here to the end of a data file.
+template <class T>
+std::vector<T> rest_of(std::istream& in) {
+    const std::streamoff at = in.tellg();
+    in.seekg(0, std::ios::end);
+    const std::streamoff bytes = at < 0 ? 0 : static_cast<std::streamoff>(in.tellg()) - at;
+    in.seekg(at);
+    std::vector<T> v(bytes > 0 ? static_cast<size_t>(bytes) / sizeof(T) : 0);
+    in.read(reinterpret_cast<char*>(v.data()), static_cast<std::streamsize>(v.size() * sizeof(T)));
+    return v;
+}
+
+// A square map out of its file, `side` values a side. A file may have another number of them:
+// somebody has changed TERRAIN_RES in the scene, or made the file with a program of their own.
+// Read row by row into this one, that would be stripes.
+template <class T, class Fit>
+std::vector<T> read_map(std::istream& in, int side, const std::string& terrain, const std::string& file, const char* what, Fit&& fit) {
+    std::vector<T> v = rest_of<T>(in);
+    const size_t want = static_cast<size_t>(side) * side;
+    if (v.size() == want) return v;
+    if (const int has = schizo::scene::square_side(v.size()); has >= 2) {
+        spdlog::warn("Terrain '{}': {} has {} x {} {}, and the terrain {} x {}. They have been fitted to it, and saving the scene leaves them so",
+                     terrain, file, has, has, what, side, side);
+        return fit(v, has, side);
+    }
+    spdlog::warn("Terrain '{}': {} has {} {}, and the terrain {}. Where they end it is flat", terrain, file, v.size(), what, want);
+    v.resize(want, T{});
+    return v;
+}
+
 // The ground of a new terrain, out of its files.
 void read_ground(schizo::scene::TerrainComponent& tc, const ParsedEntity& p, const DataSource& data) {
     if (!p.terrain_heights_file.empty()) {
         if (const auto hb = data.open(p.terrain_heights_file)) {
-            auto& H = tc.MutableHeights();
-            hb->read(reinterpret_cast<char*>(H.data()),
-                    static_cast<std::streamsize>(H.size() * sizeof(float)));
+            tc.MutableHeights() = read_map<float>(*hb, tc.VertsPerSide(), p.name, data.dir + p.terrain_heights_file, "heights", schizo::scene::fit_points);
             tc.MarkDirty();
         } else {
             spdlog::warn("Terrain '{}' is flat: its file {}{} is missing", p.name, data.dir, p.terrain_heights_file);
@@ -1487,9 +1517,7 @@ void read_ground(schizo::scene::TerrainComponent& tc, const ParsedEntity& p, con
     // Holes (caves).
     if (!p.terrain_holes_file.empty()) {
         if (const auto ob = data.open(p.terrain_holes_file)) {
-            auto& H2 = tc.MutableHoles();
-            ob->read(reinterpret_cast<char*>(H2.data()),
-                    static_cast<std::streamsize>(H2.size()));
+            tc.MutableHoles() = read_map<uint8_t>(*ob, tc.GetResolution(), p.name, data.dir + p.terrain_holes_file, "cells for holes", schizo::scene::fit_holes);
             tc.MarkDirty();
         }
     }
@@ -1502,29 +1530,26 @@ void read_ground(schizo::scene::TerrainComponent& tc, const ParsedEntity& p, con
                 tc.SetSettledFlow(res, std::move(F));
         }
     }
-    if (!p.terrain_splat_file.empty()) {
-        if (const auto sb = data.open(p.terrain_splat_file)) {
-            int sres = 0;
-            *sb >> sres;
-            sb->get(); // consume the newline after the header
-            if (sres > 0) {
-                tc.ResizeSplat(sres);
-                std::vector<uint8_t> S(static_cast<size_t>(sres) * sres * 4, 0);
-                sb->read(reinterpret_cast<char*>(S.data()), static_cast<std::streamsize>(S.size()));
-                tc.SetSplatRGBA(0, S);
-                if (!p.terrain_splat2_file.empty()) {
-                    const auto sb2 = data.open(p.terrain_splat2_file);
-                    int r2 = 0;
-                    if (sb2 && (*sb2 >> r2) && r2 == sres) {
-                        sb2->get();
-                        std::vector<uint8_t> S2(S.size(), 0);
-                        sb2->read(reinterpret_cast<char*>(S2.data()), static_cast<std::streamsize>(S2.size()));
-                        tc.SetSplatRGBA(4, S2);
-                    }
-                }
-            }
+    // The paint of four layers: how many dots a side, as text, then the bytes.
+    const auto read_paint = [&](const std::string& name, int first) {
+        if (name.empty()) return false;
+        const auto in = data.open(name);
+        int side = 0;
+        if (in && *in >> side) in->get();   // the end of that line
+        std::vector<uint8_t> dots = in ? rest_of<uint8_t>(*in) : std::vector<uint8_t>{};
+        if (side < 1 || dots.size() / 4 < static_cast<size_t>(side) * static_cast<size_t>(side)) {
+            spdlog::warn("Terrain '{}' has lost its paint: its file {}{} is {}", p.name, data.dir, name, in ? "broken" : "missing");
+            return false;
         }
-    }
+        if (first == 0) tc.ResizeSplat(side);
+        const int has = tc.SplatResolution();
+        if (side != has)
+            spdlog::warn("Terrain '{}': {}{} has {} x {} dots of paint, and the terrain {} x {}. They have been fitted to it, and saving the scene leaves them so",
+                         p.name, data.dir, name, side, side, has, has);
+        tc.SetSplatRGBA(first, schizo::scene::fit_cells(dots, side, has, 4));
+        return true;
+    };
+    if (read_paint(p.terrain_splat_file, 0)) read_paint(p.terrain_splat2_file, 4);
     // Stamps and splines (0.9.24). The saved heights already hold them;
     // the sidecar gives back the ground beneath so they stay editable.
     if (!p.terrain_stamps.empty() || !p.terrain_splines.empty()) {

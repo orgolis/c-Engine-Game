@@ -1,6 +1,7 @@
 #pragma once
 
 #include "entity.h"
+#include "terrain_fit.h"
 #include <glm/glm.hpp>
 #include <array>
 #include <climits>
@@ -9,6 +10,7 @@
 #include <vector>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace schizo::scene {
 
@@ -91,6 +93,11 @@ struct TerrainSpline {
 
 class TerrainComponent final : public Component {
 public:
+    /// The most cells a side, and the most dots of paint. What a scene's files have more
+    /// of is fitted into that when it is loaded.
+    static constexpr int kMaxResolution = 2048;
+    static constexpr int kMaxSplatResolution = 2048;
+
     explicit TerrainComponent(int resolution = 64, float size = 100.0f) {
         Resize(resolution, size);
         ResizeSplat(256);
@@ -113,7 +120,7 @@ public:
     /// Also clears the hole mask and marks the whole terrain dirty. Stamps and splines
     /// stay: the next rebuild_terrain_stack() puts them on the new ground.
     void Resize(int res, float size) { MarkChanged();
-        resolution_ = std::max(1, std::min(res, 2048));
+        resolution_ = std::clamp(res, 1, kMaxResolution);
         size_       = (size > 0.1f) ? size : 0.1f;
         const int n = VertsPerSide();
         heights_.assign(static_cast<size_t>(n) * n, 0.0f);
@@ -121,6 +128,23 @@ public:
         stack_base_.clear();
         stack_last_.clear();
         MarkAllDirty();
+    }
+
+    /// Another number of cells or another size, and the ground stays: what was a third of the
+    /// way across is that afterwards, so a larger size stretches it, and more cells lie on the
+    /// slopes there were. Fewer lose what is between them. Stamps and splines keep their metres;
+    /// the next rebuild_terrain_stack() puts them on it.
+    void Refit(int res, float size) { MarkChanged();
+        const int cells = resolution_, points = VertsPerSide();
+        const auto heights = std::move(heights_), base = std::move(stack_base_), last = std::move(stack_last_);
+        const auto holes = std::move(holes_);
+        Resize(res, size);
+        heights_ = fit_points(heights, points, VertsPerSide());
+        holes_   = fit_holes(holes, cells, resolution_);
+        if (base.size() != heights.size() || last.size() != heights.size()) return;
+        stack_base_ = fit_points(base, points, VertsPerSide());
+        stack_last_ = fit_points(last, points, VertsPerSide());
+        MarkStackDirty();
     }
 
     /// Set every height to `h` (flatten / reset).
@@ -399,7 +423,7 @@ public:
     /// Re-allocate the splatmap to `res`×`res`, reset so layer 0 has full weight
     /// (R=255, others 0) — i.e. the whole terrain shows the base layer.
     void ResizeSplat(int res) { MarkChanged();
-        splat_res_ = std::clamp(res, 8, 2048);
+        splat_res_ = std::clamp(res, 8, kMaxSplatResolution);
         splat_.assign(static_cast<size_t>(splat_res_) * splat_res_ * kSplatChannels, 0);
         for (size_t t = 0; t < static_cast<size_t>(splat_res_) * splat_res_; ++t)
             splat_[t * kSplatChannels + 0] = 255; // layer 0 base coat

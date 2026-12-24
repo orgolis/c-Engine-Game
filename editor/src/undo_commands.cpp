@@ -336,7 +336,7 @@ void ResizeTerrain(EditorState& st, const std::shared_ptr<Entity>& terrain, int 
     const auto resize = [resolution, size](Entity& o) {
         const auto t = o.GetComponent<TerrainComponent>();
         if (!t) return;
-        t->Resize(resolution, size);
+        t->Refit(resolution, size);
         schizo::scene::rebuild_terrain_stack(*t);
     };
     resize(*terrain);
