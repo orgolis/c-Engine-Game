@@ -52,7 +52,6 @@ serialization, a frame allocator, live debug switches, crash and hang reports, a
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [FND-1] | Size the frame allocator to what is used | Partial | 8 MiB per worker and frame: 192 MB on a 12-thread CPU, `frame_allocator` in `main.cpp` | S |
 | [FND-2] | Slow the editor down while it is idle or in the background | Missing | it sleeps only while minimised. An idle editor uses 41 % of a core and 30 points of GPU load that nobody sees | S |
 | [FND-3] | One "nothing changed" test before the passes over all entities | Missing | 2 ms a frame at 20,000 entities | S |
 | NEW-24 | Objects at rest cost nothing | Partial | plain shapes hardly do. For each object with a model or a material of its own both are looked up again in every frame: 13 ms with 36,180 objects | M |
@@ -530,7 +529,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 <!-- The issue of each row. -->
 
 [BUG-8]: https://github.com/orgolis/c-Engine-Game/issues/203
-[FND-1]: https://github.com/orgolis/c-Engine-Game/issues/200
 [FND-2]: https://github.com/orgolis/c-Engine-Game/issues/199
 [FND-3]: https://github.com/orgolis/c-Engine-Game/issues/198
 [FND-5]: https://github.com/orgolis/c-Engine-Game/issues/196

@@ -113,7 +113,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] NEW-25 · Loading for more than five seconds counts as a hang (S)
 - [x] NEW-27 · The colours of a model's corners are ignored (S)
 - [ ] NEW-28 · A largest distance to see an object from (S)
-- [ ] **30** · [FND-1] · A smaller frame allocator (S)
+- [x] **30** · [FND-1] · A smaller frame allocator (S)
 - [ ] **31** · [FND-2] · A slower editor while nobody looks (S)
 - [x] **32** · [REN-8] · Use the pipeline cache (S)
 - [x] **34** · [AUD-1] · Stream long files (S)
@@ -520,9 +520,6 @@ steps 3 and 4.
 - **NEW-28** (S) **A largest distance to see an object from.** A field in the Inspector,
   empty by default. Farther away the object is not drawn and casts no shadow. *Proof:* a
   check at the distance and just behind it, and the draw calls of a city before and after.
-- **30 · [FND-1]** (S) **A smaller frame allocator.** Reserve what was measured as the peak
-  and add a block when it is not enough. Log the peak. *Proof:* 190 MB less memory after the
-  start, and the same frame time.
 - **31 · [FND-2]** (S) **A slower editor while nobody looks.** About 10 frames a second
   while another window is in front, 30 when nothing is touched. Full speed in Play, while a
   mouse button or key is down, during a task, and in every measured run (`--frames`,

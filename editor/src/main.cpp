@@ -6669,22 +6669,20 @@ int main(int argc, char** argv) {
         { GWS_PROFILE_ZONE("ecs.register_components"); schizo::ecs::register_core_components(); }
         // Per-frame transient allocator: double-buffered, one arena PER
         // worker (lock-free). reset() at the top of every frame.
-        gws::memory::FrameAllocator frame_allocator(8u * 1024u * 1024u, kJobWorkers);
+        gws::memory::FrameAllocator frame_allocator(64u * 1024u, kJobWorkers);
         // Surface the frame allocator in the Stage 14 memory profiler (N3): a
         // linear arena, so used/reserved occupancy with zero fragmentation.
         gws::memory::ScopedAllocatorProbe frame_alloc_probe(
             "frame (transient)", [&frame_allocator]() {
                 gws::memory::AllocationStats st;
                 st.total_allocated = frame_allocator.total_used();
-                st.total_reserved  = static_cast<size_t>(frame_allocator.current().capacity()) *
-                                     frame_allocator.worker_count();
+                st.total_reserved  = frame_allocator.total_reserved();
                 st.peak_used       = st.total_allocated;
                 st.allocation_count = 0;
                 st.fragmentation    = 0;  // bump allocator — no external fragmentation
                 return st;
             });
-        spdlog::info("Engine foundation online: {} job workers, frame allocator {} MiB x2 per worker",
-                     kJobWorkers, 8);
+        spdlog::info("Engine foundation online: {} job workers", kJobWorkers);
 
         // ----------------------------------------------------------------
         // Stage 6 audio: open the playback device. Per-entity AudioSource /

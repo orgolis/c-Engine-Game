@@ -17,6 +17,7 @@
 #include "profiler/profiler.h"
 #include "profiler/trace.h"
 #include "profiler/memtrack.h"
+#include "memory/frame_allocator.h"
 #include "profiler/gpumem.h"
 #include "profiler/capture.h"
 #include "jobs/job_system.h"
@@ -684,6 +685,39 @@ int main(int argc, char** argv) {
         prof.end_frame();
         if (f == kFrames - 1)
             for (const auto& [tag, s] : prof.last_frame()) last_frame_ns[tag] = s.total_ns;
+    }
+    // ---- memory for one frame (frame_allocator.h) ----
+    {
+        gws::memory::FrameAllocator frames(64u * 1024u, 12);
+        check(frames.total_reserved() == 0, "twelve workers' room for a frame takes nothing until it is used");
+        const auto fill = [&](size_t bytes, int value) {
+            auto* p = frames.alloc_array<unsigned char>(bytes);
+            if (p) std::fill(p, p + bytes, static_cast<unsigned char>(value));
+            return p;
+        };
+        const auto whole = [](const unsigned char* p, size_t bytes, int value) {
+            return p && std::all_of(p, p + bytes, [&](unsigned char c) { return c == value; });
+        };
+        frames.begin_frame();
+        unsigned char* small = fill(1000, 1);
+        unsigned char* large = fill(5u << 20, 2);      // far more than there is: the first must stay where it is
+        unsigned char* more  = fill(40000, 3);
+        check(whole(small, 1000, 1) && whole(large, 5u << 20, 2) && whole(more, 40000, 3), "a frame that needs more than there is gets it");
+        frames.begin_frame();
+        fill(1000, 4);
+        check(whole(large, 5u << 20, 2) && whole(small, 1000, 1), "and it is still there in the frame after");
+        for (int f = 0; f < 6; ++f) {
+            frames.begin_frame();
+            fill(1000, 5); fill(5u << 20, 6); fill(40000, 7);
+        }
+        const size_t settled = frames.total_reserved();
+        for (int f = 0; f < 20; ++f) {
+            frames.begin_frame();
+            fill(1000, 5); fill(5u << 20, 6); fill(40000, 7);
+        }
+        check(frames.total_reserved() == settled && settled < 40u << 20, "the same frame again and again takes no more: " + std::to_string(settled >> 20) + " MB");
+        auto* aligned = static_cast<char*>(frames.allocate(100, 256));
+        check(aligned && reinterpret_cast<uintptr_t>(aligned) % 256 == 0, "and room asked for at an even address is at one");
     }
     // ---- memory (memtrack.h) ----
     {
