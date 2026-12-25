@@ -745,7 +745,7 @@ int main(int argc, char** argv) {
             a.align_to_slope = true; a.sink = 0.25f;
             a.rule.enabled = true; a.rule.min_height = 5.0f; a.rule.max_height = 55.0f; a.rule.max_slope = 33.0f; a.rule.noise = 0.35f;
             a.on_texture_layer = 2; a.min_texture_weight = 0.7f; a.draw_distance = 420.0f; a.seed = 77; a.casts_shadow = false;
-            a.mask.assign(static_cast<size_t>(scene::kFoliageMaskRes) * scene::kFoliageMaskRes, 200);
+            a.mask.assign(300u * 300u, 200);
             a.mask[1234] = 7;
             a.clump = 0.7f; a.clump_size = 55.0f; a.clump_seed = 9; a.clump_scale = 0.3f; a.lean = 12.0f; a.width = 1.3f; a.width_jitter = 0.25f;
             a.branch_spread = 0.45f; a.branch_droop = 0.8f; a.crown_start = 1.6f;
@@ -880,8 +880,8 @@ int main(int argc, char** argv) {
                 check(l.rule.enabled && std::fabs(l.rule.min_height - 5.0f) < 1e-4f && std::fabs(l.rule.max_slope - 33.0f) < 1e-4f &&
                           std::fabs(l.rule.noise - 0.35f) < 1e-4f,
                       "a foliage layer's placement rule survives");
-                check(l.mask.size() == static_cast<size_t>(scene::kFoliageMaskRes) * scene::kFoliageMaskRes && l.mask[1234] == 7 && l.mask[0] == 200,
-                      "a painted foliage density mask survives");
+                check(l.mask.size() == 300u * 300u && l.mask[1234] == 7 && l.mask[0] == 200 && l.mask.back() == 200,
+                      "a painted foliage density mask survives, of any size");
                 check(fc->Layers()[1].kind == scene::FoliageKind::Grass && fc->Layers()[1].mask.empty(),
                       "a layer that was never painted stays without a mask");
                 check(fc->Layers()[1].material_path == "materials/moss stone.mat" && l.material_path.empty(),
@@ -897,6 +897,16 @@ int main(int argc, char** argv) {
                 check(std::fabs(l.leafiness - 1.5f) < 1e-4f && l.bark_material_path == "materials/bark_test.mat" &&
                           fc->Layers()[1].leafiness == 1.0f && fc->Layers()[1].bark_material_path.empty(),
                       "a tree layer's leafiness and bark material survive (0.9.20); a layer without keeps none");
+
+                // A mask out of another program that is not square would be read as stripes.
+                size_t masks = 0;
+                for (const auto& f : std::filesystem::directory_iterator(std::filesystem::path(path).parent_path()))
+                    if (f.path().extension() == ".mask" && f.path().filename().string().rfind(std::filesystem::path(path).filename().string(), 0) == 0 && ++masks)
+                        std::ofstream(f.path(), std::ios::binary | std::ios::app) << 'x';
+                auto again = editor::SceneSerializer::LoadScene(path);
+                auto ground = again ? again->GetEntityByName("Ground") : nullptr;
+                auto plants = ground ? ground->GetComponent<scene::FoliageComponent>() : nullptr;
+                check(masks == 1 && plants && plants->Layers().size() == 2 && plants->Layers()[0].mask.empty(), "a mask that is not square is not taken");
             }
         }
         {

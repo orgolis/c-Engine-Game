@@ -398,17 +398,19 @@ inline BuiltWorld build_world(Scene& scene, const WorldPreset& p, uint32_t seed,
     // Nothing grows under the water: every foliage layer's mask is cleared
     // where the ground lies below a river's or a lake's surface.
     {
-        const float size = tc->GetSize(), texel = size / static_cast<float>(kFoliageMaskRes);
+        const float size = tc->GetSize();
         for (FoliageLayer& l : fc->MutableLayers()) {
             if (l.mask.empty()) l.mask.assign(static_cast<size_t>(kFoliageMaskRes) * kFoliageMaskRes, 255);
+            const int   n = l.mask_res();
+            const float texel = size / static_cast<float>(n);
             for (const WaterRect& r : water) {
                 const int x0 = std::max(0, static_cast<int>(std::floor((r.min_x + half) / texel)));
-                const int x1 = std::min(kFoliageMaskRes - 1, static_cast<int>(std::floor((r.max_x + half) / texel)));
+                const int x1 = std::min(n - 1, static_cast<int>(std::floor((r.max_x + half) / texel)));
                 const int z0 = std::max(0, static_cast<int>(std::floor((r.min_z + half) / texel)));
-                const int z1 = std::min(kFoliageMaskRes - 1, static_cast<int>(std::floor((r.max_z + half) / texel)));
+                const int z1 = std::min(n - 1, static_cast<int>(std::floor((r.max_z + half) / texel)));
                 for (int z = z0; z <= z1; ++z)
                     for (int x = x0; x <= x1; ++x) {
-                        uint8_t& m = l.mask[static_cast<size_t>(z) * kFoliageMaskRes + x];
+                        uint8_t& m = l.mask[static_cast<size_t>(z) * n + x];
                         if (m == 0) continue;
                         const float lx = -half + (static_cast<float>(x) + 0.5f) * texel;
                         const float lz = -half + (static_cast<float>(z) + 0.5f) * texel;

@@ -22,6 +22,8 @@
 // the model file's own meshes and materials (an imported tree).
 // ============================================================================
 
+#include "jobs/job_system.h"
+#include <functional>
 #include "foliage.h"
 #include "tree_mesh.h"
 #include "foliage_voxels.h"
@@ -596,7 +598,11 @@ public:
         for (size_t at = 0; at < layers_.size();) {
             const std::shared_ptr<FoliageComponent> fc = layers_[at].component;
             const std::shared_ptr<TerrainComponent> tc = layers_[at].terrain;
-            const std::vector<FoliageScatter>& sc = fc->Scatter(*tc);
+            const std::vector<FoliageScatter>& sc = fc->Scatter(*tc, [](std::size_t n, const std::function<void(std::size_t)>& one) {
+                auto& jobs = gws::jobs::JobSystem::instance();
+                if (n > 1 && jobs.initialized()) jobs.parallel_for(0, n, [&one](std::size_t i) { one(i); }, 1);
+                else for (std::size_t i = 0; i < n; ++i) one(i);
+            });
             const glm::mat4 world = layers_[at].entity->GetTransform()->GetWorldMatrix();
             const glm::vec3 origin = glm::vec3(world[3]);
             for (; at < layers_.size() && layers_[at].component == fc; ++at) {

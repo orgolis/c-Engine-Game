@@ -117,7 +117,18 @@ half its height), a rock as a whole. The shapes are built from the layer when
 Play starts.
 
 To keep a path, a doorway or a camp clear, paint the layer's density mask
-there.
+there. A mask has 128 x 128 dots over the terrain. **Where it grows, Painted density**
+gives a layer up to 2,048 x 2,048: on a terrain of 4 km a dot is then 2 m wide and not
+32. A `.mask` file from another program can have any square size up to that, one byte a
+dot. One that is not square is refused with an error in the log, and the layer grows
+everywhere.
+
+A layer has at most 1,000,000 plants on one terrain. Where more would grow they are
+thinned out evenly, and the Inspector says how many are left.
+
+Plants are placed cell by cell (32 m), on all cores. After a stroke of a brush only the
+cells it touched are placed anew, and only for the layers that depend on what changed:
+`FoliageComponent::Scatter`.
 
 **Rocks** (0.9.4) are grown too: a lumpy ball cut by planes into the flat faces
 and sharp edges of broken stone, drawn faceted, four shapes, lighter far away.

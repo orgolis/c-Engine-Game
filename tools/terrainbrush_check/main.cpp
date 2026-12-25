@@ -33,6 +33,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
+#include <thread>
+#include <random>
+#include <functional>
+#include <atomic>
 
 using namespace schizo::scene;
 
@@ -56,6 +61,122 @@ float max_slope(const TerrainComponent& t) {
             m = std::max(m, std::fabs(t.HeightAt(z, x + 1) - t.HeightAt(z, x)) / t.CellSize());
         }
     return m;
+}
+// How plants were placed before that was done in parts and on all cores: one square after the
+// other over the whole terrain, every question asked. What comes out has to be the same.
+float plain_density_at(const TerrainComponent& tc, const FoliageLayer& l, float lx, float lz) {
+    const float size = tc.GetSize(), half = size * 0.5f;
+    const float u = (lx + half) / size, v = (lz + half) / size;
+    if (u < 0.0f || v < 0.0f || u > 1.0f || v > 1.0f) return 0.0f;
+    float d = l.mask_at(u, v);
+    if (d <= 0.0f) return 0.0f;
+    // A hole in the terrain has no ground to grow on.
+    const int cx = std::clamp(static_cast<int>(u * tc.GetResolution()), 0, tc.GetResolution() - 1);
+    const int cz = std::clamp(static_cast<int>(v * tc.GetResolution()), 0, tc.GetResolution() - 1);
+    if (tc.HasHole(cx, cz)) return 0.0f;
+    if (l.rule.enabled) {
+        const float h = tc.SampleHeightLocal(lx, lz);
+        const float slope = terrain_slope_degrees(tc, lx, lz);
+        d *= std::min(1.0f, terrain_rule_fit(l.rule, h, slope, lx, lz, l.seed * 7919u + 3u) / std::max(1e-3f, l.rule.weight));
+    }
+    if (l.on_texture_layer >= 0 && l.on_texture_layer < kTerrainLayers) {
+        const int   res = tc.SplatResolution();
+        const int   sx = std::clamp(static_cast<int>(u * res), 0, res - 1), sz = std::clamp(static_cast<int>(v * res), 0, res - 1);
+        const float w = tc.Splat()[(static_cast<size_t>(sz) * res + sx) * kSplatChannels + l.on_texture_layer] / 255.0f;
+        // Full where the layer is at least min weight, fading to none below half of it.
+        const float lo = l.min_texture_weight * 0.5f;
+        d *= std::clamp((w - lo) / std::max(1e-3f, l.min_texture_weight - lo), 0.0f, 1.0f);
+    }
+    return d;
+}
+FoliageScatter plain_scatter(const TerrainComponent& tc, const FoliageLayer& l, size_t max_instances = SIZE_MAX) {
+    using foliage_detail::rnd;
+    FoliageScatter out;
+    const float size = tc.GetSize(), half = size * 0.5f;
+    if (l.density <= 0.0f || size <= 0.0f) return out;
+    // One candidate per grid square of this area holds the asked density. Clumping
+    // moves growth from the gaps into the groves, which then hold up to 1 + |clump|
+    // times the density: the candidates are that much denser, each kept less often.
+    const float clump = std::clamp(l.clump, -1.0f, 1.0f), ca = std::fabs(clump);
+    const float spacing = std::sqrt(100.0f / (l.density * (1.0f + ca)));
+    const int   steps = std::max(1, static_cast<int>(std::ceil(size / spacing)));
+    const int   cells_per_side = std::max(1, static_cast<int>(std::ceil(size / kFoliageCell)));
+    out.cells.resize(static_cast<size_t>(cells_per_side) * cells_per_side);
+    for (FoliageCell& c : out.cells) {
+        c.min = glm::vec3(1e30f);
+        c.max = glm::vec3(-1e30f);
+    }
+    const float top = l.size * std::max(l.min_scale, l.max_scale);
+    out.top = top;
+    out.reach = top * 0.5f;
+    for (int gz = 0; gz < steps && out.count < max_instances; ++gz)
+        for (int gx = 0; gx < steps && out.count < max_instances; ++gx) {
+            const uint32_t ux = static_cast<uint32_t>(gx), uz = static_cast<uint32_t>(gz);
+            const float    lx = -half + (gx + rnd(ux, uz, l.seed, 1)) * spacing;
+            const float    lz = -half + (gz + rnd(ux, uz, l.seed, 2)) * spacing;
+            if (lx > half || lz > half) continue;
+            float keep = plain_density_at(tc, l, lx, lz);
+            float grove = 0.5f;
+            if (ca > 0.0f && keep > 0.0f) {
+                grove = foliage_grove_at(l, lx, lz);
+                if (clump < 0.0f) grove = 1.0f - grove;
+                // Averages 1 over the ground (the grove pattern covers about half of it).
+                keep *= (1.0f - ca + 2.0f * ca * grove) / (1.0f + ca);
+            }
+            if (keep <= 0.0f || rnd(ux, uz, l.seed, 3) >= keep) continue;
+            FoliageInstance in;
+            in.yaw = rnd(ux, uz, l.seed, 4) * 6.2831853f;
+            float st = rnd(ux, uz, l.seed, 5);
+            if (ca > 0.0f && l.clump_scale > 0.0f)   // old in the middle of a grove, young at its edge
+                st = st + (std::clamp(grove * 1.15f - 0.075f, 0.0f, 1.0f) - st) * std::clamp(l.clump_scale, 0.0f, 1.0f) * 0.8f;
+            in.scale = l.min_scale + (l.max_scale - l.min_scale) * st;
+            if (l.width_jitter > 0.0f)
+                in.width = std::max(0.2f, l.width * (1.0f + (rnd(ux, uz, l.seed, 6) * 2.0f - 1.0f) * std::min(l.width_jitter, 0.9f)));
+            else
+                in.width = std::max(0.2f, l.width);
+            in.up = glm::vec3(0.0f, 1.0f, 0.0f);
+            if (l.align_to_slope) {
+                const float e = tc.CellSize();
+                const float dx = tc.SampleHeightLocal(lx + e, lz) - tc.SampleHeightLocal(lx - e, lz);
+                const float dz = tc.SampleHeightLocal(lx, lz + e) - tc.SampleHeightLocal(lx, lz - e);
+                in.up = glm::normalize(glm::vec3(-dx, 2.0f * e, -dz));
+            }
+            if (l.lean > 0.0f) {
+                // Most stand near upright; a few lean far (the square of a uniform draw).
+                const float a = rnd(ux, uz, l.seed, 7), az = rnd(ux, uz, l.seed, 8) * 6.2831853f;
+                const float tilt = std::min(l.lean, 60.0f) * 0.017453293f * a * a;
+                in.up = glm::normalize(in.up * std::cos(tilt) + glm::vec3(std::cos(az), 0.0f, std::sin(az)) * std::sin(tilt));
+            }
+            in.pos = glm::vec3(lx, tc.SampleHeightLocal(lx, lz) - l.sink * l.size * in.scale, lz);
+            in.local = foliage_matrix(in, l.size);
+            const int cx = std::clamp(static_cast<int>((lx + half) / kFoliageCell), 0, cells_per_side - 1);
+            const int cz = std::clamp(static_cast<int>((lz + half) / kFoliageCell), 0, cells_per_side - 1);
+            FoliageCell& c = out.cells[static_cast<size_t>(cz) * cells_per_side + cx];
+            const float  r = top * 0.5f;
+            c.min = glm::min(c.min, in.pos - glm::vec3(r, 0.0f, r));
+            c.max = glm::max(c.max, in.pos + glm::vec3(r, top, r));
+            c.items.push_back(in);
+            ++out.count;
+        }
+    out.arrange(cells_per_side);
+    return out;
+}
+bool same_plants(const FoliageScatter& a, const FoliageScatter& b) {
+    if (a.count != b.count || a.cells.size() != b.cells.size() || a.nodes.size() != b.nodes.size() || a.full != b.full) return false;
+    for (size_t c = 0; c < a.cells.size(); ++c) {
+        const FoliageCell &x = a.cells[c], &y = b.cells[c];
+        if (x.items.size() != y.items.size() || x.min != y.min || x.max != y.max) return false;
+        for (size_t i = 0; i < x.items.size(); ++i)
+            if (x.items[i].local != y.items[i].local || x.items[i].pos != y.items[i].pos) return false;
+    }
+    return true;
+}
+void on_threads(std::size_t n, const std::function<void(std::size_t)>& one) {
+    std::atomic<std::size_t> next{0};
+    std::vector<std::thread> threads;
+    for (unsigned t = 0; t < std::max(2u, std::thread::hardware_concurrency()); ++t)
+        threads.emplace_back([&] { for (std::size_t i; (i = next++) < n;) one(i); });
+    for (std::thread& t : threads) t.join();
 }
 }  // namespace
 
@@ -572,6 +693,129 @@ int main() {
         const glm::vec3 tip = glm::vec3(m * glm::vec4(0, 1, 0, 1));
         check(std::fabs(tip.y - first.pos.y - trees.size * first.scale) < 1e-3f && std::fabs(tip.x - first.pos.x) < 1e-3f,
               "an upright tree's matrix stands it on its base, as tall as its size times its scale");
+    }
+    {
+        // Plants placed in parts, and only where something has changed.
+        std::mt19937 gen(29);
+        const auto any = [&](int from, int to) { return std::uniform_int_distribution<int>(from, to)(gen); };
+        const auto part = [&] { return std::uniform_real_distribution<float>(0.0f, 1.0f)(gen); };
+        TerrainComponent t(100, 330.0f);          // (cells of 3.3 m, and no whole number of cells to hold plants)
+        t.ResizeSplat(200);
+        for (int z = 0; z <= 100; ++z)
+            for (int x = 0; x <= 100; ++x) t.SetHeightAt(x, z, 12.0f * std::sin(x * 0.17f) * std::cos(z * 0.13f) + part());
+        for (size_t p = 0; p < t.Splat().size(); ++p) t.MutableSplat()[p] = static_cast<uint8_t>(any(0, 255));
+        for (int i = 0; i < 300; ++i) t.SetHole(any(0, 99), any(0, 99), true);
+        t.MarkDirty();
+        t.MarkSplatDirty();
+        std::vector<FoliageLayer> layers;
+        for (int i = 0; i < 40; ++i) {
+            FoliageLayer l;
+            l.seed = static_cast<uint32_t>(any(1, 100000));
+            l.density = i % 5 == 0 ? 0.05f : 0.3f + 20.0f * part();
+            l.clump = i % 3 == 0 ? 0.0f : 2.0f * part() - 1.0f;
+            l.align_to_slope = i % 2 == 0;
+            l.lean = i % 4 == 0 ? 20.0f : 0.0f;
+            l.width_jitter = i % 4 == 1 ? 0.5f : 0.0f;
+            l.on_texture_layer = i % 3 == 1 ? any(0, 7) : -1;
+            if (i % 4 == 2) {
+                l.rule.enabled = true;
+                l.rule.min_height = -4.0f;
+                l.rule.max_height = 6.0f;
+            }
+            if (i % 2 == 1) {
+                const int n = i % 6 == 1 ? 7 : i % 6 == 3 ? 128 : 300;
+                l.mask.resize(static_cast<size_t>(n) * n);
+                for (uint8_t& m : l.mask) m = part() < 0.5f ? 0 : static_cast<uint8_t>(any(0, 255));
+            }
+            layers.push_back(l);
+        }
+        size_t same = 0, plants = 0;
+        for (const FoliageLayer& l : layers) {
+            const FoliageScatter whole = plain_scatter(t, l);
+            plants += whole.count;
+            same += same_plants(whole, scatter_foliage(t, l)) && same_plants(whole, scatter_foliage(t, l, kFoliageMost, on_threads)) ? 1 : 0;
+        }
+        check(same == layers.size() && plants > 20000, "plants placed cell by cell, on one core or on all, stand as they did one square after the other");
+
+        FoliageComponent fc;
+        fc.MutableLayers() = layers;
+        fc.Scatter(t);
+        size_t right = 0, kept = 0;
+        constexpr int kRounds = 40;
+        for (int r = 0; r < kRounds; ++r) {
+            for (int times = any(1, 3); times > 0; --times) switch (any(0, 5)) {
+                case 0: {      // a brush on the ground
+                    TerrainStroke s;
+                    s.brush = r % 2 ? TerrainBrush::Raise : TerrainBrush::Lower;
+                    s.x = 330.0f * (part() - 0.5f);
+                    s.z = 330.0f * (part() - 0.5f);
+                    s.radius = 5.0f + 30.0f * part();
+                    s.strength = 1.0f;
+                    apply_terrain_brush(t, s);
+                    break;
+                }
+                case 1: {      // paint
+                    const int x = any(0, 180), z = any(0, 180);
+                    for (int j = z; j < z + 20; ++j)
+                        for (int i = x; i < x + 20; ++i) t.MutableSplat()[(static_cast<size_t>(j) * 200 + i) * kSplatChannels + any(0, 7)] = static_cast<uint8_t>(any(0, 255));
+                    t.MarkSplatRect(x, z, x + 19, z + 19);
+                    break;
+                }
+                case 2: {      // a hole
+                    const int x = any(0, 99), z = any(0, 99);
+                    t.SetHole(x, z, !t.HasHole(x, z));
+                    t.MarkDirtyRect(x, z, x, z);
+                    break;
+                }
+                case 3: {      // a brush on a mask
+                    FoliageLayer& l = fc.MutableLayers()[static_cast<size_t>(any(0, 39))];
+                    paint_foliage_mask(t, l, 330.0f * (part() - 0.5f), 330.0f * (part() - 0.5f), 5.0f + 40.0f * part(), part() < 0.5f ? 1.0f : -1.0f, 0.5f);
+                    break;
+                }
+                case 4: fc.MutableLayers()[static_cast<size_t>(any(0, 39))].density = 1.0f + 5.0f * part(); break;
+                default: fc.MutableLayers()[static_cast<size_t>(any(0, 39))].draw_distance += 1.0f; break;       // nothing to do with where they stand
+            }
+            if (r == 20) t.SetHeightScale(1.5f);
+            if (r == 30) for (int i = 0; i < 50; ++i) t.MarkDirtyRect(i, i, i, i);                              // more changes than are remembered
+            const std::vector<FoliageScatter>& now = fc.Scatter(t, on_threads);
+            bool all = true;
+            for (size_t i = 0; i < now.size(); ++i) all = all && same_plants(now[i], scatter_foliage(t, fc.Layers()[i]));
+            right += all ? 1 : 0;
+            const uint64_t v = fc.ScatterVersion();
+            kept += same_plants(fc.Scatter(t)[0], now[0]) && fc.ScatterVersion() == v ? 1 : 0;
+        }
+        check(right == kRounds && kept == kRounds, "after changes of the ground, the paint, holes, masks and layers the plants are those a new start gives");
+        FoliageComponent bare;
+        bare.MutableLayers().push_back(FoliageLayer{});
+        bare.Scatter(t);
+        const uint64_t v = bare.ScatterVersion();
+        t.MarkSplatRect(0, 0, 50, 50);
+        bare.Scatter(t);
+        check(bare.ScatterVersion() == v, "paint is no business of a layer that grows on any");
+
+        // More than there may be.
+        FoliageLayer thick;
+        thick.density = 60.0f;
+        const FoliageScatter all = scatter_foliage(t, thick), some = scatter_foliage(t, thick, 20000);
+        size_t quarter[4] = {};
+        for (const FoliageCell& c : some.cells)
+            for (const FoliageInstance& in : c.items) ++quarter[(in.pos.x > 0.0f ? 1 : 0) + (in.pos.z > 0.0f ? 2 : 0)];
+        bool even = true;
+        for (const size_t q : quarter) even = even && q > 4300 && q < 5700;
+        check(all.kept == 1.0f && all.count > 60000 && some.kept < 0.4f && some.count > 19000 && some.count < 21000 && even,
+              "where more plants would grow than a layer may have, they are thinned out everywhere alike");
+
+        // Masks of another size.
+        FoliageLayer m;
+        m.mask.assign(static_cast<size_t>(kFoliageMaskRes) * kFoliageMaskRes, 0);
+        m.mask[5 * kFoliageMaskRes + 7] = 200;
+        const std::vector<uint8_t> was = m.mask;
+        m.set_mask_res(512);
+        const bool finer = m.mask.size() == 512u * 512u && m.mask[20 * 512 + 28] == 200 && m.mask[23 * 512 + 31] == 200 && m.mask[24 * 512 + 31] == 0;
+        m.set_mask_res(kFoliageMaskRes);
+        check(finer && m.mask == was && FoliageLayer::is_mask(16384) && FoliageLayer::is_mask(512 * 512) && !FoliageLayer::is_mask(16385) &&
+                  !FoliageLayer::is_mask(0) && !FoliageLayer::is_mask(4096 * 4096),
+              "a mask made finer and coarser again is the same; only a square one is a mask");
     }
     {
         // A valley with a lake at the west end rising to a peak at the east:

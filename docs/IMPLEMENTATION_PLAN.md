@@ -108,7 +108,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] NEW-24 · Every object costs time in every frame, also when nothing changes (M)
 - [ ] **28** · [FND-4] · A list of scripted entities (S)
 - [ ] **29** · [FND-3] · One "nothing changed" test (S)
-- [ ] NEW-29 · Plants on a large terrain: masks, their number, the time to spread them (M)
+- [x] NEW-29 · Plants on a large terrain: masks, their number, the time to spread them (M)
 - [ ] NEW-30 · Mesh colliders are made ready again after every start (S)
 - [ ] NEW-25 · Loading for more than five seconds counts as a hang (S)
 - [x] NEW-27 · The colours of a model's corners are ignored (S)
@@ -520,15 +520,6 @@ steps 3 and 4.
   the scene's list, `component_set_generation`, `hierarchy_generation`, the change stamp of
   the transforms. A pass that has already seen these numbers returns at once. *Proof:*
   20,000 objects at rest: 2 ms a frame less. A moved object still arrives everywhere.
-- **NEW-29** (M) **Plants on a large terrain.** A mask has 128 x 128 squares for each layer,
-  however large the terrain is: on 16 km each is 128 m wide. A file of another size is read
-  wrong, and nothing says so. A layer ends at 400,000 plants and leaves the south of the
-  terrain empty, without a word either. Spreading them over 32 km takes a minute on one core,
-  nearly all of it for the height and the slope of places where the mask lets nothing grow.
-  Read masks of any size. Ask the cheap questions first, skip squares where nothing can grow,
-  and use all cores. Say when a layer is full, and thin it evenly. Then a layer that takes its
-  places from a file. *Proof:* the same plants as before for the same settings, the times
-  before and after, masks of 128 and of 4,096.
 - **NEW-30** (S) **Mesh colliders are made ready again after every start.** Play reads and
   shapes the models on all cores since NEW-21, but the background still does it one after
   the other: 24 s for the 285 tiles of a city with 11.5 million triangles. Use several cores

@@ -1733,8 +1733,11 @@ void apply_block(schizo::scene::Entity& e, const ParsedEntity& p, const ParsedEn
             FoliageLayer l = p.foliage[li];
             if (li < p.foliage_masks.size() && !p.foliage_masks[li].empty()) {
                 const auto mb = data->open(p.foliage_masks[li]);
-                std::vector<uint8_t> m(static_cast<size_t>(kFoliageMaskRes) * kFoliageMaskRes);
-                if (mb && mb->read(reinterpret_cast<char*>(m.data()), static_cast<std::streamsize>(m.size()))) l.mask = std::move(m);
+                std::vector<uint8_t> m = mb ? rest_of<uint8_t>(*mb) : std::vector<uint8_t>{};
+                if (FoliageLayer::is_mask(m.size())) l.mask = std::move(m);
+                else if (mb) spdlog::error("The foliage mask {} has {} bytes. It has to be a square of up to {} x {}, one byte each: "
+                                           "without it the layer '{}' grows everywhere.",
+                                           p.foliage_masks[li], m.size(), kFoliageMaskResMost, kFoliageMaskResMost, l.name);
             }
             layers.push_back(std::move(l));
         }

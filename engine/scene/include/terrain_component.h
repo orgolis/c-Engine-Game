@@ -96,6 +96,29 @@ struct ChangedCells {
     }
 };
 
+/// Where a grid has changed, version by version: for whatever made something from it and knows
+/// only the version it was made from (the plants).
+class ChangeLog {
+public:
+    void add(uint64_t version, int x0, int z0, int x1, int z1) {
+        last_[version % last_.size()] = {version, {x0, z0, x1, z1}};
+    }
+    /// All that has changed after `then`, up to `now`, the grid's version today, added to `out`.
+    /// False: that is too long ago to say.
+    bool since(uint64_t then, uint64_t now, ChangedCells& out) const {
+        if (then > now || now - then > last_.size()) return false;
+        for (uint64_t v = then + 1; v <= now; ++v) {
+            const Change& c = last_[v % last_.size()];
+            if (c.version != v) return false;
+            out.add(c.where.x0, c.where.z0, c.where.x1, c.where.z1);
+        }
+        return true;
+    }
+private:
+    struct Change { uint64_t version = 0; ChangedCells where; };
+    std::array<Change, 32> last_{};
+};
+
 // ============================================================================
 // Terrain Component (heightmap landscape)
 // ============================================================================
@@ -214,13 +237,20 @@ public:
     void     MarkDirty() { MarkChanged(); MarkAllDirty(); }
     void MarkAllDirty() { MarkChanged();
         dirty_ = {0, 0, resolution_, resolution_};
-        ++version_;
+        changes_.add(++version_, 0, 0, resolution_, resolution_);
     }
     /// Accumulate a dirty cell rect (inclusive cell coords, clamped).
     void MarkDirtyRect(int x0, int z0, int x1, int z1) { MarkChanged();
-        dirty_.add(std::clamp(x0, 0, resolution_), std::clamp(z0, 0, resolution_), std::clamp(x1, 0, resolution_), std::clamp(z1, 0, resolution_));
-        ++version_;
+        x0 = std::clamp(x0, 0, resolution_); z0 = std::clamp(z0, 0, resolution_);
+        x1 = std::clamp(x1, 0, resolution_); z1 = std::clamp(z1, 0, resolution_);
+        dirty_.add(x0, z0, x1, z1);
+        changes_.add(++version_, x0, z0, x1, z1);
     }
+    /// Which cells have changed since the ground had that version, added to `out`. False: too
+    /// long ago to say.
+    bool ChangedSince(uint64_t version, ChangedCells& out) const { return changes_.since(version, version_, out); }
+    /// The same for the dots of paint.
+    bool SplatChangedSince(uint64_t version, ChangedCells& out) const { return splat_changes_.since(version, splat_version_, out); }
     /// Read + clear the accumulated dirty rect. Returns false if nothing
     /// accumulated since the last consume. Single consumer: what draws the ground.
     bool ConsumeDirtyRect(int& x0, int& z0, int& x1, int& z1) { return dirty_.take(x0, z0, x1, z1); }
@@ -396,8 +426,10 @@ public:
     void     MarkSplatDirty() { MarkChanged(); MarkSplatRect(0, 0, splat_res_ - 1, splat_res_ - 1); }
     void     MarkSplatRect(int x0, int z0, int x1, int z1) { MarkChanged();
         const int last = splat_res_ - 1;
-        splat_dirty_.add(std::clamp(x0, 0, last), std::clamp(z0, 0, last), std::clamp(x1, 0, last), std::clamp(z1, 0, last));
-        ++splat_version_;
+        x0 = std::clamp(x0, 0, last); z0 = std::clamp(z0, 0, last);
+        x1 = std::clamp(x1, 0, last); z1 = std::clamp(z1, 0, last);
+        splat_dirty_.add(x0, z0, x1, z1);
+        splat_changes_.add(++splat_version_, x0, z0, x1, z1);
     }
     /// Where it has changed since the last time this was asked. False: nowhere. For what draws it.
     bool     ConsumeSplatRect(int& x0, int& z0, int& x1, int& z1) { return splat_dirty_.take(x0, z0, x1, z1); }
@@ -524,6 +556,7 @@ private:
     uint64_t           version_      = 1;   // non-zero so a fresh cache (built==0) rebuilds
 
     ChangedCells       dirty_;              // since the last ConsumeDirtyRect
+    ChangeLog          changes_;
 
     std::vector<uint8_t> holes_;            // per-cell, 1 = carved out
     int                    settled_res_ = 0;       // W4.6: 0 none
@@ -559,6 +592,7 @@ private:
     std::vector<uint8_t> splat_;            // res*res*kSplatChannels, one byte per layer
     uint64_t             splat_version_ = 1;
     ChangedCells         splat_dirty_;      // since the last ConsumeSplatRect
+    ChangeLog            splat_changes_;
 };
 
 } // namespace schizo::scene

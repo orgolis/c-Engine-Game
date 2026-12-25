@@ -142,7 +142,8 @@ void ShowFoliage(EditorState& st, const std::shared_ptr<Entity>& object) {
     // whole terrain, so there the brush can only clear: say so.
     const auto all = [&](std::uint8_t v, const char* what) {
         EditFoliageMask(st, object, i, what);
-        plants->MutableLayers()[i].mask.assign(kCells, v);
+        std::vector<std::uint8_t>& mask = plants->MutableLayers()[i].mask;
+        mask.assign(mask.empty() ? kCells : mask.size(), v);
         st.editor_scene->MarkModified();
     };
     if (Tool("Clear all", false, "Remove this layer everywhere, then grow it where you drag")) all(0, "Clear foliage layer");

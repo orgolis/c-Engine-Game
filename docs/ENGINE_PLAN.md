@@ -191,7 +191,6 @@ GPU; and a floating origin for large worlds. See
 | [WLD-1] | Load the world's cells in the background | Partial | a cell is the entities inside it, switched on and off; nothing is loaded or freed | M |
 | [WLD-2] | Merged far geometry (HLOD), simpler far materials | Missing | | L |
 | [WLD-3] | Several terrains as one large world | Partial | needs WLD-1 and WLD-6 | L |
-| NEW-29 | Plants on a large terrain | Partial | a mask has 128 squares a side whatever the terrain's size, and another size is read wrong without a word. A layer ends at 400,000 plants. Spreading them over 32 km takes a minute | M |
 | NEW-26 | Terrains of more than 2,048 cells a side | Missing | on 16 km a cell is 8 m wide. A larger one loads with wrong heights, without a word | M |
 | [WLD-4] | Day and night | Missing | a clock that moves the sun, the sky and the fog, and that a game can read | M |
 | [WLD-5] | Weather | Missing | rain, snow, wetness, wind | M |

@@ -1185,13 +1185,17 @@ void ShowInspector(EditorState& editor_state) {
             bool changed = false, committed = false;
             int  remove = -1;
             size_t total = 0;
-            for (const auto& s : foliage_comp->Scatter(*terrain_comp)) total += s.count;
+            const std::vector<sc::FoliageScatter>& stands = foliage_comp->Scatter(*terrain_comp);
+            for (const auto& s : stands) total += s.count;
             ImGui::TextDisabled("%zu instances over the terrain", total);
             for (int li = 0; li < static_cast<int>(layers.size()); ++li) {
                 sc::FoliageLayer& l = layers[static_cast<size_t>(li)];
                 ImGui::PushID(9000 + li);
                 const std::string head = l.name + "###folayer";
                 if (ImGui::TreeNodeEx(head.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+                    if (static_cast<size_t>(li) < stands.size() && stands[static_cast<size_t>(li)].kept < 1.0f)
+                        ImGui::TextWrapped("Only %.0f%% of its plants are placed: a layer has at most %d on one terrain.",
+                                           stands[static_cast<size_t>(li)].kept * 100.0f, static_cast<int>(sc::kFoliageMost));
                     char nb[64];
                     std::snprintf(nb, sizeof nb, "%s", l.name.c_str());
                     if (ImGui::InputText("Name", nb, sizeof nb)) { l.name = nb; changed = true; }
@@ -1296,6 +1300,20 @@ void ShowInspector(EditorState& editor_state) {
                         int on = l.on_texture_layer + 1;
                         if (ImGui::Combo("On", &on, tex, 5)) { l.on_texture_layer = on - 1; changed = true; }
                         if (l.on_texture_layer >= 0) changed |= ImGui::SliderFloat("Layer at least", &l.min_texture_weight, 0.05f, 1.0f);
+                        // How fine the brush can paint: on a terrain of 4 km a dot of 128 is 32 m wide.
+                        const int  dots = l.mask_res();
+                        const auto side = [&](int n) { return terrain_comp->GetSize() / static_cast<float>(n); };
+                        char now[64];
+                        std::snprintf(now, sizeof now, "%d x %d (%.1f m)", dots, dots, side(dots));
+                        if (ImGui::BeginCombo("Painted density", now)) {
+                            for (int n = sc::kFoliageMaskRes; n <= sc::kFoliageMaskResMost; n *= 2) {
+                                char what[64];
+                                std::snprintf(what, sizeof what, "%d x %d (%.1f m)", n, n, side(n));
+                                if (ImGui::Selectable(what, n == dots) && n != dots) { l.set_mask_res(n); changed = committed = true; }
+                            }
+                            ImGui::EndCombo();
+                        }
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Dots of the density you paint with the foliage brush, and how wide each is");
                         if (!l.mask.empty() && ImGui::SmallButton("Forget painted density")) { l.mask.clear(); committed = true; }
                         ImGui::TreePop();
                     }
