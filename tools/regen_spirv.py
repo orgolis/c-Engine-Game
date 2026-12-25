@@ -54,9 +54,8 @@ def code(words: list[int]) -> list[int]:
 
 
 def source_of(name: str) -> Path:
-    for folder in (HERE, VULKAN / "shaders"):   # as shadersource_check looks for them
-        if (folder / name).exists():
-            return folder / name
+    if (HERE / name).exists():
+        return HERE / name
     sys.exit(f"shader_table.h names {name}, and there is no such source")
 
 

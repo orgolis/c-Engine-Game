@@ -100,7 +100,7 @@ cmake -S "$gws_repo_root" -B "$gws_build" -G Ninja \
     -DCMAKE_RC_COMPILER="$gws_toolchain/bin/x86_64-w64-mingw32-windres" \
     -DVulkan_INCLUDE_DIR="$gws_deps/include" \
     -DVulkan_LIBRARY="$gws_deps/lib/libvulkan-1.dll.a" \
-    -DGWS_ENABLE_GLSLANG_RUNTIME=OFF -DBUILD_TESTS=OFF
+    -DBUILD_TESTS=OFF
 
 echo "[4/8] Building the Windows runtime"
 cmake --build "$gws_build" --target editor --parallel 4

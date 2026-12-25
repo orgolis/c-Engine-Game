@@ -2,10 +2,8 @@
 // ============================================================================
 // shader_compile_service — GLSL to SPIR-V, for generated material shaders (4.1).
 //
-// The engine cannot compile GLSL in-process: GWS_HAS_GLSLANG is defined nowhere,
-// because the glslang wrapper links only under MSVC and this is a MinGW build.
-// Runtime shader compilation has never worked here, so every shader the engine
-// runs is precompiled at build time.
+// The engine does not compile GLSL in-process: every shader it ships is
+// precompiled SPIR-V.
 //
 // A material graph breaks that assumption -- its shader does not exist until a
 // user makes it. So the editor invokes glslangValidator as a subprocess and

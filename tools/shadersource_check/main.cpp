@@ -13,31 +13,13 @@
 //
 // So: compile each source and compare it to the array that actually ships.
 //
-// WHERE THE SOURCES LIVE — and why this check reads two directories.
-//
-// There are two shader directories, for a reason that is historical rather
-// than designed:
-//
-//   tools/                              — the live sources. regen_spirv.py
-//                                         compiles them into the shipped arrays.
-//   engine/renderer/gpu/vulkan/shaders/ — created by #67, which extracted GLSL
-//                                         that had only ever existed as inline
-//                                         C++ string literals.
-//
-// For the shaders that were genuinely inline-only, that extraction gave them
-// their first real home and `shaders/` is where they belong. But eight of the
-// files #67 created already had a maintained source in tools/, so those became
-// frozen 2026-08-10 snapshots of whatever shipped that day while tools/ kept
-// moving. This check originally read only `shaders/`, which meant it compared
-// the shipped array against the copy nobody edits: three cases went red for
-// drift that had already been shipped correctly, and — far worse — a green
-// result certified a file the engine does not build from. The check written to
-// stop "you edit a shader and nothing changes" was reinforcing it.
-//
-// So a source is resolved from tools/ FIRST and `shaders/` only as a fallback,
-// which is the order in which they are authoritative. And a name present in
-// BOTH is itself a failure (see check_no_duplicate_sources) — one shader, one
-// home, or this grows back.
+// ONE SOURCE FOR EACH SHADER. The sources are the files in tools/, which
+// regen_spirv.py compiles into the arrays. There used to be more: a folder of
+// copies below engine/, and shader texts inside the renderer's .cpp files,
+// which nothing compiled. They drifted, and an edit of one did nothing. So a
+// shader file below engine/, editor/ or game/, a shader file in a folder below
+// tools/, and a shader text in the renderer's code all fail here, by name. This
+// part needs no compiler.
 //
 // WHAT COUNTS AS EQUAL. SPIR-V carries debug annotations (OpSource, OpName,
 // OpLine, OpSourceExtension…) and a header word identifying which compiler
@@ -48,7 +30,7 @@
 // switched off. So this walks the instruction stream and compares everything
 // EXCEPT debug instructions, which is the strongest claim that is also stable.
 //
-// Skips (does not fail) when glslangValidator is absent, like the GPU checks do.
+// The comparison is skipped (it does not fail) when glslangValidator is absent.
 // ============================================================================
 #include <algorithm>
 #include <cstdint>
@@ -140,7 +122,7 @@ fs::path find_glslang() {
 fs::path find_repo_root(const fs::path& exe_dir) {
     std::error_code ec;
     for (fs::path d = exe_dir; !d.empty(); d = d.parent_path()) {
-        if (fs::is_directory(d / "engine" / "renderer" / "gpu" / "vulkan" / "shaders", ec) &&
+        if (fs::exists(d / "engine" / "renderer" / "gpu" / "vulkan" / "shader_table.h", ec) &&
             fs::is_directory(d / "tools", ec))
             return d;
         if (d == d.parent_path()) break;
@@ -148,53 +130,51 @@ fs::path find_repo_root(const fs::path& exe_dir) {
     return {};
 }
 
-fs::path live_dir(const fs::path& root)  { return root / "tools"; }
-fs::path extracted_dir(const fs::path& root) {
-    return root / "engine" / "renderer" / "gpu" / "vulkan" / "shaders";
-}
-
-// tools/ first: that is the directory regen_spirv.py compiles from, so it is
-// the one whose contents actually become the shipped array.
-fs::path resolve_source(const fs::path& root, const char* file) {
-    std::error_code ec;
-    const fs::path a = live_dir(root) / file;
-    if (fs::exists(a, ec)) return a;
-    const fs::path b = extracted_dir(root) / file;
-    if (fs::exists(b, ec)) return b;
-    return {};
-}
-
 struct Case {
-    const char*     file;      // resolved via resolve_source()
+    const char*     file;      // in tools/
     const uint32_t* shipped;
     uint32_t        shipped_bytes;
     const char*     defines = "";   // e.g. "-DGWS_RAY_QUERY" for a variant
 };
 
-// One shader, one home. A name in both directories is the defect that made
-// this check validate the wrong file for two months: the copy nobody compiles
-// drifts, and whichever way the check happens to resolve it, half its answers
-// are about a file that does not ship. Fails by name so the fix is obvious.
-void check_no_duplicate_sources(const fs::path& root) {
+bool is_shader_file(const fs::path& p) {
+    const std::string e = p.extension().string();
+    for (const char* s : {".vert", ".frag", ".comp", ".geom", ".tesc", ".tese", ".glsl"})
+        if (e == s) return true;
+    return false;
+}
+
+// Every shader has its one source in tools/ itself (see the top).
+void check_one_source(const fs::path& root) {
     std::error_code ec;
-    const fs::path live = live_dir(root), extracted = extracted_dir(root);
-    std::vector<std::string> dupes;
-    for (const auto& e : fs::directory_iterator(extracted, ec)) {
-        if (!e.is_regular_file(ec)) continue;
-        const std::string name = e.path().filename().string();
-        if (fs::exists(live / name, ec)) dupes.push_back(name);
+    std::vector<std::string> found;
+    const auto name = [&](const fs::path& p) { return p.lexically_relative(root).generic_string(); };
+    size_t in_tools = 0, code_files = 0;
+
+    for (const char* top : {"engine", "editor", "game", "tools"}) {
+        for (auto it = fs::recursive_directory_iterator(root / top, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            const fs::path& p = it->path();
+            if (!is_shader_file(p)) continue;
+            if (p.parent_path() == root / "tools") ++in_tools;
+            else found.push_back(name(p));
+        }
     }
-    std::sort(dupes.begin(), dupes.end());
-    if (dupes.empty()) {
-        check(true, "every shader source has exactly one home");
-        return;
+    for (auto it = fs::recursive_directory_iterator(root / "engine" / "renderer", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        const std::string e = it->path().extension().string();
+        if (e != ".cpp" && e != ".h") continue;
+        ++code_files;
+        std::ifstream f(it->path(), std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        if (text.find("#version ") != std::string::npos) found.push_back(name(it->path()) + " (a shader text in the code)");
     }
-    std::string msg = "shader sources exist in BOTH tools/ and "
-                      "engine/renderer/gpu/vulkan/shaders/:";
-    for (const auto& d : dupes) msg += "\n         " + d;
-    msg += "\n       tools/ is the copy regen_spirv.py builds from, so the"
-           "\n       other is dead weight that silently drifts. Delete it.";
-    check(false, msg);
+    std::sort(found.begin(), found.end());
+
+    // Nothing found because nothing was looked at would not be a pass.
+    check(in_tools > 0 && code_files > 0, "looked at " + std::to_string(in_tools) + " shaders in tools/ and " +
+                                              std::to_string(code_files) + " files of the renderer");
+    std::string msg = "every shader has its one source in tools/";
+    for (const auto& s : found) msg += "\n         also: " + s;
+    check(found.empty(), msg);
 }
 
 }  // namespace
@@ -206,16 +186,21 @@ int main(int argc, char** argv) {
     const fs::path glslang = find_glslang();
     const fs::path root    = find_repo_root(exe_dir);
 
-    if (glslang.empty()) {
-        std::printf("SKIP shadersource_check: glslangValidator not found (set VULKAN_SDK)\n");
-        return 0;
-    }
     if (root.empty()) {
         std::printf("SKIP shadersource_check: needs a source checkout, not an installed engine\n");
         return 0;
     }
 
-    check_no_duplicate_sources(root);
+    check_one_source(root);
+    const int source_fail = g_fail;   // everything after this is drift
+    if (source_fail)
+        std::printf("FAIL shadersource_check: a shader has a source outside tools/. Nothing builds it.\n"
+                    "Keep the one in tools/ and delete the other.\n");
+
+    if (glslang.empty()) {
+        std::printf("SKIP the comparison with what ships: glslangValidator not found (set VULKAN_SDK)\n");
+        return source_fail ? 1 : 0;
+    }
 
     // Shader hot reload tells which shipped shader a module was made from by
     // its words. Rows that ship the very same words from different sources
@@ -239,7 +224,6 @@ int main(int argc, char** argv) {
         if (!clash.empty())
             std::printf("  NOTE shipped shaders with the same words (hot reload reloads them together):%s\n", clash.c_str());
     }
-    const int dup_fail = g_fail;   // everything after this is drift
 
     const Case cases[] = {
 #define GWS_CASE(file, defines, words, bytes) {file, words, bytes, defines},
@@ -257,9 +241,9 @@ int main(int argc, char** argv) {
         const std::string label =
             *c.defines ? std::string(c.file) + " [" + c.defines + "]" : std::string(c.file);
 
-        const fs::path src = resolve_source(root, c.file);
-        if (src.empty()) {
-            check(false, label + ": source file is in neither tools/ nor shaders/");
+        const fs::path src = root / "tools" / c.file;
+        if (!fs::exists(src, ec)) {
+            check(false, label + ": there is no such source in tools/");
             continue;
         }
 
@@ -299,16 +283,8 @@ int main(int argc, char** argv) {
     std::printf("\n%d passed, %d failed", g_pass, g_fail);
     if (g_skip) std::printf(", %d skipped", g_skip);
     std::printf("\n");
-    // Two failures mean two different things and have two different fixes.
-    // Printing the drift remedy for a duplicate-source failure sends the
-    // reader to regenerate a header that was never the problem.
-    const int drift_fail = g_fail - dup_fail;
-    if (drift_fail)
+    if (g_fail > source_fail)
         std::printf("FAIL shadersource_check — a shader source no longer matches the shipped SPIR-V.\n"
                     "After an edit, run: python tools/regen_spirv.py\n");
-    if (dup_fail)
-        std::printf("FAIL shadersource_check — a shader source exists in two directories.\n"
-                    "Delete the copy under engine/renderer/gpu/vulkan/shaders/; tools/ is the\n"
-                    "one regen_spirv.py compiles and therefore the one that ships.\n");
     return g_fail ? 1 : 0;
 }

@@ -57,67 +57,6 @@ static_assert(sizeof(LightEnvUniform) == 192, "LightEnvUniform must be 192 bytes
 constexpr VkFormat kBackFormat      = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat kBackDepthFormat = VK_FORMAT_D32_SFLOAT;
 
-// Vertex / accumulation fragment shader sources — see transparent_pass.{vert,frag}.
-constexpr const char* kTransparentVertSrc = R"GLSL(
-#version 450
-layout(location = 0) in vec3 inPosition;
-layout(location = 1) in vec3 inNormal;
-layout(location = 2) in vec2 inUV;
-layout(location = 3) in vec4 inTangent;
-layout(push_constant) uniform PC { mat4 mvp; mat4 model; } pc;
-layout(location = 0) out vec3 outWorldPos;
-layout(location = 1) out vec3 outNormal;
-layout(location = 2) out vec2 outUV;
-layout(location = 3) out vec3 outTangent;
-layout(location = 4) out vec3 outBitangent;
-layout(location = 5) flat out float outScale;
-void main() {
-    vec4 wp = pc.model * vec4(inPosition, 1.0);
-    outWorldPos = wp.xyz;
-    mat3 nrm = mat3(pc.model);
-    outNormal    = normalize(nrm * inNormal);
-    outTangent   = normalize(nrm * inTangent.xyz);
-    outBitangent = normalize(cross(outNormal, outTangent) * inTangent.w);
-    outUV = inUV;
-    outScale = (length(nrm[0]) + length(nrm[1]) + length(nrm[2])) / 3.0;
-    gl_Position = pc.mvp * vec4(inPosition, 1.0);
-}
-)GLSL";
-
-// Note: kTransparentFragSrc is too long to embed inline — relied on entirely
-// via the SPIR-V fallback. Runtime glslang compilation on MSVC will skip
-// this shader and use the pre-baked SPIR-V (which is fine since the source
-// is checked into tools/transparent_pass.frag).
-constexpr const char* kTransparentFragSrc = nullptr;
-
-constexpr const char* kCompositeVertSrc = R"GLSL(
-#version 450
-layout(location = 0) out vec2 outUV;
-void main() {
-    outUV = vec2((gl_VertexIndex == 1) ? 2.0 : 0.0,
-                 (gl_VertexIndex == 2) ? 2.0 : 0.0);
-    gl_Position = vec4(outUV * 2.0 - 1.0, 0.0, 1.0);
-}
-)GLSL";
-
-constexpr const char* kCompositeFragSrc = R"GLSL(
-#version 450
-layout(location = 0) in vec2 inUV;
-layout(set = 0, binding = 0) uniform sampler2D accumTex;
-layout(set = 0, binding = 1) uniform sampler2D revealTex;
-layout(location = 0) out vec4 outColor;
-void main() {
-    vec4  accum     = texture(accumTex,  inUV);
-    float revealage = texture(revealTex, inUV).r;
-    if (revealage >= 1.0 - 1e-5) {
-        outColor = vec4(0.0, 0.0, 0.0, 1.0);
-        return;
-    }
-    vec3 average = accum.rgb / max(accum.a, 1e-4);
-    outColor = vec4(average * (1.0 - revealage), revealage);
-}
-)GLSL";
-
 constexpr VkFormat kAccumFormat  = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat kRevealFormat = VK_FORMAT_R16_SFLOAT;
 
@@ -775,12 +714,10 @@ bool VulkanTransparentPass::create_composite_resources(VkImageView hdr_color_vie
     if (vkCreateFramebuffer(vk, &fbi, nullptr, &composite_framebuffer_) != VK_SUCCESS) return false;
 
     // Composite pipeline.
-    auto cvert = shader_registry_->compile_glsl(kCompositeVertSrc, ShaderStage::Vertex,   "transparent_composite.vert");
-    if (!cvert) cvert = shader_registry_->create_from_spirv(kTransparentCompositeVertSpv, kTransparentCompositeVertSpv_size,
-                                                            ShaderStage::Vertex, "transparent_composite.vert");
-    auto cfrag = shader_registry_->compile_glsl(kCompositeFragSrc, ShaderStage::Fragment, "transparent_composite.frag");
-    if (!cfrag) cfrag = shader_registry_->create_from_spirv(kTransparentCompositeFragSpv, kTransparentCompositeFragSpv_size,
-                                                            ShaderStage::Fragment, "transparent_composite.frag");
+    auto cvert = shader_registry_->create_from_spirv(kTransparentCompositeVertSpv, kTransparentCompositeVertSpv_size,
+                                                     ShaderStage::Vertex, "transparent_composite.vert");
+    auto cfrag = shader_registry_->create_from_spirv(kTransparentCompositeFragSpv, kTransparentCompositeFragSpv_size,
+                                                     ShaderStage::Fragment, "transparent_composite.frag");
     if (!cvert || !cfrag) return false;
 
     VkPipelineLayoutCreateInfo cpl{};
@@ -1142,15 +1079,10 @@ bool VulkanTransparentPass::initialize(VulkanDevice* device,
     shader_registry_ = std::make_unique<VulkanShaderRegistry>();
     if (!shader_registry_->initialize(device_)) return false;
 
-    auto vert = shader_registry_->compile_glsl(kTransparentVertSrc, ShaderStage::Vertex, "transparent.vert");
-    if (!vert) vert = shader_registry_->create_from_spirv(kTransparentVertSpv, kTransparentVertSpv_size,
-                                                          ShaderStage::Vertex, "transparent.vert");
-    std::shared_ptr<ShaderModule> frag;
-    if (kTransparentFragSrc != nullptr) {
-        frag = shader_registry_->compile_glsl(kTransparentFragSrc, ShaderStage::Fragment, "transparent.frag");
-    }
-    if (!frag) frag = shader_registry_->create_from_spirv(kTransparentFragSpv, kTransparentFragSpv_size,
-                                                          ShaderStage::Fragment, "transparent.frag");
+    auto vert = shader_registry_->create_from_spirv(kTransparentVertSpv, kTransparentVertSpv_size,
+                                                    ShaderStage::Vertex, "transparent.vert");
+    auto frag = shader_registry_->create_from_spirv(kTransparentFragSpv, kTransparentFragSpv_size,
+                                                    ShaderStage::Fragment, "transparent.frag");
     if (!vert || !frag) {
         spdlog::error("VulkanTransparentPass: failed to load accum shaders"); return false;
     }

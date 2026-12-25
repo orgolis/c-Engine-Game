@@ -195,7 +195,8 @@ python tools/regen_spirv.py
 
 It compiles every shader in `engine/renderer/gpu/vulkan/shader_table.h` (10 seconds) and
 rewrites the arrays whose code has changed. `tools/shadersource_check` fails when a shipped
-array no longer matches its source.
+array no longer matches its source, and when a shader has a second source: a shader file
+outside `tools/`, or a shader text in the renderer's code.
 
 ## Why it is built this way
 

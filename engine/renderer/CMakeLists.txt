@@ -165,7 +165,6 @@ target_link_libraries(renderer PUBLIC
     scene
     Vulkan::Vulkan
     vma
-    glslang_wrapper
     gws_trace       # GPU zones into the trace (gpu_zones.cpp)
 )
 target_link_libraries(renderer PRIVATE

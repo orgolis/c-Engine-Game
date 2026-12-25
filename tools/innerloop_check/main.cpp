@@ -268,7 +268,7 @@ int main(int argc, char** argv) {
         }
         fs::path shader;
         for (fs::path d = g_exe_dir; !d.empty(); d = d.parent_path()) {
-            const fs::path c = d / "engine" / "renderer" / "gpu" / "vulkan" / "shaders" / "lighting_pass.frag";
+            const fs::path c = d / "tools" / "lighting_pass.frag";
             std::error_code ec;
             if (fs::exists(c, ec)) { shader = c; break; }
             if (d == d.parent_path()) break;

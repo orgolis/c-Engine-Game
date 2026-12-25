@@ -415,105 +415,6 @@ void VulkanGBuffer::end_geometry_pass(VkCommandBuffer cmd) {
 
 namespace {
 
-// ---------------- Scene pipeline shaders ----------------
-// Vertex: position (vec3) + normal (vec3) + uv (vec2) + tangent (vec4).
-// Fragment samples 5 per-material textures (set=1) and writes them into
-// the G-Buffer attachments. World position comes through unchanged from
-// the model matrix multiplication of the input position.
-constexpr const char* kSceneVertSrc = R"GLSL(
-#version 450
-layout(location = 0) in vec3 inPosition;
-layout(location = 1) in vec3 inNormal;
-layout(location = 2) in vec2 inUV;
-layout(location = 3) in vec4 inTangent;
-layout(push_constant) uniform PC {
-    mat4 mvp;
-    mat4 model;
-} pc;
-layout(location = 0) out vec3 outWorldPos;
-layout(location = 1) out vec3 outNormal;
-layout(location = 2) out vec2 outUV;
-layout(location = 3) out vec3 outTangent;
-layout(location = 4) out vec3 outBitangent;
-void main() {
-    vec4 wp     = pc.model * vec4(inPosition, 1.0);
-    outWorldPos = wp.xyz;
-    // Cheap normal-matrix approximation: use the model matrix's rotational
-    // part. Fine for uniformly-scaled meshes; non-uniform scales need a
-    // proper inverse-transpose, which we'll add when the scene system
-    // tracks transform hierarchies.
-    mat3 nrm    = mat3(pc.model);
-    outNormal   = normalize(nrm * inNormal);
-    outTangent  = normalize(nrm * inTangent.xyz);
-    outBitangent = normalize(cross(outNormal, outTangent) * inTangent.w);
-    outUV       = inUV;
-    gl_Position = pc.mvp * vec4(inPosition, 1.0);
-}
-)GLSL";
-
-constexpr const char* kSceneFragSrc = R"GLSL(
-#version 450
-layout(location = 0) in vec3 inWorldPos;
-layout(location = 1) in vec3 inNormal;
-layout(location = 2) in vec2 inUV;
-layout(location = 3) in vec3 inTangent;
-layout(location = 4) in vec3 inBitangent;
-
-layout(set = 1, binding = 0) uniform MaterialUBO {
-    vec4  base_color_factor;
-    float metallic_factor;
-    float roughness_factor;
-    float occlusion_strength;
-    float normal_scale;
-    vec4  emissive_factor;
-} mat;
-layout(set = 1, binding = 1) uniform sampler2D albedoMap;
-layout(set = 1, binding = 2) uniform sampler2D normalMap;
-layout(set = 1, binding = 3) uniform sampler2D mrMap; // green=R, blue=M (glTF)
-layout(set = 1, binding = 4) uniform sampler2D aoMap;
-layout(set = 1, binding = 5) uniform sampler2D emissiveMap;
-
-layout(location = 0) out vec4 outNormalRoughness;
-layout(location = 1) out vec4 outAlbedoMetallic;
-layout(location = 2) out vec4 outMaterial;
-layout(location = 3) out vec4 outSurface;   // (the shipped tools/gbuffer_scene.frag packs the material's layer)
-
-void main() {
-    vec4 base = texture(albedoMap, inUV) * mat.base_color_factor;
-
-    // Alpha cutout. emissive_factor.a doubles as alpha_cutoff (set on the
-    // CPU side via EntityMaterialCache when the MeshRendererComponent has
-    // its "Transparent" flag on). Cutoff == 0 means "opaque, no discard"
-    // so opaque materials are unaffected.
-    float alpha_cutoff = mat.emissive_factor.a;
-    if (alpha_cutoff > 0.0 && base.a < alpha_cutoff) discard;
-
-    vec3 nmap = texture(normalMap, inUV).xyz * 2.0 - 1.0;
-    nmap.xy *= mat.normal_scale;
-    mat3 TBN = mat3(normalize(inTangent), normalize(inBitangent), normalize(inNormal));
-    vec3 N   = normalize(TBN * nmap);
-
-    vec3 mr  = texture(mrMap, inUV).rgb;
-    float roughness = clamp(mr.g * mat.roughness_factor, 0.04, 1.0);
-    float metallic  = clamp(mr.b * mat.metallic_factor, 0.0, 1.0);
-
-    // AO and emissive use additive / multiplier combine so the per-material
-    // factors are visible without an asset texture (default textures are
-    // white / black respectively, which would otherwise zero either signal
-    // out via the strict glTF combine).
-    float ao   = texture(aoMap, inUV).r * mat.occlusion_strength;
-    vec3  emis = mat.emissive_factor.rgb + texture(emissiveMap, inUV).rgb;
-
-    outNormalRoughness  = vec4(N, roughness);
-    outAlbedoMetallic   = vec4(base.rgb, metallic);
-    // Pack emissive RGB + AO into the 4th attachment. Previously this
-    // stored emissive *luminance* only, so coloured glows were impossible
-    // and the lighting pass never sampled it anyway.
-    outMaterial         = vec4(emis, ao);
-    outSurface          = vec4(0.0, 0.0, 0.0, 128.0 / 255.0);
-}
-)GLSL";
-
 // 80-byte push constant block: mat4 mvp + mat4 model. Under 128-byte spec
 // guarantee. Vertex stage only — fragment reads from the material UBO.
 struct ScenePushConstants {
@@ -526,18 +427,12 @@ struct ScenePushConstants {
 void VulkanGBuffer::create_scene_pipeline() {
     VkDevice vk_device = device_->get_device();
 
-    auto vert = shader_registry_->compile_glsl(kSceneVertSrc, ShaderStage::Vertex,   "gbuffer_scene.vert");
-    if (!vert) {
-        vert = shader_registry_->create_from_spirv(kGBufferSceneVertSpv, kGBufferSceneVertSpv_size,
-                                                   ShaderStage::Vertex, "gbuffer_scene.vert");
-    }
-    auto frag = shader_registry_->compile_glsl(kSceneFragSrc, ShaderStage::Fragment, "gbuffer_scene.frag");
-    if (!frag) {
-        frag = shader_registry_->create_from_spirv(kGBufferSceneFragSpv, kGBufferSceneFragSpv_size,
-                                                   ShaderStage::Fragment, "gbuffer_scene.frag");
-    }
+    auto vert = shader_registry_->create_from_spirv(kGBufferSceneVertSpv, kGBufferSceneVertSpv_size,
+                                                    ShaderStage::Vertex, "gbuffer_scene.vert");
+    auto frag = shader_registry_->create_from_spirv(kGBufferSceneFragSpv, kGBufferSceneFragSpv_size,
+                                                    ShaderStage::Fragment, "gbuffer_scene.frag");
     if (!vert || !frag) {
-        throw std::runtime_error("Failed to compile scene-pass shaders");
+        throw std::runtime_error("Failed to create scene-pass shaders");
     }
 
     VkPushConstantRange push_range{};
@@ -1000,9 +895,8 @@ void VulkanGBuffer::create_terrain_pipeline() {
         }
     }
 
-    // GCC builds can't compile GLSL at runtime → always use the precompiled
-    // SPIR-V. The terrain vertex stage is byte-identical to the scene vertex
-    // stage but kept as its own module for a self-contained shader pair.
+    // The terrain vertex stage is byte-identical to the scene vertex stage but
+    // kept as its own module for a self-contained shader pair.
     auto vert = shader_registry_->create_from_spirv(
         kGBufferTerrainVertSpv, kGBufferTerrainVertSpv_size,
         ShaderStage::Vertex, "gbuffer_terrain.vert");

@@ -702,9 +702,9 @@ if(MINGW)
 endif()
 
 # shadersource_check: the GLSL a human edits must still compile to the SPIR-V
-# that ships. shaders/lighting_pass.frag had been sitting broken in the tree
-# because nothing ever fed it to a compiler. Compares the instruction stream
-# minus debug info, so a toolchain upgrade does not read as drift.
+# that ships, and every shader has one source, in tools/. Compares the
+# instruction stream minus debug info, so a toolchain upgrade does not read as
+# drift.
 add_executable(shadersource_check shadersource_check/main.cpp)
 target_include_directories(shadersource_check PRIVATE ../engine/renderer/gpu/vulkan)
 target_compile_features(shadersource_check PRIVATE cxx_std_20)

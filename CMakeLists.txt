@@ -94,9 +94,8 @@ endfunction()
 # glslangValidator, shipped beside the editor (4.1).
 #
 # The material graph produces a shader that does not exist until a user makes
-# one, and this engine cannot compile GLSL in-process: GWS_HAS_GLSLANG is never
-# defined because the glslang wrapper links only under MSVC and this is a MinGW
-# build. So the editor invokes the standalone compiler as a subprocess.
+# one, and this engine does not compile GLSL in-process. So the editor invokes
+# the standalone compiler as a subprocess.
 #
 # It is COPIED IN rather than assumed present. Someone using the editor is not a
 # Vulkan developer and will not have the SDK; requiring it would mean material
@@ -177,9 +176,6 @@ find_package(Vulkan REQUIRED)
 
 # Vulkan Memory Allocator (header-only)
 add_subdirectory(third_party/vma)
-
-# glslang (shader compilation)
-add_subdirectory(third_party/glslang)
 
 # tinygltf (glTF 2.0 loader)
 add_subdirectory(third_party/tinygltf)

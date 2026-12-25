@@ -257,131 +257,6 @@ void VulkanPostProcessing::create_taa_resources() {
     }
 }
 
-// Synced from engine/renderer/gpu/vulkan/shaders/tonemap.vert.
-// Embedded so the post-processing module can compile its pipeline at
-// startup without runtime file lookups.
-static const char* kTonemapVertSrc = R"GLSL(
-#version 450
-layout(location = 0) out vec2 outTexCoord;
-void main() {
-    outTexCoord = vec2((gl_VertexIndex == 0) ? 2.0 : 0.0,
-                       (gl_VertexIndex == 2) ? 2.0 : 0.0);
-    gl_Position = vec4(outTexCoord * 2.0 - 1.0, 0.0, 1.0);
-}
-)GLSL";
-
-// Tone mapping with optional additive bloom composite. Bloom is sampled
-// from bloom_mips_[0] (1/2 resolution) with linear filtering for an
-// implicit upsample. When bloom is disabled, binding 1 is bound to the
-// input texture so the shader still has a valid sampler — the
-// `bloomIntensity == 0` path at runtime makes its contribution vanish.
-static const char* kTonemapFragSrc = R"GLSL(
-#version 450
-layout(location = 0) in vec2 inTexCoord;
-layout(location = 0) out vec4 outColor;
-layout(set = 0, binding = 0) uniform sampler2D inputTexture;
-layout(set = 0, binding = 1) uniform sampler2D bloomTexture;
-layout(set = 0, binding = 3) uniform sampler2D sceneDepth;
-layout(set = 0, binding = 2) readonly buffer ExposureBuffer {
-    float exposure;
-    float _pad0;
-    float _pad1;
-    float _pad2;
-} autoExposure;
-layout(push_constant) uniform TonemapConstants {
-    float exposure;
-    float gamma;
-    float contrast;
-    float saturation;
-    float bloomIntensity;
-    float skyExposure;   // > 0: the sky (depth at the far plane) takes this exposure, not the live one
-    float _pad1;
-    float _pad2;
-} pc;
-vec3 ACESFilm(vec3 x) {
-    const float a = 2.51;
-    const float b = 0.03;
-    const float c = 2.43;
-    const float d = 0.59;
-    const float e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-}
-void main() {
-    vec3 color = texture(inputTexture, inTexCoord).rgb;
-    vec3 bloom = texture(bloomTexture, inTexCoord).rgb;
-    color += bloom * pc.bloomIntensity;
-    float live_exp = autoExposure.exposure;
-    float exp_used = live_exp > 0.0 ? live_exp : pc.exposure;
-    if (pc.skyExposure > 0.0 && texture(sceneDepth, inTexCoord).r <= 0.0) exp_used = pc.skyExposure;
-    color *= exp_used;
-    color = ACESFilm(color);
-    color = mix(vec3(0.5), color, pc.contrast);
-    float lum = dot(color, vec3(0.299, 0.587, 0.114));
-    color = mix(vec3(lum), color, pc.saturation);
-    color = pow(color, vec3(1.0 / pc.gamma));
-    outColor = vec4(color, 1.0);
-}
-)GLSL";
-
-// TAA "placeholder" shader — temporal smear without reprojection.
-// `outColor = mix(history, current, blendFactor)`. With blendFactor close
-// to 1.0 the history influence is small (sharp); close to 0.0 means
-// heavy smear (test that history actually feeds in). A real TAA would
-// reproject `history` using motion vectors and reject disocclusions.
-static const char* kTaaFragSrc = R"GLSL(
-#version 450
-layout(location = 0) in vec2 inTexCoord;
-layout(location = 0) out vec4 outColor;
-layout(set = 0, binding = 0) uniform sampler2D currentTex;
-layout(set = 0, binding = 1) uniform sampler2D historyTex;
-layout(push_constant) uniform TaaConstants {
-    float blendFactor;
-    float _pad[3];
-} pc;
-void main() {
-    vec3 current = texture(currentTex, inTexCoord).rgb;
-    vec3 history = texture(historyTex, inTexCoord).rgb;
-    outColor = vec4(mix(history, current, clamp(pc.blendFactor, 0.0, 1.0)), 1.0);
-}
-)GLSL";
-
-// Bloom: bright-pass extract + 9-tap separable-friendly Gaussian. We do a
-// single-pass 9-tap radial sample for simplicity (not the textbook
-// separable horizontal+vertical that would need a ping-pong target).
-// Quality is rough but the GPU pass is real and exercises the full chain.
-static const char* kBloomFragSrc = R"GLSL(
-#version 450
-layout(location = 0) in vec2 inTexCoord;
-layout(location = 0) out vec4 outColor;
-layout(set = 0, binding = 0) uniform sampler2D inputTexture;
-layout(push_constant) uniform BloomConstants {
-    vec2  texelSize;     // 1 / source resolution
-    float threshold;
-    float intensity;
-} pc;
-
-vec3 brightPass(vec3 c) {
-    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    float over = max(0.0, lum - pc.threshold);
-    float k = over / max(lum, 1e-4);
-    return c * k;
-}
-
-void main() {
-    // 9-tap Gaussian weights (sigma ~ 1.5)
-    const float w[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
-    vec3 sum = brightPass(texture(inputTexture, inTexCoord).rgb) * w[0];
-    for (int i = 1; i < 5; ++i) {
-        vec2 off = vec2(float(i)) * pc.texelSize;
-        sum += brightPass(texture(inputTexture, inTexCoord + vec2(off.x, 0.0)).rgb) * w[i] * 0.5;
-        sum += brightPass(texture(inputTexture, inTexCoord - vec2(off.x, 0.0)).rgb) * w[i] * 0.5;
-        sum += brightPass(texture(inputTexture, inTexCoord + vec2(0.0, off.y)).rgb) * w[i] * 0.5;
-        sum += brightPass(texture(inputTexture, inTexCoord - vec2(0.0, off.y)).rgb) * w[i] * 0.5;
-    }
-    outColor = vec4(sum * pc.intensity, 1.0);
-}
-)GLSL";
-
 void VulkanPostProcessing::create_bloom_render_pass() {
     VkDevice vk_device = device_->get_device();
 
@@ -522,20 +397,12 @@ void VulkanPostProcessing::update_bloom_descriptor() {
 void VulkanPostProcessing::create_bloom_pipeline() {
     VkDevice vk_device = device_->get_device();
 
-    auto vert = shader_registry_->compile_glsl(kTonemapVertSrc, ShaderStage::Vertex,
-                                               "post_proc_fullscreen.vert");
-    if (!vert) {
-        vert = shader_registry_->create_from_spirv(kTonemapVertSpv, kTonemapVertSpv_size,
-                                                   ShaderStage::Vertex, "post_proc_fullscreen.vert");
-    }
-    auto frag = shader_registry_->compile_glsl(kBloomFragSrc, ShaderStage::Fragment,
-                                               "post_proc_bloom.frag");
-    if (!frag) {
-        frag = shader_registry_->create_from_spirv(kBloomFragSpv, kBloomFragSpv_size,
-                                                   ShaderStage::Fragment, "post_proc_bloom.frag");
-    }
+    auto vert = shader_registry_->create_from_spirv(kTonemapVertSpv, kTonemapVertSpv_size,
+                                                    ShaderStage::Vertex, "post_proc_fullscreen.vert");
+    auto frag = shader_registry_->create_from_spirv(kBloomFragSpv, kBloomFragSpv_size,
+                                                    ShaderStage::Fragment, "post_proc_bloom.frag");
     if (!vert || !frag) {
-        throw std::runtime_error("Failed to compile bloom shaders");
+        throw std::runtime_error("Failed to create bloom shaders");
     }
 
     VkPushConstantRange push_range{};
@@ -732,9 +599,8 @@ void VulkanPostProcessing::create_bloom_chain() {
         pli.pPushConstantRanges = &pr;
         if (vkCreatePipelineLayout(vk, &pli, nullptr, &bloom_chain_layout_) != VK_SUCCESS)
             throw std::runtime_error("bloom chain: pipeline layout");
-        auto vert = shader_registry_->compile_glsl(kTonemapVertSrc, ShaderStage::Vertex, "post_proc_fullscreen.vert");
-        if (!vert) vert = shader_registry_->create_from_spirv(kTonemapVertSpv, kTonemapVertSpv_size, ShaderStage::Vertex,
-                                                              "post_proc_fullscreen.vert");
+        auto vert = shader_registry_->create_from_spirv(kTonemapVertSpv, kTonemapVertSpv_size,
+                                                        ShaderStage::Vertex, "post_proc_fullscreen.vert");
         auto down = shader_registry_->create_from_spirv(kBloomDownFragSpv, kBloomDownFragSpv_size, ShaderStage::Fragment,
                                                         "post_proc_bloom_down.frag");
         auto up = shader_registry_->create_from_spirv(kBloomUpFragSpv, kBloomUpFragSpv_size, ShaderStage::Fragment,
@@ -1035,20 +901,12 @@ void VulkanPostProcessing::update_taa_descriptor() {
 void VulkanPostProcessing::create_taa_pipeline() {
     VkDevice vk_device = device_->get_device();
 
-    auto vert = shader_registry_->compile_glsl(kTonemapVertSrc, ShaderStage::Vertex,
-                                               "post_proc_fullscreen.vert");
-    if (!vert) {
-        vert = shader_registry_->create_from_spirv(kTonemapVertSpv, kTonemapVertSpv_size,
-                                                   ShaderStage::Vertex, "post_proc_fullscreen.vert");
-    }
-    auto frag = shader_registry_->compile_glsl(kTaaFragSrc, ShaderStage::Fragment,
-                                               "post_proc_taa.frag");
-    if (!frag) {
-        frag = shader_registry_->create_from_spirv(kTaaFragSpv, kTaaFragSpv_size,
-                                                   ShaderStage::Fragment, "post_proc_taa.frag");
-    }
+    auto vert = shader_registry_->create_from_spirv(kTonemapVertSpv, kTonemapVertSpv_size,
+                                                    ShaderStage::Vertex, "post_proc_fullscreen.vert");
+    auto frag = shader_registry_->create_from_spirv(kTaaFragSpv, kTaaFragSpv_size,
+                                                    ShaderStage::Fragment, "post_proc_taa.frag");
     if (!vert || !frag) {
-        throw std::runtime_error("Failed to compile TAA shaders");
+        throw std::runtime_error("Failed to create TAA shaders");
     }
 
     VkPushConstantRange push_range{};
@@ -1330,20 +1188,12 @@ void VulkanPostProcessing::create_descriptor_sets() {
 void VulkanPostProcessing::create_tonemap_pipeline() {
     VkDevice vk_device = device_->get_device();
 
-    auto vert = shader_registry_->compile_glsl(kTonemapVertSrc, ShaderStage::Vertex,
-                                               "post_proc_tonemap.vert");
-    if (!vert) {
-        vert = shader_registry_->create_from_spirv(kTonemapVertSpv, kTonemapVertSpv_size,
-                                                   ShaderStage::Vertex, "post_proc_tonemap.vert");
-    }
-    auto frag = shader_registry_->compile_glsl(kTonemapFragSrc, ShaderStage::Fragment,
-                                               "post_proc_tonemap.frag");
-    if (!frag) {
-        frag = shader_registry_->create_from_spirv(kTonemapFragSpv, kTonemapFragSpv_size,
-                                                   ShaderStage::Fragment, "post_proc_tonemap.frag");
-    }
+    auto vert = shader_registry_->create_from_spirv(kTonemapVertSpv, kTonemapVertSpv_size,
+                                                    ShaderStage::Vertex, "post_proc_tonemap.vert");
+    auto frag = shader_registry_->create_from_spirv(kTonemapFragSpv, kTonemapFragSpv_size,
+                                                    ShaderStage::Fragment, "post_proc_tonemap.frag");
     if (!vert || !frag) {
-        throw std::runtime_error("Failed to compile tone mapping shaders");
+        throw std::runtime_error("Failed to create tone mapping shaders");
     }
 
     VkPushConstantRange push_range{};

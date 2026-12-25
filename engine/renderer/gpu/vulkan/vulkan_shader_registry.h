@@ -52,7 +52,7 @@ struct PipelineShaders {
 
 /**
  * @class VulkanShaderRegistry
- * @brief Manages shader compilation, caching, and pipeline creation
+ * @brief Makes shader modules from the shipped SPIR-V, caches them, and makes pipelines
  */
 class VulkanShaderRegistry {
 public:
@@ -75,25 +75,6 @@ public:
     bool initialize(VulkanDevice* device);
     
     /**
-     * @brief Compile shader from GLSL source
-     * @param source GLSL source code
-     * @param stage Shader stage
-     * @param name Shader name for caching
-     * @return Compiled shader module
-     */
-    std::shared_ptr<ShaderModule> compile_glsl(const std::string& source,
-                                              ShaderStage stage,
-                                              const std::string& name);
-    
-    /**
-     * @brief Load shader from file
-     * @param path File path to GLSL shader
-     * @param stage Shader stage
-     * @return Compiled shader module
-     */
-    std::shared_ptr<ShaderModule> load_shader(const std::string& path, ShaderStage stage);
-    
-    /**
      * @brief Get cached shader
      * @param name Shader name
      * @return Cached shader module or nullptr
@@ -112,16 +93,9 @@ public:
                                        VkRenderPass render_pass);
     
     /**
-     * @brief Get built-in shader source
-     * @param name Shader name (e.g., "geometry_pass.vert")
-     * @return GLSL source code
-     */
-    std::string get_builtin_shader(const std::string& name);
-    
-    /**
      * @brief Create shader module from pre-compiled SPIR-V data.
-     * Used as a fallback on GCC/MinGW builds where runtime GLSL compilation
-     * is unavailable (glslang requires MSVC-ABI static libs).
+     * The words come from a *_spirv.h header, made from the GLSL in tools/ by
+     * tools/regen_spirv.py; shader_table.h lists them all.
      */
     std::shared_ptr<ShaderModule> create_from_spirv(const uint32_t* data,
                                                     uint32_t size_bytes,
@@ -138,19 +112,9 @@ private:
     std::unordered_map<std::string, std::shared_ptr<ShaderModule>> shader_cache_;
     
     // Helper functions
-    std::vector<uint32_t> compile_glsl_to_spirv(const std::string& source, 
-                                               ShaderStage stage,
-                                               const std::string& name);
-    
     VkShaderStageFlagBits stage_to_vk(ShaderStage stage);
     
     void cleanup_cache();
 };
-
-// Runtime-GLSL cost accounting (see the .cpp). Exposed so the editor's
-// --startup-probe can attribute cold start, which is what decides whether the
-// 17 compile_glsl call sites are worth converting to precompiled SPIR-V (#16).
-double gws_runtime_glsl_ms();
-int    gws_runtime_glsl_count();
 
 } // namespace gws::renderer::gpu

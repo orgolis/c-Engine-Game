@@ -304,8 +304,6 @@ void VulkanShadowMap::update_cascade_splits(const std::vector<float>& splits) {
 // Caster (depth-only) pipeline
 // ----------------------------------------------------------------------------
 
-namespace {
-
 // The caster fragment shader does an alpha test (cutoff packed into the
 // material's emissive_factor.a, just like the G-Buffer fragment shader). Only
 // casters whose material has a cutoff use it; opaque ones (cutoff 0) draw with
@@ -316,55 +314,14 @@ namespace {
 // materials use the user's cutoff. Blend materials get cutoff=0.5 (set on
 // the CPU side) so transparent objects cast binarised shadows instead of
 // solid ones.
-constexpr const char* kCasterVertSrc = R"GLSL(
-#version 450
-layout(location = 0) in vec3 inPosition;
-layout(location = 1) in vec3 inNormal;
-layout(location = 2) in vec2 inUV;
-layout(location = 3) in vec4 inTangent;
-layout(push_constant) uniform PC { mat4 mvp; } pc;
-layout(location = 0) out vec2 outUV;
-void main() {
-    outUV = inUV;
-    gl_Position = pc.mvp * vec4(inPosition, 1.0);
-}
-)GLSL";
-
-constexpr const char* kCasterFragSrc = R"GLSL(
-#version 450
-layout(location = 0) in vec2 inUV;
-layout(set = 0, binding = 0) uniform MaterialUBO {
-    vec4  base_color_factor;
-    float metallic_factor;
-    float roughness_factor;
-    float occlusion_strength;
-    float normal_scale;
-    vec4  emissive_factor;
-} mat;
-layout(set = 0, binding = 1) uniform sampler2D albedoMap;
-void main() {
-    float alpha   = texture(albedoMap, inUV).a * mat.base_color_factor.a;
-    float cutoff  = mat.emissive_factor.a;
-    if (cutoff > 0.0 && alpha < cutoff) discard;
-}
-)GLSL";
-
-} // namespace
-
 void VulkanShadowMap::create_caster_pipeline() {
     VkDevice vk = device_->get_device();
 
-    auto vert = shader_registry_->compile_glsl(kCasterVertSrc, ShaderStage::Vertex,   "shadow_caster.vert");
-    if (!vert) {
-        vert = shader_registry_->create_from_spirv(kShadowCasterVertSpv, kShadowCasterVertSpv_size,
-                                                   ShaderStage::Vertex, "shadow_caster.vert");
-    }
-    auto frag = shader_registry_->compile_glsl(kCasterFragSrc, ShaderStage::Fragment, "shadow_caster.frag");
-    if (!frag) {
-        frag = shader_registry_->create_from_spirv(kShadowCasterFragSpv, kShadowCasterFragSpv_size,
-                                                   ShaderStage::Fragment, "shadow_caster.frag");
-    }
-    if (!vert || !frag) throw std::runtime_error("Failed to compile shadow caster shaders");
+    auto vert = shader_registry_->create_from_spirv(kShadowCasterVertSpv, kShadowCasterVertSpv_size,
+                                                    ShaderStage::Vertex, "shadow_caster.vert");
+    auto frag = shader_registry_->create_from_spirv(kShadowCasterFragSpv, kShadowCasterFragSpv_size,
+                                                    ShaderStage::Fragment, "shadow_caster.frag");
+    if (!vert || !frag) throw std::runtime_error("Failed to create shadow caster shaders");
 
     VkPushConstantRange pc{};
     pc.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;

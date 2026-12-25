@@ -651,11 +651,9 @@ bool start(const std::string& exe_dir) {
         return false;
     }
     s.source_dir = dir.string();
-    const fs::path extracted = dir.parent_path() / "engine" / "renderer" / "gpu" / "vulkan" / "shaders";
     size_t found = 0;
     for (auto& e : table()) {
-        for (const fs::path& p : {dir / e.file, extracted / e.file})
-            if (fs::exists(p, ec)) { e.source = p.lexically_normal().string(); break; }
+        if (const fs::path p = dir / e.file; fs::exists(p, ec)) e.source = p.lexically_normal().string();
         found += !e.source.empty();
     }
     s.code.assign(table().size(), {});

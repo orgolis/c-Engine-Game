@@ -122,7 +122,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 **2c · Tidying up**
 
 - [x] **35** · [FND-8] · Remove code nothing uses (M)
-- [ ] **36** · [FND-10] · One place for each shader (S)
+- [x] **36** · [FND-10] · One place for each shader (S)
 - [ ] **37** · [SHP-9] · Choose one name for the engine (S)
 - [x] **38** · [EDI-6] · Retire the old Logic Graph panel (S)
 - [x] **39** · [LOG-5] · Nodes for what scripts can already do (S)
@@ -500,9 +500,6 @@ steps 3 and 4.
 
 #### 2c. Tidying up
 
-- **36 · [FND-10]** (S) **One place for each shader.** As the issue says: two files move to
-  `tools/`, nine files and 17 texts go, and `gws shaders` uses `tools/`. *Proof:*
-  `shadersource_check` fails when a shader has two sources.
 - **37 · [SHP-9]** (S) **Choose one name for the engine.** See [decision 5](#decisions).
   Change it in the window, on the start page and in the docs. *Proof:* a search for the
   other names finds nothing in these places.
