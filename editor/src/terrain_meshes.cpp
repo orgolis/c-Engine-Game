@@ -7,7 +7,7 @@
 
 #include <spdlog/spdlog.h>
 
-#include "jobs/job_system.h"
+#include "all_cores.h"
 #include "primitive_meshes.h"
 #include "profiler/live_switches.h"
 #include "profiler/profiler.h"
@@ -32,12 +32,6 @@ constexpr std::uint64_t kKeep = 8;
 // Frames after which a terrain that is switched off gives its memory back.
 constexpr std::uint64_t kForget = 600;
 
-void each(std::size_t n, const std::function<void(std::size_t)>& one) {
-    auto& jobs = gws::jobs::JobSystem::instance();
-    if (n > 1 && jobs.initialized()) jobs.parallel_for(0, n, [&one](std::size_t i) { one(i); }, 1);
-    else for (std::size_t i = 0; i < n; ++i) one(i);
-}
-
 }  // namespace
 
 // The ground may have changed since the last time.
@@ -47,8 +41,8 @@ void TerrainMeshes::look(Ground& g, TerrainComponent& terrain) {
     {
         GWS_PROFILE_ZONE("terrain.look");
         int x0, z0, x1, z1;
-        if (terrain.ConsumeDirtyRect(x0, z0, x1, z1) && g.version != 0 && !other) g.pieces.look(terrain, x0, z0, x1, z1, each);
-        else                                                                      g.pieces.look(terrain, each);
+        if (terrain.ConsumeDirtyRect(x0, z0, x1, z1) && g.version != 0 && !other) g.pieces.look(terrain, x0, z0, x1, z1, on_all_cores);
+        else                                                                      g.pieces.look(terrain, on_all_cores);
     }
     g.version      = terrain.Version();
     g.size         = terrain.GetSize();
@@ -139,7 +133,7 @@ void TerrainMeshes::make(gpu::VulkanDevice& device, VkCommandBuffer cmd) {
 
     gpu::UploadBatch batch(&device);
     batch.reserve(jobs_.size() * (sizeof(gpu::SceneVertex) * 65 * 69 + sizeof(std::uint32_t) * 6 * 64 * 68));
-    each(jobs_.size(), [&](std::size_t i) {
+    on_all_cores(jobs_.size(), [&](std::size_t i) {
         Job& j = jobs_[i];
         const auto shape = schizo::scene::terrain_piece_mesh<gpu::SceneVertex>(*j.terrain, j.ground->pieces.tree(), j.what.piece);
         if (shape.idx.empty()) { j.made = true; return; }          // nothing but a hole

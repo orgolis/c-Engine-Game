@@ -387,7 +387,7 @@ void every_setting() {
     });
 
     component("TerrainComponent", {}, small_terrain, {
-        SET(Terrain, Resize(kGround * 2, 77.7f)), SET(Terrain, Refit(kGround * 2, 66.6f)), SET(Terrain, ResizeSplat(kGround * 2)), SET(Terrain, SetHeightScale(2.5f)),
+        SET(Terrain, Resize(kGround * 2, 77.7f)), SET(Terrain, ResizeSplat(kGround * 2)), SET(Terrain, SetHeightScale(2.5f)),
         SET(Terrain, SetHeightAt(2, 3, 0.7f)), SET(Terrain, MutableHeights()[4] = 1.1f), SET(Terrain, SetHole(1, 2, true)),
         SET(Terrain, MutableHoles()[4] = 1), SET(Terrain, SetSettledFlow(2, {{0.1f, 0.2f}, {0.3f, 0.4f}, {0.5f, 0.6f}, {0.7f, 0.8f}})),
         SET(Terrain, MutableSplat()[9] = 44), SET(Terrain, SetSplatRGBA(4, std::vector<uint8_t>(4 * 4 * kGround * kGround, 11))),
@@ -405,12 +405,11 @@ void every_setting() {
         auto& t = *e.GetComponent<Terrain>();
         t.MutableStamps().emplace_back();
         t.MutableSplines().emplace_back();
-        t.StackBaseHeights().assign(kGroundPoints, 0.3f);
-        t.StackBaseSplat().assign(t.Splat().size(), 30);
+        t.SetStackBase(std::vector<float>(kGroundPoints, 0.3f), std::vector<uint8_t>(t.Splat().size(), 30), t.GetHeightScale());
     };
     component("TerrainComponent", "with a stamp and a road", with_stamp, {
         SET(Terrain, MutableStamps().emplace_back()), SET(Terrain, MutableSplines().emplace_back()),
-        SET(Terrain, StackBaseHeights()[4] = 1.1f), SET(Terrain, StackBaseSplat()[4] = 44),
+        SET(Terrain, SetStackBase(std::vector<float>(kGroundPoints, 1.1f), {}, 1.0f)),
     });
     component("BiomeComponent", {}, [](scene::Entity& e) { small_terrain(e); e.AddComponent<Biomes>(); }, {
         SET(Biomes, SetMoisture({1.1f, 0.3f, 3.3f, 9})), SET(Biomes, MutableBiomes().emplace_back()),
@@ -508,6 +507,11 @@ std::set<std::string> what_changes_it(const std::string& code, std::size_t at, c
     };
     for (std::size_t i = code.find('{', at); i < code.size(); ++i) {
         const char c = code[i];
+        // Among the parameters it is a default, "each = {}", and no body.
+        if (c == '{' && depth == 1 && std::count(member.begin(), member.end(), '(') > std::count(member.begin(), member.end(), ')')) {
+            i = std::min(code.find('}', i), code.size());
+            continue;
+        }
         if (c == '{') { ++depth; continue; }
         if (c == '}') {
             if (--depth == 0) break;
@@ -539,8 +543,7 @@ void nothing_forgotten(const fs::path& root) {
         {"ScriptComponent", {"SetStatus" /* what came of running it */, "ClearParams"}},
         {"TerrainComponent",
          {"Flatten", "PaintSplatLocal", "ClearSettledFlow", "MarkDirty", "MarkAllDirty", "MarkDirtyRect", "ConsumeDirtyRect", "MarkSplatDirty",
-          "MarkSplatRect", "ConsumeSplatRect",
-          "MarkStackDirty", "SetStackBuiltVersion", "StackLastHeights", "StackLastSplat" /* the ground, when the stamps were last worked in */}},
+          "MarkSplatRect", "ConsumeSplatRect"}},
         {"TransformComponent",      // of the object, which has them itself
          {"SetLocalPosition", "SetLocalRotation", "SetLocalScale", "SetWorldPosition", "SetWorldRotation"}},
         {"WaterComponent", {"ClearSeed", "ClearMask"}},
@@ -939,7 +942,9 @@ void sculpt(scene::Entity& e, float height, uint8_t paint) {
     t.MutableSplat()[13] = paint;      // a layer of the upper four
     t.MutableSplat()[2] = paint;
     t.SetSettledFlow(2, std::vector<glm::vec2>(4, glm::vec2(height)));
-    t.StackBaseHeights()[5] = height;
+    std::vector<float> under(kGroundPoints, 0.0f);
+    under[5] = height;
+    t.SetStackBase(std::move(under), {}, t.GetHeightScale());
     e.GetComponent<Biomes>()->MutableBiomes()[0].paint.assign(static_cast<std::size_t>(scene::kBiomeRes) * scene::kBiomeRes, paint);
     e.GetComponent<Foliage>()->MutableLayers()[0].mask.assign(static_cast<std::size_t>(scene::kFoliageMaskRes) * scene::kFoliageMaskRes, paint);
 }
@@ -949,7 +954,6 @@ Object full_terrain(const Scene& s, const char* name, float height, uint8_t pain
     const Object land = s->CreateEntity(name);
     small_terrain(*land);
     land->GetComponent<Terrain>()->MutableStamps().emplace_back();
-    land->GetComponent<Terrain>()->StackBaseHeights().assign(kGroundPoints, 0.0f);
     land->AddComponent<Biomes>()->MutableBiomes().emplace_back();
     land->AddComponent<Foliage>()->MutableLayers().emplace_back();
     sculpt(*land, height, paint);

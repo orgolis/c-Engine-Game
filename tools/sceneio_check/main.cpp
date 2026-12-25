@@ -85,7 +85,6 @@ std::shared_ptr<scene::Entity> add_ground(const std::shared_ptr<scene::Scene>& s
     scene::TerrainStamp hill;
     hill.shape = scene::TerrainStamp::Hill; hill.radius = 10.0f; hill.height = static_cast<float>(v);
     t->MutableStamps().push_back(hill);
-    t->MarkStackDirty();
     scene::rebuild_terrain_stack(*t);
     scene::Biome b;
     b.name = "Marsh";
@@ -242,7 +241,6 @@ std::shared_ptr<scene::Scene> scene_of_odd_numbers() {
     spline.shoulder = odd(0.1f, 9.0f);
     spline.points = {odd.v4(1.0f, 90.0f), odd.v4(1.0f, 90.0f)};
     t->MutableSplines().push_back(spline);
-    t->MarkStackDirty();
     scene::rebuild_terrain_stack(*t);
     auto biomes = ground->AddComponent<scene::BiomeComponent>();
     scene::MoistureSettings wet;
@@ -716,9 +714,11 @@ int main(int argc, char** argv) {
             r.kind = scene::TerrainSpline::Ridge; r.shoulder = 5.0f;
             r.points = {glm::vec4(10, -30, 4, 3), glm::vec4(25, -10, 6, 2), glm::vec4(35, 20, 3, 3)};
             tc->MutableSplines().push_back(r);
-            tc->MarkStackDirty();
             scene::rebuild_terrain_stack(*tc);
             saved_stack_base = tc->StackBaseHeights();
+            // Sculpted after that, and saved without a shape having changed since.
+            tc->SetHeightAt(5, 5, 2.5f);
+            tc->MarkDirtyRect(5, 5, 5, 5);
             saved_heights = tc->Heights();
         }
         saved_splat = tc->Splat();
@@ -829,6 +829,31 @@ int main(int argc, char** argv) {
         }
 
         check(editor::SceneSerializer::SaveScene(path, scn), "the scene saves");
+
+        // The ground beneath the stamps, byte for byte as releases since 0.9.24 read it.
+        const auto  t = scn->GetEntityByName("Ground")->GetComponent<scene::TerrainComponent>();
+        std::string want = "GWSSTACK1\n";
+        const auto  put = [&](const void* data, size_t size) { want.append(static_cast<const char*>(data), size); };
+        const uint32_t heights = 65 * 65, no_paint = 0;
+        put(&heights, 4);
+        put(saved_stack_base.data(), saved_stack_base.size() * sizeof(float));
+        put(&no_paint, 4);
+        check(t && text_of(path + ".terrain_0.stack") == want, "its .stack file has the form it always had");
+
+        // Without that file the heights are the same, and shapes that add to the ground still come off.
+        fs::rename(path + ".terrain_0.stack", path + ".away");
+        const auto alone = editor::SceneSerializer::LoadScene(path);
+        fs::rename(path + ".away", path + ".terrain_0.stack");
+        const auto e = alone ? alone->GetEntityByName("Ground") : nullptr;
+        const auto g = e ? e->GetComponent<scene::TerrainComponent>() : nullptr;
+        bool same = g && g->Heights() == saved_heights && !scene::rebuild_terrain_stack(*g), off = same;
+        if (g) {
+            g->MutableStamps().clear();
+            g->MutableSplines().clear();
+            scene::rebuild_terrain_stack(*g);
+            for (size_t i = 0; i < g->Heights().size(); ++i) off = off && std::fabs(g->Heights()[i] - (i == 5 * 65 + 5 ? 2.5f : 0.0f)) < 1e-4f;
+        }
+        check(same && off, "without that file the heights are as they were, and what adds to the ground still comes off");
     }
 
     // ---- load it back into a fresh scene ------------------------------------
@@ -1011,11 +1036,12 @@ int main(int argc, char** argv) {
                 auto& st = tc->MutableStamps();
                 st.clear();
                 tc->MutableSplines().clear();
-                tc->MarkStackDirty();
                 scene::rebuild_terrain_stack(*tc);
+                check(std::fabs(tc->HeightAt(5, 5) - 2.5f) < 1e-5f, "deleting them after a reload keeps what was sculpted before the save");
+                tc->SetHeightAt(5, 5, 0.0f);
                 bool flat = true;
                 for (float v : tc->Heights()) if (std::fabs(v) > 1e-5f) flat = false;
-                check(flat, "deleting them after a reload gives back the flat ground");
+                check(flat, "and gives back the flat ground");
             }
             check(tc->GetLayerPath(6) == "assets/textures/moss.png" &&
                       std::fabs(tc->GetLayerRoughness(6) - 0.40f) < 1e-3f &&

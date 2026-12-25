@@ -561,7 +561,7 @@ public:
     const std::vector<FoliageScatter>& Scatter(const TerrainComponent& tc, const FoliageEach& each = {}) {
         const Made now{&tc, tc.Version(), tc.SplatVersion(), settings_, tc.GetResolution(), tc.SplatResolution(), tc.GetSize(), tc.GetHeightScale()};
         if (now == made_ && scatter_.size() == layers_.size()) return scatter_;
-        ChangedCells ground, paint;
+        CellRect ground, paint;
         const bool same_ground = now.of == made_.of && now.res == made_.res && now.size == made_.size && now.height_scale == made_.height_scale &&
                                  tc.ChangedSince(made_.ground, ground);
         const bool same_paint  = now.splat_res == made_.splat_res && tc.SplatChangedSince(made_.paint, paint);
@@ -576,7 +576,7 @@ public:
                          l.mask.size() != made_from_[i].mask.size();
             if (!whole) {
                 glm::vec4 where(1e30f, 1e30f, -1e30f, -1e30f);      // x and z from, x and z to
-                const auto add = [&](const ChangedCells& c, float texel, float around) {
+                const auto add = [&](const CellRect& c, float texel, float around) {
                     if (c.none()) return;
                     where = {std::min(where.x, c.x0 * texel - half - around), std::min(where.y, c.z0 * texel - half - around),
                              std::max(where.z, (c.x1 + 1) * texel - half + around), std::max(where.w, (c.z1 + 1) * texel - half + around)};
@@ -611,8 +611,8 @@ private:
         float    size = 0.0f, height_scale = 0.0f;
         bool operator==(const Made&) const = default;
     };
-    static ChangedCells differ(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int side) {
-        ChangedCells c;
+    static CellRect differ(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int side) {
+        CellRect c;
         for (size_t z = 0, n = static_cast<size_t>(side); (z + 1) * n <= a.size(); ++z) {
             const uint8_t *x = a.data() + z * n, *y = b.data() + z * n;
             if (std::memcmp(x, y, n) == 0) continue;

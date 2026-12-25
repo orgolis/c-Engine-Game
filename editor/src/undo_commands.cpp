@@ -1,5 +1,6 @@
 #include "undo_commands.h"
 
+#include "all_cores.h"
 #include "component_inspector.h"   // apply_component_state, keep_changed_components
 #include "ecs_bridge.h"
 #include "editor_scene.h"
@@ -14,7 +15,7 @@
 #include "scene.h"
 #include "scene_playback_manager.h"
 #include "scene_serializer.h"
-#include "terrain_stamps.h"        // rebuild_terrain_stack
+#include "terrain_stamps.h"        // refit_terrain
 #include "transform_component.h"
 #include "undo_redo_manager.h"
 
@@ -323,22 +324,20 @@ void ResizeTerrain(EditorState& st, const std::shared_ptr<Entity>& terrain, int 
     if (!now) return;
     struct Ground {
         int                  resolution;
-        float                size;
-        std::vector<float>   heights, beneath, built;            // the last two: terrain_stamps.h
-        std::vector<uint8_t> holes, paint, paint_beneath, paint_built;
+        float                size, height_scale;
+        std::vector<float>   heights, beneath;                   // the second: terrain_stamps.h
+        std::vector<uint8_t> holes, paint, paint_beneath;
     };
     const TerrainComponent& is = *now;
-    const auto before = std::make_shared<Ground>(Ground{is.GetResolution(), is.GetSize(), is.Heights(), is.StackBaseHeights(), is.StackLastHeights(), is.Holes(), {}, {}, {}});
+    const auto before = std::make_shared<Ground>(Ground{is.GetResolution(), is.GetSize(), is.GetHeightScale(), is.Heights(), is.StackBaseHeights(), is.Holes(), {}, {}});
     if (is.HasStack()) {
         before->paint         = is.Splat();
         before->paint_beneath = is.StackBaseSplat();
-        before->paint_built   = is.StackLastSplat();
     }
     const auto resize = [resolution, size](Entity& o) {
         const auto t = o.GetComponent<TerrainComponent>();
         if (!t) return;
-        t->Refit(resolution, size);
-        schizo::scene::rebuild_terrain_stack(*t);
+        schizo::scene::refit_terrain(*t, resolution, size, schizo::editor::on_all_cores);
     };
     resize(*terrain);
     st.editor_scene->MarkModified();
@@ -346,16 +345,13 @@ void ResizeTerrain(EditorState& st, const std::shared_ptr<Entity>& terrain, int 
         const auto t = o.GetComponent<TerrainComponent>();
         if (!t) return;
         t->Resize(before->resolution, before->size);
-        t->MutableHeights()   = before->heights;
-        t->MutableHoles()     = before->holes;
-        t->StackBaseHeights() = before->beneath;
-        t->StackLastHeights() = before->built;
-        t->SetStackBuiltVersion(t->StackVersion());
+        t->MutableHeights() = before->heights;
+        t->MutableHoles()   = before->holes;
         if (before->paint.empty()) return;
-        t->MutableSplat()   = before->paint;
-        t->StackBaseSplat() = before->paint_beneath;
-        t->StackLastSplat() = before->paint_built;
+        t->MutableSplat() = before->paint;
         t->MarkSplatDirty();
+        t->SetStackBase(before->beneath, before->paint_beneath, before->height_scale);
+        schizo::scene::rebuild_terrain_stack(*t, schizo::editor::on_all_cores);      // when it has another height scale by now
     });
 }
 

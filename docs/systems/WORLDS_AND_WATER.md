@@ -524,11 +524,27 @@ current is dropped and the drawn one is used.
 light left after a distance is the exponential of the absorption (1.6, 0.85, 0.55
 for red, green and blue) divided by the water's *Clarity*.
 
-**Stamps and splines** (`terrain_stamps.h`) keep two copies of the ground: `base`
-without them, and `last`, the result written last time. A rebuild first adds
-`heights - last` to `base`, which keeps any sculpting done since, then applies the
-stack to `base` and stores the result as `last`. The scene holds them as
-`TERRAIN_STAMP=`, `TERRAIN_SPLINE=` and `TERRAIN_STACK=`.
+**Stamps and splines** (`terrain_stamps.h`) keep one copy of the ground, `base`,
+which is the ground without them, and remember which shapes were last worked in. A
+rebuild works those into `base` once more. What the heights differ from that was
+sculpted since and is added to `base`; then the shapes that there are now go on.
+This happens only in squares of 64 x 64 points where it can come out differently:
+where a brush has been, and where a shape stands or stood that is not the same any
+more (of a road only the segments at the points that moved). Each square looks only
+at the segments of a road that are nearest to some place in it, and the squares are
+spread over all cores. So moving a stamp takes as long as the stamp is large, not
+the terrain. The first change after a scene was opened is the exception: what was
+sculpted before it was saved is found by looking at all of the ground.
+
+Whatever writes heights or paint has to say where (`MarkDirtyRect`,
+`MarkSplatRect`). What it leaves out is lost when a shape there changes. Another
+number of cells or size is `refit_terrain()`: the shapes come off, the ground is
+fitted, and they go on again. The scene holds them as `TERRAIN_STAMP=`,
+`TERRAIN_SPLINE=` and `TERRAIN_STACK=`, the file with `base`.
+
+One thing is not kept: when a stamp or a road is moved, what was sculpted on top of
+it moves into `base`, and undoing the move does not bring back exactly that ground
+where the shape flattens it.
 
 **The eight ground layers** are one byte of weight each per texel, in two RGBA8
 maps, and a texel's weights sum to one. `gbuffer_terrain.frag` skips a layer

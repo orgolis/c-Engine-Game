@@ -91,7 +91,7 @@ void source_part(const fs::path& root) {
                             // Hand the renderer the pending dirty rect; a
                             // read-and-clear of a work queue, not content.
                             "ConsumeDirtyRect", "ConsumeSplatRect",
-                            // Of ChangedCells, which is a rectangle and no component.
+                            // Of CellRect, which is a rectangle and no component.
                             "add", "take"};
     size_t mutators = 0;
     std::vector<std::string> missing;

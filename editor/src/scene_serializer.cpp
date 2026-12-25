@@ -451,8 +451,11 @@ static void write_settings(std::ostream& file, const schizo::scene::Entity& enti
             for (const auto& st : tc->Stamps())  file << "TERRAIN_STAMP=" << schizo::scene::stamp_to_line(st) << "\n";
             for (const auto& sp : tc->Splines()) file << "TERRAIN_SPLINE=" << schizo::scene::spline_to_line(sp) << "\n";
             if (!tc->StackBaseHeights().empty()) {
-                const std::string bytes = schizo::scene::stack_sidecar_bytes(*tc);
-                data->write(terrain + ".stack", {{bytes.data(), bytes.size()}});
+                const std::string           head  = schizo::scene::stack_file_head(*tc);
+                const std::vector<float>&   under = tc->StackBaseHeights();
+                const std::vector<uint8_t>& paint = tc->StackBaseSplat();
+                const uint32_t              count = static_cast<uint32_t>(paint.size());
+                data->write(terrain + ".stack", {{head.data(), head.size()}, {under.data(), under.size() * sizeof(float)}, {&count, sizeof count}, {paint.data(), paint.size()}});
                 file << "TERRAIN_STACK=" << terrain << ".stack\n";
             }
         }
@@ -1555,24 +1558,8 @@ void read_ground(schizo::scene::TerrainComponent& tc, const ParsedEntity& p, con
     if (!p.terrain_stamps.empty() || !p.terrain_splines.empty()) {
         tc.MutableStamps()  = p.terrain_stamps;
         tc.MutableSplines() = p.terrain_splines;
-        bool based = false;
-        if (!p.terrain_stack_file.empty()) {
-            if (const auto kb = data.open(p.terrain_stack_file)) {
-                const std::string bytes((std::istreambuf_iterator<char>(*kb)), std::istreambuf_iterator<char>());
-                based = schizo::scene::load_stack_sidecar(tc, bytes);
-            }
-        }
-        // No sidecar: estimate the ground beneath. Taking the saved
-        // heights as both base and "stamps applied twice" makes the next
-        // rebuild subtract one application: exact for added shapes;
-        // flattened ground stays flat (it is lost, not doubled).
-        if (!based) {
-            tc.StackBaseHeights() = tc.Heights();
-            std::vector<float> twice = tc.Heights();
-            schizo::scene::apply_terrain_stack(tc, twice);
-            tc.StackLastHeights() = std::move(twice);
-            tc.MarkStackDirty();
-        }
+        const auto under = p.terrain_stack_file.empty() ? nullptr : data.open(p.terrain_stack_file);
+        if (!under || !schizo::scene::read_stack_file(tc, *under)) schizo::scene::guess_stack_base(tc);
     }
 }
 
@@ -1749,7 +1736,10 @@ void apply_block(schizo::scene::Entity& e, const ParsedEntity& p, const ParsedEn
     }
 
     if (auto tc = component_of<TerrainComponent>(e, is_new, p.has_terrain, p.terrain_res, p.terrain_size)) {
-        if (set(&P::terrain_height_scale)) tc->SetHeightScale(p.terrain_height_scale);
+        if (set(&P::terrain_height_scale)) {
+            tc->SetHeightScale(p.terrain_height_scale);
+            if (!is_new) rebuild_terrain_stack(*tc);        // stamps and roads keep their metres
+        }
         // Splat layers + tiling (the painted splatmap follows below).
         if (set(&P::terrain_triplanar)) tc->SetTriplanar(p.terrain_triplanar);
         if (set(&P::terrain_tri_sharp)) tc->SetTriplanarSharpness(p.terrain_tri_sharp);

@@ -1,5 +1,6 @@
 #include "terrain_stamp_tools.h"
 
+#include "all_cores.h"
 #include "editor_scene.h"
 #include "editor_state.h"
 #include "entity.h"
@@ -31,6 +32,7 @@ using schizo::scene::Entity;
 using schizo::scene::TerrainComponent;
 using schizo::scene::TerrainSpline;
 using schizo::scene::TerrainStamp;
+using Shapes = schizo::scene::TerrainShapes;
 
 namespace {
 
@@ -39,34 +41,18 @@ constexpr const char* kBlends[] = {"Add", "Raise only (max)", "Lower only (min)"
 constexpr const char* kKinds[]  = {"Road", "Ridge / valley"};
 static_assert(std::size(kShapes) == TerrainStamp::kShapeCount && std::size(kBlends) == TerrainStamp::kBlendCount && std::size(kKinds) == TerrainSpline::kKindCount);
 
-// All that stands on a terrain.
-struct Shapes {
-    std::vector<TerrainStamp>  stamps;
-    std::vector<TerrainSpline> splines;
-    bool operator==(const Shapes&) const = default;
-};
-
 Shapes ShapesOn(const Entity& o) {
     const auto t = o.GetComponent<TerrainComponent>();
-    return t ? Shapes{std::as_const(*t).Stamps(), std::as_const(*t).Splines()} : Shapes{};
-}
-
-Shapes WithoutNames(Shapes all) {
-    for (auto& s : all.stamps)  s.name.clear();
-    for (auto& s : all.splines) s.name.clear();
-    return all;
+    return t ? t->Shapes() : Shapes{};
 }
 
 // The ground follows, but for another name.
 void PutShapes(Entity& o, const Shapes& all) {
     const auto t = o.GetComponent<TerrainComponent>();
     if (!t) return;
-    const bool same_ground = WithoutNames(ShapesOn(o)) == WithoutNames(all);
     t->MutableStamps()  = all.stamps;
     t->MutableSplines() = all.splines;
-    if (same_ground) return;
-    t->MarkStackDirty();
-    schizo::scene::rebuild_terrain_stack(*t);
+    schizo::scene::rebuild_terrain_stack(*t, schizo::editor::on_all_cores);
 }
 
 // `now` is what stands there from here on.
@@ -216,26 +202,25 @@ void Bake(EditorState& st, const std::shared_ptr<Entity>& object) {
     // The ground stays as it is, and what stood on it is forgotten, with the ground beneath.
     struct Kept {
         Shapes                    shapes;
-        std::vector<float>        ground, built;
-        std::vector<std::uint8_t> ground_paint, built_paint;
+        std::vector<float>        ground;
+        std::vector<std::uint8_t> ground_paint;
+        float                     height_scale = 1.0f;
     };
     const auto put = [](Entity& o, const Kept& k) {
         const auto t = o.GetComponent<TerrainComponent>();
         if (!t) return;
-        t->MutableStamps()    = k.shapes.stamps;
-        t->MutableSplines()   = k.shapes.splines;
-        t->StackBaseHeights() = k.ground;
-        t->StackLastHeights() = k.built;
-        t->StackBaseSplat()   = k.ground_paint;
-        t->StackLastSplat()   = k.built_paint;
-        t->MarkStackDirty();
-        t->SetStackBuiltVersion(t->StackVersion());   // the ground is as it should be
+        t->MutableStamps()  = k.shapes.stamps;
+        t->MutableSplines() = k.shapes.splines;
+        t->SetStackBase(k.ground, k.ground_paint, k.height_scale);
     };
     const TerrainComponent& t = *object->GetComponent<TerrainComponent>();
-    const auto before = std::make_shared<const Kept>(Kept{ShapesOn(*object), t.StackBaseHeights(), t.StackLastHeights(), t.StackBaseSplat(), t.StackLastSplat()});
+    const auto before = std::make_shared<const Kept>(Kept{t.Shapes(), t.StackBaseHeights(), t.StackBaseSplat(), t.GetHeightScale()});
     put(*object, {});
     st.editor_scene->MarkModified();
-    PushObjectStep(st, object, "Bake stamps into the ground", [put](Entity& o) { put(o, {}); }, [put, before](Entity& o) { put(o, *before); });
+    PushObjectStep(st, object, "Bake stamps into the ground", [put](Entity& o) { put(o, {}); }, [put, before](Entity& o) {
+        put(o, *before);
+        if (const auto t = o.GetComponent<TerrainComponent>()) schizo::scene::rebuild_terrain_stack(*t, schizo::editor::on_all_cores);      // when it has another height scale by now
+    });
 }
 
 // ---- the viewport ----

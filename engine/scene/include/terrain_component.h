@@ -1,7 +1,7 @@
 #pragma once
 
+#include "each.h"
 #include "entity.h"
-#include "terrain_fit.h"
 #include <glm/glm.hpp>
 #include <array>
 #include <climits>
@@ -79,14 +79,34 @@ struct TerrainSpline {
     bool operator==(const TerrainSpline&) const = default;
 };
 
-/// Which cells of a grid have changed, the last ones included.
-struct ChangedCells {
+/// All that stands on a terrain.
+struct TerrainShapes {
+    std::vector<TerrainStamp>  stamps;
+    std::vector<TerrainSpline> splines;
+    bool operator==(const TerrainShapes&) const = default;
+
+    /// Those that do something, without their names. The ground is another one only when these are.
+    TerrainShapes living() const {
+        TerrainShapes out;
+        for (const auto& s : stamps)  if (s.enabled) out.stamps.push_back(s);
+        for (const auto& s : splines) if (s.enabled && !s.points.empty()) out.splines.push_back(s);
+        for (auto& s : out.stamps)  s.name.clear();
+        for (auto& s : out.splines) s.name.clear();
+        return out;
+    }
+    bool none() const { return stamps.empty() && splines.empty(); }
+};
+
+/// Some cells of a grid, the last ones included.
+struct CellRect {
     int x0 = INT_MAX, z0 = INT_MAX, x1 = INT_MIN, z1 = INT_MIN;
     bool none() const { return x1 < x0; }
     void add(int ax0, int az0, int ax1, int az1) {
         x0 = std::min(x0, ax0); z0 = std::min(z0, az0);
         x1 = std::max(x1, ax1); z1 = std::max(z1, az1);
     }
+    void add(const CellRect& r) { add(r.x0, r.z0, r.x1, r.z1); }
+    bool meets(const CellRect& r) const { return x0 <= r.x1 && r.x0 <= x1 && z0 <= r.z1 && r.z0 <= z1; }
     /// They are the caller's now, and there are none here any more. False: there were none.
     bool take(int& ax0, int& az0, int& ax1, int& az1) {
         if (none()) return false;
@@ -105,17 +125,17 @@ public:
     }
     /// All that has changed after `then`, up to `now`, the grid's version today, added to `out`.
     /// False: that is too long ago to say.
-    bool since(uint64_t then, uint64_t now, ChangedCells& out) const {
+    bool since(uint64_t then, uint64_t now, CellRect& out) const {
         if (then > now || now - then > last_.size()) return false;
         for (uint64_t v = then + 1; v <= now; ++v) {
             const Change& c = last_[v % last_.size()];
             if (c.version != v) return false;
-            out.add(c.where.x0, c.where.z0, c.where.x1, c.where.z1);
+            out.add(c.where);
         }
         return true;
     }
 private:
-    struct Change { uint64_t version = 0; ChangedCells where; };
+    struct Change { uint64_t version = 0; CellRect where; };
     std::array<Change, 32> last_{};
 };
 
@@ -157,33 +177,17 @@ public:
 
     /// Re-allocate the heightmap to `res` cells / `size` units, cleared flat.
     /// Also clears the hole mask and marks the whole terrain dirty. Stamps and splines
-    /// stay: the next rebuild_terrain_stack() puts them on the new ground.
+    /// stay: the next rebuild_terrain_stack() puts them on the new ground. With the ground
+    /// kept: refit_terrain() (terrain_stamps.h).
     void Resize(int res, float size) { MarkChanged();
         resolution_ = std::clamp(res, 1, kMaxResolution);
         size_       = (size > 0.1f) ? size : 0.1f;
         const int n = VertsPerSide();
         heights_.assign(static_cast<size_t>(n) * n, 0.0f);
         holes_.assign(static_cast<size_t>(resolution_) * resolution_, 0);
-        stack_base_.clear();
-        stack_last_.clear();
+        built_.ground  = {};
+        built_.by_hand = {};
         MarkAllDirty();
-    }
-
-    /// Another number of cells or another size, and the ground stays: what was a third of the
-    /// way across is that afterwards, so a larger size stretches it, and more cells lie on the
-    /// slopes there were. Fewer lose what is between them. Stamps and splines keep their metres;
-    /// the next rebuild_terrain_stack() puts them on it.
-    void Refit(int res, float size) { MarkChanged();
-        const int cells = resolution_, points = VertsPerSide();
-        const auto heights = std::move(heights_), base = std::move(stack_base_), last = std::move(stack_last_);
-        const auto holes = std::move(holes_);
-        Resize(res, size);
-        heights_ = fit_points(heights, points, VertsPerSide());
-        holes_   = fit_holes(holes, cells, resolution_);
-        if (base.size() != heights.size() || last.size() != heights.size()) return;
-        stack_base_ = fit_points(base, points, VertsPerSide());
-        stack_last_ = fit_points(last, points, VertsPerSide());
-        MarkStackDirty();
     }
 
     /// Set every height to `h` (flatten / reset).
@@ -194,7 +198,9 @@ public:
 
     // ---- Height access (grid coords; row-major z*(res+1)+x) ----
     const std::vector<float>& Heights() const { return heights_; }
-    std::vector<float>&       MutableHeights() { MarkChanged(); return heights_; }   // caller must MarkDirty()
+    /// Then say where: MarkDirty() or MarkDirtyRect(). What is changed and not said is lost when
+    /// a stamp or a spline there changes.
+    std::vector<float>&       MutableHeights() { MarkChanged(); return heights_; }
 
     float HeightAt(int ix, int iz) const {
         ix = std::clamp(ix, 0, resolution_);
@@ -204,6 +210,7 @@ public:
     void SetHeightAt(int ix, int iz, float h) { MarkChanged();
         if (ix < 0 || iz < 0 || ix > resolution_ || iz > resolution_) return;
         heights_[static_cast<size_t>(iz) * VertsPerSide() + ix] = h;
+        built_.by_hand.add(ix, iz, ix, iz);
     }
 
     /// Bilinearly sample the surface height at a LOCAL position (x,z relative to
@@ -237,6 +244,7 @@ public:
     void     MarkDirty() { MarkChanged(); MarkAllDirty(); }
     void MarkAllDirty() { MarkChanged();
         dirty_ = {0, 0, resolution_, resolution_};
+        built_.by_hand.add(dirty_);
         changes_.add(++version_, 0, 0, resolution_, resolution_);
     }
     /// Accumulate a dirty cell rect (inclusive cell coords, clamped).
@@ -245,12 +253,14 @@ public:
         x1 = std::clamp(x1, 0, resolution_); z1 = std::clamp(z1, 0, resolution_);
         dirty_.add(x0, z0, x1, z1);
         changes_.add(++version_, x0, z0, x1, z1);
+        // A cell has a point on either side.
+        built_.by_hand.add(x0, z0, std::min(x1 + 1, resolution_), std::min(z1 + 1, resolution_));
     }
     /// Which cells have changed since the ground had that version, added to `out`. False: too
     /// long ago to say.
-    bool ChangedSince(uint64_t version, ChangedCells& out) const { return changes_.since(version, version_, out); }
+    bool ChangedSince(uint64_t version, CellRect& out) const { return changes_.since(version, version_, out); }
     /// The same for the dots of paint.
-    bool SplatChangedSince(uint64_t version, ChangedCells& out) const { return splat_changes_.since(version, splat_version_, out); }
+    bool SplatChangedSince(uint64_t version, CellRect& out) const { return splat_changes_.since(version, splat_version_, out); }
     /// Read + clear the accumulated dirty rect. Returns false if nothing
     /// accumulated since the last consume. Single consumer: what draws the ground.
     bool ConsumeDirtyRect(int& x0, int& z0, int& x1, int& z1) { return dirty_.take(x0, z0, x1, z1); }
@@ -430,6 +440,7 @@ public:
         x1 = std::clamp(x1, 0, last); z1 = std::clamp(z1, 0, last);
         splat_dirty_.add(x0, z0, x1, z1);
         splat_changes_.add(++splat_version_, x0, z0, x1, z1);
+        built_.by_brush.add(x0, z0, x1, z1);
     }
     /// Where it has changed since the last time this was asked. False: nowhere. For what draws it.
     bool     ConsumeSplatRect(int& x0, int& z0, int& x1, int& z1) { return splat_dirty_.take(x0, z0, x1, z1); }
@@ -467,6 +478,8 @@ public:
         for (size_t t = 0; t < static_cast<size_t>(splat_res_) * splat_res_; ++t)
             splat_[t * kSplatChannels + 0] = 255; // layer 0 base coat
         splat_dirty_ = {};                        // the old one's cells mean nothing in it
+        built_.by_brush = {};
+        if (built_.paint.size() != splat_.size()) built_.paint = {};
         MarkSplatDirty();
     }
 
@@ -517,37 +530,44 @@ public:
     }
 
     // ---- Stamps and splines (0.9.24), evaluated by terrain_stamps.h --------
-    const std::vector<TerrainStamp>&  Stamps()  const { return stamps_; }
-    const std::vector<TerrainSpline>& Splines() const { return splines_; }
-    /// Change them, then MarkStackDirty() so the next rebuild_terrain_stack()
-    /// redraws the ground.
-    std::vector<TerrainStamp>&  MutableStamps() { MarkChanged(); return stamps_; }
-    std::vector<TerrainSpline>& MutableSplines() { MarkChanged(); return splines_; }
-    void     MarkStackDirty() { MarkChanged(); ++stack_version_; }
-    uint64_t StackVersion() const { return stack_version_; }
-    uint64_t StackBuiltVersion() const { return stack_built_; }
-    void     SetStackBuiltVersion(uint64_t v) { MarkChanged(); stack_built_ = v; }
-    bool     HasStack() const { return !stamps_.empty() || !splines_.empty(); }
-    /// The ground without stamps and splines, and the result last written to
-    /// the heights (so hand edits since can be told apart and kept). Empty
-    /// while the terrain has none. Same for the splat when one paints.
-    std::vector<float>&   StackBaseHeights() { MarkChanged(); return stack_base_; }
-    std::vector<float>&   StackLastHeights() { MarkChanged(); return stack_last_; }
-    std::vector<uint8_t>& StackBaseSplat()    { MarkChanged(); return splat_base_; }
-    std::vector<uint8_t>& StackLastSplat()    { MarkChanged(); return splat_last_; }
-    const std::vector<float>&   StackBaseHeights() const { return stack_base_; }
-    const std::vector<uint8_t>& StackBaseSplat()   const { return splat_base_; }
-    const std::vector<float>&   StackLastHeights() const { return stack_last_; }
-    const std::vector<uint8_t>& StackLastSplat()   const { return splat_last_; }
+    const std::vector<TerrainStamp>&  Stamps()  const { return shapes_.stamps; }
+    const std::vector<TerrainSpline>& Splines() const { return shapes_.splines; }
+    const TerrainShapes&              Shapes()  const { return shapes_; }
+    /// Change them, then rebuild_terrain_stack(): the ground follows.
+    std::vector<TerrainStamp>&  MutableStamps() { MarkChanged(); return shapes_.stamps; }
+    std::vector<TerrainSpline>& MutableSplines() { MarkChanged(); return shapes_.splines; }
+    bool     HasStack() const { return !shapes_.stamps.empty() || !shapes_.splines.empty(); }
+    /// The ground without stamps and splines, empty while there are none. The same for the
+    /// paint while one of them paints.
+    const std::vector<float>&   StackBaseHeights() const { return built_.ground; }
+    const std::vector<uint8_t>& StackBaseSplat()   const { return built_.paint; }
+    /// This lies under the shapes that stand there now, and they are in the heights and the
+    /// paint already: out of a file or an undo step. What the ground differs from that was done
+    /// by hand. An empty one, or one of another size, is none. `height_scale`: the one it had
+    /// when they were worked in; when that is not the one it has now, rebuild afterwards.
+    void SetStackBase(std::vector<float> ground, std::vector<uint8_t> paint, float height_scale) { MarkChanged();
+        built_ = {std::move(ground), std::move(paint), shapes_.living(), size_, height_scale, {}, {}};
+        if (built_.ground.size() != heights_.size()) built_.ground = {};
+        if (built_.paint.size() != splat_.size())    built_.paint  = {};
+        built_.by_hand.add(0, 0, resolution_, resolution_);
+        built_.by_brush.add(0, 0, splat_res_ - 1, splat_res_ - 1);
+    }
 
 private:
     static int clamp_layer(int i) { return std::clamp(i, 0, kTerrainLayers - 1); }
 
-    std::vector<TerrainStamp>  stamps_;
-    std::vector<TerrainSpline> splines_;
-    uint64_t stack_version_ = 1, stack_built_ = 0;
-    std::vector<float>   stack_base_, stack_last_;
-    std::vector<uint8_t> splat_base_, splat_last_;
+    friend bool rebuild_terrain_stack(TerrainComponent& tc, const Each& each);    // terrain_stamps.h
+
+    // The stamps and splines as they were last worked into the ground, and what is under them.
+    struct Built {
+        std::vector<float>   ground;
+        std::vector<uint8_t> paint;
+        TerrainShapes        shapes;               // living()
+        float                size = 0.0f, height_scale = 0.0f;
+        CellRect             by_hand, by_brush;    // the points and the dots of paint that have changed since
+    };
+    TerrainShapes shapes_;
+    Built         built_;
 
     int                resolution_   = 64;
     float              size_         = 100.0f;
@@ -555,7 +575,7 @@ private:
     std::vector<float> heights_;
     uint64_t           version_      = 1;   // non-zero so a fresh cache (built==0) rebuilds
 
-    ChangedCells       dirty_;              // since the last ConsumeDirtyRect
+    CellRect           dirty_;              // since the last ConsumeDirtyRect
     ChangeLog          changes_;
 
     std::vector<uint8_t> holes_;            // per-cell, 1 = carved out
@@ -591,7 +611,7 @@ private:
     int                  splat_res_     = 256;
     std::vector<uint8_t> splat_;            // res*res*kSplatChannels, one byte per layer
     uint64_t             splat_version_ = 1;
-    ChangedCells         splat_dirty_;      // since the last ConsumeSplatRect
+    CellRect             splat_dirty_;      // since the last ConsumeSplatRect
     ChangeLog            splat_changes_;
 };
 

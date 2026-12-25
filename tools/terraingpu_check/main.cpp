@@ -17,6 +17,7 @@
 #include "material_asset_cache.h"
 #include "scene.h"
 #include "terrain_component.h"
+#include "terrain_stamps.h"
 #include "vk_mem_alloc.h"
 #include "vulkan/vulkan_device.h"
 #include "vulkan/vulkan_texture_manager.h"
@@ -297,7 +298,7 @@ void the_shape(Card& card) {
     a->MarkDirtyRect(300, 300, 300, 300);
     frame(true);
     check(right(seen_b) && seen_a.off < 2e-3, "another height scale is there in the same frame");
-    b->Refit(100, 500.0f);
+    schizo::scene::refit_terrain(*b, 100, 500.0f);
     frame(true);
     check(right(seen_b), "and another number of cells and size too (" + say(seen_b) + ")");
 

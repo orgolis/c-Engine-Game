@@ -15,11 +15,12 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <span>
 #include <vector>
 
 #include <glm/glm.hpp>
+
+#include "each.h"
 
 namespace schizo::scene {
 
@@ -56,8 +57,7 @@ public:
     static constexpr float kAwayForQuad  = 192.0f;
     static constexpr float kAwayForLight = 108.6f;
 
-    /// Calls `one(i)` for every i below `n`, on any threads and in any order.
-    using Each = std::function<void(std::size_t n, const std::function<void(std::size_t)>& one)>;
+    using Each = schizo::scene::Each;
 
     /// Look at the ground: all of it, or after a change at these cells (the last ones included).
     void look(const TerrainComponent& ground, const Each& each = {});

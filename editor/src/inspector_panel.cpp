@@ -1,6 +1,7 @@
 #include "editor_windows.h"
 #include "open_documents.h"
 
+#include "all_cores.h"
 #include "asset_browser_panel.h"
 #include "asset_file_ops.h"
 #include "asset_inspector.h"
@@ -38,6 +39,7 @@
 #include "terrain_component.h"
 #include "terrain_hydrology.h"
 #include "terrain_stamp_tools.h"
+#include "terrain_stamps.h"
 #include "transform_component.h"
 #include "undo_commands.h"
 #include "vscript/value.h"       // a logic script's fields
@@ -1467,6 +1469,7 @@ void ShowInspector(EditorState& editor_state) {
                 if (ImGui::IsItemDeactivatedAfterEdit() &&
                     std::abs(terr_pending_hs.value - terrain_comp->GetHeightScale()) > 1e-4f) {
                     terrain_comp->SetHeightScale(terr_pending_hs.value);
+                    schizo::scene::rebuild_terrain_stack(*terrain_comp, schizo::editor::on_all_cores);   // stamps and roads keep their metres
                     editor_state.editor_scene->MarkModified();
                 }
                 if (ImGui::IsItemHovered())

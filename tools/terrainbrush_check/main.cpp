@@ -29,15 +29,18 @@
 #include "scene.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <string>
-#include <vector>
-#include <thread>
-#include <random>
 #include <functional>
-#include <atomic>
+#include <memory>
+#include <random>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
 
 using namespace schizo::scene;
 
@@ -177,6 +180,261 @@ void on_threads(std::size_t n, const std::function<void(std::size_t)>& one) {
     for (unsigned t = 0; t < std::max(2u, std::thread::hardware_concurrency()); ++t)
         threads.emplace_back([&] { for (std::size_t i; (i = next++) < n;) one(i); });
     for (std::thread& t : threads) t.join();
+}
+
+// ---- Stamps and roads: only a part of the ground is worked on, and it is as if it had been all ----
+
+// The file with the ground beneath, as releases before this one wrote it.
+std::string stack_file(const TerrainComponent& t) {
+    const auto& ground = t.StackBaseHeights();
+    const auto& paint  = t.StackBaseSplat();
+    std::string b = stack_file_head(t);
+    const uint32_t count = static_cast<uint32_t>(paint.size());
+    b.append(reinterpret_cast<const char*>(ground.data()), ground.size() * sizeof(float));
+    b.append(reinterpret_cast<const char*>(&count), 4);
+    b.append(reinterpret_cast<const char*>(paint.data()), paint.size());
+    return b;
+}
+
+// The plain way to do it: the whole of every map each time, one shape after the other, with a copy
+// of the result to tell afterwards what was done by hand.
+struct Plain {
+    std::vector<float>   ground, last;
+    std::vector<uint8_t> paint, last_paint;
+
+    static int whole(double v, int side) { return v != v ? 0 : static_cast<int>(std::clamp(v, 0.0, side - 1.0)); }
+
+    static void shapes_on(const TerrainComponent& t, std::vector<float>& out) {
+        const int   n = t.VertsPerSide();
+        const float cell = t.CellSize(), half = t.GetSize() * 0.5f, hs = std::max(1e-6f, t.GetHeightScale());
+        const auto in_box = [&](float ax, float az, float bx, float bz, auto&& at) {
+            const int x0 = whole(std::floor((ax + half) / cell), n), x1 = whole(std::ceil((bx + half) / cell), n);
+            const int z0 = whole(std::floor((az + half) / cell), n), z1 = whole(std::ceil((bz + half) / cell), n);
+            for (int z = z0; z <= z1; ++z) for (int x = x0; x <= x1; ++x) at(x * cell - half, z * cell - half, out[static_cast<size_t>(z) * n + x]);
+        };
+        for (const auto& s : t.Stamps()) {
+            if (!s.enabled) continue;
+            const float r = stamp_reach(s);
+            in_box(s.x - r, s.z - r, s.x + r, s.z + r, [&](float lx, float lz, float& h) {
+                float d, w;
+                stamp_at(s, lx, lz, d, w);
+                if (w <= 0.0f) return;
+                const float m = h * hs;
+                h = (s.shape == TerrainStamp::Flatten ? m + (d - m) * w : s.blend == TerrainStamp::Max ? std::max(m, d)
+                     : s.blend == TerrainStamp::Min ? (d < 0.0f ? std::min(m, d) : m) : m + d * w) / hs;
+            });
+        }
+        for (const auto& s : t.Splines()) {
+            if (!s.enabled || s.points.empty()) continue;
+            float x0, z0, x1, z1;
+            spline_bounds(s, x0, z0, x1, z1);
+            in_box(x0, z0, x1, z1, [&](float lx, float lz, float& h) {
+                float y = 0.0f;
+                const float w = spline_at(s, lx, lz, y);
+                if (w <= 0.0f) return;
+                const float m = h * hs;
+                h = (s.kind == TerrainSpline::Road ? m + (y - m) * w : m + y * w) / hs;
+            });
+        }
+    }
+    static void shapes_on(const TerrainComponent& t, std::vector<uint8_t>& out) {
+        const int   n = t.SplatResolution();
+        const float half = t.GetSize() * 0.5f, dot = t.GetSize() / static_cast<float>(n);
+        const auto in_box = [&](int layer, float ax, float az, float bx, float bz, auto&& weight) {
+            if (layer < 0) return;
+            const int x0 = whole((ax + half) / dot - 1.0, n), x1 = whole((bx + half) / dot + 1.0, n), z0 = whole((az + half) / dot - 1.0, n), z1 = whole((bz + half) / dot + 1.0, n);
+            for (int z = z0; z <= z1; ++z)
+                for (int x = x0; x <= x1; ++x) {
+                    const float w = weight((x + 0.5f) * dot - half, (z + 0.5f) * dot - half);
+                    if (w <= 0.0f) continue;
+                    uint8_t* px = &out[(static_cast<size_t>(z) * n + x) * kSplatChannels];
+                    int sum = 0;
+                    for (int c = 0; c < kSplatChannels; ++c) {
+                        px[c] = static_cast<uint8_t>(std::clamp(px[c] * (1.0f - w) + (c == layer ? 255.0f * w : 0.0f) + 0.5f, 0.0f, 255.0f));
+                        sum += px[c];
+                    }
+                    if (sum != 255) px[layer] = static_cast<uint8_t>(std::clamp(px[layer] + 255 - sum, 0, 255));
+                }
+        };
+        for (const auto& s : t.Stamps()) {
+            const float r = stamp_reach(s);
+            if (s.enabled) in_box(s.paint_layer, s.x - r, s.z - r, s.x + r, s.z + r, [&](float lx, float lz) { return stamp_paint_at(s, lx, lz); });
+        }
+        for (const auto& s : t.Splines()) {
+            float x0, z0, x1, z1;
+            spline_bounds(s, x0, z0, x1, z1);
+            if (s.enabled && !s.points.empty()) in_box(s.paint_layer, x0, z0, x1, z1, [&](float lx, float lz) { return spline_paint_at(s, lx, lz); });
+        }
+    }
+
+    // `heights` and `dots` as they are before.
+    void rebuild(const TerrainComponent& t, std::vector<float>& heights, std::vector<uint8_t>& dots) {
+        const TerrainShapes living = t.Shapes().living();
+        const bool paints = std::any_of(living.stamps.begin(), living.stamps.end(), [](const auto& s) { return s.paint_layer >= 0; }) ||
+                            std::any_of(living.splines.begin(), living.splines.end(), [](const auto& s) { return s.paint_layer >= 0; });
+        if (ground.size() == heights.size()) for (size_t i = 0; i < heights.size(); ++i) ground[i] += heights[i] - last[i];
+        else                                 ground = heights;
+        heights = ground;
+        shapes_on(t, heights);
+        last = heights;
+        if (living.none()) ground.clear();
+        if (!paints && paint.empty()) return;
+        if (paint.size() == dots.size()) {
+            for (size_t p = 0; p < dots.size(); p += kSplatChannels) {
+                int sum = 0;
+                for (size_t i = p; i < p + kSplatChannels; ++i) sum += paint[i] = static_cast<uint8_t>(std::clamp(int(paint[i]) + int(dots[i]) - int(last_paint[i]), 0, 255));
+                if (sum == 0) paint[p] = 255;
+            }
+        } else {
+            paint = dots;
+        }
+        dots = paint;
+        shapes_on(t, dots);
+        last_paint = dots;
+        if (!paints) paint.clear();
+    }
+};
+
+// Where two maps differ.
+template <class T>
+CellRect difference(const std::vector<T>& a, const std::vector<T>& b, int side, int values) {
+    CellRect r;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (a[i] != b[i]) {
+            const int cell = static_cast<int>(i / static_cast<size_t>(values));
+            r.add(cell % side, cell / side, cell % side, cell / side);
+        }
+    return r;
+}
+
+void stamps_like_everywhere() {
+    std::mt19937 dice(26);
+    const auto whole = [&](int a, int b) { return a + static_cast<int>(dice() % static_cast<unsigned>(b - a + 1)); };
+    const auto real  = [&](float a, float b) { return a + (b - a) * static_cast<float>(dice() % 100003u) / 100003.0f; };
+    int rebuilt = 0, worked = 0, nothing = 0, loaded = 0, partial = 0;
+    bool heights = true, paint = true, rects = true, beneath = true, idle = true;
+    for (const auto& [cells, dots] : {std::pair{40, 30}, {63, 64}, {64, 129}, {150, 100}, {200, 210}}) {
+        const float size = real(20.0f, 900.0f);
+        auto t = std::make_unique<TerrainComponent>(cells, size);
+        t->ResizeSplat(dots);
+        generate_terrain_noise(*t, size * 0.1f, size * 0.2f, 3);
+        Plain plain;
+        const auto place = [&] { return whole(0, 40) == 0 ? real(-1e7f, 1e7f) : real(-0.7f, 0.7f) * t->GetSize(); };
+        const auto stamp = [&] {
+            TerrainStamp s;
+            s.shape = whole(0, TerrainStamp::kShapeCount - 1);
+            s.blend = whole(0, TerrainStamp::kBlendCount - 1);
+            s.x = place(); s.z = place();
+            s.radius = whole(0, 30) == 0 ? 1e12f : real(0.0f, 0.25f) * t->GetSize();
+            s.height = real(-0.1f, 0.2f) * t->GetSize();
+            s.falloff = real(0.0f, 1.0f); s.rotation = real(-360.0f, 360.0f); s.stretch = real(0.2f, 3.0f); s.roughness = real(0.0f, 1.0f);
+            s.seed = dice();
+            s.enabled = whole(0, 5) != 0;
+            s.paint_layer = whole(-4, kTerrainLayers - 1);
+            return s;
+        };
+        const auto point = [&] { return glm::vec4(place(), place(), real(-0.1f, 0.1f) * t->GetSize(), whole(0, 20) == 0 ? 0.0f : real(0.05f, 0.04f * t->GetSize())); };
+        const auto road = [&] {
+            TerrainSpline s;
+            s.kind = whole(0, 1);
+            s.shoulder = whole(0, 15) == 0 ? 0.0f : real(0.01f, 0.06f) * t->GetSize();
+            s.paint_layer = whole(-4, kTerrainLayers - 1);
+            s.enabled = whole(0, 5) != 0;
+            for (int n = whole(0, 12); n > 0; --n) s.points.push_back(point());
+            return s;
+        };
+        const auto change = [&] {
+            auto& stamps = t->MutableStamps();
+            auto& roads  = t->MutableSplines();
+            const int what = whole(0, 15);
+            const auto some = [&](const auto& v) { return static_cast<size_t>(whole(0, static_cast<int>(v.size()) - 1)); };
+            if (what <= 1 || (stamps.empty() && what < 8))                    stamps.insert(stamps.begin() + whole(0, static_cast<int>(stamps.size())), stamp());
+            else if (what == 2)                                               stamps.erase(stamps.begin() + static_cast<std::ptrdiff_t>(some(stamps)));
+            else if (what == 3)                                               std::swap(stamps[some(stamps)], stamps[some(stamps)]);
+            else if (what == 4)                                               { auto& s = stamps[some(stamps)]; s.enabled = !s.enabled; }
+            else if (what == 5)                                               { auto& s = stamps[some(stamps)]; s.height += 1.0f; s.paint_layer = whole(-1, 7); }
+            else if (what < 8)                                                { auto& s = stamps[some(stamps)]; s.x += real(-0.1f, 0.1f) * t->GetSize(); s.z += real(-0.1f, 0.1f) * t->GetSize(); }
+            else if (what == 8 || roads.empty())                              roads.insert(roads.begin() + whole(0, static_cast<int>(roads.size())), road());
+            else if (what == 9)                                               roads.erase(roads.begin() + static_cast<std::ptrdiff_t>(some(roads)));
+            else {
+                TerrainSpline& s = roads[some(roads)];
+                if (what == 10)                          { s.shoulder *= 1.1f; s.kind = whole(0, 1); }
+                else if (what == 11 || s.points.empty()) s.points.insert(s.points.begin() + whole(0, static_cast<int>(s.points.size())), point());
+                else if (what == 12)                     s.points.erase(s.points.begin() + static_cast<std::ptrdiff_t>(some(s.points)));
+                else                                     s.points[some(s.points)] = point();
+            }
+            if (stamps.size() > 6) stamps.erase(stamps.begin(), stamps.begin() + 3);
+            if (roads.size() > 5)  roads.erase(roads.begin(), roads.begin() + 3);
+        };
+        TerrainShapes was;
+        int x0, z0, x1, z1;
+        for (int step = 0; step < 260; ++step) {
+            // By hand, and with the ground: none of it, or some.
+            for (int n = whole(-2, 2); n > 0; --n) {
+                TerrainStroke s;
+                s.brush = static_cast<TerrainBrush>(whole(0, kTerrainBrushCount - 1));
+                s.x = real(-0.5f, 0.5f) * t->GetSize(); s.z = real(-0.5f, 0.5f) * t->GetSize();
+                s.start_x = s.x + real(-0.1f, 0.1f) * t->GetSize(); s.start_z = s.z;
+                s.radius = real(0.0f, 0.12f) * t->GetSize(); s.strength = 3.0f;
+                apply_terrain_brush(*t, s);
+                if (whole(0, 1)) t->SetHeightAt(whole(0, t->GetResolution()), whole(0, t->GetResolution()), real(-9.0f, 9.0f));
+                t->PaintSplatLocal(s.x, s.z, real(0.0f, 0.1f) * t->GetSize(), whole(0, 7), real(0.0f, 1.0f), 0.5f);
+            }
+            bool other = false;
+            const int rare = whole(0, 60);
+            if (rare == 0) { t->SetHeightScale(real(0.3f, 3.0f)); other = true; }
+            if (rare == 1) { t->Resize(t->GetResolution(), real(20.0f, 900.0f)); plain.ground.clear(); other = true; }
+            if (rare == 2) { t->ResizeSplat(t->SplatResolution() == dots ? dots + 7 : dots); plain.paint.clear(); }
+            if (rare == 3) { t->MutableStamps().clear(); t->MutableSplines().clear(); }
+            if (rare > 3 && rare < 10 && !t->StackBaseHeights().empty()) {      // saved and opened again
+                auto again = std::make_unique<TerrainComponent>(t->GetResolution(), t->GetSize());
+                again->SetHeightScale(t->GetHeightScale());
+                again->MutableHeights() = t->Heights(); again->MutableHoles() = t->Holes();
+                again->ResizeSplat(t->SplatResolution()); again->MutableSplat() = t->Splat();
+                again->MutableStamps() = t->Stamps(); again->MutableSplines() = t->Splines();
+                std::istringstream file(stack_file(*t));
+                const bool still = read_stack_file(*again, file) && !rebuild_terrain_stack(*again) && again->Heights() == t->Heights();
+                idle = idle && still;
+                t = std::move(again);
+                ++loaded;
+            }
+            if (whole(0, 9)) change();
+            if (whole(0, 4) == 0) change();
+            const TerrainShapes living = t->Shapes().living();
+            std::vector<float>   h = t->Heights();
+            std::vector<uint8_t> s = t->Splat();
+            const std::vector<float>   h_before = h;
+            const std::vector<uint8_t> s_before = s;
+            t->ConsumeDirtyRect(x0, z0, x1, z1);
+            t->ConsumeSplatRect(x0, z0, x1, z1);
+            const bool did = rebuild_terrain_stack(*t, step % 2 ? Each(on_threads) : Each{});
+            const std::string here = std::to_string(cells) + " cells, step " + std::to_string(step);
+            const auto note = [&](bool ok, bool& all, const char* what) { all = all && ok; if (!ok) std::printf("       %s: %s\n", here.c_str(), what); };
+            if (!did) {      // then there was no reason to
+                note((living.none() || living == was) && (living.none() || !other) && t->Heights() == h && t->Splat() == s && plain.paint.size() == t->StackBaseSplat().size(), idle, "not done");
+                was = living;
+                ++nothing;
+                continue;
+            }
+            was = living;
+            plain.rebuild(*t, h, s);
+            ++rebuilt;
+            note(h == t->Heights(), heights, "heights");
+            note(s == t->Splat(), paint, "paint");
+            note(plain.ground == t->StackBaseHeights() && plain.paint == t->StackBaseSplat(), beneath, "beneath");
+            const auto told = [&](const CellRect& want, bool some) { return want.none() ? !some : some && x0 == want.x0 && z0 == want.z0 && x1 == want.x1 && z1 == want.z1; };
+            const CellRect ground = difference(h_before, h, t->VertsPerSide(), 1);
+            bool right = told(ground, t->ConsumeDirtyRect(x0, z0, x1, z1));
+            right = told(difference(s_before, s, t->SplatResolution(), kSplatChannels), t->ConsumeSplatRect(x0, z0, x1, z1)) && right;
+            note(right, rects, "rectangle");
+            worked += ground.none() ? 0 : 1;
+            partial += !ground.none() && (ground.x1 - ground.x0 < cells / 2) ? 1 : 0;
+        }
+    }
+    check(heights && worked > 500, "stamps and roads: the ground is as if all of it had been worked on (" + std::to_string(rebuilt) + " times)");
+    check(paint && beneath, "so is the paint, and what lies beneath");
+    check(rects && partial > 100, "and what is said to have changed is what has, no more");
+    check(idle && nothing > 20 && loaded > 40, "nothing is done when nothing is different, also after loading");
 }
 }  // namespace
 
@@ -1292,7 +1550,6 @@ int main() {
         TerrainStamp hill;
         hill.shape = TerrainStamp::Hill; hill.x = -10; hill.z = 0; hill.radius = 10; hill.height = 6;
         t.MutableStamps().push_back(hill);
-        t.MarkStackDirty();
         rebuild_terrain_stack(t);
         const float at_hill = t.SampleHeightLocal(-10, 0);
         check(std::abs(at_hill - (ground[32 * 65 + 22] + 6.0f)) < 0.05f, "a hill stamp raises the ground by its height");
@@ -1301,7 +1558,6 @@ int main() {
         t.SetHeightAt(55, 55, t.HeightAt(55, 55) + 3.0f);
         t.MarkDirty();
         t.MutableStamps()[0].x = 10;
-        t.MarkStackDirty();
         rebuild_terrain_stack(t);
         check(std::abs(t.HeightAt(22, 32) - ground[32 * 65 + 22]) < 1e-4f, "moving a stamp gives back the ground it left");
         check(std::abs(t.HeightAt(55, 55) - (ground[55 * 65 + 55] + 3.0f)) < 1e-4f, "sculpting done since is kept");
@@ -1309,7 +1565,6 @@ int main() {
         // Sculpt on top of the hill: kept when the hill grows.
         t.SetHeightAt(42, 32, t.HeightAt(42, 32) + 1.0f);
         t.MutableStamps()[0].height = 8;
-        t.MarkStackDirty();
         rebuild_terrain_stack(t);
         check(std::abs(t.HeightAt(42, 32) - (ground[32 * 65 + 42] + 8.0f + 1.0f)) < 0.05f,
               "an edit made on top of a stamp rides on it when the stamp changes");
@@ -1318,7 +1573,6 @@ int main() {
         road.kind = TerrainSpline::Road; road.shoulder = 3; road.paint_layer = 2;
         road.points = {glm::vec4(-30, -20, 0.5f, 2), glm::vec4(30, -20, 0.5f, 2)};
         t.MutableSplines().push_back(road);
-        t.MarkStackDirty();
         rebuild_terrain_stack(t);
         check(std::abs(t.SampleHeightLocal(25, -20) - 0.5f) < 1e-4f, "a road brings the ground to its height");
         const int sr = t.SplatResolution();
@@ -1326,7 +1580,6 @@ int main() {
         check(t.SplatRGBA(0)[(static_cast<size_t>(pz) * sr + px) * 4 + 2] > 240, "a road paints its layer along it");
         t.MutableStamps().clear();
         t.MutableSplines().clear();
-        t.MarkStackDirty();
         rebuild_terrain_stack(t);
         bool same = true;
         for (int z = 0; z <= 64; ++z)
@@ -1346,15 +1599,15 @@ int main() {
         check(spline_from_line(spline_to_line(road), r2) && r2.points.size() == 2 && r2.points[1] == road.points[1] &&
                   r2.paint_layer == 2 && r2.name == road.name, "a spline writes and reads back as a scene line");
         t.MutableStamps().push_back(hill);
-        t.MarkStackDirty();
         rebuild_terrain_stack(t);
-        const std::string side = stack_sidecar_bytes(t);
+        const std::string side = stack_file(t);
         TerrainComponent u(64, 64.0f);
         u.MutableHeights() = t.Heights();
         u.MutableStamps() = t.Stamps();
-        check(load_stack_sidecar(u, side) && u.StackBaseHeights() == t.StackBaseHeights() && !rebuild_terrain_stack(u),
+        std::istringstream beneath(side);
+        check(read_stack_file(u, beneath) && u.StackBaseHeights() == t.StackBaseHeights() && !rebuild_terrain_stack(u),
               "the ground under the stamps loads back, and nothing is rebuilt on load");
-        u.MutableStamps().clear(); u.MarkStackDirty(); rebuild_terrain_stack(u);
+        u.MutableStamps().clear(); rebuild_terrain_stack(u);
         check(std::abs(u.HeightAt(22, 32) - ground[32 * 65 + 22]) < 1e-4f, "a loaded stamp still lifts off cleanly");
         // Another number of cells, and another size: the same ground, with its holes.
         {
@@ -1367,7 +1620,7 @@ int main() {
             };
             TerrainComponent v = made(64);
             const std::vector<float> was = v.Heights();
-            v.Refit(256, 64.0f);
+            refit_terrain(v, 256, 64.0f);
             bool kept = v.Heights().size() == 257u * 257u, straight = kept;
             for (int z = 0; kept && z <= 64; ++z) for (int x = 0; x <= 64; ++x) kept = kept && v.HeightAt(4 * x, 4 * z) == was[static_cast<size_t>(z) * 65 + x];
             for (int x = 0; straight && x < 256; ++x) straight = std::abs(v.HeightAt(x, 7) - (v.HeightAt(x / 4 * 4, 7) * (4 - x % 4) + v.HeightAt(x / 4 * 4 + 4, 7) * (x % 4)) / 4.0f) < 1e-5f;
@@ -1375,11 +1628,11 @@ int main() {
             int holes = 0;
             for (int z = 0; z < 256; ++z) for (int x = 0; x < 256; ++x) if (v.HasHole(x, z)) { ++holes; if (x / 4 != 16 || z / 4 != 32) holes += 1000; }
             check(holes == 16, "and the hole is as large as it was");
-            v.Refit(64, 64.0f);
+            refit_terrain(v, 64, 64.0f);
             check(v.Heights() == was && v.HasHole(16, 32), "back to as many as before it is the ground from before");
-            v.Refit(64, 640.0f);
+            refit_terrain(v, 64, 640.0f);
             check(v.Heights() == was && std::abs(v.SampleHeightLocal(-160.0f, 0.0f) - hilly(0.25, 0.5)) < 1e-3f, "ten times as long, it is stretched");
-            v.Refit(100, 64.0f);
+            refit_terrain(v, 100, 64.0f);
             double worst = 0.0;
             for (int z = 0; z <= 100; ++z) for (int x = 0; x <= 100; ++x) worst = std::max(worst, std::abs(double(v.HeightAt(x, z)) - hilly(x / 100.0, z / 100.0)));
             check(worst < 0.02, "a number of cells that does not divide it: nowhere more than 2 cm off");
@@ -1388,14 +1641,12 @@ int main() {
         {
             TerrainComponent v(64, 64.0f);
             v.MutableStamps().push_back(hill);
-            v.MarkStackDirty();
             rebuild_terrain_stack(v);
             v.SetHeightAt(60, 60, 5.0f);
-            v.Refit(128, 64.0f);
+            refit_terrain(v, 128, 64.0f);
             rebuild_terrain_stack(v);
             check(std::abs(v.SampleHeightLocal(hill.x, hill.z) - hill.height) < 0.3f && std::abs(v.HeightAt(120, 120) - 5.0f) < 1e-4f, "with more cells a stamp is as high as it was, and so is what was sculpted");
             v.MutableStamps().clear();
-            v.MarkStackDirty();
             rebuild_terrain_stack(v);
             check(std::abs(v.SampleHeightLocal(hill.x, hill.z)) < 1e-4f && std::abs(v.HeightAt(120, 120) - 5.0f) < 1e-4f, "and comes off again");
         }
@@ -1404,14 +1655,12 @@ int main() {
             TerrainComponent v(64, 64.0f);
             v.SetHeightAt(50, 50, 4.0f);
             v.MutableStamps().push_back(hill);
-            v.MarkStackDirty();
             rebuild_terrain_stack(v);
             v.Resize(cells, 128.0f);
             rebuild_terrain_stack(v);
             check(std::abs(v.SampleHeightLocal(hill.x, hill.z) - hill.height) < 0.3f && std::abs(v.SampleHeightLocal(40, 40)) < 1e-4f,
                   cells == 64 ? "after another size a stamp stands on the new ground" : "after another resolution too");
             v.MutableStamps().clear();
-            v.MarkStackDirty();
             rebuild_terrain_stack(v);
             check(std::all_of(v.Heights().begin(), v.Heights().end(), [](float h) { return h == 0.0f; }), "without it that is flat");
         }
@@ -1421,6 +1670,8 @@ int main() {
         stamp_at(cr, 0, 0, d0, w0); stamp_at(cr, 8.6f, 0, d1, w1); stamp_at(mt, 0.5f, 0.5f, d2, w2);
         check(d0 < -4.0f && d1 > 0.5f && d2 > 10.0f, "a crater sinks with a raised rim; a mountain stands tall");
     }
+
+    stamps_like_everywhere();
 
     // A river as it shows (water_shape.h, 0.9.27): what the renderer draws and
     // what play swims in -- the same water.

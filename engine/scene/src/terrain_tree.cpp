@@ -37,11 +37,6 @@ float off_ground(const float* heights, std::size_t row, int x, int z, int xe, in
     return most;
 }
 
-void run(const TerrainTree::Each& each, std::size_t n, const std::function<void(std::size_t)>& one) {
-    if (each && n > 1) { each(n, one); return; }
-    for (std::size_t i = 0; i < n; ++i) one(i);
-}
-
 }  // namespace
 
 TerrainTree::Block TerrainTree::look_at(const TerrainComponent& ground, int x, int z) {
@@ -118,7 +113,7 @@ void TerrainTree::look(const TerrainComponent& ground, int x0, int z0, int x1, i
     const int bz0 = std::clamp((z0 - 1) / kQuads, 0, side - 1), bz1 = std::clamp((z1 + 1) / kQuads, 0, side - 1);
     const auto wide = static_cast<std::size_t>(bx1 - bx0 + 1);
     for (int z = bz0; z <= bz1; ++z) for (int x = bx0; x <= bx1; ++x) holes_ -= blocks_[index(x, z)].holes ? 1 : 0;
-    run(each, wide * static_cast<std::size_t>(bz1 - bz0 + 1), [&](std::size_t i) {
+    run_each(each, wide * static_cast<std::size_t>(bz1 - bz0 + 1), [&](std::size_t i) {
         const int x = bx0 + static_cast<int>(i % wide), z = bz0 + static_cast<int>(i / wide);
         blocks_[index(x, z)] = look_at(ground, x, z);
     });

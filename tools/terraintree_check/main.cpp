@@ -22,6 +22,7 @@
 #include "terrain_component.h"
 #include "terrain_piece_mesh.h"
 #include "terrain_pieces.h"
+#include "terrain_stamps.h"
 #include "terrain_tree.h"
 
 using namespace schizo::scene;
@@ -504,7 +505,7 @@ void taking_over() {
     for (int step = 0; step < 420; ++step) {
         const float to = static_cast<float>(step / 20), half = t.GetSize() * 0.5f;
         const glm::vec3 eye(0.8f * half * std::sin(to), 60.0f + 300.0f * std::abs(std::sin(to * 0.4f)), 0.8f * half * std::cos(to * 0.7f));
-        if (step == 200) { t.Refit(650, 900.0f); pieces.look(t); }
+        if (step == 200) { refit_terrain(t, 650, 900.0f); pieces.look(t); }
         if (step == 300) { t.SetHeightScale(0.7f); pieces.look(t); }
         if (step % 7 == 3) {
             const int res = t.GetResolution(), x = dice.whole(0, res), z = dice.whole(0, res), r = dice.whole(0, 30);
