@@ -62,7 +62,7 @@ public:
             for (const std::string& p : dirty_paths_) {
                 schizo::vfx::VfxGraph g;
                 if (!schizo::vfx::load_vfx(p, g)) continue;
-                for (const auto& ent : scene->GetEntities()) {
+                for (const auto& ent : scene->EntitiesWithAny<schizo::scene::ParticleEmitterComponent>()) {
                     if (!ent) continue;
                     const auto* c = std::as_const(*ent).GetParticleEmitterComponent();
                     if (!c || c->vfx_path != p) continue;
@@ -76,7 +76,7 @@ public:
         }
 
         std::unordered_map<uint32_t, bool> seen;
-        for (const auto& ent : scene->GetEntities()) {
+        for (const auto& ent : scene->EntitiesWithAny<schizo::scene::ParticleEmitterComponent>()) {
             if (!ent || !ent->IsActiveInHierarchy()) continue;
             const auto* pe = std::as_const(*ent).GetParticleEmitterComponent();
             if (!pe || !pe->enabled) continue;
@@ -146,7 +146,7 @@ public:
         if (watcher_) {
             for (auto it = watched_.begin(); it != watched_.end(); ) {
                 bool still_used = false;
-                for (const auto& ent : scene->GetEntities()) {
+                for (const auto& ent : scene->EntitiesWithAny<schizo::scene::ParticleEmitterComponent>()) {
                     const auto* c = ent ? std::as_const(*ent).GetParticleEmitterComponent() : nullptr;
                     if (c && c->enabled && c->vfx_path == it->first) { still_used = true; break; }
                 }

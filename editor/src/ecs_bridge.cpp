@@ -489,6 +489,11 @@ struct ShadowParent {
     ecs::Entity value = ecs::null_entity;
 };
 
+// Whose this entity is, for object_of().
+struct ShadowObject {
+    std::weak_ptr<const scene::Entity> value;
+};
+
 // Pimpl: owns the shadow world. Constructed once, cleared+refilled per frame.
 struct EcsSceneBridge::Impl {
     ecs::World world;
@@ -521,6 +526,14 @@ struct EcsSceneBridge::Impl {
         // with it that object's gameplay components.
         std::weak_ptr<const scene::Entity> owner;
     };
+    // What the last sync saw when it began, and whether it found nothing to do.
+    struct Seen {
+        const scene::Scene* scene = nullptr;
+        uint64_t list = 0, components = 0, tree = 0, stamps = 0;
+        bool operator==(const Seen&) const = default;
+    } seen;
+    bool still = false;
+
     std::unordered_map<scene::Transform*, Slot> slots;
     uint64_t                                    sync_stamp = 0;
 
@@ -575,6 +588,7 @@ struct EcsSceneBridge::Impl {
         world.add<ecs::LocalToWorld>(sl.entity, ecs::LocalToWorld{});
         world.add<ShadowParent>(sl.entity, ShadowParent{});
         sl.owner = object->weak_from_this();
+        world.add<ShadowObject>(sl.entity, ShadowObject{sl.owner});
         if (waiting.empty()) return;
         if (auto it = waiting.find(tf); it != waiting.end()) {
             each_kept_type([&](const ecs::AuthorableComponent& ct) { ct.move(waiting_world, it->second.entity, world, sl.entity); });
@@ -915,6 +929,16 @@ uint32_t EcsSceneBridge::ecs_entity_id(const schizo::scene::Transform* tf) const
     return entt::to_integral(it->second.entity);
 }
 
+std::shared_ptr<scene::Entity> EcsSceneBridge::object_of(uint32_t ecs_id) const {
+    const auto e = static_cast<ecs::Entity>(ecs_id);
+    const auto* its = impl_->world.valid(e) ? impl_->world.try_get<ShadowObject>(e) : nullptr;
+    const auto object = its ? its->value.lock() : nullptr;
+    const auto scene  = object ? impl_->scene.lock() : nullptr;
+    if (!scene) return nullptr;
+    auto there = scene->GetEntityById(object->GetId());      // (deleted, but undo still has it: no)
+    return there == object ? there : nullptr;
+}
+
 EcsSceneBridge::Place EcsSceneBridge::components_of(const schizo::scene::Entity& object, bool make) {
     const Place at = impl_->find(object.GetTransform());
     if (at.world == &impl_->world) return at;
@@ -1162,6 +1186,22 @@ void EcsSceneBridge::sync_and_run(
 
     entity_count_ = matrices_written_ = checked_ = verified_ = 0;
     created_ = reused_ = destroyed_ = 0;
+
+    // Nothing at all has changed since the last sync began: no object and no transform has
+    // been stamped, none came, went, or hangs elsewhere, and none is moved from the ECS.
+    // Then everything here is as it was, and nobody has to look at a single object.
+    // (The switches that force or check something want the long way.)
+    const Impl::Seen now = scene ? Impl::Seen{scene.get(), scene->EntityListVersion(), scene::detail::component_set_generation(),
+                                              scene::detail::hierarchy_generation(), scene::Transform::ChangeStampCounter()} : Impl::Seen{};
+    const bool long_way = ::gws::live::on(::gws::live::EcsVerifyAll) || ::gws::live::on(::gws::live::EcsFullReconcile) ||
+                          ::gws::live::on(::gws::live::EcsFullMirror) || ::gws::live::on(::gws::live::EcsFullTransforms);
+    if (scene && impl_->still && now == impl_->seen && !long_way && impl_->scene.lock() == scene &&
+        impl_->world.registry().storage<ecs::EcsAuthoritative>().empty()) {
+        entity_count_ = reused_ = impl_->shadow.size();
+        return;
+    }
+    impl_->seen  = now;
+    impl_->still = false;
 
     impl_->scene = scene;
     auto& world        = impl_->world;
@@ -1733,6 +1773,8 @@ void EcsSceneBridge::sync_and_run(
         }   // !changed.empty()
     }
     impl_->prev_sync_begin = sync_begin;
+    // (An object on the serial path is mirrored in every frame.)
+    impl_->still = incremental && created_ == 0 && destroyed_ == 0 && matrices_written_ == 0 && std::find(serial.begin(), serial.end(), 1) == serial.end();
 
     next("sync.verify");
     // --- Verify: the ECS world matrix must equal the OOP one. A match

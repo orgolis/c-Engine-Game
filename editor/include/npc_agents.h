@@ -134,7 +134,8 @@ public:
         struct Seen { uint32_t id; glm::vec3 pos; float alert_radius; };
         std::vector<Seen> others;
         bool need_hostiles = false;
-        for (const auto& ent : scene->GetEntities()) {
+        const auto& all = scene->EntitiesWithAny<schizo::scene::NpcAgentComponent>();
+        for (const auto& ent : all) {
             if (!ent || !ent->IsActiveInHierarchy()) continue;
             const auto* ag = std::as_const(*ent).GetNpcAgentComponent();
             if (!ag || !ag->enabled || !ent->GetTransform()) continue;
@@ -151,8 +152,19 @@ public:
         std::unordered_map<std::string, std::shared_ptr<schizo::scene::Entity>> targets;
         std::vector<std::shared_ptr<schizo::scene::Entity>> player_targets;
         std::vector<std::pair<std::string, std::shared_ptr<schizo::scene::Entity>>> combat_targets;
-        if(bridge)for(const auto& object:scene->GetEntities())if(object&&object->IsActiveInHierarchy()){
-            auto id=bridge->ecs_entity_id(object->GetTransform());auto e=static_cast<schizo::ecs::Entity>(id);
+        // Only objects with tags can be one, and they are few. In the scene's order: of two just
+        // as near, the first is taken.
+        std::vector<std::pair<uint32_t, std::shared_ptr<schizo::scene::Entity>>> tagged;
+        if (bridge && !others.empty())
+            bridge->world().each<schizo::ecs::GameplayTags>([&](schizo::ecs::Entity e, const schizo::ecs::GameplayTags&) {
+                if (auto object = bridge->object_of(static_cast<uint32_t>(e)); object && object->IsActiveInHierarchy())
+                    tagged.emplace_back(static_cast<uint32_t>(e), std::move(object));
+            });
+        std::sort(tagged.begin(), tagged.end(), [](const auto& a, const auto& b) {
+            return a.second->GetTransform()->MirrorIndex() < b.second->GetTransform()->MirrorIndex();
+        });
+        for (const auto& [id, object] : tagged) {
+            auto e=static_cast<schizo::ecs::Entity>(id);
             if (need_hostiles && bridge->world().valid(e) && bridge->world().has<schizo::ecs::CombatActor>(e)) {
                 const auto* tags = bridge->world().try_get<schizo::ecs::GameplayTags>(e);
                 const auto* hp = bridge->world().try_get<schizo::ecs::AttributeSet>(e);
@@ -163,7 +175,7 @@ public:
             }
             if(id!=kNoEcsEntity&&bridge->world().valid(e))if(auto* tags=bridge->world().try_get<schizo::ecs::GameplayTags>(e);tags&&tags->has("team.player")&&!tags->has("status.hidden")&&!dead(*bridge,object->GetTransform()))player_targets.push_back(object);
         }
-        for (const auto& ent : scene->GetEntities()) {
+        for (const auto& ent : all) {
             if (!ent || !ent->IsActiveInHierarchy()) continue;
             const auto* ag = std::as_const(*ent).GetNpcAgentComponent();
             if (!ag || !ag->enabled) continue;

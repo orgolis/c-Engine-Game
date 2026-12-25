@@ -2326,14 +2326,11 @@ static void DrawPickupLabels(EditorState& st, ImDrawList* dl, ImVec2 image_min, 
     ImFont* font = ImGui::GetFont();
     const float fs = ImGui::GetFontSize() * 1.05f * k;
     int drawn = 0;
-    for (const auto& ent : scene->GetEntities()) {
-        if (!ent || !ent->IsActiveInHierarchy()) continue;
-        const uint32_t id = bridge.ecs_entity_id(ent->GetTransform());
-        if (id == schizo::editor::kNoEcsEntity) continue;
-        const auto e = static_cast<schizo::ecs::Entity>(id);
-        if (!w.valid(e)) continue;
+    for (const auto e : w.view<schizo::ecs::Interactable>()) {
         const auto* ia = w.try_get<schizo::ecs::Interactable>(e);
-        if (!ia || !ia->enabled) continue;
+        if (!ia->enabled) continue;
+        const auto ent = bridge.object_of(static_cast<uint32_t>(e));
+        if (!ent || !ent->IsActiveInHierarchy()) continue;
         const glm::vec3 base = ent->GetTransform()->GetWorldPosition();
         const glm::vec3 at = base + glm::vec3(0.0f, 0.75f, 0.0f);
         const float d = glm::length(at - eye);
@@ -7970,8 +7967,7 @@ int main(int argc, char** argv) {
                     pose_jobs.clear();
                 };
                 for (int sk_pass = 0; sk_pass < 2; ++sk_pass) {
-                for (const auto& ent : sk_scene->GetEntities()) {
-                    if (!ent) continue;
+                for (const auto& ent : sk_scene->EntitiesWithAny<schizo::scene::SkinnedMeshComponent>()) {
                     const auto* smc = std::as_const(*ent).GetSkinnedMeshComponent();
                     if (!smc || !smc->active()) continue;
                     const bool attached = !smc->attach_bone.empty() && ent->GetParent();
@@ -12241,30 +12237,13 @@ int main(int argc, char** argv) {
             // Skinning dispatch for every per-entity character, before the
             // shadow/geometry passes read the skinned vertex buffers.
             //
-            // The skinned component is a plain struct embedded in every Entity
-            // (no component-set signal to index it by), so finding the few
-            // characters means looking at every entity. That look is read-only
-            // and goes wide; only the hits do the (not thread-safe) actor-cache
-            // work, in scene order. The actors found here are reused by the
-            // draw-list step below, which used to scan the whole scene a second
-            // time to find the same ones.
+            // In scene order. The actors found here are reused by the draw-list
+            // step below.
             static std::vector<schizo::editor::ImportedSkinnedActor*> frame_skinned;
             frame_skinned.clear();
             if (auto sk_scene2 = editor_state.editor_scene->GetScene()) {
                 GWS_PROFILE_ZONE("skinning_scan");
-                const auto& sk_ents = sk_scene2->GetEntities();
-                static std::vector<uint8_t> is_skinned;
-                is_skinned.resize(sk_ents.size());
-                auto probe = [&](size_t i) {
-                    const auto& ent = sk_ents[i];
-                    const auto* smc = ent ? std::as_const(*ent).GetSkinnedMeshComponent() : nullptr;
-                    is_skinned[i] = (smc && smc->active()) ? 1u : 0u;
-                };
-                auto& sk_js = gws::jobs::JobSystem::instance();
-                if (sk_js.initialized() && sk_ents.size() >= 2048)
-                    sk_js.parallel_for(0, sk_ents.size(), [&probe](size_t i) { probe(i); });
-                else
-                    for (size_t i = 0; i < sk_ents.size(); ++i) probe(i);
+                const auto& sk_ents = sk_scene2->EntitiesWithAny<schizo::scene::SkinnedMeshComponent>();
                 // Animation level of detail (Play): a character near the camera or in
                 // view within 70 m is skinned every frame; farther ones every 2nd or
                 // 4th frame, ones well out of view every 8th -- drawn meanwhile with
@@ -12288,9 +12267,8 @@ int main(int argc, char** argv) {
                     const uint32_t every = !ahead ? 8u : dist < 70.0f ? 1u : dist < 140.0f ? 2u : 4u;
                     return (static_cast<uint32_t>(frame_count) + id) % every == 0;
                 };
-                for (size_t i = 0; i < sk_ents.size(); ++i) {
-                    if (!is_skinned[i]) continue;
-                    const auto& ent = sk_ents[i];
+                for (const auto& ent : sk_ents) {
+                    if (!std::as_const(*ent).GetSkinnedMeshComponent()->active()) continue;
                     if (editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying() &&
                         !ent->IsActiveInHierarchy())
                         continue;   // a removed body in Play

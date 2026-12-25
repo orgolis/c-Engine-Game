@@ -786,13 +786,11 @@ bool api_item_in_slot(void* ctx, uint32_t e, int index, char* id_out, int id_siz
 }
 
 // ---- gameplay event feed ----
-// ECS entity -> scene id. Events are rare, so a scan of the scene is fine.
+// ECS entity -> scene id.
 uint32_t scene_id_of(EditorScriptCtx* c, ecs::Entity e) {
     if (!c->scene || !c->bridge || e == ecs::null_entity) return 0;
-    const uint32_t want = static_cast<uint32_t>(e);
-    for (const auto& ent : c->scene->GetEntities())
-        if (ent && c->bridge->ecs_entity_id(ent->GetTransform()) == want) return ent->GetId();
-    return 0;
+    const auto object = c->bridge->object_of(static_cast<uint32_t>(e));
+    return object ? object->GetId() : 0;
 }
 void feed_refresh(EditorScriptCtx* c) {
     if (c->bridge && c->bridge != c->feed_bridge) {

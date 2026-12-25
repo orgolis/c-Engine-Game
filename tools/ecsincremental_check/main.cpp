@@ -209,6 +209,37 @@ int main() {
         check(mismatches(br, line) == 0, "and all five match the scene");
     }
 
+    std::printf("\nWhile nothing at all changes, no object is looked at:\n");
+    {
+        const auto still = [&] { br.sync_and_run(scn); return br.checked() == 0 && br.entity_count() > 0; };   // (a sync that looks checks some)
+        still(); still();
+        check(still() && still(), "a still scene is left alone");
+        auto& one = ents[5];
+        const auto notices = [&](const char* what, const auto& change) {
+            still();
+            change();
+            const bool looked = !still();
+            still(); still();
+            check(looked && still() && mismatches(br, ents) == 0, what);
+        };
+        notices("until something is moved", [&] { one->GetTransform()->SetLocalPosition(glm::vec3(1.0f, 2.0f, 3.0f)); });
+        notices("switched off", [&] { one->SetActive(!one->IsActive()); });
+        notices("and on", [&] { one->SetActive(!one->IsActive()); });
+        notices("hung elsewhere", [&] { ents[6]->SetParent(ents[6]->GetParent() ? nullptr : ents[1]); });
+        notices("given another model", [&] { one->SetMesh("other.glb"); });
+        std::shared_ptr<scene::Entity> made;
+        notices("made", [&] { made = scn->CreateEntity("made"); });
+        const uint32_t id = br.ecs_entity_id(made->GetTransform());
+        check(br.object_of(id) == made, "an ECS entity knows whose it is");
+        scn->RemoveEntity(made);
+        check(!br.object_of(id), "but not once the object is out of the scene");
+        notices("or deleted", [&] { scn->RemoveEntity(scn->CreateEntity("gone")); });
+        size_t wrong = 0;
+        for (const auto& e : scn->GetEntities())
+            if (e->IsActiveInHierarchy() && br.object_of(br.ecs_entity_id(e->GetTransform())) != e) ++wrong;
+        check(wrong == 0 && !br.object_of(editor::kNoEcsEntity), "every object is found by its ECS entity");
+    }
+
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     if (g_fail) std::printf("FAIL ecsincremental_check\n");
     gws::jobs::JobSystem::instance().shutdown();

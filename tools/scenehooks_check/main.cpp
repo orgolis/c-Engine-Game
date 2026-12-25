@@ -35,6 +35,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace schizo::scene;
@@ -357,6 +358,26 @@ int main() {
         s2->RemoveEntity(lamp2);
         check(names(s2->EntitiesWithAny<LightComponent>()) == "lamp1,box,lamp3,",
               "a removed entity disappears");
+
+        // What is part of every object: it counts when it is in use.
+        check(s2->EntitiesWithAny<SkinnedMeshComponent>().empty() && s2->EntitiesWithAny<ParticleEmitterComponent>().empty() &&
+              s2->EntitiesWithAny<NpcAgentComponent>().empty(), "no characters, emitters or agents yet");
+        both->GetSkinnedMeshComponent()->gltf_path = "hero.glb";
+        lamp3->GetParticleEmitterComponent()->enabled = true;
+        box->GetNpcAgentComponent()->enabled = true;
+        check(names(s2->EntitiesWithAny<SkinnedMeshComponent>()) == "both," && names(s2->EntitiesWithAny<ParticleEmitterComponent>()) == "lamp3," &&
+              names(s2->EntitiesWithAny<NpcAgentComponent>()) == "box,", "each is found once it is in use");
+        check(names(s2->EntitiesWithAny<LightComponent, SkinnedMeshComponent>()) == "lamp1,box,both,lamp3,", "also together with a component");
+        const uint64_t r1 = s2->ComponentIndexRebuilds();
+        for (int i = 0; i < 50; ++i) {
+            box->SetMesh("other.glb");      // a change that has nothing to do with them
+            (void)std::as_const(*box).GetNpcAgentComponent();
+            (void)s2->EntitiesWithAny<NpcAgentComponent>();
+        }
+        check(s2->ComponentIndexRebuilds() == r1, "other changes do not make the list anew");
+        box->GetNpcAgentComponent()->enabled = false;
+        both->GetSkinnedMeshComponent()->gltf_path.clear();
+        check(s2->EntitiesWithAny<NpcAgentComponent>().empty() && s2->EntitiesWithAny<SkinnedMeshComponent>().empty(), "and is gone when it no longer is");
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

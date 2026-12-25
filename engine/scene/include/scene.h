@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace schizo::scene {
 
@@ -197,6 +198,9 @@ public:
      * @brief Get entity count
      */
     uint32_t GetEntityCount() const { return static_cast<uint32_t>(entities_.size()); }
+
+    /// Another number after every change of GetEntities(): an object came or went.
+    uint64_t EntityListVersion() const { return entity_list_version_; }
     
     /// What the scene's file said that this version does not know.
     KeptText&       GetKeptText()       { return kept_text_; }
@@ -334,6 +338,10 @@ public:
     /// steady scene pays nothing. Callers still check whatever per-frame state
     /// they care about (active, enabled) on the few entities returned.
     ///
+    /// Also for what is part of every object: SkinnedMeshComponent, ParticleEmitterComponent
+    /// and NpcAgentComponent. An object counts when it has a character, an enabled emitter
+    /// or an enabled agent.
+    ///
     /// The reference is valid until the next call for the same type set.
     template <typename... Ts>
     const std::vector<std::shared_ptr<Entity>>& EntitiesWithAny() {
@@ -341,11 +349,12 @@ public:
         std::size_t key = 0;
         ((key = key * 1000003u ^ detail::component_type_hash<Ts>()), ...);
         ComponentIndex& ix = component_index_[key];
-        const uint64_t gen = detail::component_set_generation();
+        uint64_t gen = detail::component_set_generation();
+        if constexpr ((... || kBuiltIn<Ts>)) gen += detail::built_in_generation();   // (both only grow)
         if (!ix.built || ix.gen != gen || ix.version != entity_list_version_) {
             ix.list.clear();
             for (const auto& e : entities_)
-                if (e && (... || (e->GetComponent<Ts>() != nullptr)))
+                if (e && (... || Has<Ts>(*e)))
                     ix.list.push_back(e);
             ix.gen     = gen;
             ix.version = entity_list_version_;
@@ -357,6 +366,15 @@ public:
     uint64_t ComponentIndexRebuilds() const { return component_index_rebuilds_; }
 
 private:
+    template <typename T>
+    static constexpr bool kBuiltIn = std::is_same_v<T, SkinnedMeshComponent> || std::is_same_v<T, ParticleEmitterComponent> || std::is_same_v<T, NpcAgentComponent>;
+    template <typename T>
+    static bool Has(const Entity& e) {
+        if constexpr (std::is_same_v<T, SkinnedMeshComponent>)          return e.GetSkinnedMeshComponent()->active();
+        else if constexpr (std::is_same_v<T, ParticleEmitterComponent>) return e.GetParticleEmitterComponent()->enabled;
+        else if constexpr (std::is_same_v<T, NpcAgentComponent>)        return e.GetNpcAgentComponent()->enabled;
+        else                                                            return e.GetComponent<T>() != nullptr;
+    }
     struct ComponentIndex {
         std::vector<std::shared_ptr<Entity>> list;
         uint64_t gen     = 0;

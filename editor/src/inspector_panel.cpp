@@ -415,7 +415,7 @@ void ShowInspector(EditorState& editor_state) {
         ImGui::Separator();
 
         // Display current mesh model
-        auto mesh_comp = selected_entity->GetMeshComponent();
+        const auto* mesh_comp = std::as_const(*selected_entity).GetMeshComponent();   // (asked for to write it would count as a change)
         if (mesh_comp && !mesh_comp->mesh_path.empty()) {
             ImGui::Text("Model: %s", mesh_comp->mesh_path.c_str());
         } else {
@@ -433,8 +433,9 @@ void ShowInspector(EditorState& editor_state) {
         // Unlike the skinned-mesh section these are shown whether or not they
         // are enabled, because the enable toggle IS the first field -- hiding
         // the section until enabled would leave no way to enable it.
-        if (auto* pec = selected_entity->GetParticleEmitterComponent()) {
+        {
             if (ImGui::CollapsingHeader("Particle Emitter")) {
+                auto* pec = selected_entity->GetParticleEmitterComponent();
                 // The colour ramp (4.5), the first consumer of the gradient
                 // widget. The component still stores a start and an end colour,
                 // which is exactly the limitation the item describes -- but
@@ -470,8 +471,9 @@ void ShowInspector(EditorState& editor_state) {
             }
             ImGui::Separator();
         }
-        if (auto* nac = selected_entity->GetNpcAgentComponent()) {
+        {
             if (ImGui::CollapsingHeader("NPC Agent")) {
+                auto* nac = selected_entity->GetNpcAgentComponent();
                 // target_name is a std::string, which offset reflection cannot
                 // carry, so it needs its own widget -- and it is the field that
                 // decides who the agent hunts, so leaving it out would make the
@@ -504,8 +506,9 @@ void ShowInspector(EditorState& editor_state) {
 
         // Rigged character (SkinnedMeshComponent, 3.8). Shown only when the
         // entity is one — an empty section on every rock and crate is noise.
-        if (auto* smc = selected_entity->GetSkinnedMeshComponent(); smc && smc->active()) {
+        if (std::as_const(*selected_entity).GetSkinnedMeshComponent()->active()) {
             if (ImGui::CollapsingHeader("Skinned Character", ImGuiTreeNodeFlags_DefaultOpen)) {
+                auto* smc = selected_entity->GetSkinnedMeshComponent();
                 ImGui::TextDisabled("%s", smc->gltf_path.c_str());
                 if (ImGui::Checkbox("Playing##skinned", &smc->playing))
                     editor_state.editor_scene->MarkModified();
@@ -2708,7 +2711,7 @@ void ShowInspector(EditorState& editor_state) {
                     // than from collider fields — show the source path so
                     // the user knows whether play mode will find anything
                     // to test against.
-                    auto* mc = selected_entity->GetMeshComponent();
+                    const auto* mc = std::as_const(*selected_entity).GetMeshComponent();
                     if (mc && !mc->mesh_path.empty()) {
                         ImGui::TextWrapped("Source: %s", mc->mesh_path.c_str());
                     } else {

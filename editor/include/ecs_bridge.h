@@ -125,6 +125,8 @@ public:
     // off. Returned as a raw uint32 so includers need no EnTT. This is what the
     // running game asks; to show, edit or save an object use components_of().
     uint32_t ecs_entity_id(const schizo::scene::Transform* tf) const;
+    // The other way round: the scene's object an entity of world() stands for, or null.
+    std::shared_ptr<schizo::scene::Entity> object_of(uint32_t ecs_id) const;
 
     // Where an object's gameplay components are. An active object has them in
     // world(), on ecs_entity_id(). A switched-off one has no entity there -- no

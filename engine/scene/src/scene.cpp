@@ -16,6 +16,7 @@ namespace {
 // compares these against the values it last saw; any change -- in any scene --
 // costs at most one rebuild or one scan, which is what every frame paid before.
 std::atomic<uint64_t> g_component_set_generation{0};
+std::atomic<uint64_t> g_built_in_generation{0};
 std::atomic<uint64_t> g_destroy_generation{0};
 std::atomic<uint64_t> g_hierarchy_generation{0};
 std::atomic<uint64_t> g_permanent_id_generation{0};
@@ -30,6 +31,12 @@ uint64_t component_set_generation() {
 }
 void bump_component_set_generation() {
     g_component_set_generation.fetch_add(1, std::memory_order_acq_rel);
+}
+uint64_t built_in_generation() {
+    return g_built_in_generation.load(std::memory_order_acquire);
+}
+void bump_built_in_generation() {
+    g_built_in_generation.fetch_add(1, std::memory_order_acq_rel);
 }
 uint64_t hierarchy_generation() {
     return g_hierarchy_generation.load(std::memory_order_acquire);

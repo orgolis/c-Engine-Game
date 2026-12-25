@@ -37,6 +37,10 @@ namespace detail {
 /// entity (an entity does not know its scene). Defined in scene.cpp.
 uint64_t component_set_generation();
 void     bump_component_set_generation();
+/// Bumped whenever an object may have become a character, an emitter or an agent, or none:
+/// these are part of every object (see GetSkinnedMeshComponent), not of its component set.
+uint64_t built_in_generation();
+void     bump_built_in_generation();
 /// Bumped whenever the SHAPE of any scene's entity tree changes -- an entity
 /// added, removed or cleared, or re-parented -- so a view of the tree (the
 /// hierarchy panel) can cache its flattened rows instead of walking every
@@ -247,13 +251,13 @@ public:
     /// is what the render path tests. Data only — the GPU-side actor is owned
     /// editor-side and keyed by entity id, so a scene stays loadable without a
     /// device. See skinned_mesh_component.h.
-    NpcAgentComponent* GetNpcAgentComponent() { TouchContent(); return &npc_agent_component_; }
+    NpcAgentComponent* GetNpcAgentComponent() { TouchBuiltIn(); return &npc_agent_component_; }
     const NpcAgentComponent* GetNpcAgentComponent() const { return &npc_agent_component_; }
 
-    ParticleEmitterComponent* GetParticleEmitterComponent() { TouchContent(); return &particle_emitter_component_; }
+    ParticleEmitterComponent* GetParticleEmitterComponent() { TouchBuiltIn(); return &particle_emitter_component_; }
     const ParticleEmitterComponent* GetParticleEmitterComponent() const { return &particle_emitter_component_; }
 
-    SkinnedMeshComponent* GetSkinnedMeshComponent() { TouchContent(); return &skinned_mesh_component_; }
+    SkinnedMeshComponent* GetSkinnedMeshComponent() { TouchBuiltIn(); return &skinned_mesh_component_; }
     const SkinnedMeshComponent* GetSkinnedMeshComponent() const { return &skinned_mesh_component_; }
     
     /**
@@ -323,6 +327,7 @@ public:
     /// Transform::ChangeStampCounter() value answers "changed since" for both.
     uint64_t ContentStamp() const { return content_stamp_; }
     void     TouchContent() { content_stamp_ = Transform::NextChangeStamp(); }
+    void     TouchBuiltIn() { TouchContent(); detail::bump_built_in_generation(); }
     
     /**
      * @brief Set the object's own switch. Those below it keep theirs, and go off

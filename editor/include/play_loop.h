@@ -90,7 +90,7 @@ public:
         if(!network_client)ecs::tick_life(w, dt, &bridge.events(), rng_, events);
         if(managed_players&&have_player)hud_.player_dead=false; // the room HUD explains raid/duel respawns
         for (const auto& ev : events) {
-            auto ent = scene_entity_of(bridge, scene, ev.entity);
+            auto ent = bridge.object_of(static_cast<uint32_t>(ev.entity));
             const bool is_player = have_player && ev.entity == pe;
             switch (ev.kind) {
                 case ecs::LifeEvent::Kind::Died:
@@ -122,7 +122,7 @@ public:
             float best_d2 = 0.0f;
             w.each<ecs::Interactable>([&](ecs::Entity e, ecs::Interactable& it) {
                 if (!it.enabled || e == pe) return;
-                auto ent = scene_entity_of(bridge, scene, e);
+                auto ent = bridge.object_of(static_cast<uint32_t>(e));
                 if (!ent || !ent->IsActiveInHierarchy()) return;
                 const glm::vec3 d = ent->GetTransform()->GetWorldPosition() - at;
                 const float d2 = glm::dot(d, d);
@@ -133,7 +133,7 @@ public:
                 if (interact_pressed && !(network_interact&&network_interact(uint32_t(best))) && ecs::interact(w, pe, best, &bridge.events())) {
                     const auto* it = w.try_get<ecs::Interactable>(best);
                     if (it && !it->enabled)
-                        if (auto ent = scene_entity_of(bridge, scene, best); ent && ent->IsActive()) take_away(ent, play, *scene);
+                        if (auto ent = bridge.object_of(static_cast<uint32_t>(best)); ent && ent->IsActive()) take_away(ent, play, *scene);
                 }
             }
         }
@@ -144,7 +144,6 @@ public:
         pending_loot_.clear();
         start_known_ = false;
         hud_ = Hud{};
-        ids_.clear();
     }
 
 private:
@@ -152,23 +151,6 @@ private:
     static void take_away(const std::shared_ptr<schizo::scene::Entity>& ent, ScenePlaybackManager& play, const schizo::scene::Scene& scene) {
         ent->SetActive(false);
         for (const auto& o : scene.WithAllBelow({ent}).objects) play.RemoveBodyForEntity(o.entity->GetId());
-    }
-
-    // ECS entity -> scene entity, by the bridge's own mapping (memoised; the
-    // bridge's ids are stable while the scene entity lives).
-    std::shared_ptr<schizo::scene::Entity> scene_entity_of(EcsSceneBridge& bridge, const std::shared_ptr<schizo::scene::Scene>& scene,
-                                                           schizo::ecs::Entity e) {
-        const uint32_t key = static_cast<uint32_t>(e);
-        if (auto it = ids_.find(key); it != ids_.end()) {
-            auto ent = scene->GetEntityById(it->second);
-            if (ent && bridge.ecs_entity_id(ent->GetTransform()) == key) return ent;
-        }
-        for (const auto& ent : scene->GetEntities())
-            if (ent && bridge.ecs_entity_id(ent->GetTransform()) == key) {
-                ids_[key] = ent->GetId();
-                return ent;
-            }
-        return nullptr;
     }
 
     void drop_loot(const std::shared_ptr<schizo::scene::Scene>& scene, const glm::vec3& where,
@@ -187,7 +169,6 @@ private:
     Hud hud_;
     schizo::ecs::Rng rng_{0x5eed1234u};
     std::vector<std::pair<uint32_t, schizo::ecs::ItemInstance>> pending_loot_;
-    std::unordered_map<uint32_t, uint32_t> ids_;
     bool      start_known_ = false;
     glm::vec3 start_pos_{0.0f};
     glm::quat start_rot_{1.0f, 0.0f, 0.0f, 0.0f};
