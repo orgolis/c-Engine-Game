@@ -396,6 +396,8 @@ void draw_ability(ecs::AbilityDef& a) {
         input_id("cost attribute", a.cost_attribute);
         ImGui::DragFloat("cost", &a.cost, 0.2f, 0.0f, 100000.0f, "%.1f");
         ImGui::DragFloat("cooldown", &a.cooldown, 0.05f, 0.0f, 3600.0f, "%.2f s");
+        ImGui::DragInt("charges", &a.charges, 0.05f, 1, 99, "%d", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("Above 1: it can be used this many times in a row, and the cooldown gives back one use after another.");
         ImGui::DragFloat("cast time", &a.cast_time, 0.01f, 0.0f, 60.0f, "%.2f s");
         bool still = !a.cast_while_moving;
         if (ImGui::Checkbox("moving breaks the cast", &still)) a.cast_while_moving = !still;

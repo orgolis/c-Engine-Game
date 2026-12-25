@@ -43,7 +43,8 @@ inline const std::vector<std::string>& profile_component_names() {
     return names;
 }
 
-/// A player's profile: those components as they are now.
+/// A player's profile: those components as they are now. The charges of its
+/// abilities are not in it: a mode starts with all of them.
 inline Prefab capture_profile(World& w, Entity e) {
     Prefab p;
     p.name = "Profile";
@@ -51,7 +52,15 @@ inline Prefab capture_profile(World& w, Entity e) {
     for (const auto& ct : authorable_components()) {
         if (std::find(keep.begin(), keep.end(), std::string(ct.name)) == keep.end()) continue;
         if (!ct.has(w, e)) continue;
-        if (void* c = ct.get(w, e)) p.components.emplace_back(ct.name, serialize_authorable(ct, c));
+        void* c = ct.get(w, e);
+        if (!c) continue;
+        AbilityBar full;
+        if (std::string(ct.name) == "Ability Bar") {
+            full = *static_cast<const AbilityBar*>(c);
+            refresh_abilities(full);
+            c = &full;
+        }
+        p.components.emplace_back(ct.name, serialize_authorable(ct, c));
     }
     return p;
 }

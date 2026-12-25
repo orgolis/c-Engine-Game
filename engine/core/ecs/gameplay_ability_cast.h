@@ -106,6 +106,7 @@ struct AbilityDef {
     std::string cost_attribute;            // "" = free
     float       cost = 0.0f;
     float       cooldown = 0.0f;
+    int         charges = 1;               // uses it holds; the cooldown gives them back one after another
     std::vector<std::string> require_tags, block_tags;
     float       cast_time = 0.0f;          // wind-up before it goes off
     bool        cast_while_moving = true;  // false: moving breaks the cast
@@ -181,7 +182,8 @@ struct AbilityBar {
     int max_slots = 0;                     // > 0: this many slots; abilities learned beyond them are known, to equip
     std::vector<std::string> known;        // every ability it has (on the bar or not)
     // Runtime (not saved)
-    std::vector<float> cooldown;           // per slot, seconds left
+    std::vector<float> cooldown;           // per slot, seconds left (with charges: until the next one is back)
+    std::vector<int>   spent;              // per slot, charges used and not back yet (abilities with charges only)
     std::string repeat_id;
     int repeat_left = 0;
     float repeat_time = 0;
@@ -189,8 +191,49 @@ struct AbilityBar {
     float cast_timer = 0.0f;               // wind-up done so far
     bool  channelling = false;
     float channel_timer = 0.0f, tick_timer = 0.0f;
-    std::vector<std::pair<std::string, float>> resting_cooldown;   // abilities taken off the bar, cooling down still
+    struct Resting { std::string id; float cooldown = 0.0f; int spent = 0; };
+    std::vector<Resting> resting_cooldown; // abilities taken off the bar, cooling down still
 };
+
+/// How many uses an ability holds: 1, unless it says `charges`.
+inline int ability_charges(const AbilityDef* d) { return d ? std::clamp(d->charges, 1, 99) : 1; }
+
+/// What this caster's cooldowns are of their length: CooldownReduction (a bonus stat) makes them % shorter, at most 75.
+inline float cooldown_share(const AttributeSet* attrs) {
+    return 1.0f - std::clamp(bonus_stat(attrs, "CooldownReduction"), 0.0f, 75.0f) / 100.0f;
+}
+
+/// Take `seconds` off a cooldown. With charges, each time it ends one is back,
+/// and it starts again (`whole` seconds) while more are missing; what a long
+/// frame has left over counts for the next one.
+inline void cool_down(float& left, int& spent, int charges, float whole, float seconds) {
+    spent = charges > 1 ? std::clamp(spent, 0, charges) : 0;
+    left -= seconds;
+    while (left <= 0.0f && spent > 0) {
+        if (--spent > 0 && whole > 0.0f) left += whole;
+    }
+    left = std::max(0.0f, left);
+}
+
+/// How many uses the ability in a slot has left now (one without charges: 1 when it has cooled down).
+inline int ability_charges_left(const AbilityBar& bar, int slot) {
+    if (slot < 0 || slot >= static_cast<int>(bar.slots.size())) return 0;
+    const size_t i = static_cast<size_t>(slot);
+    const AbilityDef* d = find_ability_def(bar.slots[i]);
+    if (!d) return 0;
+    const int n = ability_charges(d);
+    if (n == 1) return i < bar.cooldown.size() && bar.cooldown[i] > 0.0f ? 0 : 1;
+    return std::clamp(n - (i < bar.spent.size() ? bar.spent[i] : 0), 0, n);
+}
+
+/// Every ability ready at once, with all its charges, and no cast under way.
+inline void refresh_abilities(AbilityBar& bar) {
+    bar.cooldown.assign(bar.slots.size(), 0.0f);
+    bar.spent.assign(bar.slots.size(), 0);
+    bar.resting_cooldown.clear();
+    bar.casting = -1;
+    bar.channelling = false;
+}
 
 struct AbilityCastInput {
     int       pressed = -1;                // slot pressed this frame
@@ -646,12 +689,12 @@ inline void tick_ability_zones(World& w, float dt, GameplayEventBus* bus) {
     }
 }
 
-/// Can the slot be started now (cooldown, tags, cost, nothing else casting)?
+/// Can the slot be started now (a charge left or cooled down, tags, cost, nothing else casting)?
 inline bool ability_slot_ready(World& w, Entity caster, const AbilityBar& bar, int slot) {
     if (slot < 0 || slot >= static_cast<int>(bar.slots.size()) || bar.casting >= 0) return false;
     const AbilityDef* d = find_ability_def(bar.slots[slot]);
     if (!d) return false;
-    if (slot < static_cast<int>(bar.cooldown.size()) && bar.cooldown[slot] > 0.0f) return false;
+    if (ability_charges_left(bar, slot) < 1) return false;
     return ability_detail::tags_allow(w, caster, *d) && ability_detail::affordable(w, caster, *d);
 }
 
@@ -661,21 +704,27 @@ inline int step_ability_bar(World& w, Entity caster, AbilityBar& bar, const Abil
                             std::vector<AbilityFired>* fired = nullptr) {
     using namespace ability_detail;
     bar.cooldown.resize(bar.slots.size(), 0.0f);
+    bar.spent.resize(bar.slots.size(), 0);
     const auto* attrs = w.try_get<AttributeSet>(caster);
-    auto advance = [&](float& remaining, const std::string& id) {
-        if (remaining > 0.0f) remaining = std::max(0.0f, remaining - dt * recharge_rate(attrs, find_ability_def(id)));
+    const float share = cooldown_share(attrs);
+    auto advance = [&](float& remaining, int& spent, const std::string& id) {
+        if (remaining <= 0.0f && spent == 0) return;
+        const AbilityDef* d = find_ability_def(id);
+        cool_down(remaining, spent, ability_charges(d), d ? d->cooldown * share : 0.0f, dt * recharge_rate(attrs, d));
     };
-    for (size_t i = 0; i < bar.cooldown.size(); ++i) advance(bar.cooldown[i], bar.slots[i]);
+    for (size_t i = 0; i < bar.cooldown.size(); ++i) advance(bar.cooldown[i], bar.spent[i], bar.slots[i]);
     int count = 0;
     // Abilities resting off the bar cool down too.
-    for (auto& rc : bar.resting_cooldown) advance(rc.second, rc.first);
+    for (auto& rc : bar.resting_cooldown) advance(rc.cooldown, rc.spent, rc.id);
     bar.resting_cooldown.erase(std::remove_if(bar.resting_cooldown.begin(), bar.resting_cooldown.end(),
-                                              [](const auto& rc) { return rc.second <= 0.0f; }),
+                                              [](const auto& rc) { return rc.cooldown <= 0.0f && rc.spent == 0; }),
                                bar.resting_cooldown.end());
-    // CooldownReduction (a bonus stat): % shorter, at most 75.
-    const float cdr = std::clamp(bonus_stat(w.try_get<AttributeSet>(caster), "CooldownReduction"), 0.0f, 75.0f);
+    // A use: its cooldown starts. With charges it takes one, and a cooldown that runs already runs on.
     auto start_cooldown = [&](int slot, const AbilityDef& d) {
-        if (slot < static_cast<int>(bar.cooldown.size())) bar.cooldown[slot] = d.cooldown * (1.0f - cdr / 100.0f);
+        if (slot >= static_cast<int>(bar.cooldown.size())) return;
+        const float whole = d.cooldown * share;
+        if (ability_charges(&d) > 1 && whole > 0.0f && ++bar.spent[slot] > 1 && bar.cooldown[slot] > 0.0f) return;
+        bar.cooldown[slot] = whole;
     };
     auto end_cast = [&] { bar.casting = -1; bar.cast_timer = 0.0f; bar.channelling = false; bar.channel_timer = 0.0f; bar.tick_timer = 0.0f; };
     auto go = [&](int slot, const AbilityDef& d) {
@@ -773,6 +822,7 @@ inline int step_ability_bar(World& w, Entity caster, AbilityBar& bar, const Abil
 //     name Fireball
 //     cost Mana 20
 //     cooldown 4
+//     charges 3             # used up to 3 times in a row; the cooldown gives one back at a time
 //     cast 0.6              # wind-up in seconds
 //     still                 # moving breaks the cast
 //     channel 3 0.5         # keep going while held: at most 3 s, a pulse every 0.5 s
@@ -834,6 +884,7 @@ inline std::vector<AbilityDef> parse_abilities_text(const std::string& text) {
         else if (key == "recharge_stat") { ls >> cur.recharge_stat; }
         else if (key == "damage_stat") { ls >> cur.damage_stat; }
         else if (key == "cooldown") { ls >> cur.cooldown; }
+        else if (key == "charges")  { int n; if (ls >> n) cur.charges = std::max(1, n); }
         else if (key == "cast")     { ls >> cur.cast_time; }
         else if (key == "still")    { cur.cast_while_moving = false; }
         else if (key == "channel")  { ls >> cur.channel_time; float p; if (ls >> p) cur.channel_period = p; }
@@ -944,23 +995,27 @@ inline bool equip_ability(World& w, Entity e, const std::string& id, int slot) {
     if (bar.casting >= 0) return false;   // not while casting
     if (static_cast<int>(bar.slots.size()) <= slot) bar.slots.resize(static_cast<size_t>(slot) + 1);
     bar.cooldown.resize(bar.slots.size(), 0.0f);
+    bar.spent.resize(bar.slots.size(), 0);
     if (std::find(bar.known.begin(), bar.known.end(), id) == bar.known.end()) bar.known.push_back(id);
     for (size_t i = 0; i < bar.slots.size(); ++i)
         if (bar.slots[i] == id && static_cast<int>(i) != slot) {
             std::swap(bar.slots[i], bar.slots[static_cast<size_t>(slot)]);
             std::swap(bar.cooldown[i], bar.cooldown[static_cast<size_t>(slot)]);
+            std::swap(bar.spent[i], bar.spent[static_cast<size_t>(slot)]);
             return true;
         }
     if (bar.slots[static_cast<size_t>(slot)] == id) return true;
-    // The one taken off rests with its cooldown; the one put on brings its own.
+    // The one taken off rests with its cooldown and charges; the one put on brings its own.
     const std::string out = bar.slots[static_cast<size_t>(slot)];
     if (!out.empty() && bar.cooldown[static_cast<size_t>(slot)] > 0.0f)
-        bar.resting_cooldown.push_back({out, bar.cooldown[static_cast<size_t>(slot)]});
+        bar.resting_cooldown.push_back({out, bar.cooldown[static_cast<size_t>(slot)], bar.spent[static_cast<size_t>(slot)]});
     float cd = 0.0f;
+    int   spent = 0;
     for (auto it = bar.resting_cooldown.begin(); it != bar.resting_cooldown.end(); ++it)
-        if (it->first == id) { cd = it->second; bar.resting_cooldown.erase(it); break; }
+        if (it->id == id) { cd = it->cooldown; spent = it->spent; bar.resting_cooldown.erase(it); break; }
     bar.slots[static_cast<size_t>(slot)] = id;
     bar.cooldown[static_cast<size_t>(slot)] = cd;
+    bar.spent[static_cast<size_t>(slot)] = spent;
     return true;
 }
 /// Empty a slot (0-based): what was in it stays known, resting with its cooldown.
@@ -971,13 +1026,15 @@ inline bool clear_ability_slot(World& w, Entity e, int slot) {
     if (slot < 0 || slot >= ability_slot_count(bar) || bar.casting >= 0) return false;
     if (static_cast<int>(bar.slots.size()) <= slot) return true;   // empty already
     bar.cooldown.resize(bar.slots.size(), 0.0f);
+    bar.spent.resize(bar.slots.size(), 0);
     const size_t i = static_cast<size_t>(slot);
     const std::string out = bar.slots[i];
     if (out.empty()) return true;
     if (std::find(bar.known.begin(), bar.known.end(), out) == bar.known.end()) bar.known.push_back(out);
-    if (bar.cooldown[i] > 0.0f) bar.resting_cooldown.push_back({out, bar.cooldown[i]});
+    if (bar.cooldown[i] > 0.0f) bar.resting_cooldown.push_back({out, bar.cooldown[i], bar.spent[i]});
     bar.slots[i].clear();
     bar.cooldown[i] = 0.0f;
+    bar.spent[i] = 0;
     return true;
 }
 /// Learn a skill (unlock_skill: points, prerequisites, grants, tags) and put
@@ -1001,12 +1058,22 @@ inline bool set_skill_tree(World& w, Entity e, const std::string& tree) {
 }
 
 // ---- the Ability Bar component ----------------------------------------------------
+// Cooldowns are not kept: what is loaded is ready. Charges that are missing are, with the
+// time until the next one, or loading a game would refill them. Without any missing the
+// bytes are those of version 2, and a build that knows only that one reads the rest.
 inline void serialize_ability_bar(const void* obj, std::vector<uint8_t>& out) {
     const auto& b = *static_cast<const AbilityBar*>(obj);
-    detail::put_i32(out, 2);
+    std::vector<AbilityBar::Resting> missing;
+    for (size_t i = 0; i < b.slots.size() && i < b.spent.size() && i < b.cooldown.size(); ++i)
+        if (b.spent[i] > 0 && !b.slots[i].empty()) missing.push_back({b.slots[i], b.cooldown[i], b.spent[i]});
+    for (const auto& r : b.resting_cooldown) if (r.spent > 0) missing.push_back(r);
+    detail::put_i32(out, missing.empty() ? 2 : 3);
     detail::put_str_vec(out, b.slots);
     detail::put_i32(out, b.max_slots);
     detail::put_str_vec(out, b.known);
+    if (missing.empty()) return;
+    detail::put_i32(out, static_cast<int32_t>(missing.size()));
+    for (const auto& m : missing) { detail::put_str(out, m.id); detail::put_i32(out, m.spent); detail::put_f32(out, m.cooldown); }
 }
 inline void deserialize_ability_bar(void* obj, const uint8_t* data, size_t n) {
     auto& b = *static_cast<AbilityBar*>(obj);
@@ -1019,6 +1086,22 @@ inline void deserialize_ability_bar(void* obj, const uint8_t* data, size_t n) {
     int32_t ms = 0;
     if (detail::get_i32(p, e, ms)) b.max_slots = ms;
     detail::get_str_vec(p, e, b.known);
+    int32_t missing = 0;
+    if (ver < 3 || !detail::get_i32(p, e, missing)) return;
+    b.cooldown.assign(b.slots.size(), 0.0f);
+    b.spent.assign(b.slots.size(), 0);
+    for (int32_t k = 0; k < missing; ++k) {
+        AbilityBar::Resting m;
+        int32_t spent = 0;
+        if (!detail::get_str(p, e, m.id) || !detail::get_i32(p, e, spent) || !detail::get_f32(p, e, m.cooldown)) return;
+        if (spent < 1 || !std::isfinite(m.cooldown)) continue;
+        m.spent = std::min<int32_t>(spent, 99);
+        m.cooldown = std::max(0.0f, m.cooldown);
+        const auto at = std::find(b.slots.begin(), b.slots.end(), m.id);
+        if (at == b.slots.end()) { b.resting_cooldown.push_back(m); continue; }
+        b.cooldown[static_cast<size_t>(at - b.slots.begin())] = m.cooldown;
+        b.spent[static_cast<size_t>(at - b.slots.begin())] = m.spent;
+    }
 }
 inline void register_ability_cast_components() {
     register_authorable(make_authorable_custom<AbilityBar>("Ability Bar", &serialize_ability_bar, &deserialize_ability_bar));

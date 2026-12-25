@@ -127,7 +127,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] **38** · [EDI-6] · Retire the old Logic Graph panel (S)
 - [x] **39** · [LOG-5] · Nodes for what scripts can already do (S)
 - [x] **40** · [EDI-5] · Material graph preview on one object (S)
-- [ ] **41** · [GAM-11] · Abilities with charges (S)
+- [x] **41** · [GAM-11] · Abilities with charges (S)
 - [ ] **42** · [REN-24] · Fade between levels of detail (S)
 - [ ] NEW-17 · The back of a two-sided surface is not drawn (M)
 
@@ -506,9 +506,6 @@ steps 3 and 4.
 - **37 · [SHP-9]** (S) **Choose one name for the engine.** See [decision 5](#decisions).
   Change it in the window, on the start page and in the docs. *Proof:* a search for the
   other names finds nothing in these places.
-- **41 · [GAM-11]** (S) **Abilities with charges.** A use takes one charge, and the cooldown
-  gives one back. `.items` gets a line `charges 3`, and the ability bar shows the number.
-  *Proof:* `gameplay_check`.
 - **42 · [REN-24]** (S) **Fade between levels of detail.** `gbuffer_scene.frag` can do it
   already, and only plants use it. Draw an ordinary mesh in both levels for a moment.
   *Proof:* a slow drive past a mesh shows no jump.

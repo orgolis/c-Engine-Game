@@ -16,16 +16,45 @@
 #include "player_weapon.h"           // ShotEffects, physics_world_ray
 #include "scene_playback_manager.h"
 #include "physics/jolt_physics.h"
+#include "ui/ui_document.h"
 
 #include <glm/glm.hpp>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
 namespace schizo::editor {
+
+/// What a screen shows of the ability bar's slot (`player.ability.<what>`):
+/// "<n>" is the name on slot n (from 1) and its cooldown left of its whole,
+/// "<n>.charges" the uses left, of how many it holds.
+inline schizo::ui::UiValue ability_slot_value(schizo::ecs::World& w, schizo::ecs::Entity e, const std::string& what) {
+    namespace ecs = schizo::ecs;
+    schizo::ui::UiValue v;
+    v.found = true;
+    v.text = "-";
+    const int slot = std::atoi(what.c_str()) - 1;
+    const auto* bar = w.try_get<ecs::AbilityBar>(e);
+    if (!bar || slot < 0 || slot >= static_cast<int>(bar->slots.size())) return v;
+    const ecs::AbilityDef* d = ecs::find_ability_def(bar->slots[static_cast<size_t>(slot)]);
+    if (what.ends_with(".charges")) {
+        v.text.clear();
+        v.value = ecs::ability_charges_left(*bar, slot);
+        v.max = ecs::ability_charges(d);
+        return v;
+    }
+    v.text = d ? d->name : bar->slots[static_cast<size_t>(slot)];
+    if (static_cast<size_t>(slot) < bar->cooldown.size()) v.value = bar->cooldown[static_cast<size_t>(slot)];
+    const auto* attrs = w.try_get<ecs::AttributeSet>(e);
+    const float rate = ecs::recharge_rate(attrs, d);
+    v.value /= rate;
+    v.max = d ? d->cooldown * (1.0f - std::clamp(ecs::bonus_stat(attrs, "CooldownReduction"), 0.0f, 75.0f) / 100.0f) / rate : 0.0;
+    return v;
+}
 
 class PlayerAbilities {
 public:
@@ -38,6 +67,7 @@ public:
         std::string name;
         float cooldown = 0.0f, cooldown_total = 0.0f;
         bool  ready = false;
+        int   charges = 0, charges_max = 1;   // uses left, of how many it holds
     };
     struct Hud {
         bool  shown = false;
@@ -153,6 +183,8 @@ public:
             const float rate = ecs::recharge_rate(w.try_get<ecs::AttributeSet>(e), d);
             s.cooldown /= rate;
             s.cooldown_total /= rate;
+            s.charges = ecs::ability_charges_left(*bar, static_cast<int>(i));
+            s.charges_max = ecs::ability_charges(d);
             s.ready = bar->casting < 0 && ecs::ability_slot_ready(w, e, *bar, static_cast<int>(i));
             if(d && bar->repeat_left>0 && bar->repeat_time>0 && bar->repeat_id==d->id) {
                 s.ready=bar->casting<0 && ecs::ability_detail::tags_allow(w,e,*d);

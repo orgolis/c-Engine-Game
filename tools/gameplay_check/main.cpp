@@ -1070,6 +1070,78 @@ int main() {
               x.target_effects.size() == 1 && x.require_tags.size() == 1 && x.block_tags.size() == 1 && x.vfx == "frost");
     }
 
+    // Abilities with charges: several uses in a row, given back one after another.
+    {
+        const char* text = "ability ch_dash\n  cooldown 2\n  charges 3\n  target self\n  labels quick\nend\n"
+                           "ability ch_one\n  cooldown 2\n  target self\nend\n";
+        ecs::register_items_text(text);
+        const ecs::ItemsDoc doc = ecs::parse_items_doc(text);
+        const std::string written = ecs::items_doc_to_text(doc);
+        const ecs::ItemsDoc again = ecs::parse_items_doc(written);
+        check("charges: read and written back; without the line one, and none is written",
+              again.entries.size() == 2 && again.entries[0].ability.charges == 3 && again.entries[1].ability.charges == 1 &&
+                  written.find("charges") == written.rfind("charges"));
+
+        ecs::World w;
+        const ecs::Entity me = w.create();
+        w.add<ecs::Transform>(me, ecs::Transform{});
+        w.add<ecs::AbilityBar>(me, ecs::AbilityBar{});
+        auto& bar = w.get<ecs::AbilityBar>(me);
+        bar.slots = {"ch_dash", "ch_one"};
+        const auto bytes_of = [](const ecs::AbilityBar& b) { std::vector<uint8_t> out; ecs::serialize_ability_bar(&b, out); return out; };
+        const std::vector<uint8_t> unused = bytes_of(bar);
+        const auto step = [&](ecs::AbilityBar& b, int pressed, float dt) {
+            ecs::AbilityCastInput in;
+            in.pressed = pressed;
+            return ecs::step_ability_bar(w, me, b, in, nullptr, nullptr, dt);
+        };
+        const auto left = [&](int slot) { return ecs::ability_charges_left(bar, slot); };
+
+        // The one without: used once, then not until it has cooled down; and it is saved as it always was.
+        const int once = step(bar, 1, 0.25f) + step(bar, 1, 0.25f);
+        check("charges: an ability without them is used once, and nothing of it is saved", once == 1 && left(1) == 0 && bytes_of(bar) == unused);
+
+        int uses = 0;
+        for (int i = 0; i < 4; ++i) uses += step(bar, 0, 0.25f);
+        check("charges: three uses in a row, the fourth waits; the cooldown runs from the first",
+              uses == 3 && left(0) == 0 && !ecs::ability_slot_ready(w, me, bar, 0) && bar.cooldown[0] == 1.25f);
+        // A saved game (and a guest that joins) carries them: 0 left, 1.25 s to the next one.
+        ecs::AbilityBar loaded;
+        const std::vector<uint8_t> saved = bytes_of(bar);
+        ecs::deserialize_ability_bar(&loaded, saved.data(), saved.size());
+        check("charges: a saved game carries the ones that are missing and the time to the next",
+              loaded.slots == bar.slots && ecs::ability_charges_left(loaded, 0) == 0 && loaded.cooldown[0] == 1.25f &&
+                  ecs::ability_charges_left(loaded, 1) == 1);
+        ecs::AbilityBar older;
+        ecs::deserialize_ability_bar(&older, unused.data(), unused.size());
+        check("charges: a saved game from before has them all", ecs::ability_charges_left(older, 0) == 3);
+        const ecs::Prefab profile = ecs::capture_profile(w, me);
+        check("charges: a profile starts the next mode with all of them",
+              profile.components.size() == 1 && profile.components[0].second == unused);
+
+        // One comes back at a time, 2 s each, in small steps as in one long one.
+        ecs::AbilityBar slow = bar;
+        step(bar, -1, 1.25f);
+        const bool one = left(0) == 1 && ecs::ability_slot_ready(w, me, bar, 0) && bar.cooldown[0] == 2.0f;
+        step(bar, -1, 1.75f);
+        const bool still_one = left(0) == 1;
+        step(bar, -1, 0.25f);
+        const bool two = left(0) == 2;
+        step(bar, -1, 2.0f);
+        check("charges: they come back one at a time, a cooldown each", one && still_one && two && left(0) == 3 && bar.cooldown[0] == 0.0f);
+        step(slow, -1, 3.5f);
+        check("charges: a long frame gives what its time is worth", ecs::ability_charges_left(slow, 0) == 2 && slow.cooldown[0] == 1.75f);
+
+        // Off the bar and on again it brings what it had; a perk's recharge brings the next one nearer.
+        step(bar, 0, 0.25f);
+        step(bar, 0, 0.25f);
+        ecs::clear_ability_slot(w, me, 0);
+        step(bar, -1, 0.25f);
+        const bool back = ecs::equip_ability(w, me, "ch_dash", 0) && left(0) == 1 && bar.cooldown[0] == 1.5f;
+        ecs::perk_detail::recharge(w, me, "quick", 100.0f);
+        check("charges: kept while it rests off the bar, and recharged by a perk", back && left(0) == 2 && bar.cooldown[0] == 1.5f);
+    }
+
     // G0: damage pipeline — data-driven types, resistance (attribute) + immunity
     // (tag), resolving to an instant effect on the health attribute.
     {

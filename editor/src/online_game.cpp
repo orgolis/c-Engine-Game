@@ -540,6 +540,7 @@ void OnlineGame::Impl::snapshot_read(Reader& in){
   if(!avatar&&stable&&stable<=authored_local.size())id=authored_local[stable-1];
   if(!id&&!avatar){auto object=scene->CreateEntity(name);id=object->GetId();replica[host]=id;spawned.insert(host);if(!mesh.empty()){auto* mc=object->GetMeshComponent();mc->mesh_path=mesh;mc->use_asset_mesh=true;}if(!skin.empty())object->GetSkinnedMeshComponent()->gltf_path=skin;if(primitive&&primitive_type<8)object->AddComponent<scene::MeshRendererComponent>(static_cast<scene::MeshType>(primitive_type),color);}
   seen.insert(host);auto object=scene->GetEntityById(id);
+  const bool back=avatar&&id==local_id()&&!first_state&&received_respawns[avatar]!=respawn;
   if(object){replica[host]=id;object->SetActive(active);if(!active)play->RemoveBodyForEntity(id);if(id!=local_id()) {smooth[id]={pos,scale,rotation};if(first_state){auto* t=object->GetTransform();t->SetWorldPosition(pos);t->SetWorldRotation(rotation);t->SetLocalScale(scale);}}else if(first_state||received_respawns[avatar]!=respawn){play->TeleportPlayer(pos,rotation);received_respawns[avatar]=respawn;}
    if(!skin.empty()){auto* sk=object->GetSkinnedMeshComponent();sk->clip_index=clip;sk->speed=speed;}
   }
@@ -549,6 +550,8 @@ void OnlineGame::Impl::snapshot_read(Reader& in){
   if(!usable){for(int part=0;part<7;++part)in.blob();in.pod<uint32_t>();in.number();for(int part=0;part<4;++part)in.blob();continue;}
   component<ecs::AttributeSet>(in,w,e,ecs::deserialize_attribute_set);component<ecs::GameplayTags>(in,w,e,ecs::deserialize_gameplay_tags);
   component<ecs::Progression>(in,w,e,ecs::deserialize_progression);component<ecs::Inventory>(in,w,e,ecs::deserialize_inventory);component<ecs::UnlockedSkills>(in,w,e,ecs::deserialize_unlocked_skills);
+  // The player's own bar runs here as it does on the host; back from the dead, it starts anew on both.
+  if(auto* bar=w.try_get<ecs::AbilityBar>(e);bar&&back)ecs::refresh_abilities(*bar);
   if(id==local_id()&&!first_state)in.blob();else component<ecs::AbilityBar>(in,w,e,ecs::deserialize_ability_bar);
   auto weapon_data=in.blob();if(!weapon_data.empty()){ecs::WeaponState received;ecs::deserialize_weapon_state(&received,weapon_data.data(),weapon_data.size());if(!w.has<ecs::WeaponState>(e))w.add<ecs::WeaponState>(e,received);
    auto& ws=w.get<ecs::WeaponState>(e);if(id==local_id()){predicted.erase(std::remove_if(predicted.begin(),predicted.end(),[&](auto& p){return p.seq<=ack;}),predicted.end());int pending=0;for(auto& p:predicted)if(p.weapon==received.weapon_id)++pending;if(ws.weapon_id==received.weapon_id){ws.ammo_in_mag=std::max(0,received.ammo_in_mag-pending);ws.reserve=received.reserve;}else if(predicted.empty()){ws=received;}}else{ws.weapon_id=received.weapon_id;ws.ammo_in_mag=received.ammo_in_mag;ws.reserve=received.reserve;}}
@@ -594,7 +597,7 @@ void OnlineGame::Impl::outcomes(float dt){
  auto restore=[&](uint64_t avatar){auto id=fighters[avatar];auto e=entity(id);if(!w.valid(e))return;auto* a=w.try_get<ecs::AttributeSet>(e);if(!a)return;
   if(auto* active=w.try_get<ecs::ActiveEffects>(e)){for(auto& fx:active->effects)if(fx.def.revert_on_end)ecs::apply_modifiers(*a,fx.applied,-1);active->effects.clear();}
   if(auto* h=a->find("Health"))h->current=h->max;
-  if(auto* bar=w.try_get<ecs::AbilityBar>(e)){bar->cooldown.assign(bar->slots.size(),0);bar->resting_cooldown.clear();bar->casting=-1;bar->channelling=false;}
+  if(auto* bar=w.try_get<ecs::AbilityBar>(e))ecs::refresh_abilities(*bar);
   if(auto* ws=w.try_get<ecs::WeaponState>(e)){if(auto* def=ecs::find_weapon(ws->weapon_id))ws->ammo_in_mag=def->mag_size;ws->reloading=ws->cooldown=0;}
   if(auto* tags=w.try_get<ecs::GameplayTags>(e)){tags->remove_exact("status.stunned");tags->remove_exact("status.shredded");tags->remove_exact("state.dead");}
   if(auto* inv=w.try_get<ecs::Inventory>(e))for(const auto& [item,n]:supplies){int have=ecs::inventory_count(*inv,item);if(have<n)ecs::inventory_add(*inv,ecs::ItemInstance{item,n-have});}

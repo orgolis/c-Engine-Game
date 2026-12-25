@@ -2232,9 +2232,11 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
             dl->AddRectFilled(a, b, schizo::editor::hud32(12, 16, 24, 190), 5.0f);
             if (s.cooldown > 0.0f && s.cooldown_total > 0.0f) {
                 const float f = std::clamp(s.cooldown / s.cooldown_total, 0.0f, 1.0f);
-                dl->AddRectFilled(ImVec2(a.x, b.y - box * f), b, schizo::editor::hud32(0, 0, 0, 150), 5.0f);
-                char cd[16];
-                std::snprintf(cd, sizeof cd, "%.1f", s.cooldown);
+                // With a charge left it can be used: only a light sweep for the next one, no seconds.
+                const bool usable = s.charges > 0 && s.charges_max > 1;
+                dl->AddRectFilled(ImVec2(a.x, b.y - box * f), b, schizo::editor::hud32(0, 0, 0, usable ? 60 : 150), 5.0f);
+                char cd[16] = "";
+                if (!usable) std::snprintf(cd, sizeof cd, "%.1f", s.cooldown);
                 const ImVec2 cs = ImGui::CalcTextSize(cd);
                 dl->AddText(ImVec2(a.x + (box - cs.x) * 0.5f, a.y + (box - cs.y) * 0.5f), schizo::editor::hud32(255, 255, 255, 230), cd);
             }
@@ -2246,6 +2248,11 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
             const std::string key = code ? schizo::input::key_name(code) : std::string("-");
             const float kf = key.size() > 2 ? ImGui::GetFontSize() * 0.75f : ImGui::GetFontSize();
             dl->AddText(ImGui::GetFont(), kf, ImVec2(a.x + 4, a.y + 2), schizo::editor::hud32(200, 210, 230, 220), key.c_str());
+            if (s.charges_max > 1) {   // the uses left, top right
+                const std::string left = std::to_string(s.charges);
+                dl->AddText(ImVec2(b.x - ImGui::CalcTextSize(left.c_str()).x - 4, a.y + 2),
+                            s.charges > 0 ? schizo::editor::hud32(255, 225, 140, 240) : schizo::editor::hud32(150, 150, 150, 200), left.c_str());
+            }
             // The whole name, its text made smaller when it would not fit the slot.
             const char* nm = s.name.c_str();
             float fs = ImGui::GetFontSize();
@@ -9418,20 +9425,8 @@ int main(int argc, char** argv) {
                         return v;
                     }
                     if (what.rfind("ability.", 0) == 0) {
-                        // ability.<n>: the name on the bar's slot n (from 1), its cooldown left of its whole.
-                        const int slot = std::atoi(what.c_str() + 8) - 1;
-                        const auto* bar = w.try_get<schizo::ecs::AbilityBar>(pe);
-                        v.found = true;
-                        v.text = "-";
-                        if (!bar || slot < 0 || slot >= static_cast<int>(bar->slots.size())) return v;
-                        const auto* d = schizo::ecs::find_ability_def(bar->slots[static_cast<size_t>(slot)]);
-                        v.text = d ? d->name : bar->slots[static_cast<size_t>(slot)];
-                        if (static_cast<size_t>(slot) < bar->cooldown.size()) v.value = bar->cooldown[static_cast<size_t>(slot)];
-                        const auto* attrs = w.try_get<schizo::ecs::AttributeSet>(pe);
-                        const float rate = schizo::ecs::recharge_rate(attrs, d);
-                        v.value /= rate;
-                        v.max = d ? d->cooldown * (1.0f - std::clamp(schizo::ecs::bonus_stat(attrs, "CooldownReduction"), 0.0f, 75.0f) / 100.0f) / rate : 0.0;
-                        return v;
+                        // ability.<n> and ability.<n>.charges: what is on the bar's slot n (player_abilities.h).
+                        return schizo::editor::ability_slot_value(w, pe, what.substr(8));
                     }
                     if (const auto* a = w.try_get<schizo::ecs::AttributeSet>(pe))
                         if (const auto* at = a->find(what)) { v.found = true; v.value = at->current; v.max = at->max; return v; }
@@ -9490,7 +9485,10 @@ int main(int argc, char** argv) {
                                     if (d) s.info = ability_info(d);
                                     const float cd = static_cast<size_t>(i) < bar->cooldown.size() ? bar->cooldown[static_cast<size_t>(i)] : 0.0f;
                                     const float total = d ? d->cooldown * (1.0f - cdr / 100.0f) : 0.0f;
-                                    if (cd > 0.0f && total > 0.0f) {
+                                    // With charges, how many are left stands under the name; the cell darkens when none is.
+                                    const int charges = schizo::ecs::ability_charges(d), left = schizo::ecs::ability_charges_left(*bar, i);
+                                    if (charges > 1) s.detail = std::to_string(left) + " / " + std::to_string(charges);
+                                    if (cd > 0.0f && total > 0.0f && left < 1) {
                                         s.shade = std::clamp(cd / total, 0.0f, 1.0f);
                                         char b[16];
                                         const float seconds = cd / schizo::ecs::recharge_rate(gw.try_get<schizo::ecs::AttributeSet>(pe), d);

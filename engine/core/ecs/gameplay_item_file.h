@@ -488,6 +488,7 @@ inline std::string ability_def_text(const AbilityDef& a) {
     if (!a.name.empty() && a.name != a.id) s += "  name " + a.name + "\n";
     if (!a.cost_attribute.empty()) s += "  cost " + a.cost_attribute + " " + num(a.cost) + "\n";
     if (a.cooldown != 0.0f) s += "  cooldown " + num(a.cooldown) + "\n";
+    if (a.charges > 1) s += "  charges " + std::to_string(a.charges) + "\n";
     if (a.cast_time != 0.0f) s += "  cast " + num(a.cast_time) + "\n";
     if (!a.cast_while_moving) s += "  still\n";
     if (a.channel_time > 0.0f) s += "  channel " + num(a.channel_time) + " " + num(a.channel_period) + "\n";

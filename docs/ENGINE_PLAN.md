@@ -222,7 +222,6 @@ slots. Most have a page under [systems/](systems/). Much of it is set up through
 | [GAM-8] | More cameras | Partial | missing: fixed, top-down, isometric, side-on, on rails | M |
 | [GAM-9] | Guns | Partial | missing: less damage at a distance, mods that show on the model | S |
 | [GAM-10] | Melee | Partial | missing: two weapons at once, jump attacks, a view in first person | M |
-| [GAM-11] | Abilities with charges | Missing | **Ability State** has a `charges` field that nothing reads | S |
 | [GAM-12] | Doors, lifts and levers as components | Missing | today each needs a logic graph | S |
 | [GAM-13] | Fast travel, places to discover, a codex, achievements, difficulty, statistics, permanent death, a second playthrough | Missing | | S each |
 | [GAM-14] | Depth in single genres | Partial | racing opponents and ghosts; walls and floors to build with, a grid and a preview, copying a building, pipes and signals next to power; taking cover, leaning round corners and a detection meter; ghost-hunting tools and a handheld-camera look | M each |
@@ -599,7 +598,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [GAM-8]: https://github.com/orgolis/c-Engine-Game/issues/48
 [GAM-9]: https://github.com/orgolis/c-Engine-Game/issues/116
 [GAM-10]: https://github.com/orgolis/c-Engine-Game/issues/115
-[GAM-11]: https://github.com/orgolis/c-Engine-Game/issues/114
 [GAM-12]: https://github.com/orgolis/c-Engine-Game/issues/113
 [GAM-13]: https://github.com/orgolis/c-Engine-Game/issues/112
 [GAM-14]: https://github.com/orgolis/c-Engine-Game/issues/111

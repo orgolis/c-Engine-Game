@@ -17,6 +17,7 @@ ability firebolt
   name Firebolt
   cost Mana 15          # attribute and amount; leave out for free
   cooldown 2            # seconds
+  charges 3             # used up to 3 times in a row (below); leave out for one use per cooldown
   cast 0.4              # wind-up before it goes off
   still                 # moving breaks the cast
   target aimed          # self | aimed | area | area_at_aim
@@ -59,6 +60,19 @@ A buff is an ability with a `self` effect for a while on a bonus stat (below):
 A **channel** keeps going off while the key is held: `channel 3 0.5` lasts at
 most 3 seconds and goes off every half second (once as it starts). Letting go
 ends it; the cooldown starts when it ends.
+
+**Charges.** An ability with `charges 3` holds three uses. Each use takes one,
+and the cooldown gives them back one after another: it runs while any is
+missing, and when it ends one is back and it starts again for the next. The
+ability is ready while at least one is left. A channel takes its charge when it
+ends, as its cooldown starts then. In the Items editor: **Cost and timing >
+charges**. The ability bar shows how many are left in the corner of the slot.
+Creatures do not use charges: they attack once per cooldown.
+
+Loading a saved game brings back the charges that were missing and the time to
+the next one (abilities without charges are ready after loading). Online, host
+and guest each count a guest's charges by the same rules, a guest that joins
+gets the host's count, and who comes back from the dead has all of them.
 
 Who it reaches:
 

@@ -55,7 +55,8 @@ button id=quit    anchor=center x=0 y=170 w=400 h=66 text="Quit" size=28
   maximum), `player.ammo`, `player.reserve`, `player.weapon`, `player.level`,
   `player.xp` (a bar shows it against the next level), `player.skill_points`,
   `player.ability.<n>` (the name on the Ability Bar's slot n, from 1; a bar
-  shows its cooldown), `player.item.<id>` (how many the bag holds),
+  shows its cooldown), `player.ability.<n>.charges` (the uses it has left, 0 or 1
+  for one without charges), `player.item.<id>` (how many the bag holds),
   `player.equipped.<slot>` (what is worn there), `player.weapon_slot.<n>`
   (the gun in weapon slot n, from 1), `player.weapon_slots`, `skill.<id>` ("Learned",
   "Learn (1 pt)" or "Locked"),
@@ -163,7 +164,8 @@ the skill under the pointer, else the one clicked last. Colours: `learned=`,
 
 A `slots` grid bound to `player.abilities` shows the ability slots: each its
 key in the corner, the ability, its cooldown darkening the cell with the
-seconds over it, the one being cast framed. `player.known_abilities` lists
+seconds over it, the one being cast framed. One with charges has the uses left
+under its name ("2 / 3") and darkens only when none is left. `player.known_abilities` lists
 every ability the player knows ("slot 2" under one on the bar); see
 docs/systems/ABILITIES.md for equipping. A weapon grid (`player.weapons`)
 shows each slot's key too. `{player.weapon}`, `{player.ammo}`,

@@ -647,7 +647,9 @@ bool draw_ability_bar(void* comp) {
         if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
         if (i < b.cooldown.size() && b.cooldown[i] > 0.0f) {
             ImGui::SameLine();
-            ImGui::TextDisabled("%.1fs", b.cooldown[i]);
+            if (ecs::ability_charges(d) > 1)
+                ImGui::TextDisabled("%d of %d, %.1fs", ecs::ability_charges_left(b, static_cast<int>(i)), ecs::ability_charges(d), b.cooldown[i]);
+            else ImGui::TextDisabled("%.1fs", b.cooldown[i]);
         }
         ImGui::PopID();
     }

@@ -248,15 +248,18 @@ inline std::vector<Entity> near_side(World& w, Entity subject, const glm::vec3& 
     for (const auto& f : found) out.push_back(f.second);
     return out;
 }
-/// The abilities on `e`'s bar with this label (or all) cool down `percent` of their cooldown sooner.
+/// The abilities on `e`'s bar with this label (or all) cool down `percent` of their cooldown sooner
+/// (one with charges: the one on its way, and what is over counts for the next).
 inline void recharge(World& w, Entity e, const std::string& label, float percent) {
     AbilityBar* bar = w.try_get<AbilityBar>(e);
     if (!bar) return;
-    const float cdr = std::clamp(bonus_stat(w.try_get<AttributeSet>(e), "CooldownReduction"), 0.0f, 75.0f);
+    const AttributeSet* attrs = w.try_get<AttributeSet>(e);
+    bar->spent.resize(bar->slots.size(), 0);
     for (size_t i = 0; i < bar->slots.size() && i < bar->cooldown.size(); ++i) {
         const AbilityDef* d = find_ability_def(bar->slots[i]);
         if (!d || (label != "all" && !d->has_label(label))) continue;
-        bar->cooldown[i] = std::max(0.0f, bar->cooldown[i] - d->cooldown * (1.0f - cdr / 100.0f) * percent / 100.0f * recharge_rate(w.try_get<AttributeSet>(e), d));
+        const float whole = d->cooldown * cooldown_share(attrs);
+        cool_down(bar->cooldown[i], bar->spent[i], ability_charges(d), whole, whole * percent / 100.0f * recharge_rate(attrs, d));
     }
 }
 }  // namespace perk_detail
