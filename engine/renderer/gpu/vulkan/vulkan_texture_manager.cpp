@@ -225,7 +225,7 @@ void TextureManager::poll_hot_reload() {
         const double now_s =
             duration<double>(steady_clock::now().time_since_epoch()).count();
         std::lock_guard<std::mutex> lk(mutex_);
-        watcher_.poll(now_s);
+        watcher_.poll_behind(now_s);
         if (dirty_.empty()) return;
         dirty.swap(dirty_);
     }

@@ -20,24 +20,35 @@
 //
 // DESIGN. Polling, not filesystem notifications: ReadDirectoryChangesW and
 // inotify are per-platform, do not agree on semantics across network shares,
-// and would need their own thread. A stat per watched file at 10 Hz is a
-// rounding error next to a frame, and the behaviour is identical everywhere,
-// including on the network drives real teams keep projects on.
+// and the behaviour is identical everywhere, including on the network drives
+// real teams keep projects on.
 //
-// Not thread-safe by design — poll() runs on the thread that owns the reload
-// (the editor thread, where the GPU work has to happen anyway).
+// Looking at a file is NOT free, though: with the thousand models of a city it
+// took 63 ms, four times a second, and 270 ms in every frame while something
+// else kept the disk busy. So the frame uses poll_behind(): a thread of the
+// watcher's own does the looking, and the frame only takes in what it found.
+//
+// Not thread-safe by design — poll()/poll_behind() run on the thread that owns
+// the reload (the editor thread, where the GPU work has to happen anyway), and
+// so do the callbacks.
 // ============================================================================
 
 #include <cstdint>
-#include <filesystem>
 #include <functional>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace gws::assets {
 
 class AssetWatcher {
 public:
+    AssetWatcher();
+    ~AssetWatcher();    // waits for a look that is under way, at most one file long
+    AssetWatcher(AssetWatcher&&) noexcept;
+    AssetWatcher& operator=(AssetWatcher&&) noexcept;
+
     // Fired from poll() once the file has settled. `path` is what was watched.
     using Callback = std::function<void(const std::string& path)>;
 
@@ -62,6 +73,12 @@ public:
     // returns immediately unless poll_interval has elapsed.
     size_t poll(double now_seconds);
 
+    // The same without ever touching the disk on this thread: takes in what the
+    // last look found and sends the next one off. A change is reported a poll
+    // later than with poll(). After a slow look the next one waits at least as
+    // long as that one took. For everything that runs in a frame.
+    size_t poll_behind(double now_seconds);
+
     // Seconds between filesystem scans. Default 0.25.
     void set_poll_interval(double s) { poll_interval_ = s < 0.0 ? 0.0 : s; }
 
@@ -76,6 +93,13 @@ public:
     // "importing…" instead of appearing to have missed the edit.
     size_t pending_count() const;
 
+    // What a look at a file found.
+    struct State {
+        bool      exists = false;
+        int64_t   mtime = 0;
+        uintmax_t size = 0;
+    };
+
 private:
     struct Entry {
         uint64_t    token = 0;
@@ -83,17 +107,22 @@ private:
         Callback    on_change;
 
         bool        exists = false;
-        std::filesystem::file_time_type mtime{};
+        int64_t     mtime = 0;
         uintmax_t   size = 0;
 
         // Set while a change is settling.
         bool        pending = false;
         double      pending_since = 0.0;
-        std::filesystem::file_time_type pending_mtime{};
+        int64_t     pending_mtime = 0;
         uintmax_t   pending_size = 0;
     };
 
+    class Looker;       // the thread, started by the first poll_behind()
+    void   take_in(Entry& e, const State& found, double now_seconds, std::vector<std::pair<Callback, std::string>>& fire) const;
+    static size_t run(std::vector<std::pair<Callback, std::string>>& fire);
+
     std::vector<Entry> entries_;
+    std::unique_ptr<Looker> looker_;
     uint64_t next_token_    = 1;
     double   poll_interval_ = 0.25;
     double   settle_        = 0.2;

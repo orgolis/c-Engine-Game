@@ -301,7 +301,7 @@ public:
     /// header keeps needing only a forward declaration of the device.
     size_t poll_reload(const std::function<void()>& idle_gpu) {
         using namespace std::chrono;
-        watcher_.poll(duration<double>(steady_clock::now().time_since_epoch()).count());
+        watcher_.poll_behind(duration<double>(steady_clock::now().time_since_epoch()).count());
         if (dirty_.empty()) return 0;
 
         std::vector<std::string> dirty;

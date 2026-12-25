@@ -7254,8 +7254,8 @@ int main(int argc, char** argv) {
                 using namespace std::chrono;
                 const double now_s =
                     duration<double>(steady_clock::now().time_since_epoch()).count();
-                editor_state.scene_watcher.poll(now_s);
-                editor_state.vfx_watcher.poll(now_s);   // .vfx hot reload (4.3)
+                editor_state.scene_watcher.poll_behind(now_s);
+                editor_state.vfx_watcher.poll_behind(now_s);   // .vfx hot reload (4.3)
 
                 // (Not under a running game: it is looked at when Play has stopped.)
                 if (editor_state.scene_changed_on_disk && !editor_state.scene_playback_manager->IsPlaying()) {

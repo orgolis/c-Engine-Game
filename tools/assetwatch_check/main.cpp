@@ -15,6 +15,10 @@
 // ============================================================================
 #include "assets/asset_watcher.h"
 
+#include <chrono>
+#include <thread>
+#include <vector>
+
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -257,6 +261,45 @@ int main() {
         w.poll(80.5);
         check(hits == 1, "a handler that watches a new file during its callback is safe");
         check(w.watched_count() == 2, "the newly watched file is registered");
+    }
+
+    // ---- 10. the same behind the frame ------------------------------------
+    {
+        AssetWatcher w;
+        w.set_poll_interval(0.0);
+        w.set_settle_time(0.1);
+        std::string said;
+        std::vector<uint64_t> tokens;
+        for (int i = 0; i < 6; ++i) {
+            const std::string name = std::to_string(i);
+            tokens.push_back(w.watch(write_file("behind" + name + ".txt", "one"), [&said, name](const std::string&) { said += name; }));
+        }
+        double now = 90.0;
+        // Until a look has come back and the next is off: `n` times.
+        const auto looks = [&](int n) {
+            for (int i = 0; i < n; ++i, now += 0.2) {
+                w.poll_behind(now);
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            }
+        };
+        looks(3);
+        check(said.empty(), "behind the frame: watching is not an edit either");
+        touch_distinct((g_dir / "behind2.txt").string(), "two");
+        touch_distinct((g_dir / "behind4.txt").string(), "two");
+        w.poll_behind(now);         // sends off a look that knows all six
+        w.unwatch(tokens[1]);
+        w.unwatch(tokens[4]);
+        w.watch(write_file("behind6.txt", "one"), [&said](const std::string&) { said += "new"; });
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        now += 0.2;
+        looks(4);
+        check(said == "2", "behind the frame: the changed file, once, though others came and went meanwhile");
+        touch_distinct((g_dir / "behind6.txt").string(), "two");
+        looks(4);
+        check(said == "2new", "behind the frame: a file added later is looked at too");
+        const auto t0 = std::chrono::steady_clock::now();
+        { AssetWatcher busy; for (int i = 0; i < 20000; ++i) busy.watch(g_dir.string() + "/none" + std::to_string(i), [](const std::string&) {}); busy.poll_behind(1.0); }
+        check(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(20), "behind the frame: a watcher can go while it looks");
     }
 
     fs::remove_all(g_dir, ec);

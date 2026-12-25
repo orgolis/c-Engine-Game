@@ -64,12 +64,21 @@ public:
     /// Re-read materials whose file changed. Returns how many actually changed
     /// CONTENT — a save that rewrites identical bytes returns 0, so nothing
     /// downstream rebuilds a descriptor set for a no-op write. Safe every frame.
-    size_t poll_reload() { return poll_reload_at(now_seconds()); }
+    size_t poll_reload() {
+        const double now = now_seconds();
+        watcher_.poll_behind(now);
+        return reread_dirty();
+    }
 
     /// Time-injected form, so the check tool can exercise settle behaviour
     /// without sleeping. `now` is seconds on any monotonic scale.
     size_t poll_reload_at(double now) {
         watcher_.poll(now);
+        return reread_dirty();
+    }
+
+    /// The materials the watcher named.
+    size_t reread_dirty() {
         if (dirty_.empty()) return 0;
 
         std::vector<std::string> dirty;
