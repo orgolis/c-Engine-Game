@@ -690,7 +690,8 @@ int SceneSerializer::FormatOf(const std::string& path) {
 }
 
 std::string SceneSerializer::WhyNot(const std::string& path) {
-    if (FormatOf(path) > kNewestFormat) return kNewerFormat;
+    const bool gameplay = path.size() > 9 && path.compare(path.size() - 9, 9, ".gameplay") == 0;   // has no terrains
+    if (FormatOf(path) > (gameplay ? kSceneFormat : kNewestFormat)) return kNewerFormat;
     std::ifstream file(schizo::scene::disk_path(path));
     std::string line;
     while (std::getline(file, line))
