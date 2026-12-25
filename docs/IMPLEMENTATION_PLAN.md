@@ -106,7 +106,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] NEW-26 · A terrain has at most 2,048 cells a side, and nothing says so (M)
 - [x] NEW-20 · Rivers and plants of a large map cost 13 ms in every frame (M)
 - [x] NEW-18 · What cannot get simpler has no levels of detail (M)
-- [ ] NEW-24 · Every object costs time in every frame, also when nothing changes (M)
+- [x] NEW-24 · Every object costs time in every frame, also when nothing changes (M)
 - [x] **28** · [FND-4] · A list of scripted entities (S)
 - [ ] **29** · [FND-3] · One "nothing changed" test (S)
 - [x] NEW-29 · Plants on a large terrain: masks, their number, the time to spread them (M)
@@ -497,17 +497,11 @@ steps 3 and 4.
   has to grow with it: the time to build and to sculpt, the physics' height field, and the
   memory for the pieces near and far. *Proof:* the same hill at 2,048 and at 4,096 has the
   same height at the same place, for the picture and for the player.
-- **NEW-24** (M) **Every object costs time in every frame, also when nothing changes.** With
-  36,180 objects at rest the main thread needs 43 ms a frame. 13 of them make the list of
-  what is drawn: for each object with a model of its own, the model and the material are
-  looked up by their names. Keep what was found out about an object until the object, its
-  model or its material changes, and fill the list on all cores. Other loops go over all
-  objects as well: scripts, particles, characters, terrains. *Proof:* a check that changes a
-  scene at random and compares the list with one made from nothing. The same picture. The
-  times before and after, with 36,180 objects and with a `.mat` for each of 10,000.
 - **29 · [FND-3]** (S) **One "nothing changed" test.** The counters exist: the version of
   the scene's list, `component_set_generation`, `hierarchy_generation`, the change stamp of
-  the transforms. A pass that has already seen these numbers returns at once. *Proof:*
+  the transforms. A pass that has already seen these numbers returns at once. The list of
+  draws does this since v0.9.55; particles, characters and the ray-tracing scene still go
+  over all objects in every frame. *Proof:*
   20,000 objects at rest: 2 ms a frame less. A moved object still arrives everywhere.
 - **NEW-28** (S) **A largest distance to see an object from.** A field in the Inspector,
   empty by default. Farther away the object is not drawn and casts no shadow. *Proof:* a

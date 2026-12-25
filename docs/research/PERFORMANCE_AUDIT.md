@@ -956,6 +956,39 @@ re-alignment gives 25 bad frames. (Two other mutations are masked by deliberate 
 also take the serial mirror path, and the sweep still catches unremoved slots.)
 `GWS_ECS_FULL_RECONCILE=1` forces the old reconcile.
 
+**Stage 4: the list itself stays** (replaces stage 2b). The records of stage 2b spared the look at an
+object, but its model and its material were still found by their names, for every object in every
+frame: at 36,000 objects with models 13 ms. `SceneDraws` (`editor/include/scene_draws.h`) keeps the
+finished list, and with it what was found out about each object. Only what changed is looked at
+again and written anew; the renderer gets a copy, because it sorts and adds to it.
+
+- **What says that something changed:** the three stamps of stage 2b for the object and its place;
+  `AssetMeshCache::changes()` and `MaterialAssetCache::changes()` for the files. When one of those two
+  moves, every object asks its caches again, which is a look at a pointer and a version number.
+- **A parent no longer throws everything away.** An object hung elsewhere is stamped, and so is all
+  below it that goes on or off with it (`Entity::RefreshActive`) or moves (the world stamp).
+- **At rest nobody looks for changes at all.** The ECS mirror takes a stamp only when it has worked out
+  a matrix, so the counter stands still while nothing happens. (Below 1,024 objects the mirror works
+  out all of them in every frame, and they are looked at; there it costs nothing.)
+- **A material in use stays on the card** because the list has it (`MaterialGpuCache::Held`), not
+  because it is asked for in every frame.
+- **Terrains** are asked in every frame. Their pieces change with the camera, so they are put in
+  between when the list is handed over, and the rest keeps its place.
+
+`tools/scenedraws_check` compares the list with a plain loop after every single change and in 1,000
+frames of random ones. `scenedraws_check time`, 36,000 objects with 300 models (the middle of 200
+frames, the quietest of several runs):
+
+| draw list @ 36k | stage 2b | kept |
+|---|---|---|
+| at rest | 13.9 ms | **0.60 ms** |
+| 100 objects moved per frame | 14.5 ms | **1.09 ms** |
+| one made and one deleted per frame | 16.8 ms | **2.04 ms** |
+| a material's slider dragged | 14.0 ms | **2.53 ms** |
+
+`GWS_DRAW_FULL=1` keeps nothing; `GWS_DRAW_VERIFY=1` also makes the list from nothing and reports
+differences.
+
 
 
 ### (w) The ray-tracing scene is not rebuilt when nothing changed

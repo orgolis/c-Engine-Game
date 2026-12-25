@@ -1,0 +1,440 @@
+#include "scene_draws.h"
+
+#include "ecs_bridge.h"
+#include "scene.h"
+#include "scene_render_bridge.h"
+#include "terrain_component.h"
+#include "terrain_materials.h"
+#include "terrain_meshes.h"
+
+#include "jobs/job_system.h"
+#include "profiler/live_switches.h"
+#include "profiler/profiler.h"
+
+#include <spdlog/spdlog.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace schizo::editor {
+
+using gws::renderer::gpu::DrawItem;
+namespace sc = schizo::scene;
+
+struct SceneDraws::Known {
+    enum Kind : uint8_t { Nothing, Terrain, Model, Shape };
+
+    // (What every frame reads comes first.)
+    Kind          kind      = Nothing;
+    sc::AlphaMode alpha     = sc::AlphaMode::Opaque;
+    bool          looked    = false;      // false: nothing below is known yet
+    bool          is_new    = false;      // its model and material have to be found
+    bool          has_place = false;      // from the ECS; else the object is asked, in every frame
+    bool          replaces  = false;      // the material is for a model as well
+    bool          clear     = false;      // light goes through the material
+    uint32_t      solid = 0, through = 0; // where its draws begin in the lists. A terrain's: between which ones
+    uint32_t      draws = 0, see = 0;     // how many it has, and how many of them are seen through
+
+    const sc::MeshRendererComponent* renderer = nullptr;     // the object owns it
+    gws::renderer::gpu::Mesh*        shape    = nullptr;     // a cube, a sphere ...
+    const AssetMeshCache::Model*     model    = nullptr;
+    MaterialGpuCache::Held           material;               // for all of it. A model may have its own instead
+    const MaterialAssetCache::File*  file     = nullptr;     // the .mat it is from
+    uint64_t                         version  = 0;           // of that file
+    uint64_t                         hash     = 0;           // of a material of the object's own; 0: from a file
+    glm::mat4                        place{1.0f};
+    std::vector<DrawItem>            pieces;                 // a terrain's draws. `draws` does not count them
+
+    /// True when it is not what it was: the lists have to be laid out anew.
+    bool count(uint32_t n_draws, uint32_t n_see) {
+        const bool other = draws != n_draws || see != n_see;
+        draws = n_draws;
+        see   = n_see;
+        return other;
+    }
+};
+
+namespace {
+constexpr size_t kPart = 512;             // objects for one thread at a time
+/// Fewer than this and one thread is done before the others have begun.
+constexpr size_t kSpreadFrom = 1024;
+
+template <typename F>
+void spread(size_t n, size_t grain, const F& range) {
+    auto& js = gws::jobs::JobSystem::instance();
+    if (js.initialized() && n * grain >= kSpreadFrom)
+        js.parallel_for(0, n, [&range](size_t from, size_t to) { for (size_t i = from; i < to; ++i) range(i); }, 1);
+    else
+        for (size_t i = 0; i < n; ++i) range(i);
+}
+
+size_t parts_of(size_t n) { return (n + kPart - 1) / kPart; }
+
+void copy(const DrawItem* from, size_t n, DrawItem* to) {
+    spread(parts_of(n), kPart, [=](size_t p) {
+        const size_t first = p * kPart, last = std::min(n, first + kPart);
+        std::copy(from + first, from + last, to + first);
+    });
+}
+}  // namespace
+
+SceneDraws::SceneDraws() = default;
+SceneDraws::~SceneDraws() = default;
+
+void SceneDraws::forget() {
+    known_.clear();
+    at_.clear();
+    of_.clear();
+    free_.clear();
+    changed_.clear();
+    strays_.clear();
+    terrains_.clear();
+    solid_.clear();
+    through_.clear();
+    scene_  = nullptr;
+    ecs_    = nullptr;
+    looked_ = 0;
+    again_  = false;
+}
+
+void SceneDraws::clear() {
+    forget();
+    twin_.reset();
+}
+
+/// at_ and of_ for the scene as it is now: what is still there keeps what is known of it, whatever
+/// came and went before it. True when they are not what they were.
+bool SceneDraws::line_up(const Entities& ents) {
+    const size_t n = ents.size(), was = of_.size();
+    size_t i = 0;
+    while (i < n && i < was && of_[i] == ents[i].get()) ++i;
+    if (i == n && n == was) return false;
+
+    next_at_.assign(at_.begin(), at_.begin() + static_cast<std::ptrdiff_t>(i));
+    next_of_.assign(of_.begin(), of_.begin() + static_cast<std::ptrdiff_t>(i));
+    size_t j = i;                                  // the first of the old ones that is not dealt with
+    const auto gone = [&](size_t until) {
+        for (; j < until; ++j) { known_[at_[j]] = Known{}; free_.push_back(at_[j]); }
+    };
+    constexpr size_t kAhead = 256;                 // that many may have gone in one place
+    for (; i < n; ++i) {
+        const sc::Entity* e = ents[i].get();
+        size_t k = j;
+        const size_t end = std::min(was, j + kAhead);
+        while (k < end && of_[k] != e) ++k;
+        if (k < end) {
+            gone(k);
+            next_at_.push_back(at_[j++]);
+        } else {
+            if (free_.empty()) { free_.push_back(static_cast<uint32_t>(known_.size())); known_.emplace_back(); }
+            next_at_.push_back(free_.back());
+            free_.pop_back();
+        }
+        next_of_.push_back(e);
+    }
+    gone(was);
+    at_.swap(next_at_);
+    of_.swap(next_of_);
+    return true;
+}
+
+/// What the object says itself, or only where it is. Only reads, and only the object: from any thread.
+void SceneDraws::look(const sc::Entity* e, const From& from, bool only_place, Known& k) const {
+    if (!only_place) {
+        k.looked    = true;
+        k.is_new    = true;
+        k.kind      = Known::Nothing;
+        k.has_place = true;
+        if (!e || !e->IsActiveInHierarchy()) return;
+
+        const auto mr = e->GetComponent<sc::MeshRendererComponent>();
+        k.renderer = mr.get();
+        k.alpha    = mr ? mr->GetAlphaMode() : sc::AlphaMode::Opaque;
+        k.replaces = mr && mr->GetOverrideAssetMaterial();
+        k.shape    = mr ? from.shapes.get(mr->GetMeshType()) : nullptr;
+        // A material from a file is found later: that may have to read it.
+        k.hash     = mr && !mr->HasMaterial() ? resolve_entity_material(mr.get(), nullptr).content_hash() : 0;
+        if (e->GetComponent<sc::TerrainComponent>())        k.kind = Known::Terrain;
+        else if (!e->GetMeshComponent()->mesh_path.empty()) k.kind = Known::Model;
+        else if (k.shape)                                   k.kind = Known::Shape;
+    }
+    if (k.kind == Known::Nothing) return;      // nobody asks where nothing is
+
+    // Its place from the ECS, which has worked it out for this frame already. Not from the
+    // object: asking that fills in what is kept of its parents, and two threads must not.
+    const glm::mat4* at = from.ecs ? from.ecs->world_matrix(e->GetTransform()) : nullptr;
+    k.has_place = at != nullptr;
+    if (at) k.place = *at;
+}
+
+/// look() at every object that changed since the last time, into changed_. And strays_ and terrains_.
+void SceneDraws::look_at_changed(const Entities& ents, const From& from) {
+    const size_t n = ents.size();
+    const uint64_t since = looked_;
+    parts_.resize(parts_of(n));
+    spread(parts_.size(), kPart, [&](size_t p) {
+        Part& part = parts_[p];
+        part.changed.clear();
+        part.strays.clear();
+        part.terrains.clear();
+        for (size_t i = p * kPart, last = std::min(n, i + kPart); i < last; ++i) {
+            Known& k = known_[at_[i]];
+            const sc::Entity* e = ents[i].get();
+            const auto moved = [&] {
+                const auto* tf = e->GetTransform();
+                return !k.has_place || tf->ChangeStamp() >= since || tf->WorldStamp() >= since;
+            };
+            const bool other = !k.looked || (e && e->ContentStamp() >= since);
+            if (other || (e && moved())) {
+                look(e, from, /*only_place=*/!other, k);
+                part.changed.push_back(static_cast<uint32_t>(i));
+            }
+            if (!k.has_place)              part.strays.push_back(static_cast<uint32_t>(i));
+            if (k.kind == Known::Terrain) part.terrains.push_back(static_cast<uint32_t>(i));
+        }
+    });
+    strays_.clear();
+    terrains_.clear();
+    for (const Part& part : parts_) {
+        changed_.insert(changed_.end(), part.changed.begin(), part.changed.end());
+        strays_.insert(strays_.end(), part.strays.begin(), part.strays.end());
+        terrains_.insert(terrains_.end(), part.terrains.begin(), part.terrains.end());
+    }
+}
+
+/// Its model and its material, as far as they are needed and there. True when it has another
+/// number of draws than before.
+bool SceneDraws::find(const sc::Entity& e, const From& from, Known& k) {
+    if (std::exchange(k.is_new, false)) {
+        k.model    = nullptr;
+        k.material = {};
+        k.file     = nullptr;
+        k.pieces.clear();
+    }
+    if (k.kind == Known::Nothing || k.kind == Known::Terrain) return k.count(0, 0);
+    if (k.kind == Known::Model && (!k.model || k.model->wanted()))
+        k.model = &from.models.model(e.GetMeshComponent()->mesh_path, from.device, from.pool, from.textures);
+
+    // An imported model has materials of its own, and they are usually why it looks right. The
+    // object's own takes their place only when it says so. While there is no model, its shape is seen.
+    const bool here = k.model && k.model->scene;
+    const bool own  = k.renderer && (here ? k.replaces : k.shape != nullptr);
+    if (!own) {
+        k.material = {};
+        k.file     = nullptr;
+    } else if (!k.material || (k.file && k.file->version != k.version)) {
+        k.file     = nullptr;
+        k.material = k.hash ? from.materials.hold(k.hash) : MaterialGpuCache::Held{};
+        if (!k.material) {
+            if (k.renderer->HasMaterial()) {
+                k.file    = &from.files.file(k.renderer->GetMaterialPath());
+                k.version = k.file->version;
+            }
+            k.material = from.materials.hold(resolve_entity_material(k.renderer, &from.files), from.pool, from.textures);
+        }
+        again_ |= !k.material;
+        // A transmissive material refracts what is behind it: it is drawn with what is seen through.
+        k.clear = k.material && k.material->params().transmission.x > 0.0f;
+    }
+
+    const bool blend = k.alpha == sc::AlphaMode::Blend;
+    if (here) {
+        const auto draws = static_cast<uint32_t>(k.model->through.size());
+        const bool one   = own && k.material;
+        return k.count(draws, blend || (one && k.clear) ? draws : one ? k.model->n_blend : k.model->n_through);
+    }
+    return k.shape && k.material ? k.count(1, blend || k.clear ? 1 : 0) : k.count(0, 0);
+}
+
+/// A terrain's pieces (terrain_meshes.h), as they are now.
+void SceneDraws::ground(const sc::Entity& e, const From& from, Known& k) {
+    k.pieces.clear();
+    const auto& pieces = from.terrains.of(e.GetId());
+    if (pieces.empty()) return;
+
+    // Without a terrain material (terrain_materials.h) the ground is drawn plain green, by the
+    // ordinary scene pipeline: it is there, throws a shadow and can be walked on, which is
+    // better than no ground.
+    const TerrainMaterials::Look look = from.terrain_materials.of(e.GetId());
+    const gws::renderer::gpu::Material* plain = look.plain;
+    if (!plain) {
+        if (!k.material) {
+            gws::assets::MaterialDesc green;
+            green.name       = "Terrain (fallback)";
+            green.base_color = glm::vec4(0.42f, 0.48f, 0.34f, 1.0f);
+            green.roughness  = 0.95f;
+            k.material = from.materials.hold(green, from.pool, from.textures);
+        }
+        plain = k.material.get();
+    }
+    if (!plain) return;
+    for (const gws::renderer::gpu::Mesh* piece : pieces) {
+        DrawItem d;
+        d.mesh             = piece;
+        d.material         = plain;
+        d.terrain_material = look.ground;
+        d.model            = k.place;
+        d.is_terrain       = look.ground != nullptr;
+        k.pieces.push_back(d);
+    }
+}
+
+/// Its draws, where its place in the lists is. Other threads may do the same for other objects.
+void SceneDraws::put(const Known& k) {
+    if (k.draws == 0) return;
+    DrawItem* s = solid_.data() + k.solid;
+    DrawItem* t = through_.data() + k.through;
+    const bool blend = k.alpha == sc::AlphaMode::Blend;
+    if (k.model && k.model->scene) {
+        const bool one = k.replaces && k.material;
+        const auto& items = k.model->scene->draw_items;
+        for (size_t j = 0; j < items.size(); ++j) {
+            const bool see = blend || (one ? k.clear || items[j].is_blend : k.model->through[j] != 0);
+            DrawItem& d = see ? *t++ : *s++;
+            d          = items[j];
+            d.model    = k.place * items[j].model;
+            d.is_blend = see;
+            if (one) d.material = k.material.get();
+        }
+        return;
+    }
+    const bool see = blend || k.clear;
+    DrawItem& d = see ? *t : *s;
+    d          = DrawItem{};
+    d.mesh     = k.shape;
+    d.material = k.material.get();
+    d.model    = k.place;
+    d.is_blend = see;
+}
+
+/// Every object's draws, one after the other.
+void SceneDraws::put_all() {
+    const size_t n = at_.size();
+    parts_.resize(parts_of(n));
+    spread(parts_.size(), kPart, [&](size_t p) {
+        Part& part = parts_[p];
+        part.solid = part.through = 0;
+        for (size_t i = p * kPart, last = std::min(n, i + kPart); i < last; ++i) {
+            const Known& k = known_[at_[i]];
+            part.solid   += k.draws - k.see;
+            part.through += k.see;
+        }
+    });
+    uint32_t solid = 0, through = 0;
+    for (Part& part : parts_) {      // from how many there are to where they begin
+        solid   += std::exchange(part.solid, solid);
+        through += std::exchange(part.through, through);
+    }
+    solid_.resize(solid);
+    through_.resize(through);
+    spread(parts_.size(), kPart, [&](size_t p) {
+        uint32_t s = parts_[p].solid, t = parts_[p].through;
+        for (size_t i = p * kPart, last = std::min(n, i + kPart); i < last; ++i) {
+            Known& k = known_[at_[i]];
+            k.solid   = s;
+            k.through = t;
+            s += k.draws - k.see;
+            t += k.see;
+            put(k);
+        }
+    });
+}
+
+void SceneDraws::make(const sc::Scene& scene, const From& from, bool full) {
+    const auto& ents = scene.GetEntities();
+    if (full || scene_ != &scene || ecs_ != from.ecs || models_epoch_ != from.models.epoch() || files_epoch_ != from.files.epoch()) {
+        forget();
+        scene_        = &scene;
+        ecs_          = from.ecs;
+        models_epoch_ = from.models.epoch();
+        files_epoch_  = from.files.epoch();
+    }
+
+    bool lay_out = false;      // the draws have other places in the lists than before
+    changed_.clear();
+    {
+        GWS_PROFILE_ZONE("draw.classify");
+        lay_out = line_up(ents);
+        // Before looking: what changes while it looks is looked at the next time.
+        const uint64_t now = sc::Transform::ChangeStampCounter();
+        if (lay_out || now != looked_ || !strays_.empty()) look_at_changed(ents, from);      // else nothing has changed at all
+        looked_ = now;
+    }
+    {
+        GWS_PROFILE_ZONE("draw.find");
+        const uint64_t models = from.models.changes(), files = from.files.changes();
+        if (models != models_ || files != files_ || again_) {      // a model came or went, a .mat changed: everybody asks again
+            changed_.resize(ents.size());
+            for (size_t i = 0; i < changed_.size(); ++i) changed_[i] = static_cast<uint32_t>(i);
+        }
+        models_ = models;
+        files_  = files;
+        again_  = false;
+        for (const uint32_t i : changed_)
+            if (ents[i]) lay_out |= find(*ents[i], from, known_[at_[i]]);
+        for (const uint32_t i : strays_)   known_[at_[i]].place = ents[i]->GetTransform()->GetWorldMatrix();
+        for (const uint32_t i : terrains_) ground(*ents[i], from, known_[at_[i]]);
+    }
+    GWS_PROFILE_ZONE("draw.emit");
+    if (lay_out) {
+        put_all();
+        return;
+    }
+    spread(parts_of(changed_.size()), kPart, [&](size_t p) {      // (strays are always among them)
+        for (size_t c = p * kPart, last = std::min(changed_.size(), c + kPart); c < last; ++c) put(known_[at_[changed_[c]]]);
+    });
+}
+
+/// The kept lists, with the terrains in between where they are in the scene.
+void SceneDraws::hand_over(std::vector<DrawItem>& solid, std::vector<DrawItem>& through) const {
+    size_t pieces = 0;
+    for (const uint32_t i : terrains_) pieces += known_[at_[i]].pieces.size();
+    solid.resize(solid_.size() + pieces);
+    size_t done = 0;
+    DrawItem* to = solid.data();
+    for (const uint32_t i : terrains_) {
+        const Known& k = known_[at_[i]];
+        copy(solid_.data() + done, k.solid - done, to);
+        to   = std::copy(k.pieces.begin(), k.pieces.end(), to + (k.solid - done));
+        done = k.solid;
+    }
+    copy(solid_.data() + done, solid_.size() - done, to);
+    through.resize(through_.size());
+    copy(through_.data(), through_.size(), through.data());
+}
+
+void SceneDraws::build(const std::shared_ptr<sc::Scene>& scene, const From& from, std::vector<DrawItem>& solid, std::vector<DrawItem>& through) {
+    if (!scene) {
+        clear();
+        solid.clear();
+        through.clear();
+        return;
+    }
+    make(*scene, from, ::gws::live::on(::gws::live::DrawFull));
+    {
+        GWS_PROFILE_ZONE("draw.copy");      // (the renderer sorts and adds to what it gets)
+        hand_over(solid, through);
+    }
+    if (!::gws::live::on(::gws::live::DrawVerify)) { twin_.reset(); return; }
+
+    if (!twin_) twin_ = std::make_unique<SceneDraws>();
+    std::vector<DrawItem> want_solid, want_through;
+    twin_->make(*scene, from, /*full=*/true);
+    twin_->hand_over(want_solid, want_through);
+    const auto same = [](const DrawItem& a, const DrawItem& b) {
+        return a.mesh == b.mesh && a.material == b.material && a.model == b.model && a.submesh_index == b.submesh_index && a.is_blend == b.is_blend &&
+               a.use_graph_material == b.use_graph_material && a.is_terrain == b.is_terrain && a.terrain_material == b.terrain_material &&
+               a.casts_shadow == b.casts_shadow && a.no_near_clip == b.no_near_clip;
+    };
+    const auto check = [&](const char* list, const std::vector<DrawItem>& is, const std::vector<DrawItem>& want) {
+        size_t differ = is.size() > want.size() ? is.size() - want.size() : want.size() - is.size();
+        for (size_t i = 0; i < std::min(is.size(), want.size()); ++i) differ += same(is[i], want[i]) ? 0 : 1;
+        if (differ) spdlog::warn("[draw] verify: {} of {} draws ({}) are not what a new look at the scene gives", differ, want.size(), list);
+    };
+    check("solid", solid, want_solid);
+    check("seen through", through, want_through);
+}
+
+}  // namespace schizo::editor

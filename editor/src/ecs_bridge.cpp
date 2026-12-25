@@ -1532,8 +1532,10 @@ void EcsSceneBridge::sync_and_run(
     // every frame for a rotating slice (GWS_ECS_VERIFY_ALL=1: all of them).
     const bool force_full_tf = ::gws::live::on(::gws::live::EcsFullTransforms);
     // Every world matrix (re)computed by this sync is marked with one stamp
-    // on its Transform, for world-space caches downstream (draw records).
-    const uint64_t world_stamp = scene::Transform::NextChangeStamp();
+    // on its Transform, for world-space caches downstream (the draw list). It
+    // is taken only when there is one: while nothing changes at all the counter
+    // stands still, and who remembered it need not look at a single object.
+    //
     // Also across a change of the list itself: every slot keeps its own local
     // and world matrix, so after entities were added, removed or shifted the
     // index-aligned arrays are gathered back from the slots (below) and only
@@ -1608,6 +1610,7 @@ void EcsSceneBridge::sync_and_run(
         // and each write a cache miss, so it goes on the job system above the
         // threshold. The pool was fetched once above; workers only call get().
         {
+            const uint64_t world_stamp = scene::Transform::NextChangeStamp();
             auto publish = [&](size_t i) {
                 ltw_pool.get(shadow[i]).value = world_mat[i];
                 slot_of[i]->world = world_mat[i];
@@ -1714,6 +1717,7 @@ void EcsSceneBridge::sync_and_run(
 
         next("sync.publish");
         {
+            const uint64_t world_stamp = scene::Transform::NextChangeStamp();
             auto publish = [&](size_t k) {
                 const size_t i = changed[k];
                 ltw_pool.get(shadow[i]).value = world_mat[i];

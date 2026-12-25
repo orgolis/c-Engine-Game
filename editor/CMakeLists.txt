@@ -138,6 +138,7 @@ target_sources(editor
         src/first_person_arms.cpp
         src/dropped_files.cpp
         src/prefabs.cpp
+        src/scene_draws.cpp
         src/terrain_brushes.cpp
         src/terrain_materials.cpp
         src/terrain_meshes.cpp

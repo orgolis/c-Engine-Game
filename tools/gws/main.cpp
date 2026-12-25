@@ -142,7 +142,7 @@ int cmd_version(bool json) {
 // copy of the list living in a YAML file.
 bool needs_gpu(const std::string& name) {
     return name == "texture_check" || name == "model_check" || name == "skinning_check" ||
-           name == "gbufferresize_check" || name == "terraingpu_check";
+           name == "gbufferresize_check" || name == "terraingpu_check" || name == "scenedraws_check";
 }
 
 int cmd_test(int argc, char** argv) {

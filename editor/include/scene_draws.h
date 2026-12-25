@@ -1,0 +1,113 @@
+#pragma once
+
+// ============================================================================
+// SceneDraws -- the scene's objects as a list of draws, for every frame.
+//
+// A map has tens of thousands of objects, and nearly all of them are what they were a
+// frame ago. So the list stays from one frame to the next, and with it what was found out
+// about each object: its place, its model, its material. Only an object that changed is
+// looked at again and gets its part of the list written anew. (Looking up the models and
+// the materials of 36,000 houses by their names took 13 ms in every frame.)
+//
+// What is kept, and what says that it is old:
+//   the object     Entity::ContentStamp: what it is, its parts, whether it is on
+//   its place      Transform::ChangeStamp and WorldStamp. EcsSceneBridge has worked it out
+//   its model      AssetMeshCache::Model is a place that stays. It is empty while the file is
+//                  read, and again when the file has changed. AssetMeshCache::changes()
+//   its material   MaterialAssetCache::File has a version. MaterialAssetCache::changes().
+//                  MaterialGpuCache::Held keeps the one on the card from being freed
+//   terrains       are asked in every frame. Their pieces come and go with the camera, so they
+//                  are not in the kept list, but put in between when it is handed over
+//
+// GWS_DRAW_FULL=1 keeps nothing. GWS_DRAW_VERIFY=1 also makes the list from nothing and
+// says when the two are not the same.
+// ============================================================================
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace schizo::scene { class Scene; class Entity; }
+namespace gws::renderer::gpu { struct DrawItem; class VulkanDevice; class MaterialPool; class TextureManager; }
+
+namespace schizo::editor {
+
+struct PrimitiveMeshCache;
+class MaterialGpuCache;
+class MaterialAssetCache;
+class AssetMeshCache;
+class TerrainMeshes;
+class TerrainMaterials;
+class EcsSceneBridge;
+
+class SceneDraws {
+public:
+    /// Where everything comes from. The same ones every time.
+    struct From {
+        const PrimitiveMeshCache&           shapes;
+        MaterialGpuCache&                   materials;
+        AssetMeshCache&                     models;
+        const TerrainMeshes&                terrains;
+        const TerrainMaterials&             terrain_materials;
+        MaterialAssetCache&                 files;            ///< .mat
+        const EcsSceneBridge*               ecs;              ///< where things stand; none: each is asked itself
+        gws::renderer::gpu::VulkanDevice*   device;
+        gws::renderer::gpu::MaterialPool*   pool;
+        gws::renderer::gpu::TextureManager* textures;
+    };
+
+    SceneDraws();
+    ~SceneDraws();
+    SceneDraws(const SceneDraws&) = delete;
+    SceneDraws& operator=(const SceneDraws&) = delete;
+
+    /// The lists for this frame, in the order of the scene; what was in them is gone.
+    /// `through`: what is seen through, `solid`: the rest.
+    void build(const std::shared_ptr<schizo::scene::Scene>& scene, const From& from,
+               std::vector<gws::renderer::gpu::DrawItem>& solid, std::vector<gws::renderer::gpu::DrawItem>& through);
+
+    /// Lets go of everything. Before the caches do.
+    void clear();
+
+    /// How many objects build() has looked at the last time.
+    size_t looked_at() const { return changed_.size(); }
+
+private:
+    struct Known;      // what is known of one object
+    struct Part {      // of the scene's objects, for one thread
+        std::vector<uint32_t> changed, strays, terrains;
+        uint32_t solid = 0, through = 0;      // where its draws begin
+    };
+
+    using Entities = std::vector<std::shared_ptr<schizo::scene::Entity>>;
+    void forget();
+    void make(const schizo::scene::Scene& scene, const From& from, bool full);
+    bool line_up(const Entities& ents);
+    void look_at_changed(const Entities& ents, const From& from);
+    void look(const schizo::scene::Entity* e, const From& from, bool only_place, Known& k) const;
+    bool find(const schizo::scene::Entity& e, const From& from, Known& k);
+    void ground(const schizo::scene::Entity& e, const From& from, Known& k);
+    void put_all();
+    void put(const Known& k);
+    void hand_over(std::vector<gws::renderer::gpu::DrawItem>& solid, std::vector<gws::renderer::gpu::DrawItem>& through) const;
+
+    std::vector<Known>                             known_;
+    std::vector<uint32_t>                          at_, next_at_;    // where in known_ the scene's objects are, in its order
+    std::vector<const schizo::scene::Entity*>      of_, next_of_;    // whose
+    std::vector<uint32_t>                          free_;            // places in known_
+    std::vector<Part>                              parts_;
+    std::vector<uint32_t>                          changed_;         // objects looked at in this frame
+    std::vector<uint32_t>                          strays_;          // and in every frame: what the ECS does not know,
+    std::vector<uint32_t>                          terrains_;        // and these
+    std::vector<gws::renderer::gpu::DrawItem>      solid_, through_; // without the terrains
+    const schizo::scene::Scene*                    scene_ = nullptr;
+    const EcsSceneBridge*                          ecs_ = nullptr;
+    uint64_t                                       looked_ = 0;      // Transform::ChangeStampCounter() when it was last looked
+    uint64_t                                       models_epoch_ = 0, files_epoch_ = 0;
+    uint64_t                                       models_ = 0, files_ = 0;      // their changes() then
+    bool                                           again_ = false;  // the card had no memory for a material
+    std::unique_ptr<SceneDraws>                    twin_;            // GWS_DRAW_VERIFY
+};
+
+}  // namespace schizo::editor

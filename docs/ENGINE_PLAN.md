@@ -53,7 +53,6 @@ serialization, a frame allocator, live debug switches, crash and hang reports, a
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
 | [FND-3] | One "nothing changed" test before the passes over all entities | Missing | 2 ms a frame at 20,000 entities | S |
-| NEW-24 | Objects at rest cost nothing | Partial | plain shapes hardly do. For each object with a model or a material of its own both are looked up again in every frame: 13 ms with 36,180 objects | M |
 | [FND-5] | The ECS owns the data | Partial | scene objects own it and are mirrored into the ECS each frame. Only a driven vehicle works the other way (`EcsAuthoritative`). With it: one Inspector and one way of saving for all components, hot data in dense arrays, draw lists as handles instead of 96-byte copies | L |
 | [FND-6] | Load without a freeze | Partial | a scene is read on the main thread, terrain and ray-tracing builds cost one 325 ms frame, and each imported model is read again at every start | M |
 | [FND-7] | Generate the reflection code | Missing | fields are registered by hand. Worth it only if that becomes a burden | M |

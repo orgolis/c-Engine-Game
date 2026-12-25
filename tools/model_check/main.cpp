@@ -4,7 +4,7 @@
 //
 // Reproduces the editor's model path end-to-end without a window:
 //   1. Loads each given model file through the editor's OWN AssetMeshCache
-//      (the same code build_draw_items uses), reporting meshes / draw items /
+//      (the one the draw list is made with), reporting meshes / draw items /
 //      materials / bounding boxes — a null here is exactly the "model falls
 //      back to a cube" bug.
 //   2. Runs the NEW cull_draw_items_frustum (sphere fast-path + compaction)

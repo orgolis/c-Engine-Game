@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -34,31 +35,25 @@ namespace schizo::editor {
 
 class MaterialAssetCache {
 public:
+    /// What is known of a file. Its place stays until clear(): whoever draws with it keeps a
+    /// reference, and sees by the version that there is something new.
+    struct File {
+        gws::assets::MaterialDesc desc;
+        bool     ok      = false;     // else it could not be loaded, and desc is worth nothing
+        uint64_t version = 0;         // another one after every change
+    };
+    const File& file(const std::string& path) {
+        const auto [it, is_new] = entries_.try_emplace(path);
+        if (is_new) read(path, it->second);
+        return it->second;
+    }
+
     /// The material at `path`, or nullptr if it could not be loaded. The
-    /// pointer is stable until a poll_reload() that reloads that path.
+    /// pointer is stable; what it points to changes with the file.
     const gws::assets::MaterialDesc* get(const std::string& path) {
         if (path.empty()) return nullptr;
-        auto it = entries_.find(path);
-        if (it != entries_.end())
-            return it->second.ok ? &it->second.desc : nullptr;
-
-        // Materials are referenced by project-relative path but the editor can
-        // be launched from anywhere; resolve like every other asset reference.
-        const std::string disk_path = resolve_asset_path(path);
-
-        Entry e;
-        std::string err;
-        e.ok = gws::assets::load_material(disk_path, e.desc, &err);
-        if (!e.ok)
-            spdlog::error("[MaterialCache] {} — entities using it fall back to "
-                          "their inline material", err);
-
-        // Watch either way. A material referenced before it exists is a normal
-        // state mid-authoring; it has to start working the moment it is saved.
-        watch(path, disk_path);
-
-        auto ins = entries_.emplace(path, std::move(e)).first;
-        return ins->second.ok ? &ins->second.desc : nullptr;
+        const File& f = file(path);
+        return f.ok ? &f.desc : nullptr;
     }
 
     /// Re-read materials whose file changed. Returns how many actually changed
@@ -100,6 +95,7 @@ public:
                 if (it->second.ok) {
                     spdlog::error("[MaterialCache] '{}' stopped loading — {}", key, err);
                     ++changed;
+                    it->second.version = ++changes_;
                 }
                 it->second.ok = false;
                 continue;
@@ -110,6 +106,7 @@ public:
             it->second.ok   = true;
             if (!same) {
                 ++changed;
+                it->second.version = ++changes_;
                 spdlog::info("[MaterialCache] '{}' reloaded", key);
             }
         }
@@ -127,9 +124,7 @@ public:
     /// exactly the window in which "unsaved changes" is the honest answer.
     void set(const std::string& path, const gws::assets::MaterialDesc& desc) {
         if (path.empty()) return;
-        Entry& e = entries_[path];
-        e.desc = desc;
-        e.ok   = true;
+        put(path, desc);
     }
 
     /// Write a material to disk AND update the cache in one step, so an
@@ -144,9 +139,7 @@ public:
             spdlog::error("[MaterialCache] {}", err);
             return false;
         }
-        Entry& e = entries_[path];
-        e.desc = desc;
-        e.ok   = true;
+        put(path, desc);
         watch(path, disk_path);
         return true;
     }
@@ -158,21 +151,49 @@ public:
         return it != entries_.end() && !it->second.ok;
     }
 
-    /// Forget a path so the next get() re-reads it from disk.
-    void invalidate(const std::string& path) { entries_.erase(path); }
+    /// Read a path from disk once more, whatever the watcher has seen.
+    void invalidate(const std::string& path) {
+        if (const auto it = entries_.find(path); it != entries_.end()) read(path, it->second);
+    }
 
+    /// References from file() are worth nothing after this.
     void clear() {
+        ++epoch_;
         entries_.clear();
         watcher_.clear();
         watched_.clear();
         dirty_.clear();
     }
 
+    /// Counts the calls of clear().
+    uint64_t epoch() const { return epoch_; }
+    /// Another number whenever any File has another version.
+    uint64_t changes() const { return changes_; }
+
 private:
-    struct Entry {
-        gws::assets::MaterialDesc desc;
-        bool ok = false;
-    };
+    void put(const std::string& path, const gws::assets::MaterialDesc& desc) {
+        File& f = entries_[path];
+        f.desc = desc;
+        f.ok   = true;
+        f.version = ++changes_;
+    }
+
+    void read(const std::string& path, File& f) {
+        // Materials are referenced by project-relative path but the editor can
+        // be launched from anywhere; resolve like every other asset reference.
+        const std::string disk_path = resolve_asset_path(path);
+        std::string err;
+        f.desc = {};
+        f.ok   = gws::assets::load_material(disk_path, f.desc, &err);
+        f.version = ++changes_;
+        if (!f.ok)
+            spdlog::error("[MaterialCache] {} — entities using it fall back to "
+                          "their inline material", err);
+
+        // Watch either way. A material referenced before it exists is a normal
+        // state mid-authoring; it has to start working the moment it is saved.
+        watch(path, disk_path);
+    }
 
     void watch(const std::string& key, const std::string& disk_path) {
         if (watched_.count(key)) return;
@@ -186,10 +207,11 @@ private:
         return duration<double>(steady_clock::now().time_since_epoch()).count();
     }
 
-    std::unordered_map<std::string, Entry> entries_;
+    std::unordered_map<std::string, File>  entries_;      // (its places stay when it grows)
     gws::assets::AssetWatcher              watcher_;
     std::unordered_set<std::string>        watched_;
     std::vector<std::string>               dirty_;
+    uint64_t                               epoch_ = 0, changes_ = 0;
 };
 
 }  // namespace schizo::editor

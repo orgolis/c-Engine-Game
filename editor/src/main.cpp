@@ -191,7 +191,10 @@
 #include "play_mode_changes.h"
 #include "jobs/task_runner.h"
 #include "primitive_meshes.h"
+#include "scene_draws.h"
 #include "scene_render_bridge.h"
+#include "terrain_materials.h"
+#include "terrain_meshes.h"
 #include "character_controller_panel.h"
 #include "ability_system_panel.h"
 #include "network_system_panel.h"
@@ -5931,6 +5934,8 @@ int main(int argc, char** argv) {
         // glTF asset cache. Lazily loads .gltf/.glb files referenced via
         // entity MeshComponent::mesh_path (set by drag-drop in the inspector).
         schizo::editor::AssetMeshCache asset_cache;
+        // The scene as a list of draws. It keeps what it found in the caches above.
+        schizo::editor::SceneDraws scene_draws;
 
         // Per-entity skinned characters (SkinnedMeshComponent). Keyed by entity
         // so two characters animate independently; see skinned_actor_cache.h.
@@ -12600,7 +12605,7 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            // Persistent across frames, cleared by build_draw_items. As locals
+            // Persistent across frames, filled anew by scene_draws. As locals
             // they were rebuilt from zero capacity every frame: at 20k
             // entities that is 2 MB of ~104-byte items regrown through ~15
             // reallocations, each a fresh large allocation touching new pages
@@ -12608,13 +12613,13 @@ int main(int argc, char** argv) {
             static std::vector<gws::renderer::gpu::DrawItem> opaque_draws, transparent_draws;
             // Run the ECS transform system FIRST so its world matrices are
             // ready, then feed them to the draw-list builder (authoritative:
-            // build_draw_items reads ECS LocalToWorld, OOP matrix is fallback).
+            // scene_draws reads ECS LocalToWorld, OOP matrix is fallback).
             //
             // GWS_TEST_SHAKE=N (automation): every frame, N random entities are
             // moved, recoloured, (de)activated or re-parented before the sync --
-            // the inputs the change-driven mirror and draw records must notice.
+            // the inputs the change-driven mirror and the kept draw list must notice.
             // Run with GWS_ECS_VERIFY_ALL=1 GWS_DRAW_VERIFY=1: any stale matrix
-            // or draw record is reported.
+            // or draw is reported.
             // GWS_TEST_PLAY=N (automation): enter play mode at frame N, exactly as
             // F5 does -- physics, the player controller and scripts then mutate
             // the scene every frame, which is what the verifiers need to see.
@@ -13009,7 +13014,7 @@ int main(int argc, char** argv) {
             // Synthetic sculpt for --stress-terrain-edit. Mirrors what the real
             // brush does: touch a small patch of heights, then report the rect
             // so only those chunks rebuild. Deliberately placed right before
-            // build_draw_items, exactly where a real stroke lands.
+            // the draw list is made, exactly where a real stroke lands.
             if (stress_edit) {
                 GWS_PROFILE_ZONE("stress_terrain_edit");
                 if (frame_count % 120 == 0)
@@ -13057,11 +13062,10 @@ int main(int argc, char** argv) {
                   });
                   terrain_materials.frame(*scene, {device, terrain_mat_pool.get(), mat_pool, texture_manager, material_assets}, cmd);
               }
-              schizo::editor::build_draw_items(
-                  editor_scene.GetScene(), prim_cache, mat_cache, asset_cache,
-                  terrain_meshes, terrain_materials, &device, mat_pool,
-                  opaque_draws, transparent_draws, &texture_manager, &ecs_bridge,
-                  &material_assets); }
+              scene_draws.build(editor_scene.GetScene(),
+                                {prim_cache, mat_cache, asset_cache, terrain_meshes, terrain_materials, material_assets,
+                                 &ecs_bridge, &device, mat_pool, &texture_manager},
+                                opaque_draws, transparent_draws); }
             if (render_scene) {
                 // Biome atmosphere: blend each biome's ambient light and fog in
                 // by how much of it is under the camera. Fog is changed only
@@ -14619,6 +14623,7 @@ int main(int argc, char** argv) {
 
         // Scene geometry — caches must release their meshes + materials
         // before the descriptor pool / layout are destroyed.
+        scene_draws.clear();          // it has materials of the first
         mat_cache.clear();
         material_assets.clear();
         asset_cache.clear();

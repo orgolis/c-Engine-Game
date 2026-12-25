@@ -1,31 +1,19 @@
 #pragma once
 
 #include "primitive_meshes.h"
-#include <utility>   // std::as_const: reads must not stamp the entity
 #include "material_cache.h"       // .mat assets -> MaterialDesc -> gpu::Material
 #include "vulkan/vulkan_scene_material.h"
-#include "vulkan/vulkan_terrain_material.h"
 #include "vulkan/vulkan_render_graph.h"
 #include "vulkan/vulkan_gltf_loader.h"
 #include "vulkan/vulkan_texture.h"
 #include "vulkan/vulkan_texture_manager.h"   // managed texture loading (Stage 2)
 #include "cooked_mesh_loader.h"   // cooked .pak bundles (Stage 2 cook->runtime loop)
 #include "asset_path_util.h"      // utf8_path / resolve_asset_path (shared w/ physics)
-#include "scene.h"
-#include "entity.h"
-#include "transform.h"
-#include "mesh_component.h"
 #include "mesh_renderer_component.h"
-#include "terrain_component.h"
-#include "terrain_materials.h"
-#include "terrain_meshes.h"
-#include "ecs_bridge.h"   // authoritative ECS world matrices (Stage 1.4 step 2)
 #include "assets/asset_watcher.h"   // shared hot-reload file watching
 #include "jobs/task_runner.h"       // background model parsing
-#include "jobs/job_system.h"        // build_draw_items phase one
-#include "profiler/profiler.h"      // draw.classify / draw.emit zones
+#include "profiler/profiler.h"      // the asset.load zone
 #include <cstdlib>
-#include <optional>
 #include <utility>
 #include <spdlog/spdlog.h>
 #include "asset_pipeline/model_import.h"   // OBJ, FBX, USD (shared with the cooker and the physics)
@@ -47,7 +35,6 @@
 #include <vector>
 #include <spdlog/spdlog.h>
 #include <cstdint>
-#include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace schizo::editor {
 
@@ -107,30 +94,77 @@ inline gws::assets::MaterialDesc resolve_entity_material(
 
 /// Lazily-loaded cache of mesh assets, keyed by file path. Dispatches on
 /// extension: .gltf/.glb → tinygltf; .obj, .fbx and USD → import_model; .pak →
-/// cooked. Failure is cached as nullptr so we don't retry every frame.
+/// cooked. A file that cannot be read is not tried again before it changes.
 class AssetMeshCache {
 public:
+    /// What is known of a file. Its place stays until clear(): whoever draws the model keeps
+    /// a reference, and sees by itself when it is there, or another one after a change.
+    struct Model {
+        std::unique_ptr<gws::renderer::gpu::Scene> scene;   // none: being read, or it cannot be
+        std::vector<uint8_t> through;      // of each draw item: is seen through, blended or by its material
+        uint32_t n_through = 0;            // how many of them
+        uint32_t n_blend   = 0;            // how many are blended
+        /// Nobody has asked for it since the file changed: ask model() again.
+        bool wanted() const { return state == State::Wanted; }
+    private:
+        friend class AssetMeshCache;
+        enum class State : uint8_t { Wanted, Reading, Done } state = State::Wanted;
+    };
+
+    /// The model in a file. The first time it is read, on a worker when there is one.
+    const Model& model(
+        const std::string& path,
+        gws::renderer::gpu::VulkanDevice* device,
+        gws::renderer::gpu::MaterialPool* mat_pool,
+        gws::renderer::gpu::TextureManager* textures = nullptr)
+    {
+        Model& m = models_[path];
+        if (m.wanted()) load(path, m, device, mat_pool, textures);
+        return m;
+    }
+
+    /// Its scene, or nullptr: not there yet, or not to be read.
     const gws::renderer::gpu::Scene* get_or_load(
         const std::string& path,
         gws::renderer::gpu::VulkanDevice* device,
         gws::renderer::gpu::MaterialPool* mat_pool,
         gws::renderer::gpu::TextureManager* textures = nullptr)
     {
-        auto it = entries_.find(path);
-        if (it != entries_.end()) {
-            // Validate cached entry - check for nullptr before returning
-            if (it->second) {
-                return it->second.get();
-            }
-            // Cached as nullptr (failed load); don't retry
-            return nullptr;
-        }
+        return model(path, device, mat_pool, textures).scene.get();
+    }
 
+private:
+    /// Where every way to load one ends: what was read, or nothing.
+    void fill(Model& m, std::unique_ptr<gws::renderer::gpu::Scene> scene) {
+        ++changes_;
+        m = Model{};
+        m.state = Model::State::Done;
+        if (!scene || scene->draw_items.empty() || scene->meshes.empty()) return;
+        m.through.reserve(scene->draw_items.size());
+        for (const auto& item : scene->draw_items) {
+            // A transmissive material (0.9.3) refracts what is behind it, so it is drawn with
+            // the transparent surfaces whatever its alpha mode.
+            const bool see = item.is_blend || (item.material && item.material->params().transmission.x > 0.0f);
+            m.through.push_back(see ? 1 : 0);
+            m.n_through += see ? 1 : 0;
+            m.n_blend   += item.is_blend ? 1 : 0;
+        }
+        m.scene = std::move(scene);
+    }
+
+    void load(
+        const std::string& path, Model& m,
+        gws::renderer::gpu::VulkanDevice* device,
+        gws::renderer::gpu::MaterialPool* mat_pool,
+        gws::renderer::gpu::TextureManager* textures)
+    {
         GWS_PROFILE_ZONE("asset.load");   // a miss: loaded (or its load started) now
         // Scene files carry repo-root-relative paths; resolve independent of
         // the launch CWD (build-editor/bin vs repo root). The CACHE stays
         // keyed on the original path so scene identity is stable.
         const std::string disk_path = resolve_asset_path(path);
+        // Watched even when it cannot be read: a file that is mended or comes later is taken then.
+        watch_file(path, disk_path);
 
         std::string ext;
         size_t dot = path.find_last_of('.');
@@ -145,8 +179,8 @@ public:
         // longer stalls on a big drop. .pak stays synchronous: it is already
         // the mmap zero-parse fast path.
         if ((ext == ".gltf" || ext == ".glb") && device && tasks_) {
-            if (loading_.count(path)) return nullptr;
-            loading_.insert(path);
+            m.state = Model::State::Reading;
+            ++reading_;
 
             const std::string key = path;
             auto parsed = std::make_shared<std::shared_ptr<gws::renderer::gpu::ParsedGltfModel>>();
@@ -157,11 +191,13 @@ public:
                     auto m = gws::renderer::gpu::GltfLoader::parse(disk_path);
                     if (!ctx.cancelled()) *parsed = std::move(m);
                 },
-                [this, key, disk_path, parsed, device, mat_pool, textures]
+                [this, key, disk_path, parsed, device, mat_pool, textures, epoch = epoch_]
                 (const gws::tasks::TaskInfo& info) {
-                    loading_.erase(key);
+                    if (epoch != epoch_) return;      // clear() was called: nobody wants it
+                    --reading_;
+                    Model& m = models_[key];
                     if (info.state != gws::tasks::TaskState::Succeeded || !*parsed) {
-                        entries_[key] = nullptr;
+                        fill(m, nullptr);
                         std::error_code ec2;
                         const bool on_disk = std::filesystem::exists(utf8_path(disk_path), ec2);
                         spdlog::error("[AssetMeshCache] Failed to load '{}' (resolved '{}', file {})"
@@ -171,21 +207,18 @@ public:
                         return;
                     }
                     // GPU work on the editor thread, per the TaskRunner contract.
-                    auto built = gws::renderer::gpu::GltfLoader::build(
-                        device, mat_pool, disk_path, *parsed, textures);
-                    if (!built || built->draw_items.empty()) { entries_[key] = nullptr; return; }
-                    spdlog::info("[AssetMeshCache] Loaded {} (async): {} draw items, {} meshes",
-                                 key, built->draw_items.size(), built->meshes.size());
-                    entries_[key] = std::move(built);
-                    watch_file(key, disk_path);
+                    fill(m, gws::renderer::gpu::GltfLoader::build(device, mat_pool, disk_path, *parsed, textures));
+                    if (m.scene)
+                        spdlog::info("[AssetMeshCache] Loaded {} (async): {} draw items, {} meshes",
+                                     key, m.scene->draw_items.size(), m.scene->meshes.size());
                 });
-            return nullptr;
+            return;
         }
 
         const bool model_file = schizo::assets::can_import_model(path);   // OBJ, FBX, USD
         if (model_file && device && tasks_) {
-            if (loading_.count(path)) return nullptr;   // already in flight
-            loading_.insert(path);
+            m.state = Model::State::Reading;
+            ++reading_;
 
             const std::string key = path;
             auto parsed = std::make_shared<ParsedModel>();
@@ -196,14 +229,13 @@ public:
                     parsed->ok = schizo::assets::import_model(disk_path, parsed->scene, &parsed->why);
                     if (ctx.cancelled()) parsed->ok = false;
                 },
-                [this, key, disk_path, parsed, device, mat_pool, textures](const gws::tasks::TaskInfo& info) {
-                    using namespace gws::renderer::gpu;
-                    loading_.erase(key);
+                [this, key, disk_path, parsed, device, mat_pool, textures, epoch = epoch_](const gws::tasks::TaskInfo& info) {
+                    if (epoch != epoch_) return;      // clear() was called: nobody wants it
+                    --reading_;
+                    Model& m = models_[key];
                     if (info.state != gws::tasks::TaskState::Succeeded || !parsed->ok ||
                         parsed->scene.meshes.empty()) {
-                        // Cache the failure so a broken file is not re-parsed
-                        // every frame — the same reason the sync path does it.
-                        entries_[key] = nullptr;
+                        fill(m, nullptr);
                         // Same diagnosis the synchronous path gives: "NOT FOUND"
                         // means a path problem, "present" means parse/upload.
                         // An error that does not say which is a bug report
@@ -217,19 +249,16 @@ public:
                                       parsed->why.empty() ? info.error : parsed->why);
                         return;
                     }
-                    auto built = build_imported_scene(parsed->scene, disk_path,
-                                                      device, mat_pool, textures);
-                    if (!built) { entries_[key] = nullptr; return; }
-                    spdlog::info("[AssetMeshCache] Loaded {} (async): {} draw items, {} meshes",
-                                 key, built->draw_items.size(), built->meshes.size());
-                    entries_[key] = std::move(built);
-                    watch_file(key, disk_path);
+                    fill(m, build_imported_scene(parsed->scene, disk_path, device, mat_pool, textures));
+                    if (m.scene)
+                        spdlog::info("[AssetMeshCache] Loaded {} (async): {} draw items, {} meshes",
+                                     key, m.scene->draw_items.size(), m.scene->meshes.size());
                 });
 
-            // Null this frame: the caller already falls back to the entity's
+            // Nothing this frame: the caller already falls back to the entity's
             // primitive shape, so the model pops in when it is ready instead of
             // the editor freezing until it is.
-            return nullptr;
+            return;
         }
 
         std::unique_ptr<gws::renderer::gpu::Scene> scene;
@@ -269,33 +298,23 @@ public:
             spdlog::error("[AssetMeshCache] Failed to load '{}' (resolved '{}', file {}) — "
                           "the object keeps its primitive shape",
                           path, disk_path, on_disk ? "present but load failed" : "NOT FOUND on disk");
-            entries_[path] = nullptr;  // Cache the failure
-            return nullptr;
-        }
-        
-        // Validate loaded scene before caching
-        if (scene->draw_items.empty() || scene->meshes.empty()) {
+        } else if (scene->draw_items.empty() || scene->meshes.empty()) {
             spdlog::warn("[AssetMeshCache] Loaded {} but has no draw items or meshes", path);
-            entries_[path] = nullptr;
-            return nullptr;
+        } else {
+            spdlog::info("[AssetMeshCache] Loaded {}: {} draw items, {} meshes",
+                         path, scene->draw_items.size(), scene->meshes.size());
         }
-        
-        spdlog::info("[AssetMeshCache] Loaded {}: {} draw items, {} meshes",
-                     path, scene->draw_items.size(), scene->meshes.size());
-
-        watch_file(path, disk_path);
-        const auto* raw = scene.get();
-        entries_[path] = std::move(scene);
-        return raw;
+        fill(m, std::move(scene));
     }
 
-    /// Drop cache entries whose source file changed on disk; the next
-    /// get_or_load rebuilds them through the ordinary load path. Reloading by
+public:
+    /// Empty the places of models whose source file changed on disk; the next
+    /// model() fills them through the ordinary load path. Reloading by
     /// invalidation rather than in place means there is exactly ONE loader to
     /// keep correct, and a hot-reloaded mesh is byte-identical to one loaded at
-    /// startup. Returns how many entries were dropped. Safe to call every frame.
+    /// startup. Returns how many were emptied. Safe to call every frame.
     ///
-    /// `idle_gpu` is called at most once, before the first entry is dropped:
+    /// `idle_gpu` is called at most once, before the first scene is dropped:
     /// destroying a Scene frees GPU buffers that in-flight frames may still
     /// reference. Taken as a callback rather than a VulkanDevice* so this
     /// header keeps needing only a forward declaration of the device.
@@ -312,14 +331,17 @@ public:
         size_t dropped = 0;
         bool idled = false;
         for (const auto& key : dirty) {
-            auto it = entries_.find(key);
-            if (it == entries_.end()) continue;
-            if (!idled) {
+            auto it = models_.find(key);
+            if (it == models_.end() || it->second.wanted()) continue;
+            Model& m = it->second;
+            if (m.state == Model::State::Reading) { dirty_.push_back(key); continue; }   // the old file is on its way: after that
+            if (m.scene && !idled) {
                 if (!idle_gpu) return 0;    // cannot free GPU resources safely
                 idle_gpu();
                 idled = true;
             }
-            entries_.erase(it);
+            m = Model{};
+            ++changes_;
             ++dropped;
             spdlog::info("[AssetMeshCache] '{}' changed on disk — reloading", key);
         }
@@ -336,33 +358,41 @@ public:
     void set_task_runner(gws::tasks::TaskRunner* runner) { tasks_ = runner; }
 
     /// Meshes currently being parsed on a worker.
-    size_t loads_in_flight() const { return loading_.size(); }
+    size_t loads_in_flight() const { return reading_; }
 
     /// Re-write descriptor sets of every cached scene's materials. Call after a
     /// texture one of them references was hot-reloaded in place (its
     /// VkImageView changed). The caller must ensure the GPU is idle.
     void rewrite_all_materials() {
-        for (auto& [path, scene] : entries_) {
+        for (auto& [path, model] : models_) {
             (void)path;
-            if (!scene) continue;
-            for (auto& m : scene->materials)
+            if (!model.scene) continue;
+            for (auto& m : model.scene->materials)
                 if (m) m->rewrite_textures();
         }
     }
 
+    /// References from model() are worth nothing after this.
     void clear() {
-        entries_.clear();
+        ++epoch_;
+        models_.clear();
         watcher_.clear();
         watched_.clear();
         dirty_.clear();
-        loading_.clear();
+        reading_ = 0;
     }
+    /// Counts the calls of clear().
+    uint64_t epoch() const { return epoch_; }
+    /// Another number whenever a model came, went or could not be read.
+    uint64_t changes() const { return changes_; }
 
 private:
     // Background parsing. Optional: without a runner the cache stays fully
     // synchronous, which is what the headless tools want.
-    gws::tasks::TaskRunner*         tasks_ = nullptr;
-    std::unordered_set<std::string> loading_;   // in flight, do not resubmit
+    gws::tasks::TaskRunner* tasks_   = nullptr;
+    size_t                  reading_ = 0;      // on a worker now
+    uint64_t                epoch_   = 0;
+    uint64_t                changes_ = 0;
 
     // Hot reload: one shared watcher, same settling behaviour as every other
     // reloadable asset type.
@@ -599,307 +629,7 @@ private:
     }
 
 private:
-    std::unordered_map<std::string, std::unique_ptr<gws::renderer::gpu::Scene>> entries_;
+    std::unordered_map<std::string, Model> models_;      // (its places stay when it grows)
 };
-
-/// Walk the scene's entities and build a draw list from those with renderable
-/// components. Priority: if `MeshComponent::mesh_path` is set, load that
-/// asset; else fall back to `MeshRendererComponent`'s primitive type.
-/// Entities with neither (lights, empty parents) are skipped.
-///
-/// Output is split by alpha mode: AlphaMode::Blend entities go to
-/// `out_transparent` (rendered by the forward transparent pass), everything
-/// else goes to `out_opaque` (rendered by the deferred G-Buffer pass).
-namespace detail_draw {
-
-/// What phase one of build_draw_items learned about one entity, using only
-/// reads that are safe on any thread. Phase two acts on it in scene order.
-struct EntityDraw {
-    enum Kind : uint8_t { kSkip, kTerrain, kAsset, kPrimitive };
-    const schizo::scene::MeshRendererComponent* mr = nullptr;   // the entity owns it
-    gws::renderer::gpu::Mesh* mesh   = nullptr;   // primitive mesh, if any
-    uint64_t  material_key = 0;      // content hash of the inline material
-    glm::mat4 model{1.0f};
-    Kind      kind      = kSkip;
-    schizo::scene::AlphaMode am = schizo::scene::AlphaMode::Opaque;
-    bool      has_key   = false;     // false: resolve the material in phase two
-    bool      has_model = false;     // false: compute the OOP matrix in phase two
-};
-
-/// Below this, phase one runs on the calling thread: fanning out costs more
-/// than the work it spreads. Same reasoning, and order of magnitude, as
-/// culling.cpp's kParallelCullMin.
-inline constexpr size_t kParallelDrawBuildMin = 1024;
-
-}  // namespace detail_draw
-
-inline void build_draw_items(
-    const std::shared_ptr<schizo::scene::Scene>& scene,
-    const PrimitiveMeshCache& meshes,
-    MaterialGpuCache& mat_cache,
-    AssetMeshCache& asset_cache,
-    const TerrainMeshes& terrain_meshes,
-    const TerrainMaterials& terrain_materials,
-    gws::renderer::gpu::VulkanDevice* device,
-    gws::renderer::gpu::MaterialPool* mat_pool,
-    std::vector<gws::renderer::gpu::DrawItem>& out_opaque,
-    std::vector<gws::renderer::gpu::DrawItem>& out_transparent,
-    gws::renderer::gpu::TextureManager* textures = nullptr,
-    const schizo::editor::EcsSceneBridge* ecs = nullptr,
-    MaterialAssetCache* material_assets = nullptr)
-{
-    out_opaque.clear();
-    out_transparent.clear();
-    if (!scene) return;
-
-    // Two phases, because almost all of the per-entity cost is WAITING ON
-    // MEMORY -- the active check, the world matrix, the component lookups, the
-    // material hash, each a cache miss on a large Entity or a component -- and
-    // waiting on memory is what more cores do well. At 20k entities this loop
-    // was ~8 ms on one thread.
-    //
-    // Phase one runs on the job system and only reads: nothing it calls
-    // mutates shared state. Phase two runs here, in scene order, and does
-    // everything that touches a cache (materials, mesh assets, terrain), none
-    // of which is thread-safe. Phase two visiting entities in the same order as
-    // the old single loop is what keeps the output identical.
-    using detail_draw::EntityDraw;
-    const auto& ents = scene->GetEntities();
-    const size_t n_ents = ents.size();
-    static std::vector<EntityDraw> pending;   // persistent: no per-frame allocation
-    pending.resize(n_ents);
-
-    // Change-driven: last frame's record for the same entity at the same index
-    // is reused when nothing it was derived from can have changed since that
-    // build began -- its components and active flag (Entity::ContentStamp),
-    // its transform (ChangeStamp) and its WORLD matrix, which the ECS mirror
-    // stamps whenever it recomputes it, for this or any ancestor's change
-    // (WorldStamp). A record that used the OOP fallback matrix (an entity the
-    // ECS has not seen) is always rebuilt. Classifying an entity is several
-    // cache misses (the entity, its components, the ECS matrix lookup); the
-    // check is one. GWS_DRAW_FULL=1 rebuilds every record; GWS_DRAW_VERIFY=1
-    // also rebuilds the reused ones and reports any that differ.
-    static std::vector<const schizo::scene::Entity*> record_of;
-    static std::vector<uint8_t> reused;
-    static uint64_t last_build_begin = 0;
-    static uint64_t last_hierarchy_gen = 0;
-    static bool     have_records = false;
-    const bool draw_full = ::gws::live::on(::gws::live::DrawFull);
-    const bool draw_verify = ::gws::live::on(::gws::live::DrawVerify);
-    const uint64_t build_begin = schizo::scene::Transform::ChangeStampCounter();
-    // Any re-parent anywhere invalidates every record. It is rare at runtime; a
-    // frame of full rebuild is the price.
-    const uint64_t hierarchy_gen = schizo::scene::detail::hierarchy_generation();
-    const bool may_reuse = ecs != nullptr && have_records && !draw_full &&
-                           hierarchy_gen == last_hierarchy_gen;
-    record_of.resize(n_ents, nullptr);
-    reused.assign(n_ents, 0);
-
-    auto classify = [&](size_t i) {
-        EntityDraw& r = pending[i];
-        const auto& ent = ents[i];
-        if (may_reuse && ent && record_of[i] == ent.get() && r.has_model) {
-            const auto* tf = std::as_const(*ent).GetTransform();
-            if (ent->ContentStamp() < last_build_begin && tf->ChangeStamp() < last_build_begin &&
-                tf->WorldStamp() < last_build_begin) {
-                reused[i] = 1;
-                return;
-            }
-        }
-        record_of[i] = ent.get();
-        r = EntityDraw{};
-        if (!ent || !ent->IsActiveInHierarchy()) return;
-
-        // Authoritative: read the world matrix the ECS transform system
-        // computed this frame. These are verified equal to the OOP ones, so
-        // this changes the data path, not the pixels. NOT the OOP fallback
-        // here: Transform::GetWorldMatrix() recomputes into a mutable cache,
-        // and two threads doing that for a shared dirty parent race. An entity
-        // the ECS has not seen yet (created after this frame's sync) gets its
-        // OOP matrix in phase two instead.
-        const glm::mat4* ecs_model = ecs ? ecs->world_matrix(ent->GetTransform()) : nullptr;
-        if (ecs_model) { r.model = *ecs_model; r.has_model = true; }
-
-        if (ent->GetComponent<schizo::scene::TerrainComponent>()) {
-            r.kind = EntityDraw::kTerrain;
-            return;
-        }
-        auto mr = ent->GetComponent<schizo::scene::MeshRendererComponent>();
-        r.mr = mr.get();
-        r.am = mr ? mr->GetAlphaMode() : schizo::scene::AlphaMode::Opaque;
-        if (mr) {
-            r.mesh = meshes.get(mr->GetMeshType());
-            // An inline material reads only the component, so its key can be
-            // hashed here. An assigned .mat goes through MaterialAssetCache,
-            // which loads files on a miss -- phase two only.
-            if (r.mesh && !mr->HasMaterial()) {
-                r.material_key = resolve_entity_material(mr.get(), nullptr).content_hash();
-                r.has_key = true;
-            }
-        }
-        const auto* mc = std::as_const(*ent).GetMeshComponent();
-        if (mc && !mc->mesh_path.empty()) r.kind = EntityDraw::kAsset;
-        else if (mr && r.mesh)            r.kind = EntityDraw::kPrimitive;
-    };
-    std::optional<gws::profile::ScopedZone> lap; lap.emplace("draw.classify");   // one zone per phase
-    auto& js = gws::jobs::JobSystem::instance();
-    if (js.initialized() && n_ents >= detail_draw::kParallelDrawBuildMin)
-        js.parallel_for(0, n_ents, [&classify](size_t i) { classify(i); });
-    else
-        for (size_t i = 0; i < n_ents; ++i) classify(i);
-    if (draw_verify && may_reuse) {
-        // Rebuild every reused record from scratch and compare.
-        static std::vector<EntityDraw> saved;
-        saved.assign(pending.begin(), pending.end());
-        size_t checked = 0, differ = 0;
-        for (size_t i = 0; i < n_ents; ++i) {
-            if (!reused[i]) continue;
-            ++checked;
-            record_of[i] = nullptr;           // forces the rebuild path
-            classify(i);
-            const EntityDraw& a = saved[i];
-            const EntityDraw& b = pending[i];
-            if (a.kind != b.kind || a.mr != b.mr || a.mesh != b.mesh ||
-                a.material_key != b.material_key || a.has_key != b.has_key ||
-                a.has_model != b.has_model || a.am != b.am || a.model != b.model)
-                ++differ;
-        }
-        if (differ)
-            spdlog::warn("[draw] verify: {} of {} reused draw records differ from a rebuild",
-                         differ, checked);
-    }
-    last_build_begin = build_begin;
-    last_hierarchy_gen = hierarchy_gen;
-    have_records = true;
-    lap.reset(); lap.emplace("draw.emit");
-
-    // Consecutive entities very often share a material; remember the last.
-    // Pointers stay valid all frame: the cache only evicts in end_frame().
-    gws::renderer::gpu::Material* last_mat = nullptr;
-    uint64_t last_key = 0;
-
-    for (size_t i = 0; i < n_ents; ++i) {
-        const EntityDraw& r = pending[i];
-        if (r.kind == EntityDraw::kSkip) continue;
-        const auto& ent = ents[i];
-        const glm::mat4 model = r.has_model ? r.model : ent->GetTransform()->GetWorldMatrix();
-
-        // Terrain takes precedence over mesh/primitive components. One DrawItem
-        // for each piece of its ground (terrain_meshes.h).
-        if (r.kind == EntityDraw::kTerrain) {
-            const auto& pieces = terrain_meshes.of(ent->GetId());
-            if (!pieces.empty()) {
-                // Without a terrain material (terrain_materials.h) the ground is drawn plain
-                // green, by the ordinary scene pipeline: it is there, throws a shadow and can be
-                // walked on, which is better than no ground.
-                const TerrainMaterials::Look look = terrain_materials.of(ent->GetId());
-                const gws::renderer::gpu::Material* plain = look.plain;
-                if (!plain) {
-                    gws::assets::MaterialDesc fallback;
-                    fallback.name       = "Terrain (fallback)";
-                    fallback.base_color = glm::vec4(0.42f, 0.48f, 0.34f, 1.0f);
-                    fallback.roughness  = 0.95f;
-                    plain = mat_cache.get_or_create(fallback, mat_pool, textures);
-                }
-                if (plain) {
-                    for (const gws::renderer::gpu::Mesh* piece : pieces) {
-                        gws::renderer::gpu::DrawItem di;
-                        di.mesh             = piece;
-                        di.material         = plain;
-                        di.terrain_material = look.ground;
-                        di.model            = model;
-                        di.submesh_index    = 0;
-                        di.is_blend         = false;
-                        di.is_terrain       = look.ground != nullptr;
-                        out_opaque.push_back(di);
-                    }
-                }
-            }
-            continue;   // terrain entity handled
-        }
-
-        // The entity's alpha mode for the primitive path, resolved in phase
-        // one. For the asset path we route per-DrawItem based on the loaded
-        // glTF's per-material alphaMode (see below).
-        const schizo::scene::MeshRendererComponent* mr = r.mr;
-        const schizo::scene::AlphaMode am = r.am;
-
-        if (r.kind == EntityDraw::kAsset) {
-            const auto* mc = std::as_const(*ent).GetMeshComponent();
-            const auto* loaded = asset_cache.get_or_load(
-                mc->mesh_path, device, mat_pool, textures);
-            if (loaded && !loaded->draw_items.empty()) {
-                // Entity material override. An imported model ships its own
-                // materials and they are usually why it looks right, so this is
-                // OPT-IN: without it, tinting an entity would silently discard
-                // whatever the artist authored in the source file. With it, one
-                // material replaces every submesh's — which is what "put this
-                // texture on that object" means for a model that arrived with
-                // no usable material at all (every OBJ, before the .mtl path).
-                gws::renderer::gpu::Material* override_mat = nullptr;
-                if (mr && mr->GetOverrideAssetMaterial()) {
-                    override_mat = mat_cache.get_or_create(
-                        resolve_entity_material(mr, material_assets), mat_pool, textures);
-                }
-
-                // If the entity has an explicit MeshRendererComponent with
-                // AlphaMode::Blend, treat every sub-draw as blend (manual
-                // override). Otherwise honour the per-material flag the
-                // GltfLoader stamped onto each DrawItem.
-                const bool entity_force_blend =
-                    (am == schizo::scene::AlphaMode::Blend);
-                for (const auto& src : loaded->draw_items) {
-                    gws::renderer::gpu::DrawItem di = src;
-                    di.model = model * src.model;
-                    if (override_mat) di.material = override_mat;
-                    // A transmissive material (0.9.3) refracts what is behind it, so it is
-                    // drawn with the transparent surfaces whatever its alpha mode.
-                    const bool blend = entity_force_blend || src.is_blend ||
-                                       (di.material && di.material->params().transmission.x > 0.0f);
-                    auto& target = blend ? out_transparent : out_opaque;
-                    di.is_blend = blend;
-                    target.push_back(di);
-                }
-                continue; // asset path takes precedence over primitive
-            }
-            // Fall through if load failed.
-        }
-
-        // Primitive path uses the entity-level AlphaMode (no per-submesh) -- or a
-        // transmissive material (0.9.3), which is drawn with the transparent surfaces.
-        // Primitive-driven mesh (hierarchy "+ Add Entity").
-        if (!mr) continue;
-
-        gws::renderer::gpu::Mesh* mesh = r.mesh;
-        if (!mesh) continue;
-
-        // One resolution rule for both paths: an assigned .mat wins, otherwise
-        // the component's inline fields. The alpha cutoff the G-Buffer and the
-        // shadow caster need is derived inside the cache from the alpha mode,
-        // so it cannot drift between the two call sites the way it used to.
-        //
-        // An inline material was hashed in phase one, so a built one is found
-        // by key -- the same entry get_or_create() would return for the same
-        // desc. Only a miss, or an assigned .mat, resolves the desc here.
-        gws::renderer::gpu::Material* mat = nullptr;
-        if (r.has_key)
-            mat = (last_mat && r.material_key == last_key) ? last_mat
-                                                            : mat_cache.find(r.material_key);
-        if (!mat)
-            mat = mat_cache.get_or_create(resolve_entity_material(mr, material_assets), mat_pool, textures);
-        if (!mat) continue;
-        if (r.has_key) { last_key = r.material_key; last_mat = mat; }
-
-        const bool blend = (am == schizo::scene::AlphaMode::Blend) ||
-                           mat->params().transmission.x > 0.0f;
-        gws::renderer::gpu::DrawItem di;
-        di.mesh          = mesh;
-        di.material      = mat;
-        di.model         = model;
-        di.submesh_index = 0;
-        di.is_blend      = blend;
-        (blend ? out_transparent : out_opaque).push_back(di);
-    }
-}
 
 } // namespace schizo::editor

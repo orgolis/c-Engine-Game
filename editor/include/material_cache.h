@@ -22,8 +22,10 @@
 // terrain layer, or an imported mesh in the same frame. Refcounting would mean
 // every producer remembering to release, which is the shape that leaks when
 // someone adds a third producer. Instead every lookup stamps the frame, and
-// entries unused for a grace period are dropped. Dropping is safe only when the
-// GPU is idle, so it happens through the same idle callback the mesh cache uses.
+// entries unused for a grace period are dropped. (The list of draws stays from
+// frame to frame and does not look its materials up again: it has them, see Held,
+// and that counts as use.) Dropping is safe only when the GPU is idle, so it
+// happens through the same idle callback the mesh cache uses.
 //
 // SLOT sRGB IS NOT A DETAIL. Base colour and emissive are authored in sRGB;
 // normal, metallic-roughness and occlusion are linear data that merely happen to
@@ -67,7 +69,32 @@ inline constexpr uint64_t kMaterialGpuGraceFrames = 90;
 inline constexpr uint64_t kMaterialGpuSweepFrames = 16;
 
 class MaterialGpuCache {
+    struct Entry;
+
 public:
+    /// A material that stays while somebody has this, also while nothing is drawn with it.
+    /// For who draws the same thing in every frame, and need not ask for it again.
+    class Held {
+    public:
+        gws::renderer::gpu::Material* get() const { return of_ ? of_->material.get() : nullptr; }
+        gws::renderer::gpu::Material* operator->() const { return get(); }
+        explicit operator bool() const { return of_ != nullptr; }
+    private:
+        friend class MaterialGpuCache;
+        std::shared_ptr<const Entry> of_;
+    };
+    /// find() and get_or_create(), to keep.
+    Held hold(uint64_t key) {
+        Held h;
+        if (find(key)) h.of_ = entries_.at(key);
+        return h;
+    }
+    Held hold(const gws::assets::MaterialDesc& desc, gws::renderer::gpu::MaterialPool* pool, gws::renderer::gpu::TextureManager* textures) {
+        Held h;
+        if (get_or_create(desc, pool, textures)) h.of_ = entries_.at(desc.content_hash());
+        return h;
+    }
+
     /// The material get_or_create() would return for a desc whose
     /// content_hash() is `key`, if it is already built -- marked used this
     /// frame exactly as get_or_create's hit path marks it. Null if not built.
@@ -78,8 +105,8 @@ public:
     gws::renderer::gpu::Material* find(uint64_t key) {
         auto it = entries_.find(key);
         if (it == entries_.end()) return nullptr;
-        it->second.last_used = frame_;
-        return it->second.material.get();
+        it->second->last_used = frame_;
+        return it->second->material.get();
     }
 
     /// Build (or fetch) the GPU material for `desc`. Materials with equal
@@ -95,17 +122,14 @@ public:
         using namespace gws::renderer::gpu;
         const uint64_t key = desc.content_hash();
 
-        auto it = entries_.find(key);
-        if (it != entries_.end()) {
-            it->second.last_used = frame_;
-            return it->second.material.get();
-        }
+        if (Material* made = find(key)) return made;
 
         GWS_PROFILE_ZONE("material.create");   // a miss: its textures loaded now
         // ---- Load the five maps, each with the colour space its DATA needs.
         // Getting this wrong is silent: an sRGB-decoded normal map still
         // renders, just with every normal pulled toward the surface.
-        Entry e;
+        auto made = std::make_shared<Entry>();
+        Entry& e = *made;
         auto load_map = [&](const std::string& path, bool srgb)
             -> std::shared_ptr<Texture> {
             if (path.empty() || !textures) return nullptr;
@@ -189,9 +213,8 @@ public:
         }
 
         e.last_used = frame_;
-        Material* raw = e.material.get();
-        entries_.emplace(key, std::move(e));
-        return raw;
+        entries_.emplace(key, std::move(made));
+        return e.material.get();
     }
 
     /// Advance the frame counter and free materials nothing has referenced for
@@ -202,7 +225,7 @@ public:
     /// guard is a vkDeviceWaitIdle before the first free — but the grace period
     /// already provides that guarantee far more cheaply: an entry is freed only
     /// after `kMaterialGpuGraceFrames` consecutive frames without a single
-    /// lookup, which is more than an order of magnitude beyond the two or three
+    /// lookup (one sweep less for what somebody held), which is more than an order of magnitude beyond the two or three
     /// frames this renderer keeps in flight. Idling instead would stall the
     /// whole GPU every time a slider drag aged out, which is precisely the
     /// moment the user is watching for smooth feedback.
@@ -212,10 +235,12 @@ public:
 
         // (Dragging a colour slider makes a new material every frame: the grace period
         // is also how many of them there are at most.)
-        if (frame_ > kMaterialGpuGraceFrames && frame_ % kMaterialGpuSweepFrames == 0) {
-            const uint64_t cutoff = frame_ - kMaterialGpuGraceFrames;
+        if (frame_ % kMaterialGpuSweepFrames == 0) {
             for (auto it = entries_.begin(); it != entries_.end();) {
-                if (it->second.last_used > cutoff) { ++it; continue; }
+                // Somebody has it (Held), and may let go of it before the next sweep: it is in
+                // use now. From the first frame on, not only when something is old enough to go.
+                if (it->second.use_count() > 1) it->second->last_used = frame_;
+                if (it->second->last_used + kMaterialGpuGraceFrames > frame_) { ++it; continue; }
                 it = entries_.erase(it);
                 ++freed;
             }
@@ -229,7 +254,7 @@ public:
     void rewrite_all_materials() {
         for (auto& [key, e] : entries_) {
             (void)key;
-            if (e.material) e.material->rewrite_textures();
+            if (e->material) e->material->rewrite_textures();
         }
     }
 
@@ -244,7 +269,7 @@ private:
         std::unique_ptr<gws::renderer::gpu::Material> material;
         uint64_t last_used = 0;
     };
-    std::unordered_map<uint64_t, Entry> entries_;
+    std::unordered_map<uint64_t, std::shared_ptr<Entry>> entries_;
     uint64_t frame_ = 0;
 };
 
