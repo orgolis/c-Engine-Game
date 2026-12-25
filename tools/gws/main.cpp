@@ -731,15 +731,80 @@ int cmd_build(int argc, char** argv) {
     return std::system(cmd.c_str()) == 0 ? 0 : 1;
 }
 
-// ----------------------------------------------------------------- not built
+// ---------------------------------------------------------------- screenshot
 
-int not_implemented(const char* name, const char* issue) {
-    std::fprintf(stderr,
-        "gws %s: not implemented yet (tracked by %s).\n"
-        "This exits non-zero on purpose — a CLI that silently succeeds at\n"
-        "something it did not do is worse than one that admits the gap.\n",
-        name, issue);
-    return 2;
+// A picture of a scene without a person at the editor: starts the editor
+// outside the screen, which writes the 3D picture once everything has loaded.
+int cmd_screenshot(int argc, char** argv) {
+    const bool json = has_flag(argc, argv, "--json");
+    auto fail = [&](const std::string& why) {
+        if (json) std::printf("{\"ok\":false,\"error\":\"%s\"}\n", json_escape(why).c_str());
+        else      std::fprintf(stderr, "gws screenshot: %s\n", why.c_str());
+        return 1;
+    };
+    // cmd.exe gets the line: a quote inside a name would end it early.
+    for (int i = 2; i < argc; ++i)
+        if (std::strchr(argv[i], '"')) return fail("a name cannot contain a quote");
+
+    if (argc < 3 || argv[2][0] == '-') return fail("which scene? gws screenshot <file.scene> --out <file.png>");
+    std::error_code ec;
+    const fs::path scene = fs::absolute(argv[2], ec);
+    if (!fs::is_regular_file(scene, ec)) return fail("no such scene: " + scene.string());
+
+    const char*    o   = opt_value(argc, argv, "--out");
+    const fs::path out = fs::absolute(o ? fs::path(o) : fs::path(scene.stem().string() + ".png"), ec);
+
+    // The project the scene belongs to: named, or the nearest folder above it.
+    fs::path manifest;
+    if (const char* p = opt_value(argc, argv, "--project")) {
+        manifest = fs::absolute(p, ec);
+        if (fs::is_directory(manifest, ec)) manifest /= "project.schizo";
+        if (!fs::is_regular_file(manifest, ec)) return fail("no such project: " + manifest.string());
+    } else {
+        for (fs::path d = scene.parent_path(); !d.empty(); d = d.parent_path()) {
+            if (fs::is_regular_file(d / "project.schizo", ec)) { manifest = d / "project.schizo"; break; }
+            if (d == d.root_path()) break;
+        }
+    }
+
+    const fs::path editor = sibling_tool("editor");
+    if (!fs::exists(editor)) return fail("the editor is not next to gws (build it first)");
+    std::string line = "\"" + editor.string() + "\" --scene \"" + scene.string() + "\" --picture \"" + out.string() + "\"";
+    if (!manifest.empty()) line += " --project \"" + manifest.string() + "\"";
+    if (const char* size = opt_value(argc, argv, "--size")) {
+        unsigned w = 0, h = 0;
+        if (std::sscanf(size, "%ux%u", &w, &h) != 2 || w < 64 || h < 64 || w > 8192 || h > 8192)
+            return fail("--size is <width>x<height>, each 64 to 8192");
+        line += " --picture-size " + std::to_string(w) + "x" + std::to_string(h);
+    }
+    if (const char* cam = opt_value(argc, argv, "--camera")) {
+        float v[6];
+        if (std::sscanf(cam, "%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) != 6)
+            return fail("--camera is x,y,z,tx,ty,tz: where it is and what it looks at");
+        char b[192];
+        std::snprintf(b, sizeof b, " --picture-camera %.6g,%.6g,%.6g,%.6g,%.6g,%.6g", v[0], v[1], v[2], v[3], v[4], v[5]);
+        line += b;
+    }
+
+    std::string log;
+    const int  rc    = run_capture(line, log);
+    const bool wrote = log.find("[picture] wrote ") != std::string::npos;
+    if (rc != 0 || !wrote) {
+        if (log.find("No Vulkan devices found") != std::string::npos || log.find("vkCreateInstance") != std::string::npos)
+            return fail("needs a graphics card with Vulkan, and this computer shows none");
+        // The last thing the editor called an error says most.
+        std::string why;
+        for (size_t at = 0; at < log.size();) {
+            const size_t end = std::min(log.find('\n', at), log.size());
+            const std::string l = log.substr(at, end - at);
+            if (l.find("[error]") != std::string::npos || l.find("[critical]") != std::string::npos) why = l;
+            at = end + 1;
+        }
+        return fail("the editor wrote no picture (exit code " + std::to_string(rc) + "): " + (why.empty() ? last_line(log) : why));
+    }
+    if (json) std::printf("{\"ok\":true,\"file\":\"%s\"}\n", json_escape(out.string()).c_str());
+    else      std::printf("%s\n", out.string().c_str());
+    return 0;
 }
 
 int usage() {
@@ -783,7 +848,13 @@ int usage() {
         "  build                build via a CMake preset\n"
         "     --preset <name>     default: windows-debug\n"
         "     --target <name>     default: all\n"
-        "  screenshot           NOT IMPLEMENTED — needs a Vulkan device (issue #64)\n"
+        "  screenshot <scene>   a picture of a scene as .png, without opening the editor\n"
+        "                       (needs a graphics card with Vulkan)\n"
+        "     --out <file>        default: the scene's name, in this folder\n"
+        "     --camera <x,y,z,tx,ty,tz>  where the camera is and what it looks at\n"
+        "                         (default: the editor's own start view)\n"
+        "     --size <w>x<h>      default 1920x1080\n"
+        "     --project <dir>     default: the project the scene lies in\n"
         "\n"
         "every command accepts --json. exit code is the contract: 0 = success.\n",
         GWS_ENGINE_VERSION);
@@ -812,7 +883,7 @@ int main(int argc, char** argv) {
     if (cmd == "build")      return cmd_build(argc, argv);
     if (cmd == "run")        return cmd_run(argc, argv);
     if (cmd == "world")      return cmd_world(argc, argv, json);
-    if (cmd == "screenshot") return not_implemented("screenshot", "issue #64");
+    if (cmd == "screenshot") return cmd_screenshot(argc, argv);
 
     std::fprintf(stderr, "gws: unknown command '%s' (try --help)\n", cmd.c_str());
     return 2;

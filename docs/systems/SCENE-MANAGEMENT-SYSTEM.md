@@ -752,5 +752,19 @@ State). In a saved game, an entry goes by its Save Id.
 the project starts with. What is switched off takes no part. `--save-to <file>` writes what the
 run has made of it.
 
+`gws screenshot` takes a picture of a scene as it is in the editor, not playing. It has only the
+3D picture, no panels:
+
+```
+gws screenshot scenes/north.scene --out north.png --size 1920x1080 \
+               --camera 12,4,30,0,1,0
+```
+
+`--camera` is where the camera stands and the point it looks at. Without it the picture has the
+editor's first view. The project is the nearest folder above the scene that has a
+`project.schizo`, or the one named with `--project`. The picture is taken once everything has
+loaded and light and exposure have settled, after four minutes at the latest. It needs a graphics
+card with Vulkan. Without one it says so, and the exit code is 1.
+
 What is open is in the
 [plan](../ENGINE_PLAN.md#editor).

@@ -312,7 +312,6 @@ crash reports grouped by cause. See [testing/](testing/).
 |---|---|---|---|---|
 | [DBG-1] | Record a session and replay it | Missing | then step back in time, attach it to crash reports, and replay it on a new version as a test. See the [notes](#recording-and-replay-dbg-1) | L |
 | [DBG-2] | The checks that need a GPU, in CI | Partial | four checks and the scenarios. A run with validation on should print nothing | M |
-| [DBG-3] | `gws screenshot` | Missing | it prints "not implemented" | S |
 | [DBG-4] | Tests that play the game | Partial | scenarios compare pictures, timings and the log. Missing: "the quest can be finished" | M |
 | [DBG-5] | Measure a running game from another machine | Missing | | M |
 | [DBG-6] | Compare each release's captures with the last | Partial | `trace_check --compare` does it by hand | S |
@@ -628,7 +627,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [VFX-3]: https://github.com/orgolis/c-Engine-Game/issues/91
 [DBG-1]: https://github.com/orgolis/c-Engine-Game/issues/38
 [DBG-2]: https://github.com/orgolis/c-Engine-Game/issues/63
-[DBG-3]: https://github.com/orgolis/c-Engine-Game/issues/64
 [DBG-4]: https://github.com/orgolis/c-Engine-Game/issues/42
 [DBG-5]: https://github.com/orgolis/c-Engine-Game/issues/43
 [DBG-6]: https://github.com/orgolis/c-Engine-Game/issues/90

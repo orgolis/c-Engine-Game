@@ -192,6 +192,7 @@
 #include "jobs/task_runner.h"
 #include "primitive_meshes.h"
 #include "scene_draws.h"
+#include "frame_capture.h"     // pictures of a frame: --screenshot, --picture
 #include "scene_render_bridge.h"
 #include "terrain_materials.h"
 #include "terrain_meshes.h"
@@ -412,168 +413,6 @@ void ShowSceneReloadPrompt(EditorState& editor_state) {
     }
 
     ImGui::End();
-}
-
-// ============================================================================
-// Screenshot: read the presented swapchain image back and write a .tga.
-//
-// TGA because it needs no library — 18 bytes of header and raw BGR, which is
-// exactly the swapchain's channel order. The point is not image quality; it is
-// being able to SEE what the editor put on screen, from a headless run, on
-// someone else's machine.
-// ============================================================================
-// The readback is RECORDED into the final frame's own command buffer, between
-// the UI pass and vkEndCommandBuffer, while the swapchain image is still
-// acquired. It used to run as a separate submission after the present -- on an
-// image no longer owned by the application, which the validation layers flag
-// on every screenshot run. (The copy also lacked TRANSFER_SRC on the swapchain,
-// which failed first and hid it.)
-struct SwapchainCapture {
-    VkBuffer       buf = VK_NULL_HANDLE;
-    VkDeviceMemory mem = VK_NULL_HANDLE;
-    uint32_t       w = 0, h = 0;
-};
-
-static bool record_swapchain_capture(gws::renderer::gpu::VulkanDevice& device,
-                                     gws::renderer::gpu::VulkanSwapchain* swapchain,
-                                     uint32_t image_index, VkCommandBuffer cmd,
-                                     SwapchainCapture& cap) {
-    if (swapchain == nullptr || cmd == VK_NULL_HANDLE) return false;
-    VkDevice vk = device.get_device();
-    cap.w = swapchain->get_width();
-    cap.h = swapchain->get_height();
-    const VkDeviceSize bytes = VkDeviceSize(cap.w) * cap.h * 4;
-    const VkImage src = swapchain->get_image(image_index);
-
-    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size = bytes; bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    if (vkCreateBuffer(vk, &bi, nullptr, &cap.buf) != VK_SUCCESS) return false;
-    VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(vk, cap.buf, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = device.find_memory_type(
-        req.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &cap.mem) != VK_SUCCESS) {
-        vkDestroyBuffer(vk, cap.buf, nullptr); cap.buf = VK_NULL_HANDLE; return false;
-    }
-    vkBindBufferMemory(vk, cap.buf, cap.mem, 0);
-
-    auto barrier = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags srcA, VkAccessFlags dstA,
-                       VkPipelineStageFlags srcS, VkPipelineStageFlags dstS) {
-        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        b.oldLayout = from; b.newLayout = to;
-        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        b.image = src;
-        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        b.srcAccessMask = srcA; b.dstAccessMask = dstA;
-        vkCmdPipelineBarrier(cmd, srcS, dstS, 0, 0, nullptr, 0, nullptr, 1, &b);
-    };
-    // The UI pass left the image in PRESENT_SRC; read it, then hand it back.
-    barrier(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-    VkBufferImageCopy region{};
-    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.imageExtent = {cap.w, cap.h, 1};
-    vkCmdCopyImageToBuffer(cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, cap.buf, 1, &region);
-    barrier(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-            VK_ACCESS_TRANSFER_READ_BIT, 0,
-            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-    return true;
-}
-
-// Call once the frame that recorded the capture has finished (its fence).
-static void write_swapchain_capture(gws::renderer::gpu::VulkanDevice& device,
-                                    SwapchainCapture& cap, const std::string& path) {
-    VkDevice vk = device.get_device();
-    if (cap.buf == VK_NULL_HANDLE) return;
-    const uint32_t w = cap.w, h = cap.h;
-    const VkDeviceSize bytes = VkDeviceSize(w) * h * 4;
-    void* mapped = nullptr;
-    if (vkMapMemory(vk, cap.mem, 0, bytes, 0, &mapped) == VK_SUCCESS && mapped) {
-        const uint8_t* px = static_cast<const uint8_t*>(mapped);
-        // Swapchain is B8G8R8A8, which is already TGA's channel order.
-        std::vector<uint8_t> out;
-        out.reserve(18 + size_t(w) * h * 3);
-        const uint8_t hdr[18] = {0,0,2,0,0,0,0,0,0,0,0,0,
-                                 uint8_t(w & 0xFF), uint8_t((w >> 8) & 0xFF),
-                                 uint8_t(h & 0xFF), uint8_t((h >> 8) & 0xFF),
-                                 24, 0};
-        out.insert(out.end(), hdr, hdr + 18);
-        // TGA rows run bottom-up.
-        double lum_sum = 0.0; uint64_t white_px = 0;
-        for (int y = int(h) - 1; y >= 0; --y) {
-            const uint8_t* row = px + size_t(y) * w * 4;
-            for (uint32_t x = 0; x < w; ++x) {
-                const uint8_t b = row[x*4+0], g = row[x*4+1], r = row[x*4+2];
-                out.push_back(b); out.push_back(g); out.push_back(r);
-                lum_sum += (0.2126*r + 0.7152*g + 0.0722*b);
-                if (r > 250 && g > 250 && b > 250) ++white_px;
-            }
-        }
-        vkUnmapMemory(vk, cap.mem);
-        std::ofstream f(path, std::ios::binary | std::ios::trunc);
-        f.write(reinterpret_cast<const char*>(out.data()),
-                static_cast<std::streamsize>(out.size()));
-        const double total = double(w) * h;
-        // The numbers matter as much as the file: they make "the screen is
-        // white" a measurement rather than a description.
-        spdlog::info("[screenshot] wrote {} ({}x{}) — mean luminance {:.1f}/255, "
-                     "pure-white pixels {:.1f}%",
-                     path, w, h, lum_sum / total, 100.0 * double(white_px) / total);
-    }
-    vkFreeMemory(vk, cap.mem, nullptr);
-    vkDestroyBuffer(vk, cap.buf, nullptr);
-    cap = SwapchainCapture{};
-}
-
-// GWS_TEST_SHOTS_ASYNC: a capture read back once its frame's fence has been
-// waited on anyway (no stall), kept in memory at half size, and written when
-// the run ends -- a sequence of frames with the timing of an ordinary run.
-struct HeldShot {
-    uint32_t frame = 0, w = 0, h = 0;
-    std::vector<uint8_t> bgr;   // top-down rows
-};
-static void hold_swapchain_capture(gws::renderer::gpu::VulkanDevice& device, SwapchainCapture& cap, uint32_t frame,
-                                   std::vector<HeldShot>& held) {
-    VkDevice vk = device.get_device();
-    if (cap.buf == VK_NULL_HANDLE) return;
-    void* mapped = nullptr;
-    const VkDeviceSize bytes = VkDeviceSize(cap.w) * cap.h * 4;
-    if (vkMapMemory(vk, cap.mem, 0, bytes, 0, &mapped) == VK_SUCCESS && mapped) {
-        HeldShot s;
-        s.frame = frame;
-        s.w = cap.w / 2;
-        s.h = cap.h / 2;
-        s.bgr.resize(size_t(s.w) * s.h * 3);
-        const uint8_t* px = static_cast<const uint8_t*>(mapped);
-        for (uint32_t y = 0; y < s.h; ++y)
-            for (uint32_t x = 0; x < s.w; ++x) {
-                const uint8_t* p = px + (size_t(y * 2) * cap.w + x * 2) * 4;
-                uint8_t* o = &s.bgr[(size_t(y) * s.w + x) * 3];
-                o[0] = p[0]; o[1] = p[1]; o[2] = p[2];
-            }
-        vkUnmapMemory(vk, cap.mem);
-        held.push_back(std::move(s));
-    }
-    vkFreeMemory(vk, cap.mem, nullptr);
-    vkDestroyBuffer(vk, cap.buf, nullptr);
-    cap = SwapchainCapture{};
-}
-static void write_held_shots(const std::vector<HeldShot>& held, const std::string& path) {
-    for (const HeldShot& s : held) {
-        std::string p = path;
-        const size_t dot = p.rfind('.');
-        p.insert(dot == std::string::npos ? p.size() : dot, "_" + std::to_string(s.frame));
-        std::ofstream f(p, std::ios::binary | std::ios::trunc);
-        const uint8_t hdr[18] = {0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                                 uint8_t(s.w & 0xFF), uint8_t((s.w >> 8) & 0xFF),
-                                 uint8_t(s.h & 0xFF), uint8_t((s.h >> 8) & 0xFF), 24, 0x20};   // top-down
-        f.write(reinterpret_cast<const char*>(hdr), 18);
-        f.write(reinterpret_cast<const char*>(s.bgr.data()), static_cast<std::streamsize>(s.bgr.size()));
-    }
-    if (!held.empty()) spdlog::info("[screenshot] wrote {} held frame(s) ({}x{})", held.size(), held[0].w, held[0].h);
 }
 
 // GWS_FLICKER_DIR=<dir>: the flicker recorder. Every frame's picture (half
@@ -4558,6 +4397,9 @@ int main(int argc, char** argv) {
     std::string export_game_dir;                 // --export-game <folder>: export, no window
     bool        startup_probe     = false;   // --startup-probe: time init, then exit
     int         frame_limit       = 0;       // --frames N: render N frames, then exit
+    std::string picture_path;                // --picture <png>
+    glm::uvec2  picture_size{1920, 1080};    // --picture-size WxH
+    std::string picture_camera;              // --picture-camera x,y,z,tx,ty,tz
     bool        probe_inner_loop  = false;   // --probe-inner-loop: time the budgeted rows
     bool        probe_indirect    = false;   // --probe-indirect: compare indirect vs direct draws (3.2)
     bool        probe_shadergraph = false;   // --probe-shadergraph: compile + build a graph pipeline (4.1)
@@ -4664,6 +4506,16 @@ int main(int argc, char** argv) {
             stress_edit = true;
         } else if (a == "--screenshot" && i + 1 < argc) {
             screenshot_path = argv[++i];
+        } else if (a == "--picture" && i + 1 < argc) {
+            // Only the 3D picture, as .png, once everything has loaded
+            // (`gws screenshot`). Then the run ends.
+            picture_path = argv[++i];
+        } else if (a == "--picture-size" && i + 1 < argc) {
+            unsigned pw = 0, ph = 0;
+            if (std::sscanf(argv[++i], "%ux%u", &pw, &ph) == 2)
+                picture_size = {std::clamp(pw, 64u, 8192u), std::clamp(ph, 64u, 8192u)};
+        } else if (a == "--picture-camera" && i + 1 < argc) {
+            picture_camera = argv[++i];
         } else if (a == "--select" && i + 1 < argc) {
             startup_select = static_cast<uint32_t>(std::atoi(argv[++i]));
         } else if (a == "--stress-play") {
@@ -4694,6 +4546,9 @@ int main(int argc, char** argv) {
     // as a game. The marker makes that intent explicit and keeps an ordinary
     // editor launch unchanged (while still allowing diagnostic args such as
     // --frames 1).
+    // A picture run is a --frames run (outside the screen, nobody at it) whose
+    // last frame is known once everything has loaded.
+    if (!picture_path.empty()) frame_limit = std::numeric_limits<int>::max();
     if (!standalone_game_mode && startup_project.empty()) {
         const std::filesystem::path package_root = schizo::editor::executable_dir();
         const std::filesystem::path packaged_manifest =
@@ -6157,7 +6012,7 @@ int main(int argc, char** argv) {
         // ----------------------------------------------------------------
         constexpr uint32_t kMaxFrames = 2;
         static const bool shots_async = std::getenv("GWS_TEST_SHOTS_ASYNC") != nullptr;
-        SwapchainCapture async_caps[kMaxFrames] = {};
+        FrameCapture async_caps[kMaxFrames] = {};
         uint32_t         async_cap_frame[kMaxFrames] = {};
         std::vector<HeldShot> held_shots;
         FlickerRecorder flicker;
@@ -6332,6 +6187,7 @@ int main(int argc, char** argv) {
                 pos = end + 1;
             }
         }
+        if (!picture_path.empty()) test_resizes.assign(1, {2, picture_size});
         uint32_t pending_w = 0, pending_h = 0;
         int      pending_frames = 0;
 
@@ -7595,6 +7451,7 @@ int main(int argc, char** argv) {
                 return f;
             }();
             if (g_fixed_dt > 0.0f) delta_time = g_fixed_dt;
+            else if (!picture_path.empty()) delta_time = 1.0f / 60.0f;   // the same picture on a fast and a slow PC
 
             // The time that passes in the world. None in Pause (the editor's, or the
             // pause menu of a game): the characters, particles, water and wind stand
@@ -9288,7 +9145,7 @@ int main(int argc, char** argv) {
                 static bool cam_done = false;
                 if (!cam_done && frame_count > 2) {
                     cam_done = true;
-                    if (const char* tc = std::getenv("GWS_TEST_CAMERA")) {
+                    if (const char* tc = picture_camera.empty() ? std::getenv("GWS_TEST_CAMERA") : picture_camera.c_str()) {
                         float v[6] = {};
                         if (std::sscanf(tc, "%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6)
                             editor_state.viewport_camera.FollowTarget(glm::vec3(v[3], v[4], v[5]),
@@ -12295,7 +12152,7 @@ int main(int argc, char** argv) {
             CameraData cam{};
             float vp_w = editor_state.viewport_panel_size.x;
             float vp_h = editor_state.viewport_panel_size.y;
-            float aspect = (vp_h > 0.0f) ? vp_w / vp_h
+            float aspect = (vp_h > 0.0f && picture_path.empty()) ? vp_w / vp_h
                                           : static_cast<float>(scene_w) / static_cast<float>(scene_h);
 
             {
@@ -14272,6 +14129,25 @@ int main(int argc, char** argv) {
                 schizo::editor::live_panel().record(cmd, post_processing->get_output_vk_image(),
                                                     post_processing->output_width(), post_processing->output_height());
 
+            // --picture: nothing loads any more and the picture has settled: this
+            // frame is the last one, and its 3D picture is kept.
+            FrameCapture picture{};
+            if (!picture_path.empty()) {
+                static PictureWait wait;
+                static const double from = glfwGetTime();
+                const bool loading = frame_count < 8 || !render_scene || asset_cache.loads_in_flight() > 0 ||
+                                     editor_state.tasks.active_count() > 0;
+                if (wait.ready(loading, glfwGetTime() - from) && render_scene && post_processing) {
+                    if (loading) spdlog::warn("[picture] still loading after {:.0f} s: taken as it is", wait.most_seconds);
+                    record_picture_capture(device, post_processing->get_output_vk_image(), post_processing->output_width(),
+                                           post_processing->output_height(), cmd, picture);
+                    frame_limit = static_cast<int>(frame_count) + 1;
+                } else if (glfwGetTime() - from > wait.most_seconds + 30.0) {
+                    spdlog::error("[picture] no 3D picture was drawn");
+                    frame_limit = static_cast<int>(frame_count) + 1;
+                }
+            }
+
             // ImGui render pass — clears swapchain to dark gray, then draws UI on top.
             // The 3D scene is shown inside the Viewport panel via ImGui::Image().
             VkClearValue imgui_clear{};
@@ -14293,7 +14169,7 @@ int main(int argc, char** argv) {
 
             // The last frame of a --frames run records the screenshot readback
             // here, while it still owns the swapchain image.
-            SwapchainCapture capture{};
+            FrameCapture capture{};
             const bool last_frame = frame_limit > 0 && frame_count + 1 >= frame_limit;
             // GWS_TEST_SHOTS=<frame>,<frame>,...: with --screenshot, also write
             // these frames, as <path>_<frame>.tga -- a sequence from one run
@@ -14434,6 +14310,10 @@ int main(int argc, char** argv) {
                          << static_cast<int>((editor_state.viewport_image_max.x - editor_state.viewport_image_min.x) * sx + 0.5f) << ' '
                          << static_cast<int>((editor_state.viewport_image_max.y - editor_state.viewport_image_min.y) * sy + 0.5f) << '\n';
                 }
+            }
+            if (picture.buf != VK_NULL_HANDLE) {
+                device.wait_idle();
+                write_picture_png(device, picture, picture_path);
             }
             if (frame_limit > 0 && frame_count >= frame_limit) {
                 if (shots_async) {

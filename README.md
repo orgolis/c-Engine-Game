@@ -76,7 +76,7 @@ saves kept per player, and a `.zip` to share; a single `.run` file on Linux. See
 [`docs/EXPORTING_A_GAME.md`](docs/EXPORTING_A_GAME.md).
 
 **Tooling** — `gws`, a CLI covering `test`, `cook`, `validate`, `docs`, `project`,
-`run`, `build`, `crash`, `shaders` and `world`. A
+`run`, `build`, `crash`, `shaders`, `world` and `screenshot`. A
 [tracking tool](docs/testing/TRACKING.md) that names what made a frame slow, and
 [scenarios](docs/testing/SCENARIOS.md) that play a scene and compare its pictures and
 times with the last run. Crash reports symbolise against published debug symbols.

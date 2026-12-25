@@ -133,7 +133,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **2d · Pictures that are checked without a person**
 
-- [ ] **43** · [DBG-3] · `gws screenshot` (S)
+- [x] **43** · [DBG-3] · `gws screenshot` (S)
 - [ ] **44** · [DBG-2] · The checks that need a GPU, in CI (M)
 
 **2e · Data types of their own**
@@ -529,9 +529,6 @@ steps 3 and 4.
 
 #### 2d. Pictures that are checked without a person
 
-- **43 · [DBG-3]** (S) **`gws screenshot`.** Start the editor with `--project`, `--scene`,
-  `--frames` and `--screenshot`. Such a run already opens outside the screen and ignores the
-  mouse. Without a GPU it says so. *Proof:* a picture of the test game's start.
 - **44 · [DBG-2]** (M) **The checks that need a GPU, in CI.** Use lavapipe in the Linux job,
   Mesa's Vulkan driver that runs on the CPU. It has ray queries as well. First the four
   checks, then three small scenes with a picture to compare with, then a run with validation
