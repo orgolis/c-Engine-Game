@@ -265,6 +265,8 @@ std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
                 &vertices[0].position.x, vertices.size(), sizeof(SceneVertex));
             info.center = glm::vec3(b.center[0], b.center[1], b.center[2]);
             info.radius = b.radius;
+            info.cone_axis   = glm::vec3(b.cone_axis[0], b.cone_axis[1], b.cone_axis[2]);
+            info.cone_cutoff = b.cone_cutoff;
             sm.lod0_meshlets.push_back(info);
         }
 

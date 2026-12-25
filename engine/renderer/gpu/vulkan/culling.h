@@ -75,6 +75,19 @@ struct AABB {
     }
 };
 
+/// Whether every triangle of a cluster shows its back to the eye. The cone holds all of
+/// the cluster's normals (meshopt_Bounds: cutoff 1 = they point everywhere, never true).
+/// All of it in the model's OWN space, the eye too: which side of a triangle the eye is on
+/// does not change with the model's scale, however uneven, while a cone turned into the
+/// world would. A mirrored model shows the other sides; its caller must not ask.
+/// `kMargin` keeps triangles seen almost edge-on, where the card's own rounding decides.
+inline bool cluster_faces_away(const glm::vec3& center, float radius, const glm::vec3& cone_axis,
+                               float cone_cutoff, const glm::vec3& eye) {
+    constexpr float kMargin = 0.002f;
+    const glm::vec3 to = center - eye;
+    return glm::dot(to, cone_axis) >= (cone_cutoff + kMargin) * glm::length(to) + radius;
+}
+
 /**
  * @struct Plane
  * @brief A 3D plane represented as (n, d) where equation is n·x + d = 0.

@@ -18,6 +18,8 @@
 //   [9] and after the camera has moved on, what it may have uncovered no longer
 //   [10] what is large, reaches past that picture or lies round the camera (HzbView)
 //   [11] no shader goes by the old numbers
+//   [12] a cluster of triangles is left out for showing its back only when the card
+//        would drop every one of them (cluster_faces_away)
 // ============================================================================
 
 #include "camera_depth.h"
@@ -26,6 +28,7 @@
 #include "hzb_view.h"
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <meshoptimizer.h>
 
 #include <algorithm>
 #include <cmath>
@@ -505,6 +508,59 @@ int main(int, char** argv) {
             check(text_of(tools / "depth.glsl").find("bool depth_is_sky(float d) { return d <= 0.0; }") != std::string::npos && kFarDepth == 0.0f,
                   "depth.glsl's sky is what the depth is cleared to");
         }
+    }
+
+    std::printf("[12] clusters that only show their backs\n");
+    {
+        std::mt19937 rng(12);
+        const auto any = [&](float lo, float hi) { return std::uniform_real_distribution<float>(lo, hi)(rng); };
+        const glm::mat4 proj = lens(0.1f, 25000.0f);
+        int asked = 0, all_backs = 0, left_out = 0, wrong = 0;
+        for (int n = 0; n < 4000; ++n) {
+            // A bent, bumpy sheet of 6x6 squares: a cluster of a real model.
+            constexpr int kSide = 6;
+            const float bend = any(0.0f, 0.8f), bump = any(0.0f, 0.06f);
+            std::vector<glm::vec3> at;
+            std::vector<unsigned>  tri;
+            for (int y = 0; y <= kSide; ++y)
+                for (int x = 0; x <= kSide; ++x) {
+                    const glm::vec2 p(x / float(kSide) - 0.5f, y / float(kSide) - 0.5f);
+                    at.emplace_back(p.x, p.y, -bend * glm::dot(p, p) + any(-bump, bump));
+                }
+            for (int y = 0; y < kSide; ++y)
+                for (int x = 0; x < kSide; ++x) {
+                    const unsigned a = y * (kSide + 1) + x, b = a + 1, c = a + kSide + 1, d = c + 1;
+                    for (unsigned i : {a, b, c, b, d, c}) tri.push_back(i);
+                }
+            const meshopt_Bounds b = meshopt_computeClusterBounds(tri.data(), tri.size(), &at[0].x, at.size(), sizeof(glm::vec3));
+            // Turned, stretched unevenly, and up to 16 km from the world's middle.
+            const glm::vec3 place(any(-1, 1) * (n % 2 ? 16000.0f : 5.0f), any(-50, 50), any(-1, 1) * (n % 2 ? 16000.0f : 5.0f));
+            glm::mat4 model = glm::translate(glm::mat4(1.0f), place);
+            model = glm::rotate(model, any(-3.1f, 3.1f), glm::normalize(glm::vec3(any(-1, 1), any(-1, 1), any(0.1f, 1))));
+            model = glm::scale(model, glm::vec3(any(0.3f, 4), any(0.3f, 4), any(0.3f, 4)));
+            const glm::vec3 eye  = place + glm::normalize(glm::vec3(any(-1, 1), any(-1, 1), any(-1, 1)) + 1e-3f) * any(4.0f, n % 3 ? 12.0f : 400.0f);
+            const glm::mat4 mvp  = proj * glm::lookAt(eye, place, glm::vec3(0, 1, 0)) * model;
+            int fronts = 0;
+            for (size_t t = 0; t < tri.size(); t += 3) {   // as the card tells them apart: the way round on the picture
+                glm::vec2 p[3];
+                for (int k = 0; k < 3; ++k) {
+                    const glm::vec4 c = mvp * glm::vec4(at[tri[t + k]], 1.0f);
+                    p[k] = glm::vec2(c) / c.w * glm::vec2(960, 516);
+                }
+                const float area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[2].x - p[0].x) * (p[1].y - p[0].y);
+                if (area < 0.0f) ++fronts;                 // y goes down there: counter-clockwise is below 0
+            }
+            const glm::vec3 near_eye = glm::vec3(glm::inverse(model) * glm::vec4(eye, 1.0f));
+            const bool out = cluster_faces_away(glm::vec3(b.center[0], b.center[1], b.center[2]), b.radius,
+                                                glm::vec3(b.cone_axis[0], b.cone_axis[1], b.cone_axis[2]), b.cone_cutoff, near_eye);
+            ++asked;
+            if (fronts == 0) ++all_backs;
+            if (out) ++left_out;
+            if (out && fronts > 0) ++wrong;
+        }
+        std::printf("       %d clusters, %d show only backs, %d of them found, %d wrongly\n", asked, all_backs, left_out, wrong);
+        check(wrong == 0, "none is left out that shows a front, stretched or far from the middle of the world too");
+        check(left_out * 2 > all_backs && all_backs > asked / 10, "and more than half of those that only show backs are found");
     }
 
     std::printf("\n%d passed, %d failed\n", g_passed, g_failed);

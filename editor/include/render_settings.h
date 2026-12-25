@@ -89,6 +89,10 @@ struct RenderSettings {
     /// Foliage drawn as GPU-culled instances (0.9.14, FOLIAGE_PATH=gpu) instead
     /// of one draw item per plant (classic). GWS_FOLIAGE_GPU=1/0 overrides it.
     bool foliage_gpu = false;
+    /// Leave out the parts of a detailed model that only show their backs before the card
+    /// sees them (VulkanGBuffer::set_cull_cluster_backs, CLUSTER_BACKFACES). The same
+    /// picture either way. In no preset: whether it pays depends on the models.
+    bool cluster_backfaces = false;
 
     /// Take hardware ray tracing when the device offers it.
     ///

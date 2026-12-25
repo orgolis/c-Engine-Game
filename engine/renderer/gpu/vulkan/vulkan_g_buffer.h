@@ -123,6 +123,14 @@ public:
 
     void set_indirect_draws(VulkanIndirectDrawBuffer* buf) { indirect_ = buf; }
 
+    /// Leave out the clusters of a model that only show their backs (the render setting
+    /// CLUSTER_BACKFACES). The card drops such triangles by itself, one by one, after it
+    /// has worked out their corners; this saves that work for the price of a test per
+    /// cluster here. The picture is the same. Only for models drawn from one side.
+    void set_cull_cluster_backs(bool on) { cull_cluster_backs_ = on; }
+    /// Triangles left out that way in the last pass.
+    uint32_t last_back_triangles() const { return last_back_triangles_; }
+
     /// GPU submissions issued for meshlets last frame. With multi-draw this is
     /// one per submesh rather than one per meshlet.
     uint32_t last_indirect_submissions() const { return last_indirect_submissions_; }
@@ -398,6 +406,8 @@ private:
                                    VkPipelineLayout layout = VK_NULL_HANDLE,
                                    bool depth_clamp = false);
 
+    bool     cull_cluster_backs_  = false;
+    uint32_t last_back_triangles_ = 0;
     uint32_t last_indirect_submissions_ = 0;
 
     // ---- Instanced scene draws (draw_items) --------------------------------

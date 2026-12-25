@@ -62,6 +62,10 @@ struct Meshlet {
     /// Bounding sphere in mesh-local space (no model transform applied).
     glm::vec3 center{0.0f};
     float     radius = 0.0f;
+    /// The cone all of its triangles' normals lie in (cluster_faces_away, culling.h);
+    /// a cutoff of 1: they point everywhere.
+    glm::vec3 cone_axis{0.0f};
+    float     cone_cutoff = 1.0f;
 };
 
 /// One drawable section of a mesh, sharing a single material.

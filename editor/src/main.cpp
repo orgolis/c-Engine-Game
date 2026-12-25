@@ -5640,6 +5640,7 @@ int main(int argc, char** argv) {
             // 0.9.5: how far shadows and detail reach.
             lighting->set_shadow_distance(rs.shadow_distance);
             gws::renderer::gpu::Mesh::set_lod_distance_scale(rs.detail_distance);
+            g_buffer->set_cull_cluster_backs(rs.cluster_backfaces);
             if (volumetric_light) volumetric_light->mutable_config().max_distance = 80.0f * rs.detail_distance;
             if (ssao && ssao->is_enabled() != rs.ssao) {
                 vkDeviceWaitIdle(device.get_device());   // the lighting's set may be in flight
@@ -11540,6 +11541,15 @@ int main(int argc, char** argv) {
                         ImGui::SetTooltip("Trees, grass, rocks and bushes culled and picked on the GPU (0.9.14):\n"
                                           "far less CPU time in dense foliage. Takes effect on the next start.\n"
                                           "Model layers are drawn as before either way.");
+                    if (ImGui::Checkbox("Skip back sides early", &render_settings.cluster_backfaces)) {
+                        apply_render_settings(render_settings);
+                        schizo::editor::save_render_settings(render_settings);
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Cluster back-face culling: groups of about 100 triangles that all face away\n"
+                                          "are left out before they reach the graphics card. The picture stays the\n"
+                                          "same. Helps with very detailed models (glTF) near the camera; costs a little\n"
+                                          "processor time. Also in exported games (CLUSTER_BACKFACES=1).");
                     bool vs_on = render_settings.vsync;
                     if (ImGui::Checkbox("VSync", &vs_on)) {
                         render_settings.vsync = vs_on;

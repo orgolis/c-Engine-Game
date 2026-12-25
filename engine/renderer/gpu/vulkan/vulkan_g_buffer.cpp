@@ -1207,6 +1207,7 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
     if (out_draw_calls) *out_draw_calls = 0;
     if (out_triangles)  *out_triangles  = 0;
     last_indirect_submissions_ = 0;
+    last_back_triangles_       = 0;
 
     // Per-frame block, written and bound ONCE for the whole pass rather than
     // per draw: every draw in the pass sees the same camera.
@@ -1272,6 +1273,18 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
     inst_groups_.clear();
     std::unordered_map<uint64_t, uint32_t> group_of;   // key hash -> group (few entries)
 
+    // Clusters that only show their backs (set_cull_cluster_backs). Where the eye is in
+    // the model's own space, for a draw this can be asked of: drawn from one side only, and
+    // not mirrored (the card then shows the other sides).
+    const auto eye_for_backs = [&](const DrawItem& d, glm::vec3& eye) -> bool {
+        if (!cull_cluster_backs_ || d.mesh->is_double_sided()) return false;
+        if (!(glm::determinant(glm::mat3(d.model)) > 0.0f)) return false;
+        eye = glm::vec3(glm::inverse(d.model) * glm::vec4(camera_position, 1.0f));
+        return true;
+    };
+    // An object leaves its instanced batch for this only when enough of it goes.
+    constexpr size_t kBacksLeast = 8;    // clusters
+
     // Same pipeline choice, LOD and meshlet rule as the per-object code below.
     const auto instanceable = [&](const DrawItem& d, uint32_t& lod_out,
                                   VkPipeline& pipe_out) -> bool {
@@ -1305,6 +1318,13 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
                 for (const auto& ml : mls) {
                     const glm::vec3 wc = glm::vec3(d.model * glm::vec4(ml.center, 1.0f));
                     if (!meshlet_frustum->is_sphere_visible(wc, ml.radius * scale)) return false;
+                }
+                glm::vec3 eye;
+                if (mls.size() >= kBacksLeast && eye_for_backs(d, eye)) {
+                    size_t backs = 0;
+                    for (const auto& ml : mls)
+                        if (cluster_faces_away(ml.center, ml.radius, ml.cone_axis, ml.cone_cutoff, eye)) ++backs;
+                    if (backs * 5 >= mls.size()) return false;   // a fifth of it or more
                 }
             }
         }
@@ -1505,6 +1525,31 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
                     glm::length(glm::vec3(d.model[1])),
                     glm::length(glm::vec3(d.model[2]))
                 });
+                glm::vec3  eye;
+                const bool backs = eye_for_backs(d, eye);
+                // Hands the visible clusters on as runs of indices: neighbours follow each
+                // other in the index buffer, so a run of them is one draw.
+                const auto runs = [&](auto&& draw_run) {
+                    uint32_t first = 0, count = 0;
+                    for (const auto& ml : sm.lod0_meshlets) {
+                        const glm::vec3 wc = glm::vec3(d.model * glm::vec4(ml.center, 1.0f));
+                        if (!meshlet_frustum->is_sphere_visible(wc, ml.radius * scale)) continue;
+                        if (backs && cluster_faces_away(ml.center, ml.radius, ml.cone_axis, ml.cone_cutoff, eye)) {
+                            last_back_triangles_ += ml.index_count / 3;
+                            continue;
+                        }
+                        if (count > 0 && first + count == ml.first_index) { count += ml.index_count; continue; }
+                        if (count > 0) draw_run(first, count);
+                        first = ml.first_index;
+                        count = ml.index_count;
+                    }
+                    if (count > 0) draw_run(first, count);
+                };
+                const auto draw_now = [&](uint32_t first, uint32_t count) {
+                    d.mesh->draw_meshlet(cmd, first, count);
+                    if (out_draw_calls) ++(*out_draw_calls);
+                    if (out_triangles) *out_triangles += count / 3;
+                };
                 // Indirect path (3.2). The visible meshlets of one submesh
                 // all read the same bound vertex/index buffers and differ only
                 // in their index range -- which is precisely what one
@@ -1512,16 +1557,14 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
                 // mesh with two hundred visible meshlets went from two hundred
                 // draw calls to one.
                 if (indirect_ != nullptr) {
-                    const uint32_t first = indirect_->command_count();
-                    uint32_t appended = 0;
-                    for (const auto& ml : sm.lod0_meshlets) {
-                        const glm::vec3 wc = glm::vec3(d.model * glm::vec4(ml.center, 1.0f));
-                        const float wr = ml.radius * scale;
-                        if (!meshlet_frustum->is_sphere_visible(wc, wr)) continue;
-                        indirect_->append(ml.index_count, ml.first_index);
+                    const uint32_t first     = indirect_->command_count();
+                    const uint32_t backs_was = last_back_triangles_;
+                    uint32_t appended = 0, triangles = 0;
+                    runs([&](uint32_t at, uint32_t count) {
+                        indirect_->append(count, at);
                         ++appended;
-                        if (out_triangles) *out_triangles += ml.index_count / 3;
-                    }
+                        triangles += count / 3;
+                    });
                     if (appended > 0) {
                         // Uploaded per submesh rather than once per frame: the
                         // draw has to be recorded here, while this mesh's
@@ -1531,27 +1574,17 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
                             last_indirect_submissions_ += indirect_->last_submission_count();
                             if (out_draw_calls)
                                 *out_draw_calls += indirect_->last_submission_count();
+                            if (out_triangles) *out_triangles += triangles;
                         } else {
                             // Growth failed. Fall back rather than issue a call
                             // that would read stale commands -- garbage geometry
                             // is worse than a slow frame.
-                            for (const auto& ml : sm.lod0_meshlets) {
-                                const glm::vec3 wc = glm::vec3(d.model * glm::vec4(ml.center, 1.0f));
-                                if (!meshlet_frustum->is_sphere_visible(wc, ml.radius * scale)) continue;
-                                d.mesh->draw_meshlet(cmd, ml.first_index, ml.index_count);
-                                if (out_draw_calls) ++(*out_draw_calls);
-                            }
+                            last_back_triangles_ = backs_was;
+                            runs(draw_now);
                         }
                     }
                 } else {
-                    for (const auto& ml : sm.lod0_meshlets) {
-                        const glm::vec3 wc = glm::vec3(d.model * glm::vec4(ml.center, 1.0f));
-                        const float wr = ml.radius * scale;
-                        if (!meshlet_frustum->is_sphere_visible(wc, wr)) continue;
-                        d.mesh->draw_meshlet(cmd, ml.first_index, ml.index_count);
-                        if (out_draw_calls) ++(*out_draw_calls);
-                        if (out_triangles) *out_triangles += ml.index_count / 3;
-                    }
+                    runs(draw_now);
                 }
                 drew_meshlets = true;
             }

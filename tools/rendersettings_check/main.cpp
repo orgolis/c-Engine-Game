@@ -119,6 +119,7 @@ int main() {
         a.detail_distance = 2.25f;
         a.editor_view_distance = 6400.0f;
         a.autosave_minutes = 5;
+        a.cluster_backfaces = true;
 
         RenderSettings b;
         render_settings_from_text(render_settings_to_text(a), b);
@@ -133,6 +134,8 @@ int main() {
               approx(b.shadow_distance, 333.0f) && approx(b.detail_distance, 2.25f));
         check("how far the editor shows survives", approx(b.editor_view_distance, 6400.0f));
         check("how often it copies what is not saved survives", b.autosave_minutes == 5);
+        check("leaving out what shows its back survives, and is off to begin with",
+              b.cluster_backfaces && !RenderSettings{}.cluster_backfaces);
         check("text is stable", render_settings_to_text(b) == render_settings_to_text(a));
     }
 

@@ -196,6 +196,13 @@ Post-Processing > Quality:
   distance (and the instance budget with it), the light shafts' reach. glTF and cooked meshes
   switch LOD by their own size (16, 40, 90 times their bounding radius) instead of fixed metres.
 - Caustics cover 16 / 24 / 36 m around the camera at Low / Medium / High.
+- **Skip back sides early** (`CLUSTER_BACKFACES`, 0 or 1; off to begin with, in no preset, in
+  exported games too): a detailed model's groups of about 100 triangles that only show their
+  backs are left out before the graphics card gets them (`VulkanGBuffer::set_cull_cluster_backs`).
+  Without it the card drops those triangles one by one, after working out their corners. The
+  picture is the same either way. It is asked of models in full detail that are drawn from one
+  side: glTF and the built-in shapes, OBJ when its normals agree with its triangles; not of
+  characters, terrain and plants.
 
 Ray-traced shadow rays start lifted off the surface by an amount that also grows with the
 distance from the camera. Far ground is drawn with fewer triangles than the rays meet, up to

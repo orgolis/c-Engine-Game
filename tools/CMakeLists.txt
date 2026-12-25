@@ -579,7 +579,7 @@ endif()
 # sky, and that the frustum and the occlusion test go by the same rule.
 add_executable(cameradepth_check cameradepth_check/main.cpp)
 target_include_directories(cameradepth_check PRIVATE ${CMAKE_SOURCE_DIR}/engine/renderer/gpu/vulkan)
-target_link_libraries(cameradepth_check PRIVATE renderer)
+target_link_libraries(cameradepth_check PRIVATE renderer meshoptimizer)
 target_compile_features(cameradepth_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(cameradepth_check PRIVATE -static -static-libgcc -static-libstdc++)
