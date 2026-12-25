@@ -318,7 +318,6 @@ struct SceneConfig {
 - `engine/scene/include/transform.h`
 - `engine/scene/include/entity.h`
 - `engine/scene/include/scene.h`
-- `engine/scene/include/octree.h`
 
 ## Namespace
 All scene classes are in `schizo::scene`

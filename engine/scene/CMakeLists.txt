@@ -17,10 +17,7 @@ target_sources(scene PRIVATE
     include/mesh_component.h
     include/entity.h
     include/scene.h
-    include/octree.h
     include/mesh_renderer.h
-    include/physics_demo_scene.h
-    include/animation_demo_scene.h
     include/entity_factory.h
     include/light_component.h
     include/collider_component.h
@@ -43,10 +40,6 @@ target_sources(scene PRIVATE
     src/scene_snapshot.cpp
     src/terrain_stamps.cpp
     src/terrain_tree.cpp
-    # src/physics_demo_scene.cpp  # TODO: Resolve circular dependency with renderer
-    # src/animation_demo_scene.cpp  # TODO: Resolve circular dependency with renderer
-    # src/octree.cpp  # Disabled - experimental spatial partitioning
-    # src/mesh_renderer.cpp  # Disabled - requires renderer module which is disabled
 )
 
 # Link dependencies

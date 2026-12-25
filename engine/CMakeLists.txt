@@ -33,7 +33,6 @@ target_link_libraries(engine
         math
         gws_logging
         gws_file_io
-        gws_containers
         input
         gameplay
         window

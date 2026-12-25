@@ -18,7 +18,6 @@ target_sources(gameplay
             ability_system.h
             combat_system.h
             creature.h
-            deterministic_state.h
 )
 
 # Include directories

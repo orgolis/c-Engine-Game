@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 
 project(renderer LANGUAGES CXX)
 
-# Renderer module - split into graphics abstraction and implementations
+# Renderer module
 add_library(renderer STATIC)
 
 # Include directories
@@ -70,7 +70,6 @@ target_sources(renderer PRIVATE
     gpu/vulkan/culling.h
     gpu/vulkan/hzb_test.h
     gpu/vulkan/imgui_vulkan.h
-    gpu/vulkan/reflection.h
     gpu/vulkan/gpu_profiler.h
 )
 
@@ -159,21 +158,17 @@ endif()
 
 # Header files - Core Graphics Abstraction
 target_sources(renderer PRIVATE
-    include/graphics.h
     include/render_device.h
     include/renderer.h
-    include/opengl_device.h
     include/mesh.h
     include/shader.h
 )
 
-# Header files - Textures, Materials, Framebuffers
+# Header files - Textures, Materials
 target_sources(renderer PRIVATE
     include/texture.h
     include/material.h
     include/pbr.h
-    include/framebuffer.h
-    include/graphics_utils.h
 )
 
 # Header files - Geometry System
@@ -181,45 +176,15 @@ target_sources(renderer PRIVATE
     include/geometry.h
 )
 
-# Header files - Lighting System
-target_sources(renderer PRIVATE
-    include/light.h
-    include/shadow.h
-    include/ibl.h
-    include/lighting.h
-)
-
-# Header files - Deferred Rendering System
-target_sources(renderer PRIVATE
-    include/g_buffer.h
-    include/deferred_renderer.h
-)
-
-# Header files - Post-Processing System
-target_sources(renderer PRIVATE
-    include/post_processing.h
-)
-
 # Header files - Frustum Culling
 target_sources(renderer PRIVATE
     include/frustum.h
-)
-
-# Header files - Batching System
-target_sources(renderer PRIVATE
-    include/batch.h
 )
 
 # Header files - Performance Profiling
 target_sources(renderer PRIVATE
     include/profiler.h
 )
-
-# Header files - Physics Integration (Scene-level components) - DISABLED since physics module is disabled
-# target_sources(renderer PRIVATE
-#     include/physics_component.h
-#     include/physics_system.h
-# )
 
 # Header files - Animation System
 target_sources(renderer PRIVATE
@@ -239,81 +204,26 @@ target_sources(renderer PRIVATE
     src/renderer.cpp
     src/mesh.cpp
 )
-# shader.cpp uses glad directly; only compile it for the OpenGL backend.
-if(GWS_GRAPHICS_API STREQUAL "opengl")
-    target_sources(renderer PRIVATE src/shader.cpp)
-endif()
 
-# Source files - Textures, Materials, Framebuffers
+# Source files - Materials
 target_sources(renderer PRIVATE
     src/pbr.cpp
 )
-# Legacy material.cpp depends on the OpenGL ShaderProgram API and has
-# pre-existing build bugs. Vulkan backend uses gpu/vulkan/material.* instead.
-if(GWS_GRAPHICS_API STREQUAL "opengl")
-    target_sources(renderer PRIVATE src/material.cpp)
-endif()
-# texture.cpp / framebuffer.cpp / graphics_utils.cpp belong to the legacy
-# OpenGL renderer (they pull in stb_image and OpenGL types). Compile only
-# when targeting that backend; the Vulkan path uses gpu/vulkan/image.* etc.
-if(GWS_GRAPHICS_API STREQUAL "opengl")
-    target_sources(renderer PRIVATE
-        src/texture.cpp
-        src/framebuffer.cpp
-        src/graphics_utils.cpp
-    )
-endif()
 
 # Source files - Geometry System
 target_sources(renderer PRIVATE
     src/geometry.cpp
 )
 
-# Source files - Lighting System
-# Legacy lighting renderer references the OpenGL Framebuffer API and has
-# pre-existing build issues. Compile only on the OpenGL backend; the Vulkan
-# backend uses gpu/vulkan/vulkan_lighting_pass instead.
-if(GWS_GRAPHICS_API STREQUAL "opengl")
-    target_sources(renderer PRIVATE src/lighting.cpp)
-endif()
-
-# Source files - Deferred Rendering System
-# Legacy OpenGL deferred renderer; the Vulkan backend has its own under
-# gpu/vulkan/. Compile only when targeting the legacy OpenGL path.
-if(GWS_GRAPHICS_API STREQUAL "opengl")
-    target_sources(renderer PRIVATE src/deferred_renderer.cpp)
-endif()
-
-# Source files - Post-Processing System
-# Legacy post-processing implementation has pre-existing legacy-API issues.
-# Vulkan backend uses gpu/vulkan/vulkan_post_processing instead.
-if(GWS_GRAPHICS_API STREQUAL "opengl")
-    target_sources(renderer PRIVATE src/post_processing.cpp)
-endif()
-
 # Source files - Frustum Culling
 target_sources(renderer PRIVATE
     src/frustum.cpp
 )
 
-# Source files - Batching System
-# Legacy CPU-side batching uses the old Material API and has pre-existing
-# include/argument-count issues. Vulkan backend will gain its own batcher
-# in Phase 5; for now compile only on the legacy OpenGL path.
-if(GWS_GRAPHICS_API STREQUAL "opengl")
-    target_sources(renderer PRIVATE src/batch.cpp)
-endif()
-
 # Source files - Performance Profiling
 target_sources(renderer PRIVATE
     src/profiler.cpp
 )
-
-# Source files - Physics Integration (Scene-level components) - DISABLED since physics module is disabled
-# target_sources(renderer PRIVATE
-#     src/physics_component.cpp
-#     src/physics_system.cpp
-# )
 
 # Source files - Animation System
 target_sources(renderer PRIVATE
@@ -327,93 +237,30 @@ target_sources(renderer PRIVATE
     src/skeletal_mesh_component.cpp
 )
 
-# Source files - OpenGL implementation (only when targeting OpenGL).
-if(GWS_GRAPHICS_API STREQUAL "opengl")
-    target_sources(renderer PRIVATE src/opengl/opengl_device.cpp)
-endif()
-
-# ============================================================================
-# Graphics API Selection (Vulkan or OpenGL)
-# ============================================================================
-
-set(GWS_GRAPHICS_API "vulkan" CACHE STRING "Target graphics API: vulkan or opengl")
-set_property(CACHE GWS_GRAPHICS_API PROPERTY STRINGS vulkan opengl)
-
-# GLM_ENABLE_EXPERIMENTAL: legacy renderer code (lighting.cpp et al.) pulls in
-# glm/gtx/quaternion.hpp which transitively includes experimental extensions.
+# Some headers include glm/gtx/..., which glm counts as experimental.
 target_compile_definitions(renderer PUBLIC GLM_ENABLE_EXPERIMENTAL)
 
-message(STATUS "GameWorldshaper Graphics API: ${GWS_GRAPHICS_API}")
+find_package(Vulkan REQUIRED)
 
-if(GWS_GRAPHICS_API STREQUAL "vulkan")
-    message(STATUS "Configuring Vulkan renderer backend")
-    
-    # Find Vulkan SDK
-    find_package(Vulkan REQUIRED)
-    
-    # Link dependencies
-    target_link_libraries(renderer PUBLIC
-        glm
-        window
-        gws_logging
-        physics
-        scene
-        Vulkan::Vulkan
-        vma
-        glslang_wrapper
-        gws_trace       # GPU zones into the trace (gpu_zones.cpp)
-    )
-    target_link_libraries(renderer PRIVATE
-        gws_platform    # per-user cache directory (pipeline cache)
-        gws_jobs        # parallel frustum culling above a threshold
-        tinygltf
-        stb_image
-        meshoptimizer
-        imgui
-    )
-    
-    # Vulkan-specific compile definitions
-    target_compile_definitions(renderer PRIVATE GWS_USE_VULKAN=1)
-    
-    # Optional: Enable volk for dynamic loading (if available)
-    # find_package(volk QUIET)
-    # if(volk_FOUND)
-    #     target_link_libraries(renderer PRIVATE volk::volk)
-    #     target_compile_definitions(renderer PRIVATE GWS_USE_VOLK=1)
-    # endif()
-
-elseif(GWS_GRAPHICS_API STREQUAL "opengl")
-    message(STATUS "Configuring OpenGL renderer backend (legacy)")
-    
-    # Link dependencies
-    target_link_libraries(renderer PUBLIC
-        glm
-        window
-        gws_logging
-        glad
-        physics
-        scene
-    )
-    
-    # OpenGL support
-    find_package(OpenGL REQUIRED)
-    target_link_libraries(renderer PRIVATE OpenGL::GL)
-    
-    # GLEW for OpenGL function loading (optional)
-    if(WIN32)
-        message(STATUS "Using OpenGL via CMake find_package")
-    else()
-        find_package(GLEW QUIET)
-        if(GLEW_FOUND)
-            target_link_libraries(renderer PRIVATE GLEW::GLEW)
-        endif()
-    endif()
-    
-    target_compile_definitions(renderer PRIVATE RENDERER_OPENGL=1)
-
-else()
-    message(FATAL_ERROR "Invalid GWS_GRAPHICS_API: ${GWS_GRAPHICS_API}. Use 'vulkan' or 'opengl'")
-endif()
+target_link_libraries(renderer PUBLIC
+    glm
+    window
+    gws_logging
+    physics
+    scene
+    Vulkan::Vulkan
+    vma
+    glslang_wrapper
+    gws_trace       # GPU zones into the trace (gpu_zones.cpp)
+)
+target_link_libraries(renderer PRIVATE
+    gws_platform    # per-user cache directory (pipeline cache)
+    gws_jobs        # parallel frustum culling above a threshold
+    tinygltf
+    stb_image
+    meshoptimizer
+    imgui
+)
 
 # Compiler settings
 set_target_properties(renderer PROPERTIES

@@ -14,7 +14,6 @@ add_subdirectory(physics)  # Physics module enabled
 add_subdirectory(logging)
 add_subdirectory(diagnostics) # Crash handler + persistent/ring-buffer logging
 add_subdirectory(file_io)
-add_subdirectory(containers)
 add_subdirectory(assets)
 add_subdirectory(input)     # Input system - typed action mapping
 add_subdirectory(character) # Character controller system

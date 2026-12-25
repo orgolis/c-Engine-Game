@@ -289,10 +289,8 @@ gws_add_header_selfcontain_check(editor_headers_selfcontain
             imported_skinned_actor.h
             primitive_meshes.h
             scene_render_bridge.h
-            simple_renderer_new.h
             skinned_actor_cache.h
-            skinned_demo.h
-            viewport_renderer_3d.h)
+            skinned_demo.h)
 target_include_directories(editor_headers_selfcontain PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     # The material-graph panel header includes the graph model. Adding the path

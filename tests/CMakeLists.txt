@@ -14,8 +14,6 @@ add_executable(gws_tests
     test_ability_integration.cpp
     test_network_integration.cpp
     deferred_rendering_test.cpp
-    # test_physics_integration.cpp  # TODO: Fix circular dependency with scene module
-    # test_animation_integration.cpp  # TODO: Fix circular dependency with renderer
 )
 
 # C++20 standard
@@ -49,22 +47,6 @@ target_include_directories(gws_tests PRIVATE
 include(CTest)
 include(Catch)
 catch_discover_tests(gws_tests DISCOVERY_MODE PRE_TEST)
-
-# Physics demo executable (simple console test) - DISABLED since physics module is disabled
-# add_executable(physics_demo
-#     physics_demo.cpp
-# )
-# 
-# target_compile_features(physics_demo PRIVATE cxx_std_20)
-# 
-# target_link_libraries(physics_demo PRIVATE
-#     physics
-#     math
-# )
-# 
-# target_include_directories(physics_demo PRIVATE
-#     ${CMAKE_SOURCE_DIR}/engine
-# )
 
 # ============================================================================
 # Vulkan Window Test - Phase 1 Milestone
