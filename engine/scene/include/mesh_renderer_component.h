@@ -167,6 +167,11 @@ public:
     bool GetOverrideAssetMaterial() const { return override_asset_material_; }
     void SetOverrideAssetMaterial(bool o) { MarkChanged(); override_asset_material_ = o; }
 
+    /// From farther away than this, in metres to the nearest point of its box, the object is
+    /// not drawn and casts no shadow. 0: seen from everywhere.
+    float GetMaxViewDistance() const { return max_view_distance_; }
+    void  SetMaxViewDistance(float d) { MarkChanged(); max_view_distance_ = d > 0.0f ? d : 0.0f; }
+
     // ---- Material instance overrides -----------------------------------
     // An assigned .mat normally supplies EVERYTHING. That is the right default
     // -- one surface description, not two competing ones -- but it makes the
@@ -230,6 +235,7 @@ protected:
     glm::vec2   uv_scale_{1.0f, 1.0f};
     glm::vec2   uv_offset_{0.0f, 0.0f};
     bool        override_asset_material_ = false;
+    float       max_view_distance_ = 0.0f;
 };
 
 } // namespace schizo::scene

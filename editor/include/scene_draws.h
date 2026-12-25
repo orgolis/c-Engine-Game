@@ -16,6 +16,8 @@
 //                  read, and again when the file has changed. AssetMeshCache::changes()
 //   its material   MaterialAssetCache::File has a version. MaterialAssetCache::changes().
 //                  MaterialGpuCache::Held keeps the one on the card from being freed
+//   how far off    what is seen only up to a distance (MeshRendererComponent::GetMaxViewDistance)
+//                  is measured in every frame, and has no draws while it is farther away
 //   terrains       are asked in every frame. Their pieces come and go with the camera, so they
 //                  are not in the kept list, but put in between when it is handed over
 //
@@ -27,6 +29,8 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
+
+#include <glm/glm.hpp>
 
 namespace schizo::scene { class Scene; class Entity; }
 namespace gws::renderer::gpu { struct DrawItem; class VulkanDevice; class MaterialPool; class TextureManager; }
@@ -55,6 +59,7 @@ public:
         gws::renderer::gpu::VulkanDevice*   device;
         gws::renderer::gpu::MaterialPool*   pool;
         gws::renderer::gpu::TextureManager* textures;
+        glm::vec3                           eye{0.0f};        ///< the camera, for what is seen only up to a distance
     };
 
     SceneDraws();
@@ -80,6 +85,13 @@ private:
         uint32_t solid = 0, through = 0;      // where its draws begin
     };
 
+    struct Limit {     // an object that is seen only up to a distance
+        glm::vec3 min, max;                   // its box in the world
+        float     distance;
+        uint32_t  which;                      // of the scene's objects
+        bool      away(const glm::vec3& eye) const;
+    };
+
     using Entities = std::vector<std::shared_ptr<schizo::scene::Entity>>;
     void forget();
     void make(const schizo::scene::Scene& scene, const From& from, bool full);
@@ -87,6 +99,7 @@ private:
     void look_at_changed(const Entities& ents, const From& from);
     void look(const schizo::scene::Entity* e, const From& from, bool only_place, Known& k) const;
     bool find(const schizo::scene::Entity& e, const From& from, Known& k);
+    bool measure(const Entities& ents, const From& from, bool anew);
     void ground(const schizo::scene::Entity& e, const From& from, Known& k);
     void put_all();
     void put(const Known& k);
@@ -100,6 +113,7 @@ private:
     std::vector<uint32_t>                          changed_;         // objects looked at in this frame
     std::vector<uint32_t>                          strays_;          // and in every frame: what the ECS does not know,
     std::vector<uint32_t>                          terrains_;        // and these
+    std::vector<Limit>                             limits_;
     std::vector<gws::renderer::gpu::DrawItem>      solid_, through_; // without the terrains
     const schizo::scene::Scene*                    scene_ = nullptr;
     const EcsSceneBridge*                          ecs_ = nullptr;

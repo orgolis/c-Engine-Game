@@ -36,6 +36,9 @@ struct SceneDraws::Known {
     bool          clear     = false;      // light goes through the material
     uint32_t      solid = 0, through = 0; // where its draws begin in the lists. A terrain's: between which ones
     uint32_t      draws = 0, see = 0;     // how many it has, and how many of them are seen through
+    uint32_t      all = 0, all_see = 0;   // the same when it is near enough to be seen
+    float         limit = 0.0f;           // seen up to there; 0: from everywhere
+    bool          away  = false;          // farther off than that
 
     const sc::MeshRendererComponent* renderer = nullptr;     // the object owns it
     gws::renderer::gpu::Mesh*        shape    = nullptr;     // a cube, a sphere ...
@@ -49,9 +52,16 @@ struct SceneDraws::Known {
 
     /// True when it is not what it was: the lists have to be laid out anew.
     bool count(uint32_t n_draws, uint32_t n_see) {
-        const bool other = draws != n_draws || see != n_see;
-        draws = n_draws;
-        see   = n_see;
+        all     = n_draws;
+        all_see = n_see;
+        return show(!away);
+    }
+    bool show(bool near_enough) {
+        away = !near_enough;
+        const uint32_t n = away ? 0 : all, s = away ? 0 : all_see;
+        const bool other = draws != n || see != s;
+        draws = n;
+        see   = s;
         return other;
     }
 };
@@ -91,6 +101,7 @@ void SceneDraws::forget() {
     changed_.clear();
     strays_.clear();
     terrains_.clear();
+    limits_.clear();
     solid_.clear();
     through_.clear();
     scene_  = nullptr;
@@ -146,6 +157,7 @@ void SceneDraws::look(const sc::Entity* e, const From& from, bool only_place, Kn
         k.looked    = true;
         k.is_new    = true;
         k.kind      = Known::Nothing;
+        k.limit     = 0.0f;
         k.has_place = true;
         if (!e || !e->IsActiveInHierarchy()) return;
 
@@ -159,6 +171,7 @@ void SceneDraws::look(const sc::Entity* e, const From& from, bool only_place, Kn
         if (e->GetComponent<sc::TerrainComponent>())        k.kind = Known::Terrain;
         else if (!e->GetMeshComponent()->mesh_path.empty()) k.kind = Known::Model;
         else if (k.shape)                                   k.kind = Known::Shape;
+        k.limit    = mr && (k.kind == Known::Model || k.kind == Known::Shape) ? mr->GetMaxViewDistance() : 0.0f;
     }
     if (k.kind == Known::Nothing) return;      // nobody asks where nothing is
 
@@ -246,6 +259,41 @@ bool SceneDraws::find(const sc::Entity& e, const From& from, Known& k) {
         return k.count(draws, blend || (one && k.clear) ? draws : one ? k.model->n_blend : k.model->n_through);
     }
     return k.shape && k.material ? k.count(1, blend || k.clear ? 1 : 0) : k.count(0, 0);
+}
+
+bool SceneDraws::Limit::away(const glm::vec3& eye) const {
+    const glm::vec3 to = glm::max(glm::max(min - eye, eye - max), glm::vec3(0.0f));      // to the nearest point of the box
+    return glm::dot(to, to) > distance * distance;
+}
+
+/// Who is too far off to be seen. `anew`: the objects have other places in the scene, or other
+/// draws, than the last time. True when somebody has come or gone.
+bool SceneDraws::measure(const Entities& ents, const From& from, bool anew) {
+    bool other = false;
+    const auto of = [&](uint32_t i) {
+        const Known& k = known_[at_[i]];
+        const auto box = (k.model && k.model->scene ? k.model->box : k.shape ? k.shape->bounding_box() : gws::renderer::gpu::AABB{}).transform(k.place);
+        return Limit{box.min, box.max, k.limit, i};
+    };
+    bool all = anew && !limits_.empty();
+    for (const uint32_t i : changed_) {
+        Known& k = known_[at_[i]];
+        if (k.limit <= 0.0f && k.away) other |= k.show(true);
+        const auto at = std::lower_bound(limits_.begin(), limits_.end(), i, [](const Limit& l, uint32_t n) { return l.which < n; });
+        const bool there = at != limits_.end() && at->which == i;
+        if (there != (k.limit > 0.0f)) all = true;
+        else if (there) *at = of(i);
+    }
+    if (all) {
+        limits_.clear();
+        for (uint32_t i = 0; i < ents.size(); ++i)
+            if (known_[at_[i]].limit > 0.0f) limits_.push_back(of(i));
+    }
+    for (const Limit& l : limits_) {
+        Known& k = known_[at_[l.which]];
+        if (const bool away = l.away(from.eye); away != k.away) other |= k.show(!away);
+    }
+    return other;
 }
 
 /// A terrain's pieces (terrain_meshes.h), as they are now.
@@ -375,6 +423,7 @@ void SceneDraws::make(const sc::Scene& scene, const From& from, bool full) {
         for (const uint32_t i : changed_)
             if (ents[i]) lay_out |= find(*ents[i], from, known_[at_[i]]);
         for (const uint32_t i : strays_)   known_[at_[i]].place = ents[i]->GetTransform()->GetWorldMatrix();
+        lay_out |= measure(ents, from, lay_out);
         for (const uint32_t i : terrains_) ground(*ents[i], from, known_[at_[i]]);
     }
     GWS_PROFILE_ZONE("draw.emit");

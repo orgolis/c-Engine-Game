@@ -108,12 +108,12 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] NEW-18 · What cannot get simpler has no levels of detail (M)
 - [x] NEW-24 · Every object costs time in every frame, also when nothing changes (M)
 - [x] **28** · [FND-4] · A list of scripted entities (S)
-- [ ] **29** · [FND-3] · One "nothing changed" test (S)
+- [x] **29** · [FND-3] · One "nothing changed" test (S)
 - [x] NEW-29 · Plants on a large terrain: masks, their number, the time to spread them (M)
 - [x] NEW-30 · Mesh colliders are made ready again after every start (S)
 - [x] NEW-25 · Loading for more than five seconds counts as a hang (S)
 - [x] NEW-27 · The colours of a model's corners are ignored (S)
-- [ ] NEW-28 · A largest distance to see an object from (S)
+- [x] NEW-28 · A largest distance to see an object from (S)
 - [x] **30** · [FND-1] · A smaller frame allocator (S)
 - [x] **31** · [FND-2] · A slower editor while nobody looks (S)
 - [x] **32** · [REN-8] · Use the pipeline cache (S)
@@ -497,15 +497,6 @@ steps 3 and 4.
   has to grow with it: the time to build and to sculpt, the physics' height field, and the
   memory for the pieces near and far. *Proof:* the same hill at 2,048 and at 4,096 has the
   same height at the same place, for the picture and for the player.
-- **29 · [FND-3]** (S) **One "nothing changed" test.** The counters exist: the version of
-  the scene's list, `component_set_generation`, `hierarchy_generation`, the change stamp of
-  the transforms. A pass that has already seen these numbers returns at once. The list of
-  draws does this since v0.9.55; particles, characters and the ray-tracing scene still go
-  over all objects in every frame. *Proof:*
-  20,000 objects at rest: 2 ms a frame less. A moved object still arrives everywhere.
-- **NEW-28** (S) **A largest distance to see an object from.** A field in the Inspector,
-  empty by default. Farther away the object is not drawn and casts no shadow. *Proof:* a
-  check at the distance and just behind it, and the draw calls of a city before and after.
 
 #### 2c. Tidying up
 

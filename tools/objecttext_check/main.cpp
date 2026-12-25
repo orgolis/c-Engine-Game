@@ -316,7 +316,7 @@ void every_setting() {
         SET(Mesh, SetMetallic(0.7f)), SET(Mesh, SetRoughness(0.3f)), SET(Mesh, SetOcclusion(0.6f)),
         SET(Mesh, SetEmissive(glm::vec3(0.1f, 2.0f, 0.3f))), SET(Mesh, SetEmissiveIntensity(7.3f)),
         SET(Mesh, SetAlbedoTexturePath("assets/oak bark.png")), SET(Mesh, SetMaterialPath("assets/oak.mat")),
-        SET(Mesh, SetOverrideAssetMaterial(true)), SET(Mesh, SetMaterialOverrides(5u)),
+        SET(Mesh, SetOverrideAssetMaterial(true)), SET(Mesh, SetMaxViewDistance(123.4f)), SET(Mesh, SetMaterialOverrides(5u)),
         SET(Mesh, SetMaterialOverride(Mesh::kOverrideRoughness, true)), SET(Mesh, SetUvScale(glm::vec2(2.0f, 3.3f))),
         SET(Mesh, SetUvOffset(glm::vec2(0.1f, 0.7f))),
     });

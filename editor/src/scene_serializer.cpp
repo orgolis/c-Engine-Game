@@ -273,6 +273,8 @@ static void write_settings(std::ostream& file, const schizo::scene::Entity& enti
             file << "MESH_RENDERER_MATERIAL=" << mr->GetMaterialPath() << "\n";
         if (mr->GetOverrideAssetMaterial())
             file << "MESH_RENDERER_MATERIAL_OVERRIDE=1\n";
+        if (mr->GetMaxViewDistance() > 0.0f)
+            file << "MESH_RENDERER_VIEW_DISTANCE=" << mr->GetMaxViewDistance() << "\n";
         // Material-instance overrides. Written only when something is
         // actually overridden, so scenes that use none do not churn. The tiling is
         // kept while its override is off, too.
@@ -907,6 +909,7 @@ struct ParsedEntity {
     std::string mesh_renderer_albedo_tex;
     std::string mesh_renderer_material;              // .mat asset; wins over the inline fields
     bool mesh_renderer_override_asset_mat = false;
+    float mesh_renderer_view_distance = 0.0f;
     uint32_t  mesh_renderer_matovr = 0;
     glm::vec2 mesh_renderer_uv_scale{1.0f, 1.0f};
     glm::vec2 mesh_renderer_uv_offset{0.0f, 0.0f};
@@ -1158,6 +1161,7 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     // match — starts_with is a prefix test, and "MESH_RENDERER_MATERIAL" is a
     // prefix of "MESH_RENDERER_MATERIAL_OVERRIDE".
     if (starts_with(line, "MESH_RENDERER_MATERIAL_OVERRIDE", v)) { p.mesh_renderer_override_asset_mat = (v == "1"); return true; }
+    if (starts_with(line, "MESH_RENDERER_VIEW_DISTANCE", v)) { read_float(v, p.mesh_renderer_view_distance); return true; }
     // The two UV keys are tested before the bare MATOVR key they extend.
     if (starts_with(line, "MESH_RENDERER_MATOVR_UVS", v)) { std::sscanf(v.c_str(), "%f,%f", &p.mesh_renderer_uv_scale.x,  &p.mesh_renderer_uv_scale.y);  return true; }
     if (starts_with(line, "MESH_RENDERER_MATOVR_UVO", v)) { std::sscanf(v.c_str(), "%f,%f", &p.mesh_renderer_uv_offset.x, &p.mesh_renderer_uv_offset.y); return true; }
@@ -1645,6 +1649,7 @@ void apply_block(schizo::scene::Entity& e, const ParsedEntity& p, const ParsedEn
         if (set(&P::mesh_renderer_albedo_tex))         mr->SetAlbedoTexturePath(p.mesh_renderer_albedo_tex);
         if (set(&P::mesh_renderer_material))           mr->SetMaterialPath(p.mesh_renderer_material);
         if (set(&P::mesh_renderer_override_asset_mat)) mr->SetOverrideAssetMaterial(p.mesh_renderer_override_asset_mat);
+        if (set(&P::mesh_renderer_view_distance))      mr->SetMaxViewDistance(p.mesh_renderer_view_distance);
         if (set(&P::mesh_renderer_matovr))             mr->SetMaterialOverrides(p.mesh_renderer_matovr);
         if (set(&P::mesh_renderer_uv_scale))           mr->SetUvScale(p.mesh_renderer_uv_scale);
         if (set(&P::mesh_renderer_uv_offset))          mr->SetUvOffset(p.mesh_renderer_uv_offset);

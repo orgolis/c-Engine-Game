@@ -104,6 +104,7 @@ public:
         std::vector<uint8_t> through;      // of each draw item: is seen through, blended or by its material
         uint32_t n_through = 0;            // how many of them
         uint32_t n_blend   = 0;            // how many are blended
+        gws::renderer::gpu::AABB box;      // round all of it
         /// Nobody has asked for it since the file changed: ask model() again.
         bool wanted() const { return state == State::Wanted; }
     private:
@@ -148,6 +149,13 @@ private:
             m.through.push_back(see ? 1 : 0);
             m.n_through += see ? 1 : 0;
             m.n_blend   += item.is_blend ? 1 : 0;
+        }
+        bool first = true;
+        for (const auto& item : scene->draw_items) {
+            if (!item.mesh || item.mesh->bounding_box().is_degenerate()) continue;
+            const auto b = item.mesh->bounding_box().transform(item.model);
+            m.box = first ? b : gws::renderer::gpu::AABB(glm::min(m.box.min, b.min), glm::max(m.box.max, b.max));
+            first = false;
         }
         m.scene = std::move(scene);
     }

@@ -13042,7 +13042,7 @@ int main(int argc, char** argv) {
               }
               scene_draws.build(editor_scene.GetScene(),
                                 {prim_cache, mat_cache, asset_cache, terrain_meshes, terrain_materials, material_assets,
-                                 &ecs_bridge, &device, mat_pool, &texture_manager},
+                                 &ecs_bridge, &device, mat_pool, &texture_manager, cam.position},
                                 opaque_draws, transparent_draws); }
             if (render_scene) {
                 // Biome atmosphere: blend each biome's ambient light and fog in

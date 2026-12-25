@@ -80,6 +80,18 @@ characters and on see-through ones, and reflections and bounced light have them 
 - FBX and USD files: they are not used. Many of those keep something else there, such as how
   much a leaf moves.
 
+## Seen only up to a distance
+
+Since v0.9.55 an object can have a largest distance to be seen from: **Seen up to (m)** in the
+Inspector, 0 for any. Farther away it is not drawn, throws no shadow and is in no reflection,
+in the editor as in the game. It is measured to the nearest point of the object's box.
+
+This is for small things on a large map: a letter box is a dot at 200 m, but still costs the
+card and the CPU as much as a house. It is there from one frame to the next, without a fade, so
+the distance has to be one at which it is small. Colliders, scripts and sounds do not care. It
+does not work on the ground, on plants (they have a distance of their own), on characters, or on
+what hangs below the object: each has its own.
+
 ## What is not read from glTF yet
 
 - Compressed files (Draco, meshopt). They stay a cube, and the log says so. Pictures as KTX2

@@ -133,8 +133,14 @@ void plain(const sc::Scene& scene, const SceneDraws::From& f, Lists& out) {
         const bool blend = mr && mr->GetAlphaMode() == sc::AlphaMode::Blend;
         const auto material = [&] { return f.materials.get_or_create(resolve_entity_material(mr.get(), &f.files), f.pool, f.textures); };
         const std::string& path = o.GetMeshComponent()->mesh_path;
+        const auto too_far = [&](const AABB& box) {
+            if (!mr || mr->GetMaxViewDistance() <= 0.0f) return false;
+            const AABB b = box.transform(place);
+            return glm::distance(glm::clamp(f.eye, b.min, b.max), f.eye) > mr->GetMaxViewDistance();
+        };
         if (const Scene* model = path.empty() ? nullptr : f.models.get_or_load(path, f.device, f.pool, f.textures)) {
             const Material* own = mr && mr->GetOverrideAssetMaterial() ? material() : nullptr;
+            if (too_far(f.models.model(path, f.device, f.pool, f.textures).box)) continue;
             for (DrawItem d : model->draw_items) {
                 d.model = place * d.model;
                 if (own) d.material = own;
@@ -145,7 +151,7 @@ void plain(const sc::Scene& scene, const SceneDraws::From& f, Lists& out) {
             d.mesh     = shape;
             d.material = material();
             d.model    = place;
-            if (d.material) add(d, blend || clear(d.material));
+            if (d.material && !too_far(shape->bounding_box())) add(d, blend || clear(d.material));
         }
     }
 }
@@ -251,7 +257,7 @@ struct Editor {
     }
 
     SceneDraws::From from() {
-        return {card.shapes, materials, models, terrains, terrain_materials, files, &ecs, &card.device, card.pool.get(), &textures};
+        return {card.shapes, materials, models, terrains, terrain_materials, files, &ecs, &card.device, card.pool.get(), &textures, eye};
     }
 
     enum How { Compare, Alone, Plain };      // Plain: only the loop makes a list
@@ -392,11 +398,40 @@ void one_by_one(Card& card) {
     box->SetActive(true);
     check(ed.frame() && less + 1 == ed.materials.size(), "one that is off for as long lets go of its own, and gets it again");
 
+    // Seen only up to a distance. The shed is a model 1 m deep and 3 m wide, the box a cube of 1 m.
+    const auto lone = ed.object("", ""), wide = ed.object(file("house.gltf"));
+    lone->GetTransform()->SetLocalPosition({0, 0, -100});
+    wide->GetTransform()->SetLocalPosition({0, 0, -200});
+    ed.eye = {0, 0, 0};
+    ed.frame();
+    const Counts near_by = counts();
+    renderer(lone)->SetMaxViewDistance(99.0f);
+    check(ed.frame() && counts() == Counts{near_by.first - 1, near_by.second}, "too far off by half a metre: it is not in the list");
+    ed.eye = {0, 0, -0.6f};
+    check(ed.frame() && counts() == near_by && ed.draws.looked_at() == 0, "a step nearer it is there, and no object is looked at for it");
+    renderer(wide)->SetMaxViewDistance(50.0f);
+    check(ed.frame() && counts() == Counts{near_by.first - 2, near_by.second - 2}, "a model goes with all its parts");
+    wide->GetTransform()->SetLocalPosition({0, 0, -40});
+    check(ed.frame() && counts() == near_by, "and is there when it comes nearer itself");
+    ed.eye = {0, 0, -500};
+    renderer(wide)->SetMaxViewDistance(0.0f);
+    check(ed.frame() && counts() == Counts{near_by.first - 1, near_by.second}, "0 is any distance");
+    ed.scene->RemoveEntity(box);
+    check(ed.frame(), "one before it in the scene is deleted");
+    ed.eye = {0, 0, -100};
+    ed.frame();
+    check(ed.wrong == 0, "and it is still the right one that comes and goes");
+    ed.scene->RemoveEntity(lone);
+    ed.scene->RemoveEntity(wide);
+    ed.object("", file("wall.mat"));      // (for what was the box)
+    ed.frame();
+    const Counts before = counts();
+
     const auto first = std::exchange(ed.scene, std::make_shared<sc::Scene>());
     ed.object(file("tree.gltf"));
     check(ed.frame() && counts() == Counts{1, 0}, "another scene");
     ed.scene = first;
-    check(ed.frame() && counts() == Counts{6, 9}, "and back");
+    check(ed.frame() && counts() == before, "and back");
     check(ed.wrong == 0, "every one of these frames was right");
 
     // A material that somebody had until now may still be needed by the picture on its way.
@@ -496,6 +531,7 @@ void at_random(Card& card, uint32_t seed, bool workers) {
             case 21: gws::assets::save_material(mat(), colour()); break;
             case 22: { const std::string m = mat(); fs::remove(m); if (dice(2)) ed.files.invalidate(m); break; }
             case 23: write_model(file("m" + std::to_string(dice(kModels)) + ".gltf"), kParts[dice(7)]); break;
+            case 25: if (mr) mr->SetMaxViewDistance(dice(3) ? 10.0f + dice.real() * 100 : 0.0f); break;
             case 24: ed.eye = {dice.real() * 200, 20, dice.real() * 200}; break;
             default: break;
         }
@@ -505,7 +541,7 @@ void at_random(Card& card, uint32_t seed, bool workers) {
         std::string what;
         const auto some = [&](uint32_t n) {
             for (uint32_t k = 0; k < n; ++k) {
-                const int c = static_cast<int>(dice(25));
+                const int c = static_cast<int>(dice(26));
                 what += " " + std::to_string(c);
                 change(c);
             }

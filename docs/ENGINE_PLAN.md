@@ -52,7 +52,6 @@ serialization, a frame allocator, live debug switches, crash and hang reports, a
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [FND-3] | One "nothing changed" test before the passes over all entities | Missing | 2 ms a frame at 20,000 entities | S |
 | [FND-5] | The ECS owns the data | Partial | scene objects own it and are mirrored into the ECS each frame. Only a driven vehicle works the other way (`EcsAuthoritative`). With it: one Inspector and one way of saving for all components, hot data in dense arrays, draw lists as handles instead of 96-byte copies | L |
 | [FND-6] | Load without a freeze | Partial | a scene is read on the main thread, terrain and ray-tracing builds cost one 325 ms frame, and each imported model is read again at every start | M |
 | [FND-7] | Generate the reflection code | Missing | fields are registered by hand. Worth it only if that becomes a burden | M |
@@ -107,7 +106,6 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-20] | Drawn styles: outlines, cel shading | Missing | posterize is the only one. The material graph is the base for the rest | M |
 | [REN-21] | Shadow rays spread over several frames | Missing | needs REN-1 | M |
 | [REN-22] | Cheaper water and caustics | Partial | under the sea the caustics cost 2.4 ms, the water's surface 2.4 ns a pixel, and the caustics hold 257 MB | M |
-| NEW-28 | A largest distance to see an object from | Missing | per object, for large maps | S |
 | [REN-23] | Ray tracing sees the LOD that is drawn | Missing | glTF meshes with LOD tiers: one acceleration structure per tier | M |
 | [REN-24] | Fade between the LODs of ordinary meshes | Partial | foliage fades, meshes jump | S |
 | NEW-17 | Draw both sides of a two-sided surface | Missing | a glTF, FBX or USD can ask for it, and Blender does so unless told otherwise. The back of a flag or a leaf cannot be seen | M |
@@ -526,7 +524,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 <!-- The issue of each row. -->
 
 [BUG-8]: https://github.com/orgolis/c-Engine-Game/issues/203
-[FND-3]: https://github.com/orgolis/c-Engine-Game/issues/198
 [FND-5]: https://github.com/orgolis/c-Engine-Game/issues/196
 [FND-6]: https://github.com/orgolis/c-Engine-Game/issues/195
 [FND-7]: https://github.com/orgolis/c-Engine-Game/issues/194

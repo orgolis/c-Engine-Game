@@ -2798,6 +2798,19 @@ void ShowInspector(EditorState& editor_state) {
             ImGui::TreePop();
         }
 
+        // How far away it can be seen.
+        if (const auto mr = selected_entity->GetComponent<schizo::scene::MeshRendererComponent>(); mr && !selected_entity->GetComponent<schizo::scene::TerrainComponent>()) {
+            ImGui::Separator();
+            float far_m = mr->GetMaxViewDistance();
+            if (ImGui::DragFloat("Seen up to (m)", &far_m, 1.0f, 0.0f, 100000.0f, far_m > 0.0f ? "%.0f" : "any distance", ImGuiSliderFlags_AlwaysClamp)) {
+                mr->SetMaxViewDistance(far_m);
+                editor_state.editor_scene->MarkModified();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("From farther away the object is not drawn and casts no shadow, in the editor and in the game.\n"
+                                  "For small things on a large map. 0: it is seen from any distance.");
+        }
+
         // Material Editor Section. One UI: the panel edits what the renderer
         // reads. There used to be a second "Mesh Renderer (live)" block right
         // here, because the panel above it was decorative and its Apply button
