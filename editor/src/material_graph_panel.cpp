@@ -3,9 +3,7 @@
 //
 // This file is the seam: NodeCanvas knows nothing about materials, MaterialGraph
 // knows nothing about drawing, and everything material-specific lives here --
-// node titles, the add menu, pin colours, per-node value widgets. That is the
-// division the old logic_graph_panel did not have, which is why none of it
-// could be reused for this.
+// node titles, the add menu, pin colours, per-node value widgets.
 // ============================================================================
 #include "material_graph_panel.h"
 

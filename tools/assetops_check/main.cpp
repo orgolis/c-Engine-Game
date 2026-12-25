@@ -22,7 +22,6 @@
 
 #include "biome.h"
 #include "ecs/components.h"
-#include "ecs/gameplay_logic.h"
 #include "ecs/world.h"
 #include "ecs_bridge.h"
 #include "editor_scene.h"
@@ -378,7 +377,6 @@ static bool save_level(const fs::path& path, float height, float health) {
     ecs::Health h;
     h.current = h.max = health;
     at.world->add<ecs::Health>(static_cast<ecs::Entity>(at.entity), h);
-    bridge.logic_graph().add_node(ecs::LogicNodeKind::OnStart, 0.0f, 0.0f);
     return ed.SaveScene(path.string());
 }
 
@@ -398,7 +396,7 @@ static bool has_all(const fs::path& path, float height, float health) {
     return terrain && !terrain->Heights().empty() && terrain->Heights()[0] == height &&
            plants && plants->Layers().size() == 1 && !plants->Layers()[0].mask.empty() && plants->Layers()[0].mask[0] == 77 &&
            biomes && biomes->Biomes().size() == 1 && !biomes->Biomes()[0].paint.empty() && biomes->Biomes()[0].paint[0] == 99 &&
-           h && h->current == health && !bridge.logic_text().empty();
+           h && h->current == health;
 }
 
 // As versions before 0.9.48 wrote it: the ground under a name that says nothing of the scene.

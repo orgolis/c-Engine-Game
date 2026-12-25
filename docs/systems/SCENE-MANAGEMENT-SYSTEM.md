@@ -373,7 +373,7 @@ their bodies when they are made while the game runs.
 While the game runs, undo goes back to where Play began and no further. What was done before
 Play can be undone again after **Stop**. Stop puts the objects back as they were, so the steps
 that made, deleted or moved objects during Play are gone with it. What Stop leaves as it is
-keeps its step: a sculpted terrain, a river, the logic graph. A command of your own says which
+keeps its step: a sculpted terrain, a river. A command of your own says which
 of the two it is (`EditorCommand::StopTakesItBack`, `editor/include/undo_redo_manager.h`).
 
 ### Scene Statistics
@@ -595,7 +595,6 @@ in files next to the scene that carry its name:
 |---|---|
 | `north.scene` | the objects and their components |
 | `north.scene.gameplay` | the gameplay components: health, weapons, quests |
-| `north.scene.logic` | the scene's logic graph, when it has one |
 | `north.scene.terrain_0.r32`, `.splat`, `.holes` and others | the ground of the first terrain |
 | `north.scene.biome_0_1.paint`, `north.scene.foliage_0_1.mask` | what was painted on it |
 

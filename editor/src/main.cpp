@@ -175,7 +175,6 @@
 #include "logic_script_panel.h"  // graph editor for .lgraph logic scripts
 #include "logic_debug.h"          // a breakpoint in a logic script stops the game
 #include "vscript/value.h"       // literals of a logic graph's Inspector fields
-#include "logic_graph_panel.h"   // visual node editor for the scene logic graph
 #include "asset_import_dialog.h"
 #include "dropped_files.h"        // files dropped on the window, into assets/models
 #include "transform_gizmo.h"
@@ -1638,7 +1637,6 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             ImGui::MenuItem("Scene Hierarchy", nullptr, &editor_state.show_scene_hierarchy);
             ImGui::MenuItem("Inspector", nullptr, &editor_state.show_inspector);
             ImGui::MenuItem("Asset Browser", nullptr, &editor_state.show_asset_browser);
-            ImGui::MenuItem("Logic Graph", nullptr, &editor_state.show_logic_graph);
             ImGui::MenuItem("Logic Script Editor", nullptr, &editor_state.show_logic_script);
             ImGui::MenuItem("Viewport", nullptr, &editor_state.show_viewport);
             ImGui::Separator();
@@ -7470,8 +7468,6 @@ int main(int argc, char** argv) {
                 editor_state.scene_navmesh=schizo::ai::NavMesh{};editor_state.script_ctx.environment_darkness=editor_state.script_ctx.environment_whiteout=0;
                 editor_state.script_ctx.feed_incoming.clear();editor_state.script_ctx.feed_current.clear();
                 if (!game_window_mode && !editor_state.play_origin) {
-                    if (!editor_state.play_gameplay_snapshot.empty())
-                        ecs_bridge.save_logic(editor_state.play_gameplay_snapshot + ".logic");
                     editor_state.play_origin.emplace(std::move(*editor_state.editor_scene));
                     editor_state.editor_scene->SetEcsBridge(&ecs_bridge);
                 }
@@ -12536,31 +12532,8 @@ int main(int argc, char** argv) {
               const auto* pm = editor_state.scene_playback_manager.get();
               ecs_bridge.update_gameplay(pm && pm->IsPlaying(), pm && (pm->IsPaused() || pm->IsGamePaused()), delta_time); }
 
-            // Scene logic graph: start/stop with Play, and feed key presses to
-            // On Key nodes while playing. An online game that goes on to its next
-            // scene has that scene's graph: it starts when it is not running.
-            {
-                const bool logic_playing = editor_state.scene_playback_manager &&
-                                           editor_state.scene_playback_manager->IsPlaying();
-                if (logic_playing && !ecs_bridge.logic_running()) ecs_bridge.start_logic();
-                if (!logic_playing && ecs_bridge.logic_running()) ecs_bridge.stop_logic();
-                if (logic_playing && !editor_state.scene_playback_manager->IsPaused()) {
-                    ecs_bridge.logic_tick(delta_time);   // On Tick / On Flag
-                    static bool logic_prev_key[128] = {false};
-                    const bool logic_input_focused =
-                        editor_state.scene_playback_manager->HasInputFocus();
-                    for (int k = 32; k < 97; ++k) {   // space..'`' (letters/digits/common)
-                        // Treat focus loss like releasing every gameplay key.
-                        // This stops held-key actions immediately and prevents
-                        // any new OnKey event until the scene is clicked again.
-                        const bool down = logic_input_focused &&
-                                          glfwGetKey(glfw_window, k) == GLFW_PRESS;
-                        if (down && !logic_prev_key[k]) ecs_bridge.logic_on_key(k);      // On Key
-                        if (!down && logic_prev_key[k]) ecs_bridge.logic_on_key_up(k);   // On Key Up
-                        logic_prev_key[k] = down;
-                    }
-                }
-            }
+            // The world flags have a holder while playing, also before the first is set.
+            if (editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying()) ecs_bridge.world_flags_holder();
 
             // Draw the gameplay UI (HUD + inventory/character/quest windows) for any
             // entity a script opened via "ui.*" intent tags. Scripts can't draw ImGui,
@@ -12828,13 +12801,6 @@ int main(int argc, char** argv) {
             }
             if (editor_state.show_logic_script)
                 schizo::editor::draw_logic_script_panel(&editor_state.show_logic_script);
-            if (editor_state.show_logic_graph)
-                schizo::editor::draw_logic_graph_panel(
-                    ecs_bridge, &editor_state.show_logic_graph,
-                    &editor_state.logic_edits,
-                    [&editor_state, &ecs_bridge](const schizo::editor::CoalescedEdit& e) {
-                        PushLogicGraphCommand(editor_state, &ecs_bridge, e);
-                    });
 
             switch (std::exchange(editor_state.file_key, EditorState::FileKey::None)) {
                 case EditorState::FileKey::Save:   SaveCurrentScene(editor_state, glfw_window); break;

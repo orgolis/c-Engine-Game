@@ -7,7 +7,6 @@
 #include "editor_state.h"
 #include "entity.h"
 #include "grid_change.h"
-#include "logic_graph_panel.h"     // apply_logic_graph_text
 #include "material_asset_cache.h"
 #include "object_copies.h"
 #include "objects_step.h"
@@ -242,32 +241,6 @@ void EndEditFrame(EditorState& st) {
     if (auto edit = st.field_edits.end_frame()) PushComponentEditCommand(st, std::move(*edit));
     if (auto step = st.object_edits.end_frame()) PushGesture(st, std::move(*step));
     if (st.value_edit.finish && !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) st.undo_redo_manager.FinishOpenEdits();
-}
-
-// ============================================================================
-// Undo for a logic-graph edit.
-//
-// The graph round-trips through text (logic_to_text / logic_from_text), so an
-// entry stores the whole graph before and after. That is fine here and would
-// NOT be fine for terrain: a graph is a handful of nodes, a heightmap is
-// megabytes. Same problem, different right answer.
-// ============================================================================
-void PushLogicGraphCommand(EditorState& editor_state,
-                           schizo::editor::EcsSceneBridge* bridge,
-                           const schizo::editor::CoalescedEdit& edit) {
-    if (!bridge) return;
-    const std::string before(edit.before.begin(), edit.before.end());
-    const std::string after (edit.after.begin(),  edit.after.end());
-
-    auto apply = [bridge](const std::string& text) {
-        schizo::editor::apply_logic_graph_text(*bridge, text);
-    };
-
-    auto cmd = std::make_unique<schizo::editor::FunctionCommand>(
-        [apply, after, &editor_state]()  { apply(after);  editor_state.editor_scene->MarkModified(); },
-        [apply, before, &editor_state]() { apply(before); editor_state.editor_scene->MarkModified(); },
-        "Edit logic graph");
-    editor_state.undo_redo_manager.PushExecuted(std::move(cmd));   // the panel already applied it
 }
 
 // ============================================================================

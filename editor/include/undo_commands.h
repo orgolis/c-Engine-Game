@@ -156,10 +156,6 @@ void PasteObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene
 /// editor since. Returns what the user should know about it, or nothing.
 std::string LookAtClipboard(EditorState& editor_state);
 
-void PushLogicGraphCommand(EditorState& editor_state,
-                           schizo::editor::EcsSceneBridge* bridge,
-                           const schizo::editor::CoalescedEdit& edit);
-
 void PushReparentCommand(EditorState& editor_state,
                          const std::shared_ptr<schizo::scene::Scene>& scene,
                          uint32_t child_id,

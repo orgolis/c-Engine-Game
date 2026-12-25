@@ -43,7 +43,6 @@
 #include "ecs/gameplay_npc.h"            // G8 factions / aggro / spawners
 #include "ecs/gameplay_savegame.h"       // G9 save/load + world flags
 #include "ecs/gameplay_social.h"         // G10 parties / guilds / chat / trade
-#include "ecs/gameplay_logic.h"          // scene logic graph (events -> actions)
 #include "ecs/gameplay_weapons.h"        // G12 weapons / ammo / projectiles
 #include "ecs/gameplay_vehicles.h"       // G13 vehicles / racing
 #include "ecs/gameplay_building.h"       // G14 building / automation
@@ -674,9 +673,7 @@ struct EcsSceneBridge::Impl {
     ecs::GameplayEventBus event_bus;
     ecs::TimerManager     timer_mgr;
     ecs::SocialState      social_state;          // G10 parties/guilds/trades/leaderboard
-    ecs::LogicGraph       logic_graph;           // scene logic graph (authored by the node panel)
-    ecs::LogicRuntime     logic_runtime;         // executes the graph during Play
-    ecs::Entity           world_flags_entity = ecs::null_entity;   // holds WorldFlags for Set Flag actions
+    ecs::Entity           world_flags_entity = ecs::null_entity;   // holds WorldFlags
     float                 combat_accum = 0.0f;   // fixed 60 Hz accumulator for frame-data combat
     bool                  playing = false;       // as of the last update_gameplay()
 };
@@ -734,15 +731,6 @@ ecs::GameplayEventBus& EcsSceneBridge::events() { return impl_->event_bus; }
 ecs::TimerManager&     EcsSceneBridge::timers() { return impl_->timer_mgr; }
 ecs::SocialState&      EcsSceneBridge::social() { return impl_->social_state; }
 
-ecs::LogicGraph& EcsSceneBridge::logic_graph() { return impl_->logic_graph; }
-
-void EcsSceneBridge::start_logic() {
-    if (impl_->world_flags_entity == ecs::null_entity) {   // a persistent, sync-safe flags holder
-        impl_->world_flags_entity = impl_->world.create();
-        impl_->world.add<ecs::WorldFlags>(impl_->world_flags_entity, ecs::WorldFlags{});
-    }
-    impl_->logic_runtime.start(impl_->logic_graph, impl_->world, impl_->event_bus, impl_->world_flags_entity);
-}
 int EcsSceneBridge::world_flag(const std::string& key) {
     if (impl_->world_flags_entity == ecs::null_entity ||
         !impl_->world.has<ecs::WorldFlags>(impl_->world_flags_entity))
@@ -767,37 +755,6 @@ uint32_t EcsSceneBridge::world_flags_holder() {
         impl_->world.add<ecs::WorldFlags>(impl_->world_flags_entity, ecs::WorldFlags{});
     }
     return static_cast<uint32_t>(impl_->world_flags_entity);
-}
-
-void EcsSceneBridge::stop_logic()          { impl_->logic_runtime.stop(); }
-bool EcsSceneBridge::logic_running() const { return impl_->logic_runtime.running(); }
-void EcsSceneBridge::logic_tick(float dt)  { if (impl_->logic_runtime.running()) impl_->logic_runtime.tick(dt); }
-void EcsSceneBridge::logic_on_key(int key) { if (impl_->logic_runtime.running()) impl_->logic_runtime.on_key(key); }
-void EcsSceneBridge::logic_on_key_up(int key) { if (impl_->logic_runtime.running()) impl_->logic_runtime.on_key_up(key); }
-
-std::string EcsSceneBridge::logic_text() const {
-    return impl_->logic_graph.empty() ? std::string() : ecs::logic_to_text(impl_->logic_graph);
-}
-bool EcsSceneBridge::save_logic(const std::string& path) {
-    const auto file = scene::disk_path(path);
-    const std::string text = logic_text();
-    if (text.empty()) { std::error_code ec; std::filesystem::remove(file, ec); return !ec; }
-    std::ofstream f(file, std::ios::binary | std::ios::trunc);
-    f << text;
-    f.close();
-    return !f.fail();
-}
-void EcsSceneBridge::clear_logic() {
-    impl_->logic_runtime.stop();
-    impl_->logic_graph = ecs::LogicGraph{};
-}
-bool EcsSceneBridge::load_logic(const std::string& path) {
-    clear_logic();
-    std::ifstream f(scene::disk_path(path), std::ios::binary);
-    if (!f) return false;
-    std::stringstream ss; ss << f.rdbuf();
-    impl_->logic_graph = ecs::logic_from_text(ss.str());
-    return true;
 }
 
 void EcsSceneBridge::seed_demo_content() {

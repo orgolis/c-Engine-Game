@@ -407,6 +407,7 @@ void one_by_one(Card& card) {
     const Counts near_by = counts();
     renderer(lone)->SetMaxViewDistance(99.0f);
     check(ed.frame() && counts() == Counts{near_by.first - 1, near_by.second}, "too far off by half a metre: it is not in the list");
+    ed.frame();      // (the last change is looked at twice: it could have been made while looking)
     ed.eye = {0, 0, -0.6f};
     check(ed.frame() && counts() == near_by && ed.draws.looked_at() == 0, "a step nearer it is there, and no object is looked at for it");
     renderer(wide)->SetMaxViewDistance(50.0f);

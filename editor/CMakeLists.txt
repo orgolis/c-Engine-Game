@@ -6,6 +6,7 @@ add_library(editor_core STATIC
     src/scene_file_ops.cpp
     src/scene_serializer.cpp
     src/editor_scene.cpp
+    src/old_logic_graph.cpp
     src/edit_coalescer.cpp
     src/field_edits.cpp
     src/object_edits.cpp
@@ -26,7 +27,7 @@ add_library(editor_core STATIC
     src/timeline_panel.cpp
     src/document_bar.cpp)
 target_include_directories(editor_core PUBLIC include ../engine/scene/include)
-target_link_libraries(editor_core PUBLIC scene gws_ecs gws_reflection gws_jobs gws_logging gws_profiler gws_diagnostics glm imgui)
+target_link_libraries(editor_core PUBLIC scene gws_vscript gws_ecs gws_reflection gws_jobs gws_logging gws_profiler gws_diagnostics glm imgui)
 
 # The same for the four script hosts, their parameters and the editor extensions.
 add_library(editor_scripting STATIC
@@ -154,7 +155,6 @@ target_sources(editor
         src/project_launcher.cpp
         src/game_export.cpp
         src/ability_objects.cpp
-        src/logic_graph_panel.cpp
         src/logic_script_panel.cpp
         src/command_palette.cpp
         src/node_canvas.cpp

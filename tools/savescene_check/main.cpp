@@ -33,11 +33,11 @@
 
 #include "assets/permanent_id.h"
 #include "ecs/components.h"
-#include "ecs/gameplay_logic.h"
 #include "ecs/world.h"
 #include "entity.h"
 #include "mesh_component.h"
 #include "scene.h"
+#include "script_component.h"
 #include "terrain_component.h"
 #include "transform.h"
 
@@ -230,20 +230,18 @@ void check_scene(const fs::path& dir) {
     bridge.sync_and_run(ed.GetScene());
     set_health(bridge, named(ed, "Crate"), 5.0f);
     set_health(bridge, named(ed, "Player"), 100.0f);
-    bridge.logic_graph().add_node(ecs::LogicNodeKind::OnStart, 0.0f, 0.0f);
     ed.MarkModified();
     check(ed.SaveScene(path) && !ed.HasUnsavedChanges() && ed.GetSceneFilepath() == path, "(the scene is saved)");
     const auto saved = all_of(dir);
     std::string names;
     for (const auto& [n, text] : saved) names += " " + n;
-    check(saved.size() == 5 && saved.count("level.scene.gameplay") && saved.count("level.scene.logic") && saved.count("level.scene.terrain_0.r32"),
+    check(saved.size() == 4 && saved.count("level.scene.gameplay") && saved.count("level.scene.terrain_0.r32"),
           "all its files are there:" + names);
 
     // The fault: an object is removed, and the gameplay file cannot follow.
     ed.GetScene()->RemoveEntity(named(ed, "Crate"));
     std::fill(ground->GetComponent<scene::TerrainComponent>()->MutableHeights().begin(),
               ground->GetComponent<scene::TerrainComponent>()->MutableHeights().end(), 2.0f);
-    bridge.logic_graph() = ecs::LogicGraph{};
     bridge.sync_and_run(ed.GetScene());
     ed.MarkModified();
     const unsigned count = ed.SaveCount();
@@ -258,7 +256,7 @@ void check_scene(const fs::path& dir) {
     }
 #ifdef _WIN32
     // Another program has one open, as a virus scanner does for a moment. Linux replaces it all the same.
-    for (const char* name : {"level.scene", "level.scene.gameplay", "level.scene.logic", "level.scene.terrain_0.r32"}) {
+    for (const char* name : {"level.scene", "level.scene.gameplay", "level.scene.terrain_0.r32"}) {
         bool ok = false;
         { std::ifstream reader(dir / name); ok = ed.SaveScene(path); }
         check(!ok && ed.SaveError() == std::string(name) + " is in use by another program" && all_of(dir) == saved,
@@ -278,8 +276,8 @@ void check_scene(const fs::path& dir) {
 
     check(ed.SaveScene(path) && !ed.HasUnsavedChanges() && ed.SaveError().empty() && ed.SaveCount() == count + 1, "nothing in the way any more: it is saved");
     const auto after = all_of(dir);
-    check(after.size() == 4 && !after.count("level.scene.logic") && after.at("level.scene.terrain_0.r32") != saved.at("level.scene.terrain_0.r32"),
-          "with the new ground, and without the logic graph that is empty now");
+    check(after.size() == 4 && after.at("level.scene.terrain_0.r32") != saved.at("level.scene.terrain_0.r32"),
+          "with the new ground");
     {
         editor::EcsSceneBridge b;
         editor::EditorScene again;
@@ -541,16 +539,26 @@ void check_names(const fs::path& dir) {
 #endif
 }
 
-// ---- a new scene is empty ----------------------------------------------------
-void check_new_scene() {
-    std::printf("\nA new scene:\n");
+// ---- a logic graph of the scene's own, from v0.9.54 or older ------------------
+void check_old_logic(const fs::path& dir) {
+    std::printf("\nA scene that has a logic graph of its own:\n");
+    const fs::path file = dir / "graph.scene", old = dir / "graph.scene.logic", script = dir / "graph_logic.lgraph";
     editor::EcsSceneBridge bridge;
     editor::EditorScene ed;
     ed.SetEcsBridge(&bridge);
-    bridge.logic_graph().add_node(ecs::LogicNodeKind::OnStart, 0.0f, 0.0f);
-    check(!bridge.logic_text().empty(), "the open scene has a logic graph");
-    ed.NewScene("next");
-    check(bridge.logic_text().empty(), "a new one does not take it over");
+    ed.GetScene()->CreateEntity("Crate");
+    check(ed.SaveScene(file.string()), "(the scene)");
+    write(old, "LOGIC 3\nN\t1\t0\t0\t0\t\t\nN\t2\t101\t200\t0\tdoor_open\t1\nL\t1\t2\n");
+    check(ed.LoadScene(file.string()) && ed.HasUnsavedChanges(), "opened, it has changed");
+    const auto object = named(ed, "Scene Logic");
+    const auto part = object ? object->GetComponent<scene::ScriptComponent>() : nullptr;
+    check(part && fs::equivalent(part->GetScriptPath(), script), "an object runs the script made of it");
+    check(read_text(script).find("world.set_flag") != std::string::npos, "with what the graph did");
+    check(fs::exists(old), "nothing is lost while it is not saved");
+    write(script, read_text(script) + "# mine\n");
+    check(ed.LoadScene(file.string()) && read_text(script).find("# mine") != std::string::npos, "opened again without having been saved: a script that was worked on stays");
+    check(ed.SaveScene(file.string()) && !fs::exists(old), "saved, the old file is gone");
+    check(ed.LoadScene(file.string()) && !ed.HasUnsavedChanges() && named(ed, "Scene Logic"), "and the object is part of the scene");
 }
 
 // ---- unsaved work goes only when somebody said so ----------------------------
@@ -685,7 +693,7 @@ int main() {
     check_streaming(dir / "streaming");
     ImGui::DestroyContext();
     check_names(dir);
-    check_new_scene();
+    check_old_logic(dir / "scene");
     check_question();
     std::error_code ec;
     fs::remove_all(dir, ec);

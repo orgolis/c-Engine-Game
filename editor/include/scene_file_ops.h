@@ -3,8 +3,7 @@
 // ============================================================================
 // A scene on the disk is several files: `north.scene`, and beside it what the
 // objects in it are made of -- `north.scene.gameplay` (health, weapons ...),
-// `north.scene.logic`, the ground `north.scene.terrain_0.r32`, its paint and
-// plants. The scene's text names the ground's files; the others are found by
+// the ground `north.scene.terrain_0.r32`, its paint and plants. The scene's text names the ground's files; the others are found by
 // their name. So a scene cannot be renamed, copied or moved like any other
 // file: alone, it opens without all of that.
 //

@@ -27,7 +27,7 @@
 #include <glm/fwd.hpp>
 
 namespace schizo::scene { class Scene; class Entity; class Transform; }
-namespace schizo::ecs   { class World; class GameplayEventBus; class TimerManager; struct SocialState; struct LogicGraph; }  // fwd (keeps EnTT out of includers)
+namespace schizo::ecs   { class World; class GameplayEventBus; class TimerManager; struct SocialState; }  // fwd (keeps EnTT out of includers)
 
 namespace schizo::editor {
 
@@ -91,19 +91,6 @@ public:
     uint32_t world_flags_holder();
     // G10 multiplayer-social session state (parties/guilds/trades/leaderboard).
     schizo::ecs::SocialState&      social();
-
-    // --- Scene logic graph (Blueprint-style events -> actions) ---
-    schizo::ecs::LogicGraph& logic_graph();     // the scene's graph (edited by the node panel)
-    void start_logic();                          // begin executing the graph (on Play)
-    void stop_logic();                           // stop executing (on Stop)
-    bool logic_running() const;                  // opening another scene stops it too
-    void logic_tick(float dt);                   // drive On Tick / On Flag time-based events
-    void logic_on_key(int glfw_key);             // feed a key press to On Key nodes
-    void logic_on_key_up(int glfw_key);          // feed a key release to On Key Up nodes
-    std::string logic_text() const;              // the graph as its .logic file has it; "" when there is none
-    bool save_logic(const std::string& path);    // write the graph to a .logic sidecar
-    bool load_logic(const std::string& path);    // read a .logic sidecar (empties if missing)
-    void clear_logic();                          // a new scene has none
 
     // --- Demo / testing helpers ---
     // Register a small demo item catalog + a set bonus (idempotent) so the

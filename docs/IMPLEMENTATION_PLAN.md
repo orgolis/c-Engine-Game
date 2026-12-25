@@ -124,7 +124,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] **35** · [FND-8] · Remove code nothing uses (M)
 - [ ] **36** · [FND-10] · One place for each shader (S)
 - [ ] **37** · [SHP-9] · Choose one name for the engine (S)
-- [ ] **38** · [EDI-6] · Retire the old Logic Graph panel (S)
+- [x] **38** · [EDI-6] · Retire the old Logic Graph panel (S)
 - [x] **39** · [LOG-5] · Nodes for what scripts can already do (S)
 - [x] **40** · [EDI-5] · Material graph preview on one object (S)
 - [ ] **41** · [GAM-11] · Abilities with charges (S)
@@ -511,10 +511,6 @@ steps 3 and 4.
 - **37 · [SHP-9]** (S) **Choose one name for the engine.** See [decision 5](#decisions).
   Change it in the window, on the start page and in the docs. *Proof:* a search for the
   other names finds nothing in these places.
-- **38 · [EDI-6]** (S) **Retire the old Logic Graph panel.** List its nodes next to those of
-  `.lgraph`, add what is missing there, and convert old `.logic` files when a scene is
-  opened. Then delete the panel and `gameplay_logic.h`. *Proof:* an old scene with a logic
-  graph plays as before.
 - **41 · [GAM-11]** (S) **Abilities with charges.** A use takes one charge, and the cooldown
   gives one back. `.items` gets a line `charges 3`, and the ability bar shows the number.
   *Proof:* `gameplay_check`.

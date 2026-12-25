@@ -10,9 +10,12 @@
 //      globals + on_start re-runs) and the new behavior takes effect
 //   4. a broken script reports an error status without crashing the system
 //   5. every script function has a node in the logic graphs, or a reason not to
+//   6. the graph a scene of v0.9.54 or older had for itself, made into a script,
+//      does the same
 
 #include "logic_debug.h"
 #include "logic_nodes.h"
+#include "old_logic_graph.h"
 #include "script_system.h"
 #include "script_api.h"
 #include "script_params.h"
@@ -350,6 +353,80 @@ static bool script_nodes_work(const std::shared_ptr<scene::Scene>& scn, editor::
     for (size_t i = 0; !ok && i < std::max(g_said.size(), expected.size()); ++i)
         std::printf("    %s '%s', expected '%s'\n", i < g_said.size() && i < expected.size() && g_said[i] == expected[i] ? "  " : "->",
                     i < g_said.size() ? g_said[i].c_str() : "", i < expected.size() ? expected[i].c_str() : "");
+    return ok;
+}
+
+std::vector<std::string> g_emitted;
+
+// Every kind of node the old graphs had, except Log's text: nobody can read that here.
+bool old_graph_works(const std::shared_ptr<scene::Scene>& scn, editor::ScriptApi api) {
+    const char* old =
+        "LOGIC 60\n"
+        "V\tn\t1\t0\t0.0\t\nV\ts\t3\t0\t0.0\t0\n"
+        // On Start: two wires, and a second On Start.
+        "N\t1\t0\t0\t0\t\t\nN\t2\t101\t0\t0\tstarted\t\nN\t3\t105\t0\t0\tn\t\nN\t4\t301\t0\t0\t5\t\n"
+        "L\t1\t2\nL\t1\t3\nL\t4\t3\t0\t1\n"
+        "N\t5\t0\t0\t0\t\t\nN\t6\t104\t0\t0\tflipped\t\nL\t5\t6\n"
+        // The text "0" is false; NOT and OR.
+        "N\t7\t200\t0\t0\t\t\nN\t8\t310\t0\t0\ts\t\nN\t9\t101\t0\t0\twrong\t\nL\t5\t7\nL\t8\t7\t0\t1\nL\t7\t9\n"
+        "N\t10\t200\t0\t0\t\t\nN\t11\t333\t0\t0\t\t\nN\t12\t332\t0\t0\t\t\nN\t13\t101\t0\t0\tright\t7\n"
+        "L\t5\t10\nL\t8\t11\t0\t1\nL\t11\t12\t0\t2\nL\t12\t10\t0\t1\nL\t10\t13\n"
+        // On Event ping: n = n * 1 + 1, and when that is above 5.5 the flag "big" gets it.
+        "N\t20\t1\t0\t0\tping\t\nN\t21\t105\t0\t0\tn\t\nN\t22\t320\t0\t0\t\t\nN\t23\t322\t0\t0\t\t\nN\t24\t310\t0\t0\tn\t\nN\t25\t303\t0\t0\t1\t\n"
+        "L\t20\t21\nL\t22\t21\t0\t1\nL\t23\t22\t0\t1\nL\t25\t22\t0\t2\nL\t24\t23\t0\t1\nL\t25\t23\t0\t2\n"
+        "N\t26\t200\t0\t0\t\t\nN\t27\t330\t0\t0\t\t>\nN\t28\t302\t0\t0\t5.5\t\nN\t29\t101\t0\t0\tbig\t\n"
+        "L\t21\t26\nL\t24\t27\t0\t1\nL\t28\t27\t0\t2\nL\t27\t26\t0\t1\nL\t26\t29\nL\t24\t29\t0\t1\n"
+        // On Tick, On Flag with Do Once and Delay, the event's name from a pin.
+        "N\t30\t4\t0\t0\t0.25\t\nN\t31\t100\t0\t0\tbeat\t\nL\t30\t31\n"
+        "N\t32\t5\t0\t0\tbig\t>= 6\nN\t33\t201\t0\t0\t\t\nN\t34\t202\t0\t0\t0.15\t\nN\t35\t100\t0\t0\t\t\nN\t36\t303\t0\t0\tdone\t\n"
+        "L\t32\t33\nL\t33\t34\nL\t34\t35\nL\t36\t35\t0\t1\n"
+        // Keys, a flag condition in a Branch, and two nodes that lead to each other.
+        "N\t40\t2\t0\t0\t32\t\nN\t41\t200\t0\t0\tbig\t== 6\nN\t42\t103\t0\t0\tstarted\t\nN\t43\t101\t0\t0\tpressed\t3\n"
+        "L\t40\t41\nL\t41\t42\nL\t42\t43\nL\t43\t42\n"
+        "N\t44\t3\t0\t0\t32\t\nN\t45\t101\t0\t0\tlet_go\t\nL\t44\t45\n"
+        // Every event.
+        "N\t50\t1\t0\t0\t*\t\nN\t51\t102\t0\t0\theard\t\nN\t52\t101\t0\t0\theard\t\nL\t50\t51\nL\t51\t52\n";
+    vs::Script script;
+    bool ok = editor::script_from_old_logic(old, "old", script) && !editor::script_from_old_logic("LOGIC 1\n", "none", script);
+    ok = ok && editor::script_from_old_logic(old, "old", script);
+    write_file("script_check_old.lgraph", vs::to_text(script).c_str());
+    auto e = scn->CreateEntity("OldGraph");
+    auto part = e->AddComponent<scene::ScriptComponent>(std::string("script_check_old.lgraph"));
+    g_mini_flags.clear();
+    g_events.clear();
+    g_emitted.clear();
+    g_space_down = false;
+    api.emit_event = [](void*, const char* name) { g_emitted.push_back(name); };
+    editor::ScriptSystem sys;
+    sys.register_host(".lgraph", editor::make_logic_host());
+    std::string wrong;
+    const auto flag = [&](const char* key, int expected) {
+        if (mini_get_flag(nullptr, key) != expected) wrong += std::string(" ") + key + "=" + std::to_string(mini_get_flag(nullptr, key));
+    };
+    const auto step = [&] { sys.update(scn, true, 0.1f, api); };
+    step();
+    flag("started", 1); flag("flipped", 1); flag("wrong", 0); flag("right", 7); flag("heard", 0);
+    g_events = {{"ping", 0.0f}};
+    step();
+    g_events.clear();
+    flag("big", 6); flag("heard", 1);
+    g_space_down = true;
+    step();
+    flag("started", 0); flag("pressed", 3); flag("let_go", 0);
+    g_space_down = false;
+    for (int i = 0; i < 4; ++i) step();
+    flag("let_go", 1);
+    // 0.7 seconds: two beats, and "done" once.
+    const auto said = [&](const char* name) { return std::count(g_emitted.begin(), g_emitted.end(), std::string(name)); };
+    if (said("beat") != 2) wrong += " beats: " + std::to_string(said("beat"));
+    if (said("done") != 1) wrong += " done: " + std::to_string(said("done"));
+    const std::string status = part->GetStatus();
+    sys.update(scn, false, 0.1f, api);
+    scn->RemoveEntity(e);
+    std::remove("script_check_old.lgraph");
+    ok = ok && wrong.empty() && status == "running";
+    std::printf("  a scene's own graph of before, as a script: status '%s'%s%s -> %s\n", status.c_str(), wrong.empty() ? "" : ", wrong:",
+                wrong.c_str(), ok ? "OK" : "FAIL");
     return ok;
 }
 
@@ -1071,8 +1148,9 @@ int main() {
         }
         const bool covered = every_function_has_a_node();
         const bool nodes_ok = script_nodes_work(scn, api);
+        const bool old_ok = old_graph_works(scn, api);
         logic_ok = moved_right && status_ok && refused && events_ok && button_door_ok && debugger_ok && scoped_ok && inherit_ok &&
-                   covered && nodes_ok;
+                   covered && nodes_ok && old_ok;
         std::printf("  logic graph: x=%.2f (expected 7.00), status '%s', bad graph '%.50s' -> %s\n",
                     lp.x, lsc->GetStatus().c_str(), bsc->GetStatus().c_str(), logic_ok ? "OK" : "FAIL");
         std::remove("script_check_logic.lgraph");

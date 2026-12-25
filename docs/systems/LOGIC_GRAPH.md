@@ -4,8 +4,13 @@ A logic graph is a script drawn as nodes and wires. It runs on an entity like a
 Python, C++ or C# script does. This page covers how to use the editor and how
 the core works. What is still missing is at the end.
 
-An older, per-scene Logic Graph panel (`gameplay_logic.h`) is still there for
-scenes that use it. New work belongs in a `.lgraph` script.
+**Scenes from v0.9.54 or older.** A scene could have a logic graph of its own then
+(`north.scene.logic`), with a panel for it. When such a scene is opened, the editor makes a
+script of that graph, `north_logic.lgraph` beside the scene, and puts it on a new object called
+**Scene Logic**. It does what the graph did. Save the scene to keep it so; the old file goes
+with that. Three small things differ: an event arrives a frame later, a Delay that is still
+waiting is not started a second time, and a variable that got values of several types has one
+type now.
 
 Code: `engine/core/vscript/`. Checks: `tools/vscript_check` (128 checks) for the
 core, `tools/script_check` for graphs running on entities.
@@ -94,7 +99,7 @@ nothing: mostly 0, an empty text or no entity. Outputs such as **Done** and
 | Gameplay, Combat | Set Damage Receiver, Damage Owner, Nearby Combatants, Camera Target, Apply Ability Hit, Damage Poise, Melee Attack, Report Shot Paths, Event Segment, Event Prior Status |
 | Gameplay, Items | Add Item, Item Count, Equip Item, Unequip Item, Equipped Item, Item In Slot, Use Item, Use Inventory Slot, Gear Action |
 | Gameplay, Weapons | Give, Select, Stow, Equip, Fire and Reload Weapon, Set Weapon Slots, Weapon In Slot, Current Weapon, Held Weapon Value, Modify Weapon Rating |
-| World | Get / Set Flag, Emit Event, Save Game, Load Game, Biome At, Set Environment, Set Wind, Push Grass Aside |
+| World | Get / Set / Toggle Flag, Emit Event, Save Game, Load Game, Biome At, Set Environment, Set Wind, Push Grass Aside |
 | UI, Game, Settings | see [GAME_UI.md](GAME_UI.md) |
 | Utilities | Delta Seconds, Game Time (and the core's Self and Print) |
 | Script Parameters | Get Float, Int, Bool and String Parameter |
@@ -110,7 +115,9 @@ Delay, when the number means another event.
 |------|-----------|
 | Begin Play, Tick, End Play | The object's life in Play mode |
 | Key Pressed, Key Released | That key goes down or up (one node per key) |
-| On Gameplay Event | An event with that name is published by anyone: damage, pickups, quests, anything sent with Emit Event. Gives its Instigator, Target, Value and Param, and its Index among this frame's events |
+| On Gameplay Event | An event with that name (`*`: any) is published by anyone: damage, pickups, quests, anything sent with Emit Event. Gives its Instigator, Target, Value and Param, and its Index among this frame's events |
+| Every N Seconds | Again and again, with that many seconds between: 0.5, 10 |
+| On Flag | When a comparison with a world flag becomes true: `door_open`, `keys >= 3`, `alarm == 0`. Gives its Value |
 | On Event About Me | The same, but only when this object is the event's target or instigator |
 | On Trigger Enter, On Trigger Exit | For a script on a trigger volume: an actor enters or leaves it |
 

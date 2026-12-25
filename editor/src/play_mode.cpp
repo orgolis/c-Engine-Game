@@ -122,21 +122,16 @@ void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& s
         st.play_origin.reset();
         authored = st.editor_scene->GetScene();
         spdlog::info("Stop: returned to edited scene {}",st.editor_scene->GetSceneFilepath());
-        if(st.ecs_bridge)st.ecs_bridge->load_logic(st.play_gameplay_snapshot + ".logic");
         st.scene_navmesh = schizo::ai::NavMesh{};
     }
     st.scene_playback_manager->SetNetClientMode(false);
-    if (st.ecs_bridge) {
-        st.ecs_bridge->stop_logic();
-        st.ecs_bridge->clear_play();
-    }
+    if (st.ecs_bridge) st.ecs_bridge->clear_play();
     // The objects are back since StopPlayback; now what their gameplay components were.
     if (authored && st.ecs_bridge && !st.play_gameplay_snapshot.empty())
         st.ecs_bridge->load_gameplay(authored, st.play_gameplay_snapshot);
     if (!st.play_gameplay_snapshot.empty()) {
         std::error_code ignored;
         std::filesystem::remove(st.play_gameplay_snapshot, ignored);
-        std::filesystem::remove(st.play_gameplay_snapshot + ".logic", ignored);
     }
     st.play_gameplay_snapshot.clear();
     st.undo_redo_manager.EndPlay();

@@ -95,7 +95,6 @@ struct EditorState {
     bool show_logic_script = false;  // .lgraph logic script editor
     bool logic_break_active = false;       // a logic script is stopped at a breakpoint
     bool logic_break_paused_play = false;  // ... and that is what paused the game
-    bool show_logic_graph = false;   // scene logic-graph node editor
     bool show_viewport = true;
     // F11 (or the Full screen button): the game view fills the screen -- the
     // window full screen on its monitor, the Viewport over everything, no
@@ -606,11 +605,6 @@ struct EditorState {
         std::function<void()> finish;     // makes the step; none: nothing is going on
     } value_edit;
     uint32_t last_widget = 0;             // the one that has the mouse or the keyboard, or had it last
-    // Separate coalescer: the logic graph is scene-scoped, and sharing one with
-    // the inspector would make editing a node mid-drag look like "switched
-    // target" and commit the wrong thing.
-    schizo::editor::EditCoalescer logic_edits;
-
     // Play-mode change tracking. Play still discards by default; this keeps the
     // diff so the developer can choose what survives instead of losing a tuning
     // pass on Stop. See play_mode_changes.h.

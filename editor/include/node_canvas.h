@@ -11,37 +11,6 @@
 // place there only one level down, if a module's parameters ever become
 // computed rather than constant. Building it here to match the item's title
 // would have been the wrong UI for the architecture.
-//
-// The engine
-// already had a node editor -- logic_graph_panel.cpp -- but it is 255 lines
-// welded to ecs::LogicNodeKind: it draws logic node titles, it enumerates logic
-// node kinds in its context menu, and its link model is logic-specific. Nothing
-// of it can be reused, which is why the plan's claim that "the hard half is
-// solved" did not survive being looked at.
-//
-// So this owns the SURFACE and nothing else: pan, zoom, node boxes, pins, link
-// dragging, selection, hit-testing. It never learns what a node means. Callers
-// describe what exists and read back what the user did.
-//
-// Immediate mode, matching the rest of the editor:
-//
-//     canvas.begin("##mat");
-//     for (auto& n : graph.nodes()) {
-//         canvas.begin_node(n.id, title_of(n), n.x, n.y);
-//         for (...) canvas.input_pin(i, label, colour);
-//         canvas.output_pin(label, colour);
-//         canvas.end_node();
-//     }
-//     for (auto& l : graph.links()) canvas.link(l.src_node, l.dst_node, l.dst_input);
-//     canvas.end();
-//
-//     if (auto made = canvas.take_new_link())   graph.connect(...);
-//     if (auto moved = canvas.take_moved_node()) { ... }
-//
-// Interactions are TAKEN rather than polled, so each one is consumed exactly
-// once. A "did the user connect something" flag that stays true for a frame is
-// how an editor makes the same edit twice and puts two entries in the undo
-// stack for one drag.
 // ============================================================================
 
 #include <cstdint>

@@ -521,6 +521,9 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     r.fn("world.set_flag", W, "Set Flag", [s](std::string key, int64_t v) {
         if (API && API->set_flag) API->set_flag(API->ctx, key.c_str(), int(v));
     }, {"Key", "Value"});
+    r.fn("world.toggle_flag", W, "Toggle Flag", [s](std::string key) {
+        if (API && API->get_flag && API->set_flag) API->set_flag(API->ctx, key.c_str(), API->get_flag(API->ctx, key.c_str()) ? 0 : 1);
+    }, {"Key"}).tip("A flag that is 0 becomes 1, any other becomes 0.");
     r.fn("world.save_game", W, "Save Game", [s](std::string slot) {
         return API && API->save_game && API->save_game(API->ctx, slot.c_str());
     }, {"Slot", "Saved"}).tip("Saves to saves/<slot>.sav: where the player is, and every object with a Save Id "
@@ -642,9 +645,27 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
         NodeDef d;
         d.id = "event.gameplay"; d.category = "Events"; d.title = "On Gameplay Event";
         d.builtin = Builtin::Event; d.named = true; d.name_label = "Event";
-        d.tooltip = "Runs when an event with this name is published on the gameplay bus: a trigger volume's enter or exit event, damage, a pickup, or one sent with Emit Event. It arrives the frame after it happened. Index is for Event Segment and Event Prior Status.";
+        d.tooltip = "Runs when an event with this name is published on the gameplay bus: a trigger volume's enter or exit event, damage, a pickup, or one sent with Emit Event. It arrives the frame after it happened. The name * stands for every event. Index is for Event Segment and Event Prior Status.";
         d.out("Then", kExec).out("Instigator", kEntity).out("Target", kEntity).out("Value", kFloat).out("Param", kString).out("Index", kInt);
         r.add(std::move(d));
+    }
+
+    {
+        NodeDef d;
+        d.id = "event.every"; d.category = "Events"; d.title = "Every N Seconds";
+        d.builtin = Builtin::Event; d.named = true; d.name_label = "Seconds";
+        d.tooltip = "Runs again and again with this many seconds between: 0.5, 10. At most once a frame.";
+        d.out("Then", kExec);
+        r.add(std::move(d)).keys("timer interval repeat tick");
+    }
+    {
+        NodeDef d;
+        d.id = "event.flag"; d.category = "Events"; d.title = "On Flag";
+        d.builtin = Builtin::Event; d.named = true; d.name_label = "Condition";
+        d.tooltip = "Runs when this becomes true for a flag: door_open, keys >= 3, alarm == 0. Without a comparison: when the "
+                    "flag is no longer 0. It has to be false in between to run again, and what is true when Play starts does not count.";
+        d.out("Then", kExec).out("Value", kInt);
+        r.add(std::move(d)).keys("set flag changed condition");
     }
 
     {
@@ -995,6 +1016,27 @@ int key_code_of(const std::string& s) {
     return end != s.c_str() && *end == 0 && v > 0 ? static_cast<int>(v) : -1;
 }
 
+/// "door_open", "keys >= 3": a flag and what to compare it with.
+struct FlagCondition {
+    std::string key, op = "!=";
+    int         value = 0;
+
+    explicit FlagCondition(const std::string& text) {
+        const size_t at = text.find_first_of("=!<>");
+        key = text.substr(0, at);
+        key.erase(0, std::min(key.find_first_not_of(" \t"), key.size()));
+        key.erase(key.find_last_not_of(" \t") + 1);
+        if (at == std::string::npos) return;
+        const size_t after = std::min(text.find_first_not_of("=!<>", at), text.size());
+        op = text.substr(at, after - at);
+        value = std::atoi(text.c_str() + after);
+    }
+    bool holds(int v) const {
+        return op == "!=" ? v != value : op == ">" ? v > value : op == "<" ? v < value
+             : op == ">=" ? v >= value : op == "<=" ? v <= value : v == value;
+    }
+};
+
 class LogicInstance final : public ScriptInstance, public FrameWork {
 public:
     LogicInstance(std::shared_ptr<LogicRuntime> rt, std::shared_ptr<const LogicRuntime::Unit> unit, std::string path,
@@ -1024,7 +1066,14 @@ public:
         apply_inspector_values(entity);
         // Which keys this script listens for, so update() polls only those.
         keys_.clear();
+        timers_.clear();
+        flags_.clear();
         for (const EventInfo& e : program_->events) {
+            if (e.name.rfind("event.every:", 0) == 0) {
+                const double seconds = std::atof(e.name.c_str() + 12);
+                if (seconds > 0.0) timers_.push_back({e.name, seconds, 0.0});
+            }
+            if (e.name.rfind("event.flag:", 0) == 0) flags_.push_back({e.name, FlagCondition(e.name.substr(11)), -1});
             for (const bool pressed : {true, false}) {
                 const std::string prefix = pressed ? "event.key_pressed:" : "event.key_released:";
                 if (e.name.rfind(prefix, 0) != 0) continue;
@@ -1082,9 +1131,10 @@ public:
         bus_i_ = 0;
         bus_n_ = -1;
         bus_step_ = 0;
+        watch_i_ = 0;
         dt_ = dt;
     }
-    /// Begin Play (first frame), key events, gameplay events, Tick: one event
+    /// Begin Play (first frame), key events, gameplay events, timers and flags, Tick: one event
     /// at a time, and a stop between any two of them is picked up again here.
     bool run_frame() override {
         rt_->shared.api = api_;
@@ -1118,28 +1168,28 @@ public:
                 }
                 case Phase::Bus: {
                     if (!wants_bus_ || !api_ || !api_->event_count || !api_->event_get) {
-                        phase_ = Phase::Tick;
+                        phase_ = Phase::Watch;
                         break;
                     }
                     if (bus_n_ < 0) bus_n_ = api_->event_count(api_->ctx);
                     if (bus_i_ >= bus_n_) {
-                        phase_ = Phase::Tick;
+                        phase_ = Phase::Watch;
                         break;
                     }
-                    // One bus event can run up to three of this script's events
-                    // (anyone's, about me, trigger): one per pass, so a stop in
+                    // One bus event can run up to four of this script's events
+                    // (anyone's, about me, trigger, *): one per pass, so a stop in
                     // any of them is picked up at the next.
                     char     name[128] = {}, param[256] = {};
                     uint32_t instigator = 0, target = 0;
                     float    value = 0.0f;
                     const int step = bus_step_++;
-                    if (step >= 2) {
+                    if (step >= 3) {
                         bus_step_ = 0;
                         ++bus_i_;
                     }
-                    const int at = step >= 2 ? bus_i_ - 1 : bus_i_;
+                    const int at = step >= 3 ? bus_i_ - 1 : bus_i_;
                     if (!api_->event_get(api_->ctx, at, name, sizeof name, &instigator, &target, &value, param, sizeof param)) {
-                        if (step < 2) {
+                        if (step < 3) {
                             bus_step_ = 0;
                             ++bus_i_;
                         }
@@ -1157,10 +1207,32 @@ public:
                         }
                     } else if (step == 1) {
                         if (self != 0 && (instigator == self || target == self)) vm.fire(*inst_, std::string("event.about_me:") + name, args, 5);
+                    } else if (step == 3) {
+                        vm.fire(*inst_, "event.gameplay:*", args, 5);
                     } else if (self != 0 && target == self) {
                         const std::string_view n(name);
                         if (n == "trigger.enter") vm.fire(*inst_, "event.trigger_enter", &args[0], 1);
                         else if (n == "trigger.exit") vm.fire(*inst_, "event.trigger_exit", &args[0], 1);
+                    }
+                    break;
+                }
+                case Phase::Watch: {   // Every N Seconds, then On Flag
+                    const size_t i = watch_i_++;
+                    if (i < timers_.size()) {
+                        Timer& t = timers_[i];
+                        t.passed += static_cast<double>(dt_);
+                        if (t.passed < t.seconds) break;
+                        t.passed = std::fmod(t.passed, t.seconds);
+                        vm.fire(*inst_, t.event);
+                    } else if (i - timers_.size() < flags_.size() && api_ && api_->get_flag) {
+                        Flag&      f = flags_[i - timers_.size()];
+                        const int  v = api_->get_flag(api_->ctx, f.when.key.c_str());
+                        const bool now = f.when.holds(v), runs = now && f.was == 0;
+                        f.was = now ? 1 : 0;
+                        const Value value = Value::integer(v);
+                        if (runs) vm.fire(*inst_, f.event, &value, 1);
+                    } else {
+                        phase_ = Phase::Tick;
                     }
                     break;
                 }
@@ -1217,13 +1289,18 @@ private:
         std::string on_press, on_release;
     };
     std::vector<Key> keys_;
+    struct Timer { std::string event; double seconds = 0.0, passed = 0.0; };
+    std::vector<Timer> timers_;
+    struct Flag { std::string event; FlagCondition when; int was = -1; };   // -1: not looked at yet
+    std::vector<Flag> flags_;
     bool             wants_bus_ = false;
     bool             begun_ = false;
     // Where this frame's work is (run_frame).
-    enum class Phase : uint8_t { BeginPlay, Keys, Bus, Tick, Done };
+    enum class Phase : uint8_t { BeginPlay, Keys, Bus, Watch, Tick, Done };
     Phase  phase_ = Phase::Done;
     size_t key_i_ = 0;
     int    bus_i_ = 0, bus_n_ = -1, bus_step_ = 0;
+    size_t watch_i_ = 0;
     float  dt_ = 0.0f;
 };
 

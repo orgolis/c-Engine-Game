@@ -39,8 +39,8 @@ public:
     void NewScene(const std::string& name = "Untitled");
     
     /**
-     * @brief Save the scene with everything that belongs to it: the ground, the
-     * gameplay components, the logic graph. From then on this is the scene's file.
+     * @brief Save the scene with everything that belongs to it: the ground and the
+     * gameplay components. From then on this is the scene's file.
      *
      * All of its files or none: when one cannot be written, this returns false,
      * the files on the disk are what they were, the scene still counts as
@@ -107,6 +107,7 @@ public:
 
 private:
     bool WriteFiles(const std::string& path, bool copy = false);
+    void TakeOldLogic(const std::string& filepath);
 
     std::shared_ptr<schizo::scene::Scene> scene_;
     std::string scene_filepath_;     // UTF-8
@@ -115,6 +116,7 @@ private:
     unsigned save_count_ = 0;
     std::uint64_t changes_ = 0;
     bool has_unsaved_changes_ = false;
+    bool old_logic_kept_ = false;    // its script could only be made for this run
     EcsSceneBridge* ecs_bridge_ = nullptr;
 };
 

@@ -971,7 +971,7 @@ endif()
 
 # script_check: Stage 12 scripting verification (ScriptSystem + Python backend
 # driven headlessly over a real OOP scene: lifecycle, spawn, hot reload, errors).
-add_executable(script_check script_check/main.cpp)
+add_executable(script_check script_check/main.cpp ${CMAKE_SOURCE_DIR}/editor/src/old_logic_graph.cpp)
 target_include_directories(script_check PRIVATE
     ${CMAKE_SOURCE_DIR}/editor/include
     ${CMAKE_SOURCE_DIR}/third_party/pocketpy)

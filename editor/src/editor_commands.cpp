@@ -59,7 +59,7 @@ void AddEditorCommands(EditorState& st) {
     window("Toggle Scene Hierarchy", &EditorState::show_scene_hierarchy);
     window("Toggle Inspector", &EditorState::show_inspector);
     window("Toggle Asset Browser", &EditorState::show_asset_browser);
-    window("Toggle Logic Graph", &EditorState::show_logic_graph);
+    window("Toggle Logic Graph", &EditorState::show_logic_script);
     window("Toggle Audio Mixer", &EditorState::show_audio_mixer);
     window("Toggle Extensions", &EditorState::show_extensions);
     window("Toggle Post-Processing", &EditorState::show_post_processing);
