@@ -59,6 +59,7 @@ target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_texture_manager.h
     gpu/vulkan/vulkan_virtual_texture.h
     gpu/vulkan/vulkan_scene_mesh.h
+    gpu/vulkan/vulkan_upload_batch.h
     gpu/vulkan/vulkan_skinned_mesh.h
     gpu/vulkan/skinned_gltf_loader.h
     gpu/vulkan/vulkan_material_pool.h
@@ -118,6 +119,7 @@ target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_texture_manager.cpp
     gpu/vulkan/vulkan_virtual_texture.cpp
     gpu/vulkan/vulkan_scene_mesh.cpp
+    gpu/vulkan/vulkan_upload_batch.cpp
     gpu/vulkan/vma_impl.cpp
     gpu/vulkan/vulkan_skinned_mesh.cpp
     gpu/vulkan/vulkan_gpu_instances.cpp

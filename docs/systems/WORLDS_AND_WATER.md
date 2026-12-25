@@ -488,7 +488,7 @@ depends on what there is to see and hardly on the size of the terrain.
 
 `GWS_TERRAIN_FULL=1`, also in the window with the debug switches, draws every piece at its
 finest, to compare. Checked by `tools/terraintree_check` and, on a real graphics card,
-`tools/terrainmesh_check`.
+`tools/terraingpu_check`.
 
 **The water field** (`water_map.h`, `WaterField`) is one top-down grid of 512 x
 512 texels over all the terrains together. Each texel holds which body is there,

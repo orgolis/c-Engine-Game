@@ -539,6 +539,7 @@ void nothing_forgotten(const fs::path& root) {
         {"ScriptComponent", {"SetStatus" /* what came of running it */, "ClearParams"}},
         {"TerrainComponent",
          {"Flatten", "PaintSplatLocal", "ClearSettledFlow", "MarkDirty", "MarkAllDirty", "MarkDirtyRect", "ConsumeDirtyRect", "MarkSplatDirty",
+          "MarkSplatRect", "ConsumeSplatRect",
           "MarkStackDirty", "SetStackBuiltVersion", "StackLastHeights", "StackLastSplat" /* the ground, when the stamps were last worked in */}},
         {"TransformComponent",      // of the object, which has them itself
          {"SetLocalPosition", "SetLocalRotation", "SetLocalScale", "SetWorldPosition", "SetWorldRotation"}},

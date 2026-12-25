@@ -79,6 +79,23 @@ struct TerrainSpline {
     bool operator==(const TerrainSpline&) const = default;
 };
 
+/// Which cells of a grid have changed, the last ones included.
+struct ChangedCells {
+    int x0 = INT_MAX, z0 = INT_MAX, x1 = INT_MIN, z1 = INT_MIN;
+    bool none() const { return x1 < x0; }
+    void add(int ax0, int az0, int ax1, int az1) {
+        x0 = std::min(x0, ax0); z0 = std::min(z0, az0);
+        x1 = std::max(x1, ax1); z1 = std::max(z1, az1);
+    }
+    /// They are the caller's now, and there are none here any more. False: there were none.
+    bool take(int& ax0, int& az0, int& ax1, int& az1) {
+        if (none()) return false;
+        ax0 = x0; az0 = z0; ax1 = x1; az1 = z1;
+        *this = {};
+        return true;
+    }
+};
+
 // ============================================================================
 // Terrain Component (heightmap landscape)
 // ============================================================================
@@ -86,10 +103,9 @@ struct TerrainSpline {
 // A square heightmap landscape centered on the entity's origin, spanning
 // `size_` × `size_` world units with `resolution_` cells per side (so
 // (resolution_+1)² height samples, row-major as z*(res+1)+x). `heights_` are
-// in world units (the mesh y = height * height_scale_). The editor's
-// TerrainMeshCache rebuilds the GPU mesh whenever `version_` changes (bumped by
-// every sculpt edit); a Jolt HeightField + the splatmap (later phases) watch
-// the same counter.
+// in world units (the mesh y = height * height_scale_). `version_` goes up with
+// every change to the ground: what draws it (the editor's TerrainMeshes) and what
+// is solid look at it.
 
 class TerrainComponent final : public Component {
 public:
@@ -190,36 +206,24 @@ public:
     /// World units per cell edge.
     float CellSize() const { return size_ / static_cast<float>(resolution_); }
 
-    // ---- Dirty tracking (mesh / collision caches watch this) ----
-    // `version_` bumps on every edit; the accumulated dirty CELL rect lets the
-    // chunked mesh cache rebuild only touched chunks. MarkDirty() (legacy)
-    // dirties everything; brushes should call MarkDirtyRect with their bounds.
+    // ---- What has changed of the ground ----
+    // `version_` goes up with every change, and the rectangle of cells lets what draws the
+    // ground make only the pieces new that a change touches: a brush says its rectangle
+    // (MarkDirtyRect), MarkDirty() is the whole terrain.
     uint64_t Version() const { return version_; }
     void     MarkDirty() { MarkChanged(); MarkAllDirty(); }
     void MarkAllDirty() { MarkChanged();
-        dirty_min_x_ = 0; dirty_min_z_ = 0;
-        dirty_max_x_ = resolution_; dirty_max_z_ = resolution_;
+        dirty_ = {0, 0, resolution_, resolution_};
         ++version_;
     }
     /// Accumulate a dirty cell rect (inclusive cell coords, clamped).
     void MarkDirtyRect(int x0, int z0, int x1, int z1) { MarkChanged();
-        x0 = std::clamp(x0, 0, resolution_); z0 = std::clamp(z0, 0, resolution_);
-        x1 = std::clamp(x1, 0, resolution_); z1 = std::clamp(z1, 0, resolution_);
-        dirty_min_x_ = std::min(dirty_min_x_, x0);
-        dirty_min_z_ = std::min(dirty_min_z_, z0);
-        dirty_max_x_ = std::max(dirty_max_x_, x1);
-        dirty_max_z_ = std::max(dirty_max_z_, z1);
+        dirty_.add(std::clamp(x0, 0, resolution_), std::clamp(z0, 0, resolution_), std::clamp(x1, 0, resolution_), std::clamp(z1, 0, resolution_));
         ++version_;
     }
     /// Read + clear the accumulated dirty rect. Returns false if nothing
-    /// accumulated since the last consume. Single consumer: the mesh cache.
-    bool ConsumeDirtyRect(int& x0, int& z0, int& x1, int& z1) {
-        if (dirty_max_x_ < dirty_min_x_) return false;
-        x0 = dirty_min_x_; z0 = dirty_min_z_; x1 = dirty_max_x_; z1 = dirty_max_z_;
-        dirty_min_x_ = dirty_min_z_ = INT_MAX;
-        dirty_max_x_ = dirty_max_z_ = INT_MIN;
-        return true;
-    }
+    /// accumulated since the last consume. Single consumer: what draws the ground.
+    bool ConsumeDirtyRect(int& x0, int& z0, int& x1, int& z1) { return dirty_.take(x0, z0, x1, z1); }
 
     // ---- Holes (caves): per-CELL mask; hole cells are carved out of the
     // mesh AND the collision, so caves / underwater cave entrances can be
@@ -301,13 +305,13 @@ public:
     // Up to `kTerrainLayers` albedo textures (paths), blended per-texel by an
     // RGBA splatmap whose 4 channels are the per-layer weights. The terrain
     // G-buffer shader normalises the 4 weights. `tiling_[i]` is how many times
-    // layer i repeats across the whole terrain. The GPU cache rebuilds the
-    // splat texture / material when `splat_version_` changes (paint edits) or a
-    // layer path / tiling changes.
+    // layer i repeats across the whole terrain. `splat_version_` says that the
+    // paint has changed, and nothing else: what a layer looks like is asked for
+    // in every frame.
 
     // ---- Layers ----
     const std::string& GetLayerPath(int i) const { return layer_paths_[clamp_layer(i)]; }
-    void SetLayerPath(int i, const std::string& p) { MarkChanged(); layer_paths_[clamp_layer(i)] = p; ++splat_version_; }
+    void SetLayerPath(int i, const std::string& p) { MarkChanged(); layer_paths_[clamp_layer(i)] = p; }
 
     /// A layer's material asset (.mat). When set it supplies the layer's albedo,
     /// normal and metal/rough maps plus its tint and PBR factors, and the plain
@@ -319,7 +323,7 @@ public:
     /// before materials existed is stored that way, and dropping a single
     /// texture onto a layer is still the fastest way to block something out.
     const std::string& GetLayerMaterial(int i) const { return layer_materials_[clamp_layer(i)]; }
-    void SetLayerMaterial(int i, const std::string& p) { MarkChanged(); layer_materials_[clamp_layer(i)] = p; ++splat_version_; }
+    void SetLayerMaterial(int i, const std::string& p) { MarkChanged(); layer_materials_[clamp_layer(i)] = p; }
     bool HasLayerMaterial(int i) const { return !layer_materials_[clamp_layer(i)].empty(); }
 
     /// How many times this layer repeats across the terrain.
@@ -330,7 +334,7 @@ public:
     /// material — putting it in the .mat would make a shared rock unusable on
     /// two terrains of different sizes.
     float GetTiling(int i) const { return tiling_[clamp_layer(i)]; }
-    void  SetTiling(int i, float t) { MarkChanged(); tiling_[clamp_layer(i)] = std::max(0.01f, t); ++splat_version_; }
+    void  SetTiling(int i, float t) { MarkChanged(); tiling_[clamp_layer(i)] = std::max(0.01f, t); }
 
     /// Per-layer surface response, used when the layer has NO material asset.
     ///
@@ -343,11 +347,6 @@ public:
     /// A layer WITH a material asset ignores these: an asset still wins
     /// entirely, so the same material looks identical on terrain and on an
     /// object. These are the fast path, not a competing one.
-    ///
-    /// Deliberately NOT bumping splat_version_. These land in the terrain
-    /// uniform block, which the render bridge diffs separately -- so dragging a
-    /// roughness slider stays a 144-byte memcpy instead of rebuilding the splat
-    /// texture and the descriptor set.
     float GetLayerMetallic(int i) const { return layer_metallic_[clamp_layer(i)]; }
     void  SetLayerMetallic(int i, float v) { MarkChanged(); layer_metallic_[clamp_layer(i)] = std::clamp(v, 0.0f, 1.0f); }
 
@@ -391,9 +390,17 @@ public:
     // ---- Splatmap (row-major, kSplatChannels bytes per texel; channel = layer weight) ----
     int SplatResolution() const { return splat_res_; }
     const std::vector<uint8_t>& Splat() const { return splat_; }
-    std::vector<uint8_t>&       MutableSplat() { MarkChanged(); return splat_; }   // caller must ++SplatVersion via MarkSplatDirty
+    std::vector<uint8_t>&       MutableSplat() { MarkChanged(); return splat_; }   // then MarkSplatDirty() or MarkSplatRect()
     uint64_t SplatVersion() const { return splat_version_; }
-    void     MarkSplatDirty() { MarkChanged(); ++splat_version_; }
+    /// The paint has changed: all of it, or in this rectangle (the last ones included).
+    void     MarkSplatDirty() { MarkChanged(); MarkSplatRect(0, 0, splat_res_ - 1, splat_res_ - 1); }
+    void     MarkSplatRect(int x0, int z0, int x1, int z1) { MarkChanged();
+        const int last = splat_res_ - 1;
+        splat_dirty_.add(std::clamp(x0, 0, last), std::clamp(z0, 0, last), std::clamp(x1, 0, last), std::clamp(z1, 0, last));
+        ++splat_version_;
+    }
+    /// Where it has changed since the last time this was asked. False: nowhere. For what draws it.
+    bool     ConsumeSplatRect(int& x0, int& z0, int& x1, int& z1) { return splat_dirty_.take(x0, z0, x1, z1); }
     /// Whether any texel gives a layer above 3 weight (then the second RGBA
     /// map is saved and bound).
     bool UsesUpperLayers() const {
@@ -417,7 +424,7 @@ public:
         MarkChanged();
         for (size_t t = 0; t < n; ++t)
             for (int c = 0; c < 4; ++c) splat_[t * kSplatChannels + first + c] = rgba[t * 4 + c];
-        ++splat_version_;
+        MarkSplatDirty();
     }
 
     /// Re-allocate the splatmap to `res`×`res`, reset so layer 0 has full weight
@@ -427,13 +434,14 @@ public:
         splat_.assign(static_cast<size_t>(splat_res_) * splat_res_ * kSplatChannels, 0);
         for (size_t t = 0; t < static_cast<size_t>(splat_res_) * splat_res_; ++t)
             splat_[t * kSplatChannels + 0] = 255; // layer 0 base coat
-        ++splat_version_;
+        splat_dirty_ = {};                        // the old one's cells mean nothing in it
+        MarkSplatDirty();
     }
 
     /// Paint `layer`'s weight at LOCAL position (lx,lz in world units relative to
     /// the entity origin) with a radial brush. `amount` in [0,1] is how strongly
     /// to push toward this layer this call (the other channels are reduced so the
-    /// 4 weights stay normalised). Bumps splat_version_.
+    /// 4 weights stay normalised).
     void PaintSplatLocal(float lx, float lz, float radius, int layer,
                          float amount, float falloff) {
         layer = clamp_layer(layer);
@@ -447,6 +455,7 @@ public:
         const int x1 = std::min(splat_res_ - 1, static_cast<int>(std::ceil(cx + tr)));
         const int z0 = std::max(0, static_cast<int>(std::floor(cz - tr)));
         const int z1 = std::min(splat_res_ - 1, static_cast<int>(std::ceil(cz + tr)));
+        if (x0 > x1 || z0 > z1) return;
         for (int z = z0; z <= z1; ++z) {
             for (int x = x0; x <= x1; ++x) {
                 const float dx = (x + 0.5f) - cx;
@@ -472,7 +481,7 @@ public:
                     px[c] = static_cast<uint8_t>(std::clamp(w[c], 0.0f, 1.0f) * 255.0f + 0.5f);
             }
         }
-        ++splat_version_;
+        MarkSplatRect(x0, z0, x1, z1);
     }
 
     // ---- Stamps and splines (0.9.24), evaluated by terrain_stamps.h --------
@@ -514,9 +523,7 @@ private:
     std::vector<float> heights_;
     uint64_t           version_      = 1;   // non-zero so a fresh cache (built==0) rebuilds
 
-    // Dirty cell rect accumulated since the last ConsumeDirtyRect.
-    int dirty_min_x_ = 0, dirty_min_z_ = 0;
-    int dirty_max_x_ = 1 << 20, dirty_max_z_ = 1 << 20;   // "everything" initially
+    ChangedCells       dirty_;              // since the last ConsumeDirtyRect
 
     std::vector<uint8_t> holes_;            // per-cell, 1 = carved out
     int                    settled_res_ = 0;       // W4.6: 0 none
@@ -551,6 +558,7 @@ private:
     int                  splat_res_     = 256;
     std::vector<uint8_t> splat_;            // res*res*kSplatChannels, one byte per layer
     uint64_t             splat_version_ = 1;
+    ChangedCells         splat_dirty_;      // since the last ConsumeSplatRect
 };
 
 } // namespace schizo::scene

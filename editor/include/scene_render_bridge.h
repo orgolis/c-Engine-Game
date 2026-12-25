@@ -639,15 +639,14 @@ inline void build_draw_items(
     MaterialGpuCache& mat_cache,
     AssetMeshCache& asset_cache,
     const TerrainMeshes& terrain_meshes,
-    TerrainGpuCache& terrain_gpu_cache,
+    const TerrainMaterials& terrain_materials,
     gws::renderer::gpu::VulkanDevice* device,
     gws::renderer::gpu::MaterialPool* mat_pool,
     std::vector<gws::renderer::gpu::DrawItem>& out_opaque,
     std::vector<gws::renderer::gpu::DrawItem>& out_transparent,
     gws::renderer::gpu::TextureManager* textures = nullptr,
     const schizo::editor::EcsSceneBridge* ecs = nullptr,
-    MaterialAssetCache* material_assets = nullptr,
-    gws::renderer::gpu::MaterialPool* terrain_pool = nullptr)
+    MaterialAssetCache* material_assets = nullptr)
 {
     out_opaque.clear();
     out_transparent.clear();
@@ -788,41 +787,30 @@ inline void build_draw_items(
         // Terrain takes precedence over mesh/primitive components. One DrawItem
         // for each piece of its ground (terrain_meshes.h).
         if (r.kind == EntityDraw::kTerrain) {
-            auto tc = ent->GetComponent<schizo::scene::TerrainComponent>();
             const auto& pieces = terrain_meshes.of(ent->GetId());
             if (!pieces.empty()) {
-                // The terrain material drives the splat pipeline; the proxy is
-                // what the shadow caster binds and the RT pass reads, neither of
-                // which can consume a 14-binding set.
-                const TerrainGpuCache::Built built = terrain_gpu_cache.get_or_build(
-                    ent->GetId(), tc.get(), device,
-                    terrain_pool, mat_pool,
-                    textures, material_assets);
-
-                // Without a terrain material — no terrain layout on this device,
-                // or the splat texture failed to build — fall back to a plain
-                // green surface on the ordinary scene pipeline. The terrain is
-                // then untextured but present, castable and walkable, which is a
-                // far better failure than terrain that vanishes.
-                gws::renderer::gpu::Material* proxy = built.proxy;
-                const bool is_terrain = (built.terrain != nullptr && proxy != nullptr);
-                if (!proxy) {
+                // Without a terrain material (terrain_materials.h) the ground is drawn plain
+                // green, by the ordinary scene pipeline: it is there, throws a shadow and can be
+                // walked on, which is better than no ground.
+                const TerrainMaterials::Look look = terrain_materials.of(ent->GetId());
+                const gws::renderer::gpu::Material* plain = look.plain;
+                if (!plain) {
                     gws::assets::MaterialDesc fallback;
                     fallback.name       = "Terrain (fallback)";
                     fallback.base_color = glm::vec4(0.42f, 0.48f, 0.34f, 1.0f);
                     fallback.roughness  = 0.95f;
-                    proxy = mat_cache.get_or_create(fallback, mat_pool, textures);
+                    plain = mat_cache.get_or_create(fallback, mat_pool, textures);
                 }
-                if (proxy) {
+                if (plain) {
                     for (const gws::renderer::gpu::Mesh* piece : pieces) {
                         gws::renderer::gpu::DrawItem di;
                         di.mesh             = piece;
-                        di.material         = proxy;
-                        di.terrain_material = is_terrain ? built.terrain : nullptr;
+                        di.material         = plain;
+                        di.terrain_material = look.ground;
                         di.model            = model;
                         di.submesh_index    = 0;
                         di.is_blend         = false;
-                        di.is_terrain       = is_terrain;
+                        di.is_terrain       = look.ground != nullptr;
                         out_opaque.push_back(di);
                     }
                 }

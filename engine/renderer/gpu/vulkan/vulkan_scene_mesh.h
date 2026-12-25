@@ -17,13 +17,13 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <vector>
 
 typedef struct VmaAllocation_T* VmaAllocation;   // as vk_mem_alloc.h declares it
 
 namespace gws::renderer::gpu {
 
+class UploadBatch;      // vulkan_upload_batch.h
 class VulkanDevice;
 
 /// Standard PBR vertex. Position/normal/UV0/tangent — matches what the
@@ -79,75 +79,6 @@ struct Submesh {
     uint32_t index_count()  const { return lods.empty() ? 0u : lods[0].index_count;  }
 };
 
-/// Puts the data of meshes on the graphics card, of many at once.
-///
-/// Geometry lives in the card's own memory, where only the card writes. So the bytes go into staging
-/// memory, and the card copies them from there: those of a whole batch with one submit and one wait
-/// (flush), or with the commands of the frame that is being recorded, and then nobody waits (record).
-/// A submit and a wait for each mesh would be hundreds of them for a scene.
-///
-/// Several threads may make meshes with one batch at the same time. flush() and record() come after
-/// all of them. A batch that goes out of scope with neither flushes itself.
-class MeshUploadBatch {
-public:
-    explicit MeshUploadBatch(VulkanDevice* device) : device_(device) {}
-    ~MeshUploadBatch();
-
-    MeshUploadBatch(const MeshUploadBatch&)            = delete;
-    MeshUploadBatch& operator=(const MeshUploadBatch&) = delete;
-
-    /// `size` bytes from `src` will be copied into `dst`. They are taken over now, so `src` may go
-    /// afterwards. False: there is no memory for them.
-    bool stage(VkBuffer dst, const void* src, VkDeviceSize size);
-    /// Room for this many bytes more, in one piece: for a caller that knows how many there will be.
-    void reserve(size_t more_bytes);
-
-    /// Upload everything queued and wait for it. False when that was not possible: the meshes made
-    /// through this batch hold nothing then. With nothing queued it does nothing.
-    bool flush();
-
-    /// The staging memory of copies that were recorded. It has to live until the card has done them.
-    class Memory {
-    public:
-        Memory() = default;
-        ~Memory() { release(); }
-        Memory(Memory&& o) noexcept;
-        Memory& operator=(Memory&& o) noexcept;
-    private:
-        friend class MeshUploadBatch;
-        struct Block {
-            VkBuffer      buffer = VK_NULL_HANDLE;
-            VmaAllocation memory = nullptr;
-            uint8_t*      at     = nullptr;
-            VkDeviceSize  size   = 0, used = 0;
-        };
-        void release();
-        VulkanDevice*      device_ = nullptr;
-        std::vector<Block> blocks_;
-    };
-    /// Upload everything queued with these commands, which must not be within a render pass. All that
-    /// comes after it sees the meshes.
-    Memory record(VkCommandBuffer cmd);
-
-    /// How many copies are waiting. Used by tests and diagnostics.
-    size_t pending() const { return copies_.size(); }
-
-private:
-    struct Copy {
-        VkBuffer     dst    = VK_NULL_HANDLE;
-        VkBuffer     from   = VK_NULL_HANDLE;
-        VkDeviceSize offset = 0;
-        VkDeviceSize size   = 0;
-    };
-    bool make_room(VkDeviceSize size);
-    void copy_with(VkCommandBuffer cmd);
-
-    VulkanDevice*     device_ = nullptr;
-    std::mutex        mutex_;
-    Memory            memory_;
-    std::vector<Copy> copies_;
-};
-
 class Mesh {
 public:
     /// Told about every live Mesh as it is destroyed (render thread). A cache
@@ -180,11 +111,12 @@ public:
     /// instead of one per mesh. Pass null and the mesh uploads and waits
     /// immediately, which is what a one-off caller wants. A terrain rebuild
     /// creates hundreds of meshes in a burst and must not stall the queue
-    /// hundreds of times — see MeshUploadBatch.
+    /// hundreds of times — see UploadBatch.
     ///
-    /// A mesh built through a batch is NOT usable until that batch is flushed:
-    /// its buffers exist but hold nothing. The batch flushes in its destructor,
-    /// so the common scoped use is safe by construction.
+    /// A mesh built through a batch is NOT usable until that batch is flushed, or
+    /// recorded into the commands that come before its use: its buffers exist but hold
+    /// nothing. The batch flushes in its destructor, so the common scoped use is safe by
+    /// construction.
     ///
     /// `bake_meshlets` controls per-cluster culling data. It is worth it for a
     /// mesh built once and drawn for the rest of the session. It is NOT worth it
@@ -197,7 +129,7 @@ public:
                                         const std::vector<uint32_t>& indices,
                                         std::vector<Submesh> submeshes,
                                         VkBufferUsageFlags extra_vbo_usage = 0,
-                                        class MeshUploadBatch* batch = nullptr,
+                                        UploadBatch* batch = nullptr,
                                         bool bake_meshlets = true);
 
     /// Bind vertex+index buffers on the supplied command buffer.

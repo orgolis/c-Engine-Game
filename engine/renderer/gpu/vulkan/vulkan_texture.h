@@ -58,6 +58,11 @@ public:
                                                              uint32_t width,
                                                              uint32_t height);
 
+    /// Four bytes a dot, one level, and nothing in it yet: UploadBatch::stage puts it there, all of it
+    /// or a part. For what changes often. `shared_sampler` is not destroyed with it.
+    static std::unique_ptr<Texture> create_empty(VulkanDevice* device, uint32_t width, uint32_t height,
+                                                 bool srgb, VkSampler shared_sampler);
+
     /// Decode an in-memory PNG/JPG/BMP via stb_image and upload.
     static std::unique_ptr<Texture> create_from_memory(VulkanDevice* device,
                                                        const uint8_t* data,
@@ -127,6 +132,12 @@ private:
     uint32_t       mip_levels_   = 1;
     uint32_t       generation_   = 0;
     bool           owns_sampler_ = true;  // false when borrowing from SamplerCache
+    bool           filled_       = true;  // false between create_empty and the first upload
+    friend class UploadBatch;
+
+    // The image in the card's own memory, with nothing in it, and the view of all its levels.
+    bool make_image_(VkFormat format, uint32_t width, uint32_t height, uint32_t mips, VkImageUsageFlags usage);
+    bool make_view_(VkFormat format);
 
     // Build the device-local RGBA8 image (+ optional generated mip chain) into
     // image_/view_/memory_/width_/height_/mip_levels_. Sampler handled by the

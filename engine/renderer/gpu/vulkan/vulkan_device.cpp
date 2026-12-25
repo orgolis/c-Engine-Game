@@ -775,7 +775,8 @@ void VulkanDevice::create_instance(RenderConfig& config) {
         instance = VK_NULL_HANDLE;
         GWS_LOG_ERROR("❌ vkCreateInstance failed ({}) — no compatible Vulkan driver present?",
                       static_cast<int>(res));
-        return;
+        // Going on without one, the loader ends the program at the next call.
+        throw std::runtime_error("no Vulkan driver (vkCreateInstance failed)");
     }
     GWS_LOG_INFO("✅ Vulkan instance created");
 }

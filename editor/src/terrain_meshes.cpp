@@ -137,7 +137,7 @@ void TerrainMeshes::make(gpu::VulkanDevice& device, VkCommandBuffer cmd) {
     }
     counts_.missing = left - some;
 
-    gpu::MeshUploadBatch batch(&device);
+    gpu::UploadBatch batch(&device);
     batch.reserve(jobs_.size() * (sizeof(gpu::SceneVertex) * 65 * 69 + sizeof(std::uint32_t) * 6 * 64 * 68));
     each(jobs_.size(), [&](std::size_t i) {
         Job& j = jobs_[i];

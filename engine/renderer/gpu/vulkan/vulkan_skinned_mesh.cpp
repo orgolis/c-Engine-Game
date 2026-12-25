@@ -4,6 +4,7 @@
 
 #include "vulkan_skinned_mesh.h"
 #include "vulkan_device.h"
+#include "vulkan_upload_batch.h"
 #include "vulkan_inline_update.h"   // per-frame data in the command stream
 #include "skinning_spirv.h"
 #include "vk_mem_alloc.h"
@@ -138,7 +139,7 @@ bool SkinnedMesh::init(VulkanDevice* device, const std::vector<SkinnedVertex>& v
             spdlog::error("SkinnedMesh: the input buffer could not be made ({} bytes)", in_size);
             return false;
         }
-        MeshUploadBatch up(device);
+        UploadBatch up(device);
         up.stage(in_ssbo_, packed.data(), in_size);
         if (!up.flush()) { spdlog::error("SkinnedMesh: the input upload failed"); return false; }
     }

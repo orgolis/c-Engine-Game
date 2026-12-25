@@ -1133,14 +1133,16 @@ add_executable(gbufferresize_check gbufferresize_check/main.cpp)
 target_link_libraries(gbufferresize_check PRIVATE renderer)
 target_compile_features(gbufferresize_check PRIVATE cxx_std_20)
 
-# terrainmesh_check: the ground of the terrains on a real device
-# (editor/terrain_meshes.h): flies over two of them and sculpts, two frames at a
-# time, and reads back what the card has: each point as high as the ground is,
-# the ground covered once, and nothing destroyed too early.
-add_executable(terrainmesh_check terrainmesh_check/main.cpp ${CMAKE_SOURCE_DIR}/editor/src/terrain_meshes.cpp)
-target_include_directories(terrainmesh_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
-target_link_libraries(terrainmesh_check PRIVATE renderer scene gws_jobs)
-target_compile_features(terrainmesh_check PRIVATE cxx_std_20)
+# terraingpu_check: the ground of the terrains on a real device, its shape
+# (editor/terrain_meshes.h) and its paint (editor/terrain_materials.h): flies over
+# two of them, sculpts and paints, two frames at a time, and reads back what the
+# card has: each point as high as the ground is, the ground covered once, every
+# dot of the paint, and nothing destroyed too early.
+add_executable(terraingpu_check terraingpu_check/main.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/terrain_meshes.cpp ${CMAKE_SOURCE_DIR}/editor/src/terrain_materials.cpp)
+target_include_directories(terraingpu_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
+target_link_libraries(terraingpu_check PRIVATE renderer scene gws_jobs gws_assets)
+target_compile_features(terraingpu_check PRIVATE cxx_std_20)
 
 # model_check: headless custom-model load + culling verification — loads models
 # through the editor's own AssetMeshCache (scene_render_bridge.h) and runs the

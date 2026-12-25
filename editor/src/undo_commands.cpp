@@ -309,7 +309,8 @@ void PushPaintStep(EditorState& st, const std::shared_ptr<Entity>& terrain, cons
     if (changed->empty()) return;
     const auto put = [changed](bool after) {
         return [changed, after](Entity& o) {
-            if (const auto t = o.GetComponent<TerrainComponent>(); t && changed->put(t->MutableSplat(), after)) t->MarkSplatDirty();
+            if (const auto t = o.GetComponent<TerrainComponent>(); t && changed->put(t->MutableSplat(), after))
+                t->MarkSplatRect(changed->x, changed->z, changed->x + changed->w - 1, changed->z + changed->h - 1);
         };
     };
     PushObjectStep(st, terrain, what, put(true), put(false));

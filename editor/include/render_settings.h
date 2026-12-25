@@ -75,8 +75,8 @@ struct RenderSettings {
     /// its last 15%; beyond, the ground is lit -- and no shadow ray is traced, which is
     /// most of a ray-traced frame. Before 0.9.5 ray-traced shadows reached 1000 m.
     float shadow_distance = 250.0f;
-    /// How far detail reaches (0.9.5): every mesh's and terrain chunk's LOD distances,
-    /// every foliage layer's draw distance and the light shafts' reach, times this.
+    /// How far detail reaches (0.9.5): every mesh's LOD distances, how far out the ground
+    /// stays fine, every foliage layer's draw distance and the light shafts' reach, times this.
     /// 1 is what they were authored at.
     float detail_distance = 1.5f;
     /// How far the editor's own camera shows (metres); the game's cameras have their

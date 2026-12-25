@@ -87,9 +87,11 @@ void source_part(const fs::path& root) {
         R"(^\s+(?:virtual\s+)?(?:[A-Za-z_:<>]+(?:<[^>]*>)?\s*&?\s+)([A-Za-z_]+)\(([^)]*)\)\s*(const\s*)?(?:override\s*)?\{)");
     const char* exempt[] = {"OnAttach", "OnDetach", "OnEnable", "OnDisable", "OnUpdate",
                             "OnFixedUpdate", "OnLateUpdate",
-                            // Hands the renderer the pending dirty rect; a
+                            // Hand the renderer the pending dirty rect; a
                             // read-and-clear of a work queue, not content.
-                            "ConsumeDirtyRect"};
+                            "ConsumeDirtyRect", "ConsumeSplatRect",
+                            // Of ChangedCells, which is a rectangle and no component.
+                            "add", "take"};
     size_t mutators = 0;
     std::vector<std::string> missing;
     for (const char* h : headers) {

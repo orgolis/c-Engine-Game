@@ -167,7 +167,8 @@ Texture::Texture(Texture&& other) noexcept
       height_(other.height_),
       mip_levels_(other.mip_levels_),
       generation_(other.generation_),
-      owns_sampler_(other.owns_sampler_) {
+      owns_sampler_(other.owns_sampler_),
+      filled_(other.filled_) {
     other.device_       = nullptr;
     other.image_        = VK_NULL_HANDLE;
     other.view_         = VK_NULL_HANDLE;
@@ -192,6 +193,7 @@ Texture& Texture::operator=(Texture&& other) noexcept {
         mip_levels_   = other.mip_levels_;
         generation_   = other.generation_;
         owns_sampler_ = other.owns_sampler_;
+        filled_       = other.filled_;
         other.device_       = nullptr;
         other.image_        = VK_NULL_HANDLE;
         other.view_         = VK_NULL_HANDLE;
@@ -229,12 +231,44 @@ void Texture::destroy_image_only_() {
     if (memory_ != nullptr) { vmaFreeMemory(device_->allocator(), memory_); memory_ = nullptr; }
 }
 
+bool Texture::make_image_(VkFormat format, uint32_t width, uint32_t height, uint32_t mips, VkImageUsageFlags usage) {
+    width_      = width;
+    height_     = height;
+    mip_levels_ = mips;
+    VkImageCreateInfo ii{};
+    ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ii.imageType     = VK_IMAGE_TYPE_2D;
+    ii.extent        = {width, height, 1};
+    ii.mipLevels     = mips;
+    ii.arrayLayers   = 1;
+    ii.format        = format;
+    ii.tiling        = VK_IMAGE_TILING_OPTIMAL;
+    ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    ii.usage         = usage;
+    ii.samples       = VK_SAMPLE_COUNT_1_BIT;
+    ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateImage(device_->get_device(), &ii, nullptr, &image_) != VK_SUCCESS) return false;
+    if (alloc_image_memory(device_, image_, memory_)) return true;
+    vkDestroyImage(device_->get_device(), image_, nullptr);
+    image_ = VK_NULL_HANDLE;
+    return false;
+}
+
+bool Texture::make_view_(VkFormat format) {
+    VkImageViewCreateInfo vi{};
+    vi.sType                           = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vi.image                           = image_;
+    vi.viewType                        = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format                          = format;
+    vi.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
+    vi.subresourceRange.levelCount     = mip_levels_;
+    vi.subresourceRange.layerCount     = 1;
+    return vkCreateImageView(device_->get_device(), &vi, nullptr, &view_) == VK_SUCCESS;
+}
+
 bool Texture::build_rgba_(const uint8_t* rgba, uint32_t width, uint32_t height,
                           bool srgb, bool gen_mips) {
-    VkDevice       vkdev  = device_->get_device();
     const VkFormat format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
-    width_  = width;
-    height_ = height;
 
     // Decide the mip count. Generating mips on the GPU requires the format to
     // support linear blit as both source and destination; RGBA8 does on every
@@ -251,7 +285,6 @@ bool Texture::build_rgba_(const uint8_t* rgba, uint32_t width, uint32_t height,
             while (d > 1) { d >>= 1; ++mips; }
         }
     }
-    mip_levels_ = mips;
 
     const VkDeviceSize size = static_cast<VkDeviceSize>(width) * height * 4;
 
@@ -264,25 +297,7 @@ bool Texture::build_rgba_(const uint8_t* rgba, uint32_t width, uint32_t height,
     VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     if (mips > 1) usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
-    VkImageCreateInfo ii{};
-    ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    ii.imageType     = VK_IMAGE_TYPE_2D;
-    ii.extent        = {width, height, 1};
-    ii.mipLevels     = mips;
-    ii.arrayLayers   = 1;
-    ii.format        = format;
-    ii.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    ii.usage         = usage;
-    ii.samples       = VK_SAMPLE_COUNT_1_BIT;
-    ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
-    if (vkCreateImage(vkdev, &ii, nullptr, &image_) != VK_SUCCESS) {
-        free_staging(device_, staging, staging_mem);
-        return false;
-    }
-
-    if (!alloc_image_memory(device_, image_, memory_)) {
-        vkDestroyImage(vkdev, image_, nullptr); image_ = VK_NULL_HANDLE;
+    if (!make_image_(format, width, height, mips, usage)) {
         free_staging(device_, staging, staging_mem);
         return false;
     }
@@ -372,21 +387,22 @@ bool Texture::build_rgba_(const uint8_t* rgba, uint32_t width, uint32_t height,
 
     free_staging(device_, staging, staging_mem);
 
-    // View over all mips.
-    VkImageViewCreateInfo vi{};
-    vi.sType                           = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    vi.image                           = image_;
-    vi.viewType                        = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format                          = format;
-    vi.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-    vi.subresourceRange.baseMipLevel   = 0;
-    vi.subresourceRange.levelCount     = mips;
-    vi.subresourceRange.baseArrayLayer = 0;
-    vi.subresourceRange.layerCount     = 1;
-    if (vkCreateImageView(vkdev, &vi, nullptr, &view_) != VK_SUCCESS) {
-        return false;
-    }
-    return true;
+    return make_view_(format);
+}
+
+std::unique_ptr<Texture> Texture::create_empty(VulkanDevice* device, uint32_t width, uint32_t height,
+                                               bool srgb, VkSampler shared_sampler) {
+    auto out = std::unique_ptr<Texture>(new Texture());
+    out->device_       = device;
+    out->sampler_      = shared_sampler;
+    out->owns_sampler_ = false;
+    out->filled_       = false;
+    const VkFormat format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+    // TRANSFER_SRC: checks look at what has arrived.
+    if (out->make_image_(format, width, height, 1, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT) &&
+        out->make_view_(format)) return out;
+    spdlog::error("Texture: no room on the graphics card for a picture of {}x{}", width, height);
+    return nullptr;
 }
 
 std::unique_ptr<Texture> Texture::create_from_pixels(VulkanDevice* device,

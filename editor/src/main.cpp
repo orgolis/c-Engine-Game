@@ -2863,7 +2863,7 @@ void ShowViewport(EditorState& editor_state) {
         const bool stack_took_click = show_tools && UseStampHandles(editor_state, picture, mouse_here && !tool_ui_hot);
         over_picture->ChannelsMerge();
         const TerrainTool terrain_tool = ToolInHand(editor_state);
-        schizo::editor::TerrainGpuCache::terrain_overlay().x =
+        schizo::editor::TerrainMaterials::overlay().x =
             !viewport_playing && (terrain_tool == TerrainTool::Sculpt || terrain_tool == TerrainTool::Paint) ? static_cast<float>(editor_state.terrain_overlay_bits) : 0.0f;
 
         if (mouse_here) {
@@ -4568,7 +4568,7 @@ int main(int argc, char** argv) {
     bool        stress_draw_all   = false;
     // --stress-terrain-edit: sculpt the selected terrain a little EVERY frame,
     // reproducing what a held mouse button does. Editing is a completely
-    // different cost profile from idling — it rebuilds chunk meshes inside the
+    // different cost profile from idling — it makes pieces of the ground inside the
     // frame — and it was the half no headless measurement could reach, which is
     // how "editing drops 120 fps to 28" stayed invisible to the harness.
     bool        stress_edit       = false;
@@ -6015,9 +6015,8 @@ int main(int argc, char** argv) {
 
         // The ground of every terrain, in pieces that get coarser with the distance.
         schizo::editor::TerrainMeshes terrain_meshes;
-        // Per-terrain-entity splat material cache (splatmap + 4 tiling layers).
-        // Rebuilds when the splatmap / layer paths / tiling change.
-        schizo::editor::TerrainGpuCache terrain_gpu_cache;
+        // And what it looks like: its paint and its layers.
+        schizo::editor::TerrainMaterials terrain_materials;
 
         // ---- HZB occlusion-cull state (persists across frames) ----
         // The CPU pyramid is one frame old, so the AABB test must use the
@@ -7191,7 +7190,7 @@ int main(int argc, char** argv) {
                 GWS_PROFILE_ZONE("texture_reload_apply");
                 device.wait_idle();
                 asset_cache.rewrite_all_materials();
-                terrain_gpu_cache.rewrite_all_materials();   // terrain layer textures too
+                terrain_materials.rewrite_textures();        // terrain layer textures too
                 mat_cache.rewrite_all_materials();           // .mat + inline entity materials
                 textures_reloaded = false;
             }
@@ -12543,11 +12542,6 @@ int main(int argc, char** argv) {
                 }
             }
 
-            // Build per-frame draw list from the editor scene's entities.
-            // Entities with a MeshRendererComponent become DrawItems; others
-            // (lights, empty parents) are skipped.
-            { GWS_PROFILE_ZONE("terrain_prune"); terrain_gpu_cache.prune(editor_scene.GetScene()); }
-
             // Materials edited on disk. A save that rewrites identical bytes
             // reports 0 and rebuilds nothing; a real edit invalidates the GPU
             // materials built from the old content, which the frame sweep below
@@ -13007,16 +13001,18 @@ int main(int argc, char** argv) {
                 transparent_draws.clear();
             } else
             { GWS_PROFILE_ZONE("build_draw_items");
-              if (const auto scene = editor_scene.GetScene())
+              if (const auto scene = editor_scene.GetScene()) {
                   terrain_meshes.frame(*scene, device, cmd, cam.position, [&](const schizo::scene::Entity& e) {
                       const glm::mat4* place = ecs_bridge.world_matrix(e.GetTransform());
                       return place ? *place : e.GetTransform()->GetWorldMatrix();
                   });
+                  terrain_materials.frame(*scene, {device, terrain_mat_pool.get(), mat_pool, texture_manager, material_assets}, cmd);
+              }
               schizo::editor::build_draw_items(
                   editor_scene.GetScene(), prim_cache, mat_cache, asset_cache,
-                  terrain_meshes, terrain_gpu_cache, &device, mat_pool,
+                  terrain_meshes, terrain_materials, &device, mat_pool,
                   opaque_draws, transparent_draws, &texture_manager, &ecs_bridge,
-                  &material_assets, terrain_mat_pool.get()); }
+                  &material_assets); }
             if (render_scene) {
                 // Biome atmosphere: blend each biome's ambient light and fog in
                 // by how much of it is under the camera. Fog is changed only
@@ -14743,7 +14739,7 @@ int main(int argc, char** argv) {
         material_assets.clear();
         asset_cache.clear();
         terrain_meshes.clear();       // the ground's pieces (GPU buffers)
-        terrain_gpu_cache.clear();    // splat materials + textures
+        terrain_materials.clear();    // its paint and materials
         prim_cache.cube.reset();
         prim_cache.plane.reset();
         prim_cache.sphere.reset();

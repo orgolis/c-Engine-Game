@@ -21,6 +21,7 @@
 
 #include "terrain_pieces.h"
 #include "vulkan/vulkan_scene_mesh.h"
+#include "vulkan/vulkan_upload_batch.h"
 
 namespace schizo::scene {
 class Entity;
@@ -81,7 +82,7 @@ private:
     // What a picture that is still being drawn may need.
     struct Gone {
         std::unique_ptr<Mesh>                       mesh;
-        gws::renderer::gpu::MeshUploadBatch::Memory memory;
+        gws::renderer::gpu::UploadBatch::Memory memory;
         std::uint64_t                               frame;
     };
 

@@ -1408,9 +1408,8 @@ void ShowInspector(EditorState& editor_state) {
             if (ImGui::TreeNodeEx("Terrain", ImGuiTreeNodeFlags_DefaultOpen)) {
                 // These three sliders APPLY ON RELEASE, not on every tick.
                 //
-                // Each of them dirties the whole terrain, and a full rebuild
-                // re-meshes every chunk and uploads it: too much for every frame
-                // of a drag above a resolution of about 300.
+                // Each of them changes the whole terrain: too much for every frame of a
+                // drag above a resolution of about 300.
                 static Pending<int>   terr_pending_res;
                 static Pending<float> terr_pending_size, terr_pending_hs;
                 terr_pending_res.follow(selected_entity->GetId(), terrain_comp->GetResolution());
