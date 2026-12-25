@@ -12,6 +12,10 @@
 So glTF is the best choice when the program that made the model can write it, and the only
 one for anything with bones. FBX and USD are read since v0.9.51.
 
+A glTF may keep its numbers small (`KHR_mesh_quantization`, `gltfpack` without `-c`): a large
+model is then about half as big. One whose triangles are packed (Draco, `gltfpack -c`,
+**Compression** in Blender's export) is refused, with a message that says so.
+
 **To bring a model in**, drop its files on the editor window. They are copied to
 `assets/models`. Drop everything that belongs together at once: the `.obj` with its `.mtl`
 and pictures, the `.gltf` with its `.bin`. A `.glb`, a `.usdz` and an FBX with embedded

@@ -991,6 +991,16 @@ private:
     bool LoadFromJson(Model* model, const tinygltf::json& json_data, const std::string& filename, std::string* err, std::string* warn) {
         model->path = filename;
 
+        // Triangles that are packed (gltfpack -c, "Compression" in Blender's export): without
+        // unpacking them the file is only an empty shell. Say what to do instead.
+        for (const auto& needs : json_data.GetArrayAsArray("extensionsRequired"))
+            for (const char* packed : {"KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_meshopt_compression"})
+                if (needs.string_value == packed) {
+                    if (err) *err = std::string("its triangles are packed (") + packed + "), which cannot be read. Export it without compression; "
+                                    "smaller numbers (KHR_mesh_quantization, gltfpack without -c) are fine";
+                    return false;
+                }
+
         // Parse asset
         if (json_data.Has("asset")) {
             const auto& asset_json = json_data.Get("asset");
