@@ -106,7 +106,6 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-22] | Cheaper water and caustics | Partial | under the sea the caustics cost 2.4 ms, the water's surface 2.4 ns a pixel, and the caustics hold 257 MB | M |
 | [REN-23] | Ray tracing sees the LOD that is drawn | Missing | glTF meshes with LOD tiers: one acceleration structure per tier | M |
 | [REN-24] | Fade between the LODs of ordinary meshes | Partial | foliage fades, meshes jump | S |
-| NEW-17 | Draw both sides of a two-sided surface | Missing | a glTF, FBX or USD can ask for it, and Blender does so unless told otherwise. The back of a flag or a leaf cannot be seen | M |
 
 ### Physics
 

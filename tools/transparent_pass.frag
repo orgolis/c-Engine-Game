@@ -76,7 +76,7 @@ layout(set = 1, binding = 0) uniform MaterialUBO {
     vec4  detail;
     vec4  parallax; // w selects multiplicative glTF emission
     vec4  pbr;      // 0.9.2: x reflectance, y clearcoat, z clearcoat roughness, w sheen roughness
-    vec4  sheen;    // rgb sheen colour
+    vec4  sheen;    // rgb sheen colour, w 1: the surface has two sides
     vec4  transmission; // 0.9.3: x transmission, y thickness (object units), z attenuation distance, w dispersion
     vec4  attenuation;  // rgb attenuation colour, w caustics mode
 } mat;
@@ -222,6 +222,8 @@ void main() {
     float transmission = clamp(mat.transmission.x, 0.0, 1.0) * (1.0 - metallic);
     float thickness = max(mat.transmission.y, 0.0) * inScale;
     if (transmission > 0.0 && thickness > 0.0 && dot(normalize(inNormal), V) < 0.0) discard;
+    // A surface with two sides (this pass draws both): its back is lit as the side it is.
+    if (mat.sheen.w > 0.5 && dot(normalize(inNormal), V) < 0.0) N = -N;
 
     // The surface (pbr_brdf.glsl) from the material's factors.
     PbrSurface srf;

@@ -11,6 +11,9 @@
 // A glTF is read by three: the picture, the Mesh collider and the cooked file.
 // Each used to place a part by other nodes, so a part below a part stood in three
 // places. All three are compared with the plate, without a graphics card.
+//
+// And what is said of surfaces with two sides, whose backs are drawn too, and which
+// parts are closed bodies, whose backs are not (vulkan/two_sided.h).
 // ============================================================================
 
 #include "asset_pipeline/gltf_import.h"
@@ -20,7 +23,10 @@
 #include "test_models.h"
 #include "vulkan/vulkan_gltf_loader.h"      // what the renderer draws
 #include "vulkan/vulkan_scene_mesh.h"
+#include "vulkan/two_sided.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -28,6 +34,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <utility>
@@ -468,10 +475,127 @@ int run() {
         check(!ok && !why.empty(), "a file that is not there: " + why);
     }
 
+    // Materials with two sides: what a file says of them, and which of its parts are closed
+    // bodies, whose backs no one sees and are not drawn.
+    std::printf("[7] Surfaces with two sides, and closed bodies:\n");
+    {
+        using namespace gws::renderer::gpu;
+        const auto both = [](std::string text) {
+            const std::string at = R"("materials":[{)";
+            return text.replace(text.find(at), at.size(), at + R"("doubleSided":true,)");
+        };
+        const auto sides = [&](const char* name, const std::string& text) {
+            write(dir / "sides" / name, text);
+            const auto parsed = GltfLoader::parse(utf8(dir / "sides" / name));
+            return parsed ? GltfLoader::part_sides(*parsed) : std::vector<GltfLoader::PartSides>{};
+        };
+        const auto one = sides("one.gltf", gltf(How{})), two = sides("two.gltf", both(gltf(How{})));
+        check(one.size() == 1 && !one[0].two_sided && two.size() == 1 && two[0].two_sided && !two[0].closed, "a glTF plate has one side, and two when the file says so");
+        const auto mirror = sides("mirror.gltf", both(gltf(How{}, {.nodes = R"([{"mesh":0,"scale":[-1,1,1]}])"})));
+        check(mirror.size() == 1 && mirror[0].two_sided && mirror[0].corners_turned, "one on a node that mirrors it has its corners turned round");
+        ImportedScene s;
+        How u;
+        write(dir / "sides" / "one.usda", usda(u));
+        const bool plain = import_model(utf8(dir / "sides" / "one.usda"), s, &why) && std::find(s.two_sided.begin(), s.two_sided.end(), true) == s.two_sided.end();
+        u.more = "        uniform bool doubleSided = 1\n";
+        write(dir / "sides" / "two.usda", usda(u));
+        const bool said = import_model(utf8(dir / "sides" / "two.usda"), s, &why) && static_cast<size_t>(s.nodes.at(0).material) < s.two_sided.size() &&
+                          s.two_sided[static_cast<size_t>(s.nodes[0].material)];
+        check(plain && said, "a USD mesh too, by the material it uses");
+
+        // A box of six faces, each with corners of its own, as every format has them.
+        struct Body { std::vector<SceneVertex> points; std::vector<uint32_t> corners; std::vector<Submesh> parts; };
+        const auto add_box = [](Body& b, glm::vec3 at, int faces, int parts) {
+            for (int f = 0; f < faces; ++f) {
+                const int   axis = f / 2;
+                const float way  = f % 2 ? 1.0f : -1.0f;
+                glm::vec3 n(0.0f), x(0.0f), y(0.0f);
+                n[axis] = way; x[(axis + 1) % 3] = way; y[(axis + 2) % 3] = 1.0f;   // cross(x, y) = n
+                const uint32_t first = static_cast<uint32_t>(b.points.size());
+                for (const glm::vec2 c : {glm::vec2(-1, -1), glm::vec2(1, -1), glm::vec2(1, 1), glm::vec2(-1, 1)}) {
+                    SceneVertex v{};
+                    v.position = at + n + x * c.x + y * c.y;
+                    v.normal   = n;
+                    b.points.push_back(v);
+                }
+                if (f * parts / 6 != (f - 1) * parts / 6 || f == 0) {
+                    b.parts.push_back({});
+                    b.parts.back().lods.push_back({static_cast<uint32_t>(b.corners.size()), 0, 0.0f});
+                }
+                for (const uint32_t c : {0u, 1u, 2u, 0u, 2u, 3u}) b.corners.push_back(first + c);
+                b.parts.back().lods[0].index_count += 6;
+            }
+        };
+        const auto closed = [&](Body& b, std::vector<bool> open = {}) {
+            mark_closed_parts(b.points, b.corners, b.parts, open);
+            std::string out;
+            for (const Submesh& p : b.parts) out += p.closed ? '1' : '0';
+            return out;
+        };
+        Body box, lidless, halves, cut, apart;
+        add_box(box, {}, 6, 1);
+        check(closed(box) == "1", "a box is closed, though no two of its faces share a point");
+        add_box(lidless, {}, 5, 1);
+        check(closed(lidless) == "0", "without its lid it is not");
+        add_box(halves, {}, 6, 2);
+        check(closed(halves) == "11", "a box of two materials is closed");
+        check(closed(halves, {false, true}) == "00", "but not when one of them can be seen through");
+        add_box(apart, {}, 6, 1);
+        add_box(apart, {5, 0, 0}, 5, 1);
+        check(closed(apart) == "10", "an open box beside a closed one leaves that closed");
+        // Turned inside out by turning every triangle round.
+        cut = box;
+        for (size_t t = 0; t + 2 < cut.corners.size(); t += 3) std::swap(cut.corners[t + 1], cut.corners[t + 2]);
+        check(closed(cut) == "0", "one that is inside out is not: its backs are what there is to see");
+        std::swap(box.corners[1], box.corners[2]);
+        check(closed(box) == "0", "nor one with a single triangle turned round");
+        std::swap(box.corners[1], box.corners[2]);
+
+        // What is drawn of it.
+        closed(box); closed(lidless);
+        MaterialUniforms plain_look, look;
+        look.sheen.w = 1.0f;
+        const glm::mat4 here(1.0f), mirrored(glm::vec4(-1, 0, 0, 0), glm::vec4(0, 1, 0, 0), glm::vec4(0, 0, 1, 0), glm::vec4(0, 0, 0, 1));
+        const auto drawn = [&](const MaterialUniforms& m, const Submesh& p, const glm::mat4& at, bool mesh_both = false) {
+            return draw_sides(mesh_both, m, p, at);
+        };
+        check(drawn(plain_look, lidless.parts[0], here) == DrawSides::Front && drawn(plain_look, lidless.parts[0], mirrored) == DrawSides::Front,
+              "a material with one side is drawn from one");
+        check(drawn(look, lidless.parts[0], here) == DrawSides::BothTurned, "one with two sides from both");
+        check(drawn(look, box.parts[0], here) == DrawSides::Front, "a closed body from one, so it costs what it did");
+        MaterialUniforms holes = look;
+        holes.emissive_factor.a = 0.5f;
+        check(drawn(holes, box.parts[0], here) == DrawSides::BothTurned, "but from both with holes in it");
+        Submesh turned = box.parts[0];
+        turned.corners_turned = true;
+        check(drawn(look, box.parts[0], mirrored) == DrawSides::BothMirrored && drawn(look, turned, mirrored) == DrawSides::Front,
+              "a mirrored object from both, unless its corners were turned round for it");
+        check(drawn(look, box.parts[0], here, true) == DrawSides::Both, "a mesh whose corners run either way as ever");
+        check(!shows_backs(plain_look, lidless.parts[0]) && shows_backs(look, lidless.parts[0]) && !shows_backs(look, box.parts[0]), "and rays go by the same");
+
+        // What it costs to find out: a grid of 700 x 700 squares, a million triangles.
+        Body large;
+        constexpr uint32_t n = 700;
+        for (uint32_t y = 0; y <= n; ++y)
+            for (uint32_t x = 0; x <= n; ++x) {
+                SceneVertex v{};
+                v.position = glm::vec3(x, 0, y) * 0.1f;
+                large.points.push_back(v);
+                const uint32_t at = y * (n + 1) + x;
+                if (x < n && y < n) for (const uint32_t c : {at, at + n + 1, at + n + 2, at, at + n + 2, at + 1}) large.corners.push_back(c);
+            }
+        large.parts.push_back({});
+        large.parts[0].lods.push_back({0, static_cast<uint32_t>(large.corners.size()), 0.0f});
+        const auto  start = std::chrono::steady_clock::now();
+        const bool  open  = closed(large) == "0";
+        const auto  took  = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        check(open, "a field is open (looked at in " + std::to_string(took) + " ms, " + std::to_string(large.corners.size() / 3) + " triangles)");
+    }
+
     // The samples that come with the reader, once as text and once binary. A number
     // like 0.01 lies in a binary file as eight bytes; the reader, optimised, once read
     // all of those as 0, and with a unit of 0 the model is nowhere.
-    std::printf("[7] Binary USD files are what their text files are:\n");
+    std::printf("[8] Binary USD files are what their text files are:\n");
     const std::string samples = "third_party/tinyusdz/models/";
     std::vector<std::pair<std::string, Extent>> binary;
     const char* pairs[][2] = {{"blendshape", "blendshape.usda"}, {"skintest", "skintest.usda"}, {"translated-cube", "translated-cube.usda"},
@@ -486,7 +610,7 @@ int run() {
         binary.emplace_back(samples + n + ".usdc", a);
     }
 
-    std::printf("[8] The same files from eight threads at once:\n");
+    std::printf("[9] The same files from eight threads at once:\n");
     {
         const std::vector<std::string> files = write_plates(dir / "many");
         int bad[8] = {};

@@ -57,6 +57,7 @@ ATTENUATION_COLOR=0.2,0.85,0.35   # what white light turns into after...
 ATTENUATION_DISTANCE=0.6          # ...this many metres inside (0: no absorption)
 DISPERSION=1               # the IOR per colour: a crystal's rainbow (0 none)
 CAUSTICS=auto              # auto (transmissive ones do) | on (a mirror too) | off
+DOUBLE_SIDED=0             # 1: the backs are drawn too ("Two sides" in the editor)
 ```
 
 Plus the maps (base colour, normal, metallic-roughness, occlusion, emissive,
@@ -64,11 +65,28 @@ detail, height), UV tiling and the alpha mode -- see `engine/core/assets/materia
 
 On the GPU a material is `MaterialUniforms` (160 bytes):
 `pbr = (reflectance, clearcoat, clearcoat roughness, sheen roughness)`,
-`sheen = (sheen colour, -)`, `transmission = (transmission, thickness,
+`sheen = (sheen colour, two sides)`, `transmission = (transmission, thickness,
 attenuation distance, dispersion)` and `attenuation = (colour, caustics mode)`
 follow the original factors. Every shader that
 declares the block (`gbuffer_scene.frag`, `transparent_pass.frag`, the shader
 graph's preamble) mirrors it; `tools/regen_spirv.py` rebuilds them together.
+
+### Two sides
+
+*Two sides* is for what has no thickness: a leaf, a flag, a sheet of paper. The backs of its
+triangles are drawn, and their normal is turned round, so they are lit as the side that is seen.
+Until now the setting was in the file and did nothing.
+
+- The g-buffer has pipelines of their own for it (`scene_pipeline_turned_` and its like), with the
+  turning compiled in (`kTurnBacks` in `gbuffer_scene.frag`). Materials with one side are drawn by
+  the ones they had, and pay nothing.
+- `draw_sides()` in `two_sided.h` decides for each draw. Draws with different answers use different
+  pipelines, so they are never in one batch. Parts of a model that are
+  [closed bodies](MODELS_AND_COLLIDERS.md#surfaces-with-two-sides) are drawn from one side.
+- Rays: the record of a part says that it has two sides (`emissive.w`, 2 beside the 1 for corner
+  colours). A probe that sees the back of a leaf then sees a surface, not the inside of a body.
+- A material graph draws the front only. A mesh whose corners run either way (some OBJ files) is
+  drawn from both sides as ever, without turning a normal: its fronts are not known.
 
 ### Changing one in the Inspector
 

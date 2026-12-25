@@ -67,6 +67,7 @@ bool import_gltf(const std::string& path, ImportedScene& out, std::string* why) 
         const std::string tex = base_color_uri(model, mat, base_dir);
         if (!tex.empty()) std::snprintf(cm.albedo_tex, sizeof(cm.albedo_tex), "%s", tex.c_str());
         out.materials.push_back(cm);
+        out.two_sided.push_back(mat.doubleSided);
         out.albedo.push_back(ImportedTexture{tex, -1});   // the whole path: `cm` has room for 127 letters
     }
     int default_mat = -1;

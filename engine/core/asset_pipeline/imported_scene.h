@@ -74,6 +74,7 @@ struct ImportedScene {
     std::vector<ImportedMeshData> meshes;
     std::vector<CookedMaterial>   materials;
     std::vector<ImportedTexture>  albedo;      // of materials[i]; may be shorter
+    std::vector<bool>             two_sided;   // of materials[i]; may be shorter. Not in a .pak, whose models show both sides anyway
     std::vector<ImportedImage>    images;
     std::vector<CookedNode>       nodes;
     // Source files this scene was built from BESIDES the main source itself —

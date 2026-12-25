@@ -190,7 +190,7 @@ public:
         params.emissive_factor = glm::vec4(desc.emissive_linear(), cutoff);
         // The surface model's layer (0.9.2): reflectance, clearcoat, sheen.
         params.pbr   = glm::vec4(desc.reflectance, desc.clearcoat, desc.clearcoat_roughness, desc.sheen_roughness);
-        params.sheen = glm::vec4(desc.sheen_color, 0.0f);
+        params.sheen = glm::vec4(desc.sheen_color, desc.double_sided ? 1.0f : 0.0f);
         // Light through the surface (0.9.3).
         params.transmission = glm::vec4(desc.transmission, desc.thickness,
                                         desc.attenuation_distance, desc.dispersion);

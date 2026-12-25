@@ -202,7 +202,8 @@ Post-Processing > Quality:
   Without it the card drops those triangles one by one, after working out their corners. The
   picture is the same either way. It is asked of models in full detail that are drawn from one
   side: glTF and the built-in shapes, OBJ when its normals agree with its triangles; not of
-  characters, terrain and plants.
+  characters, terrain and plants, nor of an open part whose material has
+  [two sides](MODELS_AND_COLLIDERS.md#surfaces-with-two-sides).
 
 Ray-traced shadow rays start lifted off the surface by an amount that also grows with the
 distance from the camera. Far ground is drawn with fewer triangles than the rays meet, up to

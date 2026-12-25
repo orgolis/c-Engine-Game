@@ -20,6 +20,8 @@
 //   5. Makes room for more materials than any fixed number.
 //   6. Makes the small depth picture the hidden test reads, from pictures of odd sizes:
 //      a gap of one pixel is in the part of it that covers that pixel.
+//   7. Draws a sheet from behind: nothing of it is there, and with two sides it is, with
+//      its normal turned to the eye. The same alone and many at once, and mirrored.
 //
 //   model_check [model files...]        (default: scans assets/models)
 
@@ -31,7 +33,11 @@
 #include "vulkan/vulkan_rt_scene.h"
 #include "vulkan/vulkan_scene_material.h"
 #include "vulkan/culling.h"
+#include "vulkan/camera_depth.h"
+#include "vulkan/vulkan_g_buffer.h"
 #include "vulkan/vulkan_hzb_culler.h"
+#include "vulkan/two_sided.h"
+#include "profiler/live_switches.h"
 #include "asset_pipeline/model_import.h"
 #include "jobs/job_system.h"
 #include "../modelimport_check/test_models.h"   // the plate in every format
@@ -50,6 +56,7 @@
 #include <vector>
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/packing.hpp>
 
 using namespace gws::renderer::gpu;
 namespace fs = std::filesystem;
@@ -212,6 +219,15 @@ static int check_rays(VulkanDevice& device, MaterialPool* pool) {
     update();
     r = records();
     check(r.size() == 5 && r[0].glow[3] == 0.0f && r[2].glow[3] == 1.0f && r[4].glow[3] == 1.0f, "a ray knows which of the two has colours");
+
+    // Two sides: beside the colours in the same number.
+    colour[1].sheen.w = 1.0f;
+    const auto both = Material::create(pool, colour[1], nullptr, nullptr, nullptr, nullptr, nullptr);
+    draws[0].material = both.get();
+    draws[4].material = both.get();
+    update();
+    r = records();
+    check(r.size() == 5 && r[0].glow[3] == 2.0f && r[1].glow[3] == 0.0f && r[4].glow[3] == 3.0f, "and which has two sides");
     return failures;
 }
 
@@ -522,6 +538,161 @@ static int check_graph_preview() {
     return ok ? 0 : 1;
 }
 
+/// A surface with two sides is there from behind too, and is lit as the side that is seen.
+static int check_two_sides(VulkanDevice& device, MaterialPool* pool, VkDescriptorSetLayout layout) {
+    int failures = 0;
+    const auto check = [&](bool ok, const std::string& what) {
+        std::printf("[%s] %s\n", ok ? "OK  " : "FAIL", what.c_str());
+        failures += ok ? 0 : 1;
+    };
+    constexpr uint32_t kSize = 64;
+    GBufferConfig config{};
+    config.width = config.height = kSize;
+    config.material_set_layout = layout;
+    config.readable = true;
+    const auto picture = VulkanGBuffer::create(&device, config);
+    if (!picture) { check(false, "a picture to draw into"); return failures; }
+
+    // A sheet that looks along +z, and a ball of 48 x 24 squares, whole and without its top.
+    std::vector<SceneVertex> points;
+    std::vector<uint32_t>    corners;
+    for (const glm::vec2 c : {glm::vec2(-1, -1), glm::vec2(1, -1), glm::vec2(1, 1), glm::vec2(-1, 1)}) {
+        SceneVertex v{};
+        v.position = glm::vec3(c, 0);
+        v.normal   = {0, 0, 1};
+        v.tangent  = {1, 0, 0, 1};
+        points.push_back(v);
+    }
+    const auto made = [&](const std::vector<uint32_t>& triangles) {
+        std::vector<Submesh> parts(1);
+        parts[0].lods.push_back({0, static_cast<uint32_t>(triangles.size()), 0.0f});
+        mark_closed_parts(points, triangles, parts, {false});
+        return Mesh::create(&device, points, triangles, parts);
+    };
+    const auto sheet = made({0, 1, 2, 0, 2, 3});
+    points.clear();
+    constexpr uint32_t kRound = 48, kHigh = 24;
+    for (uint32_t y = 0; y <= kHigh; ++y)
+        for (uint32_t x = 0; x < kRound; ++x) {
+            const float up = glm::pi<float>() * float(y) / kHigh, a = glm::two_pi<float>() * float(x) / kRound;
+            SceneVertex v{};
+            v.normal   = y == 0 ? glm::vec3(0, 1, 0) : y == kHigh ? glm::vec3(0, -1, 0) : glm::vec3(std::sin(up) * std::cos(a), std::cos(up), std::sin(up) * std::sin(a));
+            v.position = v.normal;
+            v.tangent  = {-std::sin(a), 0, std::cos(a), 1};
+            points.push_back(v);
+        }
+    for (uint32_t y = 0; y < kHigh; ++y)
+        for (uint32_t x = 0; x < kRound; ++x) {
+            const uint32_t a = y * kRound + x, b = y * kRound + (x + 1) % kRound;
+            for (const uint32_t c : {a, b, b + kRound, a, b + kRound, a + kRound}) corners.push_back(c);
+        }
+    const auto ball = made(corners);
+    corners.erase(corners.begin(), corners.begin() + kRound * 6 * 4);
+    const auto bowl = made(corners);
+    check(ball->submeshes()[0].closed && !bowl->submeshes()[0].closed && !sheet->submeshes()[0].closed, "a ball is closed, a bowl and a sheet are not");
+
+    MaterialUniforms look;
+    look.roughness_factor = 0.25f;   // what the picture says where something is drawn
+    const auto one = Material::create(pool, look, nullptr, nullptr, nullptr, nullptr, nullptr);
+    look.sheen.w = 1.0f;
+    const auto two = Material::create(pool, look, nullptr, nullptr, nullptr, nullptr, nullptr);
+
+    struct Seen { size_t pixels = 0; glm::vec3 middle{0.0f}; uint32_t calls = 0, triangles = 0, backs = 0; };
+    const auto draw = [&](const std::vector<DrawItem>& draws, const glm::vec3& eye) {
+        const glm::mat4 view = glm::lookAt(eye, glm::vec3(eye.x, eye.y, 0.0f), glm::vec3(0, 1, 0));
+        glm::mat4 proj = glm::perspective(glm::radians(60.0f), 1.0f, 0.1f, 100.0f);
+        proj[1][1] *= -1.0f;   // as the cameras do: else the fronts would be the backs
+        const Frustum   frustum = Frustum::from_matrix(proj * view);
+        VkBufferCreateInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bi.size  = VkDeviceSize{kSize} * kSize * 8;
+        bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        vkCreateBuffer(device.get_device(), &bi, nullptr, &buffer);
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(device.get_device(), buffer, &req);
+        VkMemoryAllocateInfo ai{};
+        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        ai.allocationSize  = req.size;
+        ai.memoryTypeIndex = device.find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        vkAllocateMemory(device.get_device(), &ai, nullptr, &memory);
+        vkBindBufferMemory(device.get_device(), buffer, memory, 0);
+        Seen seen;
+        run_now(device, [&](VkCommandBuffer cmd) {
+            picture->begin_geometry_pass(cmd);
+            picture->draw_items(cmd, view, camera_depth(proj), eye, draws.data(), draws.size(), &seen.calls, &seen.triangles, nullptr, nullptr, &frustum);
+            picture->end_geometry_pass(cmd);
+            VkImageMemoryBarrier b{};
+            b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            b.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = picture->get_normal_image();
+            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {kSize, kSize, 1};
+            vkCmdCopyImageToBuffer(cmd, picture->get_normal_image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &region);
+        });
+        seen.backs = picture->last_back_triangles();
+        const auto bytes = read_back(device, buffer, bi.size);
+        vkDestroyBuffer(device.get_device(), buffer, nullptr);
+        vkFreeMemory(device.get_device(), memory, nullptr);
+        for (uint32_t i = 0; i < kSize * kSize; ++i) {
+            uint64_t half4 = 0;
+            std::memcpy(&half4, bytes.data() + size_t{i} * 8, 8);
+            const glm::vec4 n = glm::unpackHalf4x16(half4);
+            if (std::abs(n.w - 0.25f) > 0.01f) continue;
+            ++seen.pixels;
+            if (i == kSize / 2 * kSize + kSize / 2) seen.middle = glm::vec3(n);
+        }
+        return seen;
+    };
+    const auto item = [](const Mesh& mesh, const Material& material, const glm::mat4& at = glm::mat4(1.0f)) {
+        DrawItem d{};
+        d.mesh     = &mesh;
+        d.material = &material;
+        d.model    = at;
+        return d;
+    };
+    const auto towards = [](const Seen& s, float z) { return s.pixels > 200 && std::abs(s.middle.z - z) < 0.01f; };
+    const glm::vec3 before(0, 0, 3), behind(0, 0, -3);
+    const glm::mat4 mirror = glm::scale(glm::mat4(1.0f), glm::vec3(-1, 1, 1));
+    const auto alone = ::gws::live::NoInstancing;
+    const bool was = ::gws::live::on(alone);
+    for (const bool many : {true, false}) {
+        ::gws::live::g_slots[alone].set.store(!many);
+        const std::string how = many ? " (drawn as one of many)" : " (drawn alone)";
+        const Seen front = draw({item(*sheet, *one)}, before), nothing = draw({item(*sheet, *one)}, behind);
+        check(towards(front, 1) && nothing.pixels == 0, "a sheet with one side is there from the front and not from behind" + how);
+        const Seen same = draw({item(*sheet, *two)}, before), back = draw({item(*sheet, *two)}, behind);
+        check(towards(same, 1) && same.pixels == front.pixels && towards(back, -1) && back.pixels == front.pixels,
+              "one with two sides from both, its normal towards the eye" + how);
+        const Seen other = draw({item(*sheet, *two, mirror)}, before), far_side = draw({item(*sheet, *two, mirror)}, behind);
+        check(towards(other, 1) && towards(far_side, -1), "a mirrored one too" + how);
+    }
+    ::gws::live::g_slots[alone].set.store(was);
+
+    // Side by side in one list: each by its own material.
+    const auto beside = [](float x) { return glm::translate(glm::mat4(1.0f), glm::vec3(x, 0, 0)); };
+    const Seen pair = draw({item(*sheet, *one, beside(-1.5f)), item(*sheet, *two, beside(0)), item(*sheet, *one, beside(1.5f)), item(*sheet, *two, beside(0.2f))}, {0, 0, -6});
+    const Seen only = draw({item(*sheet, *two, beside(0)), item(*sheet, *two, beside(0.2f))}, {0, 0, -6});
+    check(pair.pixels == only.pixels && pair.calls == 2 && only.calls == 1, "among sheets with one side each keeps its own, in a draw for each kind");
+
+    // The clusters of a ball that show their backs are left out, two sides or not; those of a bowl are not.
+    picture->set_cull_cluster_backs(true);
+    const glm::vec3 above(0, 0.001f, 3);
+    const Seen ball_one = draw({item(*ball, *one)}, above), ball_two = draw({item(*ball, *two)}, above), bowl_two = draw({item(*bowl, *two)}, above);
+    check(ball_one.backs > 0 && ball_two.backs == ball_one.backs && ball_two.triangles == ball_one.triangles && ball_two.pixels == ball_one.pixels,
+          "a closed ball with two sides costs what one with one side does: " + std::to_string(ball_two.triangles) + " triangles, " + std::to_string(ball_two.backs) + " left out");
+    check(bowl_two.backs == 0 && bowl_two.pixels > 200, "and no back of a bowl is left out");
+    return failures;
+}
+
 /// A flat field gets simpler, the houses on it do not: every level of detail has to be
 /// smaller than the one before, or it is not there.
 static int check_levels() {
@@ -652,7 +823,7 @@ int main(int argc, char** argv) {
     gws::jobs::JobSystem::instance().init();
 
     schizo::editor::AssetMeshCache cache;
-    int failures = argc > 1 ? 0 : check_graph_preview() + check_levels() + check_plates(device, pool) + check_rays(device, pool) + check_pool(device, layout) + check_depth_levels(device);
+    int failures = argc > 1 ? 0 : check_graph_preview() + check_levels() + check_plates(device, pool) + check_rays(device, pool) + check_pool(device, layout) + check_depth_levels(device) + check_two_sides(device, pool, layout);
 
     for (const std::string& path : paths) {
         const auto* scene = cache.get_or_load(path, &device, pool);

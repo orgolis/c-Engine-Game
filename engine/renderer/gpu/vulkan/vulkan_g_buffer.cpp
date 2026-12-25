@@ -21,6 +21,7 @@
 #include "vulkan_occlusion_culler.h"
 #include "vulkan_hzb_culler.h"
 #include "culling.h" // Frustum for per-meshlet culling
+#include "two_sided.h"
 #include "jobs/job_system.h"
 #include "profiler/profiler.h"
 #include <optional>
@@ -79,6 +80,7 @@ std::unique_ptr<VulkanGBuffer> VulkanGBuffer::create(VulkanDevice* device,
         
         // Create normal image (RGBA16F)
         VkImageCreateInfo norm_info = pos_info;
+        if (config.readable) norm_info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         if (vkCreateImage(vk_device, &norm_info, nullptr, &gbuffer->normal_image_) != VK_SUCCESS) {
             throw std::runtime_error("Failed to create normal image");
         }
@@ -480,11 +482,17 @@ void VulkanGBuffer::create_scene_pipeline() {
     if (scene_pipeline_none_ == VK_NULL_HANDLE)
         throw std::runtime_error("Failed to create scene pipeline (no-cull)");
 
+    // Without them a surface with two sides shows both, its backs lit like its fronts.
+    scene_pipeline_turned_   = build_scene_variant(vert->handle, frag->handle, VK_CULL_MODE_NONE, VK_NULL_HANDLE, false, 1);
+    scene_pipeline_mirrored_ = build_scene_variant(vert->handle, frag->handle, VK_CULL_MODE_NONE, VK_NULL_HANDLE, false, 2);
+
     if (device_->depth_clamp_enabled()) {
         scene_pipeline_back_clamp_ = build_scene_variant(vert->handle, frag->handle, VK_CULL_MODE_BACK_BIT,
                                                          VK_NULL_HANDLE, true);
         scene_pipeline_none_clamp_ = build_scene_variant(vert->handle, frag->handle, VK_CULL_MODE_NONE,
                                                          VK_NULL_HANDLE, true);
+        scene_pipeline_turned_clamp_ = build_scene_variant(vert->handle, frag->handle, VK_CULL_MODE_NONE,
+                                                           VK_NULL_HANDLE, true, 1);
     }
 
     // Kept so a material-graph variant reuses the EXACT vertex stage. A graph
@@ -563,6 +571,8 @@ bool VulkanGBuffer::create_instancing(VkDevice vk_device, VkShaderModule scene_f
                                                    instanced_pipeline_layout_);
     instanced_pipeline_none_ = build_scene_variant(vert->handle, scene_frag, VK_CULL_MODE_NONE,
                                                    instanced_pipeline_layout_);
+    instanced_pipeline_turned_ = build_scene_variant(vert->handle, scene_frag, VK_CULL_MODE_NONE,
+                                                     instanced_pipeline_layout_, false, 1);
     return instanced_pipeline_back_ != VK_NULL_HANDLE && instanced_pipeline_none_ != VK_NULL_HANDLE;
 }
 
@@ -639,6 +649,7 @@ bool VulkanGBuffer::enable_gpu_instances(VkDescriptorSetLayout draw_set_layout) 
     gpu_inst_frag_keepalive_ = std::static_pointer_cast<void>(frag);
     gpu_inst_back_ = build_scene_variant(vert->handle, frag->handle, VK_CULL_MODE_BACK_BIT, gpu_inst_layout_);
     gpu_inst_none_ = build_scene_variant(vert->handle, frag->handle, VK_CULL_MODE_NONE, gpu_inst_layout_);
+    gpu_inst_turned_ = build_scene_variant(vert->handle, frag->handle, VK_CULL_MODE_NONE, gpu_inst_layout_, false, 1);
     if (!gpu_inst_back_ || !gpu_inst_none_) return false;
     // Voxel bricks (0.9.15): their own stages, the same state; drawn from both sides.
     auto vvert = shader_registry_->create_from_spirv(kFoliageVoxelVertSpv, kFoliageVoxelVertSpv_size,
@@ -669,6 +680,11 @@ void VulkanGBuffer::draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances& 
         const auto& b = gi.bucket(i);
         if (!b.mesh || !b.material) continue;
         VkPipeline pipe = b.voxel ? gpu_inst_voxel_ : b.double_sided ? gpu_inst_none_ : gpu_inst_back_;
+        if (!b.voxel && !b.double_sided && b.submesh < b.mesh->submeshes().size()) {
+            const Submesh& part = b.mesh->submeshes()[b.submesh];
+            if (shows_backs(b.material->params(), part))
+                pipe = gpu_inst_turned_ && !shown_mirrored(part, b.local) ? gpu_inst_turned_ : gpu_inst_none_;
+        }
         if (pipe == VK_NULL_HANDLE) continue;
         if (pipe != last_pipeline) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
@@ -692,6 +708,8 @@ void VulkanGBuffer::draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances& 
 void VulkanGBuffer::destroy_instancing(VkDevice vk_device) {
     if (gpu_inst_back_) vkDestroyPipeline(vk_device, gpu_inst_back_, nullptr);
     if (gpu_inst_none_) vkDestroyPipeline(vk_device, gpu_inst_none_, nullptr);
+    if (gpu_inst_turned_) vkDestroyPipeline(vk_device, gpu_inst_turned_, nullptr);
+    gpu_inst_turned_ = VK_NULL_HANDLE;
     if (gpu_inst_voxel_) vkDestroyPipeline(vk_device, gpu_inst_voxel_, nullptr);
     gpu_inst_voxel_ = VK_NULL_HANDLE;
     if (gpu_inst_layout_) vkDestroyPipelineLayout(vk_device, gpu_inst_layout_, nullptr);
@@ -699,6 +717,8 @@ void VulkanGBuffer::destroy_instancing(VkDevice vk_device) {
     gpu_inst_layout_ = VK_NULL_HANDLE;
     if (instanced_pipeline_back_) vkDestroyPipeline(vk_device, instanced_pipeline_back_, nullptr);
     if (instanced_pipeline_none_) vkDestroyPipeline(vk_device, instanced_pipeline_none_, nullptr);
+    if (instanced_pipeline_turned_) vkDestroyPipeline(vk_device, instanced_pipeline_turned_, nullptr);
+    instanced_pipeline_turned_ = VK_NULL_HANDLE;
     if (instanced_pipeline_layout_) vkDestroyPipelineLayout(vk_device, instanced_pipeline_layout_, nullptr);
     instanced_pipeline_back_ = instanced_pipeline_none_ = VK_NULL_HANDLE;
     instanced_pipeline_layout_ = VK_NULL_HANDLE;
@@ -722,7 +742,7 @@ void VulkanGBuffer::destroy_instancing(VkDevice vk_device) {
 // drifts the first time either side is touched.
 VkPipeline VulkanGBuffer::build_scene_variant(VkShaderModule vert, VkShaderModule frag,
                                               VkCullModeFlags cull, VkPipelineLayout layout,
-                                              bool depth_clamp) {
+                                              bool depth_clamp, uint32_t turn_backs) {
     VkDevice vk_device = device_->get_device();
 
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
@@ -734,6 +754,9 @@ VkPipeline VulkanGBuffer::build_scene_variant(VkShaderModule vert, VkShaderModul
     stages[1].stage  = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = frag;
     stages[1].pName  = "main";
+    const VkSpecializationMapEntry turn_at{0, 0, sizeof turn_backs};
+    const VkSpecializationInfo     turn{1, &turn_at, sizeof turn_backs, &turn_backs};
+    if (turn_backs != 0) stages[1].pSpecializationInfo = &turn;
 
     const Mesh::ColoredInput input(*device_);
 
@@ -1154,11 +1177,18 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
     inst_groups_.clear();
     std::unordered_map<uint64_t, uint32_t> group_of;   // key hash -> group (few entries)
 
+    // Which sides of a draw are drawn (two_sided.h). A material with one side is asked no more.
+    const auto sides_of = [&](const DrawItem& d) {
+        static const Submesh none;
+        const auto& parts = d.mesh->submeshes();
+        return draw_sides(d.mesh->is_double_sided(), d.material->params(), d.submesh_index < parts.size() ? parts[d.submesh_index] : none, d.model);
+    };
+
     // Clusters that only show their backs (set_cull_cluster_backs). Where the eye is in
     // the model's own space, for a draw this can be asked of: drawn from one side only, and
     // not mirrored (the card then shows the other sides).
-    const auto eye_for_backs = [&](const DrawItem& d, glm::vec3& eye) -> bool {
-        if (!cull_cluster_backs_ || d.mesh->is_double_sided()) return false;
+    const auto eye_for_backs = [&](const DrawItem& d, DrawSides sides, glm::vec3& eye) -> bool {
+        if (!cull_cluster_backs_ || sides != DrawSides::Front) return false;
         if (!(glm::determinant(glm::mat3(d.model)) > 0.0f)) return false;
         eye = glm::vec3(glm::inverse(d.model) * glm::vec4(camera_position, 1.0f));
         return true;
@@ -1178,6 +1208,8 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
             return false;                                   // material-graph pipeline
         if (d.no_near_clip && scene_pipeline_back_clamp_ != VK_NULL_HANDLE)
             return false;                                   // depth-clamped pipeline (the held gun)
+        const DrawSides sides = sides_of(d);
+        if (sides == DrawSides::BothMirrored) return false; // the pipeline for mirrored objects
         const AABB& bb = d.mesh->bounding_box();
         const glm::vec3 local_center = (bb.min + bb.max) * 0.5f;
         const glm::vec3 draw_origin  = glm::vec3(d.model * glm::vec4(local_center, 1.0f));
@@ -1201,7 +1233,7 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
                     if (!meshlet_frustum->is_sphere_visible(wc, ml.radius * scale)) return false;
                 }
                 glm::vec3 eye;
-                if (mls.size() >= kBacksLeast && eye_for_backs(d, eye)) {
+                if (mls.size() >= kBacksLeast && eye_for_backs(d, sides, eye)) {
                     size_t backs = 0;
                     for (const auto& ml : mls)
                         if (cluster_faces_away(ml.center, ml.radius, ml.cone_axis, ml.cone_cutoff, eye)) ++backs;
@@ -1212,7 +1244,9 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
         const size_t li = d.mesh->clamped_lod(d.submesh_index, lod);
         if (li == static_cast<size_t>(-1)) return false;    // nothing to draw: old path skips it
         lod_out  = static_cast<uint32_t>(li);
-        pipe_out = d.mesh->is_double_sided() ? instanced_pipeline_none_ : instanced_pipeline_back_;
+        pipe_out = sides == DrawSides::Front ? instanced_pipeline_back_
+                 : sides == DrawSides::BothTurned && instanced_pipeline_turned_ != VK_NULL_HANDLE ? instanced_pipeline_turned_
+                                                                                                  : instanced_pipeline_none_;
         return true;
     };
 
@@ -1295,7 +1329,7 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
 
         // Pick pipeline: terrain splat for terrain draws (when available),
         // else cull-back for trustworthy CCW meshes, cull-none for untrusted
-        // (OBJ-loaded) meshes. Rebind only when changing.
+        // (OBJ-loaded) meshes and for materials with two sides. Rebind only when changing.
         // A graph pipeline wins when the draw asks for one AND one exists.
         // Falling back to stock shading when it does not is deliberate: a
         // material that fails to compile should look wrong, not vanish.
@@ -1313,14 +1347,21 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
                                  terrain_pipe != VK_NULL_HANDLE &&
                                  d.terrain_material != nullptr;
 
+        const DrawSides sides = sides_of(d);
+        VkPipeline both = sides == DrawSides::BothTurned ? scene_pipeline_turned_
+                        : sides == DrawSides::BothMirrored ? scene_pipeline_mirrored_ : scene_pipeline_none_;
+        if (both == VK_NULL_HANDLE) both = scene_pipeline_none_;
+        VkPipeline both_clamp = sides == DrawSides::BothTurned ? scene_pipeline_turned_clamp_ : scene_pipeline_none_clamp_;
+        if (both_clamp == VK_NULL_HANDLE) both_clamp = scene_pipeline_none_clamp_;
+
         VkPipeline pipeline =
             (d.use_graph_material && graph_pipeline_ != VK_NULL_HANDLE) ? graph_pipeline_
             : use_terrain                                               ? terrain_pipe
             : (d.no_near_clip && scene_pipeline_back_clamp_ != VK_NULL_HANDLE &&
                scene_pipeline_none_clamp_ != VK_NULL_HANDLE)
-                ? (d.mesh->is_double_sided() ? scene_pipeline_none_clamp_ : scene_pipeline_back_clamp_)
-            : d.mesh->is_double_sided()                                 ? scene_pipeline_none_
-                                                                        : scene_pipeline_back_;
+                ? (sides == DrawSides::Front ? scene_pipeline_back_clamp_ : both_clamp)
+            : sides == DrawSides::Front                                 ? scene_pipeline_back_
+                                                                        : both;
         if (pipeline != last_pipeline) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             last_pipeline = pipeline;
@@ -1407,7 +1448,7 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
                     glm::length(glm::vec3(d.model[2]))
                 });
                 glm::vec3  eye;
-                const bool backs = eye_for_backs(d, eye);
+                const bool backs = eye_for_backs(d, sides, eye);
                 // Hands the visible clusters on as runs of indices: neighbours follow each
                 // other in the index buffer, so a run of them is one draw.
                 const auto runs = [&](auto&& draw_run) {
@@ -1605,7 +1646,8 @@ void VulkanGBuffer::cleanup() {
         vkDestroyPipeline(vk_device, scene_pipeline_none_, nullptr);
         scene_pipeline_none_ = VK_NULL_HANDLE;
     }
-    for (VkPipeline* p : {&scene_pipeline_back_clamp_, &scene_pipeline_none_clamp_})
+    for (VkPipeline* p : {&scene_pipeline_back_clamp_, &scene_pipeline_none_clamp_, &scene_pipeline_turned_,
+                          &scene_pipeline_turned_clamp_, &scene_pipeline_mirrored_})
         if (*p != VK_NULL_HANDLE) { vkDestroyPipeline(vk_device, *p, nullptr); *p = VK_NULL_HANDLE; }
     if (terrain_pipeline_layout_ != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(vk_device, terrain_pipeline_layout_, nullptr);

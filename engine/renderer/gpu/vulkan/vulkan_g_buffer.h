@@ -79,6 +79,9 @@ struct GBufferConfig {
     /// eight sampler descriptors it never uses. When null the terrain pipeline
     /// is not built, and terrain draws fall back to the scene pipeline.
     VkDescriptorSetLayout terrain_set_layout = VK_NULL_HANDLE;
+
+    /// The normals can be copied out of it (get_normal_image). For the checks.
+    bool readable = false;
 };
 
 class VulkanIndirectDrawBuffer;
@@ -195,6 +198,7 @@ public:
      * @brief Get normal texture handle
      */
     VkImageView get_normal_view() const { return normal_view_; }
+    VkImage     get_normal_image() const { return normal_image_; }
     
     /**
      * @brief Get albedo texture handle
@@ -334,6 +338,11 @@ private:
     /// then use the ordinary pair.
     VkPipeline       scene_pipeline_back_clamp_  = VK_NULL_HANDLE;
     VkPipeline       scene_pipeline_none_clamp_  = VK_NULL_HANDLE;
+    /// For materials with two sides (two_sided.h): both are drawn, and the normal of a back
+    /// is turned round. The turning is compiled in, so the others know nothing of it.
+    VkPipeline       scene_pipeline_turned_       = VK_NULL_HANDLE;
+    VkPipeline       scene_pipeline_turned_clamp_ = VK_NULL_HANDLE;
+    VkPipeline       scene_pipeline_mirrored_     = VK_NULL_HANDLE;   // of a mirrored object
     VkPipelineLayout scene_pipeline_layout_      = VK_NULL_HANDLE;
 
     // ---- Per-frame uniforms (set 0) -------------------------------------
@@ -404,7 +413,8 @@ private:
     VkPipeline build_scene_variant(VkShaderModule vert, VkShaderModule frag,
                                    VkCullModeFlags cull,
                                    VkPipelineLayout layout = VK_NULL_HANDLE,
-                                   bool depth_clamp = false);
+                                   bool depth_clamp = false,
+                                   uint32_t turn_backs = 0);   // kTurnBacks in gbuffer_scene.frag
 
     bool     cull_cluster_backs_  = false;
     uint32_t last_back_triangles_ = 0;
@@ -439,6 +449,7 @@ private:
     VkPipelineLayout      instanced_pipeline_layout_ = VK_NULL_HANDLE;
     VkPipeline            instanced_pipeline_back_   = VK_NULL_HANDLE;
     VkPipeline            instanced_pipeline_none_   = VK_NULL_HANDLE;
+    VkPipeline            instanced_pipeline_turned_ = VK_NULL_HANDLE;   // two sides (scene_pipeline_turned_)
     std::shared_ptr<void> instanced_vert_keepalive_;
     bool create_instancing(VkDevice vk_device, VkShaderModule scene_frag);
     // GPU-culled instances (enable_gpu_instances): the same scene fragment
@@ -448,6 +459,7 @@ private:
     VkPipelineLayout      gpu_inst_layout_   = VK_NULL_HANDLE;
     VkPipeline            gpu_inst_back_     = VK_NULL_HANDLE;
     VkPipeline            gpu_inst_none_     = VK_NULL_HANDLE;
+    VkPipeline            gpu_inst_turned_   = VK_NULL_HANDLE;   // two sides (scene_pipeline_turned_)
     VkPipeline            gpu_inst_voxel_    = VK_NULL_HANDLE;   // voxel bricks (Bucket::voxel)
     std::shared_ptr<void> gpu_voxel_keepalive_[2];
     std::shared_ptr<void> gpu_inst_vert_keepalive_;

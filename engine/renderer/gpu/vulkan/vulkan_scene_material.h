@@ -80,7 +80,8 @@ struct MaterialUniforms {
     /// w = sheen roughness
     /// A clearcoat wins over a sheen when both are set.
     glm::vec4 pbr                  = glm::vec4(0.5f, 0.0f, 0.0f, 0.0f);
-    /// rgb = sheen colour (black: no sheen -- cloth, velvet), w unused.
+    /// rgb = sheen colour (black: no sheen -- cloth, velvet), w = 1: the surface has two
+    /// sides, its backs are drawn too (two_sided.h).
     glm::vec4 sheen                = glm::vec4(0.0f);
     /// Light THROUGH the surface (0.9.3): x = transmission (0 .. 1), y = thickness
     /// (object units; 0 thin-walled), z = attenuation distance (m; 0 none),
@@ -89,6 +90,8 @@ struct MaterialUniforms {
     /// rgb = attenuation colour (Beer-Lambert, at the distance above), w = caustics
     /// (0 auto: transmissive surfaces throw them, 1 on: also a mirror, 2 off).
     glm::vec4 attenuation          = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+
+    bool two_sided() const { return sheen.w > 0.5f; }
 
     /// True when the surface throws caustics in sunlight (0.9.3): a transmissive
     /// surface unless turned off, or one turned on (a mirror, polished metal).

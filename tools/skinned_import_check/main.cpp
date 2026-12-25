@@ -274,7 +274,7 @@ std::string file() {
 {"primitives":[)" + part(shape + straight, corners, R"(,"material":1)") + R"(]},{"primitives":[)" + part(shape + straight, corners, R"(,"material":0)") + R"(]},
 {"primitives":[)" + part(shape + bones, from_the_top, R"(,"material":0)") + R"(]}],
 "images":[{"uri":")" + painted + R"("},{"uri":")" + painted + R"("},{"uri":"not here.png"}],"textures":[{"source":0},{"source":1},{"source":0},{"source":2}],
-"materials":[{"name":"steel","pbrMetallicRoughness":{"metallicFactor":1,"roughnessFactor":0.3,"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":2}}},{"name":"glass","pbrMetallicRoughness":{"metallicFactor":0,"roughnessFactor":0.05,"baseColorTexture":{"index":1}},"emissiveFactor":[1,1,1],"emissiveTexture":{"index":3},"extensions":{"KHR_materials_transmission":{"transmissionFactor":1}}}],
+"materials":[{"name":"steel","doubleSided":true,"pbrMetallicRoughness":{"metallicFactor":1,"roughnessFactor":0.3,"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":2}}},{"name":"glass","pbrMetallicRoughness":{"metallicFactor":0,"roughnessFactor":0.05,"baseColorTexture":{"index":1}},"emissiveFactor":[1,1,1],"emissiveTexture":{"index":3},"extensions":{"KHR_materials_transmission":{"transmissionFactor":1}}}],
 "animations":[{"name":"fire","samplers":[{"input":)" + times + R"(,"output":)" + turn + R"(},{"input":)" + times + R"(,"output":)" + grow + R"(},{"input":)" + times + R"(,"output":)" + back + R"(}],
 "channels":[{"sampler":0,"target":{"node":)" + s(Grip) + R"(,"path":"rotation"}},{"sampler":1,"target":{"node":)" + s(Flash) + R"(,"path":"scale"}},{"sampler":2,"target":{"node":)" + s(Barrel) + R"(,"path":"translation"}}]}],
 "accessors":[)" + lists + R"(],"bufferViews":[)" + views + R"(],"buffers":[{"byteLength":)" + s(numbers.size()) + R"(,"uri":"data:application/octet-stream;base64,)" + testmodels::base64(numbers) + "\"}]}";
@@ -348,6 +348,8 @@ void run() {
         check("  the steel is metal, the part without a material a plain grey, and the lens is seen through",
               R.materials[0].look.metallic_factor == 1.0f && !R.materials[0].see_through && R.materials[1].look.metallic_factor == 0.0f && !R.materials[1].see_through &&
                   approx(R.materials[1].look.base_color_factor.x, 0.8f) && R.materials[2].see_through);
+        check("  the steel has two sides, as its material says, and its flat part is not a closed body",
+              R.materials[0].look.two_sided() && !R.materials[1].look.two_sided() && !R.submeshes[0].closed);
         check("  each material has its own pictures, and a picture that two of them name is there once",
               R.images.size() == 2 && R.materials[0].base_color == 0 && R.materials[0].metallic_roughness == 0 && R.materials[1].base_color == -1 && R.materials[2].base_color == 1);
         check("  a picture of a glow that is not there glows nowhere", R.materials[2].emissive == -1 && glm::vec3(R.materials[2].look.emissive_factor) == glm::vec3(0.0f));

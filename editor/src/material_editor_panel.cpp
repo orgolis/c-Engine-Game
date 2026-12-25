@@ -260,7 +260,10 @@ bool EditFile(EditorState& st, const std::string& path, const MaterialDesc& is) 
     if (ImGui::BeginTabBar("##mat_tabs")) {
         if (ImGui::BeginTabItem("Surface")) {
             changed |= Surface(m, /*in_file=*/true);
-            changed |= ImGui::Checkbox("Double sided", &m.double_sided);
+            changed |= ImGui::Checkbox("Two sides", &m.double_sided);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("The backs of its triangles are drawn too, and lit: for a leaf, a flag, a sheet of paper.\n"
+                                  "It costs more to draw. A closed body does not need it.");
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Textures")) { changed |= Textures(m); ImGui::EndTabItem(); }

@@ -44,6 +44,11 @@ layout(set = 1, binding = 6) uniform sampler2D detailAlbedoMap;
 layout(set = 1, binding = 7) uniform sampler2D detailNormalMap;
 layout(set = 1, binding = 8) uniform sampler2D heightMap;
 
+// For materials with two sides, whose backs are drawn too: 1 turns the normal of a back
+// round, 2 does it for a mirrored object, where the card takes the backs for the fronts.
+// 0, everywhere else, leaves nothing of it in the pipeline.
+layout(constant_id = 0) const uint kTurnBacks = 0u;
+
 layout(location = 0) out vec4 outNormalRoughness;
 layout(location = 1) out vec4 outAlbedoMetallic;
 layout(location = 2) out vec4 outMaterial;
@@ -178,6 +183,7 @@ void main() {
     nmap.xy *= mat.normal_scale;
     mat3 TBN = mat3(normalize(inTangent), normalize(inBitangent), normalize(inNormal));
     vec3 N   = normalize(TBN * nmap);
+    if (kTurnBacks != 0u && gl_FrontFacing == (kTurnBacks == 2u)) N = -N;
 
     vec3 mr  = texture(mrMap, uv).rgb;
     float roughness = clamp(mr.g * mat.roughness_factor, 0.04, 1.0);

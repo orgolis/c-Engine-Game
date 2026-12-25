@@ -79,6 +79,11 @@ struct Submesh {
     /// meshlet's worth of triangles), in which case the renderer falls back
     /// to the per-submesh draw_submesh path.
     std::vector<Meshlet> lod0_meshlets;
+    /// A part of a closed body: its backs are behind its own fronts (mark_closed_parts,
+    /// two_sided.h). Only asked for when a material has two sides; false: not known.
+    bool closed = false;
+    /// Made for a place that mirrors it, with the corners of its triangles turned round.
+    bool corners_turned = false;
 
     // Convenience: full-mesh range ⇔ lods[0].
     uint32_t index_offset() const { return lods.empty() ? 0u : lods[0].index_offset; }

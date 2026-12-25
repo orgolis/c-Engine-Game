@@ -107,6 +107,12 @@ public:
     /// of detail or the coarsest there is.
     static std::vector<glm::vec4> corner_colors(const ParsedGltfModel& parsed, size_t lod = 0);
 
+    /// The parts of everything it shows, in the same order: for the checks too.
+    struct PartSides {
+        bool two_sided = false, closed = false, corners_turned = false;   // of its material; Submesh
+    };
+    static std::vector<PartSides> part_sides(const ParsedGltfModel& parsed);
+
     static std::unique_ptr<Scene> load(VulkanDevice* device,
                                        MaterialPool* material_pool,
                                        const std::string& path,

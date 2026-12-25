@@ -13,6 +13,7 @@
 #include "vulkan_texture_manager.h"
 
 #include "gltf_material.h"
+#include "two_sided.h"
 #include "../../include/mesh_tangents.h"
 #include "tinygltf.hpp"
 #include <stb_image.h>
@@ -136,6 +137,18 @@ MeshData mesh_data(const tinygltf::Model& model, const tinygltf::Mesh& mesh, siz
         out.vertices.insert(out.vertices.end(), points.begin(), points.end());
     }
 
+    // Two sides are said of nearly everything Blender writes: which parts are closed bodies,
+    // whose backs no one sees?
+    std::vector<bool> open;
+    bool              two_sided = false;
+    for (const Submesh& part : out.submeshes) {
+        if (part.material_index >= model.materials.size()) { open.push_back(false); continue; }
+        const MaterialUniforms m = gltf_material(model.materials[part.material_index], false);
+        open.push_back(see_through(m));
+        two_sided |= m.two_sided();
+    }
+    if (two_sided) mark_closed_parts(out.vertices, out.indices, out.submeshes, open);
+
     if (!out.colors.empty()) out.colors.resize(out.vertices.size(), schizo::assets::kWhiteCorner);   // parts after it without any
 
     // Generate 3 progressively-decimated LODs per submesh. They switch by how big
@@ -162,6 +175,7 @@ MeshData mirrored(const MeshData& mesh) {
     MeshData out = mesh;
     for (size_t i = 0; i + 2 < out.indices.size(); i += 3) std::swap(out.indices[i + 1], out.indices[i + 2]);
     for (SceneVertex& v : out.vertices) v.tangent.w = -v.tangent.w;
+    for (Submesh& part : out.submeshes) part.corners_turned = !part.corners_turned;
     return out;
 }
 
@@ -251,6 +265,16 @@ std::vector<glm::vec4> GltfLoader::corner_colors(const ParsedGltfModel& parsed, 
             }
         }
     }
+    return out;
+}
+
+std::vector<GltfLoader::PartSides> GltfLoader::part_sides(const ParsedGltfModel& parsed) {
+    std::vector<PartSides> out;
+    for (const auto& p : parsed.placed)
+        for (const Submesh& part : parsed.meshes[p.mesh].submeshes)
+            out.push_back({part.material_index < parsed.model.materials.size() &&
+                               gltf_material(parsed.model.materials[part.material_index], false).two_sided(),
+                           part.closed, part.corners_turned});
     return out;
 }
 

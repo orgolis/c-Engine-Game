@@ -92,13 +92,44 @@ the distance has to be one at which it is small. Colliders, scripts and sounds d
 does not work on the ground, on plants (they have a distance of their own), on characters, or on
 what hangs below the object: each has its own.
 
+## Surfaces with two sides
+
+A leaf, a flag or a sheet of paper is seen from both sides. A file can say so, and then the
+backs of its triangles are drawn too, lit as the side that is seen: in the picture, in see-through
+surfaces, and for the rays of reflections and bounced light. Shadows were always cast by both.
+
+- glTF: *double sided* of a material (`doubleSided`). Blender writes it for every material whose
+  *Backface Culling* is off, which is how a new one starts.
+- USD: `doubleSided` of a mesh. The material the mesh uses gets it, so other meshes with the same
+  material have it too.
+- FBX: only where the material has a property for it (the glTF material of 3ds Max). Most files
+  say nothing. Tick *Two sides* in a [`.mat`](MATERIAL-AND-PBR-SYSTEM.md) then.
+
+**Closed bodies.** Nobody sees the backs of a closed body: its own front is before them. When a
+model with such materials is read, its closed parts are found, and they are drawn from one side,
+as before, for what they cost before. Closed means: every edge is shared by triangles that run
+along it opposite ways, and the triangles face outward. Points at the same place count as one, and
+a body may have several materials. A room made of a plain closed box therefore still shows nothing
+from inside: give its walls a thickness, turn its faces inward, or leave out one of them.
+
+What is not closed costs up to twice the triangles, and *Skip back sides early* does not leave
+any of it out. So for a large open model that nobody walks behind, such as the front of a house or
+a piece of ground, tick *Backface Culling* in Blender before the export. These always count as open:
+
+- a part with holes cut out, or see-through, or one joined to such a part
+- a body that is inside out, because its backs are what there is to see
+- a body with a hollow inside that is closed too (its inner wall faces inward)
+- a part whose own material has one side, when a `.mat` with *Two sides* is put on it
+
+**Cooked models** (`.pak`) do not say which material has two sides. They are drawn from both sides
+anyway, and a back is lit like its front.
+
 ## What is not read from glTF yet
 
 - Compressed files (Draco, meshopt). They stay a cube, and the log says so. Pictures as KTX2
   or WebP: the model is there without them.
 - Blend shapes, cameras and lights.
 - A layout of its own for one of a material's pictures: all of them lie as the colour's does.
-- *Double sided*: only the front of a face is drawn.
 
 ## What is not read from FBX and USD
 
@@ -168,6 +199,8 @@ the threads of `gws::tasks::background_for` (`engine/core/jobs/background_for.h`
 `modelimport_check` writes one plate in every format and in every way a glTF can keep it, and
 compares the picture, the collider and the cooked file with it; `model_check` loads it as the
 editor does, on the graphics card. `skinned_import_check` does the same for a model with bones.
+`modelimport_check` also asks which bodies are closed and which sides are drawn, and `model_check`
+draws a sheet and a ball with one and with two sides, and looks at the normals.
 `playphysics_check` starts Play with 66,000 trees and with one model in 2,000 sizes, and asks
 with rays what is solid; it also stops the work before Play halfway, and begins Play while it
 runs. `physics_check` asks a shape from the disk and a new one with the same rays, and spoils

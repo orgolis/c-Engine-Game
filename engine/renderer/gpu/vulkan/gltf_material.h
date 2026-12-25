@@ -36,7 +36,7 @@ inline MaterialUniforms gltf_material(const tinygltf::Material& gm, bool glowing
     u.emissive_factor = glm::vec4(glm::vec3(gm.emissiveFactor[0], gm.emissiveFactor[1], gm.emissiveFactor[2]) * glow, cutoff);
     u.parallax.w   = glowing_picture ? 1.0f : 0.0f;
     u.pbr          = glm::vec4(px.reflectance, px.clearcoat, px.clearcoat_roughness, px.sheen_roughness);
-    u.sheen        = glm::vec4(px.sheen_color, 0.0f);
+    u.sheen        = glm::vec4(px.sheen_color, gm.doubleSided ? 1.0f : 0.0f);
     u.transmission = glm::vec4(px.transmission, px.thickness, px.attenuation_distance, px.dispersion);
     u.attenuation  = glm::vec4(px.attenuation_color, 0.0f);
     return u;

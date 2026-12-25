@@ -129,7 +129,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] **40** · [EDI-5] · Material graph preview on one object (S)
 - [x] **41** · [GAM-11] · Abilities with charges (S)
 - [ ] **42** · [REN-24] · Fade between levels of detail (S)
-- [ ] NEW-17 · The back of a two-sided surface is not drawn (M)
+- [x] NEW-17 · The back of a two-sided surface is not drawn (M)
 
 **2d · Pictures that are checked without a person**
 
@@ -506,11 +506,6 @@ steps 3 and 4.
 - **42 · [REN-24]** (S) **Fade between levels of detail.** `gbuffer_scene.frag` can do it
   already, and only plants use it. Draw an ordinary mesh in both levels for a moment.
   *Proof:* a slow drive past a mesh shows no jump.
-- **NEW-17** (M) **The back of a two-sided surface is not drawn.** A glTF can say that a
-  material has two sides, and Blender does so unless told otherwise. FBX and USD can say it
-  too. Draw such a material without leaving out the backs, with the normal turned to the
-  eye: in the picture, in shadows and for rays. *Proof:* a flag seen from behind, and the
-  same times in a scene without such a material.
 
 #### 2d. Pictures that are checked without a person
 

@@ -110,6 +110,7 @@ bool import_fbx(const std::string& path, ImportedScene& out, std::string* why) {
         mat_index[m] = static_cast<int>(out.materials.size());
         mat_texture.push_back(t);
         out.albedo.push_back(std::move(albedo));
+        out.two_sided.push_back(m->features.double_sided.enabled);
         out.materials.push_back(cm);
     }
     int default_mat = -1;

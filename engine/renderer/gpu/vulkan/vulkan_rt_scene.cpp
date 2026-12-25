@@ -26,6 +26,7 @@
 
 #include <vector>
 #include "vulkan_scene_material.h"
+#include "two_sided.h"
 #include "vulkan_render_graph.h" // DrawItem
 
 #include <spdlog/spdlog.h>
@@ -740,7 +741,8 @@ struct RtInstanceDataGpu {
     // degrades to flat shading instead of reading unknown memory.
     uint32_t index_count;
     uint32_t vertex_count;
-    float    emissive[4];     // [3]: 1 when the corners have colours, which lie behind the vertices
+    float    emissive[4];     // [3]: 1 when the corners have colours, which lie behind the vertices;
+                              // and 2 when its backs are surfaces too (two_sided.h)
 };
 static_assert(sizeof(RtInstanceDataGpu) == 64, "RtInstanceData layout drift");
 } // namespace
@@ -912,6 +914,8 @@ void VulkanRtScene::update(VkCommandBuffer cmd, const DrawItem* items, size_t co
                     d.emissive[0]   = p.emissive_factor.x;
                     d.emissive[1]   = p.emissive_factor.y;
                     d.emissive[2]   = p.emissive_factor.z;
+                    const auto& parts = it.mesh->submeshes();
+                    if (it.submesh_index < parts.size() && shows_backs(p, parts[it.submesh_index])) d.emissive[3] += 2.0f;
                 } else {
                     d.base_color[0] = d.base_color[1] = d.base_color[2] = d.base_color[3] = 1.0f;
                 }

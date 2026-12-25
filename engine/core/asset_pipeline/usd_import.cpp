@@ -201,7 +201,8 @@ bool import_usd(const std::string& path, ImportedScene& out, std::string* why) {
     };
 
     // One ImportedMesh of the triangles `idx`, with only the corners they use.
-    auto emit = [&](const std::vector<ImportedVertex>& verts, const std::vector<uint32_t>& idx, int material) {
+    // Two sides are said of a mesh here, not of its material: the material it uses gets them.
+    auto emit = [&](const std::vector<ImportedVertex>& verts, const std::vector<uint32_t>& idx, int material, bool two_sided) {
         if (idx.empty()) return;
         const bool known = material >= 0 && material < static_cast<int>(out.materials.size());
         const tt::UVTexture* t = known && material < static_cast<int>(mat_texture.size())
@@ -235,6 +236,11 @@ bool import_usd(const std::string& path, ImportedScene& out, std::string* why) {
         cn.mesh     = mesh_idx;
         cn.material = known ? material : ensure_default_mat();
         cn.parent   = -1;  // positions already world-baked
+        if (two_sided) {
+            const size_t at = static_cast<size_t>(cn.material);
+            if (out.two_sided.size() <= at) out.two_sided.resize(at + 1, false);
+            out.two_sided[at] = true;
+        }
         out.nodes.push_back(cn);
     };
 
@@ -296,13 +302,13 @@ bool import_usd(const std::string& path, ImportedScene& out, std::string* why) {
                 part.insert(part.end(), idx.begin() + 3 * static_cast<std::ptrdiff_t>(f),
                             idx.begin() + 3 * static_cast<std::ptrdiff_t>(f) + 3);
             }
-            emit(verts, part, subset.material_id);
+            emit(verts, part, subset.material_id, rm.doubleSided);
         }
         std::vector<uint32_t> rest;
         for (size_t f = 0; f < taken.size(); ++f)
             if (!taken[f]) rest.insert(rest.end(), idx.begin() + 3 * static_cast<std::ptrdiff_t>(f),
                                        idx.begin() + 3 * static_cast<std::ptrdiff_t>(f) + 3);
-        emit(verts, rest, rm.material_id);
+        emit(verts, rest, rm.material_id, rm.doubleSided);
     };
 
     // Walk the Tydra node hierarchy; each Mesh node carries a world matrix.

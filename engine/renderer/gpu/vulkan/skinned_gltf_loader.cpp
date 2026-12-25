@@ -1,6 +1,7 @@
 #include "skinned_gltf_loader.h"
 
 #include "gltf_material.h"
+#include "two_sided.h"
 #include "../../include/mesh_tangents.h"
 #include "tinygltf.hpp"
 #include <stb_image.h>
@@ -429,6 +430,12 @@ LoadedSkinnedModel load_skinned_gltf(const std::string& path) {
             made.look.roughness_factor  = 0.7f;
         }
         R.materials.push_back(made);
+    }
+    // Which parts are closed bodies: their backs are not drawn, two sides or not (two_sided.h).
+    if (std::any_of(R.materials.begin(), R.materials.end(), [](const LoadedSkinnedMaterial& m) { return m.look.two_sided(); })) {
+        std::vector<bool> open;
+        for (const LoadedSkinnedMaterial& m : R.materials) open.push_back(see_through(m.look));   // a part has the material of its number
+        mark_closed_parts(R.vertices, R.indices, R.submeshes, open);
     }
 
     // ---- animations (glTF samplers/channels → AnimationClip per animation) ----

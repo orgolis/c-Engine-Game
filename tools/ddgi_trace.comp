@@ -174,7 +174,10 @@ void main() {
                                          vb.v[i2].normal * bc.z);
                 mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(rq, true);
                 world_n = normalize(mat3(o2w) * local_n);
-                if (inst.emissive.w > 0.5) albedo *= corner_color(inst.vbo_addr, inst.vertex_count, uvec3(i0, i1, i2), bc);
+                uint more = uint(inst.emissive.w + 0.5);   // 1: corners with colours, 2: two sides
+                // The back of a leaf or a sheet is a surface like its front, not the inside of a body.
+                if ((more & 2u) != 0u && dot(world_n, dir) > 0.0) world_n = -world_n;
+                if ((more & 1u) != 0u) albedo *= corner_color(inst.vbo_addr, inst.vertex_count, uvec3(i0, i1, i2), bc);
             }
         }
 

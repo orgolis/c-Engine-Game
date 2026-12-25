@@ -5,6 +5,7 @@
 #include "vulkan/vulkan_scene_material.h"
 #include "vulkan/vulkan_render_graph.h"
 #include "vulkan/vulkan_gltf_loader.h"
+#include "vulkan/two_sided.h"
 #include "vulkan/vulkan_texture.h"
 #include "vulkan/vulkan_texture_manager.h"   // managed texture loading (Stage 2)
 #include "cooked_mesh_loader.h"   // cooked .pak bundles (Stage 2 cook->runtime loop)
@@ -519,6 +520,16 @@ private:
         // relation to the UV layout.
         gws::renderer::generate_tangents(verts, idx);
 
+        // Materials with two sides: which parts are closed bodies, whose backs no one sees?
+        const auto two_sided = [&imp](int m) { return m >= 0 && m < static_cast<int>(imp.two_sided.size()) && imp.two_sided[m]; };
+        if (std::any_of(imp.nodes.begin(), imp.nodes.end(), [&](const auto& n) { return two_sided(n.material); })) {
+            std::vector<bool> open(submeshes.size(), false);
+            for (const auto& n : imp.nodes)
+                if (n.mesh >= 0 && n.mesh < static_cast<int>(open.size()) && n.material >= 0 && n.material < static_cast<int>(imp.materials.size()))
+                    open[n.mesh] = imp.materials[n.material].base_color[3] < 1.0f;
+            mark_closed_parts(verts, idx, submeshes, open);
+        }
+
         auto mesh = Mesh::create(device, verts, idx, submeshes);
         if (!mesh) return nullptr;
 
@@ -571,6 +582,7 @@ private:
                                                  cm.base_color[2], cm.base_color[3]);
             params.metallic_factor   = cm.metallic;
             params.roughness_factor  = std::clamp(cm.roughness, 0.04f, 1.0f);
+            params.sheen.w           = two_sided(static_cast<int>(mi)) ? 1.0f : 0.0f;
 
             std::shared_ptr<Texture> albedo;
             const int         image   = mi < imp.albedo.size() ? imp.albedo[mi].image : -1;
