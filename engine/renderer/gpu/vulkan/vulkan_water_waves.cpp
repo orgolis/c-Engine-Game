@@ -166,6 +166,25 @@ bool VulkanWaterWaves::initialize(VulkanDevice* device) {
     return true;
 }
 
+void VulkanWaterWaves::lay_out(VkCommandBuffer cmd) {
+    if (laid_out_ || !disp_.view || !slope_.view) return;
+    std::array<VkImageMemoryBarrier, 4> bs{};
+    const VkImage images[4] = {a_.image, b_.image, disp_.image, slope_.image};
+    for (size_t i = 0; i < bs.size(); ++i) {
+        bs[i] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        bs[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        bs[i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        bs[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        bs[i].srcQueueFamilyIndex = bs[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bs[i].image = images[i];
+        bs[i].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, kLayers};
+    }
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         0, 0, nullptr, 0, nullptr, static_cast<uint32_t>(bs.size()), bs.data());
+    laid_out_ = true;
+}
+
 void VulkanWaterWaves::update(VkCommandBuffer cmd, float time, const std::function<void(const char*)>& step) {
     if (!spectrum_ || time == last_time_) return;
     last_time_ = time;
@@ -192,9 +211,7 @@ void VulkanWaterWaves::update(VkCommandBuffer cmd, float time, const std::functi
     const VkPipelineStageFlags gfx = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     const VkPipelineStageFlags cs = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     if (!laid_out_) {
-        barrier(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, cs, VK_ACCESS_SHADER_WRITE_BIT,
-                {a_.image, b_.image, disp_.image, slope_.image}, VK_IMAGE_LAYOUT_UNDEFINED);
-        laid_out_ = true;
+        lay_out(cmd);
     } else {
         // Last frame's water read the outputs; last frame's run left the work images.
         barrier(gfx | cs | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT, cs,

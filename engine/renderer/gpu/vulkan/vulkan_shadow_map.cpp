@@ -543,7 +543,7 @@ void VulkanShadowMap::draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances
         if (pipe != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound = pipe; }
         // Set 0 is read only by the alpha test (and the voxel walk); depth-only draws skip it.
         if (pipe != gpu_depth_pipeline_ && b.material != last_material) { b.material->bind(cmd, gpu_caster_layout_, 0); last_material = b.material; }
-        if (b.mesh != last_mesh) { b.mesh->bind(cmd); last_mesh = b.mesh; }
+        if (b.mesh != last_mesh) { b.mesh->bind_shape(cmd); last_mesh = b.mesh; }
         glm::mat4 pcs[2];
         GpuInstances::push_constants(light_view_proj, b, base, pcs);
         vkCmdPushConstants(cmd, gpu_caster_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pcs, pcs);
@@ -604,7 +604,7 @@ void VulkanShadowMap::draw_items(VkCommandBuffer cmd,
         }
 
         if (d.mesh != last_mesh) {
-            d.mesh->bind(cmd);
+            d.mesh->bind_shape(cmd);
             last_mesh = d.mesh;
         }
         glm::mat4 mvp = view_proj * d.model;

@@ -143,8 +143,11 @@ public:
                                         bool bake_meshlets = true,
                                         const std::vector<schizo::assets::VertexColor>& colors = {});
 
-    /// Bind vertex+index buffers on the supplied command buffer.
+    /// Bind vertex+index buffers on the supplied command buffer, for a pipeline made with
+    /// ColoredInput.
     void bind(VkCommandBuffer cmd) const;
+    /// The same without the corners' colours, for a pipeline made with vertex_binding().
+    void bind_shape(VkCommandBuffer cmd) const;
 
     /// Issue `vkCmdDrawIndexed` for one submesh's LOD tier. `lod_index`
     /// is clamped to the available LODs.

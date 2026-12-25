@@ -37,6 +37,10 @@ public:
     /// "readback" -- for the caller's GPU zones (main.cpp).
     void update(VkCommandBuffer cmd, float time, const std::function<void(const char*)>& step = {});
     bool ready() const { return ready_; }
+
+    /// The water's shaders are handed these pictures even where no water has the FFT waves:
+    /// gives them the layout those shaders expect. Outside a render pass; does nothing twice.
+    void lay_out(VkCommandBuffer cmd);
     VkImageView disp_view() const { return disp_.view; }
     VkImageView slope_view() const { return slope_.view; }
     VkSampler   sampler() const { return sampler_; }

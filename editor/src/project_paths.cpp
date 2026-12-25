@@ -16,12 +16,13 @@ namespace {
 fs::path g_base_dir;      // engine content dir (has assets/)
 fs::path g_project_root;  // active project (empty if none)
 
-// Nearest ancestor of `start` (inclusive, up to `levels`) that contains assets/.
+// Nearest ancestor of `start` (inclusive, up to `levels`) that contains assets/ or is a
+// project (a small one may have no assets/ folder).
 fs::path find_assets_root(const fs::path& start, int levels = 8) {
     std::error_code ec;
     fs::path p = start;
     for (int i = 0; i < levels && !p.empty(); ++i) {
-        if (fs::exists(p / "assets", ec)) return p;
+        if (fs::exists(p / "assets", ec) || fs::exists(p / "project.schizo", ec)) return p;
         if (p == p.parent_path()) break;
         p = p.parent_path();
     }

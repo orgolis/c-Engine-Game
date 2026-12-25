@@ -352,6 +352,12 @@ void Mesh::bind(VkCommandBuffer cmd) const {
     vkCmdBindIndexBuffer(cmd, ibo_, 0, VK_INDEX_TYPE_UINT32);
 }
 
+void Mesh::bind_shape(VkCommandBuffer cmd) const {
+    const VkDeviceSize at = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &vbo_, &at);
+    vkCmdBindIndexBuffer(cmd, ibo_, 0, VK_INDEX_TYPE_UINT32);
+}
+
 void Mesh::draw_submesh(VkCommandBuffer cmd, size_t submesh_idx,
                         size_t lod_index) const {
     if (submesh_idx >= submeshes_.size()) return;

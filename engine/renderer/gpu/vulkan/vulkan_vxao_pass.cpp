@@ -357,7 +357,7 @@ void VulkanVxaoPass::voxelize(VkCommandBuffer cmd, const DrawItem* items, size_t
             if (!d.mesh) continue;
             VoxPush pc{}; pc.mvp = axisVP[axis] * d.model; pc.model = d.model;
             vkCmdPushConstants(cmd, voxelize_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
-            d.mesh->bind(cmd);
+            d.mesh->bind_shape(cmd);
             d.mesh->draw_submesh(cmd, d.submesh_index, 0);
         }
     }

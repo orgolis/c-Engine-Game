@@ -1063,7 +1063,7 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
     // The FFT waves (W5.2): outside the render pass, once a frame -- only
     // when some water has them (GWS_WATER_FFT=0: the sines everywhere).
     if (fft_wanted()) { waves_.update(cmd, fft_clock(time_seconds)); u.waves = waves_.patches(); }
-    else u.waves = glm::vec4(0.0f);
+    else { waves_.lay_out(cmd); u.waves = glm::vec4(0.0f); }
     waves_on_  = u.waves.w > 0.5f;
     last_time_ = time_seconds;
     u.dry_count = glm::vec4(static_cast<float>(dry_count_), 0.0f, 0.0f, 0.0f);
@@ -1660,7 +1660,7 @@ void VulkanWaterPass::prepare_casters(VkCommandBuffer cmd, const glm::mat4& view
     u.field_rect = field_grid_.ready ? field_rect_ : glm::vec4(0.0f);
     u.debug = glm::vec4(static_cast<float>(debug_view_), 0.0f, 0.0f, 0.0f);
     if (fft_wanted()) { waves_.update(cmd, fft_clock(time_seconds)); u.waves = waves_.patches(); }
-    else u.waves = glm::vec4(0.0f);
+    else { waves_.lay_out(cmd); u.waves = glm::vec4(0.0f); }
     u.dry_count = glm::vec4(static_cast<float>(dry_count_), 0.0f, 0.0f, 0.0f);
     for (uint32_t i = 0; i < kMaxDry * 4; ++i) u.dry[i] = dry_[i];
     cmd_update_uniform(cmd, caster_ubo_, &u, sizeof(u));
