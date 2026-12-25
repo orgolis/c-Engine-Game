@@ -547,10 +547,16 @@ void destroy_shader_module(VkDevice device, VkShaderModule module, const VkAlloc
     vkDestroyShaderModule(device, module, cb);
 }
 
+static std::atomic<VkPipelineCache> g_pipeline_cache{VK_NULL_HANDLE};
+void set_pipeline_cache(VkPipelineCache cache) { g_pipeline_cache.store(cache, std::memory_order_release); }
+static VkPipelineCache or_shared(VkPipelineCache cache) {
+    return cache ? cache : g_pipeline_cache.load(std::memory_order_acquire);
+}
+
 VkResult create_graphics_pipelines(VkDevice device, VkPipelineCache cache, uint32_t n,
                                    const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks* cb,
                                    VkPipeline* out) {
-    const VkResult r = vkCreateGraphicsPipelines(device, cache, n, infos, cb, out);
+    const VkResult r = vkCreateGraphicsPipelines(device, or_shared(cache), n, infos, cb, out);
     State& s = st();
     if (!s.on.load(std::memory_order_acquire) || r != VK_SUCCESS) return r;
     std::lock_guard<std::mutex> lk(s.m);
@@ -572,7 +578,7 @@ VkResult create_graphics_pipelines(VkDevice device, VkPipelineCache cache, uint3
 VkResult create_compute_pipelines(VkDevice device, VkPipelineCache cache, uint32_t n,
                                   const VkComputePipelineCreateInfo* infos, const VkAllocationCallbacks* cb,
                                   VkPipeline* out) {
-    const VkResult r = vkCreateComputePipelines(device, cache, n, infos, cb, out);
+    const VkResult r = vkCreateComputePipelines(device, or_shared(cache), n, infos, cb, out);
     State& s = st();
     if (!s.on.load(std::memory_order_acquire) || r != VK_SUCCESS) return r;
     std::lock_guard<std::mutex> lk(s.m);

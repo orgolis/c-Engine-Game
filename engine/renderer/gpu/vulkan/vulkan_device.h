@@ -370,8 +370,9 @@ public:
     }
 
     /// Shared VkPipelineCache, loaded from disk at startup (if a compatible
-    /// cache file exists) and saved back at shutdown. Pass this to every
-    /// vkCreate{Graphics,Compute}Pipelines call instead of VK_NULL_HANDLE so
+    /// cache file exists) and saved back at shutdown. Every
+    /// vkCreate{Graphics,Compute}Pipelines call of the engine that passes
+    /// VK_NULL_HANDLE gets it as well (gws::shaderhot::set_pipeline_cache), so
     /// the driver's shader compilation/linking work is reused across runs
     /// instead of being repeated -- silently, in the driver, at whatever
     /// moment a pipeline is first actually used -- every time the process

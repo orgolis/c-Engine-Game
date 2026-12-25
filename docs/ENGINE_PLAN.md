@@ -96,7 +96,6 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-4] | A light list per cluster | Missing | every pixel goes through every light in view, up to 128 | M |
 | [REN-5] | Better shadow maps | Partial | one 2048² map for the sun, drawn every frame. Missing: cascades, a map kept while nothing moves, any shadow of point and spot lights without ray tracing. Virtual shadow maps much later | M |
 | [REN-7] | Smaller render targets | Missing | B10G11R11 for HDR, two channels for normals: 37 MiB less at 1920x1032 | M |
-| [REN-8] | Use the pipeline cache | Partial | it is loaded and saved, but 57 of 61 pipelines are created without it: about 2.2 s on a first start | S |
 | [REN-9] | GPU memory through one allocator | Partial | about 77 allocations in 29 files go past VMA. Ray-tracing meshes are not compacted (an estimated 66 to 82 MiB less) | M |
 | [REN-10] | Share memory between render targets | Missing | F10 in PERFORMANCE_AUDIT.md | M |
 | [REN-11] | Smaller geometry | Missing | terrain vertices at 16 bytes and not 48 (35 MiB), one index buffer for all terrain chunks (35 MiB), 16-bit indices | M |
@@ -552,7 +551,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [REN-4]: https://github.com/orgolis/c-Engine-Game/issues/183
 [REN-5]: https://github.com/orgolis/c-Engine-Game/issues/182
 [REN-7]: https://github.com/orgolis/c-Engine-Game/issues/180
-[REN-8]: https://github.com/orgolis/c-Engine-Game/issues/179
 [REN-9]: https://github.com/orgolis/c-Engine-Game/issues/178
 [REN-10]: https://github.com/orgolis/c-Engine-Game/issues/177
 [REN-11]: https://github.com/orgolis/c-Engine-Game/issues/176

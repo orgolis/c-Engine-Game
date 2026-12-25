@@ -81,6 +81,9 @@ namespace gws::shaderhot {
 VkResult create_shader_module(VkDevice device, const VkShaderModuleCreateInfo* info,
                               const VkAllocationCallbacks* cb, VkShaderModule* module);
 void destroy_shader_module(VkDevice device, VkShaderModule module, const VkAllocationCallbacks* cb);
+/// The cache for a pipeline that is created without one (VK_NULL_HANDLE): the device's, which is
+/// read from the disk at the start and written at the end. So no pass can forget it.
+void set_pipeline_cache(VkPipelineCache cache);
 VkResult create_graphics_pipelines(VkDevice device, VkPipelineCache cache, uint32_t n,
                                    const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks* cb,
                                    VkPipeline* out);

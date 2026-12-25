@@ -107,7 +107,7 @@ void VulkanDevice::initialize(const RenderConfig& config) {
 
     // Load (or start) the cross-run pipeline cache. Must come after the
     // logical device exists; every subsequent vkCreate*Pipelines call in the
-    // renderer should pass get_pipeline_cache() instead of VK_NULL_HANDLE.
+    // renderer gets it, also one created with VK_NULL_HANDLE (gws_vk_track.h).
     { GWS_PROFILE_ZONE("vk.create_pipeline_cache"); create_pipeline_cache(); }
 
     GWS_LOG_INFO("✅ Vulkan device initialized successfully");
@@ -178,6 +178,7 @@ void VulkanDevice::shutdown() {
         // this run already paid.
         save_pipeline_cache();
         if (pipeline_cache_ != VK_NULL_HANDLE) {
+            ::gws::shaderhot::set_pipeline_cache(VK_NULL_HANDLE);
             vkDestroyPipelineCache(device, pipeline_cache_, nullptr);
             pipeline_cache_ = VK_NULL_HANDLE;
         }
@@ -268,6 +269,7 @@ void VulkanDevice::create_pipeline_cache() {
         pipeline_cache_ = VK_NULL_HANDLE;
         return;
     }
+    ::gws::shaderhot::set_pipeline_cache(pipeline_cache_);   // for every pipeline from here on
     GWS_LOG_INFO("Vulkan pipeline cache: {} ({} bytes loaded from {})",
                  initial_data.empty() ? "starting empty" : "warm-started",
                  initial_data.size(), path);

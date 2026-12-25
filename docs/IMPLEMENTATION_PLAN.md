@@ -115,7 +115,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] NEW-28 · A largest distance to see an object from (S)
 - [ ] **30** · [FND-1] · A smaller frame allocator (S)
 - [ ] **31** · [FND-2] · A slower editor while nobody looks (S)
-- [ ] **32** · [REN-8] · Use the pipeline cache (S)
+- [x] **32** · [REN-8] · Use the pipeline cache (S)
 - [x] **34** · [AUD-1] · Stream long files (S)
 
 **2c · Tidying up**
@@ -528,9 +528,6 @@ steps 3 and 4.
   mouse button or key is down, during a task, and in every measured run (`--frames`,
   `GWS_FIXED_DT`, a recording). *Proof:* CPU and GPU load of an idle editor, before and
   after.
-- **32 · [REN-8]** (S) **Use the pipeline cache.** Pass `get_pipeline_cache()` in the 57
-  calls that pass `VK_NULL_HANDLE`. *Proof:* a first start with the driver's own cache
-  emptied: about 2 s faster.
 
 #### 2c. Tidying up
 
