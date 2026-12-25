@@ -37,6 +37,7 @@
 #include "scene_component_reflect.h"
 #include "script_component.h"
 #include "skinned_mesh_component.h"
+#include "terrain_brush.h"
 #include "terrain_component.h"
 #include "transform.h"
 #include "transform_component.h"
@@ -796,7 +797,7 @@ int main() {
               !stop_gives_back("MESH_RENDERER_ROUGHNESS", true), "where an object is, and its look when a script has changed it");
     }
 
-    // ---- 10. the ground: a step keeps the rectangle that has changed --------------
+    // ---- 10. the ground: a step keeps what has changed, and no more ---------------
     {
         const auto grid = [](int side, int each) {
             std::vector<uint8_t> out(static_cast<size_t>(side) * side * each);
@@ -808,33 +809,47 @@ int main() {
         std::string wrong;
         size_t kept = 0, whole = 0;
         for (int round = 0; round < 400; ++round) {
-            const int side = 1 + any(40), each = round % 3 == 0 ? 8 : 1;
+            const int side = 1 + any(round % 4 ? 200 : 30), each = round % 3 == 0 ? 8 : 1;
             const auto was = grid(side, each);
             auto is = was;
-            // A stroke: some cells near each other, in one of the values of each.
-            const int cx = any(side), cz = any(side), reach = 1 + any(6), touched = 1 + any(12);
-            int x0 = side, x1 = -1, z0 = side, z1 = -1;
-            for (int k = 0; k < touched; ++k) {
-                const int x = std::min(side - 1, cx + any(reach)), z = std::min(side - 1, cz + any(reach));
-                is[(static_cast<size_t>(z) * side + x) * each + any(each)] += 100;
+            // A stroke: a few places one after the other, some cells of each, in one of the values
+            // of a cell. It says before where it goes, and a little more than it needs.
+            GridBefore<uint8_t> stroke(side, each);
+            std::set<std::pair<int, int>> cells;
+            for (int at = 0, dabs = 1 + any(4); at < dabs; ++at) {
+                const int cx = any(side), cz = any(side), reach = 1 + any(6);
+                stroke.keep(is, cx - 2, cz - 2, cx + reach + 1, cz + reach + 1);
+                for (int k = 0, touched = any(12); k < touched; ++k) {
+                    const int x = std::min(side - 1, cx + any(reach)), z = std::min(side - 1, cz + any(reach));
+                    is[(static_cast<size_t>(z) * side + x) * each + any(each)] += 100;
+                }
             }
             for (int z = 0; z < side; ++z)
                 for (int x = 0; x < side; ++x)
-                    for (int v = 0; v < each; ++v)
-                        if (const size_t at = (static_cast<size_t>(z) * side + x) * each + v; was[at] != is[at]) {
-                            x0 = std::min(x0, x); x1 = std::max(x1, x); z0 = std::min(z0, z); z1 = std::max(z1, z);
-                        }
-            const auto change = GridChange<uint8_t>::between(was, is, side, each);
-            const bool nothing = x1 < 0;
-            auto one = is, other = was;
-            const bool back = change.put(one, false), there = change.put(other, true);
-            if (change.empty() != nothing || back == nothing || there == nothing || one != was || other != is) wrong += " round " + std::to_string(round);
-            else if (!nothing && (change.x != x0 || change.z != z0 || change.w != x1 - x0 + 1 || change.h != z1 - z0 + 1)) wrong += " larger than needed in round " + std::to_string(round);
-            kept += change.before.size() + change.after.size();
-            whole += was.size() * 2;
+                    if (const size_t at = (static_cast<size_t>(z) * side + x) * each; !std::equal(&was[at], &was[at] + each, &is[at])) cells.insert({x, z});
+            for (const auto& change : {GridChange<uint8_t>::between(was, is, side, each), stroke.change(is)}) {
+                auto one = is, other = was;
+                std::set<std::pair<int, int>> told;
+                const bool back = change.put(one, false), there = change.put(other, true, [&](const auto& p) {
+                    for (int z = p.z; z < p.z + p.h; ++z)
+                        for (int x = p.x; x < p.x + p.w; ++x) told.insert({x, z});
+                });
+                if (change.empty() != cells.empty() || back == cells.empty() || there == cells.empty() || one != was || other != is) wrong += " round " + std::to_string(round);
+                if (!std::includes(told.begin(), told.end(), cells.begin(), cells.end())) wrong += " not told of all in round " + std::to_string(round);
+                for (const auto& p : change.parts()) {      // no row or column at its edge without a change
+                    const auto has = [&](int x0, int z0, int x1, int z1) {
+                        return std::any_of(cells.begin(), cells.end(), [&](const auto& c) { return c.first >= x0 && c.first <= x1 && c.second >= z0 && c.second <= z1; });
+                    };
+                    const int x1 = p.x + p.w - 1, z1 = p.z + p.h - 1;
+                    if (!has(p.x, p.z, p.x, z1) || !has(x1, p.z, x1, z1) || !has(p.x, p.z, x1, p.z) || !has(p.x, z1, x1, z1))
+                        wrong += " larger than needed in round " + std::to_string(round);
+                }
+                kept += change.bytes();
+                whole += was.size() * 2;
+            }
         }
-        check(wrong.empty(), "taken back and put there again, every value is right, and the rectangle is no larger than it has to be" + wrong.substr(0, 200));
-        check(kept * 4 < whole, "a stroke keeps a small part of the map: " + std::to_string(kept) + " of " + std::to_string(whole) + " values");
+        check(wrong.empty(), "taken back and put there again, every value is right, and nothing is kept that has not changed" + wrong.substr(0, 200));
+        check(kept * 8 < whole, "a stroke keeps a small part of the map: " + std::to_string(kept) + " of " + std::to_string(whole) + " bytes");
 
         const auto small = grid(8, 1);
         auto changed = small;
@@ -842,9 +857,87 @@ int main() {
         const auto change = GridChange<uint8_t>::between(small, changed, 8);
         auto resized = grid(9, 1);
         const auto as_it_was = resized;
-        check(!change.put(resized, false) && resized == as_it_was, "a map of another size by now stays as it is");
+        GridBefore<uint8_t> stroke(8);
+        stroke.keep(small, 0, 0, 7, 7);
+        check(!change.put(resized, false) && resized == as_it_was && stroke.change(resized).empty(), "a map of another size by now stays as it is");
         check(GridChange<uint8_t>::between(small, grid(9, 1), 9).empty() && GridChange<float>::between({}, {}, 0).empty(),
-              "two maps of different sizes: no rectangle");
+              "two maps of different sizes: no step");
+
+        // Every brush stays where it says it goes: undo puts back all of it.
+        using schizo::scene::TerrainBrush;
+        std::string outside;
+        for (int brush = 0; brush < schizo::scene::kTerrainBrushCount; ++brush)
+            for (int round = 0; round < 6; ++round) {
+                TerrainComponent t;
+                t.Resize(96, 60.0f + 40.0f * static_cast<float>(round));
+                for (size_t i = 0; i < t.MutableHeights().size(); ++i) t.MutableHeights()[i] = static_cast<float>(any(1000)) * 0.004f;
+                for (auto& hole : t.MutableHoles()) hole = any(5) == 0;
+                const auto heights = std::as_const(t).Heights();
+                const auto holes   = std::as_const(t).Holes();
+                GridBefore<float>   ground(t.VertsPerSide());
+                GridBefore<uint8_t> gaps(t.GetResolution());
+                schizo::scene::TerrainStroke s;
+                s.brush = static_cast<TerrainBrush>(brush);
+                s.start_x = static_cast<float>(any(60) - 30); s.start_z = static_cast<float>(any(60) - 30);
+                for (int dab = 0; dab < 5; ++dab) {
+                    s.x = static_cast<float>(any(80) - 40); s.z = static_cast<float>(any(80) - 40);
+                    s.radius = 1.0f + static_cast<float>(any(120)) * 0.1f; s.strength = 3.0f; s.dt = 0.1f; s.target = 1.0f;
+                    const auto r = schizo::scene::terrain_brush_reach(t, s);
+                    ground.keep(std::as_const(t).Heights(), r.x0, r.z0, r.x1, r.z1);
+                    gaps.keep(std::as_const(t).Holes(), r.x0, r.z0, r.x1, r.z1);
+                    schizo::scene::apply_terrain_brush(t, s);
+                }
+                auto back = std::as_const(t).Heights();
+                auto filled = std::as_const(t).Holes();
+                const auto did = ground.change(back);
+                const auto dug = gaps.change(filled);
+                did.put(back, false);
+                dug.put(filled, false);
+                if (back != heights || filled != holes || (did.empty() && dug.empty())) outside += std::string(" ") + schizo::scene::kTerrainBrushNames[brush];
+            }
+        check(outside.empty(), "every brush stays where it says it goes" + outside);
+        {
+            TerrainComponent t;
+            t.Resize(64, 200.0f);
+            const auto paint = std::as_const(t).Splat();
+            GridBefore<uint8_t> stroke_of(t.SplatResolution(), schizo::scene::kSplatChannels);
+            for (int dab = 0; dab < 30; ++dab) {
+                const float x = static_cast<float>(any(240) - 120), z = static_cast<float>(any(240) - 120), radius = 0.5f + static_cast<float>(any(30));
+                const auto r = schizo::scene::splat_brush_reach(t, x, z, radius);
+                stroke_of.keep(std::as_const(t).Splat(), r.x0, r.z0, r.x1, r.z1);
+                t.PaintSplatLocal(x, z, radius, 1 + dab % 3, 0.8f, 0.5f);
+            }
+            auto back = std::as_const(t).Splat();
+            const bool painted = back != paint;
+            stroke_of.change(back).put(back, false);
+            check(painted && back == paint, "and so does the one that paints");
+        }
+    }
+
+    // ---- 11. the history does not grow without end --------------------------------
+    {
+        UndoRedoManager history;
+        history.limit = 1000;
+        int value = 0;
+        const auto step = [&](std::size_t bytes) {
+            const int was = value++;
+            history.PushExecuted(std::make_unique<FunctionCommand>([&value, was] { value = was + 1; }, [&value, was] { value = was; }, "step", false, bytes));
+        };
+        for (int i = 0; i < 500; ++i) step(0);
+        check(history.GetUndoCount() == 500, "small steps all stay");
+        for (int i = 0; i < 4; ++i) step(300);
+        check(history.GetUndoCount() == 3, "large ones only as many as the limit allows, the oldest go first");
+        step(5000);
+        check(history.GetUndoCount() == 1, "the last one stays, however large");
+        history.Undo();
+        check(value == 504 && !history.CanUndo() && history.CanRedo(), "and can be taken back");
+        history.Redo();
+        history.BeginPlay();
+        for (int i = 0; i < 3; ++i) step(900);
+        const auto in_play = history.GetUndoCount();
+        history.EndPlay();
+        step(10);
+        check(in_play == 4 && history.GetUndoCount() == 2, "in Play none is forgotten, after it the limit counts again");
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

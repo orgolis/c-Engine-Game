@@ -21,6 +21,19 @@ void UndoRedoManager::PushFinished(std::unique_ptr<EditorCommand> command) {
     if (!command) return;
     undo_stack_.push_back(std::move(command));
     redo_stack_.clear();
+    ForgetOldest();
+}
+
+void UndoRedoManager::ForgetOldest() {
+    if (playing_) return;                 // before_play_ counts them
+    std::size_t kept = 0, first = undo_stack_.size();
+    while (first > 0) {
+        const std::size_t one = undo_stack_[first - 1]->Bytes();
+        if (kept + one > limit && first < undo_stack_.size()) break;
+        kept += one;
+        --first;
+    }
+    undo_stack_.erase(undo_stack_.begin(), undo_stack_.begin() + static_cast<std::ptrdiff_t>(first));
 }
 
 void UndoRedoManager::PushExecuted(std::unique_ptr<EditorCommand> command) {
@@ -37,11 +50,8 @@ void UndoRedoManager::ExecuteCommand(std::unique_ptr<EditorCommand> command) {
     // Execute the command
     command->Execute();
     
-    // Add to undo stack
-    undo_stack_.push_back(std::move(command));
-    
-    // Clear redo stack when new command is executed
-    redo_stack_.clear();
+    // Add to undo stack, and clear the redo stack
+    PushFinished(std::move(command));
 }
 
 void UndoRedoManager::Undo() {

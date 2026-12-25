@@ -84,6 +84,32 @@ inline float fbm(float x, float z, uint32_t seed) {
 
 }  // namespace terrain_detail
 
+/// Cells of a grid, all four included. Nothing when x1 < x0.
+struct GridRect { int x0 = 0, z0 = 0, x1 = -1, z1 = -1; };
+
+/// The vertices (for the brushes for holes: the cells) apply_terrain_brush may change for this
+/// stroke: for whoever wants to keep them first. It can reach past the terrain's edge.
+inline GridRect terrain_brush_reach(const TerrainComponent& tc, const TerrainStroke& s) {
+    const float half = tc.GetSize() * 0.5f, cell = tc.CellSize();
+    if (s.radius <= 0.0f || cell <= 0.0f) return {};
+    // A ramp goes back to where the stroke began.
+    const bool  ramp = s.brush == TerrainBrush::Ramp;
+    const float fx = ramp ? std::min(s.x, s.start_x) : s.x, tx = ramp ? std::max(s.x, s.start_x) : s.x;
+    const float fz = ramp ? std::min(s.z, s.start_z) : s.z, tz = ramp ? std::max(s.z, s.start_z) : s.z;
+    // On the grid first: a stroke far beside the terrain is no number a cell can have.
+    const auto on = [&](float v) { return static_cast<int>(std::floor(std::clamp((v + half) / cell, -1e6f, 1e6f))); };
+    const int  more = static_cast<int>(std::ceil(std::min(s.radius / cell, 1e6f))) + 3;    // erosion moves ground to the neighbours
+    return {on(fx) - more, on(fz) - more, on(tx) + more, on(tz) + more};
+}
+/// The same for TerrainComponent::PaintSplatLocal.
+inline GridRect splat_brush_reach(const TerrainComponent& tc, float x, float z, float radius) {
+    if (radius <= 0.0f || tc.GetSize() <= 0.0f) return {};
+    const float each = static_cast<float>(tc.SplatResolution()) / tc.GetSize(), half = tc.GetSize() * 0.5f;
+    const auto on = [&](float v) { return static_cast<int>(std::floor(std::clamp((v + half) * each, -1e6f, 1e6f))); };
+    const int  more = static_cast<int>(std::ceil(std::min(radius * each, 1e6f))) + 2;
+    return {on(x) - more, on(z) - more, on(x) + more, on(z) + more};
+}
+
 /// Apply one brush application. Returns true when anything changed; the
 /// touched cell rect has then been reported to the terrain (MarkDirtyRect).
 inline bool apply_terrain_brush(TerrainComponent& tc, const TerrainStroke& s) {

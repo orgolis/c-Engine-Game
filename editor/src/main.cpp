@@ -3480,23 +3480,21 @@ void ShowViewport(EditorState& editor_state) {
                                 schizo::scene::carve_path(*rtc, cut, 0.7f * depth, 0.3f * depth,
                                                           schizo::scene::river_bed_from_int(rwc->GetRiverBed()));
                             const uint32_t rid = rsel->GetId(), tid = editor_state.river_drag_terrain;
-                            const std::vector<float> h_before = editor_state.river_heights_before;
-                            const std::vector<float> h_after  = rtc && !h_before.empty() ? rtc->Heights() : std::vector<float>{};
-                            auto apply = [scene, rid, tid, &editor_state](const std::vector<glm::vec4>& path, const std::vector<float>& h) {
+                            using Heights = schizo::editor::GridChange<float>;
+                            const auto dug = std::make_shared<const Heights>(rtc && !editor_state.river_heights_before.empty()
+                                ? Heights::between(editor_state.river_heights_before, std::as_const(*rtc).Heights(), rtc->VertsPerSide()) : Heights{});
+                            auto apply = [scene, rid, tid, dug, &editor_state](const std::vector<glm::vec4>& path, bool after) {
                                 if (auto e = FindEntityById(scene, rid))
                                     if (auto w = e->GetComponent<schizo::scene::WaterComponent>()) w->SetPath(path);
-                                if (!h.empty())
+                                if (!dug->empty())
                                     if (auto e = FindEntityById(scene, tid))
-                                        if (auto t = e->GetComponent<schizo::scene::TerrainComponent>(); t && t->Heights().size() == h.size()) {
-                                            t->MutableHeights() = h;
-                                            t->MarkAllDirty();
-                                        }
+                                        if (auto t = e->GetComponent<schizo::scene::TerrainComponent>()) PutHeights(*t, *dug, after);
                                 editor_state.editor_scene->MarkModified();
                             };
                             editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
-                                [apply, np, h_after] { apply(np, h_after); },
-                                [apply, before, h_before] { apply(before, h_before); },
-                                "Move a river"));
+                                [apply, np] { apply(np, true); },
+                                [apply, before] { apply(before, false); },
+                                "Move a river", false, dug->bytes()));
                             editor_state.river_heights_before.clear();
                             editor_state.river_heights_before.shrink_to_fit();
                             editor_state.editor_scene->MarkModified();

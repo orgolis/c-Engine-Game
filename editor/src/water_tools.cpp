@@ -266,7 +266,6 @@ uint32_t MakeWaterFromRun(EditorState& editor_state, const std::shared_ptr<schiz
         }
         schizo::scene::carve_river(*tc, run, width, depth, &keep, schizo::scene::river_bed_from_int(editor_state.terrain_river_bed));
     }
-    const std::vector<float> after = tc->Heights();
     const float fill = carve ? depth * 0.7f : 0.15f;
     auto paths = schizo::scene::river_paths(run, width, fill);
     if (!paths.empty()) {
@@ -278,18 +277,19 @@ uint32_t MakeWaterFromRun(EditorState& editor_state, const std::shared_ptr<schiz
     for (const auto& lk : run.lakes) if (lk.cells >= 8) lakes.push_back(lk);
     if (paths.empty() && lakes.empty()) return 0;
     std::weak_ptr<schizo::scene::Scene> wsc = scene;
-    auto set_heights = [wsc, terrain_id, &editor_state](const std::vector<float>& h) {
-        auto e = FindEntityById(wsc.lock(), terrain_id);
-        auto t2 = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
-        if (!t2 || t2->Heights().size() != h.size() || t2->Heights() == h) return;   // resized since, or as it is
-        t2->MutableHeights() = h;
-        t2->MarkAllDirty();
-        editor_state.editor_scene->MarkModified();
-    };
+    const auto dug = std::make_shared<const schizo::editor::GridChange<float>>(
+        schizo::editor::GridChange<float>::between(before, std::as_const(*tc).Heights(), tc->VertsPerSide()));
     std::unique_ptr<schizo::editor::EditorCommand> bed;
-    if (after != before)
-        bed = std::make_unique<schizo::editor::FunctionCommand>([set_heights, after] { set_heights(after); },
-                                                                [set_heights, before] { set_heights(before); }, what);
+    if (!dug->empty()) {
+        const auto put = [wsc, terrain_id, dug, &editor_state](bool after) {
+            auto e = FindEntityById(wsc.lock(), terrain_id);
+            auto t2 = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
+            if (!t2) return;
+            PutHeights(*t2, *dug, after);
+            editor_state.editor_scene->MarkModified();
+        };
+        bed = std::make_unique<schizo::editor::FunctionCommand>([put] { put(true); }, [put] { put(false); }, what, false, dug->bytes());
+    }
     const auto made = AddObjects(editor_state, scene, what, [&] {
         auto parent = scene->CreateEntity(name);
         parent->GetTransform()->SetWorldPosition(base);

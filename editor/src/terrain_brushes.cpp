@@ -4,6 +4,7 @@
 #include "editor_scene.h"
 #include "editor_state.h"
 #include "foliage.h"
+#include "grid_change.h"
 #include "scene.h"
 #include "terrain_brush.h"
 #include "terrain_component.h"
@@ -14,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -88,6 +90,15 @@ void DrawRing(const EditorState& st, const ViewportPicture& picture, const Spot&
 
 float FrameTime() { return ImGui::GetIO().DeltaTime > 0.0f ? ImGui::GetIO().DeltaTime : 0.016f; }
 
+// What was there before the stroke that goes on now, where the brush has been. It belongs to the
+// open edit, and is gone with it.
+struct GroundBefore {
+    schizo::editor::GridBefore<float>        heights;
+    schizo::editor::GridBefore<std::uint8_t> holes;
+};
+std::weak_ptr<GroundBefore>                             ground_before;
+std::weak_ptr<schizo::editor::GridBefore<std::uint8_t>> paint_before;
+
 // ---- the ground's shape ----
 
 void Sculpt(EditorState& st, const ViewportPicture& picture, const Spot& spot) {
@@ -109,10 +120,14 @@ void Sculpt(EditorState& st, const ViewportPicture& picture, const Spot& spot) {
     TerrainComponent& t = spot.terrain;
     const char* const what = "Sculpt terrain";
     if (!IsOpenEdit(st, *spot.object, what)) {
-        // The whole ground as it was, for as long as the button is held. The step keeps the
-        // part that has changed.
-        BeginEdit(st, *spot.object, what, [&st, what, object = spot.object, heights = std::as_const(t).Heights(), holes = std::as_const(t).Holes()] {
-            PushGroundStep(st, object, what, heights, holes);
+        const auto before = std::make_shared<GroundBefore>(GroundBefore{schizo::editor::GridBefore<float>(t.VertsPerSide()),
+                                                                        schizo::editor::GridBefore<std::uint8_t>(t.GetResolution())});
+        ground_before = before;
+        BeginEdit(st, *spot.object, what, [&st, what, object = spot.object, before] {
+            const auto now = std::as_const(*object).GetComponent<TerrainComponent>();
+            if (!now) return;
+            const TerrainComponent& is = *now;
+            PushGroundStep(st, object, what, before->heights.change(is.Heights()), before->holes.change(is.Holes()));
         }, /*brush=*/true);
         // Where the stroke began: Flatten's level, Ramp's foot.
         st.terrain_stroke_start_x = spot.x();
@@ -133,6 +148,12 @@ void Sculpt(EditorState& st, const ViewportPicture& picture, const Spot& spot) {
     stroke.step        = st.terrain_brush_step;
     stroke.noise_scale = st.terrain_brush_noise;
     stroke.talus       = st.terrain_brush_talus;
+    if (const auto before = ground_before.lock()) {
+        const auto r = schizo::scene::terrain_brush_reach(t, stroke);
+        const TerrainComponent& is = t;
+        if (brush == Brush::DigHole || brush == Brush::FillHole) before->holes.keep(is.Holes(), r.x0, r.z0, r.x1, r.z1);
+        else                                                     before->heights.keep(is.Heights(), r.x0, r.z0, r.x1, r.z1);
+    }
     // It tells the terrain itself which cells it has touched.
     if (schizo::scene::apply_terrain_brush(t, stroke)) st.editor_scene->MarkModified();
 }
@@ -149,8 +170,17 @@ void PaintGround(EditorState& st, const ViewportPicture& picture, const Spot& sp
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) return;
     TerrainComponent& t = spot.terrain;
     const char* const what = "Paint terrain";
-    if (!IsOpenEdit(st, *spot.object, what))
-        BeginEdit(st, *spot.object, what, [&st, what, object = spot.object, paint = std::as_const(t).Splat()] { PushPaintStep(st, object, what, paint); }, /*brush=*/true);
+    if (!IsOpenEdit(st, *spot.object, what)) {
+        const auto before = std::make_shared<schizo::editor::GridBefore<std::uint8_t>>(t.SplatResolution(), schizo::scene::kSplatChannels);
+        paint_before = before;
+        BeginEdit(st, *spot.object, what, [&st, what, object = spot.object, before] {
+            if (const auto now = std::as_const(*object).GetComponent<TerrainComponent>()) PushPaintStep(st, object, what, before->change(std::as_const(*now).Splat()));
+        }, /*brush=*/true);
+    }
+    if (const auto before = paint_before.lock()) {
+        const auto r = schizo::scene::splat_brush_reach(t, spot.x(), spot.z(), st.terrain_brush_radius);
+        before->keep(std::as_const(t).Splat(), r.x0, r.z0, r.x1, r.z1);
+    }
     t.PaintSplatLocal(spot.x(), spot.z(), st.terrain_brush_radius, st.terrain_paint_layer, Amount(st.terrain_paint_strength, 8.0f, false),
                       st.terrain_brush_falloff);
     st.editor_scene->MarkModified();

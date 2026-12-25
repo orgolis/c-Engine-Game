@@ -1489,7 +1489,10 @@ void ShowInspector(EditorState& editor_state) {
                     const auto heights = std::as_const(*terrain_comp).Heights();
                     const auto holes   = std::as_const(*terrain_comp).Holes();
                     edit();
-                    PushGroundStep(editor_state, selected_entity, what, heights, holes);
+                    const schizo::scene::TerrainComponent& is = *terrain_comp;
+                    PushGroundStep(editor_state, selected_entity, what,
+                                   schizo::editor::GridChange<float>::between(heights, is.Heights(), is.VertsPerSide()),
+                                   schizo::editor::GridChange<uint8_t>::between(holes, is.Holes(), is.GetResolution()));
                     editor_state.editor_scene->MarkModified();
                     editor_state.set_status(done);
                 };
@@ -1622,7 +1625,8 @@ void ShowInspector(EditorState& editor_state) {
                     if (ImGui::Button("Apply layer rules##terrain")) {
                         const std::vector<uint8_t> before = terrain_comp->Splat();
                         schizo::scene::apply_terrain_layer_rules(*terrain_comp);
-                        PushPaintStep(editor_state, selected_entity, "Apply terrain layer rules", before);
+                        PushPaintStep(editor_state, selected_entity, "Apply terrain layer rules",
+                                      schizo::editor::GridChange<uint8_t>::between(before, std::as_const(*terrain_comp).Splat(), terrain_comp->SplatResolution(), schizo::scene::kSplatChannels));
                         editor_state.editor_scene->MarkModified();
                         editor_state.set_status("Layers placed by rule");
                     }
@@ -1857,7 +1861,8 @@ void ShowInspector(EditorState& editor_state) {
                 if (ImGui::Button("Clear Painting##terrain")) {
                     const std::vector<uint8_t> before = terrain_comp->Splat();
                     terrain_comp->ResizeSplat(terrain_comp->SplatResolution());
-                    PushPaintStep(editor_state, selected_entity, "Clear the terrain's painting", before);
+                    PushPaintStep(editor_state, selected_entity, "Clear the terrain's painting",
+                                  schizo::editor::GridChange<uint8_t>::between(before, std::as_const(*terrain_comp).Splat(), terrain_comp->SplatResolution(), schizo::scene::kSplatChannels));
                     editor_state.editor_scene->MarkModified();
                 }
                 ImGui::SameLine();

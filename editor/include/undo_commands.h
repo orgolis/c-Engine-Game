@@ -6,6 +6,7 @@
 // ============================================================================
 
 #include "edit_coalescer.h"
+#include "grid_change.h"
 #include "object_edits.h"
 #include "terrain_component.h"
 #include "undo_redo_manager.h"
@@ -61,10 +62,17 @@ void EditScene(EditorState& st, const std::function<void()>& change);
 /// plants, its path). They are given the object when it is where it was: in the open scene, or
 /// in the prefab that is open in the Inspector, whose file is then written. Otherwise nothing
 /// happens, and the status line says why. The change has been made already.
-/// `stop_takes_it_back`: see EditorCommand::StopTakesItBack.
+/// `stop_takes_it_back`, `bytes`: see EditorCommand.
 using ObjectAction = std::function<void(schizo::scene::Entity&)>;
 void PushObjectStep(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& object, const std::string& what,
-                    ObjectAction redo, ObjectAction undo, bool stop_takes_it_back = false);
+                    ObjectAction redo, ObjectAction undo, bool stop_takes_it_back = false, std::size_t bytes = 0);
+
+/// What a value takes that is a list of plain numbers; 0 for any other.
+template <class T>
+std::size_t ListBytes(const T& value) {
+    if constexpr (requires { value.size(); typename T::value_type; }) return value.size() * sizeof(typename T::value_type);
+    else return 0;
+}
 
 /// Whether this is what is being changed by hand, with the widget that is in use now.
 bool IsOpenEdit(const EditorState& st, const schizo::scene::Entity& object, const std::string& what);
@@ -81,16 +89,18 @@ void EditValue(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& ob
         const auto after = get(std::as_const(*object));
         if (after == before) return;
         PushObjectStep(st, object, what, [set, after](schizo::scene::Entity& o) { set(o, after); },
-                       [set, before](schizo::scene::Entity& o) { set(o, before); });
+                       [set, before](schizo::scene::Entity& o) { set(o, before); }, false, ListBytes(before) + ListBytes(after));
     }, brush);
 }
 
-/// The step for a terrain's ground, of which these were the heights and the holes, and for what
-/// is painted on it. They keep the part that has changed; when nothing has, there is no step.
+/// The step for a terrain's ground and for what is painted on it, of what has changed there
+/// (grid_change.h). When nothing has, there is no step.
 void PushGroundStep(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& terrain, const std::string& what,
-                    const std::vector<float>& heights, const std::vector<std::uint8_t>& holes);
+                    schizo::editor::GridChange<float> heights, schizo::editor::GridChange<std::uint8_t> holes);
 void PushPaintStep(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& terrain, const std::string& what,
-                   const std::vector<std::uint8_t>& paint);
+                   schizo::editor::GridChange<std::uint8_t> paint);
+/// Puts the heights back as they were, or there again, and says where the ground has changed.
+void PutHeights(schizo::scene::TerrainComponent& terrain, const schizo::editor::GridChange<float>& heights, bool after);
 /// Another resolution or size for a terrain, with the same ground (refit_terrain). Fewer
 /// cells lose some of it, so the step keeps the old one.
 void ResizeTerrain(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& terrain, int resolution, float size);

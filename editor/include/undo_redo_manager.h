@@ -39,6 +39,12 @@ public:
      * ground, rivers and logic graphs: what Play changes there stays.
      */
     virtual bool StopTakesItBack() const { return false; }
+
+    /**
+     * About how much memory it keeps, when that is a lot: the ground of a terrain, a
+     * painted mask. Beyond a limit the oldest steps go (UndoRedoManager::limit).
+     */
+    virtual std::size_t Bytes() const { return 0; }
 };
 
 /**
@@ -50,19 +56,22 @@ public:
     FunctionCommand(std::function<void()> execute_fn,
                    std::function<void()> undo_fn,
                    const std::string& description,
-                   bool stop_takes_it_back = false)
-        : execute_fn_(execute_fn), undo_fn_(undo_fn), description_(description), stop_takes_it_back_(stop_takes_it_back) {}
+                   bool stop_takes_it_back = false,
+                   std::size_t bytes = 0)
+        : execute_fn_(execute_fn), undo_fn_(undo_fn), description_(description), stop_takes_it_back_(stop_takes_it_back), bytes_(bytes) {}
     
     void Execute() override { if (execute_fn_) execute_fn_(); }
     void Undo() override { if (undo_fn_) undo_fn_(); }
     std::string GetDescription() const override { return description_; }
     bool StopTakesItBack() const override { return stop_takes_it_back_; }
+    std::size_t Bytes() const override { return bytes_; }
 
 private:
     std::function<void()> execute_fn_;
     std::function<void()> undo_fn_;
     std::string description_;
     bool stop_takes_it_back_;
+    std::size_t bytes_;
 };
 
 /// Several changes that are one step: redone first to last, undone last to first.
@@ -76,6 +85,11 @@ public:
     std::string GetDescription() const override { return description_; }
     bool StopTakesItBack() const override {
         return std::all_of(commands_.begin(), commands_.end(), [](const auto& c) { return c->StopTakesItBack(); });
+    }
+    std::size_t Bytes() const override {
+        std::size_t n = 0;
+        for (const auto& c : commands_) n += c->Bytes();
+        return n;
     }
 
 private:
@@ -172,7 +186,14 @@ public:
      */
     size_t GetUndoCount() const { return undo_stack_.size(); }
 
+    /**
+     * What the steps may keep together, in bytes (EditorCommand::Bytes). Beyond it the oldest
+     * go, and never the last one; not while the game runs.
+     */
+    std::size_t limit = std::size_t(1) << 30;
+
 private:
+    void ForgetOldest();
     std::vector<std::unique_ptr<EditorCommand>> undo_stack_;
     std::vector<std::unique_ptr<EditorCommand>> redo_stack_;
     // While the game runs: how many steps are from before it, and what could be redone then.

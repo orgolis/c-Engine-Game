@@ -70,7 +70,7 @@ static bool InPrefab(const EditorState& st, const Entity& object) {
 static bool Playing(const EditorState& st) { return st.scene_playback_manager && st.scene_playback_manager->IsPlaying(); }
 
 static std::unique_ptr<EditorCommand> ObjectStep(EditorState& st, const std::shared_ptr<Entity>& object, const std::string& what,
-                                                 ObjectAction redo, ObjectAction undo, bool stop_takes_it_back) {
+                                                 ObjectAction redo, ObjectAction undo, bool stop_takes_it_back, std::size_t bytes = 0) {
     const bool in_prefab = InPrefab(st, *object);
     // One that Play has made is gone after Stop, and what was done to it with it.
     stop_takes_it_back |= !in_prefab && Playing(st) && st.scene_playback_manager->BeforePlay().newer(*object);
@@ -86,7 +86,7 @@ static std::unique_ptr<EditorCommand> ObjectStep(EditorState& st, const std::sha
         }
     };
     return std::make_unique<FunctionCommand>([run, redo = std::move(redo)] { run(redo); },
-                                             [run, undo = std::move(undo)] { run(undo); }, what, stop_takes_it_back);
+                                             [run, undo = std::move(undo)] { run(undo); }, what, stop_takes_it_back, bytes);
 }
 
 // `of_open_edit`: the step of an edit that is complete now. Another one may have begun in the
@@ -97,8 +97,8 @@ static void Push(EditorState& st, std::unique_ptr<EditorCommand> step, bool of_o
 }
 
 void PushObjectStep(EditorState& st, const std::shared_ptr<Entity>& object, const std::string& what,
-                    ObjectAction redo, ObjectAction undo, bool stop_takes_it_back) {
-    st.undo_redo_manager.PushExecuted(ObjectStep(st, object, what, std::move(redo), std::move(undo), stop_takes_it_back));
+                    ObjectAction redo, ObjectAction undo, bool stop_takes_it_back, std::size_t bytes) {
+    st.undo_redo_manager.PushExecuted(ObjectStep(st, object, what, std::move(redo), std::move(undo), stop_takes_it_back, bytes));
 }
 
 // The steps for a change of an object. `began`: what World Streaming had moved the world by when
@@ -273,48 +273,43 @@ void PushLogicGraphCommand(EditorState& editor_state,
 // ============================================================================
 // Undo for a terrain's ground and the paint on it.
 //
-// These maps are big: megabytes at the higher resolutions, and a whole one in each step would
-// be hundreds of them after an hour of sculpting. A brush touches a small part. So a step keeps
-// the rectangle that has changed (grid_change.h), and a whole copy is only there while a stroke
-// goes on.
+// These maps are big: up to hundreds of megabytes, and a brush touches a small part. So a step
+// keeps only the rectangles that have changed, and a stroke only the parts the brush has been to
+// (grid_change.h). There is no whole copy, except where a tool changes the whole ground.
 // ============================================================================
+void PutHeights(TerrainComponent& t, const GridChange<float>& heights, bool after) {
+    // Only the cells it touches are built again. A vertex belongs to those on either side.
+    heights.put(t.MutableHeights(), after, [&](const auto& p) { t.MarkDirtyRect(p.x - 1, p.z - 1, p.x + p.w, p.z + p.h); });
+}
+
 void PushGroundStep(EditorState& st, const std::shared_ptr<Entity>& terrain, const std::string& what,
-                    const std::vector<float>& heights, const std::vector<uint8_t>& holes) {
-    const auto now = terrain->GetComponent<TerrainComponent>();
-    if (!now) return;
-    const TerrainComponent& is = *now;
+                    GridChange<float> heights, GridChange<uint8_t> holes) {
+    if (heights.empty() && holes.empty()) return;
     // The holes are a map of their own: the brush that digs them changes no height.
     struct Ground { GridChange<float> heights; GridChange<uint8_t> holes; };
-    const auto changed = std::make_shared<const Ground>(Ground{GridChange<float>::between(heights, is.Heights(), is.VertsPerSide()),
-                                                               GridChange<uint8_t>::between(holes, is.Holes(), is.GetResolution())});
-    if (changed->heights.empty() && changed->holes.empty()) return;
+    const auto changed = std::make_shared<const Ground>(Ground{std::move(heights), std::move(holes)});
     const auto put = [changed](bool after) {
         return [changed, after](Entity& o) {
             const auto t = o.GetComponent<TerrainComponent>();
             if (!t) return;
-            const auto& [h, gaps] = *changed;
-            // Only the cells it touches are built again. A vertex belongs to those on either side.
-            if (h.put(t->MutableHeights(), after))  t->MarkDirtyRect(h.x - 1, h.z - 1, h.x + h.w, h.z + h.h);
-            if (gaps.put(t->MutableHoles(), after)) t->MarkDirtyRect(gaps.x, gaps.z, gaps.x + gaps.w, gaps.z + gaps.h);
+            if (!changed->heights.empty()) PutHeights(*t, changed->heights, after);
+            if (!changed->holes.empty())
+                changed->holes.put(t->MutableHoles(), after, [&](const auto& p) { t->MarkDirtyRect(p.x, p.z, p.x + p.w, p.z + p.h); });
         };
     };
-    PushObjectStep(st, terrain, what, put(true), put(false));
+    PushObjectStep(st, terrain, what, put(true), put(false), false, changed->heights.bytes() + changed->holes.bytes());
 }
 
-void PushPaintStep(EditorState& st, const std::shared_ptr<Entity>& terrain, const std::string& what, const std::vector<uint8_t>& paint) {
-    const auto now = terrain->GetComponent<TerrainComponent>();
-    if (!now) return;
-    const TerrainComponent& is = *now;
-    const auto changed = std::make_shared<const GridChange<uint8_t>>(
-        GridChange<uint8_t>::between(paint, is.Splat(), is.SplatResolution(), schizo::scene::kSplatChannels));
-    if (changed->empty()) return;
+void PushPaintStep(EditorState& st, const std::shared_ptr<Entity>& terrain, const std::string& what, GridChange<uint8_t> paint) {
+    if (paint.empty()) return;
+    const auto changed = std::make_shared<const GridChange<uint8_t>>(std::move(paint));
     const auto put = [changed](bool after) {
         return [changed, after](Entity& o) {
-            if (const auto t = o.GetComponent<TerrainComponent>(); t && changed->put(t->MutableSplat(), after))
-                t->MarkSplatRect(changed->x, changed->z, changed->x + changed->w - 1, changed->z + changed->h - 1);
+            if (const auto t = o.GetComponent<TerrainComponent>())
+                changed->put(t->MutableSplat(), after, [&](const auto& p) { t->MarkSplatRect(p.x, p.z, p.x + p.w - 1, p.z + p.h - 1); });
         };
     };
-    PushObjectStep(st, terrain, what, put(true), put(false));
+    PushObjectStep(st, terrain, what, put(true), put(false), false, changed->bytes());
 }
 
 // Two resolutions have no rectangle in common, so here it is the whole ground, and the paint
