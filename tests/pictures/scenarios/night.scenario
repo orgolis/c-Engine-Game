@@ -1,0 +1,7 @@
+# Lamps, a spot light with shadows and glowing bulbs under a dark sky.
+scene  = scenes/night.scene
+frames = 60
+camera = 0,2.6,9.5, 0,1.6,-1
+shots  = 60
+perf   = off
+timeout = 900

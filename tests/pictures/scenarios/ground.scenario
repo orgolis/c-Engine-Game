@@ -1,0 +1,7 @@
+# A small painted terrain, with a lake and a hut.
+scene  = scenes/ground.scene
+frames = 60
+camera = 20,10,44, 2,0,-6
+shots  = 60
+perf   = off
+timeout = 900

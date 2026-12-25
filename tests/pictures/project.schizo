@@ -1,0 +1,4 @@
+# The project behind the picture tests (docs/testing/SCENARIOS.md, "In CI").
+name = Pictures
+default_scene = scenes/shapes.scene
+features = Physics,Terrain,VFX

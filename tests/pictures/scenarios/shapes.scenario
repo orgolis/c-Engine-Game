@@ -1,0 +1,7 @@
+# Every built-in shape in the sun, metals from smooth to rough, and glass.
+scene  = scenes/shapes.scene
+frames = 60
+camera = 0,3.4,9.5, 0,1.1,-1
+shots  = 60
+perf   = off
+timeout = 900

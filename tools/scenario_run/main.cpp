@@ -225,6 +225,7 @@ const char* status_word(Outcome::Status s) {
 struct Options {
     fs::path editor;
     bool accept = false, accept_last = false, validation = false;
+    bool strict = false;   // without a baseline a scenario fails (CI)
     std::vector<std::string> only;
 };
 
@@ -458,6 +459,7 @@ Outcome run_one(const fs::path& file, const Options& opt) {
     // ---- the verdict ----
     bool any_new = !have_base;
     for (const auto& so : o.shots) any_new |= so.is_new;
+    failed |= any_new && opt.strict;
     o.status = failed ? Outcome::Fail : (any_new ? Outcome::New : Outcome::Pass);
     char head[256];
     std::snprintf(head, sizeof head, "%zu shot(s), %d error line(s) in the log, %.0f s", o.shots.size(),
@@ -521,6 +523,7 @@ int main(int argc, char** argv) {
         if (a == "--accept") opt.accept = true;
         else if (a == "--accept-last") opt.accept_last = true;
         else if (a == "--validation") opt.validation = true;
+        else if (a == "--strict") opt.strict = true;
         else if (a == "--only" && i + 1 < argc) opt.only.push_back(argv[++i]);
         else if (a == "--editor" && i + 1 < argc) opt.editor = argv[++i];
         else if (a == "-h" || a == "--help") { inputs.clear(); break; }
@@ -529,8 +532,9 @@ int main(int argc, char** argv) {
     }
     if (inputs.empty()) {
         std::printf("scenario_run <project folder | file.scenario>... [--only name] [--accept] [--accept-last]\n"
-                    "             [--validation] [--editor path]\n"
-                    "Renders each scenario (<project>/scenarios/*.scenario) and compares it to its baseline.\n");
+                    "             [--validation] [--strict] [--editor path]\n"
+                    "Renders each scenario (<project>/scenarios/*.scenario) and compares it to its baseline.\n"
+                    "--strict: a scenario without a baseline fails.\n");
         return 2;
     }
     if (opt.editor.empty()) {

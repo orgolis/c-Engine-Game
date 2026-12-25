@@ -1,0 +1,6 @@
+# GameWorldshaper material
+MATERIAL_VERSION=1
+NAME=Rock
+BASE_COLOR=0.42,0.4,0.38,1
+METALLIC=0
+ROUGHNESS=0.7
