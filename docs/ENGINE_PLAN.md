@@ -156,7 +156,6 @@ Mixer panel.
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [AUD-1] | Stream long files | Missing | music is decoded whole into memory, `audio_engine.cpp:72` | S |
 | [AUD-2] | Reverb zones and effects on a bus | Missing | | M |
 | [AUD-3] | Headphone sound (HRTF) | Missing | | M |
 | [AUD-4] | Voice chat | Missing | near and by team | M |
@@ -586,7 +585,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [ANI-5]: https://github.com/orgolis/c-Engine-Game/issues/152
 [ANI-7]: https://github.com/orgolis/c-Engine-Game/issues/150
 [ANI-8]: https://github.com/orgolis/c-Engine-Game/issues/149
-[AUD-1]: https://github.com/orgolis/c-Engine-Game/issues/148
 [AUD-2]: https://github.com/orgolis/c-Engine-Game/issues/147
 [AUD-3]: https://github.com/orgolis/c-Engine-Game/issues/146
 [AUD-4]: https://github.com/orgolis/c-Engine-Game/issues/145

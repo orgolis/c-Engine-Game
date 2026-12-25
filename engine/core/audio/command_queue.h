@@ -17,6 +17,8 @@
 
 namespace gws::audio {
 
+struct LongVoice;           // stream_feeder.h
+
 struct Command {
     enum class Type : uint8_t { Play, Stop, SetVoice, SetListener, SetOcclusion, SetBus };
     Type        type     = Type::Play;
@@ -24,6 +26,7 @@ struct Command {
     ClipId      clip     = kInvalidClip;
     float       scalar   = 0.0f;        // single-value payload (e.g. occlusion)
     VoiceParams params;
+    LongVoice*  stream   = nullptr;     // Play: where a long sound's samples come from
     Listener    listener;
     // SetBus payload. Deliberately the bus FIELDS and not a Bus struct: Bus
     // carries a std::string name, and a ring buffer the audio thread drains

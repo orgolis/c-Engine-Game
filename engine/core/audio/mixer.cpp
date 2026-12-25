@@ -8,12 +8,14 @@
 namespace gws::audio {
 
 void Mixer::init(AudioFormat fmt) {
+    stop_long_voices();
     format_ = fmt;
     voices_.assign(kMaxVoices, Voice{});
     clips_.clear();
     clips_.reserve(1024);          // append-only without realloc while playing
     listener_ = Listener{};
     active_count_ = 0;
+    late_frames_.store(0, std::memory_order_relaxed);
 
     // One scratch block per POSSIBLE bus, not per current bus: buses can be
     // added after init(), and a resize here would have to happen on whichever
@@ -33,6 +35,30 @@ const Clip* Mixer::clip(ClipId id) const {
     return &clips_[id - 1];
 }
 
+void Mixer::replace_long(ClipId id, std::shared_ptr<const LongSound> sound) {
+    if (id == kInvalidClip || id > clips_.size() || !clips_[id - 1].long_sound || !sound) return;
+    Clip& c = clips_[id - 1];
+    c.channels    = sound->channels;
+    c.sample_rate = sound->sample_rate;
+    c.long_frames = sound->frames;
+    c.long_sound  = std::move(sound);
+}
+
+void Mixer::stop_long_voices() {
+    if (!feeder_.voices()) { feeder_.stop(); return; }
+    drain_commands();                    // a voice may still be on its way
+    for (Voice& v : voices_) if (v.stream) end_voice(v);
+    feeder_.stop();
+}
+
+void Mixer::end_voice(Voice& v) {
+    v.active = false;
+    if (v.stream) {
+        v.stream->released.store(true, std::memory_order_release);   // the feeder frees it
+        v.stream = nullptr;
+    }
+}
+
 VoiceId Mixer::play(ClipId clip, const VoiceParams& p) {
     if (clip == kInvalidClip || clip > clips_.size()) return kInvalidVoice;
     const VoiceId id = next_voice_.fetch_add(1, std::memory_order_relaxed);
@@ -41,7 +67,8 @@ VoiceId Mixer::play(ClipId clip, const VoiceParams& p) {
     c.clip   = clip;
     c.voice  = id;
     c.params = p;
-    queue_.push(c);
+    if (const auto& sound = clips_[clip - 1].long_sound) c.stream = feeder_.add(sound);
+    if (!queue_.push(c) && c.stream) c.stream->released.store(true, std::memory_order_release);
     return id;
 }
 
@@ -94,7 +121,7 @@ void Mixer::drain_commands() {
                 break;
             case Command::Type::Stop:
                 for (Voice& v : voices_)
-                    if (v.active && v.id == c.voice) v.active = false;
+                    if (v.active && v.id == c.voice) end_voice(v);
                 break;
             case Command::Type::SetVoice:
                 for (Voice& v : voices_)
@@ -126,6 +153,8 @@ void Mixer::start_voice(const Command& c) {
             v.clip   = c.clip;
             v.id     = c.voice;
             v.cursor = 0.0;
+            v.stream = c.stream;
+            v.looped = 0;
             v.params = c.params;
             v.active = true;
             v.occ    = c.params.occlusion;   // start settled (no transient)
@@ -135,6 +164,7 @@ void Mixer::start_voice(const Command& c) {
         }
     }
     // Pool full — drop the request (a voice never starts) rather than stall.
+    if (c.stream) c.stream->released.store(true, std::memory_order_release);
 }
 
 void Mixer::mix(float* out, uint32_t frames) {
@@ -182,7 +212,7 @@ void Mixer::mix_block(float* out, uint32_t frames, size_t nbus) {
 
     for (Voice& v : voices_) {
         if (!v.active) continue;
-        if (v.clip == kInvalidClip || v.clip > clips_.size()) { v.active = false; continue; }
+        if (v.clip == kInvalidClip || v.clip > clips_.size()) { end_voice(v); continue; }
         // A voice naming a bus that no longer exists is routed to Master rather
         // than dropped: a sound that vanishes is reported as a missing asset and
         // costs far more to diagnose than one playing on the wrong fader.
@@ -207,9 +237,18 @@ void Mixer::mix_block(float* out, uint32_t frames, size_t nbus) {
 }
 
 void Mixer::mix_voice(Voice& v, const Clip& c, float* out, uint32_t frames) {
-    const uint32_t outCh      = format_.channels;
-    const uint64_t clipFrames = c.frames();
-    if (clipFrames == 0) { v.active = false; return; }
+    const uint32_t outCh = format_.channels;
+
+    // A long sound: what is there now, and its length. The feeder makes the length known
+    // before it gives out the first frame after the end, so in this order the two agree.
+    // Until then there is no end. The clip itself is not looked at: it may be replaced.
+    LongVoice* const lv         = v.stream;
+    const uint64_t   ready      = lv ? lv->written.load(std::memory_order_acquire) : 0;
+    const uint64_t   clipFrames = lv ? lv->length.load(std::memory_order_acquire) : c.frames();
+    const uint32_t   clipCh     = lv ? lv->sound->channels : c.channels;
+    const uint32_t   clipRate   = lv ? lv->sound->sample_rate : c.sample_rate;
+    uint64_t         late       = 0;
+    if (clipFrames == 0) { end_voice(v); return; }
 
     // Per-channel gain + pitch. For spatial voices, fold in distance
     // attenuation, constant-power pan, and Doppler (computed once per block from
@@ -228,7 +267,7 @@ void Mixer::mix_voice(Voice& v, const Clip& c, float* out, uint32_t frames) {
     // Output frame → clip frame advance. Folds pitch, Doppler and sample-rate
     // conversion into one cursor increment (nearest-sample read; exact at rate 1).
     const double rate = static_cast<double>(v.params.pitch) * doppler *
-                        static_cast<double>(c.sample_rate) /
+                        static_cast<double>(clipRate) /
                         static_cast<double>(format_.sample_rate);
 
     // Occlusion: a one-pole lowpass + level duck, ramped per-sample toward the
@@ -241,19 +280,22 @@ void Mixer::mix_voice(Voice& v, const Clip& c, float* out, uint32_t frames) {
     for (uint32_t f = 0; f < frames; ++f) {
         if (v.cursor >= static_cast<double>(clipFrames)) {
             if (v.params.looping) {
-                v.cursor = std::fmod(v.cursor, static_cast<double>(clipFrames));
+                const double in_clip = std::fmod(v.cursor, static_cast<double>(clipFrames));
+                v.looped += static_cast<uint64_t>(v.cursor - in_clip);
+                v.cursor  = in_clip;
             } else {
-                v.active = false;
-                return;
+                end_voice(v);
+                break;
             }
         }
         const uint64_t i = static_cast<uint64_t>(v.cursor);
-        float l, r;
-        if (c.channels >= 2) {
-            l = c.samples[i * c.channels + 0];
-            r = c.samples[i * c.channels + 1];
+        const float*   s = lv ? lv->frame(v.looped + i, ready) : &c.samples[i * clipCh];
+        float l = 0.0f, r = 0.0f;
+        if (s) {
+            l = s[0];
+            r = clipCh >= 2 ? s[1] : s[0];
         } else {
-            l = r = c.samples[i];
+            ++late;       // not decoded yet: silence, and the voice moves on
         }
         // Per-sample occlusion: ramp `occ`, lowpass each channel, duck the level.
         v.occ += (target_occ - v.occ) * kOccSmooth;
@@ -266,6 +308,15 @@ void Mixer::mix_voice(Voice& v, const Clip& c, float* out, uint32_t frames) {
         out[static_cast<size_t>(f) * outCh + 0] += l * left_gain;
         if (outCh > 1) out[static_cast<size_t>(f) * outCh + 1] += r * right_gain;
         v.cursor += rate;
+    }
+
+    if (late) late_frames_.fetch_add(late, std::memory_order_relaxed);
+    if (v.stream) {       // still playing
+        lv->wanted.store(v.looped + static_cast<uint64_t>(v.cursor), std::memory_order_release);
+        if (late) {
+            lv->late.fetch_add(late, std::memory_order_relaxed);
+            if (lv->failed.load(std::memory_order_acquire)) end_voice(v);
+        }
     }
 }
 

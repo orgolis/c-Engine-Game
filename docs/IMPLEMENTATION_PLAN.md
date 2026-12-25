@@ -116,7 +116,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] **30** · [FND-1] · A smaller frame allocator (S)
 - [ ] **31** · [FND-2] · A slower editor while nobody looks (S)
 - [ ] **32** · [REN-8] · Use the pipeline cache (S)
-- [ ] **34** · [AUD-1] · Stream long files (S)
+- [x] **34** · [AUD-1] · Stream long files (S)
 
 **2c · Tidying up**
 
@@ -540,10 +540,6 @@ steps 3 and 4.
 - **32 · [REN-8]** (S) **Use the pipeline cache.** Pass `get_pipeline_cache()` in the 57
   calls that pass `VK_NULL_HANDLE`. *Proof:* a first start with the driver's own cache
   emptied: about 2 s faster.
-- **34 · [AUD-1]** (S) **Stream long files.** A file longer than about ten seconds keeps its
-  decoder open. A background thread decodes one second ahead, and the mixer reads from
-  there. Short sounds stay in memory. *Proof:* four minutes of music take under 1 MB and not
-  85, without a gap while a scene loads.
 
 #### 2c. Tidying up
 

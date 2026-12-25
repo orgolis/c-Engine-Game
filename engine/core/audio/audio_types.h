@@ -11,11 +11,14 @@
 #include <glm/glm.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace gws::audio {
 
-using ClipId  = uint32_t;   // handle to a resident decoded clip (0 = invalid)
+struct LongSound;           // long_sound.h
+
+using ClipId  = uint32_t;   // handle to a loaded sound         (0 = invalid)
 using VoiceId = uint32_t;   // handle to a playing instance     (0 = invalid)
 
 inline constexpr ClipId  kInvalidClip  = 0;
@@ -35,12 +38,18 @@ struct AudioFormat {
     uint32_t channels    = 2;     // output channels (stereo)
 };
 
-// Decoded, resident PCM — interleaved float in [-1,1], `channels` at `sample_rate`.
+// A sound: decoded, resident PCM — interleaved float in [-1,1], `channels` at
+// `sample_rate` — or a long one, which stays in its file and has no `samples` here.
 struct Clip {
     std::vector<float> samples;       // interleaved
     uint32_t           channels    = 1;
     uint32_t           sample_rate = 48000;
-    uint64_t frames() const { return channels ? static_cast<uint64_t>(samples.size()) / channels : 0; }
+    std::shared_ptr<const LongSound> long_sound;       // decoded while it plays
+    uint64_t                         long_frames = 0;  // its length
+    uint64_t frames() const {
+        if (long_sound) return long_frames;
+        return channels ? static_cast<uint64_t>(samples.size()) / channels : 0;
+    }
 };
 
 // Per-voice playback parameters (game thread → mixer via the command queue).

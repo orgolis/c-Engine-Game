@@ -993,7 +993,7 @@ endif()
 # audio_check: Stage 6 verification (headless, no device) — mixer gain/sum/
 # pitch/loop/stop/voice-pool + lock-free queue + spatialisation + the ECS bridge
 # (links gws_ecs for the AudioScene test; C++20 for EnTT).
-add_executable(audio_check audio_check/main.cpp)
+add_executable(audio_check audio_check/main.cpp audio_check/long_sounds.cpp)
 target_link_libraries(audio_check PRIVATE gws_audio gws_ecs)
 target_compile_features(audio_check PRIVATE cxx_std_20)
 if(MINGW)

@@ -11,12 +11,16 @@
 // mix() — so it is safe on a real-time audio callback AND testable offline with
 // no device at all (just call mix() and inspect the buffer).
 //
+// A long sound is not in memory: its voice reads from a ring that a thread keeps
+// filled (stream_feeder.h). Everything else about such a voice is the same.
+//
 // Step 1 mixes gain + pitch (resample) + looping. Spatialisation (distance/pan/
 // Doppler) lands in Step 3 — voices already carry the position/velocity params.
 
 #include "audio/audio_types.h"
 #include "audio/bus.h"
 #include "audio/command_queue.h"
+#include "audio/stream_feeder.h"
 
 #include <atomic>
 #include <vector>
@@ -42,8 +46,13 @@ public:
     ClipId      add_clip(Clip clip);
     const Clip* clip(ClipId id) const;
     size_t      clip_count() const { return clips_.size(); }
+    // The file of a long sound was replaced: the next voice plays the new one. Those
+    // that play now keep what they have. Game thread; the audio thread never looks at
+    // the clip of a long voice.
+    void        replace_long(ClipId id, std::shared_ptr<const LongSound> sound);
 
     // ---- Game thread (real-time-safe: lock-free enqueue) ----
+    // A voice of a long sound is also handed to the feeder; nothing is read here.
     VoiceId play(ClipId clip, const VoiceParams& p = {});
     void    stop(VoiceId v);
     void    set_voice(VoiceId v, const VoiceParams& p);
@@ -64,6 +73,17 @@ public:
     // ---- Audio thread: fill `frames` of interleaved output ----
     void mix(float* out, uint32_t frames);
 
+    // ---- Long sounds ----
+    // Fills what the feeder's thread would fill, here and now: call it before mix()
+    // where nobody waits for a sound card. At most kMaxBlockFrames per call then.
+    void     fill_long_voices() { feeder_.fill_now(); }
+    // Long voices that are not freed yet (one that ended is freed a moment later).
+    size_t   long_voices() const { return feeder_.voices(); }
+    // Frames that were silence because the feeder was late, all voices together.
+    uint64_t late_frames() const { return late_frames_.load(std::memory_order_relaxed); }
+    // Ends all long voices and the feeder's thread. Only while nobody mixes.
+    void     stop_long_voices();
+
     size_t   active_voices() const { return active_count_; }
     Listener listener()      const { return listener_; }
 
@@ -72,6 +92,8 @@ private:
         ClipId      clip   = kInvalidClip;
         VoiceId     id     = kInvalidVoice;
         double      cursor = 0.0;     // fractional frame position (pitch/resample)
+        LongVoice*  stream = nullptr; // a long sound: where its frames come from
+        uint64_t    looped = 0;       // ... and those of the rounds already played
         VoiceParams params;
         bool        active = false;
         // Occlusion: one-pole lowpass state (per channel) + smoothed amount, so
@@ -83,6 +105,7 @@ private:
 
     void drain_commands();
     void start_voice(const Command& c);
+    void end_voice(Voice& v);         // the one way a voice ends
     void mix_voice(Voice& v, const Clip& c, float* out, uint32_t frames);
     void mix_block(float* out, uint32_t frames, size_t nbus);
 
@@ -96,6 +119,8 @@ private:
     BusGraph              buses_{};      // audio-thread-owned bus table
     std::vector<float>    scratch_;      // kMaxBuses * kMaxBlockFrames * channels
     float                 bus_peak_[kMaxBuses]{};
+    std::atomic<uint64_t> late_frames_{0};
+    StreamFeeder          feeder_;       // last: its thread ends before the rest goes
 };
 
 }  // namespace gws::audio

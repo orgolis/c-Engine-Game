@@ -21,6 +21,7 @@
 | [Logic graph](systems/LOGIC_GRAPH.md) | visual scripting |
 | [Game UI](systems/GAME_UI.md) | menus, HUDs, screens, key bindings |
 | [Effects](systems/EFFECTS.md) | flashes, trails, impacts, particle emitters |
+| [Sounds and music](systems/AUDIO.md) | sound sources, which files work, long files |
 | [Online play](systems/ONLINE_PLAY.md) | hosted co-op, raids and duels, lobby codes |
 | [Exporting a game](EXPORTING_A_GAME.md) | a folder a player can start without tools |
 | [The test game](systems/TEST_GAME.md) | a small complete game made with the engine |

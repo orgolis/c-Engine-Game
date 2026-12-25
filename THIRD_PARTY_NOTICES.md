@@ -42,6 +42,8 @@ are under the GPL, with an exception that lets every program use them as it like
 | **libc++, libunwind** (LLVM; Windows games made on Linux) | Apache 2.0 with the LLVM exceptions | `third_party/llvm-runtime` | https://llvm.org |
 
 The headers of Vulkan are used under Apache 2.0, whose text is in the part on glslang.
+WAV and MP3 files are read with dr_wav and dr_mp3, which come with TinyUSDZ (`src/external/`);
+both are public domain, or MIT-0.
 
 ## The licences
 

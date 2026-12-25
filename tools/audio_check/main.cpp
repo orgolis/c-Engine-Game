@@ -7,6 +7,7 @@
 //   - a DC clip (constant 0.5) -> exact gain / summing / master-gain / stop /
 //     loop / end-of-clip checks.
 //   - a ramp clip (sample[i] = i) -> exact pitch/resample cursor checks.
+// long_sounds.cpp: files, and long ones that are decoded while they play.
 // This is the offline half of the acceptance; the audible device path is
 // confirmed in the editor.
 
@@ -24,6 +25,8 @@
 #include <cstdint>
 
 using namespace gws::audio;
+
+int long_sound_checks();   // long_sounds.cpp
 
 static int g_failures = 0;
 static void check(const char* name, bool ok) {
@@ -323,6 +326,8 @@ int main() {
         check("bridge occlusion fn muffles a blocked source", occluded < clear * 0.5f && clear > 0.05f);
         std::printf("       (bridge clear rms %.4f vs occluded rms %.4f)\n", clear, occluded);
     }
+
+    g_failures += long_sound_checks();
 
     std::printf("audio_check: %s\n", g_failures == 0 ? "ALL OK" : "FAIL");
     return g_failures == 0 ? 0 : 1;

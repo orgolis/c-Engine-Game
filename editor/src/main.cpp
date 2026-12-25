@@ -304,7 +304,7 @@ std::string OpenAudioDialogNative() {
     ofn.hwndOwner   = NULL;   // inspector has no window handle; unowned is fine
     ofn.lpstrFile   = buf;
     ofn.nMaxFile    = sizeof(buf);
-    ofn.lpstrFilter = "Audio (*.wav;*.mp3;*.flac;*.ogg)\0*.wav;*.mp3;*.flac;*.ogg\0All Files\0*.*\0";
+    ofn.lpstrFilter = "Audio (*.wav;*.mp3)\0*.wav;*.mp3\0All Files\0*.*\0";
     ofn.lpstrTitle  = "Select Audio Clip";
     ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     return GetOpenFileNameA(&ofn) ? std::string(buf) : std::string();

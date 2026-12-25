@@ -33,17 +33,21 @@ public:
     bool init(AudioFormat fmt = {});
     // Initialise the mixer WITHOUT opening a device — for tests, a headless
     // server, or offline rendering via render_offline(). No audio thread runs,
-    // so render_offline() is the only producer (no data race with a callback).
-    void init_offline(AudioFormat fmt = {}) { mixer_.init(fmt); running_ = false; }
+    // so render_offline() is the only one that mixes (no data race with a callback).
+    void init_offline(AudioFormat fmt = {});
     void shutdown();
     bool        running() const { return running_; }
     AudioFormat format()  const { return mixer_.format(); }
 
-    // Decode a sound file (WAV/FLAC/MP3 via miniaudio) into a resident clip.
-    ClipId load_file(const std::string& path);
+    // Load a sound file (WAV or MP3). A short one is decoded into memory. One that is
+    // longer than kLongSoundSeconds stays in its file and is decoded while it plays; only
+    // its first moment is read here. Such a clip has a length but no samples: pass
+    // `whole` if you need them.
+    ClipId load_file(const std::string& path, bool whole = false);
     ClipId add_clip(Clip clip) { return mixer_.add_clip(std::move(clip)); }
 
-    VoiceId play(ClipId clip, const VoiceParams& p = {}) { return mixer_.play(clip, p); }
+    // If the file of a long sound was replaced since, the new one plays.
+    VoiceId play(ClipId clip, const VoiceParams& p = {});
     void    stop(VoiceId v)                              { mixer_.stop(v); }
     void    set_voice(VoiceId v, const VoiceParams& p)   { mixer_.set_voice(v, p); }
     void    set_occlusion(VoiceId v, float occlusion)    { mixer_.set_occlusion(v, occlusion); }
@@ -53,7 +57,7 @@ public:
 
     // Offline render (no device) — for tests + WAV export. The device path calls
     // mixer_.mix() on its own thread; do NOT call this while a device is running.
-    void render_offline(float* out, uint32_t frames) { mixer_.mix(out, frames); }
+    void render_offline(float* out, uint32_t frames);
 
 private:
     struct Impl;
