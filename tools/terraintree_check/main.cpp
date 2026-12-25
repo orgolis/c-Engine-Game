@@ -284,60 +284,136 @@ void look_of_a_piece() {
 }
 
 // Between two pieces beside each other: the skirt of the higher one reaches the other one's edge.
+// And no further than it has to, for under the ground it is a wall across every tunnel.
+struct Edge { std::map<int, float> top, foot; int piece = 0, level = 0; };      // by the metre along it
+
+// The edges of a piece that lie on x = const (`along_z`) or z = const, by where that is. A cell is
+// `cell` metres wide, a whole number; `corner` is where the terrain begins.
+void edges_of(const Mesh& m, bool along_z, glm::ivec2 corner, float half, int number, int level, std::multimap<int, Edge>& out) {
+    if (m.verts.empty()) return;
+    std::map<int, std::map<int, std::pair<float, float>>> lines;      // line -> metre along it -> highest and lowest
+    int first = 1 << 30, last = -(1 << 30);
+    const auto on = [&](const Vertex& v, bool z) { return static_cast<int>(std::lround((z ? v.position.z : v.position.x) + half)) + (z ? corner.y : corner.x); };
+    for (const Vertex& v : m.verts) { first = std::min(first, on(v, !along_z)); last = std::max(last, on(v, !along_z)); }
+    for (const Vertex& v : m.verts) {
+        const int line = on(v, !along_z);
+        if (line != first && line != last) continue;
+        auto [it, is_new] = lines[line].try_emplace(on(v, along_z), v.position.y, v.position.y);
+        it->second.first = std::max(it->second.first, v.position.y);
+        it->second.second = std::min(it->second.second, v.position.y);
+    }
+    for (const auto& [line, points] : lines) {
+        Edge e;
+        e.piece = number;
+        e.level = level;
+        for (auto lo = points.begin(), hi = std::next(lo); hi != points.end(); lo = hi++)
+            for (int at = lo->first; at < hi->first; ++at) {
+                const float share = (static_cast<float>(at - lo->first) + 0.5f) / static_cast<float>(hi->first - lo->first);
+                e.top[at]  = lo->second.first + (hi->second.first - lo->second.first) * share;
+                e.foot[at] = lo->second.second + (hi->second.second - lo->second.second) * share;
+            }
+        out.emplace(line, std::move(e));
+    }
+}
+
+struct Seams { std::size_t edges = 0, open = 0, uneven = 0; };
+void compare(const std::multimap<int, Edge>& all, Seams& s) {
+    for (auto i = all.begin(); i != all.end(); ++i)
+        for (auto k = std::next(i); k != all.end() && k->first == i->first; ++k) {
+            const Edge &a = i->second, &b = k->second;
+            if (a.piece == b.piece) continue;
+            bool beside = false;
+            for (const auto& [at, ya] : a.top) {
+                const auto other = b.top.find(at);
+                if (other == b.top.end()) continue;
+                const float yb = other->second;
+                beside = true;
+                s.uneven += std::abs(ya - yb) > 1e-3f ? 1 : 0;
+                if (ya > yb ? a.foot.at(at) > yb : b.foot.at(at) > ya) ++s.open;
+            }
+            s.edges += beside ? 1 : 0;
+        }
+}
+
 void seams() {
     std::printf("Between two pieces:\n");
-    TerrainComponent t(650, 650.0f);
-    shape(t);
-    TerrainTree tree;
-    tree.look(t);
-    std::vector<TerrainPiece> pieces;
     Dice dice;
-    std::size_t edges = 0, open = 0, uneven = 0;
-    for (int turn = 0; turn < 6; ++turn) {
-        tree.cut(glm::vec3(dice(-300.0f, 300.0f), 70.0f, dice(-300.0f, 300.0f)), 0.35f, pieces);
-        // Along x = const lines between pieces: heights and the foot of the skirt of the one on each side.
-        struct Side { std::map<int, float> top, foot; };       // by the cell along the edge, in quarters
-        std::map<std::pair<int, int>, std::vector<std::pair<TerrainPiece, Side>>> lines;
-        for (const TerrainPiece& p : pieces) {
-            const Mesh m = terrain_piece_mesh<Vertex>(t, tree, p);
-            const int x1 = std::min(p.first_x() + p.cells(), 650), z1 = std::min(p.first_z() + p.cells(), 650);
-            for (const int line : {p.first_x(), x1}) {
-                // The points on this line: of two at one place the lower one is the skirt's foot.
-                std::map<int, std::pair<float, float>> at;
-                for (const Vertex& v : m.verts)
-                    if (std::abs(v.position.x + 325.0f - static_cast<float>(line)) < 1e-3f) {
-                        const int z = static_cast<int>(std::lround(v.position.z + 325.0f));
-                        auto [it, is_new] = at.try_emplace(z, v.position.y, v.position.y);
-                        it->second.first = std::max(it->second.first, v.position.y);
-                        it->second.second = std::min(it->second.second, v.position.y);
-                    }
-                Side s;
-                for (int z = p.first_z(); z < z1; ++z) {
-                    auto hi = at.upper_bound(z);
-                    if (hi == at.end() || hi == at.begin()) continue;
-                    auto lo = std::prev(hi);
-                    const float share = (static_cast<float>(z) + 0.5f - static_cast<float>(lo->first)) / static_cast<float>(hi->first - lo->first);
-                    s.top[z]  = lo->second.first + (hi->second.first - lo->second.first) * share;
-                    s.foot[z] = lo->second.second + (hi->second.second - lo->second.second) * share;
-                }
-                for (int z = p.first_z() / 64; z * 64 < z1; ++z) lines[{line, z}].push_back({p, s});
+    std::vector<TerrainPiece> pieces;
+    {
+        TerrainComponent t(650, 650.0f);
+        shape(t);
+        TerrainTree tree;
+        tree.look(t);
+        Seams s;
+        for (int turn = 0; turn < 6; ++turn) {
+            tree.cut(glm::vec3(dice(-300.0f, 300.0f), 70.0f, dice(-300.0f, 300.0f)), 0.35f, pieces);
+            std::multimap<int, Edge> x_lines, z_lines;
+            for (std::size_t i = 0; i < pieces.size(); ++i) {
+                const Mesh m = terrain_piece_mesh<Vertex>(t, tree, pieces[i]);
+                edges_of(m, true, {0, 0}, 325.0f, static_cast<int>(i), pieces[i].level, x_lines);
+                edges_of(m, false, {0, 0}, 325.0f, static_cast<int>(i), pieces[i].level, z_lines);
             }
+            compare(x_lines, s);
+            compare(z_lines, s);
         }
-        for (const auto& [where, sides] : lines) {
-            if (sides.size() != 2) continue;         // the end of the terrain
-            const auto &[p, a] = sides[0];
-            const auto &[q, b] = sides[1];
-            if (p.level == q.level) continue;
-            ++edges;
-            for (int z = where.second * 64; z < std::min(where.second * 64 + 64, 650); ++z) {
-                const float ya = a.top.at(z), yb = b.top.at(z);
-                uneven += std::abs(ya - yb) > 1e-3f ? 1 : 0;
-                if (ya > yb ? a.foot.at(z) > yb : b.foot.at(z) > ya) ++open;
-            }
-        }
+        check(s.edges > 100 && s.uneven > 2000, "(" + std::to_string(s.edges) + " edges between two pieces, which do not meet at " + std::to_string(s.uneven) + " places)");
+        check(s.open == 0, "nobody can look through anywhere (" + std::to_string(s.open) + " open places)");
     }
-    check(edges > 50 && uneven > 1000, "(" + std::to_string(edges) + " edges between pieces of two sizes, which do not meet at " + std::to_string(uneven) + " places)");
-    check(open == 0, "nobody can look through anywhere (" + std::to_string(open) + " open places)");
+    {
+        // Two terrains beside each other, the second one with cells twice as wide: it has every other height.
+        TerrainComponent fine(512, 512.0f), wide(256, 512.0f);
+        for (int z = 0; z <= 512; ++z) for (int x = 0; x <= 512; ++x) fine.SetHeightAt(x, z, ground_at(x, z));
+        for (int z = 0; z <= 256; ++z) for (int x = 0; x <= 256; ++x) wide.SetHeightAt(x, z, ground_at(512.0 + x * 2, z * 2));
+        for (int z = 1; z < 512; z += 2) fine.SetHeightAt(512, z, (fine.HeightAt(512, z - 1) + fine.HeightAt(512, z + 1)) * 0.5f);
+        TerrainTree a, b;
+        a.look(fine);
+        b.look(wide);
+        Seams s;
+        for (int turn = 0; turn < 8; ++turn) {
+            const glm::vec3 eye(dice(300.0f, 1200.0f), 40.0f, dice(-250.0f, 250.0f));
+            std::multimap<int, Edge> border;
+            int number = 0;
+            const auto add = [&](const TerrainComponent& t, TerrainTree& tree, glm::vec3 at, glm::ivec2 corner) {
+                tree.cut(at, 0.15f, pieces);
+                std::multimap<int, Edge> all;
+                for (const TerrainPiece& p : pieces) edges_of(terrain_piece_mesh<Vertex>(t, tree, p), true, corner, 256.0f, number, p.level, all);
+                ++number;
+                for (auto& [line, e] : all) if (line == 512) border.emplace(line, std::move(e));
+            };
+            add(fine, a, eye - glm::vec3(256.0f, 0.0f, 0.0f), {0, 0});
+            add(wide, b, eye - glm::vec3(768.0f, 0.0f, 0.0f), {512, 0});
+            compare(border, s);
+        }
+        check(s.edges > 20 && s.uneven > 500, "(" + std::to_string(s.edges) + " edges between two terrains, " + std::to_string(s.uneven) + " places)");
+        check(s.open == 0, "nor between two terrains with cells of two sizes (" + std::to_string(s.open) + " open places)");
+    }
+    const auto deepest = [&](TerrainComponent& t, int level) {
+        TerrainTree tree;
+        tree.look(t);
+        float deep = 0.0f;
+        std::multimap<int, Edge> all;
+        const int side = std::max(1, t.GetResolution() / (64 << level));
+        for (int z = 0; z < side; ++z)
+            for (int x = 0; x < side; ++x)
+                for (const bool along_z : {true, false}) edges_of(terrain_piece_mesh<Vertex>(t, tree, {level, x, z}), along_z, {0, 0}, t.GetSize() * 0.5f, 0, level, all);
+        for (const auto& [line, e] : all) for (const auto& [at, y] : e.top) deep = std::max(deep, y - e.foot.at(at));
+        return deep;
+    };
+    {
+        // A hillside with an even slope, cells of 8 m: every piece fits the next one.
+        TerrainComponent t(512, 4096.0f);
+        for (int z = 0; z <= 512; ++z) for (int x = 0; x <= 512; ++x) t.SetHeightAt(x, z, static_cast<float>(x * 3 - z));
+        const float deep = std::max({deepest(t, 0), deepest(t, 1), deepest(t, 3)});
+        check(deep > 0.0f && deep < 0.3f, "on an even slope nothing hangs down into the ground (" + std::to_string(deep) + " m)");
+    }
+    {
+        // Rolling country as on a map of a city, 12 m up and down, cells of 8 m; tunnels begin 3 m down.
+        TerrainComponent t(512, 4096.0f);
+        for (int z = 0; z <= 512; ++z)
+            for (int x = 0; x <= 512; ++x) t.SetHeightAt(x, z, static_cast<float>(6.0 * std::sin(x * 0.03) * std::cos(z * 0.026) + 0.1 * std::sin(x * 1.7 + z)));
+        const float deep = deepest(t, 0);
+        check(deep < 1.0f, "nor far in rolling country near the eye (" + std::to_string(deep) + " m)");
+    }
 }
 
 void changes() {

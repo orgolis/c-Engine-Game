@@ -482,7 +482,8 @@ depends on what there is to see and hardly on the size of the terrain.
   them are there, so the ground never has a gap. What a brush has touched is made again in the
   same frame; the rest comes 8 to 64 pieces a frame, the nearest first.
 - `terrain_piece_mesh.h` makes the triangles. Between pieces of two sizes a skirt closes the
-  gap. A quad is a hole where at least half of its cells are.
+  gap. It hangs only as far down as the gap needs (centimetres on even ground), because it is
+  a wall to a tunnel below. A quad is a hole where at least half of its cells are.
 - `terrain_meshes.h` (editor) puts them on the graphics card, about 0.8 MB each with ray
   tracing. The copies go along with the frame's own commands, so nothing waits for them.
 

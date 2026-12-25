@@ -30,7 +30,8 @@ struct TerrainPieceMesh {
 ///
 /// Two pieces beside each other may have quads of two sizes. Then their edges do not meet, and one
 /// could see through between them. So a skirt hangs from every edge, down to where the other one's
-/// can be at the lowest: both go through heights of the ground along that edge.
+/// can be at the lowest: both go through heights of the ground along that edge. No further, for it
+/// is a wall under the ground: a tunnel that crosses the edge would end at it.
 ///
 /// With holes in the ground a quad is left out when at least half of it is one. A smaller one closes,
 /// but only as far away as the whole quad is a few pixels.
@@ -87,14 +88,41 @@ TerrainPieceMesh<Vertex> terrain_piece_mesh(const TerrainComponent& ground, cons
             else                                               idx.insert(idx.end(), {a, d, b, a, c, d});
         }
 
-    // One edge: how many quads it has, its points one after the other, and how far down its skirt goes.
-    // `turned`: the other way round, so that the skirt faces outwards.
-    const auto skirt = [&](int quads, bool turned, float down, auto&& at, auto&& is_open) {
+    // How far below this piece's edge that of another one can be, for each quad along it. An edge goes
+    // from height to height of the ground, straight between; the other one's in steps of its own. That
+    // can be any finer one, and a coarser one of up to three levels more: it is as near to the eye as
+    // this piece, and from so near no coarser one is drawn (TerrainTree::away). A terrain beside this
+    // one may have wider cells, hence one more for the finest.
+    std::vector<float> gaps;
+    const auto gaps_along = [&](int from, int to, auto&& ground_at) {
+        gaps.assign(static_cast<std::size_t>((to - from + step - 1) / step), 0.0f);
+        const auto edge = [&](int at, int wide) {
+            const int a = at / wide * wide, b = std::min(a + wide, res);
+            const float ya = ground_at(a);
+            return at == a ? ya : ya + (ground_at(b) - ya) * static_cast<float>(at - a) / static_cast<float>(b - a);
+        };
+        const int coarsest = std::min(std::max(p.level + 3, 4), TerrainPiece::kLevels - 1);
+        for (int at = from; at <= to; ++at) {
+            const float own = edge(at, step);
+            float gap = 0.0f;
+            for (int level = 0; level <= coarsest; ++level) gap = std::max(gap, own - edge(at, 1 << level));
+            const int in = at - from, quad = std::min(in / step, static_cast<int>(gaps.size()) - 1);
+            gaps[static_cast<std::size_t>(quad)] = std::max(gaps[static_cast<std::size_t>(quad)], gap);
+            if (in % step == 0 && quad > 0) gaps[static_cast<std::size_t>(quad) - 1] = std::max(gaps[static_cast<std::size_t>(quad) - 1], gap);
+        }
+    };
+    // Where nothing is to close, still a little: two terrains beside each other seldom fit to the millimetre.
+    const float least = std::min(0.05f * cell, 0.25f);
+
+    // One edge: how many quads it has and its points one after the other. `turned`: the other way
+    // round, so that the skirt faces outwards.
+    const auto skirt = [&](int quads, bool turned, auto&& at, auto&& is_open) {
         int last = -1;                    // the point that the newest one hangs from
         const auto below = [&](int i) {
             if (i != last) {
                 Vertex v = verts[at(i)];
-                v.position.y -= down;
+                const auto n = static_cast<std::size_t>(i);
+                v.position.y -= least + std::max(i > 0 ? gaps[n - 1] : 0.0f, i < quads ? gaps[n] : 0.0f);
                 verts.push_back(v);
                 last = i;
             }
@@ -107,20 +135,15 @@ TerrainPieceMesh<Vertex> terrain_piece_mesh(const TerrainComponent& ground, cons
             idx.insert(idx.end(), {a, low_a, b, b, low_a, low_b});
         }
     };
-    const auto range = [&](int x, int z, int dx, int dz, int n) {
-        float low = height(x, z), high = low;
-        for (int i = 1; i <= n; ++i) {
-            const float h = height(x + i * dx, z + i * dz);
-            low = std::min(low, h);
-            high = std::max(high, h);
-        }
-        return high - low + cell;
-    };
     if (idx.empty()) { verts.clear(); return out; }
-    skirt(nx, true,  range(x0, z0, 1, 0, x1 - x0), [&](int i) { return point(i, 0); },  [&](int i) { return open(i, 0); });
-    skirt(nx, false, range(x0, z1, 1, 0, x1 - x0), [&](int i) { return point(i, nz); }, [&](int i) { return open(i, nz - 1); });
-    skirt(nz, false, range(x0, z0, 0, 1, z1 - z0), [&](int k) { return point(0, k); },  [&](int k) { return open(0, k); });
-    skirt(nz, true,  range(x1, z0, 0, 1, z1 - z0), [&](int k) { return point(nx, k); }, [&](int k) { return open(nx - 1, k); });
+    gaps_along(x0, x1, [&](int x) { return height(x, z0); });
+    skirt(nx, true,  [&](int i) { return point(i, 0); },  [&](int i) { return open(i, 0); });
+    gaps_along(x0, x1, [&](int x) { return height(x, z1); });
+    skirt(nx, false, [&](int i) { return point(i, nz); }, [&](int i) { return open(i, nz - 1); });
+    gaps_along(z0, z1, [&](int z) { return height(x0, z); });
+    skirt(nz, false, [&](int k) { return point(0, k); },  [&](int k) { return open(0, k); });
+    gaps_along(z0, z1, [&](int z) { return height(x1, z); });
+    skirt(nz, true,  [&](int k) { return point(nx, k); }, [&](int k) { return open(nx - 1, k); });
     return out;
 }
 
