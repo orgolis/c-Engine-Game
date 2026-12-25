@@ -9,7 +9,8 @@
 //
 // Every entry of the ScriptApi table is registered as a node here, so what a
 // Python script can call, a graph can call. An engine capability added to
-// ScriptApi needs one more line in register_engine_nodes().
+// ScriptApi needs one more node in register_engine_logic_nodes(), or a line with
+// the reason in script_functions_without_node(): script_check fails without.
 
 #include "script_system.h"
 #include "logic_debug.h"
@@ -29,9 +30,11 @@
 #include <fstream>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace schizo::editor {
@@ -44,6 +47,18 @@ using Shared = LogicApiSlot;
 
 glm::vec3 v3(const float f[3]) { return glm::vec3(f[0], f[1], f[2]); }
 
+/// What inputs of a node hold when nothing is wired or typed, where 0 or an
+/// empty text would make the node do nothing. A name or a type the node does
+/// not have is a mistake in this file: it stops the program at its start.
+NodeDef& start_with(NodeDef& d, std::initializer_list<std::pair<const char*, Value>> values) {
+    for (const auto& [name, value] : values) {
+        const auto pin = std::find_if(d.pins.begin(), d.pins.end(), [&, n = name](const PinDef& p) { return p.input && p.name == n; });
+        if (pin == d.pins.end() || !(pin->type == value.type)) throw std::logic_error(d.id + " has no such input: " + name);
+        pin->def = value;
+    }
+    return d;
+}
+
 }  // namespace
 
 void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
@@ -55,6 +70,17 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     r.pure("entity.find", E, "Find Entity", [s](std::string name) {
         return EntityId{API && API->find_entity ? API->find_entity(API->ctx, name.c_str()) : 0u};
     }, {"Name", "Entity"}).tip("The entity with this name, or none.");
+    r.pure("entity.name", E, "Get Name", [s](EntityId e) {
+        char name[256] = {};
+        if (API && API->entity_name) API->entity_name(API->ctx, e.id, name, sizeof name);
+        return std::string(name);
+    }, {"Entity", "Name"}).tip("The entity's name (empty when it is gone).");
+    r.pure("entity.count", E, "Entity Count", [s]() {
+        return int64_t(API && API->entity_count ? API->entity_count(API->ctx) : 0);
+    }, {"Count"}).tip("How many entities the scene has. With Entity At in a For Loop: every one of them.");
+    r.pure("entity.at", E, "Entity At", [s](int64_t index) {
+        return EntityId{API && API->entity_at ? API->entity_at(API->ctx, int(index)) : 0u};
+    }, {"Index", "Entity"}).tip("The scene's entity at that place (from 0), or none past the last.");
     r.pure("entity.is_valid", E, "Is Valid", [](EntityId e) { return e.id != 0; }, {"Entity", "Valid"});
     r.pure("entity.get_position", E, "Get Position", [s](EntityId e) {
         float p[3] = {0, 0, 0};
@@ -98,6 +124,10 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
                                  : 0u};
          }, {"Shape", "Position", "Size", "Color", "Dynamic", "Entity"})
         .tip("Shape: 0 cube, 1 sphere. Dynamic gives it a rigid body.");
+    start_with(r.fn("entity.spawn_mesh", E, "Spawn Model", [s](std::string file, glm::vec3 pos, double scale) {
+        return EntityId{API && API->spawn_mesh ? API->spawn_mesh(API->ctx, file.c_str(), &pos.x, float(scale)) : 0u};
+    }, {"File", "Position", "Scale", "Entity"}).tip("Places a model file of the project in the scene. It has no collision."),
+        {{"Scale", Value::number(1.0)}});
     r.fn("entity.destroy", E, "Destroy Entity", [s](EntityId e) {
         if (API && API->destroy_entity) API->destroy_entity(API->ctx, e.id);
     }, {"Entity"});
@@ -112,6 +142,10 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     r.pure("input.key_down", I, "Is Key Down", [s](int64_t key) {
         return API && API->key_down && API->key_down(API->ctx, int(key));
     }, {"Key", "Down"}).tip("Key is a GLFW key code: 32 space, 65 A, 87 W ...");
+    r.pure("input.action_down", I, "Is Action Down", [s](std::string action) {
+        return API && API->action_down && API->action_down(API->ctx, action.c_str());
+    }, {"Action", "Down"}).tip("Whether the key of this action is held: move_forward, jump, fire, interact, ability_1..8, "
+                               "or one of the project's own in input.cfg.");
     r.pure("input.mouse_down", I, "Is Mouse Button Down", [s](int64_t button) {
         return API && API->mouse_down && API->mouse_down(API->ctx, int(button));
     }, {"Button", "Down"});
@@ -139,6 +173,66 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     r.fn("audio.play", A, "Play Audio", [s](EntityId e) { if (API && API->audio_play) API->audio_play(API->ctx, e.id); }, {"Entity"});
     r.fn("audio.stop", A, "Stop Audio", [s](EntityId e) { if (API && API->audio_stop) API->audio_stop(API->ctx, e.id); }, {"Entity"});
 
+    const char* AN = "Animation";
+    start_with(r.fn("anim.play", AN, "Play Animation",
+                    [s](EntityId e, std::string clip, bool loop, double speed, double blend, bool restart) {
+        return API && API->play_animation &&
+               API->play_animation(API->ctx, e.id, clip.c_str(), loop, float(speed), float(blend), restart);
+    }, {"Entity", "Clip", "Loop", "Speed", "Blend", "Restart", "Done"})
+        .tip("Plays a clip of a skinned model by name, over Blend seconds. From then on scripts choose its clips, not its "
+             "movement or its graph. Restart off: the clip it already has goes on (or stays at its end)."),
+        {{"Speed", Value::number(1.0)}, {"Blend", Value::number(0.2)}});
+    start_with(r.fn("anim.play_montage", AN, "Play Montage",
+                    [s](EntityId e, std::string clip, std::string slot, double rate, double blend_in, double blend_out) {
+        return API && API->play_montage &&
+               API->play_montage(API->ctx, e.id, clip.c_str(), slot.c_str(), float(rate), float(blend_in), float(blend_out));
+    }, {"Entity", "Clip", "Slot", "Rate", "Blend In", "Blend Out", "Done"})
+        .tip("Plays a clip once over what the character's animation graph shows, on a slot: upper, full, or one of its graph's own. "
+             "Without a graph the whole body plays it."),
+        {{"Slot", Value::string("upper")}, {"Rate", Value::number(1.0)}, {"Blend In", Value::number(0.1)}, {"Blend Out", Value::number(0.2)}});
+    start_with(r.fn("anim.stop_montage", AN, "Stop Montage", [s](EntityId e, std::string slot, double blend_out) {
+        return API && API->stop_montage && API->stop_montage(API->ctx, e.id, slot.c_str(), float(blend_out));
+    }, {"Entity", "Slot", "Blend Out", "Done"}).tip("Ends the montage on that slot before its end."),
+        {{"Slot", Value::string("upper")}, {"Blend Out", Value::number(0.2)}});
+    r.fn("anim.set_param", AN, "Set Animation Parameter", [s](EntityId e, std::string name, double v) {
+        return API && API->set_anim_param && API->set_anim_param(API->ctx, e.id, name.c_str(), float(v));
+    }, {"Entity", "Parameter", "Value", "Done"}).tip("Sets a parameter of the character's animation graph by name. A bool is 0 or 1; "
+                                                     "a trigger fires when the value is above 0.");
+    r.pure("anim.state", AN, "Animation State", [s](EntityId e, int64_t layer) {
+        char name[96] = {};
+        const int i = API && API->anim_state ? API->anim_state(API->ctx, e.id, int(layer), name, sizeof name) : -1;
+        return std::make_tuple(std::string(name), int64_t(i));
+    }, {"Entity", "Layer", "State", "Index"}).tip("The state a layer of the character's animation graph is in (Index -1: it has no graph).");
+    r.pure("anim.bone_position", AN, "Bone Position", [s](EntityId e, std::string bone) {
+        float      p[3] = {0, 0, 0};
+        const bool ok = API && API->bone_position && API->bone_position(API->ctx, e.id, bone.c_str(), p);
+        return std::make_tuple(ok ? v3(p) : glm::vec3(0.0f), ok);
+    }, {"Entity", "Bone", "Position", "Found"}).tip("Where a bone of a skinned model is now, in the world. Found is off when there is no such bone.");
+    r.pure("anim.bone_point", AN, "Point on Bone", [s](EntityId e, std::string bone, glm::vec3 point) {
+        float      p[3] = {0, 0, 0};
+        const bool ok = API && API->bone_point && API->bone_point(API->ctx, e.id, bone.c_str(), &point.x, p);
+        return std::make_tuple(ok ? v3(p) : glm::vec3(0.0f), ok);
+    }, {"Entity", "Bone", "Model Point", "Position", "Found"})
+        .tip("Where a point of the model (in the model's own space, as modelled) is now that this bone carries it, in the world: "
+             "a jaw's tip, the middle of a hit region.");
+    r.fn("anim.set_bone_rotation", AN, "Set Bone Rotation", [s](EntityId e, std::string bone, glm::vec3 deg) {
+        return API && API->set_bone_rotation && API->set_bone_rotation(API->ctx, e.id, bone.c_str(), &deg.x);
+    }, {"Entity", "Bone", "Degrees", "Done"}).tip("Turns a bone on top of the animation, about the joint's own axes: a head that follows the player.");
+
+    const char* FX = "Effects";
+    start_with(r.fn("effects.show", FX, "Show Effect", [s](std::string effect, glm::vec3 pos, glm::vec3 dir, double scale, double reach) {
+        return API && API->spawn_effect &&
+               API->spawn_effect(API->ctx, effect.c_str(), &pos.x, &dir.x, float(scale), float(reach));
+    }, {"Effect", "Position", "Direction", "Scale", "Reach", "Done"})
+        .tip("Shows an effect of the project (an `effect` block) at a place. Reach: how far a beam or a tracer goes, in metres."),
+        {{"Direction", Value::vec3({0.0f, 1.0f, 0.0f})}, {"Scale", Value::number(1.0)}, {"Reach", Value::number(10.0)}});
+    start_with(r.fn("effects.show_to", FX, "Show Effect to Player",
+                    [s](EntityId player, std::string effect, glm::vec3 pos, glm::vec3 dir, double scale, double reach) {
+        if (API && API->viewer_effect)
+            API->viewer_effect(API->ctx, player.id, effect.c_str(), &pos.x, &dir.x, float(scale), float(reach));
+    }, {"Player", "Effect", "Position", "Direction", "Scale", "Reach"}).tip("Like Show Effect, but only this player sees it."),
+        {{"Direction", Value::vec3({0.0f, 1.0f, 0.0f})}, {"Scale", Value::number(1.0)}, {"Reach", Value::number(10.0)}});
+
     const char* G = "Gameplay";
     r.pure("gameplay.get_attribute", G, "Get Attribute", [s](EntityId e, std::string n) {
         return double(API && API->get_attribute ? API->get_attribute(API->ctx, e.id, n.c_str()) : 0.0f);
@@ -149,6 +243,9 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     r.fn("gameplay.adjust_attribute", G, "Adjust Attribute", [s](EntityId e, std::string n, double d) {
         if (API && API->adjust_attribute) API->adjust_attribute(API->ctx, e.id, n.c_str(), float(d));
     }, {"Entity", "Attribute", "Delta"});
+    r.pure("gameplay.attribute_max", G, "Get Attribute Maximum", [s](EntityId e, std::string n) {
+        return double(API && API->attribute_max ? API->attribute_max(API->ctx, e.id, n.c_str()) : 0.0f);
+    }, {"Entity", "Attribute", "Maximum"}).tip("The most an attribute of the entity can be: Health's full value.");
     r.pure("gameplay.has_tag", G, "Has Tag", [s](EntityId e, std::string t) {
         return API && API->has_tag && API->has_tag(API->ctx, e.id, t.c_str());
     }, {"Entity", "Tag", "Result"});
@@ -201,6 +298,21 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     r.pure("gameplay.status_stacks", G, "Status Stacks", [s](EntityId e, std::string status) {
         return int64_t(API && API->status_stacks ? API->status_stacks(API->ctx, e.id, status.c_str()) : 0);
     }, {"Entity", "Status", "Stacks"});
+    r.pure("gameplay.status_info", G, "Status Details", [s](EntityId e, std::string status) {
+        uint32_t  by = 0;
+        float     left = 0.0f;
+        const int stacks = API && API->status_info ? API->status_info(API->ctx, e.id, status.c_str(), &by, &left) : 0;
+        return std::make_tuple(int64_t(stacks), EntityId{by}, double(left));
+    }, {"Entity", "Status", "Stacks", "By", "Seconds Left"}).tip("A status the entity has: its stacks (0: it has none), who put it on, "
+                                                                 "and how long it lasts.");
+    r.pure("gameplay.status_shield", G, "Status Shield", [s](EntityId e, std::string status) {
+        return double(API && API->status_shield ? API->status_shield(API->ctx, e.id, status.c_str()) : 0.0f);
+    }, {"Entity", "Status", "Shield"}).tip("How much damage the shield of this status still takes.");
+    r.fn("gameplay.edit_status", G, "Change Status", [s](EntityId e, std::string status, int64_t stacks, double seconds, double delay) {
+        if (API && API->edit_status) API->edit_status(API->ctx, e.id, status.c_str(), int(stacks), float(seconds), float(delay));
+    }, {"Entity", "Status", "Add Stacks", "Add Seconds", "Delay Decay"})
+        .tip("Changes a status the entity already has: stacks more or fewer (none left: it goes), seconds more or fewer. "
+             "Delay Decay: the next stack is lost that many seconds later.");
     r.fn("gameplay.clear_status", G, "Clear Status", [s](EntityId e, std::string status) {
         return API && API->clear_status && API->clear_status(API->ctx, e.id, status.c_str());
     }, {"Entity", "Status", "Had It"});
@@ -217,6 +329,14 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
         return API && API->equip_ability_id && API->equip_ability_id(API->ctx, e.id, ability.c_str(), int(slot));
     }, {"Entity", "Ability", "Slot", "Equipped"}).tip("Puts an ability (by its id) into an ability slot (from 0); the entity knows "
                                                       "it from then on. Already in another slot: they change places.");
+    r.pure("gameplay.ability_label", G, "Ability Has Label", [s](std::string ability, std::string label) {
+        return API && API->ability_label && API->ability_label(API->ctx, ability.c_str(), label.c_str());
+    }, {"Ability", "Label", "Result"}).tip("Whether an ability (by its id) has this label in the project's data.");
+    start_with(r.fn("gameplay.recharge_abilities", G, "Recharge Abilities", [s](EntityId e, std::string label, double percent) {
+        if (API && API->recharge_energy) API->recharge_energy(API->ctx, e.id, label.c_str(), float(percent));
+    }, {"Entity", "Label", "Percent"}).tip("The abilities on the entity's bar with this label (all: every one) are ready sooner, "
+                                           "by this part of their cooldown."),
+        {{"Label", Value::string("all")}, {"Percent", Value::number(100.0)}});
     r.pure("gameplay.ability_in_slot", G, "Ability In Slot", [s](EntityId e, int64_t slot) {
         char id[128] = {0};
         if (API && API->ability_in_slot) API->ability_in_slot(API->ctx, e.id, int(slot), id, sizeof id);
@@ -297,6 +417,63 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
         return API && API->toggle_flashlight && API->toggle_flashlight(API->ctx, e.id);
     }, {"Entity", "On"});
 
+    const char* CB = "Gameplay|Combat";
+    start_with(r.fn("combat.set_damage_receiver", CB, "Set Damage Receiver", [s](EntityId part, EntityId owner, double multiplier) {
+        return API && API->set_damage_receiver && API->set_damage_receiver(API->ctx, part.id, owner.id, float(multiplier));
+    }, {"Part", "Owner", "Multiplier", "Done"})
+        .tip("Damage to Part goes to Owner's health, times Multiplier: a weak point, or many parts with one health."),
+        {{"Multiplier", Value::number(1.0)}});
+    r.pure("combat.owner", CB, "Damage Owner", [s](EntityId e) {
+        return EntityId{API && API->combat_owner ? API->combat_owner(API->ctx, e.id) : 0u};
+    }, {"Entity", "Owner"}).tip("Whose health damage to this entity goes to: its owner's when it is a part, else its own.");
+    start_with(r.pure("combat.nearby", CB, "Nearby Combatants", [s](EntityId caster, glm::vec3 center, double radius, bool allies) {
+        uint32_t  ids[128] = {};
+        const int n = API && API->nearby_combatants
+                          ? API->nearby_combatants(API->ctx, caster.id, &center.x, float(radius), allies, ids, int(std::size(ids))) : 0;
+        std::vector<EntityId> out;
+        for (int i = 0; i < std::min(n, int(std::size(ids))); ++i) out.push_back(EntityId{ids[i]});
+        return out;
+    }, {"Caster", "Center", "Radius", "Allies", "Entities"})
+        .tip("Everyone alive within the radius: Caster's enemies, or with Allies on, Caster and its team. At most 128."),
+        {{"Radius", Value::number(5.0)}});
+    start_with(r.pure("combat.camera_target", CB, "Camera Target", [s](EntityId player, double range) {
+        return EntityId{API && API->camera_target ? API->camera_target(API->ctx, player.id, float(range)) : 0u};
+    }, {"Player", "Range", "Entity"}).tip("Whom the Play camera looks at within the range, or none. Player: who is looking."),
+        {{"Range", Value::number(50.0)}});
+    start_with(r.fn("combat.apply_ability_hit", CB, "Apply Ability Hit", [s](EntityId caster, EntityId target, std::string ability, double scale) {
+        return double(API && API->apply_ability_hit
+                          ? API->apply_ability_hit(API->ctx, caster.id, target.id, ability.c_str(), float(scale)) : 0.0f);
+    }, {"Caster", "Target", "Ability", "Scale", "Dealt"})
+        .tip("Target is hit by the ability as if Caster had cast it: its damage times Scale, and what else it does to those it hits."),
+        {{"Scale", Value::number(1.0)}});
+    r.fn("combat.damage_poise", CB, "Damage Poise", [s](EntityId target, EntityId by, double amount) {
+        if (API && API->damage_poise) API->damage_poise(API->ctx, target.id, by.id, float(amount));
+    }, {"Target", "By", "Amount"}).tip("Takes poise from Target; with none left it staggers. By (who did it) has to be there.");
+    r.pure("combat.melee_attack", CB, "Melee Attack", [s](EntityId e) {
+        char       move[96] = {};
+        float      hit[2] = {0, 0};
+        const bool on = API && API->melee_attack && API->melee_attack(API->ctx, e.id, move, sizeof move, hit) != 0;
+        return std::make_tuple(on, std::string(move), double(hit[0]), double(hit[1]));
+    }, {"Entity", "Attacking", "Move", "Damage", "Poise"}).tip("The melee move the entity is in the middle of, and what it does when it hits.");
+    start_with(r.fn("combat.report_shot_paths", CB, "Report Shot Paths", [s](bool on) {
+        if (API && API->report_shot_paths) API->report_shot_paths(API->ctx, on);
+    }, {"Enabled"}).tip("From now on every shot of a gun without projectiles is the gameplay event \"weapon.path\". Event Segment says where it went."),
+        {{"Enabled", Value::boolean(true)}});
+    start_with(r.pure("combat.event_segment", CB, "Event Segment", [s](int64_t event) {
+        float      a[3] = {0, 0, 0}, b[3] = {0, 0, 0};
+        const bool ok = API && API->event_segment && API->event_segment(API->ctx, int(event), a, b);
+        return std::make_tuple(ok ? v3(a) : glm::vec3(0.0f), ok ? v3(b) : glm::vec3(0.0f), ok);
+    }, {"Event", "Start", "End", "Found"})
+        .tip("Where a gameplay event went from and to (weapon.path, ability.impact). Event: the Index of On Gameplay Event or "
+             "On Event About Me, which is good until the end of that frame, so not after a Delay."),
+        {{"Event", Value::integer(-1)}});
+    start_with(r.pure("combat.event_prior_status", CB, "Event Prior Status", [s](int64_t event, std::string status) {
+        return int64_t(API && API->event_prior_status ? API->event_prior_status(API->ctx, int(event), status.c_str()) : 0);
+    }, {"Event", "Status", "Stacks"})
+        .tip("How many stacks of a status the target had when it was hit, before the hit changed them. Event: the Index of On "
+             "Gameplay Event or On Event About Me, which is good until the end of that frame, so not after a Delay."),
+        {{"Event", Value::integer(-1)}});
+
     const char* IT = "Gameplay|Items";
     r.fn("items.add", IT, "Add Item", [s](EntityId e, std::string def, int64_t qty) {
         return int64_t(API && API->add_item ? API->add_item(API->ctx, e.id, def.c_str(), int(qty)) : qty);
@@ -313,6 +490,23 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     r.fn("items.use", IT, "Use Item", [s](EntityId e, std::string def) {
         return API && API->use_item && API->use_item(API->ctx, e.id, def.c_str());
     }, {"Entity", "Item", "Used"});
+    start_with(r.fn("items.gear_action", IT, "Gear Action", [s](EntityId e, std::string action, int64_t index, std::string argument) {
+        // Called once whatever comes back: it can install or discard something.
+        char text[8192] = {};
+        if (API && API->gear_action) API->gear_action(API->ctx, e.id, action.c_str(), int(index), argument.c_str(), text, sizeof text);
+        return std::string(text);
+    }, {"Entity", "Action", "Index", "Argument", "Result"})
+        .tip("Asks about or changes the gear at a place in the bag (from 0), and gives the answer as text. Action: details, about, "
+             "tier, entry, mods, mod_effect, set, perks, option, label, capacity, active, focus_info, focus, install, remove, token, discard."),
+        {{"Action", Value::string("details")}});
+    start_with(r.pure("weapons.held_value", "Gameplay|Weapons", "Held Weapon Value", [s](EntityId e, std::string key) {
+        return double(API && API->held_weapon_value ? API->held_weapon_value(API->ctx, e.id, key.c_str()) : 0.0f);
+    }, {"Entity", "Name", "Value"}).tip("A number of the weapon in hand: damage, or melee (1 for a melee weapon). 0 with empty hands."),
+        {{"Name", Value::string("damage")}});
+    start_with(r.fn("weapons.modify_rating", "Gameplay|Weapons", "Modify Weapon Rating", [s](EntityId e, std::string label, int64_t points, double seconds) {
+        if (API && API->modify_weapon_rating) API->modify_weapon_rating(API->ctx, e.id, label.c_str(), int(points), float(seconds));
+    }, {"Entity", "Rating", "Points", "Seconds"}).tip("Gives a rating of the weapon in hand (by its label) more or fewer points for some seconds."),
+        {{"Seconds", Value::number(5.0)}});
     r.fn("weapons.fire", "Gameplay|Weapons", "Fire Weapon", [s](EntityId e) {
         return API && API->fire_weapon && API->fire_weapon(API->ctx, e.id);
     }, {"Entity", "Fired"});
@@ -348,6 +542,9 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     r.fn("ui.set_text", U, "Set UI Text", [s](std::string path, std::string id, std::string text) {
         return API && API->ui_set_text && API->ui_set_text(API->ctx, path.c_str(), id.c_str(), text.c_str());
     }, {"File", "Id", "Text", "Done"}).tip("Sets the text of a label or button (by its id) in a shown UI document.");
+    r.fn("ui.set_color", U, "Set UI Color", [s](std::string path, std::string id, ColorValue c) {
+        return API && API->ui_set_color && API->ui_set_color(API->ctx, path.c_str(), id.c_str(), &c.rgba.x);
+    }, {"File", "Id", "Color", "Done"}).tip("Colours an element (by its id) of a shown UI document: a label's or button's text, a panel's fill.");
     r.pure("ui.is_shown", U, "Is UI Shown", [s](std::string path) {
         return API && API->ui_shown && API->ui_shown(API->ctx, path.c_str());
     }, {"File", "Shown"});
@@ -408,6 +605,19 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     r.fn("world.emit_event", W, "Emit Event", [s](std::string name) {
         if (API && API->emit_event) API->emit_event(API->ctx, name.c_str());
     }, {"Name"}).tip("Publishes a named event on the gameplay bus.");
+    r.fn("world.set_environment", W, "Set Environment", [s](double darkness, double whiteout) {
+        if (API && API->set_environment) API->set_environment(API->ctx, float(darkness), float(whiteout));
+    }, {"Darkness", "Whiteout"}).tip("Darkens the scene or washes it white (0..1), for this frame only: run it from Tick for as long as it should last.");
+    start_with(r.fn("world.set_wind", W, "Set Wind", [s](glm::vec3 dir, double strength, double gusts) {
+        if (API && API->set_wind) API->set_wind(API->ctx, dir.x, dir.z, float(strength), float(gusts));
+    }, {"Direction", "Strength", "Gusts"})
+        .tip("The wind in grass and trees: where it blows to, its strength (0 still, 1 a breeze, 3 a storm) and gusts (0..2). "
+             "It stays until it is set again; a strength below 0 gives it back to the scene."),
+        {{"Direction", Value::vec3({1.0f, 0.0f, 0.0f})}, {"Strength", Value::number(1.0)}, {"Gusts", Value::number(1.0)}});
+    start_with(r.fn("world.push_foliage", W, "Push Grass Aside", [s](glm::vec3 pos, double radius, double seconds) {
+        if (API && API->foliage_push) API->foliage_push(API->ctx, &pos.x, float(radius), float(seconds));
+    }, {"Position", "Radius", "Seconds"}).tip("Bends the grass away from a point, for some seconds: an explosion, a landing ship."),
+        {{"Radius", Value::number(3.0)}, {"Seconds", Value::number(1.0)}});
     r.pure("time.delta", "Utilities", "Delta Seconds", [s]() { return double(API ? API->dt : 0.0f); }, {"Seconds"});
     r.pure("time.now", "Utilities", "Game Time", [s]() { return API ? API->time : 0.0; }, {"Seconds"});
 
@@ -432,8 +642,8 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
         NodeDef d;
         d.id = "event.gameplay"; d.category = "Events"; d.title = "On Gameplay Event";
         d.builtin = Builtin::Event; d.named = true; d.name_label = "Event";
-        d.tooltip = "Runs when an event with this name is published on the gameplay bus: a trigger volume's enter or exit event, damage, a pickup, or one sent with Emit Event. It arrives the frame after it happened.";
-        d.out("Then", kExec).out("Instigator", kEntity).out("Target", kEntity).out("Value", kFloat).out("Param", kString);
+        d.tooltip = "Runs when an event with this name is published on the gameplay bus: a trigger volume's enter or exit event, damage, a pickup, or one sent with Emit Event. It arrives the frame after it happened. Index is for Event Segment and Event Prior Status.";
+        d.out("Then", kExec).out("Instigator", kEntity).out("Target", kEntity).out("Value", kFloat).out("Param", kString).out("Index", kInt);
         r.add(std::move(d));
     }
 
@@ -442,7 +652,7 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
         d.id = "event.about_me"; d.category = "Events"; d.title = "On Event About Me";
         d.builtin = Builtin::Event; d.named = true; d.name_label = "Event";
         d.tooltip = "Like On Gameplay Event, but only when this object is the event's target or its instigator: damage dealt to it, an item it picked up, an actor entering it when it is a trigger volume.";
-        d.out("Then", kExec).out("Instigator", kEntity).out("Target", kEntity).out("Value", kFloat).out("Param", kString);
+        d.out("Then", kExec).out("Instigator", kEntity).out("Target", kEntity).out("Value", kFloat).out("Param", kString).out("Index", kInt);
         r.add(std::move(d));
     }
     {
@@ -481,7 +691,28 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     r.pure("param.bool", SP, "Get Bool Parameter", [s](EntityId e, std::string n, bool def) {
         return API && API->get_param_bool ? API->get_param_bool(API->ctx, e.id, n.c_str(), def ? 1 : 0) : def;
     }, {"Entity", "Name", "Default", "Value"});
+    r.pure("param.string", SP, "Get String Parameter", [s](EntityId e, std::string n, std::string def) {
+        if (!API || !API->get_param_string) return def;
+        char text[512] = {};
+        API->get_param_string(API->ctx, e.id, n.c_str(), text, sizeof text, def.c_str());
+        return std::string(text);
+    }, {"Entity", "Name", "Default", "Value"}).tip("A text set for the entity's script in the Inspector, or Default when none is.");
 #undef API
+}
+
+const std::vector<ScriptFunctionWithoutNode>& script_functions_without_node() {
+    static const char kEditorOnly[] = "only scripts in editor_scripts/ have it, and a graph runs on an object in Play";
+    static const std::vector<ScriptFunctionWithoutNode> list = {
+        {"log", "the Print node writes to the same log"},
+        {"event_count", "the host reads the events and runs On Gameplay Event for each"},
+        {"event_get", "the host reads the events and runs On Gameplay Event for each"},
+        {"register_command", kEditorOnly},
+        {"run_command", kEditorOnly},
+        {"selected_entity", kEditorOnly},
+        {"select_entity", kEditorOnly},
+        {"set_status", kEditorOnly},
+    };
+    return list;
 }
 
 namespace {
@@ -914,17 +1145,18 @@ public:
                         }
                         break;
                     }
-                    const Value args[4] = {Value::entity(instigator), Value::entity(target),
-                                           Value::number(static_cast<double>(value)), Value::string(param)};
+                    const Value args[5] = {Value::entity(instigator), Value::entity(target),
+                                           Value::number(static_cast<double>(value)), Value::string(param),
+                                           Value::integer(at)};
                     const uint32_t self = inst_->self;
                     if (step == 0) {
-                        vm.fire(*inst_, std::string("event.gameplay:") + name, args, 4);
+                        vm.fire(*inst_, std::string("event.gameplay:") + name, args, 5);
                         if (std::string_view(name) == "ui.click") {
                             const Value cell = Value::integer(static_cast<int64_t>(std::lround(value)));
                             vm.fire(*inst_, std::string("event.ui_button:") + param, &cell, 1);
                         }
                     } else if (step == 1) {
-                        if (self != 0 && (instigator == self || target == self)) vm.fire(*inst_, std::string("event.about_me:") + name, args, 4);
+                        if (self != 0 && (instigator == self || target == self)) vm.fire(*inst_, std::string("event.about_me:") + name, args, 5);
                     } else if (self != 0 && target == self) {
                         const std::string_view n(name);
                         if (n == "trigger.enter") vm.fire(*inst_, "event.trigger_enter", &args[0], 1);

@@ -125,7 +125,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] **36** · [FND-10] · One place for each shader (S)
 - [ ] **37** · [SHP-9] · Choose one name for the engine (S)
 - [ ] **38** · [EDI-6] · Retire the old Logic Graph panel (S)
-- [ ] **39** · [LOG-5] · Nodes for what scripts can already do (S)
+- [x] **39** · [LOG-5] · Nodes for what scripts can already do (S)
 - [x] **40** · [EDI-5] · Material graph preview on one object (S)
 - [ ] **41** · [GAM-11] · Abilities with charges (S)
 - [ ] **42** · [REN-24] · Fade between levels of detail (S)
@@ -515,9 +515,6 @@ steps 3 and 4.
   `.lgraph`, add what is missing there, and convert old `.logic` files when a scene is
   opened. Then delete the panel and `gameplay_logic.h`. *Proof:* an old scene with a logic
   graph plays as before.
-- **39 · [LOG-5]** (S) **Nodes for what scripts can already do.** 34 nodes in
-  `script_host_logic.cpp`, each of which calls the function scripts call. Add a check that
-  every script function has a node or a reason why not. *Proof:* that check.
 - **41 · [GAM-11]** (S) **Abilities with charges.** A use takes one charge, and the cooldown
   gives one back. `.items` gets a line `charges 3`, and the ability bar shows the number.
   *Proof:* `gameplay_check`.

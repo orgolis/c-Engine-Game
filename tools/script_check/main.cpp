@@ -9,6 +9,7 @@
 //   3. HOT RELOAD: rewriting the file re-instantiates the script (fresh
 //      globals + on_start re-runs) and the new behavior takes effect
 //   4. a broken script reports an error status without crashing the system
+//   5. every script function has a node in the logic graphs, or a reason not to
 
 #include "logic_debug.h"
 #include "logic_nodes.h"
@@ -18,6 +19,7 @@
 #include "project_paths.h"
 
 #include "vscript/io.h"
+#include "vscript/vm.h"
 
 #include "scene.h"
 #include "entity.h"
@@ -28,6 +30,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,6 +38,9 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <regex>
+#include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -123,6 +129,229 @@ static void write_file(const char* path, const char* text) {
 static bool g_space_down = false;
 struct FakeEvent { const char* name; float value; uint32_t instigator = 0; uint32_t target = 0; };
 static std::vector<FakeEvent> g_events;
+
+/// A source file without its comments; empty when it cannot be read.
+static std::string code_of(const std::filesystem::path& path) {
+    std::ifstream     f(path, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const std::string in = ss.str();
+    std::string       out;
+    char              quote = 0;
+    for (size_t i = 0; i < in.size(); ++i) {
+        const char c = in[i], next = i + 1 < in.size() ? in[i + 1] : '\0';
+        if (quote) {
+            out += c;
+            if (c == '\\' && next) { out += next; ++i; }
+            else if (c == quote) quote = 0;
+        } else if (c == '/' && next == '/') {
+            while (i + 1 < in.size() && in[i + 1] != '\n') ++i;
+        } else if (c == '/' && next == '*') {
+            i = std::min(in.find("*/", i + 2), in.size() - 2) + 1;
+        } else {
+            if (c == '"' || c == '\'') quote = c;
+            out += c;
+        }
+    }
+    return out;
+}
+static std::set<std::string> names_in(const std::string& text, const char* pattern) {
+    std::set<std::string> out;
+    const std::regex      re(pattern);
+    for (std::sregex_iterator it(text.begin(), text.end(), re), end; it != end; ++it) out.insert((*it)[1].str());
+    return out;
+}
+
+/// Every function in schizo_script.h is called by a node, or is in the list of
+/// those without one. Read from the sources: a new function is found by its
+/// declaration alone.
+static bool every_function_has_a_node() {
+    const std::filesystem::path scripts = editor::engine_scripts_dir();
+    const std::set<std::string> functions = names_in(code_of(scripts / "schizo_script.h"), R"(\(\s*\*\s*(\w+)\s*\)\s*\(\s*void\s*\*)");
+    const std::string host = code_of(scripts.parent_path().parent_path() / "editor" / "src" / "script_host_logic.cpp");
+    const size_t      from = host.find("void register_engine_logic_nodes("), to = host.find("#undef API", from);
+    const bool        found = from != std::string::npos && to != std::string::npos;
+    const std::set<std::string> called = found ? names_in(host.substr(from, to - from), R"(\bAPI->(\w+)\s*\()") : std::set<std::string>();
+    // All of the table: a declaration the pattern does not know must not go unseen.
+    const size_t entries = (sizeof(editor::ScriptApi) - offsetof(editor::ScriptApi, log)) / sizeof(void*);
+    bool ok = found && functions.size() == entries;
+    std::printf("  script functions: %d declared (the table has %d), nodes call %d\n", static_cast<int>(functions.size()),
+                static_cast<int>(entries), static_cast<int>(called.size()));
+    std::set<std::string> without;
+    for (const editor::ScriptFunctionWithoutNode& w : editor::script_functions_without_node()) {
+        without.insert(w.function);
+        const char* wrong = !w.reason || !*w.reason         ? "is listed as without a node, with no reason"
+                            : !functions.count(w.function) ? "is listed as without a node, but there is no such function"
+                            : called.count(w.function)     ? "is listed as without a node, but has one"
+                                                           : nullptr;
+        if (!wrong) continue;
+        std::printf("    %s %s\n", w.function, wrong);
+        ok = false;
+    }
+    for (const std::string& f : functions) {
+        if (called.count(f) || without.count(f)) continue;
+        std::printf("    %s has no node: add one in script_host_logic.cpp, or a reason in script_functions_without_node()\n", f.c_str());
+        ok = false;
+    }
+    std::printf("  every script function has a logic node or a reason not to: %s\n", ok ? "OK" : "FAIL");
+    return ok;
+}
+
+// What the nodes said to the engine, one line a call.
+static std::vector<std::string> g_said;
+template <class... A> static void said(const char* format, A... args) {
+    char line[256];
+    std::snprintf(line, sizeof line, format, args...);
+    g_said.push_back(line);
+}
+
+/// The nodes for what scripts can do hand over what is wired to them, each
+/// value in its place, and get along with an object or a function that is not there.
+static bool script_nodes_work(const std::shared_ptr<scene::Scene>& scn, editor::ScriptApi api) {
+    using namespace schizo::vs;
+    // Without a table, and with an empty one: nothing happens.
+    {
+        editor::LogicApiSlot slot;
+        Registry             reg;
+        editor::register_engine_logic_nodes(reg, &slot);
+        const editor::ScriptApi none;
+        for (const editor::ScriptApi* table : {static_cast<const editor::ScriptApi*>(nullptr), &none}) {
+            slot.api = table;
+            for (const auto& d : reg.all()) {
+                if (!d->fn) continue;
+                std::vector<Value> in, out;
+                for (const PinDef& p : d->pins)
+                    if (!p.type.is_exec()) (p.input ? in : out).push_back(p.input ? p.def : Value::default_of(p.type));
+                Context ctx{};
+                d->fn(ctx, in.data(), out.data());
+            }
+        }
+    }
+
+    api.play_montage = [](void*, uint32_t e, const char* clip, const char* slot, float rate, float in, float out) {
+        said("montage %u %s %s %.2f %.2f %.2f", e, clip, slot, rate, in, out);
+        return true;
+    };
+    api.spawn_mesh = [](void*, const char* path, const float p[3], float scale) {
+        said("mesh %s (%.0f %.0f %.0f) %.2f", path, p[0], p[1], p[2], scale);
+        return uint32_t(777);
+    };
+    api.set_damage_receiver = [](void*, uint32_t part, uint32_t owner, float multiplier) {
+        said("receiver %u %u %.2f", part, owner, multiplier);
+        return true;
+    };
+    api.set_wind = [](void*, float x, float z, float strength, float gusts) { said("wind %.0f %.0f %.2f %.2f", x, z, strength, gusts); };
+    // No such bone, and what it leaves behind is not a place.
+    api.bone_position = [](void*, uint32_t e, const char* bone, float out[3]) {
+        said("bone %u %s", e, bone);
+        out[0] = out[1] = out[2] = 9.0f;
+        return false;
+    };
+    api.spawn_effect = [](void*, const char* effect, const float p[3], const float d[3], float scale, float reach) {
+        said("effect %s (%.0f %.0f %.0f) (%.0f %.0f %.0f) %.2f %.2f", effect, p[0], p[1], p[2], d[0], d[1], d[2], scale, reach);
+        return true;
+    };
+    api.report_shot_paths = [](void*, bool on) { said("paths %d", on ? 1 : 0); };
+    api.nearby_combatants = [](void*, unsigned caster, const float c[3], float radius, bool allies, unsigned* out, int capacity) {
+        said("nearby %u (%.0f %.0f %.0f) %.2f %d", caster, c[0], c[1], c[2], radius, allies ? 1 : 0);
+        if (capacity < 2) return 0;
+        out[0] = 501; out[1] = 502;
+        return 2;
+    };
+    api.grant_xp = [](void*, uint32_t e, float amount) { said("xp %u %.0f", e, amount); };
+    api.event_segment = [](void*, int event, float a[3], float b[3]) {
+        for (int i = 0; i < 3; ++i) { a[i] = static_cast<float>(event * 10 + i); b[i] = static_cast<float>(event * 100 + i); }
+        return event >= 0;
+    };
+    api.event_prior_status = [](void*, int event, const char* status) { return std::string(status) == "burn" ? 40 + event : 0; };
+    api.set_anim_param = [](void*, uint32_t e, const char* name, float value) {
+        said("param %u %s %.0f", e, name, value);
+        return true;
+    };
+
+    Script s;
+    s.name = "nodes";
+    Graph& g = s.add_graph(GraphKind::Event, "EventGraph");
+    auto   mk = [&](const char* def) { return g.add(def).id; };
+    auto   set = [&](int node, const char* pin, Value v) { g.find(node)->set_default(pin, std::move(v)); };
+    const int self = mk("self");
+    int       last = mk("event.begin_play");
+    auto      then = [&](const char* def) {
+        const int n = mk(def);
+        g.link(last, "Then", n, "In");
+        return last = n;
+    };
+    const int m1 = then("anim.play_montage");
+    g.link(self, "Self", m1, "Entity");
+    set(m1, "Clip", Value::string("swing")); set(m1, "Slot", Value::string("full")); set(m1, "Rate", Value::number(1.5));
+    set(m1, "Blend In", Value::number(0.25)); set(m1, "Blend Out", Value::number(0.75));
+    const int m2 = then("anim.play_montage");   // as it comes out of the menu
+    g.link(self, "Self", m2, "Entity");
+    set(m2, "Clip", Value::string("wave"));
+    const int mesh = then("entity.spawn_mesh");
+    set(mesh, "File", Value::string("part.glb")); set(mesh, "Position", Value::vec3({1.0f, 2.0f, 3.0f}));
+    const int recv = then("combat.set_damage_receiver");
+    g.link(mesh, "Entity", recv, "Part"); g.link(self, "Self", recv, "Owner"); set(recv, "Multiplier", Value::number(2.5));
+    const int wind = then("world.set_wind");
+    set(wind, "Direction", Value::vec3({3.0f, 5.0f, 4.0f})); set(wind, "Strength", Value::number(2.0)); set(wind, "Gusts", Value::number(0.5));
+    const int fx = then("effects.show"), bone = mk("anim.bone_position");
+    set(bone, "Bone", Value::string("mouth"));   // and no entity
+    set(fx, "Effect", Value::string("spark")); g.link(bone, "Position", fx, "Position");
+    const int paths = then("combat.report_shot_paths");
+    g.link(bone, "Found", paths, "Enabled");
+    const int each = then("flow.for_each"), near = mk("combat.nearby"), xp = mk("gameplay.grant_xp");
+    g.link(self, "Self", near, "Caster"); set(near, "Center", Value::vec3({7.0f, 8.0f, 9.0f})); set(near, "Allies", Value::boolean(true));
+    g.link(near, "Entities", each, "Array"); g.link(each, "Loop Body", xp, "In"); g.link(each, "Element", xp, "Entity");
+    set(xp, "Amount", Value::number(6.0));
+    // Two events, each asking about itself by its place among the frame's.
+    const int shot = mk("event.gameplay"), seg = mk("combat.event_segment"), line = mk("effects.show");
+    g.find(shot)->name = "weapon.path";
+    g.link(shot, "Then", line, "In"); g.link(shot, "Index", seg, "Event");
+    set(line, "Effect", Value::string("beam")); g.link(seg, "Start", line, "Position"); g.link(seg, "End", line, "Direction");
+    const int hit = mk("event.about_me"), prior = mk("combat.event_prior_status"), param = mk("anim.set_param");
+    g.find(hit)->name = "damage";
+    g.link(hit, "Then", param, "In"); g.link(hit, "Index", prior, "Event"); set(prior, "Status", Value::string("burn"));
+    g.link(self, "Self", param, "Entity"); set(param, "Parameter", Value::string("heat")); g.link(prior, "Stacks", param, "Value");
+
+    write_file("script_check_logic_nodes.lgraph", to_text(s).c_str());
+    auto e = scn->CreateEntity("LogicNodes");
+    auto sc = e->AddComponent<scene::ScriptComponent>(std::string("script_check_logic_nodes.lgraph"));
+    editor::ScriptSystem sys;
+    sys.register_host(".lgraph", editor::make_logic_host());
+    g_said.clear();
+    const uint32_t id = e->GetId();
+    g_events = {{"other", 0.0f}, {"weapon.path", 0.0f}, {"damage", 0.0f, 0, id}};
+    sys.update(scn, true, 0.1f, api);
+    g_events.clear();
+    const std::string status = sc->GetStatus();
+    sys.update(scn, false, 0.1f, api);
+    std::remove("script_check_logic_nodes.lgraph");
+
+    const std::string me = std::to_string(id);
+    const std::vector<std::string> expected = {
+        "montage " + me + " swing full 1.50 0.25 0.75",
+        "montage " + me + " wave upper 1.00 0.10 0.20",
+        "mesh part.glb (1 2 3) 1.00",
+        "receiver 777 " + me + " 2.50",
+        "wind 3 4 2.00 0.50",
+        "bone 0 mouth",
+        "effect spark (0 0 0) (0 1 0) 1.00 10.00",
+        "bone 0 mouth",
+        "paths 0",
+        "nearby " + me + " (7 8 9) 5.00 1",
+        "xp 501 6",
+        "xp 502 6",
+        "effect beam (10 11 12) (100 101 102) 1.00 10.00",
+        "param " + me + " heat 42",
+    };
+    const bool ok = g_said == expected;
+    std::printf("  logic nodes for script functions: %d calls (expected %d), status '%s' -> %s\n", static_cast<int>(g_said.size()),
+                static_cast<int>(expected.size()), status.c_str(), ok ? "OK" : "FAIL");
+    for (size_t i = 0; !ok && i < std::max(g_said.size(), expected.size()); ++i)
+        std::printf("    %s '%s', expected '%s'\n", i < g_said.size() && i < expected.size() && g_said[i] == expected[i] ? "  " : "->",
+                    i < g_said.size() ? g_said[i].c_str() : "", i < expected.size() ? expected[i].c_str() : "");
+    return ok;
+}
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -840,7 +1069,10 @@ int main() {
             std::remove("script_check_logic_child.lgraph");
             inherit_ok = ok;
         }
-        logic_ok = moved_right && status_ok && refused && events_ok && button_door_ok && debugger_ok && scoped_ok && inherit_ok;
+        const bool covered = every_function_has_a_node();
+        const bool nodes_ok = script_nodes_work(scn, api);
+        logic_ok = moved_right && status_ok && refused && events_ok && button_door_ok && debugger_ok && scoped_ok && inherit_ok &&
+                   covered && nodes_ok;
         std::printf("  logic graph: x=%.2f (expected 7.00), status '%s', bad graph '%.50s' -> %s\n",
                     lp.x, lsc->GetStatus().c_str(), bsc->GetStatus().c_str(), logic_ok ? "OK" : "FAIL");
         std::remove("script_check_logic.lgraph");

@@ -163,7 +163,7 @@ file keeps it on a `WIND=<sway>,<gusts>` line.
 
 A script takes the wind over for a while with
 `set_wind(ctx, x, z, strength, gusts)` (a storm rolling in) and hands it back
-to the scene with a negative strength.
+to the scene with a negative strength. In a logic graph: **Set Wind**.
 
 ### Pushing grass aside (0.9.13)
 
@@ -171,7 +171,7 @@ In Play, grass bends away from whoever walks through it: the player and every
 NPC agent, by themselves. A script adds more with
 `foliage_push(ctx, pos, radius, seconds)` (a blast, a landing ship, a
 helicopter's downwash); its push fades over its seconds. Up to 16 pushers act
-at once, the nearest to the player first.
+at once, the nearest to the player first. In a logic graph: **Push Grass Aside**.
 
 A grown tree is drawn in full out to 40% of its layer's draw distance, a
 lighter model of it out to 90%, and past that a simple crown on a trunk --

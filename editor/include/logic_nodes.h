@@ -13,6 +13,7 @@
 #include "vscript/registry.h"
 
 #include <string>
+#include <vector>
 
 namespace schizo::editor {
 
@@ -22,6 +23,13 @@ struct LogicApiSlot {
 
 /// Registers one node per ScriptApi entry. `slot` must outlive the registry.
 void register_engine_logic_nodes(schizo::vs::Registry& reg, LogicApiSlot* slot);
+
+/// The ScriptApi entries that have no node on purpose, each with why.
+struct ScriptFunctionWithoutNode {
+    const char* function;
+    const char* reason;
+};
+const std::vector<ScriptFunctionWithoutNode>& script_functions_without_node();
 
 /// Where the script file that `from` names as its parent or library is: the
 /// path as written (project-relative, like a Script component's), or else

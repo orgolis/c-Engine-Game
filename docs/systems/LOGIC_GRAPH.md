@@ -67,10 +67,42 @@ Continuing finishes the frame the breakpoint interrupted: the stopped script's
 other events, then the scripts whose turn had not come. Nobody loses a Tick to
 a breakpoint. Stopping Play while a script is stopped is safe.
 
-**Nodes for the engine.** `editor/src/script_host_logic.cpp` registers every
-`ScriptApi` entry as a node (entity, input, physics, rendering, audio,
-gameplay, items, weapons, world flags and events, script parameters), so adding
-an engine capability to `ScriptApi` needs one more line there.
+**Nodes for the engine.** What a script can call, a graph can do:
+`editor/src/script_host_logic.cpp` has a node for every `ScriptApi` entry, and
+the node calls that same function. The few entries without a node (the log,
+which Print writes to; the event feed, which arrives as events; what only
+editor scripts have) are listed there with the reason, in
+`script_functions_without_node()`. `script_check` fails when a function has
+neither.
+
+A node that asks something is a value node (no flow pins); one that does
+something has flow pins (so does Raycast). With an object that is gone, or an
+Entity pin with nothing wired, a node does nothing, and gives what stands for
+nothing: mostly 0, an empty text or no entity. Outputs such as **Done** and
+**Found** say whether it worked.
+
+| Group | Nodes |
+|-------|-------|
+| Entity | Find Entity, Get Name, Entity Count, Entity At, Is Valid, Get / Set Position, Rotation and Scale, Move By, Get Forward, Distance Between, Spawn Primitive, Spawn Model, Destroy Entity |
+| Rendering | Set Color, Set Emissive |
+| Input | Is Key Down, Is Action Down, Is Mouse Button Down, Mouse Delta |
+| Physics | Set Velocity, Add Impulse, Raycast |
+| Audio | Play Audio, Stop Audio |
+| Animation | Play Animation, Play Montage, Stop Montage, Set Animation Parameter, Animation State, Bone Position, Point on Bone, Set Bone Rotation |
+| Effects | Show Effect, Show Effect to Player |
+| Gameplay | Attributes (Get, Set, Adjust, Get Attribute Maximum), tags, Apply Damage, Apply Heal, abilities (Activate, Equip, Equip By Id, In Slot, Has Label, Recharge), levels and skills, statuses (Apply, Clear, Change, Stacks, Details, Shield), perks, states, Explode, Shake Camera, Interact, Drive Vehicle, Toggle Flashlight |
+| Gameplay, Combat | Set Damage Receiver, Damage Owner, Nearby Combatants, Camera Target, Apply Ability Hit, Damage Poise, Melee Attack, Report Shot Paths, Event Segment, Event Prior Status |
+| Gameplay, Items | Add Item, Item Count, Equip Item, Unequip Item, Equipped Item, Item In Slot, Use Item, Use Inventory Slot, Gear Action |
+| Gameplay, Weapons | Give, Select, Stow, Equip, Fire and Reload Weapon, Set Weapon Slots, Weapon In Slot, Current Weapon, Held Weapon Value, Modify Weapon Rating |
+| World | Get / Set Flag, Emit Event, Save Game, Load Game, Biome At, Set Environment, Set Wind, Push Grass Aside |
+| UI, Game, Settings | see [GAME_UI.md](GAME_UI.md) |
+| Utilities | Delta Seconds, Game Time (and the core's Self and Print) |
+| Script Parameters | Get Float, Int, Bool and String Parameter |
+
+**Set Environment** holds for one frame: run it from Tick. **Event Segment**
+and **Event Prior Status** ask about one of this frame's events: wire the
+**Index** of On Gameplay Event or On Event About Me into them, and not after a
+Delay, when the number means another event.
 
 **Events the engine raises.**
 
@@ -78,7 +110,7 @@ an engine capability to `ScriptApi` needs one more line there.
 |------|-----------|
 | Begin Play, Tick, End Play | The object's life in Play mode |
 | Key Pressed, Key Released | That key goes down or up (one node per key) |
-| On Gameplay Event | An event with that name is published by anyone: damage, pickups, quests, anything sent with Emit Event |
+| On Gameplay Event | An event with that name is published by anyone: damage, pickups, quests, anything sent with Emit Event. Gives its Instigator, Target, Value and Param, and its Index among this frame's events |
 | On Event About Me | The same, but only when this object is the event's target or instigator |
 | On Trigger Enter, On Trigger Exit | For a script on a trigger volume: an actor enters or leaves it |
 

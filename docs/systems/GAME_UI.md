@@ -82,6 +82,7 @@ Logic scripts (category UI and Game):
 | **Show UI** (File) | shows a document, e.g. `ui/pause.ui` |
 | **Hide UI** (File) | |
 | **Set UI Text** (File, Id, Text) | a label's or button's text; with `{placeholders}` in it, it follows them like text in the file |
+| **Set UI Color** (File, Id, Color) | recolours a shown element: a label's or button's text, a panel's fill |
 | **Is UI Shown** (File) | |
 | **On UI Button** (Button = id) | runs when that button is clicked -- or a cell of the slots grid with that id (Index: the cell) |
 | **Selected Slot** (File, Id) | the picked cell of a slots grid (-1: none) |

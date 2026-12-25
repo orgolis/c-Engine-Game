@@ -290,7 +290,6 @@ pins and a debugger. See [LOGIC_GRAPH.md](systems/LOGIC_GRAPH.md).
 | [LOG-2] | Macros, interfaces, maps and sets, struct defaults | Missing | | M |
 | [LOG-3] | Watch expressions, a call stack, find in graph, collapse to a function | Missing | | M |
 | [LOG-4] | Nodes for online games | Missing | who runs a node: the server, the owner, everyone | M |
-| [LOG-5] | Nodes for what scripts can already do | Partial | 34 of the 141 script functions have no node: play an animation or a montage, set an animation parameter, show an effect, place a model, find a bone, set the wind, and more | S |
 
 ### Effects
 
@@ -624,7 +623,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [LOG-2]: https://github.com/orgolis/c-Engine-Game/issues/97
 [LOG-3]: https://github.com/orgolis/c-Engine-Game/issues/96
 [LOG-4]: https://github.com/orgolis/c-Engine-Game/issues/95
-[LOG-5]: https://github.com/orgolis/c-Engine-Game/issues/94
 [VFX-1]: https://github.com/orgolis/c-Engine-Game/issues/93
 [VFX-2]: https://github.com/orgolis/c-Engine-Game/issues/92
 [VFX-3]: https://github.com/orgolis/c-Engine-Game/issues/91

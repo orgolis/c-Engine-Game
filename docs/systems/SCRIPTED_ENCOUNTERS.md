@@ -1,7 +1,9 @@
 # Scripted encounters
 
-Script verbs for bosses and set pieces (all three backends: Python, native
-C++, C#; the full table is docs/reference/SCRIPT_API.md). Native scripts built
+Script verbs for bosses and set pieces (the full table is
+docs/reference/SCRIPT_API.md). Logic graphs have a node for each, in the groups
+Animation, Effects, Gameplay > Combat, Entity (Spawn Model) and World (Set
+Environment); they need no probe. Native scripts built
 against a newer engine can check the runtime first: `get_setting("<probe>")`
 returns "1" when the verbs after it in the table are there.
 

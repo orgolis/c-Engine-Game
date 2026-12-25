@@ -161,7 +161,8 @@ Scripts (`engine.animation_graph`): `play_montage(e, clip, slot, rate,
 blend_in, blend_out)`, `stop_montage(e, slot, blend_out)`, `set_anim_param(e,
 name, value)` (a trigger fires on a value above 0), `anim_state(e, layer,
 out, size)`. `play_animation` takes a character off its graph (the script
-plays it). `GWS_ANIM_LEGACY=1`: the clip choice before graphs (to compare);
+plays it). Logic graphs have the same as nodes, in the group Animation.
+`GWS_ANIM_LEGACY=1`: the clip choice before graphs (to compare);
 `GWS_TEST_LOG_ANIM=1` logs the player's states as they change and the blend
 weights.
 
