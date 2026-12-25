@@ -56,6 +56,11 @@ layout(location = 3) in vec3 inTangent;
 layout(location = 4) in vec3 inBitangent;
 layout(location = 6) in vec4 inColor;
 
+// Set 0 of the stock shader: the camera, and behind it the seconds the wind and the water run on.
+layout(set = 0, binding = 0) uniform FrameUBO {
+    vec4 cameraPos;
+} frame;
+
 layout(set = 1, binding = 0) uniform MaterialUBO {
     vec4  base_color_factor;
     float metallic_factor;
@@ -94,11 +99,7 @@ layout(location = 3) out vec4 outSurface;   // the material's layer (tools/pbr_b
 void main() {
     vec2 gs_uv           = inUV;
     vec4 gs_vertex_color = inColor;
-    // No per-frame clock is plumbed into the G-Buffer's descriptor layout yet,
-    // and inventing one here would change the pipeline layout and break
-    // compatibility. Time nodes therefore read 0 until that is plumbed --
-    // stated plainly rather than left as a mystery for whoever wires one up.
-    float gs_time        = 0.0;
+    float gs_time        = frame.cameraPos.w;
 
     vec3  gs_out_base_color;
     float gs_out_metallic;

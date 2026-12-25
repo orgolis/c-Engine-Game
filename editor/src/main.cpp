@@ -97,6 +97,7 @@
 #include "timeline_panel.h"                   // keyframed sequencer (4.4)
 #include "level_tools_panel.h"                // arrays / scatter / splines / greybox (4.7)                         // grid / angle / scale snapping (4.7)
 #include "shader_compile_service.h"          // GLSL -> SPIR-V via the bundled compiler
+#include "graph_preview.h"
 #include "material_graph_panel.h"           // node-based material editor (4.1)
 #include "node_canvas.h"                    // generic graph surface (4.1/4.3/4.4/4.6)
 #include "vfx_stack_panel.h"                 // VFX module stack editor (4.3)
@@ -13159,12 +13160,14 @@ int main(int argc, char** argv) {
             // frames-in-flight, which is the same guarantee at none of the cost.
             mat_cache.end_frame();
 
-            // Material-graph preview (4.1). Terrain is excluded: it has its own
-            // splat pipeline and a graph shader has nothing to say about it.
-            if (editor_state.material_preview &&
-                editor_state.material_pipeline != VK_NULL_HANDLE)
-                for (auto& d : opaque_draws)
-                    if (!d.is_terrain) d.use_graph_material = true;
+            // The material graph on the selected object.
+            if (editor_state.material_preview && editor_state.material_pipeline != VK_NULL_HANDLE)
+                if (const auto shown = FindEntityById(editor_scene.GetScene(), editor_state.selected_entity_id); shown && shown->GetTransform()) {
+                    const auto* mc = std::as_const(*shown).GetMeshComponent();
+                    const bool file = mc && !mc->mesh_path.empty();
+                    schizo::editor::preview_graph_on(std::as_const(*shown).GetTransform()->GetWorldMatrix(),
+                        file ? asset_cache.get_or_load(mc->mesh_path, &device, mat_pool, &texture_manager) : nullptr, opaque_draws);
+                }
 
             // Add the skinned test rig to the opaque list (drawn + shadowed).
             // Its vertex buffer was already skinned above; the bind-pose bounds

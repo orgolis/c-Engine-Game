@@ -125,9 +125,12 @@ void draw_material_graph_panel(bool& open, MaterialGraph& graph, NodeCanvas& can
     static bool show_source = false;
     ImGui::Checkbox("Show source", &show_source);
     ImGui::SameLine();
-    // Scene-wide, and labelled as a preview because that is what it is: per
-    // material assignment needs draw-item plumbing that does not exist yet.
-    ImGui::Checkbox("Preview on scene", &preview);
+    // A preview: it is not saved with the object.
+    ImGui::Checkbox("Preview on the selected object", &preview);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Shows the object that is selected in the scene with this graph.\n"
+                          "Its own material is not changed. A terrain and a character\n"
+                          "with bones keep theirs.");
 
     if (!compile_status.empty()) ImGui::TextDisabled("%s", compile_status.c_str());
 

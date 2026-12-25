@@ -126,7 +126,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] **37** · [SHP-9] · Choose one name for the engine (S)
 - [ ] **38** · [EDI-6] · Retire the old Logic Graph panel (S)
 - [ ] **39** · [LOG-5] · Nodes for what scripts can already do (S)
-- [ ] **40** · [EDI-5] · Material graph preview on one object (S)
+- [x] **40** · [EDI-5] · Material graph preview on one object (S)
 - [ ] **41** · [GAM-11] · Abilities with charges (S)
 - [ ] **42** · [REN-24] · Fade between levels of detail (S)
 - [ ] NEW-17 · The back of a two-sided surface is not drawn (M)
@@ -533,9 +533,6 @@ steps 3 and 4.
 - **39 · [LOG-5]** (S) **Nodes for what scripts can already do.** 34 nodes in
   `script_host_logic.cpp`, each of which calls the function scripts call. Add a check that
   every script function has a node or a reason why not. *Proof:* that check.
-- **40 · [EDI-5]** (S) **Material graph preview on one object.** Every draw has the switch
-  already (`use_graph_material`). Set it for the selected object only, and pass the time on.
-  *Proof:* a picture with two objects: one changes, one does not.
 - **41 · [GAM-11]** (S) **Abilities with charges.** A use takes one charge, and the cooldown
   gives one back. `.items` gets a line `charges 3`, and the ability bar shows the number.
   *Proof:* `gameplay_check`.

@@ -219,6 +219,7 @@ int main(int argc, char** argv) {
                               "MaterialUBO"})
             if (pre.find(n) == std::string::npos) all = false;
         check(all, "the wrapper declares every name the generator can emit");
+        check(pre.find("gs_time        = frame.cameraPos.w") != std::string::npos, "a Time node goes on, with the clock of the frame");
     }
 
     // ---- 7. THE MODULE MUST BE BINDABLE, not merely compilable ---------------
@@ -244,9 +245,8 @@ int main(int argc, char** argv) {
         check(iface.locations.count(4) == 1,
               "and location 4, which only the five-input vertex interface has");
 
-        check(iface.sets.count(1) == 1 && iface.sets.count(0) == 0,
-              "its descriptors live at SET 1 where the material set is bound, "
-              "not set 0 as my first version wrongly used");
+        check(iface.sets.count(1) == 1 && iface.sets.count(0) == 1 && iface.sets.size() == 2,
+              "its material is at set 1, and the camera and the time at set 0, as in the shader it stands in for");
 
         bool binds = true;
         for (uint32_t b = 0; b <= 5; ++b) if (!iface.bindings.count(b)) binds = false;

@@ -305,10 +305,7 @@ struct EditorState {
     bool                            show_material_graph = false;
     schizo::editor::ShaderCompileService shader_compiler;
     std::string                     material_compile_status;
-    // The compiled graph pipeline, and whether the scene is being previewed
-    // with it. Scene-wide for now: build_draw_items does not report entity ids,
-    // so per-material assignment needs plumbing that is its own piece of work.
-    // A preview toggle is honest about being a preview.
+    // The compiled graph pipeline, and whether the selected object is shown with it.
     VkPipeline                      material_pipeline = VK_NULL_HANDLE;
     bool                            material_preview  = false;
 

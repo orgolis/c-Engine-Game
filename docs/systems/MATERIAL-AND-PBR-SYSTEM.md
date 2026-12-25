@@ -81,6 +81,15 @@ An object without a file has a few settings of its own: a colour, metallic, roug
 occlusion, glow and one texture. **Create** writes them into a new `.mat` and gives it to
 the object. It never writes over a file that is there (0.9.53).
 
+### As a graph
+
+**View > Material Graph** puts a material together from nodes. **Preview on the selected
+object** shows the object that is selected in the scene with it, and nothing else (it was
+the whole scene until v0.9.54); the object keeps its own material. A *Time* node gives
+seconds that go on, the same as the water's and the wind's. A terrain and a character with
+bones are not shown with a graph. There is no file format yet that gives a graph to an
+object for good.
+
 ### glTF
 
 Imported models (static and rigged) read the core metallic-roughness material

@@ -25,6 +25,7 @@
 
 #include "scene_render_bridge.h"   // AssetMeshCache + build path (editor header)
 #include "asset_path_util.h"       // utf8_path
+#include "graph_preview.h"         // the material graph on one object
 #include "collider_mesh.h"         // the triangles a Mesh collider takes from a file
 #include "vulkan/vulkan_device.h"
 #include "vulkan/vulkan_rt_scene.h"
@@ -486,6 +487,41 @@ static int check_depth_levels(VulkanDevice& device) {
     return failures;
 }
 
+/// The material graph is shown on the selected object and on nothing else.
+static int check_graph_preview() {
+    using namespace gws::renderer::gpu;
+    int marks[3] = {};                                          // meshes are told apart by their address
+    const auto mesh = [&](int i) { return reinterpret_cast<Mesh*>(&marks[i]); };
+    const auto at = [](float x) { return glm::translate(glm::mat4(1.0f), glm::vec3(x, 0, 0)); };
+    Scene car;                                                  // a body, and a wheel beside it
+    for (int i = 0; i < 2; ++i) {
+        DrawItem part;
+        part.mesh = mesh(i);
+        part.model = at(0.5f * i);
+        car.draw_items.push_back(part);
+    }
+    const auto preview = [&](const glm::mat4& world, const Scene* model) {
+        std::vector<DrawItem> draws;
+        const auto add = [&](int i, const glm::mat4& m, bool terrain = false) {
+            DrawItem d;
+            d.mesh = mesh(i);
+            d.model = m;
+            d.is_terrain = terrain;
+            draws.push_back(d);
+        };
+        for (const float x : {0.0f, 4.0f}) for (int i = 0; i < 2; ++i) add(i, at(x) * at(0.5f * i));    // two of them
+        add(2, at(7.0f));                                       // a plain shape
+        add(2, at(4.0f), true);                                 // a terrain where the second car is
+        schizo::editor::preview_graph_on(world, model, draws);
+        std::string which;
+        for (const DrawItem& d : draws) which += d.use_graph_material ? '1' : '0';
+        return which;
+    };
+    const bool ok = preview(at(4.0f), &car) == "001100" && preview(at(7.0f), nullptr) == "000010" && preview(at(9.0f), &car) == "000000";
+    std::printf("[%s] a material graph is shown on one object: all parts of its model, and no other of the same kind\n", ok ? "OK  " : "FAIL");
+    return ok ? 0 : 1;
+}
+
 /// A flat field gets simpler, the houses on it do not: every level of detail has to be
 /// smaller than the one before, or it is not there.
 static int check_levels() {
@@ -616,7 +652,7 @@ int main(int argc, char** argv) {
     gws::jobs::JobSystem::instance().init();
 
     schizo::editor::AssetMeshCache cache;
-    int failures = argc > 1 ? 0 : check_levels() + check_plates(device, pool) + check_rays(device, pool) + check_pool(device, layout) + check_depth_levels(device);
+    int failures = argc > 1 ? 0 : check_graph_preview() + check_levels() + check_plates(device, pool) + check_rays(device, pool) + check_pool(device, layout) + check_depth_levels(device);
 
     for (const std::string& path : paths) {
         const auto* scene = cache.get_or_load(path, &device, pool);
