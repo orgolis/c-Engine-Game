@@ -43,7 +43,8 @@ public:
         const std::vector<SkinnedVertex>& vertices,
         const std::vector<uint32_t>& indices,
         std::vector<Submesh> submeshes,
-        std::vector<glm::mat4> inverse_bind_matrices);
+        std::vector<glm::mat4> inverse_bind_matrices,
+        const std::vector<schizo::assets::VertexColor>& colors = {});   // one for each vertex, or none
 
     SkinnedMesh() = default;
     ~SkinnedMesh();
@@ -65,7 +66,8 @@ private:
     bool init(VulkanDevice* device,
               const std::vector<SkinnedVertex>& vertices,
               const std::vector<uint32_t>& indices,
-              std::vector<Submesh> submeshes);
+              std::vector<Submesh> submeshes,
+              const std::vector<schizo::assets::VertexColor>& colors);
     void destroy();
 
     VulkanDevice*          device_ = nullptr;

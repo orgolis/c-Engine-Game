@@ -1004,7 +1004,7 @@ private:
         skeleton_->UpdateWorldTransforms();
 
         mesh_ = gws::renderer::gpu::SkinnedMesh::create(
-            device, loaded.vertices, loaded.indices, loaded.submeshes, loaded.inverse_bind);
+            device, loaded.vertices, loaded.indices, loaded.submeshes, loaded.inverse_bind, loaded.colors);
         if (!mesh_) { if (out_error) *out_error = "GPU SkinnedMesh creation failed"; return false; }
         return true;
     }

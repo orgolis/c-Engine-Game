@@ -193,6 +193,24 @@ static int check_rays(VulkanDevice& device, MaterialPool* pool) {
     update();
     r = records();
     check(!rays->last_update_skipped() && r.size() == 5 && r[1].colour[0] == 1.0f && r[1].colour[1] == 0.0f && r[3].colour[1] == 1.0f, "a part with another material has another colour, and no other part has");
+
+    // The corners' colours lie behind the vertices, where the rays look for them.
+    std::vector<schizo::assets::VertexColor> colors(points.size());
+    for (size_t i = 0; i < colors.size(); ++i) colors[i] = {uint16_t(i * 5000), uint16_t(65535 - i * 5000), uint16_t(i), 65535};
+    const auto colored = Mesh::create(&device, points, corners, parts, 0, nullptr, true, colors);
+    const auto behind = [&](const Mesh& m, size_t count) {
+        const auto all = read_back(device, m.get_vertex_buffer(), sizeof(SceneVertex) * points.size() + count * 8);
+        std::vector<schizo::assets::VertexColor> c(count);
+        std::memcpy(c.data(), all.data() + sizeof(SceneVertex) * points.size(), count * 8);
+        return c;
+    };
+    check(behind(*colored, colors.size()) == colors && behind(*mesh, 1)[0] == schizo::assets::kWhiteCorner, "the colours lie behind the vertices, and one white where there are none");
+    for (auto& d : draws) d.mesh = colored.get();
+    draws[0].mesh = mesh.get();
+    draws[1].mesh = mesh.get();
+    update();
+    r = records();
+    check(r.size() == 5 && r[0].glow[3] == 0.0f && r[2].glow[3] == 1.0f && r[4].glow[3] == 1.0f, "a ray knows which of the two has colours");
     return failures;
 }
 

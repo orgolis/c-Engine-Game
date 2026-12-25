@@ -21,6 +21,7 @@ layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inUV;
 layout(location = 3) in vec3 inTangent;
 layout(location = 4) in vec3 inBitangent;
+layout(location = 6) in vec4 inColor;   // the corners' colours, linear
 layout(location = 5) flat in float inScale;   // the object's scale: thickness is in its units
 
 layout(set = 0, binding = 0) uniform LightEnv {
@@ -202,7 +203,7 @@ void main() {
     // transform would otherwise be alpha-tested at untransformed coordinates
     // here, so its shadow would be cut in a different shape than the object.
     vec2 uv = inUV * mat.uv_transform.xy + mat.uv_transform.zw;
-    vec4 base = texture(albedoMap, uv) * mat.base_color_factor;
+    vec4 base = texture(albedoMap, uv) * mat.base_color_factor * inColor;
     vec3 nmap = texture(normalMap, uv).xyz * 2.0 - 1.0;
     nmap.xy *= mat.normal_scale;
     mat3 TBN = mat3(normalize(inTangent), normalize(inBitangent), normalize(inNormal));

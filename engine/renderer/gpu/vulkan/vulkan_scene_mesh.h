@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include "asset_pipeline/vertex_colors.h"
 #include "culling.h" // for AABB (used by-value as a member)
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
@@ -28,6 +29,7 @@ class VulkanDevice;
 
 /// Standard PBR vertex. Position/normal/UV0/tangent — matches what the
 /// glTF loader produces and what the textured G-Buffer pipeline consumes.
+/// The colours of a model that has some are a list of their own (vertex_colors.h).
 struct SceneVertex {
     glm::vec3 position;
     glm::vec3 normal;
@@ -128,13 +130,18 @@ public:
     /// is rebuilt every frame the mouse is held, and baking dominated that cost.
     /// Terrain also already culls at chunk granularity, so meshlets inside one
     /// flat 64-cell chunk buy little.
+    ///
+    /// `colors`: one for each vertex, or none. They lie behind the vertices in the same
+    /// buffer. A mesh without any has one white there that all of its vertices read, so it
+    /// is 8 bytes larger and no more.
     static std::unique_ptr<Mesh> create(VulkanDevice* device,
                                         const std::vector<SceneVertex>& vertices,
                                         const std::vector<uint32_t>& indices,
                                         std::vector<Submesh> submeshes,
                                         VkBufferUsageFlags extra_vbo_usage = 0,
                                         UploadBatch* batch = nullptr,
-                                        bool bake_meshlets = true);
+                                        bool bake_meshlets = true,
+                                        const std::vector<schizo::assets::VertexColor>& colors = {});
 
     /// Bind vertex+index buffers on the supplied command buffer.
     void bind(VkCommandBuffer cmd) const;
@@ -188,6 +195,7 @@ public:
     const std::vector<Submesh>& submeshes() const { return submeshes_; }
     uint32_t vertex_count() const { return vertex_count_; }
     uint32_t index_count() const  { return index_count_; }
+    bool     has_colors() const   { return has_colors_; }
 
     /// Raw GPU buffer handles — needed by VulkanRtScene to build a BLAS
     /// from this mesh's geometry without copying. The buffers carry the
@@ -236,6 +244,20 @@ public:
     static VkVertexInputBindingDescription vertex_binding();
     static std::vector<VkVertexInputAttributeDescription> vertex_attributes();
 
+    /// The same with the corners' colours at location 4, for the pipelines that show them.
+    /// `info` points into this: keep it until the pipeline is made. Where the card can take
+    /// the step from one vertex to the next with each mesh, `stride_state` has to be among
+    /// the pipeline's dynamic states.
+    struct ColoredInput {
+        explicit ColoredInput(const VulkanDevice& device);
+        ColoredInput(const ColoredInput&) = delete;
+        ColoredInput& operator=(const ColoredInput&) = delete;
+        VkVertexInputBindingDescription                bindings[2]{};
+        std::vector<VkVertexInputAttributeDescription> attributes;
+        VkPipelineVertexInputStateCreateInfo           info{};
+        std::vector<VkDynamicState>                    stride_state;   // one, or none
+    };
+
 private:
     VulkanDevice*  device_      = nullptr;
     VkBuffer       vbo_         = VK_NULL_HANDLE;
@@ -244,6 +266,7 @@ private:
     VmaAllocation  ibo_alloc_   = nullptr;
     uint32_t       vertex_count_ = 0;
     uint32_t       index_count_  = 0;
+    bool           has_colors_   = false;
     bool           double_sided_ = false;
     bool           lod_error_bounded_ = false;
     static float   lod_distance_scale_;   // the player's detail distance (0.9.5)

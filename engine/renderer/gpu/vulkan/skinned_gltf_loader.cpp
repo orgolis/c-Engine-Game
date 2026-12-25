@@ -368,7 +368,9 @@ LoadedSkinnedModel load_skinned_gltf(const std::string& path) {
                 v.weights = sum > 1e-6f ? w / sum : glm::vec4(1, 0, 0, 0);
             }
             std::vector<uint32_t> corners = shape.corners;
-            if (shape.tangent.empty()) gws::renderer::generate_tangents(points, corners);
+            std::vector<uint32_t> copies;
+            if (shape.tangent.empty()) gws::renderer::generate_tangents(points, corners, &copies);
+            schizo::assets::add_vertex_colors(R.colors, R.vertices.size(), shape.points(), shape.color, copies);
             if (s.skin < 0) {
                 for (SkinnedVertex& v : points) {
                     v.position = glm::vec3(place * glm::vec4(v.position, 1.0f));
@@ -386,6 +388,7 @@ LoadedSkinnedModel load_skinned_gltf(const std::string& path) {
             R.vertices.insert(R.vertices.end(), points.begin(), points.end());
         }
     }
+    if (!R.colors.empty()) R.colors.resize(R.vertices.size(), schizo::assets::kWhiteCorner);   // parts after it without any
     if (R.vertices.empty()) { R.error = "there are no triangles in it, or it is cut off"; return R; }
     R.skeleton->UpdateWorldTransforms();
 

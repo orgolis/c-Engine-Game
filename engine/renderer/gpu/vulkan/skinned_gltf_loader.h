@@ -56,6 +56,7 @@ struct LoadedSkinnedModel {
     std::string error;
 
     std::vector<SkinnedVertex> vertices;      // bind pose; .joints are bone ids
+    std::vector<schizo::assets::VertexColor> colors;   // one for each vertex, or none
     std::vector<uint32_t>      indices;
     std::vector<Submesh>       submeshes;     // one for each material, which is materials[material_index]
     std::vector<LoadedSkinnedMaterial> materials;

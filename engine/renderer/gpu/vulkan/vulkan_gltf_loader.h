@@ -103,6 +103,9 @@ public:
      *        detail, where build() draws them. For the checks: it needs no device.
      */
     static std::vector<SceneVertex> corners(const ParsedGltfModel& parsed);
+    /// The colours of the same corners (linear; white where the file has none), at this level
+    /// of detail or the coarsest there is.
+    static std::vector<glm::vec4> corner_colors(const ParsedGltfModel& parsed, size_t lod = 0);
 
     static std::unique_ptr<Scene> load(VulkanDevice* device,
                                        MaterialPool* material_pool,

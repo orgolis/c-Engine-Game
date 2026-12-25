@@ -54,6 +54,7 @@ layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inUV;
 layout(location = 3) in vec3 inTangent;
 layout(location = 4) in vec3 inBitangent;
+layout(location = 6) in vec4 inColor;
 
 layout(set = 1, binding = 0) uniform MaterialUBO {
     vec4  base_color_factor;
@@ -92,7 +93,7 @@ layout(location = 3) out vec4 outSurface;   // the material's layer (tools/pbr_b
 
 void main() {
     vec2 gs_uv           = inUV;
-    vec4 gs_vertex_color = vec4(1.0);
+    vec4 gs_vertex_color = inColor;
     // No per-frame clock is plumbed into the G-Buffer's descriptor layout yet,
     // and inventing one here would change the pipeline layout and break
     // compatibility. Time nodes therefore read 0 until that is plumbed --

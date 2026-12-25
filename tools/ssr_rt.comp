@@ -35,6 +35,7 @@ layout(set = 0, binding = 7) uniform accelerationStructureEXT sceneTlas;
 struct Vertex { vec3 pos; vec3 normal; vec2 uv; vec4 tangent; };
 layout(buffer_reference, scalar) readonly buffer VertexBuf { Vertex v[]; };
 layout(buffer_reference, scalar) readonly buffer IndexBuf  { uint   i[]; };
+#include "vertex_colors.glsl"
 
 struct RtInstanceData {
     uint64_t vbo_addr;
@@ -227,6 +228,7 @@ void main() {
                     vec3 local_n = normalize(n0 * bc.x + n1 * bc.y + n2 * bc.z);
                     mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(rq, true);
                     world_n = normalize(mat3(o2w) * local_n);
+                    if (inst.emissive.w > 0.5) albedo *= corner_color(inst.vbo_addr, inst.vertex_count, uvec3(i0, i1, i2), bc);
                 }
             }
         }

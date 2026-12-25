@@ -15,7 +15,8 @@
 // Where a picture is used twice, once the right way round and once mirrored (the
 // two halves of a face), the triangles on both sides of the seam often share
 // their points. Such a point becomes two, one for each side: `verts` grows, and
-// `idx` names the new ones.
+// `idx` names the new ones. `copied` gets the point each of them was made from: for
+// what a caller keeps beside the vertices (their colours).
 //
 // `Vertex` is SceneVertex or SkinnedVertex: position, normal, uv, tangent.
 
@@ -31,7 +32,7 @@
 namespace gws::renderer {
 
 template <class Vertex>
-void generate_tangents(std::vector<Vertex>& verts, std::vector<uint32_t>& idx) {
+void generate_tangents(std::vector<Vertex>& verts, std::vector<uint32_t>& idx, std::vector<uint32_t>* copied = nullptr) {
     const size_t points = verts.size();
     std::vector<glm::vec3> sum[2] = {std::vector<glm::vec3>(points, glm::vec3(0.0f)), {}};   // [1]: mirrored
     std::vector<uint8_t> sides(points, 0);           // which of the two a point has (1 | 2)
@@ -74,6 +75,7 @@ void generate_tangents(std::vector<Vertex>& verts, std::vector<uint32_t>& idx) {
             second[p] = static_cast<uint32_t>(verts.size());
             const Vertex copy = verts[p];
             verts.push_back(copy);
+            if (copied) copied->push_back(static_cast<uint32_t>(p));
         }
     if (!second.empty())
         for (size_t i = 0; i < idx.size(); ++i)

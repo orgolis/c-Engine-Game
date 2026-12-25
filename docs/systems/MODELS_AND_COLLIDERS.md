@@ -57,11 +57,29 @@ are calculated. A file without normals gets flat faces.
 Until v0.9.51 a part below another one stood in the wrong place, and somewhere else again for
 its collider. A model joined into one part to avoid that still works.
 
+## Colours in the corners
+
+Since v0.9.55 the colours that a glTF keeps in its corners (`COLOR_0`) are multiplied with the
+base colour, as the format says. Shade can be put into a model that way, or a colour of its own
+for every house of a town that has one picture for all of them. It works on still models, on
+characters and on see-through ones, and reflections and bounced light have them too.
+
+- The numbers are linear, with or without a fourth for how solid the corner is. Blender's
+  *Color Attribute* is exported like this when the material uses it.
+- Darker corners also darken what the sun reaches. For shade that only takes the light of the
+  sky, use the material's occlusion picture, and not both for the same shade.
+- Coarser levels of detail keep the colours of the corners they keep.
+- A model without colours needs no more memory than before. One with them needs 8 bytes more
+  for each corner.
+- In a material graph, *Vertex Color* gives these colours. The graph decides what they do.
+- FBX and USD files: they are not used. Many of those keep something else there, such as how
+  much a leaf moves.
+
 ## What is not read from glTF yet
 
 - Compressed files (Draco, meshopt). They stay a cube, and the log says so. Pictures as KTX2
   or WebP: the model is there without them.
-- Blend shapes, vertex colours, cameras and lights.
+- Blend shapes, cameras and lights.
 - A layout of its own for one of a material's pictures: all of them lie as the colour's does.
 - *Double sided*: only the front of a face is drawn.
 

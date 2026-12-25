@@ -3,6 +3,7 @@
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_scalar_block_layout : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : require
 // DDGI probe trace + atlas update (Master Plan Stage 3.2 — dynamic diffuse GI).
 //
 // One workgroup per probe, 64 threads = 64 rays. Each frame:
@@ -40,6 +41,7 @@ layout(set = 0, binding = 3) uniform accelerationStructureEXT sceneTlas;
 struct Vertex { vec3 pos; vec3 normal; vec2 uv; vec4 tangent; };
 layout(buffer_reference, scalar) readonly buffer VertexBuf { Vertex v[]; };
 layout(buffer_reference, scalar) readonly buffer IndexBuf  { uint   i[]; };
+#include "vertex_colors.glsl"
 
 struct RtInstanceData {
     uint64_t vbo_addr;
@@ -172,6 +174,7 @@ void main() {
                                          vb.v[i2].normal * bc.z);
                 mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(rq, true);
                 world_n = normalize(mat3(o2w) * local_n);
+                if (inst.emissive.w > 0.5) albedo *= corner_color(inst.vbo_addr, inst.vertex_count, uvec3(i0, i1, i2), bc);
             }
         }
 

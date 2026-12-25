@@ -93,6 +93,7 @@ void gltf_min_filter(int mode, VkFilter& out_filter, VkSamplerMipmapMode& out_mi
 // A mesh of the file, ready to be uploaded. Without triangles it is empty.
 struct MeshData {
     std::vector<SceneVertex> vertices;
+    std::vector<schizo::assets::VertexColor> colors;   // one for each vertex, or none
     std::vector<uint32_t>    indices;
     std::vector<Submesh>     submeshes;   // one for each primitive with triangles
 };
@@ -112,7 +113,9 @@ MeshData mesh_data(const tinygltf::Model& model, const tinygltf::Mesh& mesh, siz
             v.tangent  = shape.tangent.empty() ? glm::vec4(1.0f, 0.0f, 0.0f, 1.0f) : glm::make_vec4(&shape.tangent[i * 4]);
         }
         std::vector<uint32_t> corners = shape.corners;
-        if (shape.tangent.empty()) gws::renderer::generate_tangents(points, corners);
+        std::vector<uint32_t> copies;
+        if (shape.tangent.empty()) gws::renderer::generate_tangents(points, corners, &copies);
+        schizo::assets::add_vertex_colors(out.colors, out.vertices.size(), shape.points(), shape.color, copies);
 
         Submesh sm{};
         // One past the file's materials: the plain one, for a part that names none.
@@ -147,6 +150,7 @@ MeshData mesh_data(const tinygltf::Model& model, const tinygltf::Mesh& mesh, siz
         Mesh::generate_lods(out.vertices, out.indices, out.submeshes, {0.50f, 0.25f, 0.10f},
                             {16.0f * radius, 40.0f * radius, 90.0f * radius});
     }
+    if (!out.colors.empty()) out.colors.resize(out.vertices.size(), schizo::assets::kWhiteCorner);   // parts after it without any
     return out;
 }
 
@@ -229,6 +233,22 @@ std::vector<SceneVertex> GltfLoader::corners(const ParsedGltfModel& parsed) {
                 v.tangent  = glm::vec4(glm::normalize(turn * glm::vec3(v.tangent)), v.tangent.w);
                 out.push_back(v);
             }
+    }
+    return out;
+}
+
+std::vector<glm::vec4> GltfLoader::corner_colors(const ParsedGltfModel& parsed, size_t lod) {
+    std::vector<glm::vec4> out;
+    for (const auto& p : parsed.placed) {
+        const MeshData& mesh = parsed.meshes[p.mesh];
+        for (const Submesh& part : mesh.submeshes) {
+            const MeshLod& tier = part.lods[std::min(lod, part.lods.size() - 1)];
+            for (uint32_t i = 0; i < tier.index_count; ++i) {
+                const uint32_t v = mesh.indices[tier.index_offset + i];
+                const auto& c = v < mesh.colors.size() ? mesh.colors[v] : schizo::assets::kWhiteCorner;
+                out.push_back(glm::vec4(c[0], c[1], c[2], c[3]) / 65535.0f);
+            }
+        }
     }
     return out;
 }
@@ -383,7 +403,7 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
     //    `placed` counts them.
     scene->meshes.reserve(parsed->meshes.size());
     for (const MeshData& m : parsed->meshes)
-        scene->meshes.push_back(m.indices.empty() ? nullptr : Mesh::create(device, m.vertices, m.indices, m.submeshes));
+        scene->meshes.push_back(m.indices.empty() ? nullptr : Mesh::create(device, m.vertices, m.indices, m.submeshes, 0, nullptr, true, m.colors));
 
     // 4) One draw for each part of every mesh the file shows.
     for (const auto& p : parsed->placed) {

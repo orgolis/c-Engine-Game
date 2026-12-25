@@ -136,12 +136,14 @@ layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inUV;
 layout(location = 3) in vec4 inTangent;
+layout(location = 4) in vec4 inColor;   // linear; white for a mesh without colours (Mesh::bind)
 
 layout(location = 0) out vec3 outWorldPos;
 layout(location = 1) out vec3 outNormal;
 layout(location = 2) out vec2 outUV;
 layout(location = 3) out vec3 outTangent;
 layout(location = 4) out vec3 outBitangent;
+layout(location = 6) out vec4 outColor;
 #ifdef GWS_GPU_INSTANCES
 layout(location = 5) flat out uint outLodFade;   // LOD fade code (gpu_instances_cull.comp)
 #endif
@@ -269,6 +271,7 @@ void main() {
     outTangent   = normalize(nrm * inTangent.xyz);
     outBitangent = normalize(cross(outNormal, outTangent) * inTangent.w);
     outUV        = inUV;
+    outColor     = inColor;
 
 #ifdef GWS_GPU_INSTANCES
     gl_Position = pc.viewProj * wp;

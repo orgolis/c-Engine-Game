@@ -840,21 +840,14 @@ VkPipeline VulkanGBuffer::build_scene_variant(VkShaderModule vert, VkShaderModul
     stages[1].module = frag;
     stages[1].pName  = "main";
 
-    auto binding = Mesh::vertex_binding();
-    auto attrs   = Mesh::vertex_attributes();
-
-    VkPipelineVertexInputStateCreateInfo vi{};
-    vi.sType                           = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vi.vertexBindingDescriptionCount   = 1;
-    vi.pVertexBindingDescriptions      = &binding;
-    vi.vertexAttributeDescriptionCount = static_cast<uint32_t>(attrs.size());
-    vi.pVertexAttributeDescriptions    = attrs.data();
+    const Mesh::ColoredInput input(*device_);
 
     VkPipelineInputAssemblyStateCreateInfo ia{};
     ia.sType    = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 
-    std::array<VkDynamicState, 2> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    std::vector<VkDynamicState> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    dyn_states.insert(dyn_states.end(), input.stride_state.begin(), input.stride_state.end());
     VkPipelineDynamicStateCreateInfo dyn{};
     dyn.sType             = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
     dyn.dynamicStateCount = static_cast<uint32_t>(dyn_states.size());
@@ -898,7 +891,7 @@ VkPipeline VulkanGBuffer::build_scene_variant(VkShaderModule vert, VkShaderModul
     info.sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     info.stageCount          = static_cast<uint32_t>(stages.size());
     info.pStages             = stages.data();
-    info.pVertexInputState   = &vi;
+    info.pVertexInputState   = &input.info;
     info.pInputAssemblyState = &ia;
     info.pViewportState      = &vp;
     info.pRasterizationState = &rs;
@@ -1031,20 +1024,14 @@ void VulkanGBuffer::create_terrain_pipeline() {
     stages[1].module = frag->handle;
     stages[1].pName  = "main";
 
-    auto binding = Mesh::vertex_binding();
-    auto attrs   = Mesh::vertex_attributes();
-    VkPipelineVertexInputStateCreateInfo vi{};
-    vi.sType                           = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vi.vertexBindingDescriptionCount   = 1;
-    vi.pVertexBindingDescriptions      = &binding;
-    vi.vertexAttributeDescriptionCount = static_cast<uint32_t>(attrs.size());
-    vi.pVertexAttributeDescriptions    = attrs.data();
+    const Mesh::ColoredInput input(*device_);
 
     VkPipelineInputAssemblyStateCreateInfo ia{};
     ia.sType    = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 
-    std::array<VkDynamicState, 2> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    std::vector<VkDynamicState> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    dyn_states.insert(dyn_states.end(), input.stride_state.begin(), input.stride_state.end());
     VkPipelineDynamicStateCreateInfo dyn{};
     dyn.sType             = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
     dyn.dynamicStateCount = static_cast<uint32_t>(dyn_states.size());
@@ -1090,7 +1077,7 @@ void VulkanGBuffer::create_terrain_pipeline() {
     info.sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     info.stageCount          = static_cast<uint32_t>(stages.size());
     info.pStages             = stages.data();
-    info.pVertexInputState   = &vi;
+    info.pVertexInputState   = &input.info;
     info.pInputAssemblyState = &ia;
     info.pViewportState      = &vp;
     info.pRasterizationState = &rs;

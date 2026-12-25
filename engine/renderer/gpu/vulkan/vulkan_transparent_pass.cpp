@@ -418,17 +418,13 @@ bool VulkanTransparentPass::create_back_pipeline(VkShaderModule vert) {
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = vert; st[0].pName = "main";
     st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = frag->handle; st[1].pName = "main";
-    auto binding = Mesh::vertex_binding();
-    auto attrs   = Mesh::vertex_attributes();
-    VkPipelineVertexInputStateCreateInfo vi{};
-    vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &binding;
-    vi.vertexAttributeDescriptionCount = static_cast<uint32_t>(attrs.size()); vi.pVertexAttributeDescriptions = attrs.data();
+    const Mesh::ColoredInput input(*device_);
     VkPipelineInputAssemblyStateCreateInfo ia{};
     ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO; ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    std::array<VkDynamicState, 2> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    std::vector<VkDynamicState> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    dyn_states.insert(dyn_states.end(), input.stride_state.begin(), input.stride_state.end());
     VkPipelineDynamicStateCreateInfo dyn{};
-    dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO; dyn.dynamicStateCount = 2; dyn.pDynamicStates = dyn_states.data();
+    dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO; dyn.dynamicStateCount = static_cast<uint32_t>(dyn_states.size()); dyn.pDynamicStates = dyn_states.data();
     VkPipelineViewportStateCreateInfo vp{};
     vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO; vp.viewportCount = 1; vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{};
@@ -446,7 +442,7 @@ bool VulkanTransparentPass::create_back_pipeline(VkShaderModule vert) {
     VkGraphicsPipelineCreateInfo gpi{};
     gpi.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     gpi.stageCount = static_cast<uint32_t>(st.size()); gpi.pStages = st.data();
-    gpi.pVertexInputState = &vi; gpi.pInputAssemblyState = &ia; gpi.pViewportState = &vp;
+    gpi.pVertexInputState = &input.info; gpi.pInputAssemblyState = &ia; gpi.pViewportState = &vp;
     gpi.pRasterizationState = &rs; gpi.pMultisampleState = &ms; gpi.pDepthStencilState = &ds;
     gpi.pColorBlendState = &cb; gpi.pDynamicState = &dyn;
     gpi.layout = accum_pipeline_layout_; gpi.renderPass = back_render_pass_; gpi.subpass = 0;
@@ -1177,22 +1173,17 @@ bool VulkanTransparentPass::initialize(VulkanDevice* device,
     stages[1].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage  = VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module = frag->handle; stages[1].pName = "main";
 
-    auto binding = Mesh::vertex_binding();
-    auto attrs   = Mesh::vertex_attributes();
-    VkPipelineVertexInputStateCreateInfo vi{};
-    vi.sType                           = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vi.vertexBindingDescriptionCount   = 1; vi.pVertexBindingDescriptions = &binding;
-    vi.vertexAttributeDescriptionCount = static_cast<uint32_t>(attrs.size());
-    vi.pVertexAttributeDescriptions    = attrs.data();
+    const Mesh::ColoredInput input(*device_);
 
     VkPipelineInputAssemblyStateCreateInfo ia{};
     ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 
-    std::array<VkDynamicState, 2> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    std::vector<VkDynamicState> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    dyn_states.insert(dyn_states.end(), input.stride_state.begin(), input.stride_state.end());
     VkPipelineDynamicStateCreateInfo dyn{};
     dyn.sType             = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dyn.dynamicStateCount = 2; dyn.pDynamicStates = dyn_states.data();
+    dyn.dynamicStateCount = static_cast<uint32_t>(dyn_states.size()); dyn.pDynamicStates = dyn_states.data();
 
     VkPipelineViewportStateCreateInfo vp_state{};
     vp_state.sType         = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
@@ -1239,7 +1230,7 @@ bool VulkanTransparentPass::initialize(VulkanDevice* device,
     gpi.sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     gpi.stageCount          = static_cast<uint32_t>(stages.size());
     gpi.pStages             = stages.data();
-    gpi.pVertexInputState   = &vi;
+    gpi.pVertexInputState   = &input.info;
     gpi.pInputAssemblyState = &ia;
     gpi.pViewportState      = &vp_state;
     gpi.pRasterizationState = &rs;

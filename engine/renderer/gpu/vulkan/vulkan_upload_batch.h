@@ -32,8 +32,8 @@ public:
     UploadBatch& operator=(const UploadBatch&) = delete;
 
     /// `size` bytes from `src` will be copied into `dst`. They are taken over now, so `src` may go
-    /// afterwards. False: there is no memory for them.
-    bool stage(VkBuffer dst, const void* src, VkDeviceSize size);
+    /// afterwards. False: there is no memory for them. `tail`: more bytes, which follow them.
+    bool stage(VkBuffer dst, const void* src, VkDeviceSize size, const void* tail = nullptr, VkDeviceSize tail_size = 0);
     /// The same for a part of a picture (Texture::create_empty) that fragment shaders read: where to
     /// write its dots, four bytes each, row by row. The first time it has to be all of the picture.
     /// Null: there is no memory. The picture has to live until flush() or record().

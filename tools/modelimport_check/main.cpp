@@ -16,6 +16,7 @@
 #include "asset_pipeline/gltf_import.h"
 #include "asset_pipeline/model_import.h"
 #include "collider_mesh.h"                  // the triangles a Mesh collider takes from a file
+#include "mesh_tangents.h"
 #include "test_models.h"
 #include "vulkan/vulkan_gltf_loader.h"      // what the renderer draws
 #include "vulkan/vulkan_scene_mesh.h"
@@ -174,12 +175,63 @@ bool same(const Extent& a, const Extent& b) {
 }
 bool there(const std::string& path) { std::error_code ec; return fs::exists(fs::path(std::u8string(path.begin(), path.end())), ec); }
 
+/// What is wrong with the colours of a plate's corners: "" = nothing. A corner is known by its
+/// place in the picture. `channels` 0: the file has none, all are white.
+std::string wrong_colors(const std::string& file, size_t channels) {
+    const auto parsed = gws::renderer::gpu::GltfLoader::parse(file);
+    if (!parsed) return "not read";
+    const auto at = gws::renderer::gpu::GltfLoader::corners(*parsed);
+    const auto colors = gws::renderer::gpu::GltfLoader::corner_colors(*parsed);
+    if (at.size() != 6 || colors.size() != 6) return std::to_string(at.size()) + " corners, " + std::to_string(colors.size()) + " colours";
+    for (size_t i = 0; i < 6; ++i) {
+        const int corner = at[i].uv.y > 0.5f ? (at[i].uv.x > 0.5f ? 1 : 0) : (at[i].uv.x > 0.5f ? 2 : 3);
+        for (size_t k = 0; k < 4; ++k) {
+            const double should = k < channels ? kColors[corner][k] : 1.0;
+            if (std::fabs(colors[i][static_cast<int>(k)] - should) > 0.002)
+                return "corner " + std::to_string(corner) + ", channel " + std::to_string(k) + ": " + std::to_string(colors[i][static_cast<int>(k)]) + " for " + std::to_string(should);
+        }
+    }
+    return {};
+}
+
 int run() {
     std::printf("=== modelimport_check ===\n");
     std::error_code ec;
     const fs::path dir = fs::temp_directory_path(ec) / "gws_modelimport_check";
     fs::remove_all(dir, ec);
     std::string why;
+
+    std::printf("[0] The colours of a model's corners\n");
+    {
+        fs::create_directories(dir / "colors");
+        const V3 four[4] = {{0, 0, 0}, {1, 0, 0}, {1, 2, 0}, {0, 2, 0}};
+        How h;
+        Face plate{{four[0], four[1], four[2], four[3]}, {0, 0, 1}};
+        h.face = &plate;
+        for (const auto& [type, name] : {std::pair{0, "none"}, {5121, "in bytes"}, {5123, "in two bytes"}, {5126, "as floats"}})
+            for (const size_t channels : {size_t{3}, size_t{4}})
+                for (const bool normals : {true, false}) {
+                    if (type == 0 && channels == 3) continue;
+                    const fs::path file = dir / "colors" / (std::to_string(type) + "_" + std::to_string(channels) + (normals ? "" : "_flat") + ".gltf");
+                    write(file, gltf(h, {.normals = normals, .color = type, .channels = channels}));
+                    const std::string w = wrong_colors(file.string(), type ? channels : 0);
+                    check(w.empty(), std::string(name) + (type ? ", " + std::to_string(channels) + " channels" : "") + (normals ? "" : ", without normals") + (w.empty() ? "" : ": " + w));
+                }
+        // A point on the seam of a mirrored picture becomes two: the new one has the old one's colour.
+        std::vector<gws::renderer::gpu::SceneVertex> v(4);
+        v[0].position = {0, 0, 0}; v[1].position = {0, 1, 0}; v[2].position = {1, 0, 0}; v[3].position = {-1, 0, 0};
+        v[0].uv = {0, 1}; v[1].uv = {0, 0}; v[2].uv = {1, 1}; v[3].uv = {1, 1};
+        for (auto& p : v) p.normal = {0, 0, 1};
+        std::vector<uint32_t> corners{0, 2, 1, 0, 1, 3}, copied;
+        gws::renderer::generate_tangents(v, corners, &copied);
+        std::vector<VertexColor> colors;
+        add_vertex_colors(colors, 3, 4, {1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 0, 1}, copied);
+        check(v.size() == 6 && copied == std::vector<uint32_t>{0, 1} && colors.size() == 9 && colors[2] == kWhiteCorner && colors[7] == colors[3] && colors[8] == colors[4] && colors[7] != colors[8],
+              "a point that becomes two keeps its colour, and the part before it stays white");
+        colors.clear();
+        add_vertex_colors(colors, 3, 4, {});
+        check(colors.empty(), "and a model without any keeps none");
+    }
 
     std::printf("[1] The plate in every format: 1 m wide, 2 m high, standing, its picture the right way up:\n");
     for (const std::string& file : write_plates(dir)) {

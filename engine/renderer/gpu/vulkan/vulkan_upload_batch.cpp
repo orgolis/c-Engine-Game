@@ -77,18 +77,19 @@ void UploadBatch::reserve(size_t more_bytes) {
     make_room(static_cast<VkDeviceSize>(more_bytes));
 }
 
-bool UploadBatch::stage(VkBuffer dst, const void* src, VkDeviceSize size) {
+bool UploadBatch::stage(VkBuffer dst, const void* src, VkDeviceSize size, const void* tail, VkDeviceSize tail_size) {
     if (dst == VK_NULL_HANDLE || src == nullptr || size == 0) return false;
     uint8_t* to = nullptr;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        Memory::Block* b = make_room(size);
+        Memory::Block* b = make_room(size + tail_size);
         if (!b) return false;
         to = b->at + b->used;
-        copies_.push_back({dst, b->buffer, b->used, size});
-        b->take(size);
+        copies_.push_back({dst, b->buffer, b->used, size + tail_size});
+        b->take(size + tail_size);
     }
     std::memcpy(to, src, static_cast<size_t>(size));      // side by side: everyone has room of their own
+    if (tail_size) std::memcpy(to + size, tail, static_cast<size_t>(tail_size));
     return true;
 }
 

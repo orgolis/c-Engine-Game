@@ -413,11 +413,35 @@ struct Model {
         return uv;
     }
 
+    /// The colours of a primitive's points: red, green, blue and how solid, linear, 0..1. The
+    /// format allows whole numbers only as parts of 1, so those of a file that forgot to say
+    /// so are read as such too. Empty without any, and when every one of them is white.
+    std::vector<float> CornerColors(const Primitive& p, size_t points) const {
+        const auto it = p.attributes.find("COLOR_0");
+        if (it == p.attributes.end() || it->second < 0 || it->second >= static_cast<int>(accessors.size())) return {};
+        const Accessor& a = accessors[it->second];
+        const size_t parts = static_cast<size_t>(GetAccessorComponentCount(a));
+        if ((parts != 3 && parts != 4) || static_cast<size_t>(a.count) != points) return {};
+        const std::vector<float> in = Floats(it->second, parts);
+        if (in.size() != points * parts) return {};
+        const float whole = a.normalized ? 1.0f : a.componentType == 5121 ? 255.0f : a.componentType == 5123 ? 65535.0f : 1.0f;
+        std::vector<float> out(points * 4, 1.0f);
+        bool white = true;
+        for (size_t i = 0; i < points; ++i)
+            for (size_t k = 0; k < parts; ++k) {
+                const float v = in[i * parts + k] / whole;
+                out[i * 4 + k] = v > 0.0f ? (v < 1.0f ? v : 1.0f) : 0.0f;   // (0 for what is not a number too)
+                white = white && out[i * 4 + k] == 1.0f;
+            }
+        return white ? std::vector<float>{} : out;
+    }
+
     /// A primitive as it is drawn. Without triangles everything in it is empty.
     struct Shape {
         std::vector<float>    position, normal;   // three numbers for each point
         std::vector<float>    uv;                 // two, or empty
         std::vector<float>    tangent;            // four, or empty
+        std::vector<float>    color;              // four: linear, 0..1; empty when it has none, or all are white
         std::vector<uint32_t> corners;            // three for each triangle
         std::vector<uint32_t> from;               // which of the file's points each one is
         size_t points() const { return from.size(); }
@@ -433,6 +457,7 @@ struct Model {
         s.normal  = Floats(p, "NORMAL", 3);
         s.uv      = PicturePlaces(p);
         s.tangent = Floats(p, "TANGENT", 4);
+        s.color   = CornerColors(p, points);
         if (s.uv.size() != points * 2) s.uv.clear();
         if (s.tangent.size() != points * 4) s.tangent.clear();
         if (s.normal.size() == points * 3) {
@@ -465,6 +490,7 @@ struct Model {
                 flat.position.insert(flat.position.end(), &s.position[point * 3], &s.position[point * 3] + 3);
                 flat.normal.insert(flat.normal.end(), n, n + 3);
                 if (!s.uv.empty()) flat.uv.insert(flat.uv.end(), &s.uv[point * 2], &s.uv[point * 2] + 2);
+                if (!s.color.empty()) flat.color.insert(flat.color.end(), &s.color[point * 4], &s.color[point * 4] + 4);
             }
         }
         return flat;

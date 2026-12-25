@@ -337,6 +337,10 @@ public:
     /// VK_KHR_present_id + VK_KHR_present_wait enabled (frame pacing).
     bool has_present_wait() const { return present_wait_; }
 
+    /// vkCmdBindVertexBuffers2, which says with each mesh how far apart its vertices lie
+    /// (Vulkan 1.3). Null on a card without it: there it is a part of the pipeline.
+    PFN_vkCmdBindVertexBuffers2 bind_vertex_buffers_with_strides() const { return bind_vertex_buffers2_; }
+
     /// The device's memory allocator (VMA). Per-asset buffers come from here
     /// -- sub-allocated out of large blocks -- rather than from a
     /// vkAllocateMemory each, which counts against maxMemoryAllocationCount
@@ -456,6 +460,7 @@ private:
     bool pipeline_statistics_ = false;
     bool memory_budget_ = false;
     bool present_wait_ = false;
+    PFN_vkCmdBindVertexBuffers2 bind_vertex_buffers2_ = nullptr;
     VmaAllocator allocator_ = nullptr;
     void create_allocator();
     bool fragment_subgroup_vote_ = false;

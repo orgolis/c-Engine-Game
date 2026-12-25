@@ -178,7 +178,11 @@ struct Kept {
     std::vector<double> tangent = {};                   // four numbers, the same for every point; none = left out
     bool                small = false;                  // the numbers in one and two bytes, and the picture stretched back
     std::string         nodes = R"([{"mesh":0}])";      // the scene shows the first
+    int                 color = 0;                      // the corners' colours as 5121 (bytes), 5123 or 5126; 0 = none
+    size_t              channels = 4;                   // of them: 3 without how solid it is
 };
+/// The colour of each corner of a plate that has some.
+inline constexpr double kColors[4][4] = {{1, 0, 0, 1}, {0, 1, 0, 0.6}, {0, 0, 1, 1}, {0.2, 0.4, 0.8, 0.4}};
 
 // glTF has v = 0 at the top.
 inline std::string gltf(const How& h, const Kept& k = {}) {
@@ -193,14 +197,16 @@ inline std::string gltf(const How& h, const Kept& k = {}) {
     if (k.normals)          attributes.push_back({"NORMAL", 3, k.small ? 5120 : 5126});
     attributes.push_back({"TEXCOORD_0", 2, k.small ? 5123 : 5126});
     if (!k.tangent.empty()) attributes.push_back({"TANGENT", 4, k.small ? 5120 : 5126});
+    if (k.color)            attributes.push_back({"COLOR_0", k.channels, k.color});
     auto value = [&](const Attribute& a, int corner, size_t i) {
         const std::string name = a.name;
+        if (name == "COLOR_0") return kColors[corner][i];
         const V3 v = name == "NORMAL" ? h.face->normal : h.face->corner[corner];
         if (name == "TANGENT") return k.tangent[i];
         if (name != "TEXCOORD_0") return i == 0 ? v.x : i == 1 ? v.y : v.z;
         return !k.small ? uv[corner][i] : i == 0 ? (1.5 - uv[corner][1]) / 2 : (uv[corner][0] + 0.5) / 2;
     };
-    auto bytes_of = [](const Attribute& a) { return (a.numbers * (a.type == 5120 ? 1 : a.type == 5126 ? 4 : 2) + 3) / 4 * 4; };   // each point's begin at a multiple of 4
+    auto bytes_of = [](const Attribute& a) { return (a.numbers * (a.type == 5120 || a.type == 5121 ? 1 : a.type == 5126 ? 4 : 2) + 3) / 4 * 4; };   // each point's begin at a multiple of 4
     std::vector<uint8_t> b;
     auto put = [&](const void* p, size_t size) { const uint8_t* c = static_cast<const uint8_t*>(p); b.insert(b.end(), c, c + size); };
     auto write_point = [&](const Attribute& a, int corner) {
@@ -208,6 +214,7 @@ inline std::string gltf(const How& h, const Kept& k = {}) {
         for (size_t i = 0; i < a.numbers; ++i) {
             const double v = value(a, corner, i);
             if (a.type == 5120)      { const int8_t   x = static_cast<int8_t>(std::lround(v * 127));     put(&x, 1); }
+            else if (a.type == 5121) { const uint8_t  x = static_cast<uint8_t>(std::lround(v * 255));    put(&x, 1); }
             else if (a.type == 5122) { const int16_t  x = static_cast<int16_t>(std::lround(v * 32767));  put(&x, 2); }
             else if (a.type == 5123) { const uint16_t x = static_cast<uint16_t>(std::lround(v * 65535)); put(&x, 2); }
             else                     { const float    x = static_cast<float>(v);                         put(&x, 4); }

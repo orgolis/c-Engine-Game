@@ -387,13 +387,8 @@ bool VulkanCausticsPass::create_pipelines(VkDescriptorSetLayout material_layout)
     cpi.stage.module = args->handle;   // the photons' set and push range (a rectangle: 16 bytes)
     if (vkCreateComputePipelines(vk, VK_NULL_HANDLE, 1, &cpi, nullptr, &args_pipeline_) != VK_SUCCESS) return false;
 
-    auto binding = Mesh::vertex_binding();
-    auto attrs   = Mesh::vertex_attributes();
-    VkPipelineVertexInputStateCreateInfo mesh_vi{};
-    mesh_vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    mesh_vi.vertexBindingDescriptionCount = 1; mesh_vi.pVertexBindingDescriptions = &binding;
-    mesh_vi.vertexAttributeDescriptionCount = static_cast<uint32_t>(attrs.size());
-    mesh_vi.pVertexAttributeDescriptions = attrs.data();
+    const Mesh::ColoredInput input(*device_);   // the casters' vertex stage takes the colours too
+    const VkPipelineVertexInputStateCreateInfo& mesh_vi = input.info;
     VkPipelineVertexInputStateCreateInfo no_vi{};
     no_vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     VkPipelineInputAssemblyStateCreateInfo tris{};
@@ -405,6 +400,10 @@ bool VulkanCausticsPass::create_pipelines(VkDescriptorSetLayout material_layout)
     VkPipelineDynamicStateCreateInfo dyn{};
     dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
     dyn.dynamicStateCount = 2; dyn.pDynamicStates = dyn_states.data();
+    std::vector<VkDynamicState> mesh_states(dyn_states.begin(), dyn_states.end());
+    mesh_states.insert(mesh_states.end(), input.stride_state.begin(), input.stride_state.end());
+    VkPipelineDynamicStateCreateInfo mesh_dyn = dyn;
+    mesh_dyn.dynamicStateCount = static_cast<uint32_t>(mesh_states.size()); mesh_dyn.pDynamicStates = mesh_states.data();
     VkPipelineViewportStateCreateInfo vp{};
     vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO; vp.viewportCount = 1; vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{};
@@ -447,7 +446,7 @@ bool VulkanCausticsPass::create_pipelines(VkDescriptorSetLayout material_layout)
     gp.pMultisampleState = &ms; gp.pDynamicState = &dyn; gp.subpass = 0;
 
     auto st = stages(vert->handle, caster->handle);
-    gp.pStages = st.data(); gp.pVertexInputState = &mesh_vi; gp.pInputAssemblyState = &tris;
+    gp.pStages = st.data(); gp.pVertexInputState = &mesh_vi; gp.pInputAssemblyState = &tris; gp.pDynamicState = &mesh_dyn;
     gp.pDepthStencilState = &depth; gp.pColorBlendState = &cb3;
     gp.layout = caster_layout_; gp.renderPass = caster_rp_;
     if (vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gp, nullptr, &caster_pipeline_) != VK_SUCCESS) return false;
@@ -469,7 +468,7 @@ bool VulkanCausticsPass::create_pipelines(VkDescriptorSetLayout material_layout)
     if (rr != VK_SUCCESS) return false;
 
     st = stages(svert->handle, sfrag->handle);
-    gp.pStages = st.data(); gp.pVertexInputState = &no_vi; gp.pInputAssemblyState = &strip;
+    gp.pStages = st.data(); gp.pVertexInputState = &no_vi; gp.pInputAssemblyState = &strip; gp.pDynamicState = &dyn;
     gp.pDepthStencilState = &no_depth; gp.pColorBlendState = &cb_add;
     gp.layout = splat_pipeline_layout_; gp.renderPass = splat_rp_;
     return vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gp, nullptr, &splat_pipeline_) == VK_SUCCESS;

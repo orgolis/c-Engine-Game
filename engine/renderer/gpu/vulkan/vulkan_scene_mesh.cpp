@@ -48,10 +48,11 @@ namespace {
 void create_device_buffer(VulkanDevice* device, VkBufferUsageFlags usage,
                           VkDeviceSize size, const void* src,
                           UploadBatch& batch,
-                          VkBuffer& out_buf, VmaAllocation& out_alloc) {
+                          VkBuffer& out_buf, VmaAllocation& out_alloc,
+                          const void* tail = nullptr, VkDeviceSize tail_size = 0) {
     VkBufferCreateInfo bi{};
     bi.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bi.size        = size;
+    bi.size        = size + tail_size;
     // TRANSFER_DST: the only way into device-local memory is a copy. And out of it: checks look at
     // what has arrived.
     bi.usage       = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -72,7 +73,7 @@ void create_device_buffer(VulkanDevice* device, VkBufferUsageFlags usage,
         throw std::runtime_error("Mesh: vmaCreateBuffer failed");
     }
 
-    if (!batch.stage(out_buf, src, size)) throw std::runtime_error("Mesh: no staging memory");
+    if (!batch.stage(out_buf, src, size, tail, tail_size)) throw std::runtime_error("Mesh: no staging memory");
 }
 
 } // namespace
@@ -95,6 +96,7 @@ Mesh::Mesh(Mesh&& other) noexcept
       ibo_(other.ibo_), ibo_alloc_(other.ibo_alloc_),
       vertex_count_(other.vertex_count_),
       index_count_(other.index_count_),
+      has_colors_(other.has_colors_),
       double_sided_(other.double_sided_),
       lod_error_bounded_(other.lod_error_bounded_),
       submeshes_(std::move(other.submeshes_)),
@@ -118,6 +120,7 @@ Mesh& Mesh::operator=(Mesh&& other) noexcept {
         ibo_alloc_    = other.ibo_alloc_;
         vertex_count_ = other.vertex_count_;
         index_count_  = other.index_count_;
+        has_colors_      = other.has_colors_;
         double_sided_    = other.double_sided_;
         lod_error_bounded_ = other.lod_error_bounded_;
         submeshes_    = std::move(other.submeshes_);
@@ -147,7 +150,8 @@ std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
                                    std::vector<Submesh> submeshes,
                                    VkBufferUsageFlags extra_vbo_usage,
                                    UploadBatch* batch,
-                                   bool bake_meshlets) {
+                                   bool bake_meshlets,
+                                   const std::vector<schizo::assets::VertexColor>& colors) {
     if (!device || vertices.empty() || indices.empty()) {
         spdlog::error("Mesh::create: invalid args (vertices={}, indices={})",
                       vertices.size(), indices.size());
@@ -295,6 +299,16 @@ std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
         vbo_usage |= rt_bits;
         ibo_usage |= rt_bits;
     }
+    // Behind the vertices: their colours, or the one white they all read (bind).
+    using schizo::assets::VertexColor;
+    out->has_colors_ = colors.size() == vertices.size();
+    if (!colors.empty() && !out->has_colors_)
+        spdlog::warn("Mesh::create: {} colours for {} vertices: left out", colors.size(), vertices.size());
+    std::vector<VertexColor> white;
+    if (!out->has_colors_)
+        white.assign(device->bind_vertex_buffers_with_strides() ? 1 : vertices.size(), schizo::assets::kWhiteCorner);
+    const std::vector<VertexColor>& behind = out->has_colors_ ? colors : white;
+    const VkDeviceSize behind_bytes = sizeof(VertexColor) * behind.size();
     try {
         // Without a caller-supplied batch, use a local one: it flushes in its
         // destructor at the end of this scope, so a one-off caller still gets a
@@ -303,11 +317,11 @@ std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
         UploadBatch local(device);
         UploadBatch& up = batch ? *batch : local;
         const std::vector<uint32_t>& ordered = bake_meshlets ? mutable_indices : indices;
-        if (!batch) up.reserve(sizeof(SceneVertex) * vertices.size() + sizeof(uint32_t) * ordered.size() + 16);
+        if (!batch) up.reserve(sizeof(SceneVertex) * vertices.size() + behind_bytes + sizeof(uint32_t) * ordered.size() + 32);
         create_device_buffer(device, vbo_usage,
                              sizeof(SceneVertex) * vertices.size(),
                              vertices.data(), up,
-                             out->vbo_, out->vbo_alloc_);
+                             out->vbo_, out->vbo_alloc_, behind.data(), behind_bytes);
         create_device_buffer(device, ibo_usage,
                              sizeof(uint32_t) * ordered.size(),
                              ordered.data(), up,
@@ -326,8 +340,15 @@ std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
 }
 
 void Mesh::bind(VkCommandBuffer cmd) const {
-    VkDeviceSize offset = 0;
-    vkCmdBindVertexBuffers(cmd, 0, 1, &vbo_, &offset);
+    // 0: the vertices. 1: the corners' colours behind them -- without any, a step of 0 from
+    // one vertex to the next lets all of them read the one white there.
+    const VkBuffer     from[2]   = {vbo_, vbo_};
+    const VkDeviceSize at[2]     = {0, sizeof(SceneVertex) * VkDeviceSize{vertex_count_}};
+    const VkDeviceSize stride[2] = {sizeof(SceneVertex), has_colors_ ? sizeof(schizo::assets::VertexColor) : 0};
+    if (const auto with_strides = device_->bind_vertex_buffers_with_strides())
+        with_strides(cmd, 0, 2, from, at, nullptr, stride);
+    else
+        vkCmdBindVertexBuffers(cmd, 0, 2, from, at);
     vkCmdBindIndexBuffer(cmd, ibo_, 0, VK_INDEX_TYPE_UINT32);
 }
 
@@ -467,6 +488,18 @@ std::vector<VkVertexInputAttributeDescription> Mesh::vertex_attributes() {
     a[2] = {2, 0, VK_FORMAT_R32G32_SFLOAT,       offsetof(SceneVertex, uv)};
     a[3] = {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SceneVertex, tangent)};
     return a;
+}
+
+Mesh::ColoredInput::ColoredInput(const VulkanDevice& device) : attributes(vertex_attributes()) {
+    bindings[0] = vertex_binding();
+    bindings[1] = {1, sizeof(schizo::assets::VertexColor), VK_VERTEX_INPUT_RATE_VERTEX};
+    attributes.push_back({4, 1, VK_FORMAT_R16G16B16A16_UNORM, 0});
+    info.sType                           = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    info.vertexBindingDescriptionCount   = 2;
+    info.pVertexBindingDescriptions      = bindings;
+    info.vertexAttributeDescriptionCount = static_cast<uint32_t>(attributes.size());
+    info.pVertexAttributeDescriptions    = attributes.data();
+    if (device.bind_vertex_buffers_with_strides()) stride_state.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE);
 }
 
 } // namespace gws::renderer::gpu

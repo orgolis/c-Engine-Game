@@ -111,7 +111,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] NEW-29 · Plants on a large terrain: masks, their number, the time to spread them (M)
 - [ ] NEW-30 · Mesh colliders are made ready again after every start (S)
 - [ ] NEW-25 · Loading for more than five seconds counts as a hang (S)
-- [ ] NEW-27 · The colours of a model's corners are ignored (S)
+- [x] NEW-27 · The colours of a model's corners are ignored (S)
 - [ ] NEW-28 · A largest distance to see an object from (S)
 - [ ] **30** · [FND-1] · A smaller frame allocator (S)
 - [ ] **31** · [FND-2] · A slower editor while nobody looks (S)
@@ -540,11 +540,6 @@ steps 3 and 4.
   with frame times that were cut off at 50 ms, so it never says fewer than 20 frames a
   second. Use the real time. *Proof:* a scene that takes eight seconds leaves no report, one
   that stands still for good leaves one. The line is right at 12 frames a second.
-- **NEW-27** (S) **The colours of a model's corners are ignored.** `COLOR_0` in a glTF, and
-  the same in FBX and USD. A city gets thousands of house colours from one picture that way.
-  Multiply them with the base colour, also in what rays meet. Keep them only for a model
-  that has some. It is a part of [REN-15]. *Proof:* a file with a different colour at each
-  corner looks as in Blender, and a model without them needs no more memory.
 - **NEW-28** (S) **A largest distance to see an object from.** A field in the Inspector,
   empty by default. Farther away the object is not drawn and casts no shadow. *Proof:* a
   check at the distance and just behind it, and the draw calls of a city before and after.

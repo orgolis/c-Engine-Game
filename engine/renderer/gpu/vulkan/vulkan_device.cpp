@@ -1279,6 +1279,12 @@ void VulkanDevice::create_logical_device() {
 
     vkCreateDevice(physical_device, &create_info, nullptr, &device);
 
+    // By its address, not by name: the program would not start at all with an older loader.
+    VkPhysicalDeviceProperties made_of{};
+    vkGetPhysicalDeviceProperties(physical_device, &made_of);
+    if (made_of.apiVersion >= VK_API_VERSION_1_3 && std::getenv("GWS_NO_VERTEX_STRIDES") == nullptr)   // (the check's way to try without)
+        bind_vertex_buffers2_ = reinterpret_cast<PFN_vkCmdBindVertexBuffers2>(vkGetDeviceProcAddr(device, "vkCmdBindVertexBuffers2"));
+
     // Resolve KHR ray-tracing function pointers if RT was enabled. A
     // resolve failure here means the driver advertised the extensions but
     // didn't actually export the entry points — we treat that as a fatal

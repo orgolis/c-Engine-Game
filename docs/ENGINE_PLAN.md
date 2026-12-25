@@ -104,7 +104,7 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-12] | Cull ordinary meshes on the GPU; mesh shaders | Partial | only foliage is culled there. Factory games with huge numbers of objects need it | L |
 | [REN-13] | Bindless textures | Partial | the table is created and nothing reads it. It opens the way to layered materials and REN-14 | M |
 | [REN-14] | Stream textures | Partial | the tiled format, its cook and its reader exist. Missing: the page table, the feedback, the atlas, the streamer, and streaming mips of ordinary textures | L |
-| [REN-15] | More kinds of surface | Partial | missing: skin, hair, brushed metal (anisotropy), a coat with its own normals, layered materials, vertex colours (NEW-27; the graph's node returns 1), more than one layer of refraction, the glTF extensions' textures | M each |
+| [REN-15] | More kinds of surface | Partial | missing: skin, hair, brushed metal (anisotropy), a coat with its own normals, layered materials, more than one layer of refraction, the glTF extensions' textures | M each |
 | [REN-16] | Decals projected on surfaces | Missing | bullet holes, dirt, blood | M |
 | [REN-17] | Reflection and light probes | Missing | without ray tracing, light from the surroundings is only the sky | M |
 | [REN-18] | Depth of field, motion blur, HDR displays, a photo mode | Missing | photo mode is nearly free after DBG-1 | M |

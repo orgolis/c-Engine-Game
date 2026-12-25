@@ -6,6 +6,7 @@ layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inUV;
 layout(location = 3) in vec3 inTangent;
 layout(location = 4) in vec3 inBitangent;
+layout(location = 6) in vec4 inColor;   // the corners' colours, linear
 #ifdef GWS_GPU_INSTANCES
 layout(location = 5) flat in uint inLodFade;   // LOD fade: share handed over, bit 7 incoming
 #endif
@@ -140,7 +141,7 @@ void main() {
     float view_dist  = distance(inWorldPos, frame.cameraPos.xyz);
     float detail_fade = 1.0 - smoothstep(kDetailFadeStart, kDetailFadeEnd, view_dist);
 
-    vec4 base = texture(albedoMap, uv) * mat.base_color_factor;
+    vec4 base = texture(albedoMap, uv) * mat.base_color_factor * inColor;
     // A mid-grey detail texel (0.5) doubles to 1.0 and is therefore neutral,
     // which is the convention detail maps are authored to. Strength 0 makes the
     // mix an exact identity, so a material without detail maps is unchanged.

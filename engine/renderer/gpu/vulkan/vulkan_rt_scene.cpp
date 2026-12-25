@@ -740,7 +740,7 @@ struct RtInstanceDataGpu {
     // degrades to flat shading instead of reading unknown memory.
     uint32_t index_count;
     uint32_t vertex_count;
-    float    emissive[4];
+    float    emissive[4];     // [3]: 1 when the corners have colours, which lie behind the vertices
 };
 static_assert(sizeof(RtInstanceDataGpu) == 64, "RtInstanceData layout drift");
 } // namespace
@@ -900,6 +900,7 @@ void VulkanRtScene::update(VkCommandBuffer cmd, const DrawItem* items, size_t co
                 // check meaningful.
                 d.index_count  = part.index_count;
                 d.vertex_count = it.mesh->vertex_count();
+                d.emissive[3]  = it.mesh->has_colors() ? 1.0f : 0.0f;
                 if (it.material != nullptr) {
                     const auto& p = it.material->params();
                     d.base_color[0] = p.base_color_factor.x;
