@@ -18,6 +18,8 @@
 //   4. Builds the ray-traced scene of a model with several materials: one thing
 //      for the rays, and a record with its own colour and triangles for each part.
 //   5. Makes room for more materials than any fixed number.
+//   6. Makes the small depth picture the hidden test reads, from pictures of odd sizes:
+//      a gap of one pixel is in the part of it that covers that pixel.
 //
 //   model_check [model files...]        (default: scans assets/models)
 
@@ -28,6 +30,7 @@
 #include "vulkan/vulkan_rt_scene.h"
 #include "vulkan/vulkan_scene_material.h"
 #include "vulkan/culling.h"
+#include "vulkan/vulkan_hzb_culler.h"
 #include "asset_pipeline/model_import.h"
 #include "jobs/job_system.h"
 #include "../modelimport_check/test_models.h"   // the plate in every format
@@ -358,6 +361,113 @@ static int check_plates(VulkanDevice& device, MaterialPool* pool) {
     return failures;
 }
 
+/// The depth picture made smaller, level by level, for the test whether something is hidden.
+/// Its parts share out the screen evenly for whoever reads it. With an odd size on the way
+/// they did not: a gap was in the part beside it, or in none, and what showed through it was
+/// taken for hidden.
+static int check_depth_levels(VulkanDevice& device) {
+    int failures = 0;
+    VkDevice vk = device.get_device();
+    for (const auto& [w, h] : {std::pair{1024u, 512u}, {1193u, 733u}, {1920u, 1032u}, {960u, 367u}, {641u, 479u}}) {
+        const VkDeviceSize bytes = VkDeviceSize(w) * h * sizeof(float);
+        VkBufferCreateInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bi.size  = bytes;
+        bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        vkCreateBuffer(vk, &bi, nullptr, &buffer);
+        VkImageCreateInfo ii{};
+        ii.sType       = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        ii.imageType   = VK_IMAGE_TYPE_2D;
+        ii.format      = VK_FORMAT_D32_SFLOAT;
+        ii.extent      = {w, h, 1};
+        ii.mipLevels   = 1;
+        ii.arrayLayers = 1;
+        ii.samples     = VK_SAMPLE_COUNT_1_BIT;
+        ii.usage       = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        VkImage image = VK_NULL_HANDLE;
+        vkCreateImage(vk, &ii, nullptr, &image);
+        VkDeviceMemory memory[2] = {};
+        const auto room = [&](const VkMemoryRequirements& req, VkMemoryPropertyFlags props, VkDeviceMemory& out) {
+            VkMemoryAllocateInfo ai{};
+            ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            ai.allocationSize  = req.size;
+            ai.memoryTypeIndex = device.find_memory_type(req.memoryTypeBits, props);
+            vkAllocateMemory(vk, &ai, nullptr, &out);
+        };
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(vk, buffer, &req);
+        room(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, memory[0]);
+        vkBindBufferMemory(vk, buffer, memory[0], 0);
+        vkGetImageMemoryRequirements(vk, image, &req);
+        room(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, memory[1]);
+        vkBindImageMemory(vk, image, memory[1], 0);
+        VkImageViewCreateInfo vi{};
+        vi.sType    = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        vi.image    = image;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format   = ii.format;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        VkImageView view = VK_NULL_HANDLE;
+        vkCreateImageView(vk, &vi, nullptr, &view);
+
+        // A wall, and in it gaps of one pixel: the corners, and here and there.
+        std::vector<std::pair<uint32_t, uint32_t>> gaps = {{0, 0}, {w - 1, 0}, {0, h - 1}, {w - 1, h - 1}};
+        for (uint32_t i = 0; i < 60; ++i) gaps.emplace_back((i * 7919u + 13u) % w, (i * 104729u + 7u) % h);
+        void* at = nullptr;
+        vkMapMemory(vk, memory[0], 0, bytes, 0, &at);
+        auto* depth = static_cast<float*>(at);
+        std::fill(depth, depth + size_t(w) * h, 0.5f);
+        for (const auto& [x, y] : gaps) depth[size_t(y) * w + x] = 0.0f;
+        vkUnmapMemory(vk, memory[0]);
+
+        VulkanHzbCuller::Config cfg;
+        cfg.depth_width  = w;
+        cfg.depth_height = h;
+        const auto culler = VulkanHzbCuller::create(&device, cfg);
+        culler->set_depth_view(view);
+        run_now(device, [&](VkCommandBuffer cmd) {
+            VkImageMemoryBarrier b{};
+            b.sType            = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            b.oldLayout        = VK_IMAGE_LAYOUT_UNDEFINED;
+            b.newLayout        = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            b.dstAccessMask    = VK_ACCESS_TRANSFER_WRITE_BIT;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image            = image;
+            b.subresourceRange = vi.subresourceRange;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+            VkBufferImageCopy copy{};
+            copy.imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+            copy.imageExtent      = ii.extent;
+            vkCmdCopyBufferToImage(cmd, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+            b.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            b.newLayout     = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+            b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+            culler->set_write_slot(0);
+            culler->build_and_readback(cmd);
+        });
+        culler->pull_readback(0);
+        const uint32_t pw = culler->readback_width(), ph = culler->readback_height();
+        size_t missed = 0, open = 0;
+        for (const auto& [x, y] : gaps) {
+            const uint32_t cx = uint32_t((x + 0.5) / w * pw), cy = uint32_t((y + 0.5) / h * ph);
+            if (culler->cpu_hzb()[size_t(cy) * pw + cx] != 0.0f) ++missed;
+        }
+        for (float d : culler->cpu_hzb()) open += d == 0.0f ? 1 : 0;
+        const bool ok = missed == 0 && open <= gaps.size() * 3;    // (a gap at an edge counts for both sides)
+        std::printf("[%s] a depth picture of %ux%u made %ux%u: %zu of %zu gaps not where they are, %zu parts open\n",
+                    ok ? "OK  " : "FAIL", w, h, pw, ph, missed, gaps.size(), open);
+        failures += ok ? 0 : 1;
+        vkDestroyImageView(vk, view, nullptr);
+        vkDestroyImage(vk, image, nullptr);
+        vkDestroyBuffer(vk, buffer, nullptr);
+        for (VkDeviceMemory m : memory) vkFreeMemory(vk, m, nullptr);
+    }
+    return failures;
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::printf("=== model_check: custom-model load + culling + collider ===\n");
@@ -406,7 +516,7 @@ int main(int argc, char** argv) {
     gws::jobs::JobSystem::instance().init();
 
     schizo::editor::AssetMeshCache cache;
-    int failures = argc > 1 ? 0 : check_plates(device, pool) + check_rays(device, pool) + check_pool(device, layout);
+    int failures = argc > 1 ? 0 : check_plates(device, pool) + check_rays(device, pool) + check_pool(device, layout) + check_depth_levels(device);
 
     for (const std::string& path : paths) {
         const auto* scene = cache.get_or_load(path, &device, pool);

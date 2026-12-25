@@ -1,13 +1,19 @@
 #version 450
 // Hierarchical Z-Buffer downsample. One workgroup thread per output texel.
-// Reads a 2x2 block from `src` and writes the MIN (furthest depth: the camera's
-// depth is 1 near and 0 far, depth.glsl) to `dst`.
+// Reads a 2x2 block from `src` (3 where its size is odd) and writes the MIN
+// (furthest depth: the camera's depth is 1 near and 0 far, depth.glsl) to `dst`.
 //
 // Used in two configurations:
 //   1. depth → HZB[0]:   src = G-Buffer depth (D32_SFLOAT, depth aspect view
 //                              bound as sampler2D), dst = HZB mip 0 (R32_SFLOAT).
 //                        HZB mip 0 is half the depth resolution.
 //   2. HZB[N] → HZB[N+1]: src/dst are both R32_SFLOAT views of the HZB image.
+//
+// Whoever reads a level takes it that its W x H texels share out the whole screen evenly.
+// Where the source's size is odd, W is half of it rounded down, so each texel there is a
+// little wider than two of the source: it reaches into a third one. (Two alone left the
+// last row out, and put every other a little beside its place: far things that showed over
+// a horizon were taken for hidden.)
 //
 // The furthest is the right choice for occlusion: HZB[mip][region] holds
 // the depth of the *furthest* visible pixel in that region. An AABB whose
@@ -26,11 +32,13 @@ void main() {
     ivec2 dst_coord = ivec2(gl_GlobalInvocationID.xy);
     if (dst_coord.x >= pc.dst_size.x || dst_coord.y >= pc.dst_size.y) return;
 
-    ivec2 src_coord = dst_coord * 2;
-    float d0 = texelFetch(src, src_coord,                 0).r;
-    float d1 = texelFetch(src, src_coord + ivec2(1, 0),   0).r;
-    float d2 = texelFetch(src, src_coord + ivec2(0, 1),   0).r;
-    float d3 = texelFetch(src, src_coord + ivec2(1, 1),   0).r;
+    ivec2 size = textureSize(src, 0);
+    ivec2 from = dst_coord * 2;
+    ivec2 to   = min(from + 1 + (size & 1), size - 1);
+    float furthest = 1.0;
+    for (int y = from.y; y <= to.y; ++y)
+        for (int x = from.x; x <= to.x; ++x)
+            furthest = min(furthest, texelFetch(src, ivec2(x, y), 0).r);
 
-    imageStore(dst, dst_coord, vec4(min(min(d0, d1), min(d2, d3))));
+    imageStore(dst, dst_coord, vec4(furthest));
 }

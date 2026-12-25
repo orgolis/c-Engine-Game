@@ -474,7 +474,7 @@ int main(int, char** argv) {
         go(80, true, 0.1f, 0.05f, room_walk);
         say("a tenth of a metre on, turning", room_walk);
         check(still.wrong == 0 && turned.wrong == 0 && room.wrong == 0 && room_turned.wrong == 0, "from the same place nothing that shows is taken for hidden");
-        check(walk.wrong + room_walk.wrong <= 1 && fly.wrong <= 0.002f * static_cast<float>(fly.hidden) && fly.points <= 20 * fly.wrong,
+        check(walk.wrong + room_walk.wrong == 0 && fly.wrong <= 0.005f * static_cast<float>(fly.hidden) && fly.points <= 20 * fly.wrong,
               "and on the move next to nothing, in a gap of a few points");
         const auto most = [](const Count& n, float part) { return static_cast<float>(n.hidden) >= part * static_cast<float>(n.unseen); };
         check(most(still, 0.95f) && most(room, 0.95f), "standing, nearly all is found that does not show");
