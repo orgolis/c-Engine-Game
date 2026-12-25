@@ -150,13 +150,16 @@ in metres, so it is the same from any view:
 swell alone), 10 (the ripples alone) and 13 (under the water: where the
 sun reaches, white, and where it is shaded, red).
 
-Test switches: `GWS_WATER_LOG=1` logs what each river joined, how long the
-water field took, and in play the
+Test switches: `GWS_WATER_LOG=1` logs what each river joined and how long the
+water field took (when something has changed), and in play the
 level and current found along each river; `GWS_CAUSTICS=0..3` sets the
 caustics quality for one run, `GWS_CAUSTICS_DEBUG=1|2` shows what the caustics
 pass lights alone, and `GWS_CAUSTICS_SKIP=<step>` leaves out one of its steps
 (`casters`, `receivers`, ...). `GWS_WATER_FFT=0` turns the ocean waves off, and
 `GWS_WATER_GRID_LAKES=0|1` draws no lake or every lake on the big-water grid.
+`GWS_WATER_NO_CULL=1` draws water that is behind something as well.
+`GWS_TEST_WATER_STAMP=1` collects all water in every frame and says so in the
+log when something has changed that would have been missed.
 
 **Moving a river** (0.9.22). Select a river: its path shows in the viewport
 with round handles every 12 m or so. Drag a handle to move the river there --

@@ -103,7 +103,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] NEW-22 · What is behind something is drawn while the camera moves (M)
 - [x] NEW-23 · The player's own neck is in the picture in first person (S)
 - [ ] NEW-26 · A terrain has at most 2,048 cells a side, and nothing says so (M)
-- [ ] NEW-20 · Rivers and plants of a large map cost 13 ms in every frame (M)
+- [x] NEW-20 · Rivers and plants of a large map cost 13 ms in every frame (M)
 - [ ] NEW-18 · What cannot get simpler has no levels of detail (M)
 - [ ] NEW-24 · Every object costs time in every frame, also when nothing changes (M)
 - [ ] **28** · [FND-4] · A list of scripted entities (S)
@@ -495,13 +495,6 @@ steps 3 and 4.
   has to grow with it: the time to build and to sculpt, the physics' height field, and the
   memory for the pieces near and far. *Proof:* the same hill at 2,048 and at 4,096 has the
   same height at the same place, for the picture and for the player.
-- **NEW-20** (M) **Rivers and plants of a large map cost 13 ms in every frame.** Measured on
-  a map of 16 km with a city, rivers and woods: 25 ms of main thread a frame, 4.4 of them
-  for rivers and 8.7 for plants, while nothing moves.
-  `VulkanWaterPass::upload_rivers` copies the finished rivers, compares them by hashing all
-  of them, and sends all their points to the graphics card again. Keep the buffer while
-  nothing has changed. For the plants, measure first what the time goes on. *Proof:* the
-  same picture, and the times before and after. A river that is moved is still redrawn.
 - **NEW-18** (M) **What cannot get simpler has no levels of detail.** `Mesh::generate_lods`
   keeps every edge, so the tiles of a city, thousands of small boxes in one mesh, cannot get
   simpler than two thirds. It compares a level only with the full mesh, so the second and the

@@ -38,6 +38,7 @@
 #include "terrain_component.h"
 #include "transform.h"
 #include "water_component.h"
+#include "water_stamp.h"
 
 #include <cmath>
 #include <cstdint>
@@ -136,6 +137,81 @@ void source_part(const fs::path& root) {
 }
 
 }  // namespace
+
+// The water's surfaces are worked out again only when their number changes (water_stamp.h). A
+// change that it does not see stays off the screen until something else changes.
+static void water() {
+    using schizo::scene::TerrainComponent;
+    using schizo::scene::WaterComponent;
+    schizo::scene::Scene s("water");
+    const auto valley = s.CreateEntity("Valley"), river = s.CreateEntity("River"), lake = s.CreateEntity("Lake"),
+               pond = s.CreateEntity("Pond"), land = s.CreateEntity("Land"), tree = s.CreateEntity("Tree");
+    const auto rw = river->AddComponent<WaterComponent>(), lw = lake->AddComponent<WaterComponent>(), pw = pond->AddComponent<WaterComponent>();
+    const auto ground = land->AddComponent<TerrainComponent>();
+    rw->SetPath({{0, 0, 1, 4}, {10, 0, 1, 4}, {20, 5, 1, 4}});
+    lw->SetMask(2, 2, {1, 1, 1, 0});
+    ground->Resize(8, 100.0f);
+    river->SetParent(valley);
+    const auto now = [&] {
+        const auto g = schizo::editor::water_ground(s);
+        return schizo::editor::water_stamp(s, g, schizo::editor::settled_water_version(s));
+    };
+    uint64_t last = now();
+    const auto changes = [&](const char* what) {
+        const uint64_t n = now();
+        check(n != last && n == now() && n != 0, std::string("water: ") + what);
+        last = n;
+    };
+    const auto stays = [&](const char* what) { check(now() == last, std::string("water: ") + what); };
+    stays("nothing has changed: the same number");
+    (void)river->GetComponent<WaterComponent>()->GetPath();
+    (void)land->GetTransform()->GetWorldMatrix();
+    tree->GetTransform()->SetLocalPosition({1, 2, 3});
+    tree->SetName("Oak");
+    stays("a look at it, or something else that moves, changes nothing");
+    rw->SetPath({{0, 0, 1, 4}, {10, 0, 1, 4}, {21, 5, 1, 4}});
+    changes("a point of a river");
+    river->GetTransform()->SetLocalPosition({5, 0, 0});
+    changes("a river that is moved");
+    valley->GetTransform()->SetLocalPosition({0, 0, 7});
+    changes("its parent that is moved");
+    valley->GetTransform()->SetLocalRotation(glm::angleAxis(0.5f, glm::vec3(0, 1, 0)));
+    changes("its parent that is turned");
+    valley->SetActive(false);
+    changes("its parent that is switched off");
+    valley->SetActive(true);
+    changes("and on again");
+    rw->SetDeepColor({0.1f, 0.2f, 0.3f});
+    changes("a colour");
+    lw->SetMask(2, 2, {1, 1, 1, 1});
+    changes("a lake's shape");
+    pw->SetWaveHeight(0.7f);
+    changes("a pond's waves");
+    pond->SetActive(false);
+    changes("a pond that is switched off");
+    ground->SetHeightAt(3, 3, 5.0f);
+    ground->MarkAllDirty();
+    changes("the ground under it");
+    land->GetTransform()->SetLocalPosition({0, 1, 0});
+    changes("a terrain that is moved");
+    ground->SetWaterEnabled(true);
+    changes("a terrain's own water");
+    ground->SetWaterLevel(2.5f);
+    changes("and its level");
+    ground->SetSettledFlow(1, {{1.0f, 0.0f}});
+    changes("a settled current");
+    s.RemoveEntity(lake);
+    changes("a lake that is deleted");
+    s.CreateEntity("New")->AddComponent<WaterComponent>();
+    changes("a water that is added");
+    // Another scene whose terrain has changed as often and stands at the same place.
+    schizo::scene::Scene a("a"), b("b");
+    for (auto* sc : {&a, &b}) sc->CreateEntity("Land")->AddComponent<TerrainComponent>()->Resize(8, 100.0f);
+    check(schizo::editor::water_ground(a).version != schizo::editor::water_ground(b).version, "water: another scene has other ground");
+    schizo::scene::Scene none("none");
+    const auto g = schizo::editor::water_ground(none);
+    check(g.rect == glm::vec4(0.0f) && g.version == 0 && schizo::editor::water_stamp(none, g, 0) != 0, "water: a scene without any");
+}
 
 int main(int argc, char** argv) {
     std::printf("=== componentstamp_check ===\n\n");
@@ -240,6 +316,8 @@ int main(int argc, char** argv) {
     check(mm && mm->mesh != 0ull, "Entity::SetMesh");
     const auto* ll = w.try_get<ecs::LightComponent>(ent_of(late));
     check(ll && near(ll->intensity, 4.5f), "a component added after the scene settled");
+
+    water();
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     if (g_fail) std::printf("FAIL componentstamp_check\n");

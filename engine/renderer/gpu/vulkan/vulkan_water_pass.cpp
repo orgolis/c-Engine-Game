@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_water_pass.h"
+#include "hzb_view.h"
 #include "vulkan_inline_update.h"   // per-frame UBO data in the command stream
 #include "vulkan_device.h"
 #include "vulkan_g_buffer.h"
@@ -20,6 +21,7 @@
 #include <cstring>
 #include <glm/gtc/packing.hpp>
 #include <cstdint>
+#include <stdexcept>
 #include "profiler/live_switches.h"   // debug switches, changeable live
 #include "profiler/profiler.h"
 
@@ -29,6 +31,7 @@ namespace {
 constexpr int      kGrid     = 128;                      // quads per side of a caustic caster's grid
 
 constexpr float kHorizon = 40000.0f;   // how far the sea goes on (W5.3)
+constexpr float kShore = 5.0f;         // the ground is wet that far around water, at most (water_wet.frag)
 constexpr float kCasterReach = 250.0f;  // ...and how far round the camera it throws caustics
 
 VkShaderModule make_module(VkDevice dev, const uint32_t* code, size_t bytes) {
@@ -39,6 +42,26 @@ VkShaderModule make_module(VkDevice dev, const uint32_t* code, size_t bytes) {
     VkShaderModule m = VK_NULL_HANDLE;
     if (vkCreateShaderModule(dev, &ci, nullptr, &m) != VK_SUCCESS) return VK_NULL_HANDLE;
     return m;
+}
+
+// The left, right, lower and upper side of what `vp` shows (Gribb-Hartmann).
+void sides_of(const glm::mat4& vp, glm::vec4 out[4]) {
+    for (int i = 0; i < 4; ++i) {
+        const int axis = i / 2;
+        const float sgn = (i & 1) ? -1.0f : 1.0f;
+        out[i] = glm::vec4(vp[0][3] + sgn * vp[0][axis], vp[1][3] + sgn * vp[1][axis],
+                           vp[2][3] + sgn * vp[2][axis], vp[3][3] + sgn * vp[3][axis]);
+    }
+}
+
+// Whether something of a box may lie between them.
+bool within(const glm::vec4 sides[4], const glm::vec3& lo, const glm::vec3& hi) {
+    for (int i = 0; i < 4; ++i) {
+        const glm::vec4& s = sides[i];
+        const glm::vec3 p(s.x >= 0.0f ? hi.x : lo.x, s.y >= 0.0f ? hi.y : lo.y, s.z >= 0.0f ? hi.z : lo.z);
+        if (glm::dot(glm::vec3(s), p) + s.w < 0.0f) return false;
+    }
+    return true;
 }
 }  // namespace
 
@@ -532,26 +555,41 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
     return true;
 }
 
+bool VulkanWaterPass::begin_surfaces(uint64_t stamp) {
+    // GWS_TEST_WATER_STAMP=1: all of them again in every frame. update_rivers() says so when
+    // something has changed and the stamp has not.
+    static const bool test = std::getenv("GWS_TEST_WATER_STAMP") != nullptr;
+    stamp_tested_ = test && stamp == surfaces_stamp_;
+    if (stamp == surfaces_stamp_ && !test) return false;
+    surfaces_stamp_ = stamp;
+    surfaces_new_ = true;
+    draws_.clear();
+    lakes_in_.clear();
+    rivers_in_.clear();
+    lake_refs_.clear();
+    return true;
+}
+
 void VulkanWaterPass::add_river(const std::vector<glm::vec4>& path,
                                 const glm::vec3& deep_color, const glm::vec3& shallow_color,
                                 float wave_height, float flow_speed, float wave_scale,
                                 float clarity, float reflectivity) {
     if (path.size() < 2) return;
-    PendingRiver r;
+    RiverIn r;
     r.path = path;
     r.pc.center_sx    = glm::vec4(path[0].x, path[0].y, path[0].z, 0.0f);
     r.pc.p0           = glm::vec4(0.0f, wave_height, flow_speed, wave_scale);
     r.pc.deep_clarity = glm::vec4(deep_color, clarity);
     r.pc.shallow_refl = glm::vec4(shallow_color, reflectivity);
     r.pc.river        = glm::vec4(1.0f, flow_speed, 0.0f, 0.0f);
-    pending_rivers_.push_back(std::move(r));
+    rivers_in_.push_back(std::move(r));
 }
 
 // A river's ribbon, from its shape (scene/water_shape.h, shared with play):
 // an end in other water eases into it and stops where it has reached that
 // water's level; the other water carries its look and current on from the
 // water map (W3.1: lakes, the sea and rivers alike).
-void VulkanWaterPass::build_river(const PendingRiver& r, const schizo::scene::water::ShapedRiver& s) {
+void VulkanWaterPass::build_river(uint32_t river, const schizo::scene::water::ShapedRiver& s) {
     const std::vector<glm::vec4>& path = s.path;
     const std::vector<float>& calm = s.calm;
     const std::vector<float>& fade = s.fade;
@@ -592,43 +630,52 @@ void VulkanWaterPass::build_river(const PendingRiver& r, const schizo::scene::wa
     }
     if (keep_hi <= keep_lo) { keep_lo = 0; keep_hi = np - 1; }
 
-    const size_t n = path.size();
-    constexpr int kAcross = 4;   // strips across the river
-    // Rows of vertices across the river at each point.
-    std::vector<RiverVertex> rows;
-    rows.reserve(n * (kAcross + 1));
+    constexpr int    kAcross = 4;    // strips across the river
+    constexpr size_t kPiece  = 32;   // segments that are drawn, or left out, together
+    // A row of vertices across the river at each point that is drawn. Its neighbours share it.
+    const uint32_t first_vertex = static_cast<uint32_t>(river_verts_.size());
     float along = 0.0f;
-    for (size_t i = 0; i < n; ++i) {
+    for (size_t i = 0; i <= keep_hi; ++i) {
         const glm::vec2 c(path[i].x, path[i].z);
         const glm::vec2 a(path[i > 0 ? i - 1 : 0].x, path[i > 0 ? i - 1 : 0].z);
-        const glm::vec2 b(path[i + 1 < n ? i + 1 : n - 1].x, path[i + 1 < n ? i + 1 : n - 1].z);
+        const glm::vec2 b(path[i + 1 < np ? i + 1 : np - 1].x, path[i + 1 < np ? i + 1 : np - 1].z);
         glm::vec2 dir = b - a;
         dir = glm::dot(dir, dir) > 1e-8f ? glm::normalize(dir) : glm::vec2(1.0f, 0.0f);
         if (i > 0) along += glm::length(c - glm::vec2(path[i - 1].x, path[i - 1].z));
+        if (i < keep_lo) continue;       // in other water: the map carries it on
         const glm::vec2 v = s.flow[i];   // downstream, rapids, falls, joined water's drift
         const glm::vec2 side(-dir.y, dir.x);
         const glm::vec2 blend(1.0f, 0.0f);   // shows whole up to where it stops
         for (int k = 0; k <= kAcross; ++k) {
             const float s = -1.0f + 2.0f * static_cast<float>(k) / kAcross;
             const glm::vec2 p = c + side * (path[i].w * s);
-            rows.push_back({glm::vec3(p.x, path[i].y, p.y), v, glm::vec2(along, s), blend});
+            river_verts_.push_back({glm::vec3(p.x, path[i].y, p.y), v, glm::vec2(along, s), blend});
         }
     }
-    RiverDraw rd;
-    rd.pc = r.pc;
-    rd.first = static_cast<uint32_t>(river_verts_.size());
-    for (size_t i = 0; i + 1 < n; ++i) {
-        if (i < keep_lo || i + 1 > keep_hi) continue;   // in other water: the map carries it on
-        for (int k = 0; k < kAcross; ++k) {
-            const RiverVertex& a = rows[i * (kAcross + 1) + k];
-            const RiverVertex& b = rows[i * (kAcross + 1) + k + 1];
-            const RiverVertex& c = rows[(i + 1) * (kAcross + 1) + k];
-            const RiverVertex& d = rows[(i + 1) * (kAcross + 1) + k + 1];
-            river_verts_.insert(river_verts_.end(), {a, c, b, b, c, d});
+    const size_t segments = keep_hi - keep_lo;
+    for (size_t from = 0; from < segments; from += kPiece) {
+        const size_t to = std::min(segments, from + kPiece);
+        RiverDraw piece;
+        piece.pc    = rivers_in_[river].pc;
+        piece.river = true;
+        piece.of    = river;
+        piece.first = static_cast<uint32_t>(river_indices_.size());
+        for (size_t i = from; i < to; ++i) {
+            const uint32_t row = first_vertex + static_cast<uint32_t>(i) * (kAcross + 1);
+            for (uint32_t k = 0; k < kAcross; ++k) {
+                const uint32_t a = row + k, b = a + 1, c = a + kAcross + 1, d = c + 1;
+                river_indices_.insert(river_indices_.end(), {a, c, b, b, c, d});
+            }
         }
+        piece.count = static_cast<uint32_t>(river_indices_.size()) - piece.first;
+        piece.lo = glm::vec3(1e30f);
+        piece.hi = glm::vec3(-1e30f);
+        for (size_t v = first_vertex + from * (kAcross + 1); v < first_vertex + (to + 1) * (kAcross + 1); ++v) {
+            piece.lo = glm::min(piece.lo, river_verts_[v].pos);
+            piece.hi = glm::max(piece.hi, river_verts_[v].pos);
+        }
+        rivers_.push_back(piece);
     }
-    rd.count = static_cast<uint32_t>(river_verts_.size()) - rd.first;
-    if (rd.count) rivers_.push_back(rd);
 }
 
 void VulkanWaterPass::add_lake(const glm::vec3& center, const glm::vec2& size, int nx, int nz,
@@ -669,12 +716,11 @@ void VulkanWaterPass::add_lake(const glm::vec3& center, const glm::vec2& size, i
         for (size_t b = 0; b < 8 && i + b < mask.size(); ++b) w |= static_cast<uint64_t>(mask[i + b] ? 1 : 0) << b;
         mix(w);
     }
-    LakeMesh* lm = nullptr;
-    for (LakeMesh& m : lake_meshes_)
-        if (m.key == key) { lm = &m; break; }
-    if (!lm) {
-        lake_meshes_.push_back(LakeMesh{});
-        lm = &lake_meshes_.back();
+    std::shared_ptr<const LakeMesh> mesh;
+    for (const auto& m : lake_meshes_)
+        if (m->key == key) { mesh = m; break; }
+    if (!mesh) {
+        const auto lm = std::make_shared<LakeMesh>();
         lm->key = key;
         // The outline by marching squares over the cells' centres (0.9.26):
         // an edge crosses midway between a wet and a dry centre -- the cell's
@@ -774,26 +820,29 @@ void VulkanWaterPass::add_lake(const glm::vec3& center, const glm::vec2& size, i
                     lm->verts.insert(lm->verts.end(), {v(poly[0].x, poly[0].y), v(poly[k].x, poly[k].y), v(poly[k + 1].x, poly[k + 1].y)});
             }
         }
+        for (const RiverVertex& q : lm->verts) {
+            lm->lo = glm::min(lm->lo, q.pos);
+            lm->hi = glm::max(lm->hi, q.pos);
+        }
+        lake_meshes_.push_back(lm);
+        mesh = lm;
     }
-    lm->used = 0;
     lake_refs_.push_back({center, size, nx, nz, mask, priority});   // a river may end in it
-    RiverDraw rd;
-    rd.pc.center_sx    = glm::vec4(center, size.x);
-    rd.pc.p0           = glm::vec4(size.y, wave_height, wave_speed, wave_scale);
-    rd.pc.deep_clarity = glm::vec4(deep_color, clarity);
-    rd.pc.shallow_refl = glm::vec4(shallow_color, reflectivity);
-    rd.pc.river        = glm::vec4(0.0f, 0.0f, big_water(size, false) ? 1.0f : 0.0f,
-                                   static_cast<float>(lake_refs_.size()));   // still water; z: FFT waves; w: its body in the field
-    rd.first = static_cast<uint32_t>(river_verts_.size());
-    river_verts_.insert(river_verts_.end(), lm->verts.begin(), lm->verts.end());
-    rd.count = static_cast<uint32_t>(lm->verts.size());
-    if (rd.count) rivers_.push_back(rd);
+    LakeIn lake;
+    lake.pc.center_sx    = glm::vec4(center, size.x);
+    lake.pc.p0           = glm::vec4(size.y, wave_height, wave_speed, wave_scale);
+    lake.pc.deep_clarity = glm::vec4(deep_color, clarity);
+    lake.pc.shallow_refl = glm::vec4(shallow_color, reflectivity);
+    lake.pc.river        = glm::vec4(0.0f, 0.0f, big_water(size, false) ? 1.0f : 0.0f,
+                                     static_cast<float>(lake_refs_.size()));   // still water; z: FFT waves; w: its body in the field
+    lake.mesh = std::move(mesh);
+    lakes_in_.push_back(std::move(lake));
 }
 
 bool VulkanWaterPass::ensure_river_buffer(uint32_t slot, VkDeviceSize bytes) {
     if (bytes <= river_cap_[slot] && river_mapped_[slot]) return true;
     VkDevice vk = device_->get_device();
-    // Safe without waiting: this slot was last read three frames ago.
+    // Safe without waiting: nothing in flight draws from this one (kRiverRing).
     if (river_mapped_[slot]) { vkUnmapMemory(vk, river_mem_[slot]); river_mapped_[slot] = nullptr; }
     if (river_vbo_[slot]) { vkDestroyBuffer(vk, river_vbo_[slot], nullptr); river_vbo_[slot] = VK_NULL_HANDLE; }
     if (river_mem_[slot]) { vkFreeMemory(vk, river_mem_[slot], nullptr); river_mem_[slot] = VK_NULL_HANDLE; }
@@ -802,7 +851,7 @@ bool VulkanWaterPass::ensure_river_buffer(uint32_t slot, VkDeviceSize bytes) {
     VkBufferCreateInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bi.size  = size;
-    bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(vk, &bi, nullptr, &river_vbo_[slot]) != VK_SUCCESS) return false;
     VkMemoryRequirements req{};
@@ -810,9 +859,17 @@ bool VulkanWaterPass::ensure_river_buffer(uint32_t slot, VkDeviceSize bytes) {
     VkMemoryAllocateInfo ai{};
     ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     ai.allocationSize  = req.size;
-    ai.memoryTypeIndex = device_->find_memory_type(
-        req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &river_mem_[slot]) != VK_SUCCESS) return false;
+    // Memory of the card that the processor can write into, when there is some: it is drawn from
+    // three times a frame and written only after a change.
+    constexpr VkMemoryPropertyFlags kWritable = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    VkResult got = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    for (const VkMemoryPropertyFlags also : {VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), VkMemoryPropertyFlags(0)}) {
+        try { ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits, kWritable | also); }
+        catch (const std::runtime_error&) { continue; }
+        got = vkAllocateMemory(vk, &ai, nullptr, &river_mem_[slot]);
+        if (got == VK_SUCCESS) break;
+    }
+    if (got != VK_SUCCESS) return false;
     vkBindBufferMemory(vk, river_vbo_[slot], river_mem_[slot], 0);
     if (vkMapMemory(vk, river_mem_[slot], 0, size, 0, &river_mapped_[slot]) != VK_SUCCESS) return false;
     river_cap_[slot] = size;
@@ -872,16 +929,10 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
                               float time_seconds,
                               const std::function<void(const char*)>& step) {
     auto next = [&](const char* name) { if (step) step(name); };
-    // Lake meshes no lake has asked for in a while (a lake removed or changed).
-    for (LakeMesh& m : lake_meshes_) ++m.used;
-    lake_meshes_.erase(std::remove_if(lake_meshes_.begin(), lake_meshes_.end(),
-                                      [](const LakeMesh& m) { return m.used > 120; }),
-                       lake_meshes_.end());
     under_ = false;
-    if (!enabled_ || (draws_.empty() && rivers_.empty() && pending_rivers_.empty()) || pipeline_ == VK_NULL_HANDLE) return;
-    // The rivers' vertices, into this frame's slot of the ring (once: the caustics may
-    // have put them there already).
-    upload_rivers();
+    ++frame_count_;
+    if (!enabled_ || no_water() || pipeline_ == VK_NULL_HANDLE) return;
+    update_rivers();
     // The body of water the eye is in, if any (W6.1): its waves may reach the
     // lens, so a little above its level counts (the shader decides per pixel).
     {
@@ -904,9 +955,6 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
             under_pc_.center_sx.y = level;
         }
     }
-    const uint32_t slot = river_slot_;
-    const bool rivers_ok = rivers_ok_;
-
     FrameUBO u{};
     u.view       = view;
     // The water's own far plane (W5.3): it is drawn to the horizon although the
@@ -919,17 +967,13 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
     // Open water as morphing grids (W5.1): each body's nodes for this camera,
     // the dry ones and those out of view left out.
     node_draws_.clear();
+    glm::vec4 sides[4];
+    sides_of(u.proj * view, sides);
+    bool shows = false;   // some water, or the ground that it wets
+    choose_rivers(sides, true, shows);
     {
         namespace sw = schizo::scene::water;
         const sw::LodParams prm;
-        const glm::mat4 vp = u.proj * view;
-        glm::vec4 planes[4];
-        for (int i = 0; i < 4; ++i) {   // left, right, bottom, top (Gribb-Hartmann)
-            const int axis = i / 2;
-            const float sgn = (i & 1) ? -1.0f : 1.0f;
-            planes[i] = glm::vec4(vp[0][3] + sgn * vp[0][axis], vp[1][3] + sgn * vp[1][axis],
-                                  vp[2][3] + sgn * vp[2][axis], vp[3][3] + sgn * vp[3][axis]);
-        }
         for (const WaterDraw& d : draws_) {
             const float level = d.center_sx.y, amp = std::abs(d.p0.y) * 1.2f + 0.5f;
             const bool horizon = d.lod.z > 0.5f;
@@ -937,11 +981,10 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
             const glm::vec2 lo = horizon ? glm::vec2(camera_position.x, camera_position.z) - glm::vec2(kHorizon) : c - half;
             const glm::vec2 hi = horizon ? glm::vec2(camera_position.x, camera_position.z) + glm::vec2(kHorizon) : c + half;
             auto seen = [&](const glm::vec2& a, const glm::vec2& b) {
-                for (const glm::vec4& pl : planes) {
-                    const glm::vec3 pv(pl.x >= 0.0f ? b.x : a.x, pl.y >= 0.0f ? level + amp : level - amp, pl.z >= 0.0f ? b.y : a.y);
-                    if (glm::dot(glm::vec3(pl), pv) + pl.w < 0.0f) return false;
-                }
-                return true;
+                const glm::vec3 from(a.x, level - amp, a.y), to(b.x, level + amp, b.y);
+                if (!within(sides, from - kShore, to + kShore) || hidden(from - kShore, to + kShore)) return false;
+                shows = true;
+                return within(sides, from, to);
             };
             auto wet = [&](const glm::vec2& a, const glm::vec2& b) { return field_wet(a, b); };
             for (const sw::LodNode& n : sw::select_water_lod(prm, lo, hi, camera_position, level, amp, wet, seen)) {
@@ -951,6 +994,14 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
                 node_draws_.push_back(nd);
             }
         }
+    }
+    // Nothing of it in the picture, in a tunnel or behind a house: only its waves go on, which
+    // Play reads. (The copy's image is made readable once in any case.)
+    if (!shows && !under_ && copy_ready_ && debug_view_ == 0) {
+        waves_on_ = false;
+        if (fft_wanted()) { waves_.update(cmd, fft_clock(time_seconds)); waves_on_ = waves_.patches().w > 0.5f; }
+        time_now_ = last_time_ = time_seconds;
+        return;
     }
     u.sun_dir    = glm::vec4(sun_direction_, 0.0f);
     u.sun_color  = glm::vec4(sun_color_, 0.0f);
@@ -1043,10 +1094,6 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
 
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_,
                             0, 1, &set_, 0, nullptr);
-    if (rivers_ok) {
-        const VkDeviceSize off = 0;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &river_vbo_[slot], &off);
-    }
     // Twice: the depth of the nearest water, then each surface shaded where
     // it is that nearest one.
     int grid_bound = 0;   // the grid indices bound (draw_grid)
@@ -1066,13 +1113,10 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
                                0, sizeof(WaterDraw), &d);
             draw_grid(cmd, static_cast<int>(d.node.w + 0.5f), grid_bound);
         }
-        if (rivers_ok) {
+        if (rivers_ok_ && river_pipeline_) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_only ? river_depth_pipeline_ : river_pipeline_);
-            for (const RiverDraw& r : rivers_) {
-                vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                                   0, sizeof(WaterDraw), &r.pc);
-                vkCmdDraw(cmd, r.count, 1, r.first, 0);
-            }
+            draw_rivers(cmd);
+            grid_bound = 0;
         }
     }
     vkCmdEndRenderPass(cmd);
@@ -1176,7 +1220,7 @@ bool VulkanWaterPass::fft_wanted() const {
     const bool off = ::gws::live::on(::gws::live::WaterFftOff);
     if (off) return false;
     for (const WaterDraw& d : draws_) if (d.river.z > 0.5f) return true;
-    for (const RiverDraw& r : rivers_) if (r.pc.river.x < 0.5f && r.pc.river.z > 0.5f) return true;
+    for (const LakeIn& l : lakes_in_) if (l.pc.river.z > 0.5f) return true;
     return false;
 }
 
@@ -1189,7 +1233,7 @@ float VulkanWaterPass::fft_clock(float t) {
         if (area > biggest) { biggest = area; speed = std::max(d.p0.z, 0.0f); }
     };
     for (const WaterDraw& d : draws_) consider(d);
-    for (const RiverDraw& r : rivers_) if (r.pc.river.x < 0.5f) consider(r.pc);
+    for (const LakeIn& l : lakes_in_) consider(l.pc);
     // Stepped, not scaled: a new speed carries on from where the waves are.
     fft_t_ = fft_in_ < 0.0f || t < fft_in_ ? t * speed : fft_t_ + (t - fft_in_) * speed;
     fft_in_ = t;
@@ -1234,19 +1278,35 @@ float VulkanWaterPass::surface_offset(const glm::vec2& p) const {
     return h * pc.p0.y * shoal;
 }
 
-uint64_t VulkanWaterPass::river_build_key() const {
-    // FNV-1a over everything a river's build reads.
+namespace {
+// FNV-1a, eight bytes at a time.
+void mix_bytes(uint64_t& h, const void* p, size_t n) {
+    const auto* b = static_cast<const unsigned char*>(p);
+    for (; n >= 8; b += 8, n -= 8) { uint64_t v; std::memcpy(&v, b, 8); h = (h ^ v) * 1099511628211ull; h ^= h >> 32; }
+    for (; n > 0; ++b, --n) h = (h ^ *b) * 1099511628211ull;
+}
+}  // namespace
+
+// The colours and the waves of every surface, and where an open one is.
+uint64_t VulkanWaterPass::looks_key() const {
     uint64_t h = 1469598103934665603ull;
-    auto mix = [&h](const void* p, size_t n) {
-        const auto* b = static_cast<const unsigned char*>(p);
-        for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; }
-    };
-    for (const PendingRiver& r : pending_rivers_) {
+    for (const WaterDraw& d : draws_)  mix_bytes(h, &d, sizeof(d));
+    for (const LakeIn& l : lakes_in_)  mix_bytes(h, &l.pc, sizeof(l.pc));
+    for (const RiverIn& r : rivers_in_) mix_bytes(h, &r.pc, sizeof(r.pc));
+    return h;
+}
+
+// Everything that the rivers' shapes and the vertices come from.
+uint64_t VulkanWaterPass::shape_key() const {
+    uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h](const void* p, size_t n) { mix_bytes(h, p, n); };
+    for (const RiverIn& r : rivers_in_) {
         const size_t n = r.path.size();
         mix(&n, sizeof(n));
-        if (n) mix(r.path.data(), n * sizeof(glm::vec4));
-        mix(&r.pc, sizeof(WaterDraw));
+        mix(r.path.data(), n * sizeof(glm::vec4));
+        mix(&r.pc.river.y, sizeof(float));   // how fast it flows
     }
+    for (const LakeIn& l : lakes_in_) mix(&l.mesh->key, sizeof(l.mesh->key));
     for (const auto& l : lake_refs_) {
         mix(&l.center, sizeof(l.center));
         mix(&l.size, sizeof(l.size));
@@ -1264,7 +1324,7 @@ bool VulkanWaterPass::find_camera_water(const glm::vec3& cam, WaterDraw& pc, flo
     // A river as drawn: the nearest within its half width.
     auto in_river = [&](WaterDraw& out) {
         float best = 1e30f;
-        for (const RiverRef& r : river_refs_)
+        for (const RiverIn& r : rivers_in_)
             for (size_t i = 0; i + 1 < r.path.size(); ++i) {
                 const glm::vec2 a(r.path[i].x, r.path[i].z), b(r.path[i + 1].x, r.path[i + 1].z);
                 const glm::vec2 ab = b - a;
@@ -1287,8 +1347,8 @@ bool VulkanWaterPass::find_camera_water(const glm::vec3& cam, WaterDraw& pc, flo
             if (body > 0) {
                 for (const WaterDraw& d : draws_)
                     if (std::abs(d.river.w - static_cast<float>(body)) < 0.5f) { pc = d; return true; }
-                for (const RiverDraw& r : rivers_)
-                    if (r.pc.river.x < 0.5f && std::abs(r.pc.river.w - static_cast<float>(body)) < 0.5f) { pc = r.pc; return true; }
+                for (const LakeIn& l : lakes_in_)
+                    if (std::abs(l.pc.river.w - static_cast<float>(body)) < 0.5f) { pc = l.pc; return true; }
             }
             if (field_copy_->river[k] && in_river(pc)) return true;
             return false;
@@ -1308,145 +1368,218 @@ bool VulkanWaterPass::find_camera_water(const glm::vec3& cam, WaterDraw& pc, flo
     return found;
 }
 
-void VulkanWaterPass::upload_rivers() {
-    if (rivers_uploaded_) return;
-    rivers_uploaded_ = true;
-    GWS_PROFILE_ZONE("water.rivers");   // joined and shaped (cached when nothing changed)
-    const auto t_build = std::chrono::steady_clock::now();
-    // Which river each runs into, then each shaped (scene/water_shape.h),
-    // after the rivers it joins.
+// After begin_surfaces() has let all surfaces be added again: their shapes and vertices when
+// something about those is new, and only the looks when a colour or a wave has changed.
+void VulkanWaterPass::update_rivers() {
+    if (surfaces_new_) {
+        GWS_PROFILE_ZONE("water.rivers");
+        surfaces_new_ = false;
+        std::erase_if(lake_meshes_, [](const auto& mesh) { return mesh.use_count() == 1; });   // no lake has it any more
+        const uint64_t key = shape_key(), looks = looks_key();
+        if (stamp_tested_ && (key != shape_key_ || looks != looks_key_))
+            spdlog::error("[water] {} changed and the stamp of the surfaces did not", key != shape_key_ ? "a shape" : "a look");
+        looks_key_ = looks;
+        if (key != shape_key_) {
+            shape_key_ = key;
+            shape_rivers();
+        } else {
+            for (RiverDraw& d : rivers_) d.pc = d.river ? rivers_in_[d.of].pc : lakes_in_[d.of].pc;
+        }
+        update_map();
+        field_stale_ = true;
+    }
+    if (field_stale_) update_field();
+}
+
+// Which river each one runs into, then each shaped (scene/water_shape.h), after those it joins;
+// and the vertices of them all into the next buffer.
+void VulkanWaterPass::shape_rivers() {
+    GWS_PROFILE_ZONE("water.rivers_shape");
     namespace sw = schizo::scene::water;
+    const auto t0 = std::chrono::steady_clock::now();
+    rivers_.clear();
+    for (uint32_t i = 0; i < lakes_in_.size(); ++i) {
+        const LakeMesh& mesh = *lakes_in_[i].mesh;
+        if (mesh.verts.empty()) continue;
+        RiverDraw d;
+        d.pc    = lakes_in_[i].pc;
+        d.first = static_cast<uint32_t>(river_verts_.size());
+        d.count = static_cast<uint32_t>(mesh.verts.size());
+        d.of    = i;
+        d.lo    = mesh.lo;
+        d.hi    = mesh.hi;
+        rivers_.push_back(d);
+        river_verts_.insert(river_verts_.end(), mesh.verts.begin(), mesh.verts.end());
+    }
     sw::WaterSet set;
     set.still = lake_refs_;
     set.ground = ground_height_;
     std::vector<sw::RiverIn> ins;
-    ins.reserve(pending_rivers_.size());
-    for (const PendingRiver& r : pending_rivers_) ins.push_back({r.path, r.pc.river.y});
-    std::vector<sw::ShapedRiver> shaped(ins.size());
-    std::vector<sw::RiverLook> looks(ins.size());
-    for (size_t i = 0; i < ins.size(); ++i) {
-        const WaterDraw& pc = pending_rivers_[i].pc;
-        looks[i] = {glm::vec3(pc.deep_clarity), pc.deep_clarity.w, glm::vec3(pc.shallow_refl), pc.p0.w};
+    ins.reserve(rivers_in_.size());
+    for (const RiverIn& r : rivers_in_) ins.push_back({r.path, r.pc.river.y});
+    const std::vector<sw::RiverLink> links = sw::link_rivers(set, ins);
+    std::vector<size_t> order(ins.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return links[a].order < links[b].order; });
+    shaped_.assign(ins.size(), {});
+    for (size_t i : order) {
+        shaped_[i] = sw::shape_river(set, ins, i, links[i]);
+        build_river(static_cast<uint32_t>(i), shaped_[i]);
     }
-    const uint64_t build_key = river_build_key();
-    const size_t vert_base = river_verts_.size(), draw_base = rivers_.size();
-    if (build_key == river_cache_key_ && cached_shaped_.size() == ins.size()) {
-        // Nothing changed (W6.4): the last build again.
-        shaped = cached_shaped_;
-        for (RiverDraw d : cached_river_draws_) {
-            d.first += static_cast<uint32_t>(vert_base);
-            rivers_.push_back(d);
-        }
-        river_verts_.insert(river_verts_.end(), cached_river_verts_.begin(), cached_river_verts_.end());
+
+    const VkDeviceSize verts = river_verts_.size() * sizeof(RiverVertex), indices = river_indices_.size() * sizeof(uint32_t);
+    river_slot_ = (river_slot_ + 1) % kRiverRing;
+    river_indices_at_ = verts;
+    rivers_ok_ = !rivers_.empty() && ensure_river_buffer(river_slot_, verts + indices);
+    if (rivers_ok_) {
+        auto* to = static_cast<unsigned char*>(river_mapped_[river_slot_]);
+        std::memcpy(to, river_verts_.data(), verts);
+        if (indices) std::memcpy(to + verts, river_indices_.data(), indices);
+    }
+    if (::gws::live::on(::gws::live::WaterLog))
+        spdlog::info("[water] {} rivers and {} lakes shaped in {:.2f} ms: {} pieces, {} vertices, {} indices", ins.size(), lakes_in_.size(),
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), rivers_.size(),
+                     river_verts_.size(), river_indices_.size());
+    std::vector<RiverVertex>().swap(river_verts_);   // the buffer has them now
+    std::vector<uint32_t>().swap(river_indices_);
+}
+
+// The water map (W2.0): rebuilt only when the rivers change.
+void VulkanWaterPass::update_map() {
+    if (!map_grid_.image) return;
+    namespace sw = schizo::scene::water;
+    std::vector<sw::RiverLook> looks;
+    looks.reserve(rivers_in_.size());
+    for (const RiverIn& r : rivers_in_)
+        looks.push_back({glm::vec3(r.pc.deep_clarity), r.pc.deep_clarity.w, glm::vec3(r.pc.shallow_refl), r.pc.p0.w});
+    const uint64_t key = sw::water_map_key(shaped_, looks);
+    if (key == map_key_) return;
+    map_key_ = key;
+    GWS_PROFILE_ZONE("water.map");
+    const sw::WaterMap m = sw::build_water_map(shaped_, looks);
+    uint16_t* dst = map_grid_.begin_write();
+    const size_t layer = static_cast<size_t>(sw::WaterMap::kSize) * sw::WaterMap::kSize;
+    if (m.empty()) {
+        std::memset(dst, 0, layer * 3 * 4 * sizeof(uint16_t));
+        map_rect_ = glm::vec4(0.0f);
     } else {
-        GWS_PROFILE_ZONE("water.rivers_shape");
-        const std::vector<sw::RiverLink> links = sw::link_rivers(set, ins);
-        std::vector<size_t> order(ins.size());
-        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return links[a].order < links[b].order; });
-        for (size_t i : order) {
-            shaped[i] = sw::shape_river(set, ins, i, links[i]);
-            build_river(pending_rivers_[i], shaped[i]);
-        }
-        river_cache_key_ = build_key;
-        cached_shaped_ = shaped;
-        cached_river_verts_.assign(river_verts_.begin() + static_cast<std::ptrdiff_t>(vert_base), river_verts_.end());
-        cached_river_draws_.assign(rivers_.begin() + static_cast<std::ptrdiff_t>(draw_base), rivers_.end());
-        for (RiverDraw& d : cached_river_draws_) d.first -= static_cast<uint32_t>(vert_base);
-    }
-    {   // GWS_WATER_LOG=1: what joining and shaping the rivers costs a frame (W6.4).
-        const bool log_build = ::gws::live::on(::gws::live::WaterLog);
-        static double sum_ms = 0.0;
-        static int frames = 0;
-        if (log_build) {
-            sum_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_build).count();
-            if (++frames == 120) {
-                spdlog::info("[water] rivers: {} joined and shaped in {:.3f} ms a frame", ins.size(), sum_ms / frames);
-                sum_ms = 0.0; frames = 0;
-            }
-        }
-    }
-    // The water map (W2.0): rebuilt only when the rivers change.
-    if (const uint64_t key = sw::water_map_key(shaped, looks); key != map_key_ && map_grid_.image) {
-        map_key_ = key;
-        GWS_PROFILE_ZONE("water.map");
-        const sw::WaterMap m = sw::build_water_map(shaped, looks);
-        uint16_t* dst = map_grid_.begin_write();
-        const size_t layer = static_cast<size_t>(sw::WaterMap::kSize) * sw::WaterMap::kSize;
-        if (m.empty()) {
-            std::memset(dst, 0, layer * 3 * 4 * sizeof(uint16_t));
-            map_rect_ = glm::vec4(0.0f);
-        } else {
-            const std::vector<glm::vec4>* layers[3] = {&m.a, &m.b, &m.c};
-            for (int l = 0; l < 3; ++l)
-                for (size_t i = 0; i < layer; ++i) {
-                    const glm::vec4& v = (*layers[l])[i];
-                    uint16_t* o = dst + (static_cast<size_t>(l) * layer + i) * 4;
-                    for (int k = 0; k < 4; ++k) o[k] = glm::packHalf1x16(v[k]);
-                }
-            map_rect_ = glm::vec4(m.origin, 1.0f / m.extent.x, 1.0f / m.extent.y);
-        }
-    }
-    // The water field (W2.1): every body over the ground; rebuilt when the
-    // water or the ground changes, at most every ten frames (sculpting).
-    ++river_frame_count_;
-    if (field_grid_.image && ground_rect_.z > ground_rect_.x) {
-        const uint64_t key = sw::water_field_key(set, shaped, ground_rect_, ground_version_) ^
-                             (settled_version_ * 0xC2B2AE3D27D4EB4Full);
-        if (key != field_key_ && (field_key_ == 0 || river_frame_count_ - field_built_frame_ >= 10)) {
-            field_key_ = key;
-            field_built_frame_ = river_frame_count_;
-            const auto t0 = std::chrono::steady_clock::now();
-            GWS_PROFILE_ZONE("water.field");
-            auto built = std::make_shared<sw::WaterField>(sw::build_water_field(set, shaped, ground_rect_, {}, settled_at_));
-            const sw::WaterField& f = *built;
-            const bool log_field = ::gws::live::on(::gws::live::WaterLog);
-            if (log_field)
-                spdlog::info("[water] field rebuilt over {:.0f} x {:.0f} m in {:.1f} ms",
-                             f.extent.x, f.extent.y,
-                             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-            uint16_t* dst = field_grid_.begin_write();
-            const size_t layer = static_cast<size_t>(sw::WaterField::kSize) * sw::WaterField::kSize;
+        const std::vector<glm::vec4>* layers[3] = {&m.a, &m.b, &m.c};
+        for (int l = 0; l < 3; ++l)
             for (size_t i = 0; i < layer; ++i) {
-                const bool wet = f.level[i] > -1e29f;
-                // Shore: metres to the shore, signed -- in the water +, on land - (W3.4).
-                const float a[4] = {wet ? f.level[i] : -60000.0f, f.flow[i].x, f.flow[i].y,
-                                    wet ? f.shore[i] : -std::min(f.land[i], 60000.0f)};
-                const float near = f.near_level[i] > -1e29f ? f.near_level[i] : -60000.0f;   // the nearest water's level
-                // River: 1, 2 where its current is a Settle water run's (W4.6).
-                const float rv = f.river[i] ? (f.settled[i] ? 2.0f : 1.0f) : 0.0f;
-                const float b[4] = {f.depth[i], static_cast<float>(f.body[i]), rv, near};
-                for (int k = 0; k < 4; ++k) {
-                    dst[i * 4 + k] = glm::packHalf1x16(a[k]);
-                    dst[(layer + i) * 4 + k] = glm::packHalf1x16(b[k]);
-                }
+                const glm::vec4& v = (*layers[l])[i];
+                uint16_t* o = dst + (static_cast<size_t>(l) * layer + i) * 4;
+                for (int k = 0; k < 4; ++k) o[k] = glm::packHalf1x16(v[k]);
             }
-            field_rect_ = glm::vec4(f.origin, 1.0f / f.extent.x, 1.0f / f.extent.y);
-            // Wet texels summed, to skip dry grid nodes (W5.1).
-            {
-                constexpr int N = sw::WaterField::kSize;
-                field_wet_sum_.assign(static_cast<size_t>(N + 1) * (N + 1), 0u);
-                for (int z = 0; z < N; ++z)
-                    for (int x = 0; x < N; ++x) {
-                        const uint32_t wet = f.level[static_cast<size_t>(z) * N + x] > -1e29f ? 1u : 0u;
-                        field_wet_sum_[static_cast<size_t>(z + 1) * (N + 1) + (x + 1)] =
-                            wet + field_wet_sum_[static_cast<size_t>(z) * (N + 1) + (x + 1)] +
-                            field_wet_sum_[static_cast<size_t>(z + 1) * (N + 1) + x] - field_wet_sum_[static_cast<size_t>(z) * (N + 1) + x];
-                    }
-                field_wet_origin_ = f.origin;
-                field_wet_extent_ = f.extent;
-            }
-            field_copy_ = std::move(built);
-            ++field_serial_;
+        map_rect_ = glm::vec4(m.origin, 1.0f / m.extent.x, 1.0f / m.extent.y);
+    }
+}
+
+// The water field (W2.1): every body over the ground. Rebuilt when the water or the ground has
+// changed, but at most every ten frames (sculpting).
+void VulkanWaterPass::update_field() {
+    if (!field_grid_.image || ground_rect_.z <= ground_rect_.x) {
+        // No terrain: no field, and not the one of the scene that was open before.
+        field_stale_ = false;
+        field_key_ = 0;
+        field_rect_ = glm::vec4(0.0f);
+        field_wet_sum_.clear();
+        if (field_copy_) { field_copy_.reset(); ++field_serial_; }
+        return;
+    }
+    if (field_key_ != 0 && frame_count_ - field_built_frame_ < 10) return;
+    field_stale_ = false;
+    namespace sw = schizo::scene::water;
+    sw::WaterSet set;
+    set.still = lake_refs_;
+    set.ground = ground_height_;
+    const uint64_t key = sw::water_field_key(set, shaped_, ground_rect_, ground_version_) ^
+                         (settled_version_ * 0xC2B2AE3D27D4EB4Full);
+    if (key == field_key_) return;
+    field_key_ = key;
+    field_built_frame_ = frame_count_;
+    const auto t0 = std::chrono::steady_clock::now();
+    GWS_PROFILE_ZONE("water.field");
+    auto built = std::make_shared<sw::WaterField>(sw::build_water_field(set, shaped_, ground_rect_, {}, settled_at_));
+    const sw::WaterField& f = *built;
+    const bool log_field = ::gws::live::on(::gws::live::WaterLog);
+    if (log_field)
+        spdlog::info("[water] field rebuilt over {:.0f} x {:.0f} m in {:.1f} ms",
+                     f.extent.x, f.extent.y,
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    uint16_t* dst = field_grid_.begin_write();
+    const size_t layer = static_cast<size_t>(sw::WaterField::kSize) * sw::WaterField::kSize;
+    for (size_t i = 0; i < layer; ++i) {
+        const bool wet = f.level[i] > -1e29f;
+        // Shore: metres to the shore, signed -- in the water +, on land - (W3.4).
+        const float a[4] = {wet ? f.level[i] : -60000.0f, f.flow[i].x, f.flow[i].y,
+                            wet ? f.shore[i] : -std::min(f.land[i], 60000.0f)};
+        const float near = f.near_level[i] > -1e29f ? f.near_level[i] : -60000.0f;   // the nearest water's level
+        // River: 1, 2 where its current is a Settle water run's (W4.6).
+        const float rv = f.river[i] ? (f.settled[i] ? 2.0f : 1.0f) : 0.0f;
+        const float b[4] = {f.depth[i], static_cast<float>(f.body[i]), rv, near};
+        for (int k = 0; k < 4; ++k) {
+            dst[i * 4 + k] = glm::packHalf1x16(a[k]);
+            dst[(layer + i) * 4 + k] = glm::packHalf1x16(b[k]);
         }
     }
-    for (const PendingRiver& r : pending_rivers_) river_refs_.push_back({r.path, r.pc});   // where the eye may be in one (W6.1)
-    pending_rivers_.clear();
-    river_slot_ = river_frame_++ % kRiverRing;
-    rivers_ok_ = !rivers_.empty() && river_pipeline_ != VK_NULL_HANDLE &&
-        ensure_river_buffer(river_slot_, river_verts_.size() * sizeof(RiverVertex));
-    if (rivers_ok_)
-        std::memcpy(river_mapped_[river_slot_], river_verts_.data(), river_verts_.size() * sizeof(RiverVertex));
+    field_rect_ = glm::vec4(f.origin, 1.0f / f.extent.x, 1.0f / f.extent.y);
+    // Wet texels summed, to skip dry grid nodes (W5.1).
+    {
+        constexpr int N = sw::WaterField::kSize;
+        field_wet_sum_.assign(static_cast<size_t>(N + 1) * (N + 1), 0u);
+        for (int z = 0; z < N; ++z)
+            for (int x = 0; x < N; ++x) {
+                const uint32_t wet = f.level[static_cast<size_t>(z) * N + x] > -1e29f ? 1u : 0u;
+                field_wet_sum_[static_cast<size_t>(z + 1) * (N + 1) + (x + 1)] =
+                    wet + field_wet_sum_[static_cast<size_t>(z) * (N + 1) + (x + 1)] +
+                    field_wet_sum_[static_cast<size_t>(z + 1) * (N + 1) + x] - field_wet_sum_[static_cast<size_t>(z) * (N + 1) + x];
+            }
+        field_wet_origin_ = f.origin;
+        field_wet_extent_ = f.extent;
+    }
+    field_copy_ = std::move(built);
+    ++field_serial_;
+}
+
+// The lakes and the rivers' pieces that can be seen between `sides`. Pieces of one river that
+// follow each other are one draw.
+bool VulkanWaterPass::hidden(const glm::vec3& lo, const glm::vec3& hi) const { return earlier_ && earlier_->hides(lo, hi); }
+
+void VulkanWaterPass::choose_rivers(const glm::vec4 sides[4], bool look, bool& shore) {
+    // GWS_WATER_NO_CULL=1: all of them, to see whether one is left out wrongly.
+    static const bool all = std::getenv("GWS_WATER_NO_CULL") != nullptr;
+    chosen_.clear();
+    for (uint32_t i = 0; i < rivers_.size(); ++i) {
+        const RiverDraw& r = rivers_[i];
+        const glm::vec3  room(6.0f * std::abs(r.pc.p0.y) + 1.0f);   // the waves move it out of its box
+        const glm::vec3  lo = r.lo - room, hi = r.hi + room;
+        if (!all) {
+            if (!within(sides, lo - kShore, hi + kShore) || (look && hidden(lo - kShore, hi + kShore))) continue;
+            shore = true;
+            if (!within(sides, lo, hi)) continue;
+        }
+        shore = true;
+        chosen_.push_back(i);
+    }
+}
+
+void VulkanWaterPass::draw_rivers(VkCommandBuffer cmd) const {
+    if (chosen_.empty()) return;
+    const VkDeviceSize start = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &river_vbo_[river_slot_], &start);
+    vkCmdBindIndexBuffer(cmd, river_vbo_[river_slot_], river_indices_at_, VK_INDEX_TYPE_UINT32);
+    for (size_t i = 0; i < chosen_.size();) {
+        const RiverDraw& r = rivers_[chosen_[i]];
+        uint32_t count = r.count;   // with the pieces of the same river that go on where it ends
+        for (++i; r.river && i < chosen_.size(); ++i) {
+            const RiverDraw& next = rivers_[chosen_[i]];
+            if (!next.river || next.of != r.of || r.first + count != next.first) break;
+            count += next.count;
+        }
+        vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(WaterDraw), &r.pc);
+        if (r.river) vkCmdDrawIndexed(cmd, count, 1, r.first, 0, 0);
+        else         vkCmdDraw(cmd, count, 1, r.first, 0);
+    }
 }
 
 bool VulkanWaterPass::field_wet(const glm::vec2& lo, const glm::vec2& hi) const {
@@ -1465,37 +1598,51 @@ bool VulkanWaterPass::field_wet(const glm::vec2& lo, const glm::vec2& hi) const 
     return S(x1, z1) - S(x0, z1) - S(x1, z0) + S(x0, z0) > 0u;
 }
 
-bool VulkanWaterPass::water_bounds(glm::vec3& lo, glm::vec3& hi) const {
-    if (!enabled_ || (draws_.empty() && rivers_.empty() && pending_rivers_.empty())) return false;
+bool VulkanWaterPass::water_bounds(glm::vec3& lo, glm::vec3& hi, const glm::vec3& eye, const glm::mat4& sun_view, float reach) {
+    if (!enabled_ || no_water()) return false;
+    update_rivers();
     lo = glm::vec3(1e30f);
     hi = glm::vec3(-1e30f);
+    // The box is that of all of it, whatever can be seen now: a caustic must not change its
+    // place on the ground when the camera turns. What is seen only says whether there is one.
+    bool wanted = false;
+    const glm::mat3 to_world = glm::transpose(glm::mat3(sun_view));   // across, up, against the light
+    const glm::vec3 back = to_world[2];
+    const auto add = [&](const glm::vec3& mn, const glm::vec3& mx) {
+        lo = glm::min(lo, mn);
+        hi = glm::max(hi, mx);
+        if (wanted) return;
+        // Where the light that the map holds goes through its level.
+        glm::vec2 from(1e30f), to(-1e30f);
+        for (int c = 0; c < 8 && std::abs(back.y) > 0.02f; ++c) {
+            const glm::vec3 p = eye + to_world[0] * ((c & 1) ? reach : -reach) + to_world[1] * ((c & 2) ? reach : -reach);
+            const glm::vec3 at = p + back * ((((c & 4) ? mx.y : mn.y) - p.y) / back.y);
+            from = glm::min(from, glm::vec2(at.x, at.z));
+            to   = glm::max(to, glm::vec2(at.x, at.z));
+        }
+        if (from.x > to.x) { from = glm::vec2(-1e9f); to = glm::vec2(1e9f); }   // a sun on the horizon
+        const glm::vec3 a = glm::max(mn, glm::vec3(from.x - 2.0f, mn.y, from.y - 2.0f)), b = glm::min(mx, glm::vec3(to.x + 2.0f, mx.y, to.y + 2.0f));
+        constexpr float kThrow = 42.0f;   // it is followed for 40 m (caustic_photons.comp)
+        wanted = a.x <= b.x && a.z <= b.z && !hidden(a - kThrow, b + kThrow);
+    };
     for (const WaterDraw& d : draws_) {
         glm::vec3 c(d.center_sx), half(d.center_sx.w * 0.5f, std::abs(d.p0.y) + 0.1f, d.p0.x * 0.5f);
         if (d.lod.z > 0.5f) {   // the sea to the horizon: only near the camera throws caustics
             c = glm::vec3(last_cam_.x, d.center_sx.y, last_cam_.z);
             half = glm::vec3(kCasterReach, half.y, kCasterReach);
         }
-        lo = glm::min(lo, c - half);
-        hi = glm::max(hi, c + half);
+        add(c - half, c + half);
     }
-    for (const RiverVertex& v : river_verts_) {
-        lo = glm::min(lo, v.pos - glm::vec3(0.0f, 0.5f, 0.0f));
-        hi = glm::max(hi, v.pos + glm::vec3(0.0f, 0.5f, 0.0f));
-    }
-    for (const PendingRiver& r : pending_rivers_)   // not built yet: their points, widened
-        for (const glm::vec4& q : r.path) {
-            const glm::vec3 half(q.w * 1.5f + 6.0f, 0.5f, q.w * 1.5f + 6.0f);
-            lo = glm::min(lo, glm::vec3(q) - half);
-            hi = glm::max(hi, glm::vec3(q) + half);
-        }
-    return hi.x >= lo.x;
+    for (const RiverDraw& r : rivers_) add(r.lo - glm::vec3(0.0f, 0.5f, 0.0f), r.hi + glm::vec3(0.0f, 0.5f, 0.0f));
+    return wanted;
 }
 
 void VulkanWaterPass::prepare_casters(VkCommandBuffer cmd, const glm::mat4& view, const glm::mat4& proj,
                                       float time_seconds) {
     caster_prepared_ = false;
-    if (!enabled_ || (draws_.empty() && rivers_.empty() && pending_rivers_.empty()) || caster_ubo_ == VK_NULL_HANDLE) return;
-    upload_rivers();
+    if (!enabled_ || no_water() || caster_ubo_ == VK_NULL_HANDLE) return;
+    update_rivers();
+    sides_of(proj * view, caster_sides_);
     FrameUBO u{};
     u.view = view;
     u.proj = proj;
@@ -1614,14 +1761,10 @@ void VulkanWaterPass::record_casters(VkCommandBuffer cmd, VkRenderPass caster_rp
         draw_grid(cmd, kGrid, grid_bound);
     }
     if (rivers_ok_ && caster_river_pipeline_) {
-        const VkDeviceSize off = 0;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &river_vbo_[river_slot_], &off);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, caster_river_pipeline_);
-        for (const RiverDraw& r : rivers_) {
-            vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                               0, sizeof(WaterDraw), &r.pc);
-            vkCmdDraw(cmd, r.count, 1, r.first, 0);
-        }
+        bool any = false;
+        choose_rivers(caster_sides_, false, any);
+        draw_rivers(cmd);
     }
 }
 

@@ -10,6 +10,7 @@ add_library(editor_core STATIC
     src/field_edits.cpp
     src/object_edits.cpp
     src/undo_redo_manager.cpp
+    src/water_stamp.cpp
     src/objects_step.cpp
     src/object_copies.cpp
     src/object_clipboard.cpp
@@ -145,6 +146,7 @@ target_sources(editor
         src/viewport_bar.cpp
         src/test_input.cpp
         src/view_camera.cpp
+        src/water_surfaces.cpp
         src/water_tools.cpp
         src/project.cpp
         src/project_launcher.cpp

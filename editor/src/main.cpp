@@ -119,6 +119,7 @@
 #include "open_project.h"
 #include "open_documents.h"
 #include "play_mode.h"
+#include "water_surfaces.h"
 #include "water_tools.h"
 #include "editor_scene.h"
 #include "prefabs.h"            // SaveAsPrefab, FlushPrefabEdits
@@ -13711,169 +13712,14 @@ int main(int argc, char** argv) {
                 // equal shadow_view_proj. Easiest: pass identity view and
                 // shadow_view_proj as proj — the shadow_map's caster shader
                 // only uses `proj * view * model`, so the split doesn't matter.
-                // The water's surfaces this frame -- collected before the shadow stage, since
-                // the caustics (0.9.3) are fitted around them; drawn after SSR as before.
+                // The water's surfaces -- before the shadow stage, since the caustics (0.9.3)
+                // are fitted around them; drawn after SSR as before.
                 static float water_time = 0.0f;
                 water_time += world_dt;
                 if (water_pass && !fx_off(::gws::live::NoWater)) {
                     GWS_PROFILE_ZONE("water.collect");
-                    water_pass->begin_frame();
-                    if (auto wscene = editor_state.editor_scene->GetScene()) {
-                        // The ground under open water (0.9.27): the sea is water only
-                        // where the land is below it.
-                        water_pass->set_ground_height(
-                            [ws = std::weak_ptr<schizo::scene::Scene>(wscene)](float x, float z, float& h) {
-                                auto sc = ws.lock();
-                                if (!sc) return false;
-                                bool any = false;
-                                for (const auto& e : sc->EntitiesWithAny<schizo::scene::TerrainComponent>()) {
-                                    auto tc = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
-                                    if (!tc || !e->IsActiveInHierarchy()) continue;
-                                    const glm::vec3 o = e->GetTransform()->GetWorldPosition();
-                                    const float half = tc->GetSize() * 0.5f;
-                                    if (std::abs(x - o.x) > half || std::abs(z - o.z) > half) continue;
-                                    const float g = o.y + tc->SampleHeightLocal(x - o.x, z - o.z);
-                                    h = any ? std::max(h, g) : g;
-                                    any = true;
-                                }
-                                return any;
-                            });
-                        // The ground's extent and version: the water field covers it
-                        // and is rebuilt when it changes (0.9.28).
-                        {
-                            glm::vec4 rect(1e30f, 1e30f, -1e30f, -1e30f);
-                            uint64_t version = 1469598103934665603ull;
-                            for (const auto& e : wscene->EntitiesWithAny<schizo::scene::TerrainComponent>()) {
-                                auto tc = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
-                                if (!tc || !e->IsActiveInHierarchy()) continue;
-                                const glm::vec3 o = e->GetTransform()->GetWorldPosition();
-                                const float half = tc->GetSize() * 0.5f;
-                                rect = glm::vec4(std::min(rect.x, o.x - half), std::min(rect.y, o.z - half),
-                                                 std::max(rect.z, o.x + half), std::max(rect.w, o.z + half));
-                                const float pos[3] = {o.x, o.y, o.z};
-                                uint64_t bits[2] = {tc->Version(), 0};
-                                std::memcpy(&bits[1], pos, sizeof(float) * 2);
-                                version = (version ^ bits[0] ^ (bits[1] * 31u) ^ static_cast<uint64_t>(std::hash<float>{}(pos[2]))) * 1099511628211ull;
-                            }
-                            if (rect.z > rect.x) water_pass->set_ground_extent(rect, version);
-                            const int water_debug = ::gws::live::int_or(::gws::live::WaterDebug, 0);
-                            // The editor's depth view (W4.5) when the env does not pick one.
-                            water_pass->set_debug_view(water_debug ? water_debug
-                                                       : (editor_state.terrain_tool == TerrainTool::Water && editor_state.water_show_depth ? 11 : 0));
-                            // Dry volumes (W6.2): the nearest few to the camera.
-                            {
-                                struct Dry { glm::mat4 to_unit; bool ell; float dist; };
-                                std::vector<Dry> dry;
-                                for (const auto& e : wscene->EntitiesWithAny<schizo::scene::DryVolumeComponent>()) {
-                                    if (!e || !e->IsActiveInHierarchy() || !e->GetTransform()) continue;
-                                    const auto dv = e->GetComponent<schizo::scene::DryVolumeComponent>();
-                                    const glm::mat4 m = e->GetTransform()->GetWorldMatrix();
-                                    const bool ell = dv->GetShape() == schizo::scene::DryVolumeComponent::Shape::Ellipsoid;
-                                    const auto d = schizo::scene::water::make_dry_shape(m, dv->GetSize(), ell);
-                                    dry.push_back({d.to_unit, ell, glm::length(glm::vec3(m[3]) - cam.position)});
-                                }
-                                std::sort(dry.begin(), dry.end(), [](const Dry& a, const Dry& b) { return a.dist < b.dist; });
-                                std::vector<glm::mat4> mats;
-                                std::vector<bool> ells;
-                                for (const Dry& d : dry) { mats.push_back(d.to_unit); ells.push_back(d.ell); }
-                                water_pass->set_dry_volumes(mats, ells);
-                            }
-                            // Settle water's current (W4.6), baked into the terrains.
-                            {
-                                std::vector<std::pair<glm::vec3, std::shared_ptr<schizo::scene::TerrainComponent>>> st;
-                                uint64_t sv = 0;
-                                for (const auto& e : wscene->EntitiesWithAny<schizo::scene::TerrainComponent>()) {
-                                    auto tc = e ? e->GetComponent<schizo::scene::TerrainComponent>() : nullptr;
-                                    if (!tc || !e->IsActiveInHierarchy() || !tc->HasSettledFlow()) continue;
-                                    st.push_back({e->GetTransform()->GetWorldPosition(), tc});
-                                    sv = (sv ^ tc->SettledFlowVersion() ^ (static_cast<uint64_t>(e->GetId()) << 40)) * 1099511628211ull;
-                                }
-                                if (st.empty()) water_pass->set_settled_flow({}, 0);
-                                else
-                                    water_pass->set_settled_flow([st](const glm::vec2& p, glm::vec2& v) {
-                                        for (const auto& [o, tc] : st)
-                                            if (tc->SettledFlowAt(p.x - o.x, p.y - o.z, v)) return true;
-                                        return false;
-                                    }, sv);
-                            }
-                            editor_state.water_field = water_pass->field();
-                            // A Settle water run that has ended (W4.6): bake it.
-                            if (auto& job = editor_state.settle_job; job && job->done) {
-                                if (job->stop) {
-                                    editor_state.set_status("Settle water stopped; nothing changed");
-                                } else if (job->scene != wscene.get()) {
-                                    editor_state.set_status("Settle water ran on the scene before: nothing changed");
-                                } else if (job->result.empty()) {
-                                    editor_state.set_status("Settle water: no water that moves");
-                                } else {
-                                    const int n = BakeSettled(editor_state, wscene, job->result, "Settle water");
-                                    char msg[200];
-                                    std::snprintf(msg, sizeof(msg), "Water settled: %zu places, up to %.1f m/s (%.1f s)",
-                                                  job->result.cells, job->result.max_speed, job->ms / 1000.0);
-                                    editor_state.set_status(msg);
-                                    std::vector<float> sp;
-                                    for (const glm::vec2& v : job->result.flow)
-                                        if (!std::isnan(v.x)) sp.push_back(glm::length(v));
-                                    std::sort(sp.begin(), sp.end());
-                                    auto pct = [&](float q) { return sp.empty() ? 0.0f : sp[static_cast<size_t>(q * (sp.size() - 1))]; };
-                                    spdlog::info("[water] settle: {} steps, {} cells, scale {:.2f}, speed median {:.2f} / 95% {:.2f} / max {:.2f} m/s "
-                                                 "(drawn: mean {:.2f}, max {:.2f}), {:.0f} ms, baked into {} terrain(s)",
-                                                 job->result.steps, job->result.cells, job->result.scale, pct(0.5f), pct(0.95f),
-                                                 job->result.max_speed, job->result.drawn_mean, job->result.drawn_max, job->ms, n);
-                                }
-                                job.reset();
-                            }
-                        }
-                        // Entities with water or terrain only, in scene order -- the
-                        // union, so an entity with both still adds its standalone
-                        // surface before its terrain water, as the full scan did.
-                        for (const auto& went : wscene->EntitiesWithAny<
-                                 schizo::scene::WaterComponent, schizo::scene::TerrainComponent>()) {
-                            if (!went || !went->IsActiveInHierarchy()) continue;
-                            // Standalone water surfaces.
-                            if (auto wc = went->GetComponent<schizo::scene::WaterComponent>()) {
-                                if (wc->IsRiver()) {
-                                    // One continuous ribbon along the river's path (world space).
-                                    static std::vector<glm::vec4> wpath;
-                                    wpath.clear();
-                                    const glm::vec3 wo = went->GetTransform()->GetWorldPosition();
-                                    for (const glm::vec4& q : wc->GetPath())
-                                        wpath.push_back(glm::vec4(wo.x + q.x, wo.y + q.z, wo.z + q.y, q.w));
-                                    water_pass->add_river(wpath, wc->GetDeepColor(), wc->GetShallowColor(),
-                                                          wc->GetWaveHeight(), wc->GetWaveSpeed(), wc->GetWaveScale(),
-                                                          wc->GetClarity(), wc->GetReflectivity());
-                                } else if (wc->HasMask()) {
-                                    // A lake with a shape: water over its basin only.
-                                    water_pass->add_lake(
-                                        went->GetTransform()->GetWorldPosition(),
-                                        wc->GetSize(), wc->GetMaskNx(), wc->GetMaskNz(), wc->GetMask(),
-                                        wc->GetDeepColor(), wc->GetShallowColor(),
-                                        wc->GetWaveHeight(), wc->GetWaveSpeed(), wc->GetWaveScale(),
-                                        wc->GetClarity(), wc->GetReflectivity(), wc->GetPriority());
-                                } else {
-                                    water_pass->add_water(
-                                        went->GetTransform()->GetWorldPosition(),
-                                        wc->GetSize(), wc->GetDeepColor(), wc->GetShallowColor(),
-                                        wc->GetWaveHeight(), wc->GetWaveSpeed(), wc->GetWaveScale(),
-                                        wc->GetClarity(), wc->GetReflectivity(), wc->GetPriority());
-                                }
-                            }
-                            // Terrain-integrated water: one surface covering the
-                            // terrain rect at origin.y + water level.
-                            if (auto twc = went->GetComponent<schizo::scene::TerrainComponent>()) {
-                                if (twc->IsWaterEnabled()) {
-                                    glm::vec3 base = went->GetTransform()->GetWorldPosition();
-                                    base.y += twc->GetWaterLevel();
-                                    water_pass->add_water(
-                                        base, glm::vec2(twc->GetSize()),
-                                        twc->GetWaterDeepColor(), twc->GetWaterShallowColor(),
-                                        twc->GetWaterWaveHeight(), twc->GetWaterWaveSpeed(),
-                                        twc->GetWaterWaveScale(), twc->GetWaterClarity(),
-                                        twc->GetWaterReflectivity(), 0, twc->IsWaterToHorizon());
-                                }
-                            }
-                        }
-                    }
+                    water_pass->set_earlier_view(&earlier.view());
+                    FeedWater(editor_state, *water_pass, cam.position);
                     if (g_buffer) {
                         g_buffer->set_wind_time(water_time);
                         // The wind foliage bends in: the scene's, unless a script has taken it over.
@@ -13925,9 +13771,6 @@ int main(int argc, char** argv) {
                         for (const auto& d : *list)
                             if (d.mesh && d.material && d.material->params().casts_caustics())
                                 caustic_casters.push_back(d);
-                    glm::vec3 wlo, whi;
-                    if (water_pass && !fx_off(::gws::live::NoWater) && water_pass->water_bounds(wlo, whi))
-                        caustic_extra.emplace_back(wlo, whi);
                     VulkanCausticsPass::SunSpace sun;
                     sun.view = shadow_light_view;
                     sun.view_proj = shadow_view_proj;
@@ -13937,6 +13780,10 @@ int main(int argc, char** argv) {
                     sun.direction = shadow_light_dir;
                     sun.camera = cam.position;
                     sun.camera_view_proj = cam.proj * cam.view;
+                    glm::vec3 wlo, whi;
+                    if (water_pass && !fx_off(::gws::live::NoWater) &&
+                        water_pass->water_bounds(wlo, whi, cam.position, sun.view, caustics->range()))
+                        caustic_extra.emplace_back(wlo, whi);
                     caustics_on = caustics->fit(caustic_casters, caustic_extra, sun);
                 }
 

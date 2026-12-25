@@ -34,6 +34,7 @@ namespace gws::renderer::gpu {
 
 class VulkanDevice;
 class VulkanGBuffer;
+class HzbView;
 
 class VulkanWaterPass {
 public:
@@ -51,10 +52,12 @@ public:
     VulkanWaterPass(const VulkanWaterPass&) = delete;
     VulkanWaterPass& operator=(const VulkanWaterPass&) = delete;
 
-    /// Reset the per-frame surface list (call once per frame before add_water).
-    void begin_frame() { draws_.clear(); rivers_.clear(); river_verts_.clear(); pending_rivers_.clear(); lake_refs_.clear(); river_refs_.clear(); rivers_uploaded_ = false; }
+    /// The surfaces stay until something about them changes. `stamp` is a number for all that
+    /// would be added now, the ground and the settled flow included. When it is the same as last
+    /// time there is nothing to do; when it returns true, all of them have to be added again.
+    bool begin_surfaces(uint64_t stamp);
 
-    /// Register one water surface for this frame.
+    /// One water surface.
     void add_water(const glm::vec3& center, const glm::vec2& size,
                    const glm::vec3& deep_color, const glm::vec3& shallow_color,
                    float wave_height, float wave_speed, float wave_scale,
@@ -73,7 +76,7 @@ public:
 
     /// A river: one continuous ribbon along `path` -- world (x, level, z,
     /// half width) points downstream -- its ripples flowing at `flow_speed`
-    /// (faster where it falls steeply). Built once the frame's lakes and seas
+    /// (faster where it falls steeply). Built once all the lakes and seas
     /// are known: an end that lies in one eases to its level, runs on a little
     /// under its surface and calms to still water, so the river and the lake
     /// meet without a seam (0.9.22).
@@ -85,8 +88,8 @@ public:
     /// A lake with a shape: the rect at `center` (world; y = level) of `size`,
     /// water only where `mask` (nz rows of nx) is set. Drawn as a mesh over
     /// those cells, not the whole rect -- so it does not flood a river valley
-    /// or another lake inside its bounding box. The mesh is kept between
-    /// frames while the lake does not change.
+    /// or another lake inside its bounding box. The mesh is kept while the
+    /// lake does not change.
     void add_lake(const glm::vec3& center, const glm::vec2& size, int nx, int nz, const std::vector<uint8_t>& mask,
                   const glm::vec3& deep_color, const glm::vec3& shallow_color,
                   float wave_height, float wave_speed, float wave_scale,
@@ -111,6 +114,9 @@ public:
                  const std::function<void(const char*)>& step = {});   // "copy", "depth", "wet", "surface", "under"
 
     void set_enabled(bool e) { enabled_ = e; }
+    /// What an earlier frame showed (hzb_view.h): water behind it is not drawn, nor its wet
+    /// shore, and it throws no caustics on what cannot be seen. Null: all in the picture is drawn.
+    void set_earlier_view(const HzbView* view) { earlier_ = view; }
     /// The ground's height at world (x, z) -- false where none is known. Open
     /// water (a rect without a shape: the terrain's sea, a placed rect) is only
     /// water where the ground lies below it; without this a river anywhere near
@@ -179,8 +185,10 @@ public:
     uint64_t field_serial() const { return field_serial_; }
 
     // ---- Water as a caustic caster (0.9.3) ----
-    /// The world box around this frame's water; false when there is none.
-    bool water_bounds(glm::vec3& lo, glm::vec3& hi) const;
+    /// The world box around the water; false when there is none, or when none of it throws light
+    /// on anything that is seen. The sun's map reaches `reach` metres around the eye, across the
+    /// way the light goes (`sun_view`).
+    bool water_bounds(glm::vec3& lo, glm::vec3& hi, const glm::vec3& eye, const glm::mat4& sun_view, float reach);
     /// Before the caustics pass draws its casters, outside a render pass: the sun's
     /// view and projection of its fitted box, and this frame's water time (the one
     /// execute() will be given, so the caustic moves with the surface).
@@ -222,44 +230,60 @@ private:
         glm::vec2 along;         // metres along, -1..1 across
         glm::vec2 blend{1.0f, 0.0f};   // x = how much of it shows, y = how soft its sides are (0.9.26)
     };
+    // What is drawn from the vertex buffer: a lake's mesh, or a piece of a river.
     struct RiverDraw {
         WaterDraw pc;
-        uint32_t  first = 0, count = 0;
-        // Where a river runs into other water (0.9.26): its last metres are
-        // drawn after all the water is shaded, faded into what it joins,
-        // instead of fighting the lake's swell for the nearest-water depth.
+        uint32_t  first = 0, count = 0;      // of the indices for a river, of the vertices for a lake
+        bool      river = false;
+        uint32_t  of = 0;                    // which of rivers_in_ or lakes_in_
+        glm::vec3 lo{0.0f}, hi{0.0f};        // the box around its vertices
     };
-    std::vector<RiverDraw>   rivers_;
-    std::vector<RiverVertex> river_verts_;
     struct LakeMesh {
         uint64_t key = 0;
         std::vector<RiverVertex> verts;
-        uint32_t used = 0;   // frames since it was last asked for
+        glm::vec3 lo{1e30f}, hi{-1e30f};
     };
-    std::vector<LakeMesh> lake_meshes_;
-    // This frame's rivers, built in upload_rivers() once the lakes and seas
-    // they may run into are known (0.9.22).
-    struct PendingRiver {
+    // As added: begin_surfaces().
+    struct LakeIn {
+        WaterDraw pc;
+        std::shared_ptr<const LakeMesh> mesh;
+    };
+    struct RiverIn {
         std::vector<glm::vec4> path;   // world x, level, z, half width
         WaterDraw pc;
     };
-    std::vector<PendingRiver> pending_rivers_;
-    // This frame's rivers as drawn (world x, level, z, half width) with their
-    // look: which one the camera is in (W6.1).
-    struct RiverRef {
-        std::vector<glm::vec4> path;
-        WaterDraw pc;
-    };
-    std::vector<RiverRef> river_refs_;
-    // The rivers as last built (W6.4): joining and shaping them costs ~0.1 ms
-    // a river a frame (3.6 ms for 40), so while nothing they depend on
-    // changes (their paths and looks, the still water, the ground) the last
-    // build is drawn again.
-    uint64_t river_cache_key_ = 0;
-    std::vector<schizo::scene::water::ShapedRiver> cached_shaped_;
-    std::vector<RiverDraw>   cached_river_draws_;    // `first` from the start of cached_river_verts_
-    std::vector<RiverVertex> cached_river_verts_;
-    uint64_t river_build_key() const;
+    uint64_t             surfaces_stamp_ = 0;
+    bool                 surfaces_new_   = false;   // added again, and update_rivers() has not seen them yet
+    bool                 stamp_tested_   = false;   // GWS_TEST_WATER_STAMP: added again although it was the same
+    std::vector<LakeIn>  lakes_in_;
+    std::vector<RiverIn> rivers_in_;
+    // Still water a river can end in: a shaped lake (mask) or a whole rect (an open surface,
+    // mask empty).
+    std::vector<schizo::scene::water::StillWater> lake_refs_;
+    bool no_water() const { return draws_.empty() && lakes_in_.empty() && rivers_in_.empty(); }
+
+    // Made of them by update_rivers(): the rivers joined and shaped, and what is drawn. On a map
+    // of 16 km that is a few hundred kilometres of river, so it is done only when one of them, a
+    // lake or the ground has changed (NEW-20: before, the finished rivers were compared and
+    // copied in every frame).
+    uint64_t shape_key_ = 0, looks_key_ = 0;
+    std::vector<schizo::scene::water::ShapedRiver> shaped_;
+    std::vector<RiverDraw>   rivers_;        // the lakes, then the rivers' pieces
+    std::vector<RiverVertex> river_verts_;
+    std::vector<uint32_t>    river_indices_;
+    std::vector<std::shared_ptr<const LakeMesh>> lake_meshes_;   // kept: a lake that has not changed has its mesh already
+    void     update_rivers();
+    void     shape_rivers();
+    void     build_river(uint32_t river, const schizo::scene::water::ShapedRiver& s);
+    void     update_map();
+    void     update_field();
+    uint64_t shape_key() const, looks_key() const;
+    // What of rivers_ is to be drawn: `sides` of the picture; `look`: and not behind something.
+    void     choose_rivers(const glm::vec4 sides[4], bool look, bool& shore);
+    void     draw_rivers(VkCommandBuffer cmd) const;
+    std::vector<uint32_t> chosen_;
+    bool     hidden(const glm::vec3& lo, const glm::vec3& hi) const;
+    const HzbView* earlier_ = nullptr;
     bool fft_wanted() const;   // some water this frame has the FFT waves (W5.2)
     // The FFT waves' own clock: the frame's time, run at the Wave speed of
     // the biggest water that has them (one set of waves serves all of it).
@@ -279,17 +303,14 @@ private:
     glm::mat4 shadow_vp_{1.0f};
     bool      shadow_on_ = false, shadow_bound_ = false;
     bool find_camera_water(const glm::vec3& cam, WaterDraw& pc, float& level) const;
-    // This frame's still water a river can end in: a shaped lake (mask) or a
-    // whole rect (an open surface, mask empty).
-    std::vector<schizo::scene::water::StillWater> lake_refs_;
     std::function<bool(float, float, float&)> ground_height_;
-    void build_river(const PendingRiver& r, const schizo::scene::water::ShapedRiver& s);
     static constexpr uint32_t kRipples = 24;   // must match water.frag
     glm::vec4 ripples_[kRipples] = {};         // x, z, start time, strength
     uint32_t  ripple_next_ = 0;
     float     time_now_ = 0.0f;
-    // Vertex buffers for the rivers, a ring of three: the one written this
-    // frame was last read three frames ago (two in flight), so it is free.
+    // The rivers' vertices, and their indices behind them. Three buffers: a change goes into
+    // the next one, which nothing has drawn since the last change but one, so for two frames
+    // at least. No more than two are in flight, so it is free.
     static constexpr uint32_t kRiverRing = 3;
     // The procedural grids' indices (0.9.40, water.vert): a grid of q x q quads as
     // (q + 1)^2 lattice points, each shaded once and shared by its six triangles --
@@ -304,14 +325,11 @@ private:
     VkDeviceMemory river_mem_[kRiverRing]    = {};
     void*          river_mapped_[kRiverRing] = {};
     VkDeviceSize   river_cap_[kRiverRing]    = {};
-    uint32_t       river_frame_ = 0;
+    VkDeviceSize   river_indices_at_ = 0;      // in the buffer drawn now
     VkPipeline     river_pipeline_ = VK_NULL_HANDLE;
     bool ensure_river_buffer(uint32_t slot, VkDeviceSize bytes);
-    // This frame's rivers go into the ring once, for the casters and the shading alike.
-    bool     rivers_uploaded_ = false;
     bool     rivers_ok_ = false;
     uint32_t river_slot_ = 0;
-    void upload_rivers();
     // The caster side (0.9.3): the sun's frame block and set, and pipelines for the
     // caustics pass's caster render pass.
     VkBuffer         caster_ubo_ = VK_NULL_HANDLE;
@@ -321,6 +339,7 @@ private:
     VkPipeline       caster_pipeline_ = VK_NULL_HANDLE;
     VkPipeline       caster_river_pipeline_ = VK_NULL_HANDLE;
     bool             caster_prepared_ = false;
+    glm::vec4        caster_sides_[4]{};   // of the box that the casters are drawn into
     bool create_caster_pipelines(VkRenderPass rp);
     // Must match the shader's FrameUBO (std140, 192 bytes).
     struct FrameUBO {
@@ -413,8 +432,9 @@ private:
     // (level, current x, current z, shore distance), (depth, body, river, 0).
     GpuGrid   field_grid_;
     uint64_t  field_key_ = 0;
+    bool      field_stale_ = false;      // the water or the ground has changed since it was compared
     uint32_t  field_built_frame_ = 0;
-    uint32_t  river_frame_count_ = 0;
+    uint32_t  frame_count_ = 0;
     glm::vec4 field_rect_{0.0f};
     glm::vec4 ground_rect_{0.0f};
     uint64_t  ground_version_ = 0;

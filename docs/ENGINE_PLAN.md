@@ -111,7 +111,6 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-19] | Keep the look with the scene | Partial | colour effects, bloom, ambient strength, shadow softness and the clouds' look last until the editor closes and never reach a game | S |
 | [REN-20] | Drawn styles: outlines, cel shading | Missing | posterize is the only one. The material graph is the base for the rest | M |
 | [REN-21] | Shadow rays spread over several frames | Missing | needs REN-1 | M |
-| NEW-20 | Rivers and plants of a large map only when something changes | Missing | on a map of 16 km they take 13 of 25 ms on the main thread in every frame | M |
 | [REN-22] | Cheaper water and caustics | Partial | under the sea the caustics cost 2.4 ms, the water's surface 2.4 ns a pixel, and the caustics hold 257 MB | M |
 | NEW-28 | A largest distance to see an object from | Missing | per object, for large maps | S |
 | [REN-23] | Ray tracing sees the LOD that is drawn | Missing | glTF meshes with LOD tiers: one acceleration structure per tier | M |
