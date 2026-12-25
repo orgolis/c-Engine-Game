@@ -112,7 +112,6 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-23] | Ray tracing sees the LOD that is drawn | Missing | glTF meshes with LOD tiers: one acceleration structure per tier | M |
 | [REN-24] | Fade between the LODs of ordinary meshes | Partial | foliage fades, meshes jump | S |
 | NEW-17 | Draw both sides of a two-sided surface | Missing | a glTF, FBX or USD can ask for it, and Blender does so unless told otherwise. The back of a flag or a leaf cannot be seen | M |
-| NEW-18 | Levels of detail for what cannot get simpler | Partial | a tile of a city stops at two thirds of its triangles, and keeps those three times: 90 MB for 362 tiles. From above the whole city is drawn in full | M |
 
 ### Physics
 
@@ -153,6 +152,7 @@ Mixer panel.
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
 | [AUD-2] | Reverb zones and effects on a bus | Missing | | M |
+| NEW-31 | Sounds as OGG and FLAC | Missing | WAV and MP3 are read. The editor shows the others too, and the log says that they cannot be read | S |
 | [AUD-3] | Headphone sound (HRTF) | Missing | | M |
 | [AUD-4] | Voice chat | Missing | near and by team | M |
 | [AUD-5] | Sound made at run time | Missing | engines, wind | M |

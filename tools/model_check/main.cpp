@@ -486,6 +486,43 @@ static int check_depth_levels(VulkanDevice& device) {
     return failures;
 }
 
+/// A flat field gets simpler, the houses on it do not: every level of detail has to be
+/// smaller than the one before, or it is not there.
+static int check_levels() {
+    std::vector<SceneVertex> points;
+    std::vector<uint32_t> corners;
+    const auto quad = [&](glm::vec3 at, glm::vec3 u, glm::vec3 v) {
+        const uint32_t first = static_cast<uint32_t>(points.size());
+        for (const glm::vec2 c : {glm::vec2(0, 0), glm::vec2(1, 0), glm::vec2(1, 1), glm::vec2(0, 1)}) {
+            SceneVertex p{};
+            p.position = at + u * c.x + v * c.y;
+            p.normal = glm::normalize(glm::cross(u, v));
+            points.push_back(p);
+        }
+        for (const uint32_t c : {0u, 1u, 2u, 0u, 2u, 3u}) corners.push_back(first + c);
+    };
+    for (int i = 0; i < 400; ++i) quad({i % 20 * 5.0f, 0, i / 20 * 5.0f}, {5, 0, 0}, {0, 0, 5});
+    for (int i = 0; i < 100; ++i) {      // signs that stand alone: nothing to join
+        const glm::vec3 at(i % 10 * 10.0f, 1.0f, i / 10 * 10.0f);
+        quad(at, {4, 0, 0}, {0, 4, 0});
+        quad(at + glm::vec3(0, 0, 3), {4, 0, 0}, {0, 4, 0});
+    }
+    std::vector<gws::renderer::gpu::Submesh> parts(1);
+    gws::renderer::gpu::MeshLod full{};
+    full.index_count = static_cast<uint32_t>(corners.size());
+    parts[0].lods.push_back(full);
+    gws::renderer::gpu::Mesh::generate_lods(points, corners, parts, {0.50f, 0.25f, 0.10f}, {16.0f, 40.0f, 90.0f});
+    const auto& lods = parts[0].lods;
+    bool ok = lods.size() > 1;
+    std::string sizes;
+    for (size_t i = 0; i < lods.size(); ++i) {
+        sizes += (i ? ", " : "") + std::to_string(lods[i].index_count / 3);
+        ok = ok && (i == 0 || lods[i].index_count * 10 <= lods[i - 1].index_count * 9);
+    }
+    std::printf("[%s] each level of detail is smaller than the one before: %s triangles\n", ok ? "OK  " : "FAIL", sizes.c_str());
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::printf("=== model_check: custom-model load + culling + collider ===\n");
@@ -534,7 +571,7 @@ int main(int argc, char** argv) {
     gws::jobs::JobSystem::instance().init();
 
     schizo::editor::AssetMeshCache cache;
-    int failures = argc > 1 ? 0 : check_plates(device, pool) + check_rays(device, pool) + check_pool(device, layout) + check_depth_levels(device);
+    int failures = argc > 1 ? 0 : check_levels() + check_plates(device, pool) + check_rays(device, pool) + check_pool(device, layout) + check_depth_levels(device);
 
     for (const std::string& path : paths) {
         const auto* scene = cache.get_or_load(path, &device, pool);

@@ -11,6 +11,7 @@ NEW-10 has no place in the order yet. **NEW-15** turned up while 1d was built. *
 is a wish that goes first. [AI-1] and [REN-6] belong to it, so they moved up into 1e and
 kept their numbers. **NEW-17** to **NEW-20** turned up while 1f was built. **NEW-21** to
 **NEW-30** come from tests on maps of 16 and 32 km with up to 36,000 objects. They go first in 2b.
+**NEW-31** turned up with [AUD-1].
 
 ## The order
 
@@ -104,7 +105,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] NEW-23 · The player's own neck is in the picture in first person (S)
 - [ ] NEW-26 · A terrain has at most 2,048 cells a side, and nothing says so (M)
 - [x] NEW-20 · Rivers and plants of a large map cost 13 ms in every frame (M)
-- [ ] NEW-18 · What cannot get simpler has no levels of detail (M)
+- [x] NEW-18 · What cannot get simpler has no levels of detail (M)
 - [ ] NEW-24 · Every object costs time in every frame, also when nothing changes (M)
 - [x] **28** · [FND-4] · A list of scripted entities (S)
 - [ ] **29** · [FND-3] · One "nothing changed" test (S)
@@ -305,6 +306,7 @@ Each group matters for one kind of game. **The group you choose moves up to righ
 - [ ] **129** · [ANI-1] · Additive layers and montage sections (M)
 - [ ] **130** · [ANI-2] · Powered ragdolls (M)
 - [ ] **131** · [AUD-2] · Reverb zones and effects on a bus (M)
+- [ ] NEW-31 · Sounds as OGG and FLAC (S)
 - [ ] **132** · [REN-16] · Decals (M)
 - [ ] **133** · [GAM-13] · Fast travel, codex, difficulty and more (S)
 
@@ -495,16 +497,6 @@ steps 3 and 4.
   has to grow with it: the time to build and to sculpt, the physics' height field, and the
   memory for the pieces near and far. *Proof:* the same hill at 2,048 and at 4,096 has the
   same height at the same place, for the picture and for the player.
-- **NEW-18** (M) **What cannot get simpler has no levels of detail.** `Mesh::generate_lods`
-  keeps every edge, so the tiles of a city, thousands of small boxes in one mesh, cannot get
-  simpler than two thirds. It compares a level only with the full mesh, so the second and the
-  third repeat the first: about 90 MB for 362 tiles, and the time to calculate them. From
-  320 m above a city of 11.5 million triangles 6.8 million are drawn, and they alone take 67
-  to 77 ms. Stop when a level is less than a tenth smaller than the one before. For what is
-  far away use a coarser method that may join walls which do not touch
-  (`meshopt_simplifySloppy`), as long as its error is under a pixel. *Proof:* a check with a
-  shape that cannot get simpler, the memory and the triangles before and after, the times
-  from above, and the same picture.
 - **NEW-24** (M) **Every object costs time in every frame, also when nothing changes.** With
   36,180 objects at rest the main thread needs 43 ms a frame. 13 of them make the list of
   what is drawn: for each object with a model of its own, the model and the material are
@@ -944,7 +936,11 @@ which decides the order of the rest.
   over four terrains. *After* [WLD-1], [WLD-6].
 - **114 · [WLD-2]** (L) **Merged far geometry.** While cooking, merge the far meshes of a
   cell into one simple mesh with one baked texture. Show it while the cell itself is not
-  loaded. *Proof:* the same view with and without, and the number of draws. *After* [WLD-1].
+  loaded. A town that is one mesh of thousands of boxes needs it most: from 320 m above, 6.8
+  of 11.5 million triangles are drawn. Leaving out small corners and houses under half a pixel
+  was tried (NEW-18), and helps only from 17 km. So a block of houses has to become one box
+  with a picture of its walls. *Proof:* the same view with and without, the number of draws and
+  of triangles. *After* [WLD-1].
 
 #### 9b. Time, weather, plants, sound
 
@@ -1009,6 +1005,9 @@ Each group matters for one kind of game. **The group you choose moves up to righ
 - **131 · [AUD-2]** (M) **Reverb zones and effects on a bus.** Filter and reverb on a bus of
   our own mixer, then an area that fades them in, as a fog volume does. *Proof:* steps in a
   cave.
+- **NEW-31** (S) **Sounds as OGG and FLAC.** The Asset Browser shows them and an object takes
+  them, but `engine/core/audio/sound_file.cpp` opens only WAV and MP3. Add a decoder for
+  each. *Proof:* the same sound in four formats, short and long.
 - **132 · [REN-16]** (M) **Decals.** A box that writes into the G-buffer between geometry
   and lighting. *Proof:* a bullet hole on a corner.
 - **133 · [GAM-13]** (S) **Fast travel, codex, difficulty and more.** Eight small things,

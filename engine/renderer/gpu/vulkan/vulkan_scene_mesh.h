@@ -185,7 +185,8 @@ public:
     /// `lod_ratios`: each entry is the target index-count ratio relative to
     /// the source (e.g. 0.5 = 50%, 0.25 = 25%). One LOD tier per ratio is
     /// generated and assigned a `distance_threshold` from `lod_distances`
-    /// (which must be the same length).
+    /// (which must be the same length). A tier less than a tenth smaller than
+    /// the one before is left out, and so are those after it.
     static void generate_lods(const std::vector<SceneVertex>& vertices,
                               std::vector<uint32_t>& indices,
                               std::vector<Submesh>& submeshes,

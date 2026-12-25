@@ -430,6 +430,7 @@ void Mesh::generate_lods(const std::vector<SceneVertex>& vertices,
             indices.begin() + source.index_offset,
             indices.begin() + source.index_offset + source.index_count);
 
+        size_t before = source.index_count;
         for (size_t li = 0; li < lod_ratios.size(); ++li) {
             const size_t target = std::max<size_t>(
                 3, static_cast<size_t>(source.index_count * lod_ratios[li]));
@@ -450,12 +451,15 @@ void Mesh::generate_lods(const std::vector<SceneVertex>& vertices,
                 /*options=*/0,
                 &result_error);
 
-            if (simplified_count == 0 || simplified_count == source.index_count) {
-                // Nothing to do — meshopt couldn't decimate further.
+            if (simplified_count == 0 || simplified_count * 10 > before * 9) {
+                // Hardly smaller than the tier before: what cannot get simpler would
+                // be kept once for each tier (90 MB for the tiles of a city). The next
+                // ones would end at the same point.
                 spdlog::debug("Mesh::generate_lods: LOD {} ratio {:.2f} stalled at {}/{}",
-                              li + 1, lod_ratios[li], simplified_count, source.index_count);
-                continue;
+                              li + 1, lod_ratios[li], simplified_count, before);
+                break;
             }
+            before = simplified_count;
             simplified.resize(simplified_count);
 
             MeshLod lod{};
