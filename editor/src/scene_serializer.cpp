@@ -1616,7 +1616,6 @@ void apply_block(schizo::scene::Entity& e, const ParsedEntity& p, const ParsedEn
 
     if (set(&P::mesh_path, &P::mesh_use_asset) && (!is_new || !p.mesh_path.empty())) {
         MeshComponent& mc = *e.GetMeshComponent();
-        if (mc.mesh_path != p.mesh_path) mc.InvalidateCache();
         mc.mesh_path      = p.mesh_path;
         mc.use_asset_mesh = p.mesh_use_asset;
     }

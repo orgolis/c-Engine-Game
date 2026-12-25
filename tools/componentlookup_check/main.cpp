@@ -25,7 +25,6 @@
 #include "collider_component.h"
 #include "entity.h"
 #include "light_component.h"
-#include "mesh_renderer.h"
 #include "mesh_renderer_component.h"
 #include "scene.h"
 #include "script_component.h"
@@ -176,9 +175,6 @@ int main() {
     check(std::is_final_v<CameraComponent>,        "CameraComponent");
     check(std::is_final_v<ColliderComponent>,      "ColliderComponent");
     check(std::is_final_v<LightComponent>,         "LightComponent");
-    check(std::is_final_v<MeshRenderer>,           "MeshRenderer");
-    check(std::is_final_v<SkinnedMeshRenderer>,    "SkinnedMeshRenderer");
-    check(std::is_final_v<LineRenderer>,           "LineRenderer");
     check(std::is_final_v<MeshRendererComponent>,  "MeshRendererComponent");
     check(std::is_final_v<ScriptComponent>,        "ScriptComponent");
     check(std::is_final_v<TerrainComponent>,       "TerrainComponent");

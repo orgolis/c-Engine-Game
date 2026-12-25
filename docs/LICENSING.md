@@ -101,7 +101,7 @@ What the Engine contains keeps its own licence, and nearly all of these licences
 their text to be passed on. So:
 
 - Every folder in `third_party/` has the licence of what is in it.
-  (`glad` and `tinygltf` have none: the code in them was written for the Engine.
+  (`tinygltf` has none: the code in it was written for the Engine.
   `tinyusdz-parts` has nothing but licences, those of the code inside TinyUSDZ.)
 - [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) has a table of the components and
   the text of every one of these licences.

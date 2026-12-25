@@ -321,8 +321,6 @@ std::shared_ptr<Scene> Scene::Create(const SceneConfig& config) {
     auto scene = std::make_shared<Scene>(config.name);
     scene->config_ = config;
     
-    // Octree spatial partitioning disabled for MVP
-    
     spdlog::info("Created scene: {}", config.name);
     return scene;
 }
@@ -484,21 +482,6 @@ std::shared_ptr<Entity> Scene::GetEntityByName(const std::string& name) const {
     return nullptr;
 }
 
-std::vector<std::shared_ptr<Entity>> Scene::QueryAABB(const glm::vec3& min, const glm::vec3& max) const {
-    // Spatial queries disabled for MVP
-    return {};
-}
-
-std::vector<std::shared_ptr<Entity>> Scene::QuerySphere(const glm::vec3& center, float radius) const {
-    // Spatial queries disabled for MVP
-    return {};
-}
-
-std::vector<std::shared_ptr<Entity>> Scene::QueryFrustum(const glm::mat4& view_proj) const {
-    // Simplified frustum culling - would need proper frustum extraction in production
-    return entities_;
-}
-
 void Scene::Initialize() {
     if (is_initialized_) return;
     
@@ -537,9 +520,6 @@ void Scene::Update(float delta_time) {
     for (auto& entity : hooked_late_) {
         entity->LateUpdate(delta_time);
     }
-    
-    // Update spatial partitioning
-    UpdateSpatialPartitioning();
     
     // Process destroyed entities
     ProcessDestroyedEntities();
@@ -597,19 +577,7 @@ Scene::Stats Scene::GetStats() const {
         stats.component_count += static_cast<uint32_t>(entity->GetComponents().size());
     }
     
-    stats.octree_nodes = 0;
-    stats.octree_depth = 0;
-    
     return stats;
-}
-
-void Scene::UpdateSpatialPartitioning() {
-    // DISABLED: octree spatial partitioning temporarily disabled
-    // if (!octree_) return;
-    // octree_->Clear();
-    // for (const auto& entity : entities_) {
-    //     octree_->Insert(entity);
-    // }
 }
 
 void Scene::RefreshHookedEntities() {

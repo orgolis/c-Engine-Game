@@ -185,7 +185,6 @@
 #include "test_input.h"
 #include "view_camera.h"
 #include "undo_redo_manager.h"
-#include "asset_manager.h"
 #include "scene_playback_manager.h"
 #include "play_mode_changes.h"
 #include "jobs/task_runner.h"

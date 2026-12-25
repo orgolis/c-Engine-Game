@@ -7,7 +7,6 @@ using namespace schizo::scene;
 
 SceneConfig config;
 config.name = "MainScene";
-config.use_spatial_partitioning = true;
 config.gravity = {0, -9.81f, 0};
 
 auto scene = Scene::Create(config);
@@ -146,19 +145,6 @@ const auto& entities = scene->GetEntities();
 uint32_t count = scene->GetEntityCount();
 ```
 
-## Spatial Queries
-
-```cpp
-// AABB query
-auto in_box = scene->QueryAABB({-50, 0, -50}, {50, 10, 50});
-
-// Sphere query
-auto in_sphere = scene->QuerySphere({0, 0, 0}, 25.0f);
-
-// Frustum query
-auto visible = scene->QueryFrustum(view_proj_matrix);
-```
-
 ## Scene Lifecycle
 
 ```cpp
@@ -186,8 +172,6 @@ auto stats = scene->GetStats();
 std::cout << "Entities: " << stats.entity_count << std::endl;
 std::cout << "Active: " << stats.active_entity_count << std::endl;
 std::cout << "Components: " << stats.component_count << std::endl;
-std::cout << "Octree nodes: " << stats.octree_nodes << std::endl;
-std::cout << "Octree depth: " << stats.octree_depth << std::endl;
 ```
 
 ## Debugging
@@ -267,19 +251,6 @@ for (const auto& entity : scene->GetEntities()) {
 }
 ```
 
-### Spatial Culling
-```cpp
-// Query visible objects
-auto camera_pos = camera->GetTransform()->GetWorldPosition();
-auto visible = scene->QuerySphere(camera_pos, 100.0f);
-
-for (const auto& obj : visible) {
-    if (obj->IsActiveInHierarchy()) {
-        // Render object
-    }
-}
-```
-
 ### Active/Inactive Toggle
 ```cpp
 // Show UI
@@ -296,13 +267,6 @@ for (const auto& entity : scene->GetEntities()) {
 ```cpp
 struct SceneConfig {
     std::string name = "DefaultScene";
-    
-    // Spatial partitioning
-    bool use_spatial_partitioning = true;
-    glm::vec3 world_bounds_min = {-1000, -100, -1000};
-    glm::vec3 world_bounds_max = {1000, 500, 1000};
-    uint32_t octree_max_depth = 8;
-    uint32_t octree_objects_per_node = 8;
     
     // Physics
     glm::vec3 gravity = {0, -9.81f, 0};

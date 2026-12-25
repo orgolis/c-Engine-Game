@@ -84,6 +84,7 @@ target_link_libraries(editor
         network
         renderer
         gws_platform       # OS integration (dialogs, shell helpers, ...)
+        tinygltf           # triangles of a glTF model for its collider (collider_mesh.cpp)
         stb_image          # game export: icons (the decoder is built in the renderer)
         gws_jobs           # work-stealing job system (Stage 0.3)
         gws_profiler       # core CPU profiler - scoped zones (Stage 0.6)

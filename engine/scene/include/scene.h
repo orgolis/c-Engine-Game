@@ -23,13 +23,6 @@ namespace schizo::scene {
 struct SceneConfig {
     std::string name = "DefaultScene";
     
-    // Spatial partitioning
-    bool use_spatial_partitioning = true;
-    glm::vec3 world_bounds_min = glm::vec3(-1000.0f);
-    glm::vec3 world_bounds_max = glm::vec3(1000.0f);
-    uint32_t octree_max_depth = 8;
-    uint32_t octree_objects_per_node = 8;
-    
     // Physics
     glm::vec3 gravity = glm::vec3(0.0f, -9.81f, 0.0f);
 
@@ -79,7 +72,7 @@ struct SceneAtmosphere {
 
 /**
  * @class Scene
- * @brief Manages all entities in a scene with spatial partitioning and physics
+ * @brief Manages all entities in a scene
  */
 class Scene {
 public:
@@ -206,23 +199,6 @@ public:
     KeptText&       GetKeptText()       { return kept_text_; }
     const KeptText& GetKeptText() const { return kept_text_; }
 
-    // ========== Spatial Queries ==========
-    
-    /**
-     * @brief Get entities in AABB
-     */
-    std::vector<std::shared_ptr<Entity>> QueryAABB(const glm::vec3& min, const glm::vec3& max) const;
-    
-    /**
-     * @brief Get entities in sphere
-     */
-    std::vector<std::shared_ptr<Entity>> QuerySphere(const glm::vec3& center, float radius) const;
-    
-    /**
-     * @brief Get entities in frustum
-     */
-    std::vector<std::shared_ptr<Entity>> QueryFrustum(const glm::mat4& view_proj) const;
-    
     // ========== Lifecycle ==========
     
     /**
@@ -264,8 +240,6 @@ public:
         uint32_t entity_count = 0;
         uint32_t active_entity_count = 0;
         uint32_t component_count = 0;
-        uint32_t octree_nodes = 0;
-        uint32_t octree_depth = 0;
     };
     Stats GetStats() const;
 
@@ -302,11 +276,6 @@ protected:
     // Timing
     float accumulated_time_ = 0.0f;
     bool is_initialized_ = false;
-    
-    /**
-     * @brief Update entity cache for queries
-     */
-    void UpdateSpatialPartitioning();
     
     /**
      * @brief Process destroyed entities

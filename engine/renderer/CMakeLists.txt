@@ -24,18 +24,6 @@ target_sources(renderer PRIVATE
 target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_device.h
     gpu/vulkan/vulkan_swapchain.h
-    gpu/vulkan/vulkan_command_buffer.h
-    gpu/vulkan/vulkan_descriptor_set.h
-    gpu/vulkan/vulkan_surface.h
-    gpu/vulkan/shader_compiler.h
-    gpu/vulkan/render_pass.h
-    gpu/vulkan/graphics_pipeline.h
-    gpu/vulkan/barriers.h
-    gpu/vulkan/buffer.h
-    gpu/vulkan/image.h
-    gpu/vulkan/mesh.h
-    gpu/vulkan/material.h
-    gpu/vulkan/gltf_loader.h
     gpu/vulkan/vulkan_g_buffer.h
     gpu/vulkan/vulkan_lighting_pass.h
     gpu/vulkan/vulkan_shadow_map.h
@@ -77,18 +65,6 @@ target_sources(renderer PRIVATE
 target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_device.cpp
     gpu/vulkan/vulkan_swapchain.cpp
-    gpu/vulkan/vulkan_command_buffer.cpp
-    gpu/vulkan/vulkan_descriptor_set.cpp
-    gpu/vulkan/vulkan_surface.cpp
-    gpu/vulkan/shader_compiler.cpp
-    gpu/vulkan/render_pass.cpp
-    gpu/vulkan/graphics_pipeline.cpp
-    gpu/vulkan/barriers.cpp
-    gpu/vulkan/buffer.cpp
-    gpu/vulkan/image.cpp
-    gpu/vulkan/mesh.cpp
-    gpu/vulkan/material.cpp
-    gpu/vulkan/gltf_loader.cpp
     gpu/vulkan/vulkan_g_buffer.cpp
     gpu/vulkan/vulkan_lighting_pass.cpp
     gpu/vulkan/vulkan_shadow_map.cpp
@@ -156,36 +132,6 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         "$<$<COMPILE_LANGUAGE:CXX>:-include${CMAKE_CURRENT_SOURCE_DIR}/gpu/vulkan/gws_vk_track.h>")
 endif()
 
-# Header files - Core Graphics Abstraction
-target_sources(renderer PRIVATE
-    include/render_device.h
-    include/renderer.h
-    include/mesh.h
-    include/shader.h
-)
-
-# Header files - Textures, Materials
-target_sources(renderer PRIVATE
-    include/texture.h
-    include/material.h
-    include/pbr.h
-)
-
-# Header files - Geometry System
-target_sources(renderer PRIVATE
-    include/geometry.h
-)
-
-# Header files - Frustum Culling
-target_sources(renderer PRIVATE
-    include/frustum.h
-)
-
-# Header files - Performance Profiling
-target_sources(renderer PRIVATE
-    include/profiler.h
-)
-
 # Header files - Animation System
 target_sources(renderer PRIVATE
     include/skeleton.h
@@ -195,34 +141,6 @@ target_sources(renderer PRIVATE
     include/anim_pose.h
     include/ik.h
     include/animation_state_machine.h
-    include/animation_component.h
-    include/skeletal_mesh_component.h
-)
-
-# Source files - Core
-target_sources(renderer PRIVATE
-    src/renderer.cpp
-    src/mesh.cpp
-)
-
-# Source files - Materials
-target_sources(renderer PRIVATE
-    src/pbr.cpp
-)
-
-# Source files - Geometry System
-target_sources(renderer PRIVATE
-    src/geometry.cpp
-)
-
-# Source files - Frustum Culling
-target_sources(renderer PRIVATE
-    src/frustum.cpp
-)
-
-# Source files - Performance Profiling
-target_sources(renderer PRIVATE
-    src/profiler.cpp
 )
 
 # Source files - Animation System
@@ -233,8 +151,6 @@ target_sources(renderer PRIVATE
     src/blend_tree.cpp
     src/ik.cpp
     src/animation_state_machine.cpp
-    src/animation_component.cpp
-    src/skeletal_mesh_component.cpp
 )
 
 # Some headers include glm/gtx/..., which glm counts as experimental.
@@ -246,7 +162,6 @@ target_link_libraries(renderer PUBLIC
     glm
     window
     gws_logging
-    physics
     scene
     Vulkan::Vulkan
     vma

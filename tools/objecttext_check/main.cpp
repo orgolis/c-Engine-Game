@@ -192,8 +192,7 @@ void other(std::vector<uint8_t>& v) { v.resize(static_cast<std::size_t>(scene::k
 // needs a line in the serializer, and a name here.
 #define F(field) f(#field, field)
 template <typename Fn> void fields(scene::MeshComponent& c, Fn&& f) {
-    auto& [mesh_path, mesh_asset, use_asset_mesh] = c;
-    (void)mesh_asset;      // the file, once it is loaded
+    auto& [mesh_path, use_asset_mesh] = c;
     F(mesh_path); F(use_asset_mesh);
 }
 template <typename Fn> void fields(scene::SkinnedMeshComponent& c, Fn&& f) {

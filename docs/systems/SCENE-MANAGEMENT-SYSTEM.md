@@ -2,7 +2,7 @@
 
 ## Overview
 
-The Scene Management System provides a complete solution for organizing, updating, and querying game objects (entities) in a 3D world. It includes hierarchical transforms, component-based architecture, and spatial partitioning for efficient spatial queries.
+The Scene Management System provides a complete solution for organizing, updating, and querying game objects (entities) in a 3D world. It includes hierarchical transforms and a component-based architecture.
 
 ## Architecture
 
@@ -12,7 +12,7 @@ The Scene Management System provides a complete solution for organizing, updatin
 Scene
   ├── Entity A
   │   ├── Transform (position, rotation, scale)
-  │   ├── MeshRenderer (component)
+  │   ├── MeshRendererComponent (component)
   │   ├── RigidBody (component)
   │   └── Child Entity A1
   │       ├── Transform
@@ -22,9 +22,6 @@ Scene
       ├── Transform
       ├── Camera (component)
       └── AudioListener (component)
-
-Spatial Partitioning (Octree)
-  └── Accelerates spatial queries (AABB, Sphere)
 ```
 
 ### Transform Hierarchy
@@ -154,7 +151,7 @@ class Entity {
 
 ### 4. Scene
 
-Manages all entities with update coordination and spatial queries:
+Manages all entities and updates them:
 
 ```cpp
 class Scene {
@@ -171,10 +168,6 @@ class Scene {
     std::shared_ptr<Entity> GetEntityById(uint32_t id);
     std::shared_ptr<Entity> GetEntityByName(const std::string& name);
     
-    // Spatial queries
-    std::vector<std::shared_ptr<Entity>> QueryAABB(const glm::vec3& min, const glm::vec3& max);
-    std::vector<std::shared_ptr<Entity>> QuerySphere(const glm::vec3& center, float radius);
-    
     // Lifecycle
     void Initialize();
     void Update(float delta_time);
@@ -182,22 +175,6 @@ class Scene {
     void Clear();
     
     // Statistics
-    Stats GetStats() const;
-};
-```
-
-### 5. Octree
-
-Spatial partitioning for efficient spatial queries:
-
-```cpp
-class Octree {
-    void Insert(std::shared_ptr<Entity> entity);
-    void Remove(std::shared_ptr<Entity> entity);
-    
-    std::vector<std::shared_ptr<Entity>> QueryAABB(const glm::vec3& min, const glm::vec3& max);
-    std::vector<std::shared_ptr<Entity>> QuerySphere(const glm::vec3& center, float radius);
-    
     Stats GetStats() const;
 };
 ```
@@ -211,8 +188,6 @@ using namespace schizo::scene;
 
 SceneConfig config;
 config.name = "MainScene";
-config.world_bounds_min = {-1000, -100, -1000};
-config.world_bounds_max = {1000, 500, 1000};
 config.gravity = {0, -9.81f, 0};
 
 auto scene = Scene::Create(config);
@@ -264,24 +239,6 @@ scene->Update(delta_time);  // Updates all entities and components
 // Or manually (not typical)
 for (const auto& entity : scene->GetEntities()) {
     entity->Update(delta_time);
-}
-```
-
-### Spatial Queries
-
-```cpp
-// Find entities in box
-auto aabb_results = scene->QueryAABB({-50, 0, -50}, {50, 10, 50});
-
-// Find entities in sphere
-auto sphere_results = scene->QuerySphere({0, 5, 0}, 25.0f);
-
-// Use with octree for culling
-for (const auto& entity : sphere_results) {
-    // Keep only active entities
-    if (entity->IsActiveInHierarchy()) {
-        // Process entity
-    }
 }
 ```
 
@@ -384,40 +341,9 @@ auto stats = scene->GetStats();
 std::cout << "Entities: " << stats.entity_count << std::endl;
 std::cout << "Active: " << stats.active_entity_count << std::endl;
 std::cout << "Components: " << stats.component_count << std::endl;
-std::cout << "Octree nodes: " << stats.octree_nodes << std::endl;
-std::cout << "Octree depth: " << stats.octree_depth << std::endl;
 ```
 
 ## Performance Optimization
-
-### Spatial Partitioning
-
-The octree automatically partitions entities for efficient spatial queries:
-
-```cpp
-// Configure octree
-SceneConfig config;
-config.use_spatial_partitioning = true;
-config.octree_max_depth = 8;           // Max 2^8 = 256 subdivisions
-config.octree_objects_per_node = 8;    // Split when > 8 objects
-```
-
-### Per-Object Culling
-
-Use spatial queries to cull objects:
-
-```cpp
-// Query camera frustum
-auto visible = scene->QueryFrustum(view_proj_matrix);
-
-// Or use bounding sphere
-auto player_pos = player->GetTransform()->GetWorldPosition();
-auto nearby = scene->QuerySphere(player_pos, 100.0f);
-
-for (const auto& entity : nearby) {
-    // Only render nearby entities
-}
-```
 
 ### Lazy Updates
 
@@ -437,8 +363,7 @@ Scene updates happen in strict phases each frame:
 1. **Fixed Update** — Physics simulation (fixed timestep, repeats if needed)
 2. **Update** — Variable timestep (normal game logic)
 3. **Late Update** — Post-processing, camera positioning
-4. **Spatial Partitioning** — Rebuild octree for spatial queries
-5. **Destruction** — Remove entities marked for destruction
+4. **Destruction** — Remove entities marked for destruction
 
 ```cpp
 // Component lifecycle per frame
@@ -455,25 +380,19 @@ component->OnLateUpdate(0.016f);    // After all updates
    if (other->GetTag() == "enemy") { ... }
    ```
 
-2. **Parent Expensive Queries** — Cache results when possible
-   ```cpp
-   auto nearby_objects = scene->QuerySphere(center, radius);
-   // Reuse for multiple frames if objects aren't moving
-   ```
-
-3. **Organize Hierarchy** — Use parent-child relationships
+2. **Organize Hierarchy** — Use parent-child relationships
    ```cpp
    // Weapon attached to player
    weapon->SetParent(player);
    // Rotating player also rotates weapon
    ```
 
-4. **Active/Inactive for Optimization** — Disable when off-screen
+3. **Active/Inactive for Optimization** — Disable when off-screen
    ```cpp
    entity->SetActive(false);  // Skips all updates
    ```
 
-5. **Use Find/Query Methods** — Avoid manual loops
+4. **Use Find Methods** — Avoid manual loops
    ```cpp
    // Good: O(1) lookup
    auto entity = scene->GetEntityById(id);
@@ -485,9 +404,9 @@ component->OnLateUpdate(0.016f);    // After all updates
    // for (const auto& e : scene->GetEntities()) { ... }
    ```
 
-6. **Component Composition** — Use multiple components
+5. **Component Composition** — Use multiple components
    ```cpp
-   player->AddComponent<MeshRenderer>();
+   player->AddComponent<MeshRendererComponent>();
    player->AddComponent<CollisionBox>();
    player->AddComponent<PlayerController>();
    ```
@@ -497,12 +416,10 @@ component->OnLateUpdate(0.016f);    // After all updates
 - **Entity ID**: 4 bytes (uint32_t)
 - **Transform**: ~100 bytes (with caching)
 - **Component**: 8-16 bytes (pointer overhead) + data
-- **Octree Node**: ~50-100 bytes each
 
 For a scene with 10,000 entities:
 - Base overhead: ~1-2 MB
 - Per-component: varies (10-100 bytes average)
-- Octree: ~10-20 MB
 
 A parent holds its children, and a child only knows its parent. So whoever keeps an object
 keeps everything below it, and not what it hangs on. A closed scene is freed when nobody holds

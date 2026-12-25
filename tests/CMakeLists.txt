@@ -3,10 +3,6 @@
 # Test executable
 add_executable(gws_tests
     main.cpp
-    math/test_vectors.cpp
-    math/test_matrices.cpp
-    math/test_quaternions.cpp
-    math/test_transforms.cpp
     memory/test_general_allocator.cpp
     memory/test_stack_allocator.cpp
     memory/test_pool_allocator.cpp
@@ -31,7 +27,7 @@ target_link_libraries(gws_tests PRIVATE
 )
 
 # Include directories - expose all core headers.
-# - ${CMAKE_SOURCE_DIR}/engine  → resolves engine-relative includes like "core/math.h"
+# - ${CMAKE_SOURCE_DIR}/engine  → resolves engine-relative includes like "core/memory/memory.h"
 # - ${CMAKE_SOURCE_DIR}         → resolves repo-root includes like
 #                                 <engine/renderer/gpu/vulkan/vulkan_device.h>
 target_include_directories(gws_tests PRIVATE

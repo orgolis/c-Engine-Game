@@ -17,7 +17,6 @@ target_sources(scene PRIVATE
     include/mesh_component.h
     include/entity.h
     include/scene.h
-    include/mesh_renderer.h
     include/entity_factory.h
     include/light_component.h
     include/collider_component.h
@@ -29,9 +28,6 @@ target_sources(scene PRIVATE
 # Source files - Scene Management
 target_sources(scene PRIVATE
     src/transform.cpp
-    src/transform_component.cpp
-    src/mesh_renderer_component.cpp
-    src/mesh_component.cpp
     src/scene.cpp
     src/entity_factory.cpp
     src/light_component.cpp
@@ -47,7 +43,7 @@ target_link_libraries(scene PUBLIC
     glm
     gws_logging
     gws_assets
-    physics
+    memory
 )
 
 # Enable GLM experimental extensions

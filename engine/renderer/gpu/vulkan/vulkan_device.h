@@ -1,8 +1,5 @@
 #pragma once
 
-// Use a relative path so we always pick up the new gpu/render_device.h
-// (the legacy renderer/include/render_device.h shares a filename and is
-// resolved first when we use a bare include).
 #include <vulkan/vulkan.h>
 
 #include <memory>

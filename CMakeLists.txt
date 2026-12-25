@@ -181,9 +181,6 @@ add_subdirectory(third_party/vma)
 # glslang (shader compilation)
 add_subdirectory(third_party/glslang)
 
-# GLAD (OpenGL function loader)
-add_subdirectory(third_party/glad)
-
 # tinygltf (glTF 2.0 loader)
 add_subdirectory(third_party/tinygltf)
 

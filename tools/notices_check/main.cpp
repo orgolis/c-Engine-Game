@@ -28,7 +28,7 @@ constexpr const char* kTexts = "\n## The licences\n";
 constexpr const char* kFence = "````";     // no licence text has it
 
 // Folders in third_party with code that was written for the Engine: no licence to pass on.
-const std::vector<std::string> kOurOwn = {"glad", "tinygltf"};
+const std::vector<std::string> kOurOwn = {"tinygltf"};
 
 int failures = 0;
 void check(bool ok, const std::string& what) {
