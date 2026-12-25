@@ -132,6 +132,7 @@
 #include <stb_image.h>         // an exported game's window icon (decoder linked from the renderer)
 #include "gws/platform/file_dialog.h" // project export destination picker
 #include "gws/platform/user_dirs.h"   // diagnostics directory
+#include "physics/shape_cache.h"      // finished collision shapes, from one start to the next
 #include "scene.h"
 #include "entity_factory.h"
 #include "transform_component.h"
@@ -6401,6 +6402,10 @@ int main(int argc, char** argv) {
             };
         editor_state.asset_import_dialog = std::make_unique<schizo::editor::AssetImportDialog>();
         editor_state.scene_playback_manager = std::make_unique<schizo::editor::ScenePlaybackManager>();
+        // Finished collision shapes stay from one start to the next, beside the pipeline cache: of the
+        // user, not of the project, so nothing of it gets into a repository, an exported game or its folder.
+        if (const auto cache = gws::platform::user_dir(gws::platform::UserDir::Cache); !cache.empty())
+            schizo::physics::collider_cache().use(cache / "shapes");
         // Play floats and swims on the waves as drawn (W5.2).
         if (water_pass)
             editor_state.scene_playback_manager->SetWaveOffset(
@@ -7424,18 +7429,20 @@ int main(int argc, char** argv) {
                     static uint64_t seen = 0, prepared = 0;
                     static std::chrono::steady_clock::time_point since;
                     static bool preparing = false;
-                    if (const auto sc = editor_state.editor_scene->GetScene(); sc && !preparing) {
+                    if (const auto sc = editor_state.editor_scene->GetScene()) {
                         GWS_PROFILE_ZONE("play.prepare");
                         using PM = schizo::editor::ScenePlaybackManager;
                         const uint64_t sig = PM::PhysicsPrepareSignature(*sc);
                         const auto t_now = std::chrono::steady_clock::now();
-                        if (sig != seen) { seen = sig; since = t_now; }
+                        if (preparing) {      // for a scene that is another one by now: what is ready stays, the rest waits
+                            if (sig != prepared) { editor_state.scene_playback_manager->StopPreparing(); prepared = 1; }
+                        } else if (sig != seen) { seen = sig; since = t_now; }
                         else if (sig != prepared && t_now - since > (prepared ? std::chrono::milliseconds(1000) : std::chrono::milliseconds(200))) {
                             prepared = sig;
                             if (auto work = editor_state.scene_playback_manager->PreparePhysics(sc)) {
                                 preparing = true;
                                 editor_state.tasks.submit("Preparing Play",
-                                    [work = std::move(work)](gws::tasks::TaskContext&) { work(); },
+                                    [work = std::move(work)](gws::tasks::TaskContext& task) { work([&task] { return task.cancelled(); }); },
                                     [&editor_state](const gws::tasks::TaskInfo&) {
                                         preparing = false;
                                         if (editor_state.scene_playback_manager) editor_state.scene_playback_manager->MergePreparedColliders();

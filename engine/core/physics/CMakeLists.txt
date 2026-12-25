@@ -35,7 +35,7 @@ target_compile_features(physics PUBLIC cxx_std_20)
 # (jolt_physics.h). Kept separate from the legacy `physics` lib (which stays for
 # particles / PDE / VFX solvers). Linking `Jolt` PRIVATE propagates the Jolt
 # include dirs + the ABI-defining compile definitions to this lib's sources.
-add_library(gws_physics STATIC jolt_physics.cpp)
+add_library(gws_physics STATIC jolt_physics.cpp shape_cache.cpp)
 target_include_directories(gws_physics PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(gws_physics PUBLIC glm PRIVATE Jolt gws_profiler)
 target_compile_features(gws_physics PUBLIC cxx_std_20)

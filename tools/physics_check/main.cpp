@@ -11,11 +11,16 @@
 #include <cmath>
 #include "physics/jolt_physics.h"
 #include "physics/physics_scene.h"
+#include "physics/shape_cache.h"
 
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -73,6 +78,20 @@ static uint64_t run_scene(int n, int steps, double& out_centroid_y) {
     }
     out_centroid_y = bodies.empty() ? 0.0 : sum_y / double(bodies.size());
     return h;
+}
+
+// Hills of n x n squares, `size` metres a side, as loose triangles. Other `seed`, other hills.
+static std::vector<glm::vec3> hills(int n, float size, float seed) {
+    const auto at = [&](int x, int z) {
+        const float px = size * (static_cast<float>(x) / n - 0.5f), pz = size * (static_cast<float>(z) / n - 0.5f);
+        return glm::vec3(px, 3.0f * std::sin(px * 0.31f + seed) * std::cos(pz * 0.23f) + 0.2f * std::sin(px * 2.9f + pz * 3.7f), pz);
+    };
+    std::vector<glm::vec3> t;
+    t.reserve(static_cast<size_t>(n) * n * 6);
+    for (int z = 0; z < n; ++z)
+        for (int x = 0; x < n; ++x)
+            for (const glm::vec3& p : {at(x, z), at(x, z + 1), at(x + 1, z), at(x + 1, z), at(x, z + 1), at(x + 1, z + 1)}) t.push_back(p);
+    return t;
 }
 
 int main() {
@@ -604,6 +623,130 @@ int main() {
         const bool ok = found == 64 && refused == 16 && again == 10 && w.refused() == 16;
         std::printf("  [16] room for 64: %zu of 80 found a place, %zu were refused; after 10 went, %zu of 10 more -> %s\n", found, refused, again, ok ? "OK" : "FAIL");
         failures += ok ? 0 : 1;
+    }
+
+    // [17] A finished shape comes back from the disk as it was made, and a file that is not
+    // what it should be is as good as none.
+    {
+        namespace fs = std::filesystem;
+        using clock = std::chrono::steady_clock;
+        const auto ms = [](clock::time_point t) { return std::chrono::duration<double, std::milli>(clock::now() - t).count(); };
+        const auto say = [&](bool ok, const std::string& what) {
+            std::printf("  [17] %s -> %s\n", what.c_str(), ok ? "OK" : "FAIL");
+            failures += ok ? 0 : 1;
+        };
+        std::error_code ec;
+        const fs::path folder = fs::temp_directory_path() / "gws_physics_check_shapes";
+        fs::remove_all(folder, ec);
+        ShapeCache& disk = collider_cache();
+        // As a new start of the program: nothing in memory.
+        const auto start = [](const std::vector<glm::vec3>& tris) { PhysicsWorld::forget_shapes(); return PhysicsWorld::make_model_shape(tris); };
+        const auto files = [&] {
+            std::vector<fs::path> f;
+            for (const auto& e : fs::directory_iterator(folder, ec)) f.push_back(e.path());
+            return f;
+        };
+
+        const std::vector<glm::vec3> large = hills(708, 200.0f, 0.0f);
+        auto t = clock::now();
+        const auto fresh = start(large);                                  // no folder yet: as an engine without one
+        const double made = ms(t);
+        const size_t without = disk.counts().written;
+        disk.use(folder);
+        t = clock::now();
+        start(large);
+        const double first = ms(t);
+        t = clock::now();
+        const auto back = start(large);
+        const double second = ms(t);
+        const auto after = disk.counts();
+        const uint64_t bytes = files().size() == 1 ? static_cast<uint64_t>(fs::file_size(files()[0], ec)) : 0;
+        std::printf("       %zu triangles: made in %.0f ms, made and kept in %.0f ms, from the disk in %.1f ms (%.1f MB, %.1f bytes a triangle)\n",
+                    large.size() / 3, made, first, second, bytes / 1048576.0, static_cast<double>(bytes) / (large.size() / 3));
+        say(fresh && back && without == 0 && after.written == 1 && after.found == 1 && second < made / 4, "the second start takes it from the disk, in a quarter of the time or less");
+
+        PhysicsWorld a, b;
+        a.init(); b.init();
+        a.add_model_body(fresh, {1.3f, 0.7f, -1.1f}, at(glm::vec3(0.0f)));
+        b.add_model_body(back, {1.3f, 0.7f, -1.1f}, at(glm::vec3(0.0f)));
+        uint32_t seed = 11;
+        const auto rnd = [&] { seed = seed * 1664525u + 1013904223u; return static_cast<float>(seed >> 8) / 16777216.0f * 2.0f - 1.0f; };
+        int hits = 0, same = 0;
+        constexpr int kRays = 20000;
+        for (int i = 0; i < kRays; ++i) {
+            const glm::vec3 from = glm::vec3(rnd() * 140.0f, 5.0f + rnd() * 15.0f, rnd() * 140.0f), dir(rnd(), rnd() - 0.5f, rnd());
+            const RayHit x = a.raycast(from, dir, 300.0f), y = b.raycast(from, dir, 300.0f);
+            hits += x.hit;
+            same += x.hit == y.hit && x.distance == y.distance && x.position == y.position && x.normal == y.normal;
+        }
+        say(same == kRays && hits > kRays / 4, std::to_string(same) + " of " + std::to_string(kRays) + " rays end at the very same place as on the one just made (" + std::to_string(hits) + " hit)");
+
+        // One file, spoilt in one way after another. Each time it has to be refused, made again, and be good after that.
+        const std::vector<glm::vec3> small = hills(60, 40.0f, 1.0f), other = hills(60, 40.0f, 2.0f);
+        fs::remove_all(folder, ec);
+        start(other);
+        std::string foreign, good;
+        const auto read = [](const fs::path& p) { std::ifstream f(p, std::ios::binary); return std::string(std::istreambuf_iterator<char>(f), {}); };
+        foreign = read(files().at(0));
+        fs::remove_all(folder, ec);
+        start(small);
+        const fs::path file = files().at(0);
+        good = read(file);
+        const auto spoil = [&](const char* how, std::string is) {
+            std::ofstream(file, std::ios::binary | std::ios::trunc) << is;
+            const auto before = disk.counts();
+            const auto shape = start(small);
+            const auto now = disk.counts();
+            say(shape && now.refused == before.refused + 1 && now.found == before.found && now.written == before.written + 1 && read(file) == good,
+                std::string(how) + " is refused and made again");
+        };
+        const auto flipped = [&](size_t where) { std::string s = good; s[where] = static_cast<char>(s[where] ^ 0x10); return s; };
+        spoil("a file that is cut off", good.substr(0, good.size() / 2));
+        spoil("an empty file", {});
+        spoil("one with something behind it", good + "more");
+        spoil("one with a bit turned round in the shape", flipped(good.size() * 2 / 3));
+        spoil("one with a bit turned round at its very end", flipped(good.size() - 1));
+        spoil("one of another version", flipped(8));
+        spoil("one that says it is larger than it is", flipped(32 + 5));
+        spoil("the file of another shape", foreign);
+        spoil("something else altogether", std::string(good.size(), 'x'));
+
+        // Room for three of these: what was not used for the longest time goes, and nothing that is not ours.
+        fs::remove_all(folder, ec);
+        fs::create_directories(folder, ec);
+        std::ofstream(folder / "notes.txt") << "not a shape";
+        const uint64_t room = good.size() * 19 / 5;      // (they are not all of one size, and a tenth is left free)
+        disk.use(folder, room);
+        const auto removed = disk.counts().removed;
+        std::vector<std::vector<glm::vec3>> many;
+        for (int i = 0; i < 5; ++i) many.push_back(hills(60, 40.0f, 10.0f + i));
+        std::vector<fs::path> known;
+        for (int i = 0; i < 3; ++i) {      // the first is the oldest, by hours: some file systems count in seconds
+            start(many[i]);
+            for (const auto& f : files())
+                if (f.extension() == ".shape" && std::find(known.begin(), known.end(), f) == known.end()) {
+                    known.push_back(f);
+                    fs::last_write_time(f, fs::file_time_type::clock::now() - std::chrono::hours(9 - i), ec);
+                }
+        }
+        start(many[0]);      // used again: now it is the second
+        start(many[3]);
+        uint64_t total = 0;
+        size_t kept = 0;
+        for (const auto& f : files()) if (f.extension() == ".shape") { total += fs::file_size(f, ec); ++kept; }
+        const auto before = disk.counts();
+        start(many[0]);
+        const bool first_there = disk.counts().found == before.found + 1;
+        start(many[1]);
+        const bool second_gone = disk.counts().found == before.found + 1;
+        say(disk.counts().removed > removed && total <= room && kept == 3 && first_there && second_gone && fs::exists(folder / "notes.txt", ec),
+            "with room for three the longest unused goes (" + std::to_string(kept) + " there)");
+
+        // Where nothing can be written there is a shape all the same.
+        disk.use(folder / "notes.txt" / "here");
+        say(start(many[4]) != nullptr, "without a folder one can write to, it is made as ever");
+        disk.use({});
+        fs::remove_all(folder, ec);
     }
 
     std::printf("physics_check: %s\n", failures == 0 ? "ALL OK" : "FAILURES");

@@ -13,13 +13,18 @@
 #include "terrain_component.h"
 #include "foliage.h"                 // solid trees and rocks in Play
 #include "water_component.h"
+#include "jobs/background_for.h"    // the same while somebody edits
 #include "jobs/job_system.h"        // collider meshes parsed side by side
 #include "physics/jolt_physics.h"   // Stage 4 â€” Jolt-backed PhysicsWorld
+#include "physics/shape_cache.h"    // finished shapes from the last start
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cfloat>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -678,6 +683,8 @@ static bool collider_body(const schizo::scene::ColliderComponent& c, const schiz
 
 void ScenePlaybackManager::BuildPhysicsWorld() {
     TearDownPhysicsWorld();
+    StopPreparing();             // Play needs every core now, and
+    MergePreparedColliders();    // takes what is ready
     without_ = 0;
     if (!scene_) return;
 
@@ -1058,7 +1065,7 @@ uint64_t ScenePlaybackManager::PhysicsPrepareSignature(const schizo::scene::Scen
     return h.a;
 }
 
-std::function<void()> ScenePlaybackManager::PreparePhysics(const std::shared_ptr<schizo::scene::Scene>& scene) {
+ScenePlaybackManager::PrepareWork ScenePlaybackManager::PreparePhysics(const std::shared_ptr<schizo::scene::Scene>& scene) {
     struct Ground { physics::PhysicsWorld::TerrainGrid grid; std::vector<float> heights; std::vector<uint8_t> holes; };
     struct MeshJob { bool still = false; std::vector<glm::vec3> moving; ColliderMesh kept; };   // moving: the sizes of what does
     auto grounds = std::make_shared<std::vector<Ground>>();
@@ -1085,28 +1092,50 @@ std::function<void()> ScenePlaybackManager::PreparePhysics(const std::shared_ptr
     if (grounds->empty() && meshes->empty()) return {};
     for (auto& [path, job] : *meshes)
         if (const auto kept = collider_meshes_.find(path); kept != collider_meshes_.end() && kept->second.has(job.still, !job.moving.empty())) job.kept = kept->second;
+    StopPreparing();      // the one before, if it still runs
     prepared_ = std::make_shared<PreparedMeshes>();
-    return [grounds, meshes, out = prepared_] {
-        for (Ground& g : *grounds) {
-            g.grid.heights = g.heights.data();
-            g.grid.holes = g.holes.data();
-            physics::PhysicsWorld::prepare_terrain(g.grid);
-        }
-        for (auto& [path, job] : *meshes) {
+    return [grounds, meshes, out = prepared_](const std::function<bool()>& cancelled) {
+        const auto begin = std::chrono::steady_clock::now();
+        const auto disk_before = physics::collider_cache().counts();
+        const std::function<bool()> stopped = [&] { return out->stop || (cancelled && cancelled()); };
+        std::vector<std::pair<const std::string*, MeshJob*>> models;
+        for (auto& [path, job] : *meshes) models.push_back({&path, &job});
+        std::atomic<size_t> ready{0};
+        gws::tasks::background_for(grounds->size() + models.size(), [&](size_t i) {
+            if (i < grounds->size()) {
+                Ground& g = (*grounds)[i];
+                g.grid.heights = g.heights.data();
+                g.grid.holes = g.holes.data();
+                physics::PhysicsWorld::prepare_terrain(g.grid);
+                return;
+            }
+            const std::string& path = *models[i - grounds->size()].first;
+            MeshJob& job = *models[i - grounds->size()].second;
+            const bool moves = !job.moving.empty();
             ColliderMesh& model = job.kept;
-            if (!model.has(job.still, !job.moving.empty()) || file_stamp(path) != model.stamp) model = ColliderMesh::read(path, job.still, !job.moving.empty());
-            if (!model.has(job.still, !job.moving.empty())) continue;
-            for (const glm::vec3& scale : job.moving) physics::PhysicsWorld::prepare_convex(in_size(*model.points, scale));
+            if (!model.has(job.still, moves) || file_stamp(path) != model.stamp) model = ColliderMesh::read(path, job.still, moves, stopped);
+            if (!model.has(job.still, moves)) return;
+            for (const glm::vec3& scale : job.moving) {
+                if (stopped()) break;      // (the model is good without them)
+                physics::PhysicsWorld::prepare_convex(in_size(*model.points, scale));
+            }
+            ++ready;
+            std::lock_guard<std::mutex> lk(out->m);
             out->meshes.push_back({path, std::move(model)});
-        }
+        }, stopped);
+        const auto disk = physics::collider_cache().counts();
+        spdlog::info("[physics] got ready for Play: {} of {} models in {:.2f} s ({} shapes were on disk, {} are now){}", ready.load(), models.size(),
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count(),
+                     disk.found - disk_before.found, disk.written - disk_before.written, stopped() ? "; stopped" : "");
     };
 }
 
-ScenePlaybackManager::ColliderMesh ScenePlaybackManager::ColliderMesh::read(const std::string& path, bool for_still, bool for_moving) {
+ScenePlaybackManager::ColliderMesh ScenePlaybackManager::ColliderMesh::read(const std::string& path, bool for_still, bool for_moving, const std::function<bool()>& stopped) {
     ColliderMesh model;
     model.stamp = file_stamp(path);      // first: a file saved while it is read is read again
     std::vector<glm::vec3> triangles;
     if (!collider_triangles(path, triangles)) return model;      // the log has said why
+    if (stopped && stopped()) return model;
     if (for_still) model.still = physics::PhysicsWorld::make_model_shape(triangles);
     // A small one is kept for what a game may throw later; a part of a city is not (36 bytes a triangle).
     constexpr size_t kSmall = 3 * 20000;
@@ -1133,8 +1162,15 @@ uint32_t ScenePlaybackManager::AddModelBody(const ColliderMesh& model, bool move
 
 void ScenePlaybackManager::MergePreparedColliders() {
     if (!prepared_) return;
-    for (auto& [path, mesh] : prepared_->meshes) collider_meshes_[path] = std::move(mesh);
-    prepared_.reset();
+    std::lock_guard<std::mutex> lk(prepared_->m);      // it may still be at work: Play has begun
+    for (auto& [path, mesh] : prepared_->meshes) {
+        ColliderMesh& kept = collider_meshes_[path];
+        if (kept.stamp != mesh.stamp) { kept = std::move(mesh); continue; }
+        // Play has read it itself by now, perhaps for another use.
+        if (!kept.still)  kept.still  = std::move(mesh.still);
+        if (!kept.points) kept.points = std::move(mesh.points);
+    }
+    prepared_->meshes.clear();
 }
 
 void ScenePlaybackManager::ReturnPlayerToWorld() {

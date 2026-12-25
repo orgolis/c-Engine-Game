@@ -117,7 +117,8 @@ public:
     BodyId add_mesh_body(const std::vector<glm::vec3>& triangles, const BodyDesc& desc);
     // The shape of a model that stays where it is, made once and placed as often as
     // wanted, in any size (a mirrored one too): a city of eight thousand houses has a
-    // hundred models. Null when nothing in it is solid. From any thread.
+    // hundred models. Null when nothing in it is solid. From any thread. A large one is
+    // also kept on disk, where there is a folder for it (shape_cache.h).
     struct ModelShape;
     using ModelShapeRef = std::shared_ptr<const ModelShape>;
     static ModelShapeRef make_model_shape(const std::vector<glm::vec3>& triangles);
@@ -147,6 +148,8 @@ public:
     // so the add_* call with the same data only places it.
     static void prepare_terrain(const TerrainGrid& grid);
     static void prepare_convex(const std::vector<glm::vec3>& points);
+    // Drops the ones kept in memory, as a new start of the program does.
+    static void forget_shapes();
     // Once after many bodies were added: the tree that rays and contacts find them
     // by is built for all of them. Without it the first steps and rays go through
     // them one after another.

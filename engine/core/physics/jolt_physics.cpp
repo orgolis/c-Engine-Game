@@ -4,12 +4,15 @@
 #include "profiler/profiler.h"
 #include <string>   // the step as a zone (the tracking tool)
 #include "jolt_physics.h"
+#include "shape_cache.h"
 
 #include <spdlog/spdlog.h>
 
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
+#include <Jolt/Core/StreamIn.h>
+#include <Jolt/Core/StreamOut.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Physics/PhysicsSettings.h>
@@ -109,6 +112,11 @@ public:
         }
         return s;
     }
+    void clear() {
+        std::lock_guard<std::mutex> lk(m_);
+        entries_.clear();
+        bytes_ = 0;
+    }
 private:
     static constexpr size_t kMaxShapes = 1024, kMaxBytes = 128u * 1024 * 1024;
     struct Entry { KeptShapes shapes; size_t bytes; uint64_t used; };
@@ -119,22 +127,93 @@ private:
     uint64_t clock_ = 0;
 };
 
-RefConst<Shape> mesh_shape(const std::vector<glm::vec3>& tris) {
+// A mesh shape as bytes, the way Jolt itself writes it down, and back again.
+class BytesOut final : public StreamOut {
+public:
+    std::vector<unsigned char> bytes;
+    void WriteBytes(const void* data, size_t n) override {
+        const auto* p = static_cast<const unsigned char*>(data);
+        bytes.insert(bytes.end(), p, p + n);
+    }
+    bool IsFailed() const override { return false; }
+};
+class BytesIn final : public StreamIn {
+public:
+    explicit BytesIn(const std::vector<unsigned char>& bytes) : bytes_(bytes) {}
+    void ReadBytes(void* out, size_t n) override {
+        if (n > bytes_.size() - at_) { past_ = true; std::memset(out, 0, n); return; }
+        if (n) std::memcpy(out, bytes_.data() + at_, n);
+        at_ += n;
+    }
+    bool IsEOF() const override { return past_; }
+    bool IsFailed() const override { return past_; }
+    bool all_read() const { return !past_ && at_ == bytes_.size(); }
+private:
+    const std::vector<unsigned char>& bytes_;
+    size_t at_ = 0;
+    bool   past_ = false;
+};
+
+// What a kept mesh shape depends on besides its triangles: Jolt, how Jolt is compiled, and
+// what it is told. Whoever changes cook_mesh() in a way that these numbers do not show counts kRecipe up.
+uint64_t mesh_version() {
+    constexpr uint32_t kRecipe = 1;
+    const MeshShapeSettings s;
+    ContentHash h;
+    h.value(kRecipe);
+    h.value(static_cast<uint64_t>(JPH_VERSION_ID));
+    h.value(static_cast<uint32_t>(s.mMaxTrianglesPerLeaf));
+    h.value(s.mActiveEdgeCosThresholdAngle);
+    h.value(static_cast<uint32_t>(s.mPerTriangleUserData));
+    h.value(static_cast<uint32_t>(s.mBuildQuality));
+    return h.a;
+}
+
+RefConst<Shape> cook_mesh(const std::vector<glm::vec3>& tris) {
+    GWS_PROFILE_ZONE("physics.cook_mesh");
+    // Made from a list of triangles, Jolt takes corners at the same place for one, and so
+    // knows which triangles lie side by side. With corners of their own every edge of a
+    // flat floor was the rim of something, and a person walking over it bobbed and was braked.
+    auto corner = [&](size_t i) { return Float3(tris[i].x, tris[i].y, tris[i].z); };
+    TriangleList list;
+    list.reserve(tris.size() / 3);
+    for (size_t i = 0; i + 2 < tris.size(); i += 3) list.push_back(Triangle(corner(i), corner(i + 1), corner(i + 2)));
+    ShapeSettings::ShapeResult res = MeshShapeSettings(list).Create();
+    return res.HasError() ? RefConst<Shape>() : RefConst<Shape>(res.Get());
+}
+
+RefConst<Shape> mesh_from_disk(const ContentHash& key) {
+    GWS_PROFILE_ZONE("physics.mesh_from_disk");
+    const std::vector<unsigned char> bytes = collider_cache().load(key, mesh_version());   // checked: Jolt believes what it reads
+    if (bytes.empty()) return nullptr;
+    BytesIn in(bytes);
+    const ShapeSettings::ShapeResult res = Shape::sRestoreFromBinaryState(in);
+    if (res.HasError() || !in.all_read() || res.Get()->GetSubType() != EShapeSubType::Mesh) return nullptr;
+    return res.Get();
+}
+
+// `on_disk`: for what comes from a model file. A terrain's hole patch is another one after
+// every stroke of the brush.
+RefConst<Shape> mesh_shape(const std::vector<glm::vec3>& tris, bool on_disk = false) {
     ensure_jolt_globals();
     ContentHash key;
     key.value(uint32_t(1));
     key.add(tris.data(), tris.size() * sizeof(glm::vec3));
     return ShapeStore::get().find_or_build(key, [&] {
-        // Made from a list of triangles, Jolt takes corners at the same place for one, and so
-        // knows which triangles lie side by side. With corners of their own every edge of a
-        // flat floor was the rim of something, and a person walking over it bobbed and was braked.
-        auto corner = [&](size_t i) { return Float3(tris[i].x, tris[i].y, tris[i].z); };
-        TriangleList list;
-        list.reserve(tris.size() / 3);
-        for (size_t i = 0; i + 2 < tris.size(); i += 3) list.push_back(Triangle(corner(i), corner(i + 1), corner(i + 2)));
-        ShapeSettings::ShapeResult res = MeshShapeSettings(list).Create();
+        // A smaller one is made in the ten milliseconds that a virus scanner may take to let
+        // a file be opened that it has not seen before.
+        constexpr size_t kWorthAFile = 3 * 4000;
+        const bool keep = on_disk && tris.size() >= kWorthAFile && collider_cache().on();
         KeptShapes out;
-        if (!res.HasError()) out.shape = res.Get();
+        if (keep) out.shape = mesh_from_disk(key);
+        if (out.shape) return out;
+        out.shape = cook_mesh(tris);
+        if (keep && out.shape) {
+            GWS_PROFILE_ZONE("physics.mesh_to_disk");
+            BytesOut bytes;
+            out.shape->SaveBinaryState(bytes);      // (it has no parts and no materials: this is all of it)
+            collider_cache().save(key, mesh_version(), bytes.bytes);
+        }
         return out;
     }).shape;
 }
@@ -310,7 +389,7 @@ PhysicsWorld::ModelShapeRef PhysicsWorld::make_model_shape(const std::vector<glm
     GWS_PROFILE_ZONE("physics.model_shape");
     if (tris.size() < 3) return nullptr;
     auto made = std::make_shared<ModelShape>();
-    made->shape = mesh_shape(tris);
+    made->shape = mesh_shape(tris, /*on_disk*/ true);
     return made->shape ? made : nullptr;
 }
 
@@ -471,6 +550,8 @@ void PhysicsWorld::prepare_convex(const std::vector<glm::vec3>& points) {
     GWS_PROFILE_ZONE("physics.prepare_convex");
     if (points.size() >= 4) convex_shape(points);
 }
+
+void PhysicsWorld::forget_shapes() { ShapeStore::get().clear(); }
 
 float PhysicsWorld::lowest_point() const {
     // Body by body: the broad phase's own bounds are endless until its tree

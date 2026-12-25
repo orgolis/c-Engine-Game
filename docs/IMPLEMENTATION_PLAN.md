@@ -109,7 +109,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] **28** · [FND-4] · A list of scripted entities (S)
 - [ ] **29** · [FND-3] · One "nothing changed" test (S)
 - [x] NEW-29 · Plants on a large terrain: masks, their number, the time to spread them (M)
-- [ ] NEW-30 · Mesh colliders are made ready again after every start (S)
+- [x] NEW-30 · Mesh colliders are made ready again after every start (S)
 - [ ] NEW-25 · Loading for more than five seconds counts as a hang (S)
 - [x] NEW-27 · The colours of a model's corners are ignored (S)
 - [ ] NEW-28 · A largest distance to see an object from (S)
@@ -520,11 +520,6 @@ steps 3 and 4.
   the scene's list, `component_set_generation`, `hierarchy_generation`, the change stamp of
   the transforms. A pass that has already seen these numbers returns at once. *Proof:*
   20,000 objects at rest: 2 ms a frame less. A moved object still arrives everywhere.
-- **NEW-30** (S) **Mesh colliders are made ready again after every start.** Play reads and
-  shapes the models on all cores since NEW-21, but the background still does it one after
-  the other: 24 s for the 285 tiles of a city with 11.5 million triangles. Use several cores
-  there too, and keep the finished shapes on disk. *Proof:* the same rays hit the same
-  places. The times of the first start and of the second.
 - **NEW-25** (S) **Loading for more than five seconds counts as a hang.** Every start of a
   large map writes a report of 14 MB. While a scene is loaded, Play begins and the first
   frames are made, wait a minute and not five seconds. The `[health]` line in the log counts

@@ -115,6 +115,16 @@ missing, a message says so as Play starts, and the log names the object. Until v
 was room for 65,535 solid things: on a map with more trees than that, the houses had no
 collision and nothing said so.
 
+**Large ones.** What a model collides as is worked out before you press Play, while you edit:
+on up to half of the processor's cores (eight at most), which give way to the editor. It
+stops when the map changes, when you press Play and when you cancel "Preparing Play"; what
+is ready by then is used. The result of a model with 4,000 triangles or more is also kept on
+disk, so the next start of the editor, or of an exported game, reads it instead of working it
+out again: 0.04 s instead of 2 s for a million triangles. The files are in
+`%LOCALAPPDATA%\GameWorldshaper\cache\shapes` (`~/.cache/gameworldshaper/shapes` on Linux),
+never in the project or in a game's folder. They take 1 GB at most; then those that were not
+used for the longest time go. You may delete the folder whenever you like.
+
 ## For programmers
 
 `import_model` (`engine/core/asset_pipeline/model_import.h`) reads OBJ, FBX and USD for the
@@ -127,8 +137,21 @@ from `collider_triangles` (`editor/src/collider_mesh.cpp`). `ScenePlaybackManage
 finished shape of each model and gives it to the physics as often as it is placed
 (`PhysicsWorld::add_model_body`).
 
+`PhysicsWorld::make_model_shape` looks for a shape in memory, then on disk
+(`engine/core/physics/shape_cache.h`), and makes it when it is in neither. It is found by a
+hash of the triangles together with Jolt's version and the settings it is built with, so a
+file can be unused but never out of date; the model file is still read at every start. A file
+that is cut off, damaged or not one of these is refused before Jolt sees any of it, and the
+shape is made again. Whoever changes how a mesh is made (`cook_mesh`) in a way those settings
+do not show counts `kRecipe` in `mesh_version` up. Nothing is kept on disk until
+`collider_cache().use(folder)` is called: the editor does it at its start, the checks and the
+dedicated server do not. The work before Play is `ScenePlaybackManager::PreparePhysics`, on
+the threads of `gws::tasks::background_for` (`engine/core/jobs/background_for.h`).
+
 `modelimport_check` writes one plate in every format and in every way a glTF can keep it, and
 compares the picture, the collider and the cooked file with it; `model_check` loads it as the
 editor does, on the graphics card. `skinned_import_check` does the same for a model with bones.
 `playphysics_check` starts Play with 66,000 trees and with one model in 2,000 sizes, and asks
-with rays what is solid.
+with rays what is solid; it also stops the work before Play halfway, and begins Play while it
+runs. `physics_check` asks a shape from the disk and a new one with the same rays, and spoils
+the file in nine ways.

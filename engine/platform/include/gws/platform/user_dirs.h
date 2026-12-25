@@ -10,7 +10,7 @@ namespace gws::platform {
 // collapse into one folder: deleting a cache must never delete settings.
 enum class UserDir {
     Config,       // settings the user chose: render settings
-    Cache,        // regenerable: the Vulkan pipeline cache
+    Cache,        // regenerable: the Vulkan pipeline cache, finished collision shapes
     Diagnostics,  // logs, crash reports, hang reports
 };
 

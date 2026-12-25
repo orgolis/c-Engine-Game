@@ -18,6 +18,7 @@
 // Timing is kept to short, generous waits on condition variables rather than
 // fixed sleeps, so the test is fast and does not go flaky on a loaded runner.
 // ============================================================================
+#include "jobs/background_for.h"
 #include "jobs/job_system.h"
 #include "jobs/task_runner.h"
 
@@ -28,6 +29,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <mutex>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <cstdint>
@@ -276,6 +279,36 @@ int main() {
         check(once(times), "20,000 parts of one each: every one is done once, with " + who);
         check(once(inner), "and with a loop in each of 300 parts");
         js.shutdown();
+    }
+
+    // ---- 12. many pieces beside a running editor (jobs/background_for.h) ----
+    {
+        std::mutex m;
+        std::set<std::thread::id> who;
+        std::vector<std::atomic<int>> times(200);
+        background_for(times.size(), [&](size_t i) {
+            ++times[i];
+            { std::lock_guard<std::mutex> lk(m); who.insert(std::this_thread::get_id()); }
+            // The first ones wait for each other: with one thread after another they would never meet.
+            if (i < background_threads()) wait_until([&] { std::lock_guard<std::mutex> lk(m); return who.size() >= background_threads(); });
+        });
+        check(std::all_of(times.begin(), times.end(), [](const std::atomic<int>& n) { return n == 1; }), "200 pieces: every one is done once");
+        check(who.size() == background_threads() && !who.count(std::this_thread::get_id()),
+              "by " + std::to_string(who.size()) + " threads at once, none of them the caller's");
+        check(background_threads() <= std::max(1u, std::thread::hardware_concurrency() / 2), "which is half of what there is, or less");
+
+        std::atomic<int> begun{0};
+        background_for(10000, [&](size_t) { ++begun; }, [&] { return begun >= 20; });
+        check(begun >= 20 && begun < 20 + static_cast<int>(background_threads()), "stopped after 20: " + std::to_string(begun.load()) + " were begun");
+
+        std::string said;
+        begun = 0;
+        try {
+            background_for(10000, [&](size_t i) { ++begun; if (i == 5) throw std::runtime_error("the sixth"); std::this_thread::sleep_for(1ms); });
+        } catch (const std::exception& e) { said = e.what(); }
+        check(said == "the sixth" && begun < 10000, "what one of them throws reaches the caller, and the rest is left");
+        background_for(0, [&](size_t) { said = "called"; });
+        check(said != "called", "nothing to do is nothing done");
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <memory>
+#include <mutex>
 #include "ecs/gameplay_movement.h"   // the player's moves (C4)
 #include "ecs/gameplay_camera.h"     // third-person camera rig (C4)
 #include "input/action_map.h"         // the player's controls, by action
@@ -283,9 +285,13 @@ public:
     /// terrain or a mesh collider does (cheap: versions and paths, no contents).
     static uint64_t PhysicsPrepareSignature(const schizo::scene::Scene& scene);
     /// Copies what the colliders are made of (this thread) and returns the work,
-    /// for a background thread. Call MergePreparedColliders() on this thread once
-    /// it is done.
-    std::function<void()> PreparePhysics(const std::shared_ptr<schizo::scene::Scene>& scene);
+    /// for a background thread; it takes some more of its own (background_for.h).
+    /// Call MergePreparedColliders() on this thread once it is done. It ends early
+    /// when `cancelled` says so, after StopPreparing() and when Play starts: with the
+    /// models that are in hand, and those that are ready by then are good.
+    using PrepareWork = std::function<void(const std::function<bool()>& cancelled)>;
+    PrepareWork PreparePhysics(const std::shared_ptr<schizo::scene::Scene>& scene);
+    void StopPreparing() { if (prepared_) prepared_->stop = true; }
     void MergePreparedColliders();
     /// Test hook: input for the player instead of the keyboard (GWS_TEST_MOVES).
     void SetScriptedMoveInput(const schizo::ecs::MoveInput* in) {
@@ -350,13 +356,17 @@ private:
         schizo::physics::PhysicsWorld::ModelShapeRef still;   // for what stays where it is: one shape, placed in any size
         std::shared_ptr<const std::vector<glm::vec3>> points; // for what moves: its hull is another one in each size
         bool has(bool for_still, bool for_moving) const { return (!for_still || still) && (!for_moving || points); }
-        static ColliderMesh read(const std::string& path, bool for_still, bool for_moving);
+        static ColliderMesh read(const std::string& path, bool for_still, bool for_moving, const std::function<bool()>& stopped = {});
     };
     std::unordered_map<std::string, ColliderMesh> collider_meshes_;
     /// The one for this file, read now when it is not here or the file has changed.
     const ColliderMesh& ColliderMeshOf(const std::string& path, bool for_still, bool for_moving);
     uint32_t AddModelBody(const ColliderMesh& model, bool moves, const glm::vec3& scale, const schizo::physics::BodyDesc& desc);
-    struct PreparedMeshes { std::vector<std::pair<std::string, ColliderMesh>> meshes; };
+    struct PreparedMeshes {
+        std::atomic<bool> stop{false};
+        std::mutex        m;        // for what is below
+        std::vector<std::pair<std::string, ColliderMesh>> meshes;
+    };
     std::shared_ptr<PreparedMeshes>        prepared_;             // parsed in the background, not merged yet
     schizo::physics::ContentHash           water_field_hash_;     // what water_field_kept_ was built from
     schizo::scene::water::WaterField       water_field_kept_;     // from one Play to the next

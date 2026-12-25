@@ -13,6 +13,7 @@
 //   [3] a crate that a game throws: there at once, and new when its file has changed
 //   [4] a model that is missing is said, one without any height is as solid as the others
 //   [5] an object that is mirrored, by itself or by a parent, has a turn that is one
+//   [6] many models got ready while somebody edits: stopped halfway, and Play begun meanwhile
 // ============================================================================
 #include "scene_playback_manager.h"
 
@@ -30,6 +31,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -38,6 +40,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace schizo::scene;
@@ -188,7 +191,7 @@ int main() {
         const uint64_t sign = ScenePlaybackManager::PhysicsPrepareSignature(*scene);
         houses[3]->GetTransform()->SetLocalScale(glm::vec3(4.0f));
         check(ScenePlaybackManager::PhysicsPrepareSignature(*scene) == sign, "another size of a house is nothing to get ready for");
-        if (auto work = other.PreparePhysics(scene)) work();
+        if (auto work = other.PreparePhysics(scene)) work({});
         other.MergePreparedColliders();
         const bool ready = other.StartPlayback(scene);
         check(ready && other.ModelsRead() == 0 && other.ModelsKept() == 1, "what was got ready before is not read in Play");
@@ -277,6 +280,62 @@ int main() {
         check(back < 1e-4f, "and none is changed by being given its own turn (" + std::to_string(back) + ")");
         check(parents < 1e-4f, "by a parent as well (" + std::to_string(parents) + ")");
         check(flat < 1e-4f, "one without any height has one too");
+    }
+
+    std::printf("[6] many models, got ready while somebody edits\n");
+    {
+        constexpr size_t kModels = 40;
+        auto scene = new_scene("Street");
+        std::vector<std::shared_ptr<Entity>> street;
+        const auto tall = [](size_t i) { return 1.0f + 0.1f * static_cast<float>(i); };
+        for (size_t i = 0; i < kModels; ++i) {
+            const fs::path file = folder / ("street" + std::to_string(i) + ".obj");
+            write_house(file, tall(i));
+            street.push_back(put(*scene, "House", {3.0f * static_cast<float>(i), 0.0f, 0.0f}, ColliderShape::Mesh, file.generic_string()));
+        }
+        const auto look = [&](ScenePlaybackManager& playing) {      // each house by its own height
+            size_t right = 0;
+            for (size_t i = 0; i < kModels; ++i) {
+                const Below b = below(playing, {3.0f * static_cast<float>(i) + 0.002f / kSide, 100.0f, 0.003f / kSide});
+                right += b.whose == street[i]->GetId() && std::fabs(b.y - roof(kSide / 2, kSide / 2) * tall(i)) < 0.01f;
+            }
+            return right;
+        };
+        ScenePlaybackManager all, some, none, during;
+        if (auto work = all.PreparePhysics(scene)) work({});
+        all.MergePreparedColliders();
+        check(all.StartPlayback(scene) && all.ModelsKept() == kModels && look(all) == kModels, "all of them are ready, each with its own shape");
+        all.StopPlayback();
+
+        // Asked before a model and after its file was read: at the thirtieth time fifteen are done at most.
+        std::atomic<int> asked{0};
+        if (auto work = some.PreparePhysics(scene)) work([&] { return ++asked > 30; });
+        some.MergePreparedColliders();
+        const bool played = some.StartPlayback(scene);
+        check(played && some.ModelsKept() > 0 && some.ModelsKept() <= 15 && some.ModelsKept() + some.ModelsRead() == kModels,
+              "stopped on the way: " + std::to_string(some.ModelsKept()) + " are ready, and Play reads the others");
+        check(played && look(some) == kModels, "and all of them are solid");
+        some.StopPlayback();
+
+        if (auto work = none.PreparePhysics(scene)) { none.StopPreparing(); work({}); }
+        none.MergePreparedColliders();
+        check(none.StartPlayback(scene) && none.ModelsKept() == 0, "stopped before it began, it does nothing");
+        none.StopPlayback();
+
+        // Play while it runs: the one takes what is ready, the other ends.
+        auto work = during.PreparePhysics(scene);
+        std::atomic<bool> begun{false}, go{false};
+        std::thread behind([&] { work([&] { begun = true; while (!go) std::this_thread::yield(); return false; }); });
+        while (!begun) std::this_thread::yield();
+        const bool meanwhile = during.StartPlayback(scene);      // says stop; only then do the others go on
+        go = true;
+        behind.join();
+        during.MergePreparedColliders();
+        check(meanwhile && during.ModelsRead() == kModels && look(during) == kModels, "Play that begins meanwhile has all of them");
+        during.StopPlayback();
+        const bool again = during.StartPlayback(scene);
+        check(again && during.ModelsKept() == kModels && look(during) == kModels, "and the next one too");
+        during.StopPlayback();
     }
 
     fs::remove_all(folder, ec);

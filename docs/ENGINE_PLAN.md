@@ -132,7 +132,6 @@ ragdolls.
 | [PHY-4] | Cloth, ropes, soft bodies | Missing | | L |
 | [PHY-5] | Destruction | Missing | | L |
 | [PHY-6] | Hits per body part | Partial | a character is one sphere or capsule. A script can add parts that share its health and move them with the bones. Missing: hitboxes set up in the Inspector | M |
-| NEW-30 | Keep the shapes of Mesh colliders on disk | Missing | they are made again after every start of the editor and of a game. The 285 tiles of a large city take 24 s in the background | S |
 
 ### Animation
 
