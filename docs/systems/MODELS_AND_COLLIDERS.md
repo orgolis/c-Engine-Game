@@ -72,7 +72,8 @@ characters and on see-through ones, and reflections and bounced light have them 
   *Color Attribute* is exported like this when the material uses it.
 - Darker corners also darken what the sun reaches. For shade that only takes the light of the
   sky, use the material's occlusion picture, and not both for the same shade.
-- Coarser levels of detail keep the colours of the corners they keep.
+- Levels of detail keep corners where the colour changes, so shade does not fade with the
+  distance.
 - A model without colours needs no more memory than before. One with them needs 8 bytes more
   for each corner.
 - In a material graph, *Vertex Color* gives these colours. The graph decides what they do.

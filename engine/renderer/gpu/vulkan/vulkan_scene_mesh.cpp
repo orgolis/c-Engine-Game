@@ -403,7 +403,8 @@ void Mesh::generate_lods(const std::vector<SceneVertex>& vertices,
                          std::vector<uint32_t>& indices,
                          std::vector<Submesh>& submeshes,
                          const std::vector<float>& lod_ratios,
-                         const std::vector<float>& lod_distances) {
+                         const std::vector<float>& lod_distances,
+                         const std::vector<schizo::assets::VertexColor>& colors) {
     if (vertices.empty() || indices.empty() || submeshes.empty()) return;
     if (lod_ratios.size() != lod_distances.size()) {
         spdlog::warn("Mesh::generate_lods: lod_ratios ({}) and lod_distances ({}) size mismatch — skipping",
@@ -417,6 +418,14 @@ void Mesh::generate_lods(const std::vector<SceneVertex>& vertices,
     const float* vertex_pos_ptr  = &vertices[0].position.x;
     const size_t vertex_stride   = sizeof(SceneVertex);
     const size_t source_vertices = vertices.size();
+
+    // A colour that is off by 5 % counts like a point that is off by 1 % of the mesh.
+    constexpr float kColorWeight[3] = {0.2f, 0.2f, 0.2f};
+    std::vector<glm::vec3> tint;
+    if (colors.size() == vertices.size()) {
+        tint.reserve(colors.size());
+        for (const auto& c : colors) tint.push_back(glm::vec3(c[0], c[1], c[2]) / 65535.0f);
+    }
 
     for (auto& s : submeshes) {
         if (s.lods.empty()) continue;
@@ -439,13 +448,18 @@ void Mesh::generate_lods(const std::vector<SceneVertex>& vertices,
             // pool as the source.
             std::vector<uint32_t> simplified(source.index_count);
             float result_error = 0.0f;
-            const size_t simplified_count = meshopt_simplify(
+            const size_t simplified_count = meshopt_simplifyWithAttributes(
                 simplified.data(),
                 source_indices.data(),
                 source.index_count,
                 vertex_pos_ptr,
                 source_vertices,
                 vertex_stride,
+                tint.empty() ? nullptr : &tint[0].x,
+                sizeof(glm::vec3),
+                kColorWeight,
+                tint.empty() ? 0 : 3,
+                /*vertex_lock=*/nullptr,
                 target,
                 /*target_error=*/1e-2f,
                 /*options=*/0,

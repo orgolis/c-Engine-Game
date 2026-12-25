@@ -136,6 +136,8 @@ MeshData mesh_data(const tinygltf::Model& model, const tinygltf::Mesh& mesh, siz
         out.vertices.insert(out.vertices.end(), points.begin(), points.end());
     }
 
+    if (!out.colors.empty()) out.colors.resize(out.vertices.size(), schizo::assets::kWhiteCorner);   // parts after it without any
+
     // Generate 3 progressively-decimated LODs per submesh. They switch by how big
     // the mesh looks (0.9.5): at 16, 40 and 90 times its bounding radius -- a
     // tier at a little over 10%, 4% and 2% of a 60-degree view's height. The
@@ -148,9 +150,8 @@ MeshData mesh_data(const tinygltf::Model& model, const tinygltf::Mesh& mesh, siz
         for (const SceneVertex& v : out.vertices) { lo = glm::min(lo, v.position); hi = glm::max(hi, v.position); }
         const float radius = std::max(0.25f, 0.5f * glm::length(hi - lo));
         Mesh::generate_lods(out.vertices, out.indices, out.submeshes, {0.50f, 0.25f, 0.10f},
-                            {16.0f * radius, 40.0f * radius, 90.0f * radius});
+                            {16.0f * radius, 40.0f * radius, 90.0f * radius}, out.colors);
     }
-    if (!out.colors.empty()) out.colors.resize(out.vertices.size(), schizo::assets::kWhiteCorner);   // parts after it without any
     return out;
 }
 

@@ -187,11 +187,14 @@ public:
     /// generated and assigned a `distance_threshold` from `lod_distances`
     /// (which must be the same length). A tier less than a tenth smaller than
     /// the one before is left out, and so are those after it.
+    /// `colors` (vertex_colors.h), one for each vertex or none: shade that is only in
+    /// the corners of a flat wall stays in every tier.
     static void generate_lods(const std::vector<SceneVertex>& vertices,
                               std::vector<uint32_t>& indices,
                               std::vector<Submesh>& submeshes,
                               const std::vector<float>& lod_ratios,
-                              const std::vector<float>& lod_distances);
+                              const std::vector<float>& lod_distances,
+                              const std::vector<schizo::assets::VertexColor>& colors = {});
 
     const std::vector<Submesh>& submeshes() const { return submeshes_; }
     uint32_t vertex_count() const { return vertex_count_; }

@@ -501,7 +501,14 @@ static int check_levels() {
         }
         for (const uint32_t c : {0u, 1u, 2u, 0u, 2u, 3u}) corners.push_back(first + c);
     };
-    for (int i = 0; i < 400; ++i) quad({i % 20 * 5.0f, 0, i / 20 * 5.0f}, {5, 0, 0}, {0, 0, 5});
+    for (int i = 0; i < 441; ++i) {                  // 20 x 20 squares that share their corners
+        SceneVertex p{};
+        p.position = {i % 21 * 5.0f, 0, i / 21 * 5.0f};
+        p.normal = {0, 1, 0};
+        points.push_back(p);
+        const uint32_t at = static_cast<uint32_t>(i);
+        if (i % 21 < 20 && i / 21 < 20) for (const uint32_t c : {at, at + 21, at + 22, at, at + 22, at + 1}) corners.push_back(c);
+    }
     for (int i = 0; i < 100; ++i) {      // signs that stand alone: nothing to join
         const glm::vec3 at(i % 10 * 10.0f, 1.0f, i / 10 * 10.0f);
         quad(at, {4, 0, 0}, {0, 4, 0});
@@ -520,7 +527,45 @@ static int check_levels() {
         ok = ok && (i == 0 || lods[i].index_count * 10 <= lods[i - 1].index_count * 9);
     }
     std::printf("[%s] each level of detail is smaller than the one before: %s triangles\n", ok ? "OK  " : "FAIL", sizes.c_str());
-    return ok ? 0 : 1;
+    int failures = ok ? 0 : 1;
+
+    // A flat wall of 32 x 32 squares with a dark spot in its middle that is only in the
+    // colours of the corners. Every level has it.
+    constexpr int n = 32;
+    points.clear();
+    corners.clear();
+    std::vector<schizo::assets::VertexColor> colors;
+    const auto shade = [](float x, float y) { return 0.2f + 0.8f * glm::smoothstep(4.0f, 12.0f, glm::length(glm::vec2(x - 16.0f, y - 16.0f))); };
+    for (int y = 0; y <= n; ++y)
+        for (int x = 0; x <= n; ++x) {
+            SceneVertex p{};
+            p.position = {x, y, 0};
+            p.normal = {0, 0, 1};
+            points.push_back(p);
+            const auto c = static_cast<std::uint16_t>(65535.0f * shade(static_cast<float>(x), static_cast<float>(y)));
+            colors.push_back({c, c, c, 65535});
+            const uint32_t at = static_cast<uint32_t>(y * (n + 1) + x);
+            if (x < n && y < n) for (const uint32_t k : {at, at + 1, at + n + 2, at, at + n + 2, at + n + 1}) corners.push_back(k);
+        }
+    parts.assign(1, {});
+    full.index_count = static_cast<uint32_t>(corners.size());
+    parts[0].lods.push_back(full);
+    gws::renderer::gpu::Mesh::generate_lods(points, corners, parts, {0.50f, 0.25f, 0.10f}, {16.0f, 40.0f, 90.0f}, colors);
+    float worst = 0.0f;
+    for (const auto& lod : parts[0].lods)
+        for (uint32_t t = lod.index_offset; t < lod.index_offset + lod.index_count; t += 3) {      // the middle of each triangle
+            glm::vec2 middle(0.0f);
+            float mean = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                middle += glm::vec2(points[corners[t + k]].position) / 3.0f;
+                mean += colors[corners[t + k]][0] / 65535.0f / 3.0f;
+            }
+            worst = glm::max(worst, glm::abs(mean - shade(middle.x, middle.y)));
+        }
+    ok = parts[0].lods.size() > 1 && parts[0].lods.back().index_count * 2 <= full.index_count && worst < 0.05f;
+    std::printf("[%s] shade in the corners of a flat wall is in all %zu levels (%u to %u triangles, at most %.2f off)\n", ok ? "OK  " : "FAIL",
+                parts[0].lods.size(), full.index_count / 3, parts[0].lods.back().index_count / 3, worst);
+    return failures + (ok ? 0 : 1);
 }
 
 int main(int argc, char** argv) {
