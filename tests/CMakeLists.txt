@@ -7,8 +7,6 @@ add_executable(gws_tests
     memory/test_stack_allocator.cpp
     memory/test_pool_allocator.cpp
     test_character_integration.cpp
-    test_ability_integration.cpp
-    test_network_integration.cpp
     deferred_rendering_test.cpp
 )
 
@@ -19,8 +17,6 @@ target_compile_features(gws_tests PRIVATE cxx_std_20)
 target_link_libraries(gws_tests PRIVATE
     engine
     character
-    ability
-    network
     renderer
     imgui
     Catch2::Catch2WithMain
@@ -144,3 +140,4 @@ target_link_libraries(culling_test PRIVATE
 target_include_directories(culling_test PRIVATE
     ${CMAKE_SOURCE_DIR}/engine
 )
+add_test(NAME culling_test COMMAND culling_test)

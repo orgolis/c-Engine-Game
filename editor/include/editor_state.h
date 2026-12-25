@@ -6,14 +6,12 @@
 
 #include <vulkan/vulkan.h>
 
-#include "ability_system_panel.h"
 #include "ai/navmesh.h"
 #include "anim_graph.h"
 #include "asset_browser_panel.h"
 #include "asset_import_dialog.h"
 #include "asset_inspector.h"
 #include "assets/asset_watcher.h"
-#include "character_controller_panel.h"
 #include "command_palette.h"
 #include "console_panel.h"
 #include "document_bar.h"
@@ -31,7 +29,6 @@
 #include "melee_play.h"
 #include "nav_bake.h"
 #include "net_session.h"
-#include "network_system_panel.h"
 #include "node_canvas.h"
 #include "npc_agents.h"
 #include "object_clipboard.h"
@@ -438,16 +435,6 @@ struct EditorState {
     gws::shaderhot::Report shader_report;   // the last reload
     double shader_report_time = -1.0;
     bool show_tracking = false;     // the tracking tool: timeline, issues, captures compared (T5)
-
-    // Debug Panels
-    std::unique_ptr<schizo::editor::CharacterControllerPanel> character_panel;
-    std::unique_ptr<schizo::editor::AbilitySystemPanel> ability_panel;
-    std::unique_ptr<schizo::editor::NetworkSystemPanel> network_panel;
-
-    // Placeholder pointers for demo (would come from scene entities)
-    engine::character::CharacterController* selected_character_controller = nullptr;
-    engine::ability::AbilitySystem* selected_ability_system = nullptr;
-    engine::network::NetworkManager* network_manager = nullptr;
 
     // Multiplayer (Stage 7): live host/join session on the verified net stack.
     // Ticked every frame; replicates scene transforms host->clients.

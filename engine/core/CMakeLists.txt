@@ -14,8 +14,7 @@ add_subdirectory(logging)
 add_subdirectory(diagnostics) # Crash handler + persistent/ring-buffer logging
 add_subdirectory(assets)
 add_subdirectory(character) # Character controller system
-add_subdirectory(ability)   # Ability system - abilities, effects, modifiers, skill tree
-add_subdirectory(network)   # Network system - multiplayer, deterministic simulation, rollback
+add_subdirectory(network)   # Network system - transport, replication, prediction, lobby codes
 add_subdirectory(audio)     # Audio: miniaudio device + custom voice mixer (Stage 6)
 add_subdirectory(ai)        # AI: triangle navmesh (A* + funnel) + behavior trees (Stage 9)
 add_subdirectory(ui)        # Runtime game-UI framework (widgets/layout/input) — Game-UI pillar

@@ -55,7 +55,6 @@ serialization, a frame allocator, live debug switches, crash and hang reports, a
 | [FND-5] | The ECS owns the data | Partial | scene objects own it and are mirrored into the ECS each frame. Only a driven vehicle works the other way (`EcsAuthoritative`). With it: one Inspector and one way of saving for all components, hot data in dense arrays, draw lists as handles instead of 96-byte copies | L |
 | [FND-6] | Load without a freeze | Partial | a scene is read on the main thread, terrain and ray-tracing builds cost one 325 ms frame, and each imported model is read again at every start | M |
 | [FND-7] | Generate the reflection code | Missing | fields are registered by hand. Worth it only if that becomes a burden | M |
-| [FND-8] | Remove code nothing uses | Partial | about 30,000 lines in 137 files that are in none of the programs: the OpenGL renderer in `engine/renderer/src` and `include` (13,300), our own physics from before Jolt (4,400), a first Vulkan layer in `engine/renderer/gpu` (3,900), and the first gameplay, abilities, maths, containers, file access, input and rollback code. 41 of the files are still compiled in every build. A few have old unit tests, and three switched-off panels of the editor still include some of the headers | M |
 | [FND-9] | Run the gameplay systems in parallel | Partial | the scheduler is written (`system_scheduler.h`) and nothing uses it. `gameplay_tick.h` runs the systems one after another. Measure first what they cost | M |
 | [FND-10] | One place for each shader | Partial | the shaders that ship are the files in `tools/`, and the editor reloads them. Copies that nothing builds are still there: 9 of the 11 files in `engine/renderer/gpu/vulkan/shaders/` and 17 shader texts inside the renderer's `.cpp` files. Changing one of them has no effect. `gws shaders` compiles only that old folder. Move the two demo shaders to `tools/`, delete the rest, and point the command at `tools/` | S |
 
@@ -524,7 +523,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [FND-5]: https://github.com/orgolis/c-Engine-Game/issues/196
 [FND-6]: https://github.com/orgolis/c-Engine-Game/issues/195
 [FND-7]: https://github.com/orgolis/c-Engine-Game/issues/194
-[FND-8]: https://github.com/orgolis/c-Engine-Game/issues/193
 [FND-9]: https://github.com/orgolis/c-Engine-Game/issues/192
 [FND-10]: https://github.com/orgolis/c-Engine-Game/issues/67
 [AST-1]: https://github.com/orgolis/c-Engine-Game/issues/191

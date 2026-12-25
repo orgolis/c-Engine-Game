@@ -80,7 +80,6 @@ target_link_libraries(editor
         scene
         window
         character
-        ability
         network
         renderer
         gws_platform       # OS integration (dialogs, shell helpers, ...)
@@ -177,9 +176,6 @@ target_sources(editor
         src/asset_browser_panel.cpp
         src/material_editor_panel.cpp
         src/asset_import_dialog.cpp
-        src/character_controller_panel.cpp
-        src/ability_system_panel.cpp
-        src/network_system_panel.cpp
         src/net_session.cpp
         src/online_game.cpp
         src/script_api_editor.cpp
@@ -306,6 +302,6 @@ target_include_directories(editor_headers_selfcontain PRIVATE
     # play_settings.h finds the user's config folder through the platform layer.
     ${CMAKE_SOURCE_DIR}/engine/platform/include)
 target_link_libraries(editor_headers_selfcontain PRIVATE
-    engine scene window character ability network renderer
+    engine scene window character network renderer
     gws_jobs gws_profiler gws_ecs gws_serialization gws_ai gws_world
     gws_physics gws_reflection gws_logging imgui glm)

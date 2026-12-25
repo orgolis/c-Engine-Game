@@ -15,10 +15,6 @@ target_compile_features(gws_lobby PRIVATE cxx_std_17)
 
 # Network System Module
 add_library(network
-    src/deterministic_simulation.cpp
-    src/input_synchronizer.cpp
-    src/network_manager.cpp
-    src/rollback_manager.cpp
     src/enet_transport.cpp   # Stage 7 — reliable-UDP transport (ENet)
 )
 
@@ -26,7 +22,6 @@ target_include_directories(network PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 # Link dependencies
 target_link_libraries(network PUBLIC
-    character
     spdlog::spdlog
     glm
     entt

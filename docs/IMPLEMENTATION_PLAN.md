@@ -121,7 +121,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **2c · Tidying up**
 
-- [ ] **35** · [FND-8] · Remove code nothing uses (M)
+- [x] **35** · [FND-8] · Remove code nothing uses (M)
 - [ ] **36** · [FND-10] · One place for each shader (S)
 - [ ] **37** · [SHP-9] · Choose one name for the engine (S)
 - [x] **38** · [EDI-6] · Retire the old Logic Graph panel (S)
@@ -500,11 +500,6 @@ steps 3 and 4.
 
 #### 2c. Tidying up
 
-- **35 · [FND-8]** (M) **Remove code nothing uses.** Three commits: first the files that are
-  not compiled, then the 41 that still are, then the headers that only three switched-off
-  panels include, together with those panels. Since v0.9.51 nothing calls
-  `engine/core/assets` either (`AssetManager`, `MeshAsset`, and `GetMeshAsset` of the mesh
-  component). *Proof:* all programs build, all checks pass, and the build is shorter.
 - **36 · [FND-10]** (S) **One place for each shader.** As the issue says: two files move to
   `tools/`, nine files and 17 texts go, and `gws shaders` uses `tools/`. *Proof:*
   `shadersource_check` fails when a shader has two sources.

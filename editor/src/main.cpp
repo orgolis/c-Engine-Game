@@ -194,9 +194,6 @@
 #include "scene_render_bridge.h"
 #include "terrain_materials.h"
 #include "terrain_meshes.h"
-#include "character_controller_panel.h"
-#include "ability_system_panel.h"
-#include "network_system_panel.h"
 #include "net_session.h"
 #include "online_game.h"
 #include "script_system.h"       // Stage 12: custom scripts (Python/C++/C#)
@@ -6274,9 +6271,6 @@ int main(int argc, char** argv) {
         if (water_pass)
             editor_state.scene_playback_manager->SetWaveOffset(
                 [wp = water_pass.get()](const glm::vec2& p) { return wp->surface_offset(p); });
-        editor_state.character_panel = std::make_unique<schizo::editor::CharacterControllerPanel>();
-        editor_state.ability_panel   = std::make_unique<schizo::editor::AbilitySystemPanel>();
-        editor_state.network_panel   = std::make_unique<schizo::editor::NetworkSystemPanel>();
         // .vfx hot reload (4.3): the emitter cache registers a watch per asset
         // and drains settled edits at the top of its own update().
         editor_state.particles.set_watcher(&editor_state.vfx_watcher);

@@ -73,10 +73,9 @@ jobs:
 
       - name: Build the check suite
         # `editor` is built too, even though CI cannot run it. Without it CI
-        # covers only what the checks link, and the legacy pre-ECS libraries
-        # (engine/core/{gameplay,ability,character}) are linked by NOTHING else —
-        # so a compile break there sailed past a green CI run and only failed at
-        # release time. Building the editor closes that hole.
+        # covers only what the checks link, and most of editor/src is linked by
+        # NOTHING else — so a compile break there sailed past a green CI run and
+        # only failed at release time. Building the editor closes that hole.
         run: |
           # The 33 targets added below existed for months and CI built NONE of
           # them, so `gws test` -- which finds checks by scanning for *_check
@@ -237,7 +236,7 @@ jobs:
             audiobus_check extension_check docio_check gpuzones_check \
             rendersettings_check userdirs_check gbuffer_reconstruct_check cameradepth_check             shadersource_check terrainmat_check             componentlookup_check ecssync_check scenehooks_check draworder_check assetbrowserpaths_check             primitivelod_check shadowskip_check shadowvote_check rtsync_check presentsync_check hierarchygen_check hzbstreak_check ecsincremental_check componentstamp_check gbufferresize_check scenario_check scenario_run \
             script_check assetcook dedicated_server editor gws headless docgen projectctl worldgen \
-            innerloop_check gws_tests export_check lobby_check lobby_server
+            innerloop_check gws_tests culling_test export_check lobby_check lobby_server
 
       - name: Run the headless check suite
         run: |
@@ -262,12 +261,12 @@ jobs:
           exit $rc
 
       - name: Run CTest unit tests
-        # These two tests already fail on main because of engine-logic
-        # assertions unrelated to the host platform. Keep the other 52 unit
-        # tests in Linux CI and name the debt instead of hiding the whole suite.
+        # This test already fails on main because of an engine-logic assertion
+        # unrelated to the host platform. Keep the others in Linux CI and name
+        # the debt instead of hiding the whole suite.
         run: >-
           ctest --preset linux-debug
-          -E "Network - Input Synchronizer|Character Controller - State Machine"
+          -E "Character Controller - State Machine"
 
       - name: Inner-loop budgets
         run: |
