@@ -106,7 +106,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] NEW-20 · Rivers and plants of a large map cost 13 ms in every frame (M)
 - [ ] NEW-18 · What cannot get simpler has no levels of detail (M)
 - [ ] NEW-24 · Every object costs time in every frame, also when nothing changes (M)
-- [ ] **28** · [FND-4] · A list of scripted entities (S)
+- [x] **28** · [FND-4] · A list of scripted entities (S)
 - [ ] **29** · [FND-3] · One "nothing changed" test (S)
 - [x] NEW-29 · Plants on a large terrain: masks, their number, the time to spread them (M)
 - [x] NEW-30 · Mesh colliders are made ready again after every start (S)
@@ -513,9 +513,6 @@ steps 3 and 4.
   objects as well: scripts, particles, characters, terrains. *Proof:* a check that changes a
   scene at random and compares the list with one made from nothing. The same picture. The
   times before and after, with 36,180 objects and with a `.mat` for each of 10,000.
-- **28 · [FND-4]** (S) **A list of scripted entities.** The scene has it already:
-  `EntitiesWithAny<ScriptComponent>()`. Copy that short list in `ScriptSystem::update`, not
-  the list of all objects. *Proof:* Play with 20,000 objects: 2 ms a frame less.
 - **29 · [FND-3]** (S) **One "nothing changed" test.** The counters exist: the version of
   the scene's list, `component_set_generation`, `hierarchy_generation`, the change stamp of
   the transforms. A pass that has already seen these numbers returns at once. *Proof:*

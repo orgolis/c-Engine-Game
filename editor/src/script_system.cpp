@@ -68,10 +68,12 @@ void ScriptSystem::update(const std::shared_ptr<schizo::scene::Scene>& scene,
     const bool check_mtime = watch_timer_ >= 0.5f;
     if (check_mtime) watch_timer_ = 0.0f;
 
-    // Snapshot the entity list: scripts may SPAWN entities during their
-    // update, which mutates scene->GetEntities() and would invalidate a live
-    // iterator. Newly spawned entities are picked up next frame.
-    const std::vector<std::shared_ptr<schizo::scene::Entity>> ents = scene->GetEntities();
+    // A copy of the list: scripts may SPAWN entities during their update, which
+    // makes it anew. Newly spawned entities are picked up next frame. Only the
+    // entities with a script are in it (the scene keeps that list): with 20,000
+    // objects a copy of all took 2 ms of every frame.
+    const std::vector<std::shared_ptr<schizo::scene::Entity>> ents =
+        scene->EntitiesWithAny<schizo::scene::ScriptComponent>();
 
     // Two passes: every script is loaded and started before any script is
     // updated. A script that reaches for another one in its first update (a

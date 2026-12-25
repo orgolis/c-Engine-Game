@@ -55,7 +55,6 @@ serialization, a frame allocator, live debug switches, crash and hang reports, a
 | [FND-1] | Size the frame allocator to what is used | Partial | 8 MiB per worker and frame: 192 MB on a 12-thread CPU, `frame_allocator` in `main.cpp` | S |
 | [FND-2] | Slow the editor down while it is idle or in the background | Missing | it sleeps only while minimised. An idle editor uses 41 % of a core and 30 points of GPU load that nobody sees | S |
 | [FND-3] | One "nothing changed" test before the passes over all entities | Missing | 2 ms a frame at 20,000 entities | S |
-| [FND-4] | The script system keeps a list of scripted entities | Missing | it copies the whole entity list every Play frame; 2 ms at 20,000 entities | S |
 | NEW-24 | Objects at rest cost nothing | Partial | plain shapes hardly do. For each object with a model or a material of its own both are looked up again in every frame: 13 ms with 36,180 objects | M |
 | [FND-5] | The ECS owns the data | Partial | scene objects own it and are mirrored into the ECS each frame. Only a driven vehicle works the other way (`EcsAuthoritative`). With it: one Inspector and one way of saving for all components, hot data in dense arrays, draw lists as handles instead of 96-byte copies | L |
 | [FND-6] | Load without a freeze | Partial | a scene is read on the main thread, terrain and ray-tracing builds cost one 325 ms frame, and each imported model is read again at every start | M |
@@ -535,7 +534,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [FND-1]: https://github.com/orgolis/c-Engine-Game/issues/200
 [FND-2]: https://github.com/orgolis/c-Engine-Game/issues/199
 [FND-3]: https://github.com/orgolis/c-Engine-Game/issues/198
-[FND-4]: https://github.com/orgolis/c-Engine-Game/issues/197
 [FND-5]: https://github.com/orgolis/c-Engine-Game/issues/196
 [FND-6]: https://github.com/orgolis/c-Engine-Game/issues/195
 [FND-7]: https://github.com/orgolis/c-Engine-Game/issues/194
