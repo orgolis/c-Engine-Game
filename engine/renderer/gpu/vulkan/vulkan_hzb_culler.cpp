@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_hzb_culler.h"
+#include "hzb_view.h"
 #include "vulkan_device.h"
 #include "camera_depth.h"
 #include "hzb_test.h"
@@ -507,7 +508,8 @@ void VulkanHzbCuller::test_visibility(const glm::vec3* aabb_mins,
                                       size_t count,
                                       const glm::mat4& view_proj,
                                       const glm::mat4* now_view_proj,
-                                      const HzbMoved& moved) {
+                                      const HzbMoved& moved,
+                                      const HzbView* parts) {
     // Every draw is tested. This used to stop at config_.max_draws (4096): on
     // a front-to-back list that meant only the NEAREST 4096 draws were ever
     // occlusion-tested and every draw past them -- the far ones, the likeliest
@@ -543,7 +545,7 @@ void VulkanHzbCuller::test_visibility(const glm::vec3* aabb_mins,
 
     // One draw's verdict: reads only its own AABB and the CPU pyramid, so the
     // draws are tested in parallel above a few thousand.
-    auto test_one = [&](size_t i) -> uint8_t {
+    auto quick = [&](size_t i) -> uint8_t {
         const glm::vec3& mn = aabb_mins[i];
         const glm::vec3& mx = aabb_maxs[i];
 
@@ -555,6 +557,12 @@ void VulkanHzbCuller::test_visibility(const glm::vec3* aabb_mins,
         // came into view while turning was dropped for a frame: shown, gone, shown.)
         if (reason_[i] != 3) return off_screen_now(mn, mx) ? 0 : 1;
         return v == HzbVerdict::Hidden ? 0 : 1;
+    };
+    auto test_one = [&](size_t i) -> uint8_t {
+        if (!quick(i)) return 0;
+        if (!parts || !parts->hides(aabb_mins[i], aabb_maxs[i])) return 1;
+        reason_[i] = 3;
+        return 0;
     };
 
     constexpr size_t kParallelTestMin = 2048;   // as the frustum culler (culling.cpp)

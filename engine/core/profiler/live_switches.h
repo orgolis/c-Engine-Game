@@ -73,6 +73,8 @@ enum class When : uint8_t { Live, Start };
       "Compare the kept draw list with a full rebuild every frame (slow; logs any difference)", "")                 \
     X(RtFull,        "GWS_RT_FULL",        "Rendering", Flag, Live, 0, 1, "Rebuild ray tracing every frame",        \
       "The TLAS and instance data rebuilt even when nothing moved", "")                                             \
+    X(NoHiddenTest,  "GWS_NO_HIDDEN_TEST", "Rendering", Flag, Live, 0, 1, "Draw what is hidden too",                 \
+      "Nothing is left out for being behind something else: no solid object, plant or water (to compare)", "")      \
     X(TerrainFull,   "GWS_TERRAIN_FULL",   "Rendering", Flag, Live, 0, 1, "Ground in full detail",                  \
       "Every piece of a terrain as fine as it gets, however far away and however many (to compare)", "")            \
     X(FramePacing,   "GWS_FRAME_PACING",   "Rendering", Int, Live, 0, 2, "Frame pacing (vsync)",                    \

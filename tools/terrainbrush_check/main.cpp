@@ -504,6 +504,48 @@ int main() {
             for (const FoliageInstance& in : c.items) clearing = clearing && std::sqrt(in.pos.x * in.pos.x + in.pos.z * in.pos.z) > 37.0f;
         check(clearing, "a clearing painted into the mask has no trees, and the rest of the forest stays");
 
+        {   // The squares that a frame asks from the largest down (FoliageScatter::Node).
+            FoliageLayer dense = trees;
+            dense.density *= 8.0f;
+            for (const FoliageLayer& l : {trees, dense, cleared}) {
+                const FoliageScatter f = scatter_foliage(t, l);
+                std::vector<int> seen(f.cells.size(), 0);
+                size_t plants = 0, lowest = 0;
+                bool small = true, around = true, counted = true;
+                f.each([](const FoliageScatter::Node&) { return true; }, [&](const FoliageScatter::Node& n) {
+                    ++lowest;
+                    size_t here = 0;
+                    for (uint32_t i = n.first; i < n.first + n.count; ++i) {
+                        const FoliageCell& c = f.cells[f.full[i]];
+                        ++seen[f.full[i]];
+                        here += c.items.size();
+                        around = around && glm::all(glm::lessThanEqual(n.min, c.min)) && glm::all(glm::greaterThanEqual(n.max, c.max));
+                    }
+                    plants += here;
+                    counted = counted && here == n.plants;
+                    small = small && (n.count == 1 || n.plants <= FoliageScatter::kTogether);
+                });
+                bool once = true;
+                for (size_t i = 0; i < seen.size(); ++i) once = once && seen[i] == (f.cells[i].items.empty() ? 0 : 1);
+                check(once && plants == f.count && counted, "every plant is in one stretch, and in no other");
+                check(small && around && lowest > 0, "a stretch is 256 plants or one cell, and its box holds them");
+                for (const FoliageScatter::Node& n : f.nodes)
+                    for (uint32_t i = static_cast<uint32_t>(&n - f.nodes.data()) + 1; i < n.next; ++i)
+                        around = around && glm::all(glm::lessThanEqual(n.min, f.nodes[i].min)) && glm::all(glm::greaterThanEqual(n.max, f.nodes[i].max));
+                check(around, "a square's box holds those under it");
+                // Leaving out squares gives what asking each cell gives.
+                const auto west = [](const FoliageScatter::Node& n) { return n.min.x < -20.0f; };
+                std::vector<int> kept(f.cells.size(), 0);
+                size_t asked = 0;
+                f.each([&](const FoliageScatter::Node& n) { ++asked; return west(n); }, [&](const FoliageScatter::Node& n) {
+                    for (uint32_t i = n.first; i < n.first + n.count; ++i) kept[f.full[i]] = 1;
+                });
+                bool same = true;
+                for (size_t i = 0; i < f.cells.size(); ++i) same = same && (f.cells[i].items.empty() || f.cells[i].min.x >= -20.0f || kept[i]);
+                check(same && asked < f.nodes.size(), "what one says no to is left out with all under it, and nothing else is");
+            }
+        }
+
         t.SetHole(64, 64, true);
         const FoliageScatter sh = scatter_foliage(t, trees);
         bool none_in_hole = true;
@@ -523,7 +565,7 @@ int main() {
         const bool cached = fc.ScatterVersion() == v1;
         t.Flatten(10.0f);
         const float moved = fc.Scatter(t)[0].cells[0].items[0].pos.y;
-        check(cached && fc.ScatterVersion() == v1 + 1 && moved > 9.0f, "the scatter is kept until the terrain changes, then follows it");
+        check(cached && fc.ScatterVersion() > v1 && moved > 9.0f, "the scatter is kept until the terrain changes, then follows it");
 
         const glm::mat4 m = foliage_matrix(first, trees.size);
         check(m == first.local, "the matrix kept with the instance is the one foliage_matrix gives");

@@ -28,6 +28,7 @@
 #include <glm/glm.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -131,10 +132,81 @@ struct FoliageCollider {
     float     height = 0.0f;
 };
 
-/// The instances of one layer, in culling cells.
+/// The instances of one layer, in culling cells: rows of `side`, from the lowest x and z on.
 struct FoliageScatter {
     std::vector<FoliageCell> cells;
     size_t count = 0;
+
+    /// A square of the ground with something on it. A map of 16 km has 262,144 cells to a layer,
+    /// most of them empty, bare or out of sight: asked from the largest square down, all of what
+    /// lies under one that cannot be seen is left out with it.
+    struct Node {
+        glm::vec3 min, max;                 // around the boxes of its cells
+        uint32_t  next = 0;                 // the node after it and all under it
+        uint32_t  first = 0, count = 0;     // its cells in `full`; a count of 0: there are nodes under it
+        uint32_t  plants = 0;
+    };
+    std::vector<Node>     nodes;            // each before those under it
+    std::vector<uint32_t> full;             // the cells that hold something, neighbours together
+    float reach = 0.0f, top = 0.0f;         // a cell's box holds that much around and above each plant's foot
+
+    /// So many plants go to the card in one piece (GpuInstances::kBlock), however far apart they stand.
+    static constexpr uint32_t kTogether = 256;
+
+    /// Calls `visit` for each lowest node, unless `keep` said no to it or to one above it.
+    template <class Keep, class Visit>
+    void each(Keep&& keep, Visit&& visit) const {
+        for (uint32_t i = 0; i < nodes.size();) {
+            const Node& n = nodes[i];
+            if (!keep(n)) { i = n.next; continue; }
+            if (n.count) visit(n);
+            ++i;
+        }
+    }
+
+    /// Makes the tree from the cells: rows of `side`.
+    void arrange(int side) {
+        nodes.clear();
+        full.clear();
+        std::vector<std::pair<uint32_t, uint32_t>> order;   // where it is, x and z a bit of each in turn; the cell
+        const auto spread = [](uint32_t v) {
+            uint32_t r = 0;
+            for (uint32_t b = 0; b < 16; ++b) r |= ((v >> b) & 1u) << (2 * b);
+            return r;
+        };
+        for (size_t i = 0; i < cells.size(); ++i)
+            if (!cells[i].items.empty())
+                order.push_back({spread(static_cast<uint32_t>(i % static_cast<size_t>(side))) |
+                                 spread(static_cast<uint32_t>(i / static_cast<size_t>(side))) << 1, static_cast<uint32_t>(i)});
+        std::sort(order.begin(), order.end());
+        full.reserve(order.size());
+        for (const auto& o : order) full.push_back(o.second);
+        const auto make = [&](auto& self, uint32_t from, uint32_t to, int bits) -> void {   // of `full`; the lowest `bits` tell them apart
+            uint32_t plants = 0;
+            for (uint32_t i = from; i < to; ++i) plants += static_cast<uint32_t>(cells[full[i]].items.size());
+            const uint32_t at = static_cast<uint32_t>(nodes.size());
+            nodes.push_back({glm::vec3(1e30f), glm::vec3(-1e30f), 0, 0, 0, plants});
+            const bool last = to - from == 1 || plants <= kTogether;
+            for (uint32_t i = from; i < to; ++i) {
+                nodes[at].min = glm::min(nodes[at].min, cells[full[i]].min);
+                nodes[at].max = glm::max(nodes[at].max, cells[full[i]].max);
+            }
+            if (last) {
+                nodes[at].first = from;
+                nodes[at].count = to - from;
+            } else {
+                while ((order[from].first >> (bits - 2)) == (order[to - 1].first >> (bits - 2))) bits -= 2;   // all in one quarter
+                for (uint32_t i = from; i < to;) {
+                    uint32_t j = i;
+                    while (j < to && (order[j].first >> (bits - 2)) == (order[i].first >> (bits - 2))) ++j;
+                    self(self, i, j, bits - 2);
+                    i = j;
+                }
+            }
+            nodes[at].next = static_cast<uint32_t>(nodes.size());
+        };
+        if (!full.empty()) make(make, 0, static_cast<uint32_t>(full.size()), 32);
+    }
 };
 
 /// The model matrix of an instance, in the terrain's local space, for a
@@ -249,8 +321,10 @@ inline FoliageScatter scatter_foliage(const TerrainComponent& tc, const FoliageL
         c.max = glm::vec3(-1e30f);
     }
     const float top = l.size * std::max(l.min_scale, l.max_scale);
-    for (int gz = 0; gz < steps; ++gz)
-        for (int gx = 0; gx < steps; ++gx) {
+    out.top = top;
+    out.reach = top * 0.5f;
+    for (int gz = 0; gz < steps && out.count < max_instances; ++gz)
+        for (int gx = 0; gx < steps && out.count < max_instances; ++gx) {
             const uint32_t ux = static_cast<uint32_t>(gx), uz = static_cast<uint32_t>(gz);
             const float    lx = -half + (gx + rnd(ux, uz, l.seed, 1)) * spacing;
             const float    lz = -half + (gz + rnd(ux, uz, l.seed, 2)) * spacing;
@@ -296,8 +370,9 @@ inline FoliageScatter scatter_foliage(const TerrainComponent& tc, const FoliageL
             c.min = glm::min(c.min, in.pos - glm::vec3(r, 0.0f, r));
             c.max = glm::max(c.max, in.pos + glm::vec3(r, top, r));
             c.items.push_back(in);
-            if (++out.count >= max_instances) return out;
+            ++out.count;
         }
+    out.arrange(cells_per_side);
     return out;
 }
 
@@ -333,13 +408,20 @@ struct FoliageStamp {
     }
 };
 
+/// A number no other change to any foliage has had. (Counted by each component for itself, the
+/// foliage of another scene could be taken for what the card still has.)
+inline uint64_t next_foliage_change() {
+    static std::atomic<uint64_t> last{0};
+    return ++last;
+}
+
 class FoliageComponent final : public Component {
 public:
     const std::vector<FoliageLayer>& Layers() const { return layers_; }
     /// For changing the layers. Counts as a change: the scatter is rebuilt.
-    std::vector<FoliageLayer>& MutableLayers() { MarkChanged(); ++settings_; return layers_; }
+    std::vector<FoliageLayer>& MutableLayers() { MarkChanged(); settings_ = next_foliage_change(); return layers_; }
     /// After changing a layer through a reference kept from MutableLayers().
-    void Touch() { MarkChanged(); ++settings_; }
+    void Touch() { MarkChanged(); settings_ = next_foliage_change(); }
     uint64_t Settings() const { return settings_; }
 
     /// The scatter of each layer, rebuilt when the terrain or the settings changed.
@@ -349,7 +431,7 @@ public:
             scatter_.clear();
             for (const FoliageLayer& l : layers_) scatter_.push_back(scatter_foliage(tc, l));
             built_ = now;
-            ++scatter_version_;
+            scatter_version_ = next_foliage_change();
         }
         return scatter_;
     }
@@ -357,7 +439,7 @@ public:
 
 private:
     std::vector<FoliageLayer>   layers_;
-    uint64_t                    settings_ = 1;
+    uint64_t                    settings_ = next_foliage_change();
     std::vector<FoliageScatter> scatter_;
     FoliageStamp                built_{};
     uint64_t                    scatter_version_ = 0;

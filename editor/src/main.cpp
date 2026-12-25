@@ -149,6 +149,7 @@
 #include "terrain_stamp_tools.h"
 #include "foliage.h"              // trees, bushes, grass and rocks scattered over a terrain
 #include "foliage_render.h"       // ... and drawn: visible cells only, instanced
+#include "earlier_view.h"         // what is hidden now, by what the camera saw a frame ago
 #include "biome.h"                // regions by altitude and moisture: ground, foliage, atmosphere
 #include "biome_water.h"          // the water a biome map treats as wet
 #include "world_preset.h"         // a whole landscape from one choice
@@ -6019,23 +6020,11 @@ int main(int argc, char** argv) {
         schizo::editor::TerrainMaterials terrain_materials;
 
         // ---- HZB occlusion-cull state (persists across frames) ----
-        // The CPU pyramid is one frame old, so the AABB test must use the
-        // view-proj of the frame that BUILT it — testing with the current
-        // camera against last frame's depth falsely culled anything newly
-        // revealed by camera motion (the "objects vanish while moving" bug).
-        // One pyramid per frame in flight (VulkanHzbCuller's readback slots):
-        // each kept with the camera of the frame that built it. A frame tests
-        // the newest pyramid that is FINISHED on the GPU, with that pyramid's
-        // camera. (One shared buffer used to be read while the last frame was
-        // still writing it, and tested with a camera it was not built from.)
-        struct HzbSlot {
-            glm::mat4 view{1.0f}, proj{1.0f};
-            glm::vec3 pos{0.0f};
-            bool      valid = false;
-            glm::mat4 vp() const { return proj * view; }
-        };
-        std::array<HzbSlot, VulkanHzbCuller::kReadbackSlots> hzb_slots{};
-        auto hzb_invalidate = [&hzb_slots] { for (auto& s : hzb_slots) s.valid = false; };
+        // What the camera saw a frame or two ago: one picture per frame in flight, each
+        // with the camera of the frame that built it. (One shared buffer used to be read
+        // while the last frame was still writing it, and tested with a camera it was not
+        // built from: "objects vanish while moving".)
+        schizo::editor::EarlierView earlier;
         // Occlusion hysteresis: a draw must test occluded on TWO consecutive
         // frames before it's actually dropped (one grace frame absorbs
         // readback latency + test jitter). Keyed by mesh+submesh+position.
@@ -6287,7 +6276,7 @@ int main(int argc, char** argv) {
             if (water_pass) {     water_pass->resize(hdr, w, h);
                                   water_pass->set_scene_image(lighting->get_output_image()); }
             if (hzb_culler)       hzb_culler->resize(depth, w, h);
-            hzb_invalidate();                          // no pyramid at this size yet
+            earlier.forget();                          // no pyramid at this size yet
 
             // Hand the new views on.
             rz.reset();
@@ -7216,7 +7205,7 @@ int main(int argc, char** argv) {
             // Also from a Stop, or from switching streaming off, in the last frame.
             const glm::vec3 origin_shift_this_frame = std::exchange(editor_state.origin_shift, glm::vec3(0.0f));
             if (origin_shift_this_frame != glm::vec3(0.0f)) {
-                hzb_invalidate();   // its camera and everything in it stood elsewhere
+                earlier.forget();   // its camera and everything in it stood elsewhere
                 // The imported preview actor is not a scene entity, so the rebase
                 // loop never reaches it -- it would sit at the old origin while the
                 // level moved out from under it.
@@ -12359,6 +12348,7 @@ int main(int argc, char** argv) {
                 lighting->set_sun_shadow_depth(kShadowFar - kShadowNear);
                 // Small plants cast only near the camera in the wide map: a clump of
                 // grass 40 m off throws a shadow too small to see (0.9.19).
+                foliage_renderer.hiding.shadow_reach = glm::vec2(wide_map ? 25.0f : 0.0f, 30.0f);
                 if (gpu_instances) gpu_instances->set_shadow_reach(wide_map ? 25.0f : 0.0f, 30.0f);
                 glm::vec3 anchor = cam.position;
                 if (wide_map) {
@@ -12996,6 +12986,10 @@ int main(int argc, char** argv) {
             // GPU passes. Simulation, scripts, audio and the UI all still run.
             // It used to render the whole frame for nobody.
             const bool render_scene = editor_state.viewport_drawn || game_window_mode;
+            { GWS_PROFILE_ZONE("earlier_view");   // before anything asks what is hidden
+              const uint32_t last = (current_frame + kMaxFrames - 1) % kMaxFrames;
+              earlier.choose(editor_scene.GetScene(), hzb_culler.get(), last, vkGetFenceStatus(device.get_device(), frame_fences[last]) == VK_SUCCESS,
+                             current_frame, cam, ::gws::live::on(::gws::live::NoHiddenTest)); }
             if (!render_scene) {
                 opaque_draws.clear();
                 transparent_draws.clear();
@@ -13090,12 +13084,13 @@ int main(int argc, char** argv) {
                   foliage_renderer.voxel_switch_px   = ::gws::live::float_or(::gws::live::FoliageVoxelPx, foliage_voxel_px_default);
                   foliage_renderer.voxel_start_scale = ::gws::live::float_or(::gws::live::FoliageVoxelStart, foliage_voxel_start_default);
                   foliage_renderer.near_detail_px    = ::gws::live::float_or(::gws::live::FoliageNearPx, foliage_near_px_default);
-                  if (gpu_instances) gpu_instances->begin_frame(current_frame);
                   foliage_renderer.set_gpu(gpu_instances.get());
+                  foliage_renderer.hiding.earlier = &earlier.view();
+                  foliage_renderer.hiding.light = shadow_active ? shadow_light_dir : glm::vec3(0.0f);
                   gpu_foliage_frame = gpu_instances != nullptr;
                   foliage_renderer.append(editor_scene.GetScene(), cam, prim_cache, mat_cache, asset_cache, &device,
                                           mat_pool, &texture_manager, opaque_draws,
-                                          editor_state.material_assets);
+                                          editor_state.material_assets, current_frame);
                   g_foliage_cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fol_t0).count(); }
                 if (editor_state.shot_effects.count())
                     editor_state.shot_effects.append(prim_cache, mat_cache, &device, mat_pool, &texture_manager, opaque_draws);
@@ -13336,20 +13331,9 @@ int main(int argc, char** argv) {
                     aabb_mins[i] = wmin;
                     aabb_maxs[i] = wmax;
                 });
-                // Which pyramid: last frame's if the GPU has finished it, else
-                // the one before (finished: its fence was waited on at the top
-                // of this frame -- its slot is this frame's, rewritten only
-                // after this read).
                 constexpr uint32_t kSlots = VulkanHzbCuller::kReadbackSlots;
-                const uint32_t slot_now  = current_frame % kSlots;
-                const uint32_t slot_last = ((current_frame + kMaxFrames - 1) % kMaxFrames) % kSlots;
-                int use_slot = -1;
-                if (hzb_slots[slot_last].valid &&
-                    vkGetFenceStatus(device.get_device(), frame_fences[(current_frame + kMaxFrames - 1) % kMaxFrames]) == VK_SUCCESS)
-                    use_slot = static_cast<int>(slot_last);
-                else if (hzb_slots[slot_now].valid)
-                    use_slot = static_cast<int>(slot_now);
-                if (use_slot >= 0) hzb_culler->pull_readback(static_cast<uint32_t>(use_slot));
+                const uint32_t slot_now = current_frame % kSlots;
+                const int      use_slot = earlier.slot();
                 // GWS_CULL_LOG: the boxes a frame culled, tested once its own
                 // pyramid is read back (the same slot) against its OWN depth with
                 // its own camera. One that tests visible there was culled though
@@ -13367,7 +13351,7 @@ int main(int argc, char** argv) {
                     auto& mx = fc_max[use_slot];
                     fc_total = static_cast<int>(mn.size());
                     if (!mn.empty()) {
-                        const glm::mat4 own = hzb_slots[static_cast<size_t>(use_slot)].vp();
+                        const glm::mat4 own = earlier.of(use_slot).view_proj();
                         hzb_culler->test_visibility(mn.data(), mx.data(), mn.size(), own, &own);
                         fc_false = static_cast<int>(hzb_culler->get_visible_count());
                         for (size_t j = 0; j < mn.size(); ++j)
@@ -13377,33 +13361,25 @@ int main(int argc, char** argv) {
                     mx.clear();
                     fc_why[use_slot].clear();
                 }
-                const HzbSlot* hs = use_slot >= 0 ? &hzb_slots[static_cast<size_t>(use_slot)] : nullptr;
-                // The pyramid is a frame or two old. What it hid is still hidden however the
-                // camera has turned since; where it has moved to says what may have come out
-                // (HzbMoved). It used to be left aside after a metre or 5 degrees, and flying
-                // over a map or looking round quickly drew everything. A jump is another
-                // matter: that may be another scene.
-                const float hzb_metres = hs ? glm::distance(cam.position, hs->pos) : 0.0f;
-                if (hzb_metres > 50.0f) hs = nullptr;
-                const auto hzb_by = hs ? gws::renderer::gpu::hzb_moved(hs->view, hs->proj, cam.position)
-                                       : gws::renderer::gpu::HzbMoved{};
+                const auto* was = earlier.camera();
+                const float hzb_metres = earlier.metres();
                 const glm::vec3 view_fwd = glm::normalize(
                     glm::vec3(-cam.view[0][2], -cam.view[1][2], -cam.view[2][2]));
                 std::function<uint8_t(size_t)> hzb_streak_of_last = [](size_t) { return uint8_t(0); };
-                if (hs != nullptr && hzb_culler->cpu_hzb_valid()) {
+                if (was) {
                     gpu_occlusion.depth  = hzb_culler->cpu_hzb().data();
                     gpu_occlusion.width  = hzb_culler->readback_width();
                     gpu_occlusion.height = hzb_culler->readback_height();
-                    gpu_occlusion.view_proj = hs->vp();
-                    gpu_occlusion.moved = hzb_by;
+                    gpu_occlusion.view_proj = was->view_proj();
+                    gpu_occlusion.moved = earlier.moved();
                 }
 
-                if (draw_n && aabb_mins && aabb_maxs && hs != nullptr) {
+                if (draw_n && aabb_mins && aabb_maxs && was) {
                     // Test with the view-proj of the frame that BUILT the
                     // pyramid -- never the current camera.
                     lap_.reset(); lap_.emplace("hzb.test");
                     const glm::mat4 now_vp = cam.proj * cam.view;
-                    hzb_culler->test_visibility(aabb_mins, aabb_maxs, draw_n, hs->vp(), &now_vp, hzb_by);
+                    hzb_culler->test_visibility(aabb_mins, aabb_maxs, draw_n, was->view_proj(), &now_vp, earlier.moved(), &earlier.view());
                     lap_.reset(); lap_.emplace("hzb.filter");
 
                     // Filter with 2-frame hysteresis: only drop a draw that
@@ -13502,7 +13478,7 @@ int main(int argc, char** argv) {
                 // This frame's pyramid (built from THIS frame's depth, in the
                 // geometry stage) goes to this frame's slot, with this camera.
                 hzb_culler->set_write_slot(slot_now);
-                hzb_slots[slot_now] = HzbSlot{cam.view, cam.proj, cam.position, true};
+                earlier.keep(current_frame, cam);
             }
             // The filtered list is handed over by swap: nothing reads
             // geometry_draws after this, and copying it into the graph was a
@@ -13740,6 +13716,7 @@ int main(int argc, char** argv) {
                 static float water_time = 0.0f;
                 water_time += world_dt;
                 if (water_pass && !fx_off(::gws::live::NoWater)) {
+                    GWS_PROFILE_ZONE("water.collect");
                     water_pass->begin_frame();
                     if (auto wscene = editor_state.editor_scene->GetScene()) {
                         // The ground under open water (0.9.27): the sea is water only
@@ -14370,7 +14347,7 @@ int main(int argc, char** argv) {
                 { GWS_PROFILE_ZONE("stage_post");
                   graph->execute_stage(cmd, RenderGraphStage::PostProcess, {}); }
             } else {
-                hzb_slots[current_frame % VulkanHzbCuller::kReadbackSlots].valid = false;   // no pyramid built this frame
+                earlier.forget(current_frame);   // no pyramid built this frame
             }
             graph->end_frame(cmd);
             if (frame_zone) gpu_zones.end_zone(cmd);

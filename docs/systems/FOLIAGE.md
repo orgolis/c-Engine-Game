@@ -54,24 +54,24 @@ take the new value when let go, not at every step. At most 32 crowns per session
 past that a layer draws with its kind's own (restart the editor to start over). The default values grow exactly the
 kind's own trees. In the scene file the crown is three numbers after the growth
 numbers, written only when not at their defaults.
-
-- **Leaves** (0.5..2, 0.9.20): how full the crown is. Above 1 every branch
-  carries more and slightly larger leaf clusters (a conifer: more needle sprays);
-  below 1 a sparse crown. It is part of the crown's key, so it is grown and baked
-  like the other three; in the scene file a fourth crown number, written only when
-  not 1.
-
-## Bark material (0.9.20)
-
-A conifer, broadleaf or bush layer can take a **Bark material** (a `.mat`, after
-**Material**), drawn on its trunk, limbs and branches with its albedo, normal and
-roughness/AO maps. Empty: the plain `color_b` bark, as before. The grower lays
-bark UVs by length (u around the wood, v along it, one repeat per circumference),
-so a texture keeps its proportions on a long trunk and a thin twig alike, and the
-tree's tangents follow those UVs so a normal map lights correctly. Use `UV_SCALE`
-in the `.mat` to make the pattern finer or coarser. Far voxel trees keep the
-plain bark colour. In the scene file it is the sixth `|` field, after the leaf
-material.
+
+- **Leaves** (0.5..2, 0.9.20): how full the crown is. Above 1 every branch
+  carries more and slightly larger leaf clusters (a conifer: more needle sprays);
+  below 1 a sparse crown. It is part of the crown's key, so it is grown and baked
+  like the other three; in the scene file a fourth crown number, written only when
+  not 1.
+
+## Bark material (0.9.20)
+
+A conifer, broadleaf or bush layer can take a **Bark material** (a `.mat`, after
+**Material**), drawn on its trunk, limbs and branches with its albedo, normal and
+roughness/AO maps. Empty: the plain `color_b` bark, as before. The grower lays
+bark UVs by length (u around the wood, v along it, one repeat per circumference),
+so a texture keeps its proportions on a long trunk and a thin twig alike, and the
+tree's tangents follow those UVs so a normal map lights correctly. Use `UV_SCALE`
+in the `.mat` to make the pattern finer or coarser. Far voxel trees keep the
+plain bark colour. In the scene file it is the sixth `|` field, after the leaf
+material.
 
 ## Bark faces outward (0.9.19)
 
@@ -185,14 +185,21 @@ go into Play's physics world in `editor/src/scene_playback_manager.cpp`.
 
 With **GPU foliage** on (Graphics settings, or `FOLIAGE_PATH=gpu` in the
 render settings; it takes effect on the next start), trees, bushes, grass and
-rocks are no longer sent as one draw per plant. Each scatter cell is uploaded
-once and stays on the GPU; every frame a compute pass culls each plant
+rocks are no longer sent as one draw per plant. Neighbouring plants go to the
+card in stretches of up to 256 (`FoliageScatter::Node`), once, when they can
+first be seen, and stay there. Every frame the processor leaves out whole
+squares of the map that are too far, beside the picture or
+[behind something](../architecture/HZB_OCCLUSION_CULLING.md); of the rest a compute pass culls each plant
 against the camera, the sun's shadow view and last frame's depth, picks its
 level of detail, thins it with distance, and writes the lists the G-buffer
 and shadow passes draw with a few dozen indirect draws. In a dense forest
 this takes foliage from several milliseconds of CPU time to about 0.15 ms.
 It looks the same as before. Model layers are drawn the classic way either
 way.
+
+What a layer looks like (its materials, meshes and levels of detail) is worked
+out when something about it changes, not every frame. On a map with 51 layers
+that alone was a third of the time.
 
 The engine side is generic: `GpuInstances`
 (`engine/renderer/gpu/vulkan/vulkan_gpu_instances.h`) takes buckets (a mesh,

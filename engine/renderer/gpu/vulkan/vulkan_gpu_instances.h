@@ -10,7 +10,8 @@
  * appends it to the visible list of each draw that level makes. The G-buffer
  * and the shadow map then draw those lists with one indirect draw each.
  *
- * What the caller describes each frame, in the same order every frame:
+ * What the caller describes, each frame or once for as long as it stays the same
+ * (begin_frame's `keep`):
  *   buckets     -- one draw: a mesh's submesh with a material, and a matrix
  *                  placing the mesh inside its instance (identity for most);
  *   prototypes  -- a kind of instance: its bounding sphere, draw distance and
@@ -107,8 +108,9 @@ public:
     GpuInstances(const GpuInstances&) = delete;
     GpuInstances& operator=(const GpuInstances&) = delete;
 
-    /// `slot`: the frame-in-flight index whose previous use has completed.
-    void     begin_frame(uint32_t slot);
+    /// `slot`: the frame-in-flight index whose previous use has completed. `keep`: the
+    /// buckets and prototypes of the last frame are this one's too, so are their numbers.
+    void     begin_frame(uint32_t slot, bool keep = false);
     uint32_t add_bucket(const Bucket& b);
     uint32_t add_prototype(const Prototype& p);
     /// True when the batch (key, version) is resident and will be drawn; false
@@ -208,6 +210,8 @@ private:
     bool ensure_device(Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage);
     bool ensure_staging(VkDeviceSize size);
     uint32_t take_block();
+    void evict();             // the batches nobody has used for a while give their blocks back
+    void describe();          // buckets_ and protos_ as the compute pass reads them
 
     struct Resident {
         std::vector<uint32_t> blocks;                         // pool block indices
@@ -231,10 +235,20 @@ private:
     uint32_t pool_blocks_ = 0;
     std::vector<uint32_t> free_blocks_;
     std::unordered_map<const void*, Resident> resident_;
-    uint64_t frame_ = 0;
+    uint64_t frame_ = 0, evicted_ = 0;
 
     std::vector<Bucket>    buckets_;
     std::vector<Prototype> protos_;
+    // Both as the compute pass reads them, made when they are new (describe).
+    bool                   described_ = false;
+    std::vector<glm::vec4> about_;                      // prototypes, their LODs, the LODs' draws
+    uint32_t               about_lods_ = 0, about_entries_ = 0;   // where those two begin
+    struct Draws { uint32_t bucket; bool camera, light; };
+    std::vector<Draws>     draws_of_;                   // each bucket a prototype can draw, once
+    std::vector<uint32_t>  draws_from_;                 // prototype -> its first in draws_of_
+    std::vector<VkDrawIndexedIndirectCommand> plain_;   // bucket -> its command, no instances; 0 indices: nothing to draw
+    std::vector<uint32_t>  proto_count_, cap_;          // of one frame
+    std::vector<glm::vec4> tables_now_;
     glm::vec2 shadow_reach_{0.0f, 0.0f};
     std::vector<const Resident*> used_;
     struct Upload { uint32_t block; VkDeviceSize staging_offset; uint32_t count; };

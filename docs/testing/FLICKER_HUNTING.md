@@ -29,6 +29,9 @@ run in the same place; A/B switches find the cause:
 | | |
 |---|---|
 | `GWS_NO_HZB=1` | no occlusion culling |
+| `GWS_NO_HIDDEN_TEST=1` | nothing is left out for being behind something else: solid objects, plants, water (*live*) |
+| `GWS_WATER_NO_CULL=1` | every piece of every river and lake |
+| `GWS_TEST_WATER_STAMP=1` | the water worked out again in every frame; an error in the log when it changed unnoticed |
 | `GWS_TERRAIN_FULL=1` | the ground in full detail, however far away (*live*; slow on a large terrain) |
 | `GWS_NO_INDIRECT=1` | every draw direct (no indirect draw buffer) |
 | `GWS_NO_INSTANCING=1` | every draw per object |

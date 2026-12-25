@@ -22,7 +22,8 @@ namespace gws::renderer::gpu {
 namespace {
 
 constexpr VkDeviceSize kUploadBudget = 8ull << 20;   // instance bytes uploaded a frame, at most
-constexpr uint64_t     kEvictAfter   = 240;          // frames a batch may go unused
+constexpr uint64_t     kEvictAfter   = 240;          // frames a batch stays unused before another may have its place
+constexpr uint32_t     kViewWords    = 22;           // vec4 before the prototypes: the views, what is where, the occlusion
 
 // The four side planes of a view-projection (inside when dot(n,p)+w >= -r).
 // Near and far are left out on purpose: distance is tested separately, and the
@@ -221,12 +222,15 @@ void GpuInstances::clear() {
     resident_.clear();
 }
 
-void GpuInstances::begin_frame(uint32_t slot) {
+void GpuInstances::begin_frame(uint32_t slot, bool keep) {
     slot_ = slot % kSlots;
     ++frame_;
-    buckets_.clear();
-    lod_buckets_.clear();
-    protos_.clear();
+    if (!keep) {
+        buckets_.clear();
+        lod_buckets_.clear();
+        protos_.clear();
+        described_ = false;
+    }
     used_.clear();
     uploads_.clear();
     upload_bytes_.clear();
@@ -237,7 +241,10 @@ void GpuInstances::begin_frame(uint32_t slot) {
         if (deferred_[i].second <= frame_) { free_buffer(deferred_[i].first); deferred_[i] = deferred_.back(); deferred_.pop_back(); }
         else ++i;
     }
-    // Evict batches unused for a while.
+}
+
+void GpuInstances::evict() {
+    evicted_ = frame_;
     for (auto it = resident_.begin(); it != resident_.end();) {
         if (frame_ - it->second.last_used > kEvictAfter) {
             for (uint32_t b : it->second.blocks) free_blocks_.push_back(b);
@@ -338,6 +345,7 @@ bool GpuInstances::use(const void* key, uint64_t version) {
 }
 
 uint32_t GpuInstances::take_block() {
+    if (free_blocks_.empty() && evicted_ != frame_) evict();
     if (free_blocks_.empty()) {
         // Grow the pool: the copy of the old contents is recorded in record_cull.
         const uint32_t old_blocks = pool_blocks_;
@@ -404,6 +412,58 @@ uint32_t GpuInstances::base(uint32_t view, uint32_t i) const {
     return k < bases_.size() ? bases_[k] : UINT32_MAX;
 }
 
+void GpuInstances::describe() {
+    const uint32_t nb = static_cast<uint32_t>(buckets_.size());
+    std::vector<glm::vec4> lods, entries;
+    std::vector<uint32_t>  seen(nb, UINT32_MAX);   // bucket -> where it is in draws_of_, if this prototype has it already
+    about_.clear();
+    draws_of_.clear();
+    draws_from_.assign(1, 0);
+    for (const Prototype& p : protos_) {
+        about_.push_back(p.sphere);
+        about_.push_back(p.half_extents.x > 0.0f || p.half_extents.y > 0.0f || p.half_extents.z > 0.0f
+                             ? glm::vec4(glm::vec3(p.half_extents), 0.0f)
+                             : glm::vec4(glm::vec3(p.sphere.w), 0.0f));
+        about_.push_back(glm::vec4(p.draw_distance, p.thin_from, bits(static_cast<uint32_t>(lods.size())),
+                                   bits(static_cast<uint32_t>(p.lods.size()))));
+        // A bucket listed by several LODs of one prototype still takes each
+        // instance once (one LOD is chosen), so it counts once per prototype.
+        const uint32_t from = draws_from_.back();
+        for (const Lod& l : p.lods) {
+            lods.push_back(glm::vec4(l.until_fraction, l.until_per_scale, bits(static_cast<uint32_t>(entries.size())),
+                                     bits(static_cast<uint32_t>(l.draws.size()))));
+            for (const auto& [b, views] : l.draws) {
+                entries.push_back(glm::vec4(bits(b), bits(static_cast<uint32_t>(views)),
+                                            bits(b < nb ? std::max(buckets_[b].repeat, 1u) : 1u), 0.0f));
+                if (b >= nb) continue;
+                if (seen[b] == UINT32_MAX || seen[b] < from) {
+                    seen[b] = static_cast<uint32_t>(draws_of_.size());
+                    draws_of_.push_back({b, false, false});
+                }
+                Draws& d = draws_of_[seen[b]];
+                d.camera = d.camera || views != Lod::kShadowOnly;
+                d.light = d.light || views != Lod::kCameraOnly;
+            }
+        }
+        draws_from_.push_back(static_cast<uint32_t>(draws_of_.size()));
+    }
+    about_lods_ = static_cast<uint32_t>(about_.size());
+    about_.insert(about_.end(), lods.begin(), lods.end());
+    about_entries_ = static_cast<uint32_t>(about_.size());
+    about_.insert(about_.end(), entries.begin(), entries.end());
+    plain_.assign(nb, VkDrawIndexedIndirectCommand{});
+    for (uint32_t b = 0; b < nb; ++b) {
+        const Bucket& bk = buckets_[b];
+        if (!bk.mesh) continue;
+        const auto& subs = bk.mesh->submeshes();
+        if (bk.submesh >= subs.size() || subs[bk.submesh].lods.empty()) continue;
+        const auto& lod = subs[bk.submesh].lods[std::min<size_t>(bk.lod, subs[bk.submesh].lods.size() - 1)];
+        plain_[b].indexCount = lod.index_count;
+        plain_[b].firstIndex = lod.index_offset;
+    }
+    described_ = true;
+}
+
 void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_proj, const glm::vec3& cam_pos,
                                const glm::mat4* light_view_proj, const Occlusion* occlusion) {
     const uint32_t nb = static_cast<uint32_t>(buckets_.size());
@@ -412,70 +472,48 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
     bases_.assign(static_cast<size_t>(nb) * 2, UINT32_MAX);
     if (nb == 0 || used_.empty()) return;
 
+    if (!described_) describe();
+
     // How many instances each bucket could receive, per view: the most that
     // can land in a bucket is every instance of every prototype drawing it.
-    std::vector<uint32_t> proto_count(protos_.size(), 0);
+    proto_count_.assign(protos_.size(), 0);
     uint32_t blocks = 0;
     for (const Resident* r : used_) {
         blocks += static_cast<uint32_t>(r->blocks.size());
         for (const auto& [p, n] : r->protos)
-            if (p < proto_count.size()) proto_count[p] += n;
+            if (p < proto_count_.size()) proto_count_[p] += n;
     }
-    std::vector<uint32_t> cap(static_cast<size_t>(nb) * 2, 0);
+    cap_.assign(static_cast<size_t>(nb) * 2, 0);
     for (size_t p = 0; p < protos_.size(); ++p) {
-        if (!proto_count[p]) continue;
-        // A bucket listed by several LODs of one prototype still takes each
-        // instance once (one LOD is chosen), so count it once per prototype.
-        std::vector<uint8_t> seen(static_cast<size_t>(nb) * 2, 0);
-        for (const Lod& l : protos_[p].lods)
-            for (const auto& [b, shadow] : l.draws) {
-                if (b >= nb) continue;
-                if (shadow != Lod::kShadowOnly && !seen[b]) { seen[b] = 1; cap[b] += proto_count[p]; }
-                if (shadow && light_view_proj && !seen[nb + b]) { seen[nb + b] = 1; cap[nb + b] += proto_count[p]; }
-            }
+        if (!proto_count_[p]) continue;
+        for (uint32_t i = draws_from_[p]; i < draws_from_[p + 1]; ++i) {
+            const Draws& d = draws_of_[i];
+            if (d.camera) cap_[d.bucket] += proto_count_[p];
+            if (d.light && light_view_proj) cap_[nb + d.bucket] += proto_count_[p];
+        }
     }
     uint32_t total = 0;
-    for (size_t k = 0; k < cap.size(); ++k) {
-        if (!cap[k]) continue;
+    for (size_t k = 0; k < cap_.size(); ++k) {
+        if (!cap_[k]) continue;
         bases_[k] = total;
-        total += cap[k];
+        total += cap_[k];
     }
     stats_.visible_capacity = total;
-    if (total == 0) return;
+    if (total == 0 && uploads_.empty()) return;   // (what was given goes to the card in any case)
 
     // Tables.
-    std::vector<glm::vec4> t(22);
+    std::vector<glm::vec4>& t = tables_now_;
+    t.assign(kViewWords, glm::vec4(0.0f));
     side_planes(cam_view_proj, &t[0]);
     if (light_view_proj) side_planes(*light_view_proj, &t[6]);
     t[12] = glm::vec4(cam_pos, light_view_proj ? 1.0f : 0.0f);
-    std::vector<glm::vec4> lods, entries, blk;
-    std::vector<glm::vec4> protos;
-    for (const Prototype& p : protos_) {
-        protos.push_back(p.sphere);
-        protos.push_back(p.half_extents.x > 0.0f || p.half_extents.y > 0.0f || p.half_extents.z > 0.0f
-                             ? glm::vec4(glm::vec3(p.half_extents), 0.0f)
-                             : glm::vec4(glm::vec3(p.sphere.w), 0.0f));
-        protos.push_back(glm::vec4(p.draw_distance, p.thin_from, bits(static_cast<uint32_t>(lods.size())),
-                                   bits(static_cast<uint32_t>(p.lods.size()))));
-        for (const Lod& l : p.lods) {
-            lods.push_back(glm::vec4(l.until_fraction, l.until_per_scale, bits(static_cast<uint32_t>(entries.size())),
-                                     bits(static_cast<uint32_t>(l.draws.size()))));
-            for (const auto& [b, shadow] : l.draws)
-                entries.push_back(glm::vec4(bits(b), bits(static_cast<uint32_t>(shadow)),
-                                            bits(b < nb ? std::max(buckets_[b].repeat, 1u) : 1u), 0.0f));
-        }
-    }
+    const uint32_t protos_base = static_cast<uint32_t>(t.size());
+    const uint32_t lods_base = protos_base + about_lods_, entries_base = protos_base + about_entries_;
+    t.insert(t.end(), about_.begin(), about_.end());
+    const uint32_t blocks_base = static_cast<uint32_t>(t.size());
     for (const Resident* r : used_)
         for (size_t i = 0; i < r->blocks.size(); ++i)
-            blk.push_back(glm::vec4(bits(r->blocks[i] * kBlock), bits(r->counts[i]), 0.0f, 0.0f));
-    const uint32_t protos_base = static_cast<uint32_t>(t.size());
-    t.insert(t.end(), protos.begin(), protos.end());
-    const uint32_t lods_base = static_cast<uint32_t>(t.size());
-    t.insert(t.end(), lods.begin(), lods.end());
-    const uint32_t entries_base = static_cast<uint32_t>(t.size());
-    t.insert(t.end(), entries.begin(), entries.end());
-    const uint32_t blocks_base = static_cast<uint32_t>(t.size());
-    t.insert(t.end(), blk.begin(), blk.end());
+            t.push_back(glm::vec4(bits(r->blocks[i] * kBlock), bits(r->counts[i]), 0.0f, 0.0f));
     const uint32_t bases_base = static_cast<uint32_t>(t.size());
     for (size_t k = 0; k < bases_.size(); k += 4) {
         glm::vec4 v(0.0f);
@@ -505,15 +543,10 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
     std::vector<VkDrawIndexedIndirectCommand> cmds(static_cast<size_t>(nb) * 2);
     for (uint32_t v = 0; v < 2; ++v)
         for (uint32_t b = 0; b < nb; ++b) {
-            auto& c = cmds[v * nb + b];
-            c = {};
-            const Bucket& bk = buckets_[b];
-            if (!bk.mesh || bases_[v * nb + b] == UINT32_MAX) continue;
-            const auto& subs = bk.mesh->submeshes();
-            if (bk.submesh >= subs.size() || subs[bk.submesh].lods.empty()) { bases_[v * nb + b] = UINT32_MAX; continue; }
-            const auto& lod = subs[bk.submesh].lods[std::min<size_t>(bk.lod, subs[bk.submesh].lods.size() - 1)];
-            c.indexCount = lod.index_count;
-            c.firstIndex = lod.index_offset;
+            uint32_t& base = bases_[v * nb + b];
+            if (base == UINT32_MAX) continue;
+            if (plain_[b].indexCount) cmds[v * nb + b] = plain_[b];
+            else                      base = UINT32_MAX;
         }
 
     // Buffers big enough, staging filled.

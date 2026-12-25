@@ -41,6 +41,7 @@
 namespace gws::renderer::gpu {
 
 class VulkanDevice;
+class HzbView;
 
 class VulkanHzbCuller {
 public:
@@ -75,13 +76,16 @@ public:
     /// `now_view_proj` (optional): THIS frame's camera. A box off the
     /// pyramid's screen is not hidden -- the pyramid knows nothing there --
     /// unless it is off this frame's screen as well. `moved`: where this
-    /// frame's camera is, seen from the pyramid's (hzb_test.h).
+    /// frame's camera is, seen from the pyramid's (hzb_test.h). `parts`
+    /// (optional): the same pyramid, asked part by part about what this quick
+    /// test lets pass (hzb_view.h).
     void test_visibility(const glm::vec3* aabb_mins,
                          const glm::vec3* aabb_maxs,
                          size_t count,
                          const glm::mat4& view_proj,
                          const glm::mat4* now_view_proj = nullptr,
-                         const HzbMoved& moved = {});
+                         const HzbMoved& moved = {},
+                         const HzbView* parts = nullptr);
     void test_visibility(const std::vector<glm::vec3>& aabb_mins,
                          const std::vector<glm::vec3>& aabb_maxs,
                          const glm::mat4& view_proj) {

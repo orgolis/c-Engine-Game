@@ -2,12 +2,16 @@
 // ============================================================================
 // foliage_render -- FoliageComponent instances into the frame's draw list.
 //
-// Placement lives in scene/foliage.h. This turns the instances that can be
-// seen into DrawItems: whole culling cells are dropped first, by distance and
-// against the camera frustum (grown by a margin, so a tree just off screen
-// still casts its shadow on screen), and only then are trees visited. The
+// Placement lives in scene/foliage.h. What cannot be seen is left out first, in
+// stretches as large as possible (FoliageScatter::Node): too far, beside the picture
+// (with a margin, so a tree just off screen still casts its shadow on screen), or
+// behind what an earlier frame showed (HzbView) with its shadow. What is left goes to
+// the card, which asks for each plant (GpuInstances), or becomes DrawItems. The
 // G-buffer pass groups identical mesh + material draws into instanced draws,
 // so a forest costs a handful of draw calls, not one per tree.
+//
+// What a layer looks like -- its materials, meshes and levels of detail -- is worked out
+// when something about it changes, not every frame (Look).
 //
 // Conifer and Broadleaf trees are grown (scene/tree_mesh.h): a trunk, limbs,
 // branches, twigs and leaves, three variants of each so a forest is not one
@@ -30,6 +34,7 @@
 #include "vulkan/vulkan_render_graph.h"
 #include "vulkan/culling.h"
 #include "vulkan/vulkan_gpu_instances.h"
+#include "vulkan/hzb_view.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -161,6 +166,7 @@ class FoliageRenderer {
 public:
     void initialize(gws::renderer::gpu::VulkanDevice* device) {
         using namespace gws::renderer::gpu;
+        layers_.clear();
         auto build = [&](void (*gen)(std::vector<SceneVertex>&, std::vector<uint32_t>&)) {
             std::vector<SceneVertex> v;
             std::vector<uint32_t>    i;
@@ -513,10 +519,12 @@ public:
         device_ = nullptr;
         gpu_buckets_.clear();
         gpu_part_buckets_.clear();
+        layers_.clear();
     }
 
     struct Stats {
         size_t cells_seen = 0, instances = 0, draws = 0;
+        size_t hidden = 0;          // plants near enough and in the picture, but behind something
         bool   over_budget = false;   // the nearest `budget` instances were drawn, the rest not
     };
     /// At most this many instances a frame, nearest cells first. Each is a
@@ -531,11 +539,21 @@ public:
     /// Draw through GPU-culled instances (0.9.14) instead of draw items: the
     /// foliage stays on the GPU cell by cell and the GPU picks what is seen,
     /// its detail and its shadow. Null: the draw-item path. Model layers
-    /// always take the draw-item path. The caller begins `gpu`'s frame first.
+    /// always take the draw-item path.
     void set_gpu(gws::renderer::gpu::GpuInstances* gpu) {
+        if (gpu != gpu_) layers_.clear();
         if (gpu_ && gpu != gpu_) gpu_->clear();
         gpu_ = gpu;
     }
+
+    /// By what a stretch of plants counts as hidden. A shadow can show where the plant that
+    /// throws it does not: then both have to be hidden.
+    struct Hiding {
+        const gws::renderer::gpu::HzbView* earlier = nullptr;   // null: nothing is
+        glm::vec3 light{0.0f};          // the way the sun's light goes; zero: there are no shadows
+        glm::vec2 shadow_reach{0.0f};   // as given to GpuInstances::set_shadow_reach
+    };
+    Hiding hiding;
 
     /// How many tree shapes the GPU path draws per kind (the draw-item path: kTreeVariants).
     static constexpr int kGpuTreeVariants = 16;
@@ -558,140 +576,79 @@ public:
     /// 2.5x detail distance, every leaf of trees 40 pixels tall.
     float near_detail_px = 300.0f;   // 2 doubled the G-buffer cost at 5x density
 
-    /// Append the visible foliage of every active FoliageComponent in `scene`.
+    /// Append the visible foliage of every active FoliageComponent in `scene`. `slot`: the
+    /// frame-in-flight index, whose last use has finished (GpuInstances::begin_frame).
     void append(const std::shared_ptr<schizo::scene::Scene>& scene, const gws::renderer::gpu::CameraData& cam,
                 const PrimitiveMeshCache& prims, MaterialGpuCache& mats, AssetMeshCache& assets,
                 gws::renderer::gpu::VulkanDevice* device, gws::renderer::gpu::MaterialPool* mat_pool,
                 gws::renderer::gpu::TextureManager* textures, std::vector<gws::renderer::gpu::DrawItem>& out,
-                MaterialAssetCache* mat_assets = nullptr) {
+                MaterialAssetCache* mat_assets, uint32_t slot) {
         using namespace schizo::scene;
         using gws::renderer::gpu::AABB;
         stats_ = Stats{};
-        if (!scene || !cone_ || !crown_) return;
+        if (!scene || !cone_ || !crown_) {
+            layers_.clear();
+            if (gpu_) gpu_->begin_frame(slot);
+            return;
+        }
+        prepare(*scene, prims, mats, mat_assets, mat_pool, textures, slot);
         const gws::renderer::gpu::Frustum frustum = gws::renderer::gpu::Frustum::from_matrix(cam.proj * cam.view);
-        gpu_buckets_.clear();
-        gpu_part_buckets_.clear();
-        for (const auto& ent : scene->EntitiesWithAny<FoliageComponent>()) {
-            if (!ent || !ent->IsActiveInHierarchy()) continue;
-            auto fc = ent->GetComponent<FoliageComponent>();
-            auto tc = ent->GetComponent<TerrainComponent>();
-            if (!fc || !tc || fc->Layers().empty()) continue;
+        for (size_t at = 0; at < layers_.size();) {
+            const std::shared_ptr<FoliageComponent> fc = layers_[at].component;
+            const std::shared_ptr<TerrainComponent> tc = layers_[at].terrain;
             const std::vector<FoliageScatter>& sc = fc->Scatter(*tc);
-            const glm::mat4 world = ent->GetTransform()->GetWorldMatrix();
+            const glm::mat4 world = layers_[at].entity->GetTransform()->GetWorldMatrix();
             const glm::vec3 origin = glm::vec3(world[3]);
-            for (size_t li = 0; li < fc->Layers().size() && li < sc.size(); ++li) {
+            for (; at < layers_.size() && layers_[at].component == fc; ++at) {
+                const size_t li = layers_[at].index;
+                Look&        k = layers_[at].look;
+                if (li >= sc.size() || !k.drawn) continue;
                 const FoliageLayer& l = fc->Layers()[li];
-                // GWS_TEST_FOLIAGE_SKIP=<name>,<name>,kind<k>: leave layers out (the
-                // foliage cost breakdown); kind<k> skips every layer of FoliageKind k.
-                if (static const std::string skip = [] { const char* e = std::getenv("GWS_TEST_FOLIAGE_SKIP"); return e ? "," + std::string(e) + "," : std::string(); }();
-                    !skip.empty() && (skip.find("," + l.name + ",") != std::string::npos ||
-                                      skip.find(",kind" + std::to_string(static_cast<int>(l.kind)) + ",") != std::string::npos))
-                    continue;
-                const std::vector<Part> parts = parts_of(l, prims, mats, device, mat_pool, textures);
-                // A grown tree's materials: leaves and bark in the layer's colours.
-                const int tree_kind = l.kind == FoliageKind::Conifer ? 0 : l.kind == FoliageKind::Broadleaf ? 1 : -1;
-                // Its crown's tree set (0.9.19): grown now if no layer used this shape yet.
-                const int tree_set = tree_kind >= 0
-                    ? tree_shape(tree_kind, TreeShape{l.branch_spread, l.branch_droop, l.crown_start, l.leafiness}) : -1;
-                const bool rock = l.kind == FoliageKind::Rock, bush = l.kind == FoliageKind::Bush;
-                // The layer's own material for its surface, when it names one (0.9.4).
-                const gws::assets::MaterialDesc* surface =
-                    mat_assets && !l.material_path.empty() ? mat_assets->get(l.material_path) : nullptr;
-                gws::renderer::gpu::Material* leaf_mat = nullptr;
-                gws::renderer::gpu::Material* bark_mat = nullptr;
-                gws::renderer::gpu::Material* rock_mat = nullptr;
-                gws::renderer::gpu::Material* voxel_mat = nullptr;
-                if (rock) {
-                    gws::assets::MaterialDesc rdsc;
-                    rdsc.name = "foliage";
-                    rdsc.base_color = glm::vec4(l.color_a, 1.0f);
-                    rdsc.roughness = 0.9f;
-                    rdsc.reflectance = 0.5f;
-                    rock_mat = mats.get_or_create(surface ? *surface : rdsc, mat_pool, textures);
-                }
-                if (tree_kind >= 0 || bush) {
-                    gws::assets::MaterialDesc ld;
-                    ld.name = "foliage";
-                    ld.base_color = glm::vec4(l.color_a, 1.0f);
-                    ld.roughness = 0.8f;
-                    // Leaves are cards whose normals lean up for even light: little of their
-                    // sheen survives the leaves around them (pbr_brdf.glsl's F90 fades with it).
-                    ld.reflectance = 0.25f;
-                    const bool no_fade = ::gws::live::on(::gws::live::NoNearFade);   // A/B
-                    // Walked through: not a wall of leaves in the eye, nor through the gun. A
-                    // bush is lower and smaller: it goes when the camera is in it.
-                    ld.near_fade = no_fade ? 0.0f : bush ? 1.1f : 2.0f;
-                    if (surface) {
-                        const float fade = ld.near_fade;
-                        ld = *surface;
-                        if (ld.near_fade <= 0.0f) ld.near_fade = fade;   // still walked through
-                    }
-                    leaf_mat = mats.get_or_create(ld, mat_pool, textures);
-                    gws::assets::MaterialDesc bd;
-                    bd.name = "foliage";
-                    bd.base_color = glm::vec4(l.color_b, 1.0f);
-                    bd.roughness = 0.92f;
-                    bd.reflectance = 0.3f;
-                    // The layer's bark material (0.9.20): textured, PBR wood.
-                    if (const gws::assets::MaterialDesc* bark_surface =
-                            mat_assets && !l.bark_material_path.empty() ? mat_assets->get(l.bark_material_path) : nullptr) {
-                        bd = *bark_surface;
-                        bd.near_fade = 0.0f;
-                    }
-                    // Bark stays: a trunk is solid, the camera never gets inside it.
-                    bark_mat = mats.get_or_create(bd, mat_pool, textures);
-                    // Far trees as voxels (0.9.15): the leaf material, carrying the
-                    // bark colour in its sheen (foliage_voxel.frag mixes the two).
-                    if (tree_kind >= 0 && gpu_ && voxel_far) {
-                        gws::assets::MaterialDesc vd = ld;
-                        vd.name = "foliage_voxel";
-                        vd.sheen_color = glm::clamp(glm::vec3(bd.base_color), glm::vec3(0.0f), glm::vec3(1.0f));
-                        vd.near_fade = 0.0f;
-                        voxel_mat = mats.get_or_create(vd, mat_pool, textures);
-                    }
-                }
-                // Grass: three tints of the layer's colour, one per clump by
-                // a hash, so a meadow is not one flat green.
-                gws::renderer::gpu::Material* grass_mat[3] = {nullptr, nullptr, nullptr};
-                if (l.kind == FoliageKind::Grass && clump_ && clump_far_) {
-                    const glm::vec3 tint[3] = {glm::vec3(0.88f), glm::vec3(0.98f, 0.95f, 0.76f), glm::vec3(0.76f, 0.88f, 0.82f)};
-                    for (int gi = 0; gi < 3; ++gi) {
-                        gws::assets::MaterialDesc gd;
-                        gd.name = "foliage";
-                        gd.base_color = glm::vec4(glm::min(l.color_a * tint[gi], glm::vec3(1.0f)), 1.0f);
-                        gd.roughness = 0.95f;   // no sheen: blades are matte --
-                        gd.reflectance = 0.0f;  // and their normals lean up: no grazing mirror either
-                        gd.occlusion = 0.55f;   // a clump shades itself: less sky in it
-                        grass_mat[gi] = mats.get_or_create(surface ? *surface : gd, mat_pool, textures);
-                    }
-                }
                 const gws::renderer::gpu::Scene* model = nullptr;
                 if (l.kind == FoliageKind::Model) {
                     if (l.model_path.empty()) continue;
                     model = assets.get_or_load(l.model_path, device, mat_pool, textures);
                     if (!model || model->draw_items.empty()) continue;
-                } else if (parts.empty()) {
+                    if (k.model != model) { k.model = model; measure(l, k); }
+                } else if (k.parts.empty()) {
                     continue;
                 }
-                if (gpu_ && !model &&
-                    gpu_layer(l, sc[li], *fc, world, cam, frustum, tree_kind, tree_set, rock, bush, parts, leaf_mat, bark_mat,
-                              rock_mat, grass_mat, voxel_mat))
-                    continue;
                 const float draw_distance = l.draw_distance * distance_scale;
                 const float far2 = draw_distance * draw_distance;
                 const float margin = l.size * 2.0f + 20.0f;   // keep trees whose shadow may reach the screen
+                const auto near_and_ahead = [&](const glm::vec3& lo, const glm::vec3& hi, float& dist2) {
+                    const glm::vec3 mn = lo + origin, mx = hi + origin;
+                    const glm::vec3 d = glm::clamp(cam.position, mn, mx) - cam.position;
+                    dist2 = glm::dot(d, d);
+                    return dist2 <= far2 && frustum.is_visible(AABB(mn - glm::vec3(margin), mx + glm::vec3(margin)));
+                };
+                const auto keep = [&](const FoliageScatter::Node& n) {
+                    float dist2 = 0.0f;
+                    if (!near_and_ahead(n.min, n.max, dist2)) return false;
+                    if (!hidden(l, k, sc[li], n, origin, cam.position)) return true;
+                    stats_.hidden += n.plants;
+                    return false;
+                };
+                if (k.on_card) {
+                    to_card(k, sc[li], *fc, world, keep);
+                    continue;
+                }
                 // The cells that can be seen, nearest first, so a budget cuts the far ones.
                 visible_.clear();
-                for (size_t ci = 0; ci < sc[li].cells.size(); ++ci) {
-                    const FoliageCell& cell = sc[li].cells[ci];
-                    if (cell.items.empty()) continue;
-                    const glm::vec3 mn = cell.min + origin, mx = cell.max + origin;
-                    const glm::vec3 d = glm::clamp(cam.position, mn, mx) - cam.position;
-                    const float     dist2 = glm::dot(d, d);
-                    if (dist2 > far2) continue;
-                    if (!frustum.is_visible(AABB(mn - glm::vec3(margin), mx + glm::vec3(margin)))) continue;
-                    visible_.push_back({dist2, static_cast<uint32_t>(ci)});
-                }
+                sc[li].each(keep, [&](const FoliageScatter::Node& n) {
+                    for (uint32_t i = n.first; i < n.first + n.count; ++i) {
+                        const FoliageCell& cell = sc[li].cells[sc[li].full[i]];
+                        float dist2 = 0.0f;
+                        if (near_and_ahead(cell.min, cell.max, dist2)) visible_.push_back({dist2, sc[li].full[i]});
+                    }
+                });
+                const std::vector<Part>& parts = k.parts;
+                const int  tree_kind = k.tree_kind, tree_set = k.tree_set;
+                const bool rock = k.rock, bush = k.bush;
+                Material*  leaf_mat = k.leaf_mat;
+                Material*  bark_mat = k.bark_mat;
+                Material*  rock_mat = k.rock_mat;
+                Material* const* grass_mat = k.grass_mat;
                 std::sort(visible_.begin(), visible_.end());
                 for (const auto& vc : visible_) {
                     if (stats_.instances >= static_cast<size_t>(static_cast<float>(budget) *
@@ -791,12 +748,283 @@ public:
                 }
             }
         }
+        if (gpu_) stats_.draws += gpu_->bucket_count();
     }
 
 private:
-    struct Part;
     using Material = gws::renderer::gpu::Material;
     using GpuInstances = gws::renderer::gpu::GpuInstances;
+
+    struct Part {
+        gws::renderer::gpu::Mesh*     mesh = nullptr;
+        gws::renderer::gpu::Material* material = nullptr;
+        glm::mat4                     local{1.0f};
+        bool                          detail = false;   // a trunk: drawn only near, where it is more than a few pixels
+    };
+
+    /// What a layer looks like, worked out when something about it changes.
+    struct Look {
+        bool              drawn = true;
+        std::vector<Part> parts;
+        int               tree_kind = -1, tree_set = -1;   // a grown tree: 0 conifer, 1 broadleaf; its set
+        bool              rock = false, bush = false;
+        Material*         leaf_mat = nullptr;
+        Material*         bark_mat = nullptr;
+        Material*         rock_mat = nullptr;
+        Material*         voxel_mat = nullptr;
+        Material*         grass_mat[3] = {nullptr, nullptr, nullptr};
+        std::vector<std::pair<uint64_t, const Material*>> materials;   // as MaterialGpuCache knows them
+        const gws::renderer::gpu::Scene* model = nullptr;
+        // On the card (gpu_layer): its prototypes, one after the other.
+        bool     on_card = false;
+        uint32_t first_proto = 0;
+        int      variants = 0;
+        // How far one of its plants reaches from its foot, times FoliageScatter::top.
+        float side = 1.0f, down = 0.0f, up = 1.0f;
+    };
+    struct Layer {
+        std::shared_ptr<schizo::scene::Entity>            entity;
+        std::shared_ptr<schizo::scene::FoliageComponent>  component;
+        std::shared_ptr<schizo::scene::TerrainComponent>  terrain;
+        size_t   index = 0;
+        uint64_t settings = 0, files = 0;   // FoliageComponent::Settings(), and what its material files say
+        Look     look;
+    };
+    /// All else that a Look depends on.
+    struct Setting {
+        float distance_scale = 0.0f, voxel_switch_px = 0.0f, voxel_start_scale = 0.0f, near_detail_px = 0.0f, mesh_detail = 0.0f;
+        bool  voxel_far = false, no_fade = false;
+        const void* sphere = nullptr;
+        const void* cylinder = nullptr;
+        bool operator==(const Setting&) const = default;
+    };
+
+    /// What the layer's material files say now; 0 without any.
+    static uint64_t files_of(const schizo::scene::FoliageLayer& l, MaterialAssetCache* mat_assets) {
+        uint64_t h = 0;
+        for (const std::string* path : {&l.material_path, &l.bark_material_path}) {
+            h *= 0x100000001B3ull;
+            if (!mat_assets || path->empty()) continue;
+            const gws::assets::MaterialDesc* d = mat_assets->get(*path);
+            h ^= d ? d->content_hash() : 1u;
+        }
+        return h;
+    }
+
+    /// The layers to draw, with their looks: those of the last frame when nothing about any of
+    /// them has changed. Begins the card's frame, which keeps what it was told as well then.
+    void prepare(schizo::scene::Scene& scene, const PrimitiveMeshCache& prims, MaterialGpuCache& mats, MaterialAssetCache* mat_assets,
+                 gws::renderer::gpu::MaterialPool* mat_pool, gws::renderer::gpu::TextureManager* textures, uint32_t slot) {
+        using namespace schizo::scene;
+        GWS_PROFILE_ZONE("foliage.prepare");
+        const Setting now{distance_scale, voxel_switch_px, voxel_start_scale, near_detail_px, gws::renderer::gpu::Mesh::lod_distance_scale(),
+                          voxel_far, ::gws::live::on(::gws::live::NoNearFade), prims.sphere.get(), prims.cylinder.get()};
+        bool   same = now == setting_ && complete_;
+        size_t n = 0;
+        found_.clear();
+        for (const auto& ent : scene.EntitiesWithAny<FoliageComponent>()) {
+            if (!ent || !ent->IsActiveInHierarchy()) continue;
+            auto fc = ent->GetComponent<FoliageComponent>();
+            auto tc = ent->GetComponent<TerrainComponent>();
+            if (!fc || !tc) continue;
+            for (size_t li = 0; li < fc->Layers().size(); ++li, ++n) {
+                Layer x;
+                x.entity = ent;
+                x.component = fc;
+                x.terrain = tc;
+                x.index = li;
+                x.settings = fc->Settings();
+                x.files = files_of(fc->Layers()[li], mat_assets);
+                same = same && n < layers_.size() && layers_[n].component == fc && layers_[n].terrain == tc && layers_[n].entity == ent &&
+                       layers_[n].index == li && layers_[n].settings == x.settings && layers_[n].files == x.files;
+                found_.push_back(std::move(x));
+            }
+        }
+        same = same && n == layers_.size();
+        if (same)   // (found: they are kept another while)
+            for (const Layer& x : layers_)
+                for (const auto& [key, made] : x.look.materials) same = mats.find(key) == made && same;
+        if (gpu_) gpu_->begin_frame(slot, same);
+        if (!same) {
+            GWS_PROFILE_ZONE("foliage.looks");
+            gpu_buckets_.clear();
+            gpu_part_buckets_.clear();
+            layers_.swap(found_);
+            setting_ = now;
+            complete_ = true;
+            for (Layer& x : layers_) {
+                const FoliageLayer& l = x.component->Layers()[x.index];
+                // GWS_TEST_FOLIAGE_SKIP=<name>,<name>,kind<k>: leave layers out (the
+                // foliage cost breakdown); kind<k> skips every layer of FoliageKind k.
+                if (static const std::string skip = [] { const char* e = std::getenv("GWS_TEST_FOLIAGE_SKIP"); return e ? "," + std::string(e) + "," : std::string(); }();
+                    !skip.empty() && (skip.find("," + l.name + ",") != std::string::npos ||
+                                      skip.find(",kind" + std::to_string(static_cast<int>(l.kind)) + ",") != std::string::npos)) {
+                    x.look.drawn = false;
+                    continue;
+                }
+                x.look = look_of(l, prims, mats, mat_assets, mat_pool, textures);
+                for (const auto& [key, made] : x.look.materials) complete_ = complete_ && made;
+                measure(l, x.look);
+                if (gpu_ && l.kind != FoliageKind::Model) x.look.on_card = gpu_layer(l, x.look);
+            }
+        }
+        found_.clear();
+        if (gpu_ && !tree_placements_.empty()) {
+            gpu_->set_placements(tree_placements_, tree_placements_version_, &tree_place_data_);
+            gpu_->set_bones(tree_bones_, tree_placements_version_);
+            gpu_->set_voxel_records(voxel_records_, tree_placements_version_);
+        }
+    }
+
+    Look look_of(const schizo::scene::FoliageLayer& l, const PrimitiveMeshCache& prims, MaterialGpuCache& mats, MaterialAssetCache* mat_assets,
+                 gws::renderer::gpu::MaterialPool* mat_pool, gws::renderer::gpu::TextureManager* textures) {
+        using namespace schizo::scene;
+        Look k;
+        const auto make = [&](const gws::assets::MaterialDesc& d) {
+            Material* made = mats.get_or_create(d, mat_pool, textures);
+            k.materials.push_back({d.content_hash(), made});
+            return made;
+        };
+        k.parts = parts_of(l, prims, make);
+        // A grown tree's materials: leaves and bark in the layer's colours.
+        k.tree_kind = l.kind == FoliageKind::Conifer ? 0 : l.kind == FoliageKind::Broadleaf ? 1 : -1;
+        // Its crown's tree set (0.9.19): grown now if no layer used this shape yet.
+        k.tree_set = k.tree_kind >= 0
+            ? tree_shape(k.tree_kind, TreeShape{l.branch_spread, l.branch_droop, l.crown_start, l.leafiness}) : -1;
+        k.rock = l.kind == FoliageKind::Rock;
+        k.bush = l.kind == FoliageKind::Bush;
+        // The layer's own material for its surface, when it names one (0.9.4).
+        const gws::assets::MaterialDesc* surface =
+            mat_assets && !l.material_path.empty() ? mat_assets->get(l.material_path) : nullptr;
+        if (k.rock) {
+            gws::assets::MaterialDesc rdsc;
+            rdsc.name = "foliage";
+            rdsc.base_color = glm::vec4(l.color_a, 1.0f);
+            rdsc.roughness = 0.9f;
+            rdsc.reflectance = 0.5f;
+            k.rock_mat = make(surface ? *surface : rdsc);
+        }
+        if (k.tree_kind >= 0 || k.bush) {
+            gws::assets::MaterialDesc ld;
+            ld.name = "foliage";
+            ld.base_color = glm::vec4(l.color_a, 1.0f);
+            ld.roughness = 0.8f;
+            // Leaves are cards whose normals lean up for even light: little of their
+            // sheen survives the leaves around them (pbr_brdf.glsl's F90 fades with it).
+            ld.reflectance = 0.25f;
+            const bool no_fade = ::gws::live::on(::gws::live::NoNearFade);   // A/B
+            // Walked through: not a wall of leaves in the eye, nor through the gun. A
+            // bush is lower and smaller: it goes when the camera is in it.
+            ld.near_fade = no_fade ? 0.0f : k.bush ? 1.1f : 2.0f;
+            if (surface) {
+                const float fade = ld.near_fade;
+                ld = *surface;
+                if (ld.near_fade <= 0.0f) ld.near_fade = fade;   // still walked through
+            }
+            k.leaf_mat = make(ld);
+            gws::assets::MaterialDesc bd;
+            bd.name = "foliage";
+            bd.base_color = glm::vec4(l.color_b, 1.0f);
+            bd.roughness = 0.92f;
+            bd.reflectance = 0.3f;
+            // The layer's bark material (0.9.20): textured, PBR wood.
+            if (const gws::assets::MaterialDesc* bark_surface =
+                    mat_assets && !l.bark_material_path.empty() ? mat_assets->get(l.bark_material_path) : nullptr) {
+                bd = *bark_surface;
+                bd.near_fade = 0.0f;
+            }
+            // Bark stays: a trunk is solid, the camera never gets inside it.
+            k.bark_mat = make(bd);
+            // Far trees as voxels (0.9.15): the leaf material, carrying the
+            // bark colour in its sheen (foliage_voxel.frag mixes the two).
+            if (k.tree_kind >= 0 && gpu_ && voxel_far) {
+                gws::assets::MaterialDesc vd = ld;
+                vd.name = "foliage_voxel";
+                vd.sheen_color = glm::clamp(glm::vec3(bd.base_color), glm::vec3(0.0f), glm::vec3(1.0f));
+                vd.near_fade = 0.0f;
+                k.voxel_mat = make(vd);
+            }
+        }
+        // Grass: three tints of the layer's colour, one per clump by
+        // a hash, so a meadow is not one flat green.
+        if (l.kind == FoliageKind::Grass && clump_ && clump_far_) {
+            const glm::vec3 tint[3] = {glm::vec3(0.88f), glm::vec3(0.98f, 0.95f, 0.76f), glm::vec3(0.76f, 0.88f, 0.82f)};
+            for (int gi = 0; gi < 3; ++gi) {
+                gws::assets::MaterialDesc gd;
+                gd.name = "foliage";
+                gd.base_color = glm::vec4(glm::min(l.color_a * tint[gi], glm::vec3(1.0f)), 1.0f);
+                gd.roughness = 0.95f;   // no sheen: blades are matte --
+                gd.reflectance = 0.0f;  // and their normals lean up: no grazing mirror either
+                gd.occlusion = 0.55f;   // a clump shades itself: less sky in it
+                k.grass_mat[gi] = make(surface ? *surface : gd);
+            }
+        }
+        return k;
+    }
+
+    /// How far a plant of this layer reaches from its foot: around, below and above.
+    void measure(const schizo::scene::FoliageLayer& l, Look& k) const {
+        glm::vec3 lo(1e30f), hi(-1e30f);
+        float     around = 0.0f;
+        const auto point = [&](const glm::vec3& p) {
+            lo = glm::min(lo, p);
+            hi = glm::max(hi, p);
+            around = std::max(around, std::sqrt(p.x * p.x + p.z * p.z));
+        };
+        const auto box = [&](const glm::vec3& mn, const glm::vec3& mx, const glm::mat4& m) {
+            for (int c = 0; c < 8; ++c)
+                point(glm::vec3(m * glm::vec4((c & 1) ? mx.x : mn.x, (c & 2) ? mx.y : mn.y, (c & 4) ? mx.z : mn.z, 1.0f)));
+        };
+        const auto mesh = [&](const gws::renderer::gpu::Mesh* m, const glm::mat4& at = glm::mat4(1.0f)) {
+            if (m) box(m->bounding_box().min, m->bounding_box().max, at);
+        };
+        for (const Part& p : k.parts) mesh(p.mesh, p.local);
+        for (int v = 0; v < kShapeVariants && (k.rock || k.bush); ++v)
+            for (const TreeMeshes& t : k.rock ? rocks_[v] : bushes_[v]) { mesh(t.bark.get()); mesh(t.leaves.get()); }
+        if (l.kind == schizo::scene::FoliageKind::Grass) { mesh(clump_.get()); mesh(clump_far_.get()); }
+        if (k.tree_set >= 0) {
+            const TreeSet& set = *tree_sets_[static_cast<size_t>(k.tree_set)];
+            for (const auto& v : set.classic)
+                for (const TreeMeshes& t : v) { mesh(t.bark.get()); mesh(t.leaves.get()); }
+            for (int v = 0; v < kGpuTreeVariants && set.built; ++v) box(set.gpu.lo[v], set.gpu.hi[v], glm::mat4(1.0f));
+        }
+        if (k.model)
+            for (const auto& item : k.model->draw_items) mesh(item.mesh, item.model);
+        if (hi.x < lo.x) { lo = glm::vec3(-1.0f, 0.0f, -1.0f); hi = glm::vec3(1.0f); around = 1.5f; }
+        const float wide = std::max(0.2f, l.width * (1.0f + std::clamp(l.width_jitter, 0.0f, 0.9f)));
+        if (l.lean > 0.0f || l.align_to_slope) {   // it may stand in any direction
+            const float all = std::sqrt(around * wide * around * wide + std::max(lo.y * lo.y, hi.y * hi.y));
+            k.side = k.down = k.up = all;
+        } else {
+            k.side = around * wide;
+            k.down = std::max(0.0f, -lo.y);
+            k.up = std::max(0.0f, hi.y);
+        }
+        k.side += 0.1f;   // and the wind bends it
+    }
+
+    /// Whether nothing of these plants shows, nor a shadow one of them throws.
+    bool hidden(const schizo::scene::FoliageLayer& l, const Look& k, const schizo::scene::FoliageScatter& sc,
+                const schizo::scene::FoliageScatter::Node& n, const glm::vec3& origin, const glm::vec3& eye) const {
+        if (!hiding.earlier) return false;
+        const float     side = k.side * sc.top, around = side - sc.reach;
+        const glm::vec3 mn = n.min + origin - glm::vec3(around, k.down * sc.top + 0.05f, around);
+        const glm::vec3 mx = n.max + origin + glm::vec3(around, (k.up - 1.0f) * sc.top + 0.05f, around);
+        if (!hiding.earlier->hides(mn, mx)) return false;
+        const glm::vec3 d = glm::clamp(eye, mn, mx) - eye;
+        const float     dist2 = glm::dot(d, d);
+        if (!k.on_card && dist2 < 60.0f * 60.0f) return false;   // rays find these: a mirror may show one that is behind something
+        const glm::vec3& light = hiding.light;
+        if (!l.casts_shadow || light == glm::vec3(0.0f)) return true;
+        if (k.on_card && hiding.shadow_reach.x > 0.0f) {   // a small one's is not drawn further off
+            const float size = std::sqrt(side * side + (k.down + k.up) * (k.down + k.up) * sc.top * sc.top);
+            const float until = std::max(hiding.shadow_reach.y, size * hiding.shadow_reach.x);
+            if (dist2 > until * until) return true;
+        }
+        // Down to the ground, and thirty metres further into a valley or a street.
+        const glm::vec3 way = light * std::min((mx.y - mn.y + 30.0f) / std::max(-light.y, 0.05f), 500.0f);
+        return hiding.earlier->hides(glm::min(mn, mn + way), glm::max(mx, mx + way));
+    }
 
     uint32_t gpu_bucket(const gws::renderer::gpu::Mesh* mesh, const Material* mat, const glm::mat4& local) {
         const bool plain = local == glm::mat4(1.0f);
@@ -834,15 +1062,19 @@ private:
         return i;
     }
 
-    /// One layer through the GPU instances. False when it can't: the caller
-    /// then draws it as draw items.
-    bool gpu_layer(const schizo::scene::FoliageLayer& l, const schizo::scene::FoliageScatter& sc,
-                   const schizo::scene::FoliageComponent& fc, const glm::mat4& world,
-                   const gws::renderer::gpu::CameraData& cam, const gws::renderer::gpu::Frustum& frustum, int tree_kind, int tree_set,
-                   bool rock, bool bush, const std::vector<Part>& parts, Material* leaf_mat, Material* bark_mat,
-                   Material* rock_mat, Material* const grass_mat[3], Material* voxel_mat = nullptr) {
+    /// Tells the card what a layer's plants look like: a prototype for each variant. False
+    /// when it can't: the layer is then drawn as draw items.
+    bool gpu_layer(const schizo::scene::FoliageLayer& l, Look& k) {
         using namespace schizo::scene;
         using gws::renderer::gpu::Mesh;
+        const std::vector<Part>& parts = k.parts;
+        const int  tree_kind = k.tree_kind, tree_set = k.tree_set;
+        const bool rock = k.rock, bush = k.bush;
+        Material*  leaf_mat = k.leaf_mat;
+        Material*  bark_mat = k.bark_mat;
+        Material*  rock_mat = k.rock_mat;
+        Material*  voxel_mat = k.voxel_mat;
+        Material* const* grass_mat = k.grass_mat;
         const bool grass = l.kind == FoliageKind::Grass;
         const bool ok = rock ? rock_mat != nullptr
                       : bush ? (leaf_mat && bark_mat)
@@ -854,11 +1086,6 @@ private:
         const float inf = 1e30f;
         const float big_until = 20.0f * l.size;   // distance / scale below it: l.size * scale > 0.05 * distance
         const int   variants = rock || bush ? kShapeVariants : tree_kind >= 0 ? kGpuTreeVariants : 3;
-        if (tree_kind >= 0) {
-            gpu_->set_placements(tree_placements_, tree_placements_version_, &tree_place_data_);
-            gpu_->set_bones(tree_bones_, tree_placements_version_);
-            gpu_->set_voxel_records(voxel_records_, tree_placements_version_);
-        }
         uint32_t first_proto = UINT32_MAX;
         for (int v = 0; v < variants; ++v) {
             GpuInstances::Prototype p;
@@ -985,14 +1212,20 @@ private:
             if (first_proto == UINT32_MAX) first_proto = id;
         }
 
-        // The cells near enough and in view (with room for shadows), each
-        // resident on the GPU until its scatter, place or prototypes change.
-        const glm::vec3 origin = glm::vec3(world[3]);
-        const float draw_distance = l.draw_distance * distance_scale;
-        const float far2 = draw_distance * draw_distance;
-        const float margin = l.size * 2.0f + 20.0f;
-        uint64_t version = fc.ScatterVersion() * 0x9E3779B97F4A7C15ull ^ (static_cast<uint64_t>(first_proto) << 32);
-        version ^= static_cast<uint64_t>(tree_set + 2) * 0xD6E8FEB86659FD93ull;   // its tree set's placements
+        k.first_proto = first_proto;
+        k.variants = variants;
+        return true;
+    }
+
+    /// The stretches of a layer that `keep` leaves, each resident on the card until its
+    /// scatter, place or prototypes change.
+    template <class Keep>
+    void to_card(const Look& k, const schizo::scene::FoliageScatter& sc, const schizo::scene::FoliageComponent& fc,
+                 const glm::mat4& world, const Keep& keep) {
+        using namespace schizo::scene;
+        const bool grass = !k.rock && !k.bush && k.tree_kind < 0;
+        uint64_t version = fc.ScatterVersion() * 0x9E3779B97F4A7C15ull ^ (static_cast<uint64_t>(k.first_proto) << 32);
+        version ^= static_cast<uint64_t>(k.tree_set + 2) * 0xD6E8FEB86659FD93ull;   // its tree set's placements
         {
             const float* w = &world[0][0];
             for (int i = 0; i < 16; ++i) {
@@ -1001,38 +1234,25 @@ private:
                 version = (version ^ u) * 0x100000001B3ull;
             }
         }
-        for (const FoliageCell& cell : sc.cells) {
-            if (cell.items.empty()) continue;
-            const glm::vec3 mn = cell.min + origin, mx = cell.max + origin;
-            const glm::vec3 d = glm::clamp(cam.position, mn, mx) - cam.position;
-            if (glm::dot(d, d) > far2) continue;
-            if (!frustum.is_visible(gws::renderer::gpu::AABB(mn - glm::vec3(margin), mx + glm::vec3(margin)))) continue;
-            if (!gpu_->use(&cell, version)) {
+        sc.each(keep, [&](const FoliageScatter::Node& n) {
+            if (!gpu_->use(&n, version)) {
                 upload_.clear();
-                upload_.reserve(cell.items.size());
-                for (const FoliageInstance& in : cell.items) {
-                    const float ay = std::fabs(in.yaw);
-                    const uint32_t v = grass ? static_cast<uint32_t>(ay * 7919.0f) % 3u
-                                             : static_cast<uint32_t>(static_cast<int>(std::fmod(ay * 53.17f, 1.0f) * variants) % variants);
-                    upload_.push_back(gws::renderer::gpu::GpuInstance::make(world * in.local, first_proto + v,
-                                                                      std::fmod(ay * 97.13f, 1.0f), in.scale,
-                                                                      tree_kind >= 0 ? tree_sets_[tree_set]->gpu.first_placement[v] : 0u));
-                }
-                if (!gpu_->add(&cell, version, upload_.data(), static_cast<uint32_t>(upload_.size()))) continue;
+                upload_.reserve(n.plants);
+                for (uint32_t i = n.first; i < n.first + n.count; ++i)
+                    for (const FoliageInstance& in : sc.cells[sc.full[i]].items) {
+                        const float ay = std::fabs(in.yaw);
+                        const uint32_t v = grass ? static_cast<uint32_t>(ay * 7919.0f) % 3u
+                                                 : static_cast<uint32_t>(static_cast<int>(std::fmod(ay * 53.17f, 1.0f) * k.variants) % k.variants);
+                        upload_.push_back(gws::renderer::gpu::GpuInstance::make(world * in.local, k.first_proto + v,
+                                                                          std::fmod(ay * 97.13f, 1.0f), in.scale,
+                                                                          k.tree_kind >= 0 ? tree_sets_[k.tree_set]->gpu.first_placement[v] : 0u));
+                    }
+                if (!gpu_->add(&n, version, upload_.data(), static_cast<uint32_t>(upload_.size()))) return;
             }
-            ++stats_.cells_seen;
-            stats_.instances += cell.items.size();
-        }
-        stats_.draws = gpu_->bucket_count();
-        return true;
+            stats_.cells_seen += n.count;
+            stats_.instances += n.plants;
+        });
     }
-
-    struct Part {
-        gws::renderer::gpu::Mesh*     mesh = nullptr;
-        gws::renderer::gpu::Material* material = nullptr;
-        glm::mat4                     local{1.0f};
-        bool                          detail = false;   // a trunk: drawn only near, where it is more than a few pixels
-    };
 
     /// A unit primitive (radius 0.5, height 1, centred) placed so it spans
     /// heights `y0`..`y1` of the 1-tall frame with the given width.
@@ -1041,9 +1261,8 @@ private:
         return glm::scale(m, glm::vec3(width_x, y1 - y0, width_z));
     }
 
-    std::vector<Part> parts_of(const schizo::scene::FoliageLayer& l, const PrimitiveMeshCache& prims, MaterialGpuCache& mats,
-                               gws::renderer::gpu::VulkanDevice* device, gws::renderer::gpu::MaterialPool* mat_pool,
-                               gws::renderer::gpu::TextureManager* textures) {
+    template <class Make>
+    std::vector<Part> parts_of(const schizo::scene::FoliageLayer& l, const PrimitiveMeshCache& prims, const Make& make) {
         using schizo::scene::FoliageKind;
         auto mat = [&](const glm::vec3& c, float rough, float reflectance = 0.25f) {
             gws::assets::MaterialDesc d;
@@ -1051,7 +1270,7 @@ private:
             d.base_color = glm::vec4(c, 1.0f);
             d.roughness = rough;
             d.reflectance = reflectance;   // crowns, needles, blades: cards, mostly occluded (see the leaves above)
-            return mats.get_or_create(d, mat_pool, textures);
+            return make(d);
         };
         std::vector<Part> p;
         switch (l.kind) {
@@ -1090,9 +1309,9 @@ private:
     // Rocks and bushes (0.9.4): [variant][near, far]; a rock's body is in `bark`.
     static constexpr int kShapeVariants = 4;
     TreeMeshes rocks_[kShapeVariants][2], bushes_[kShapeVariants][2];
-    std::vector<std::pair<float, uint32_t>>   visible_;   // (distance squared, cell) this frame
+    std::vector<std::pair<float, uint32_t>>   visible_;   // (distance squared, cell) of one layer
     gws::renderer::gpu::GpuInstances*         gpu_ = nullptr;
-    std::map<std::pair<const void*, const void*>, uint32_t> gpu_buckets_;   // (mesh, material) -> bucket, this frame
+    std::map<std::pair<const void*, const void*>, uint32_t> gpu_buckets_;   // (mesh, material) -> bucket
     std::vector<gws::renderer::gpu::GpuInstance> upload_;
     // GPU-path trees: [kind] shared parts per detail, wood per variant.
     struct GpuTreeKind {
@@ -1129,6 +1348,9 @@ private:
     std::unique_ptr<gws::renderer::gpu::Mesh> voxel_cube_;        // every variant's bones, 3 vec4 each (GpuInstances::set_bones)
     uint64_t tree_placements_version_ = 0;
     std::map<std::tuple<const void*, const void*, uint32_t>, uint32_t> gpu_part_buckets_;
+    std::vector<Layer> layers_, found_;   // of the last frame that changed any; of this one
+    Setting            setting_;
+    bool               complete_ = false;  // every material could be made
     Stats stats_;
 };
 
