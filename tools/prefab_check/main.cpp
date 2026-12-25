@@ -504,7 +504,7 @@ int main() {
               "so saving it gives the same file, with what a newer editor has put into it");
 
         std::string newer = text;
-        newer.replace(newer.find("PREFAB_VERSION=2"), 16, "PREFAB_VERSION=3");
+        newer.replace(newer.find("PREFAB_VERSION=2"), 16, "PREFAB_VERSION=4");
         std::ofstream(path) << newer;
         std::string why, why_not;
         check(!editor::SceneSerializer::OpenPrefab(path, stage, nullptr, &why) && why.find("newer version") != std::string::npos, "one of a newer format is not opened: " + why);

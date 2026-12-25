@@ -118,7 +118,7 @@ public:
         bytes_ = 0;
     }
 private:
-    static constexpr size_t kMaxShapes = 1024, kMaxBytes = 128u * 1024 * 1024;
+    static constexpr size_t kMaxShapes = 1024, kMaxBytes = 256u * 1024 * 1024;
     struct Entry { KeptShapes shapes; size_t bytes; uint64_t used; };
     struct Slot { size_t operator()(const ContentHash& k) const { return static_cast<size_t>(k.a); } };
     std::mutex m_;

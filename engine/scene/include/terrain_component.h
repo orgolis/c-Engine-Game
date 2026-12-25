@@ -154,7 +154,7 @@ class TerrainComponent final : public Component {
 public:
     /// The most cells a side, and the most dots of paint. What a scene's files have more
     /// of is fitted into that when it is loaded.
-    static constexpr int kMaxResolution = 2048;
+    static constexpr int kMaxResolution = 4096;
     static constexpr int kMaxSplatResolution = 2048;
 
     explicit TerrainComponent(int resolution = 64, float size = 100.0f) {

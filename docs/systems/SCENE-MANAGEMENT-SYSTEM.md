@@ -708,6 +708,8 @@ TRANSFORM_POS=2,0,-4.5
   not get the same ID, and deleting an object changes no line but its own. The gameplay file
   (`OBJECT x4556123987123409812`) and the tracks of a sequence name objects by it. Copies and
   placed prefabs get IDs of their own.
+- `SCENE_VERSION=3` is written when a terrain has more than 2,048 cells a side, and only
+  then. An editor before v0.9.55 does not open such a file: it would cut the ground off.
 - `ENTITY_COUNT=` only ends the header. It carries no number, because two branches that each
   add an object would both change that line.
 - **Lines the editor does not know are kept**, in the scene, in prefabs and in the gameplay

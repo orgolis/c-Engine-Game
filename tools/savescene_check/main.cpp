@@ -195,6 +195,25 @@ void check_files(const fs::path& dir) {
     fs::create_directories(dir);
 }
 
+// A ground that an editor before 0.9.55 would cut off says so in the file.
+void check_large_ground(const fs::path& dir) {
+    std::printf("\nA very large ground:\n");
+    editor::EditorScene ed;
+    auto ground = ed.GetScene()->CreateEntity("Ground");
+    ground->AddComponent<scene::TerrainComponent>(2048, 1000.0f);
+    const std::string file = (dir / "large.scene").string();
+    check(ed.SaveScene(file) && editor::SceneSerializer::FormatOf(file) == 2, "2,048 cells a side: any editor since 0.9.49 opens it");
+    const auto t = ground->GetComponent<scene::TerrainComponent>();
+    t->Resize(4096, 1000.0f);
+    for (int i = 0; i <= 4096; ++i) t->MutableHeights()[static_cast<size_t>(i) * 4097 + i] = static_cast<float>(i % 97);
+    check(ed.SaveScene(file) && editor::SceneSerializer::FormatOf(file) == 3, "4,096 cells: only the newer ones");
+    editor::EditorScene again;
+    check(again.LoadScene(file) && named(again, "Ground")->GetComponent<scene::TerrainComponent>()->Heights() == std::as_const(*t).Heights(),
+          "which have it as it was");
+    t->Resize(64, 1000.0f);
+    check(ed.SaveScene(file) && editor::SceneSerializer::FormatOf(file) == 2, "made small again, any editor");
+}
+
 // ---- the editor's scene -------------------------------------------------------
 
 void check_scene(const fs::path& dir) {
@@ -379,9 +398,9 @@ void check_ids(const fs::path& dir) {
         check(!opened && again.GetScene() == open && again.LoadError().find(says) != std::string::npos, std::string(what) + ": it is not opened (" + again.LoadError() + ")");
     };
     write(dir / "ids.scene.gameplay", gameplay);
-    refuses(file, replaced(text, "SCENE_VERSION=2", "SCENE_VERSION=3"), "newer version", "a newer format");
+    refuses(file, replaced(text, "SCENE_VERSION=2", "SCENE_VERSION=4"), "newer version", "a newer format");
     const bool saved = again.SaveScene(file.string());
-    check(!saved && again.SaveError().find("newer version") != std::string::npos && read_text(file) == replaced(text, "SCENE_VERSION=2", "SCENE_VERSION=3"),
+    check(!saved && again.SaveError().find("newer version") != std::string::npos && read_text(file) == replaced(text, "SCENE_VERSION=2", "SCENE_VERSION=4"),
           "and another scene is not saved over it (" + again.SaveError() + ")");
     refuses(file, replaced(text, "NAME=Door\n", "<<<<<<< HEAD\nNAME=Door\n=======\nNAME=Gate\n>>>>>>> theirs\n"), "merge conflict", "half merged");
     write(file, text);
@@ -660,6 +679,7 @@ int main() {
     ImGui::GetIO().IniFilename = nullptr;
     ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     check_files(dir / "files");
+    check_large_ground(dir / "files");
     check_scene(dir / "scene");
     check_ids(dir / "ids");
     check_streaming(dir / "streaming");

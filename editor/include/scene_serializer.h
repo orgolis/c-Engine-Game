@@ -26,10 +26,12 @@ namespace schizo::editor {
  */
 class SceneSerializer {
 public:
-    /// The format written now, of a scene, a prefab and a scene's gameplay file.
-    /// A file with a higher one is not opened, and not saved over: it would lose
-    /// what this version does not know. 1: up to 0.9.48, without a version line.
+    /// The format written now, of a scene, a prefab and a scene's gameplay file; kNewestFormat
+    /// when a very large terrain is in it. A file with a higher one than that is not opened,
+    /// and not saved over: it would lose what this version does not know. 1: up to 0.9.48,
+    /// without a version line.
     static constexpr int kSceneFormat = gws::assets::kSceneFormat;
+    static constexpr int kNewestFormat = gws::assets::kNewestSceneFormat;
 
     /// The format of a file on the disk; 0 when there is none.
     static int FormatOf(const std::string& path);

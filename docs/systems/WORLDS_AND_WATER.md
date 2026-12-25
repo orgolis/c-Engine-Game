@@ -387,6 +387,14 @@ room for finer detail, with fewer what lies between them is lost. Another size s
 the ground, its paint and its plants; the heights stay, and so do the places of stamps,
 roads and water. Ctrl+Z brings the old ground back exactly.
 
+A terrain has up to 4,096 cells a side (since v0.9.55; 2,048 before): 4 m each on 16 km. A
+scene or a prefab with more than 2,048 is not opened by an editor before v0.9.55, which
+would cut the ground off and then save it that way.
+
+Saving writes the ground only when it has changed: large files that would come out as they
+are on the disk are left alone. Undo keeps the parts of a stroke, and beyond 1 GB for all
+steps together the oldest ones go.
+
 The files beside the scene may have another size than the terrain: somebody has changed
 `TERRAIN_RES` in the scene, or made the heights with a program. The heights, the holes and
 the paint are then fitted to the terrain, and the log says so. The heights are 32-bit

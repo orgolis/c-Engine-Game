@@ -144,6 +144,9 @@ bool is_conflict(const std::string& line) { return line.compare(0, 8, "<<<<<<< "
 // (north.scene.gameplay). Prefabs up to 0.9.49 have none of them; what was saved with
 // the button in the Inspector then has nothing else (see component_prefab).
 //
+// Version 3, since 0.9.55, is 2 with a terrain of more than 2,048 cells a side. No other file
+// gets that number, so everything else opens in an older editor, too.
+//
 // Version 1, up to 0.9.48, had no version line. ID was the number the object had
 // while the editor ran, another one in every run. ACTIVE=0 also stood on every
 // object below a switched-off one.
@@ -659,6 +662,19 @@ void write_entity_block(std::ostream& file,
     file << "\n";
 }
 
+namespace {
+// The format these objects need, the ones below them included when `below`.
+int format_for(const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects, bool below) {
+    for (const auto& e : objects) {
+        if (!e) continue;
+        const auto t = std::as_const(*e).GetComponent<schizo::scene::TerrainComponent>();
+        if (t && t->GetResolution() > 2048) return SceneSerializer::kNewestFormat;
+        if (below && format_for(e->GetChildren(), true) != SceneSerializer::kSceneFormat) return SceneSerializer::kNewestFormat;
+    }
+    return SceneSerializer::kSceneFormat;
+}
+}  // namespace
+
 int SceneSerializer::FormatOf(const std::string& path) {
     std::ifstream file(schizo::scene::disk_path(path));
     if (!file) return 0;
@@ -672,7 +688,7 @@ int SceneSerializer::FormatOf(const std::string& path) {
 }
 
 std::string SceneSerializer::WhyNot(const std::string& path) {
-    if (FormatOf(path) > kSceneFormat) return kNewerFormat;
+    if (FormatOf(path) > kNewestFormat) return kNewerFormat;
     std::ifstream file(schizo::scene::disk_path(path));
     std::string line;
     while (std::getline(file, line))
@@ -725,7 +741,7 @@ static void write_environment(std::ostream& file, const schizo::scene::Scene& sc
 bool SceneSerializer::WriteScene(schizo::scene::SaveFiles& files, const std::string& filepath,
                                  const std::shared_ptr<schizo::scene::Scene>& scene, std::string* why) {
     const std::string path = schizo::scene::to_utf8(filepath);
-    if (FormatOf(path) > kSceneFormat) {
+    if (FormatOf(path) > kNewestFormat) {
         if (why) *why = kNewerOnDisk;
         return false;
     }
@@ -734,7 +750,7 @@ bool SceneSerializer::WriteScene(schizo::scene::SaveFiles& files, const std::str
     DataFiles data(files, path);
 
     try {
-        file << "SCENE_VERSION=" << kSceneFormat << "\n";
+        file << "SCENE_VERSION=" << format_for(scene->GetEntities(), false) << "\n";
         file << "SCENE_NAME=" << scene->GetName() << "\n";
         write_environment(file, *scene, /*every=*/false);
         const schizo::scene::KeptText& kept = std::as_const(*scene).GetKeptText();
@@ -798,7 +814,7 @@ ObjectText SceneSerializer::WriteObjects(const std::vector<std::shared_ptr<schiz
     std::ostringstream text;
     gws::assets::exact_numbers(text);
     DataFiles data(out);
-    text << "PREFAB_VERSION=" << kSceneFormat << "\n\n";
+    text << "PREFAB_VERSION=" << format_for(objects, true) << "\n\n";
     if (write_objects(text, data, objects, gameplay) > 0) out.text = text.str();
     return out;
 }
@@ -812,7 +828,7 @@ bool SceneSerializer::SavePrefab(const std::string& filepath,
 
     schizo::scene::SaveFiles files;
     const std::string path = schizo::scene::to_utf8(filepath);
-    if (FormatOf(path) > kSceneFormat) {
+    if (FormatOf(path) > kNewestFormat) {
         if (why) *why = kNewerOnDisk;
         spdlog::error("Prefab not saved to {}: {}", filepath, kNewerOnDisk);
         return false;
@@ -823,7 +839,7 @@ bool SceneSerializer::SavePrefab(const std::string& filepath,
 
     try {
         file << "PREFAB_NAME=" << root->GetName() << "\n";
-        file << "PREFAB_VERSION=" << kSceneFormat << "\n";
+        file << "PREFAB_VERSION=" << format_for({root}, true) << "\n";
         if (const auto* kept = root->GetKeptText())
             for (const std::string& line : kept->header) file << line << "\n";
         file << "ENTITY_COUNT=\n";
@@ -1919,7 +1935,7 @@ ParsedFile parse(std::istream& in) {
         if (section) { f.sections.push_back(line); continue; }
         if (f.objects.empty()) {
             if (!apply_line_to_header(f, line)) f.unknown.push_back(line);
-            if (f.version > SceneSerializer::kSceneFormat) { f.problem = kNewerFormat; return f; }
+            if (f.version > SceneSerializer::kNewestFormat) { f.problem = kNewerFormat; return f; }
         } else if (ParsedEntity& p = f.objects.back(); !apply_line_to_entity(p, line)) {
             p.unknown.push_back(line);
         }

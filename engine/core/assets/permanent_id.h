@@ -22,6 +22,10 @@ namespace gws::assets {
 /// goes up when a line of such a file gets another meaning (scene_serializer.cpp).
 inline constexpr int kSceneFormat = 2;
 
+/// The highest that is read. 3: the same lines, with a terrain of more than 2,048 cells a
+/// side, which editors before 0.9.55 would cut off and then save. Only such a file has it.
+inline constexpr int kNewestSceneFormat = 3;
+
 inline std::string permanent_id_text(uint64_t id) { return "x" + std::to_string(id); }
 
 /// The ID at the start of `text`, or 0, which no object has.
