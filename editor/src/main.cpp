@@ -7522,6 +7522,7 @@ int main(int argc, char** argv) {
             g_frame_work_ms = std::max(0.0, (now_wall - last_frame_wall) * 1000.0 - g_frame_wait_ms);
             g_frame_wait_ms = 0.0;
             float delta_time = static_cast<float>(now_wall - last_frame_wall);
+            const double wall_ms = std::max(0.0, (now_wall - last_frame_wall) * 1000.0);   // as long as the last frame really took
             last_frame_wall = now_wall;
             if (delta_time > kMaxFrameDt) delta_time = kMaxFrameDt;
             if (delta_time < 0.0f) delta_time = 0.0f;
@@ -7545,14 +7546,13 @@ int main(int argc, char** argv) {
             // screenshot A/B cannot tell "the change altered the image" from
             // "the change made the frame faster". With it, frame N is the same
             // simulated instant in both, and an exact pixel match means
-            // identical rendering. Wall-clock fps in the [health] line is
-            // meaningless while it is set.
+            // identical rendering.
             static const float g_fixed_dt = [] {
                 const char* v = std::getenv("GWS_FIXED_DT");
                 const float f = v ? static_cast<float>(std::atof(v)) : 0.0f;
                 if (f > 0.0f)
                     spdlog::warn("[measure] GWS_FIXED_DT={} s: simulation time is fixed per "
-                                 "frame; [health] fps does not reflect wall time", f);
+                                 "frame, however long it takes", f);
                 return f;
             }();
             if (g_fixed_dt > 0.0f) delta_time = g_fixed_dt;
@@ -14439,20 +14439,19 @@ int main(int argc, char** argv) {
                 static std::ofstream gl(glog, std::ios::trunc);
                 gl << frame_count << " " << g_cp.all_gaps() << "\n";
             }
-            // NOT delta_time: it is clamped to 50ms upstream (that clamp is why
-            // the health line reads "20.0 fps" during a multi-second stall), so
-            // a threshold on it can never fire. Measure the checkpoints' own span.
+            // NOT delta_time: that is cut off at 50 ms upstream.
             if (g_cp.total_ms() >= 100.0)
                 spdlog::warn("[frame-gap] frame {:.1f} ms | worst: {}",
                              g_cp.total_ms(), g_cp.worst_gap());
 
-            if (delta_time * 1000.0f >= 100.0f)
-                spdlog::warn("[frame-gap] worst: {}", g_cp.worst_gap());
-            gws::diag::record_frame_ms(double(delta_time) * 1000.0);
+            gws::diag::record_frame_ms(wall_ms);
             // Periodic health line, so editor.log carries a timeline even when
             // nothing goes wrong -- "it was fine until here" needs a "here".
             {
-                static double last_health_wall = 0.0;
+                static double last_health_wall = now_wall, longest_ms = 0.0;
+                static int    frames = 0;
+                ++frames;
+                longest_ms = std::max(longest_ms, wall_ms);
                 // GWS_HEALTH_PERIOD=<s>: more often (measuring); every 5 s otherwise.
                 static const double health_period = [] {
                     const char* e = std::getenv("GWS_HEALTH_PERIOD");
@@ -14460,7 +14459,7 @@ int main(int argc, char** argv) {
                     return v > 0.0 ? v : 5.0;
                 }();
                 if (now_wall - last_health_wall >= health_period) {
-                    last_health_wall = now_wall;
+                    const double mean_ms = (now_wall - last_health_wall) * 1000.0 / frames;
                     const auto& gs = graph->get_stats();
                     MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
                     GlobalMemoryStatusEx(&ms);
@@ -14493,15 +14492,17 @@ int main(int argc, char** argv) {
                                       top[i]->duration_ms);
                         worst += b;
                     }
-                    spdlog::info("[health] frame {} | {:.1f} fps ({:.2f} ms) | draws {} tris {} "
+                    spdlog::info("[health] frame {} | {:.1f} fps ({:.2f} ms, longest {:.1f}) | draws {} tris {} "
                                  "| cull {}/{} vis | gpu total {:.2f} ms, worst:{} | {}",
-                                 frame_count, delta_time > 0.0f ? 1.0f / delta_time : 0.0f,
-                                 double(delta_time) * 1000.0,
+                                 frame_count, mean_ms > 0.0 ? 1000.0 / mean_ms : 0.0, mean_ms, longest_ms,
                                  gs.geometry_draw_calls, gs.geometry_triangles,
                                  gs.frustum_visible_items, gs.frustum_input_items,
                                  gprof.get_total_gpu_time_ms(),
                                  worst.empty() ? std::string(" (none)") : worst,
                                  gws::diag::memory_summary());
+                    last_health_wall = now_wall;
+                    longest_ms = 0.0;
+                    frames = 0;
                 }
             }
 #if GWS_PROFILE_ENABLED

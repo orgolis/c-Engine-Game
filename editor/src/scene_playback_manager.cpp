@@ -1,4 +1,6 @@
 #include "profiler/profiler.h"
+#include "diagnostics/crash_handler.h"
+
 #include <optional>   // play-start steps as zones (the tracking tool)
 #include "scene_playback_manager.h"
 #include "character_controller.h"
@@ -75,6 +77,7 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
         spdlog::warn("Scene already playing");
         return false;
     }
+    const gws::diag::HangPatience patience("Play begins");
 
     scene_ = scene;
 

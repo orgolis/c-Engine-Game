@@ -135,6 +135,18 @@ static int child_hang(const std::string& mode, const std::string& dir) {
     }
     gws::diag::install_hang_watchdog(1.0);
     gws::diag::hang_heartbeat();
+    for (int i = 0; i < 40; ++i) gws::diag::hang_heartbeat();     // past the start, which may take longer
+    if (mode == "load" || mode == "stuck") {
+        {
+            const gws::diag::HangPatience patience("a scene is loaded");
+            std::this_thread::sleep_for(std::chrono::milliseconds(4000));
+            while (mode == "stuck" && report_missing()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        gws::diag::hang_heartbeat();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));   // the first frame after it
+        gws::diag::hang_heartbeat();
+        return 0;
+    }
     if (mode == "idle") gws::diag::hang_waiting_for_events(true);
     std::this_thread::sleep_for(std::chrono::milliseconds(4000));
     if (mode == "idle") gws::diag::hang_waiting_for_events(false);
@@ -290,7 +302,7 @@ int main(int argc, char** argv) {
 #if defined(_WIN32)
     const std::string self = self_path();
     // All children run side by side; their results are read one after the other.
-    const std::vector<const char*> crashes = {"segv", "abort", "throw", "worker"}, hangs = {"idle", "stall", "busy"};
+    const std::vector<const char*> crashes = {"segv", "abort", "throw", "worker"}, hangs = {"idle", "stall", "busy", "load", "stuck"};
     std::vector<HANDLE> crashing, hanging;
     const auto start = [&](const char* mode, const std::string& type, const std::string& folder) {
         fs::create_directories(base / folder, ec);
@@ -392,7 +404,14 @@ int main(int argc, char** argv) {
             check("hang watchdog: asleep waiting for the window (minimized) -- no hang report", reports.empty());
             continue;
         }
-        if (mode == "stall")
+        if (mode == "load") {
+            check("hang watchdog: a scene that takes four times as long to load, and a slow frame after it -- no hang report",
+                  ended && reports.empty());
+            continue;
+        }
+        if (mode == "stuck")
+            check("hang watchdog: one that never ends -- a hang report", ended && !reports.empty());
+        else if (mode == "stall")
             check("hang watchdog: a real stall of the same length -- a hang report", ended && !reports.empty());
         else
             check("hang watchdog: reports about a program busy with its heap do not stop it for good", ended && reports.size() >= 3);

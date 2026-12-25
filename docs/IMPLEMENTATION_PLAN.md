@@ -110,7 +110,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] **29** · [FND-3] · One "nothing changed" test (S)
 - [x] NEW-29 · Plants on a large terrain: masks, their number, the time to spread them (M)
 - [x] NEW-30 · Mesh colliders are made ready again after every start (S)
-- [ ] NEW-25 · Loading for more than five seconds counts as a hang (S)
+- [x] NEW-25 · Loading for more than five seconds counts as a hang (S)
 - [x] NEW-27 · The colours of a model's corners are ignored (S)
 - [ ] NEW-28 · A largest distance to see an object from (S)
 - [ ] **30** · [FND-1] · A smaller frame allocator (S)
@@ -520,12 +520,6 @@ steps 3 and 4.
   the scene's list, `component_set_generation`, `hierarchy_generation`, the change stamp of
   the transforms. A pass that has already seen these numbers returns at once. *Proof:*
   20,000 objects at rest: 2 ms a frame less. A moved object still arrives everywhere.
-- **NEW-25** (S) **Loading for more than five seconds counts as a hang.** Every start of a
-  large map writes a report of 14 MB. While a scene is loaded, Play begins and the first
-  frames are made, wait a minute and not five seconds. The `[health]` line in the log counts
-  with frame times that were cut off at 50 ms, so it never says fewer than 20 frames a
-  second. Use the real time. *Proof:* a scene that takes eight seconds leaves no report, one
-  that stands still for good leaves one. The line is right at 12 frames a second.
 - **NEW-28** (S) **A largest distance to see an object from.** A field in the Inspector,
   empty by default. Farther away the object is not drawn and casts no shadow. *Proof:* a
   check at the distance and just behind it, and the draw calls of a city before and after.

@@ -26,7 +26,7 @@ add_library(editor_core STATIC
     src/timeline_panel.cpp
     src/document_bar.cpp)
 target_include_directories(editor_core PUBLIC include ../engine/scene/include)
-target_link_libraries(editor_core PUBLIC scene gws_ecs gws_reflection gws_jobs gws_logging gws_profiler glm imgui)
+target_link_libraries(editor_core PUBLIC scene gws_ecs gws_reflection gws_jobs gws_logging gws_profiler gws_diagnostics glm imgui)
 
 # The same for the four script hosts, their parameters and the editor extensions.
 add_library(editor_scripting STATIC

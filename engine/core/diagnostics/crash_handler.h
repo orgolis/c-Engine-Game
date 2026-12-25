@@ -85,6 +85,17 @@ void hang_heartbeat();
 // Around a wait for the window system (a minimized window sleeping until it is
 // restored): the main thread is idle there, not stuck -- no hang report.
 void hang_waiting_for_events(bool waiting);
+// While a scene is loaded, Play begins and the first frames after that are made, a frame may
+// take twelve times as long (a minute instead of five seconds) before it counts as a hang.
+// The start of the program counts as such a time as well. `what` is for the log and has to
+// stay valid (a literal).
+class HangPatience {
+public:
+    explicit HangPatience(const char* what);
+    ~HangPatience();
+    HangPatience(const HangPatience&) = delete;
+    HangPatience& operator=(const HangPatience&) = delete;
+};
 
 // ---- breadcrumbs ----
 // "It freezes when I click" is only useful if something recorded the click.

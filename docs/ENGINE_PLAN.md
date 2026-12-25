@@ -328,7 +328,6 @@ crash reports grouped by cause. See [testing/](testing/).
 | [DBG-7] | Budgets that fail the build | Partial | exists for the editor's own speed. Missing: memory, draws, texture size, build size, the time of a clean build | M |
 | [DBG-8] | Show the delay from input to picture | Missing | | S |
 | [DBG-9] | See colliders, trigger volumes, a light's reach, the navmesh, what agents sense and the fog cells in the viewport | Missing | the numbers are in the Inspector, nothing is drawn | M |
-| NEW-25 | Loading is not a hang | Missing | more than five seconds of loading write a report of 14 MB, and the log never says fewer than 20 frames a second | S |
 
 ### Platforms
 

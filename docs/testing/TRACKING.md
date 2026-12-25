@@ -99,7 +99,8 @@ To switch it off: Debug switches > Tracking > No spike catcher.
 
 ### Freezes
 
-After 5 seconds without a frame the hang report starts with "what was running":
+After 5 seconds without a frame (a minute while the program starts, a scene is loaded or
+Play begins, and in the 30 frames after that) the hang report starts with "what was running":
 each thread's open zones with how long each has been open, then the last events,
 warnings and errors. It is readable without symbols and is in the log before the
 stack samples are taken. Then come three stacks of the main thread, two seconds
@@ -191,7 +192,7 @@ Set as environment variables before the start. Those marked *live* are also in
 | `GWS_NO_SPIKE_CATCHER=1` | the spike catcher off (*live*) |
 | `GWS_SLOW_FRAME_MS=<ms>` | the limit for a stall, and for the profiler's `[slow-frame]` lines |
 | `GWS_SLOW_FRAME_MAX=<n>` | how many `[slow-frame]` lines a run may write |
-| `GWS_HANG_SECONDS=<s>` | how long without a frame counts as a freeze (5) |
+| `GWS_HANG_SECONDS=<s>` | how long without a frame counts as a freeze (5); twelve times as long while loading |
 | `GWS_GPU_STATS=1` | count each GPU pass's work (*live*) |
 | `GWS_GPU_FRAME_ZONE=1` | one GPU zone round the whole scene (*live*) |
 | `GWS_FRAME_PACING=0/1/2` | steady, off, low latency (*live*) |

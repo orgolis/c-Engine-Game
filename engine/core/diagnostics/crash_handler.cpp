@@ -518,6 +518,12 @@ void signal_handler(int sig) {
 std::atomic<uint64_t> g_heartbeat_ns{0};
 std::atomic<bool>     g_waiting_for_events{false};   // hang_waiting_for_events()
 std::atomic<bool>     g_watchdog_stop{false};
+// HangPatience: how many are alive, for how many frames after that it still holds, and why.
+constexpr int    kPatientFrames = 30;
+constexpr double kPatience      = 12.0;    // times as long
+std::atomic<int>         g_patient{0};
+std::atomic<int>         g_patient_frames{kPatientFrames};
+std::atomic<const char*> g_patient_for{"the start of the program"};
 std::unique_ptr<std::thread> g_watchdog_thread;
 #if defined(_WIN32)
 HANDLE g_main_thread = nullptr;
@@ -702,7 +708,7 @@ void write_hang_report(double stalled_seconds, [[maybe_unused]] std::chrono::dur
 }
 
 void watchdog_loop(double threshold_s) {
-    bool reported_this_stall = false;
+    bool reported_this_stall = false, said_so = false;
     uint64_t last_seen = g_heartbeat_ns.load(std::memory_order_relaxed);
     while (!g_watchdog_stop.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
@@ -710,14 +716,22 @@ void watchdog_loop(double threshold_s) {
         if (beat == 0) continue;          // not started ticking yet
         if (beat != last_seen) {          // a new frame began; re-arm reporting
             last_seen = beat;
-            reported_this_stall = false;
+            reported_this_stall = said_so = false;
         }
         // Measured against the CURRENT beat on every poll, not only when the
         // beat is unchanged between two polls -- the earlier version needed a
         // stall to straddle two consecutive polls, so it slept straight
         // through a 735ms stall that the frame timer did report.
         const double stalled = double(mono_ns() - beat) / 1.0e9;
-        if (stalled >= threshold_s && !reported_this_stall) {
+        if (stalled < threshold_s) continue;
+        if ((g_patient.load() > 0 || g_patient_frames.load() > 0) && stalled < threshold_s * kPatience) {
+            if (!said_so)
+                spdlog::info("[hang] {}: more than {:.0f} s without a frame so far, a report is written after {:.0f} s",
+                             g_patient_for.load(), threshold_s, threshold_s * kPatience);
+            said_so = true;
+            continue;
+        }
+        if (!reported_this_stall) {
             reported_this_stall = true;   // once per stall, not once per check
             // Asleep in the window system's wait on purpose (minimized): said by the
             // main loop itself, so it holds in a stripped build whose stack has no names.
@@ -854,6 +868,18 @@ void record_frame_ms(double ms) {
 
 void hang_heartbeat() {
     g_heartbeat_ns.store(mono_ns(), std::memory_order_relaxed);
+    if (g_patient.load(std::memory_order_relaxed) == 0 && g_patient_frames.load(std::memory_order_relaxed) > 0)
+        g_patient_frames.fetch_sub(1, std::memory_order_relaxed);
+}
+
+HangPatience::HangPatience(const char* what) {
+    g_patient_for = what;
+    ++g_patient;
+}
+
+HangPatience::~HangPatience() {
+    g_patient_frames = kPatientFrames;
+    --g_patient;
 }
 
 void hang_waiting_for_events(bool waiting) {

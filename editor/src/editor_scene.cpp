@@ -1,3 +1,4 @@
+#include "diagnostics/crash_handler.h"
 #include "profiler/profiler.h"   // scene.load as a zone (the tracking tool)
 #include "editor_scene.h"
 #include "scene_serializer.h"
@@ -68,6 +69,7 @@ bool EditorScene::SaveCopy(const std::string& filepath) {
 
 bool EditorScene::LoadScene(const std::string& scene_file) {
     GWS_PROFILE_ZONE("scene.load");
+    const gws::diag::HangPatience patience("a scene is loaded");
     const std::string filepath = schizo::scene::to_utf8(scene_file);
     load_error_.clear();
     // Opened without its gameplay components, it would be saved without them.
