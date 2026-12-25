@@ -18,16 +18,20 @@
 // Timing is kept to short, generous waits on condition variables rather than
 // fixed sleeps, so the test is fast and does not go flaky on a loaded runner.
 // ============================================================================
+#include "jobs/job_system.h"
 #include "jobs/task_runner.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdio>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <cstdint>
+#include <vector>
 
 using namespace gws::tasks;
 using namespace std::chrono_literals;
@@ -254,6 +258,24 @@ int main() {
         r.cancel(999999);
         check(true, "cancelling an unknown id is harmless");
         check(r.poll() == 0, "poll() with nothing pending returns 0");
+    }
+
+    // ---- 11. a loop over many small parts (jobs/job_system.h) ---------------
+    // Each part is a job, and a thread has 1,024 of them. One that is in use must not be
+    // given away, however many loops there are in a loop.
+    for (const unsigned workers : {1u, 2u, 0u}) {
+        auto& js = gws::jobs::JobSystem::instance();
+        js.init(workers);
+        std::vector<int> times(20000, 0), inner(300 * 400, 0);
+        int* const t = times.data();
+        int* const q = inner.data();
+        js.parallel_for(0, times.size(), [t](std::size_t i) { ++t[i]; }, 1);
+        js.parallel_for(0, 300, [q, &js](std::size_t i) { js.parallel_for(0, 400, [q, i](std::size_t k) { ++q[i * 400 + k]; }, 1); }, 1);
+        const auto once = [](const std::vector<int>& v) { return std::all_of(v.begin(), v.end(), [](int n) { return n == 1; }); };
+        const std::string who = std::to_string(js.worker_count()) + " threads";
+        check(once(times), "20,000 parts of one each: every one is done once, with " + who);
+        check(once(inner), "and with a loop in each of 300 parts");
+        js.shutdown();
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

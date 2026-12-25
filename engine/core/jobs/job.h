@@ -19,7 +19,7 @@ using JobFunction = void (*)(Job*);
 //   parent      : fork-join parent (its unfinished count is decremented
 //                 when this job and all its children complete)
 //   unfinished  : 1 (this job) + number of direct children still running.
-//                 The job is "done" when this hits 0.
+//                 The job is "done" when this hits 0, and free for the next.
 //   data        : inline payload — pack arguments / a small functor here
 //                 (no per-job heap allocation on the hot path).
 struct alignas(64) Job {

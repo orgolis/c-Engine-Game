@@ -16,8 +16,9 @@ namespace gws::jobs {
 
 namespace {
 // Per-thread job ring — jobs are sub-allocated round-robin, no per-job heap
-// allocation. Reused once a job has retired; sized well above the number of
-// jobs ever live at once per thread.
+// allocation. Each is reused once it has retired. A loop has two jobs for each
+// of its parts, so with many small ones, or with loops in a loop, the ring goes
+// round while the first jobs of the outer loop are still needed.
 constexpr uint32_t kJobRingSize = 1024;  // power of two
 static_assert((kJobRingSize & (kJobRingSize - 1)) == 0, "ring size must be pow2");
 
@@ -103,24 +104,30 @@ void JobSystem::shutdown() {
 }
 
 Job* JobSystem::allocate_job() {
-    Job* j = &t_job_ring[(t_job_head++) & (kJobRingSize - 1)];
-    j->function = nullptr;
-    j->parent   = nullptr;
-    j->zone     = gws::profile::current_zone_tag();   // null outside any zone: "job"
-    j->unfinished.store(0, std::memory_order_relaxed);
-    return j;
+    // Nearly always it is the next one.
+    for (uint32_t tried = 0; tried < kJobRingSize; ++tried) {
+        Job* j = &t_job_ring[(t_job_head++) & (kJobRingSize - 1)];
+        if (!is_done(j)) continue;
+        j->function = nullptr;
+        j->parent   = nullptr;
+        j->zone     = gws::profile::current_zone_tag();   // null outside any zone: "job"
+        return j;
+    }
+    return nullptr;
 }
 
 Job* JobSystem::create_job(JobFunction fn) {
     Job* j = allocate_job();
+    if (!j) return nullptr;
     j->function = fn;
     j->unfinished.store(1, std::memory_order_relaxed);
     return j;
 }
 
 Job* JobSystem::create_job_as_child(Job* parent, JobFunction fn) {
-    parent->unfinished.fetch_add(1, std::memory_order_relaxed);
     Job* j = allocate_job();
+    if (!j) return nullptr;
+    parent->unfinished.fetch_add(1, std::memory_order_relaxed);
     j->function = fn;
     j->parent   = parent;
     j->unfinished.store(1, std::memory_order_relaxed);
@@ -154,10 +161,12 @@ void JobSystem::execute(Job* job) {
 }
 
 void JobSystem::finish(Job* job) {
+    // With the last one gone the job is its thread's again, and may be another at once.
+    Job* const    parent = job->parent;
     const int32_t remaining =
         job->unfinished.fetch_sub(1, std::memory_order_acq_rel) - 1;
-    if (remaining == 0 && job->parent)
-        finish(job->parent);  // cascade completion up the fork-join tree
+    if (remaining == 0 && parent)
+        finish(parent);  // cascade completion up the fork-join tree
 }
 
 void JobSystem::wait(const Job* job) {

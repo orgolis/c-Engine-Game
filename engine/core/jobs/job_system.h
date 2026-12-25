@@ -40,6 +40,8 @@ public:
     static unsigned this_worker_index();
 
     // ---- Low-level fork-join ----
+    // Null when all the jobs of this thread are in use (kJobRingSize): then the
+    // caller does the work itself, as parallel_for does.
     Job* allocate_job();                              // from caller's ring
     Job* create_job(JobFunction fn);                  // unfinished = 1
     Job* create_job_as_child(Job* parent, JobFunction fn);
@@ -102,12 +104,16 @@ void parallel_for_job(Job* job) {
     }
     const size_t mid = d->begin + count / 2;
     JobSystem& sys = *d->sys;
-    Job* left = sys.create_job_as_child(job, &parallel_for_job<F>);
-    new (left->data) ParallelForData<F>{ d->fn, d->begin, mid, d->grain, d->sys };
-    sys.run(left);
-    Job* right = sys.create_job_as_child(job, &parallel_for_job<F>);
-    new (right->data) ParallelForData<F>{ d->fn, mid, d->end, d->grain, d->sys };
-    sys.run(right);
+    const auto half = [&](size_t begin, size_t end) {
+        if (Job* j = sys.create_job_as_child(job, &parallel_for_job<F>)) {
+            new (j->data) ParallelForData<F>{ d->fn, begin, end, d->grain, d->sys };
+            sys.run(j);
+        } else {
+            invoke_range(d->fn, begin, end, 0);
+        }
+    };
+    half(d->begin, mid);
+    half(mid, d->end);
 }
 
 }  // namespace detail
@@ -127,6 +133,7 @@ void JobSystem::parallel_for(size_t begin, size_t end, F fn, size_t grain) {
     static_assert(std::is_trivially_destructible<F>::value,
                   "parallel_for functor must be trivially destructible (capture by value of PODs)");
     Job* root = create_job(&detail::parallel_for_job<F>);
+    if (!root) { detail::invoke_range(fn, begin, end, 0); return; }
     new (root->data) Data{ fn, begin, end, grain, this };
     run(root);
     wait(root);
