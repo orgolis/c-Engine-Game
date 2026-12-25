@@ -204,6 +204,15 @@ Set as environment variables before the start. Those marked *live* are also in
 | `GWS_PROFILE_STEADY_CLOCK=1` | `steady_clock` instead of the CPU's time-stamp counter |
 | `GWS_SELF_CHECKS=1` | run the startup self-checks |
 
+### The editor at rest
+
+Behind another window for two seconds the editor draws 10 pictures a second, and 30 when
+nothing has been touched for ten seconds (`editor_rest.h`; **View > Rest while nobody works
+with it**). Not in Play, while a task runs, in an exported game, or in a measured run
+(`--frames`, `GWS_FIXED_DT`, `GWS_TRACE`; `GWS_TEST_REST=1` lets a `--frames` run rest). The
+time it waits is the zone `rest`. The Performance window and the `[health]` line leave it out:
+they say how fast the editor can go, and that it rested.
+
 ### Faults of known cause
 
 These make a problem on purpose, to show that the tool finds it.

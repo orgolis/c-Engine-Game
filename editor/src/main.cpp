@@ -114,6 +114,7 @@
 #include "editor_windows.h"
 #include "undo_commands.h"
 #include "autosave.h"
+#include "editor_rest.h"
 #include "edit_commands.h"
 #include "editor_commands.h"
 #include "open_project.h"
@@ -833,6 +834,8 @@ static double g_foliage_cpu_ms = 0.0;
 // by View > Debug switches; meaningful with vsync on too.
 static double g_frame_wait_ms = 0.0;
 static double g_frame_work_ms = 0.0;
+// Of that waiting, what the editor rested because nobody works with it (editor_rest.h).
+static double g_frame_rest_ms = 0.0;
 // GWS_TEST_HOTLOOP=1 (automation): a known hot loop, its own function, for
 // the sampler (D4) to find down to the line. Not inlined, so it has a name.
 __attribute__((noinline)) static double test_hot_loop(int n) {
@@ -1827,6 +1830,10 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             if (editor_state.feature_on(schizo::project::Feature::Networking))
                 ImGui::MenuItem("Multiplayer (Network)", nullptr, &editor_state.show_network_window);
             ImGui::Separator();
+            ImGui::MenuItem("Rest while nobody works with it", nullptr, &schizo::editor::editor_rest().on);
+            ImGui::SetItemTooltip("Behind another window the editor draws 10 pictures a second, and 30 when nothing\n"
+                                  "has been touched for ten seconds: your computer has the rest for other things.\n"
+                                  "The first touch wakes it. Never in Play, nor while a task runs.");
             if (ImGui::MenuItem("Reset Layout")) {
                 // Rebuild the default Unity-style dock arrangement next frame.
                 editor_state.request_reset_layout = true;
@@ -4187,8 +4194,9 @@ void ShowPerformanceOverlay(EditorState& editor_state) {
     hist[hist_i] = static_cast<float>(frame_ms);
     hist_i = (hist_i + 1) % IM_ARRAYSIZE(hist);
     char overlay[64];
-    std::snprintf(overlay, sizeof overlay, "%.2f ms  (%.0f FPS)",
-                  frame_ms, frame_ms > 0.0 ? 1000.0 / frame_ms : 0.0);
+    const bool resting = schizo::editor::editor_rest().resting() > 0.0;
+    std::snprintf(overlay, sizeof overlay, "%.2f ms  (%.0f FPS)%s",
+                  frame_ms, frame_ms > 0.0 ? 1000.0 / frame_ms : 0.0, resting ? ", resting" : "");
     ImGui::PlotLines("##frame", hist, IM_ARRAYSIZE(hist), hist_i, overlay, 0.0f, 33.0f, ImVec2(0.0f, 45.0f));
     // ---- Trace (the tracking tool, trace.h): the raw timeline of the last frames ----
     {
@@ -7073,7 +7081,36 @@ int main(int argc, char** argv) {
             });
             return false;
         };
+        // The editor rests while nobody works with it (editor_rest.h).
+        // GWS_TEST_REST=1: a --frames run does so too (nobody ever touches it).
+        const bool may_rest = !game_window_mode &&
+            ((frame_limit == 0 && !std::getenv("GWS_FIXED_DT") && !std::getenv("GWS_TRACE")) || std::getenv("GWS_TEST_REST"));
+        schizo::editor::editor_rest().on = render_settings.editor_rests;
+        auto rest = [&, frame_began = glfwGetTime(), scene_was = static_cast<const void*>(nullptr)]() mutable {
+            schizo::editor::EditorRest::Now now;
+            now.seconds  = glfwGetTime();
+            now.in_front = glfwGetWindowAttrib(glfw_window, GLFW_FOCUSED) == GLFW_TRUE;
+            const ImGuiIO& io = ImGui::GetIO();
+            now.touched = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f || io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f ||
+                          ImGui::IsAnyMouseDown() || !editor_state.dropped_files.empty();
+            for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END && !now.touched; ++k)
+                now.touched = ImGui::IsKeyDown(static_cast<ImGuiKey>(k));
+            const void* scene = editor_state.editor_scene ? editor_state.editor_scene->GetScene().get() : nullptr;
+            if (std::exchange(scene_was, scene) != scene) now.touched = true;    // what it needs is still arriving
+            now.at_work = (editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying()) || !editor_state.tasks.idle();
+            const double left = frame_began + schizo::editor::editor_rest().least(now) - now.seconds;
+            if (left > 0.001) {
+                FrameWait fw_;
+                GWS_PROFILE_ZONE("rest");
+                gws::diag::hang_waiting_for_events(true);
+                glfwWaitEventsTimeout(left);       // the first input ends it
+                gws::diag::hang_waiting_for_events(false);
+                g_frame_rest_ms = (glfwGetTime() - now.seconds) * 1000.0;
+            }
+            frame_began = glfwGetTime();
+        };
         while (!closing()) {
+            if (may_rest) rest();
             { GWS_PROFILE_ZONE("poll_events"); glfwPollEvents(); }
             // F11 (not while typing), or the Full screen button: the game view
             // full screen and back.
@@ -7520,7 +7557,8 @@ int main(int argc, char** argv) {
             g_frame_work_ms = std::max(0.0, (now_wall - last_frame_wall) * 1000.0 - g_frame_wait_ms);
             g_frame_wait_ms = 0.0;
             float delta_time = static_cast<float>(now_wall - last_frame_wall);
-            const double wall_ms = std::max(0.0, (now_wall - last_frame_wall) * 1000.0);   // as long as the last frame really took
+            const double rested_ms = std::exchange(g_frame_rest_ms, 0.0);
+            const double wall_ms = std::max(0.0, (now_wall - last_frame_wall) * 1000.0 - rested_ms);   // as long as the last frame really took
             last_frame_wall = now_wall;
             if (delta_time > kMaxFrameDt) delta_time = kMaxFrameDt;
             if (delta_time < 0.0f) delta_time = 0.0f;
@@ -11117,9 +11155,11 @@ int main(int argc, char** argv) {
             // The view distance of the Camera menu and the minutes of File > Autosave, kept once
             // the mouse is let go.
             if (const float reach = editor_state.viewport_camera.GetViewDistance(); !ImGui::IsAnyItemActive() &&
-                (reach != render_settings.editor_view_distance || schizo::editor::autosave().minutes != render_settings.autosave_minutes)) {
+                (reach != render_settings.editor_view_distance || schizo::editor::autosave().minutes != render_settings.autosave_minutes ||
+                 schizo::editor::editor_rest().on != render_settings.editor_rests)) {
                 render_settings.editor_view_distance = reach;
                 render_settings.autosave_minutes     = schizo::editor::autosave().minutes;
+                render_settings.editor_rests         = schizo::editor::editor_rest().on;
                 schizo::editor::save_render_settings(render_settings);
             }
             ViewportToolKeys(editor_state);
@@ -14446,7 +14486,8 @@ int main(int argc, char** argv) {
             // Periodic health line, so editor.log carries a timeline even when
             // nothing goes wrong -- "it was fine until here" needs a "here".
             {
-                static double last_health_wall = now_wall, longest_ms = 0.0;
+                static double last_health_wall = now_wall, longest_ms = 0.0, health_rested_ms = 0.0;
+                health_rested_ms += rested_ms;
                 static int    frames = 0;
                 ++frames;
                 longest_ms = std::max(longest_ms, wall_ms);
@@ -14457,7 +14498,8 @@ int main(int argc, char** argv) {
                     return v > 0.0 ? v : 5.0;
                 }();
                 if (now_wall - last_health_wall >= health_period) {
-                    const double mean_ms = (now_wall - last_health_wall) * 1000.0 / frames;
+                    // Without what the editor rested: this line says how fast it can go.
+                    const double mean_ms = ((now_wall - last_health_wall) * 1000.0 - health_rested_ms) / frames;
                     const auto& gs = graph->get_stats();
                     MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
                     GlobalMemoryStatusEx(&ms);
@@ -14490,16 +14532,17 @@ int main(int argc, char** argv) {
                                       top[i]->duration_ms);
                         worst += b;
                     }
-                    spdlog::info("[health] frame {} | {:.1f} fps ({:.2f} ms, longest {:.1f}) | draws {} tris {} "
+                    spdlog::info("[health] frame {} | {:.1f} fps ({:.2f} ms, longest {:.1f}){} | draws {} tris {} "
                                  "| cull {}/{} vis | gpu total {:.2f} ms, worst:{} | {}",
                                  frame_count, mean_ms > 0.0 ? 1000.0 / mean_ms : 0.0, mean_ms, longest_ms,
+                                 health_rested_ms > 0.0 ? ", rested " + std::to_string(static_cast<int>(health_rested_ms / 1000.0 + 0.5)) + " s" : std::string(),
                                  gs.geometry_draw_calls, gs.geometry_triangles,
                                  gs.frustum_visible_items, gs.frustum_input_items,
                                  gprof.get_total_gpu_time_ms(),
                                  worst.empty() ? std::string(" (none)") : worst,
                                  gws::diag::memory_summary());
                     last_health_wall = now_wall;
-                    longest_ms = 0.0;
+                    longest_ms = health_rested_ms = 0.0;
                     frames = 0;
                 }
             }

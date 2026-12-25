@@ -14,6 +14,7 @@
 //     produces a render scale of 0 and a device loss.
 
 #include "render_settings.h"
+#include "editor_rest.h"
 
 #include <cmath>
 #include <cstdint>
@@ -137,6 +138,29 @@ int main() {
         check("leaving out what shows its back survives, and is off to begin with",
               b.cluster_backfaces && !RenderSettings{}.cluster_backfaces);
         check("text is stable", render_settings_to_text(b) == render_settings_to_text(a));
+    }
+
+    std::printf("\n[group] the editor rests while nobody works with it (editor_rest.h)\n");
+    {
+        EditorRest rest;
+        double at = 100.0;
+        const auto after = [&](double seconds, bool in_front, bool touched, bool at_work) {
+            return rest.least({at += seconds, in_front, touched, at_work});
+        };
+        check("not right after the start",             after(0, true, false, false) == 0.0 && after(5, true, false, false) == 0.0);
+        check("ten seconds untouched: 30 a second",    approx(float(after(6, true, false, false)), 1.0f / 30.0f));
+        check("a touch wakes it in the same frame",    after(0.1, true, true, false) == 0.0 && after(5, true, false, false) == 0.0);
+        check("behind another window: 10 a second",    after(0.1, false, false, false) == 0.0 && approx(float(after(3, false, false, false)), 0.1f));
+        check("the mouse over it wakes it there too",  after(0.1, false, true, false) == 0.0 && after(0.1, false, false, false) > 0.0);
+        check("in front again: full speed",            after(0.1, true, true, false) == 0.0);
+        check("never in Play or during a task",        after(60, false, false, true) == 0.0 && after(1, false, false, false) == 0.0);
+        rest.on = false;
+        check("switched off, never",                   after(60, false, false, false) == 0.0 && rest.resting() == 0.0);
+        RenderSettings off;
+        off.editor_rests = false;
+        RenderSettings back;
+        render_settings_from_text(render_settings_to_text(off), back);
+        check("and that is kept",                      !back.editor_rests && RenderSettings{}.editor_rests);
     }
 
     std::printf("\n[group] a broken file must not make things worse\n");

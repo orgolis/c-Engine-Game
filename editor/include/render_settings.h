@@ -86,6 +86,8 @@ struct RenderSettings {
     /// How many minutes after a change the editor makes a copy of what is not saved
     /// (autosave.h); 0: never. In no preset either.
     int  autosave_minutes = 2;
+    /// The editor draws less often while nobody works with it (editor_rest.h). In no preset.
+    bool editor_rests = true;
     /// Foliage drawn as GPU-culled instances (0.9.14, FOLIAGE_PATH=gpu) instead
     /// of one draw item per plant (classic). GWS_FOLIAGE_GPU=1/0 overrides it.
     bool foliage_gpu = false;
