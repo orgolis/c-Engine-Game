@@ -25,13 +25,13 @@ void EditorScene::NewScene(const std::string& name) {
     spdlog::info("Created new scene: {}", name);
 }
 
-bool EditorScene::WriteFiles(const std::string& path) {
+bool EditorScene::WriteFiles(const std::string& path, bool copy) {
     save_error_.clear();
     if (!scene_) {
         save_error_ = "no scene is open";
         return false;
     }
-    schizo::scene::SaveFiles files;
+    schizo::scene::SaveFiles files(copy ? schizo::scene::SaveFiles::Kind::Copy : schizo::scene::SaveFiles::Kind::Original);
     if (!SceneSerializer::WriteScene(files, path, scene_, &save_error_)) return false;
     // The gameplay components (F3) and the scene's logic graph, which the bridge holds.
     if (ecs_bridge_) {
@@ -60,7 +60,7 @@ bool EditorScene::SaveScene(const std::string& filepath) {
 
 bool EditorScene::SaveCopy(const std::string& filepath) {
     const std::string path = schizo::scene::to_utf8(filepath);
-    if (!WriteFiles(path)) {
+    if (!WriteFiles(path, /*copy=*/true)) {
         spdlog::error("Copy of the scene not saved to {}: {}", path, save_error_);
         return false;
     }

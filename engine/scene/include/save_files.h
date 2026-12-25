@@ -17,9 +17,14 @@
 //     files.open("north.scene") << ...;
 //     files.write("north.scene.terrain_0.r32", {{heights.data(), bytes}});
 //     if (!files.commit()) tell(files.error());
+//
+// The ground of a large terrain is some hundred megabytes, and mostly it is not
+// what has changed since the last save. A large file that would come out as this
+// program left it on the disk is not written again.
 // ============================================================================
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -52,7 +57,11 @@ class SaveFiles {
 public:
     struct Bytes { const void* data; std::size_t size; };
 
-    SaveFiles() = default;
+    /// `Copy`: files that nobody else writes, a copy for after a crash. One of them can then
+    /// be the same file on the disk as one in the copy before, under two names.
+    enum class Kind { Original, Copy };
+
+    explicit SaveFiles(Kind kind = Kind::Original) : kind_(kind) {}
     ~SaveFiles();                                     // what was not committed is thrown away
     SaveFiles(const SaveFiles&) = delete;
     SaveFiles& operator=(const SaveFiles&) = delete;
@@ -76,11 +85,23 @@ public:
     /// Why commit() said no: "north.scene.gameplay is write-protected".
     const std::string& error() const { return error_; }
 
+    /// How much write() did not have to write, in bytes.
+    std::size_t spared() const { return spared_; }
+
+    /// What a large file holds: two hashes and its size.
+    struct Content {
+        std::uint64_t a = 0, b = 0;
+        std::size_t   size = 0;                       // 0: it was not looked at
+        bool operator==(const Content&) const = default;
+    };
+
 private:
     struct File {
         std::filesystem::path target, fresh, old;     // the file, the new one, the one to go back to
         std::unique_ptr<std::ofstream> out;
         bool remove = false;                          // delete it instead
+        bool same = false;                            // it is there already
+        Content content;                              // of a large one
         bool had_old = false;
         std::string problem;                          // why it could not be written
     };
@@ -92,6 +113,8 @@ private:
 
     std::vector<File> files_;
     std::string error_;
+    std::size_t spared_ = 0;
+    Kind kind_;
 };
 
 /// One file, whole or as it was before. Returns why it could not be written; nothing:

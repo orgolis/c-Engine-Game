@@ -2,7 +2,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
+#include <future>
 #include <istream>
+#include <map>
+#include <mutex>
 #include <system_error>
 #include <thread>
 
@@ -100,13 +104,94 @@ std::string why_not_written(const fs::path& p) {
     return "this folder cannot be written to";
 }
 
+// From how many bytes on it is asked whether a file is there already.
+constexpr std::size_t kLarge = 1024 * 1024;
+
+std::uint64_t mixed(std::uint64_t x) {
+    x ^= x >> 33; x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ULL;
+    return x ^ (x >> 33);
+}
+
+// Four sums side by side, 32 bytes at a time: about as fast as memory is read.
+SaveFiles::Content content_of(const unsigned char* p, std::size_t n) {
+    std::uint64_t s[4] = {0x9e3779b97f4a7c15ULL, 0xbf58476d1ce4e5b9ULL, 0x94d049bb133111ebULL, 0x2545f4914f6cdd1dULL};
+    const auto rotl = [](std::uint64_t v, int k) { return v << k | v >> (64 - k); };
+    std::size_t i = 0;
+    for (; i + 32 <= n; i += 32)
+        for (int k = 0; k < 4; ++k) {
+            std::uint64_t w;
+            std::memcpy(&w, p + i + 8 * k, 8);
+            s[k] = rotl(s[k] + w * 0xc2b2ae3d27d4eb4fULL, 31) * 0x9e3779b185ebca87ULL;
+        }
+    unsigned char rest[32] = {};
+    if (i < n) std::memcpy(rest, p + i, n - i);
+    for (int k = 0; k < 4; ++k) {
+        std::uint64_t w;
+        std::memcpy(&w, rest + 8 * k, 8);
+        s[k] = rotl(s[k] + w * 0xc2b2ae3d27d4eb4fULL, 31) * 0x9e3779b185ebca87ULL;
+    }
+    SaveFiles::Content c;
+    c.a = mixed(s[0] + rotl(s[1], 7) + rotl(s[2], 12) + rotl(s[3], 18) + n);
+    c.b = mixed(s[3] ^ rotl(s[2], 9) ^ rotl(s[1], 23) ^ rotl(s[0], 41) ^ (n * 0x9e3779b97f4a7c15ULL));
+    c.size = n;
+    return c;
+}
+
+// The parts one after another; long ones in pieces on several threads.
+SaveFiles::Content content_of(std::initializer_list<SaveFiles::Bytes> parts) {
+    constexpr std::size_t kPiece = 16 * 1024 * 1024;
+    std::vector<std::future<SaveFiles::Content>> pieces;
+    std::vector<std::uint64_t> all;
+    std::size_t size = 0;
+    const auto take = [&](const SaveFiles::Content& c) { all.insert(all.end(), {c.a, c.b, c.size}); };
+    // At most eight at a time: a piece takes a few milliseconds.
+    const auto finish = [&](std::size_t left) {
+        std::size_t done = 0;
+        while (pieces.size() - done > left) take(pieces[done++].get());
+        pieces.erase(pieces.begin(), pieces.begin() + static_cast<std::ptrdiff_t>(done));
+    };
+    for (const SaveFiles::Bytes& b : parts) {
+        const auto* p = static_cast<const unsigned char*>(b.data);
+        for (std::size_t at = 0; at < b.size; at += kPiece) {
+            const std::size_t n = std::min(kPiece, b.size - at);
+            finish(7);
+            pieces.push_back(std::async(b.size > kPiece ? std::launch::async : std::launch::deferred,
+                                        [p, at, n] { return content_of(p + at, n); }));
+        }
+        size += b.size;
+    }
+    finish(0);
+    SaveFiles::Content c = content_of(reinterpret_cast<const unsigned char*>(all.data()), all.size() * sizeof(all[0]));
+    c.size = size;
+    return c;
+}
+
+// The large files this program has written, as it left them.
+struct Known {
+    SaveFiles::Content content;
+    fs::file_time_type time;
+    bool copy = false;
+};
+std::mutex known_lock;
+std::map<fs::path, Known>& known() {
+    static std::map<fs::path, Known> one;
+    return one;
+}
+
+// Whether nobody has touched it since.
+bool as_left(const fs::path& path, const Known& k) {
+    std::error_code ec;
+    return fs::file_size(path, ec) == k.content.size && !ec && fs::last_write_time(path, ec) == k.time && !ec;
+}
+
 }  // namespace
 
 SaveFiles::~SaveFiles() {
     std::error_code ec;
     for (File& f : files_) {
         f.out.reset();
-        if (!f.remove) fs::remove(f.fresh, ec);
+        if (!f.remove && !f.same) fs::remove(f.fresh, ec);
     }
 }
 
@@ -125,7 +210,42 @@ std::ofstream& SaveFiles::open(const std::string& path, std::ios::openmode mode)
 }
 
 void SaveFiles::write(const std::string& path, std::initializer_list<Bytes> parts) {
+    std::size_t size = 0;
+    for (const Bytes& b : parts) size += b.size;
+    Content content;
+    if (size >= kLarge) {
+        content = content_of(parts);
+        File f;
+        std::error_code ec;
+        f.target = disk_path(path);
+        if (fs::is_symlink(f.target, ec)) f.target = fs::canonical(f.target, ec);
+        std::lock_guard<std::mutex> lk(known_lock);
+        if (const auto k = known().find(f.target); k != known().end() && k->second.content == content && as_left(f.target, k->second)) {
+            f.same = true;
+        } else if (kind_ == Kind::Copy) {
+            // In the copy before this one, which is about to go: another name for the same file.
+            f.fresh = with_ending(f.target, ".tmp");
+            f.old   = with_ending(f.target, ".old.tmp");
+            fs::remove(f.fresh, ec);
+            for (const auto& [there, of] : known()) {
+                if (!of.copy || !(of.content == content) || !as_left(there, of)) continue;
+                ec.clear();
+                fs::create_hard_link(there, f.fresh, ec);
+                if (ec) continue;
+                f.content = content;
+                spared_ += size;
+                files_.push_back(std::move(f));
+                return;
+            }
+        }
+        if (f.same) {
+            spared_ += size;
+            files_.push_back(std::move(f));
+            return;
+        }
+    }
     std::ofstream& out = open(path, std::ios::binary);
+    files_.back().content = content;
     for (const Bytes& b : parts) out.write(static_cast<const char*>(b.data), static_cast<std::streamsize>(b.size));
     finish(files_.back());
 }
@@ -199,17 +319,31 @@ bool SaveFiles::commit() {
         if (fs::exists(st) && (st.permissions() & fs::perms::owner_write) == fs::perms::none) return fail(f, "is write-protected");
     }
     for (std::size_t i = files_.size(); i-- > 0;) {
-        if (put_in_place(files_[i])) continue;
+        if (files_[i].same || put_in_place(files_[i])) continue;
         const std::string why = error_;
         std::error_code ec;
         fs::remove(files_[i].old, ec);                                          // this one was not replaced
-        for (std::size_t k = i + 1; k < files_.size(); ++k) put_back(files_[k]);
+        for (std::size_t k = i + 1; k < files_.size(); ++k)
+            if (!files_[k].same) put_back(files_[k]);
         error_ = why;
         return false;
     }
     std::error_code ec;
     for (const File& f : files_)
         if (f.had_old) fs::remove(f.old, ec);
+    {
+        std::lock_guard<std::mutex> lk(known_lock);
+        for (const File& f : files_) {
+            if (f.same) continue;
+            known().erase(f.target);
+            if (f.remove || f.content.size == 0) continue;
+            Known k{f.content, fs::last_write_time(f.target, ec), kind_ == Kind::Copy};
+            if (!ec) known()[f.target] = k;
+            ec.clear();
+        }
+        // The copies before the last one are gone.
+        std::erase_if(known(), [&](const auto& k) { return k.second.copy && !fs::exists(k.first, ec); });
+    }
     files_.clear();
     return true;
 }

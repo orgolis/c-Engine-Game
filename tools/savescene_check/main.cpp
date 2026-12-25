@@ -148,6 +148,51 @@ void check_files(const fs::path& dir) {
         check(read(dir / "a.txt") == "changed", "and the other file is what it was");
     }
     for (const auto& f : fs::directory_iterator(dir)) fs::remove(f.path());
+
+    // Large files that would come out as they are: 40 MB, more than one piece for the threads.
+    std::string big(40 * 1024 * 1024, 'g');
+    for (size_t i = 0; i < big.size(); i += 4096) big[i] = static_cast<char>(i / 4096 % 251);
+    using Kind = scene::SaveFiles::Kind;
+    const auto put = [&](const fs::path& to, Kind kind = Kind::Original) -> size_t {     // how much of it was spared
+        scene::SaveFiles f(kind);
+        f.open((to / "s.scene").string()) << "names the other";
+        f.write((to / "s.r32").string(), {{big.data(), 1000}, {big.data() + 1000, big.size() - 1000}});
+        const size_t spared = f.spared();
+        return f.commit() ? spared : size_t(-1);
+    };
+    const auto is_it = [&](const fs::path& in) { return read(in / "s.r32") == big; };
+    check(put(dir) == 0 && is_it(dir), "a large file is written");
+    const auto time = fs::last_write_time(dir / "s.r32");
+    check(put(dir) == big.size() && is_it(dir) && fs::last_write_time(dir / "s.r32") == time, "and not again when it is as it was");
+    int seen = 0;
+    for (const size_t place : {size_t{0}, size_t{999}, size_t{1000}, size_t{16 * 1024 * 1024 + 5}, big.size() - 1}) {
+        big[place] ^= 1;
+        seen += put(dir) == 0 && is_it(dir);
+    }
+    std::swap(big[4096], big[4096 + 32]);
+    seen += put(dir) == 0 && is_it(dir);
+    check(seen == 6, "one byte is enough to write it");
+    { std::ofstream(dir / "s.r32", std::ios::binary) << "somebody else"; }
+    check(put(dir) == 0 && is_it(dir), "it is written when somebody else has changed it");
+    fs::remove(dir / "s.r32");
+    check(put(dir) == 0 && is_it(dir), "and when it is gone");
+    {
+        scene::SaveFiles f;
+        f.write((dir / "s.r32").string(), {{big.data(), big.size()}});
+        f.write((dir / "no folder" / "x").string(), {{"y", 1}});
+        check(!f.commit() && is_it(dir) && put(dir) == big.size(), "a save that does not work leaves it alone");
+    }
+    // Copies for after a crash: each new one is made before the last one goes.
+    for (const char* n : {"copy1", "copy2", "copy3"}) fs::create_directory(dir / n);
+    check(put(dir / "copy1", Kind::Copy) == 0 && is_it(dir / "copy1"), "a copy never shares a file with the scene itself");
+    check(put(dir / "copy2", Kind::Copy) == big.size() && is_it(dir / "copy2"), "the next copy shares what is as it was");
+    fs::remove_all(dir / "copy1");
+    big[5] ^= 1;
+    check(is_it(dir / "copy2") == false && put(dir / "copy3", Kind::Copy) == 0 && is_it(dir / "copy3"), "and not what has changed");
+    big[5] ^= 1;
+    check(is_it(dir / "copy2"), "which stays as it was in the copy before");
+    fs::remove_all(dir);
+    fs::create_directories(dir);
 }
 
 // ---- the editor's scene -------------------------------------------------------

@@ -106,7 +106,7 @@ public:
     void SetEcsBridge(EcsSceneBridge* b) { ecs_bridge_ = b; }
 
 private:
-    bool WriteFiles(const std::string& path);
+    bool WriteFiles(const std::string& path, bool copy = false);
 
     std::shared_ptr<schizo::scene::Scene> scene_;
     std::string scene_filepath_;     // UTF-8
