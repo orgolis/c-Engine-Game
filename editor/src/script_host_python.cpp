@@ -199,6 +199,37 @@ void build_engine_module(pkpy::VM* vm) {
         const bool ok = g_api && g_api->watch_contacts && g_api->watch_contacts(g_api->ctx, earg(vm, args[0]), vm->py_bool(args[1]));
         return VAR(ok);
     });
+    // Any setting of a component by name, "Light.Intensity": a number, a bool, a tuple of 3 (vector) or 4
+    // (colour), a str; None when the object has none.
+    vm->bind(mod, "get_property(e: int, property: str)", [](pkpy::VM* vm, pkpy::ArgsView args) -> pkpy::PyVar {
+        float v[4] = {0, 0, 0, 1};
+        char  text[1024] = {};
+        const std::string name(CAST(pkpy::Str&, args[1]).sv());
+        const int kind = g_api && g_api->get_property ? g_api->get_property(g_api->ctx, earg(vm, args[0]), name.c_str(), v, text, int(sizeof text)) : 0;
+        switch (kind) {
+        case 1: return VAR(double(v[0]));
+        case 2: return VAR(v[0] != 0.0f);
+        case 3: return VAR(pkpy::Tuple(VAR(double(v[0])), VAR(double(v[1])), VAR(double(v[2]))));
+        case 4: return VAR(pkpy::Tuple(VAR(double(v[0])), VAR(double(v[1])), VAR(double(v[2])), VAR(double(v[3]))));
+        case 5: return VAR(pkpy::Str(text));
+        default: return vm->None;
+        }
+    });
+    vm->bind(mod, "set_property(e: int, property: str, value) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        float       v[4] = {0, 0, 0, 1};
+        std::string text;
+        const bool  is_text = pkpy::is_type(args[2], vm->tp_str);
+        if (is_text) text = std::string(CAST(pkpy::Str&, args[2]).sv());
+        else if (pkpy::is_type(args[2], vm->tp_tuple) || pkpy::is_type(args[2], vm->tp_list)) {
+            const pkpy::List list = vm->py_list(args[2]);
+            for (int i = 0; i < std::min(4, int(list.size())); ++i) v[i] = farg(vm, list[i]);
+        } else if (args[2] == vm->True || args[2] == vm->False) v[0] = args[2] == vm->True ? 1.0f : 0.0f;
+        else v[0] = farg(vm, args[2]);
+        const std::string name(CAST(pkpy::Str&, args[1]).sv());
+        const bool ok = g_api && g_api->set_property &&
+                        g_api->set_property(g_api->ctx, earg(vm, args[0]), name.c_str(), is_text ? nullptr : v, is_text ? text.c_str() : nullptr);
+        return VAR(ok);
+    });
     vm->bind(mod, "destroy(e: int) -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
         if (g_api && g_api->destroy_entity) g_api->destroy_entity(g_api->ctx, earg(vm, args[0]));
         return vm->None;

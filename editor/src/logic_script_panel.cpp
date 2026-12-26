@@ -2,6 +2,7 @@
 
 #include "logic_debug.h"
 #include "logic_nodes.h"
+#include "object_properties.h"
 #include "node_canvas.h"   // CanvasView: the pan/zoom arithmetic
 #include "save_files.h"
 
@@ -1097,6 +1098,32 @@ void draw_side_panel(PanelState& st) {
                         }
                     ImGui::EndCombo();
                 }
+            }
+        }
+        if (d && (sel->def == "entity.get_property" || sel->def == "entity.set_property")) {
+            const Value* now = sel->find_default("Property");
+            const std::string chosen = now ? now->str() : "Light.Intensity";
+            static char filter[64] = {};
+            ImGui::SetNextItemWidth(-60.0f);
+            if (ImGui::BeginCombo("property", chosen.c_str(), ImGuiComboFlags_HeightLarge)) {
+                if (ImGui::IsWindowAppearing()) { filter[0] = 0; ImGui::SetKeyboardFocusHere(); }
+                ImGui::SetNextItemWidth(-1.0f);
+                ImGui::InputTextWithHint("##find", "find", filter, sizeof filter);
+                const auto lower = [](std::string s) {
+                    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    return s;
+                };
+                const std::string wanted = lower(filter);
+                for (const ObjectProperty& p : object_properties()) {
+                    if (!wanted.empty() && lower(p.name).find(wanted) == std::string::npos) continue;
+                    if (!ImGui::Selectable(p.name.c_str(), p.name == chosen)) continue;
+                    sel->set_default("Property", Value::string(p.name));
+                    const Type is = p.kind == PropertyKind::YesNo ? kBool : p.kind == PropertyKind::Vector ? kVec3 :
+                                    p.kind == PropertyKind::Color ? kColor : p.kind == PropertyKind::Text ? kString : kFloat;
+                    if (!(sel->targ == is)) { sel->targ = is; if (sel->def == "entity.set_property") sel->set_default("Value", Value::default_of(is)); }
+                    st.changed();
+                }
+                ImGui::EndCombo();
             }
         }
         if (d && d->builtin == Builtin::RemoteCall) {

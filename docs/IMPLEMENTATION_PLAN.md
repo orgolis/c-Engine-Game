@@ -554,7 +554,8 @@ this and lets the objects themselves come and go.
   size and place of each model from the head of its file, load in the order of distance, and
   hand a limited amount to the card in each frame. A budget says how much models may take.
   Beyond it the furthest go, and models that nobody uses any more go always. They stay in
-  main memory in a form that only has to be copied. *Proof:* the time until everything within
+  main memory in a form that only has to be copied. It holds for Play and for a
+  scene that is opened in the editor. *Proof:* in both, the time until everything within
   300 m is there, the memory after a flight across the map, and after opening ten scenes.
 - **NEW-33** (M) **Play begins with the colliders that are near.** Ground and colliders round
   every player first, the others in the background. What moves is held until its ground is

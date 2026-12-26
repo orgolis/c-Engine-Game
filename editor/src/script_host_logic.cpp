@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -732,6 +733,55 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
         .tip("From now on the entity's collider reports what it touches, as the gameplay events contact.begin and contact.end about it. "
              "A script with an On Contact node does this for its own object."),
         {{"Enabled", Value::boolean(true)}});
+
+    // Any setting of a component by name. The type of the value is the wildcard: what it is wired to, or
+    // what the list in the node's details gives it.
+    {
+        static const char kLight[] = "Light.Intensity";
+        const auto kind_of = [](const Type& t) {   // as get_property numbers them
+            return t == kFloat || t == kInt ? 1 : t == kBool ? 2 : t == kVec3 ? 3 : t == kColor ? 4 : 5;
+        };
+        NodeDef get;
+        get.id = "entity.get_property"; get.category = E; get.title = "Get Property"; get.pure = true;
+        get.tooltip = "Reads a setting of one of the entity's components: Light.Intensity, Health.current ... Pick it from the list in the details.";
+        get.default_any = kFloat;
+        get.in("Entity", kEntity).in("Property", kString, Value::string(kLight)).out("Value", kAny).out("Found", kBool);
+        NodeDef set;
+        set.id = "entity.set_property"; set.category = E; set.title = "Set Property";
+        set.tooltip = "Changes a setting of one of the entity's components while the game runs. Pick it from the list in the details.";
+        set.default_any = kFloat;
+        set.in("In", kExec).in("Entity", kEntity).in("Property", kString, Value::string(kLight)).in("Value", kAny);
+        set.out("Then", kExec).out("Done", kBool);
+        for (const Type& t : {kFloat, kInt, kBool, kVec3, kColor, kString}) {
+            get.overload(t, [s, t, kind = kind_of(t)](Context&, Value* a, Value* o) {
+                float v[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                char  text[1024] = {};
+                int   is = API && API->get_property ? API->get_property(API->ctx, a[0].u.entity, a[1].str().c_str(), v, text, int(sizeof text)) : 0;
+                // A colour is read as a vector too, and the other way round.
+                const bool fits = is == kind || (is == 3 && kind == 4) || (is == 4 && kind == 3);
+                o[0] = Value::default_of(t);
+                if (fits && t == kFloat) o[0] = Value::number(v[0]);
+                else if (fits && t == kInt) o[0] = Value::integer(std::llround(v[0]));
+                else if (fits && t == kBool) o[0] = Value::boolean(v[0] != 0.0f);
+                else if (fits && t == kString) o[0] = Value::string(text);
+                else if (fits) std::copy_n(v, 4, o[0].u.v);
+                o[1] = Value::boolean(fits);
+            });
+            set.overload(t, [s, t](Context&, Value* a, Value* o) {
+                float v[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                if (t == kFloat) v[0] = float(a[2].u.f);
+                else if (t == kInt || t == kBool) v[0] = float(a[2].u.i);
+                else if (t == kVec3) std::copy_n(a[2].u.v, 3, v);
+                else if (t == kColor) std::copy_n(a[2].u.v, 4, v);
+                const std::string text = t == kString ? a[2].str() : std::string();
+                o[0] = Value::boolean(API && API->set_property &&
+                                      API->set_property(API->ctx, a[0].u.entity, a[1].str().c_str(), t == kString ? nullptr : v,
+                                                        t == kString ? text.c_str() : nullptr));
+            });
+        }
+        r.add(std::move(get)).keys("component setting value light colour intensity");
+        r.add(std::move(set)).keys("component setting value light colour intensity dim");
+    }
 
     r.pure("world.biome_at", "World", "Biome At", [s](EntityId e) {
         char  name[64] = {};

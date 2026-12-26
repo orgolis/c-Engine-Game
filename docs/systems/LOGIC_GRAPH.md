@@ -109,6 +109,14 @@ and **Event Prior Status** ask about one of this frame's events: wire the
 **Index** of On Gameplay Event or On Event About Me into them, and not after a
 Delay, when the number means another event.
 
+**Get Property** and **Set Property** (Entity) reach any setting of an object's
+components, by name: `Light.Intensity`, `Mesh.Color`, `Fog.Density`,
+`Health.current`. Pick it from the list in the node's details; that gives Value its
+type too: a number, a bool, a vector, a colour or a text. Found and Done say whether
+the object has such a component. Stop brings back what the scene says. A lamp that
+goes dim when a crate hits it: On Contact, then Set Property `Light.Intensity`, with
+Get Property times 0.5 as its Value.
+
 **Events the engine raises.**
 
 | Node | Runs when |

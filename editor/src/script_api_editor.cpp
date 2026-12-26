@@ -8,6 +8,7 @@
 #include "play_save.h"           // play_message
 #include "play_ui.h"             // the project's UI documents in Play
 #include "play_wind.h"           // Play's wind and foliage pushers (0.9.13)
+#include "object_properties.h"
 #include "play_settings.h"       // controls and settings
 #include "ecs/gameplay_ability_cast.h"   // learn_skill, set_skill_tree
 #include "ecs/gameplay_perks.h"         // statuses and perks by id (0.8.68)
@@ -627,6 +628,7 @@ int api_get_setting(void*, const char* name, char* out, int size) {
     if (name && std::strcmp(name, "engine.spawn_prefab") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.open_scene") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.contacts") == 0) return copy_out("1", out, size);
+    if (name && std::strcmp(name, "engine.properties") == 0) return copy_out("1", out, size);
     return copy_out(name ? schizo::editor::play_settings().get(name) : std::string(), out, size);
 }
 int api_next_setting(void*, const char* name, char* out, int size) {
@@ -864,6 +866,30 @@ bool api_watch_contacts(void* ctx, uint32_t id, bool on) {
     if (on && !w->has<ecs::ContactEvents>(e)) w->add<ecs::ContactEvents>(e, ecs::ContactEvents{});
     if (!on && w->has<ecs::ContactEvents>(e)) w->remove<ecs::ContactEvents>(e);
     return true;
+}
+int api_get_property(void* ctx, uint32_t id, const char* property, float out[4], char* text, int text_size) {
+    const auto object = ent_of(ctx, id);
+    if (!object || !property) return 0;
+    ecs::World* w = nullptr; ecs::Entity e{};
+    gp_entity(ctx, id, w, e);
+    schizo::editor::PropertyValue v;
+    if (!schizo::editor::get_property(*object, w, static_cast<unsigned>(e), property, v)) return 0;
+    if (out) std::copy_n(v.v, 4, out);
+    if (text && text_size > 0) copy_out(v.text, text, text_size);
+    return static_cast<int>(v.kind);
+}
+bool api_set_property(void* ctx, uint32_t id, const char* property, const float value[4], const char* text) {
+    using Kind = schizo::editor::PropertyKind;
+    const auto object = ent_of(ctx, id);
+    if (!object || !property) return false;
+    schizo::editor::PropertyValue v;
+    v.kind = schizo::editor::property_kind(property);
+    if (v.kind == Kind::None || (v.kind == Kind::Text ? !text : !value)) return false;
+    if (value) std::copy_n(value, 4, v.v);
+    if (text) v.text = text;
+    ecs::World* w = nullptr; ecs::Entity e{};
+    gp_entity(ctx, id, w, e);
+    return schizo::editor::set_property(*object, w, static_cast<unsigned>(e), property, v);
 }
 bool api_event_segment(void* ctx, int i, float start[3], float end[3]) {
     auto* c = C(ctx);
@@ -1166,6 +1192,8 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     api.spawn_prefab       = &api_spawn_prefab;
     api.open_scene         = &api_open_scene;
     api.watch_contacts     = &api_watch_contacts;
+    api.get_property       = &api_get_property;
+    api.set_property       = &api_set_property;
     api.destroy_entity     = &api_destroy;
     api.set_velocity       = &api_set_velocity;
     api.add_impulse        = &api_add_impulse;

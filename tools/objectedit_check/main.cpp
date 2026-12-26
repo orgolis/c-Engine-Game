@@ -18,6 +18,7 @@
 #include "field_edits.h"
 #include "grid_change.h"
 #include "object_edits.h"
+#include "object_properties.h"
 #include "scene_serializer.h"
 #include "undo_redo_manager.h"
 
@@ -53,6 +54,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -939,6 +941,46 @@ int main() {
         history.EndPlay();
         step(10);
         check(in_play == 4 && history.GetUndoCount() == 2, "in Play none is forgotten, after it the limit counts again");
+    }
+
+    // ---- 12. what Get Property and Set Property reach ------------------------------
+    {
+        using namespace schizo::editor;
+        Scene scene("properties");
+        const auto o = scene.CreateEntity("everything");
+        o->AddComponent<LightComponent>();
+        o->AddComponent<MeshRendererComponent>();
+        o->AddComponent<AudioSourceComponent>();
+        o->AddComponent<CameraComponent>();
+        o->AddComponent<FogVolumeComponent>();
+        o->AddComponent<WaterComponent>();
+        o->AddComponent<ParticleEmitterComponent>();
+        o->AddComponent<SkinnedMeshComponent>();
+        o->AddComponent<NpcAgentComponent>();
+        std::string wrong;
+        std::set<std::string> names;
+        int own = 0;
+        for (const ObjectProperty& p : object_properties()) {
+            if (!names.insert(p.name).second) wrong += " twice:" + p.name;
+            PropertyValue was, now;
+            if (!get_property(*o, nullptr, 0, p.name, was)) continue;   // a gameplay one: the object has none
+            ++own;
+            PropertyValue next = was;
+            if (p.kind == PropertyKind::YesNo) next.v[0] = was.v[0] != 0.0f ? 0.0f : 1.0f;
+            else if (p.kind == PropertyKind::Text) next.text = "materials/other.mat";
+            else if (p.kind == PropertyKind::Number) next.v[0] = was.v[0] > 0.5f ? was.v[0] * 0.5f : was.v[0] + 0.25f;
+            else for (int i = 0; i < 3; ++i) next.v[i] = was.v[i] > 0.5f ? was.v[i] * 0.5f : was.v[i] + 0.25f;
+            const bool set = set_property(*o, nullptr, 0, p.name, next);
+            get_property(*o, nullptr, 0, p.name, now);
+            if (was.kind != p.kind || !set || (now.text == was.text && std::equal(now.v, now.v + 4, was.v))) wrong += " " + p.name;
+        }
+        check(own > 40 && wrong.empty(), "every property of an object can be read and set (" + std::to_string(own) + ")" + wrong);
+        PropertyValue v;
+        check(property_kind("Health.current") == PropertyKind::Number && !get_property(*o, nullptr, 0, "Health.current", v) &&
+              property_kind("Light.Brightness") == PropertyKind::None, "the gameplay ones are there too, and a wrong name is no property");
+        v.kind = PropertyKind::Number;
+        v.v[0] = std::numeric_limits<float>::quiet_NaN();
+        check(!set_property(*o, nullptr, 0, "Light.Intensity", v), "what is no number is not taken");
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

@@ -240,6 +240,18 @@ static bool script_nodes_work(const std::shared_ptr<scene::Scene>& scn, editor::
         return uint32_t(777);
     };
     api.watch_contacts = [](void*, uint32_t e, bool on) { said("contacts %s %s", e ? "of someone" : "of no one", on ? "on" : "off"); return true; };
+    // A lamp with an intensity and a colour, and nothing else.
+    api.get_property = [](void*, uint32_t e, const char* p, float out[4], char*, int) {
+        const std::string name = p;
+        out[0] = 2.0f; out[1] = 0.5f; out[2] = 0.25f; out[3] = 1.0f;
+        said("get %u %s", e, p);
+        return name == "Light.Intensity" ? 1 : name == "Light.Color" ? 4 : 0;
+    };
+    api.set_property = [](void*, uint32_t e, const char* p, const float* v, const char* text) {
+        if (text) said("set %u %s '%s'", e, p, text);
+        else said("set %u %s %.2f %.2f %.2f", e, p, v[0], v[1], v[2]);
+        return true;
+    };
     api.open_scene = [](void*, const char* scene, const char* beside) { said("scene %s at %s", scene, beside); return true; };
     api.spawn_prefab = [](void*, const char* prefab, const float p[3], float yaw) {
         said("prefab %s (%.0f %.0f %.0f) %.0f", prefab, p[0], p[1], p[2], yaw);
@@ -331,6 +343,18 @@ static bool script_nodes_work(const std::shared_ptr<scene::Scene>& scn, editor::
     g.link(met, "Then", sparks, "In"); set(sparks, "Effect", Value::string("dust"));
     g.link(met, "Speed", sparks, "Scale"); g.link(met, "Point", sparks, "Position"); g.link(met, "Normal", sparks, "Direction");
 
+    // What hits it dims its lamp to half. No wire says what a property is: a number, as long as nothing does.
+    const int now = mk("entity.get_property"), half = mk("math.mul"), dim = mk("entity.set_property");
+    g.link(self, "Self", now, "Entity"); g.link(now, "Value", half, "A"); set(half, "B", Value::number(0.5));
+    g.link(sparks, "Then", dim, "In"); g.link(self, "Self", dim, "Entity"); g.link(half, "Result", dim, "Value");
+    // A colour, and one that the lamp does not have: Found is no, Value is nothing.
+    const int colour = mk("entity.get_property"), paint = mk("entity.set_property"), none = mk("entity.get_property"), named = mk("entity.set_property");
+    for (const int n : {colour, paint}) { set(n, "Property", Value::string("Light.Color")); g.find(n)->targ = kColor; g.link(self, "Self", n, "Entity"); }
+    g.link(dim, "Then", paint, "In"); g.link(colour, "Value", paint, "Value");
+    set(none, "Property", Value::string("Water.Clarity")); g.link(self, "Self", none, "Entity");
+    set(named, "Property", Value::string("Agent.active")); g.find(named)->targ = kBool;
+    g.link(paint, "Then", named, "In"); g.link(self, "Self", named, "Entity"); g.link(none, "Found", named, "Value");
+
     write_file("script_check_logic_nodes.lgraph", to_text(s).c_str());
     auto e = scn->CreateEntity("LogicNodes");
     auto sc = e->AddComponent<scene::ScriptComponent>(std::string("script_check_logic_nodes.lgraph"));
@@ -364,6 +388,9 @@ static bool script_nodes_work(const std::shared_ptr<scene::Scene>& scn, editor::
         "effect beam (10 11 12) (100 101 102) 1.00 10.00",
         "param " + me + " heat 42",
         "effect dust (30 31 32) (270 270 270) 3.50 10.00",
+        "get " + me + " Light.Intensity", "set " + me + " Light.Intensity 1.00 0.00 0.00",
+        "get " + me + " Light.Color", "set " + me + " Light.Color 2.00 0.50 0.25",
+        "get " + me + " Water.Clarity", "set " + me + " Agent.active 0.00 0.00 0.00",
     };
     const bool ok = g_said == expected;
     std::printf("  logic nodes for script functions: %d calls (expected %d), status '%s' -> %s\n", static_cast<int>(g_said.size()),

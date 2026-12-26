@@ -1,6 +1,7 @@
 #include "world_save.h"
 
 #include "ability_objects.h"
+#include "collider_component.h"
 #include "ecs/gameplay_effects.h"
 #include "ecs/gameplay_interaction.h"
 #include "ecs/gameplay_life.h"
@@ -13,6 +14,7 @@
 #include "save_files.h"
 #include "scene_playback_manager.h"
 #include "scene_snapshot.h"
+#include "terrain_component.h"
 
 #include <spdlog/spdlog.h>
 
@@ -295,8 +297,11 @@ LoadedWorld load_world(const ecs::PlaySave& save, ScenePlaybackManager& play, Ec
         if (of_player) for (const auto& o : scene->WithAllBelow({of_player}).objects) no_body.insert(o.entity.get());
         for (const auto& o : scene->WithAllBelow(moved).objects) {
             if (no_body.count(o.entity.get())) continue;
+            const bool there = o.entity->IsActiveInHierarchy();
+            // The ground of a terrain has no collider to make it from again: it stays.
+            if (there && (std::as_const(*o.entity).GetTerrainComponent() || !o.entity->GetComponent<scene::ColliderComponent>())) continue;
             play.RemoveBodyForEntity(o.entity->GetId());
-            if (o.entity->IsActiveInHierarchy()) play.AddRuntimeBody(o.entity);
+            if (there) play.AddRuntimeBody(o.entity);
         }
         for (const auto& l : save.loot) {
             ecs::Pickup p;

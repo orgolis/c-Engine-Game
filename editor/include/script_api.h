@@ -330,6 +330,12 @@ struct ScriptApi {
     // is missing. Always true once everything is there. (A script asks engine.place_ready first.)
     bool (*place_ready)(void* ctx, const float pos[3], float radius) = nullptr;
 
+    // ---- any setting of a component, by name (engine.properties) ----
+    // "Light.Intensity", "Health.current": what it is (1 number, 2 yes/no, 3 vector, 4 colour, 5 text),
+    // 0 when the object has none. set_property: a text in `text`, anything else in `value`.
+    int  (*get_property)(void* ctx, uint32_t e, const char* property, float out[4], char* text, int text_size) = nullptr;
+    bool (*set_property)(void* ctx, uint32_t e, const char* property, const float value[4], const char* text) = nullptr;
+
 };
 
 }  // namespace schizo::editor

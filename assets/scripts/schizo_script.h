@@ -267,6 +267,14 @@ typedef struct SchizoScriptApi {
     bool     (*watch_contacts)(void* ctx, unsigned e, bool on);
     // Are all colliders there within radius m of a point (at any height)? On a large map the far ones come while the game runs, and raycast goes through those that are missing. Query engine.place_ready first.
     bool (*place_ready)(void* ctx, const float pos[3], float radius);
+    // Any setting of one of the entity's components by its name, "Light.Intensity" or "Health.current"
+    // (0.9.55; query engine.properties first; the list is in the Inspector of the Get Property node).
+    // Returns what it is: 1 a number, 2 yes or no (both in out[0]), 3 a vector, 4 a colour (rgba), 5 a
+    // text (in text, at most text_size with its end); 0 when the entity has no such setting.
+    int      (*get_property)(void* ctx, unsigned e, const char* property, float out[4], char* text, int text_size);
+    // Sets one: a text through text, everything else through value (null for the one that is not meant).
+    // Stop brings back what the scene says, as after everything a script does.
+    bool     (*set_property)(void* ctx, unsigned e, const char* property, const float value[4], const char* text);
 
 } SchizoScriptApi;
 
