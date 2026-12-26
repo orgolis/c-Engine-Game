@@ -263,6 +263,30 @@ jobs:
           fi
           exit $rc
 
+      - name: Play the test game
+        # A small scene (tests/play) played without a window: a door that opens
+        # for whoever walks onto its doorstep. The second run is one where nobody
+        # walks. It must fail, by name: a test that cannot fail tests nothing.
+        run: |
+          set -o pipefail
+          rc=0
+          ./build/linux-debug/bin/gws run --headless tests/play --scenarios | tee play.txt || rc=1
+          code=0
+          ./build/linux-debug/bin/headless --scenario tests/play/shut/nobody_walks.scenario > shut.txt || code=$?
+          if [ $code -ne 1 ] || ! grep -q 'FAILED  flag door_open' shut.txt; then
+            cat shut.txt
+            echo "::error title=play::the scenario in which nobody opens the door did not fail as it should (exit code $code)"
+            rc=1
+          fi
+          {
+            echo "### Tests that play"
+            echo ""
+            echo '```'
+            cat play.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
       - name: Compare pictures
         # Three small scenes (tests/pictures) drawn by the editor and compared
         # with the pictures kept beside them, then once more with Vulkan's

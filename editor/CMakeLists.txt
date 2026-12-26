@@ -26,9 +26,10 @@ add_library(editor_core STATIC
     src/sequence.cpp
     src/curve_editor.cpp
     src/timeline_panel.cpp
-    src/document_bar.cpp)
+    src/document_bar.cpp
+    src/play_test_host.cpp)
 target_include_directories(editor_core PUBLIC include ../engine/scene/include)
-target_link_libraries(editor_core PUBLIC scene gws_vscript gws_ecs gws_reflection gws_jobs gws_logging gws_profiler gws_diagnostics glm imgui)
+target_link_libraries(editor_core PUBLIC scene gws_vscript gws_playtest gws_ecs gws_reflection gws_jobs gws_logging gws_profiler gws_diagnostics glm imgui)
 
 # The same for the four script hosts, their parameters and the editor extensions.
 add_library(editor_scripting STATIC
@@ -43,7 +44,26 @@ add_library(editor_scripting STATIC
 target_include_directories(editor_scripting PUBLIC include ${CMAKE_SOURCE_DIR}/third_party/pocketpy)
 target_link_libraries(editor_scripting PUBLIC scene gws_vscript gws_logging)
 
-foreach(lib editor_core editor_scripting)
+# What of Play needs no window and no renderer: the player and the physics, what
+# scripts can call, and the steps of a frame. The headless run links it too
+# (tools/headless), so that it plays with the editor's own code.
+add_library(editor_play STATIC
+    src/play_step.cpp
+    src/ability_objects.cpp
+    src/scene_playback_manager.cpp
+    src/play_colliders.cpp
+    src/play_contacts.cpp
+    src/collider_mesh.cpp
+    src/world_save.cpp
+    src/script_api_editor.cpp)
+target_include_directories(editor_play PUBLIC
+    include
+    ../engine/window/include        # GLFW, for the keys of a run that has a window
+    ../engine/renderer/include)
+target_link_libraries(editor_play PUBLIC editor_core editor_scripting gws_physics character renderer window network
+    gws_model_import tinygltf gws_ai gws_ui gws_vfx gws_platform)
+
+foreach(lib editor_core editor_scripting editor_play)
     target_compile_features(${lib} PUBLIC cxx_std_20)
     if(MSVC)
         target_compile_options(${lib} PRIVATE /W4)
@@ -76,6 +96,7 @@ target_link_libraries(editor
     PRIVATE
         editor_core        # scenes, gameplay components, the Inspector (above)
         editor_scripting   # the script hosts
+        editor_play        # Play without its picture
         engine
         gws_vscript
         scene
@@ -136,13 +157,11 @@ target_sources(editor
         src/open_documents.cpp
         src/definitions_window.cpp
         src/open_project.cpp
-        src/play_contacts.cpp
         src/assistant_link.cpp
         src/assistant_scene.cpp
         src/play_controls.cpp
         src/play_mode.cpp
         src/scene_change.cpp
-        src/world_save.cpp
         src/asset_drop.cpp
         src/first_person_arms.cpp
         src/dropped_files.cpp
@@ -162,7 +181,6 @@ target_sources(editor
         src/project.cpp
         src/project_launcher.cpp
         src/game_export.cpp
-        src/ability_objects.cpp
         src/logic_script_panel.cpp
         src/command_palette.cpp
         src/node_canvas.cpp
@@ -186,10 +204,6 @@ target_sources(editor
         src/asset_import_dialog.cpp
         src/net_session.cpp
         src/online_game.cpp
-        src/script_api_editor.cpp
-        src/scene_playback_manager.cpp
-        src/collider_mesh.cpp
-        src/play_colliders.cpp
         src/tracking_panel.cpp
         src/live_panel.cpp
         src/debug_shapes.cpp

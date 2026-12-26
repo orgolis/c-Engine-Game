@@ -1,0 +1,4 @@
+# The project behind the tests that play (docs/testing/SCENARIOS.md, "Tests that play").
+name = Play tests
+default_scene = scenes/door.scene
+features = Physics

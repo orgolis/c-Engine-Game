@@ -30,9 +30,10 @@ class EcsSceneBridge;
 struct EditorScriptCtx {
     bool pad_escape = false;   // a gamepad's Start (B in a menu): Escape to every script
     int simulated_key = 0;  // existing Play test input, also visible to script key events
+    std::function<bool(int)> test_holds;    // the keys a test holds (play_test_host.h); mouse buttons as in input/action_map.h
     std::shared_ptr<schizo::scene::Scene> scene;
     ScenePlaybackManager* playback = nullptr;
-    GLFWwindow*           window   = nullptr;
+    GLFWwindow*           window   = nullptr;   // none in a run without a window
     EcsSceneBridge*       bridge   = nullptr;   // ECS gameplay components (G0–G4)
     float dt = 0.0f;                            // this frame's delta time (s), for continuous gameplay calls
     float mouse_dx = 0.0f, mouse_dy = 0.0f;   // this frame's cursor delta (px)

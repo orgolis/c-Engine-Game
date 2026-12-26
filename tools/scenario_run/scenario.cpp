@@ -65,6 +65,7 @@ bool parse(const std::string& text, Scenario& s, std::string& error) {
     std::istringstream in(text);
     std::string line;
     int n = 0;
+    bool frames_said = false, play_said = false;
     auto fail = [&](const std::string& why) {
         error = "line " + std::to_string(n) + ": " + why;
         return false;
@@ -82,6 +83,7 @@ bool parse(const std::string& text, Scenario& s, std::string& error) {
             s.scene = val;
         } else if (key == "frames") {
             if (!to_int(val, s.frames) || s.frames < 4) return fail("frames: a whole number, 4 or more");
+            frames_said = true;
         } else if (key == "camera") {
             double v[6];
             std::string c = val;
@@ -107,6 +109,7 @@ bool parse(const std::string& text, Scenario& s, std::string& error) {
             }
         } else if (key == "play") {
             if (!to_int(val, s.play) || s.play < 0) return fail("play: a frame number (0: no Play)");
+            play_said = true;
         } else if (key == "settings") {
             s.settings = val;
         } else if (key == "env") {
@@ -135,11 +138,30 @@ bool parse(const std::string& text, Scenario& s, std::string& error) {
         } else if (key == "perf") {
             if (val != "warn" && val != "fail" && val != "off") return fail("perf: warn, fail or off");
             s.perf = val;
+        } else if (schizo::playtest::is_play_key(key)) {
+            std::string why;
+            if (!schizo::playtest::read_line(key, val, s.play_test, why)) return fail(why);
         } else {
             return fail("unknown key '" + key + "'");
         }
     }
     if (s.scene.empty()) { n = 0; return fail("no scene = ..."); }
+    if (!s.play_test.empty()) {
+        n = 0;
+        if (play_said && s.play == 0) return fail("it presses or expects something, so it needs Play: play = 10, or leave play out");
+        if (!play_said) s.play = 10;
+        if (s.fixed_dt <= 0.0) return fail("it presses or expects something at a frame, so it needs a fixed_dt");
+        const int last = s.play_test.last_frame();
+        // The run's frames count from 0, and Play's first one is the one after it began.
+        if (!frames_said && last > 0) {
+            s.frames = s.play + 1 + last;
+            for (int f : s.shots) s.frames = std::max(s.frames, f);
+        }
+        s.play_test.frames = s.frames - s.play - 1;
+        if (s.play_test.frames < std::max(1, last))
+            return fail("frame " + std::to_string(std::max(1, last)) + " of Play is asked for, and frames = " + std::to_string(s.frames) + " with play = " +
+                        std::to_string(s.play) + " leaves " + std::to_string(std::max(0, s.play_test.frames)));
+    }
     for (int f : s.shots)
         if (f > s.frames) { n = 0; return fail("shot frame " + std::to_string(f) + " is past frames = " + std::to_string(s.frames)); }
     return true;

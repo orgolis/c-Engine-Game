@@ -1,16 +1,21 @@
 // scenario_check: the half of scenario_run that needs no editor and no GPU --
 // reading scenario files, reading and comparing pictures, reading the log,
-// judging timings -- on made-up inputs with known answers. CI runs it; the
-// rendering half needs a GPU and runs on a developer's machine.
+// judging timings, and judging what a scenario expects of the game (playtest) --
+// on made-up inputs with known answers. CI runs it; the rendering half needs a GPU and runs on a developer's machine.
 
 #include "../scenario_run/scenario.h"
+
+#include "playtest/play_test.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <string>
+#include <vector>
 
+namespace pt = schizo::playtest;
 namespace sc = gws::scenario;
 namespace tr = gws::trace;
 
@@ -64,6 +69,172 @@ static void parsing() {
     CHECK(!sc::parse("scene = a\nframes = 100\nshots = 150\n", bad, err), "a shot past the end is an error");
     bad = bad_();
     CHECK(!sc::parse("scene = a\ncamera = 1,2,3\n", bad, err), "a camera needs six numbers");
+}
+
+// The lines that play: what they mean, and that a wrong one is an error.
+static void play_lines() {
+    sc::Scenario s;
+    std::string err;
+    const char* text =
+        "scene  = a.scene\n"
+        "press  = E @ 60 for 5\n"
+        "press  = move_forward + sprint @ 1 for 120\n"
+        "expect = flag door_open by 200   # it opens\n"
+        "expect = event quest.done >= 2 by 150\n"
+        "expect = attribute Player.Health > 50 at 90\n"
+        "expect = position Big Door.y>=2.5 by 210\n"
+        "never  = event died\n";
+    CHECK(sc::parse(text, s, err), "play lines: %s", err.c_str());
+    const pt::Plan& p = s.play_test;
+    CHECK(p.presses.size() == 2 && p.expectations.size() == 5, "%zu presses, %zu expectations", p.presses.size(), p.expectations.size());
+    if (p.presses.size() == 2 && p.expectations.size() == 5) {
+        CHECK(p.presses[0].from == 60 && p.presses[0].frames == 5 && p.presses[1].names == std::vector<std::string>({"move_forward", "sprint"}), "presses");
+        const auto& door = p.expectations[3].condition;
+        CHECK(door.what == pt::Condition::What::Position && door.object == "Big Door" && door.name == "y" && door.number == 2.5, "an object with a space in its name: '%s' '%s'",
+              door.object.c_str(), door.name.c_str());
+        CHECK(p.expectations[2].when == pt::Expectation::When::At && p.expectations[2].frame == 90, "at");
+        CHECK(p.expectations[4].when == pt::Expectation::When::Never, "never");
+    }
+    // Nothing said about Play or frames: Play begins by itself and lasts as long as is asked for.
+    CHECK(s.play == 10 && s.play_test.frames == 210 && s.frames == 221, "play %d, %d frames of it, %d in all", s.play, s.play_test.frames, s.frames);
+    CHECK(s.expects() && !s.pictures(), "it only expects: no pictures");
+    sc::Scenario both;
+    CHECK(sc::parse("scene = a\nshots = 80\nexpect = flag f by 40\n", both, err) && both.pictures() && both.frames == 80, "shots are still compared, and the run lasts for them: %d %s", both.frames, err.c_str());
+    sc::Scenario view;
+    CHECK(sc::parse("scene = a\n", view, err) && !view.expects() && view.pictures() && view.play == 0, "a view is what it was");
+
+    pt::Plan back;
+    CHECK(pt::from_text(pt::to_text(p), back, err) && back.expectations.size() == 5 && back.presses.size() == 2 && back.frames == 210 && pt::to_text(back) == pt::to_text(p),
+          "a plan goes to the editor and comes back: %s", err.c_str());
+
+    const char* wrong[] = {
+        "expect = flag door_open",                  // by when?
+        "expect = flg door_open by 5",
+        "expect = flag door_open by soon",
+        "expect = flag door_open = by 5",
+        "expect = flag door_open == open by 5",
+        "expect = flag door_open by 0",
+        "expect = event e at 5",                    // came at it, or came until it?
+        "expect = attribute Player.Health by 5",    // compared with what?
+        "expect = attribute Health > 5 by 5",       // whose?
+        "expect = position Door.w > 5 by 5",
+        "never  = event e by 5",
+        "press  = E",
+        "press  = E @ 0",
+        "press  = E @ 5 for 0",
+        "press  = @ 5",
+        "expct  = flag f by 5",
+        "play = 0\nexpect = flag f by 5",
+        "fixed_dt = 0\nexpect = flag f by 5",
+        "frames = 40\nexpect = flag f by 50",       // the run is over by then
+        "never  = event died",                      // of how long a run? (the default of 300 frames is one)
+    };
+    for (const char* w : wrong) {
+        sc::Scenario bad;
+        err.clear();
+        const bool read = sc::parse(std::string("scene = a\n") + w + "\n", bad, err);
+        if (std::string(w).rfind("never  = event died", 0) == 0) CHECK(read && bad.play_test.frames == 289, "never alone lasts for the default: %d %s", bad.play_test.frames, err.c_str());
+        else CHECK(!read && !err.empty(), "an error, please: %s", w);
+    }
+}
+
+namespace {
+
+/// A game of `frames` frames in which the flag `door` is 1 from frame 5 to 7 and `slow` counts them.
+pt::Report play_a_game(const std::string& lines, int frames, const std::function<void(pt::Run&)>& also = {}) {
+    pt::Plan plan;
+    std::string err;
+    size_t at = 0;
+    while (at < lines.size()) {
+        const size_t end = lines.find('\n', at), eq = lines.find('=', at);
+        const std::string key = lines.substr(at, eq - at);
+        CHECK(pt::read_line(key, lines.substr(eq + 1, end - eq - 1), plan, err), "%s: %s", lines.c_str(), err.c_str());
+        at = end + 1;
+    }
+    plan.frames = 20;
+    pt::Run run(plan);
+    for (int f = 1; f <= frames; ++f) {
+        run.begin_frame();
+        if (f == 6) run.event("bell");
+        if (also) also(run);
+        run.judge([f](const pt::Condition& c) -> pt::Reading {
+            if (c.name == "door") return {true, f >= 5 && f <= 7 ? 1.0 : 0.0, {}};
+            if (c.name == "slow") return {true, static_cast<double>(f), {}};
+            return {false, 0.0, "there is no object '" + c.object + "'"};
+        });
+    }
+    return run.report();
+}
+
+}  // namespace
+
+// The judge, on a game whose every frame is known.
+static void judging() {
+    const auto passes = [](const std::string& line, int frames = 20) { return play_a_game(line + "\n", frames).passed(); };
+    const struct { const char* line; bool passes; } known[] = {
+        {"expect=flag door by 5", true},            {"expect=flag door by 4", false},
+        {"expect=flag door by 20", true},           // it was open, though it is shut at the end
+        {"expect=flag door at 7", true},            {"expect=flag door at 8", false},
+        {"expect=flag door == 0 at 8", true},
+        {"expect=flag slow > 9 by 10", true},       {"expect=flag slow >= 10 by 9", false},
+        {"never=flag door", false},                 {"never=flag slow > 20", true},
+        {"never=flag slow == 20", false},            // the last frame counts
+        {"expect=event bell by 6", true},           {"expect=event bell by 5", false},
+        {"expect=event bell >= 2 by 20", false},    {"never=event bell", false},
+        {"never=event died", true},
+        // What is not there is not 0.
+        {"expect=attribute Ghost.Health < 1 by 9", false}, {"expect=attribute Ghost.Health == 0 at 9", false}, {"never=attribute Ghost.Health > 1", false},
+    };
+    for (const auto& k : known) CHECK(passes(k.line) == k.passes, "%s should %s", k.line, k.passes ? "pass" : "fail");
+
+    // The run ended early: what was not decided has failed, "never" too.
+    CHECK(!passes("never=event died", 19) && !passes("expect=flag door at 20", 19), "a run that ends early");
+
+    // A failure says what was asked for, by when, and what was there instead.
+    const auto lines_have = [](const pt::Report& r, const char* what) {
+        for (const auto& l : pt::lines_of(r)) if (l.find(what) != std::string::npos) return true;
+        return false;
+    };
+    pt::Report r = play_a_game("expect=flag slow > 40 by 12\nexpect=attribute Ghost.Health > 1 by 9\nexpect=flag door by 9\n", 20);
+    CHECK(!r.passed() && r.verdicts.size() == 3 && r.verdicts[2].passed, "one of three");
+    CHECK(lines_have(r, "slow > 40 by 12") && lines_have(r, "12") && lines_have(r, "no object 'Ghost'"), "the text of a failure: %s", r.verdicts[0].detail.c_str());
+
+    // The report goes through a file. Half of one is none.
+    pt::Report back;
+    const std::string text = pt::to_text(r);
+    CHECK(pt::from_text(text, back) && pt::lines_of(back) == pt::lines_of(r) && !back.passed(), "a report comes back");
+    CHECK(!pt::from_text(text.substr(0, text.size() / 2), back) && !pt::from_text("", back), "half a report is none");
+
+    // A problem fails a run whose every line passed.
+    r = play_a_game("expect=flag door by 9\n", 20, [](pt::Run& run) { run.problem("a script\ndoes not run"); });
+    CHECK(!r.passed() && r.problems.size() == 1 && r.problems[0] == "a script does not run", "a problem, said once and in one line: %zu", r.problems.size());
+}
+
+// Which keys are down in which frame.
+static void pressing() {
+    schizo::input::ActionMap map;
+    pt::Plan plan;
+    std::string err;
+    CHECK(pt::read_line("press", "interact @ 3 for 2", plan, err) && pt::read_line("press", "F5 @ 4", plan, err), "%s", err.c_str());
+    plan.frames = 6;
+    pt::Run run(plan);
+    run.bind(map);
+    std::string e, f5;
+    for (int f = 1; f <= 6; ++f) {
+        run.begin_frame();
+        e += run.holds(schizo::input::key_code("E")) ? '1' : '0';
+        f5 += run.holds(schizo::input::key_code("F5")) ? '1' : '0';
+        run.judge([](const pt::Condition&) { return pt::Reading{}; });
+    }
+    CHECK(e == "001100" && f5 == "000100", "E %s, F5 %s", e.c_str(), f5.c_str());
+    CHECK(run.report().passed(), "nothing is wrong with it");
+
+    pt::Plan typo;
+    CHECK(pt::read_line("press", "intract @ 3", typo, err), "%s", err.c_str());
+    typo.frames = 5;
+    pt::Run none(typo);
+    none.bind(map);
+    CHECK(!none.report().problems.empty(), "no such key or action");
 }
 
 static void pictures() {
@@ -192,6 +363,9 @@ static void warmup() {
 
 int main() {
     parsing();
+    play_lines();
+    judging();
+    pressing();
     pictures();
     logs();
     timings();

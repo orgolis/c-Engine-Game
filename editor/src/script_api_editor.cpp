@@ -128,7 +128,7 @@ void api_set_scale(void* ctx, uint32_t e, const float s[3]) {
 
 // ---- input ----
 bool accepts_gameplay_input(const EditorScriptCtx* c, bool movement_or_combat = true) {
-    if (!c || !c->window) return false;
+    if (!c || (!c->window && !c->test_holds)) return false;
     if (movement_or_combat && c->playback && c->bridge)
         if (auto* player = c->playback->GetPlayerEntity()) {
             const auto id = c->bridge->ecs_entity_id(player->GetTransform());
@@ -152,12 +152,14 @@ bool api_key_down(void* ctx, int key) {
     // between polls. Every listening script sees the same menu press.
     const bool menu_press = key == GLFW_KEY_ESCAPE && ImGui::GetCurrentContext() &&
                             ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-    return menu_press || (key == GLFW_KEY_ESCAPE && c->pad_escape) || key == c->simulated_key || glfwGetKey(c->window, key) == GLFW_PRESS;
+    return menu_press || (key == GLFW_KEY_ESCAPE && c->pad_escape) || key == c->simulated_key ||
+           (c->test_holds && c->test_holds(key)) || (c->window && glfwGetKey(c->window, key) == GLFW_PRESS);
 }
 bool api_mouse_down(void* ctx, int button) {
     auto* c = C(ctx);
-    return !c->ignore_real_mouse && accepts_gameplay_input(c) &&
-           glfwGetMouseButton(c->window, button) == GLFW_PRESS;
+    if (!accepts_gameplay_input(c)) return false;
+    return (c->test_holds && c->test_holds(schizo::input::kMouseButton + button)) ||
+           (!c->ignore_real_mouse && c->window && glfwGetMouseButton(c->window, button) == GLFW_PRESS);
 }
 void api_mouse_delta(void* ctx, float out[2]) {
     auto* c = C(ctx);

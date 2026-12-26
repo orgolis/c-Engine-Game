@@ -125,6 +125,8 @@
 #include "open_documents.h"
 #include "play_controls.h"
 #include "play_mode.h"
+#include "play_step.h"            // the parts of a frame of Play that the headless run has too
+#include "play_test_host.h"
 #include "water_surfaces.h"
 #include "water_tools.h"
 #include "editor_scene.h"
@@ -6284,19 +6286,7 @@ int main(int argc, char** argv) {
         // audio) that every backend marshals onto.
         {
         GWS_PROFILE_ZONE("scripts.register_hosts");
-        editor_state.script_system.register_host(".py",
-            schizo::editor::make_python_host());
-        if (auto cpp_host = schizo::editor::make_cpp_host()) {
-            editor_state.script_system.register_host(".cpp", std::move(cpp_host));
-            editor_state.script_system.register_host(".cc",
-                schizo::editor::make_cpp_host());
-        }
-        if (auto cs_host = schizo::editor::make_cs_host())
-            editor_state.script_system.register_host(".cs", std::move(cs_host));
-        // Logic graphs: a ".lgraph" visual script on a Script component runs
-        // through the same lifecycle as the text backends.
-        editor_state.script_system.register_host(".lgraph",
-            schizo::editor::make_logic_host());
+        schizo::editor::RegisterScriptHosts(editor_state.script_system);
         schizo::editor::bind_editor_script_api(editor_state.script_api,
                                                &editor_state.script_ctx);
         spdlog::info("[script] backends registered: .py (Python/pocketpy), "
@@ -9189,15 +9179,10 @@ int main(int argc, char** argv) {
                         if (wpp && !::gws::live::on(::gws::live::NoRipples)) wpp->add_ripple(at, s);   // A/B, live
                     };
                 }
+                schizo::editor::play_test().next_frame();
                 // The controls, once a frame, by action.
                 auto& ps = schizo::editor::play_settings();
-                bool player_stunned = false;
-                if (auto* player = pm.GetPlayerEntity(); player && editor_state.ecs_bridge) {
-                    const auto id = editor_state.ecs_bridge->ecs_entity_id(player->GetTransform());
-                    if (id != schizo::editor::kNoEcsEntity)
-                        if (auto* tags = editor_state.ecs_bridge->world().try_get<schizo::ecs::GameplayTags>(static_cast<schizo::ecs::Entity>(id)))
-                            player_stunned = tags->has("status.stunned");
-                }
+                const bool player_stunned = editor_state.ecs_bridge && schizo::editor::PlayerIsStunned(pm, *editor_state.ecs_bridge);
                 {
                     auto& controls = schizo::editor::play_controls();
                     schizo::editor::PlayControls::Frame cf;
@@ -9696,21 +9681,15 @@ int main(int argc, char** argv) {
                     ev.value = static_cast<float>(cell);   // a grid's cell (-1 for a button)
                     ecs_bridge.events().publish(ev);
                 }
-                pm.SetGamePaused((ui.pauses() || editor_state.game_pause_open || schizo::editor::scene_change().covering()) &&
-                                 !editor_state.online_game.networked() && !editor_state.online_game.in_menu());
-                // A modal document frees the mouse for its buttons; when the last
-                // one goes, the game takes the mouse back. (So does an exported
-                // game's own pause menu.)
-                static bool released_for_ui = false;
-                const bool modal = ui.modal() || editor_state.online_game.input_blocked() || editor_state.game_pause_open;
-                if (modal && pm.IsCursorCaptured()) { pm.SetCursorCaptured(false); released_for_ui = true; }
-                if (!modal && released_for_ui) {
-                    released_for_ui = false;
-                    if (!editor_state.play_cursor_released_by_escape) pm.SetCursorCaptured(true);
-                }
                 static const bool ui_assume_focus = std::getenv("GWS_TEST_ASSUME_FOCUS") != nullptr;   // automated runs
                 const bool app_focused = ui_assume_focus || glfwGetWindowAttrib(glfw_window, GLFW_FOCUSED) == GLFW_TRUE;
-                pm.SetUiHasInput((modal || editor_state.online_game.input_blocked()) && app_focused && (game_window_mode || editor_state.viewport_input_focused));
+                // (An exported game's own pause menu is one more modal document.)
+                schizo::editor::LetUiTakeInput(pm, {
+                    .pauses = (ui.pauses() || editor_state.game_pause_open || schizo::editor::scene_change().covering()) && !editor_state.online_game.networked() && !editor_state.online_game.in_menu(),
+                    .modal = ui.modal() || editor_state.game_pause_open,
+                    .blocks_input = editor_state.online_game.input_blocked(),
+                    .listens = app_focused && (game_window_mode || editor_state.viewport_input_focused),
+                    .mouse_stays_free = editor_state.play_cursor_released_by_escape});
                 if (ui.quit_requested) {
                     ui.quit_requested = false;
                     if (game_window_mode) glfwSetWindowShouldClose(glfw_window, GLFW_TRUE);
@@ -9854,27 +9833,7 @@ int main(int argc, char** argv) {
             // climbed.
             if (editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying()) {
                 auto& pm = *editor_state.scene_playback_manager;
-                schizo::ecs::MovementSettings ms;
-                if (auto* pl = pm.GetPlayerEntity()) {
-                    const uint32_t pid = ecs_bridge.ecs_entity_id(pl->GetTransform());
-                    const auto pe = static_cast<schizo::ecs::Entity>(pid);
-                    if (pid != schizo::editor::kNoEcsEntity && ecs_bridge.world().valid(pe))
-                        if (auto* mv = ecs_bridge.world().try_get<schizo::ecs::Movement>(pe)) ms = mv->settings;
-                }
-                static bool climb_query_set = false;
-                if (!climb_query_set) {
-                    climb_query_set = true;
-                    pm.SetClimbableQuery([&ecs_bridge, &editor_state](uint32_t eid) {
-                        auto sc = editor_state.editor_scene->GetScene();
-                        auto ent = sc ? sc->GetEntityById(eid) : nullptr;
-                        if (!ent) return false;
-                        const uint32_t id = ecs_bridge.ecs_entity_id(ent->GetTransform());
-                        const auto e = static_cast<schizo::ecs::Entity>(id);
-                        if (id == schizo::editor::kNoEcsEntity || !ecs_bridge.world().valid(e)) return false;
-                        const auto* tags = ecs_bridge.world().try_get<schizo::ecs::GameplayTags>(e);
-                        return tags && tags->has("surface.climbable");
-                    });
-                }
+                schizo::editor::SetPlayerMoves(pm, ecs_bridge);
                 // GWS_TEST_MOVES=1 (with GWS_TEST_PLAY): a ledge out of jump reach and a
                 // scripted run at it -- sprint, slide, dash, jumps, then a
                 // mantle onto it -- each change of move logged.
@@ -9956,7 +9915,6 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
-                pm.SetPlayerMovementSettings(ms);
                 // The player's camera: its Camera Rig, unless what it holds or a tag asks
                 // for another (play_camera_mode.h).
                 const schizo::ecs::CameraRig* rig = nullptr;
@@ -10317,14 +10275,7 @@ int main(int argc, char** argv) {
                                 if (h.target == mpe && at_t && h.kind != K::Parried) editor_state.hud_hits.push_back({at_t->position, 0.0f});
                             }
                         }
-                        // The player's movement bonuses (MoveSpeed, ExtraJumps: passives, buffs).
-                        if (auto* mpl = pm.GetPlayerEntity()) {
-                            const uint32_t mid = ecs_bridge.ecs_entity_id(mpl->GetTransform());
-                            const auto* ma = mid != schizo::editor::kNoEcsEntity
-                                                 ? ecs_bridge.world().try_get<schizo::ecs::AttributeSet>(static_cast<schizo::ecs::Entity>(mid)) : nullptr;
-                            pm.SetMoveBonus(schizo::ecs::bonus_stat(ma, "MoveSpeed"),
-                                            static_cast<int>(std::lround(schizo::ecs::bonus_stat(ma, "ExtraJumps"))), schizo::ecs::bonus_stat(ma, "WalkSpeed"));
-                        }
+                        schizo::editor::SetPlayerBonuses(pm, ecs_bridge);
                         // Gunfire carries: creatures within their hearing come to look.
                         if (editor_state.player_weapon.hud().fired)
                             if (auto* pl = pm.GetPlayerEntity()) editor_state.npc_agents.notify_noise(pl->GetTransform()->GetWorldPosition());
@@ -10333,15 +10284,10 @@ int main(int argc, char** argv) {
                     // take effect where they land, and show their trails and hits.
                     {
                         auto& gw = ecs_bridge.world();
-                        const schizo::ecs::WorldRayFn shot_world = schizo::editor::physics_world_ray(pm.GetPhysicsWorld());
                         std::vector<schizo::ecs::AbilityImpact> impacts;
                         std::vector<schizo::ecs::AbilityFlight> flights;
-                        schizo::ecs::tick_ability_shots(gw, delta_time, &shot_world, &ecs_bridge.events(), &impacts, &flights,
-                            [&](schizo::ecs::Entity e) { return schizo::editor::ability_object_ray(e, ecs_bridge, pm); });
-                        const auto ability_scene = editor_state.editor_scene->GetScene();
-                        if (!editor_state.online_game.client() && schizo::editor::tick_ability_objects(ability_scene, ecs_bridge, pm, delta_time)
-                            && editor_state.scene_navmesh.empty())
-                            editor_state.nav_stats = schizo::editor::bake_navmesh_from_scene(ability_scene, editor_state.scene_navmesh);
+                        schizo::editor::StepAbilities(editor_state.editor_scene->GetScene(), ecs_bridge, pm, editor_state.scene_navmesh, editor_state.nav_stats,
+                                                      delta_time, !editor_state.online_game.client(), &impacts, &flights);
                         for (const auto& fl : flights)
                             if (const auto* d = schizo::ecs::find_ability_def(fl.id))
                                 editor_state.play_effects.ability_flight(*d, fl.from, fl.to, delta_time);
@@ -10566,16 +10512,10 @@ int main(int argc, char** argv) {
                 GWS_PROFILE_ZONE("scripts");
                 const bool script_play = editor_state.scene_playback_manager &&
                                          editor_state.scene_playback_manager->IsPlaying();
-                if (!script_play) editor_state.script_play_time = 0.0;
-                else if (!editor_state.scene_playback_manager->IsPaused())
-                    editor_state.script_play_time += delta_time;   // script time stands still while paused
-
                 auto& ctx    = editor_state.script_ctx;
-                ctx.scene    = editor_state.editor_scene->GetScene();
-                ctx.playback = editor_state.scene_playback_manager.get();
+                schizo::editor::BeginScripts(ctx, editor_state.editor_scene->GetScene(), editor_state.scene_playback_manager.get(),
+                                             editor_state.ecs_bridge, delta_time, editor_state.script_play_time);
                 ctx.window   = glfw_window;
-                ctx.bridge   = editor_state.ecs_bridge;   // gameplay ECS (G0–G4) for scripts
-                ctx.dt       = ctx.playback && ctx.playback->IsGamePaused() ? 0.f : delta_time;                // for continuous calls (e.g. drive)
                 if ((!script_play || !editor_state.scene_playback_manager->IsPaused()) && !editor_state.online_game.client()) {
                     ctx.environment_darkness = 0.0f;
                     ctx.environment_whiteout = 0.0f;
@@ -10683,7 +10623,6 @@ int main(int argc, char** argv) {
                     out[0] = p.x; out[1] = p.y; out[2] = p.z;
                     return true;
                 };
-                ++ctx.frame;                              // one event-feed page per frame
                 ctx.network_ui=[&](int action,const std::string& file,const std::string& id,const std::string& text){editor_state.online_game.ui_message(action,file,id,text);};
                 ctx.network_gear=[&](unsigned actor,const std::string& cmd,int index,const std::string& arg){return editor_state.online_game.gear(actor,cmd,index,arg);};
                 ctx.network_rating=[&](unsigned actor,const std::string& weapon,const std::string& label,int points,float seconds){
@@ -10706,15 +10645,9 @@ int main(int argc, char** argv) {
                     ctx.mouse_dy = primed ? static_cast<float>(sy - last_sy) : 0.0f;
                     last_sx = sx; last_sy = sy; primed = true;
                 }
-                editor_state.script_api.dt   = ctx.dt;
-                editor_state.script_api.time = editor_state.script_play_time;
                 // A paused game does not run its scripts. (Still called when
                 // Play has ended, which is what releases them.)
-                const bool script_paused = script_play &&
-                                           editor_state.scene_playback_manager->IsPaused();
-                if (!script_paused)
-                    editor_state.script_system.update(ctx.scene, script_play && !editor_state.safe_start,
-                                                      ctx.dt, editor_state.script_api);
+                schizo::editor::RunScripts(editor_state.script_system, editor_state.script_api, ctx, editor_state.script_play_time, !editor_state.safe_start);
 
                 // A logic script stopped at a breakpoint stops the game with it
                 // and lets go of the mouse; continuing the script continues the
@@ -12453,14 +12386,8 @@ int main(int argc, char** argv) {
                 }
             }
             g_cp.mark("pre_ecs");
-            { GWS_PROFILE_ZONE("ecs_sync");
-              ecs_bridge.sync_and_run(editor_scene.GetScene()); }
-            { GWS_PROFILE_ZONE("gameplay_tick");   // G0: effects/abilities/triggers/timers/events
-              const auto* pm = editor_state.scene_playback_manager.get();
-              ecs_bridge.update_gameplay(pm && pm->IsPlaying(), pm && (pm->IsPaused() || pm->IsGamePaused()), delta_time); }
-
-            // The world flags have a holder while playing, also before the first is set.
-            if (editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying()) ecs_bridge.world_flags_holder();
+            schizo::editor::SyncGameplay(editor_scene.GetScene(), ecs_bridge);
+            schizo::editor::StepGameplay(editor_scene.GetScene(), ecs_bridge, editor_state.scene_playback_manager.get(), delta_time);
 
             // Draw the gameplay UI (HUD + inventory/character/quest windows) for any
             // entity a script opened via "ui.*" intent tags. Scripts can't draw ImGui,

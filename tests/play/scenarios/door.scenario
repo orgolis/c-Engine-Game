@@ -1,0 +1,12 @@
+# The player takes the key and walks onto the doorstep: the door goes up.
+scene  = scenes/door.scene
+press  = interact @ 5
+press  = move_forward @ 20 for 90
+
+expect = item Player.door_key >= 1 by 10
+expect = position Door.y < 2 at 15            # still shut
+expect = flag door_open by 120
+expect = event door.opened by 120
+expect = position Door.y > 4 by 120
+expect = attribute Player.Health == 100 at 150
+never  = event died

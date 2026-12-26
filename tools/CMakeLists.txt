@@ -395,11 +395,12 @@ endif()
 # scenario_run: render a project's scenarios (scenarios/*.scenario: a scene, a
 # camera, frames, switches) with the editor and compare each to its baseline --
 # the viewport pixel by pixel, every zone's cost, the errors in the log -- with
-# a text and an HTML report. scenario_check tests the comparing half on made-up
-# inputs (no editor, no GPU), so CI can run it.
+# a text and an HTML report. A scenario can also say what must come while it is
+# played (engine/core/playtest). scenario_check tests the comparing and the judging
+# on made-up inputs (no editor, no GPU), so CI can run it.
 add_library(gws_scenario STATIC scenario_run/scenario.cpp)
 target_include_directories(gws_scenario PUBLIC scenario_run)
-target_link_libraries(gws_scenario PUBLIC gws_trace)
+target_link_libraries(gws_scenario PUBLIC gws_trace gws_playtest)
 target_compile_features(gws_scenario PUBLIC cxx_std_20)
 add_executable(scenario_run scenario_run/main.cpp)
 target_link_libraries(scenario_run PRIVATE gws_scenario gws_memhook gws_jobs)
@@ -1197,15 +1198,8 @@ endif()
 # playphysics_check: the editor's play manager builds its physics world out of large
 # scenes: every collider gets its place, and a model is read and shaped once however
 # many sizes it stands there in.
-add_executable(playphysics_check
-    playphysics_check/main.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/ability_objects.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/world_save.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/project_paths.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/scene_playback_manager.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/play_colliders.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/collider_mesh.cpp)
-target_link_libraries(playphysics_check PRIVATE editor_core gws_physics character renderer gws_model_import tinygltf network)
+add_executable(playphysics_check playphysics_check/main.cpp)
+target_link_libraries(playphysics_check PRIVATE editor_play)
 target_compile_features(playphysics_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(playphysics_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -1345,8 +1339,10 @@ endif()
 # headless: run a project's gameplay simulation with no window or renderer
 # (issue #64). Driven by `gws run --headless`. Ticks through the SAME shared
 # gameplay frame the editor uses, so headless and play mode cannot diverge.
-add_executable(headless headless/main.cpp)
-target_link_libraries(headless PRIVATE gws_ecs gws_reflection gws_serialization)
+# With --scenario it plays: scene, physics, player and scripts are the editor's
+# own code (editor_play). The renderer is linked with it but never started.
+add_executable(headless headless/main.cpp headless/play_scenario.cpp)
+target_link_libraries(headless PRIVATE editor_play gws_scenario gws_ecs gws_reflection gws_serialization)
 target_include_directories(headless PRIVATE ${CMAKE_SOURCE_DIR})
 target_compile_features(headless PRIVATE cxx_std_20)
 if(MINGW)

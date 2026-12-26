@@ -1,0 +1,6 @@
+# Nobody walks, so the door stays shut and this scenario must FAIL. CI plays it to
+# see that a test which does not get what it asks for says so.
+# (It is not in scenarios/, where every scenario has to pass.)
+scene  = scenes/door.scene
+expect = flag door_open by 60
+expect = position Door.y > 4 by 60

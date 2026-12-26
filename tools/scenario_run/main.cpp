@@ -15,6 +15,11 @@
 // <project>/scenarios/baselines/<name>/. They belong to this machine: a
 // different GPU or driver draws slightly differently and times differently.
 //
+// A scenario that presses and expects something (press, expect, never) is played
+// by the editor, which judges it and writes results/<name>/play_result.txt. One
+// that only expects needs no picture and no baseline. `gws run --headless` plays
+// the same files without a window.
+//
 // Exit code: 0 everything passed (or is new), 1 something failed, 2 bad input.
 
 #include "scenario.h"
@@ -292,7 +297,7 @@ Outcome run_one(const fs::path& file, const Options& opt) {
         if (fs::exists(base / keep))
             fs::copy_file(base / keep, res / keep, fs::copy_options::overwrite_existing, ec);
 
-    const std::vector<int> frames = s.shot_frames();
+    const std::vector<int> frames = s.pictures() ? s.shot_frames() : std::vector<int>{};
     std::string shots_env;
     for (int f : frames)
         if (f < s.frames) shots_env += (shots_env.empty() ? "" : ",") + std::to_string(f);
@@ -307,15 +312,26 @@ Outcome run_one(const fs::path& file, const Options& opt) {
     };
     if (s.fixed_dt > 0.0) { char b[32]; std::snprintf(b, sizeof b, "%.9g", s.fixed_dt); env.emplace_back("GWS_FIXED_DT", b); }
     env.emplace_back("GWS_VSYNC", s.vsync ? "1" : "0");
+    const bool plays = !s.play_test.empty(), pictures = s.pictures();
+    const fs::path play_result = res / "play_result.txt";
+    if (plays) {
+        // Chance starts from the same number, and what a person has saved and set for this game stays out of it.
+        if (!write_file(res / "play_test.txt", schizo::playtest::to_text(s.play_test))) return error("cannot write into " + res.string());
+        env.emplace_back("GWS_PLAY_TEST", (res / "play_test.txt").string());
+        env.emplace_back("GWS_PLAY_TEST_RESULT", play_result.string());
+        env.emplace_back("GWS_TEST_SEED", "1");
+        env.emplace_back("GWS_SAVE_DIR", (res / "save").string());
+        env.emplace_back("GWS_SETTINGS_DIR", (res / "settings").string());
+    }
     if (!s.camera.empty()) env.emplace_back("GWS_TEST_CAMERA", s.camera);
     if (s.play > 0) env.emplace_back("GWS_TEST_PLAY", std::to_string(s.play));
-    if (!shots_env.empty()) env.emplace_back("GWS_TEST_SHOTS", shots_env);
+    if (pictures && !shots_env.empty()) env.emplace_back("GWS_TEST_SHOTS", shots_env);
     if (!s.settings.empty()) env.emplace_back("GWS_RENDER_SETTINGS_OVERRIDE", s.settings);
     for (const auto& kv : s.env) env.push_back(kv);
 
-    const std::vector<std::string> args = {"--scene", s.scene, "--frames", std::to_string(s.frames), "--screenshot",
-                                           raw.string()};
-    std::printf("  %-24s rendering %d frames...\n", o.name.c_str(), s.frames);
+    std::vector<std::string> args = {"--scene", s.scene, "--frames", std::to_string(s.frames)};
+    if (pictures) args.insert(args.end(), {"--screenshot", raw.string()});
+    std::printf("  %-24s %s %d frames...\n", o.name.c_str(), pictures ? "rendering" : "playing", s.frames);
     std::fflush(stdout);
     const RunResult run = run_process(opt.editor, args, project, res / "editor.log", env, s.timeout_s);
     o.seconds = run.seconds;
@@ -329,6 +345,20 @@ Outcome run_one(const fs::path& file, const Options& opt) {
         char b[96];
         std::snprintf(b, sizeof b, "the editor exited with code %d (0x%X)", run.exit_code, static_cast<unsigned>(run.exit_code));
         notes.push_back(b);
+    }
+
+    // ---- what it expected of the game ----
+    std::vector<std::string> play_lines;
+    if (plays) {
+        schizo::playtest::Report report;
+        if (schizo::playtest::from_text(read_file(play_result), report)) {
+            play_lines = schizo::playtest::lines_of(report);
+            failed |= !report.passed();
+        } else {
+            failed = true;
+            play_lines.push_back("x the editor did not say how the test went: it ended before frame " + std::to_string(s.play_test.frames) + " of Play (results/" +
+                                 o.name + "/editor.log), or it is too old for tests that play");
+        }
     }
 
     // ---- pictures ----
@@ -413,7 +443,8 @@ Outcome run_one(const fs::path& file, const Options& opt) {
     // ---- validation (its own run: the layers slow everything down) ----
     if (opt.validation || s.validation) {
         auto venv = env;
-        venv.erase(std::remove_if(venv.begin(), venv.end(), [](const auto& kv) { return kv.first == "GWS_TRACE"; }), venv.end());
+        venv.erase(std::remove_if(venv.begin(), venv.end(), [](const auto& kv) { return kv.first == "GWS_TRACE" || kv.first == "GWS_PLAY_TEST_RESULT"; }), venv.end());
+        fs::remove_all(res / "save", ec);   // (what the first run saved is not there for this one either)
         venv.emplace_back("GWS_VALIDATION", "1");
         std::vector<std::string> vargs = {"--scene", s.scene, "--frames", std::to_string(s.frames)};
         std::printf("  %-24s again with validation...\n", o.name.c_str());
@@ -457,7 +488,7 @@ Outcome run_one(const fs::path& file, const Options& opt) {
     failed |= perf_failed;
 
     // ---- the verdict ----
-    bool any_new = !have_base;
+    bool any_new = pictures && !have_base;
     for (const auto& so : o.shots) any_new |= so.is_new;
     failed |= any_new && opt.strict;
     o.status = failed ? Outcome::Fail : (any_new ? Outcome::New : Outcome::Pass);
@@ -465,7 +496,8 @@ Outcome run_one(const fs::path& file, const Options& opt) {
     std::snprintf(head, sizeof head, "%zu shot(s), %d error line(s) in the log, %.0f s", o.shots.size(),
                   scan.errors + scan.criticals, o.seconds);
     o.lines.push_back(head);
-    if (!have_base) o.lines.push_back("no baseline yet: look at results/" + o.name + "/ and keep it with --accept-last");
+    o.lines.insert(o.lines.end(), play_lines.begin(), play_lines.end());
+    if (any_new && !have_base) o.lines.push_back("no baseline yet: look at results/" + o.name + "/ and keep it with --accept-last");
     for (const auto& so : o.shots) o.lines.push_back((so.failed ? "x " : "  ") + so.note);
     for (const auto& n : notes) o.lines.push_back(n);
     for (const auto& l : perf_lines) o.lines.push_back(l);
@@ -534,7 +566,8 @@ int main(int argc, char** argv) {
         std::printf("scenario_run <project folder | file.scenario>... [--only name] [--accept] [--accept-last]\n"
                     "             [--validation] [--strict] [--editor path]\n"
                     "Renders each scenario (<project>/scenarios/*.scenario) and compares it to its baseline.\n"
-                    "--strict: a scenario without a baseline fails.\n");
+                    "--strict: a scenario without a baseline fails.\n"
+                    "What a scenario expects of the game (expect, never) is judged too; one that only expects needs no baseline.\n");
         return 2;
     }
     if (opt.editor.empty()) {

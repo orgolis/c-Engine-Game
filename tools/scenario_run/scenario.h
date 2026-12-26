@@ -15,6 +15,9 @@
 //   play     = 0                      # enter Play at this frame (0: stay in the editor)
 //   settings = FROXEL=1;DDGI=0        # render settings for this run only
 //   env      = GWS_WATER_FFT=1        # any switch; one a line, as many as needed
+//   press    = E @ 60 for 5           # play it: keys, and what must come of them
+//   expect   = flag door_open by 200  # (engine/core/playtest/play_test.h has all of these)
+//   never    = event died
 //
 // scenario_run renders it, keeps the viewport of each shot, the trace and the
 // log, and compares them to the scenario's baseline: the pictures pixel by
@@ -28,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+#include "playtest/play_test.h"
 #include "profiler/capture.h"
 
 namespace gws::scenario {
@@ -55,6 +59,12 @@ struct Scenario {
     double      perf_change = 0.15;
     double      perf_floor_ms = 0.2;
     std::string perf = "warn";
+    // What it presses and expects. Its frames are those of Play, which begins at
+    // frame `play` of the run and lasts to the end of it.
+    schizo::playtest::Plan play_test;
+    bool                   expects() const { return !play_test.expectations.empty(); }
+    /// Whether pictures are compared: not when it only expects something.
+    bool                   pictures() const { return !expects() || !shots.empty() || !camera.empty(); }
 
     /// The frames to keep, sorted, the last frame included when none are given.
     std::vector<int> shot_frames() const;

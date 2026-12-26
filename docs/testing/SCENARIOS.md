@@ -19,6 +19,9 @@ compares three things against the baseline:
 Optionally, a second run uses the Vulkan validation layers, so any validation
 message fails the scenario.
 
+A scenario can also play the game and say what must come of it: see
+[Tests that play](#tests-that-play).
+
 ## Writing one
 
 Put a `.scenario` file in `<project>/scenarios/`:
@@ -37,10 +40,11 @@ the `camera = ...` line for where the editor camera is now on the clipboard.
 | key | meaning | default |
 |---|---|---|
 | `scene` | the scene, relative to the project | required |
-| `frames` | frames to render | 300 |
+| `frames` | frames to render | 300; with `press` or `expect`: as many as they need |
 | `camera` | eye x,y,z, then target x,y,z | the scene's own view |
 | `shots` | frames to keep and compare | the last frame |
-| `play` | enter Play at this frame | 0 (no Play) |
+| `play` | enter Play at this frame | 0 (no Play); with `press` or `expect`: 10 |
+| `press`, `expect`, `never` | play the game and judge it, see [Tests that play](#tests-that-play) | none |
 | `settings` | render settings for this run (`FROXEL=1;DDGI=0`) | none |
 | `env` | any switch, `NAME=value`; one per line, as many as needed | none |
 | `vsync` | on: frames wait for the display | off |
@@ -85,6 +89,8 @@ The runner writes these outputs:
   - `problems.txt`;
   - `compare.txt`: zone by zone against the baseline;
   - `render_settings.txt` and `editor.ini`.
+  - `play_result.txt`: for a test that plays, what came of each line. `play_test.txt`, `save/` and
+    `settings/` are what the editor was given for it.
 - `scenarios/results/report.txt` and `report.html`, which shows baseline, now
   and diff side by side.
 - `scenarios/baselines/<name>/`: the kept shots, trace, error list, render
@@ -94,6 +100,98 @@ Baselines belong to one machine. A different GPU or driver draws slightly
 differently and has different timings. The runner writes
 `scenarios/.gitignore` to keep `results/` out of git. Whether to commit the
 baselines is up to you.
+
+## Tests that play
+
+A scenario can press keys and say what must happen. This one is in `tests/play`:
+
+```
+# The player takes the key and walks onto the doorstep: the door goes up.
+scene  = scenes/door.scene
+press  = interact @ 5
+press  = move_forward @ 20 for 90
+
+expect = item Player.door_key >= 1 by 10
+expect = position Door.y < 2 at 15            # still shut
+expect = flag door_open by 120
+expect = position Door.y > 4 by 120
+never  = event died
+```
+
+Each line stands for itself, and there can be as many as needed.
+
+| line | meaning |
+|---|---|
+| `press = E @ 60` | hold a key for one frame of Play, here the 60th |
+| `press = move_forward+sprint @ 1 for 120` | hold keys or actions together, for that many frames |
+| `expect = ... by 200` | it must be true in some frame up to that one; what it is later does not matter |
+| `expect = ... at 200` | it must be true in exactly that frame |
+| `never = ...` | it must not be true in any frame of the run |
+
+A press names an action of the project (`interact`, `jump`; Project Settings > Controls) or a key
+(`E`, `Space`, `Mouse Left`). What can be asked about:
+
+| condition | value |
+|---|---|
+| `flag door_open` | a flag of the world; without a comparison: it is not 0 |
+| `event door.opened` | how often this gameplay event has come so far; without a comparison: it came |
+| `attribute Player.Health > 50` | an attribute's current value |
+| `item Player.door_key >= 1` | how many of an item somebody carries |
+| `position Door.y > 2.5` | where an object is in the world, in metres: `.x`, `.y` or `.z` |
+| `active Lamp == 0` | whether an object is switched on (1) or off (0) |
+
+The comparisons are `==`, `!=`, `<`, `<=`, `>` and `>=`. An object goes by its name in the hierarchy. The
+event of a death is `died`, with `respawned` after it.
+
+- **Frames are those of Play.** The first one is 1, and each takes `fixed_dt` seconds (1/60 when nothing
+  is said). `shots` still count the editor's frames from its start.
+- **What is not there is not 0.** `attribute Goblin.Health < 1` fails when there is no Goblin, and says so.
+  So does a `never` about something that was never there.
+- **A run that ends early fails**, also for its `never` lines.
+- **A script that does not run fails the test**, whatever else came true.
+- **Chance is the same every time**, and saved games and the player's own settings are left out: the run
+  has empty folders of its own for both.
+
+A scenario with only such lines compares no pictures and needs no baseline. With `shots` or `camera` it is
+compared as well. A failure says what was asked for and what was there instead:
+
+```
+FAIL  nobody_walks: 60 frames of Play in 0.0 s
+      x FAILED  flag door_open by 60: at frame 60 it was 0
+      x FAILED  position Door.y > 4 by 60: at frame 60 it was 1.5
+```
+
+### Without a window
+
+```
+gws run --headless <project> --scenarios            # every scenario that expects something
+gws run --headless <project> --scenario <file>      # this one
+```
+
+`--log` shows what the engine and the scripts say. The exit code is 0 when everything passed.
+
+The same scenario files are played with the same code as in the editor, as fast as the computer can: the
+scene and its gameplay components, physics, the player, NPC agents and their abilities, triggers,
+attributes, death and loot, and scripts of every kind. The same function reads the values and the same judge decides.
+
+These parts belong to the editor's main loop or to the picture and are **not simulated**:
+
+- the player's weapon, abilities, blades and parries, and quick save;
+- what a blast throws about and knocks down (its damage counts);
+- animations of characters, with the events of their clips and the bones that scripts ask for;
+- clicks on UI documents;
+- online play, a streamed world, walking into another biome, effects and sound.
+
+A scenario that presses an action of such a part (`fire`, `ability_1`, `quick_save`), or asks about an event
+that only such a part sends (`melee.hit`, `ui.click`, `biome.enter`), **fails and says which**. So does one
+with a `GWS_TEST_` switch in `env`, and a `never = event weapon.fire` when the player has a weapon. When the scene has such a part and the scenario does not name it, the result has
+a line `not simulated here: ...`. Play those with `scenario_run`, which has everything.
+
+### In the editor
+
+`scenario_run` plays the same files in the editor. It hands the lines over in a file (`GWS_PLAY_TEST`), the
+editor writes the result into another (`GWS_PLAY_TEST_RESULT`), and an editor that ends without one has
+failed the test.
 
 ## What makes a run repeatable
 
@@ -145,7 +243,11 @@ change. Do not make these baselines on a card of your own: it draws slightly dif
 
 `--strict` makes a scenario without a baseline fail, so a new scene cannot be forgotten.
 
+It also plays `tests/play` without a window, and then `tests/play/shut/nobody_walks.scenario`, in which the
+door stays shut: that one has to fail.
+
 `scenario_check` tests the comparing itself on made-up inputs with known answers: reading
 scenario files, TGA and BMP files, picture diffs (noise under the tolerance, a moved block found
 and boxed, a size change), log problems grouped by shape, and timings (one slow zone, a tiny zone
-that doesn't count, the whole machine slower, a slower frame, the warm-up cut).
+that doesn't count, the whole machine slower, a slower frame, the warm-up cut). It also plays a game whose every frame is known and asks
+the judge of `expect` and `never` about it.

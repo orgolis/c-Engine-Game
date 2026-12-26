@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <random>
 #include <string>
 #include <vector>
@@ -88,6 +89,12 @@ struct Rng {
     int   range_i(int a, int b)  { return (b < a) ? a : a + static_cast<int>(unit() * (b - a + 1)); } // [a,b]
 };
 
+// What chance starts from: another number each time, unless a test asks for the same one.
+inline uint64_t chance_seed() {
+    static const char* const fixed = std::getenv("GWS_TEST_SEED");
+    return fixed ? std::strtoull(fixed, nullptr, 10) : std::random_device{}();
+}
+
 // A configured pool produces a strictly descending integer partition with a uniformly
 // shuffled attribute order. The rolled values use the existing item-instance save format.
 inline void roll_budget(ItemInstance& item, Rng& rng) {
@@ -118,7 +125,7 @@ inline void roll_budget(ItemInstance& item, Rng& rng) {
 }
 inline void ensure_base_roll(ItemInstance& item) {
     if (!project_stats().items.count(item.def_id)) return;
-    static thread_local Rng rng(std::random_device{}());
+    static thread_local Rng rng(chance_seed());
     roll_budget(item, rng);
 }
 

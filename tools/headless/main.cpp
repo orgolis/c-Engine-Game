@@ -10,16 +10,17 @@
 // the SAME shared frame the editor uses (engine/core/ecs/gameplay_tick.h), so a
 // headless run and play mode cannot silently diverge.
 //
-// What it does NOT do: render, or load the OOP editor scene. It loads gameplay
-// state — the authorable ECS components that a `.gameplay` sidecar or a save
-// file holds — which is the half that matters for assertions about rules,
-// progression and combat. Scene geometry is the renderer's concern.
+// This file loads gameplay state only — the authorable ECS components that a
+// `.gameplay` sidecar or a save file holds — and ticks the rules: no scene, no
+// scripts, no physics. With --scenario the whole scene is played instead, and
+// judged: play_scenario.cpp.
 // ============================================================================
 #include "engine/core/ecs/register_all.h"
 #include "engine/core/ecs/gameplay_tick.h"
 #include "engine/core/ecs/gameplay_savegame.h"
 #include "engine/core/ecs/gameplay_text.h"
 #include "engine/core/ecs/world.h"
+#include "play_scenario.h"
 
 #include <cstdio>
 #include <cstring>
@@ -61,6 +62,8 @@ fs::path start_scene(const fs::path& project) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (asks_for_scenarios(argc, argv)) return play_scenarios(argc, argv);
+
     const bool  json    = flag(argc, argv, "--json");
     const int   frames  = std::atoi(opt(argc, argv, "--frames", "60"));
     const float hz      = static_cast<float>(std::atof(opt(argc, argv, "--rate", "60")));

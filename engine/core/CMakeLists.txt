@@ -22,3 +22,4 @@ add_subdirectory(world)     # World streaming: grid + cell load/unload + floatin
 add_subdirectory(vfx)       # VFX: CPU particle system + camera-facing billboards
 add_subdirectory(combat)    # Combat: frame-data hitbox windows + dodge/parry/poise
 add_subdirectory(vscript)   # Visual scripting core: graph -> bytecode -> VM (Road to the test game, A1)
+add_subdirectory(playtest)  # What a scenario presses and expects of the game (docs/testing/SCENARIOS.md)

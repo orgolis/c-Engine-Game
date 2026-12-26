@@ -227,6 +227,9 @@ public:
     void SetLook(float sensitivity, bool invert_y) { look_scale_ = sensitivity; look_invert_ = invert_y; }
     bool UiHasInput() const { return ui_has_input_; }
 
+    /// The scene that plays (null: none).
+    const std::shared_ptr<schizo::scene::Scene>& PlayedScene() const { return scene_; }
+
     /**
      * Get the player entity (if any)
      */

@@ -666,7 +666,8 @@ State). In a saved game, an entry goes by its Save Id.
 
 `gws run --headless --project <folder>` runs the gameplay rules without a window, on the scene
 the project starts with. What is switched off takes no part. `--save-to <file>` writes what the
-run has made of it.
+run has made of it. With `--scenarios` it plays the whole scene, with physics, player and scripts,
+and judges it: [Tests that play](../testing/SCENARIOS.md#tests-that-play).
 
 `gws screenshot` takes a picture of a scene as it is in the editor, not playing. It has only the
 3D picture, no panels:

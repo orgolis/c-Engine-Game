@@ -1,0 +1,6 @@
+item door_key
+  name Key
+  kind misc
+  max_stack 5
+  about It lies in front of the door.
+end

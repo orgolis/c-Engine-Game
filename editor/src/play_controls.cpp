@@ -1,6 +1,7 @@
 #include "play_controls.h"
 
 #include "play_settings.h"
+#include "play_test_host.h"
 #include "play_ui.h"
 #include "scene_playback_manager.h"
 
@@ -59,6 +60,7 @@ PlayControls& play_controls() { static PlayControls c; return c; }
 
 bool PlayControls::key_held(const Frame& f, int code) const {
     if (f.stunned) return false;
+    if (play_test().holds(code)) return true;
     if (test_frames_ > 0 && std::find(test_keys_.begin(), test_keys_.end(), code) != test_keys_.end()) return true;
     if (is_pad_code(code)) return pad_.down(pad_input(code)) && (pad_held(code) < 0 || pad_.down(pad_held(code)));
     if (code == kMouseWheelUp) return wheel_up_;

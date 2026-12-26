@@ -1,0 +1,18 @@
+VSCRIPT 2
+name	door
+graph	event	EventGraph	0	6
+node	1	event.trigger_enter	0.0	0.0		none	0	
+node	2	world.set_flag	260.0	0.0		none	0	
+pin	2	Key	string	door_open
+pin	2	Value	int	1
+node	3	entity.find	520.0	160.0		none	0	
+pin	3	Name	string	Door
+node	4	entity.set_position	780.0	0.0		none	0	
+pin	4	Position	vec3	0.0,4.5,-3.0
+node	5	world.emit_event	1040.0	0.0		none	0	
+pin	5	Name	string	door.opened
+link	1	Then	2	In
+link	2	Then	4	In
+link	3	Entity	4	Entity
+link	4	Then	5	In
+end

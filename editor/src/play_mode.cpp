@@ -6,9 +6,11 @@
 #include "ecs_bridge.h"
 #include "editor_scene.h"
 #include "editor_state.h"
-#include "nav_bake.h"
 #include "open_documents.h"
 #include "play_save.h"
+#include "play_settings.h"
+#include "play_step.h"
+#include "play_test_host.h"
 #include "play_ui.h"
 #include "play_wind.h"
 #include "profiler/profiler.h"
@@ -68,13 +70,8 @@ void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>&
             GWS_PROFILE_ZONE("play.gameplay_snapshot");
             if (!ec && st.ecs_bridge->save_gameplay(scene, snap.string(), /*for_play=*/true)) st.play_gameplay_snapshot = snap.string();
         }
-        st.ecs_bridge->clear_play();
     }
-    schizo::editor::play_message() = {};          // its time counts from the start of Play
-    schizo::editor::play_camera_shake() = 0.0f;
-    { GWS_PROFILE_ZONE("play.navmesh_bake"); schizo::editor::bake_navmesh_for_play(scene, st.scene_navmesh, st.nav_stats); }
-    bool started = false;
-    { GWS_PROFILE_ZONE("play.start_playback"); started = st.scene_playback_manager->StartPlayback(scene); }
+    const bool started = schizo::editor::StartPlayWorld(scene, st.ecs_bridge, *st.scene_playback_manager, st.scene_navmesh, st.nav_stats);
     if (!started) {
         // Said where the person is looking: with only the log, Play just did nothing.
         const bool no_player = !scene->GetEntityByName("Player");
@@ -83,9 +80,11 @@ void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>&
             : "Can't play: the player or its camera could not be set up (see the log)";
         spdlog::warn("Failed to start scene playback -- {}", why);
         st.set_status(why);
+        schizo::editor::play_test().problem(why);
         st.play_changes.Clear();
         return;
     }
+    if (st.ecs_bridge) schizo::editor::play_test().begin(schizo::editor::play_settings().map, *st.ecs_bridge);
     st.undo_redo_manager.BeginPlay();
     if (const size_t n = st.scene_playback_manager->WithoutCollision())
         st.set_status("Playing, but " + std::to_string(n) + (n == 1 ? " object has" : " objects have") + " no collision: the log says why");
@@ -97,6 +96,7 @@ void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>&
 void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
     GWS_PROFILE_ZONE("play.end");
     if (!st.scene_playback_manager) return;
+    schizo::editor::play_test().end();
     st.undo_redo_manager.FinishOpenEdits();       // while the snapshot can say what of it Stop takes back
     st.online_game.end_play();
     schizo::editor::scene_change().end();

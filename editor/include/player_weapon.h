@@ -23,7 +23,7 @@
 #include "material_cache.h"
 #include "primitive_meshes.h"
 #include "scene_playback_manager.h"
-#include "physics/jolt_physics.h"    // rounds stop on level geometry
+#include "physics_ray.h"             // rounds stop on level geometry
 
 #include "vulkan/vulkan_render_graph.h"
 
@@ -38,18 +38,6 @@
 #include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace schizo::editor {
-
-/// Level geometry as a gameplay ray (rounds and abilities stop at walls).
-inline schizo::ecs::WorldRayFn physics_world_ray(schizo::physics::PhysicsWorld* pw) {
-    return [pw](const glm::vec3& o, const glm::vec3& d, float max_t, float& t, glm::vec3& n) {
-        if (!pw) return false;
-        const auto hit = pw->raycast(o, d, max_t);
-        if (!hit.hit) return false;
-        t = hit.distance;
-        n = glm::dot(hit.normal, d) < 0.0f ? hit.normal : -hit.normal;
-        return true;
-    };
-}
 
 /// Where a shot or an ability starts and which way it goes. In first person
 /// that is the eye along the view. When the camera is away from the player
