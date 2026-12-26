@@ -954,9 +954,6 @@ int main() {
         o->AddComponent<CameraComponent>();
         o->AddComponent<FogVolumeComponent>();
         o->AddComponent<WaterComponent>();
-        o->AddComponent<ParticleEmitterComponent>();
-        o->AddComponent<SkinnedMeshComponent>();
-        o->AddComponent<NpcAgentComponent>();
         std::string wrong;
         std::set<std::string> names;
         int own = 0;
