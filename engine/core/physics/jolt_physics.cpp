@@ -4,6 +4,7 @@
 #include "profiler/profiler.h"
 #include <string>   // the step as a zone (the tracking tool)
 #include "jolt_physics.h"
+#include "contact_watch.h"
 #include "shape_cache.h"
 
 #include <spdlog/spdlog.h>
@@ -273,6 +274,7 @@ struct PhysicsWorld::Impl {
     std::unordered_map<uint32_t, Ref<Ragdoll>> ragdolls;   // after `system`: gone before it
     uint32_t                             next_ragdoll = 1;
     uint64_t                             serial = 0;
+    std::unique_ptr<ContactWatch>        contacts;   // once a body asked for them
 
     BodyId add(const RefConst<Shape>& shape, const BodyDesc& d, MotionType motion) {
         shapes.push_back(shape);
@@ -577,6 +579,7 @@ void PhysicsWorld::remove_body(BodyId id) {
     BodyInterface& bi = impl_->system.GetBodyInterface();
     BodyID bid(id);
     AABox around = bi.GetTransformedShape(bid).GetWorldSpaceBounds();
+    if (impl_->contacts) impl_->contacts->gone(id);
     bi.RemoveBody(bid);
     bi.DestroyBody(bid);
     if (impl_->n_bodies) --impl_->n_bodies;
@@ -585,9 +588,29 @@ void PhysicsWorld::remove_body(BodyId id) {
     bi.ActivateBodiesInAABox(around, BroadPhaseLayerFilter(), ObjectLayerFilter());
 }
 
+void PhysicsWorld::watch_contacts(BodyId id, bool on) {
+    if (id == kInvalidBody || (!on && !impl_->contacts)) return;
+    Impl& m = *impl_;
+    if (!m.contacts) m.contacts = std::make_unique<ContactWatch>(m.system);
+    if (m.contacts->asks(id) == on) return;
+    {
+        BodyLockWrite lock(m.system.GetBodyLockInterface(), BodyID(id));
+        if (!lock.Succeeded()) return;
+        // A lift that asks is told when it reaches a wall, too.
+        lock.GetBody().SetCollideKinematicVsNonDynamic(on);
+    }
+    m.contacts->ask(id, on);
+    m.system.SetContactListener(m.contacts->any() ? m.contacts.get() : nullptr);
+}
+
+bool PhysicsWorld::watches_contacts(BodyId id) const { return id != kInvalidBody && impl_->contacts && impl_->contacts->asks(id); }
+
+std::vector<Contact> PhysicsWorld::take_contacts() { return impl_->contacts ? impl_->contacts->take() : std::vector<Contact>{}; }
+
 void PhysicsWorld::step(float dt, int collision_steps) {
     GWS_PROFILE_ZONE("physics.step");
     const EPhysicsUpdateError error = impl_->system.Update(dt, collision_steps, impl_->temp_alloc.get(), impl_->jobs.get());
+    if (impl_->contacts) impl_->contacts->after_step();
     if (error != EPhysicsUpdateError::None && (impl_->too_much | error) != impl_->too_much) {
         impl_->too_much |= error;
         spdlog::warn("[physics] too much touches at once ({}{}{}): some contacts were left out of this step",
@@ -732,6 +755,22 @@ void PhysicsWorld::update_character(CharacterId id, const glm::vec3& velocity, f
                        m.system.GetDefaultBroadPhaseLayerFilter(LAYER_MOVING),
                        m.system.GetDefaultLayerFilter(LAYER_MOVING),
                        BodyFilter{}, ShapeFilter{}, *m.temp_alloc);
+    if (!m.contacts) return;
+    // The bodies it touches now, of those that asked. A gap of up to its skin still counts as touching;
+    // one it is only near (a speed below 0) keeps what has begun, and begins nothing.
+    std::vector<Contact> now;
+    for (const CharacterContact& c : ch->GetActiveContacts()) {
+        if (c.mBodyB.IsInvalid() || !m.contacts->asks(c.mBodyB.GetIndexAndSequenceNumber())) continue;
+        const Vec3 n = -c.mContactNormal;   // from the character towards the body
+        Contact t;
+        t.a = c.mBodyB.GetIndexAndSequenceNumber();
+        t.point = {static_cast<float>(c.mPosition.GetX()), static_cast<float>(c.mPosition.GetY()), static_cast<float>(c.mPosition.GetZ())};
+        t.normal = {-n.GetX(), -n.GetY(), -n.GetZ()};
+        const float speed = (Vec3(velocity.x, velocity.y, velocity.z) - c.mLinearVelocity).Dot(n);
+        t.speed = c.mHadCollision || c.mDistance <= ch->GetCharacterPadding() + 0.01f ? std::max(0.0f, speed) : -1.0f;
+        now.push_back(t);
+    }
+    m.contacts->character(id, std::move(now));
 }
 
 void PhysicsWorld::set_character_position(CharacterId id, const glm::vec3& pos) {

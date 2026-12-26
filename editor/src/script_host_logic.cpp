@@ -706,6 +706,30 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
         r.add(std::move(d));
     }
 
+    {
+        NodeDef d;
+        d.id = "event.contact_begin"; d.category = "Events"; d.title = "On Contact";
+        d.builtin = Builtin::Event;
+        d.tooltip = "Runs when something meets this object's collider: a crate, the ground, the player. Speed is how fast they came "
+                    "together, in m/s. Point is where they met, Normal points from the other thing towards this object.";
+        d.out("Then", kExec).out("Other", kEntity).out("Speed", kFloat).out("Point", kVec3).out("Normal", kVec3);
+        r.add(std::move(d)).keys("collision hit touch bump impact");
+    }
+    {
+        NodeDef d;
+        d.id = "event.contact_end"; d.category = "Events"; d.title = "On Contact End";
+        d.builtin = Builtin::Event;
+        d.tooltip = "Runs when something that met this object's collider parts from it.";
+        d.out("Then", kExec).out("Other", kEntity);
+        r.add(std::move(d)).keys("collision leave part");
+    }
+    start_with(r.fn("entity.watch_contacts", E, "Watch Contacts", [s](EntityId e, bool on) {
+        return API && API->watch_contacts && API->watch_contacts(API->ctx, e.id, on);
+    }, {"Entity", "Enabled", "Found"})
+        .tip("From now on the entity's collider reports what it touches, as the gameplay events contact.begin and contact.end about it. "
+             "A script with an On Contact node does this for its own object."),
+        {{"Enabled", Value::boolean(true)}});
+
     r.pure("world.biome_at", "World", "Biome At", [s](EntityId e) {
         char  name[64] = {};
         float w = 0.0f;
@@ -1110,6 +1134,7 @@ public:
                 e.name.rfind("event.ui_button:", 0) == 0 ||
                 e.name == "event.trigger_enter" || e.name == "event.trigger_exit")
                 wants_bus_ = true;
+            if (e.name == "event.contact_begin" || e.name == "event.contact_end") wants_bus_ = wants_contacts_ = true;
         }
         return true;
     }
@@ -1162,6 +1187,7 @@ public:
                     phase_ = Phase::Keys;
                     if (!begun_) {
                         begun_ = true;
+                        if (wants_contacts_ && api_ && api_->watch_contacts) api_->watch_contacts(api_->ctx, inst_->self, true);
                         vm.fire(*inst_, "event.begin_play");
                     }
                     break;
@@ -1226,6 +1252,13 @@ public:
                         const std::string_view n(name);
                         if (n == "trigger.enter") vm.fire(*inst_, "event.trigger_enter", &args[0], 1);
                         else if (n == "trigger.exit") vm.fire(*inst_, "event.trigger_exit", &args[0], 1);
+                        else if (n == "contact.end") vm.fire(*inst_, "event.contact_end", &args[0], 1);
+                        else if (n == "contact.begin") {
+                            float p[3] = {}, q[3] = {};
+                            if (api_->event_segment) api_->event_segment(api_->ctx, at, p, q);
+                            const Value met[4] = {args[0], args[2], Value::vec3(v3(p)), Value::vec3(v3(q) - v3(p))};
+                            vm.fire(*inst_, "event.contact_begin", met, 4);
+                        }
                     }
                     break;
                 }
@@ -1359,6 +1392,7 @@ private:
     struct Flag { std::string event; FlagCondition when; int was = -1; };   // -1: not looked at yet
     std::vector<Flag> flags_;
     bool             wants_bus_ = false;
+    bool             wants_contacts_ = false;   // an On Contact event: its object asks for them
     bool             begun_ = false;
     // Where this frame's work is (run_frame).
     enum class Phase : uint8_t { BeginPlay, Keys, Bus, Watch, Tick, Done };

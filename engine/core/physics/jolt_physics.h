@@ -86,6 +86,17 @@ struct CharacterDesc {
     float     max_slope_deg = 50.0f;  // steeper than this = not walkable (slides)
 };
 
+// Two things met, or parted (watch_contacts).
+struct Contact {
+    BodyId      a = kInvalidBody;            // when a character touched it: the body
+    BodyId      b = kInvalidBody;            // when a character touched `a`: none
+    CharacterId character = 0xFFFFFFFFu;     // the character that touched `a`
+    bool        begin = true;
+    glm::vec3   point{0.0f};                 // where they met
+    glm::vec3   normal{0.0f, 1.0f, 0.0f};    // from `a` towards the other one
+    float       speed = 0.0f;                // m/s at which they came together (0 for an end)
+};
+
 // A hash of what a shape (or a water field) is built from: 128 bits over the
 // bytes themselves, so what is kept by it can never be out of date.
 struct ContentHash {
@@ -195,6 +206,15 @@ public:
     glm::vec3 get_linear_velocity(BodyId id) const;
     // Instantaneous impulse at the body's center of mass (dynamic bodies).
     void      add_impulse(BodyId id, const glm::vec3& impulse);
+
+    // --- What touches what ---
+    // Bodies that ask are told of each thing they meet and part from: one begin and one
+    // end for a pair, whatever parts of them touch, and nothing when one falls asleep on
+    // the other. Those that don't ask cost nothing.
+    void      watch_contacts(BodyId id, bool on = true);
+    bool      watches_contacts(BodyId id) const;
+    // What happened since the last call, in an order that is the same in every run.
+    std::vector<Contact> take_contacts();
 
     // --- Ragdolls ---
     // Parts parents first. `velocity` is every part's to start with. 0 on failure.

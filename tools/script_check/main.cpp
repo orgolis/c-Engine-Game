@@ -239,6 +239,7 @@ static bool script_nodes_work(const std::shared_ptr<scene::Scene>& scn, editor::
         said("mesh %s (%.0f %.0f %.0f) %.2f", path, p[0], p[1], p[2], scale);
         return uint32_t(777);
     };
+    api.watch_contacts = [](void*, uint32_t e, bool on) { said("contacts %s %s", e ? "of someone" : "of no one", on ? "on" : "off"); return true; };
     api.open_scene = [](void*, const char* scene, const char* beside) { said("scene %s at %s", scene, beside); return true; };
     api.spawn_prefab = [](void*, const char* prefab, const float p[3], float yaw) {
         said("prefab %s (%.0f %.0f %.0f) %.0f", prefab, p[0], p[1], p[2], yaw);
@@ -325,6 +326,11 @@ static bool script_nodes_work(const std::shared_ptr<scene::Scene>& scn, editor::
     g.link(hit, "Then", param, "In"); g.link(hit, "Index", prior, "Event"); set(prior, "Status", Value::string("burn"));
     g.link(self, "Self", param, "Entity"); set(param, "Parameter", Value::string("heat")); g.link(prior, "Stacks", param, "Value");
 
+    // On Contact: its object asks to be told, and hears where it was met.
+    const int met = mk("event.contact_begin"), sparks = mk("effects.show");
+    g.link(met, "Then", sparks, "In"); set(sparks, "Effect", Value::string("dust"));
+    g.link(met, "Speed", sparks, "Scale"); g.link(met, "Point", sparks, "Position"); g.link(met, "Normal", sparks, "Direction");
+
     write_file("script_check_logic_nodes.lgraph", to_text(s).c_str());
     auto e = scn->CreateEntity("LogicNodes");
     auto sc = e->AddComponent<scene::ScriptComponent>(std::string("script_check_logic_nodes.lgraph"));
@@ -332,7 +338,7 @@ static bool script_nodes_work(const std::shared_ptr<scene::Scene>& scn, editor::
     sys.register_host(".lgraph", editor::make_logic_host());
     g_said.clear();
     const uint32_t id = e->GetId();
-    g_events = {{"other", 0.0f}, {"weapon.path", 0.0f}, {"damage", 0.0f, 0, id}};
+    g_events = {{"other", 0.0f}, {"weapon.path", 0.0f}, {"damage", 0.0f, 0, id}, {"contact.begin", 3.5f, 0, id}, {"contact.begin", 9.0f, 0, id + 1}};
     sys.update(scn, true, 0.1f, api);
     g_events.clear();
     const std::string status = sc->GetStatus();
@@ -341,6 +347,7 @@ static bool script_nodes_work(const std::shared_ptr<scene::Scene>& scn, editor::
 
     const std::string me = std::to_string(id);
     const std::vector<std::string> expected = {
+        "contacts of someone on",
         "montage " + me + " swing full 1.50 0.25 0.75",
         "montage " + me + " wave upper 1.00 0.10 0.20",
         "mesh part.glb (1 2 3) 1.00",
@@ -356,6 +363,7 @@ static bool script_nodes_work(const std::shared_ptr<scene::Scene>& scn, editor::
         "xp 502 6",
         "effect beam (10 11 12) (100 101 102) 1.00 10.00",
         "param " + me + " heat 42",
+        "effect dust (30 31 32) (270 270 270) 3.50 10.00",
     };
     const bool ok = g_said == expected;
     std::printf("  logic nodes for script functions: %d calls (expected %d), status '%s' -> %s\n", static_cast<int>(g_said.size()),

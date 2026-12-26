@@ -120,6 +120,7 @@ Delay, when the number means another event.
 | On Flag | When a comparison with a world flag becomes true: `door_open`, `keys >= 3`, `alarm == 0`. Gives its Value |
 | On Event About Me | The same, but only when this object is the event's target or instigator |
 | On Trigger Enter, On Trigger Exit | For a script on a trigger volume: an actor enters or leaves it |
+| On Contact, On Contact End | Something meets this object's collider, or parts from it: a crate, the ground, the player. Speed (m/s), Point and Normal say how hard and where. One event for a pair, however long they touch |
 
 **Timeline.** Runs a value from 0 to 1 over a duration: the way to open a door,
 move a platform or fade a light. Flow inputs Play, Play from Start, Stop,

@@ -195,6 +195,10 @@ void build_engine_module(pkpy::VM* vm) {
         }
         return VAR(id);
     });
+    vm->bind(mod, "watch_contacts(e: int, on: bool = True) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->watch_contacts && g_api->watch_contacts(g_api->ctx, earg(vm, args[0]), vm->py_bool(args[1]));
+        return VAR(ok);
+    });
     vm->bind(mod, "destroy(e: int) -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
         if (g_api && g_api->destroy_entity) g_api->destroy_entity(g_api->ctx, earg(vm, args[0]));
         return vm->None;

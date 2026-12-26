@@ -21,6 +21,7 @@
 #include "gameplay_attributes.h"
 #include "gameplay_tags.h"
 #include "gameplay_triggers.h"
+#include "gameplay_contacts.h"
 #include "gameplay_state_machine.h"
 #include "gameplay_combat.h"
 #include "gameplay_progression.h"
@@ -53,6 +54,7 @@ inline void register_all_components() {
     register_attribute_component();      // G0  AttributeSet
     register_tags_component();           // G0  Gameplay Tags
     register_trigger_components();       // G0  Trigger Volume / Trigger Actor
+    register_contact_component();        // G0  Contact Events
     register_state_machine_component();  // G1  State Machine
     register_combat_component();         // G2  Combat Actor
     register_progression_components();   // G3  Derived Stats / Regeneration / Progression

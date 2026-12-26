@@ -16,6 +16,7 @@ returns "1" when the verbs after it in the table are there.
 | `set_bone_rotation(e, bone, degrees)` | `engine.encounter_api` | a turn added on top of the animated pose (a head that tracks) |
 | `spawn_mesh(path, pos, scale)` | `engine.encounter_api` | a model with no collision (debris, a visual effect mesh) |
 | `spawn_prefab(prefab, pos, yaw)` | `engine.spawn_prefab` | a prefab of the project with its scripts, gameplay components and bodies; its first object, 0 when it cannot be read. `destroy_entity` takes it away, Stop too. In an online game the host places it and the others get it |
+| `watch_contacts(e, on)` | `engine.contacts` | from now on the entity's collider reports what it touches: the events `contact.begin` and `contact.end` with it as target, instigator the other object, value the speed in m/s, `event_segment` the place and one metre along the normal |
 | `set_damage_receiver(part, owner, multiplier)` | `engine.combat_api` | a hurtbox `part` passes its damage to `owner`'s health, times `multiplier` (a weak point) -- many parts, one health pool |
 | `bone_point(e, bone, model_point, out)` | `engine.animation_events` | a point of the model (its own space, as modelled) carried by a bone as posed now, in the world: a hit region's middle, a jaw's tip |
 | `play_montage(e, clip, slot, rate, blend_in, blend_out)` | `engine.animation_graph` | a one-shot over a character's graph on a slot's bones (`upper`, `full`, or its graph's own); without a graph, the whole body plays it |

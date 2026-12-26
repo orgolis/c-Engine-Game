@@ -135,6 +135,7 @@ target_sources(editor
         src/open_documents.cpp
         src/definitions_window.cpp
         src/open_project.cpp
+        src/play_contacts.cpp
         src/play_controls.cpp
         src/play_mode.cpp
         src/scene_change.cpp

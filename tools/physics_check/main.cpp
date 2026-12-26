@@ -749,6 +749,78 @@ int main() {
         fs::remove_all(folder, ec);
     }
 
+    // (18) Contacts: one begin and one end for a pair, however it lies there and sleeps.
+    {
+        struct Run { std::vector<Contact> all; BodyId floor = 0, crate = 0, shy = 0; float rest_speed = 0.0f; size_t while_asleep = 0; };
+        const auto run = [&] {
+            Run r;
+            PhysicsWorld w; w.init(glm::vec3(0, -9.81f, 0));
+            BodyDesc d;
+            const auto hill = hills(16, 40.0f, 0.0f);   // a floor of many triangles
+            std::vector<glm::vec3> flat = hill;
+            for (glm::vec3& p : flat) p.y = 0.0f;
+            d.restitution = 0.0f;
+            r.floor = w.add_mesh_body(flat, d);
+            d.restitution = 0.0f;                       // (each time it bounces is another begin)
+            d.half_extents = glm::vec3(1.5f, 0.5f, 1.5f);
+            d.position = {0.0f, 5.5f, 0.0f};
+            r.crate = w.add_body(d);
+            d.position = {10.0f, 5.5f, 0.0f};
+            r.shy = w.add_body(d);                      // (never asked)
+            w.watch_contacts(r.crate);
+            const auto step = [&](int n) {
+                for (int s = 0; s < n; ++s) w.step(1.0f / 60.0f);
+                const auto c = w.take_contacts();
+                r.all.insert(r.all.end(), c.begin(), c.end());
+                return c.size();
+            };
+            step(120);
+            r.while_asleep = step(300);                 // it lies there and falls asleep
+            w.set_linear_velocity(r.crate, {0.0f, 6.0f, 0.0f});
+            step(20);                                   // up: parted
+            w.remove_body(r.floor);
+            step(5);
+            return r;
+        };
+        const Run a = run(), b = run();
+        const bool one = a.all.size() == 2 && a.all[0].begin && !a.all[1].begin && a.while_asleep == 0;
+        // It fell 5 m: 9.9 m/s.
+        const bool hard = one && std::fabs(a.all[0].speed - 9.9f) < 0.4f && std::fabs(a.all[0].point.y) < 0.05f && std::fabs(std::fabs(a.all[0].normal.y) - 1.0f) < 0.01f;
+        bool same = a.all.size() == b.all.size();
+        for (size_t i = 0; same && i < a.all.size(); ++i)
+            same = a.all[i].a == b.all[i].a && a.all[i].b == b.all[i].b && a.all[i].speed == b.all[i].speed && a.all[i].point == b.all[i].point;
+
+        // A character walks against a crate that asks, stands there, and goes away; a lift that asks reaches a wall.
+        PhysicsWorld w; w.init(glm::vec3(0, -9.81f, 0));
+        BodyDesc d;
+        d.motion = MotionType::Static;
+        d.half_extents = {20.0f, 0.5f, 20.0f}; d.position = {0.0f, -0.5f, 0.0f};
+        w.add_body(d);
+        d.half_extents = {0.5f, 1.0f, 2.0f}; d.position = {3.0f, 1.0f, 0.0f};
+        const BodyId wall = w.add_body(d);
+        d.motion = MotionType::Kinematic; d.half_extents = glm::vec3(0.5f); d.position = {8.0f, 1.0f, 0.0f};
+        const BodyId lift = w.add_body(d);
+        w.watch_contacts(wall);
+        w.watch_contacts(lift);
+        CharacterDesc cd; cd.position = {0.0f, 1.0f, 0.0f};
+        const CharacterId who = w.add_character(cd);
+        for (int s = 0; s < 180; ++s) {
+            w.update_character(who, {s < 100 ? 3.0f : -3.0f, w.character_on_ground(who) ? 0.0f : -3.0f, 0.0f}, 1.0f / 60.0f);
+            if (s < 80) w.move_kinematic(lift, {8.0f - 0.05f * static_cast<float>(s + 1), 1.0f, 0.0f}, glm::quat(1, 0, 0, 0), 1.0f / 60.0f);
+            else        w.set_linear_velocity(lift, glm::vec3(0.0f));
+            w.step(1.0f / 60.0f);
+        }
+        int walked = 0, left = 0, reached = 0;
+        for (const Contact& c : w.take_contacts()) {
+            if (c.character == who && c.a == wall) (c.begin ? walked : left) += 1;
+            if (c.character != who && c.begin && ((c.a == wall && c.b == lift) || (c.a == lift && c.b == wall))) ++reached;
+        }
+        const bool others = walked == 1 && left == 1 && reached == 1;
+        std::printf("  [18] contacts: %zu told (%zu asleep), at %.2f m/s; twice the same: %s; a character's %d/%d, a lift's %d -> %s\n", a.all.size(), a.while_asleep,
+                    a.all.empty() ? 0.0f : a.all[0].speed, same ? "yes" : "no", walked, left, reached, one && hard && same && others ? "OK" : "FAIL");
+        failures += one && hard && same && others ? 0 : 1;
+    }
+
     std::printf("physics_check: %s\n", failures == 0 ? "ALL OK" : "FAILURES");
     return failures == 0 ? 0 : 1;
 }

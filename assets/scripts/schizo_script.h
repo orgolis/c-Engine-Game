@@ -260,6 +260,11 @@ typedef struct SchizoScriptApi {
     // everything else is as the new scene says. beside: the object there at which the player appears
     // ("" where the scene has them). 0 without such a scene, and in an online game.
     bool     (*open_scene)(void* ctx, const char* scene, const char* beside);
+    // From now on (or no longer) the entity's collider reports what it touches (0.9.55; query
+    // engine.contacts first), as the events "contact.begin" and "contact.end" with it as their target:
+    // instigator the other object (0 for one without gameplay), value how fast they came together in m/s;
+    // event_segment gives the place and, one metre further, the direction away from the other thing.
+    bool     (*watch_contacts)(void* ctx, unsigned e, bool on);
 
 } SchizoScriptApi;
 

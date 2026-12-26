@@ -321,6 +321,10 @@ struct ScriptApi {
     // The game goes on in another scene of the project (0.9.55; engine.open_scene), with the player's
     // gameplay components and the world flags; they appear at the object named `beside`, if one is given.
     bool (*open_scene)(void* ctx, const char* scene, const char* beside) = nullptr;
+    // From now on (or no longer) the entity's collider reports what it touches (0.9.55; engine.contacts),
+    // as the events contact.begin and contact.end about it: instigator the other object, value the speed
+    // in m/s, event_segment the place and one metre along the normal.
+    bool (*watch_contacts)(void* ctx, uint32_t e, bool on) = nullptr;
 
 };
 

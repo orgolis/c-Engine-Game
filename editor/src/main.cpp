@@ -9984,7 +9984,8 @@ int main(int argc, char** argv) {
             if (editor_state.scene_playback_manager &&
                 editor_state.scene_playback_manager->IsPlaying())
                 { GWS_PROFILE_ZONE("playback_update");
-                  editor_state.scene_playback_manager->Update(delta_time); }
+                  editor_state.scene_playback_manager->Update(delta_time);
+                  editor_state.play_contacts.frame(editor_state.editor_scene->GetScene(), ecs_bridge, *editor_state.scene_playback_manager); }
             else {
                 // In edit mode, still need to update the scene so transforms are recalculated
                 // This ensures the hierarchy MarkDirty cascade works in the editor

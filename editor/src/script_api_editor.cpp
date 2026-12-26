@@ -16,6 +16,7 @@
 #include "biome_water.h"
 #include "command_palette.h"
 #include "editor_extensions.h"
+#include "ecs/gameplay_contacts.h"
 #include "scene_playback_manager.h"
 #include "ecs_bridge.h"
 
@@ -621,6 +622,7 @@ int api_get_setting(void*, const char* name, char* out, int size) {
         return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.spawn_prefab") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.open_scene") == 0) return copy_out("1", out, size);
+    if (name && std::strcmp(name, "engine.contacts") == 0) return copy_out("1", out, size);
     return copy_out(name ? schizo::editor::play_settings().get(name) : std::string(), out, size);
 }
 int api_next_setting(void*, const char* name, char* out, int size) {
@@ -852,6 +854,13 @@ bool api_event_get(void* ctx, int index, char* name_out, int name_size, uint32_t
     return true;
 }
 
+bool api_watch_contacts(void* ctx, uint32_t id, bool on) {
+    ecs::World* w; ecs::Entity e;
+    if (!gp_entity(ctx, id, w, e)) return false;
+    if (on && !w->has<ecs::ContactEvents>(e)) w->add<ecs::ContactEvents>(e, ecs::ContactEvents{});
+    if (!on && w->has<ecs::ContactEvents>(e)) w->remove<ecs::ContactEvents>(e);
+    return true;
+}
 bool api_event_segment(void* ctx, int i, float start[3], float end[3]) {
     auto* c = C(ctx);
     feed_refresh(c);
@@ -1152,6 +1161,7 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     api.spawn_primitive    = &api_spawn;
     api.spawn_prefab       = &api_spawn_prefab;
     api.open_scene         = &api_open_scene;
+    api.watch_contacts     = &api_watch_contacts;
     api.destroy_entity     = &api_destroy;
     api.set_velocity       = &api_set_velocity;
     api.add_impulse        = &api_add_impulse;
