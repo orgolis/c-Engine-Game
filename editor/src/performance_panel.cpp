@@ -2,6 +2,7 @@
 
 #include "editor_rest.h"
 #include "editor_state.h"
+#include "frame_start.h"
 #include "tracking_panel.h"
 
 #include "gws/platform/user_dirs.h"
@@ -52,6 +53,8 @@ struct Numbers {
     bool                    hold = false;
     gws::profile::CalmTimes cpu, others, gpu;
     float                   gpu_load = 0.0f;
+    double                  input_ms = 0.0, input_sum = 0.0;   // from the hand to the screen
+    int                     input_n = 0;
     gws::mem::FrameMem      heap{};
     decltype(gws::mem::zones()) heap_zones;
     gws::gpumem::FrameGpu   gpu_memory{};
@@ -77,7 +80,11 @@ void gather(Numbers& n) {
     const double frame = static_cast<double>(cpu.last_frame_ns()) / 1.0e6;
     n.others.end_frame(frame, now);
     n.gpu.end_frame(gpu.get_total_gpu_time_ms(), now);
+    if (const auto& d = frame_start().delay(); d.shown()) { n.input_sum += d.ms(); ++n.input_n; }
     if (!n.cpu.end_frame(frame, now)) return;
+    if (n.input_n) n.input_ms = n.input_sum / n.input_n;
+    n.input_sum = 0.0;
+    n.input_n = 0;
 
     n.gpu_load = gpu.get_gpu_load_percent();
     if (gws::mem::active()) {
@@ -141,6 +148,11 @@ void draw_performance_panel(EditorState& editor_state, const engine::network::Ne
     std::snprintf(overlay, sizeof overlay, "%.1f ms  (%.0f FPS), longest %.1f ms%s",
                   frame_ms, frame_ms > 0.0 ? 1000.0 / frame_ms : 0.0, n.cpu.longest_ms(), resting ? ", resting" : "");
     ImGui::PlotLines("##frame", hist, IM_ARRAYSIZE(hist), hist_i, overlay, 0.0f, 33.0f, ImVec2(0.0f, 45.0f));
+    if (n.input_ms > 0.0) ImGui::Text("From the hand to the screen: %.0f ms", n.input_ms);
+    else                  ImGui::TextDisabled("From the hand to the screen: not known yet");
+    ImGui::SetItemTooltip("From a key, a click or a movement of the mouse to the picture that shows it.\n"
+                          "What the mouse and the screen take themselves comes on top.\n"
+                          "With vsync a finished picture waits for the screen's next refresh.");
     ImGui::Checkbox("Hold the numbers", &n.hold);
     ImGui::SetItemTooltip("They are averages of half a second, and change twice a second.\nHeld, they stay as they are: to read them, or to compare.");
     // ---- Trace (the tracking tool, trace.h): the raw timeline of the last frames ----

@@ -87,6 +87,9 @@ enum class When : uint8_t { Live, Start };
       "or once the one before that is, when the work does not fit (VK_KHR_present_wait; without it the frame time " \
       "is smoothed). Low latency waits for the last frame. Two at a time: always the one before last (to compare)", \
       "steady|off|low latency|two at a time")                                                                       \
+    X(InputFirst,    "GWS_INPUT_FIRST",    "Rendering", Flag, Live, 0, 1, "Input before the waits",                  \
+      "Keys and mouse are read before the loop waits for the screen and the card, as they used to be; "             \
+      "the picture shows an input that is older by the wait (to compare)", "")                                       \
     /* ---- Animation ---------------------------------------------------------------------------------------- */  \
     X(NoAnimLod,     "GWS_NO_ANIM_LOD",    "Animation", Flag, Live, 0, 1, "No animation LOD",                       \
       "Far characters animated every frame like near ones", "")                                                     \

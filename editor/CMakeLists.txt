@@ -208,6 +208,7 @@ target_sources(editor
         src/online_game.cpp
         src/tracking_panel.cpp
         src/performance_panel.cpp
+        src/frame_start.cpp
         src/live_panel.cpp
         src/debug_shapes.cpp
         src/debug_view.cpp

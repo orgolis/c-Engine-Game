@@ -24,6 +24,7 @@
 // second frame twice as long.
 // ============================================================================
 #include "frame_pacing.h"
+#include "input_delay.h"
 #include "present_mode_choice.h"
 
 #include <algorithm>
@@ -64,39 +65,58 @@ struct Run {
     double   late = 0.0;        // the part of the frames that take two refreshes
     int      changes = 0;       // how often the rule changed its mind
     uint32_t behind = 0;        // what it said last
+    double   delay = 0.0;       // ms from an input to the picture that shows it, on average
+    double   measured = 0.0;    // the same as InputDelay says, which only sees the loop
 };
 
 /// Two frames in flight, as in the editor: half a frame's work, the wait for the card to
 /// finish the frame before last, a free image, the rest. `wait_for`: which present a frame
 /// waits for at its start (FramePacer::behind). The work varies by `noise` of itself.
 /// `card`: from its first pass to the end of its last.
-Run run(double cpu, double card, uint32_t images, const std::function<uint32_t(double, double)>& wait_for, double noise = 0.06, int frames = 1000) {
+Run run(double cpu, double card, uint32_t images, const std::function<uint32_t(double, double)>& wait_for, double noise = 0.06, int frames = 1000, bool input_first = false) {
     uint32_t seed = 12345;
     const auto vary = [&](double v, double unrest) {
         seed = seed * 1664525u + 1013904223u;
         return v * (1.0 + unrest * (static_cast<double>(seed >> 8) / 8388608.0 - 1.0));
     };
-    std::vector<double> start, done, shown;
+    std::vector<double> start, done, shown, read;
     Run    r;
+    gws::renderer::gpu::InputDelay delay;
+    int  measured = 0;
+    const auto look = [&](double at, bool at_once = false) {
+        uint64_t there = 0;                 // (pictures count from 1)
+        while (there < shown.size() && shown[there] <= at) ++there;
+        const uint64_t before = delay.shown();
+        delay.look(there, at / 1000.0, at_once);
+        if (there > 200 && delay.shown() != before) { r.measured += delay.ms(); ++measured; }
+    };
     double now = 0.0, worked = cpu;
     for (int k = 0; k < frames; ++k) {
         const uint32_t behind = wait_for(worked, std::max(0.0, vary(card, noise * 0.3) - PacingRoom::kPasses));
         if (k && behind != r.behind) ++r.changes;
         r.behind = behind;
         const int first = k - 1 - static_cast<int>(behind);
-        if (first >= 0) now = std::max(now, shown[static_cast<size_t>(first)]);
+        const auto read_input = [&] { read.push_back(now); delay.read(now / 1000.0); };
+        if (input_first) read_input();
+        if (first >= 0 && shown[static_cast<size_t>(first)] > now) { now = shown[static_cast<size_t>(first)]; look(now, true); }
+        if (!input_first) read_input();
         start.push_back(now);
         worked = vary(cpu, noise);
         now += worked * 0.4;
         if (k >= 2) now = std::max(now, done[static_cast<size_t>(k - 2)]);
         const int replaced = k - static_cast<int>(images) + 1;   // its image is free once this one is on screen
         if (replaced >= 0) now = std::max(now, shown[static_cast<size_t>(replaced)]);
+        look(now);
         now += worked * 0.6;
+        look(now);
+        delay.handed(static_cast<uint64_t>(k) + 1);
         done.push_back(std::max(now + PacingRoom::kStart, k ? done.back() : 0.0) + vary(card, noise * 0.3));
         double at = std::ceil((done.back() + PacingRoom::kScreen) / kRefresh) * kRefresh;
         if (k) at = std::max(at, shown.back() + kRefresh);
         shown.push_back(at);
     }
+    for (size_t k = 200; k < shown.size(); ++k) r.delay += (shown[k] - (read[k] + read[k - 1]) * 0.5) / static_cast<double>(shown.size() - 200);
+    r.measured /= std::max(1, measured);
     std::vector<double> ms;
     for (size_t k = 200; k + 1 < start.size(); ++k) ms.push_back(start[k + 1] - start[k]);
     for (size_t k = 0; k < ms.size(); ++k) {
@@ -154,6 +174,19 @@ void check_pacing() {
         uint32_t   says = 1;
         for (int k = 0; k < 100; ++k) says = std::max(says, blind.behind(11.0, 0.0, kRefresh));
         check(says == 1, "the card's time not known: as before");
+    }
+    {
+        const auto one = [](double, double) { return 1u; };
+        const Run now = run(3.5, 3.0, 4, one), first = run(3.5, 3.0, 4, one, 0.06, 1000, true), queued = run(3.5, 3.0, 5, [](double, double) { return 3u; });
+        std::snprintf(b, sizeof b, "from the hand to the screen: %.1f ms, and %.1f ms with the input read before the wait", now.delay, first.delay);
+        check(now.delay < first.delay - 5.0, b);
+        std::snprintf(b, sizeof b, "with two pictures more on their way it is %.1f ms", queued.delay);
+        check(queued.delay > now.delay + 1.5 * kRefresh, b);
+        std::snprintf(b, sizeof b, "what is measured in the loop is right to 2 ms: %.1f, %.1f and %.1f ms", now.measured, first.measured, queued.measured);
+        check(std::abs(now.measured - now.delay) < 2.0 && std::abs(first.measured - first.delay) < 2.0 && std::abs(queued.measured - queued.delay) < 2.0, b);
+        InputDelay hidden;                  // a window that shows nothing: nothing is known, and nothing grows
+        for (uint64_t k = 1; k < 100; ++k) { hidden.read(static_cast<double>(k)); hidden.handed(k); }
+        check(hidden.shown() == 0 && hidden.on_their_way() == 8 && hidden.next() == 92, "pictures that are never shown are let go");
     }
     check(swapchain_images(2, 0, true) == 4 && swapchain_images(2, 3, true) == 3 && swapchain_images(2, 0, false) == 3,
           "three frames on their way have four images, as far as the screen allows");

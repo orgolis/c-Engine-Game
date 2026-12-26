@@ -183,6 +183,19 @@ scene that loads therefore is not reported.
 **Find where** then records the call stack of one allocation in 16 made in that
 zone and names the lines by the bytes they still hold.
 
+### From the hand to the screen
+
+View > Performance shows how long it takes from a key, a click or a movement of the mouse to the
+picture that shows it, and a capture has it as the counter `frame.input_ms`. It is measured, not
+estimated: each picture is followed from the moment its input was read until the screen shows it
+(with vsync, `VK_KHR_present_wait`) or the card has finished it (without). Half the time between two
+readings is added, because a key that is pressed waits for the next one. What the mouse and the
+screen take themselves comes on top.
+
+A frame first waits, for the screen and for the card, and reads the input after that
+(`frame_start.h`), so the wait does not make the input older. Debug switches > Rendering > **Input
+before the waits** (`GWS_INPUT_FIRST=1`) turns that round, to compare.
+
 ### Frame pacing
 
 With vsync on, a loop that runs ahead of the display used to be held back in

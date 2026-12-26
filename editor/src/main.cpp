@@ -63,8 +63,7 @@
 #include "live_panel.h"      // View > Debug switches: the live switches and a before/after split
 #include "memory/memory.h"
 #include "vulkan/hzb_streak.h"   // HZB hysteresis table
-#include "vulkan/frame_pacing.h"
-#include "window_refresh.h"
+#include "frame_start.h"
 #include "profiler/profiler.h" // scoped CPU zones, per-thread (Stage 0.6)
 #include "profiler/trace.h"    // the tracking tool: raw timeline for ui.perfetto.dev
 #include "profiler/sampler.h"  // inside a zone, down to the line (D4)
@@ -6611,6 +6610,7 @@ int main(int argc, char** argv) {
             link.access = static_cast<schizo::editor::AssistantLink::Access>(frame_limit == 0 ? render_settings.assistant : std::atoi(std::getenv("GWS_TEST_ASSISTANT")));
             link.begin(GWS_ENGINE_VERSION, [] { glfwPostEmptyEvent(); });
         }
+        schizo::editor::frame_start().begin(device.get_device(), glfw_window, frame_fences);
         auto rest = [&, frame_began = glfwGetTime(), scene_was = static_cast<const void*>(nullptr)]() mutable {
             schizo::editor::EditorRest::Now now;
             now.seconds  = glfwGetTime();
@@ -6635,7 +6635,21 @@ int main(int argc, char** argv) {
         };
         while (!closing()) {
             if (may_rest) rest();
-            { GWS_PROFILE_ZONE("poll_events"); glfwPollEvents(); }
+            // First the waits, then the input: what it is made from is as new as can be (frame_start.h).
+            // Both lie before the time is read, so delta_time is the paced interval; FrameWait keeps
+            // the waits out of the frame's work.
+            const auto read_input = [] {
+                GWS_PROFILE_ZONE("poll_events");
+                glfwPollEvents();
+                schizo::editor::frame_start().read(/*woken=*/g_frame_rest_ms > 0.0);
+            };
+            const bool input_first = ::gws::live::on(::gws::live::InputFirst);
+            if (input_first) read_input();
+            {
+                FrameWait fw_;
+                schizo::editor::frame_start().wait(swapchain, current_frame, g_frame_work_ms, engine::vulkan::GPUProfiler::instance().get_total_gpu_time_ms());
+            }
+            if (!input_first) read_input();
             // F11 (not while typing), or the Full screen button: the game view
             // full screen and back.
             {
@@ -6890,36 +6904,6 @@ int main(int argc, char** argv) {
             g_cp.reset();
             g_cp.mark("frame_begin");
 
-            // Frame pacing (vsync). Left alone, a loop that runs ahead of the
-            // display is held back by the fence and the swapchain in uneven
-            // pairs -- 23, 4, 22, 4 ms at 75 Hz, 13.3 on average -- and the
-            // simulation, which advances by the time between frames, judders
-            // while the screen still refreshes evenly. Waiting until the frame
-            // before last is on screen starts every frame one refresh after the
-            // one before. Work that does not fit into the two refreshes a frame
-            // has then would take every second frame twice as long: it waits for
-            // the one before that (frame_pacing.h). Low latency waits for the last
-            // frame instead: one frame less delay, but a frame that misses its
-            // refresh costs two.
-            // Before the time is read, so delta_time is the paced interval;
-            // FrameWait keeps the wait out of the frame's work.
-            const int frame_pacing = ::gws::live::int_or(::gws::live::FramePacing, 0);  // 0 steady, 1 off, 2 low latency, 3 always the one before last
-            const bool paced = frame_pacing != 1 && swapchain && swapchain->pacing_available();
-            // For the frame verdicts (capture.h diagnose): a wait with the GPU
-            // idle is the display with vsync, something outside without it.
-            gws::trace::counter("frame.vsync", gws::renderer::gpu::VulkanSwapchain::vsync() ? 1.0 : 0.0);
-            if (paced) {
-                GWS_PROFILE_ZONE("wait_for_display");
-                FrameWait fw_;
-                static gws::renderer::gpu::FramePacer pacer;
-                static double refresh_ms = 0.0;
-                if (frame_count % 120 == 0 || refresh_ms <= 0.0) refresh_ms = schizo::editor::window_refresh_ms(glfw_window);
-                const uint32_t fitting = pacer.behind(g_frame_work_ms, engine::vulkan::GPUProfiler::instance().get_total_gpu_time_ms(), refresh_ms);
-                const uint32_t behind = frame_pacing == 2 ? 0 : frame_pacing == 3 ? 1 : fitting;
-                gws::trace::counter("frame.behind", behind);
-                swapchain->wait_presented(behind, 100'000'000ull);
-            }
-
             {
                 // The spike catcher follows its switch; a spike saved says so (its cause and
                 // its file) when no other message is there: it comes seconds after its frame,
@@ -7100,7 +7084,7 @@ int main(int argc, char** argv) {
             // Vsync without VK_KHR_present_wait: the frames still start unevenly,
             // so the simulation steps by the mean of the last four intervals,
             // which is the refresh interval give or take.
-            if (frame_pacing != 1 && !paced && gws::renderer::gpu::VulkanSwapchain::vsync()) {
+            if (::gws::live::int_or(::gws::live::FramePacing, 0) != 1 && !schizo::editor::frame_start().paced() && gws::renderer::gpu::VulkanSwapchain::vsync()) {
                 static float dt_hist[4] = {};
                 static int dt_n = 0, dt_k = 0;
                 dt_hist[dt_k] = delta_time;
@@ -11466,6 +11450,9 @@ int main(int argc, char** argv) {
             // "the GPU was busy" apart from "we stalled reading its answers",
             // and that is the only question worth asking here. Same defect as
             // the four scope bugs in F12, one layer in.
+            //
+            // (Most of the wait is behind us: it comes before the input is read, frame_start.h.)
+            schizo::editor::frame_start().look(swapchain);
             { GWS_PROFILE_ZONE("wait_prev_frame_fence");
             FrameWait fw_;
             if (vkWaitForFences(device.get_device(), 1, &frame_fences[current_frame],
@@ -13787,6 +13774,7 @@ int main(int argc, char** argv) {
             { GWS_PROFILE_ZONE("present");
               FrameWait fw_;
               swapchain->present_image(image_index, present_sems[image_index]); }
+            schizo::editor::frame_start().handed(swapchain, current_frame);
             current_frame = (current_frame + 1) % kMaxFrames;
             ++frame_count;
 
