@@ -133,6 +133,10 @@ std::vector<Line> as_file_lines(std::vector<Line> lines, bool has_picture) {
 Objects objects_from(const std::vector<Line>& lines) {
     ObjectText text;
     text.text = "PREFAB_VERSION=" + std::to_string(SceneSerializer::kSceneFormat) + "\n\n[ENTITY_0]\n";
+    // Some components are there because a line of their own says so, not because of their settings.
+    for (const char* name : {"MESH_RENDERER", "COLLIDER", "CAMERA", "AUDIO_SRC", "AUDIO_LISTENER"})
+        if (std::any_of(lines.begin(), lines.end(), [&](const Line& l) { return l.key.starts_with(std::string(name) + "_"); }))
+            text.text += std::string("HAS_") + name + "=1\n";
     for (const Line& l : lines) text.text += l.key + "=" + l.value + "\n";
     const auto made = SceneSerializer::ReadObjects(text, 1, nullptr, [](std::vector<SceneSerializer::Objects>&) {});
     if (made.empty() || made.front().empty()) throw Stop{"the lines cannot be read"};

@@ -45,7 +45,7 @@ public:
         ++frames_;
         total_ += frame_ms;
         worst_ = std::max(worst_, frame_ms);
-        if (hold || (since_ >= 0.0 && now - since_ < every && now >= since_)) {
+        if (hold || (since_ >= 0.0 && now - since_ < every - 1e-6 && now >= since_)) {
             // Held for long, or many frames: only the last ones count.
             if (hold && now - since_ >= every) start(now);
             return false;
@@ -90,7 +90,8 @@ private:
         for (std::size_t i = 1; i < all.size(); ++i)
             for (std::size_t k = i; k > 0 && all[k].ms > all[k - 1].ms * 1.15 + 0.02; --k) std::swap(all[k], all[k - 1]);
         order_.clear();
-        for (const Row& r : all) order_.push_back(r.name);
+        if (frames_ >= 5)        // (what one frame cost most is not yet the order to stay in)
+            for (const Row& r : all) order_.push_back(r.name);
 
         // Each beneath what it is a part of.
         std::unordered_map<std::string, std::vector<std::size_t>> inside;
