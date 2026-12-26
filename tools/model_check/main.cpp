@@ -597,7 +597,7 @@ static int check_two_sides(VulkanDevice& device, MaterialPool* pool, VkDescripto
     look.sheen.w = 1.0f;
     const auto two = Material::create(pool, look, nullptr, nullptr, nullptr, nullptr, nullptr);
 
-    struct Seen { size_t pixels = 0; glm::vec3 middle{0.0f}; uint32_t calls = 0, triangles = 0, backs = 0; };
+    struct Seen { size_t pixels = 0, sideways = 0; glm::vec3 middle{0.0f}; uint32_t calls = 0, triangles = 0, backs = 0; };
     const auto draw = [&](const std::vector<DrawItem>& draws, const glm::vec3& eye) {
         const glm::mat4 view = glm::lookAt(eye, glm::vec3(eye.x, eye.y, 0.0f), glm::vec3(0, 1, 0));
         glm::mat4 proj = glm::perspective(glm::radians(60.0f), 1.0f, 0.1f, 100.0f);
@@ -648,6 +648,7 @@ static int check_two_sides(VulkanDevice& device, MaterialPool* pool, VkDescripto
             const glm::vec4 n = glm::unpackHalf4x16(half4);
             if (std::abs(n.w - 0.25f) > 0.01f) continue;
             ++seen.pixels;
+            seen.sideways += n.x > 0.5f ? 1 : 0;
             if (i == kSize / 2 * kSize + kSize / 2) seen.middle = glm::vec3(n);
         }
         return seen;
@@ -690,6 +691,35 @@ static int check_two_sides(VulkanDevice& device, MaterialPool* pool, VkDescripto
     check(ball_one.backs > 0 && ball_two.backs == ball_one.backs && ball_two.triangles == ball_one.triangles && ball_two.pixels == ball_one.pixels,
           "a closed ball with two sides costs what one with one side does: " + std::to_string(ball_two.triangles) + " triangles, " + std::to_string(ball_two.backs) + " left out");
     check(bowl_two.backs == 0 && bowl_two.pixels > 200, "and no back of a bowl is left out");
+
+    // A sheet whose second level of detail looks another way, 3 m off: before the levels
+    // change, in the middle of the change, and after it.
+    points.clear();
+    for (const glm::vec3 looks : {glm::vec3(0, 0, 1), glm::vec3(1, 0, 0)})
+        for (const glm::vec2 c : {glm::vec2(-1, -1), glm::vec2(1, -1), glm::vec2(1, 1), glm::vec2(-1, 1)}) {
+            SceneVertex v{};
+            v.position = glm::vec3(c, 0);
+            v.normal   = looks;
+            v.tangent  = {0, 1, 0, 1};
+            points.push_back(v);
+        }
+    for (const bool many : {true, false}) {
+        ::gws::live::g_slots[alone].set.store(!many);
+        Seen at[3];
+        for (int i = 0; i < 3; ++i) {
+            std::vector<Submesh> parts(1);
+            parts[0].lods.push_back({0, 6, 0.0f});
+            parts[0].lods.push_back({6, 6, i == 0 ? 10.0f : i == 1 ? 3.0f / 0.975f : 2.9f});
+            const auto levels = Mesh::create(&device, points, {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7}, parts);
+            at[i] = draw({item(*levels, *one)}, before);
+        }
+        const float share = at[1].pixels > 0 ? float(at[1].sideways) / float(at[1].pixels) : 0.0f;
+        check(at[0].pixels > 200 && at[0].sideways == 0 && at[0].triangles == 2 && at[2].pixels == at[0].pixels && at[2].sideways == at[2].pixels && at[2].triangles == 2,
+              std::string("one level of detail is drawn before and after a change") + (many ? " (drawn as one of many)" : " (drawn alone)"));
+        check(at[1].pixels == at[0].pixels && at[1].triangles == 4 && share > 0.4f && share < 0.6f,
+              "and between them both share the pixels, with no hole: " + std::to_string(int(share * 100.0f + 0.5f)) + " % have the next");
+    }
+    ::gws::live::g_slots[alone].set.store(was);
     return failures;
 }
 

@@ -643,7 +643,7 @@ bool VulkanGBuffer::enable_gpu_instances(VkDescriptorSetLayout draw_set_layout) 
     gpu_inst_vert_keepalive_ = std::static_pointer_cast<void>(vert);
     // Its fragment stage dissolves an instance across a LOD switch (0.9.15).
     auto frag = shader_registry_->create_from_spirv(
-        kGBufferSceneGpuInstancesFragSpv, kGBufferSceneGpuInstancesFragSpv_size,
+        kGBufferSceneFragSpv, kGBufferSceneFragSpv_size,
         ShaderStage::Fragment, "gbuffer_scene.frag (GWS_GPU_INSTANCES)");
     if (!frag) return false;
     gpu_inst_frag_keepalive_ = std::static_pointer_cast<void>(frag);
@@ -1167,10 +1167,6 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
                       occlusion == nullptr && hzb_culler == nullptr;
     if (instancing) {
         islot = &instance_slots_[instance_frame_ % kInstanceRing];
-        // Sized for every draw up front, so a failure here means "draw this
-        // frame per object", decided before anything is skipped.
-        constexpr VkDeviceSize kInstanceBytes = 2 * sizeof(glm::mat4);   // {mvp, model}
-        instancing = ensure_instance_capacity(*islot, draw_count * kInstanceBytes);
     }
     ++instance_frame_;
     inst_candidates_.clear();
@@ -1197,8 +1193,19 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
     constexpr size_t kBacksLeast = 8;    // clusters
 
     // Same pipeline choice, LOD and meshlet rule as the per-object code below.
+    const bool no_fade = ::gws::live::on(::gws::live::NoLodFade);
+    // How much of the picture the next level of detail has already (Mesh::lod_fade).
+    const auto fade_of = [&](const DrawItem& d, float lod_distance) -> uint32_t {
+        return no_fade || d.is_terrain ? 0u : d.mesh->lod_fade(d.submesh_index, lod_distance);
+    };
+    // An object's matrix with the code for the pattern in a place that is 0 otherwise.
+    const auto with_fade = [](glm::mat4 model, uint32_t code) {
+        model[0][3] = static_cast<float>(code);
+        return model;
+    };
+    constexpr uint32_t kFadesIn = 128;   // the level that takes over, not the one that goes
     const auto instanceable = [&](const DrawItem& d, uint32_t& lod_out,
-                                  VkPipeline& pipe_out) -> bool {
+                                  VkPipeline& pipe_out, uint8_t& fade_out) -> bool {
         VkPipeline terrain_pipe = d.mesh->is_double_sided() ? terrain_pipeline_none_
                                                             : terrain_pipeline_;
         if (terrain_pipe == VK_NULL_HANDLE) terrain_pipe = terrain_pipeline_;
@@ -1213,8 +1220,8 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
         const AABB& bb = d.mesh->bounding_box();
         const glm::vec3 local_center = (bb.min + bb.max) * 0.5f;
         const glm::vec3 draw_origin  = glm::vec3(d.model * glm::vec4(local_center, 1.0f));
-        const size_t lod = d.mesh->select_lod(
-            d.submesh_index, d.mesh->lod_distance(glm::length(draw_origin - camera_position), d.model));
+        const float  far_off = d.mesh->lod_distance(glm::length(draw_origin - camera_position), d.model);
+        const size_t lod = d.mesh->select_lod(d.submesh_index, far_off);
         // The per-meshlet path culls meshlet by meshlet, with exactly this
         // test. LOD 0's indices are its meshlets concatenated in order, so when
         // EVERY meshlet passes, that path draws the whole LOD-0 range -- the
@@ -1244,6 +1251,7 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
         const size_t li = d.mesh->clamped_lod(d.submesh_index, lod);
         if (li == static_cast<size_t>(-1)) return false;    // nothing to draw: old path skips it
         lod_out  = static_cast<uint32_t>(li);
+        fade_out = static_cast<uint8_t>(fade_of(d, far_off));
         pipe_out = sides == DrawSides::Front ? instanced_pipeline_back_
                  : sides == DrawSides::BothTurned && instanced_pipeline_turned_ != VK_NULL_HANDLE ? instanced_pipeline_turned_
                                                                                                   : instanced_pipeline_none_;
@@ -1264,8 +1272,8 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
         draw_class_.resize(draw_count);
         auto classify = [&](size_t i) {
             const DrawItem& d = draws[i];
-            DrawClass c{VK_NULL_HANDLE, 0, 0};
-            if (d.mesh && d.material && instanceable(d, c.lod, c.pipeline)) c.instanceable = 1;
+            DrawClass c{VK_NULL_HANDLE, 0, 0, 0};
+            if (d.mesh && d.material && instanceable(d, c.lod, c.pipeline, c.fade)) c.instanceable = 1;
             draw_class_[i] = c;
         };
         auto& js = gws::jobs::JobSystem::instance();
@@ -1273,6 +1281,12 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
             js.parallel_for(0, draw_count, [&classify](size_t i) { classify(i); });
         else
             for (size_t i = 0; i < draw_count; ++i) classify(i);
+        // Room for every draw, and for both levels of what is between two: a failure here
+        // means "draw this frame per object", decided before anything is skipped.
+        constexpr VkDeviceSize kInstanceBytes = 2 * sizeof(glm::mat4);   // {mvp, model}
+        size_t places = draw_count;
+        for (const DrawClass& c : draw_class_) places += c.fade != 0 ? 1 : 0;
+        instancing = ensure_instance_capacity(*islot, places * kInstanceBytes);
     }
 
     lap.reset(); lap.emplace("geo.per_object");
@@ -1281,37 +1295,35 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
         if (!d.mesh || !d.material) continue;
 
         if (instancing) {
-            const uint32_t   lod  = draw_class_[i].lod;
-            const VkPipeline pipe = draw_class_[i].pipeline;
-            if (draw_class_[i].instanceable) {
+            const DrawClass c = draw_class_[i];
+            // The batch of one level of this draw; UINT32_MAX for a 64-bit hash collision
+            // between two different keys: the draw then goes out on its own.
+            const auto batch_of = [&](uint32_t lod) -> uint32_t {
                 uint64_t h = 1469598103934665603ull;
                 auto mix = [&h](uint64_t v) { h ^= v; h *= 1099511628211ull; };
-                mix(reinterpret_cast<uintptr_t>(pipe));
+                mix(reinterpret_cast<uintptr_t>(c.pipeline));
                 mix(reinterpret_cast<uintptr_t>(d.material));
                 mix(reinterpret_cast<uintptr_t>(d.mesh));
                 mix(d.submesh_index);
                 mix(lod);
-                const InstanceGroupKey key{pipe, d.material, d.mesh,
+                const InstanceGroupKey key{c.pipeline, d.material, d.mesh,
                                            static_cast<uint32_t>(d.submesh_index), lod};
-                uint32_t g;
-                auto it = group_of.find(h);
-                const auto same = [&key](const InstanceGroupKey& k) {
-                    return k.pipeline == key.pipeline && k.material == key.material &&
-                           k.mesh == key.mesh && k.submesh == key.submesh && k.lod == key.lod;
-                };
-                if (it != group_of.end() && same(inst_groups_[it->second])) {
-                    g = it->second;
-                } else if (it == group_of.end()) {
-                    g = static_cast<uint32_t>(inst_groups_.size());
+                const auto it = group_of.find(h);
+                if (it == group_of.end()) {
                     inst_groups_.push_back(key);
-                    group_of.emplace(h, g);
-                } else {
-                    // A 64-bit hash collision between two different keys: draw
-                    // this one per object rather than mis-batch it.
-                    g = UINT32_MAX;
+                    group_of.emplace(h, static_cast<uint32_t>(inst_groups_.size() - 1));
+                    return static_cast<uint32_t>(inst_groups_.size() - 1);
                 }
-                if (g != UINT32_MAX) {
-                    inst_candidates_.push_back({static_cast<uint32_t>(i), g, lod});
+                const InstanceGroupKey& k = inst_groups_[it->second];
+                return k.pipeline == key.pipeline && k.material == key.material && k.mesh == key.mesh &&
+                       k.submesh == key.submesh && k.lod == key.lod ? it->second : UINT32_MAX;
+            };
+            if (c.instanceable) {
+                const uint32_t g    = batch_of(c.lod);
+                const uint32_t next = c.fade != 0 ? batch_of(c.lod + 1) : g;
+                if (g != UINT32_MAX && next != UINT32_MAX) {
+                    inst_candidates_.push_back({static_cast<uint32_t>(i), g, c.lod, c.fade});
+                    if (c.fade != 0) inst_candidates_.push_back({static_cast<uint32_t>(i), next, c.lod + 1, c.fade | kFadesIn});
                     continue;
                 }
             }
@@ -1404,12 +1416,6 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
             last_mesh = d.mesh;
         }
 
-        ScenePushConstants pc{};
-        pc.mvp   = view_proj * d.model;
-        pc.model = d.model;
-        vkCmdPushConstants(cmd, active_layout, VK_SHADER_STAGE_VERTEX_BIT,
-                           0, sizeof(pc), &pc);
-
         // Distance from the camera to the GEOMETRY, not to the model origin.
         //
         // Using the model's translation column assumes the geometry sits near
@@ -1422,7 +1428,16 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
         const glm::vec3 local_center = (bb.min + bb.max) * 0.5f;
         const glm::vec3 draw_origin  = glm::vec3(d.model * glm::vec4(local_center, 1.0f));
         const float distance = glm::length(draw_origin - camera_position);
-        const size_t lod = d.mesh->select_lod(d.submesh_index, d.mesh->lod_distance(distance, d.model));
+        const float  far_off = d.mesh->lod_distance(distance, d.model);
+        const size_t lod = d.mesh->select_lod(d.submesh_index, far_off);
+        // (A material graph's shader has no pattern: it jumps.)
+        const uint32_t fade = use_terrain || pipeline == graph_pipeline_ ? 0u : fade_of(d, far_off);
+
+        ScenePushConstants pc{};
+        pc.mvp   = view_proj * d.model;
+        pc.model = with_fade(d.model, fade);
+        vkCmdPushConstants(cmd, active_layout, VK_SHADER_STAGE_VERTEX_BIT,
+                           0, sizeof(pc), &pc);
 
         if (occlusion != nullptr) occlusion->begin_draw(cmd, draw_idx);
 
@@ -1511,16 +1526,19 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
                 drew_meshlets = true;
             }
         }
-        if (!drew_meshlets) {
-            d.mesh->draw_submesh(cmd, d.submesh_index, lod);
+        const auto draw_level = [&](size_t level) {
+            d.mesh->draw_submesh(cmd, d.submesh_index, level);
             if (out_draw_calls) ++(*out_draw_calls);
             if (out_triangles && d.submesh_index < d.mesh->submeshes().size()) {
-                const auto& sm = d.mesh->submeshes()[d.submesh_index];
-                const size_t li = std::min(lod, sm.lods.empty() ? 0 : sm.lods.size() - 1);
-                if (!sm.lods.empty()) {
-                    *out_triangles += sm.lods[li].index_count / 3;
-                }
+                const auto& lods = d.mesh->submeshes()[d.submesh_index].lods;
+                if (!lods.empty()) *out_triangles += lods[std::min(level, lods.size() - 1)].index_count / 3;
             }
+        };
+        if (!drew_meshlets) draw_level(lod);
+        if (fade != 0) {
+            pc.model = with_fade(d.model, fade | kFadesIn);
+            vkCmdPushConstants(cmd, active_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+            draw_level(lod + 1);
         }
         if (occlusion != nullptr) occlusion->end_draw(cmd, draw_idx);
     }
@@ -1553,8 +1571,9 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
         auto* dst = static_cast<InstanceGpu*>(islot->mapped);
         // Each instance writes only its own slot, so this goes wide too.
         auto fill = [&](size_t p) {
-            const DrawItem& d = draws[inst_candidates_[inst_order_[p]].draw];
-            const InstanceGpu g{view_proj * d.model, d.model};
+            const InstanceCandidate& c = inst_candidates_[inst_order_[p]];
+            const DrawItem& d = draws[c.draw];
+            const InstanceGpu g{view_proj * d.model, with_fade(d.model, c.fade)};
             std::memcpy(&dst[p], &g, sizeof g);
         };
         auto& js = gws::jobs::JobSystem::instance();

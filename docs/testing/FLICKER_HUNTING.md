@@ -35,6 +35,7 @@ run in the same place; A/B switches find the cause:
 | `GWS_TERRAIN_FULL=1` | the ground in full detail, however far away (*live*; slow on a large terrain) |
 | `GWS_NO_INDIRECT=1` | every draw direct (no indirect draw buffer) |
 | `GWS_NO_INSTANCING=1` | every draw per object |
+| `GWS_NO_LOD_FADE=1` | a level of detail changes at once, without fading (*live*) |
 | `GWS_TEST_NO_NEAR_FADE=1` | foliage leaves do not fade near the camera |
 | `GWS_TEST_NO_VIEWMODEL=1` | no gun in first person |
 

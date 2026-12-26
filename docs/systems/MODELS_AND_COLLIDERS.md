@@ -80,6 +80,16 @@ characters and on see-through ones, and reflections and bounced light have them 
 - FBX and USD files: they are not used. Many of those keep something else there, such as how
   much a leaf moves.
 
+## Fewer triangles further away
+
+A model that is drawn as it is (not a character) gets up to three coarser levels when it is
+read, with a half, a quarter and a tenth of its triangles. They take over at 16, 40 and 90
+times its radius. A level that is hardly simpler than the one before is left out: a box stays a box.
+
+Since v0.9.55 one level fades into the next over the last 5 % of the way, so nothing jumps. In
+that strip both are drawn, each in other pixels. Objects with a material graph change at once,
+and so do the shadows. `GWS_NO_LOD_FADE=1` switches the fading off.
+
 ## Seen only up to a distance
 
 Since v0.9.55 an object can have a largest distance to be seen from: **Seen up to (m)** in the

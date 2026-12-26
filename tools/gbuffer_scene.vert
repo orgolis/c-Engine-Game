@@ -36,6 +36,7 @@ layout(location = 1) out vec3 outNormal;
 layout(location = 2) out vec2 outUV;
 layout(location = 3) out vec3 outTangent;
 layout(location = 4) out vec3 outBitangent;
+layout(location = 5) flat out uint outLodFade;   // see gbuffer_scene.frag
 layout(location = 6) out vec4 outColor;
 
 void main() {
@@ -52,6 +53,8 @@ void main() {
     outBitangent = normalize(cross(outNormal, outTangent) * inTangent.w);
     outUV        = inUV;
     outColor     = inColor;
+    // A matrix that places an object has a 0 there: the engine puts the code in it.
+    outLodFade   = uint(pc.model[0].w + 0.5);
 
     gl_Position = pc.mvp * vec4(inPosition, 1.0);
 }

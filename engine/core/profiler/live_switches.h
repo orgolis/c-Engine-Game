@@ -67,6 +67,8 @@ enum class When : uint8_t { Live, Start };
       "Every draw recorded directly (A/B of the indirect path)", "")                                                \
     X(NoInstancing,  "GWS_NO_INSTANCING",  "Rendering", Flag, Live, 0, 1, "No instancing",                          \
       "Every object its own draw in the G-buffer", "")                                                              \
+    X(NoLodFade,     "GWS_NO_LOD_FADE",    "Rendering", Flag, Live, 0, 1, "No fade of detail",                      \
+      "A model jumps from one level of detail to the next", "")                                                     \
     X(DrawFull,      "GWS_DRAW_FULL",      "Rendering", Flag, Live, 0, 1, "Rebuild every draw",                     \
       "The draw list rebuilt from the scene every frame, not only what changed", "")                                \
     X(DrawVerify,    "GWS_DRAW_VERIFY",    "Rendering", Flag, Live, 0, 1, "Verify the draw list",                   \

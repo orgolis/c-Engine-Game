@@ -405,6 +405,18 @@ size_t Mesh::select_lod(size_t submesh_idx, float camera_distance) const {
     return 0;
 }
 
+uint32_t Mesh::lod_fade(size_t submesh_idx, float camera_distance) const {
+    if (lod_error_bounded_ || submesh_idx >= submeshes_.size()) return 0;
+    const auto&  lods = submeshes_[submesh_idx].lods;
+    const size_t next = select_lod(submesh_idx, camera_distance) + 1;
+    if (next >= lods.size()) return 0;
+    constexpr float kStretch = 0.05f;   // of the way to the next level; it is all drawn twice
+    const float ends = lods[next].distance_threshold, starts = ends * (1.0f - kStretch);
+    const float at = camera_distance / lod_distance_scale_;
+    if (!(at > starts) || !(ends > starts)) return 0;
+    return 1u + static_cast<uint32_t>(std::min(1.0f, (at - starts) / (ends - starts)) * 126.0f);
+}
+
 void Mesh::generate_lods(const std::vector<SceneVertex>& vertices,
                          std::vector<uint32_t>& indices,
                          std::vector<Submesh>& submeshes,

@@ -180,6 +180,12 @@ public:
     /// has only LOD 0. Comparison: returns the largest `i` such that
     /// `lods[i].distance_threshold <= distance`.
     size_t select_lod(size_t submesh_idx, float camera_distance) const;
+
+    /// Just before a level of detail ends, the next one fades in: how much of the picture
+    /// it has already, 1 to 127, or 0 for nothing yet. Both are drawn for that stretch, and
+    /// a fine pattern shares the pixels between them (gbuffer_scene.frag). Nothing for the
+    /// engine's own shapes: their levels change where no eye can tell them apart.
+    uint32_t lod_fade(size_t submesh_idx, float camera_distance) const;
     /// Every mesh's LOD distances times this (0.9.5): the player's detail distance.
     /// 2 keeps each tier twice as far out. One value for the whole renderer.
     static void  set_lod_distance_scale(float s) { lod_distance_scale_ = s > 0.05f ? s : 0.05f; }

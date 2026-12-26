@@ -144,9 +144,7 @@ layout(location = 2) out vec2 outUV;
 layout(location = 3) out vec3 outTangent;
 layout(location = 4) out vec3 outBitangent;
 layout(location = 6) out vec4 outColor;
-#ifdef GWS_GPU_INSTANCES
-layout(location = 5) flat out uint outLodFade;   // LOD fade code (gpu_instances_cull.comp)
-#endif
+layout(location = 5) flat out uint outLodFade;   // LOD fade code (gpu_instances_cull.comp), see gbuffer_scene.frag
 
 void main() {
 #ifdef GWS_GPU_INSTANCES
@@ -178,6 +176,7 @@ void main() {
 #else
     const bool boned = false;
     const mat4 model = inst[gl_InstanceIndex].model;
+    outLodFade = uint(model[0].w + 0.5);   // as in gbuffer_scene.vert
 #endif
     mat3 nrm = mat3(model[0].xyz, model[1].xyz, model[2].xyz);
 

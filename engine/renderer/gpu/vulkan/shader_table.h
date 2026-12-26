@@ -69,7 +69,6 @@
     GWS_SHADER_ROW(X, "gbuffer_scene.frag", "", kGBufferSceneFragSpv)                                         \
     GWS_SHADER_ROW(X, "gbuffer_scene_instanced.vert", "", kGBufferSceneInstancedVertSpv)                      \
     GWS_SHADER_ROW(X, "gbuffer_scene_instanced.vert", "-DGWS_GPU_INSTANCES", kGBufferSceneGpuInstancesVertSpv) \
-    GWS_SHADER_ROW(X, "gbuffer_scene.frag", "-DGWS_GPU_INSTANCES", kGBufferSceneGpuInstancesFragSpv)          \
     GWS_SHADER_ROW(X, "gbuffer_terrain.vert", "", kGBufferTerrainVertSpv)                                     \
     GWS_SHADER_ROW(X, "gbuffer_terrain.frag", "", kGBufferTerrainFragSpv)                                     \
     GWS_SHADER_ROW(X, "gpu_instances_cull.comp", "", kGpuInstancesCullCompSpv)                                \
