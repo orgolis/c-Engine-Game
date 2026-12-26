@@ -15,6 +15,10 @@ namespace gws::tasks {
 /// it the same way and is thrown again here.
 void background_for(size_t count, const std::function<void(size_t)>& work, const std::function<bool()>& stopped = {});
 
+/// From now on this thread gives way when a frame wants the core: for the start of long work on a
+/// thread of a TaskRunner.
+void give_way();
+
 /// How many threads it takes when there is work for all of them.
 unsigned background_threads();
 

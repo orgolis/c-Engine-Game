@@ -38,6 +38,7 @@ private:
     std::unique_ptr<ImportedSkinnedActor> actor_;
     std::string          path_, held_;   // held_: the gun and how it is held that the clips are for
     bool                 tried_ = false;
+    bool                 waiting_ = false;      // its file is being read
     int                  aim_ = -1, fire_ = -1, reload_ = -1;
     int                  head_ = -1;
     Arm                  right_, left_;

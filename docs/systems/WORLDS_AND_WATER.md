@@ -491,13 +491,16 @@ depends on what there is to see and hardly on the size of the terrain.
   (`TerrainMeshes::kMost`); where that is too few, everything gets coarser a little sooner.
 - `terrain_pieces.h` keeps what has been made. It goes over to new pieces only where all of
   them are there, so the ground never has a gap. What a brush has touched is made again in the
-  same frame; the rest comes 8 to 64 pieces a frame, the nearest first.
+  same frame; the rest comes 8 to 64 pieces a frame, more than 8 only if they fit into 6 ms, the nearest first.
+  A terrain that has just come begins with 32 pieces at most, fine only around the camera, and doubles
+  its reach whenever all that is wanted is there (`TerrainArrival`).
 - `terrain_piece_mesh.h` makes the triangles. Between pieces of two sizes a skirt closes the
   gap. It hangs only as far down as the gap needs (centimetres on even ground), because it is
   a wall to a tunnel below. A quad is a hole where at least half of its cells are.
 - `terrain_meshes.h` (editor) puts them on the graphics card, about 0.8 MB each with ray
   tracing. The copies go along with the frame's own commands, so nothing waits for them.
 
+`GWS_LOAD_AT_ONCE=1` makes all pieces of a new terrain in its first picture, to compare.
 `GWS_TERRAIN_FULL=1`, also in the window with the debug switches, draws every piece at its
 finest, to compare. Checked by `tools/terraintree_check` and, on a real graphics card,
 `tools/terraingpu_check`.

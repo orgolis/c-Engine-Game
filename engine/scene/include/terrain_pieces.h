@@ -13,6 +13,7 @@
 // ============================================================================
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <unordered_map>
 #include <utility>
@@ -24,6 +25,27 @@
 #include "terrain_tree.h"
 
 namespace schizo::scene {
+
+/// How a terrain that has just come gets there. All its pieces would be seconds of work, and until
+/// they are made there would be no ground. So it begins with some few large ones, fine only around
+/// the eye, and doubles its reach whenever all that is wanted is there.
+class TerrainArrival {
+public:
+    /// The share of `reach` that is for now. `nothing_drawn`: there is no piece of this terrain yet; then
+    /// it begins, with `first` pieces at most.
+    float share(const TerrainTree& tree, const glm::vec3& eye, float reach, std::size_t first, bool nothing_drawn) {
+        if (nothing_drawn)
+            for (share_ = 1.0f; share_ > 1e-4f && tree.count(eye, reach * share_, first) > first;) share_ *= 0.5f;
+        return share_;
+    }
+    /// All pieces that were wanted are drawn.
+    void go_on() { share_ = std::min(1.0f, share_ * 2.0f); }
+    void at_once() { share_ = 1.0f; }
+    bool done() const { return share_ >= 1.0f; }
+
+private:
+    float share_ = 1.0f;
+};
 
 template <class Thing>
 class TerrainPieces {

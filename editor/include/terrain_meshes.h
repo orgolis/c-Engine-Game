@@ -40,6 +40,10 @@ public:
     /// How many new ones there are at least in a frame while the camera moves, if as many are
     /// missing; a quarter of them if that is more, and never more than the second.
     static constexpr std::size_t kSome = 8, kMany = 64;
+    /// Above the least, those that have time in a frame are only as many as fit into this.
+    static constexpr double kFrameMs = 6.0;
+    /// A terrain that has just come begins with so many at most, and gets finer in the frames after.
+    static constexpr std::size_t kFirst = 32;
 
     /// `cmd`: the commands of this frame, not within a render pass. `place`: where a terrain stands.
     void frame(schizo::scene::Scene& scene, gws::renderer::gpu::VulkanDevice& device, VkCommandBuffer cmd,
@@ -59,6 +63,8 @@ public:
         float       reach = 1.0f;     // 1: as fine as it should be with a detail distance of 1
     };
     const Counts& counts() const { return counts_; }
+    /// In the last frame() the ground was not yet as fine as it should be somewhere.
+    bool loading() const { return loading_; }
 
 private:
     using Pieces = schizo::scene::TerrainPieces<std::unique_ptr<Mesh>>;
@@ -69,6 +75,7 @@ private:
         float     size = 0.0f, height_scale = 0.0f;
         bool      holes = false;
         glm::vec3 eye{0.0f};                             // in the terrain's own space
+        schizo::scene::TerrainArrival arrival;
         std::uint64_t there = 0, drawn = 0;              // the last frame it was in the scene, and drawn
         std::vector<const Mesh*> meshes;
     };
@@ -96,6 +103,8 @@ private:
     std::size_t      most_ = kMost;                         // less when the card has no room for them
     int              less_ = 0;                             // schizo::scene::shared_reach
     Counts           counts_;
+    double           piece_ms_ = 0.5;                       // what one takes, as it has been lately
+    bool             loading_ = false;
     std::vector<Ground*>                    drawn_;         // these keep their memory from frame to frame
     std::vector<schizo::scene::TerrainView> views_;
     std::vector<Pieces::Missing>            missing_;

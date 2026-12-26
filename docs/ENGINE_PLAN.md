@@ -182,7 +182,6 @@ GPU; and a floating origin for large worlds. See
 | NEW-26 | Terrains of more than 2,048 cells a side | Missing | on 16 km a cell is 8 m wide. A larger one loads with wrong heights, without a word | M |
 | NEW-32 | Models load near first, and what is far away leaves the card | Missing | all are read at once, in no order, and none ever leaves: 97 s and 9.2 GB on a map with 8,800 model files | L |
 | NEW-33 | Play begins with the colliders that are near | Missing | all of them are made first: 13 s on that map | M |
-| NEW-34 | Plants, grown trees, terrain and characters without a freeze | Missing | the first picture of that map takes 9 s | M |
 | [WLD-4] | Day and night | Missing | a clock that moves the sun, the sky and the fog, and that a game can read | M |
 | [WLD-5] | Weather | Missing | rain, snow, wetness, wind | M |
 | [WLD-6] | Water for larger worlds | Partial | one 512² map covers all terrains and is rebuilt on the main thread (29 ms). Wanted: a tile per terrain, built in the background. Also: a depth per river point, finer flow in streams under 2 m, Settle that runs again by itself, two lakes at one level | M |

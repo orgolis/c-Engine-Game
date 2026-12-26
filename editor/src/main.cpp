@@ -7809,6 +7809,10 @@ int main(int argc, char** argv) {
                     for (PoseJob& j : pose_jobs) publish_clip_events(j.who, *j.actor);
                     pose_jobs.clear();
                 };
+                // The models near the eye are read first, the player's own before all others.
+                const auto sk_away = [&, eye = schizo::editor::view_camera(editor_state, 1.0f).position](const schizo::scene::Entity& e) {
+                    return is_player_part(&e) ? 0.0f : 1.0f + glm::distance(eye, std::as_const(e).GetTransform() ? e.GetTransform()->GetWorldPosition() : eye);
+                };
                 for (int sk_pass = 0; sk_pass < 2; ++sk_pass) {
                 for (const auto& ent : sk_scene->EntitiesWithAny<schizo::scene::SkinnedMeshComponent>()) {
                     const auto* smc = std::as_const(*ent).GetSkinnedMeshComponent();
@@ -7818,7 +7822,7 @@ int main(int argc, char** argv) {
                     if (sk_playing && !ent->IsActiveInHierarchy()) continue;
                     auto* actor = skinned_actors.get_or_create(
                         ent->GetId(), smc->gltf_path, &device,
-                        mat_pool, &texture_manager);
+                        mat_pool, &texture_manager, sk_away(*ent));
                     if (!actor) continue;
                     auto* sk_tf = ent->GetTransform();
                     if (!sk_tf) continue;
@@ -7832,7 +7836,9 @@ int main(int argc, char** argv) {
                         // Held: drawn at the parent's bone.
                         auto* parent_actor = skinned_actors.get_or_create(
                             ent->GetParent()->GetId(), std::as_const(*ent->GetParent()).GetSkinnedMeshComponent()->gltf_path,
-                            &device, mat_pool, &texture_manager);
+                            &device, mat_pool, &texture_manager, sk_away(*ent));
+                        if (!parent_actor && !std::as_const(*ent->GetParent()).GetSkinnedMeshComponent()->gltf_path.empty() &&
+                            !skinned_actors.settled(ent->GetParent()->GetId())) continue;      // not before its holder
                         glm::mat4 at = sk_tf->GetWorldMatrix();
                         if (parent_actor) {
                             const int bone = parent_actor->find_bone(smc->attach_bone);
@@ -8626,11 +8632,12 @@ int main(int argc, char** argv) {
                                                             ? schizo::ecs::find_weapon(pw_hud.weapon_id) : nullptr;
                     hwd && !hwd->model.empty()) {
                     auto& held = held_models[hwd->model];
-                    if (!held && held_tried.insert(hwd->model).second) {
+                    if (!held && !held_tried.count(hwd->model)) {
                         std::string err;
-                        held = schizo::editor::ImportedSkinnedActor::create(&device, mat_pool, &texture_manager, hwd->model,
-                                                                            glm::vec3(0.0f), &err);
-                        if (!held) spdlog::error("[held] '{}' failed to load: {}", hwd->model, err);
+                        bool waiting = false;
+                        held = schizo::editor::ImportedSkinnedActor::create_when_read(&device, mat_pool, &texture_manager, hwd->model, 0.0f, waiting, err);
+                        if (!waiting) held_tried.insert(hwd->model);
+                        if (!held && !waiting) spdlog::error("[held] '{}' failed to load: {}", hwd->model, err);
                     }
                     const int gb = player_body->find_bone(hwd->grip_bone.empty() ? std::string("weapon_socket") : hwd->grip_bone);
                     if (held && gb >= 0) {
@@ -8652,11 +8659,12 @@ int main(int argc, char** argv) {
                 if (vwd && !vwd->model.empty() && vcam && vcam->GetTransform()) {
                     auto& slot = viewmodels[vwd->model];
                     if (!slot.tried) {
-                        slot.tried = true;
                         std::string err;
-                        slot.actor = schizo::editor::ImportedSkinnedActor::create(&device, mat_pool, &texture_manager,
-                                                                                  vwd->model, glm::vec3(0.0f), &err);
-                        if (!slot.actor) spdlog::error("[viewmodel] '{}' failed to load: {}", vwd->model, err);
+                        bool waiting = false;
+                        slot.actor = schizo::editor::ImportedSkinnedActor::create_when_read(&device, mat_pool, &texture_manager, vwd->model, 0.0f, waiting, err);
+                        slot.tried = !waiting;
+                        if (waiting) {}      // (its file is being read)
+                        else if (!slot.actor) spdlog::error("[viewmodel] '{}' failed to load: {}", vwd->model, err);
                         else {
                             slot.idle = slot.actor->find_clip("Idle");
                             slot.fire = slot.actor->find_clip("Fire");
@@ -12087,9 +12095,7 @@ int main(int argc, char** argv) {
                     if (editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying() &&
                         !ent->IsActiveInHierarchy())
                         continue;   // a removed body in Play
-                    if (auto* a = skinned_actors.get_or_create(
-                            ent->GetId(), std::as_const(*ent).GetSkinnedMeshComponent()->gltf_path, &device,
-                            mat_pool, &texture_manager)) {
+                    if (auto* a = skinned_actors.find(ent->GetId())) {      // (only those that were posed above)
                         if (skin_now(*a, ent->GetId())) a->record_skin(cmd);
                         if (span_pool && frame_skinned.empty())
                             vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, span_pool, current_frame * 6 + 4);
@@ -12914,7 +12920,7 @@ int main(int argc, char** argv) {
                   gpu_foliage_frame = gpu_instances != nullptr;
                   foliage_renderer.append(editor_scene.GetScene(), cam, prim_cache, mat_cache, asset_cache, &device,
                                           mat_pool, &texture_manager, opaque_draws,
-                                          editor_state.material_assets, current_frame);
+                                          editor_state.material_assets, current_frame, cmd);
                   g_foliage_cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fol_t0).count(); }
                 if (editor_state.shot_effects.count())
                     editor_state.shot_effects.append(prim_cache, mat_cache, &device, mat_pool, &texture_manager, opaque_draws);
@@ -14441,7 +14447,7 @@ int main(int argc, char** argv) {
         held_models.clear();
         fp_arms.clear();
         skinned_actors.clear();
-        schizo::editor::clear_skinned_asset_cache();
+        schizo::editor::skinned_assets().clear();
         terrain_mat_pool.reset();
         vkDestroyDescriptorSetLayout(device.get_device(), terrain_mat_layout, nullptr);
         mat_pool_owner.reset();

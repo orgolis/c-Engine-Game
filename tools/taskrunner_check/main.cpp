@@ -19,6 +19,7 @@
 // fixed sleeps, so the test is fast and does not go flaky on a loaded runner.
 // ============================================================================
 #include "jobs/background_for.h"
+#include "jobs/file_loads.h"
 #include "jobs/job_system.h"
 #include "jobs/task_runner.h"
 
@@ -309,6 +310,48 @@ int main() {
         check(said == "the sixth" && begun < 10000, "what one of them throws reaches the caller, and the rest is left");
         background_for(0, [&](size_t) { said = "called"; });
         check(said != "called", "nothing to do is nothing done");
+    }
+
+    // ---- 13. files that are read once each, beside the picture (jobs/file_loads.h) ----
+    {
+        std::mutex m;
+        std::vector<std::string> order;
+        std::atomic<bool> open{false};
+        const auto main_thread = std::this_thread::get_id();
+        std::atomic<bool> beside{true};
+        using Loads = FileLoads<std::string>;
+        Loads files([&](const std::string& path) {
+            { std::lock_guard<std::mutex> lk(m); order.push_back(path); }
+            if (path != "now") {
+                if (std::this_thread::get_id() == main_thread) beside = false;
+                wait_until([&] { return open.load(); });
+            }
+            if (path == "broken") throw std::runtime_error("no such file");
+            return std::make_shared<std::string>("of " + path);
+        }, 1);
+        const auto read = [&] { std::lock_guard<std::mutex> lk(m); return order; };
+        files.ask("far", 90.0f);
+        files.ask("broken", 50.0f);
+        files.ask("near", 70.0f);
+        files.ask("near", 3.0f);
+        check(read().empty() && files.loading() == 3, "files: asking reads nothing yet");
+        files.poll();
+        check(wait_until([&] { return read().size() == 1; }) && files.ask("near") == Loads::State::Waiting && !files.get("near"), "files: until it is read there is nothing, and nobody waits");
+        check(files.now("now") == Loads::State::There && *files.get("now") == "of now" && files.loading() == 3, "files: one that is needed now is there at once");
+        open = true;
+        check(files.now("near") == Loads::State::There && *files.get("near") == "of near", "files: one that is being read is waited for");
+        check(wait_until([&] { files.poll(); return files.loading() == 0; }) && files.ask("far") == Loads::State::There, "files: then the others are");
+        check(files.ask("broken") == Loads::State::Failed && !files.get("broken") && files.error("broken") == "no such file", "files: what cannot be read says why");
+        files.poll();
+        check(read() == std::vector<std::string>{"near", "now", "broken", "far"} && beside, "files: the most urgent one first, each once, and beside the picture");
+        open = false;
+        files.clear();
+        files.ask("far");
+        files.poll();
+        wait_until([&] { return read().size() == 5; });
+        open = true;
+        files.clear();
+        check(files.loading() == 0 && files.ask("far") == Loads::State::Waiting && read().size() == 5, "files: forgotten in the middle of reading, it is one nobody has asked for");
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

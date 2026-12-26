@@ -25,7 +25,6 @@
 #endif
 
 namespace gws::tasks {
-namespace {
 
 void give_way() {
 #if defined(_WIN32)
@@ -34,8 +33,6 @@ void give_way() {
     setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10);   // Linux: of this thread alone
 #endif
 }
-
-}  // namespace
 
 unsigned background_threads() {
     // More than eight at once would mostly fill the memory: each may hold a large model.

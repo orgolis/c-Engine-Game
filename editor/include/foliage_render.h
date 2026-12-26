@@ -22,11 +22,15 @@
 // the model file's own meshes and materials (an imported tree).
 // ============================================================================
 
+#include "jobs/background_for.h"
 #include "jobs/job_system.h"
+#include "jobs/task_runner.h"
 #include <functional>
 #include "foliage.h"
+#include "foliage_regions.h"
 #include "tree_mesh.h"
 #include "foliage_voxels.h"
+#include "tree_files.h"
 #include "material_cache.h"
 #include "material_asset_cache.h"
 #include "primitive_meshes.h"
@@ -37,13 +41,18 @@
 #include "vulkan/culling.h"
 #include "vulkan/vulkan_gpu_instances.h"
 #include "vulkan/hzb_view.h"
+#include "vulkan/vulkan_upload_batch.h"
+
+#include "gws/platform/user_dirs.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <memory>
 #include <set>
@@ -169,6 +178,7 @@ public:
     void initialize(gws::renderer::gpu::VulkanDevice* device) {
         using namespace gws::renderer::gpu;
         layers_.clear();
+        UploadBatch batch(device);      // one upload for all of them
         auto build = [&](void (*gen)(std::vector<SceneVertex>&, std::vector<uint32_t>&)) {
             std::vector<SceneVertex> v;
             std::vector<uint32_t>    i;
@@ -176,7 +186,7 @@ public:
             Submesh sm;
             sm.material_index = 0;
             sm.lods.push_back({0, static_cast<uint32_t>(i.size()), 0.0f});
-            return Mesh::create(device, v, i, {sm});
+            return Mesh::create(device, v, i, {sm}, 0, &batch);
         };
         cone_ = build([](std::vector<SceneVertex>& v, std::vector<uint32_t>& i) { gen_cone(v, i); });
         crown_ = build(gen_conifer_crown);
@@ -201,8 +211,7 @@ public:
         voxel_records_.assign(2, 0u);   // record 0: an empty brick (the padding placements')
         tree_sets_.clear();
         // Sets 0 and 1: each kind's own shape -- grown the first time a layer asks
-        // for one (tree_shape), not here: their far-tree voxel bakes took 0.6 s of
-        // every start, also of every scene without a tree.
+        // for one (tree_shape).
         for (int kind = 0; kind < 2; ++kind) {
             auto ts = std::make_unique<TreeSet>();
             ts->kind = kind;
@@ -210,7 +219,7 @@ public:
         }
         ++tree_placements_version_;
         auto upload = [&](const std::vector<schizo::scene::TreeVertex>& tv, const std::vector<uint32_t>& ti, float wind = 1.0f) {
-            return upload_tree_mesh(device, tv, ti, wind);
+            return upload_tree_mesh(device, tv, ti, wind, nullptr, &batch);
         };
         // Rocks (faceted, cut) and bushes (stems under a dome of leaves), near and far.
         GWS_PROFILE_ZONE("foliage.rocks_bushes");
@@ -224,16 +233,19 @@ public:
                 bushes_[var][det].leaves = upload(bd.leaf_vertices, bd.leaf_indices, 4.0f);
                 if (bushes_[var][det].leaves) bushes_[var][det].leaves->set_double_sided(true);
             }
+        batch.flush();
     }
 
     /// A grower's mesh as a scene mesh. `wind`: the tangent.w code the instanced vertex
     /// stage sways it by (1 still, 3 wood leaning with the wind, 4 leaves leaning and
     /// fluttering). `codes`, when given, is one code per vertex instead (8 + bone:
-    /// tree wood bent by its bone on the GPU path, 0.9.14).
+    /// tree wood bent by its bone on the GPU path, 0.9.14). With a `batch` it can be drawn
+    /// once that is uploaded; from any thread.
     static std::unique_ptr<gws::renderer::gpu::Mesh> upload_tree_mesh(gws::renderer::gpu::VulkanDevice* device,
                                                                       const std::vector<schizo::scene::TreeVertex>& tv,
                                                                       const std::vector<uint32_t>& ti, float wind = 1.0f,
-                                                                      const std::vector<float>* codes = nullptr) {
+                                                                      const std::vector<float>* codes = nullptr,
+                                                                      gws::renderer::gpu::UploadBatch* batch = nullptr) {
         using namespace gws::renderer::gpu;
             // Tangents along the texture's u (0.9.20), so a bark normal map lights
             // the right way: summed per triangle from its positions and UVs.
@@ -264,65 +276,29 @@ public:
             Submesh sm;
             sm.material_index = 0;
             sm.lods.push_back({0, static_cast<uint32_t>(i.size()), 0.0f});
-            return v.empty() ? std::unique_ptr<Mesh>() : Mesh::create(device, v, i, {sm});
+            return v.empty() ? std::unique_ptr<Mesh>() : Mesh::create(device, v, i, {sm}, 0, batch);
     }
 
    private:
     struct TreeSet;
+    struct Growing;
 
    public:
-    /// Build one tree set (0.9.19): a kind grown in one shape, its classic meshes
-    /// and its GPU parts, wood, bones, placements and voxel bricks (appended).
-    void build_tree_set(TreeSet& ts) {
+    /// Puts the grown trees of a set together (0.9.19): its classic meshes and its GPU
+    /// parts are made by now, its wood, bones, placements and voxel bricks are added here.
+    void install(TreeSet& ts, Growing& made) {
         using namespace gws::renderer::gpu;
-        VulkanDevice* device = device_;
-        const int kind = ts.kind;
-        const schizo::scene::TreeShape shape = ts.shape;
-        // Grown trees: [kind][variant][detail], bark and leaves.
-        // `wind`: the tangent.w code the instanced vertex stage sways it by (1 still,
-        // 3 wood leaning with the wind, 4 leaves leaning and fluttering).
-        // `codes`, when given, is one code per vertex instead (8 + bone: tree wood
-        // bent by its bone on the GPU path, 0.9.14).
-        auto upload = [&](const std::vector<schizo::scene::TreeVertex>& tv, const std::vector<uint32_t>& ti, float wind = 1.0f,
-                          const std::vector<float>* codes = nullptr) { return upload_tree_mesh(device, tv, ti, wind, codes); };
-        {
-            GWS_PROFILE_ZONE("foliage.classic_trees");
-            for (int var = 0; var < kTreeVariants; ++var)
-                for (int det = 0; det < 2; ++det) {
-                    const uint32_t seed = 101u + static_cast<uint32_t>(var) * 7919u;
-                    const schizo::scene::TreeMeshData td = kind == 0 ? schizo::scene::generate_conifer_tree(seed, det, shape)
-                                                                     : schizo::scene::generate_broadleaf_tree(seed, det, shape);
-                    TreeMeshes& tm = ts.classic[var][det];
-                    tm.bark = upload(td.bark_vertices, td.bark_indices, 3.0f);
-                    tm.leaves = upload(td.leaf_vertices, td.leaf_indices, 4.0f);
-                    if (tm.leaves) tm.leaves->set_double_sided(true);
-                }
-        }
+        GWS_PROFILE_ZONE("foliage.install_trees");
+        const std::vector<schizo::scene::FoliageVoxelTree>& vox = made.grown.voxels;
+        for (int v = 0; v < kTreeVariants; ++v)
+            for (int d = 0; d < 2; ++d) ts.classic[v][d] = std::move(made.classic[v][d]);
         // The GPU path's trees (0.9.14, foliage plan 2a): per kind, shared parts
         // (twigs with leaves, needle branches) placed on each variant's bones,
         // and one small wood mesh per variant -- many shapes for little memory.
+        // Far trees are voxels (0.9.15, foliage plan 3b), of two bakes per variant
+        // whose levels interleave (GrownTrees): step s is bake s & 1, level s >> 1.
         {
             GpuTreeKind& g = ts.gpu;
-            // Far trees as voxels (0.9.15, foliage plan 3b): every variant
-            // baked (foliage_voxels.h), one thread each.
-            // Two bakes per variant, 64 and 45 voxels across (0.9.17): their levels
-            // interleave into steps of sqrt(2) in voxel size, not 2, so a level
-            // change is half as large a jump. Step s is bake s & 1, level s >> 1.
-            std::vector<schizo::scene::FoliageVoxelTree> vox(kGpuTreeVariants * 2);
-            {
-                GWS_PROFILE_ZONE("foliage.voxel_bake");
-                const auto parts0 = kind == 0 ? schizo::scene::conifer_parts(0, shape.leaves) : schizo::scene::broadleaf_parts(0, shape.leaves);
-                std::vector<std::thread> bakers;
-                for (int job = 0; job < kGpuTreeVariants * 2; ++job)
-                    bakers.emplace_back([&vox, &parts0, kind, job, shape] {
-                        const int var = job / 2;
-                        const uint32_t seed = 101u + static_cast<uint32_t>(var) * 7919u;
-                        const schizo::scene::TreeAssembly a = kind == 0 ? schizo::scene::conifer_assembly(seed, shape)
-                                                                        : schizo::scene::broadleaf_assembly(seed, shape);
-                        vox[job] = schizo::scene::bake_foliage_voxels(a, parts0, (job & 1) ? kVoxelRes * 45u / 64u : kVoxelRes);
-                    });
-                for (auto& t : bakers) t.join();
-            }
             // Per level: the most bricks any variant has (each variant's list is
             // padded to it, so one bucket per level serves them all).
             g.vox_levels = kVoxelLevels;
@@ -340,29 +316,20 @@ public:
                 // Steps stop at the first gap or where the size stops growing.
                 if (!g.vox_count[L] || (L > 0 && g.vox_size[L] <= g.vox_size[L - 1])) { g.vox_levels = L; break; }
             }
-            GWS_PROFILE_ZONE("foliage.gpu_trees");
             for (int det = 0; det < 2; ++det) {
-                const auto parts = kind == 0 ? schizo::scene::conifer_parts(det, shape.leaves) : schizo::scene::broadleaf_parts(det, shape.leaves);
-                g.parts[det].clear();
+                g.parts[det] = std::move(made.parts[det]);
                 g.part_lo[det].clear();
                 g.part_hi[det].clear();
-                for (const auto& pd : parts) {
-                    TreeMeshes tm;
-                    tm.bark = upload(pd.bark_vertices, pd.bark_indices, 3.0f);
-                    tm.leaves = upload(pd.leaf_vertices, pd.leaf_indices, 4.0f);
-                    if (tm.leaves) tm.leaves->set_double_sided(true);
+                for (const auto& pd : made.grown.parts[det]) {
                     glm::vec3 lo(1e30f), hi(-1e30f);
                     for (const auto* vs : {&pd.bark_vertices, &pd.leaf_vertices})
                         for (const auto& x : *vs) { lo = glm::min(lo, x.position); hi = glm::max(hi, x.position); }
-                    g.parts[det].push_back(std::move(tm));
                     g.part_lo[det].push_back(lo);
                     g.part_hi[det].push_back(hi);
                 }
             }
             for (int var = 0; var < kGpuTreeVariants; ++var) {
-                const uint32_t seed = 101u + static_cast<uint32_t>(var) * 7919u;
-                const schizo::scene::TreeAssembly a = kind == 0 ? schizo::scene::conifer_assembly(seed, shape)
-                                                                : schizo::scene::broadleaf_assembly(seed, shape);
+                const schizo::scene::TreeAssembly& a = made.grown.trees[static_cast<size_t>(var)];
                 g.first_placement[var] = static_cast<uint32_t>(tree_placements_.size());
                 // Its bones, for the GPU path's bending (0.9.14): 3 vec4 each.
                 const uint32_t bone0 = static_cast<uint32_t>(tree_bones_.size() / 3);
@@ -381,7 +348,7 @@ public:
                     std::vector<float> codes(a.wood[det].bark_vertices.size(), 3.0f);
                     for (size_t k = 0; k < codes.size() && k < a.wood_bone[det].size(); ++k)
                         codes[k] = 8.0f + static_cast<float>(bone0 + a.wood_bone[det][k]);
-                    g.wood[var][det] = upload(a.wood[det].bark_vertices, a.wood[det].bark_indices, 3.0f, &codes);
+                    g.wood[var][det] = upload_tree_mesh(device_, a.wood[det].bark_vertices, a.wood[det].bark_indices, 3.0f, &codes, &made.batch);
                     for (const auto& x : a.wood[det].bark_vertices) { lo = glm::min(lo, x.position); hi = glm::max(hi, x.position); }
                     if (var == 0) {
                         // Every variant places each part as often, in the same order.
@@ -449,8 +416,8 @@ public:
         }
     }
 
-    /// The tree set for a kind in a shape: found, or grown now (the first time a
-    /// layer asks for it). Past kMaxTreeSets shapes, the kind's own shape.
+    /// The tree set for a kind in a shape: found, or asked for now (the first time a
+    /// layer wants it; `built` says whether it is there). Past kMaxTreeSets shapes, the kind's own shape.
     int tree_shape(int kind, const schizo::scene::TreeShape& asked) {
         const schizo::scene::TreeShape shape = asked.quantized();
         const uint32_t key = shape.key();
@@ -472,17 +439,47 @@ public:
         return grow(static_cast<int>(tree_sets_.size() - 1));
     }
 
-    /// Set `i`, built now if it was not yet (its meshes, placements and voxel bricks).
+    /// Set `i`. If nobody has asked for it yet it is grown now, on a thread beside the picture:
+    /// one after the other, so their order is that in which they were asked for.
     int grow(int i) {
         TreeSet& ts = *tree_sets_[static_cast<size_t>(i)];
-        if (ts.built || !device_) return i;
-        GWS_PROFILE_ZONE("foliage.grow_tree_shape");
-        const auto t0 = std::chrono::steady_clock::now();
-        const int kind = ts.kind;
-        const schizo::scene::TreeShape shape = ts.shape;
-        build_tree_set(ts);
-        ts.built = true;
-        ++tree_placements_version_;
+        if (ts.asked || !device_) return i;
+        ts.asked = true;
+        const auto job = std::make_shared<Growing>(device_);
+        const bool at_once = ::gws::live::on(::gws::live::LoadAtOnce);
+        schizo::scene::TreeFiles files;
+        if (const auto cache = gws::platform::user_dir(gws::platform::UserDir::Cache); !at_once && !cache.empty()) files.folder = cache / "trees";
+        ++growing_;
+        grower_.start(1);
+        grower_.submit("Growing trees", [job, files, kind = ts.kind, shape = ts.shape, device = device_](gws::tasks::TaskContext& task) {
+            gws::tasks::give_way();
+            job->grow(kind, shape, files, device, [&task] { return task.cancelled(); });
+        }, [this, i, job](const gws::tasks::TaskInfo& info) {
+            --growing_;
+            TreeSet& set = *tree_sets_[static_cast<size_t>(i)];
+            if (info.state != gws::tasks::TaskState::Succeeded) {
+                spdlog::error("[foliage] tree shape {} could not be grown: {}", i, info.error);
+                return;
+            }
+            const auto t0 = std::chrono::steady_clock::now();
+            install(set, *job);
+            set.built = true;
+            uploads_.push_back(job);
+            ++tree_placements_version_;
+            tell(i, *job, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        });
+        while (at_once && growing_ > 0) {      // the old way: the picture waits for them
+            grower_.poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return i;
+    }
+
+    /// Trees that a layer has asked for are still being grown.
+    bool growing_trees() const { return growing_ > 0; }
+
+    void tell(int i, const Growing& job, double install_ms) const {
+        const TreeSet& ts = *tree_sets_[static_cast<size_t>(i)];
         {   // Triangles a tree of this set draws, per detail (the LOD cost).
             auto tris = [](const gws::renderer::gpu::Mesh* m) {
                 size_t n = 0;
@@ -499,14 +496,18 @@ public:
             spdlog::info("[foliage] tree shape {}: near {} triangles, middle {}, voxel levels {} (voxel {:.4f})",
                          i, t[0], t[1], g.vox_levels, g.vox_size[0]);
         }
-        spdlog::info("[foliage] grew tree shape {} ({} spread {:.2f} droop {:.2f} crown {:.2f} leaves {:.2f}) in {:.0f} ms",
-                     i, kind == 0 ? "conifer" : "broadleaf", shape.spread, shape.droop, shape.trunk, shape.leaves,
-                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-        return i;
+        spdlog::info("[foliage] tree shape {} ({} spread {:.2f} droop {:.2f} crown {:.2f} leaves {:.2f}) {} in {:.0f} ms beside the picture, {:.1f} ms in it",
+                     i, ts.kind == 0 ? "conifer" : "broadleaf", ts.shape.spread, ts.shape.droop, ts.shape.trunk, ts.shape.leaves,
+                     job.grown.from_file ? "read" : "grown", job.ms, install_ms);
     }
 
     /// Free the GPU meshes. Before the device goes: the renderer outlives it.
     void release() {
+        placer_.stop();
+        grower_.stop();
+        growing_ = placing_ = 0;
+        uploads_.clear();
+        staged_.clear();
         cone_.reset();
         crown_.reset();
         tuft_.reset();
@@ -558,7 +559,7 @@ public:
     Hiding hiding;
 
     /// How many tree shapes the GPU path draws per kind (the draw-item path: kTreeVariants).
-    static constexpr int kGpuTreeVariants = 16;
+    static constexpr int kGpuTreeVariants = schizo::scene::GrownTrees::kTrees;
     static constexpr uint32_t kVoxelLevels = 16;   // steps: two bakes' levels interleaved
 
     /// Far trees drawn as voxel bricks (0.9.15, FOLIAGE_FAR=voxel) instead of
@@ -579,36 +580,39 @@ public:
     float near_detail_px = 300.0f;   // 2 doubled the G-buffer cost at 5x density
 
     /// Append the visible foliage of every active FoliageComponent in `scene`. `slot`: the
-    /// frame-in-flight index, whose last use has finished (GpuInstances::begin_frame).
+    /// frame-in-flight index, whose last use has finished (GpuInstances::begin_frame). `cmd`: the
+    /// commands of this frame, not within a render pass: new meshes go to the card with them
+    /// (without, there is a wait for the card).
     void append(const std::shared_ptr<schizo::scene::Scene>& scene, const gws::renderer::gpu::CameraData& cam,
                 const PrimitiveMeshCache& prims, MaterialGpuCache& mats, AssetMeshCache& assets,
                 gws::renderer::gpu::VulkanDevice* device, gws::renderer::gpu::MaterialPool* mat_pool,
                 gws::renderer::gpu::TextureManager* textures, std::vector<gws::renderer::gpu::DrawItem>& out,
-                MaterialAssetCache* mat_assets, uint32_t slot) {
+                MaterialAssetCache* mat_assets, uint32_t slot, VkCommandBuffer cmd = VK_NULL_HANDLE) {
         using namespace schizo::scene;
         using gws::renderer::gpu::AABB;
         stats_ = Stats{};
+        loading_ = loading_near_ = false;
+        placer_.poll();      // plants that are there now
         if (!scene || !cone_ || !crown_) {
             layers_.clear();
             if (gpu_) gpu_->begin_frame(slot);
             return;
         }
         prepare(*scene, prims, mats, mat_assets, mat_pool, textures, slot);
+        upload(cmd);
         const gws::renderer::gpu::Frustum frustum = gws::renderer::gpu::Frustum::from_matrix(cam.proj * cam.view);
         for (size_t at = 0; at < layers_.size();) {
             const std::shared_ptr<FoliageComponent> fc = layers_[at].component;
             const std::shared_ptr<TerrainComponent> tc = layers_[at].terrain;
-            const std::vector<FoliageScatter>& sc = fc->Scatter(*tc, [](std::size_t n, const std::function<void(std::size_t)>& one) {
-                auto& jobs = gws::jobs::JobSystem::instance();
-                if (n > 1 && jobs.initialized()) jobs.parallel_for(0, n, [&one](std::size_t i) { one(i); }, 1);
-                else for (std::size_t i = 0; i < n; ++i) one(i);
-            });
             const glm::mat4 world = layers_[at].entity->GetTransform()->GetWorldMatrix();
             const glm::vec3 origin = glm::vec3(world[3]);
+            find_plants(fc, *tc, cam.position - origin, -glm::vec3(cam.view[0][2], cam.view[1][2], cam.view[2][2]));
             for (; at < layers_.size() && layers_[at].component == fc; ++at) {
                 const size_t li = layers_[at].index;
                 Look&        k = layers_[at].look;
-                if (li >= sc.size() || !k.drawn) continue;
+                if (!k.drawn || k.waiting) continue;
+                pieces_of(*fc, li);
+                if (pieces_.empty()) continue;
                 const FoliageLayer& l = fc->Layers()[li];
                 const gws::renderer::gpu::Scene* model = nullptr;
                 if (l.kind == FoliageKind::Model) {
@@ -628,26 +632,34 @@ public:
                     dist2 = glm::dot(d, d);
                     return dist2 <= far2 && frustum.is_visible(AABB(mn - glm::vec3(margin), mx + glm::vec3(margin)));
                 };
-                const auto keep = [&](const FoliageScatter::Node& n) {
-                    float dist2 = 0.0f;
-                    if (!near_and_ahead(n.min, n.max, dist2)) return false;
-                    if (!hidden(l, k, sc[li], n, origin, cam.position)) return true;
-                    stats_.hidden += n.plants;
-                    return false;
+                const auto keep_of = [&](const FoliageScatter& s) {
+                    return [&](const FoliageScatter::Node& n) {
+                        float dist2 = 0.0f;
+                        if (!near_and_ahead(n.min, n.max, dist2)) return false;
+                        if (!hidden(l, k, s, n, origin, cam.position)) return true;
+                        stats_.hidden += n.plants;
+                        return false;
+                    };
                 };
                 if (k.on_card) {
-                    to_card(k, sc[li], *fc, world, keep);
+                    for (const auto& [s, version] : pieces_) to_card(k, *s, version, world, keep_of(*s));
                     continue;
                 }
                 // The cells that can be seen, nearest first, so a budget cuts the far ones.
                 visible_.clear();
-                sc[li].each(keep, [&](const FoliageScatter::Node& n) {
-                    for (uint32_t i = n.first; i < n.first + n.count; ++i) {
-                        const FoliageCell& cell = sc[li].cells[sc[li].full[i]];
-                        float dist2 = 0.0f;
-                        if (near_and_ahead(cell.min, cell.max, dist2)) visible_.push_back({dist2, sc[li].full[i]});
-                    }
-                });
+                const float half = tc->GetSize() * 0.5f;
+                for (const auto& piece : pieces_)
+                    piece.first->each(keep_of(*piece.first), [&](const FoliageScatter::Node& n) {
+                        for (uint32_t i = n.first; i < n.first + n.count; ++i) {
+                            const FoliageCell& cell = piece.first->cells[piece.first->full[i]];
+                            float dist2 = 0.0f;
+                            if (!near_and_ahead(cell.min, cell.max, dist2)) continue;
+                            // As near as another: the same order, whatever pieces they come in.
+                            const glm::vec3& in = cell.items[0].pos;
+                            const auto       row = [&](float v) { return static_cast<uint32_t>(std::max(0.0f, (v + half) / kFoliageCell)); };
+                            visible_.push_back({dist2, row(in.z) << 16 | row(in.x), &cell});
+                        }
+                    });
                 const std::vector<Part>& parts = k.parts;
                 const int  tree_kind = k.tree_kind, tree_set = k.tree_set;
                 const bool rock = k.rock, bush = k.bush;
@@ -655,14 +667,14 @@ public:
                 Material*  bark_mat = k.bark_mat;
                 Material*  rock_mat = k.rock_mat;
                 Material* const* grass_mat = k.grass_mat;
-                std::sort(visible_.begin(), visible_.end());
-                for (const auto& vc : visible_) {
+                std::sort(visible_.begin(), visible_.end(), [](const Seen& a, const Seen& b) { return std::tie(a.dist2, a.at) < std::tie(b.dist2, b.at); });
+                for (const Seen& vc : visible_) {
                     if (stats_.instances >= static_cast<size_t>(static_cast<float>(budget) *
                                                                  std::min(2.5f, distance_scale * distance_scale))) {
                         stats_.over_budget = true;
                         break;
                     }
-                    const FoliageCell& cell = sc[li].cells[vc.second];
+                    const FoliageCell& cell = *vc.cell;
                     ++stats_.cells_seen;
                     for (const FoliageInstance& in : cell.items) {
                         const glm::vec3 p = in.pos + origin;
@@ -757,6 +769,13 @@ public:
         if (gpu_) stats_.draws += gpu_->bucket_count();
     }
 
+    /// Of the last append(): something that would be in the picture is not there yet: plants that
+    /// are being placed, trees that are being grown, or either on its way to the card.
+    bool loading_near() const { return loading_near_ || growing_ > 0 || (gpu_ && gpu_->stats().upload_limited); }
+    /// The same, and what is made ready beyond it. (Then the plants are for good what they would be if
+    /// the picture had waited.)
+    bool loading() const { return loading_near() || loading_; }
+
 private:
     using Material = gws::renderer::gpu::Material;
     using GpuInstances = gws::renderer::gpu::GpuInstances;
@@ -771,6 +790,7 @@ private:
     /// What a layer looks like, worked out when something about it changes.
     struct Look {
         bool              drawn = true;
+        bool              waiting = false;                 // its trees are not grown yet
         std::vector<Part> parts;
         int               tree_kind = -1, tree_set = -1;   // a grown tree: 0 conifer, 1 broadleaf; its set
         bool              rock = false, bush = false;
@@ -800,6 +820,7 @@ private:
     struct Setting {
         float distance_scale = 0.0f, voxel_switch_px = 0.0f, voxel_start_scale = 0.0f, near_detail_px = 0.0f, mesh_detail = 0.0f;
         bool  voxel_far = false, no_fade = false;
+        uint64_t trees = 0;      // tree_placements_version_: another one when a tree set is there
         const void* sphere = nullptr;
         const void* cylinder = nullptr;
         bool operator==(const Setting&) const = default;
@@ -823,8 +844,9 @@ private:
                  gws::renderer::gpu::MaterialPool* mat_pool, gws::renderer::gpu::TextureManager* textures, uint32_t slot) {
         using namespace schizo::scene;
         GWS_PROFILE_ZONE("foliage.prepare");
+        grower_.poll();      // trees that are there now
         const Setting now{distance_scale, voxel_switch_px, voxel_start_scale, near_detail_px, gws::renderer::gpu::Mesh::lod_distance_scale(),
-                          voxel_far, ::gws::live::on(::gws::live::NoNearFade), prims.sphere.get(), prims.cylinder.get()};
+                          voxel_far, ::gws::live::on(::gws::live::NoNearFade), tree_placements_version_, prims.sphere.get(), prims.cylinder.get()};
         bool   same = now == setting_ && complete_;
         size_t n = 0;
         found_.clear();
@@ -897,6 +919,7 @@ private:
         // Its crown's tree set (0.9.19): grown now if no layer used this shape yet.
         k.tree_set = k.tree_kind >= 0
             ? tree_shape(k.tree_kind, TreeShape{l.branch_spread, l.branch_droop, l.crown_start, l.leafiness}) : -1;
+        k.waiting = k.tree_set >= 0 && !tree_sets_[static_cast<size_t>(k.tree_set)]->built;
         k.rock = l.kind == FoliageKind::Rock;
         k.bush = l.kind == FoliageKind::Bush;
         // The layer's own material for its surface, when it names one (0.9.4).
@@ -1009,6 +1032,63 @@ private:
         k.side += 0.1f;   // and the wind bends it
     }
 
+    /// Sees to it that the plants around the camera (local: `eye`, looking along `ahead`) are being
+    /// placed, on threads beside the picture, and takes those that are done.
+    void find_plants(const std::shared_ptr<schizo::scene::FoliageComponent>& of, const schizo::scene::TerrainComponent& tc, const glm::vec3& eye, const glm::vec3& ahead) {
+        using namespace schizo::scene;
+        FoliageComponent& fc = *of;
+        const auto on_all_cores = [](std::size_t n, const std::function<void(std::size_t)>& one) {
+            auto& jobs = gws::jobs::JobSystem::instance();
+            if (n > 1 && jobs.initialized()) jobs.parallel_for(0, n, [&one](std::size_t i) { one(i); }, 1);
+            else for (std::size_t i = 0; i < n; ++i) one(i);
+        };
+        at_once_ = ::gws::live::on(::gws::live::LoadAtOnce);
+        if (at_once_) {      // the old way: all of them, now
+            fc.ForgetRegions();
+            fc.Scatter(tc, on_all_cores);
+            return;
+        }
+        GWS_PROFILE_ZONE("foliage.regions");
+        fc.ForgetScatter();
+        FoliageRegions& regions = foliage_regions(fc);
+        regions.look(fc, tc, on_all_cores);
+        regions.want(eye, ahead, distance_scale);
+        const unsigned threads = gws::tasks::background_threads();
+        placer_.start(threads);
+        // A job needs a copy of its ground, which is made here: only as many as there is time for,
+        // and no more than keep the threads busy, so that they follow the camera.
+        const auto t0 = std::chrono::steady_clock::now();
+        while (placing_ < threads * 2u) {
+            const std::shared_ptr<FoliageRegions::Job> job = regions.next(tc);
+            if (!job) break;
+            ++placing_;
+            placer_.submit("Placing plants", [job](gws::tasks::TaskContext& task) {
+                gws::tasks::give_way();
+                GWS_PROFILE_ZONE("foliage.place_region");
+                job->run([&task] { return task.cancelled(); });
+            }, [this, job, for_these = regions.weak_from_this(), whose = std::weak_ptr<FoliageComponent>(of)](const gws::tasks::TaskInfo&) {
+                --placing_;
+                const auto there = for_these.lock();
+                const auto component = whose.lock();
+                if (there && component) there->put(*component, *job);
+            });
+            if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(1)) break;
+        }
+        loading_near_ = loading_near_ || regions.missing_near();
+        loading_ = loading_ || regions.missing();
+    }
+
+    /// What there is of a layer's plants: the regions, or all of them in one.
+    void pieces_of(schizo::scene::FoliageComponent& fc, size_t layer) {
+        using namespace schizo::scene;
+        pieces_.clear();
+        if (!at_once_) {
+            foliage_regions(fc).each(layer, [&](const FoliageScatter& s, uint64_t version) { pieces_.push_back({&s, version}); });
+        } else if (const auto& all = fc.Placed(); layer < all.size()) {
+            pieces_.push_back({&all[layer], fc.ScatterVersion()});
+        }
+    }
+
     /// Whether nothing of these plants shows, nor a shadow one of them throws.
     bool hidden(const schizo::scene::FoliageLayer& l, const Look& k, const schizo::scene::FoliageScatter& sc,
                 const schizo::scene::FoliageScatter::Node& n, const glm::vec3& origin, const glm::vec3& eye) const {
@@ -1088,6 +1168,14 @@ private:
                       : grass ? (grass_mat[0] && grass_mat[1] && grass_mat[2] && clump_ && clump_far_)
                       : false;
         if (!ok) return false;
+        if (k.waiting) {      // their places, so the other layers keep theirs, and what is on the card of them
+            for (int v = 0; v < kGpuTreeVariants; ++v) {
+                const uint32_t id = gpu_->add_prototype({});
+                if (v == 0) k.first_proto = id;
+            }
+            k.variants = kGpuTreeVariants;
+            return true;
+        }
         const bool  cs = l.casts_shadow;
         const float inf = 1e30f;
         const float big_until = 20.0f * l.size;   // distance / scale below it: l.size * scale > 0.05 * distance
@@ -1226,11 +1314,11 @@ private:
     /// The stretches of a layer that `keep` leaves, each resident on the card until its
     /// scatter, place or prototypes change.
     template <class Keep>
-    void to_card(const Look& k, const schizo::scene::FoliageScatter& sc, const schizo::scene::FoliageComponent& fc,
+    void to_card(const Look& k, const schizo::scene::FoliageScatter& sc, uint64_t plants,
                  const glm::mat4& world, const Keep& keep) {
         using namespace schizo::scene;
         const bool grass = !k.rock && !k.bush && k.tree_kind < 0;
-        uint64_t version = fc.ScatterVersion() * 0x9E3779B97F4A7C15ull ^ (static_cast<uint64_t>(k.first_proto) << 32);
+        uint64_t version = plants * 0x9E3779B97F4A7C15ull ^ (static_cast<uint64_t>(k.first_proto) << 32);
         version ^= static_cast<uint64_t>(k.tree_set + 2) * 0xD6E8FEB86659FD93ull;   // its tree set's placements
         {
             const float* w = &world[0][0];
@@ -1306,16 +1394,15 @@ private:
     std::unique_ptr<gws::renderer::gpu::Mesh> cone_, crown_, tuft_, clump_, clump_far_;
     // Grown trees. Near: under kTreeNear of the draw distance; middle: under
     // kTreeMiddle; beyond that the simple crown-on-a-trunk.
-    static constexpr int   kTreeVariants = 3;
+    static constexpr int   kTreeVariants = schizo::scene::GrownTrees::kWhole;
     static constexpr float kTreeNear = 0.40f, kTreeMiddle = 0.90f;
-    // Level-0 voxels across a tree (0.9.17: 64, was 32). Twice as sharp where
-    // the voxels take over, at about 4x the bricks of the finest level.
-    static constexpr uint32_t kVoxelRes = 64;
     struct TreeMeshes { std::unique_ptr<gws::renderer::gpu::Mesh> bark, leaves; };
     // Rocks and bushes (0.9.4): [variant][near, far]; a rock's body is in `bark`.
     static constexpr int kShapeVariants = 4;
     TreeMeshes rocks_[kShapeVariants][2], bushes_[kShapeVariants][2];
-    std::vector<std::pair<float, uint32_t>>   visible_;   // (distance squared, cell) of one layer
+    struct Seen { float dist2; uint32_t at; const schizo::scene::FoliageCell* cell; };
+    std::vector<Seen>                         visible_;   // cells of one layer
+    std::vector<std::pair<const schizo::scene::FoliageScatter*, uint64_t>> pieces_;   // of one layer, each with its version
     gws::renderer::gpu::GpuInstances*         gpu_ = nullptr;
     std::map<std::pair<const void*, const void*>, uint32_t> gpu_buckets_;   // (mesh, material) -> bucket
     std::vector<gws::renderer::gpu::GpuInstance> upload_;
@@ -1339,10 +1426,52 @@ private:
         int                        kind = 0;
         schizo::scene::TreeShape   shape;
         uint32_t                   key = 0;
-        bool                       built = false;   // grow(): its meshes made (the first time it is asked for)
+        bool                       asked = false;   // grow(): the first time a layer wants it
+        bool                       built = false;   // ... and there
         TreeMeshes                 classic[kTreeVariants][2];   // [variant][near, middle]
         GpuTreeKind                gpu;
     };
+    /// Trees that are being grown, off the main thread: all but what depends on the sets before them.
+    struct Growing {
+        schizo::scene::GrownTrees grown;
+        TreeMeshes                classic[kTreeVariants][2];
+        std::vector<TreeMeshes>   parts[2];
+        double                    ms = 0.0;
+        gws::renderer::gpu::UploadBatch batch;      // (after the meshes: gone before them)
+
+        explicit Growing(gws::renderer::gpu::VulkanDevice* device) : batch(device) {}
+        void grow(int kind, const schizo::scene::TreeShape& shape, const schizo::scene::TreeFiles& files,
+                  gws::renderer::gpu::VulkanDevice* device, const std::function<bool()>& stopped) {
+            GWS_PROFILE_ZONE("foliage.grow_tree_shape");
+            const auto t0 = std::chrono::steady_clock::now();
+            grown = schizo::scene::grow_trees(kind, shape, files, [&](std::size_t n, const std::function<void(std::size_t)>& one) {
+                gws::tasks::background_for(n, one, stopped);
+            }, stopped);
+            if (stopped()) return;
+            const auto both = [&](const schizo::scene::TreeMeshData& m) {
+                TreeMeshes t;
+                t.bark = upload_tree_mesh(device, m.bark_vertices, m.bark_indices, 3.0f, nullptr, &batch);
+                t.leaves = upload_tree_mesh(device, m.leaf_vertices, m.leaf_indices, 4.0f, nullptr, &batch);
+                if (t.leaves) t.leaves->set_double_sided(true);
+                return t;
+            };
+            for (int v = 0; v < kTreeVariants; ++v)
+                for (int d = 0; d < 2; ++d) classic[v][d] = both(grown.whole[v][d]);
+            for (int d = 0; d < 2; ++d)
+                for (const schizo::scene::TreeMeshData& m : grown.parts[d]) parts[d].push_back(both(m));
+            ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
+    };
+    /// New meshes to the card, with this frame's commands.
+    void upload(VkCommandBuffer cmd) {
+        ++frame_;
+        while (!staged_.empty() && staged_.front().first + 8 < frame_) staged_.pop_front();   // (two frames can be in the making)
+        for (const auto& job : uploads_) {
+            if (cmd) staged_.push_back({frame_, job->batch.record(cmd)});
+            else     job->batch.flush();
+        }
+        uploads_.clear();
+    }
     static constexpr size_t kMaxTreeSets = 32;
     std::vector<std::unique_ptr<TreeSet>> tree_sets_;
     bool tree_set_cap_warned_ = false;
@@ -1358,6 +1487,15 @@ private:
     Setting            setting_;
     bool               complete_ = false;  // every material could be made
     Stats stats_;
+    std::vector<std::shared_ptr<Growing>> uploads_;      // there, but not on the card yet
+    std::deque<std::pair<uint64_t, gws::renderer::gpu::UploadBatch::Memory>> staged_;   // what the card may still read; since which frame
+    uint64_t   frame_ = 0;
+    size_t     growing_ = 0;
+    size_t     placing_ = 0;             // jobs that are out
+    bool       at_once_ = false;         // LoadAtOnce, in this frame
+    bool       loading_near_ = false, loading_ = false;
+    gws::tasks::TaskRunner placer_;
+    gws::tasks::TaskRunner grower_;      // last: their threads end before anything they use
 };
 
 }  // namespace schizo::editor

@@ -176,10 +176,6 @@ inline glm::vec3 point_on(const std::vector<glm::vec3>& p, float t) {
 // the checks use that). The bones are at rest; wind on them is phase 2b.
 // ============================================================================
 
-/// Bumped whenever a change to the growers changes what a seed grows: baked
-/// data kept per tree (foliage_voxels.h's cache) is keyed by it.
-inline constexpr uint32_t kTreeGrowerVersion = 2;   // 2 (0.9.19): bark wound outward
-
 struct TreeBone {
     int       parent = -1;
     glm::vec3 base{0.0f}, tip{0.0f};   // at rest, tree space

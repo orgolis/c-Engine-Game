@@ -77,6 +77,9 @@ enum class When : uint8_t { Live, Start };
       "The TLAS and instance data rebuilt even when nothing moved", "")                                             \
     X(NoHiddenTest,  "GWS_NO_HIDDEN_TEST", "Rendering", Flag, Live, 0, 1, "Draw what is hidden too",                 \
       "Nothing is left out for being behind something else: no solid object, plant or water (to compare)", "")      \
+    X(LoadAtOnce,    "GWS_LOAD_AT_ONCE",   "Rendering", Flag, Live, 0, 1, "Wait for everything",                      \
+      "A frame waits for the plants, the grown trees, the characters and the ground it needs, as it used to; "      \
+      "without it they are made beside the picture, near ones first (to compare)", "")                              \
     X(TerrainFull,   "GWS_TERRAIN_FULL",   "Rendering", Flag, Live, 0, 1, "Ground in full detail",                  \
       "Every piece of a terrain as fine as it gets, however far away and however many (to compare)", "")            \
     X(FramePacing,   "GWS_FRAME_PACING",   "Rendering", Int, Live, 0, 3, "Frame pacing (vsync)",                    \

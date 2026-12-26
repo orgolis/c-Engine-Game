@@ -48,8 +48,9 @@ the tree branches, not only its proportions:
 
 Each distinct crown (values rounded to 0.05) is grown, uploaded and baked into
 far voxels once, when a layer first asks for it, and shared by every layer with
-that crown; the log says how long it took (about 0.2-0.3 s, on the main thread,
-so a scene with five crowns loads about a second slower). The editor's sliders
+that crown. It is grown beside the picture: the plants of the layer appear when it is there, and the
+log says how long that took. What takes long in it, the bake of the far trees (2 to 3 s of
+one core), is kept in a file and read the next time ([below](#tree-files)). The editor's sliders
 take the new value when let go, not at every step. At most 32 crowns per session:
 past that a layer draws with its kind's own (restart the editor to start over). The default values grow exactly the
 kind's own trees. In the scene file the crown is three numbers after the growth
@@ -126,9 +127,22 @@ everywhere.
 A layer has at most 1,000,000 plants on one terrain. Where more would grow they are
 thinned out evenly, and the Inspector says how many are left.
 
-Plants are placed cell by cell (32 m), on all cores. After a stroke of a brush only the
-cells it touched are placed anew, and only for the layers that depend on what changed:
-`FoliageComponent::Scatter`.
+Plants are placed in cells of 32 m, and only around the camera: each layer as far as it is
+drawn, and a little further. That happens in regions of 4 to 16 cells a side, on
+threads beside the picture, the nearest first and what is ahead before what is behind, so a
+picture never waits for plants. What is left far behind is dropped again. A brush shows in the
+same frame: the cells it touched are placed anew at once, and only for the layers that depend on what
+changed. When all of the ground or a layer's settings change, the plants of before stay until their
+region is done. A plant stands where it stood when all of them were placed at once, to the last bit.
+
+How far a layer is thinned out depends on how many would grow on the whole terrain. They are
+counted beside the picture too. Until that is done the share is a guess from 256 cells, so a layer of
+that size can change a little once, some moments after a scene has been opened. The Inspector counts all
+plants while it shows a terrain's foliage, and says "counting" until it has.
+
+For code: `foliage_regions.h` has the regions, and `plants_in` gives the plants of a rectangle, now, wherever
+the camera is. `FoliageComponent::Scatter` still places everything at once, which takes seconds
+and hundreds of megabytes on a large map. `GWS_LOAD_AT_ONCE=1` draws from that, to compare.
 
 **Rocks** (0.9.4) are grown too: a lumpy ball cut by planes into the flat faces
 and sharp edges of broken stone, drawn faceted, four shapes, lighter far away.
@@ -189,7 +203,7 @@ Light (Directional, Cast Shadow) on the scene's sun. A scene without one is lit
 by a fallback sun with no shadows at all.
 
 Placement is `engine/scene/include/foliage.h` (`scatter_foliage`,
-`foliage_collider`), checked by `tools/terrainbrush_check`; the solid shapes
+`foliage_collider`) and `foliage_regions.h`, checked by `tools/terrainbrush_check`; the solid shapes
 go into Play's physics world in `editor/src/scene_playback_manager.cpp`.
 
 ## GPU foliage (0.9.14)
@@ -342,8 +356,13 @@ distance are drawn as their voxel bricks instead of triangles.
   voxel's mean, scattered by how varied they were.
 - **Wind:** each brick follows its bone, so far trees sway with the same
   wind as near ones.
-- **Baked when the foliage is built**, all variants of a kind at once on
-  worker threads (about 13 ms a tree). Nothing is stored on disk yet.
+- **Baked when a layer first asks for the shape**, beside the picture, all variants of a kind at
+  once on some worker threads (80 to 100 ms a bake).
+- <a id="tree-files"></a>**Kept in a file:** the bakes of a shape go to the folder `trees` in the user's cache, about
+  2.5 MB each (`engine/scene/include/tree_files.h`). The name is made from the trees themselves and the version of
+  the bake, so a file that no longer fits is never found. One that is damaged is made anew. The folder
+  keeps at most 256 MB; the oldest go first. It can be deleted at any time. The rest of a tree grows in
+  some milliseconds and is not kept.
 - **Off:** `GWS_FOLIAGE_FAR=crown` gives back the old crown-on-a-trunk far
   mesh. `GWS_FOLIAGE_VOXEL_PX=<px>` moves the switch (larger: nearer).
 - **Detail budget (0.9.21):** a level-0 voxel switches in at 4 pixels

@@ -80,7 +80,8 @@ struct FoliageVoxelTree {
     size_t   bytes() const { return bricks.size() * sizeof(FoliageBrick) + voxels.size() * sizeof(uint32_t); }
 };
 
-/// The bump that tells cached bakes apart (with tree_mesh.h's kTreeGrowerVersion).
+/// To be raised with every change to what a bake makes of a tree: bakes are kept in files
+/// (tree_files.h), and only this tells those of another baker apart.
 inline constexpr uint32_t kFoliageVoxelFormat = 1;
 
 // --- packing -------------------------------------------------------------------
@@ -400,14 +401,7 @@ inline FoliageVoxelTree bake_foliage_voxels(const TreeAssembly& a, const std::ve
     return t;
 }
 
-// --- cache ---------------------------------------------------------------------
-
-/// The cache file's name for a grown tree: kind ("conifer", "broadleaf"), seed,
-/// grower and format versions -- a change to either bakes afresh.
-inline std::string foliage_voxel_cache_name(const char* kind, uint32_t seed, uint32_t res) {
-    return std::string(kind) + "_" + std::to_string(seed) + "_r" + std::to_string(res) + "_g" +
-           std::to_string(kTreeGrowerVersion) + "_f" + std::to_string(kFoliageVoxelFormat) + ".fvox";
-}
+// --- to and from bytes ----------------------------------------------------------
 
 inline std::vector<uint8_t> save_foliage_voxels(const FoliageVoxelTree& t) {
     std::vector<uint8_t> out;
@@ -454,8 +448,13 @@ inline bool load_foliage_voxels(const uint8_t* data, size_t size, FoliageVoxelTr
         !get(r.voxels.data(), r.voxels.size() * sizeof(uint32_t)) || at != size)
         return false;
     if (r.level_first.back() != counts[0]) return false;
-    for (const FoliageBrick& b : r.bricks)
-        if (b.first > counts[1]) return false;
+    for (const FoliageBrick& b : r.bricks) {
+        uint32_t n = 0;
+        for (uint64_t m = b.mask; m; m &= m - 1ull) ++n;
+        if (b.first > counts[1] || n > counts[1] - b.first) return false;
+    }
+    for (size_t l = 0; l + 1 < r.level_first.size(); ++l)
+        if (r.level_first[l] > r.level_first[l + 1]) return false;
     t = std::move(r);
     return true;
 }

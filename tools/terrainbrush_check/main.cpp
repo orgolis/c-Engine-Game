@@ -16,6 +16,7 @@
 #include "terrain_hydrology.h"
 #include "terrain_stamps.h"
 #include "foliage.h"
+#include "foliage_regions.h"
 #include "biome.h"
 #include "world_preset.h"
 #include "tree_mesh.h"
@@ -1050,6 +1051,233 @@ int main() {
         t.MarkSplatRect(0, 0, 50, 50);
         bare.Scatter(t);
         check(bare.ScatterVersion() == v, "paint is no business of a layer that grows on any");
+
+        // The same plants region by region (foliage_regions.h), with jobs that come back in any order
+        // while the ground, the paint, the masks and the layers change.
+        {
+            FoliageComponent far;
+            far.MutableLayers() = layers;
+            FoliageRegions& regions = foliage_regions(far);
+            std::vector<std::shared_ptr<FoliageRegions::Job>> out;
+            const auto begin = [&](size_t most) {
+                for (size_t i = 0; i < most; ++i) {
+                    auto job = regions.next(t);
+                    if (!job) return false;
+                    out.push_back(std::move(job));
+                }
+                return true;
+            };
+            const auto finish = [&](size_t left) {      // any of them, and any of them first
+                while (out.size() > left) {
+                    const size_t i = static_cast<size_t>(any(0, static_cast<int>(out.size()) - 1));
+                    out[i]->run();
+                    regions.put(far, *out[i]);
+                    out.erase(out.begin() + static_cast<std::ptrdiff_t>(i));
+                }
+            };
+            // Each cell is that of the whole, and none is missing.
+            const auto as_whole = [&](FoliageRegions& r, FoliageComponent& of, const TerrainComponent& ground, size_t i, const FoliageScatter& whole) {
+                size_t n = 0;
+                bool   good = true;
+                const foliage_detail::Growth g(ground, of.Layers()[i]);
+                r.each(i, [&](const FoliageScatter& s, uint64_t) {
+                    size_t here = 0;
+                    good = good && s.top == whole.top && s.reach == whole.reach && s.kept == whole.kept;
+                    for (const FoliageCell& c : s.cells) {
+                        if (c.items.empty()) continue;
+                        const FoliageCell& w = whole.cells[static_cast<size_t>(g.cell_of(c.items[0].pos.z)) * g.side + g.cell_of(c.items[0].pos.x)];
+                        good = good && c.min == w.min && c.max == w.max && c.items.size() == w.items.size();
+                        for (size_t k = 0; good && k < c.items.size(); ++k) good = c.items[k].local == w.items[k].local && c.items[k].pos == w.items[k].pos;
+                        here += c.items.size();
+                    }
+                    good = good && here == s.count;
+                    n += here;
+                });
+                return good && n == whole.count;
+            };
+            const auto edit = [&](int r) {
+                switch (r % 5) {
+                    case 0: {
+                        TerrainStroke s;
+                        s.x = 200.0f * (part() - 0.5f);
+                        s.z = 200.0f * (part() - 0.5f);
+                        s.radius = 30.0f;
+                        s.strength = 2.0f;
+                        apply_terrain_brush(t, s);
+                        break;
+                    }
+                    case 1:
+                        for (int j = 60; j < 90; ++j)
+                            for (int k = 60; k < 90; ++k) t.MutableSplat()[(static_cast<size_t>(j) * 200 + k) * kSplatChannels + any(0, 7)] = static_cast<uint8_t>(any(0, 255));
+                        t.MarkSplatRect(60, 60, 89, 89);
+                        break;
+                    case 2: t.SetHole(r, 50, !t.HasHole(r, 50)); t.MarkDirtyRect(r, 50, r, 50); break;
+                    case 3: paint_foliage_mask(t, far.MutableLayers()[static_cast<size_t>(any(0, 39))], 20.0f, -30.0f, 60.0f, -1.0f, 0.5f); break;
+                    default: far.MutableLayers()[static_cast<size_t>(any(0, 39))].density = 1.0f + 5.0f * part(); break;
+                }
+            };
+            constexpr float kAll = 1000.0f;             // (times the draw distance: all of the map)
+            int rounds = 0, good = 0, at_once = 0, of = 0;
+            for (int r = 0; r < 25; ++r) {
+                regions.look(far, t);
+                regions.want({10.0f, 0.0f, 20.0f}, {0.0f, 0.0f, -1.0f}, kAll);
+                if (r % 5 != 4) {                      // in the middle of it something changes
+                    begin(60);
+                    finish(20);
+                    edit(r);
+                } else {
+                    finish(0);
+                    do { regions.look(far, t); regions.want({10.0f, 0.0f, 20.0f}, {0.0f, 0.0f, -1.0f}, kAll); begin(1000000); finish(0); } while (regions.missing() && ++rounds < 100);
+                    ++of;
+                    bool all = !regions.missing() && !regions.missing_near();
+                    for (size_t i = 0; i < far.Layers().size(); ++i) all = all && as_whole(regions, far, t, i, scatter_foliage(t, far.Layers()[i]));
+                    good += all ? 1 : 0;
+                    // And a brush where all is there shows at once, without a job.
+                    edit(r == 24 ? 3 : (r / 5) % 4);
+                    regions.look(far, t);
+                    all = true;
+                    for (size_t i = 0; i < far.Layers().size(); ++i) all = all && as_whole(regions, far, t, i, scatter_foliage(t, far.Layers()[i]));
+                    at_once += all ? 1 : 0;
+                }
+            }
+            check(good == of && of == 5, "regions: the plants are those of the whole map, also when something changes while they are placed");
+            check(at_once == of, "regions: what a brush changes is there in the same frame");
+
+            // A result of before a change is not taken.
+            regions.look(far, t);
+            regions.want({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, kAll);
+            far.MutableLayers()[1].density = 2.0f;
+            regions.look(far, t);
+            regions.want({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, kAll);
+            begin(1);
+            for (int z = 0; z <= 100; ++z) for (int x = 0; x <= 100; ++x) t.SetHeightAt(x, z, 77.0f);
+            t.MarkDirtyRect(0, 0, 99, 99);
+            regions.look(far, t);
+            const auto versions = [&] {
+                std::vector<uint64_t> v;
+                for (size_t i = 0; i < far.Layers().size(); ++i) regions.each(i, [&](const FoliageScatter&, uint64_t version) { v.push_back(version); });
+                return v;
+            };
+            const auto was = versions();
+            const size_t jobs = out.size();
+            out[0]->run();
+            regions.put(far, *out[0]);
+            out.clear();
+            const bool left_alone = jobs == 1 && versions() == was;
+            regions.want({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, kAll);
+            check(left_alone && regions.missing() && regions.missing_near(), "regions: what was placed on the ground of before is thrown away, and asked for again");
+            t.MarkDirty();
+        }
+        {
+            // Only what is near, the nearest first; what is left far behind goes.
+            TerrainComponent wide(64, 4000.0f);
+            FoliageComponent fc2;
+            FoliageLayer grass;
+            grass.density = 1.0f;
+            grass.draw_distance = 200.0f;
+            fc2.MutableLayers().push_back(grass);
+            FoliageRegions& r = foliage_regions(fc2);
+            const glm::vec3 eye(-900.0f, 0.0f, 700.0f);
+            r.look(fc2, wide);
+            r.want(eye, {1.0f, 0.0f, 0.0f}, 1.0f);
+            float  farthest = 0.0f, first = 1e9f;
+            size_t jobs = 0;
+            bool   near_all = true;
+            while (auto job = r.next(wide)) {
+                job->run();
+                r.put(fc2, *job);
+                r.want(eye, {1.0f, 0.0f, 0.0f}, 1.0f);
+                if (jobs++ == 0)
+                    r.each(0, [&](const FoliageScatter& s, uint64_t) { for (const FoliageCell& c : s.cells) for (const FoliageInstance& in : c.items) first = std::min(first, glm::length(glm::vec2(in.pos.x - eye.x, in.pos.z - eye.z))); });
+            }
+            size_t held = 0, wanted = 0;
+            r.each(0, [&](const FoliageScatter& s, uint64_t) {
+                for (const FoliageCell& c : s.cells) for (const FoliageInstance& in : c.items) {
+                    const float d = glm::length(glm::vec2(in.pos.x - eye.x, in.pos.z - eye.z));
+                    farthest = std::max(farthest, d);
+                    held += d <= 200.0f ? 1 : 0;
+                }
+            });
+            const FoliageScatter whole = scatter_foliage(wide, grass);
+            for (const FoliageCell& c : whole.cells) for (const FoliageInstance& in : c.items) wanted += glm::length(glm::vec2(in.pos.x - eye.x, in.pos.z - eye.z)) <= 200.0f ? 1 : 0;
+            near_all = held == wanted && wanted > 500 && !r.missing();
+            check(near_all && farthest < 420.0f && first < 20.0f && jobs < 40, "regions: only those near the camera are placed, the one it stands in first");
+            const size_t there = r.size();
+            r.want({900.0f, 0.0f, -700.0f}, {1.0f, 0.0f, 0.0f}, 1.0f);
+            check(there > 0 && r.size() == 0 && r.missing_near(), "regions: what is left behind goes");
+
+            // The plants of a rectangle, now. Side by side they have each plant once.
+            size_t in_parts = 0;
+            for (int z = -2; z < 2; ++z)
+                for (int x = -2; x < 2; ++x)
+                    in_parts += plants_in(fc2, wide, 0, x * 1000.0f, z * 1000.0f, (x + 1) * 1000.0f + (x == 1 ? 1.0f : 0.0f), (z + 1) * 1000.0f + (z == 1 ? 1.0f : 0.0f), on_threads).size();
+            const auto one = plants_in(fc2, wide, 0, -915.0f, 685.0f, -885.0f, 715.0f);
+            size_t inside = 0;
+            for (const FoliageCell& c : whole.cells) for (const FoliageInstance& in : c.items) inside += in.pos.x >= -915.0f && in.pos.x < -885.0f && in.pos.z >= 685.0f && in.pos.z < 715.0f ? 1 : 0;
+            check(in_parts == whole.count && one.size() == inside && inside > 0, "the plants of a rectangle are those that stand there");
+
+            // The first layer is taken away, and grass becomes a wood.
+            {
+                FoliageComponent two;
+                FoliageLayer trees = grass;
+                trees.kind = FoliageKind::Conifer;
+                trees.seed = 99;
+                two.MutableLayers() = {grass, trees};
+                FoliageRegions& of = foliage_regions(two);
+                const auto all = [&] {
+                    do { of.look(two, wide); of.want(eye, {1.0f, 0.0f, 0.0f}, 1.0f); if (auto job = of.next(wide)) { job->run(); of.put(two, *job); } } while (of.missing());
+                };
+                const auto held_by = [&](size_t layer) {
+                    std::vector<uint64_t> v;
+                    of.each(layer, [&](const FoliageScatter&, uint64_t version) { v.push_back(version); });
+                    return v;
+                };
+                all();
+                const auto of_trees = held_by(1);
+                of.want({-900.0f, 0.0f, 600.0f}, {1.0f, 0.0f, 0.0f}, 1.0f);
+                const auto out = of.next(wide);        // (one is on its way)
+                two.MutableLayers().erase(two.MutableLayers().begin());
+                of.look(two, wide);
+                const bool kept_its_own = !of_trees.empty() && held_by(0) == of_trees;
+                if (out) { out->run(); of.put(two, *out); }
+                const bool not_taken = out && held_by(0) == of_trees;
+                all();
+                check(kept_its_own && not_taken && !of.missing(), "regions: with the first layer gone the second still has its own plants");
+                two.MutableLayers()[0].kind = FoliageKind::Grass;
+                two.MutableLayers()[0].density = 2.0f;
+                of.look(two, wide);
+                check(held_by(0).empty(), "regions: a layer that is of another kind now does not stand where the old one did");
+            }
+
+            // More than there may be: first a guess of the share that is left, in the end the right one.
+            fc2.MutableLayers()[0].density = 14.0f;
+            const FoliageScatter thin = scatter_foliage(wide, fc2.Layers()[0], kFoliageMost, on_threads);
+            r.look(fc2, wide);
+            r.want(eye, {1.0f, 0.0f, 0.0f}, 1.0f);
+            float guessed = 0.0f;
+            int   more = 0;
+            while (r.missing() && more < 100000) {
+                auto job = r.next(wide);
+                if (!job) break;
+                job->run();
+                r.put(fc2, *job);
+                r.look(fc2, wide);
+                r.want(eye, {1.0f, 0.0f, 0.0f}, 1.0f);
+                if (++more == 1) guessed = r.number(0).kept;
+            }
+            bool as_thin = true;
+            r.each(0, [&](const FoliageScatter& s, uint64_t) { as_thin = as_thin && s.kept == thin.kept; });
+            const auto rect = plants_in(fc2, wide, 0, 0.0f, 0.0f, 500.0f, 500.0f);
+            size_t there2 = 0;
+            for (const FoliageCell& c : thin.cells) for (const FoliageInstance& in : c.items) there2 += in.pos.x >= 0.0f && in.pos.x < 500.0f && in.pos.z >= 0.0f && in.pos.z < 500.0f ? 1 : 0;
+            check(thin.kept < 0.6f && std::fabs(guessed / thin.kept - 1.0f) < 0.1f && as_thin && !r.missing() && rect.size() == there2,
+                  "regions: a layer of too many is thinned out as on the whole map");
+            check(fc2.Scatter(wide, on_threads)[0].kept == thin.kept && fc2.Scatter(wide)[0].count == thin.count, "and Scatter agrees with them");
+            // The rectangle alone, before anything is counted.
+            FoliageComponent fc3;
+            fc3.MutableLayers() = fc2.Layers();
+            check(plants_in(fc3, wide, 0, 0.0f, 0.0f, 500.0f, 500.0f, on_threads).size() == there2, "a rectangle of it is right at the first go");
+        }
 
         // More than there may be.
         FoliageLayer thick;

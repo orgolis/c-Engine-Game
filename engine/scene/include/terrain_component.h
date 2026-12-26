@@ -216,21 +216,26 @@ public:
     /// Bilinearly sample the surface height at a LOCAL position (x,z relative to
     /// the entity origin, in world units). Returns height*height_scale_.
     float SampleHeightLocal(float lx, float lz) const {
-        const float half = size_ * 0.5f;
+        return SampleHeights(lx, lz, size_, resolution_, height_scale_, [this](int ix, int iz) { return HeightAt(ix, iz); });
+    }
+    /// The same for a copy of some of the ground: `height_at(ix, iz)` is its HeightAt.
+    template <class At>
+    static float SampleHeights(float lx, float lz, float size, int resolution, float height_scale, const At& height_at) {
+        const float half = size * 0.5f;
         // Local [-half,half] → grid [0,res].
-        const float gx = (lx + half) / size_ * resolution_;
-        const float gz = (lz + half) / size_ * resolution_;
+        const float gx = (lx + half) / size * resolution;
+        const float gz = (lz + half) / size * resolution;
         const int x0 = static_cast<int>(std::floor(gx));
         const int z0 = static_cast<int>(std::floor(gz));
         const float fx = gx - x0;
         const float fz = gz - z0;
-        const float h00 = HeightAt(x0,     z0);
-        const float h10 = HeightAt(x0 + 1, z0);
-        const float h01 = HeightAt(x0,     z0 + 1);
-        const float h11 = HeightAt(x0 + 1, z0 + 1);
+        const float h00 = height_at(x0,     z0);
+        const float h10 = height_at(x0 + 1, z0);
+        const float h01 = height_at(x0,     z0 + 1);
+        const float h11 = height_at(x0 + 1, z0 + 1);
         const float h0 = h00 + (h10 - h00) * fx;
         const float h1 = h01 + (h11 - h01) * fx;
-        return (h0 + (h1 - h0) * fz) * height_scale_;
+        return (h0 + (h1 - h0) * fz) * height_scale;
     }
 
     /// World units per cell edge.

@@ -43,9 +43,10 @@ bool FirstPersonArms::use(const std::string& path, gws::renderer::gpu::VulkanDev
         path_ = path;
     }
     if (!tried_) {
-        tried_ = true;
         std::string error;
-        actor_ = ImportedSkinnedActor::create(device, pool, textures, path, glm::vec3(0.0f), &error);
+        actor_ = ImportedSkinnedActor::create_when_read(device, pool, textures, path, 0.0f, waiting_, error);
+        if (waiting_) return false;
+        tried_ = true;
         if (!actor_) {
             spdlog::error("[fp-arms] '{}' failed to load: {}", path, error);
             return false;

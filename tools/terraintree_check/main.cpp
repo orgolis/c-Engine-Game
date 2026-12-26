@@ -569,6 +569,50 @@ void taking_over() {
     check(pieces.size() == 0 && pieces.shown().empty(), "and after clear() nothing is drawn");
 }
 
+// A terrain that has just come: some few pieces first, then finer and finer (TerrainArrival).
+void arriving() {
+    std::printf("A terrain that has just come:\n");
+    using Pieces = TerrainPieces<std::shared_ptr<const Mesh>>;
+    TerrainComponent t(1024, 4096.0f);
+    shape(t);
+    const glm::vec3 eye(700.0f, 80.0f, -300.0f);
+    TerrainTree fresh;
+    fresh.look(t);
+    std::vector<TerrainPiece> whole;
+    fresh.cut(eye, 1.0f, whole);
+
+    Pieces pieces;
+    TerrainArrival arrival;
+    pieces.look(t);
+    std::vector<Pieces::Missing> missing;
+    std::size_t first = 0, most = 0, made = 0, frames = 0;
+    bool covered = true, near_first = true;
+    float finest = 1e9f;                       // the piece under the eye: its width
+    for (; frames < 1000 && !(arrival.done() && pieces.shown() == pieces.wanted() && frames > 0 && missing.empty()); ++frames) {
+        pieces.want(eye, arrival.share(pieces.tree(), eye, 1.0f, 32, pieces.shown().empty()));
+        pieces.missing(missing);
+        std::size_t now = 0, others = 0;
+        std::sort(missing.begin(), missing.end(), [](const auto& a, const auto& b) { return a.distance < b.distance; });
+        for (const Pieces::Missing& m : missing) {
+            if (!m.now && others++ >= 8) continue;
+            ++now;
+            pieces.put(m.piece, std::make_shared<const Mesh>());
+        }
+        made += now;
+        (frames == 0 ? first : most) = std::max(frames == 0 ? first : most, now);
+        pieces.take_over();
+        covered = covered && covers(pieces.shown(), t.GetResolution());
+        for (const TerrainPiece& p : pieces.shown())
+            if (pieces.tree().distance(p, eye) < 80.0f) { near_first = near_first && static_cast<float>(p.cells()) <= finest * 1.01f; finest = std::min(finest, static_cast<float>(p.cells())); break; }
+        pieces.missing(missing);
+        if (missing.empty() && !arrival.done()) { arrival.go_on(); missing.push_back({}); }
+    }
+    check(whole.size() > 150 && first <= 32 && most <= 8, std::to_string(first) + " pieces in the first picture and " + std::to_string(most) + " at most in each after it, of " + std::to_string(whole.size()));
+    check(covered, "the ground has no gap in any of them");
+    check(near_first, "it only gets finer where the eye is");
+    check(arrival.done() && pieces.shown() == whole, "in the end it is what it would have been at once (after " + std::to_string(frames) + " pictures, " + std::to_string(made) + " pieces made)");
+}
+
 void time_for_a_large_one() {
     TerrainComponent t(2048, 16384.0f);
     shape(t);
@@ -594,6 +638,7 @@ int main() {
     changes();
     holes();
     taking_over();
+    arriving();
     time_for_a_large_one();
     std::printf("\n%d passed, %d failed\n%s terraintree_check\n", g_pass, g_fail, g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;

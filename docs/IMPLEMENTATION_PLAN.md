@@ -147,7 +147,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 - [ ] NEW-32 · Models load near first, and what is far away leaves the card (L)
 - [ ] NEW-33 · Play begins with the colliders that are near (M)
-- [ ] NEW-34 · Plants, grown trees, terrain and characters without a freeze (M)
+- [x] NEW-34 · Plants, grown trees, terrain and characters without a freeze (M)
 - [x] NEW-35 · Card memory by kind, less for ray tracing and fixed pictures (M)
 - [ ] NEW-36 · A vertex of half the size (M)
 - [x] NEW-37 · Frame times that go up and down (S)
@@ -556,10 +556,6 @@ this and lets the objects themselves come and go.
   every player first, the others in the background. What moves is held until its ground is
   there. *Proof:* the time from the click to the first step, and a body dropped far away lies
   on the ground in the end.
-- **NEW-34** (M) **Plants, grown trees, terrain and characters without a freeze.** Scatter
-  plants region by region in the background, keep grown trees in a file, build the terrain
-  near first, read characters on a worker. *Proof:* no frame over 100 ms while a large map
-  loads, and every plant stands where it stood.
 - **NEW-36** (M) **A vertex of half the size.** 48 bytes today. Normal and tangent fit into 4
   bytes each. It touches every shader that reads vertices, so it is done alone. *Proof:* the
   same picture, and half the memory. *After* NEW-32, NEW-35.

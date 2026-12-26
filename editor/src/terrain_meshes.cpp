@@ -85,14 +85,19 @@ void TerrainMeshes::frame(schizo::scene::Scene& scene, gpu::VulkanDevice& device
         take_gone(g.pieces);
         if (g.there != frame_) it = grounds_.erase(it); else ++it;
     }
+    loading_ = false;
     if (drawn_.empty()) return;
 
     {
         GWS_PROFILE_ZONE("terrain.choose");
         counts_.reach = gws::live::on(gws::live::TerrainFull) ? 1e9f : schizo::scene::shared_reach(views_, gpu::Mesh::lod_distance_scale(), most_, less_);
+        const bool at_once = gws::live::on(gws::live::LoadAtOnce) || gws::live::on(gws::live::TerrainFull);      // the old way: all of it now
         for (Ground* g : drawn_) {
-            g->pieces.want(g->eye, counts_.reach);
+            if (at_once) g->arrival.at_once();
+            const float share = at_once ? 1.0f : g->arrival.share(g->pieces.tree(), g->eye, counts_.reach, kFirst, g->pieces.shown().empty());
+            g->pieces.want(g->eye, counts_.reach * share);
             g->pieces.missing(missing_);
+            loading_ = loading_ || !g->arrival.done();
             if (missing_.empty()) continue;
             const auto terrain = g->of.lock();
             for (const Pieces::Missing& m : missing_) jobs_.push_back({g, terrain.get(), m, nullptr, false});
@@ -112,10 +117,15 @@ void TerrainMeshes::frame(schizo::scene::Scene& scene, gpu::VulkanDevice& device
                 }
             g->holes = holes;
         }
+        if (!g->arrival.done()) {
+            g->pieces.missing(missing_);
+            if (missing_.empty()) g->arrival.go_on();
+        }
         take_gone(g->pieces);
         counts_.drawn += g->meshes.size();
     }
     counts_.terrains = drawn_.size();
+    loading_ = loading_ || counts_.missing > 0;
 }
 
 // The missing pieces: all that have to be there now, and the nearest of the others.
@@ -124,7 +134,8 @@ void TerrainMeshes::make(gpu::VulkanDevice& device, VkCommandBuffer cmd) {
     const auto start = std::chrono::steady_clock::now();
     const auto rest  = std::partition(jobs_.begin(), jobs_.end(), [](const Job& j) { return j.what.now; });
     const auto left  = static_cast<std::size_t>(jobs_.end() - rest);
-    const auto some  = std::min(left, std::clamp(left / 4, kSome, kMany));
+    const auto fit   = gws::live::on(gws::live::LoadAtOnce) ? kMany : std::clamp(static_cast<std::size_t>(kFrameMs / piece_ms_), kSome, kMany);
+    const auto some  = std::min(left, std::clamp(left / 4, kSome, fit));
     if (some < left) {
         std::nth_element(rest, rest + static_cast<std::ptrdiff_t>(some), jobs_.end(), [](const Job& a, const Job& b) { return a.what.distance < b.what.distance; });
         jobs_.erase(rest + static_cast<std::ptrdiff_t>(some), jobs_.end());
@@ -151,12 +162,14 @@ void TerrainMeshes::make(gpu::VulkanDevice& device, VkCommandBuffer cmd) {
         else        ++failed;
     }
     counts_.made = jobs_.size() - failed;
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    if (jobs_.size() >= kSome) piece_ms_ = std::max(0.01, piece_ms_ + 0.25 * (ms / static_cast<double>(jobs_.size()) - piece_ms_));
     if (failed > 0 && most_ > 64) {
         most_ = std::max<std::size_t>(64, most_ * 3 / 4);
         spdlog::warn("[terrain] The graphics card has no room for {} pieces of ground. From now on there are {} at most, so the ground gets coarser sooner", failed, most_);
     }
     spdlog::debug("[terrain] {} pieces made in {:.2f} ms, {} still missing, reach {:.2f}", counts_.made,
-                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), counts_.missing, counts_.reach);
+                  ms, counts_.missing, counts_.reach);
 }
 
 const std::vector<const TerrainMeshes::Mesh*>& TerrainMeshes::of(std::uint32_t terrain) const {

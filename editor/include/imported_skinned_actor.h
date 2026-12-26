@@ -48,6 +48,7 @@
 #include <filesystem>
 #include <spdlog/spdlog.h>
 #include <sstream>
+#include <stdexcept>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -56,7 +57,9 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include "jobs/file_loads.h"
 #include "profiler/live_switches.h"   // debug switches, changeable live
+#include "profiler/profiler.h"
 
 namespace schizo::editor {
 
@@ -82,19 +85,23 @@ struct SharedSkinnedAsset {
     // Spring chains (`<model>.springs` beside the model): secondary motion.
     schizo::renderer::SpringFile springs;
 
-    /// The model's pictures and materials, onto the graphics card.
-    bool upload_look(gws::renderer::gpu::VulkanDevice* device, gws::renderer::gpu::MaterialPool* pool,
-                     gws::renderer::gpu::TextureManager* shared) {
+    enum class Look { More, There, Failed };
+    Look look = Look::More;
+
+    /// The model's pictures and materials, onto the graphics card. A picture takes some milliseconds:
+    /// as many as `in_time` has room for, the others the next time this is called.
+    Look upload_look(gws::renderer::gpu::VulkanDevice* device, gws::renderer::gpu::MaterialPool* pool,
+                     gws::renderer::gpu::TextureManager* shared, const std::function<bool()>& in_time) {
         using namespace gws::renderer::gpu;
+        if (look != Look::More) return look;
         const VkSampler sampler = shared ? shared->sampler(SamplerDesc{}) : VK_NULL_HANDLE;
         // Colours are stored as sRGB and everything else as plain numbers, so a picture used
         // as both is there twice.
-        std::map<std::pair<int, bool>, const Texture*> known;
         const auto texture = [&](int image, bool colour) -> const Texture* {
             if (image < 0 || static_cast<size_t>(image) >= model.images.size()) return nullptr;
             const LoadedImage& im = model.images[static_cast<size_t>(image)];
             if (im.empty()) return nullptr;
-            const auto [at, first] = known.try_emplace({image, colour}, nullptr);
+            const auto [at, first] = pictures_.try_emplace({image, colour}, nullptr);
             if (first)
                 if (auto t = Texture::create_from_pixels(device, im.rgba.data(), im.width, im.height, colour, /*gen_mips=*/true, sampler)) {
                     at->second = t.get();
@@ -102,21 +109,31 @@ struct SharedSkinnedAsset {
                 }
             return at->second;
         };
+        for (const LoadedSkinnedMaterial& m : model.materials)
+            for (const auto& [image, colour] : {std::pair{m.base_color, true}, {m.normal, false}, {m.metallic_roughness, false}, {m.occlusion, false}, {m.emissive, true}}) {
+                const size_t before = pictures_.size();
+                texture(image, colour);
+                if (pictures_.size() > before && !in_time()) return look;
+            }
         for (const LoadedSkinnedMaterial& m : model.materials) {
-            MaterialUniforms look = m.look;
+            MaterialUniforms values = m.look;
             // Glass throws no caustics here: their map is stretched over everything that does,
             // and a lens on somebody's rifle would cost that whole pass for a spot nobody sees.
-            look.attenuation.w = 2.0f;
-            materials.push_back(Material::create(pool, look, texture(m.base_color, true), texture(m.normal, false),
+            values.attenuation.w = 2.0f;
+            materials.push_back(Material::create(pool, values, texture(m.base_color, true), texture(m.normal, false),
                                                  texture(m.metallic_roughness, false), texture(m.occlusion, false), texture(m.emissive, true),
                                                  shared ? shared->white() : nullptr, shared ? shared->normal() : nullptr,
                                                  shared ? shared->black() : nullptr));
-            if (!materials.back()) return false;
+            if (!materials.back()) return look = Look::Failed;
         }
         model.images.clear();   // they are on the card now, and decoded they are large
         model.images.shrink_to_fit();
-        return true;
+        pictures_.clear();
+        return look = Look::There;
     }
+
+private:
+    std::map<std::pair<int, bool>, const gws::renderer::gpu::Texture*> pictures_;   // those that are on the card already
 };
 
 /// Clip libraries: `<model>@<anything>.glb` (or .gltf) beside a model adds its
@@ -181,26 +198,89 @@ inline void load_springs(SharedSkinnedAsset& sa, const std::string& model_path) 
     if (!sa.springs.chains.empty())
         spdlog::info("[anim] {} spring chain(s), {} collider(s) for '{}'", sa.springs.chains.size(), sa.springs.colliders.size(), model_path);
 }
-inline std::unordered_map<std::string, std::shared_ptr<SharedSkinnedAsset>>& skinned_asset_cache() {
-    static std::unordered_map<std::string, std::shared_ptr<SharedSkinnedAsset>> cache;
-    return cache;
+
+/// Everything of a rigged file that needs no graphics card: a fifth of a second and more, on any
+/// thread. An exception says why it cannot be read.
+inline std::shared_ptr<SharedSkinnedAsset> read_skinned_asset(const std::string& path) {
+    GWS_PROFILE_ZONE("characters.read_file");
+    auto sa = std::make_shared<SharedSkinnedAsset>();
+    sa->model = gws::renderer::gpu::load_skinned_gltf(path);
+    if (!sa->model.valid) throw std::runtime_error(sa->model.error);
+    add_clip_libraries(sa->model, path);
+    load_clip_events(*sa, path, sa->model.animations);
+    load_springs(*sa, path);
+    return sa;
 }
-/// Drop the shared files and their textures -- before the device goes, after
-/// every actor using them.
-inline void clear_skinned_asset_cache() { skinned_asset_cache().clear(); }
+
+/// The rigged files, each read once for all actors that show it, beside the picture. And how much of
+/// the frame is left for what has to be done in it: pictures and meshes onto the card.
+struct SkinnedAssets {
+    gws::tasks::FileLoads<SharedSkinnedAsset> files{read_skinned_asset};
+
+    /// Once a frame, after everybody has asked: the most urgent files are read first.
+    void next_frame() {
+        files.poll();
+        waited_ = waiting_;
+        waiting_ = false;
+        used_ms_ = 0.0;
+    }
+    /// An actor that somebody wants is not there yet.
+    bool loading() const { return waited_ || waiting_ || files.loading() > 0; }
+    /// Before the device goes, after every actor using them.
+    void clear() {
+        files.clear();
+        waited_ = waiting_ = false;
+    }
+
+private:
+    friend class ImportedSkinnedActor;
+    static constexpr double kFrameMs = 5.0;
+    double used_ms_ = 0.0;
+    bool   waited_ = false, waiting_ = false;     // in the last frame; in this one
+};
+inline SkinnedAssets& skinned_assets() {
+    static SkinnedAssets all;
+    return all;
+}
 
 class ImportedSkinnedActor {
 public:
-    static std::unique_ptr<ImportedSkinnedActor> create(
+    /// An actor that shows this file. Null and `waiting`: not yet, its file is being read or this frame
+    /// has no time left for it; ask again in the next one. Null without: it never will be there, and
+    /// `error` says why. The smaller `away`, the sooner it is its turn; 0 (the player's own) does not
+    /// wait for time in the frame.
+    static std::unique_ptr<ImportedSkinnedActor> create_when_read(
         gws::renderer::gpu::VulkanDevice* device,
         gws::renderer::gpu::MaterialPool* mat_pool,
         gws::renderer::gpu::TextureManager* textures,
-        const std::string& gltf_path,
-        const glm::vec3& world_pos,
-        std::string* out_error = nullptr) {
-        auto a = std::unique_ptr<ImportedSkinnedActor>(new ImportedSkinnedActor());
-        if (!a->build(device, mat_pool, textures, gltf_path, world_pos, out_error))
-            return nullptr;
+        const std::string& gltf_path, float away, bool& waiting, std::string& error) {
+        using State = gws::tasks::FileLoads<SharedSkinnedAsset>::State;
+        SkinnedAssets& all = skinned_assets();
+        const bool  at_once = ::gws::live::on(::gws::live::LoadAtOnce);       // the old way: the picture waits
+        const State state = at_once ? all.files.now(gltf_path) : all.files.ask(gltf_path, away);
+        const bool  whenever = at_once || away <= 0.0f;
+        waiting = state == State::Waiting || (state == State::There && !whenever && all.used_ms_ >= SkinnedAssets::kFrameMs);
+        if (waiting) { all.waiting_ = true; return nullptr; }
+        if (state == State::Failed) { error = all.files.error(gltf_path); return nullptr; }
+
+        const std::shared_ptr<SharedSkinnedAsset> asset = all.files.get(gltf_path);
+        const auto   t0 = std::chrono::steady_clock::now();
+        const double before = all.used_ms_;
+        const auto   in_time = [&] {
+            all.used_ms_ = before + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            return at_once || all.used_ms_ < SkinnedAssets::kFrameMs;
+        };
+        std::unique_ptr<ImportedSkinnedActor> a;
+        const SharedSkinnedAsset::Look look = asset->upload_look(device, mat_pool, textures, in_time);
+        if (look == SharedSkinnedAsset::Look::More) {
+            waiting = all.waiting_ = true;
+        } else if (look == SharedSkinnedAsset::Look::Failed) {
+            error = "no room for its materials";
+        } else {
+            a.reset(new ImportedSkinnedActor());
+            if (!a->build(device, asset, gltf_path)) { a.reset(); error = "GPU SkinnedMesh creation failed"; }
+        }
+        in_time();
         return a;
     }
 
@@ -972,29 +1052,12 @@ private:
         skeleton_->UpdateWorldTransforms();
     }
 
-    bool build(gws::renderer::gpu::VulkanDevice* device,
-               gws::renderer::gpu::MaterialPool* mat_pool,
-               gws::renderer::gpu::TextureManager* textures,
-               const std::string& gltf_path, const glm::vec3& world_pos,
-               std::string* out_error) {
-        auto& cache = skinned_asset_cache();
-        auto it = cache.find(gltf_path);
-        if (it == cache.end()) {
-            auto sa = std::make_shared<SharedSkinnedAsset>();
-            sa->model = gws::renderer::gpu::load_skinned_gltf(gltf_path);
-            if (!sa->model.valid) { if (out_error) *out_error = sa->model.error; return false; }
-            if (!sa->upload_look(device, mat_pool, textures)) { if (out_error) *out_error = "no room for its materials"; return false; }
-            add_clip_libraries(sa->model, gltf_path);
-            load_clip_events(*sa, gltf_path, sa->model.animations);
-            load_springs(*sa, gltf_path);
-            it = cache.emplace(gltf_path, std::move(sa)).first;
-        }
-        shared_ = it->second;
+    bool build(gws::renderer::gpu::VulkanDevice* device, const std::shared_ptr<SharedSkinnedAsset>& asset, const std::string& gltf_path) {
+        shared_ = asset;
         const auto& loaded = shared_->model;
 
         skeleton_  = std::shared_ptr<schizo::renderer::Skeleton>(loaded.skeleton->Clone().release());   // its own pose
         clips_     = loaded.animations;                                                                     // read only: shared
-        world_pos_ = world_pos;
         name_      = std::filesystem::path(gltf_path).filename().string();
         // The bind pose is the loaded skeleton's (Clone resets its copy to identity):
         // a bone a clip does not animate stays here, not at identity.
@@ -1005,8 +1068,7 @@ private:
 
         mesh_ = gws::renderer::gpu::SkinnedMesh::create(
             device, loaded.vertices, loaded.indices, loaded.submeshes, loaded.inverse_bind, loaded.colors);
-        if (!mesh_) { if (out_error) *out_error = "GPU SkinnedMesh creation failed"; return false; }
-        return true;
+        return mesh_ != nullptr;
     }
 
     std::shared_ptr<schizo::renderer::Skeleton> skeleton_;

@@ -303,7 +303,8 @@ inline void generate_terrain_noise(TerrainComponent& tc, float amplitude, float 
 // ---------------------------------------------------------------------------
 
 /// The slope of the surface at a local position, in degrees from flat.
-inline float terrain_slope_degrees(const TerrainComponent& tc, float lx, float lz) {
+template <class Ground>      // a TerrainComponent, or a copy of some of it (FoliageGround)
+float terrain_slope_degrees(const Ground& tc, float lx, float lz) {
     const float e = tc.CellSize();
     const float dx = (tc.SampleHeightLocal(lx + e, lz) - tc.SampleHeightLocal(lx - e, lz)) / (2.0f * e);
     const float dz = (tc.SampleHeightLocal(lx, lz + e) - tc.SampleHeightLocal(lx, lz - e)) / (2.0f * e);

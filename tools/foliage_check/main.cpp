@@ -1,15 +1,24 @@
 // foliage_check: the voxel bake of grown trees (scene/foliage_voxels.h).
 // Every surface lands in a filled voxel, each coarser level keeps what the
 // tree covers seen from the side and from above, a bake is the same every
-// time, and the cache file survives a round trip and refuses damage.
+// time, and the file it is kept in (scene/tree_files.h) survives a round trip and
+// refuses damage.
 
 #include "foliage_voxels.h"
+#include "tree_files.h"
 #include "tree_mesh.h"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <string>
+#include <thread>
 #include <vector>
 
 using namespace schizo::scene;
@@ -152,8 +161,85 @@ int main() {
         std::vector<uint8_t> bad = f;
         bad[4] ^= 0xFFu;
         check(!load_foliage_voxels(bad.data(), bad.size(), r), "another format version is refused");
-        check(foliage_voxel_cache_name("conifer", 101u, 32) != foliage_voxel_cache_name("conifer", 102u, 32),
-              "cache names tell seeds apart");
+        bad = f;
+        bad[bad.size() - t.voxels.size() * 4 - 4] ^= 0xFFu;      // where the last brick's voxels begin
+        check(!load_foliage_voxels(bad.data(), bad.size(), r), "a brick with voxels past the end is refused");
+    }
+
+    // Grown trees kept in a file (tree_files.h).
+    {
+        namespace fs = std::filesystem;
+        const fs::path folder = fs::temp_directory_path() / ("foliage_check_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        const TreeFiles files{folder};
+        const auto same = [](const std::vector<FoliageVoxelTree>& a, const std::vector<FoliageVoxelTree>& b) {
+            bool ok = a.size() == b.size();
+            for (size_t i = 0; ok && i < a.size(); ++i) ok = save_foliage_voxels(a[i]) == save_foliage_voxels(b[i]);
+            return ok;
+        };
+        const Each threads = [](std::size_t n, const std::function<void(std::size_t)>& one) {
+            std::atomic<std::size_t> next{0};
+            std::vector<std::thread> all;
+            for (unsigned t = 0; t < std::max(2u, std::thread::hardware_concurrency() / 2); ++t)
+                all.emplace_back([&] { for (std::size_t i; (i = next++) < n;) one(i); });
+            for (std::thread& t : all) t.join();
+        };
+        const TreeShape wide{1.6f, 0.0f, 0.7f};
+        const GrownTrees made = grow_trees(1, wide, files, threads), read = grow_trees(1, wide, files, threads);
+        check(!made.from_file && read.from_file && same(made.voxels, read.voxels) && made.voxels.size() == 32,
+              "a shape's trees are baked once and then read from their file, the same ones");
+
+        // The name: everything the bakes are made of.
+        GrownTrees other = made;
+        other.trees[15].placements[0].back().transform[3].x += 1e-4f;
+        GrownTrees part = made;
+        part.parts[0][0].leaf_vertices[0].position.y += 1e-4f;
+        const TreeHash key = tree_file_key(made);
+        check(key == tree_file_key(read) && !(key == tree_file_key(other)) && !(key == tree_file_key(part)),
+              "another twig or another leaf is another file");
+
+        // Damage. (Small ones: it is the file that matters.)
+        const std::vector<FoliageVoxelTree> small{bake_foliage_voxels(conifer_assembly(101u), parts[0], 8), bake_foliage_voxels(conifer_assembly(8020u), parts[0], 8)};
+        const auto change = [&](const std::function<void(std::vector<char>&)>& how) {
+            files.save(key, small);
+            std::vector<char> data;
+            {
+                std::ifstream in(files.file_of(key), std::ios::binary);
+                data.assign(std::istreambuf_iterator<char>(in), {});
+            }
+            how(data);
+            std::ofstream(files.file_of(key), std::ios::binary | std::ios::trunc).write(data.data(), static_cast<std::streamsize>(data.size()));
+            const bool refused = files.load(key, 2).empty();
+            return refused && files.save(key, small) && same(files.load(key, 2), small);      // and a good one takes its place
+        };
+        size_t refused = 0, tried = 0;
+        const auto must = [&](bool ok) { ++tried; refused += ok ? 1 : 0; };
+        must(change([](std::vector<char>& d) { d.clear(); }));
+        must(change([](std::vector<char>& d) { d.resize(20); }));
+        must(change([](std::vector<char>& d) { d.pop_back(); }));
+        must(change([](std::vector<char>& d) { d.push_back(0); }));
+        must(change([](std::vector<char>& d) { d[d.size() / 2] ^= 1; }));
+        must(change([](std::vector<char>& d) { d[8] ^= 1; }));       // the version of the file
+        must(change([](std::vector<char>& d) { d[12] ^= 1; }));      // ... and of the baker
+        must(change([](std::vector<char>& d) { d[16] ^= 1; }));      // somebody else's name
+        check(refused == tried, "a cut-short, damaged or foreign file, and one of another version, is refused and made anew");
+        check(files.load(key, 3).empty() && TreeFiles{}.load(key, 2).empty() && !TreeFiles{}.save(key, small), "a file with other trees is refused; without a folder nothing is kept");
+
+        // The room.
+        const uint64_t one = fs::file_size(files.file_of(key));
+        for (const auto& e : fs::directory_iterator(folder)) fs::remove(e.path());
+        const TreeFiles tight{folder, one * 3 + one / 2};
+        const auto numbered = [](uint64_t n) { TreeHash h; h.word(n); return h; };
+        for (uint64_t n = 0; n < 5; ++n) {
+            tight.save(numbered(n), small);
+            fs::last_write_time(tight.file_of(numbered(n)), fs::file_time_type::clock::now() - std::chrono::hours(10 - n));
+            if (n == 2) tight.load(numbered(0), 2);       // used: the others go first
+        }
+        size_t left = 0;
+        for (const auto& e : fs::directory_iterator(folder)) left += e.path().extension() == ".trees" ? 1 : 0;
+        check(left == 3 && !tight.load(numbered(0), 2).empty() && !tight.load(numbered(4), 2).empty() && tight.load(numbered(1), 2).empty(),
+              "where there is no more room, those that were not used for the longest time go");
+        std::error_code ec;
+        fs::remove_all(folder, ec);
     }
 
     // Packing.

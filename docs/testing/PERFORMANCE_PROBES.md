@@ -41,6 +41,7 @@ the camera) -- the A/B for the gun's shake.
 | `GWS_TEST_CAMERA_FOLLOW=<entity name>` (with the two above) | the six numbers become offsets from that entity (the camera, then the point looked at): a boss or a soldier kept in view as it moves |
 | `GWS_TEST_LOG_ANIM_EVENTS=1` | every clip event (animation hook) as it fires: `anim.<event>`, the clip, the time, the entity |
 | `GWS_TEST_LOG_FEET=1` | for the player's body (else one character standing on a slope), twice a second: each foot's height over the ground under it against its standing height, whether it is held, the pelvis' drop, how fast the model goes and how fast its planted feet slide over the ground |
+| `GWS_LOAD_AT_ONCE=1` | a frame waits for the plants, the grown trees, the characters and the ground it needs, instead of having them made beside it (to compare the first frames of a scene) |
 | `GWS_ANIM_SERIAL=1` | characters posed one after another instead of on the job system (to compare the `characters` zone) |
 | `GWS_NO_FOOT_IK=1`, `GWS_NO_FOOT_LOCK=1`, `GWS_NO_LOCO_WARP=1`, `GWS_NO_LEAN=1`, `GWS_NO_SUPPORT_HAND=1`, `GWS_NO_RAGDOLL=1`, `GWS_NO_SPRINGS=1` | a layer of the pose off (to compare) |
 | `GWS_TEST_BLAST_NEAR=<play frame>[,reach]` | at that frame of Play a blast (no damage) goes off 2.5 m from the NPC agent nearest the player, knocking down whoever is within `reach` m (5); with `GWS_TEST_LOG_ANIM=1` each knockdown and get-up is logged |

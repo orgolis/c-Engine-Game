@@ -24,7 +24,8 @@ Skinned Mesh with its path. What comes with it:
   so twenty of them on a character are too many.
 
 The same model used by many entities is loaded once: they share its mesh data,
-clips and textures, and each has its own pose.
+clips and textures, and each has its own pose. The file is read beside the picture, and
+the character appears when it is there: the player's own model first, then those near the camera.
 
 ## Clips from what it does
 
@@ -486,6 +487,11 @@ never moves is one value. Sampling is an index, not a search, straight into
 the pose (the skeleton is touched once a frame). The test game's soldiers'
 28 clips take 448 KB (2.8 MB as they were kept before), the Ender
 Leviathan's 13 take 1.8 MB (6.1 MB). The load line in the log says how much.
+
+Files are read by `engine/core/jobs/file_loads.h`, four at a time. What has to be done in
+the frame, putting pictures and meshes on the graphics card, stops after 5 ms and goes on in the
+next one (`ImportedSkinnedActor::create_when_read`). `GWS_LOAD_AT_ONCE=1` waits for all of
+it as before. Checked by `tools/taskrunner_check`.
 
 The rules are in `editor/include/imported_skinned_actor.h` (clips, blending,
 upper body, bones), `engine/renderer/include/foot_placement.h` (feet) and

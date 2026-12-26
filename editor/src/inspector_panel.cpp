@@ -20,6 +20,7 @@
 #include "editor_state.h"
 #include "fog_volume_component.h"
 #include "foliage.h"
+#include "foliage_regions.h"
 #include "light_component.h"
 #include "logic_script_panel.h"
 #include "material_asset_cache.h"
@@ -1190,9 +1191,16 @@ void ShowInspector(EditorState& editor_state) {
             bool changed = false, committed = false;
             int  remove = -1;
             size_t total = 0;
-            const std::vector<sc::FoliageScatter>& stands = foliage_comp->Scatter(*terrain_comp);
-            for (const auto& s : stands) total += s.count;
-            ImGui::TextDisabled("%zu instances over the terrain", total);
+            // How many there are: from what is placed, or counted beside the picture as long as this is open.
+            std::vector<sc::FoliageRegions::Number> stands(layers.size());
+            bool counted = true;
+            for (size_t i = 0; i < stands.size(); ++i) {
+                if (const auto& all = foliage_comp->Placed(); i < all.size()) stands[i] = {all[i].count, all[i].kept, true};
+                else stands[i] = sc::foliage_regions(*foliage_comp).number(i);
+                total += stands[i].plants;
+                counted = counted && stands[i].counted;
+            }
+            ImGui::TextDisabled(counted ? "%zu instances over the terrain" : "%zu instances over the terrain so far, counting...", total);
             for (int li = 0; li < static_cast<int>(layers.size()); ++li) {
                 sc::FoliageLayer& l = layers[static_cast<size_t>(li)];
                 ImGui::PushID(9000 + li);
