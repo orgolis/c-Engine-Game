@@ -409,7 +409,7 @@ void one_by_one(Card& card) {
     check(ed.frame() && counts() == Counts{near_by.first - 1, near_by.second}, "too far off by half a metre: it is not in the list");
     ed.frame();      // (the last change is looked at twice: it could have been made while looking)
     ed.eye = {0, 0, -0.6f};
-    check(ed.frame() && counts() == near_by && ed.draws.looked_at() == 0, "a step nearer it is there, and no object is looked at for it");
+    check(ed.frame() && counts() == near_by && ed.draws.looked_at() == 0, "a step nearer it is there, and no object is looked at for it (" + std::to_string(ed.draws.looked_at()) + " were)");
     renderer(wide)->SetMaxViewDistance(50.0f);
     check(ed.frame() && counts() == Counts{near_by.first - 2, near_by.second - 2}, "a model goes with all its parts");
     wide->GetTransform()->SetLocalPosition({0, 0, -40});

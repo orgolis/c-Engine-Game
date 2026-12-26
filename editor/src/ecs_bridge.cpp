@@ -1385,42 +1385,44 @@ void EcsSceneBridge::sync_and_run(
     //
     // The second pass is the original code, run for whatever the first could
     // not do: authoritative entities, components the ECS does not have yet,
-    // removals. Below kParallelMirrorMin entities the first pass is skipped
-    // and the second does everything, exactly as before.
+    // removals. With few entities the first goes over them alone. (It was left out for
+    // those once, and a small scene never came to rest: all of it counted as moved in
+    // every frame, for the draw list too.)
     shadow.resize(oop_tf.size());
     auto& serial = impl_->needs_serial;
     serial.assign(oop_tf.size(), 1);
     {
         auto& js = gws::jobs::JobSystem::instance();
-        if (js.initialized() && oop_tf.size() >= kParallelMirrorMin) {
-            MirrorPools pools = MirrorPools::fetch(world.registry());
-            // Change-driven: with the same entities as last sync (which
-            // mirrored all of them), an entity whose Transform and content
-            // stamps both predate that sync already has exactly these values
-            // in the ECS -- nothing that could change them has run. It is
-            // skipped without touching its components: at 20k entities the
-            // per-entity misses are the whole cost of this pass. ECS-
-            // authoritative entities always take the serial path.
-            const bool force_full_mirror = ::gws::live::on(::gws::live::EcsFullMirror);
-            // Per entity, so a frame where the list changed still skips every
-            // entity that kept its slot: a reused slot was mirrored by the
-            // last sync, and its ECS entity and components persisted.
-            const bool may_skip = !force_full_mirror && impl_->have_prev_mirror &&
-                                  impl_->oop_cstamp.size() == oop_tf.size();
-            const uint64_t since = impl_->prev_sync_begin;
-            const auto& cst = impl_->oop_cstamp;
-            auto in_place = [&](size_t i) {
-                const ecs::Entity e = slot_of[i]->entity;
-                shadow[i] = e;
-                if (may_skip && !created_at[i] && oop_stamp[i] < since && cst[i] < since &&
-                    !pools.authoritative.contains(e)) {
-                    serial[i] = 0;
-                    return;
-                }
-                serial[i] = mirror_in_place(pools, e, oop_ent[i], oop_tf[i]) ? 0 : 1;
-            };
+        MirrorPools pools = MirrorPools::fetch(world.registry());
+        // Change-driven: with the same entities as last sync (which
+        // mirrored all of them), an entity whose Transform and content
+        // stamps both predate that sync already has exactly these values
+        // in the ECS -- nothing that could change them has run. It is
+        // skipped without touching its components: at 20k entities the
+        // per-entity misses are the whole cost of this pass. ECS-
+        // authoritative entities always take the serial path.
+        const bool force_full_mirror = ::gws::live::on(::gws::live::EcsFullMirror);
+        // Per entity, so a frame where the list changed still skips every
+        // entity that kept its slot: a reused slot was mirrored by the
+        // last sync, and its ECS entity and components persisted.
+        const bool may_skip = !force_full_mirror && impl_->have_prev_mirror &&
+                              impl_->oop_cstamp.size() == oop_tf.size();
+        const uint64_t since = impl_->prev_sync_begin;
+        const auto& cst = impl_->oop_cstamp;
+        auto in_place = [&](size_t i) {
+            const ecs::Entity e = slot_of[i]->entity;
+            shadow[i] = e;
+            if (may_skip && !created_at[i] && oop_stamp[i] < since && cst[i] < since &&
+                !pools.authoritative.contains(e)) {
+                serial[i] = 0;
+                return;
+            }
+            serial[i] = mirror_in_place(pools, e, oop_ent[i], oop_tf[i]) ? 0 : 1;
+        };
+        if (js.initialized() && oop_tf.size() >= kParallelMirrorMin)
             js.parallel_for(0, oop_tf.size(), [&in_place](size_t i) { in_place(i); });
-        }
+        else
+            for (size_t i = 0; i < oop_tf.size(); ++i) in_place(i);
     }
     for (size_t i = 0; i < oop_tf.size(); ++i) {
         if (!serial[i]) continue;
