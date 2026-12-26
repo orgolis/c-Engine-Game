@@ -7,6 +7,7 @@
 #include "input_buffer.h"
 #include "scene.h"
 #include "entity.h"
+#include "collider_body.h"         // the body a collider makes
 #include "collider_component.h"
 #include "camera_component.h"
 #include "mesh_component.h"
@@ -596,26 +597,22 @@ void ScenePlaybackManager::ApplyOriginShift(const glm::vec3& shift) {
     look_point_ += shift;
 }
 
+std::shared_ptr<schizo::scene::Entity> ScenePlaybackManager::CameraOf(const schizo::scene::Entity& player) {
+    // New scenes use one PlayerCamera. Legacy names are accepted only so old
+    // projects remain loadable; no gameplay meaning is assigned to the names.
+    for (const char* name : {"PlayerCamera", "Camera", "FirstPersonCamera", "ThirdPersonCamera"})
+        for (const auto& child : player.GetChildren())
+            if (child && child->GetName() == name) return child;
+    return nullptr;
+}
+
 void ScenePlaybackManager::SetupPlaybackCamera() {
     if (!player_entity_ || !scene_) {
         spdlog::error("SetupPlaybackCamera: player or scene is null");
         return;
     }
 
-    auto find_child = [this](const std::string& name) -> std::shared_ptr<schizo::scene::Entity> {
-        for (const auto& child : player_entity_->GetChildren()) {
-            if (child && child->GetName() == name) return child;
-        }
-        return nullptr;
-    };
-
-    // New scenes use one PlayerCamera. Legacy names are accepted only so old
-    // projects remain loadable; no gameplay meaning is assigned to the names.
-    playback_camera_ = find_child("PlayerCamera");
-    if (!playback_camera_) playback_camera_ = find_child("Camera");
-    if (!playback_camera_) playback_camera_ = find_child("FirstPersonCamera");
-    if (!playback_camera_) playback_camera_ = find_child("ThirdPersonCamera");
-
+    playback_camera_ = CameraOf(*player_entity_);
     if (!playback_camera_) {
         playback_camera_ = scene_->CreateEntity("PlayerCamera");
         if (!playback_camera_) return;
@@ -630,58 +627,6 @@ void ScenePlaybackManager::SetupPlaybackCamera() {
 
     spdlog::info("Playback camera: '{}' (authored transform preserved)",
                              playback_camera_->GetName());
-}
-
-// How large an object is along its axes, negative where it is mirrored: GetWorldScale() has no
-// signs, and a mirrored house was solid where the other half of it would be.
-static glm::vec3 mirrored_size(const schizo::scene::Transform& at) {
-    const glm::mat3 is(at.GetWorldMatrix()), turned = glm::mat3_cast(at.GetWorldRotation());
-    return {glm::dot(is[0], turned[0]), glm::dot(is[1], turned[1]), glm::dot(is[2], turned[2])};
-}
-
-// The body a collider makes. False: its shape is a mesh, whose triangles the caller has.
-static bool collider_body(const schizo::scene::ColliderComponent& c, const schizo::scene::Transform& at, bool net_client,
-                          schizo::physics::BodyDesc& d) {
-    using schizo::physics::ShapeType;
-    using schizo::physics::MotionType;
-    const glm::vec3 world_scale = at.GetWorldScale();
-    d.position    = at.GetWorldPosition() + c.GetOffset();
-    d.rotation    = at.GetWorldRotation();
-    d.friction    = c.GetFriction();
-    d.restitution = c.GetBounce();
-    d.sensor      = c.IsTrigger();
-    // Net clients don't simulate props: theirs go where the host's are, and the local player
-    // still runs into them.
-    d.motion      = !c.IsSimulated() ? MotionType::Static : net_client ? MotionType::Kinematic : MotionType::Dynamic;
-    d.mass        = c.IsSimulated() ? c.GetMass() : 0.0f;
-    switch (c.GetShape()) {
-        case schizo::scene::ColliderShape::Box:
-            d.shape = ShapeType::Box;
-            d.half_extents = c.GetHalfExtents() * world_scale;
-            return true;
-        case schizo::scene::ColliderShape::Sphere:
-            d.shape = ShapeType::Sphere;
-            d.radius = c.GetRadius() * std::max({world_scale.x, world_scale.y, world_scale.z});
-            return true;
-        case schizo::scene::ColliderShape::Capsule:
-            d.shape  = ShapeType::Capsule;
-            d.radius = c.GetRadius() * std::max(world_scale.x, world_scale.z);
-            d.height = c.GetHeight() * world_scale.y;   // full cylinder span
-            return true;
-        case schizo::scene::ColliderShape::Cylinder:
-            d.shape  = ShapeType::Cylinder;
-            d.radius = c.GetRadius() * std::max(world_scale.x, world_scale.z);
-            d.height = c.GetHeight() * world_scale.y;
-            return true;
-        case schizo::scene::ColliderShape::Plane:
-            // Jolt has no infinite plane body â€” approximate with a large,
-            // thin box (the authored normal is assumed +Y for ground).
-            d.shape = ShapeType::Box;
-            d.half_extents = glm::vec3(500.0f, 0.05f, 500.0f);
-            return true;
-        default:
-            return false;   // Mesh handled on the dedicated path below
-    }
 }
 
 void ScenePlaybackManager::BuildPhysicsWorld() {
@@ -902,7 +847,6 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
         auto t = ent->GetTransform();
         if (!t) continue;
 
-        const glm::vec3 world_scale = t->GetWorldScale();
         BodyDesc d;
         const bool shaped = collider_body(*col, *t, net_client_mode_, d);
         const bool is_player = (player_entity_ && ent == player_entity_);
@@ -910,13 +854,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
         // The player is a kinematic capsule character (collide-and-slide),
         // driven by the CharacterController â€” not a rigid body.
         if (is_player) {
-            CharacterDesc cd;
-            cd.radius   = col->GetRadius() * std::max(world_scale.x, world_scale.z);
-            cd.height   = (col->GetShape() == schizo::scene::ColliderShape::Box)
-                            ? col->GetHalfExtents().y * 2.0f * world_scale.y
-                            : col->GetHeight() * world_scale.y;
-            if (cd.height < 0.1f) cd.height = 1.2f;
-            cd.position = d.position;
+            const CharacterDesc cd = player_capsule(*col, *t);
             player_char_id_ = physics_world_->add_character(cd);
             player_radius_ = cd.radius;
             player_standing_cyl_ = cd.height;

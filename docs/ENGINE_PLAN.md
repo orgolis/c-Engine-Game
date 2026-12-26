@@ -217,7 +217,6 @@ slots. Most have a page under [systems/](systems/). Much of it is set up through
 |---|---|---|---|---|
 | [GAM-1] | Rules nothing can reach | Partial | see the list below | L |
 | [GAM-2] | More than one scene in a game | Partial | no script function or logic node opens a scene. Only a project set up for [online play](systems/ONLINE_PLAY.md) changes scenes, one per mode | M |
-| [GAM-3] | Place a prefab while playing | Partial | an ability can. Scripts place simple shapes and models without collision, logic graphs only shapes. The **Spawner** component counts and asks, and nothing appears | S |
 | [GAM-4] | Dialogue | Missing | branches, conditions, choices, a screen, voice lines | M |
 | [GAM-5] | Cutscenes in a game | Partial | a `.seq` file has seven transform channels and plays only in the Timeline panel. Missing: a player for games, and tracks for cameras, events and sound | M |
 | [GAM-6] | Save more | Partial | the player and gameplay values are saved. Missing: where other objects are, what is switched off when saving or loading, what was spawned or destroyed, what scripts and logic graphs remember, autosave | M |
@@ -317,7 +316,6 @@ crash reports grouped by cause. See [testing/](testing/).
 | [DBG-6] | Compare each release's captures with the last | Partial | `trace_check --compare` does it by hand | S |
 | [DBG-7] | Budgets that fail the build | Partial | exists for the editor's own speed. Missing: memory, draws, texture size, build size, the time of a clean build | M |
 | [DBG-8] | Show the delay from input to picture | Missing | | S |
-| [DBG-9] | See colliders, trigger volumes, a light's reach, the navmesh, what agents sense and the fog cells in the viewport | Missing | the numbers are in the Inspector, nothing is drawn | M |
 
 ### Platforms
 
@@ -591,7 +589,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [AI-6]: https://github.com/orgolis/c-Engine-Game/issues/124
 [GAM-1]: https://github.com/orgolis/c-Engine-Game/issues/123
 [GAM-2]: https://github.com/orgolis/c-Engine-Game/issues/122
-[GAM-3]: https://github.com/orgolis/c-Engine-Game/issues/121
 [GAM-4]: https://github.com/orgolis/c-Engine-Game/issues/120
 [GAM-5]: https://github.com/orgolis/c-Engine-Game/issues/119
 [GAM-6]: https://github.com/orgolis/c-Engine-Game/issues/118
@@ -626,7 +623,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [DBG-6]: https://github.com/orgolis/c-Engine-Game/issues/90
 [DBG-7]: https://github.com/orgolis/c-Engine-Game/issues/55
 [DBG-8]: https://github.com/orgolis/c-Engine-Game/issues/89
-[DBG-9]: https://github.com/orgolis/c-Engine-Game/issues/88
 [PLT-1]: https://github.com/orgolis/c-Engine-Game/issues/61
 [PLT-2]: https://github.com/orgolis/c-Engine-Game/issues/60
 [PLT-3]: https://github.com/orgolis/c-Engine-Game/issues/62

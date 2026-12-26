@@ -167,6 +167,7 @@ std::string render_settings_to_text(const RenderSettings& s) {
     o << "EDITOR_VIEW_DISTANCE=" << s.editor_view_distance << "\n";
     o << "AUTOSAVE_MINUTES=" << s.autosave_minutes << "\n";
     o << "EDITOR_RESTS=" << (s.editor_rests ? 1 : 0) << "\n";
+    o << "SHOW="         << s.show << "\n";
     o << "FOLIAGE_PATH=" << (s.foliage_gpu ? "gpu" : "classic") << "\n";
     o << "CLUSTER_BACKFACES=" << (s.cluster_backfaces ? 1 : 0) << "\n";
     // 2 (0.9.4): FROXEL means "volumetric fog allowed" -- see load_render_settings.
@@ -203,6 +204,7 @@ void render_settings_from_text(const std::string& text, RenderSettings& out) {
         else if (k == "EDITOR_VIEW_DISTANCE") out.editor_view_distance = as_float(trim(v), out.editor_view_distance);
         else if (k == "AUTOSAVE_MINUTES") out.autosave_minutes = as_int(trim(v), static_cast<float>(out.autosave_minutes));
         else if (k == "EDITOR_RESTS") out.editor_rests = as_bool(v);
+        else if (k == "SHOW")         out.show = trim(v);
         else if (k == "FOLIAGE_PATH") out.foliage_gpu = trim(v) == "gpu";
         else if (k == "CLUSTER_BACKFACES") out.cluster_backfaces = as_bool(v);
     }

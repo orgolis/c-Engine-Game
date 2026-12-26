@@ -239,7 +239,7 @@ public:
             const bool need_line = has_target && (could_see || st.mode == Mode::Chase || dist <= ag->sight_range);
             const bool clear_line = need_line && (!has_world || line_clear(*world, eye, target_pos + glm::vec3(0.0f, 0.3f, 0.0f)));
             const bool in_view = could_see && clear_line;
-            const bool heard = has_target && dist <= ag->sight_range * 0.4f;
+            const bool heard = has_target && dist <= ag->hears_target_within();
             bool hurt = false;
             schizo::ecs::Entity me = schizo::ecs::null_entity;
             if (bridge) {

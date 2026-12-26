@@ -114,6 +114,7 @@
 #include "editor_windows.h"
 #include "undo_commands.h"
 #include "autosave.h"
+#include "debug_view.h"
 #include "editor_rest.h"
 #include "edit_commands.h"
 #include "editor_commands.h"
@@ -1666,6 +1667,7 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             if (editor_state.feature_on(schizo::project::Feature::Networking))
                 ImGui::MenuItem("Multiplayer (Network)", nullptr, &editor_state.show_network_window);
             ImGui::Separator();
+            schizo::editor::debug_view().menu();
             ImGui::MenuItem("Rest while nobody works with it", nullptr, &schizo::editor::editor_rest().on);
             ImGui::SetItemTooltip("Behind another window the editor draws 10 pictures a second, and 30 when nothing\n"
                                   "has been touched for ten seconds: your computer has the rest for other things.\n"
@@ -6107,6 +6109,7 @@ int main(int argc, char** argv) {
             const auto t0 = std::chrono::steady_clock::now();
             { GWS_PROFILE_ZONE("resize.wait_idle"); vkDeviceWaitIdle(device.get_device()); }
             schizo::editor::live_panel().on_resize();  // its before picture no longer fits
+            schizo::editor::debug_view().resized();
             { GWS_PROFILE_ZONE("resize.graph"); graph->resize(w, h); }   // G-buffer, lighting, post-processing
             { GWS_PROFILE_ZONE("resize.ssao"); if (ssao) ssao->resize(w, h); }
             { GWS_PROFILE_ZONE("resize.vxao"); if (vxao) vxao->resize(w, h); }
@@ -6918,6 +6921,7 @@ int main(int argc, char** argv) {
         const bool may_rest = !game_window_mode &&
             ((frame_limit == 0 && !std::getenv("GWS_FIXED_DT") && !std::getenv("GWS_TRACE")) || std::getenv("GWS_TEST_REST"));
         schizo::editor::editor_rest().on = render_settings.editor_rests;
+        schizo::editor::debug_view().begin(render_settings.show, /*watched=*/frame_limit == 0, game_window_mode);
         auto rest = [&, frame_began = glfwGetTime(), scene_was = static_cast<const void*>(nullptr)]() mutable {
             schizo::editor::EditorRest::Now now;
             now.seconds  = glfwGetTime();
@@ -10976,10 +10980,11 @@ int main(int argc, char** argv) {
             // the mouse is let go.
             if (const float reach = editor_state.viewport_camera.GetViewDistance(); !ImGui::IsAnyItemActive() &&
                 (reach != render_settings.editor_view_distance || schizo::editor::autosave().minutes != render_settings.autosave_minutes ||
-                 schizo::editor::editor_rest().on != render_settings.editor_rests)) {
+                 schizo::editor::editor_rest().on != render_settings.editor_rests || schizo::editor::debug_view().kept() != render_settings.show)) {
                 render_settings.editor_view_distance = reach;
                 render_settings.autosave_minutes     = schizo::editor::autosave().minutes;
                 render_settings.editor_rests         = schizo::editor::editor_rest().on;
+                render_settings.show                 = schizo::editor::debug_view().kept();
                 schizo::editor::save_render_settings(render_settings);
             }
             ViewportToolKeys(editor_state);
@@ -13844,17 +13849,10 @@ int main(int argc, char** argv) {
                             if (!fe || !fe->IsActiveInHierarchy() || !fe->GetTransform()) continue;
                             const auto fv = fe->GetComponent<schizo::scene::FogVolumeComponent>();
                             if (!fv || (fv->GetDensity() <= 0.0f && glm::length(fv->GetGlow()) <= 0.0f)) continue;
-                            const glm::mat4 m = fe->GetTransform()->GetWorldMatrix();
+                            const auto place = schizo::editor::fog_place(*fv, fe->GetTransform()->GetWorldMatrix());
                             FroxelFogVolume v;
-                            v.center = glm::vec3(m[3]);
+                            v.center = place.centre; v.axes = place.axes; v.half_size = place.half_size;
                             v.sphere = fv->GetShape() == schizo::scene::FogVolumeComponent::Shape::Sphere;
-                            for (int a = 0; a < 3; ++a) {
-                                const glm::vec3 col = glm::vec3(m[a]);
-                                const float len = glm::length(col);
-                                glm::vec3 unit(0.0f); unit[a] = 1.0f;
-                                v.axes[a] = len > 1e-6f ? col / len : unit;
-                                v.half_size[a] = std::max(0.025f, 0.5f * fv->GetSize()[a] * len);
-                            }
                             const float reach = glm::length(v.half_size);
                             if (glm::length(v.center - cam.position) - reach > range) continue;
                             v.color   = fv->GetColor();
@@ -13999,6 +13997,7 @@ int main(int argc, char** argv) {
                 g_cp.mark("pre_post");
                 { GWS_PROFILE_ZONE("stage_post");
                   graph->execute_stage(cmd, RenderGraphStage::PostProcess, {}); }
+                if (post_processing) schizo::editor::debug_view().draw(editor_state, device, cmd, *post_processing, *g_buffer, graph->get_camera());
             } else {
                 earlier.forget(current_frame);   // no pyramid built this frame
             }
@@ -14434,6 +14433,7 @@ int main(int argc, char** argv) {
         // VulkanHzbCuller::destroy, and silently-invalid teardown for the
         // other passes).
         spdlog::info("[exit] releasing render passes...");
+        schizo::editor::debug_view().shutdown();
         hzb_culler.reset();
         occlusion_culler.reset();
         rt_scene.reset();

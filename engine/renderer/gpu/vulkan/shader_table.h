@@ -27,6 +27,7 @@
 #include "caustics_spirv.h"
 #include "cloud_spirv.h"
 #include "ddgi_spirv.h"
+#include "debug_lines_spirv.h"
 #include "equirect_to_cubemap_spirv.h"
 #include "foliage_voxel_spirv.h"
 #include "froxel_fog_spirv.h"
@@ -139,6 +140,8 @@
     GWS_SHADER_ROW(X, "skinning.comp", "", kSkinningSpv)                                                      \
     GWS_SHADER_ROW(X, "particle.vert", "", kParticleVertSpv)                                                  \
     GWS_SHADER_ROW(X, "particle.frag", "", kParticleFragSpv)                                                  \
+    GWS_SHADER_ROW(X, "debug_lines.vert", "", kDebugLinesVertSpv)                                             \
+    GWS_SHADER_ROW(X, "debug_lines.frag", "", kDebugLinesFragSpv)                                             \
     GWS_SHADER_ROW(X, "auto_exposure.comp", "", kAutoExposureSpv)                                             \
     GWS_SHADER_ROW(X, "post_proc_tonemap.vert", "", kTonemapVertSpv)                                          \
     GWS_SHADER_ROW(X, "post_proc_tonemap.frag", "", kTonemapFragSpv)                                          \

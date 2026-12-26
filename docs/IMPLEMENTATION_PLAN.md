@@ -139,7 +139,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **2e · Data types of their own**
 
-- [ ] NEW-12 · A file type for each kind of definition, Item only for what a player can own (M)
+- [x] NEW-12 · A file type for each kind of definition, Item only for what a player can own (M)
 - [ ] NEW-13 · A form for each type, and fields that offer only what fits (M)
 - [ ] NEW-14 · Types for what has none yet: enemies, loot, game modes (M)
 
@@ -156,13 +156,13 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **3a · See and test what the game does**
 
-- [ ] **45** · [DBG-9] · Colliders, triggers, light range, navmesh, senses and fog in the viewport (M)
+- [x] **45** · [DBG-9] · Colliders, triggers, light range, navmesh, senses and fog in the viewport (M)
 - [ ] **46** · [DBG-4] · Tests that play the game (M)
 
 **3b · Levels, spawning, saving, gamepad**
 
 - [ ] **47** · [GAM-2] · More than one scene in a game (M)
-- [ ] **48** · [GAM-3] · Place a prefab while playing (S)
+- [x] **48** · [GAM-3] · Place a prefab while playing (S)
 - [ ] **49** · [GAM-6] · Save the world, not only the player (M)
 - [ ] **50** · [UI-1] · Gamepad (M)
 
@@ -522,14 +522,6 @@ them all. Of the 149 definitions in the test game, 9 are items. The others are e
 skills, abilities and weapons. This block comes before step 3 because the later steps add
 more kinds: quests, recipes, shops and dialogue would all end up in `.items` too.
 
-- **NEW-12** (M) **A file type for each kind of definition.** An **Item** is only what a
-  player can own. Everything else gets its own type: weapon, ability, status, perk, skill
-  tree, moveset, effect. One file holds one thing and has its name, such as `rifle.weapon`
-  or `firebolt.ability`, so two people rarely change the same file. One table says what a
-  type is: its ending, its icon, how it is read and written. Loading, the export and the
-  asset browser (icons, **New**, a filter by type) all use that table, so a new type is one
-  more row. Old `.items` files still load, and one click splits them. *Proof:* the test
-  game, split, registers the same 149 definitions, field for field.
 - **NEW-13** (M) **A form for each type, and fields that offer only what fits.** Items,
   weapons and abilities have a form, the other kinds are edited as text. Describe the fields
   of a type once (unit, range, hint), as the components do it. The form, the reader and the
@@ -585,10 +577,6 @@ Nobody can make a whole game without these, and step 5 builds on them.
 
 #### 3a. See and test what the game does
 
-- **45 · [DBG-9]** (M) **Colliders, triggers, light range, navmesh, senses and fog in the
-  viewport.** One function that draws lines in the 3D view, with depth. Then each kind is a
-  short piece of its own with a switch. Colliders and triggers first, because the next
-  issues need to be seen. *Proof:* a picture with each one on.
 - **46 · [DBG-4]** (M) **Tests that play the game.** A scenario can ask for a value, a flag
   or an event and fail. `gws run --headless` plays it in CI without a window. *Proof:* a
   scenario that opens a door fails when the door stays shut. *After* [BUG-17].
@@ -600,11 +588,6 @@ Nobody can make a whole game without these, and step 5 builds on them.
   appears, what comes along (inventory, health, flags), and a loading picture. Script
   function and node **Open Scene**. *Proof:* a small project with a start screen and two
   levels, also as an exported game.
-- **48 · [GAM-3]** (S) **Place a prefab while playing.** Take `instantiate` out of
-  `ability_objects.cpp` as one function: load, gameplay components, bodies, and gone after
-  Stop. A script function, a node and the **Spawner** call it. The Spawner sends
-  `spawn.request` today, and nothing listens. *Proof:* a spawner fills up to its number, and
-  Stop removes all of them. *After* NEW-2.
 - **49 · [GAM-6]** (M) **Save the world, not only the player.** A saved game keeps the
   difference to the scene file, per scene and by permanent ID: moved, switched off,
   destroyed, spawned (prefab and place). Scripts get `save` and `load` functions, and graphs

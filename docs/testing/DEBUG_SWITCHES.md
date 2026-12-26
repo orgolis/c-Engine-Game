@@ -49,6 +49,40 @@ the change in percent:
 
 Both are smoothed over about a third of a second.
 
+## What cannot be seen: View > Show
+
+**View > Show** draws lines in the viewport for what is otherwise only a number in the
+Inspector. They lie over the finished picture in their own colours; behind something they are
+faint, not hidden. Each has its own switch, kept with your settings, and works in Play too.
+
+| Switch | What it draws |
+|---|---|
+| **Colliders** | The shape that the physics uses, within 150 m: green stays where it is, blue is moved by the physics (and the player's capsule). |
+| **Triggers** | Colliders that are triggers, and Trigger Volumes, in orange. |
+| **Lights** | How far a light reaches, in its colour. A spot has two cones: full light inside the inner one, none outside the outer one. The sun has none. |
+| **Navmesh** | Where agents can walk, within 60 m. Its borders are brighter. There is one in Play, and after baking it in the Tools menu. |
+| **Senses** | How far and how wide an agent sees, how close by it hears its target, and in violet how far it hears a shot. In Play: green knows of nobody, yellow is looking, red sees its target. |
+| **Fog** | Fog volumes, and fainter where their fog is as thick as it gets; a circle where the scene's fog ends; while you edit, the cells that the fog is worked out in for the player's camera. |
+| **Only the selected object** | Of all objects, the selected one and what belongs to it, however far away. The navmesh and the scene's own fog stay. |
+
+In Play a collider is where the physics has it. That is not always where the object is: a door
+that a script moves and that is not Dynamic is still solid in its old place, and here you see
+it. Grey is a collider that nothing bumps into.
+
+Good to know:
+
+- The ground and solid plants are not drawn, although they are solid.
+- A Mesh collider shows its triangles. A model of more than 4,000 is shown as a box around
+  them, and the log says so. One that moves collides as if a cloth were pulled tight around it,
+  and that cloth is not drawn.
+- At most 150,000 lines of colliders are drawn, the nearest ones; the log says how many
+  colliders were left out.
+- A game never draws any of this.
+
+`GWS_TEST_SHOW=colliders,triggers,lights,navmesh,senses,fog,selected` switches on those named,
+for one run and without changing your settings. In a run that nobody watches (`--frames`,
+`--picture`) only this variable counts.
+
 ## For code
 
 The list is `engine/core/profiler/live_switches.h`, one `X(...)` line per switch:

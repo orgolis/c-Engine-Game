@@ -161,6 +161,9 @@ cloth were pulled tight around it, without its holes and dents.
 | **Friction** | 0 is ice, 1 is rubber. Both that touch count. After the same push of 5 m/s a crate slides 14 m in three seconds on 0, and stops after 1.7 m on 1. Starts at 0.5. |
 | **Bounce** | 0 stays down, 1 comes back up as high as it was. Of two that touch, the larger counts. Starts at 0.2. |
 
+**View > Show > Colliders** draws them in the viewport, and **Triggers** those that are not
+solid (see [Debug switches](../testing/DEBUG_SWITCHES.md)).
+
 People do not slide: friction and bounce are for things. Before v0.9.51 a trigger was solid.
 
 A size below zero mirrors an object, and it is solid where you see it. Until v0.9.52 a mirrored

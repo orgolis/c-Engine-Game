@@ -158,9 +158,11 @@ int main() {
         check("switched off, never",                   after(60, false, false, false) == 0.0 && rest.resting() == 0.0);
         RenderSettings off;
         off.editor_rests = false;
+        off.show = "colliders,fog";
         RenderSettings back;
         render_settings_from_text(render_settings_to_text(off), back);
         check("and that is kept",                      !back.editor_rests && RenderSettings{}.editor_rests);
+        check("what View > Show draws is kept",        back.show == off.show && RenderSettings{}.show.empty());
     }
 
     std::printf("\n[group] a broken file must not make things worse\n");

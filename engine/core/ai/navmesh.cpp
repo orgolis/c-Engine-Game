@@ -5,9 +5,11 @@
 #include "ai/navmesh.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <queue>
 #include <unordered_map>
@@ -194,6 +196,7 @@ bool NavMesh::build(const std::vector<glm::vec3>& tv, float weld_eps, std::vecto
     terrain_tris_ = 0;
     seams_.clear();
     joined_.clear();
+    version_ = next_version();
     const size_t n = tv.size() / 3;
     tris_.reserve(n);
     for (size_t t = 0; t < n; ++t) {
@@ -395,6 +398,57 @@ int NavMesh::holding(const glm::vec3& p) const {
                 }
     }
     return best;
+}
+
+uint64_t NavMesh::next_version() {
+    static std::atomic<uint64_t> last{0};
+    return ++last;
+}
+
+void NavMesh::sides_near(const glm::vec3& p, float radius,
+                         const std::function<void(const glm::vec3& a, const glm::vec3& b, bool border)>& each) const {
+    auto sides_of = [&](int tri) {
+        glm::vec3 v[3];
+        corners(tri, v);
+        for (int e = 0; e < 3; ++e) {
+            const int over = neighbor(tri, e);
+            if (over < tri) {
+                if (over >= 0) continue;                    // that one brings it
+                each(v[e], v[(e + 1) % 3], true);
+            } else each(v[e], v[(e + 1) % 3], false);
+        }
+    };
+    // The cells of a grid from `from` to `to`; false: none.
+    auto window = [](float from, float to, int n, int& a, int& b) {
+        if (!(to >= 0.0f && from < static_cast<float>(n))) return false;
+        a = static_cast<int>(std::max(from, 0.0f));
+        b = static_cast<int>(std::min(to, static_cast<float>(n - 1)));
+        return true;
+    };
+    int x0, x1, z0, z1;
+    if (grid_w_ > 0 && window((p.x - radius - grid_min_.x) / cell_, (p.x + radius - grid_min_.x) / cell_, grid_w_, x0, x1) &&
+        window((p.z - radius - grid_min_.y) / cell_, (p.z + radius - grid_min_.y) / cell_, grid_h_, z0, z1))
+        for (int z = z0; z <= z1; ++z)
+            for (int x = x0; x <= x1; ++x) {
+                const size_t c = static_cast<size_t>(z) * grid_w_ + x;
+                for (uint32_t k = cell_start_[c]; k < cell_start_[c + 1]; ++k) {
+                    const Tri& t = tris_[static_cast<size_t>(cell_tris_[k])];
+                    // It is in every cell it touches: taken in the first one of them.
+                    const float ax = std::min({t.v[0].x, t.v[1].x, t.v[2].x}), az = std::min({t.v[0].z, t.v[1].z, t.v[2].z});
+                    if (x == std::max(x0, std::clamp(static_cast<int>((ax - grid_min_.x) / cell_), 0, grid_w_ - 1)) &&
+                        z == std::max(z0, std::clamp(static_cast<int>((az - grid_min_.y) / cell_), 0, grid_h_ - 1)))
+                        sides_of(cell_tris_[k]);
+                }
+            }
+    for (const Terrain& t : terrains_) {
+        const glm::vec2 c = t.cell_at(p);
+        const float r = radius / (t.g.size / static_cast<float>(t.g.res) * t.reach);
+        if (!window(c.x - r, c.x + r, t.g.res, x0, x1) || !window(c.y - r, c.y + r, t.g.res, z0, z1)) continue;
+        for (int z = z0; z <= z1; ++z)
+            for (int x = x0; x <= x1; ++x)
+                for (int k = 2 * (z * t.g.res + x), e = k + 2; k < e; ++k)
+                    if (t.island[static_cast<size_t>(k)] >= 0) sides_of(t.first + k);
+    }
 }
 
 int NavMesh::nearest_tri(const glm::vec3& p) const {

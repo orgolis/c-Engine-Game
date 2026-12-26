@@ -184,6 +184,8 @@ target_sources(editor
         src/collider_mesh.cpp
         src/tracking_panel.cpp
         src/live_panel.cpp
+        src/debug_shapes.cpp
+        src/debug_view.cpp
         src/console_panel.cpp
         # ImGui core
         ${CMAKE_SOURCE_DIR}/third_party/imgui/imgui.cpp

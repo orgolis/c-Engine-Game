@@ -5,6 +5,9 @@ Play: it patrols, notices its target, chases, fights, searches, and goes home.
 Paths come from the navmesh, which every start of Play bakes from the ground as it
 is then; the physics world keeps it out of trees, rocks and walls and on the ground.
 
+**View > Show > Senses** draws in the viewport how far it sees and hears, and **Navmesh** where
+it can walk (see [Debug switches](../testing/DEBUG_SWITCHES.md)).
+
 ## Settings
 
 | | |

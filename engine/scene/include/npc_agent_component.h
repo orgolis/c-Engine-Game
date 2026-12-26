@@ -61,6 +61,8 @@ struct NpcAgentComponent {
     float hearing_range = 35.0f;
 
     bool active() const { return enabled; }
+    /// It hears its target this close, whichever way it looks.
+    float hears_target_within() const { return sight_range * 0.4f; }
 
     bool operator==(const NpcAgentComponent&) const = default;
 };

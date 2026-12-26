@@ -1128,7 +1128,8 @@ target_compile_features(texture_check PRIVATE cxx_std_20)
 # gbufferresize_check: VulkanGBuffer::resize used to leave its handles in the
 # moved-from G-buffer, whose destructor then destroyed what the resized one
 # owned. Resizes twice on a real device, records a pass into the result, and
-# asserts the validation layers reported nothing.
+# asserts the validation layers reported nothing. And the lines of View > Show,
+# in front of a surface and behind it.
 add_executable(gbufferresize_check gbufferresize_check/main.cpp)
 target_link_libraries(gbufferresize_check PRIVATE renderer)
 target_compile_features(gbufferresize_check PRIVATE cxx_std_20)
@@ -1197,6 +1198,19 @@ target_link_libraries(playphysics_check PRIVATE editor_core gws_physics characte
 target_compile_features(playphysics_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(playphysics_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+# debugshapes_check: the lines of View > Show say what the game goes by: a collider's lie on
+# the body the physics makes of it, an agent's sight ends where can_see() says. Kept from frame
+# to frame, and left out where they are far.
+add_executable(debugshapes_check
+    debugshapes_check/main.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/debug_shapes.cpp)
+target_include_directories(debugshapes_check PRIVATE ${CMAKE_SOURCE_DIR}/engine/renderer/gpu)
+target_link_libraries(debugshapes_check PRIVATE editor_core gws_physics gws_ai)
+target_compile_features(debugshapes_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(debugshapes_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
 # anim_check: Stage 5 animation verification (headless, no device) — two-bone

@@ -18,6 +18,7 @@
 #include <glm/glm.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -87,6 +88,15 @@ public:
     /// A triangle's corners (CCW from above).
     void corners(int tri, glm::vec3 (&v)[3]) const;
 
+    /// The sides of the triangles round `p` (a square, `radius` to each side of it, whatever
+    /// the height), each side once: for a picture of the mesh. `border`: there is nothing to
+    /// walk on across it. Only looks at what lies there, however large the mesh is.
+    void sides_near(const glm::vec3& p, float radius,
+                    const std::function<void(const glm::vec3& a, const glm::vec3& b, bool border)>& each) const;
+
+    /// Another number whenever this is another mesh or lies elsewhere; 0: never built.
+    uint64_t version() const { return version_; }
+
     /// Move the whole mesh by `d`, for a floating-origin rebase.
     ///
     /// A rebase moves every entity in the world but leaves a baked navmesh
@@ -97,6 +107,7 @@ public:
     /// the positions move and nothing has to be rebuilt.
     void translate(const glm::vec3& d) {
         if (d == glm::vec3(0.0f)) return;
+        version_ = next_version();
         for (Terrain& g : terrains_) g.shift += d;   // kept apart from its place: there and back is exactly home
         grid_min_ += glm::vec2(d.x, d.z);   // the cells move with it; what is in them does not change
         for (Tri& t : tris_) {
@@ -118,6 +129,9 @@ public:
     bool   empty()     const { return tri_count() == 0; }
 
 private:
+    uint64_t        version_ = 0;
+    static uint64_t next_version();
+
     // A listed triangle.
     struct Tri {
         glm::vec3 v[3];

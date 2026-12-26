@@ -88,6 +88,8 @@ struct RenderSettings {
     int  autosave_minutes = 2;
     /// The editor draws less often while nobody works with it (editor_rest.h). In no preset.
     bool editor_rests = true;
+    /// What View > Show draws over the picture (debug_shapes.h, show_to_text). In no preset.
+    std::string show;
     /// Foliage drawn as GPU-culled instances (0.9.14, FOLIAGE_PATH=gpu) instead
     /// of one draw item per plant (classic). GWS_FOLIAGE_GPU=1/0 overrides it.
     bool foliage_gpu = false;

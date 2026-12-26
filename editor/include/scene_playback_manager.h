@@ -122,6 +122,8 @@ public:
 
     // ---- Script-system physics access (Stage 12) ----
     schizo::physics::PhysicsWorld* GetPhysicsWorld() { return physics_world_.get(); }
+    /// The player's character in there (0xFFFFFFFF if none).
+    uint32_t PlayerCharacter() const { return player_char_id_; }
     /// Jolt BodyId for an entity's rigid body (0xFFFFFFFF if none).
     uint32_t BodyForEntity(uint32_t entity_id) const;
     // An explosion's push on the dynamic bodies within `radius` of `at`: `force`
@@ -216,6 +218,8 @@ public:
      * Get the authored camera used by playback.
      */
     schizo::scene::Entity* GetPlaybackCamera() const { return playback_camera_.get(); }
+    /// The camera that Play looks through, or null when the player has none yet.
+    static std::shared_ptr<schizo::scene::Entity> CameraOf(const schizo::scene::Entity& player);
 
     /**
      * Cursor capture is the game's intent to own input. HasInputFocus() also
