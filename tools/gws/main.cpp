@@ -746,7 +746,8 @@ int cmd_editor(int argc, char** argv, bool json) {
         else      std::fprintf(stderr, "gws editor: %s%s", why.c_str(), !why.empty() && why.back() == '\n' ? "" : "\n");
         return 1;
     };
-    std::string request, out_file, pid;
+    std::string request, blocks, out_file, pid;
+    bool        in_brackets = false;
     double      wait = 120.0;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
@@ -758,6 +759,12 @@ int cmd_editor(int argc, char** argv, bool json) {
             else wait = std::max(1.0, std::atof(v.c_str()));
             continue;
         }
+        if (request == "do") {         // blocks on the command line: a line for each word, but [SET Old Lamp] is one
+            blocks += blocks.empty() ? "" : in_brackets ? " " : "\n";
+            blocks += a;
+            in_brackets = blocks.rfind('[') != std::string::npos && blocks.find(']', blocks.rfind('[')) == std::string::npos;
+            continue;
+        }
         // name="Old Lamp" comes here without its quotes.
         const auto equals = a.find('=');
         const bool space = a.find(' ') != std::string::npos;
@@ -766,9 +773,9 @@ int cmd_editor(int argc, char** argv, bool json) {
     }
     if (request.empty() || request == "help") { std::printf("%s", kEditorHelp); return 0; }
     if (request == "do") {
-        std::string body;
+        std::string body = blocks;
         char part[4096];
-        for (size_t n; (n = std::fread(part, 1, sizeof part, stdin)) > 0;) body.append(part, n);
+        for (size_t n; blocks.empty() && (n = std::fread(part, 1, sizeof part, stdin)) > 0;) body.append(part, n);
         request += "\n" + body;
     }
 
