@@ -11,7 +11,8 @@ NEW-10 has no place in the order yet. **NEW-15** turned up while 1d was built. *
 is a wish that goes first. [AI-1] and [REN-6] belong to it, so they moved up into 1e and
 kept their numbers. **NEW-17** to **NEW-20** turned up while 1f was built. **NEW-21** to
 **NEW-30** come from tests on maps of 16 and 32 km with up to 36,000 objects. They go first in 2b.
-**NEW-31** turned up with [AUD-1].
+**NEW-31** turned up with [AUD-1]. **NEW-32** to **NEW-37** are block 2f: maps that need up to
+100 s to load and more than 9 GB on the card. **NEW-38** is a wish for the very end.
 
 ## The order
 
@@ -141,6 +142,15 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] NEW-12 · A file type for each kind of definition, Item only for what a player can own (M)
 - [ ] NEW-13 · A form for each type, and fields that offer only what fits (M)
 - [ ] NEW-14 · Types for what has none yet: enemies, loot, game modes (M)
+
+**2f · Large maps: a quick start, little memory** (goes before what is left of 2b to 2e)
+
+- [ ] NEW-32 · Models load near first, and what is far away leaves the card (L)
+- [ ] NEW-33 · Play begins with the colliders that are near (M)
+- [ ] NEW-34 · Plants, grown trees, terrain and characters without a freeze (M)
+- [ ] NEW-35 · Card memory by kind, less for ray tracing and fixed pictures (M)
+- [ ] NEW-36 · A vertex of half the size (M)
+- [ ] NEW-37 · Frame times that go up and down (S)
 
 ### Step 3: What a game cannot do without
 
@@ -374,6 +384,7 @@ Each group matters for one kind of game. **The group you choose moves up to righ
 - [ ] **167** · [SHP-4] · A module format (M)
 - [ ] **168** · [SHP-8] · Mods (L)
 - [ ] **169** · [UI-5] · The game UI without ImGui (M)
+- [ ] NEW-38 · The editor as a tool for an AI assistant (M)
 
 ### Not in the order
 
@@ -531,6 +542,42 @@ more kinds: quests, recipes, shops and dialogue would all end up in `.items` too
   values. Then **loot table** and **game mode**. The prefabs in the asset browser show what
   they are: character, enemy, pickup, door, vehicle. *Proof:* one changed number in a file
   changes every enemy of that type. *After* NEW-13.
+
+#### 2f. Large maps: a quick start, little memory
+
+Measured on a map of 9,400 objects with 8,800 model files: 9 s to the first picture, 97 s
+until the last model is there, 13 s from the click on **Play**, and 9.2 GB on the card. 5 GB
+of that are vertices. A long session ended at 11.9 GB, because no model ever leaves.
+
+The objects of a scene stay loaded, all of them. Only what is heavy comes and goes: meshes,
+ray-tracing structures, plants, colliders. What counts is the distance to the camera, and in
+Play to every player. A scene that fits into the memory behaves as before. [WLD-1] builds on
+this and lets the objects themselves come and go.
+
+- **NEW-32** (L) **Models load near first, and what is far away leaves the card.** Read the
+  size and place of each model from the head of its file, load in the order of distance, and
+  hand a limited amount to the card in each frame. A budget says how much models may take.
+  Beyond it the furthest go, and models that nobody uses any more go always. They stay in
+  main memory in a form that only has to be copied. *Proof:* the time until everything within
+  300 m is there, the memory after a flight across the map, and after opening ten scenes.
+- **NEW-33** (M) **Play begins with the colliders that are near.** Ground and colliders round
+  every player first, the others in the background. What moves is held until its ground is
+  there. *Proof:* the time from the click to the first step, and a body dropped far away lies
+  on the ground in the end.
+- **NEW-34** (M) **Plants, grown trees, terrain and characters without a freeze.** Scatter
+  plants region by region in the background, keep grown trees in a file, build the terrain
+  near first, read characters on a worker. *Proof:* no frame over 100 ms while a large map
+  loads, and every plant stands where it stood.
+- **NEW-35** (M) **Card memory by kind, less for ray tracing and fixed pictures.** The log
+  says what the memory is used for. Ray-tracing structures only for what a ray can reach, and
+  compacted. The pictures of a feature exist only while something uses it: caustics take 258
+  MB in a scene without water. *Proof:* the numbers before and after, and the same picture.
+- **NEW-36** (M) **A vertex of half the size.** 48 bytes today. Normal and tangent fit into 4
+  bytes each. It touches every shader that reads vertices, so it is done alone. *Proof:* the
+  same picture, and half the memory. *After* NEW-32, NEW-35.
+- **NEW-37** (S) **Frame times that go up and down.** In one view of a game the time jumps
+  between about 15 and 25 ms from frame to frame. Find out why. The spike recorder has to
+  notice such a pattern. *Proof:* the same view with even times.
 
 ### 3. What a game cannot do without
 
@@ -1082,6 +1129,11 @@ Nothing before them waits for them.
 - **169 · [UI-5]** (M) **The game UI without ImGui.** The canvas already makes a list of
   what to draw (`UiDrawList`), and ImGui draws it today. Draw that list with a pipeline of
   our own. *Proof:* the test game's menus look the same.
+- **NEW-38** (M) **The editor as a tool for an AI assistant.** A running editor answers
+  requests from the same machine: list and change objects and components through the commands
+  that Undo knows, say which scene, selection and windows are open, give a picture of the
+  viewport. Off by default. *Proof:* an object is made, changed and undone from outside while
+  a person works in the editor.
 
 ### Waiting for a place
 

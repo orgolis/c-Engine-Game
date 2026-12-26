@@ -105,6 +105,9 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-21] | Shadow rays spread over several frames | Missing | needs REN-1 | M |
 | [REN-22] | Cheaper water and caustics | Partial | under the sea the caustics cost 2.4 ms, the water's surface 2.4 ns a pixel, and the caustics hold 257 MB | M |
 | [REN-23] | Ray tracing sees the LOD that is drawn | Missing | glTF meshes with LOD tiers: one acceleration structure per tier | M |
+| NEW-35 | Card memory by kind, less for ray tracing and fixed pictures | Missing | the log gives one number for all that VMA holds | M |
+| NEW-36 | A vertex of half the size | Missing | 48 bytes, 5 GB of the 9.2 on that map | M |
+| NEW-37 | Frame times that go up and down | Partial | seen in one view of a game, the cause is not known | S |
 
 ### Physics
 
@@ -179,6 +182,9 @@ GPU; and a floating origin for large worlds. See
 | [WLD-2] | Merged far geometry (HLOD), simpler far materials | Missing | | L |
 | [WLD-3] | Several terrains as one large world | Partial | needs WLD-1 and WLD-6 | L |
 | NEW-26 | Terrains of more than 2,048 cells a side | Missing | on 16 km a cell is 8 m wide. A larger one loads with wrong heights, without a word | M |
+| NEW-32 | Models load near first, and what is far away leaves the card | Missing | all are read at once, in no order, and none ever leaves: 97 s and 9.2 GB on a map with 8,800 model files | L |
+| NEW-33 | Play begins with the colliders that are near | Missing | all of them are made first: 13 s on that map | M |
+| NEW-34 | Plants, grown trees, terrain and characters without a freeze | Missing | the first picture of that map takes 9 s | M |
 | [WLD-4] | Day and night | Missing | a clock that moves the sun, the sky and the fog, and that a game can read | M |
 | [WLD-5] | Weather | Missing | rain, snow, wetness, wind | M |
 | [WLD-6] | Water for larger worlds | Partial | one 512² map covers all terrains and is rebuilt on the main thread (29 ms). Wanted: a tile per terrain, built in the background. Also: a depth per river point, finer flow in streams under 2 m, Settle that runs again by itself, two lakes at one level | M |
@@ -272,6 +278,7 @@ graph, a VFX stack, a timeline, an audio mixer, and a choice of what to keep aft
 | [EDI-8] | Select several objects, and find one by name in the hierarchy | Missing | one object is selected at a time, so moving or deleting ten means ten times | M |
 | [EDI-9] | Extensions that add panels, Inspector sections, property fields and importers | Partial | a script in the project's `editor_scripts/` folder can add commands to the command palette, and nothing else | M |
 | NEW-10 | Several people editing one scene together | Missing | a wish without a date: see [decision 7](IMPLEMENTATION_PLAN.md#decisions) | L |
+| NEW-38 | The editor as a tool for an AI assistant | Missing | it changes scenes only through scripts and files, and cannot see what is open | M |
 
 ### Scripting and logic graphs
 
