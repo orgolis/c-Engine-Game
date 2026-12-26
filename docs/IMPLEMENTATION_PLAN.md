@@ -155,41 +155,41 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **2g · Put forward on 2026-12-26**
 
-- [ ] NEW-38 · An AI assistant in the open editor (M)
+- [x] NEW-38 · An AI assistant in the open editor (M)
 
 ### Step 3: What a game cannot do without
 
 **3a · See and test what the game does**
 
 - [x] **45** · [DBG-9] · Colliders, triggers, light range, navmesh, senses and fog in the viewport (M)
-- [ ] **46** · [DBG-4] · Tests that play the game (M)
+- [x] **46** · [DBG-4] · Tests that play the game (M)
 
 **3b · Levels, spawning, saving, gamepad**
 
 - [x] **47** · [GAM-2] · More than one scene in a game (M)
 - [x] **48** · [GAM-3] · Place a prefab while playing (S)
 - [x] **49** · [GAM-6] · Save the world, not only the player (M)
-- [ ] **50** · [UI-1] · Gamepad (M)
+- [x] **50** · [UI-1] · Gamepad (M)
 
 **3c · Contacts, doors, hits**
 
-- [ ] **51** · [PHY-1] · Contact events (M)
-- [ ] **52** · [LOG-1] · Nodes for component properties and for contacts (M)
-- [ ] **53** · [GAM-12] · Doors, lifts and levers as components (S)
-- [ ] **54** · [ANI-7] · Feet stay on moving platforms (S)
-- [ ] **55** · [PHY-6] · Hits per body part (M)
+- [x] **51** · [PHY-1] · Contact events (M)
+- [x] **52** · [LOG-1] · Nodes for component properties and for contacts (M)
+- [x] **53** · [GAM-12] · Doors, lifts and levers as components (S)
+- [x] **54** · [ANI-7] · Feet stay on moving platforms (S)
+- [x] **55** · [PHY-6] · Hits per body part (M)
 
 ### Step 4: Rendering speed
 
 **4a · Every release is measured**
 
-- [ ] **56** · [DBG-6] · Compare each release's captures with the last (S)
-- [ ] **57** · [DBG-7] · Budgets that fail the build (M)
+- [x] **56** · [DBG-6] · Compare each release's captures with the last (S)
+- [x] **57** · [DBG-7] · Budgets that fail the build (M)
 
 **4b · Fewer pixels, the same picture**
 
 - [ ] **59** · [REN-1] · Motion vectors and a jittered projection (M)
-- [ ] **60** · [DBG-8] · The delay from input to picture (S)
+- [x] **60** · [DBG-8] · The delay from input to picture (S)
 - [ ] **61** · [REN-2] · Upscaling, then frame generation (L)
 - [ ] **62** · [REN-3] · Dynamic resolution (M)
 
@@ -567,12 +567,6 @@ this and lets the objects themselves come and go.
 
 #### 2g. Put forward
 
-- **NEW-38** (M) **An AI assistant in the open editor.** A running editor answers
-  requests from the same machine: list and change objects and components through the commands
-  that Undo knows, say which scene, selection and windows are open, give a picture of the
-  viewport. The editor asks its user
-  the first time ([how to use it](AI_ASSISTANT.md)). *Proof:* an object is made, changed and undone from outside while
-  a person works in the editor.
 
 ### 3. What a game cannot do without
 
@@ -580,39 +574,12 @@ Nobody can make a whole game without these, and step 5 builds on them.
 
 #### 3a. See and test what the game does
 
-- **46 · [DBG-4]** (M) **Tests that play the game.** A scenario can ask for a value, a flag
-  or an event and fail. `gws run --headless` plays it in CI without a window. *Proof:* a
-  scenario that opens a door fails when the door stays shut. *After* [BUG-17].
 
 #### 3b. Levels, spawning, saving, gamepad
 
-- **50 · [UI-1]** (M) **Gamepad.** The action map has one key per action. Add a second one
-  for the pad, and axes for sticks and triggers. GLFW reads the pad. Its buttons go into
-  `states` in the same place as the keys, so movement, weapons and scripts need no change.
-  For menus, the UI canvas has `navigate` and `activate` already. Button names on screen
-  follow the device used last. *Proof:* a scripted run plays the start of the test game with
-  a pretended pad.
 
 #### 3c. Contacts, doors, hits
 
-- **51 · [PHY-1]** (M) **Contact events.** Jolt reports contacts from its worker threads.
-  Collect them during the step, sort them afterwards so that every run is the same, and send
-  events: begin and end, the other object, the point, how hard. Only objects that ask for
-  them take part, so the others cost nothing. *Proof:* a falling crate reports one begin.
-  1,000 crates cost the same as before when none of them asks.
-- **52 · [LOG-1]** (M) **Nodes for component properties and for contacts.** **On Contact**,
-  and one pair of nodes to get and set a property. It lists the fields that the reflection
-  knows, so there is no node per field. *Proof:* a graph dims a lamp when a crate hits it.
-  *After* [PHY-1].
-- **53 · [GAM-12]** (S) **Doors, lifts and levers as components.** Each has two positions, a
-  time, and what sets it off. It moves a kinematic body and sends an event when it arrives.
-  *Proof:* a level with all three and no graph. *After* [BUG-9].
-- **54 · [ANI-7]** (S) **Feet stay on moving platforms.** Hold the foot in the space of the
-  body it stands on, not in the world's. *Proof:* a character on a rising lift. *After*
-  [GAM-12].
-- **55 · [PHY-6]** (M) **Hits per body part.** A list on the character: bone, size, damage.
-  Set in the Inspector and drawn with [DBG-9]. A shot that hits the capsule then tests the
-  parts. *Proof:* a hit on the head counts double. *After* [DBG-9].
 
 ### 4. Rendering speed
 
@@ -620,12 +587,6 @@ Nobody can make a whole game without these, and step 5 builds on them.
 
 #### 4a. Every release is measured
 
-- **56 · [DBG-6]** (S) **Compare each release's captures with the last.** The release job
-  records the standard scenes and runs `trace_check --compare` against the last release.
-  *Proof:* a slowdown made on purpose shows up. *After* [DBG-2].
-- **57 · [DBG-7]** (M) **Budgets that fail the build.** Publish the numbers with every build
-  first: memory, draws, texture size, build size, build time. Then fail at four times the
-  budget. *Proof:* each limit has been seen failing once. *After* [DBG-2].
 
 #### 4b. Fewer pixels, the same picture
 
@@ -635,9 +596,6 @@ Nobody can make a whole game without these, and step 5 builds on them.
   occlusion each keep a last camera matrix of their own and can then share one. The shift of
   the projection comes last and stays off until [REN-2]. *Proof:* the picture is identical,
   and a test view shows the vectors. *After* [REN-6].
-- **60 · [DBG-8]** (S) **The delay from input to picture.** Mark a key press and follow it
-  to the frame that shows it. Show the number in the performance window. *Proof:* the number
-  rises when frames are queued on purpose.
 - **61 · [REN-2]** (L) **Upscaling, then frame generation.** In five parts. (1) A test: load
   AMD's Vulkan files from our MinGW build on the RTX 3060.
   [FSR SDK 2.4](https://gpuopen.com/amd-fsr-sdk/) (October 2026) works with Vulkan and falls

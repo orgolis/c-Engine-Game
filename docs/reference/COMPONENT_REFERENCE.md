@@ -7,7 +7,7 @@ gives it inspector UI, `.gameplay` sidecar persistence and replication at the sa
 derived from that same registration, so it cannot describe a component the engine does not have,
 and it cannot miss one the engine does.
 
-**50 components** are registered.
+**53 components** are registered.
 
 ## Contents
 
@@ -17,8 +17,11 @@ and it cannot miss one the engine does.
 - [Tags](#tags)
 - [Trigger Volume](#trigger-volume)
 - [Trigger Actor](#trigger-actor)
+- [Contact Events](#contact-events)
+- [Mover](#mover)
 - [State Machine](#state-machine)
 - [Combat Actor](#combat-actor)
+- [Hit Parts](#hit-parts)
 - [Derived Stats](#derived-stats)
 - [Regeneration](#regeneration)
 - [Progression](#progression)
@@ -117,6 +120,22 @@ _Custom serialization._ Holds dynamic contents rather than a fixed set of reflec
 so its layout is defined by its own serializer. Field-level documentation for these needs
 reflection support for containers.
 
+## Contact Events
+
+`schizo::ecs::ContactEvents` — 4 bytes, alignment 4, version 1
+
+| field | type | offset | size |
+|---|---|---|---|
+| `least_speed` | float | 0 | 4 |
+
+## Mover
+
+`schizo::ecs::Mover` — 256 bytes
+
+_Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
+so its layout is defined by its own serializer. Field-level documentation for these needs
+reflection support for containers.
+
 ## State Machine
 
 `schizo::ecs::StateMachine` — 120 bytes
@@ -128,6 +147,14 @@ reflection support for containers.
 ## Combat Actor
 
 `schizo::ecs::CombatActor` — 168 bytes
+
+_Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
+so its layout is defined by its own serializer. Field-level documentation for these needs
+reflection support for containers.
+
+## Hit Parts
+
+`schizo::ecs::HitParts` — 112 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
@@ -477,4 +504,4 @@ reflection support for containers.
 
 ---
 
-_2 components document their fields through reflection; 48 use custom serialization._
+_3 components document their fields through reflection; 50 use custom serialization._

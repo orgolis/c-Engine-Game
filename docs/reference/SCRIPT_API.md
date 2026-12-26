@@ -6,7 +6,7 @@ One shared C table is exposed identically to all three scripting backends (Pytho
 so every verb below is callable from any of them. The table is the contract: its layout is
 static_asserted, and adding a verb once exposes it everywhere.
 
-**142 verbs** exposed.
+**147 verbs** exposed.
 
 | signature | notes |
 |---|---|
@@ -152,5 +152,9 @@ static_asserted, and adding a verb once exposes it everywhere.
 | `void (*set_wind)(void* ctx, float x, float z, float strength, float gusts)` | A negative strength hands the wind back to the scene's atmosphere. |
 | `void (*foliage_push)(void* ctx, const float pos[3], float radius, float seconds)` | Bend grass away from a point (an explosion, a landing ship) within radius m, for seconds. |
 | `unsigned (*spawn_prefab)(void* ctx, const char* prefab, const float pos[3], float yaw)` | its bodies. Its first object, 0 when it cannot be read. destroy_entity takes it away; Stop too. |
+| `bool     (*open_scene)(void* ctx, const char* scene, const char* beside)` | ("" where the scene has them). 0 without such a scene, and in an online game. |
+| `bool     (*watch_contacts)(void* ctx, unsigned e, bool on)` | event_segment gives the place and, one metre further, the direction away from the other thing. |
 | `bool (*place_ready)(void* ctx, const float pos[3], float radius)` | Are all colliders there within radius m of a point (at any height)? On a large map the far ones come while the game runs, and raycast goes through those that are missing. Query engine.place_ready first. |
+| `int      (*get_property)(void* ctx, unsigned e, const char* property, float out[4], char* text, int text_size)` | text (in text, at most text_size with its end); 0 when the entity has no such setting. |
+| `bool     (*set_property)(void* ctx, unsigned e, const char* property, const float value[4], const char* text)` | Stop brings back what the scene says, as after everything a script does. |
 

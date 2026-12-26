@@ -115,12 +115,10 @@ ragdolls.
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [PHY-1] | Contact events | Missing | "something hit this" for scripts, logic graphs and sounds | M |
 | [PHY-2] | Joints as components | Missing | the hinge exists inside ragdolls only | M |
 | [PHY-3] | Real vehicles | Partial | `drive_vehicle` is a simple car model. Missing: suspension, tyres and gears on Jolt's vehicle, damage, getting in and out, a driving camera, boats, aircraft and spacecraft, animals to ride | L |
 | [PHY-4] | Cloth, ropes, soft bodies | Missing | | L |
 | [PHY-5] | Destruction | Missing | | L |
-| [PHY-6] | Hits per body part | Partial | a character is one sphere or capsule. A script can add parts that share its health and move them with the bones. Missing: hitboxes set up in the Inspector | M |
 
 ### Animation
 
@@ -135,7 +133,6 @@ libraries. See [CHARACTERS.md](systems/CHARACTERS.md).
 | [ANI-3] | Motion matching | Missing | [NATURAL_ANIMATION.md](research/NATURAL_ANIMATION.md) has the research | L |
 | [ANI-4] | Blend shapes | Missing | faces | M |
 | [ANI-5] | Compress and stream clips | Missing | | M |
-| [ANI-7] | Feet stay on moving platforms | Missing | they are held in the world until the next step | S |
 | [ANI-8] | Draw many characters of one model together | Missing | each one is its own draw. Matters for crowds | M |
 
 ### Audio
@@ -219,7 +216,6 @@ slots. Most have a page under [systems/](systems/). Much of it is set up through
 | [GAM-8] | More cameras | Partial | missing: fixed, top-down, isometric, side-on, on rails | M |
 | [GAM-9] | Guns | Partial | missing: less damage at a distance, mods that show on the model | S |
 | [GAM-10] | Melee | Partial | missing: two weapons at once, jump attacks, a view in first person | M |
-| [GAM-12] | Doors, lifts and levers as components | Missing | today each needs a logic graph | S |
 | [GAM-13] | Fast travel, places to discover, a codex, achievements, difficulty, statistics, permanent death, a second playthrough | Missing | | S each |
 | [GAM-14] | Depth in single genres | Partial | racing opponents and ghosts; walls and floors to build with, a grid and a preview, copying a building, pipes and signals next to power; taking cover, leaning round corners and a detection meter; ghost-hunting tools and a handheld-camera look | M each |
 
@@ -250,7 +246,6 @@ See [GAME_UI.md](systems/GAME_UI.md).
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [UI-1] | Gamepad | Missing | only an unused class looks for one | M |
 | [UI-2] | Translation | Missing | text tables, Chinese, Japanese and Korean fonts, right-to-left, subtitles. Cheap while few texts are fixed in code | M |
 | [UI-3] | Accessibility | Missing | colour-blind palettes, larger text, menus a screen reader can read | S |
 | [UI-4] | Rich text, tables, long lists | Missing | strategy and management games live on them | M |
@@ -272,7 +267,6 @@ graph, a VFX stack, a timeline, an audio mixer, and a choice of what to keep aft
 | [EDI-8] | Select several objects, and find one by name in the hierarchy | Missing | one object is selected at a time, so moving or deleting ten means ten times | M |
 | [EDI-9] | Extensions that add panels, Inspector sections, property fields and importers | Partial | a script in the project's `editor_scripts/` folder can add commands to the command palette, and nothing else | M |
 | NEW-10 | Several people editing one scene together | Missing | a wish without a date: see [decision 7](IMPLEMENTATION_PLAN.md#decisions) | L |
-| NEW-38 | The editor as a tool for an AI assistant | Missing | it changes scenes only through scripts and files, and cannot see what is open | M |
 
 ### Scripting and logic graphs
 
@@ -281,7 +275,6 @@ pins and a debugger. See [LOGIC_GRAPH.md](systems/LOGIC_GRAPH.md).
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [LOG-1] | Nodes for component properties and for contacts | Missing | contacts need PHY-1 | M |
 | [LOG-2] | Macros, interfaces, maps and sets, struct defaults | Missing | | M |
 | [LOG-3] | Watch expressions, a call stack, find in graph, collapse to a function | Missing | | M |
 | [LOG-4] | Nodes for online games | Missing | who runs a node: the server, the owner, everyone | M |
@@ -306,11 +299,7 @@ crash reports grouped by cause. See [testing/](testing/).
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
 | [DBG-1] | Record a session and replay it | Missing | then step back in time, attach it to crash reports, and replay it on a new version as a test. See the [notes](#recording-and-replay-dbg-1) | L |
-| [DBG-4] | Tests that play the game | Partial | scenarios compare pictures, timings and the log. Missing: "the quest can be finished" | M |
 | [DBG-5] | Measure a running game from another machine | Missing | | M |
-| [DBG-6] | Compare each release's captures with the last | Partial | `trace_check --compare` does it by hand | S |
-| [DBG-7] | Budgets that fail the build | Partial | exists for the editor's own speed. Missing: memory, draws, texture size, build size, the time of a clean build | M |
-| [DBG-8] | Show the delay from input to picture | Missing | | S |
 
 ### Platforms
 
@@ -546,18 +535,15 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [REN-21]: https://github.com/orgolis/c-Engine-Game/issues/167
 [REN-22]: https://github.com/orgolis/c-Engine-Game/issues/166
 [REN-23]: https://github.com/orgolis/c-Engine-Game/issues/165
-[PHY-1]: https://github.com/orgolis/c-Engine-Game/issues/163
 [PHY-2]: https://github.com/orgolis/c-Engine-Game/issues/162
 [PHY-3]: https://github.com/orgolis/c-Engine-Game/issues/161
 [PHY-4]: https://github.com/orgolis/c-Engine-Game/issues/160
 [PHY-5]: https://github.com/orgolis/c-Engine-Game/issues/159
-[PHY-6]: https://github.com/orgolis/c-Engine-Game/issues/158
 [ANI-1]: https://github.com/orgolis/c-Engine-Game/issues/156
 [ANI-2]: https://github.com/orgolis/c-Engine-Game/issues/155
 [ANI-3]: https://github.com/orgolis/c-Engine-Game/issues/154
 [ANI-4]: https://github.com/orgolis/c-Engine-Game/issues/153
 [ANI-5]: https://github.com/orgolis/c-Engine-Game/issues/152
-[ANI-7]: https://github.com/orgolis/c-Engine-Game/issues/150
 [ANI-8]: https://github.com/orgolis/c-Engine-Game/issues/149
 [AUD-2]: https://github.com/orgolis/c-Engine-Game/issues/147
 [AUD-3]: https://github.com/orgolis/c-Engine-Game/issues/146
@@ -589,10 +575,8 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [GAM-8]: https://github.com/orgolis/c-Engine-Game/issues/48
 [GAM-9]: https://github.com/orgolis/c-Engine-Game/issues/116
 [GAM-10]: https://github.com/orgolis/c-Engine-Game/issues/115
-[GAM-12]: https://github.com/orgolis/c-Engine-Game/issues/113
 [GAM-13]: https://github.com/orgolis/c-Engine-Game/issues/112
 [GAM-14]: https://github.com/orgolis/c-Engine-Game/issues/111
-[UI-1]: https://github.com/orgolis/c-Engine-Game/issues/110
 [UI-2]: https://github.com/orgolis/c-Engine-Game/issues/53
 [UI-3]: https://github.com/orgolis/c-Engine-Game/issues/109
 [UI-4]: https://github.com/orgolis/c-Engine-Game/issues/51
@@ -603,7 +587,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [EDI-7]: https://github.com/orgolis/c-Engine-Game/issues/101
 [EDI-8]: https://github.com/orgolis/c-Engine-Game/issues/100
 [EDI-9]: https://github.com/orgolis/c-Engine-Game/issues/36
-[LOG-1]: https://github.com/orgolis/c-Engine-Game/issues/98
 [LOG-2]: https://github.com/orgolis/c-Engine-Game/issues/97
 [LOG-3]: https://github.com/orgolis/c-Engine-Game/issues/96
 [LOG-4]: https://github.com/orgolis/c-Engine-Game/issues/95
@@ -611,11 +594,7 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [VFX-2]: https://github.com/orgolis/c-Engine-Game/issues/92
 [VFX-3]: https://github.com/orgolis/c-Engine-Game/issues/91
 [DBG-1]: https://github.com/orgolis/c-Engine-Game/issues/38
-[DBG-4]: https://github.com/orgolis/c-Engine-Game/issues/42
 [DBG-5]: https://github.com/orgolis/c-Engine-Game/issues/43
-[DBG-6]: https://github.com/orgolis/c-Engine-Game/issues/90
-[DBG-7]: https://github.com/orgolis/c-Engine-Game/issues/55
-[DBG-8]: https://github.com/orgolis/c-Engine-Game/issues/89
 [PLT-1]: https://github.com/orgolis/c-Engine-Game/issues/61
 [PLT-2]: https://github.com/orgolis/c-Engine-Game/issues/60
 [PLT-3]: https://github.com/orgolis/c-Engine-Game/issues/62
