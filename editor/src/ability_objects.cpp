@@ -209,6 +209,20 @@ std::shared_ptr<scene::Entity> place_prefab(const Scene& scene, EcsSceneBridge& 
     return place(scene, bridge, play, prefab, at, turn, ecs::null_entity);
 }
 
+std::vector<PlacedPrefab> placed_prefabs(EcsSceneBridge& bridge) {
+    std::vector<PlacedPrefab> all;
+    if (const auto* live = bridge.world().registry().ctx().find<Instances>())
+        for (const auto& obj : live->list)
+            if (obj.plain()) all.push_back({obj.ability.substr(kPlain.size()), obj.spawner, obj.parts});
+    return all;
+}
+
+std::vector<Object> put_prefab(const Scene& scene, EcsSceneBridge& bridge, ScenePlaybackManager& play,
+                               const std::string& prefab, ecs::Entity spawner) {
+    if (!place(scene, bridge, play, prefab, glm::vec3(0.0f), glm::quat(1, 0, 0, 0), spawner)) return {};
+    return bridge.world().registry().ctx().get<Instances>().list.back().parts;
+}
+
 void clear_ability_objects(const Scene& scene, EcsSceneBridge& bridge, ScenePlaybackManager& play) {
     auto& ctx = bridge.world().registry().ctx();
     if (auto* live = ctx.find<Instances>())

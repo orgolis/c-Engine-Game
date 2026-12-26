@@ -318,6 +318,9 @@ struct ScriptApi {
     // A prefab of the project placed in the running game (0.9.55; engine.spawn_prefab), turned by
     // `yaw` degrees; its first object, 0 when it cannot be read.
     uint32_t (*spawn_prefab)(void* ctx, const char* prefab, const float pos[3], float yaw) = nullptr;
+    // The game goes on in another scene of the project (0.9.55; engine.open_scene), with the player's
+    // gameplay components and the world flags; they appear at the object named `beside`, if one is given.
+    bool (*open_scene)(void* ctx, const char* scene, const char* beside) = nullptr;
 
 };
 

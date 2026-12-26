@@ -484,6 +484,7 @@ struct EditorState {
     schizo::editor::DocumentFile items_doc;
     schizo::editor::DocumentFile sequence_doc;
     double script_play_time = 0.0;   // seconds since Play started
+    bool   play_scene_changed = false;   // the game has gone on to another scene since
 
     // ---- Project system (modular features + launcher) ----
     // The launcher shows first; once a project is chosen it loads, `features`

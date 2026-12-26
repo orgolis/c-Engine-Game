@@ -15,12 +15,14 @@
 //   [5] an object that is mirrored, by itself or by a parent, has a turn that is one
 //   [6] many models got ready while somebody edits: stopped halfway, and Play begun meanwhile
 //   [7] prefabs placed while playing: solid, by a script and by a Spawner, and gone after Stop
+//   [8] a saved game: everything is changed, the scene starts again, and loading brings it back
 // ============================================================================
 #include "ability_objects.h"
 #include "ecs_bridge.h"
 #include "project_paths.h"
 #include "scene_playback_manager.h"
 #include "scene_serializer.h"
+#include "world_save.h"
 
 #include "collider_component.h"
 #include "entity.h"
@@ -31,6 +33,8 @@
 #include "transform.h"
 
 #include "ecs/gameplay_attributes.h"
+#include "ecs/gameplay_effects.h"
+#include "ecs/gameplay_savegame.h"
 #include "ecs/gameplay_npc.h"
 #include "jobs/job_system.h"
 #include "physics/jolt_physics.h"
@@ -406,6 +410,108 @@ int main() {
         clear_ability_objects(scene, bridge, play);
         play.StopPlayback();
         check(scene->GetEntities().size() == from_the_start, "after Stop the scene is what it was");
+        set_project_root(before);
+    }
+
+    std::printf("\n[8] a saved game holds the world\n");
+    {
+        namespace ecs = schizo::ecs;
+        using namespace schizo::editor;
+        const fs::path before = project_root();
+        set_project_root(folder);                       // post.prefab is there from [7]
+        EcsSceneBridge bridge;
+        ScenePlaybackManager play;
+        auto scene = new_scene("Village");
+        auto& w = bridge.world();
+        const auto named = [&](const char* name) { return scene->GetEntityByName(name); };
+        const auto entity = [&](const std::shared_ptr<Entity>& e) { return static_cast<ecs::Entity>(bridge.components_of(*e, true).entity); };
+        const auto health = [&](const char* name) {
+            const auto e = named(name);
+            const auto* a = e ? w.try_get<ecs::AttributeSet>(entity(e)) : nullptr;
+            return a ? a->get("Health", -1.0f) : -1.0f;
+        };
+        put(*scene, "Floor", {0.0f, -10.0f, 0.0f}, ColliderShape::Box)->GetComponent<ColliderComponent>()->SetHalfExtents({50.0f, 10.0f, 50.0f});
+        for (const char* name : {"Crate", "Wall", "Door", "Lamp", "Still"}) {
+            const float x = name[0] == 'C' ? 4.0f : name[0] == 'W' ? 8.0f : name[0] == 'D' ? 12.0f : name[0] == 'L' ? 16.0f : 20.0f;
+            put(*scene, name, {x, 0.5f, 0.0f}, ColliderShape::Box)->GetComponent<ColliderComponent>()->SetHalfExtents({0.5f, 0.5f, 0.5f});
+        }
+        named("Lamp")->SetActive(false);
+        for (const auto& e : scene->GetEntities()) e->EnsurePermanentId();
+        bridge.sync_and_run(scene);
+        w.add<ecs::AttributeSet>(entity(named("Crate"))).define("Health", 100.0f);
+        w.add<ecs::AttributeSet>(entity(named("Still"))).define("Health", 100.0f);
+        const std::string file = (folder / "village.scene").string();
+        bridge.save_gameplay(scene, file + ".gameplay");
+
+        // A game: a crate is pushed and hit, a wall falls, a door opens, a lamp goes on, a post is set.
+        check(play.StartPlayback(scene), "the scene plays");
+        auto* player = play.GetPlayerEntity();
+        w.add<ecs::AttributeSet>(entity(player->shared_from_this())).define("Health", 100.0f);
+        named("Crate")->GetTransform()->SetLocalPosition({4.0f, 0.5f, 10.0f});
+        named("Crate")->GetTransform()->SetLocalRotation(glm::angleAxis(0.5f, glm::vec3(0, 1, 0)));
+        w.get<ecs::AttributeSet>(entity(named("Crate"))).set("Health", 40.0f);
+        ecs::GameplayEffect ward;                                   // for ten seconds: a saved game is without it
+        ward.name = "ward";
+        ward.duration_type = ecs::EffectDurationType::Duration;
+        ward.duration = 10.0f;
+        ward.revert_on_end = true;
+        ward.modifiers.push_back({"Health", ecs::EffectOp::Add, 25.0f});
+        ecs::apply_effect(w, entity(named("Crate")), ward);
+        scene->RemoveEntity(named("Wall"));
+        named("Door")->SetActive(false);
+        named("Lamp")->SetActive(true);
+        named("Lamp")->SetParent(named("Crate"));
+        const auto post = place_prefab(scene, bridge, play, "post.prefab", {-20.0f, 1.0f, 3.0f}, glm::quat(1, 0, 0, 0));
+        bridge.sync_and_run(scene);
+        w.get<ecs::AttributeSet>(entity(post)).set("Health", 3.0f);
+        w.get<ecs::AttributeSet>(entity(player->shared_from_this())).set("Health", 55.0f);
+        bridge.set_world_flag("bridge.down", 3);
+        play.TeleportPlayer({5.0f, 2.0f, -7.0f}, glm::quat(1, 0, 0, 0));
+        const glm::vec3 lamp = named("Lamp")->GetTransform()->GetWorldPosition();
+        const uint32_t  crate_id = named("Crate")->GetId();
+        const auto keeps = [&](uint32_t id) { return id == crate_id ? std::string("opened\ttwice") : std::string(); };
+        const std::string text = save_world(play, bridge, scene, file, keeps).to_text();
+        check(text.find("Still") == std::string::npos &&
+              text.find("OBJECT x" + std::to_string(named("Still")->GetPermanentId())) == std::string::npos,
+              "what is as the scene has it is not in the file");
+
+        // The game goes on, and then its scene begins again.
+        named("Crate")->GetTransform()->SetLocalPosition({0.0f, 30.0f, 0.0f});
+        bridge.set_world_flag("bridge.down", 9);
+        clear_ability_objects(scene, bridge, play);
+        play.StopPlayback();
+        bridge.clear_play();
+        bridge.load_gameplay(scene, file + ".gameplay");
+        check(named("Wall") && !named("Lamp")->IsActive() && health("Crate") == 100.0f, "started again, the scene is what its file says");
+        play.StartPlayback(scene);
+        bridge.sync_and_run(scene);
+
+        ecs::PlaySave save;
+        const bool read = ecs::PlaySave::from_text(text, save);
+        const auto loaded = load_world(save, play, bridge, scene);
+        bridge.sync_and_run(scene);
+        const auto near_to = [](const glm::vec3& a, const glm::vec3& b) { return glm::distance(a, b) < 1e-3f; };
+        const auto& crate = *named("Crate")->GetTransform();
+        check(read && near_to(crate.GetWorldPosition(), {4.0f, 0.5f, 10.0f}) &&
+              below(play, {4.0f, 20.0f, 10.0f}).whose == named("Crate")->GetId() && below(play, {4.0f, 20.0f, 0.0f}).whose != named("Crate")->GetId(),
+              "what was pushed is where it was pushed to, and solid there and nowhere else");
+        check(!named("Wall") && below(play, {8.0f, 20.0f, 0.0f}).whose == named("Floor")->GetId(), "what was destroyed is gone, and its body too");
+        check(!named("Door")->IsActive() && below(play, {12.0f, 20.0f, 0.0f}).whose == named("Floor")->GetId() && named("Lamp")->IsActive() &&
+              named("Lamp")->GetParent() == named("Crate") && near_to(named("Lamp")->GetTransform()->GetWorldPosition(), lamp),
+              "what was switched off or on, or hung under something else, is again");
+        check(health("Crate") == 40.0f && health("Still") == 100.0f, "health is what it was, without the bonus that was about to end (" + std::to_string(health("Crate")) + ")");
+        const auto again = named("Post");
+        check(again && near_to(again->GetTransform()->GetWorldPosition(), {-20.0f, 1.0f, 3.0f}) && health("Post") == 3.0f &&
+              below(play, {-20.0f, 50.0f, 3.0f}).whose == again->GetId(), "a prefab that was placed stands there again, as it was");
+        auto* me = play.GetPlayerEntity();
+        check(near_to(me->GetTransform()->GetWorldPosition(), {5.0f, 2.0f, -7.0f}) &&
+              w.get<ecs::AttributeSet>(entity(me->shared_from_this())).get("Health") == 55.0f && bridge.world_flag("bridge.down") == 3,
+              "the player and the world flags are as they were");
+        check(loaded.scripts.size() == 1 && loaded.scripts.begin()->second == "opened\ttwice" && loaded.missing == 0, "and the scripts get back what they kept");
+        check(save_world(play, bridge, scene, file, keeps).to_text() == text, "saved again, it is the same file");
+        clear_ability_objects(scene, bridge, play);
+        play.StopPlayback();
+        check(named("Wall") && named("Door")->IsActive() && !named("Lamp")->IsActive() && !named("Post"), "after Stop the scene is what it was");
         set_project_root(before);
     }
 

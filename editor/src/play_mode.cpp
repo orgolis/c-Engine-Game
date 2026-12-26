@@ -13,6 +13,7 @@
 #include "play_wind.h"
 #include "profiler/profiler.h"
 #include "scene.h"
+#include "scene_change.h"
 #include "scene_playback_manager.h"
 
 #include <spdlog/spdlog.h>
@@ -58,6 +59,7 @@ void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>&
     { GWS_PROFILE_ZONE("play.capture");
       st.play_changes.Capture(scene, st.ecs_bridge); }    // baseline BEFORE play mutates anything
     st.play_gameplay_snapshot.clear();
+    st.play_scene_changed = false;
     if (st.ecs_bridge) {
         std::error_code ec;
         const auto snap = std::filesystem::temp_directory_path(ec) / ("gws_play_" + std::to_string(std::chrono::high_resolution_clock::now().time_since_epoch().count()) + ".gameplay");
@@ -96,6 +98,7 @@ void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& s
     if (!st.scene_playback_manager) return;
     st.undo_redo_manager.FinishOpenEdits();       // while the snapshot can say what of it Stop takes back
     st.online_game.end_play();
+    schizo::editor::scene_change().end();
     st.play_cursor_released_by_escape = false;
     st.game_pause_open = false;
     // The world goes back to where it is in the file: what is kept of Play, and the

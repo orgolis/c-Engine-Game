@@ -49,14 +49,17 @@ public:
     /// Makes the scene what it was. The snapshot stays valid.
     Changes put_back();
 
-private:
     struct Object {
         std::shared_ptr<Entity> entity, parent;
         std::vector<std::shared_ptr<Entity>> children;
-        glm::vec3 position, scale;
+        glm::vec3 position, scale;      // in its parent
         glm::quat rotation;
         bool      active;
     };
+    /// What was in the scene, in its order.
+    const std::vector<Object>& objects() const { return objects_; }
+
+private:
     struct Look {
         std::shared_ptr<Entity> entity;
         glm::vec4 color{1.0f};

@@ -5,7 +5,7 @@
 #include "script_api_editor.h"
 
 #include "ability_objects.h"
-#include "play_save.h"           // save_game / load_game
+#include "play_save.h"           // play_message
 #include "play_ui.h"             // the project's UI documents in Play
 #include "play_wind.h"           // Play's wind and foliage pushers (0.9.13)
 #include "play_settings.h"       // controls and settings
@@ -536,16 +536,18 @@ int api_biome_at(void* ctx, uint32_t e, char* name_out, int name_size, float* we
 
 // ---- saving in Play ----
 bool api_save_game(void* ctx, const char* slot) {
-    if(C(ctx)->network_active)return false;
     auto* c = C(ctx);
-    if (!c->playback || !c->bridge) return false;
-    return schizo::editor::save_play(slot ? slot : "quick", *c->playback, *c->bridge);
+    return !c->network_active && c->save_game && c->save_game(slot && *slot ? slot : "quick");
 }
 bool api_load_game(void* ctx, const char* slot) {
-    if(C(ctx)->network_active)return false;
     auto* c = C(ctx);
-    if (!c->playback || !c->bridge) return false;
-    return schizo::editor::load_play(slot ? slot : "quick", *c->playback, *c->bridge);
+    return !c->network_active && c->load_game && c->load_game(slot && *slot ? slot : "quick");
+}
+
+bool api_open_scene(void* ctx, const char* scene, const char* beside) {
+    auto* c = C(ctx);
+    if (!scene || c->network_active || !c->open_scene || !c->playback || !c->playback->IsPlaying()) return false;
+    return c->open_scene(scene, beside ? beside : "");
 }
 
 void api_show_message(void* ctx, const char* text, float seconds) {
@@ -617,6 +619,7 @@ int api_get_setting(void*, const char* name, char* out, int size) {
     if (name && std::strcmp(name, "engine.explosions") == 0)
         return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.spawn_prefab") == 0) return copy_out("1", out, size);
+    if (name && std::strcmp(name, "engine.open_scene") == 0) return copy_out("1", out, size);
     return copy_out(name ? schizo::editor::play_settings().get(name) : std::string(), out, size);
 }
 int api_next_setting(void*, const char* name, char* out, int size) {
@@ -1147,6 +1150,7 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     api.mouse_delta        = &api_mouse_delta;
     api.spawn_primitive    = &api_spawn;
     api.spawn_prefab       = &api_spawn_prefab;
+    api.open_scene         = &api_open_scene;
     api.destroy_entity     = &api_destroy;
     api.set_velocity       = &api_set_velocity;
     api.add_impulse        = &api_add_impulse;

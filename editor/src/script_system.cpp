@@ -60,6 +60,7 @@ void ScriptSystem::update(const std::shared_ptr<schizo::scene::Scene>& scene,
             spdlog::info("[script] play ended — released {} script instance(s)", slots_.size());
             slots_.clear();
         }
+        to_load_.clear();
         return;
     }
 
@@ -148,6 +149,8 @@ void ScriptSystem::update(const std::shared_ptr<schizo::scene::Scene>& scene,
         }
         live.emplace_back(eid, std::move(sc));
     }
+    for (const auto& [eid, kept] : std::exchange(to_load_, {}))
+        if (const auto it = slots_.find(eid); it != slots_.end() && it->second.inst && it->second.started) it->second.inst->load(eid, kept, *scene);
 
     for (const auto& [eid, sc] : live) {
         const auto it = slots_.find(eid);

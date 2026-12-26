@@ -136,6 +136,8 @@ target_sources(editor
         src/definitions_window.cpp
         src/open_project.cpp
         src/play_mode.cpp
+        src/scene_change.cpp
+        src/world_save.cpp
         src/asset_drop.cpp
         src/first_person_arms.cpp
         src/dropped_files.cpp

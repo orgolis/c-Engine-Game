@@ -189,6 +189,7 @@
 #include "undo_redo_manager.h"
 #include "scene_playback_manager.h"
 #include "play_mode_changes.h"
+#include "scene_change.h"
 #include "jobs/task_runner.h"
 #include "primitive_meshes.h"
 #include "scene_draws.h"
@@ -2443,6 +2444,7 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
             }
         }
     }
+    schizo::editor::scene_change().draw(hud_dl, image_min, image_max);
 }
 
 void ShowViewport(EditorState& editor_state) {
@@ -7448,33 +7450,19 @@ int main(int argc, char** argv) {
             const bool world_stands = play_now && play_now->IsPlaying() && (play_now->IsPaused() || play_now->IsGamePaused());
             const float world_dt = world_stands ? 0.0f : delta_time;
 
-            if(auto path=editor_state.online_game.take_travel();!path.empty()){
-                auto old=editor_state.editor_scene->GetScene();
-                editor_state.world_streaming.restore_all(old);
-                FollowOriginShift(editor_state, editor_state.world_streaming.bring_home(old));
-                schizo::editor::clear_ability_objects(old, ecs_bridge, *editor_state.scene_playback_manager);
-                editor_state.scene_playback_manager->StopPlayback();editor_state.play_loop.end();
-                editor_state.script_system.clear();schizo::editor::play_ui().reset();editor_state.play_effects.clear();
-                editor_state.scene_navmesh=schizo::ai::NavMesh{};editor_state.script_ctx.environment_darkness=editor_state.script_ctx.environment_whiteout=0;
-                editor_state.script_ctx.feed_incoming.clear();editor_state.script_ctx.feed_current.clear();
-                if (!game_window_mode && !editor_state.play_origin) {
-                    editor_state.play_origin.emplace(std::move(*editor_state.editor_scene));
-                    editor_state.editor_scene->SetEcsBridge(&ecs_bridge);
-                }
-                if(editor_state.editor_scene->LoadScene(path)){
-                    auto scene=editor_state.editor_scene->GetScene();editor_state.scene_playback_manager->SetNetClientMode(editor_state.online_game.client());
-                    if(!editor_state.online_game.client())schizo::editor::bake_navmesh_for_play(scene,editor_state.scene_navmesh,editor_state.nav_stats);
-                    editor_state.scene_playback_manager->StartPlayback(scene);editor_state.net_autoplay_started=false;editor_state.net_autoplay_failed=false;
-                    editor_state.online_game.scene_ready(scene,path,*editor_state.scene_playback_manager,ecs_bridge,editor_state.net_session);
-                    spdlog::info("[online] scene travel completed: {}",path);trace_event("scene travel: "+path);
-                }else {
-                    spdlog::error("[online] could not load scene {}",path);
-                    EndPlayMode(editor_state,old);
+            if (const auto path = editor_state.online_game.take_travel(); !path.empty()) {
+                if (ChangePlayScene(editor_state, path, editor_state.online_game.client())) {
+                    editor_state.net_autoplay_started = editor_state.net_autoplay_failed = false;
+                    editor_state.online_game.scene_ready(editor_state.editor_scene->GetScene(), path, *editor_state.scene_playback_manager, ecs_bridge, editor_state.net_session);
+                    spdlog::info("[online] scene travel completed: {}", path);
+                    trace_event("scene travel: " + path);
                 }
             }
+            schizo::editor::scene_change().frame(editor_state, delta_time, asset_cache.loads_in_flight() == 0 && editor_state.tasks.active_count() == 0);
             editor_state.script_system.network_client=editor_state.online_game.client();
             editor_state.play_loop.network_client=editor_state.online_game.client();
             editor_state.play_loop.managed_players=editor_state.online_game.active();
+            editor_state.play_loop.load_last_save = [] { return schizo::editor::scene_change().load_last(); };
             editor_state.play_loop.network_interact=[&](uint32_t target){return editor_state.online_game.interact(target);};
             editor_state.player_weapon.network_input=[&](const std::string& id,const glm::vec3& o,const glm::vec3& d,uint32_t f){editor_state.online_game.weapon(id,o,d,f);};
             editor_state.player_abilities.network_input=[&](const std::string& id,int slot,const glm::vec3& o,const glm::vec3& d,bool held,bool moving){editor_state.online_game.ability(id,slot,o,d,held,moving);};
@@ -9745,7 +9733,7 @@ int main(int argc, char** argv) {
                     ev.value = static_cast<float>(cell);   // a grid's cell (-1 for a button)
                     ecs_bridge.events().publish(ev);
                 }
-                pm.SetGamePaused((ui.pauses() || editor_state.game_pause_open) &&
+                pm.SetGamePaused((ui.pauses() || editor_state.game_pause_open || schizo::editor::scene_change().covering()) &&
                                  !editor_state.online_game.networked() && !editor_state.online_game.in_menu());
                 // A modal document frees the mouse for its buttons; when the last
                 // one goes, the game takes the mouse back. (So does an exported
@@ -9873,14 +9861,15 @@ int main(int argc, char** argv) {
                                              pl->GetTransform()->GetWorldPosition().z, ecs_bridge.world_flag("test.saved"));
                         do_load = true;
                     }
-                    if (sv_frames == 121 && pl)
+                    static bool said = false;
+                    if (sv_frames > 121 && pl && !said && !schizo::editor::scene_change().busy() && (said = true))
                         spdlog::info("[test] save: after the load the player is at ({:.2f}, {:.2f}, {:.2f}), flag {}",
                                      pl->GetTransform()->GetWorldPosition().x, pl->GetTransform()->GetWorldPosition().y,
                                      pl->GetTransform()->GetWorldPosition().z, ecs_bridge.world_flag("test.saved"));
                 }
                 if (do_save) {
                     std::string where;
-                    const bool ok = schizo::editor::save_play("quick", pm, ecs_bridge, &where);
+                    const bool ok = schizo::editor::scene_change().save(editor_state, "quick", &where);
                     editor_state.set_status(ok ? "Saved (" + where + ")" : std::string("Could not save"));
                     if (auto* pl = pm.GetPlayerEntity(); ok && pl)
                         spdlog::info("Saved the game to {} at ({:.2f}, {:.2f}, {:.2f})", where, pl->GetTransform()->GetWorldPosition().x,
@@ -9888,9 +9877,9 @@ int main(int argc, char** argv) {
                 }
                 if (do_load) {
                     std::string where;
-                    const bool ok = schizo::editor::load_play("quick", pm, ecs_bridge, &where);
-                    editor_state.set_status(ok ? "Loaded (" + where + ")" : std::string("No save to load"));
-                    if (ok) spdlog::info("Loaded the game from {}", where);
+                    const bool ok = !editor_state.online_game.networked() && schizo::editor::scene_change().load("quick", &where);
+                    editor_state.set_status(ok ? "Loading (" + where + ")" : std::string("No save to load"));
+                    if (ok) spdlog::info("Loading the game from {}", where);
                     else    spdlog::info("Could not load {}", schizo::editor::play_save_path("quick"));
                 }
                 prev_f6 = f6;
@@ -10739,6 +10728,9 @@ int main(int argc, char** argv) {
                 ctx.network_force=[&](uint32_t id,const float* v,int kind){return editor_state.online_game.force_player(id,v,kind);};
                 ctx.network_xp=[&](uint32_t id,float amount){editor_state.online_game.share_xp(id,amount);};
                 ctx.network_active=editor_state.online_game.active();
+                ctx.open_scene = [](const std::string& scene, const std::string& beside) { return schizo::editor::scene_change().ask(scene, beside); };
+                ctx.save_game  = [&editor_state](const std::string& slot) { return schizo::editor::scene_change().save(editor_state, slot); };
+                ctx.load_game  = [](const std::string& slot) { return schizo::editor::scene_change().load(slot); };
                 // Cursor delta for scripts (independent of the play-mode
                 // capture pipeline, which only tracks while captured).
                 {

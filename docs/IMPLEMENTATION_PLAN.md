@@ -161,9 +161,9 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **3b · Levels, spawning, saving, gamepad**
 
-- [ ] **47** · [GAM-2] · More than one scene in a game (M)
+- [x] **47** · [GAM-2] · More than one scene in a game (M)
 - [x] **48** · [GAM-3] · Place a prefab while playing (S)
-- [ ] **49** · [GAM-6] · Save the world, not only the player (M)
+- [x] **49** · [GAM-6] · Save the world, not only the player (M)
 - [ ] **50** · [UI-1] · Gamepad (M)
 
 **3c · Contacts, doors, hits**
@@ -572,16 +572,6 @@ Nobody can make a whole game without these, and step 5 builds on them.
 
 #### 3b. Levels, spawning, saving, gamepad
 
-- **47 · [GAM-2]** (M) **More than one scene in a game.** Online play can change scenes
-  already. Take that part out of `main()` as `change_scene`, and add: where the player
-  appears, what comes along (inventory, health, flags), and a loading picture. Script
-  function and node **Open Scene**. *Proof:* a small project with a start screen and two
-  levels, also as an exported game.
-- **49 · [GAM-6]** (M) **Save the world, not only the player.** A saved game keeps the
-  difference to the scene file, per scene and by permanent ID: moved, switched off,
-  destroyed, spawned (prefab and place). Scripts get `save` and `load` functions, and graphs
-  keep their variables. Autosave uses a slot of its own. *Proof:* `gameplay_check` saves,
-  changes everything, loads and compares. *After* NEW-4, [GAM-2], [GAM-3].
 - **50 · [UI-1]** (M) **Gamepad.** The action map has one key per action. Add a second one
   for the pad, and axes for sticks and triggers. GLFW reads the pad. Its buttons go into
   `states` in the same place as the keys, so movement, weapons and scripts need no change.

@@ -1,16 +1,9 @@
 #pragma once
 
 // ============================================================================
-// Saving and loading in Play (C6): F6 quick-saves, F9 quick-loads, and
-// scripts save to and load from named slots (checkpoints).
+// Small things of a game that runs: where its saves go, the message across the
+// view, the camera's shaking. Saving itself is in world_save.h.
 // ============================================================================
-//
-// A save (ecs::PlaySave, checked by gameplay_check) holds where the player
-// stands and looks and every gameplay entity with a SaveId -- the player
-// (given SaveId 2 if it has none) and the world flags (SaveId 1) among them,
-// with all their gameplay components: health, inventory, ammunition,
-// abilities' settings, quests. Positions of other objects are not saved.
-// Files go to saves/<slot>.sav under the project.
 
 #include "ecs/gameplay_savegame.h"
 #include "ecs/gameplay_inventory.h"
@@ -22,9 +15,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <algorithm>
-#include <sstream>
 #include <string>
 
 namespace schizo::editor {
@@ -80,56 +71,20 @@ inline void ensure_keys(ScenePlaybackManager& play, EcsSceneBridge& bridge) {
 }
 }  // namespace play_save_detail
 
-inline bool save_play(const std::string& slot, ScenePlaybackManager& play, EcsSceneBridge& bridge, std::string* where = nullptr) {
+/// Runs `fill`, which writes what the player held into their gameplay components. Attributes the
+/// project has got since then stay as they are, and items without rolled values get theirs.
+template <class F>
+void with_new_attributes(schizo::ecs::World& world, schizo::ecs::Entity player, F&& fill) {
     namespace ecs = schizo::ecs;
-    if (!play.IsPlaying()) return false;
-    play_save_detail::ensure_keys(play, bridge);
-    ecs::PlaySave s;
-    s.play_time = play.GetPlaybackTime();
-    if (auto* pl = play.GetPlayerEntity()) {
-        s.has_player = true;
-        s.position = pl->GetTransform()->GetWorldPosition() - play.OriginShift();
-        s.rotation = pl->GetTransform()->GetWorldRotation();
-        if (auto* cam = play.GetPlaybackCamera()) s.camera = cam->GetTransform()->GetLocalRotation();
-    }
-    s.game = ecs::SaveGame::capture(bridge.world());
-    const std::string path = play_save_path(slot);
-    std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    if (!f) return false;
-    f << s.to_text();
-    if (where) *where = path;
-    return static_cast<bool>(f);
-}
-
-inline bool load_play(const std::string& slot, ScenePlaybackManager& play, EcsSceneBridge& bridge, std::string* where = nullptr) {
-    namespace ecs = schizo::ecs;
-    if (!play.IsPlaying()) return false;
-    const std::string path = play_save_path(slot);
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    std::stringstream ss;
-    ss << f.rdbuf();
-    ecs::PlaySave s;
-    if (!ecs::PlaySave::from_text(ss.str(), s)) return false;
-    play_save_detail::ensure_keys(play, bridge);
-    auto& world = bridge.world();
-    auto* player = play.GetPlayerEntity();
-    const auto pe = player ? static_cast<ecs::Entity>(bridge.ecs_entity_id(player->GetTransform())) : ecs::null_entity;
     ecs::AttributeSet defaults;
-    if (world.valid(pe) && !ecs::project_stats().bands.empty())
-        if (const auto* attrs = world.try_get<ecs::AttributeSet>(pe)) defaults = *attrs;
-    s.game.apply(world);
-    if (world.valid(pe)) {
-        if (auto* attrs = world.try_get<ecs::AttributeSet>(pe))
-            for (const auto& a : defaults.attributes)
-                if (!attrs->find(a.name)) attrs->define(a.name, a.base, a.min, a.max);
-        ecs::initialize_item_rolls(world, pe);
-    }
-    if (s.has_player) play.TeleportPlayer(s.position + play.OriginShift(), s.rotation, &s.camera);
-    if (where) *where = path;
-    return true;
+    if (world.valid(player) && !ecs::project_stats().bands.empty())
+        if (const auto* attrs = world.try_get<ecs::AttributeSet>(player)) defaults = *attrs;
+    fill();
+    if (!world.valid(player)) return;
+    if (auto* attrs = world.try_get<ecs::AttributeSet>(player))
+        for (const auto& a : defaults.attributes)
+            if (!attrs->find(a.name)) attrs->define(a.name, a.base, a.min, a.max);
+    ecs::initialize_item_rolls(world, player);
 }
 
 }  // namespace schizo::editor

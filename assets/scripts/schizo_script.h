@@ -14,6 +14,14 @@
 //   SCHIZO_SCRIPT void on_start(const SchizoScriptApi* api, unsigned entity) { ... }
 //   SCHIZO_SCRIPT void on_update(const SchizoScriptApi* api, unsigned entity, float dt) { ... }
 //
+// What a saved game should keep of the script, both optional:
+//
+//   SCHIZO_SCRIPT int  on_save(const SchizoScriptApi* api, unsigned entity, char* out, int size) { return snprintf(out, size, "%d", coins); }
+//   SCHIZO_SCRIPT void on_load(const SchizoScriptApi* api, unsigned entity, const char* text) { coins = atoi(text); }
+//
+// on_save says how long its text is, like snprintf, and is asked again when it was cut off.
+// on_load comes after on_start. Do not keep entity ids: they are others after loading.
+//
 // The api table is the same surface Python scripts see. Entities are scene
 // ids (0 = invalid); rotations are world-space Euler degrees. Physics entries
 // only act during Play. NOTE: native scripts run in-process — a crash in your
@@ -247,6 +255,11 @@ typedef struct SchizoScriptApi {
     // engine.spawn_prefab first), turned by yaw degrees: with its scripts, its gameplay components and
     // its bodies. Its first object, 0 when it cannot be read. destroy_entity takes it away; Stop too.
     unsigned (*spawn_prefab)(void* ctx, const char* prefab, const float pos[3], float yaw);
+    // The game goes on in another scene of the project, "level2" or "scenes/level2.scene" (0.9.55; query
+    // engine.open_scene first). The player's health, inventory, quests ... and the world flags come along;
+    // everything else is as the new scene says. beside: the object there at which the player appears
+    // ("" where the scene has them). 0 without such a scene, and in an online game.
+    bool     (*open_scene)(void* ctx, const char* scene, const char* beside);
 
 } SchizoScriptApi;
 

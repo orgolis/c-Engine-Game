@@ -54,6 +54,8 @@ struct EditorScriptCtx {
     std::function<void(unsigned,const std::string&,const std::string&,int,float)> network_rating;
     std::function<void(uint32_t,float)> network_xp;
     bool network_active=false;
+    std::function<bool(const std::string&, const std::string&)> open_scene;   // scene_change.h: the scene, and beside which object
+    std::function<bool(const std::string& slot)> save_game, load_game;
 
     // ---- gameplay event feed (ScriptApi::event_count / event_get) ----
     // The bus hands events to `feed_incoming` as it flushes; the first query of

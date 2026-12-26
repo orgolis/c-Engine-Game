@@ -99,7 +99,7 @@ nothing: mostly 0, an empty text or no entity. Outputs such as **Done** and
 | Gameplay, Combat | Set Damage Receiver, Damage Owner, Nearby Combatants, Camera Target, Apply Ability Hit, Damage Poise, Melee Attack, Report Shot Paths, Event Segment, Event Prior Status |
 | Gameplay, Items | Add Item, Item Count, Equip Item, Unequip Item, Equipped Item, Item In Slot, Use Item, Use Inventory Slot, Gear Action |
 | Gameplay, Weapons | Give, Select, Stow, Equip, Fire and Reload Weapon, Set Weapon Slots, Weapon In Slot, Current Weapon, Held Weapon Value, Modify Weapon Rating |
-| World | Get / Set / Toggle Flag, Emit Event, Save Game, Load Game, Biome At, Set Environment, Set Wind, Push Grass Aside |
+| World | Get / Set / Toggle Flag, Emit Event, Open Scene, Save Game, Load Game, Biome At, Set Environment, Set Wind, Push Grass Aside |
 | UI, Game, Settings | see [GAME_UI.md](GAME_UI.md) |
 | Utilities | Delta Seconds, Game Time (and the core's Self and Print) |
 | Script Parameters | Get Float, Int, Bool and String Parameter |

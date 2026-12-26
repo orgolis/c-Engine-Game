@@ -48,6 +48,12 @@ public:
               (token ? token : "") + "'";
         return false;
     }
+
+    /// What it keeps in a saved game, as text of its own, and back. A graph keeps its
+    /// variables; a Python or C++ script says it with on_save and on_load. Entity ids are
+    /// others after loading: the scene knows the permanent ones.
+    virtual std::string saved(uint32_t /*entity*/, schizo::scene::Scene& /*scene*/) { return {}; }
+    virtual void load(uint32_t /*entity*/, const std::string& /*saved*/, schizo::scene::Scene& /*scene*/) {}
 };
 
 class ScriptHost {
@@ -111,7 +117,15 @@ public:
     // Reload button).
     void force_reload(uint32_t entity_id) { slots_.erase(entity_id); }
 
-    void clear() { slots_.clear(); }
+    void clear() { slots_.clear(); to_load_.clear(); }
+
+    /// What the script of an object keeps in a saved game.
+    std::string saved(uint32_t entity_id, schizo::scene::Scene& scene) {
+        const auto it = slots_.find(entity_id);
+        return it != slots_.end() && it->second.inst && it->second.started ? it->second.inst->saved(entity_id, scene) : std::string();
+    }
+    /// And back, by object: at the next update, for a new one right after its on_start.
+    void load(std::unordered_map<uint32_t, std::string> saved) { to_load_ = std::move(saved); }
     size_t active_count() const { return slots_.size(); }
 
 private:
@@ -124,6 +138,7 @@ private:
     };
     std::unordered_map<uint32_t, Slot> slots_;                       // entity id -> script
     std::unordered_map<std::string, std::unique_ptr<ScriptHost>> hosts_;  // ".py" -> backend
+    std::unordered_map<uint32_t, std::string> to_load_;              // entity id -> what a saved game has for it
     float watch_timer_ = 0.0f;
 };
 

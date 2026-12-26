@@ -883,6 +883,44 @@ int main() {
         r.game.apply(w);
         check("play save: loading puts the game state back (health, world flags)",
               w.get<ecs::AttributeSet>(pl).get("Health") == 35.0f && ecs::world_flag(w.get<ecs::WorldFlags>(fl), "door.open") == 1);
+        // What is different in the scene.
+        using Object = ecs::PlaySave::Object;
+        Object moved;
+        moved.id = 4556123987ull;
+        moved.placed = moved.hung = moved.gameplay = true;
+        moved.position = {1.1f, -2.0f, 3e-7f};
+        moved.rotation = glm::normalize(glm::quat(0.5f, 0.1f, 0.2f, 0.3f));
+        moved.scale = {1.0f, 2.0f, 0.333333f};
+        moved.parent = 77;
+        moved.on = 0;
+        moved.components = {"Attributes\t0011ff", "Tags\t"};
+        moved.script = "coins\tint\t3\nline two \\n";
+        Object gone;
+        gone.id = 5;
+        gone.gone = true;
+        Object bare;                            // it had components, and has none now
+        bare.id = 6;
+        bare.gameplay = true;
+        s.has_world = true;
+        s.scene = "scenes/the old mill.scene";
+        s.objects = {moved, gone, bare};
+        s.placed = {{"assets/prefabs/big wolf.prefab", 77, {moved, gone}}, {"a.prefab", 0, {bare}}};
+        s.placed[0].parts[0].id = s.placed[0].parts[1].id = s.placed[1].parts[0].id = 0;     // parts go by their order
+        s.loot = {{{4.0f, 5.0f, 6.0f}, "00aa"}};
+        ecs::PlaySave w2;
+        const bool    read = ecs::PlaySave::from_text(s.to_text(), w2);
+        const Object* m    = w2.objects.size() == 3 ? &w2.objects[0] : nullptr;
+        check("play save: what is different in the scene comes back exactly",
+              read && w2.has_world && w2.scene == s.scene && m && m->id == moved.id && m->placed && m->position == moved.position &&
+              m->rotation == moved.rotation && m->scale == moved.scale && m->hung && m->parent == 77 && m->on == 0 &&
+              m->components == moved.components && m->script == moved.script && w2.objects[1].gone && !w2.objects[1].placed &&
+              w2.objects[2].gameplay && w2.objects[2].components.empty() && w2.objects[2].on == -1);
+        check("play save: and so do placed prefabs, loot and the player",
+              w2.placed.size() == 2 && w2.placed[0].prefab == s.placed[0].prefab && w2.placed[0].spawner == 77 &&
+              w2.placed[0].parts.size() == 2 && w2.placed[0].parts[0].script == moved.script && w2.placed[0].parts[1].gone &&
+              w2.placed[1].spawner == 0 && w2.placed[1].parts.size() == 1 && w2.loot.size() == 1 &&
+              w2.loot[0].position == s.loot[0].position && w2.loot[0].pickup == "00aa" && w2.position == s.position &&
+              w2.game.entries.size() == s.game.entries.size() && w2.to_text() == s.to_text());
         ecs::PlaySave bad;
         check("play save: not a save is refused", !ecs::PlaySave::from_text("SAVEGAME 0\n", bad));
     }

@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -141,27 +142,100 @@ private:
 inline constexpr uint64_t kSaveKeyWorldFlags = 1;
 inline constexpr uint64_t kSaveKeyPlayer     = 2;
 
-// A save made in Play: where the player stands and looks, and the game state
-// (every entity with a SaveId -- the player and the world flags among them).
+// A save made in Play: which scene, where the player stands and looks, what is different
+// from the scene's file, and the game state (the world flags, the player, and what else has
+// a Save Id and is no object of the scene).
+//
+//   GWSPLAY 2
+//   SCENE scenes/level1.scene
+//   TIME / PLAYER / CAMERA
+//   OBJECT x4556123987            one that differs, by its permanent ID; below it, what does:
+//    gone                         destroyed
+//    place <position> <rotation> <scale>      in its parent
+//    parent x12                   or "none"
+//    on | off
+//    gameplay                     its gameplay components are exactly these:
+//    +Attributes<tab><bytes>
+//    script <bytes>               what its script keeps
+//   PLACED x4556123990 assets/prefabs/wolf.prefab      by this Spawner, or x0
+//   PART                          its objects in the prefab's order, with the lines from above
+//   LOOT <position> <tab><bytes>  a Pickup on the ground
+//   SAVEGAME ...
+//
+// Files up to 0.9.54 (GWSPLAY 1) have no scene and no objects.
 struct PlaySave {
+    /// What is different about one object. What is not said is as in the scene.
+    struct Object {
+        uint64_t                 id = 0;
+        bool                     gone = false;
+        bool                     placed = false;            // position, rotation, scale
+        glm::vec3                position{0.0f}, scale{1.0f};
+        glm::quat                rotation{1.0f, 0.0f, 0.0f, 0.0f};
+        bool                     hung = false;              // parent (0: none)
+        uint64_t                 parent = 0;
+        int                      on = -1;                   // 0 off, 1 on
+        bool                     gameplay = false;          // `components` are all it has
+        std::vector<std::string> components;                // "<name>\t<bytes>"
+        std::string              script;
+        bool says_something() const { return gone || placed || hung || on >= 0 || gameplay || !script.empty(); }
+    };
+    struct Placed { std::string prefab; uint64_t spawner = 0; std::vector<Object> parts; };
+    struct Loot { glm::vec3 position{0.0f}; std::string pickup; };
+
     bool      has_player = false;
     glm::vec3 position{0.0f};
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};   // the player's
     glm::quat camera{1.0f, 0.0f, 0.0f, 0.0f};     // the camera's, relative to the player (the look up/down)
     double    play_time = 0.0;
     SaveGame  game;
+    bool      has_world = false;                  // the scene and the three below are known
+    std::string         scene;                    // empty: one that has no file yet
+    std::vector<Object> objects;
+    std::vector<Placed> placed;
+    std::vector<Loot>   loot;
 
     std::string to_text() const {
-        char buf[256];
-        std::string s = "GWSPLAY 1\n";
-        std::snprintf(buf, sizeof buf, "TIME %.9g\n", play_time);
-        s += buf;
+        std::string s = has_world ? "GWSPLAY 2\nSCENE " + scene + "\n" : "GWSPLAY 1\n";
+        const auto numbers = [&s](std::initializer_list<float> values) {
+            char buf[32];
+            for (const float v : values) { std::snprintf(buf, sizeof buf, " %.9g", static_cast<double>(v)); s += buf; }
+            s += '\n';
+        };
+        const auto id = [](uint64_t v) { return gws::assets::permanent_id_text(v); };
+        const auto bytes = [](const std::string& t) { return to_hex(std::vector<uint8_t>(t.begin(), t.end())); };
+        const auto object = [&](const Object& o) {
+            if (o.gone) { s += " gone\n"; return; }
+            if (o.placed) {
+                s += " place";
+                numbers({o.position.x, o.position.y, o.position.z, o.rotation.x, o.rotation.y, o.rotation.z, o.rotation.w, o.scale.x, o.scale.y, o.scale.z});
+            }
+            if (o.hung) s += " parent " + (o.parent ? id(o.parent) : std::string("none")) + "\n";
+            if (o.on >= 0) s += o.on ? " on\n" : " off\n";
+            if (o.gameplay) {
+                s += " gameplay\n";
+                for (const auto& c : o.components) s += " +" + c + "\n";
+            }
+            if (!o.script.empty()) s += " script " + bytes(o.script) + "\n";
+        };
+        char time[48];
+        std::snprintf(time, sizeof time, "TIME %.9g\n", play_time);
+        s += time;
         if (has_player) {
-            std::snprintf(buf, sizeof buf, "PLAYER %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", position.x, position.y, position.z,
-                          rotation.x, rotation.y, rotation.z, rotation.w);
-            s += buf;
-            std::snprintf(buf, sizeof buf, "CAMERA %.9g %.9g %.9g %.9g\n", camera.x, camera.y, camera.z, camera.w);
-            s += buf;
+            s += "PLAYER";
+            numbers({position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, rotation.w});
+            s += "CAMERA";
+            numbers({camera.x, camera.y, camera.z, camera.w});
+        }
+        for (const auto& o : objects) { s += "OBJECT " + id(o.id) + "\n"; object(o); }
+        for (const auto& p : placed) {
+            s += "PLACED " + id(p.spawner) + " " + p.prefab + "\n";
+            for (const auto& o : p.parts) { s += "PART\n"; object(o); }
+        }
+        for (const auto& l : loot) {
+            s += "LOOT";
+            numbers({l.position.x, l.position.y, l.position.z});
+            s.back() = '\t';
+            s += l.pickup + "\n";
         }
         return s + game.to_text();
     }
@@ -169,25 +243,68 @@ struct PlaySave {
         out = PlaySave{};
         std::istringstream in(text);
         std::string line;
-        if (!std::getline(in, line) || line.compare(0, 9, "GWSPLAY 1") != 0) return false;
-        std::string rest;
-        while (std::getline(in, line)) {
+        const auto next = [&] {
+            if (!std::getline(in, line)) return false;
             if (!line.empty() && line.back() == '\r') line.pop_back();
+            return true;
+        };
+        if (!next() || (line != "GWSPLAY 1" && line != "GWSPLAY 2")) return false;
+        out.has_world = line.back() == '2';
+        const auto id = [](const std::string& t) -> uint64_t { return t.size() > 1 && t[0] == 'x' ? std::strtoull(t.c_str() + 1, nullptr, 10) : 0; };
+        std::string rest;
+        Object* object = nullptr;               // the one the lines with a blank belong to
+        while (next()) {
             if (line.compare(0, 9, "SAVEGAME ") == 0) {
                 rest = line + "\n";
-                std::string more;
-                while (std::getline(in, more)) rest += more + "\n";
+                while (next()) rest += line + "\n";
                 break;
             }
+            if (line.compare(0, 2, " +") == 0) {
+                if (object) object->components.push_back(line.substr(2));
+                continue;
+            }
             std::istringstream ls(line);
-            std::string key;
+            std::string key, word;
             ls >> key;
-            if (key == "TIME") ls >> out.play_time;
+            if (!line.empty() && line[0] == ' ') {
+                if (!object) continue;
+                Object& o = *object;
+                if (key == "gone") o.gone = true;
+                else if (key == "on" || key == "off") o.on = key == "on";
+                else if (key == "gameplay") o.gameplay = true;
+                else if (key == "parent") { ls >> word; o.hung = true; o.parent = id(word); }
+                else if (key == "script") { ls >> word; const auto b = from_hex(word); o.script.assign(b.begin(), b.end()); }
+                else if (key == "place") {
+                    ls >> o.position.x >> o.position.y >> o.position.z >> o.rotation.x >> o.rotation.y >> o.rotation.z >> o.rotation.w >>
+                        o.scale.x >> o.scale.y >> o.scale.z;
+                    o.placed = static_cast<bool>(ls);
+                }
+                continue;
+            }
+            object = nullptr;
+            if (key == "SCENE") out.scene = line.size() > 6 ? line.substr(6) : std::string();
+            else if (key == "TIME") ls >> out.play_time;
             else if (key == "PLAYER") {
                 ls >> out.position.x >> out.position.y >> out.position.z >> out.rotation.x >> out.rotation.y >> out.rotation.z >> out.rotation.w;
                 out.has_player = static_cast<bool>(ls);
             } else if (key == "CAMERA") {
                 ls >> out.camera.x >> out.camera.y >> out.camera.z >> out.camera.w;
+            } else if (key == "OBJECT") {
+                ls >> word;
+                out.objects.emplace_back().id = id(word);
+                object = &out.objects.back();
+            } else if (key == "PLACED") {
+                ls >> word;
+                auto& p = out.placed.emplace_back();
+                p.spawner = id(word);
+                const size_t at = 8 + word.size();
+                p.prefab = line.size() > at ? line.substr(at) : std::string();
+            } else if (key == "PART" && !out.placed.empty()) {
+                object = &out.placed.back().parts.emplace_back();
+            } else if (key == "LOOT") {
+                Loot l;
+                ls >> l.position.x >> l.position.y >> l.position.z;
+                if (const size_t tab = line.find('\t'); ls && tab != std::string::npos) { l.pickup = line.substr(tab + 1); out.loot.push_back(std::move(l)); }
             }
         }
         out.game = SaveGame::from_text(rest);

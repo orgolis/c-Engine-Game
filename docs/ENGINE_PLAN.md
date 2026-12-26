@@ -213,10 +213,8 @@ slots. Most have a page under [systems/](systems/). Much of it is set up through
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
 | [GAM-1] | Rules nothing can reach | Partial | see the list below | L |
-| [GAM-2] | More than one scene in a game | Partial | no script function or logic node opens a scene. Only a project set up for [online play](systems/ONLINE_PLAY.md) changes scenes, one per mode | M |
 | [GAM-4] | Dialogue | Missing | branches, conditions, choices, a screen, voice lines | M |
 | [GAM-5] | Cutscenes in a game | Partial | a `.seq` file has seven transform channels and plays only in the Timeline panel. Missing: a player for games, and tracks for cameras, events and sound | M |
-| [GAM-6] | Save more | Partial | the player and gameplay values are saved. Missing: where other objects are, what is switched off when saving or loading, what was spawned or destroyed, what scripts and logic graphs remember, autosave | M |
 | [GAM-7] | Screens and HUD parts | Missing | map and minimap with markers, damage numbers, notices, shop, crafting and dialogue screens, comparing items | M |
 | [GAM-8] | More cameras | Partial | missing: fixed, top-down, isometric, side-on, on rails | M |
 | [GAM-9] | Guns | Partial | missing: less damage at a distance, mods that show on the model | S |
@@ -585,10 +583,8 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [AI-5]: https://github.com/orgolis/c-Engine-Game/issues/125
 [AI-6]: https://github.com/orgolis/c-Engine-Game/issues/124
 [GAM-1]: https://github.com/orgolis/c-Engine-Game/issues/123
-[GAM-2]: https://github.com/orgolis/c-Engine-Game/issues/122
 [GAM-4]: https://github.com/orgolis/c-Engine-Game/issues/120
 [GAM-5]: https://github.com/orgolis/c-Engine-Game/issues/119
-[GAM-6]: https://github.com/orgolis/c-Engine-Game/issues/118
 [GAM-7]: https://github.com/orgolis/c-Engine-Game/issues/117
 [GAM-8]: https://github.com/orgolis/c-Engine-Game/issues/48
 [GAM-9]: https://github.com/orgolis/c-Engine-Game/issues/116

@@ -14,6 +14,7 @@
 #include "player_abilities.h"
 #include "play_ui.h"
 #include "scene.h"
+#include "scene_change.h"
 #include "entity.h"
 #include "transform.h"
 #include "mesh_renderer_component.h"
@@ -346,19 +347,7 @@ std::string OnlineGame::take_travel() {
     if(p.travel.empty() || !p.session || p.is_client) return std::exchange(p.travel,{});
     p.preparing_scene=p.travel;
     p.status="Loading "+p.rules().title+"...";
-    p.preparation=std::async(std::launch::async,[path=p.travel]() -> std::string {
-        std::ifstream input(path);
-        if(!input) return "Cannot open "+path;
-        std::set<std::string> scripts;
-        for(std::string line;std::getline(input,line);)
-            if(line.rfind("SCRIPT_PATH=",0)==0 && std::filesystem::path(line).extension()==".cpp")
-                scripts.insert(line.substr(12));
-        for(const auto& script:scripts) {
-            std::string error;
-            if(!prepare_cpp_script(script,error))return script+": "+error;
-        }
-        return {};
-    });
+    p.preparation=std::async(std::launch::async,[path=p.travel] { return prepare_scene_scripts(path); });
     return {};
 }
 void OnlineGame::scene_ready(const std::shared_ptr<scene::Scene>& scene,const std::string& scene_path,ScenePlaybackManager& play,EcsSceneBridge& bridge,NetSession& net){auto& p=*impl_;p.scene=scene;p.play=&play;p.bridge=&bridge;p.net=&net;p.reset_scene();p.smooth.clear();p.respawns.clear();p.received_respawns.clear();p.predicted.clear();p.held_guns.clear();p.authored.clear();p.authored_local.clear();for(const auto& object:scene->GetEntities())if(object){p.authored_local.push_back(object->GetId());p.authored[object->GetId()]=uint32_t(p.authored_local.size());}if(p.session)for(const auto& flag:p.flags)bridge.set_world_flag(flag,0);if(auto* player=play.GetPlayerEntity())p.spawn_point=player->GetTransform()->GetWorldPosition();for(const auto& e:scene->GetEntities())if(e)p.scene_ids.insert(e->GetId());std::error_code ec;p.menu=!p.session&&std::filesystem::equivalent(scene_path,p.start_scene,ec);p.ready=p.session;if(p.session&&!p.is_client)p.status=p.local_session?"Local game":"Hosting on UDP port "+std::to_string(p.port);if(p.is_client){Writer w(Message::Ready,p.epoch);net.send_game(0,w.bytes);}play.SetGamePaused(false);play.SetUiHasInput(p.menu);play_ui().script_pause=false;}

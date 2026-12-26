@@ -13,6 +13,8 @@
 // the reason in script_functions_without_node(): script_check fails without.
 
 #include "script_system.h"
+#include "entity.h"
+#include "scene.h"
 #include "logic_debug.h"
 #include "logic_nodes.h"
 
@@ -531,11 +533,17 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     }, {"Key"}).tip("A flag that is 0 becomes 1, any other becomes 0.");
     r.fn("world.save_game", W, "Save Game", [s](std::string slot) {
         return API && API->save_game && API->save_game(API->ctx, slot.c_str());
-    }, {"Slot", "Saved"}).tip("Saves to saves/<slot>.sav: where the player is, and every object with a Save Id "
-                               "(the player and the world flags among them) with its gameplay components. Play only.");
+    }, {"Slot", "Saved"}).tip("Saves the game to saves/<slot>.sav: the player, the world flags, what of the scene has been moved, "
+                               "switched, changed or destroyed, the prefabs that were placed, and the graphs' variables. Play only.");
+    r.fn("world.open_scene", W, "Open Scene", [s](std::string scene, std::string beside) {
+        return API && API->open_scene && API->open_scene(API->ctx, scene.c_str(), beside.c_str());
+    }, {"Scene", "Beside", "Opened"})
+        .tip("The game goes on in another scene of the project (level2, or scenes/level2.scene). The player's health, inventory, "
+             "quests and the world flags come along. Beside: the object there at which the player appears; empty: where the scene has them.");
     r.fn("world.load_game", W, "Load Game", [s](std::string slot) {
         return API && API->load_game && API->load_game(API->ctx, slot.c_str());
-    }, {"Slot", "Loaded"}).tip("Loads a slot saved with Save Game (or F6, the slot \"quick\").");
+    }, {"Slot", "Loaded"}).tip("Loads a slot saved with Save Game (or F6, the slot \"quick\"; \"autosave\" is written each time a scene has "
+                              "been entered). Its scene starts from the beginning, Begin Play included, and then what was saved is put on top.");
     r.fn("ui.show_message", "UI", "Show Message", [s](std::string text, double seconds) {
         if (API && API->show_message) API->show_message(API->ctx, text.c_str(), float(seconds));
     }, {"Text", "Seconds"}).tip("Shows the text across the game view for that many seconds; a newer message replaces it.");
@@ -1256,6 +1264,58 @@ public:
         if (inst_ && token && rt_->vm.fire(*inst_, token)) return true;
         err = std::string("the logic graph has no event named '") + (token ? token : "") + "'";
         return false;
+    }
+    /// "<name>\t<type>\t<value>" for each variable. An object is written by its permanent ID.
+    std::string saved(uint32_t, scene::Scene& scene) override {
+        std::string out;
+        if (!inst_) return out;
+        const auto text = [&](const Value& v) {
+            if (v.type.kind != Kind::Entity) return literal_text(v);
+            const auto object = scene.GetEntityById(v.as_entity());
+            return std::to_string(object ? object->GetPermanentId() : 0);
+        };
+        for (size_t i = 0; i < program_->vars.size() && i < inst_->vars.size(); ++i) {
+            const VarInfo& v = program_->vars[i];
+            if (v.type.kind == Kind::Struct || v.type.kind == Kind::None || v.type.kind == Kind::Any) continue;
+            std::string value;
+            if (v.type.array && v.type.kind == Kind::Entity) {
+                for (const Value& item : inst_->vars[i].items()) value += (value.empty() ? "" : " ") + text(item);
+            } else value = text(inst_->vars[i]);
+            out += v.name + "\t" + type_name(v.type) + "\t";
+            for (const char c : value) out += c == '\\' ? "\\\\" : c == '\n' ? "\\n" : std::string(1, c);
+            out += "\n";
+        }
+        return out;
+    }
+    void load(uint32_t, const std::string& saved, scene::Scene& scene) override {
+        const auto object = [&](const std::string& text) {
+            const uint64_t id = std::strtoull(text.c_str(), nullptr, 10);
+            const auto     e  = id ? scene.GetEntityByPermanentId(id) : nullptr;
+            return Value::entity(e ? e->GetId() : 0u);
+        };
+        std::istringstream in(saved);
+        for (std::string line; inst_ && std::getline(in, line);) {
+            const size_t name = line.find('\t'), type = name == std::string::npos ? name : line.find('\t', name + 1);
+            if (type == std::string::npos) continue;
+            const int i = program_->find_variable(line.substr(0, name));
+            if (i < 0) continue;
+            const Type is = program_->vars[static_cast<size_t>(i)].type;
+            if (type_name(is) != line.substr(name + 1, type - name - 1)) continue;     // another kind of variable by now
+            std::string value;
+            for (size_t c = type + 1; c < line.size(); ++c) {
+                if (line[c] == '\\' && c + 1 < line.size()) value += line[++c] == 'n' ? '\n' : line[c];
+                else value += line[c];
+            }
+            Value now;
+            if (is.kind == Kind::Entity && is.array) {
+                std::vector<Value> items;
+                std::istringstream ids(value);
+                for (std::string id; ids >> id;) items.push_back(object(id));
+                now = Value::array(is.element(), std::move(items));
+            } else if (is.kind == Kind::Entity) now = object(value);
+            else if (!parse_literal(is, value, now)) continue;
+            inst_->vars[static_cast<size_t>(i)] = std::move(now);
+        }
     }
 
 private:

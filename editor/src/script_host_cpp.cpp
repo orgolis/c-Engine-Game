@@ -18,6 +18,7 @@
 #include "project_paths.h"   // engine_scripts_dir
 
 #include <spdlog/spdlog.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -119,6 +120,25 @@ public:
         (void)err;
         if (update_) update_(reinterpret_cast<const SchizoScriptApi*>(api_), entity, dt);
         return true;
+    }
+
+    // Both optional:  int on_save(api, entity, char* out, int size)   how long its text is
+    //                 void on_load(api, entity, const char* text)
+    std::string saved(uint32_t entity, scene::Scene&) override {
+        const auto fn = mod_ ? reinterpret_cast<int (*)(const SchizoScriptApi*, unsigned, char*, int)>(GetProcAddress(mod_, "on_save")) : nullptr;
+        if (!fn) return {};
+        std::string text(4096, '\0');
+        int n = fn(reinterpret_cast<const SchizoScriptApi*>(api_), entity, text.data(), static_cast<int>(text.size()));
+        if (n >= static_cast<int>(text.size()) && n < (1 << 24)) {        // it had more to say
+            text.assign(static_cast<size_t>(n) + 1, '\0');
+            n = fn(reinterpret_cast<const SchizoScriptApi*>(api_), entity, text.data(), static_cast<int>(text.size()));
+        }
+        text.resize(n > 0 ? std::min(static_cast<size_t>(n), text.size()) : 0);
+        return text;
+    }
+    void load(uint32_t entity, const std::string& saved, scene::Scene&) override {
+        if (const auto fn = mod_ ? reinterpret_cast<void (*)(const SchizoScriptApi*, unsigned, const char*)>(GetProcAddress(mod_, "on_load")) : nullptr)
+            fn(reinterpret_cast<const SchizoScriptApi*>(api_), entity, saved.c_str());
     }
 
     // The token is an exported symbol name. Resolved on each call rather than

@@ -7,8 +7,8 @@
 //
 //   - ecs::tick_life decides who died; here the dead get their consequences:
 //     loot becomes pickups on the ground (small glowing spheres), a body is
-//     hidden after its corpse time, the player respawns -- from the last
-//     quick save when there is one, else where Play started.
+//     hidden after its corpse time, the player respawns -- in the game as it was
+//     saved last, or without a save where Play started.
 //   - E interacts with the nearest interactable in range (a pickup goes into
 //     the inventory); the HUD shows what E would do. A used-up pickup
 //     disappears.
@@ -42,6 +42,7 @@ public:
     bool network_client=false;
     bool managed_players=false;
     std::function<bool(uint32_t)> network_interact;
+    std::function<bool()> load_last_save;            // false: nothing was saved or loaded in this game
     struct Hud {
         std::string prompt;          // "E  Pick up Health Potion", empty when nothing is in reach
         bool        player_dead = false;
@@ -103,7 +104,7 @@ public:
                 case ecs::LifeEvent::Kind::Respawn:
                     if (is_player) {
                         hud_.player_dead = false;
-                        if (!load_play("quick", play, bridge)) play.TeleportPlayer(start_pos_ + play.OriginShift(), start_rot_);
+                        if (!load_last_save || !load_last_save()) play.TeleportPlayer(start_pos_ + play.OriginShift(), start_rot_);
                         // A save made while hurt still comes back alive.
                         if (auto* m = w.try_get<ecs::Mortal>(pe))
                             if (auto* a = w.try_get<ecs::AttributeSet>(pe)) {
@@ -146,6 +147,14 @@ public:
         hud_ = Hud{};
     }
 
+    /// An item on the ground, to be picked up.
+    void lay_down(const std::shared_ptr<schizo::scene::Scene>& scene, const glm::vec3& at, const schizo::ecs::ItemInstance& item) {
+        auto ent = schizo::scene::EntityFactory::CreateSphere(scene, "loot_" + item.def_id, 0.18f, glm::vec4(1.0f, 0.82f, 0.25f, 1.0f));
+        if (!ent) return;
+        ent->GetTransform()->SetWorldPosition(at);
+        pending_loot_.push_back({ent->GetId(), item});
+    }
+
 private:
     // Switched off until Stop. Nothing below it may stand in the way any more either.
     static void take_away(const std::shared_ptr<schizo::scene::Entity>& ent, ScenePlaybackManager& play, const schizo::scene::Scene& scene) {
@@ -157,12 +166,7 @@ private:
                    const std::vector<schizo::ecs::ItemInstance>& loot) {
         for (size_t i = 0; i < loot.size(); ++i) {
             const float a = static_cast<float>(i) * 2.399f;   // spread around the body
-            const glm::vec3 p = where + glm::vec3(std::cos(a) * 0.7f, 0.0f, std::sin(a) * 0.7f);
-            auto ent = schizo::scene::EntityFactory::CreateSphere(scene, "loot_" + loot[i].def_id, 0.18f,
-                                                                  glm::vec4(1.0f, 0.82f, 0.25f, 1.0f));
-            if (!ent) continue;
-            ent->GetTransform()->SetWorldPosition(p);
-            pending_loot_.push_back({ent->GetId(), loot[i]});
+            lay_down(scene, where + glm::vec3(std::cos(a) * 0.7f, 0.0f, std::sin(a) * 0.7f), loot[i]);
         }
     }
 

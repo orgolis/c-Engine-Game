@@ -1191,6 +1191,7 @@ endif()
 add_executable(playphysics_check
     playphysics_check/main.cpp
     ${CMAKE_SOURCE_DIR}/editor/src/ability_objects.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/world_save.cpp
     ${CMAKE_SOURCE_DIR}/editor/src/project_paths.cpp
     ${CMAKE_SOURCE_DIR}/editor/src/scene_playback_manager.cpp
     ${CMAKE_SOURCE_DIR}/editor/src/collider_mesh.cpp)

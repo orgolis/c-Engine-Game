@@ -171,6 +171,21 @@ void build_engine_module(pkpy::VM* vm) {
         }
         return VAR(id);
     });
+    vm->bind(mod, "open_scene(scene: str, beside: str = '') -> bool",
+             [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->open_scene &&
+                        g_api->open_scene(g_api->ctx, std::string(CAST(pkpy::Str&, args[0]).sv()).c_str(),
+                                          std::string(CAST(pkpy::Str&, args[1]).sv()).c_str());
+        return VAR(ok);
+    });
+    vm->bind(mod, "save_game(slot: str = 'quick') -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->save_game && g_api->save_game(g_api->ctx, sarg(vm, args[0]).c_str());
+        return VAR(ok);
+    });
+    vm->bind(mod, "load_game(slot: str = 'quick') -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->load_game && g_api->load_game(g_api->ctx, sarg(vm, args[0]).c_str());
+        return VAR(ok);
+    });
     vm->bind(mod, "spawn_prefab(prefab: str, x: float, y: float, z: float, yaw: float) -> int",
              [](pkpy::VM* vm, pkpy::ArgsView args) {
         pkpy::i64 id = 0;
@@ -554,6 +569,20 @@ public:
         return call1(on_update_, entity, /*with_dt=*/true, dt, err);
     }
 
+    // Both optional: on_save(e) gives a string, on_load(e, text) gets it back after on_start.
+    std::string saved(uint32_t entity, scene::Scene&) override {
+        std::string text;
+        call_hook("on_save", [&](pkpy::VM* vm, pkpy::PyVar fn) {
+            const pkpy::PyVar said = vm->call(fn, VAR(static_cast<pkpy::i64>(entity)));
+            if (pkpy::is_type(said, vm->tp_str)) text = std::string(CAST(pkpy::Str&, said).sv());
+            else spdlog::warn("[script] entity {}: on_save has to give back a string", entity);
+        });
+        return text;
+    }
+    void load(uint32_t entity, const std::string& saved, scene::Scene&) override {
+        call_hook("on_load", [&](pkpy::VM* vm, pkpy::PyVar fn) { vm->call(fn, VAR(static_cast<pkpy::i64>(entity)), VAR(saved)); });
+    }
+
     // Phase 4.8: a command's token is the name of a module-level function.
     bool invoke(const char* token, std::string& err) override {
         if (!token || !*token) { err = "empty command token"; return false; }
@@ -585,6 +614,22 @@ public:
     }
 
 private:
+    template <class F>
+    void call_hook(const char* name, F&& call) {
+        auto* vm = vm_.get();
+        if (vm->_main == nullptr) return;
+        const pkpy::PyVar fn = vm->_main->attr().try_get(pkpy::StrName(name));
+        if (fn == nullptr) return;
+        g_api = api_;
+        try {
+            call(vm, fn);
+        } catch (pkpy::Exception& e) {
+            const pkpy::Str t = e.summary();
+            spdlog::warn("[script] {}: {}", name, std::string(t.data, static_cast<size_t>(t.size)));
+        } catch (const std::exception& e) {
+            spdlog::warn("[script] {}: {}", name, e.what());
+        }
+    }
     // Unity-style public fields: for every module-level global of a simple type
     // (bool/int/float/str), ask the host for the entity's inspector-authored
     // override (keyed by the variable NAME) and write it back into the global.

@@ -31,8 +31,8 @@ Give anything that can die **Inspector > Gameplay Components > Mortal**
   lies on the ground as small glowing pickups;
 - after its **corpse time** the body disappears;
 - the player instead sees "You died" and comes back after a moment: from the
-  last quick save (F6) when there is one, otherwise where Play started, with
-  full health.
+  game that was saved or loaded last since Play began, otherwise where Play
+  started, with full health.
 
 **E** picks up loot and uses anything with an Interactable; the view shows
 what E would do ("E  Pick up Health Potion") when something is in reach.
@@ -54,20 +54,59 @@ water and wind. A game's pause menu does the same.
 
 - **F6** saves, **F9** loads (the slot "quick").
 - Logic scripts have **Save Game** and **Load Game** nodes with a slot name,
-  for checkpoints; C++ scripts have `save_game` / `load_game` in the API table.
+  for checkpoints; Python and C++ scripts have `save_game` and `load_game`.
+- The slot **"autosave"** is written each time the player has entered another scene.
 - Saves go to `saves/<slot>.sav` in the project; in an exported game to the
   player's own folder, `%APPDATA%\GameWorldshaper\games\<project>\saves\`.
 
-A save holds where the player stands and looks, and every object with a
-**Save Id** (Inspector > Gameplay Components) with all its gameplay
-components: health and other attributes, inventory, ammunition, quests,
-abilities' settings. The player and the world flags are saved without being
-given one by hand (they get Save Ids 2 and 1). Give an object a Save Id
-(3 or more, each its own) for its gameplay state to be saved too. A copy of
-the object gets the next free one.
+A save holds which scene it is, the player, and what is different from the scene's
+file: objects that were moved, hung under something else, switched on or off or
+destroyed, gameplay components that have changed (health, ammunition, quests ...),
+prefabs that were placed, loot that lies about, and the world flags. Objects are found
+again by their permanent ID, so you can go on building the scene: a save from before
+still fits, and what you have added is there.
 
-Not saved yet: where other objects are, and anything that is not a gameplay
-component. Objects that are switched off when you save or load are left out.
+Loading starts the scene from its beginning, behind the same loading picture as Open
+Scene, and puts the saved state on top. Scripts begin anew, with their Begin Play or
+`on_start`, and then get back what they keep:
 
-The format is `ecs::PlaySave` in `engine/core/ecs/gameplay_savegame.h`,
-checked by `tools/gameplay_check`.
+- A **logic graph** keeps all its variables, except structs. One that holds an object
+  finds that object again.
+- **Python**: `on_save(e)` gives back a string, `on_load(e, text)` gets it.
+- **C++**: `on_save` and `on_load`, see the top of `schizo_script.h`.
+
+An object id is another one after loading, so do not write ids into that text.
+
+Not in a save: shapes that a script made itself (its `on_start` runs again), how fast
+something was moving, summoned things, and what only passes, such as a burn or a
+bonus for ten seconds. An enemy that lies dead does not come back.
+
+Something the game keeps that is no object of the scene is saved when it has a
+**Save Id**. Saves of versions up to 0.9.54 hold only the player and what has a Save
+Id; they still load, into the scene that plays.
+
+The format is `ecs::PlaySave` in `engine/core/ecs/gameplay_savegame.h`, checked by
+`tools/gameplay_check`; `tools/playphysics_check` saves a world, changes everything,
+loads it and compares.
+
+## From one level into the next
+
+The logic node **Open Scene**, `open_scene` in C++ and Python scripts:
+
+- **Scene** is the scene's name: `level2`, or `scenes/level2.scene`.
+- **Beside** is the name of an object there. The player appears at it, facing the
+  way its blue arrow points. Empty: where the new scene has its player.
+
+The view goes dark, the next scene is read, and the view comes back once what is near
+has been loaded. The game stands still meanwhile. A project that has a UI document
+`ui/loading.ui` shows it for that time instead of the scene's name.
+
+The player keeps their gameplay components (health, inventory, quests, skills ...),
+and the world flags stay. Everything else is what the new scene says: its objects,
+its scripts from their start, its HUD. What a level has to remember, such as a door
+that is open, goes into a world flag. The game saves itself on arrival (the slot
+"autosave").
+
+It answers 0 when the project has no such scene. In an [online game](ONLINE_PLAY.md)
+it does nothing: there the modes decide where everyone goes. In the editor, Stop
+comes back to the scene you had open.
