@@ -100,14 +100,6 @@ inline int ray_hit_parts(const HitParts& h, const glm::vec3& o, const glm::vec3&
     }
     return part;
 }
-/// The first part a ball meets on its way (-1: none). The whole way: a fast one is past a head within a step.
-inline int ball_hit_parts(const HitParts& h, const glm::vec3& from, const glm::vec3& to, float radius) {
-    const glm::vec3 way = to - from;
-    const float     len = glm::length(way);
-    float           t = 0.0f;
-    return ray_hit_parts(h, from, len > 1e-6f ? way / len : glm::vec3(0.0f, 1.0f, 0.0f), len, t, radius);
-}
-
 inline void serialize_hit_parts(const void* obj, std::vector<uint8_t>& out) {
     const auto& h = *static_cast<const HitParts*>(obj);
     detail::put_i32(out, static_cast<int32_t>(h.parts.size()));

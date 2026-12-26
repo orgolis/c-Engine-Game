@@ -220,7 +220,13 @@ jobs:
         uses: softprops/action-gh-release@v2   # NOTE: no `shell:` — it's invalid on a `uses:` step
         with:
           tag_name: ${{ inputs.upload_tag }}
-          files: |
-            dist/engine-*-linux-x86_64.tar.gz
-            dist/engine-*-speed.txt
-          fail_on_unmatched_files: false   # (the comparison may be missing)
+          files: dist/engine-*-linux-x86_64.tar.gz
+          fail_on_unmatched_files: true
+
+      - name: Attach the comparison, if there is one
+        if: inputs.upload_tag != ''
+        uses: softprops/action-gh-release@v2   # NOTE: no `shell:` — it's invalid on a `uses:` step
+        with:
+          tag_name: ${{ inputs.upload_tag }}
+          files: dist/engine-*-speed.txt
+          fail_on_unmatched_files: false

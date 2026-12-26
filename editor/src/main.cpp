@@ -6636,6 +6636,7 @@ int main(int argc, char** argv) {
         };
         while (!closing()) {
             if (may_rest) rest();
+            GWS_PROFILE_FRAME_BEGIN();      // (the waits are a part of the frame)
             // First the waits, then the input: what it is made from is as new as can be (frame_start.h).
             // Both lie before the time is read, so delta_time is the paced interval; FrameWait keeps
             // the waits out of the frame's work.
@@ -6897,7 +6898,6 @@ int main(int argc, char** argv) {
             // Recycle the per-frame transient allocator (double-buffered, so
             // last frame's results survive into this frame's first reads).
             frame_allocator.begin_frame();
-            GWS_PROFILE_FRAME_BEGIN();
             // Tell the watchdog this frame started. If the next one never
             // does, it writes a hang report from outside this thread -- the
             // only way a freeze leaves any evidence, since nothing crashes.

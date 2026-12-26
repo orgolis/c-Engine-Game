@@ -1941,6 +1941,26 @@ int main() {
                 return 100.0f - g.get<ecs::AttributeSet>(who).get("Health");
             };
             check("a fast projectile does not fly through a head, and one beside it misses", thrown(0.0f) == 20.0f && thrown(0.3f) == 0.0f);
+            {   // two in one line, the one behind made first: the one in front is hit
+                ecs::World two;
+                ecs::Entity made[2];
+                for (int i = 0; i < 2; ++i) {
+                    made[i] = two.create();
+                    ecs::Transform t; t.position = {0.0f, 0.0f, i == 0 ? -20.0f : -10.0f};
+                    two.add<ecs::Transform>(made[i], t);
+                    two.add<ecs::CombatActor>(made[i], body);
+                    ecs::AttributeSet life; life.define("Health", 100.0f, 0.0f, 100.0f);
+                    two.add<ecs::AttributeSet>(made[i], life);
+                }
+                const ecs::Entity ball = two.create();
+                ecs::Transform t; t.position = {0.0f, 1.0f, 0.0f};
+                two.add<ecs::Transform>(ball, t);
+                ecs::Projectile p; p.velocity = {0.0f, 0.0f, -600.0f}; p.damage = 10.0f; p.lifetime = 5.0f;
+                two.add<ecs::Projectile>(ball, p);
+                ecs::tick_projectiles(two, 0.05f);
+                check("of two in its way a projectile hits the first",
+                      two.get<ecs::AttributeSet>(made[0]).get("Health") == 100.0f && two.get<ecs::AttributeSet>(made[1]).get("Health") == 90.0f);
+            }
             const auto* type = ecs::find_authorable("Hit Parts");
             const auto bytes = ecs::serialize_authorable(*type, &h);
             ecs::HitParts back;

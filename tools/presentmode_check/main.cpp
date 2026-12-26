@@ -69,8 +69,8 @@ struct Run {
     double   measured = 0.0;    // the same as InputDelay says, which only sees the loop
 };
 
-/// Two frames in flight, as in the editor: half a frame's work, the wait for the card to
-/// finish the frame before last, a free image, the rest. `wait_for`: which present a frame
+/// Two frames in flight, as in the editor: the waits for the screen and for the card to finish
+/// the frame before last, the input, a part of the work, a free image, the rest. `wait_for`: which present a frame
 /// waits for at its start (FramePacer::behind). The work varies by `noise` of itself.
 /// `card`: from its first pass to the end of its last.
 Run run(double cpu, double card, uint32_t images, const std::function<uint32_t(double, double)>& wait_for, double noise = 0.06, int frames = 1000, bool input_first = false) {
@@ -99,11 +99,11 @@ Run run(double cpu, double card, uint32_t images, const std::function<uint32_t(d
         const auto read_input = [&] { read.push_back(now); delay.read(now / 1000.0); };
         if (input_first) read_input();
         if (first >= 0 && shown[static_cast<size_t>(first)] > now) { now = shown[static_cast<size_t>(first)]; look(now, true); }
+        if (k >= 2) now = std::max(now, done[static_cast<size_t>(k - 2)]);
         if (!input_first) read_input();
         start.push_back(now);
         worked = vary(cpu, noise);
         now += worked * 0.4;
-        if (k >= 2) now = std::max(now, done[static_cast<size_t>(k - 2)]);
         const int replaced = k - static_cast<int>(images) + 1;   // its image is free once this one is on screen
         if (replaced >= 0) now = std::max(now, shown[static_cast<size_t>(replaced)]);
         look(now);

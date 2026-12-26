@@ -671,29 +671,34 @@ inline void tick_projectiles(World& w, float dt, GameplayEventBus* bus = nullptr
         const glm::vec3 from = t.position;
         t.position += pr.velocity * dt;
         pr.lifetime -= dt;
-        bool hit = false;
+        // The first one it meets on the whole way of this step: a fast one is past a head within it.
+        const glm::vec3 way = t.position - from;
+        const float     len = glm::length(way);
+        const glm::vec3 dir = len > 1e-6f ? way / len : glm::vec3(0.0f, 1.0f, 0.0f);
+        Entity hit = null_entity;
+        float  best = len, part_damage = 1.0f;
         w.each<CombatActor, Transform>([&](Entity te, CombatActor& ca, Transform& tt) {
-            if (hit || static_cast<uint32_t>(te) == pr.owner) return;
-            bool  meets;
-            float part_damage = 1.0f;
-            if (const auto* parts = w.try_get<HitParts>(te); parts && parts->ready()) {
-                const int part = ball_hit_parts(*parts, from, t.position, pr.radius);
-                meets = part >= 0;
-                if (meets) part_damage = std::max(0.0f, parts->parts[static_cast<size_t>(part)].damage);
+            if (static_cast<uint32_t>(te) == pr.owner) return;
+            const HitParts* parts = w.try_get<HitParts>(te);
+            float at = -1.0f, damage = 1.0f;
+            if (parts && parts->ready()) {
+                const int part = ray_hit_parts(*parts, from, dir, best, at, pr.radius);
+                if (part < 0) return;
+                damage = std::max(0.0f, parts->parts[static_cast<size_t>(part)].damage);
             } else {
                 const HitSphere hb = combat_hurtbox(ca, tt.position);
-                const glm::vec3 d = t.position - hb.center;
-                const float rr = hb.radius + pr.radius;
-                meets = glm::dot(d, d) <= rr * rr;
+                at = ray_capsule(from, dir, hb.center, hb.center, hb.radius + pr.radius);
+                if (at < 0.0f || at > best) return;
             }
-            if (meets) {
-                const float dealt = apply_damage(w, te, DamageInfo{pr.damage * part_damage, pr.damage_type,"Health",static_cast<Entity>(pr.owner)});
-                if (bus) { GameplayEvent ev; ev.name = "projectile.hit"; ev.instigator = static_cast<Entity>(pr.owner);
-                           ev.target = te; ev.value = dealt; bus->publish(ev); }
-                hit = true;
-            }
+            if (hit != null_entity && at >= best) return;
+            hit = te; best = at; part_damage = damage;
         });
-        if (hit || pr.lifetime <= 0.0f) dead.push_back(e);
+        if (hit != null_entity) {
+            const float dealt = apply_damage(w, hit, DamageInfo{pr.damage * part_damage, pr.damage_type,"Health",static_cast<Entity>(pr.owner)});
+            if (bus) { GameplayEvent ev; ev.name = "projectile.hit"; ev.instigator = static_cast<Entity>(pr.owner);
+                       ev.target = hit; ev.value = dealt; bus->publish(ev); }
+        }
+        if (hit != null_entity || pr.lifetime <= 0.0f) dead.push_back(e);
     });
     for (Entity e : dead) w.destroy(e);
 }
