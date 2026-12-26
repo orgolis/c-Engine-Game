@@ -152,6 +152,10 @@ option(BUILD_DOCS "Build documentation" OFF)
 # spdlog bundled fmt triggers C4459 warning - suppress it
 set(SPDLOG_WCHAR_FILENAMES ON CACHE BOOL "" FORCE)
 add_subdirectory(third_party/spdlog)
+# Its table of texts per thread (mdc.h), which nothing here uses: with MinGW the memory of a
+# thread_local is freed before its destructor runs, so a thread that had written to the log
+# crashed when it ended.
+target_compile_definitions(spdlog PRIVATE SPDLOG_NO_TLS)
 
 # GLM (header-only math library)
 add_library(glm INTERFACE)
