@@ -44,6 +44,7 @@ public:
     bool end_frame(double frame_ms, double now) {
         ++frames_;
         total_ += frame_ms;
+        each_.push_back(static_cast<float>(frame_ms));
         worst_ = std::max(worst_, frame_ms);
         if (hold || (since_ >= 0.0 && now - since_ < every - 1e-6 && now >= since_)) {
             // Held for long, or many frames: only the last ones count.
@@ -58,12 +59,16 @@ public:
     const std::vector<Row>& rows() const { return rows_; }
     double frame_ms() const { return shown_ms_; }
     double longest_ms() const { return shown_worst_; }
+    /// What a bar's whole length stands for: the usual frame. One long frame does not make all
+    /// bars short, and a little more or less does not move them.
+    double usual_ms() const { return usual_; }
 
 private:
     struct Sum { double ms = 0.0, own = 0.0, calls = 0.0; std::string under; };
 
     void start(double now) {
         sums_.clear();
+        each_.clear();
         frames_ = 0;
         total_ = worst_ = 0.0;
         since_ = now;
@@ -72,6 +77,11 @@ private:
         const double n = static_cast<double>(std::max<std::size_t>(frames_, 1));
         shown_ms_    = total_ / n;
         shown_worst_ = worst_;
+        if (!each_.empty()) {
+            const auto middle = each_.begin() + static_cast<std::ptrdiff_t>(each_.size() / 2);
+            std::nth_element(each_.begin(), middle, each_.end());
+            if (usual_ <= 0.0 || *middle > usual_ * 1.25 || *middle < usual_ * 0.75) usual_ = *middle;
+        }
 
         // As they stood, then the new ones, each up past those that cost clearly less.
         std::vector<Row> all;
@@ -119,9 +129,10 @@ private:
     std::unordered_map<std::string, Sum> sums_;
     std::vector<std::string>             order_;
     std::vector<Row>                     rows_;
+    std::vector<float>                   each_;      // frame's length, for the middle one
     std::size_t                          frames_ = 0;
     double                               total_ = 0.0, worst_ = 0.0, since_ = -1.0;
-    double                               shown_ms_ = 0.0, shown_worst_ = 0.0;
+    double                               shown_ms_ = 0.0, shown_worst_ = 0.0, usual_ = 0.0;
 };
 
 /// Anything else that is read off the screen: asked for anew twice a second, not in every frame.

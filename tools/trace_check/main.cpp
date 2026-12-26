@@ -715,6 +715,20 @@ static void costs_to_read() {
     calm.hold = true;
     second(9.0, 1.0, 60);
     check(names() == "all >b >a seldom " && calm.rows()[1].ms < 5.0, "held, nothing changes");
+    {
+        gws::profile::CalmTimes c;
+        double t = 0.0;
+        const auto half_second = [&](double frame, double one) {
+            for (int i = 0; i < 50; ++i) { t += 0.011; c.add("draw", nullptr, 1.0, 1.0, 1.0); c.end_frame(i == 20 ? one : frame, t); }
+        };
+        half_second(10.0, 10.0);
+        half_second(10.0, 400.0);
+        half_second(11.0, 11.0);
+        check(c.usual_ms() == 10.0, "a long frame, and one a little longer, leave the bars as they are");
+        half_second(20.0, 20.0);
+        half_second(20.0, 20.0);
+        check(c.usual_ms() == 20.0, "twice as long is another scale");
+    }
 }
 
 int main(int argc, char** argv) {

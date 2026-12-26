@@ -267,18 +267,18 @@ void draw_performance_panel(EditorState& editor_state, const engine::network::Ne
     ImGui::Separator();
 
     // ---- N1 CPU: what the main thread did, each part beneath the one it belongs to ----
-    if (ImGui::CollapsingHeader("CPU (N1)", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader("CPU", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::TextDisabled("What stands further in is a part of the row above it.");
         if (n.cpu.rows().empty()) ImGui::TextDisabled("no zones yet");
-        for (const auto& r : n.cpu.rows()) cost_bar(r, frame_ms);
+        for (const auto& r : n.cpu.rows()) cost_bar(r, n.cpu.usual_ms());
     }
     if (!n.others.rows().empty() && ImGui::CollapsingHeader("CPU, on the other cores")) {
         ImGui::TextDisabled("Added up over all of them. The frame does not wait for all of it.");
-        for (const auto& r : n.others.rows()) cost_bar(r, frame_ms);
+        for (const auto& r : n.others.rows()) cost_bar(r, n.cpu.usual_ms());
     }
 
     // ---- N2 GPU (per-pass timestamps) ----
-    if (ImGui::CollapsingHeader("GPU (N2)", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader("GPU", ImGuiTreeNodeFlags_DefaultOpen)) {
         const double total = n.gpu.frame_ms();
         ImGui::Text("total %.2f ms   load %.0f%%", total, n.gpu_load);
         ImGui::SameLine();
@@ -295,11 +295,11 @@ void draw_performance_panel(EditorState& editor_state, const engine::network::Ne
             editor_state.set_status("GPU breakdown copied to the clipboard");
         }
         if (n.gpu.rows().empty()) ImGui::TextDisabled("no GPU timings (timestamps disabled?)");
-        for (const auto& r : n.gpu.rows()) cost_bar(r, total);
+        for (const auto& r : n.gpu.rows()) cost_bar(r, n.gpu.usual_ms());
     }
 
     // ---- N3 Memory (per-tag attribution + registered allocators) ----
-    if (ImGui::CollapsingHeader("Memory (N3)", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader("Memory", ImGuiTreeNodeFlags_DefaultOpen)) {
         const gws::memory::MemorySnapshot& snap = n.tags;
         char tb[32];
         bytes_text(tb, sizeof tb, snap.total_live_bytes);
@@ -339,7 +339,7 @@ void draw_performance_panel(EditorState& editor_state, const engine::network::Ne
     }
 
     // ---- N4 Network (bandwidth / RTT / loss / rollback) ----
-    if (ImGui::CollapsingHeader("Network (N4)", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader("Network", ImGuiTreeNodeFlags_DefaultOpen)) {
         static gws::profile::Calm<engine::network::NetProfileView> held;
         const engine::network::NetProfileView& v = held.get(ImGui::GetTime(), [&] { return net; }, n.hold ? 1e9 : 0.5);
         if (v.peers == 0 && v.total_bytes_sent == 0 && v.total_bytes_recv == 0) {
@@ -353,7 +353,7 @@ void draw_performance_panel(EditorState& editor_state, const engine::network::Ne
     }
 
     // ---- N5 Frame capture (one-frame draw/dispatch-list snapshot) ----
-    if (ImGui::CollapsingHeader("Frame Capture (N5)", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader("Frame Capture", ImGuiTreeNodeFlags_DefaultOpen)) {
         auto& fc = gws::profile::FrameCapture::instance();
         if (ImGui::Button(fc.armed() ? "Arming... (next frame)" : "Capture Next Frame"))
             fc.arm();
