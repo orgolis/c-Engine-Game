@@ -1,5 +1,6 @@
 #include "items_panel.h"
 #include "items_templates.h"
+#include "ecs/gameplay_definition_files.h"
 
 #include <imgui.h>
 
@@ -7,7 +8,6 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <sstream>
 
 namespace schizo::editor {
@@ -15,11 +15,9 @@ namespace schizo::editor {
 namespace ecs = schizo::ecs;
 
 bool load_items_doc(const std::string& path, ecs::ItemsDoc& out) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    std::stringstream ss;
-    ss << f.rdbuf();
-    out = ecs::parse_items_doc(ss.str());
+    std::string text;
+    if (!ecs::read_definition_file(ecs::path_of(path), text)) return false;
+    out = ecs::parse_items_doc(text);
     return true;
 }
 
@@ -109,6 +107,18 @@ std::string unique_id(const ecs::ItemsDoc& d, const std::string& base) {
         const std::string id = base + "_" + std::to_string(i);
         if (!taken(id)) return id;
     }
+}
+
+/// Give an entry another id. (A kept block has it in its text.)
+void set_id(ecs::ItemsDoc::Entry& e, const std::string& id) {
+    e.id_ref() = id;
+    if (e.kind != ecs::ItemsDoc::Kind::Text) return;
+    const size_t end = std::min(e.text.find('\n'), e.text.size());
+    std::istringstream first(e.text.substr(0, end));
+    std::string kind, old, rest;
+    first >> kind >> old;
+    std::getline(first, rest);
+    e.text = kind + " " + id + rest + e.text.substr(end);
 }
 
 bool id_clashes(const ecs::ItemsDoc& d, size_t index) {
@@ -285,9 +295,9 @@ void draw_weapon(ecs::WeaponDef& w, const ecs::ItemsDoc& d) {
                 if (ImGui::Selectable(id.c_str(), id == w.moveset)) w.moveset = id;
             ImGui::EndCombo();
         }
-        ImGui::SetItemTooltip("Its moves (a `moveset` block in an .items file: attacks that chain, a charged heavy, a roll,\n"
+        ImGui::SetItemTooltip("Its moves (a moveset, in a .moveset file: attacks that chain, a charged heavy, a roll,\n"
                               "a guard, a parry, the reactions). Held, fire is the light attack, aim the heavy.");
-        if (sets.empty()) ImGui::TextDisabled("No movesets yet: + Moveset adds one to this file.");
+        if (sets.empty()) ImGui::TextDisabled("No movesets yet: the Asset Browser's New > Gameplay makes one.");
         if (!w.moveset.empty()) {
             ImGui::DragFloat3("edge from (hilt)", &w.blade_hilt.x, 0.005f, -10.0f, 10.0f, "%.3f");
             ImGui::DragFloat3("edge to (tip)", &w.blade_tip.x, 0.005f, -10.0f, 10.0f, "%.3f");
@@ -480,20 +490,19 @@ void draw_ability(ecs::AbilityDef& a) {
                           "(else the built-in ones for its damage type). Also handed out with its events.");
 }
 
-}  // namespace
+/// A new skill for the open tree.
+ecs::ItemsDoc::Entry new_part(const ecs::DefinitionType& whole, const ecs::ItemsDoc& d) {
+    const auto list = whole.list();
+    list->read(d.entries.front().text);
+    const std::string text = ecs::new_definition_text(whole, list->size() ? list->id(0) : whole.whole_unnamed);
+    ecs::ItemsDoc::Entry e = ecs::parse_items_doc(text).entries.front();
+    set_id(e, unique_id(d, std::string("new_") + whole.word));
+    return e;
+}
 
-void draw_items_panel(bool& open, ItemsPanelState& st, DocumentFile* doc) {
-    ImGui::SetNextWindowSize(ImVec2(760.0f, 560.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Items", &open)) { ImGui::End(); return; }
-    if (doc) draw_document_bar(*doc, "items file");
+/// What an .items file can get.
+void draw_add_buttons(ItemsPanelState& st) {
     ecs::ItemsDoc& d = st.doc;
-    if (d.entries.empty()) st.selected = 0;
-    else st.selected = std::clamp(st.selected, 0, static_cast<int>(d.entries.size()) - 1);
-
-    // ---- the list ----------------------------------------------------------
-    ImGui::BeginChild("##items_list", ImVec2(250.0f, 0.0f), ImGuiChildFlags_Borders);
-    ImGui::SetNextItemWidth(-1.0f);
-    ImGui::InputTextWithHint("##filter", "Filter", st.filter, sizeof st.filter);
     if (ImGui::Button("+ Item")) {
         ecs::ItemsDoc::Entry e;
         e.item.id = unique_id(d, "new_item");
@@ -543,12 +552,27 @@ void draw_items_panel(bool& open, ItemsPanelState& st, DocumentFile* doc) {
         }
         ImGui::EndPopup();
     }
+}
+
+/// What is in the file, and the buttons for it. `one`: what a file of its own holds.
+void draw_list(ItemsPanelState& st, const ecs::DefinitionType* one) {
+    ecs::ItemsDoc& d = st.doc;
+    ImGui::BeginChild("##items_list", ImVec2(250.0f, 0.0f), ImGuiChildFlags_Borders);
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##filter", "Filter", st.filter, sizeof st.filter);
+    if (one) {
+        if (one->whole && !d.entries.empty() && ImGui::Button((std::string("+ ") + one->word).c_str())) {
+            d.entries.push_back(new_part(*one, d));
+            st.selected = static_cast<int>(d.entries.size()) - 1;
+        }
+    } else {
+        draw_add_buttons(st);
+    }
     const bool has_sel = !d.entries.empty();
     ImGui::BeginDisabled(!has_sel);
     if (ImGui::Button("Duplicate") && has_sel) {
         ecs::ItemsDoc::Entry e = d.entries[st.selected];
-        std::string& id = e.id_ref();
-        id = unique_id(d, id + "_copy");
+        set_id(e, unique_id(d, e.id() + "_copy"));
         d.entries.insert(d.entries.begin() + st.selected + 1, e);
         ++st.selected;
     }
@@ -590,12 +614,40 @@ void draw_items_panel(bool& open, ItemsPanelState& st, DocumentFile* doc) {
         ImGui::PopID();
     }
     ImGui::EndChild();
-    ImGui::SameLine();
+}
+
+}  // namespace
+
+void draw_items_panel(bool& open, ItemsPanelState& st, DocumentFile* doc) {
+    ImGui::SetNextWindowSize(ImVec2(760.0f, 560.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Items", &open)) { ImGui::End(); return; }
+    if (doc) draw_document_bar(*doc, "items file");
+    ecs::ItemsDoc& d = st.doc;
+    const std::filesystem::path file = doc ? ecs::path_of(doc->path) : std::filesystem::path();
+    const ecs::DefinitionType*  one  = ecs::definition_type_of(file);
+    if (d.entries.empty()) st.selected = 0;
+    else st.selected = std::clamp(st.selected, 0, static_cast<int>(d.entries.size()) - 1);
+
+    if (doc && ecs::is_items_file(file)) {
+        ImGui::BeginDisabled(doc->dirty);
+        if (ImGui::Button("Split into single files")) st.split_requested = true;
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip(doc->dirty ? "Save it first." : "Every item, weapon, ability ... gets a file of its own.\nThis file is kept as .items.bak.");
+    }
+    if (!one || one->whole || d.entries.size() > 1) {
+        draw_list(st, one);
+        ImGui::SameLine();
+    }
 
     // ---- the selected one --------------------------------------------------
     ImGui::BeginChild("##items_form", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
     if (d.entries.empty()) {
-        ImGui::TextDisabled("No items or weapons yet. Add one with + Item or + Weapon.");
+        if (!one) ImGui::TextDisabled("No items or weapons yet. Add one with + Item or + Weapon.");
+        else {
+            ImGui::TextDisabled("Nothing in this file reads as `%s <id>` ... `end`.", one->word);
+            if (ImGui::Button("Write a new one")) d = ecs::parse_items_doc(ecs::new_definition_text(*one, ecs::id_for_file(file)));
+        }
     } else {
         auto& e = d.entries[st.selected];
         ImGui::PushID(st.selected);
@@ -606,7 +658,7 @@ void draw_items_panel(bool& open, ItemsPanelState& st, DocumentFile* doc) {
             // Kept as written (a skill, a status, a perk, an effect): edited as text here.
             const std::string kind = block_kind(e);
             ImGui::TextWrapped("A %s, kept as written. Its words are in docs/systems/STATUSES_AND_PERKS.md "
-                               "(statuses, perks), ABILITIES.md (skills) and EFFECTS.md (effects).", kind.c_str());
+                               "(statuses, perks), ABILITIES.md (skills), MELEE.md (movesets) and EFFECTS.md (effects).", kind.c_str());
             if (input_multiline("##text", e.text, ImVec2(-1.0f, ImGui::GetTextLineHeight() * 18.0f))) {
                 std::istringstream ls(e.text);
                 std::string k;
@@ -624,10 +676,18 @@ void draw_items_panel(bool& open, ItemsPanelState& st, DocumentFile* doc) {
         ImGui::PopItemWidth();
         if (id_clashes(d, static_cast<size_t>(st.selected)))
             ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "The id is empty or used by another entry in this file.");
+        if (one && !one->whole && !e.id().empty()) {
+            std::string name = ecs::shown_path(file.filename());
+            if (name != ecs::file_name_for_id(e.id()) + one->ending)
+                ImGui::TextDisabled("The file stays %s: the id is what counts, not the name of the file.", name.c_str());
+            if (d.entries.size() > 1)
+                ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.4f, 1.0f), "This file should hold one %s only.", one->word);
+        }
         ImGui::PopID();
     }
     ImGui::Separator();
-    ImGui::TextDisabled("Saving rewrites the file: the comments at the top stay, comments between entries do not.");
+    ImGui::TextDisabled("Saving rewrites the file: the comments at the top stay, %s do not.",
+                        one && !one->whole ? "those between the lines of a form" : "comments between entries");
     ImGui::EndChild();
     ImGui::End();
 }

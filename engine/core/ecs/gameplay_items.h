@@ -26,11 +26,16 @@ namespace schizo::ecs {
 
 enum class ItemKind : uint32_t { Misc = 0, Weapon = 1, Armor = 2, Consumable = 3, Material = 4, Currency = 5 };
 
-struct ItemModifier { std::string attribute; float amount = 0.0f; };   // applied (Add) while equipped
+struct ItemModifier {   // applied (Add) while equipped
+    std::string attribute;
+    float amount = 0.0f;
+    bool operator==(const ItemModifier&) const = default;
+};
 struct ItemAffix {
     std::string name;
     std::string attribute;
     float min_roll = 0.0f, max_roll = 0.0f;
+    bool operator==(const ItemAffix&) const = default;
 };
 
 struct ItemDef {
@@ -50,6 +55,7 @@ struct ItemDef {
     std::string description;                 // a line for the player ("+20 health, takes less damage")
     std::string icon;                        // an image for UI cells (project path, e.g. assets/icons/rifle.png)
     std::string cast_ability;                // used: this ability goes off from the user's view (a grenade)
+    bool operator==(const ItemDef&) const = default;
 };
 
 // ---- global item catalog (seeded by the game/scripts) ----

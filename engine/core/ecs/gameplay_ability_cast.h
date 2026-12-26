@@ -87,6 +87,7 @@ struct AbilityEffect {
     std::string attribute;
     float       amount = 0.0f;
     float       duration = 0.0f;   // 0: at once
+    bool operator==(const AbilityEffect&) const = default;
 };
 
 inline GameplayEffect to_gameplay_effect(const AbilityEffect& e, const std::string& name) {
@@ -136,7 +137,11 @@ struct AbilityDef {
     Move        move = Move::None;
     float       move_a = 0.0f, move_b = 0.0f;
     // Elemental powers (0.8.68).
-    struct StatusPut { std::string id; int stacks = 1; };
+    struct StatusPut {
+        std::string id;
+        int stacks = 1;
+        bool operator==(const StatusPut&) const = default;
+    };
     std::vector<StatusPut> inflict;        // on each one reached
     std::vector<StatusPut> self_statuses;  // on the caster
     float       angle = 90.0f;             // cone: how wide (degrees)
@@ -155,6 +160,7 @@ struct AbilityDef {
     float spawn_hurt_radius = 0.6f, spawn_hurt_height = 0;
     int spawn_limit = 0;                   // per caster and ability; zero is unlimited
     bool has_label(const std::string& l) const { return std::find(labels.begin(), labels.end(), l) != labels.end(); }
+    bool operator==(const AbilityDef&) const = default;
 };
 
 inline float recharge_rate(const AttributeSet* attrs, const AbilityDef* d) {

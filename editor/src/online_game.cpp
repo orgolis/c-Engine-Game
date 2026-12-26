@@ -17,6 +17,7 @@
 #include "entity.h"
 #include "transform.h"
 #include "mesh_renderer_component.h"
+#include "ecs/gameplay_definitions.h"
 #include "ecs/gameplay_skills.h"
 #include "ecs/gameplay_loadout.h"
 #include "ecs/gameplay_life.h"
@@ -71,9 +72,7 @@ struct SessionMode {
 
 uint64_t fingerprint(const std::string& scene, std::vector<std::string> files) {
     files.insert(files.end(), {scene, scene + ".gameplay", "config/multiplayer.ini"});
-    std::error_code ec;
-    for (std::filesystem::recursive_directory_iterator it("assets/gameplay", ec), end; !ec && it != end; it.increment(ec))
-        if (it->is_regular_file() && it->path().extension() == ".items") files.push_back(it->path().generic_string());
+    for (const auto& path : schizo::ecs::definition_files(schizo::ecs::kGameplayFolder)) files.push_back(path.generic_string());
     std::sort(files.begin(), files.end());
     uint64_t hash = 14695981039346656037ull;
     for (const auto& path : files) {

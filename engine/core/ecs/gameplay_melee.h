@@ -105,6 +105,7 @@ namespace schizo::ecs {
 struct MeleeWindow {
     float from = -1.0f, to = -1.0f;
     bool on(float t) const { return from >= 0.0f && t >= from && t < to; }
+    bool operator==(const MeleeWindow&) const = default;
 };
 
 struct MeleeMove {
@@ -130,6 +131,7 @@ struct MeleeMove {
     std::string charge_release;        // the attack it lets go into ("" itself)
     float       charge_from = 0.0f;    // held this far into the move: the charge (0: held as it is pressed)
     float       absorb = 0.75f, stability = 40.0f, angle = 170.0f;   // guard
+    bool operator==(const MeleeMove&) const = default;
 };
 
 struct MovesetDef {
@@ -154,6 +156,7 @@ struct MovesetDef {
         }
         return -1;
     }
+    bool operator==(const MovesetDef&) const = default;
 };
 
 inline std::vector<MovesetDef>& moveset_registry() { static std::vector<MovesetDef> r; return r; }

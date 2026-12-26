@@ -1,8 +1,10 @@
 # Statuses and perks
 
-Two kinds of data for a game's own rules of play, written next to abilities in
-`.items` files (double-click one in the Asset Browser; **+ From template...**
-starts one):
+Two kinds of data for a game's own rules of play. One status is one `.status`
+file, one perk one `.perk` file (**New > Gameplay** in the Asset Browser makes
+one, double-click opens it; docs/systems/WEAPONS_AND_GEAR.md says how such files
+work). Blocks in older `.items` files work too, and there **+ From template...**
+starts one:
 
 - a **status** is a condition on a character that lasts a while: it may stack,
   change its attributes and tags, hurt or heal it over time, shield it, and set

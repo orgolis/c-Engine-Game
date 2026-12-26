@@ -7,6 +7,7 @@
 #include "logic_script_panel.h"
 #include "asset_browser_paths.h"
 #include "autosave_folder.h"
+#include "ecs/gameplay_definition_files.h"
 #include "doc_io.h"        // Phase 4 document templates + the .matgraph/.animgraph/.seq types
 
 #include "scene.h"
@@ -22,6 +23,7 @@
 #include <cstring>
 #include <fstream>
 #include <system_error>
+#include <utility>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -60,8 +62,20 @@ ImVec4 type_color(const char* type) {
     if (!std::strcmp(type, "Material")) return {1.00f, 0.55f, 0.75f, 1.0f};
     if (!std::strcmp(type, "Shader"))  return {0.95f, 0.80f, 0.50f, 1.0f};
     if (!std::strcmp(type, "Cooked"))  return {0.70f, 0.72f, 0.78f, 1.0f};
+    if (!std::strcmp(type, "Definitions")) return {0.90f, 0.85f, 0.65f, 1.0f};
     if (!std::strcmp(type, "Document")) return {0.55f, 0.90f, 0.85f, 1.0f};
     return {0.85f, 0.85f, 0.85f, 1.0f};
+}
+
+ImVec4 entry_color(const AssetEntry& e) {
+    if (e.defines) return {e.defines->color[0], e.defines->color[1], e.defines->color[2], 1.0f};
+    return type_color(e.type);
+}
+
+/// Does this file, or a file in this folder, define items, weapons ...?
+bool has_definitions(const fs::path& p) {
+    std::error_code ec;
+    return fs::is_directory(p, ec) ? !ecs::definition_files(p).empty() : ecs::is_definition_file(p);
 }
 
 const char* payload_for(const char* type) {
@@ -134,7 +148,7 @@ SCHIZO_SCRIPT void on_start(const SchizoScriptApi* api, unsigned entity) {
 }
 SCHIZO_SCRIPT void on_update(const SchizoScriptApi* api, unsigned entity, float dt) {}
 )";
-constexpr const char* kTemplateItems = R"(# Item definitions (.items) — loaded into the catalog at startup / Tools > Reload Item Defs.
+constexpr const char* kTemplateItems = R"(# Any number of items, weapons, abilities ... in one file.
 item my_item
   name My Item
   kind consumable          # misc|weapon|armor|consumable|material|currency
@@ -150,7 +164,7 @@ void draw_entry_icon(ImDrawList* dl, ImVec2 tl, float h, const AssetEntry& e) {
     const float p = 1.0f;
     const ImVec2 a(tl.x + p, tl.y + p);
     const ImVec2 b(tl.x + h - p, tl.y + h - p);
-    const ImU32 accent = ImGui::GetColorU32(type_color(e.type));
+    const ImU32 accent = ImGui::GetColorU32(entry_color(e));
     if (e.is_dir) {
         const ImU32 fill = ImGui::GetColorU32(ImVec4(1.00f, 0.80f, 0.35f, 1.0f));
         const float w = b.x - a.x, hh = b.y - a.y;
@@ -163,6 +177,10 @@ void draw_entry_icon(ImDrawList* dl, ImVec2 tl, float h, const AssetEntry& e) {
         dl->AddRectFilled(a, b, page, 2.0f);                                                       // page body
         dl->AddTriangleFilled(ImVec2(b.x - f, a.y), ImVec2(b.x, a.y), ImVec2(b.x, a.y + f), fold); // folded corner
         dl->AddRectFilled(ImVec2(a.x + 1, b.y - (b.y - a.y) * 0.30f), ImVec2(b.x - 1, b.y - 2), accent, 1.0f);  // type bar
+        if (e.defines && h >= 30.0f) {                                                             // and which kind of thing
+            const float size = h * 0.36f;
+            dl->AddText(ImGui::GetFont(), size, ImVec2(a.x + h * 0.14f, a.y + h * 0.20f), ImGui::GetColorU32(ImVec4(0.25f, 0.26f, 0.32f, 1.0f)), e.defines->icon);
+        }
     }
 }
 
@@ -173,7 +191,7 @@ namespace {
 /// the authoring documents, and logic scripts (a "Script" by type, since they
 /// attach to objects like one, but edited as a graph).
 bool has_own_editor(const AssetEntry& e) {
-    return 0 == std::strcmp(e.type, "Document") || e.ext == ".lgraph";
+    return 0 == std::strcmp(e.type, "Document") || e.ext == ".lgraph" || e.defines || e.ext == ecs::kItemsExtension;
 }
 }  // namespace
 
@@ -196,6 +214,7 @@ const char* AssetBrowserPanel::classify(const std::string& e) {
     if (e == ".frag" || e == ".vert" || e == ".comp" || e == ".spv" ||
         e == ".glsl")                                                return "Shader";
     if (e == ".h" || e == ".hpp")                                    return "Header";
+    if (e == ecs::kItemsExtension)                                   return "Definitions";
     if (e == ".txt" || e == ".md" || e == ".json" || e == ".xml" ||
         e == ".ini" || e == ".cmake" || e == ".mtl")                 return "Text";
     return "File";
@@ -313,7 +332,8 @@ void AssetBrowserPanel::list_current() {
                        : de.path().filename().string();
         if (!e.is_dir) {
             e.ext  = lower(de.path().extension().string());
-            e.type = classify(e.ext);
+            e.defines = ecs::definition_type_of(de.path());
+            e.type = e.defines ? e.defines->label : classify(e.ext);
             e.size = de.file_size(e2);
         } else {
             e.type = "Folder";
@@ -493,9 +513,12 @@ void AssetBrowserPanel::render_toolbar() {
     if (ImGui::Checkbox("Recursive", &search_recursive_)) dirty_ = true;
     ImGui::SameLine();
     ImGui::SetNextItemWidth(110);
-    static const char* kFilters[] = {"All", "Meshes", "Textures", "Audio",
-                                     "Scripts", "Scenes", "Materials", "Other"};
-    ImGui::Combo("##ab_filter", &type_filter_, kFilters, IM_ARRAYSIZE(kFilters));
+    static const std::vector<const char*> kFilters = [] {
+        std::vector<const char*> f = {"All", "Meshes", "Textures", "Audio", "Scripts", "Scenes", "Materials", "Other", "Definitions"};
+        for (const ecs::DefinitionType& t : ecs::definition_types()) f.push_back(t.plural);   // Items, Weapons ...
+        return f;
+    }();
+    ImGui::Combo("##ab_filter", &type_filter_, kFilters.data(), static_cast<int>(kFilters.size()), 20);
 
     // Sort mode (folders always stay first).
     ImGui::SameLine();
@@ -619,10 +642,12 @@ void AssetBrowserPanel::render_entries() {
             case 4: return 0 == std::strcmp(e.type, "Script");
             case 5: return 0 == std::strcmp(e.type, "Scene");
             case 6: return 0 == std::strcmp(e.type, "Material");
-            default:
-                return std::strcmp(e.type, "Mesh") && std::strcmp(e.type, "Texture") &&
+            case 7:
+                return !e.defines && std::strcmp(e.type, "Definitions") && std::strcmp(e.type, "Mesh") && std::strcmp(e.type, "Texture") &&
                        std::strcmp(e.type, "Audio") && std::strcmp(e.type, "Script") &&
                        std::strcmp(e.type, "Scene") && std::strcmp(e.type, "Material");
+            case 8: return e.defines || e.ext == ecs::kItemsExtension;
+            default: return e.defines == &ecs::definition_types()[static_cast<size_t>(type_filter_ - 9)];
         }
     };
 
@@ -659,7 +684,7 @@ void AssetBrowserPanel::render_entries() {
             ImDrawList* dl = ImGui::GetWindowDrawList();
             draw_entry_icon(dl, ImVec2(cur.x + (tile_w - icon) * 0.5f, cur.y + 6.0f), icon, e);
             dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(cur.x + 3.0f, cur.y + 6.0f + icon + 6.0f),
-                        ImGui::GetColorU32(type_color(e.type)), e.name.c_str(), nullptr, tile_w - 6.0f);
+                        ImGui::GetColorU32(entry_color(e)), e.name.c_str(), nullptr, tile_w - 6.0f);
 
             if (clicked) {
                 if (selected_ != i && on_select_asset) on_select_asset(e);
@@ -722,7 +747,7 @@ void AssetBrowserPanel::render_entries() {
             ImDrawList* dl = ImGui::GetWindowDrawList();
             draw_entry_icon(dl, icon_tl, icon_h, e);
             dl->AddText(ImVec2(icon_tl.x + icon_h + 5.0f, icon_tl.y),
-                        ImGui::GetColorU32(type_color(e.type)), e.name.c_str());
+                        ImGui::GetColorU32(entry_color(e)), e.name.c_str());
             if (clicked) {
                 if (selected_ != i && on_select_asset) on_select_asset(e);
                 selected_ = i;
@@ -794,18 +819,36 @@ void AssetBrowserPanel::report(assetops::Error err, const std::string& ok_messag
     spdlog::info("[AssetBrowser] {}", ok_message);
 }
 
+fs::path AssetBrowserPanel::gameplay_dir() const { return cwd_ / ecs::kGameplayFolder; }
+
+void AssetBrowserPanel::definitions_changed(bool any) {
+    if (any && on_definitions_changed) on_definitions_changed();
+}
+
+std::string AssetBrowserPanel::new_ids(const std::vector<fs::path>& copies) {
+    if (std::none_of(copies.begin(), copies.end(), has_definitions)) return {};
+    std::string say;
+    for (const std::string& s : ecs::give_copies_their_own_ids(gameplay_dir(), copies)) {
+        spdlog::info("[AssetBrowser] a new thing: {}", s);
+        say = say.empty() ? "; its id: " + s.substr(s.rfind(": ") + 2) : "; each with an id of its own";
+    }
+    definitions_changed(true);
+    return say;
+}
+
 void AssetBrowserPanel::rename_to(const std::string& new_name) {
     const fs::path from = pending_rename_;
     fs::path to;
     const assetops::Error err = assetops::rename(from, new_name, &to);
     if (err == assetops::Error::None && to != from && on_moved) on_moved(from, to);
+    definitions_changed(err == assetops::Error::None && (ecs::is_definition_file(from) || has_definitions(to)));
     report(err, "Renamed to " + to.filename().string());
 }
 
 void AssetBrowserPanel::duplicate(const AssetEntry& e) {
     fs::path to;
     const assetops::Error err = assetops::duplicate(e.abs_path, &to);
-    report(err, "Created " + to.filename().string());
+    report(err, "Created " + to.filename().string() + (err == assetops::Error::None ? new_ids({to}) : std::string()));
 }
 
 void AssetBrowserPanel::paste(assetops::Clipboard& clip, const fs::path& dir) {
@@ -814,8 +857,11 @@ void AssetBrowserPanel::paste(assetops::Clipboard& clip, const fs::path& dir) {
     const assetops::Error err = assetops::paste(clip, dir, &made);
     if (was.cut && on_moved)
         for (std::size_t i = 0; i < made.size(); ++i) on_moved(was.items[i], made[i]);
+    std::string ids;
+    if (!was.cut) ids = new_ids(made);
+    else          definitions_changed(std::any_of(made.begin(), made.end(), has_definitions));
     if (made.empty()) report(err, "Nothing to paste.");
-    else              report(err, (was.cut ? "Moved " : "Pasted ") + made[0].filename().string() + " to " + dir.filename().string());
+    else              report(err, (was.cut ? "Moved " : "Pasted ") + made[0].filename().string() + " to " + dir.filename().string() + ids);
 }
 
 void AssetBrowserPanel::begin_rename(const AssetEntry& e) {
@@ -866,6 +912,11 @@ void AssetBrowserPanel::render_context_menu(const AssetEntry& e) {
             if (!(has_own_editor(e) && on_open_document && on_open_document(e))) os_open(e.abs_path);
         }
         if (e.is_dir && ImGui::MenuItem("Open Folder", "Enter")) navigate(e.abs_path);
+        if (e.ext == ecs::kItemsExtension && on_split_items) {
+            if (ImGui::MenuItem("Split into Single Files")) on_split_items(e.abs_path);
+            ImGui::SetItemTooltip("Every item, weapon, ability ... gets a file of its own.\nThis file is kept as .items.bak.");
+            if (ImGui::MenuItem("Split All .items Files of the Project")) on_split_items({});
+        }
         ImGui::Separator();
         render_edit_items(&e);
         ImGui::Separator();
@@ -1056,7 +1107,16 @@ void AssetBrowserPanel::render_new_menu() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Gameplay")) {
-        file("Item Definitions (.items)", "items.items", kTemplateItems);
+        for (const ecs::DefinitionType& t : ecs::definition_types()) {
+            if (!ImGui::MenuItem((std::string(t.label) + " (" + t.ending + ")").c_str())) continue;
+            std::string name = lower(t.label);
+            std::replace(name.begin(), name.end(), ' ', '_');
+            std::snprintf(new_file_buf_, sizeof new_file_buf_, "new_%s%s", name.c_str(), t.ending);
+            want_definition_ = &t;
+            want_new_file_   = true;
+        }
+        ImGui::Separator();
+        file("Several in One File (.items)", "items.items", kTemplateItems);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Misc")) {
@@ -1068,7 +1128,14 @@ void AssetBrowserPanel::render_new_menu() {
 void AssetBrowserPanel::render_modals() {
     // Open the New Folder / New File modals requested from a (now-closed) menu.
     if (want_new_folder_) { ImGui::OpenPopup("New Folder##ab"); want_new_folder_ = false; }
-    if (want_new_file_)   { ImGui::OpenPopup("New File##ab");   want_new_file_   = false; }
+    if (want_new_file_) {
+        ImGui::OpenPopup("New File##ab");
+        want_new_file_  = false;
+        new_definition_ = std::exchange(want_definition_, nullptr);
+        new_file_dir_   = current_;
+        // A weapon somewhere else is one that no game loads.
+        if (new_definition_ && !assetops::is_inside(current_, gameplay_dir())) new_file_dir_ = gameplay_dir() / new_definition_->folder;
+    }
     if (want_rename_)     { ImGui::OpenPopup("Rename##ab");     want_rename_     = false; }
     if (want_props_)      { ImGui::OpenPopup("Properties##ab"); want_props_      = false; }
     if (!op_error_.empty() && !ImGui::IsPopupOpen("Cannot do that##ab"))
@@ -1160,6 +1227,7 @@ void AssetBrowserPanel::render_modals() {
         ImGui::Separator();
         if (ImGui::Button("Delete", ImVec2(120, 0))) {
             std::error_code ec;
+            const bool definitions = has_definitions(pending_delete_);
             if (is_scene_file(pending_delete_) && fs::is_regular_file(pending_delete_, ec)) {
                 if (delete_scene(pending_delete_)) spdlog::info("[AssetBrowser] deleted {} with its files", pending_delete_);
                 else                               report(assetops::Error::Filesystem, "");
@@ -1169,6 +1237,7 @@ void AssetBrowserPanel::render_modals() {
                 else    spdlog::info("[AssetBrowser] deleted {} item(s): {}", n, pending_delete_);
             }
             pending_delete_.clear();
+            definitions_changed(definitions);
             dirty_ = true;
             ImGui::CloseCurrentPopup();
         }
@@ -1198,19 +1267,27 @@ void AssetBrowserPanel::render_modals() {
 
     // New file (script / item-defs / text) from a template.
     if (ImGui::BeginPopupModal("New File##ab", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextDisabled("Created in: %s", current_.filename().string().c_str());
+        ImGui::TextDisabled("Created in: %s", new_definition_ ? runtime_relative(new_file_dir_).c_str() : new_file_dir_.filename().string().c_str());
         ImGui::SetNextItemWidth(280);
         const bool submit = ImGui::InputText("Name##ab_nfile", new_file_buf_, sizeof new_file_buf_,
                                              ImGuiInputTextFlags_EnterReturnsTrue);
         std::error_code ec;
-        const bool exists = new_file_buf_[0] && fs::exists(current_ / new_file_buf_, ec);
+        fs::path dst = new_file_dir_ / new_file_buf_;
+        if (new_definition_ && ecs::definition_type_of(dst) != new_definition_) dst += new_definition_->ending;   // "shotgun" is shotgun.weapon
+        const bool exists = new_file_buf_[0] && fs::exists(dst, ec);
         if (exists) ImGui::TextColored(ImVec4(0.95f, 0.55f, 0.35f, 1.0f), "A file with that name already exists.");
         ImGui::BeginDisabled(!new_file_buf_[0] || exists);
         if ((ImGui::Button("Create", ImVec2(120, 0)) || submit) && new_file_buf_[0] && !exists) {
-            const fs::path dst = current_ / new_file_buf_;
+            if (new_definition_) {
+                fs::create_directories(new_file_dir_, ec);
+                new_file_template_ = ecs::new_definition_text(*new_definition_, ecs::free_definition_id(*new_definition_, ecs::id_for_file(dst), ecs::read_definitions(gameplay_dir())));
+            }
             std::ofstream out(dst, std::ios::binary | std::ios::trunc);
             if (out.is_open()) {
                 out << new_file_template_;
+                out.close();
+                definitions_changed(ecs::is_definition_file(dst));
+                if (new_file_dir_ != current_) navigate(new_file_dir_);
                 spdlog::info("[AssetBrowser] created '{}'", dst.string());
             } else {
                 spdlog::warn("[AssetBrowser] could not create '{}'", dst.string());

@@ -137,7 +137,9 @@ Weapons, items and the first abilities are `assets/gameplay/starter.items`;
 the skill tree is `assets/gameplay/hero.items`, the elements' powers
 `assets/gameplay/elements.items`, the other
 guns, armour and grenades `assets/gameplay/arsenal.items` (open them in the
-Items editor). The player's three weapon slots are its Weapon Loadout
+Items editor). These are `.items` files with many blocks each; split into single
+files (docs/systems/WEAPONS_AND_GEAR.md), each thing named here is in a file called
+after its id, and the old ones stay as `.items.bak`. The player's three weapon slots are its Weapon Loadout
 (Inspector). The inventory, skills, grenade, weapon-slot and ability keys are
 in `input.cfg`; the ability slots are the player's Ability Bar (Slots 4).
 

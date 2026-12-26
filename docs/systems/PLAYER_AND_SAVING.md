@@ -14,8 +14,9 @@ camera:
 | Bare | the capsule, collider and camera only |
 
 The rifle, rounds, potions and abilities are ordinary data: the first time a
-template needs them it writes `assets/gameplay/starter.items` into the project.
-Double-click it to change them in the Items editor. Everything a template adds
+template needs them it writes a file for each into the project
+(`assets/gameplay/weapons/starter_rifle.weapon`, `abilities/firebolt.ability` ...).
+Double-click one to change it in the Items editor. Everything a template adds
 is a normal gameplay component in the Inspector, so a template is a start, not
 a limit.
 

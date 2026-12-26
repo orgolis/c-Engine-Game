@@ -491,7 +491,7 @@ void ShowInspector(EditorState& editor_state) {
                     editor_state.editor_scene->MarkModified();
                 }
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("The ability it attacks with: an ability block's id in the project's .items\n"
+                    ImGui::SetTooltip("The ability it attacks with: the id of one in the project's assets/gameplay\n"
                                       "(damage, reach, cast time as its wind-up, speed for something it throws).");
                 if (schizo::editor::draw_reflected_fields(
                         nac, *gws::reflect::reflect<schizo::scene::NpcAgentComponent>()))

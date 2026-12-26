@@ -14,11 +14,29 @@ is then; the physics world keeps it out of trees, rocks and walls and on the gro
 | `move_speed` | its speed chasing; it patrols, searches and goes home slower |
 | `patrol_radius` | it wanders about where it started, pausing between points |
 | `attack_range` | it attacks from this close (0: it never attacks) |
-| `ability` | what it attacks with: an `ability` block's id in the project's `.items` |
+| `ability` | what it attacks with: the id of an ability of the project (docs/systems/ABILITIES.md) |
 | `alert_radius` | others within this distance join in when it notices the target |
 | `leash_radius` | it gives up a chase this far from where it started, and goes back |
 | `keep_distance` | the distance it keeps while fighting; -1: a ranged one (attack range above 5) keeps 60% of its attack range, a melee one closes in |
 | `hearing_range` | gunfire within this distance brings it to look |
+
+## Placing them while the game runs
+
+An object with a **Spawner** (Inspector, Gameplay) places a prefab again and again:
+
+| | |
+|---|---|
+| `prefab` | what it places, a `.prefab` of the project (drop it there from the Asset Browser) |
+| `max alive` | so many at a time; one that dies is replaced |
+| `interval (s)` | the time between two of them |
+| `radius` | how far round the Spawner they appear, spread evenly and as high above the ground as it is |
+
+A dead one goes at once, one that is **Mortal** lies there for its time first. Each one
+that is asked for also sends the event `spawn.request`. Any other name than a prefab's
+only sends that event, for a script of the game to act on.
+
+Scripts and logic graphs place one themselves: `spawn_prefab(prefab, pos, yaw)`, the node
+**Spawn Prefab**. What was placed while playing is gone after Stop.
 
 ## What it does
 

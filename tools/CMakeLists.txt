@@ -846,7 +846,7 @@ endif()
 
 # gameplay_check: F1/F2 ECS gameplay-authoring data path (authorable registry +
 # reflection-driven read/write that the editor inspector uses).
-add_executable(gameplay_check gameplay_check/main.cpp)
+add_executable(gameplay_check gameplay_check/main.cpp gameplay_check/definition_files.cpp)
 target_link_libraries(gameplay_check PRIVATE gws_ecs gws_reflection)
 target_include_directories(gameplay_check PRIVATE ../editor/include)   # items_templates.h (pure)
 target_compile_features(gameplay_check PRIVATE cxx_std_20)

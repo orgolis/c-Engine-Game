@@ -164,6 +164,7 @@ struct EffectLayer {
     int   cols = 1, rows = 1, frames = 0;   // the sheet (frames 0: cols x rows)
     float fps = 0.0f, motion_strength = 1.0f;
     bool  random_frame = false;
+    bool operator==(const EffectLayer&) const = default;
 };
 
 /// Images effects are drawn from (project-relative paths), in the order first named.
@@ -199,12 +200,14 @@ struct EffectLight {
     float     intensity = 0.0f;      // 0: none
     float     range = 6.0f;
     float     life = 0.1f;
+    bool operator==(const EffectLight&) const = default;
 };
 
 struct EffectDef {
     std::string id;
     std::vector<EffectLayer> layers;
     EffectLight light;
+    bool operator==(const EffectDef&) const = default;
 };
 
 // ---- parsing ---------------------------------------------------------------------------------

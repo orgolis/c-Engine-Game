@@ -133,6 +133,7 @@ target_sources(editor
         src/edit_commands.cpp
         src/editor_commands.cpp
         src/open_documents.cpp
+        src/definitions_window.cpp
         src/open_project.cpp
         src/play_mode.cpp
         src/asset_drop.cpp

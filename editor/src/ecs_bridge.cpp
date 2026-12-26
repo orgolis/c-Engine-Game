@@ -35,7 +35,7 @@
 #include "ecs/gameplay_skills.h"         // G3 skill trees
 #include "ecs/gameplay_items.h"          // G4 item defs / instances / loot
 #include "ecs/gameplay_inventory.h"      // G4 inventory + equipment
-#include "ecs/gameplay_item_file.h"      // F5 .items data-file loader
+#include "ecs/gameplay_definitions.h"    // F5 definition files
 #include "ecs/gameplay_crafting.h"       // G5 recipes + salvage
 #include "ecs/gameplay_economy.h"        // G5 vendors / wallet / transfer / harvest
 #include "ecs/gameplay_interaction.h"    // G7 interactables / pickups
@@ -803,13 +803,11 @@ void EcsSceneBridge::seed_demo_content() {
     register_machine_recipe({"smelt", {{"iron_ore", 1}}, {{"iron_ingot", 1}}, 2.0f});
 }
 
-int EcsSceneBridge::load_gameplay_data(const std::string& dir) { return ecs::load_items_dir(dir); }
-
-bool EcsSceneBridge::create_example_items(const std::string& path) {
-    std::ofstream f(path, std::ios::binary);
-    if (!f) return false;
-    f << ecs::item_file_template();
-    return static_cast<bool>(f);
+int EcsSceneBridge::load_gameplay_data(const std::string& dir) {
+    std::vector<std::string> warnings;
+    const int n = ecs::load_items_dir(dir, &warnings);
+    for (const std::string& w : warnings) spdlog::warn("[gameplay] {}: {}", dir, w);
+    return n;
 }
 
 bool EcsSceneBridge::make_gameplay_dummy(const scene::Transform* tf) {

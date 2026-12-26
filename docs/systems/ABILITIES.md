@@ -6,11 +6,12 @@ bonuses a skill gives for good.
 
 ## Making an ability
 
-Abilities are data, written next to items and weapons in a `.items` file.
-Open the file (double-click it in the Asset Browser) and press **+ Ability**
-(or **+ From template...**: a bolt, a thrown blast, a lingering field, a close
-strike, a dash, a self buff, a healing area, a beam, a pulse), or write it by
-hand:
+Abilities are data: one ability is one `.ability` file
+(docs/systems/WEAPONS_AND_GEAR.md says how such files work). Make one with
+**New > Gameplay > Ability** in the Asset Browser and double-click it, or write it
+by hand. An older `.items` file can hold many; there, **+ Ability** adds one, and
+**+ From template...** starts from a bolt, a thrown blast, a lingering field, a
+close strike, a dash, a self buff, a healing area, a beam or a pulse:
 
 ```
 ability firebolt
@@ -139,13 +140,14 @@ chest towards what the crosshair is on.
 
 ## Skill trees: abilities to learn
 
-A skill tree is data too, in a `.items` file: one `skill` block per skill.
+A skill tree is data too: one `.skilltree` file holds the whole tree, one `skill`
+block per skill, in their order (`skill` blocks in `.items` files work as well).
 Skills cost skill points (one per level gained: XP from **Grant XP**).
 
 ```
 skill frost
   name Frost Nova
-  tree hero              # the tree it belongs to
+  tree hero              # the tree it belongs to (without this line: "default")
   cost 1                 # skill points
   unlocks frost_nova     # an ability given when learned: into the next free slot, else known
   about Ability: a freezing burst around you.   # what it does (a drawn tree shows it)
@@ -162,7 +164,7 @@ skill tough
 end
 ```
 
-The Items editor shows skill blocks and keeps them as written.
+The Items editor lists the skills of the file and keeps them as written.
 
 **Passives and bonus stats.** `grant` raises an attribute for good; a few
 attributes are read by the engine's systems when the player has them, and a

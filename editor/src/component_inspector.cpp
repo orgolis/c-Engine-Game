@@ -666,7 +666,7 @@ bool draw_ability_bar(void* comp) {
         changed = true;
     }
     if (ecs::ability_def_registry().empty())
-        ImGui::TextDisabled("No abilities yet: add 'ability' blocks to a .items file (Items editor: + Ability).");
+        ImGui::TextDisabled("No abilities yet: the Asset Browser's New > Gameplay makes one.");
     return changed;
 }
 
@@ -689,7 +689,7 @@ bool pick(const char* label, const std::vector<Def>& all, std::string& id, Skip 
         }
         ImGui::EndCombo();
     }
-    if (!known && !id.empty()) ImGui::SetItemTooltip("Nothing in the project's .items files is called \"%s\".", id.c_str());
+    if (!known && !id.empty()) ImGui::SetItemTooltip("Nothing in the project's assets/gameplay is called \"%s\".", id.c_str());
     return changed;
 }
 
@@ -767,7 +767,7 @@ bool draw_perks(void* comp) {
     ImGui::BeginDisabled(next == all.end());
     if (ImGui::SmallButton("Add perk")) { p.ids.push_back(next->id); changed = true; }
     ImGui::EndDisabled();
-    if (all.empty()) ImGui::TextDisabled("No perks yet: a .items file of the project defines them, as 'perk' blocks.");
+    if (all.empty()) ImGui::TextDisabled("No perks yet: the Asset Browser's New > Gameplay makes one.");
     return changed;
 }
 
@@ -818,7 +818,7 @@ bool draw_melee_fighter(void* comp) {
                           "comes from the weapon in its hand instead.");
     if (!wd) {
         text("moveset", m.moveset);
-        if (!m.moveset.empty() && !ecs::find_moveset(m.moveset)) ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "no moveset '%s' in the project's .items", m.moveset.c_str());
+        if (!m.moveset.empty() && !ecs::find_moveset(m.moveset)) ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "no moveset '%s' in the project's assets/gameplay", m.moveset.c_str());
         if (ImGui::DragFloat("damage", &m.damage, 0.5f, 0.0f, 100000.0f, "%.1f")) changed = true;
         text("damage type", m.damage_type);
     }

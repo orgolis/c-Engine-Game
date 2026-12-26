@@ -4,7 +4,7 @@ A blade can be fought with **moves**: light attacks that chain, a heavy that
 charges when held, attacks out of a run or a roll, a dodge roll and a backstep
 with invulnerable frames, a guard, a parry and the riposte after it, and the
 reactions to all of it -- staggers, a blocked hit, a broken guard, being
-parried. The moves are data (a `moveset` block in a project's `.items` file);
+parried. The moves are data (one `.moveset` file for each moveset);
 the animations are the character's own clips; every timing is in seconds of
 the move's clip, so a hit lands where the animation swings. Nothing about a
 particular game's swordplay is in the engine.
@@ -124,8 +124,9 @@ moveset longsword
 end
 ```
 
-The Items editor's **+ From template... > Melee** adds a moveset (and a sword
-using one) to start from; a weapon's **Blade (melee)** section picks its
+**New > Gameplay > Moveset** in the Asset Browser makes a file to start from (in an
+older `.items` file, **+ From template... > Melee** adds a moveset and a sword
+using one); a weapon's **Blade (melee)** section picks its
 moveset, its edge and its camera.
 
 What happens, in order:

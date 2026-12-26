@@ -3,6 +3,7 @@
 #include "asset_browser_panel.h"
 #include "audio/audio_engine.h"
 #include "audio_mixer_panel.h"
+#include "ecs/gameplay_definitions.h"
 #include "autosave.h"
 #include "ecs_bridge.h"
 #include "editor_scene.h"
@@ -81,7 +82,7 @@ void OpenProject(EditorState& st, const schizo::project::ProjectManifest& projec
     ed::autosave().begin(project.project_dir);
 
     if (st.ecs_bridge) {                                    // its items, weapons and abilities
-        const int n = st.ecs_bridge->load_gameplay_data("assets/gameplay");
+        const int n = st.ecs_bridge->load_gameplay_data(schizo::ecs::kGameplayFolder);
         spdlog::info("[project] {} gameplay definition(s) from assets/gameplay", n);
     }
     if (st.audio && !ed::load_audio_buses(*st.audio))       // its mixer

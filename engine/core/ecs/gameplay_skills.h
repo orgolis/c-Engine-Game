@@ -29,7 +29,11 @@
 
 namespace schizo::ecs {
 
-struct StatGrant { std::string attribute; float amount = 0.0f; };
+struct StatGrant {
+    std::string attribute;
+    float amount = 0.0f;
+    bool operator==(const StatGrant&) const = default;
+};
 struct SkillNode {
     std::string id;
     std::string name;
@@ -40,6 +44,7 @@ struct SkillNode {
     std::vector<std::string> abilities;       // put on the Ability Bar when learned (learn_skill)
     std::string about;                        // what it does, in a sentence (the tree's detail)
     float col = -1.0f, row = -1.0f;           // its place in a drawn tree (`pos`); < 0: laid out by need
+    bool operator==(const SkillNode&) const = default;
 };
 struct SkillTree     { std::vector<SkillNode> nodes; std::string id; };
 struct UnlockedSkills { std::vector<std::string> unlocked; };  // node ids

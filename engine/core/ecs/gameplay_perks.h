@@ -68,6 +68,7 @@ struct PerkTrigger {
     float       if_value = 0.0f;
     float       chance = 1.0f, every = 0.0f;
     std::vector<TriggerAction> actions;
+    bool operator==(const PerkTrigger&) const = default;
 };
 struct PerkDef {
     std::string id, name, about;
@@ -76,6 +77,7 @@ struct PerkDef {
     std::vector<std::string> tags;
     std::vector<PerkTrigger> triggers;
     bool has_label(const std::string& l) const { return std::find(labels.begin(), labels.end(), l) != labels.end(); }
+    bool operator==(const PerkDef&) const = default;
 };
 
 inline std::vector<PerkDef>& perk_def_registry() { static std::vector<PerkDef> r; return r; }

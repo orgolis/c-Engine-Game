@@ -74,7 +74,10 @@ static void setup_combat_pair(ecs::World& w, ecs::Entity& atk, ecs::Entity& tgt,
     w.get<ecs::AttributeSet>(tgt).define("Health", 100, 0, 100);
 }
 
+void check_definition_files(void (*check)(const char*, bool));   // definition_files.cpp
+
 int main() {
+    check_definition_files(&check);
     // Online hosts own damage; co-op filters player friendly fire while duels allow it.
     {
         ecs::World w;auto a=w.create(),b=w.create(),enemy=w.create(),part=w.create();

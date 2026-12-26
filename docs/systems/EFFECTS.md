@@ -2,8 +2,9 @@
 
 Muzzle flashes, tracers, sparks and dust where rounds land, a fireball's trail,
 a grenade's blast, a creature's wind-up: all are **particles from effects**,
-drawn in Play with the scene's particle emitters. An effect is data, an
-`effect` block in a project's `.items` file. The engine has a built-in set, so
+drawn in Play with the scene's particle emitters. An effect is data: one
+`.effect` file for each (docs/systems/WEAPONS_AND_GEAR.md; `effect` blocks in older
+`.items` files work too). The engine has a built-in set, so
 every gun and ability looks like something with no data at all; a project
 replaces any of them by writing an effect with the same name.
 
@@ -131,7 +132,8 @@ same stages, at the creature.
 
 ## Example
 
-The TestGame project's `assets/gameplay/effects.items` gives the creatures'
+The TestGame project's own effects (`assets/gameplay/effects.items`, or once
+that is split the `.effect` files in `assets/gameplay/effects/`) give the creatures'
 claw and spit their own look and the shotgun a heavier muzzle; everything
 else in it uses the built-in set.
 

@@ -40,6 +40,7 @@ struct WeaponRating {
     std::string label, field;
     int points = 0;
     float at_zero = 0, at_max = 0;
+    bool operator==(const WeaponRating&) const = default;
 };
 struct WeaponDef {
     std::string id, name;
@@ -101,6 +102,7 @@ struct WeaponDef {
     glm::vec3   blade_hilt = glm::vec3(0.0f, 0.1f, 0.0f), blade_tip = glm::vec3(0.0f, 1.0f, 0.0f);
     std::string camera;
     std::vector<WeaponRating> ratings;
+    bool operator==(const WeaponDef&) const = default;
 };
 
 // A project maps a card rating to one or more physical weapon properties.

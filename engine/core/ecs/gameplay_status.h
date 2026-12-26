@@ -79,6 +79,7 @@ struct TriggerAction {
     float b = 0.0f;     // chain: how many
     float c = 0.0f;     // spread/chain: radius (m)
     bool  per = false;  // add: times the moment's amount
+    bool operator==(const TriggerAction&) const = default;
 };
 
 /// Read an action from the rest of a line ("burst flare", "apply chilled 2" ...).
@@ -131,13 +132,18 @@ inline std::string trigger_action_text(const TriggerAction& a) {
 }
 
 // ---- definitions ---------------------------------------------------------------------
-struct StatusMod { std::string attribute; float amount = 0.0f; };
+struct StatusMod {
+    std::string attribute;
+    float amount = 0.0f;
+    bool operator==(const StatusMod&) const = default;
+};
 
 struct StatusTrigger {
     enum class When : uint8_t { Stacks, Hurt, Death, Expire };
     When          when = When::Stacks;
     float         value = 0.0f;   // stacks: how many; hurt: the least damage of one hit
     TriggerAction action;
+    bool operator==(const StatusTrigger&) const = default;
 };
 
 struct StatusDef {
@@ -154,6 +160,7 @@ struct StatusDef {
     std::vector<std::string> tags;
     std::vector<StatusTrigger> triggers;
     bool has_label(const std::string& l) const { return std::find(labels.begin(), labels.end(), l) != labels.end(); }
+    bool operator==(const StatusDef&) const = default;
 };
 
 inline std::vector<StatusDef>& status_def_registry() { static std::vector<StatusDef> r; return r; }

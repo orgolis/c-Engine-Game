@@ -1,14 +1,14 @@
 #pragma once
 
 // ============================================================================
-// F5 · Item-definition data files (.items) — author items as DATA, not code.
+// F5 · Item-definition data files — author items as DATA, not code.
 // ============================================================================
 //
-// A `.items` file holds one or more item definitions in a simple, human-editable
-// text format; the editor scans the project for these at startup and registers
-// them into the item catalog (so the Inventory/Equipment inspectors + loot see
-// them without any code change). This is the G4 slice of the deferred F5
-// "data-def asset types" work; the same pattern extends to skills/loot.
+// One thing is one block of text, `item <id>` to `end`. A file of its own holds
+// one of them (`potion_hp.item`, `rifle.weapon`), an older `.items` file any
+// number of any kind: the blocks read the same. This file has the readers and
+// writers of the blocks; which kinds of files there are, and how a project's are
+// found and registered, is gameplay_definitions.h (included at the end).
 //
 //   # comments start with '#'
 //   item potion_hp
@@ -45,8 +45,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -263,53 +261,17 @@ inline std::vector<std::pair<std::string, SkillNode>> parse_skills_text(const st
     return out;
 }
 
-// Register every item and weapon in the text. Returns the number registered.
-inline int register_items_text(const std::string& text) {
-    int n = 0;
-    for (const auto& d : parse_items_text(text)) { register_item(d); ++n; }
-    for (const auto& d : parse_weapons_text(text)) { register_weapon(d); ++n; }
-    for (const auto& d : parse_abilities_text(text)) { register_ability_def(d); ++n; }
-    for (const auto& [tree, node] : parse_skills_text(text)) { register_skill_def(tree, node); ++n; }
-    for (const auto& d : schizo::vfx::parse_effects_text(text)) { schizo::vfx::register_effect(d); ++n; }
-    for (const auto& d : parse_statuses_text(text)) { register_status_def(d); ++n; }
-    for (const auto& d : parse_perks_text(text)) { register_perk_def(d); ++n; }
-    for (const auto& d : parse_movesets_text(text)) { register_moveset(d); ++n; }
-    return n;
-}
+/// Does this word begin a block? The words are those of definition_types()
+/// (gameplay_definitions.h). Inside a block, `effect` is an ability's line and
+/// `moveset` a weapon's.
+inline bool begins_definition(const std::string& word, bool in_block);
 
-// Load + register a single .items file. Returns items registered (0 if unreadable).
-inline int load_items_file(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return 0;
-    std::stringstream ss; ss << f.rdbuf();
-    return register_items_text(ss.str());
-}
-
-// Recursively scan a directory for *.items and register them all.
-inline int load_items_dir(const std::string& dir) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    std::ifstream stat_file(fs::path(dir) / "stat_rules.cfg");
-    load_stat_rules(stat_file);
-    std::ifstream gear_file(fs::path(dir) / "gear_rules.cfg");
-    load_gear_rules(gear_file);
-    if (!fs::exists(dir, ec)) return 0;
-    int total = 0;
-    for (auto it = fs::recursive_directory_iterator(dir, ec);
-         it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        if (ec) break;
-        if (it->is_regular_file(ec) && it->path().extension() == ".items")
-            total += load_items_file(it->path().string());
-    }
-    return total;
-}
-
-// ---- A .items file as a document (the Items editor) ---------------------------
+// ---- A definition file as a document (the Items editor) -----------------------
 // The blocks in file order, and the comment lines above the first block. A
 // file written back from it keeps its blocks and their order; comments between
 // blocks are not kept.
 struct ItemsDoc {
-    enum class Kind : uint8_t { Item, Weapon, Ability, Text };   // Text: a block kept as written (skills)
+    enum class Kind : uint8_t { Item, Weapon, Ability, Text };   // Text: a block kept as written (every other kind)
     struct Entry {
         Kind       kind = Kind::Item;
         ItemDef    item;
@@ -341,8 +303,7 @@ inline ItemsDoc parse_items_doc(const std::string& text) {
     auto flush = [&] {
         if (!in_block) return;
         in_block = false;
-        if (block_key == "skill" || block_key == "effect" || block_key == "status" || block_key == "perk" ||
-            block_key == "moveset") {   // kept as written
+        if (block_key != "item" && block_key != "weapon" && block_key != "ability") {   // kept as written
             ItemsDoc::Entry e;
             e.kind = ItemsDoc::Kind::Text;
             e.text = block;
@@ -363,9 +324,7 @@ inline ItemsDoc parse_items_doc(const std::string& text) {
         std::istringstream ls(line);
         std::string key;
         ls >> key;
-        // (Inside a block, `effect` is an ability's line and `moveset` a weapon's.)
-        if (key == "item" || key == "weapon" || key == "ability" || key == "skill" || key == "status" || key == "perk" ||
-            ((key == "moveset" || key == "effect") && !in_block)) {
+        if (begins_definition(key, in_block)) {
             flush();
             block_key = key;
             in_header = false;
@@ -419,6 +378,7 @@ inline std::string item_def_text(const ItemDef& d) {
         for (const auto& m : fx.modifiers) s += "  on_use " + m.attribute + " " + num(m.magnitude) + "\n";
     if (!d.cast_ability.empty()) s += "  casts " + d.cast_ability + "\n";
     if (!d.description.empty()) s += "  about " + d.description + "\n";
+    if (!d.icon.empty()) s += "  icon " + d.icon + "\n";
     for (const auto& a : d.affix_pool) {
         s += "  affix " + a.attribute + " " + num(a.min_roll) + " " + num(a.max_roll);
         if (!a.name.empty()) s += " " + a.name;
@@ -435,17 +395,18 @@ inline std::string weapon_def_text(const WeaponDef& w) {
         s += "  rated " + r.label + " " + r.field + " " + std::to_string(r.points) +
              " " + num(r.at_zero) + " " + num(r.at_max) + "\n";
     if (!w.name.empty() && w.name != w.id) s += "  name " + w.name + "\n";
+    if (!w.icon.empty()) s += "  icon " + w.icon + "\n";
     s += std::string("  fire ") + (w.fire_mode == FireMode::Auto ? "auto" : w.fire_mode == FireMode::Burst ? "burst" : "semi") + "\n";
     if (w.fire_mode == FireMode::Burst || w.burst != def.burst) s += "  burst " + std::to_string(w.burst) + "\n";
     s += "  damage " + num(w.damage) + (w.damage_type.empty() ? "" : " " + w.damage_type) + "\n";
     s += "  rpm " + num(w.rpm) + "\n";
     if (w.melee) s += "  melee " + num(w.melee_reach) + " " + num(w.melee_arc) + "\n";
     if (!w.moveset.empty()) s += "  moveset " + w.moveset + "\n";
-    if (w.melee && (w.blade_hilt != glm::vec3(0, .1f, 0) || w.blade_tip != glm::vec3(0, 1, 0)))
+    if (w.blade_hilt != def.blade_hilt || w.blade_tip != def.blade_tip)
         s += "  blade " + num(w.blade_hilt.x) + " " + num(w.blade_hilt.y) + " " + num(w.blade_hilt.z) + "  " + num(w.blade_tip.x) +
              " " + num(w.blade_tip.y) + " " + num(w.blade_tip.z) + "\n";
     if (!w.camera.empty()) s += "  camera " + w.camera + "\n";
-    else s += "  magazine " + std::to_string(w.mag_size) + "\n";
+    s += "  magazine " + std::to_string(w.mag_size) + "\n";   // after `melee`, which empties it
     if (w.draw_time != def.draw_time) s += "  draw " + num(w.draw_time) + "\n";
     if (w.reload_time != def.reload_time) s += "  reload " + num(w.reload_time) + "\n";
     if (w.pellets != def.pellets) s += "  pellets " + std::to_string(w.pellets) + "\n";
@@ -458,7 +419,7 @@ inline std::string weapon_def_text(const WeaponDef& w) {
         s += "  aim " + num(w.ads_fov_scale) + " " + num(w.ads_spread) + " " + num(w.ads_time) + "\n";
     if (w.range != def.range) s += "  range " + num(w.range) + "\n";
     if (w.projectile_speed != def.projectile_speed) s += "  projectile " + num(w.projectile_speed) + "\n";
-    if (w.tracer_every != 0) {
+    if (w.tracer_every != 0 || w.tracer_color != def.tracer_color) {
         s += "  tracer " + std::to_string(w.tracer_every);
         if (w.tracer_color != def.tracer_color)
             s += " " + num(w.tracer_color.r) + " " + num(w.tracer_color.g) + " " + num(w.tracer_color.b);
@@ -491,7 +452,8 @@ inline std::string ability_def_text(const AbilityDef& a) {
     if (a.charges > 1) s += "  charges " + std::to_string(a.charges) + "\n";
     if (a.cast_time != 0.0f) s += "  cast " + num(a.cast_time) + "\n";
     if (!a.cast_while_moving) s += "  still\n";
-    if (a.channel_time > 0.0f) s += "  channel " + num(a.channel_time) + " " + num(a.channel_period) + "\n";
+    if (a.channel_time != 0.0f || a.channel_period != def.channel_period)
+        s += "  channel " + num(a.channel_time) + " " + num(a.channel_period) + "\n";
     s += std::string("  target ") + ability_targeting_name(a.targeting) + "\n";
     if (a.range != def.range) s += "  range " + num(a.range) + "\n";
     if (a.radius != def.radius) s += "  radius " + num(a.radius) + "\n";
@@ -499,7 +461,7 @@ inline std::string ability_def_text(const AbilityDef& a) {
         s += "  damage " + num(a.damage) + (a.damage_type.empty() ? "" : " " + a.damage_type) + "\n";
     auto eff = [&](const char* key, const AbilityEffect& e) {
         s += std::string("  ") + key + " " + e.attribute + " " + num(e.amount);
-        if (e.duration > 0.0f) s += " " + num(e.duration);
+        if (e.duration != 0.0f) s += " " + num(e.duration);
         s += "\n";
     };
     for (const auto& e : a.self_effects) eff("self", e);
@@ -507,37 +469,35 @@ inline std::string ability_def_text(const AbilityDef& a) {
     for (const auto& t : a.require_tags) s += "  require " + t + "\n";
     for (const auto& t : a.block_tags) s += "  block " + t + "\n";
     if (!a.vfx.empty()) s += "  vfx " + a.vfx + "\n";
-    if (a.speed > 0.0f) s += "  speed " + num(a.speed) + "\n";
-    if (a.arc > 0.0f) s += "  arc " + num(a.arc) + "\n";
-    if (a.spread > 0.0f) s += "  spread " + num(a.spread) + "\n";
-    if (a.knockdown > 0.0f) s += "  knockdown " + num(a.knockdown) + "\n";
-    if (a.falloff < 1.0f) s += "  falloff " + num(a.falloff) + "\n";
+    if (a.speed != 0.0f) s += "  speed " + num(a.speed) + "\n";
+    if (a.arc != 0.0f) s += "  arc " + num(a.arc) + "\n";
+    if (a.spread != 0.0f) s += "  spread " + num(a.spread) + "\n";
+    if (a.knockdown != 0.0f) s += "  knockdown " + num(a.knockdown) + "\n";
+    if (a.falloff != 1.0f) s += "  falloff " + num(a.falloff) + "\n";
     if (a.force != 0.0f) s += "  force " + num(a.force) + "\n";
-    if (a.shake > 0.0f) s += "  shake " + num(a.shake) + "\n";
+    if (a.shake != 0.0f) s += "  shake " + num(a.shake) + "\n";
     if (a.move != AbilityDef::Move::None) {
         s += std::string("  move ") + (a.move == AbilityDef::Move::Blink ? "blink" : a.move == AbilityDef::Move::Dash ? "dash" : "leap") +
              " " + num(a.move_a);
-        if (a.move == AbilityDef::Move::Leap) s += " " + num(a.move_b);
+        if (a.move == AbilityDef::Move::Leap || a.move_b != 0.0f) s += " " + num(a.move_b);
         s += "\n";
     }
     for (const auto& p : a.inflict) s += "  inflict " + p.id + (p.stacks != 1 ? " " + std::to_string(p.stacks) : "") + "\n";
     for (const auto& p : a.self_statuses) s += "  self_status " + p.id + (p.stacks != 1 ? " " + std::to_string(p.stacks) : "") + "\n";
-    if (a.targeting == AbilityTargeting::Cone && a.angle != def.angle) s += "  angle " + num(a.angle) + "\n";
-    if (a.zone_time > 0.0f) s += "  zone " + num(a.zone_time) + " " + num(a.zone_period) + "\n";
-    if (a.zone_time > 0.0f && a.zone_hits != AbilityDef::ZoneHits::Enemies)
+    if (a.angle != def.angle) s += "  angle " + num(a.angle) + "\n";
+    if (a.zone_time != 0.0f || a.zone_period != def.zone_period) s += "  zone " + num(a.zone_time) + " " + num(a.zone_period) + "\n";
+    if (a.zone_hits != AbilityDef::ZoneHits::Enemies)
         s += std::string("  zone_hits ") + (a.zone_hits == AbilityDef::ZoneHits::Allies ? "allies" : "all") + "\n";
     if (a.signal_only) s += "  signal_only\n";
-    if (!a.spawn_prefab.empty()) {
-        s += "  spawn_prefab " + a.spawn_prefab + "\n";
-        if (a.spawn_lifetime > 0) s += "  spawn_lifetime " + num(a.spawn_lifetime) + "\n";
-        if (a.spawn_limit > 0) s += "  spawn_limit " + std::to_string(a.spawn_limit) + "\n";
-        if (a.spawn_health > 0) s += "  spawn_health " + num(a.spawn_health) + "\n";
-        if (a.spawn_hurt_radius != def.spawn_hurt_radius || a.spawn_hurt_height != def.spawn_hurt_height)
-            s += "  spawn_hurtbox " + num(a.spawn_hurt_radius) + " " + num(a.spawn_hurt_height) + "\n";
-        if (a.spawn_forward != 0 || a.spawn_up != 0)
-            s += "  spawn_offset " + num(a.spawn_forward) + " " + num(a.spawn_up) + "\n";
-    }
-    if (a.recasts > 0) s += "  recasts "+std::to_string(a.recasts)+" "+std::to_string(a.recast_window)+"\n";
+    if (!a.spawn_prefab.empty()) s += "  spawn_prefab " + a.spawn_prefab + "\n";
+    if (a.spawn_lifetime != 0) s += "  spawn_lifetime " + num(a.spawn_lifetime) + "\n";
+    if (a.spawn_limit != 0) s += "  spawn_limit " + std::to_string(a.spawn_limit) + "\n";
+    if (a.spawn_health != 0) s += "  spawn_health " + num(a.spawn_health) + "\n";
+    if (a.spawn_hurt_radius != def.spawn_hurt_radius || a.spawn_hurt_height != def.spawn_hurt_height)
+        s += "  spawn_hurtbox " + num(a.spawn_hurt_radius) + " " + num(a.spawn_hurt_height) + "\n";
+    if (a.spawn_forward != 0 || a.spawn_up != 0)
+        s += "  spawn_offset " + num(a.spawn_forward) + " " + num(a.spawn_up) + "\n";
+    if (a.recasts != 0 || a.recast_window != 0) s += "  recasts " + std::to_string(a.recasts) + " " + num(a.recast_window) + "\n";
     if (a.report_impact) s += "  report_impact\n";
     if (!a.recharge_stat.empty()) s += "  recharge_stat " + a.recharge_stat + "\n";
     if (!a.damage_stat.empty()) s += "  damage_stat " + a.damage_stat + "\n";
@@ -562,7 +522,7 @@ inline std::string items_doc_to_text(const ItemsDoc& doc) {
     return s;
 }
 
-// A starter .items file for the "New Item Definitions" editor action.
+// An example of each of the kinds most games begin with.
 inline const char* item_file_template() {
     return "# Item definitions (.items). One 'item <id>' block per item; the editor\n"
            "# loads every .items file under the project at startup / on reload.\n"
@@ -612,3 +572,5 @@ inline const char* item_file_template() {
 }
 
 }  // namespace schizo::ecs
+
+#include "gameplay_definitions.h"   // the table of file types, and the loader: they need the readers above

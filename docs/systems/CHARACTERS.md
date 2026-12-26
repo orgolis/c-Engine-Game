@@ -375,7 +375,7 @@ chest.
 
 ## The gun in first person
 
-A gun in a `.items` file can name its model and where it is held in front of
+A gun (`.weapon` file) can name its model and where it is held in front of
 the eye:
 
 ```

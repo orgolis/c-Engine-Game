@@ -9,15 +9,15 @@
 // The scene side (capsule, collider, camera) is EntityFactory::CreatePlayer;
 // this adds the gameplay components, for which the object needs its gameplay
 // entity (the bridge makes it when it runs: once a frame, or sync_and_run).
-// Weapons, ammunition and abilities come from a starter .items file written to
-// the project's assets/gameplay/ the first time it is needed, so they are
+// Weapons, ammunition and abilities are written to the project's
+// assets/gameplay/ the first time they are needed, a file for each, so they are
 // ordinary data the Items editor opens.
 
 #include "ecs/gameplay_ability_cast.h"
 #include "ecs/gameplay_attributes.h"
 #include "ecs/gameplay_camera.h"
 #include "ecs/gameplay_inventory.h"
-#include "ecs/gameplay_item_file.h"
+#include "ecs/gameplay_definition_files.h"
 #include "ecs/gameplay_life.h"
 #include "ecs/gameplay_movement.h"
 #include "ecs/gameplay_savegame.h"
@@ -28,8 +28,6 @@
 
 #include <cstdint>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <string>
 
 namespace schizo::editor {
@@ -48,10 +46,7 @@ inline const char* player_template_name(PlayerTemplate t) {
 }
 
 inline const char* starter_items_text() {
-    return "# Starter gameplay data, written by Create > Player templates.\n"
-           "# Open it in the Items editor (double-click) and change anything.\n"
-           "\n"
-           "item rifle_rounds\n"
+    return "item rifle_rounds\n"
            "  name Rifle Rounds\n"
            "  kind material\n"
            "  max_stack 300\n"
@@ -118,20 +113,14 @@ inline const char* starter_items_text() {
            "end\n";
 }
 
-/// Make sure the starter data is in the project and registered.
-inline void ensure_starter_data(std::string dir = "assets/gameplay") {
-    namespace fs = std::filesystem;
+/// Make sure the starter data is in the project, a file for each thing, and registered.
+inline void ensure_starter_data(std::string dir = schizo::ecs::kGameplayFolder) {
+    auto there = [] { return schizo::ecs::find_weapon("starter_rifle") && schizo::ecs::find_ability_def("firebolt"); };
+    if (there()) return;
     if (const char* d = std::getenv("GWS_GAMEPLAY_DIR"); d && *d) dir = d;   // tests keep it out of the project
-    const fs::path p = fs::path(dir) / "starter.items";
-    std::error_code ec;
-    if (!fs::exists(p, ec)) {
-        fs::create_directories(p.parent_path(), ec);
-        std::ofstream f(p, std::ios::binary);
-        if (f) f << starter_items_text();
-    }
-    if (!schizo::ecs::find_weapon("starter_rifle") || !schizo::ecs::find_ability_def("firebolt")) {
-        if (schizo::ecs::load_items_file(p.string()) == 0) schizo::ecs::register_items_text(starter_items_text());
-    }
+    schizo::ecs::write_definitions(dir, starter_items_text());
+    schizo::ecs::load_items_dir(dir);
+    if (!there()) schizo::ecs::register_items_text(starter_items_text());    // the folder cannot be written
 }
 
 /// Give the player's gameplay entity what the template plays with. False if

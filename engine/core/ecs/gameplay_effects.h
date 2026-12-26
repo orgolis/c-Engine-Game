@@ -36,6 +36,7 @@ struct EffectModifier {
     std::string attribute;                 // by name — any attribute the game defined
     EffectOp    op = EffectOp::Add;
     float       magnitude = 0.0f;
+    bool operator==(const EffectModifier&) const = default;
 };
 
 struct GameplayEffect {
@@ -47,6 +48,7 @@ struct GameplayEffect {
     std::vector<std::string>    granted_tags;   // granted while active
     bool revert_on_end = false;             // non-periodic Duration: undo Add modifiers on expiry
     bool refresh_existing = false;          // recasting a named ability refreshes rather than stacks
+    bool operator==(const GameplayEffect&) const = default;
 };
 
 // Apply modifiers to an AttributeSet once (sign=-1 reverts Add/Multiply).

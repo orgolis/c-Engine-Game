@@ -91,7 +91,7 @@
 #include "anim_graph_panel.h"                 // and its editor
 #include "humanoid_graph.h"                   // the graph a gameplay character runs
 #include "anim_graph_build.h"                 // a .animgraph as the graph it runs, and back
-#include "items_panel.h"                      // .items files as a form (C1/C3)
+#include "definitions_window.h"               // items, weapons, abilities ... (C1/C3)
 #include "sequence.h"                        // the timeline model (4.4)
 #include "timeline_panel.h"                   // keyframed sequencer (4.4)
 #include "level_tools_panel.h"                // arrays / scatter / splines / greybox (4.7)                         // grid / angle / scale snapping (4.7)
@@ -1764,21 +1764,7 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             const char* play_label = playing_now ? "Stop (F5)" : "Play (F5)";
             if (ImGui::MenuItem(play_label)) TogglePlay(editor_state);
 
-            // F5: item-definition data files (.items) in assets/gameplay/.
-            ImGui::Separator();
-            if (editor_state.ecs_bridge && ImGui::MenuItem("Reload Item Defs (.items)")) {
-                const int n = editor_state.ecs_bridge->load_gameplay_data("assets/gameplay");
-                editor_state.set_status("Reloaded " + std::to_string(n) + " item def(s) from assets/gameplay/");
-            }
-            if (editor_state.ecs_bridge && ImGui::MenuItem("Create example .items")) {
-                std::error_code ec; std::filesystem::create_directories("assets/gameplay", ec);
-                if (editor_state.ecs_bridge->create_example_items("assets/gameplay/example.items")) {
-                    const int n = editor_state.ecs_bridge->load_gameplay_data("assets/gameplay");
-                    editor_state.set_status("Wrote assets/gameplay/example.items — loaded " + std::to_string(n) + " item def(s)");
-                } else {
-                    editor_state.set_status("Could not write assets/gameplay/example.items");
-                }
-            }
+            DrawDefinitionsMenu(editor_state);
             ImGui::EndMenu();
         }
 
@@ -6244,6 +6230,7 @@ int main(int argc, char** argv) {
             [&editor_state](const std::string& p) { OpenScene(editor_state, p); };
         editor_state.asset_browser->on_moved =
             [&editor_state](const std::filesystem::path& from, const std::filesystem::path& to) { FollowMovedFile(editor_state, from, to); };
+        ConnectDefinitions(editor_state);
         // Double-clicking a document opens it in its editor. False: it has none here, and
         // the system opens it.
         editor_state.asset_browser->on_open_document =
@@ -6605,10 +6592,7 @@ int main(int argc, char** argv) {
         editor_state.ecs_bridge = &ecs_bridge;   // inspector authors gameplay components on it
         editor_scene.SetEcsBridge(&ecs_bridge);  // scene save/load persist the .gameplay sidecar (F3)
         { GWS_PROFILE_ZONE("ecs.seed_demo_content"); ecs_bridge.seed_demo_content(); }   // so Inventory/Equipment have real items to test with
-        {   // F5: load any author-written .items data files into the item catalog
-            const int n = ecs_bridge.load_gameplay_data("assets/gameplay");
-            if (n > 0) spdlog::info("Loaded {} item def(s) from assets/gameplay/*.items", n);
-        }
+        if (const int n = ReloadDefinitions(editor_state); n > 0) spdlog::info("Loaded {} definition(s) from assets/gameplay", n);
         bool ecs_shadow_logged = false;
         bool ecs_persist_logged = false;
         bool ecs_snapshot_logged = false;
@@ -11179,27 +11163,7 @@ int main(int argc, char** argv) {
                     editor_state.anim_canvas, changed, &editor_state.anim_graph_doc);
             }
 
-            // Items and weapons (.items files as a form).
-            {
-                // GWS_TEST_ITEMS=<file.items>: open it in the Items editor at
-                // start -- for a screenshot.
-                static bool test_items_done = false;
-                if (!test_items_done) {
-                    test_items_done = true;
-                    if (const char* ti = std::getenv("GWS_TEST_ITEMS")) {
-                        if (schizo::editor::load_items_doc(ti, editor_state.items_panel.doc)) {
-                            editor_state.items_doc.path = ti;
-                            editor_state.items_doc.saved_text = schizo::ecs::items_doc_to_text(editor_state.items_panel.doc);
-                            editor_state.show_items = true;
-                            const char* sel = std::getenv("GWS_TEST_ITEMS_SELECT");
-                            editor_state.items_panel.selected = sel ? std::atoi(sel) : 0;
-                        }
-                    }
-                }
-                if (editor_state.show_items)
-                    schizo::editor::draw_items_panel(editor_state.show_items, editor_state.items_panel,
-                                                     &editor_state.items_doc);
-            }
+            DrawItemsWindow(editor_state);
 
             // Timeline (4.4).
             if (editor_state.show_timeline) {

@@ -1,8 +1,9 @@
 #include "open_documents.h"
 
 #include "asset_file_ops.h"
+#include "definitions_window.h"
 #include "doc_io.h"
-#include "ecs/gameplay_item_file.h"
+#include "ecs/gameplay_definitions.h"
 #include "editor_scene.h"
 #include "editor_state.h"
 #include "editor_windows.h"
@@ -99,7 +100,8 @@ struct DocumentKind {
     std::string (*text)(const EditorState& st);
     bool (*load)(EditorState& st, const std::string& path);
     void (*clear)(EditorState& st);
-    void (*saved)(const std::string& text);    // who else has to know
+    void (*saved)(EditorState& st, const std::string& path, const std::string& text);   // who else has to know
+    bool (*also)(const std::filesystem::path& file) = nullptr;   // files with other endings it opens
 };
 
 const DocumentKind kDocuments[] = {
@@ -114,14 +116,14 @@ const DocumentKind kDocuments[] = {
      [](const EditorState& st) { return ed::anim_graph_to_text(st.anim_graph); },
      [](EditorState& st, const std::string& path) { return ed::load_anim_graph(path, st.anim_graph); },
      [](EditorState& st) { st.anim_graph = ed::AnimGraph{}; }, nullptr},
-    {"items file", ed::kItemsExtension, &EditorState::items_doc, &EditorState::show_items,
+    {"items file", schizo::ecs::kItemsExtension, &EditorState::items_doc, &EditorState::show_items,
      [](const EditorState& st) { return schizo::ecs::items_doc_to_text(st.items_panel.doc); },
      [](EditorState& st, const std::string& path) {
          st.items_panel.selected = 0;
          return ed::load_items_doc(path, st.items_panel.doc);
      },
      [](EditorState& st) { st.items_panel = ed::ItemsPanelState{}; },
-     [](const std::string& text) { schizo::ecs::register_items_text(text); }},   // Play and the Inspector see it now
+     &DefinitionsSaved, &schizo::ecs::is_definition_file},   // Play and the Inspector see it now; .weapon, .ability ...
     {"sequence", ed::kSequenceExtension, &EditorState::sequence_doc, &EditorState::show_timeline,
      [](const EditorState& st) { return ed::sequence_to_text(st.sequence); },
      [](EditorState& st, const std::string& path) { return ed::load_sequence(path, st.sequence); },
@@ -197,9 +199,9 @@ bool SaveDocument(EditorState& st, ed::DocumentFile& d) {
             st.set_status("Not saved: " + why);
             return false;
         }
-        if (k.saved) k.saved(text);
         d.saved_text = text;
         d.dirty      = false;
+        if (k.saved) k.saved(st, d.path, text);
         return true;
     }
     return false;
@@ -229,7 +231,7 @@ bool OpenDocument(EditorState& st, const std::string& path, const std::string& i
         return true;
     }
     for (const DocumentKind& k : kDocuments) {
-        if (extension != k.extension) continue;
+        if (extension != k.extension && !(k.also && k.also(schizo::scene::disk_path(path)))) continue;
         ed::DocumentFile& d = st.*k.file;
         if (d.dirty && schizo::scene::disk_path(d.path) == schizo::scene::disk_path(path)) {   // reading it again would take the changes away
             st.*k.window = true;

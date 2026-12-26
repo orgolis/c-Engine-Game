@@ -25,6 +25,7 @@
 #include <unordered_map>
 
 namespace schizo::scene { class Scene; }
+namespace schizo::ecs { struct DefinitionType; }
 
 namespace schizo::editor {
 
@@ -36,6 +37,7 @@ struct AssetEntry {
     const char* type = "File";   // "Folder", "Mesh", "Texture", "Audio", "Script", ...
     uint64_t    size = 0;
     bool        is_dir = false;
+    const ecs::DefinitionType* defines = nullptr;   // a .weapon, an .item ...: which kind of thing
 };
 
 class AssetBrowserPanel {
@@ -106,6 +108,12 @@ public:
     /// back.
     std::function<void(const std::filesystem::path& from, const std::filesystem::path& to)> on_moved;
 
+    /// Files that define items, weapons, abilities ... were made, copied, moved or
+    /// deleted here: the game's things have to be read again.
+    std::function<void()> on_definitions_changed;
+    /// "Split into single files" of an .items file; an empty path: of all of them.
+    std::function<void(const std::filesystem::path& items_file)> on_split_items;
+
 private:
     // ---- data ----
     struct Root { std::string label; std::filesystem::path path; };
@@ -147,6 +155,9 @@ private:
     char        new_folder_buf_[128] = {};
     char        new_file_buf_[128]   = {};   // filename for the "New <file>" modal
     std::string new_file_template_;          // content written to a new file
+    const ecs::DefinitionType* want_definition_ = nullptr;   // the menu's: a new item, weapon ...
+    const ecs::DefinitionType* new_definition_  = nullptr;   // the New File modal's
+    std::filesystem::path      new_file_dir_;                // where that one makes it
     bool        want_new_folder_ = false;    // menu -> open the New Folder modal
     bool        want_new_file_   = false;    // menu -> open the New File modal
 
@@ -196,6 +207,10 @@ private:
     const AssetEntry* selected_entry() const;
     void render_new_menu();                  // "New" items (folder / script / item-defs / text)
     void render_modals();
+    std::filesystem::path gameplay_dir() const;              // where the project's definitions are
+    void definitions_changed(bool any);
+    /// Copies of definition files become things of their own. Returns what to say of it.
+    std::string new_ids(const std::vector<std::filesystem::path>& copies);
     void navigate(const std::filesystem::path& dir);
 
     static const char* classify(const std::string& ext_lower);

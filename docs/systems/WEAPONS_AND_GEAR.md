@@ -1,8 +1,38 @@
 # Weapons and gear
 
-Guns, armour and grenades are data in a project's `.items` files (open one in
-the Items editor, or write it by hand). Nothing about a particular game's
-weapons is in the engine.
+Guns, armour and grenades are data: each has a file of its own in the project
+(`rifle.weapon`, `kevlar_vest.item`), to open in the Items editor or to write by
+hand. Nothing about a particular game's weapons is in the engine.
+
+## The files that define things
+
+| File | Holds | Usual folder in `assets/gameplay/` |
+|---|---|---|
+| `.item` | an item (`item <id>`) | `items/` |
+| `.weapon` | a gun or a blade (`weapon <id>`) | `weapons/` |
+| `.ability` | an ability (`ability <id>`, docs/systems/ABILITIES.md) | `abilities/` |
+| `.status`, `.perk` | a status, a perk (docs/systems/STATUSES_AND_PERKS.md) | `statuses/`, `perks/` |
+| `.skilltree` | a whole skill tree: all its `skill` blocks, in their order | `skilltrees/` |
+| `.moveset` | the moves of a blade (docs/systems/MELEE.md) | `movesets/` |
+| `.effect` | what a shot or an ability looks like (docs/systems/EFFECTS.md) | `effects/` |
+
+- **New > Gameplay** in the Asset Browser makes one; double-click opens it. All
+  files below `assets/gameplay/` are loaded, in whatever folder they are.
+- **The id is the one in the text** (`weapon rifle`), not the name of the file.
+  Renaming or moving a file breaks nothing. A copy made in the Asset Browser gets
+  an id of its own, from its new file name.
+- **Deleting the file deletes the thing.** Files changed outside the editor are
+  read again with **Tools > Reload Items, Weapons, Abilities...**
+- **`.items` files**, with any number of blocks of any kind, still load. **Split
+  into Single Files** (right-click one in the Asset Browser, or the button in the
+  Items editor; **Tools > Split All .items Files** for all) makes a file for each
+  block, with the comment lines directly above it, checks that every value is the
+  same as before, and keeps the old file as `.items.bak`, which nothing loads.
+- **Twice the same id**: a thing's own file counts before a block in an `.items`
+  file (a `.skilltree` for the whole tree); between two of the same sort the last
+  one by path counts, and the log names both.
+
+A new kind of file is a row in `engine/core/ecs/gameplay_definitions.h`.
 
 ## Guns
 

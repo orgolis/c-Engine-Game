@@ -186,6 +186,22 @@ int main(int, char** argv) {
     s.title = "My Game";
     s.version = "2.0";
     s.output_dir = (root / "out").string();
+    {   // A weapon in a file of its own: it goes in, and what only it names is found.
+        write(proj / "assets/gameplay/weapons/rifle.weapon", "weapon rifle\n  model old/rifle.glb\n  icon old/rifle.png\nend\n");
+        write(proj / "assets/gameplay/before.items.bak", "weapon rifle\nend\n");
+        write(proj / "old/rifle.glb", "x");
+        write(proj / "old/rifle.png", "x");
+        gx::Settings t = s;
+        t.exclude = {"old/"};
+        const gx::Plan p = gx::make_plan(proj, "MyGame", "scenes/main.scene", t);
+        int found = 0;
+        for (const auto& w : p.warnings)
+            if (w.rfind("assets/gameplay/weapons/rifle.weapon uses old/rifle.", 0) == 0) ++found;
+        check("plan: a .weapon file goes in, the model and the icon it names are missed when they do not; a split .items file stays out",
+              has(p.files, "assets/gameplay/weapons/rifle.weapon") && found == 2 && !has(p.files, "assets/gameplay/before.items.bak"));
+        fs::remove_all(proj / "assets/gameplay", ec);
+        fs::remove_all(proj / "old", ec);
+    }
     {
         const gx::Plan p = gx::make_plan(proj, "MyGame", "scenes/main.scene", s);
         check("plan: no errors", p.errors.empty());
