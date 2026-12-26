@@ -9,6 +9,6 @@ timeout = 900
 # What it may use, and from how many times that on it fails ("In CI" in docs/testing/SCENARIOS.md).
 budget = cmd.draws 60 2x
 budget = gpu.mem_live_MB 300 2x
-budget = gpu.kind.textures_MB 100 2x
+budget = gpu.kind.textures_MB 10 2x
 budget = mem.heap_live_MB 50
 budget = frame_ms 500
