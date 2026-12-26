@@ -835,7 +835,7 @@ target_include_directories(terrainmat_check PRIVATE
 # lives beside the class that uploads it, so reading its layout needs the header
 # — but this check must never be able to touch a device, which is what keeps it
 # runnable on a CI box with no GPU.
-target_link_libraries(terrainmat_check PRIVATE gws_assets gws_logging scene)
+target_link_libraries(terrainmat_check PRIVATE gws_assets gws_logging scene gws_platform)
 target_compile_features(terrainmat_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(terrainmat_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -881,7 +881,7 @@ endif()
 # built, icon and version inside the program, no console window, the .zip.
 add_executable(export_check export_check/main.cpp ${CMAKE_SOURCE_DIR}/editor/src/game_export.cpp)
 target_include_directories(export_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
-target_link_libraries(export_check PRIVATE stb_image)
+target_link_libraries(export_check PRIVATE stb_image gws_platform)
 target_compile_features(export_check PRIVATE cxx_std_20)
 if(WIN32)
     target_link_libraries(export_check PRIVATE version)
@@ -1189,7 +1189,7 @@ add_executable(modelimport_check
     ${CMAKE_SOURCE_DIR}/editor/src/collider_mesh.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../engine/core/asset_pipeline/gltf_import.cpp)
 target_include_directories(modelimport_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
-target_link_libraries(modelimport_check PRIVATE renderer gws_model_import tinygltf)
+target_link_libraries(modelimport_check PRIVATE renderer gws_model_import tinygltf gws_platform)
 target_compile_features(modelimport_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(modelimport_check PRIVATE -static -static-libgcc -static-libstdc++)
