@@ -10,6 +10,7 @@
 #include <string>
 #include <system_error>
 
+#include "gws/platform/copy_file.h"
 #include <spdlog/spdlog.h>
 
 namespace schizo::editor {
@@ -103,7 +104,7 @@ inline std::string import_asset_into_project(const std::string& source,
     const fs::path dstdir = cwd / "assets" / subdir;
     fs::create_directories(dstdir, ec);
     const fs::path dst = dstdir / src.filename();
-    fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+    gws::platform::copy_over(src, dst, ec);
     if (ec) {
         spdlog::error("[assets] import copy failed '{}' -> '{}': {}",
                       src.string(), dst.string(), ec.message());
@@ -115,7 +116,7 @@ inline std::string import_asset_into_project(const std::string& source,
     if (ext == ".obj") {
         fs::path mtl = src; mtl.replace_extension(".mtl");
         if (fs::exists(mtl, ec))
-            fs::copy_file(mtl, dstdir / mtl.filename(), fs::copy_options::overwrite_existing, ec);
+            gws::platform::copy_over(mtl, dstdir / mtl.filename(), ec);
     }
     spdlog::info("[assets] imported '{}' into project assets/{}/", src.filename().string(), subdir);
     return (fs::path("assets") / subdir / src.filename()).generic_string();

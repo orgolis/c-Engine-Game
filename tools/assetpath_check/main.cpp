@@ -156,6 +156,16 @@ int main() {
         check(!fs::exists(fs::path(missing), ec),
               "a genuinely missing asset does not resolve to something");
 
+        // A model that changed outside the project and is imported again replaces the one from before.
+        fs::current_path(root, ec);
+        const fs::path outside = dir / "tree.obj";
+        write_utf8(outside, "first");
+        const std::string in_project = schizo::editor::import_asset_into_project(u8str(outside), "models");
+        write_utf8(outside, "second one");
+        const std::string again = schizo::editor::import_asset_into_project(u8str(outside), "models");
+        check(in_project == "assets/models/tree.obj" && again == in_project && fs::file_size(root / in_project, ec) == 10,
+              "a model imported again replaces the old copy");
+
         fs::current_path(prev, ec);
     }
 

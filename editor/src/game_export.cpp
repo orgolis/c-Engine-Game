@@ -4,6 +4,7 @@
 
 #include <stb_image.h>   // declarations; the implementation is linked from the renderer (or the check)
 
+#include "gws/platform/copy_file.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -853,7 +854,7 @@ int run_hidden(const std::wstring& cmdline, std::string& output, const std::func
 [[maybe_unused]] bool copy_file_to(const fs::path& from, const fs::path& to, std::string& error) {
     std::error_code ec;
     fs::create_directories(to.parent_path(), ec);
-    fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
+    gws::platform::copy_over(from, to, ec);
     if (ec) { error = "cannot copy " + from.string() + ": " + ec.message(); return false; }
     return true;
 }

@@ -35,6 +35,7 @@
 
 namespace schizo::editor::assistant {
 namespace {
+constexpr const char* kNoSuchSetting = " (`show` lists those an object has; its place is AT=x,y,z, and TURN, SIZE, SHAPE, MODEL are there for all)";
 
 using Object  = std::shared_ptr<scene::Entity>;
 using Objects = std::vector<Object>;
@@ -142,7 +143,7 @@ Objects objects_from(const std::vector<Line>& lines) {
     if (made.empty() || made.front().empty()) throw Stop{"the lines cannot be read"};
     const Object o = made.front().front();
     if (const auto* kept = o->GetKeptText(); kept && !kept->lines.empty())
-        throw Stop{"there is no setting " + kept->lines.front().substr(0, kept->lines.front().find('=')) + ". `show` lists those an object has"};
+        throw Stop{"there is no setting " + kept->lines.front().substr(0, kept->lines.front().find('=')) + kNoSuchSetting};
     return made.front();
 }
 
@@ -181,7 +182,7 @@ void set_file_lines(scene::Entity& o, const std::vector<Line>& lines) {
 
 void set_gameplay(EditorState& st, scene::Entity& o, const std::string& key, const std::string& value) {
     const PropertyKind kind = property_kind(key);
-    if (kind == PropertyKind::None) throw Stop{"there is no setting " + key + ". `show` lists those an object has"};
+    if (kind == PropertyKind::None) throw Stop{"there is no setting " + key + kNoSuchSetting};
     const std::string component = key.substr(0, key.rfind('.'));
     ecs::World* world = nullptr;
     unsigned    entity = 0;
@@ -307,6 +308,7 @@ Filter filter_of(const std::vector<std::string>& words) {
         const std::string key = w.substr(0, equals), value = equals == std::string::npos ? "" : w.substr(equals + 1);
         float v[4];
         if (w == "selected") f.selected = true;
+        else if (equals == std::string::npos && !w.empty()) f.name = w;      // a bare word is the name
         else if (key == "name" && !value.empty()) f.name = value;
         else if (key == "has" && !value.empty()) f.has = value;
         else if (key == "model" && !value.empty()) f.model = value;
@@ -314,7 +316,7 @@ Filter filter_of(const std::vector<std::string>& words) {
         else if (key == "under" && !value.empty()) f.under = value;
         else if (key == "limit" && numbers(value, 1, v) && v[0] >= 1.0f && v[0] <= 100000.0f) f.limit = static_cast<std::size_t>(v[0]);
         else if (key == "near" && numbers(value, 4, v)) { f.near_to = true; f.at = {v[0], v[1], v[2]}; f.metres = v[3]; }
-        else throw Stop{"\"" + w + "\" is none of name=part has=Light model=part tag=part under=#12 near=x,y,z,metres selected limit=50"};
+        else throw Stop{"\"" + w + "\" is none of name (or name=part) has=Light model=part tag=part under=#12 near=x,y,z,metres selected limit=50"};
     }
     return f;
 }

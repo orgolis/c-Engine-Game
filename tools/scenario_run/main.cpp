@@ -27,6 +27,7 @@
 
 #include "scenario.h"
 
+#include "gws/platform/copy_file.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -293,7 +294,7 @@ Outcome run_against(const fs::path& file, const Options& opt) {
             const fs::path dir = res / who;
             fs::create_directories(dir, ec);
             for (const char* keep : {"render_settings.txt", "editor.ini"})
-                if (fs::exists(base / keep)) fs::copy_file(base / keep, dir / keep, fs::copy_options::overwrite_existing, ec);
+                if (fs::exists(base / keep)) gws::platform::copy_over(base / keep, dir / keep, ec);
             std::printf("  %-24s %s, round %d of %d...\n", o.name.c_str(), ours ? "new" : "old", round + 1, opt.rounds);
             std::fflush(stdout);
             auto env = switches_of(s, dir, dir / "trace.json");
@@ -356,7 +357,7 @@ Outcome run_one(const fs::path& file, const Options& opt) {
             const std::string n = e.path().filename().string();
             if (n.rfind("shot_", 0) == 0 || n == "trace.json" || n == "problems.txt" || n == "render_settings.txt" || n == "editor.ini" ||
                 n == "shots.txt")
-                fs::copy_file(e.path(), base / n, fs::copy_options::overwrite_existing, ec);
+                gws::platform::copy_over(e.path(), base / n, ec);
         }
         o.status = Outcome::New;
         o.lines.push_back("the last results are now the baseline");
@@ -373,7 +374,7 @@ Outcome run_one(const fs::path& file, const Options& opt) {
     // is the same size however the panels have been moved since.
     for (const char* keep : {"render_settings.txt", "editor.ini"})
         if (fs::exists(base / keep))
-            fs::copy_file(base / keep, res / keep, fs::copy_options::overwrite_existing, ec);
+            gws::platform::copy_over(base / keep, res / keep, ec);
 
     const std::vector<int> frames = s.pictures() ? s.shot_frames() : std::vector<int>{};
     std::string shots_env;
@@ -583,7 +584,7 @@ Outcome run_one(const fs::path& file, const Options& opt) {
             const std::string n = e.path().filename().string();
             if ((n.rfind("shot_", 0) == 0 && e.path().extension() == ".tga") || n == "trace.json" || n == "problems.txt" ||
                 n == "render_settings.txt" || n == "editor.ini" || n == "shots.txt")
-                fs::copy_file(e.path(), base / n, fs::copy_options::overwrite_existing, ec);
+                gws::platform::copy_over(e.path(), base / n, ec);
         }
         o.lines.push_back("kept as the baseline");
     }

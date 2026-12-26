@@ -19,6 +19,7 @@
 //     exits non-zero rather than silently succeeding
 // ============================================================================
 #include "gws/platform/local_link.h"
+#include "gws/platform/copy_file.h"
 #include "gws/platform/user_dirs.h"
 
 #include <algorithm>
@@ -811,8 +812,7 @@ int cmd_editor(int argc, char** argv, bool json) {
     if (request.compare(0, 7, "picture") == 0 && !out_file.empty()) {
         const fs::path made(answer.substr(0, answer.find('\n')));
         std::error_code ec;
-        fs::copy_file(made, out_file, fs::copy_options::overwrite_existing, ec);
-        if (ec) return fail("the picture is " + made.string() + ", and could not be copied to " + out_file);
+        if (!gws::platform::copy_over(made, out_file, ec)) return fail("the picture is " + made.string() + ", and could not be copied to " + out_file);
         answer = out_file + "\n";
     }
     if (json) std::printf("{\"ok\":true,\"answer\":\"%s\"}\n", json_escape(answer).c_str());

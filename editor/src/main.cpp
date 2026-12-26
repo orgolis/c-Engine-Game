@@ -139,6 +139,7 @@
 #include "game_export.h"       // Project > Export Game: the exporter, game.ini
 #include <stb_image.h>         // an exported game's window icon (decoder linked from the renderer)
 #include "gws/platform/file_dialog.h" // project export destination picker
+#include "gws/platform/copy_file.h"
 #include "gws/platform/user_dirs.h"   // diagnostics directory
 #include "physics/shape_cache.h"      // finished collision shapes, from one start to the next
 #include "scene.h"
@@ -1348,7 +1349,7 @@ static void ShowWindowsExportDialog(EditorState& es) {
                 // From outside the project: copied in, so it travels with it.
                 const fs::path dst = proj / "config" / ("icon" + fs::path(picked).extension().string());
                 fs::create_directories(dst.parent_path(), ec);
-                fs::copy_file(picked, dst, fs::copy_options::overwrite_existing, ec);
+                gws::platform::copy_over(picked, dst, ec);
                 rel = fs::relative(dst, proj, ec);
                 es.set_status("Copied the icon into the project: " + rel.generic_string());
             }
