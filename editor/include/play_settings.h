@@ -22,6 +22,7 @@
 //   fov                Camera, 70, 80, 90, 100, 110 (game; Camera = the camera's own)
 //   mouse_sensitivity  0.25 .. 4                    (controls)
 //   invert_y           On, Off                      (controls)
+//   pad_sensitivity    0.25 .. 4                    (controls: the right stick)
 //   fullscreen         On, Off                      (the game on the whole screen; F11 / Alt+Enter)
 // Graphics settings are the machine's (the same as the editor's Render
 // Settings, saved there) -- an exported game's are its own, per player (in
@@ -50,6 +51,7 @@ public:
     schizo::input::ActionStates states;
     std::string rebinding;           // the action waiting for its new key ("" none)
     int         swallowed_key = 0;   // the key that ended a rebinding: held back from the game until released
+    bool        pad_used = false;    // the player's last input came from a gamepad: names on the screen are the pad's
     float       fov = 0.0f;          // degrees; 0 = the camera's own
     int         fullscreen = -1;     // the player's last choice: 1 / 0; -1 none yet (an exported game starts as game.ini says)
 
@@ -57,6 +59,13 @@ public:
     // for (applied by main, which holds the renderer's settings).
     std::map<std::string, std::string>               graphics;
     std::vector<std::pair<std::string, std::string>> graphics_requests;
+
+    /// An action's button as a prompt shows it: of the device used last. "" when it has none.
+    std::string button_name(const std::string& action) const {
+        const int pad = map.pad(action), key = map.key(action);
+        if (pad && (pad_used || !key)) return schizo::input::pad_short_name(pad);
+        return key ? schizo::input::key_name(key) : std::string();
+    }
 
     /// A project opened: its controls, then this player's.
     void load_for_project(const std::string& project_dir, const std::string& project_name) {
@@ -107,6 +116,7 @@ public:
         if (name == "fov") return fov <= 0.0f ? "Camera" : number(fov, 0);
         if (name == "mouse_sensitivity") return number(map.mouse_sensitivity, 2);
         if (name == "invert_y") return map.invert_y ? "On" : "Off";
+        if (name == "pad_sensitivity") return number(map.pad_sensitivity, 2);
         auto it = graphics.find(name);
         return it == graphics.end() ? std::string() : it->second;
     }
@@ -114,6 +124,11 @@ public:
     bool set(const std::string& name, const std::string& value) {
         if (name == "fov") {
             fov = (value == "Camera" || value == "0") ? 0.0f : std::clamp(static_cast<float>(std::atof(value.c_str())), 40.0f, 130.0f);
+            save();
+            return true;
+        }
+        if (name == "pad_sensitivity") {
+            map.pad_sensitivity = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.05f, 10.0f);
             save();
             return true;
         }

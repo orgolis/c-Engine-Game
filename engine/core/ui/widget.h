@@ -140,6 +140,8 @@ public:
     virtual void on_press(bool) {}
     virtual void on_focus(bool) {}
     virtual void on_activate() {}
+    /// The places a gamepad stops at: the whole widget, or each of its cells.
+    virtual void stops(std::vector<UiRect>& out) const { out.push_back(rect); }
 };
 
 // ---- Concrete widgets ------------------------------------------------------

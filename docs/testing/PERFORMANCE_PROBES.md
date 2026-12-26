@@ -18,6 +18,7 @@ the camera) -- the A/B for the gun's shake.
 
 | | |
 |---|---|
+| `GWS_TEST_PAD=LS:0/1@60~200,A@120` | a pretended gamepad, by Play frame (docs/systems/GAME_UI.md, Gamepad) |
 | `GWS_TEST_UI=click:<id>@<frame>,...` | a game UI button clicked at that Play frame (`click:<grid>.<cell>` picks a slot) |
 | `... type:<text>@<frame>`, `key:Enter@<frame>` | text typed into what has the keyboard (a code field); Enter / Escape / Backspace pressed |
 | `... press:<action>[~<frames>]@<frame>` | an action's key held (see above) |

@@ -150,7 +150,7 @@ bool api_key_down(void* ctx, int key) {
     // between polls. Every listening script sees the same menu press.
     const bool menu_press = key == GLFW_KEY_ESCAPE && ImGui::GetCurrentContext() &&
                             ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-    return menu_press || key == c->simulated_key || glfwGetKey(c->window, key) == GLFW_PRESS;
+    return menu_press || (key == GLFW_KEY_ESCAPE && c->pad_escape) || key == c->simulated_key || glfwGetKey(c->window, key) == GLFW_PRESS;
 }
 bool api_mouse_down(void* ctx, int button) {
     auto* c = C(ctx);
@@ -589,7 +589,8 @@ void api_reset_controls(void*) { schizo::editor::play_settings().reset_controls(
 int api_key_for_action(void*, const char* action, char* out, int size) {
     auto& ps = schizo::editor::play_settings();
     const std::string a = action ? action : "";
-    return copy_out(ps.rebinding == a ? std::string("press a key...") : schizo::input::key_name(ps.map.key(a)), out, size);
+    const std::string name = ps.button_name(a);
+    return copy_out(ps.rebinding == a ? std::string("press a key...") : name.empty() ? std::string("None") : name, out, size);
 }
 bool api_set_setting(void*, const char* name, const char* value) {
     return name && value && schizo::editor::play_settings().set(name, value);

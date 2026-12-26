@@ -18,6 +18,9 @@
 //   flag.<key>           a world flag
 //   time                 seconds of play
 //
+// With a gamepad the pointer goes from one button (or cell) to the next: `pad`,
+// filled each frame by play_controls.cpp.
+//
 // The format is ui/ui_document.h (checked by tools/uidoc_check).
 
 #include "ui/ui_document.h"
@@ -183,15 +186,30 @@ public:
         out->PushClipRect(vmin, vmax, true);
         for (auto& d : docs_) {
             d->canvas.layout(w, h);
-            if (pointer && d.get() == top_modal) {
+            if (pad.on && d.get() == top_modal) {
+                d->canvas.pointer_step(pad.step, pad_at_ != d->path);
+                pad_at_ = d->path;
+                if (pad.press) d->canvas.pointer_button(true);
+                if (pad.release) d->canvas.pointer_button(false);
+            } else if (pointer && d.get() == top_modal) {
                 d->canvas.pointer_move(io.MousePos.x - vmin.x, io.MousePos.y - vmin.y);
                 if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) d->canvas.pointer_button(true);
                 if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) d->canvas.pointer_button(false);
             }
             if (d->layer >= covered_below) draw(d->canvas.paint(), d->canvas.scale(), out, vmin);
         }
+        if (!pad.on || !top_modal) pad_at_.clear();
+        pad.press = pad.release = false;
+        pad.step = glm::vec2(0.0f);
         out->PopClipRect();
     }
+
+    /// The gamepad in a menu, this frame.
+    struct PadStep {
+        bool      on = false;                 // it works the menu, not the mouse
+        glm::vec2 step{0.0f};                 // one place further (right and down positive)
+        bool      press = false, release = false;
+    } pad;
 
     /// Buttons and grid cells clicked since the last call: (id, cell or -1).
     std::vector<std::pair<std::string, int>> take_clicks() { return std::exchange(clicks_, {}); }
@@ -268,6 +286,7 @@ private:
 
     std::vector<std::unique_ptr<schizo::ui::UiDocument>> docs_;
     ImVec2 last_vmin_{0.0f, 0.0f};
+    std::string pad_at_;   // the document the gamepad is in
 
 public:
     /// Where an element of a shown document is on the screen (its middle), as last

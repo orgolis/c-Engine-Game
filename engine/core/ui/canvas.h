@@ -42,6 +42,12 @@ public:
     void activate();          // fire the focused widget
     Widget* focused() const;
 
+    // --- a gamepad: the pointer goes from one place to the next ---
+    /// Put the pointer on a stop: the first one when there is none yet (`fresh`), else the
+    /// nearest to where it is, else one step further in `step` (right and down positive).
+    /// At the edge it goes on at the other side. False when there is nothing to stop at.
+    bool pointer_step(glm::vec2 step, bool fresh);
+
 private:
     void collect_focusables(Widget* w);
 

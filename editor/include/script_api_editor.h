@@ -28,6 +28,7 @@ class EcsSceneBridge;
 /// instance (the table captures its address) and refreshes the pointers +
 /// mouse delta every frame.
 struct EditorScriptCtx {
+    bool pad_escape = false;   // a gamepad's Start (B in a menu): Escape to every script
     int simulated_key = 0;  // existing Play test input, also visible to script key events
     std::shared_ptr<schizo::scene::Scene> scene;
     ScenePlaybackManager* playback = nullptr;

@@ -102,7 +102,8 @@ Wind and grass (0.9.13): `set_wind(ctx, x, z, strength, gusts)` and
 
 ## Controls and settings
 
-The player's controls are **actions**, each bound to a key or mouse button:
+The player's controls are **actions**, each bound to a key or mouse button and to
+an input of a gamepad:
 `move_forward`, `move_back`, `move_left`, `move_right`, `jump`, `sprint`,
 `crouch`, `dash`, `fire`, `aim`, `reload`, `interact`, `ability_1` .. `ability_8`,
 `next_weapon`, `prev_weapon`, `last_weapon`, `weapon_1` .. `weapon_4`,
@@ -117,31 +118,65 @@ adds its own in `input.cfg` in the project folder:
 inventory = I
 label inventory = Open the bag
 dash = Q
+map = M, Pad Back
 ```
 
-A player rebinds them in the game; their choices (and mouse sensitivity,
+A player rebinds them in the game; their choices (and mouse and stick sensitivity,
 invert-Y, field of view, full screen) are kept per user and game, in the config
 folder (`games/<project>/controls.txt`).
 
 | Node | |
 |---|---|
 | **Action Pressed / Action Released** (Action) | runs when the action's key goes down / up (follows rebinding) |
-| **Rebind Action** (Action) | the next key or mouse button pressed becomes the action's; Esc cancels; then the gameplay event `input.rebound` |
+| **Rebind Action** (Action) | the next key, mouse button or gamepad input pressed becomes the action's; Esc or Start cancels; then the gameplay event `input.rebound` |
 | **Reset Controls** | back to the project's controls |
-| **Key For Action** (Action) | its key's name ("Space", "Mouse Left") |
+| **Key For Action** (Action) | its key's name ("Space", "Mouse Left"), or its input's on a gamepad ("A", "LB+X") when that was used last |
 | **Set Setting** (Name, Value), **Get Setting** (Name), **Next Setting Value** (Name) | a setting by name, below |
 
 Settings by name: `quality` (Low, Medium, High), `ambient_occlusion`,
 `reflections`, `clouds`, `volumetric` (On, Off), `shadow_quality` (Low, Medium,
 High, Ultra), `render_scale` (50%, 67%, 75%, 100% -- on restart), `vsync` (On,
 Off -- on restart), `fov` (Camera, 70 .. 110), `mouse_sensitivity` (0.05 .. 10),
+`pad_sensitivity` (0.05 .. 10: how fast the right stick turns the view),
 `invert_y` (On, Off), `fullscreen` (On, Off -- also F11 and, in a game, Alt+Enter).
 Graphics settings in the editor are the machine's: the same as the editor's
 render settings; an exported game keeps its own per player
 (`games/<project>/render_settings.txt`, docs/EXPORTING_A_GAME.md). Next Setting Value steps through a setting's
 choices, so a settings menu needs one button per setting.
 
-In UI documents, `{key.<action>}` shows an action's key ("press a key..."
+### Gamepad
+
+A pad works as soon as it is plugged in; of several, the one pressed last. Every
+action has one input on it beside its key:
+
+| Pad | Action |
+|---|---|
+| Left stick, right stick | move (halfway: at half the speed), look (slower while aiming) |
+| A, B, X, Y | `jump`, `dash`, `reload`, `interact` |
+| RT, LT | `fire`, `aim` |
+| LB, RB | `guard`, `parry` |
+| LB held with X, Y, B, A, Up, Right, Down, Left | `ability_1` .. `ability_8` |
+| Up, Right, Left, Down | `last_weapon`, `next_weapon`, `prev_weapon`, `crouch` |
+| Left stick pressed | `sprint`, until the stick is let go |
+| Right stick pressed | `lock_on` |
+| Start | Escape |
+
+In `input.cfg` the pad's input stands behind the key: `jump = Space, Pad A`,
+`ability_1 = 1, Pad LB+X` (X while LB is held), or alone: `map = Pad Back`. A line
+without one leaves the pad as it was; `Pad None` takes it away. The names are those of the table with
+`Pad` before them, also `Pad Back`, `Pad LS`, `Pad RS`, `Pad Left Stick Up` and so on. An action
+the project adds has no pad input until its line gives it one. Scripts that ask for
+an action hear the pad too; those that ask for a key (Key Pressed) don't, except for Escape.
+
+In a modal document the left stick or the cross goes from button to button (and
+through the cells of slots and skill trees), A presses, B is Escape. The names of
+buttons on the screen -- `{key.<action>}`, the hotbar, the prompt of something to pick
+up -- are those of the device used last.
+
+`GWS_TEST_PAD` pretends a pad in a test run, by Play frame:
+`LS:0/1@60~200,A@120,RS:0.5/0@140~30,LB+X@200,RT@220~10`.
+
+In UI documents, `{key.<action>}` shows an action's key or pad input ("press a key..."
 while it is being rebound) and `{setting.<name>}` a setting's value -- in
 labels and on buttons.
 

@@ -127,8 +127,8 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
     is_paused_ = false;
     is_cursor_captured_ = true;  // Host will hide+lock the OS cursor
     is_input_focused_ = false;   // Host enables this only for the focused scene surface
-    mouse_delta_x_ = 0.0f;
-    mouse_delta_y_ = 0.0f;
+    mouse_delta_x_ = mouse_delta_y_ = 0.0f;
+    stick_look_x_ = stick_look_y_ = 0.0f;
     playback_time_ = 0.0f;
     is_on_ground_ = false;
 
@@ -168,8 +168,8 @@ void ScenePlaybackManager::StopPlayback() {
     is_paused_ = false;
     is_cursor_captured_ = false;  // Host will restore the OS cursor
     is_input_focused_ = false;
-    mouse_delta_x_ = 0.0f;
-    mouse_delta_y_ = 0.0f;
+    mouse_delta_x_ = mouse_delta_y_ = 0.0f;
+    stick_look_x_ = stick_look_y_ = 0.0f;
     playback_time_ = 0.0f;
     is_on_ground_ = false;
     player_entity_ = nullptr;
@@ -302,8 +302,8 @@ void ScenePlaybackManager::UpdateMouseLook() {
     if (orbit_active_) {
         const float sens = 0.0025f * look_scale_;
         if (HasInputFocus()) {
-            orbit_yaw_ -= mouse_delta_x_ * sens;
-            orbit_pitch_ = glm::clamp(orbit_pitch_ - mouse_delta_y_ * sens * (look_invert_ ? -1.0f : 1.0f), -1.3f, 1.2f);
+            orbit_yaw_ -= mouse_delta_x_ * sens + stick_look_x_;
+            orbit_pitch_ = glm::clamp(orbit_pitch_ + (stick_look_y_ - mouse_delta_y_ * sens) * (look_invert_ ? -1.0f : 1.0f), -1.3f, 1.2f);
         }
         if (look_on_) {
             const glm::vec3 eye = player_transform->GetWorldPosition() + glm::vec3(0.0f, camera_rig_.height, 0.0f);
@@ -320,25 +320,25 @@ void ScenePlaybackManager::UpdateMouseLook() {
                 orbit_pitch_ += (want_pitch - orbit_pitch_) * (1.0f - std::exp(-5.0f * dt));
             }
         }
-        mouse_delta_x_ = 0.0f;
-        mouse_delta_y_ = 0.0f;
+        mouse_delta_x_ = mouse_delta_y_ = 0.0f;
+        stick_look_x_ = stick_look_y_ = 0.0f;
         return;
     }
     if (HasInputFocus()) {
         const float MOUSE_SENSITIVITY = 0.0025f * look_scale_;  // radians per pixel, times the player's setting
 
-        if (std::abs(mouse_delta_x_) > 0.0f) {
-            float yaw_angle = -mouse_delta_x_ * MOUSE_SENSITIVITY;
+        const float yaw_angle = -mouse_delta_x_ * MOUSE_SENSITIVITY - stick_look_x_;
+        if (std::abs(yaw_angle) > 0.0f) {
             player_transform->Rotate(glm::vec3(0.0f, 1.0f, 0.0f), yaw_angle);
         }
 
-        if (std::abs(mouse_delta_y_) > 0.0f && playback_camera_) {
+        if ((std::abs(mouse_delta_y_) > 0.0f || std::abs(stick_look_y_) > 0.0f) && playback_camera_) {
             auto camera_transform = playback_camera_->GetTransform();
             if (camera_transform) {
                 // GLFW cursor Y grows downward, and a positive rotation around
                 // local X tilts the camera up. Negate so pushing the mouse
                 // forward (cursor Y decreasing) looks up â€” standard FPS feel.
-                float pitch_angle = -mouse_delta_y_ * MOUSE_SENSITIVITY * (look_invert_ ? -1.0f : 1.0f);
+                float pitch_angle = (stick_look_y_ - mouse_delta_y_ * MOUSE_SENSITIVITY) * (look_invert_ ? -1.0f : 1.0f);
                 glm::quat current_rot = camera_transform->GetLocalRotation();
                 glm::vec3 euler = glm::eulerAngles(current_rot);
                 euler.x = glm::clamp(euler.x + pitch_angle, -1.57f, 1.57f);
@@ -346,8 +346,8 @@ void ScenePlaybackManager::UpdateMouseLook() {
             }
         }
     }
-    mouse_delta_x_ = 0.0f;
-    mouse_delta_y_ = 0.0f;
+    mouse_delta_x_ = mouse_delta_y_ = 0.0f;
+    stick_look_x_ = stick_look_y_ = 0.0f;
 }
 
 void ScenePlaybackManager::DriveCharacterController(float delta_time) {
@@ -458,10 +458,9 @@ void ScenePlaybackManager::DriveMovement(float delta_time) {
     } else if (HasInputFocus() && actions_) {
         // The player's controls by action, so a rebound key moves the player too.
         const auto& a = *actions_;
-        if (a.down("move_forward")) in.move.y += 1.0f;
-        if (a.down("move_back"))    in.move.y -= 1.0f;
-        if (a.down("move_right"))   in.move.x += 1.0f;
-        if (a.down("move_left"))    in.move.x -= 1.0f;
+        // (A stick pushed halfway walks at half the speed.)
+        in.move.y = a.value("move_forward") - a.value("move_back");
+        in.move.x = a.value("move_right") - a.value("move_left");
         in.sprint = a.down("sprint");
         in.crouch = a.down("crouch");
         in.jump_pressed = a.pressed("jump");

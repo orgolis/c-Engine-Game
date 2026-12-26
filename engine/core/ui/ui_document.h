@@ -103,6 +103,10 @@ public:
         const int r = std::min(rows - 1, static_cast<int>((py - rect.y) / ch));
         return page*cols*rows + r*cols+c;
     }
+    void stops(std::vector<UiRect>& out) const override {
+        const float cw = rect.w / static_cast<float>(cols), ch = rect.h / static_cast<float>(rows);
+        for (int i = 0; i < cols * rows; ++i) out.push_back({rect.x + static_cast<float>(i % cols) * cw, rect.y + static_cast<float>(i / cols) * ch, cw, ch});
+    }
     void on_pointer(float x, float y) override { hover_ = cell_at(x, y); }
     void on_hover(bool h) override { if (!h) hover_ = -1; }
     void on_activate() override {
@@ -242,6 +246,10 @@ public:
         for (size_t i = 0; i < c.size(); ++i)
             if (std::fabs(px - c[i].x) <= hw && std::fabs(py - c[i].y) <= hh) return static_cast<int>(i);
         return -1;
+    }
+    void stops(std::vector<UiRect>& out) const override {
+        const float w = node_w * scale_hint, h = node_h * scale_hint;
+        for (const glm::vec2& c : centres()) out.push_back({c.x - w * 0.5f, c.y - h * 0.5f, w, h});
     }
     void on_pointer(float x, float y) override { hovered = node_at(x, y); }
     void on_hover(bool h) override { if (!h) hovered = -1; }

@@ -72,6 +72,25 @@ int main() {
     d->canvas.pointer_button(false);
     check("a press and release on a button clicks it; elsewhere nothing", clicks == 1);
 
+    // A gamepad goes from button to button, and through a grid cell by cell.
+    {
+        auto m = parse_ui_document(
+            "button id=a anchor=center x=0 y=-100 w=300 h=50\nbutton id=b anchor=center x=0 y=0 w=300 h=50\n"
+            "button id=c anchor=center x=0 y=100 w=300 h=50\nslots id=bag anchor=center x=500 y=0 w=400 h=200 cols=4 rows=2\n", "menu.ui");
+        std::string got;
+        for (auto& [id, b] : m->buttons) b->on_click = [&got, id = id] { got += id; };
+        for (auto& g : m->grids) g.grid->on_click = [&got](int cell) { got += std::to_string(cell); };
+        m->canvas.layout(1920.0f, 1080.0f);
+        auto go = [&](float x, float y, bool fresh = false) {
+            m->canvas.pointer_step({x, y}, fresh);
+            m->canvas.pointer_button(true);
+            m->canvas.pointer_button(false);
+        };
+        go(0, 0, true); go(0, 1); go(0, 1); go(0, 1); go(0, -1); go(0, -1); go(1, 0); go(1, 0); go(0, 1); go(-1, 0); go(-1, 0);
+        std::printf("  stops: %s\n", got.c_str());
+        check("a gamepad steps through the buttons, round at the end, and into a grid's cells", got == "abcacb0154b");
+    }
+
     // Text set from a script.
     const bool set = set_ui_text(*d, "ammo", "empty");
     refresh_ui_bindings(*d, [](const std::string&) { UiValue v; v.found = true; v.value = 1; return v; });

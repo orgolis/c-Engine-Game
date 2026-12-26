@@ -22,6 +22,7 @@
 #include "entity.h"
 #include "entity_factory.h"
 #include "play_save.h"
+#include "play_settings.h"
 #include "scene.h"
 #include "scene_playback_manager.h"
 
@@ -130,7 +131,7 @@ public:
                 if (d2 <= it.range * it.range && (best == ecs::null_entity || d2 < best_d2)) { best = e; best_d2 = d2; }
             });
             if (best != ecs::null_entity) {
-                hud_.prompt = "E  " + w.get<ecs::Interactable>(best).prompt;
+                hud_.prompt = play_settings().button_name("interact") + "  " + w.get<ecs::Interactable>(best).prompt;
                 if (interact_pressed && !(network_interact&&network_interact(uint32_t(best))) && ecs::interact(w, pe, best, &bridge.events())) {
                     const auto* it = w.try_get<ecs::Interactable>(best);
                     if (it && !it->enabled)

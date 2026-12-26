@@ -122,6 +122,7 @@
 #include "editor_commands.h"
 #include "open_project.h"
 #include "open_documents.h"
+#include "play_controls.h"
 #include "play_mode.h"
 #include "water_surfaces.h"
 #include "water_tools.h"
@@ -268,10 +269,8 @@ static EditorState* g_editor_state = nullptr;
 // The mouse wheel for the game's controls (Wheel Up / Wheel Down), passed on
 // to whoever listened before (ImGui).
 static GLFWscrollfun g_prev_scroll_callback = nullptr;
-static double        g_wheel_notches = 0.0;   // + up, - down, not yet read by Play
-static int           g_test_key_down = 0;     // GWS_TEST_UI press:<action>: its key, held -- for the editor's own key checks too
 static void ScrollCallback(GLFWwindow* window, double dx, double dy) {
-    g_wheel_notches += dy;
+    schizo::editor::play_controls().wheel(dy);
     if (g_prev_scroll_callback) g_prev_scroll_callback(window, dx, dy);
 }
 
@@ -2234,8 +2233,8 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
                                                                              : schizo::editor::hud32(70, 75, 85, 200),
                         5.0f, 0, active ? 2.5f : 1.0f);
             // The key the slot's action is bound to (as the player has it), small when long.
-            const int code = schizo::editor::play_settings().map.key("ability_" + std::to_string(i + 1));
-            const std::string key = code ? schizo::input::key_name(code) : std::string("-");
+            std::string key = schizo::editor::play_settings().button_name("ability_" + std::to_string(i + 1));
+            if (key.empty()) key = "-";
             const float kf = key.size() > 2 ? ImGui::GetFontSize() * 0.75f : ImGui::GetFontSize();
             dl->AddText(ImGui::GetFont(), kf, ImVec2(a.x + 4, a.y + 2), schizo::editor::hud32(200, 210, 230, 220), key.c_str());
             if (s.charges_max > 1) {   // the uses left, top right
@@ -8835,7 +8834,8 @@ int main(int argc, char** argv) {
                                  editor_state.viewport_camera.GetPitch(), editor_state.viewport_camera.GetFlySpeed());
                 }
             }
-            auto key = [&](int k) { return glfwGetKey(glfw_window, k) == GLFW_PRESS || (g_test_key_down != 0 && k == g_test_key_down) ||
+            const int test_key_down = schizo::editor::play_controls().held_test_key();   // GWS_TEST_UI press:<action>
+            auto key = [&](int k) { return glfwGetKey(glfw_window, k) == GLFW_PRESS || (test_key_down != 0 && k == test_key_down) ||
                                            (test_nav_key != 0 && k == test_nav_key); };
             // GWS_TEST_ASSUME_FOCUS=1: automated runs behave as if the window had
             // the OS focus (it does not, and taking it would take the desktop's).
@@ -8919,7 +8919,8 @@ int main(int argc, char** argv) {
             // clicking the running viewport (or anywhere in a game window).
             {
                 static bool prev_esc = false, prev_sf1 = false;
-                const bool cur_esc = key(GLFW_KEY_ESCAPE);
+                const bool cur_esc = key(GLFW_KEY_ESCAPE) ||
+                                     (standalone_game_mode && playing && schizo::editor::play_controls().pad_escape());
                 const bool cur_sf1 = key(GLFW_KEY_F1) && (key(GLFW_KEY_LEFT_SHIFT) || key(GLFW_KEY_RIGHT_SHIFT));
                 // Esc frees the mouse unless the project gives Esc to the game
                 // (its pause menu); Shift+F1 always does. An exported game is
@@ -9179,22 +9180,6 @@ int main(int argc, char** argv) {
                 }
                 // The controls, once a frame, by action.
                 auto& ps = schizo::editor::play_settings();
-                static int test_press_key = 0, test_press_frames = 0;   // GWS_TEST_UI press:<action>
-                static std::vector<int> test_press_more;                // press:<action>+<action>: held together
-                // The wheel: each notch one press (down a frame, up a frame), only while the game has the mouse.
-                static int  wheel_up_left = 0, wheel_down_left = 0;
-                static bool wheel_up_now = false, wheel_down_now = false;
-                {
-                    const int steps = static_cast<int>(g_wheel_notches);
-                    g_wheel_notches -= steps;
-                    if (!pm.IsCursorCaptured()) { g_wheel_notches = 0.0; wheel_up_left = wheel_down_left = 0; }
-                    else if (steps > 0) wheel_up_left = std::min(4, wheel_up_left + steps);
-                    else if (steps < 0) wheel_down_left = std::min(4, wheel_down_left - steps);
-                    wheel_up_now = !wheel_up_now && wheel_up_left > 0;
-                    if (wheel_up_now) --wheel_up_left;
-                    wheel_down_now = !wheel_down_now && wheel_down_left > 0;
-                    if (wheel_down_now) --wheel_down_left;
-                }
                 bool player_stunned = false;
                 if (auto* player = pm.GetPlayerEntity(); player && editor_state.ecs_bridge) {
                     const auto id = editor_state.ecs_bridge->ecs_entity_id(player->GetTransform());
@@ -9202,70 +9187,36 @@ int main(int argc, char** argv) {
                         if (auto* tags = editor_state.ecs_bridge->world().try_get<schizo::ecs::GameplayTags>(static_cast<schizo::ecs::Entity>(id)))
                             player_stunned = tags->has("status.stunned");
                 }
-                auto key_held = [&](int code) {
-                    if (player_stunned) return false;
-                    if (test_press_frames > 0 && (code == test_press_key ||
-                                                  std::find(test_press_more.begin(), test_press_more.end(), code) != test_press_more.end()))
-                        return true;
-                    if (code == schizo::input::kMouseWheelUp) return wheel_up_now;
-                    if (code == schizo::input::kMouseWheelDown) return wheel_down_now;
-                    if (code >= schizo::input::kMouseButton)
-                        return !ignore_real_mouse &&
-                               glfwGetMouseButton(glfw_window, code - schizo::input::kMouseButton) == GLFW_PRESS;
-                    return code > 0 && glfwGetKey(glfw_window, code) == GLFW_PRESS;
-                };
-                // The key that just ended a rebinding is not the game's until it is let go.
-                if (ps.swallowed_key && !key_held(ps.swallowed_key)) ps.swallowed_key = 0;
-                ps.states.update(ps.map, [&](int code) { return code != ps.swallowed_key && key_held(code); });
-                editor_state.script_ctx.simulated_key = test_press_frames > 0 ? test_press_key : 0;
-                g_test_key_down = test_press_frames > 0 ? test_press_key : 0;   // (seen by the editor's own Esc too, as a real key is)
-                if (test_press_frames > 0) --test_press_frames;
-                pm.SetActions(&ps.states);
-                pm.SetLook(ps.map.mouse_sensitivity, ps.map.invert_y);
-                // Rebind Action: the next key or mouse button pressed (Esc cancels).
                 {
-                    static std::vector<int> held_at_start;
-                    static std::string waiting_for;
-                    if (ps.rebinding != waiting_for) {
-                        waiting_for = ps.rebinding;
-                        held_at_start.clear();
-                        if (!waiting_for.empty())
-                            for (int c = 32; c <= schizo::input::kMouseWheelDown; ++c) {
-                                if (c == 349) c = schizo::input::kMouseButton;
-                                if (key_held(c)) held_at_start.push_back(c);
-                            }
+                    auto& controls = schizo::editor::play_controls();
+                    schizo::editor::PlayControls::Frame cf;
+                    cf.window = glfw_window;
+                    cf.play = &pm;
+                    cf.dt = delta_time;
+                    cf.stunned = player_stunned;
+                    cf.ignore_real_input = ignore_real_mouse;
+                    // The menus drawn as windows (the engine's own pause menu, the online one) are ImGui's: it walks them itself.
+                    const bool window_menu = editor_state.game_pause_open || editor_state.online_game.input_blocked();
+                    cf.menu = ui.modal() || window_menu;
+                    cf.focused = std::getenv("GWS_TEST_ASSUME_FOCUS") || glfwGetWindowAttrib(glfw_window, GLFW_FOCUSED) == GLFW_TRUE;
+                    if (window_menu) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+                    else             ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+                    if (const std::string rebound = controls.frame(cf); !rebound.empty()) {
+                        schizo::ecs::GameplayEvent ev;
+                        ev.name = "input.rebound";
+                        ev.param = rebound;
+                        ecs_bridge.events().publish(ev);
                     }
-                    if (!waiting_for.empty()) {
-                        held_at_start.erase(std::remove_if(held_at_start.begin(), held_at_start.end(),
-                                                           [&](int c) { return !key_held(c); }), held_at_start.end());
-                        int got = 0;
-                        for (int c = 32; c <= schizo::input::kMouseWheelDown && !got; ++c) {
-                            if (c == 349) c = schizo::input::kMouseButton;
-                            if (schizo::input::key_name(c) == "None") continue;
-                            if (key_held(c) && std::find(held_at_start.begin(), held_at_start.end(), c) == held_at_start.end()) got = c;
-                        }
-                        if (got) {
-                            if (got != 256) {   // Esc cancels
-                                ps.map.set(waiting_for, got);
-                                ps.save();
-                            }
-                            schizo::ecs::GameplayEvent ev;
-                            ev.name = "input.rebound";
-                            ev.param = waiting_for;
-                            ecs_bridge.events().publish(ev);
-                            spdlog::info("[controls] {} -> {}", waiting_for, got == 256 ? std::string("(cancelled)") : schizo::input::key_name(got));
-                            ps.rebinding.clear();
-                            ps.swallowed_key = got;
-                            waiting_for.clear();
-                        }
-                    }
+                    editor_state.script_ctx.simulated_key = controls.held_test_key();
+                    editor_state.script_ctx.pad_escape = controls.pad_escape();
                 }
                 ui.refresh([&](const std::string& src) {
                     schizo::ui::UiValue v;
                     if (src.rfind("key.", 0) == 0) {
                         const std::string a = src.substr(4);
                         v.found = true;
-                        v.text = ps.rebinding == a ? "press a key..." : schizo::input::key_name(ps.map.key(a));
+                        v.text = ps.rebinding == a ? "press a key..." : ps.button_name(a);
+                        if (v.text.empty()) v.text = "None";
                         return v;
                     }
                     if (src.rfind("setting.", 0) == 0) {
@@ -9463,8 +9414,8 @@ int main(int argc, char** argv) {
                             const int n = schizo::ecs::ability_slot_count(*bar);
                             for (int i = 0; i < n; ++i) {
                                 schizo::ui::UiSlot s;
-                                const int code = ps.map.key("ability_" + std::to_string(i + 1));
-                                s.corner = code ? schizo::input::key_name(code) : std::string("-");
+                                s.corner = ps.button_name("ability_" + std::to_string(i + 1));
+                                if (s.corner.empty()) s.corner = "-";
                                 if (i < static_cast<int>(bar->slots.size()) && !bar->slots[static_cast<size_t>(i)].empty()) {
                                     const auto* d = schizo::ecs::find_ability_def(bar->slots[static_cast<size_t>(i)]);
                                     s.name = d ? d->name : bar->slots[static_cast<size_t>(i)];
@@ -9549,7 +9500,7 @@ int main(int argc, char** argv) {
                                     s.tier = l->slots[i].item.def_id.empty() ? (schizo::ecs::find_item(l->slots[i].weapon_id) ? schizo::ecs::find_item(l->slots[i].weapon_id)->rarity : -1) : l->slots[i].item.rarity;
                                 }
                                 // The slot's key in the corner, when it has one.
-                                if (const int code = ps.map.key("weapon_" + std::to_string(i + 1))) s.corner = schizo::input::key_name(code);
+                                s.corner = ps.button_name("weapon_" + std::to_string(i + 1));
                                 out.push_back(std::move(s));
                             }
                         return out;
@@ -9648,11 +9599,12 @@ int main(int argc, char** argv) {
                             // player would (or for that many: walking about)
                             const size_t tl = arg.find('~');
                             std::string acts = arg.substr(0, tl);
-                            test_press_more.clear();
+                            std::vector<int> keys;   // press:<action>+<action>: held together
                             for (size_t plus; (plus = acts.rfind('+')) != std::string::npos; acts.resize(plus))
-                                test_press_more.push_back(ps.map.key(acts.substr(plus + 1)));
-                            test_press_key = acts=="Escape" ? GLFW_KEY_ESCAPE : ps.map.key(acts);
-                            test_press_frames = tl == std::string::npos ? 4 : std::max(1, std::atoi(arg.c_str() + tl + 1));
+                                keys.push_back(ps.map.key(acts.substr(plus + 1)));
+                            keys.insert(keys.begin(), acts == "Escape" ? GLFW_KEY_ESCAPE : ps.map.key(acts));
+                            const int test_press_key = keys.front();
+                            schizo::editor::play_controls().hold_keys(std::move(keys), tl == std::string::npos ? 4 : std::max(1, std::atoi(arg.c_str() + tl + 1)));
                             spdlog::info("[test] ui: press {} (key {}) -- mouse held by Play {}, menu has input {}, game view focused {}",
                                          arg, test_press_key, pm.IsCursorCaptured(), pm.UiHasInput(), editor_state.viewport_input_focused);
                         } else if (what == "type") {

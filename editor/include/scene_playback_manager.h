@@ -238,6 +238,8 @@ public:
      * GLFW position delta and feeds it here for the player look code.
      */
     void OnMouseDelta(float dx, float dy) { mouse_delta_x_ += dx; mouse_delta_y_ += dy; }
+    /// The right stick of a gamepad: how far to turn the view now, in radians (right, up).
+    void OnStickLook(float right, float up) { stick_look_x_ += right; stick_look_y_ += up; }
 
     // ---- The player's moves (ecs/gameplay_movement.h) ----
     /// The settings the player moves with: the host hands in the player's
@@ -326,6 +328,7 @@ private:
     // Mouse delta accumulated by the host between Update() calls (raw GLFW)
     float mouse_delta_x_ = 0.0f;
     float mouse_delta_y_ = 0.0f;
+    float stick_look_x_ = 0.0f, stick_look_y_ = 0.0f;
 
     // External ground check fed into the CharacterController, since the
     // controller's GroundDetector raycast is a stub. Hard-coded floor for now.
