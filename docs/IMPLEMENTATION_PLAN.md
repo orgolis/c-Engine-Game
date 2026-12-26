@@ -13,7 +13,7 @@ kept their numbers. **NEW-17** to **NEW-20** turned up while 1f was built. **NEW
 **NEW-30** come from tests on maps of 16 and 32 km with up to 36,000 objects. They go first in 2b.
 **NEW-31** turned up with [AUD-1]. **NEW-32** to **NEW-37** are block 2f: maps that need up to
 100 s to load and more than 9 GB on the card. **NEW-38**, an AI assistant in the
-open editor, was put forward on 2026-12-26.
+open editor, was put forward on 2026-12-26. **NEW-39** turned up while NEW-37 was measured.
 
 ## The order
 
@@ -152,6 +152,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] NEW-35 · Card memory by kind, less for ray tracing and fixed pictures (M)
 - [ ] NEW-36 · A vertex of half the size (M)
 - [x] NEW-37 · Frame times that go up and down (S)
+- [x] NEW-39 · Trees ask only the pushers that can reach them (S)
 
 **2g · Put forward on 2026-12-26**
 

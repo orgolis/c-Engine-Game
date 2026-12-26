@@ -30,6 +30,7 @@
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
@@ -170,11 +171,17 @@ public:
     static constexpr uint32_t kDeformFrame = 20;
     void set_deform_frame(const glm::vec4* v, uint32_t n) {
         for (uint32_t i = 0; i < kDeformFrame; ++i) deform_frame_[i] = i < n ? v[i] : glm::vec4(0.0f);
+        deform_frame_[0].w = bones_reach_;
     }
     void set_bones(const std::vector<glm::vec4>& bones, uint64_t version) {
         if (version == bones_version_) return;
         bones_version_ = version;
         pending_bones_ = bones;
+        // How far they get from a tree's foot, so a shader can tell what cannot touch it.
+        bones_reach_ = 0.0f;
+        for (size_t i = 0; i + 2 < bones.size(); i += 3)
+            bones_reach_ = std::max({bones_reach_, glm::length(glm::vec3(bones[i])), glm::length(glm::vec3(bones[i + 1]))});
+        deform_frame_[0].w = bones_reach_;
         if (pending_bones_.empty()) pending_bones_.push_back(glm::vec4(0.0f));   // still uploads
     }
 
@@ -226,6 +233,7 @@ private:
     std::vector<uint32_t>  pending_records_;
     uint64_t               records_version_ = UINT64_MAX;
     glm::vec4              deform_frame_[kDeformFrame]{};
+    float                  bones_reach_ = 0.0f;   // the furthest end of a bone from its tree's foot
     std::vector<glm::vec4> pending_bones_;
     uint64_t               bones_version_ = UINT64_MAX;
     std::vector<glm::vec4> pending_placements_;
