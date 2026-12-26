@@ -71,7 +71,7 @@ bool walks(const Instance& obj) {
     return false;
 }
 
-bool dead(const ecs::World& w, ecs::Entity e) {
+bool dead(ecs::World& w, ecs::Entity e) {
     const auto* attrs = w.valid(e) ? w.try_get<ecs::AttributeSet>(e) : nullptr;
     return attrs && attrs->get("Health", 1) <= 0;
 }
@@ -166,19 +166,31 @@ void tick_spawners(const Scene& scene, EcsSceneBridge& bridge, ScenePlaybackMana
         const glm::mat4 m = place_of ? place_of->value : glm::mat4(1.0f);
         const glm::vec3 middle(m[3]);
         auto s = w.get<ecs::Spawner>(e);        // (placing makes entities, and those can move this one)
+        // The ground is not what it has placed already, nor the Spawner itself.
+        std::vector<physics::BodyId> not_ground;
+        const auto leave_out = [&](const Object& object) {
+            const auto body = object ? play.BodyForEntity(object->GetId()) : physics::kInvalidBody;
+            if (body != physics::kInvalidBody) not_ground.push_back(body);
+        };
+        leave_out(bridge.object_of(static_cast<uint32_t>(e)));
+        if (const auto* live = w.registry().ctx().find<Instances>())
+            for (const auto& obj : live->list)
+                if (obj.spawner == e) for (const auto& part : obj.parts) leave_out(part);
         for (s.wanted = std::min(s.wanted, 64); s.wanted > 0 && !s.failed; --s.wanted) {
             // Spread evenly over the circle, always in the same way. As high above the ground as the Spawner.
             const float n = static_cast<float>(s.made++), angle = n * 2.39996f;
             const float out = std::max(0.0f, s.radius) * std::sqrt(glm::fract(n * 0.618034f));
             glm::vec3 at = middle + glm::vec3(std::cos(angle), 0.0f, std::sin(angle)) * out;
             if (const auto* physics = play.GetPhysicsWorld(); physics && out > 0.0f) {
-                const auto ground = [&](const glm::vec3& p) { return physics->raycast(p + glm::vec3(0, 2, 0), {0, -1, 0}, 50.0f); };
+                const auto ground = [&](const glm::vec3& p) { return physics->raycast(p + glm::vec3(0, 2, 0), {0, -1, 0}, 50.0f, not_ground); };
                 const auto here = ground(middle), there = ground(at);
                 if (here.hit && there.hit) at.y += there.position.y - here.position.y;
             }
             const glm::vec3 ahead(m[2]);
             const glm::quat turn = glm::angleAxis(std::atan2(ahead.x, ahead.z), glm::vec3(0, 1, 0));
-            s.failed = !place(scene, bridge, play, s.spawn_id, at, turn, e);
+            const Object root = place(scene, bridge, play, s.spawn_id, at, turn, e);
+            s.failed = !root;
+            if (root) for (const auto& part : w.registry().ctx().get<Instances>().list.back().parts) leave_out(part);
         }
         s.wanted = 0;
         if (auto* now = w.try_get<ecs::Spawner>(e)) *now = s;

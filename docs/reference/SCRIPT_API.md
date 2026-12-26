@@ -6,7 +6,7 @@ One shared C table is exposed identically to all three scripting backends (Pytho
 so every verb below is callable from any of them. The table is the contract: its layout is
 static_asserted, and adding a verb once exposes it everywhere.
 
-**141 verbs** exposed.
+**142 verbs** exposed.
 
 | signature | notes |
 |---|---|
@@ -151,4 +151,5 @@ static_asserted, and adding a verb once exposes it everywhere.
 | `bool (*ui_set_color)(void* ctx, const char* path, const char* id, const float rgba[4])` | Recolour a shown UI element: a label's or button's text, a panel's fill (rgba 0..1). |
 | `void (*set_wind)(void* ctx, float x, float z, float strength, float gusts)` | A negative strength hands the wind back to the scene's atmosphere. |
 | `void (*foliage_push)(void* ctx, const float pos[3], float radius, float seconds)` | Bend grass away from a point (an explosion, a landing ship) within radius m, for seconds. |
+| `unsigned (*spawn_prefab)(void* ctx, const char* prefab, const float pos[3], float yaw)` | its bodies. Its first object, 0 when it cannot be read. destroy_entity takes it away; Stop too. |
 

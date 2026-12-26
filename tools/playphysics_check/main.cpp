@@ -356,17 +356,18 @@ int main() {
         auto scene = new_scene("Farm");
         put(*scene, "Floor", {0.0f, -10.0f, 0.0f}, ColliderShape::Box)->GetComponent<ColliderComponent>()->SetHalfExtents({50.0f, 10.0f, 50.0f});
         {   // A post one metre thick and two high, with health.
-            Scene drawing("Drawing");
-            auto post = put(drawing, "Post", {}, ColliderShape::Box);
+            auto drawing = std::make_shared<Scene>("Drawing");
+            auto post = put(*drawing, "Post", {}, ColliderShape::Box);
             post->GetComponent<ColliderComponent>()->SetHalfExtents({0.5f, 1.0f, 0.5f});
-            bridge.world().add<ecs::AttributeSet>(bridge.components_of(*post, true)).define("Health", 10.0f);
+            bridge.sync_and_run(drawing);
+            bridge.world().add<ecs::AttributeSet>(static_cast<ecs::Entity>(bridge.components_of(*post).entity)).define("Health", 10.0f);
             SceneSerializer::SavePrefab((folder / "post.prefab").string(), post, &bridge);
         }
         auto nest = scene->CreateEntity("Nest");
         nest->GetTransform()->SetWorldPosition({20.0f, 1.0f, 0.0f});
         auto& w = bridge.world();
-        const auto at = bridge.components_of(*nest, true);
-        w.add<ecs::Spawner>(at, ecs::Spawner{"post.prefab", 3, 0.1f, 6.0f, 0.0f, 0});
+        bridge.sync_and_run(scene);
+        w.add<ecs::Spawner>(static_cast<ecs::Entity>(bridge.components_of(*nest).entity), ecs::Spawner{"post.prefab", 3, 0.1f, 6.0f, 0.0f, 0});
         const size_t from_the_start = scene->GetEntities().size();
         const auto posts = [&] {
             std::vector<std::shared_ptr<Entity>> all;
@@ -397,14 +398,14 @@ int main() {
         }
         check(all.size() == 4 && spread && solid, "a Spawner places three, each in a place of its own, and stops (" + std::to_string(all.size() - 1) + ")");
         const uint32_t killed = all.back()->GetId();
-        w.get<ecs::AttributeSet>(bridge.components_of(*all.back(), true)).set("Health", 0.0f);
+        w.get<ecs::AttributeSet>(static_cast<ecs::Entity>(bridge.components_of(*all.back(), true).entity)).set("Health", 0.0f);
         run(1);
         const bool gone = !scene->GetEntityById(killed) && posts().size() == 3;
         run(10);
         check(gone && posts().size() == 4, "one that is killed goes, and another one comes");
         clear_ability_objects(scene, bridge, play);
-        check(scene->GetEntities().size() == from_the_start, "after Stop the scene is what it was");
         play.StopPlayback();
+        check(scene->GetEntities().size() == from_the_start, "after Stop the scene is what it was");
         set_project_root(before);
     }
 

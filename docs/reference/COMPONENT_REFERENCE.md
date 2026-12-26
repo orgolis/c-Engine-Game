@@ -251,7 +251,7 @@ reflection support for containers.
 
 ## Spawner
 
-`schizo::ecs::Spawner` — 56 bytes
+`schizo::ecs::Spawner` — 64 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
@@ -307,7 +307,7 @@ reflection support for containers.
 
 ## Ability Bar
 
-`schizo::ecs::AbilityBar` — 168 bytes
+`schizo::ecs::AbilityBar` — 192 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
