@@ -105,7 +105,6 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-21] | Shadow rays spread over several frames | Missing | needs REN-1 | M |
 | [REN-22] | Cheaper water and caustics | Partial | under the sea the caustics cost 2.4 ms, the water's surface 2.4 ns a pixel, and the caustics hold 257 MB | M |
 | [REN-23] | Ray tracing sees the LOD that is drawn | Missing | glTF meshes with LOD tiers: one acceleration structure per tier | M |
-| [REN-24] | Fade between the LODs of ordinary meshes | Partial | foliage fades, meshes jump | S |
 
 ### Physics
 
@@ -306,7 +305,6 @@ crash reports grouped by cause. See [testing/](testing/).
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
 | [DBG-1] | Record a session and replay it | Missing | then step back in time, attach it to crash reports, and replay it on a new version as a test. See the [notes](#recording-and-replay-dbg-1) | L |
-| [DBG-2] | The checks that need a GPU, in CI | Partial | four checks and the scenarios. A run with validation on should print nothing | M |
 | [DBG-4] | Tests that play the game | Partial | scenarios compare pictures, timings and the log. Missing: "the quest can be finished" | M |
 | [DBG-5] | Measure a running game from another machine | Missing | | M |
 | [DBG-6] | Compare each release's captures with the last | Partial | `trace_check --compare` does it by hand | S |
@@ -548,7 +546,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [REN-21]: https://github.com/orgolis/c-Engine-Game/issues/167
 [REN-22]: https://github.com/orgolis/c-Engine-Game/issues/166
 [REN-23]: https://github.com/orgolis/c-Engine-Game/issues/165
-[REN-24]: https://github.com/orgolis/c-Engine-Game/issues/164
 [PHY-1]: https://github.com/orgolis/c-Engine-Game/issues/163
 [PHY-2]: https://github.com/orgolis/c-Engine-Game/issues/162
 [PHY-3]: https://github.com/orgolis/c-Engine-Game/issues/161
@@ -617,7 +614,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [VFX-2]: https://github.com/orgolis/c-Engine-Game/issues/92
 [VFX-3]: https://github.com/orgolis/c-Engine-Game/issues/91
 [DBG-1]: https://github.com/orgolis/c-Engine-Game/issues/38
-[DBG-2]: https://github.com/orgolis/c-Engine-Game/issues/63
 [DBG-4]: https://github.com/orgolis/c-Engine-Game/issues/42
 [DBG-5]: https://github.com/orgolis/c-Engine-Game/issues/43
 [DBG-6]: https://github.com/orgolis/c-Engine-Game/issues/90

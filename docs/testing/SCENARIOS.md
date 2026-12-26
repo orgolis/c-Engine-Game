@@ -59,7 +59,7 @@ tests less than it says.
 ## Running
 
 ```
-scenario_run <project folder | file.scenario>... [--only name] [--accept] [--accept-last] [--validation] [--editor exe]
+scenario_run <project folder | file.scenario>... [--only name] [--accept] [--accept-last] [--validation] [--strict] [--editor exe]
 ```
 
 - With no baseline yet, a scenario reports **NEW**. Look at
@@ -125,10 +125,27 @@ within 1/255, and timings moved by under 8%.
 
 ## In CI
 
-The rendering half needs a GPU, so it runs on a developer's machine.
-`scenario_check` tests the comparing half on made-up inputs with known answers:
-reading scenario files, TGA and BMP files, picture diffs (noise under the
-tolerance, a moved block found and boxed, a size change), log problems grouped
-by shape, and timings (one slow zone, a tiny zone that doesn't count, the whole
-machine slower, a slower frame, the warm-up cut). CI builds and runs it with
-the other checks.
+The Linux job of CI has no graphics card, so it draws with Mesa's software driver
+(lavapipe), which is Vulkan on the CPU, ray queries included. It runs the checks that need a
+card (`gws test --gpu`) and then three small scenes in `tests/pictures`:
+
+| scene | what it covers |
+|---|---|
+| `shapes` | every built-in shape, metals from smooth to rough, glass, bounced light, rays |
+| `night` | lamps and a spot light with shadows, glowing bulbs, reflections, rays |
+| `ground` | a painted terrain, a lake and shadow maps, without rays |
+
+Each is compared with the picture kept in `tests/pictures/scenarios/baselines`, and drawn once
+more with the validation layers, which must have nothing to say. CI turns red when a scene looks
+different. The run's artifact **pictures** has the report with before, now and the difference.
+
+**When a change is meant to look different:** download the artifact, look at the pictures, copy
+`shot_60.tga` of each changed scene over the one in `baselines/<scene>/`, and commit it with the
+change. Do not make these baselines on a card of your own: it draws slightly differently.
+
+`--strict` makes a scenario without a baseline fail, so a new scene cannot be forgotten.
+
+`scenario_check` tests the comparing itself on made-up inputs with known answers: reading
+scenario files, TGA and BMP files, picture diffs (noise under the tolerance, a moved block found
+and boxed, a size change), log problems grouped by shape, and timings (one slow zone, a tiny zone
+that doesn't count, the whole machine slower, a slower frame, the warm-up cut).

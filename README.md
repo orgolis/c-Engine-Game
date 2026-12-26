@@ -132,8 +132,9 @@ to it.
 ./build/windows-debug/bin/gws.exe test
 ```
 
-Four checks need a GPU and are skipped unless you pass `--gpu`, because CI runners have
-none.
+The checks that need a graphics card are skipped unless you pass `--gpu`. On GitHub they
+run on Linux, with a driver that draws on the CPU, and so do three small scenes that are
+compared with [kept pictures](docs/testing/SCENARIOS.md#in-ci).
 
 ### Building from source on Linux
 
@@ -254,9 +255,9 @@ Conventions worth knowing:
   here are the quiet ones — a pass that reports a plausible wrong number, a document
   that saves without one field. Several checks exist specifically because a green
   test once certified something broken.
-- **Green CI is not the whole suite.** Four checks need a GPU and CI runners have
-  none, so a change to the renderer or device setup should be checked locally with
-  `gws test --gpu` before it merges.
+- **Green CI is not every card.** The checks that need one, and three small scenes, run
+  there with a driver that draws on the CPU. A change to the renderer or device setup
+  should also be checked on a real card with `gws test --gpu` before it merges.
 - **Runtime files do not belong in the repository.** Settings, caches, logs and crash
   reports go to per-user directories (see [Linux](#linux)); if one appears in
   `git status`, something resolved a path against the working directory.

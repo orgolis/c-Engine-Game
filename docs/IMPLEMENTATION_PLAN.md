@@ -128,13 +128,13 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] **39** · [LOG-5] · Nodes for what scripts can already do (S)
 - [x] **40** · [EDI-5] · Material graph preview on one object (S)
 - [x] **41** · [GAM-11] · Abilities with charges (S)
-- [ ] **42** · [REN-24] · Fade between levels of detail (S)
+- [x] **42** · [REN-24] · Fade between levels of detail (S)
 - [x] NEW-17 · The back of a two-sided surface is not drawn (M)
 
 **2d · Pictures that are checked without a person**
 
 - [x] **43** · [DBG-3] · `gws screenshot` (S)
-- [ ] **44** · [DBG-2] · The checks that need a GPU, in CI (M)
+- [x] **44** · [DBG-2] · The checks that need a GPU, in CI (M)
 
 **2e · Data types of their own**
 
@@ -503,17 +503,6 @@ steps 3 and 4.
 - **37 · [SHP-9]** (S) **Choose one name for the engine.** See [decision 5](#decisions).
   Change it in the window, on the start page and in the docs. *Proof:* a search for the
   other names finds nothing in these places.
-- **42 · [REN-24]** (S) **Fade between levels of detail.** `gbuffer_scene.frag` can do it
-  already, and only plants use it. Draw an ordinary mesh in both levels for a moment.
-  *Proof:* a slow drive past a mesh shows no jump.
-
-#### 2d. Pictures that are checked without a person
-
-- **44 · [DBG-2]** (M) **The checks that need a GPU, in CI.** Use lavapipe in the Linux job,
-  Mesa's Vulkan driver that runs on the CPU. It has ray queries as well. First the four
-  checks, then three small scenes with a picture to compare with, then a run with validation
-  on that has to print nothing. *Proof:* a change that breaks a shader on purpose turns CI
-  red. *After* [DBG-3].
 
 #### 2e. Data types of their own
 

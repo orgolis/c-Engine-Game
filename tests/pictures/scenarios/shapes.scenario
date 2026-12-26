@@ -1,7 +1,8 @@
-# Every built-in shape in the sun, metals from smooth to rough, and glass.
+# Every built-in shape in the sun, metals from smooth to rough, and glass. Rays, bounced light.
 scene  = scenes/shapes.scene
 frames = 60
 camera = 0,3.4,9.5, 0,1.1,-1
 shots  = 60
+settings = PRESET=Custom;RENDER_SCALE=1;SSAO=1;SSR=1;CLOUDS=0;VOLUMETRIC=1;FROXEL=1;DDGI=1;CAUSTICS=1;RAY_TRACING=1;SHADOW_RAYS=8;AO_TECHNIQUE=5;SHADOW_DISTANCE=120;DETAIL_DISTANCE=4;FOLIAGE_PATH=gpu;CLUSTER_BACKFACES=0
 perf   = off
 timeout = 900

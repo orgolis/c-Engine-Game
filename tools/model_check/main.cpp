@@ -48,6 +48,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <memory>
 #include <set>
@@ -419,7 +420,7 @@ static int check_depth_levels(VulkanDevice& device) {
         ii.mipLevels   = 1;
         ii.arrayLayers = 1;
         ii.samples     = VK_SAMPLE_COUNT_1_BIT;
-        ii.usage       = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        ii.usage       = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
         VkImage image = VK_NULL_HANDLE;
         vkCreateImage(vk, &ii, nullptr, &image);
         VkDeviceMemory memory[2] = {};
@@ -817,9 +818,17 @@ int main(int argc, char** argv) {
             for (char& c : x) c = static_cast<char>(::tolower(c));
             return x.ends_with(".glb") || x.ends_with(".gltf") || schizo::assets::can_import_model(x);
         };
+        // Without Git LFS a model is a small text that names it: nothing to load.
+        auto is_there = [](const fs::path& p) {
+            std::string head(24, ' ');
+            std::ifstream(p, std::ios::binary).read(head.data(), static_cast<std::streamsize>(head.size()));
+            if (!head.starts_with("version https://git-lfs")) return true;
+            std::printf("[skip] %s: only its Git LFS pointer is here\n", p.string().c_str());
+            return false;
+        };
         for (const char* folder : {"assets/models", "assets/test_fbx", "assets/test_usd"})
             for (const auto& e : fs::directory_iterator(folder, ec))
-                if (e.is_regular_file() && is_model(e.path().string()))
+                if (e.is_regular_file() && is_model(e.path().string()) && is_there(e.path()))
                     paths.push_back(e.path().string());
         if (paths.empty()) {
             std::printf("model_check: no inputs and assets/models not found (run from repo root)\n");

@@ -116,9 +116,8 @@ jobs:
           # script_check's C# backend shells out to `dotnet`, present on the
           # runner but not on the MSYS2 shell's PATH.
           export PATH="${PATH}:/c/Program Files/dotnet"
-          # No --gpu: texture/model/skinning_check need a Vulkan device and
-          # runners have no GPU or ICD, so `gws test` skips them and says so.
-          # Tracked by #63.
+          # No --gpu: the Windows runners have no graphics card. The checks that
+          # need one run in the Linux job, on a driver that draws on the CPU.
           # `|| rc=1`, not `rc=$?` on the next line: under the step's `set -e` a
           # failing suite ended the step right here, before the FAIL lines below
           # became annotations -- the run said only "exit code 1".
@@ -207,7 +206,11 @@ jobs:
             libvulkan-dev glslang-tools \
             libgl1-mesa-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev \
-            xorg-dev libx11-xcb-dev
+            xorg-dev libx11-xcb-dev \
+            mesa-vulkan-drivers vulkan-validationlayers xvfb
+          # Mesa's software driver: Vulkan with ray queries on the CPU, so the
+          # checks that need a card and the pictures below run here too.
+          echo "VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)" >> "$GITHUB_ENV"
 
       - name: Report toolchain versions
         run: |
@@ -238,13 +241,13 @@ jobs:
             script_check assetcook dedicated_server editor gws headless docgen projectctl worldgen \
             innerloop_check gws_tests culling_test export_check lobby_check lobby_server
 
-      - name: Run the headless check suite
+      - name: Run the check suite, with the checks that need a card
         run: |
           set -o pipefail
           # (`|| rc=1`: see the Windows step -- under `set -e` a failing suite
           # ended the step before its FAIL lines became annotations.)
           rc=0
-          ./build/linux-debug/bin/gws test | tee check-output.txt || rc=1
+          ./build/linux-debug/bin/gws test --gpu | tee check-output.txt || rc=1
           ./build/linux-debug/bin/gws run --demo --frames 120 --json || rc=1
           {
             echo "### Linux check suite"
@@ -259,6 +262,38 @@ jobs:
             done
           fi
           exit $rc
+
+      - name: Compare pictures
+        # Three small scenes (tests/pictures) drawn by the editor and compared
+        # with the pictures kept beside them, then once more with Vulkan's
+        # validation layers, which must have nothing to say. When a change is
+        # meant to look different: take the new pictures from this run's
+        # artifact (docs/testing/SCENARIOS.md, "In CI").
+        run: |
+          set -o pipefail
+          rc=0
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            ./build/linux-debug/bin/scenario_run tests/pictures --strict --validation | tee pictures.txt || rc=1
+          {
+            echo "### Pictures"
+            echo ""
+            echo '```'
+            cat pictures.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ $rc -ne 0 ]; then
+            echo "::error title=pictures::a scene looks different, or Vulkan's validation layers complain - see the run summary and the artifact 'pictures'"
+          fi
+          exit $rc
+
+      - name: Upload the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pictures
+          path: tests/pictures/scenarios/results/**
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Run CTest unit tests
         # This test already fails on main because of an engine-logic assertion
