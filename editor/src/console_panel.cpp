@@ -8,6 +8,7 @@
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/base_sink.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cstring>
@@ -24,6 +25,7 @@ namespace {
 struct Entry {
     int         level;   // spdlog::level::level_enum
     std::string text;    // fully formatted line (timestamp + level + message)
+    uint64_t    number = 0;   // counted from the start of the editor
 };
 
 // Process-global capture buffer shared by the sink (writer) and the panel
@@ -32,12 +34,13 @@ struct LogStore {
     std::mutex            mtx;
     std::deque<Entry>     entries;
     std::atomic<uint64_t> version{0};
+    uint64_t              last = 0;
     static constexpr size_t kCap = 5000;
 
     void push(int level, std::string text) {
         {
             std::lock_guard<std::mutex> lk(mtx);
-            entries.push_back(Entry{level, std::move(text)});
+            entries.push_back(Entry{level, std::move(text), ++last});
             while (entries.size() > kCap) entries.pop_front();
         }
         version.fetch_add(1, std::memory_order_relaxed);
@@ -94,6 +97,16 @@ bool contains_ci(const std::string& hay, const char* needle) {
 }
 
 } // namespace
+
+std::vector<std::string> log_lines(uint64_t since, int least_level, size_t most, uint64_t& now) {
+    std::vector<std::string> out;
+    std::lock_guard<std::mutex> lk(store().mtx);
+    now = store().last;
+    for (auto e = store().entries.rbegin(); e != store().entries.rend() && e->number > since && out.size() < most; ++e)
+        if (e->level >= least_level) out.push_back(e->text);
+    std::reverse(out.begin(), out.end());
+    return out;
+}
 
 void install_console_log_sink() {
     static bool installed = false;

@@ -1,7 +1,7 @@
 add_library(gws_platform STATIC)
 
 # Portable: resolves both OSes' rules from the environment, no OS headers.
-target_sources(gws_platform PRIVATE src/user_dirs.cpp)
+target_sources(gws_platform PRIVATE src/user_dirs.cpp src/local_link.cpp)
 
 target_include_directories(gws_platform
     PUBLIC
@@ -10,7 +10,7 @@ target_include_directories(gws_platform
 
 if(WIN32)
     target_sources(gws_platform PRIVATE src/file_dialog_windows.cpp)
-    target_link_libraries(gws_platform PRIVATE shell32 ole32 comdlg32 uuid)
+    target_link_libraries(gws_platform PRIVATE shell32 ole32 comdlg32 uuid advapi32)
 elseif(UNIX)
     target_sources(gws_platform PRIVATE src/file_dialog_linux.cpp)
 else()

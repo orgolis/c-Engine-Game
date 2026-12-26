@@ -117,6 +117,7 @@
 #include "undo_commands.h"
 #include "autosave.h"
 #include "debug_view.h"
+#include "assistant_link.h"
 #include "editor_rest.h"
 #include "edit_commands.h"
 #include "editor_commands.h"
@@ -1670,6 +1671,7 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
                 ImGui::MenuItem("Multiplayer (Network)", nullptr, &editor_state.show_network_window);
             ImGui::Separator();
             schizo::editor::debug_view().menu();
+            schizo::editor::assistant_link().menu();
             ImGui::MenuItem("Rest while nobody works with it", nullptr, &schizo::editor::editor_rest().on);
             ImGui::SetItemTooltip("Behind another window the editor draws 10 pictures a second, and 30 when nothing\n"
                                   "has been touched for ten seconds: your computer has the rest for other things.\n"
@@ -6926,6 +6928,11 @@ int main(int argc, char** argv) {
             ((frame_limit == 0 && !std::getenv("GWS_FIXED_DT") && !std::getenv("GWS_TRACE")) || std::getenv("GWS_TEST_REST"));
         schizo::editor::editor_rest().on = render_settings.editor_rests;
         schizo::editor::debug_view().begin(render_settings.show, /*watched=*/frame_limit == 0, game_window_mode);
+        if (!game_window_mode && (frame_limit == 0 || std::getenv("GWS_TEST_ASSISTANT"))) {
+            auto& link = schizo::editor::assistant_link();
+            link.access = static_cast<schizo::editor::AssistantLink::Access>(frame_limit == 0 ? render_settings.assistant : std::atoi(std::getenv("GWS_TEST_ASSISTANT")));
+            link.begin(GWS_ENGINE_VERSION, [] { glfwPostEmptyEvent(); });
+        }
         auto rest = [&, frame_began = glfwGetTime(), scene_was = static_cast<const void*>(nullptr)]() mutable {
             schizo::editor::EditorRest::Now now;
             now.seconds  = glfwGetTime();
@@ -7181,6 +7188,8 @@ int main(int argc, char** argv) {
                 int fbw = 0, fbh = 0;
                 glfwGetFramebufferSize(glfw_window, &fbw, &fbh);
                 if (fbw == 0 || fbh == 0) {
+                    schizo::editor::assistant_link().frame(editor_state, editor_state.in_launcher ? schizo::editor::AssistantLink::Where::Launcher
+                                                                                                  : schizo::editor::AssistantLink::Where::Minimised, false);
                     gws::diag::hang_waiting_for_events(true);   // (the watchdog: idle, not a hang)
                     glfwWaitEvents();   // sleep until restored (no busy spin)
                     gws::diag::hang_waiting_for_events(false);
@@ -10907,6 +10916,7 @@ int main(int argc, char** argv) {
                 if (schizo::project::draw_launcher(projects_registry, chosen, startup_safe, launcher_quit))
                     OpenProjectOrAsk(editor_state, chosen, std::exchange(startup_safe, false));   // for this time only
                 AskAboutProject(editor_state);
+                schizo::editor::assistant_link().frame(editor_state, schizo::editor::AssistantLink::Where::Launcher, false);
                 if (launcher_quit)
                     glfwSetWindowShouldClose(glfw_window, GLFW_TRUE);
             } else {
@@ -10945,11 +10955,13 @@ int main(int argc, char** argv) {
             // the mouse is let go.
             if (const float reach = editor_state.viewport_camera.GetViewDistance(); !ImGui::IsAnyItemActive() &&
                 (reach != render_settings.editor_view_distance || schizo::editor::autosave().minutes != render_settings.autosave_minutes ||
-                 schizo::editor::editor_rest().on != render_settings.editor_rests || schizo::editor::debug_view().kept() != render_settings.show)) {
+                 schizo::editor::editor_rest().on != render_settings.editor_rests ||
+                 (frame_limit == 0 && static_cast<int>(schizo::editor::assistant_link().access) != render_settings.assistant) || schizo::editor::debug_view().kept() != render_settings.show)) {
                 render_settings.editor_view_distance = reach;
                 render_settings.autosave_minutes     = schizo::editor::autosave().minutes;
                 render_settings.editor_rests         = schizo::editor::editor_rest().on;
                 render_settings.show                 = schizo::editor::debug_view().kept();
+                if (frame_limit == 0) render_settings.assistant = static_cast<int>(schizo::editor::assistant_link().access);
                 schizo::editor::save_render_settings(render_settings);
             }
             ViewportToolKeys(editor_state);
@@ -12722,6 +12734,9 @@ int main(int argc, char** argv) {
                 case EditorState::FileKey::Open:   OpenSceneFromDialog(editor_state); break;
                 case EditorState::FileKey::None:   break;
             }
+            if (!game_window_mode)
+                schizo::editor::assistant_link().frame(editor_state, schizo::editor::AssistantLink::Where::Editor,
+                                                       asset_cache.loads_in_flight() > 0 || !editor_state.tasks.idle());
             editor_state.unsaved_question.frame();   // last: it may put another scene in this one's place
             AutosaveFrame(editor_state);
 
@@ -14011,6 +14026,10 @@ int main(int argc, char** argv) {
                 schizo::editor::live_panel().record(cmd, post_processing->get_output_vk_image(),
                                                     post_processing->output_width(), post_processing->output_height());
 
+            if (render_scene && post_processing)
+                schizo::editor::assistant_link().record_view(device, post_processing->get_output_vk_image(), post_processing->output_width(),
+                                                             post_processing->output_height(), cmd);
+
             // --picture: nothing loads any more and the picture has settled: this
             // frame is the last one, and its 3D picture is kept.
             FrameCapture picture{};
@@ -14049,6 +14068,8 @@ int main(int argc, char** argv) {
               engine::vulkan::ScopedGpuZone _gz(&gpu_zones, cmd, "ImGui");
               imgui->end_frame(cmd); }  // ImGui::Render + RenderDrawData
             vkCmdEndRenderPass(cmd);
+
+            schizo::editor::assistant_link().record_window(device, swapchain, image_index, cmd);
 
             // The last frame of a --frames run records the screenshot readback
             // here, while it still owns the swapchain image.
@@ -14337,6 +14358,7 @@ int main(int argc, char** argv) {
             ImGui_ImplVulkan_RemoveTexture(viewport_ds);
         schizo::editor::live_panel().shutdown();
 
+        schizo::editor::assistant_link().end();
         imgui.reset();  // ImGui::DestroyContext + backends shutdown
 
         for (auto fb : imgui_framebuffers)

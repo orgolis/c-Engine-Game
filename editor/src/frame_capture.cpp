@@ -171,37 +171,53 @@ bool record_picture_capture(VulkanDevice& device, VkImage image, uint32_t w, uin
                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT}, cap);
 }
 
-bool write_picture_png(VulkanDevice& device, FrameCapture& cap, const std::string& path) {
-    const uint32_t w = cap.w, h = cap.h;
-    bool written = false;
-    read_and_free(device, cap, [&](const uint8_t* px) {
-        std::vector<uint8_t> rgb(size_t(w) * h * 3);
-        double sum = 0.0;
-        for (size_t i = 0; i < size_t(w) * h; ++i) {
+CapturedPicture take_capture(VulkanDevice& device, FrameCapture& cap) {
+    CapturedPicture p;
+    p.w = cap.w;
+    p.h = cap.h;
+    p.bytes_per_pixel = cap.bytes_per_pixel;
+    const size_t size = size_t(p.w) * p.h * p.bytes_per_pixel;
+    read_and_free(device, cap, [&](const uint8_t* px) { p.bytes.assign(px, px + size); });
+    return p;
+}
+
+bool write_png(const CapturedPicture& p, const std::string& path) {
+    const size_t pixels = size_t(p.w) * p.h;
+    if (pixels == 0 || p.bytes.size() != pixels * p.bytes_per_pixel) return false;
+    std::vector<uint8_t> rgb(pixels * 3);
+    double sum = 0.0;
+    for (size_t i = 0; i < pixels; ++i) {
+        const uint8_t* px = &p.bytes[i * p.bytes_per_pixel];
+        if (p.bytes_per_pixel == 4) {
+            rgb[i * 3] = px[2]; rgb[i * 3 + 1] = px[1]; rgb[i * 3 + 2] = px[0];
+        } else {
             uint16_t half[3];
-            std::memcpy(half, px + i * 8, sizeof half);
+            std::memcpy(half, px, sizeof half);
             for (int c = 0; c < 3; ++c) {
                 const float v = glm::unpackHalf1x16(half[c]);
                 // `v > 0` is false for "not a number" too.
                 rgb[i * 3 + c] = v > 0.0f ? static_cast<uint8_t>(std::min(v, 1.0f) * 255.0f + 0.5f) : uint8_t(0);
             }
-            sum += 0.2126 * rgb[i * 3] + 0.7152 * rgb[i * 3 + 1] + 0.0722 * rgb[i * 3 + 2];
         }
-        std::error_code ec;
-        const std::filesystem::path file(path);
-        if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
-        std::ofstream f(file, std::ios::binary | std::ios::trunc);
-        const int coded = f ? stbi_write_png_to_func(
-            [](void* to, void* data, int size) {
-                static_cast<std::ofstream*>(to)->write(static_cast<const char*>(data), size);
-            }, &f, int(w), int(h), 3, rgb.data(), int(w) * 3) : 0;
-        f.close();
-        written = coded != 0 && !f.fail();
-        if (written)
-            spdlog::info("[picture] wrote {} ({}x{}), mean brightness {:.1f} of 255", path, w, h, sum / (double(w) * h));
-    });
-    if (!written) spdlog::error("[picture] could not write {}", path);
+        sum += 0.2126 * rgb[i * 3] + 0.7152 * rgb[i * 3 + 1] + 0.0722 * rgb[i * 3 + 2];
+    }
+    std::error_code ec;
+    const std::filesystem::path file(path);
+    if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
+    std::ofstream f(file, std::ios::binary | std::ios::trunc);
+    const int coded = f ? stbi_write_png_to_func(
+        [](void* to, void* data, int size) {
+            static_cast<std::ofstream*>(to)->write(static_cast<const char*>(data), size);
+        }, &f, int(p.w), int(p.h), 3, rgb.data(), int(p.w) * 3) : 0;
+    f.close();
+    const bool written = coded != 0 && !f.fail();
+    if (written) spdlog::info("[picture] wrote {} ({}x{}), mean brightness {:.1f} of 255", path, p.w, p.h, sum / double(pixels));
+    else         spdlog::error("[picture] could not write {}", path);
     return written;
+}
+
+bool write_picture_png(VulkanDevice& device, FrameCapture& cap, const std::string& path) {
+    return write_png(take_capture(device, cap), path);
 }
 
 void hold_swapchain_capture(VulkanDevice& device, FrameCapture& cap, uint32_t frame, std::vector<HeldShot>& held) {

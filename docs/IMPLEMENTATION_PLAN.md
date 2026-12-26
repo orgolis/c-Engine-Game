@@ -12,7 +12,8 @@ is a wish that goes first. [AI-1] and [REN-6] belong to it, so they moved up int
 kept their numbers. **NEW-17** to **NEW-20** turned up while 1f was built. **NEW-21** to
 **NEW-30** come from tests on maps of 16 and 32 km with up to 36,000 objects. They go first in 2b.
 **NEW-31** turned up with [AUD-1]. **NEW-32** to **NEW-37** are block 2f: maps that need up to
-100 s to load and more than 9 GB on the card. **NEW-38** is a wish for the very end.
+100 s to load and more than 9 GB on the card. **NEW-38**, an AI assistant in the
+open editor, was put forward on 2026-12-26.
 
 ## The order
 
@@ -151,6 +152,10 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] NEW-35 · Card memory by kind, less for ray tracing and fixed pictures (M)
 - [ ] NEW-36 · A vertex of half the size (M)
 - [x] NEW-37 · Frame times that go up and down (S)
+
+**2g · Put forward on 2026-12-26**
+
+- [ ] NEW-38 · An AI assistant in the open editor (M)
 
 ### Step 3: What a game cannot do without
 
@@ -384,7 +389,6 @@ Each group matters for one kind of game. **The group you choose moves up to righ
 - [ ] **167** · [SHP-4] · A module format (M)
 - [ ] **168** · [SHP-8] · Mods (L)
 - [ ] **169** · [UI-5] · The game UI without ImGui (M)
-- [ ] NEW-38 · The editor as a tool for an AI assistant (M)
 
 ### Not in the order
 
@@ -559,6 +563,15 @@ this and lets the objects themselves come and go.
 - **NEW-36** (M) **A vertex of half the size.** 48 bytes today. Normal and tangent fit into 4
   bytes each. It touches every shader that reads vertices, so it is done alone. *Proof:* the
   same picture, and half the memory. *After* NEW-32, NEW-35.
+
+#### 2g. Put forward
+
+- **NEW-38** (M) **An AI assistant in the open editor.** A running editor answers
+  requests from the same machine: list and change objects and components through the commands
+  that Undo knows, say which scene, selection and windows are open, give a picture of the
+  viewport. The editor asks its user
+  the first time ([how to use it](AI_ASSISTANT.md)). *Proof:* an object is made, changed and undone from outside while
+  a person works in the editor.
 
 ### 3. What a game cannot do without
 
@@ -1091,12 +1104,6 @@ Nothing before them waits for them.
 - **169 · [UI-5]** (M) **The game UI without ImGui.** The canvas already makes a list of
   what to draw (`UiDrawList`), and ImGui draws it today. Draw that list with a pipeline of
   our own. *Proof:* the test game's menus look the same.
-- **NEW-38** (M) **The editor as a tool for an AI assistant.** A running editor answers
-  requests from the same machine: list and change objects and components through the commands
-  that Undo knows, say which scene, selection and windows are open, give a picture of the
-  viewport. Off by default. *Proof:* an object is made, changed and undone from outside while
-  a person works in the editor.
-
 ### Waiting for a place
 
 - **NEW-10** (L) **Several people edit one scene together.** One editor opens a session and

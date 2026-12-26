@@ -1,6 +1,9 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace schizo::editor {
 
@@ -10,6 +13,10 @@ namespace schizo::editor {
  * main() (before the heavy startup logging) so those lines are captured too.
  */
 void install_console_log_sink();
+
+/// The lines of the log after number `since`, those of `least_level` (spdlog's: 2 info, 3 warning,
+/// 4 error) and above, at most the last `most`. `now` gets the number of the last one there is.
+std::vector<std::string> log_lines(std::uint64_t since, int least_level, std::size_t most, std::uint64_t& now);
 
 /**
  * @class ConsolePanel

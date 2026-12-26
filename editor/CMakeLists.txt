@@ -13,6 +13,7 @@ add_library(editor_core STATIC
     src/undo_redo_manager.cpp
     src/water_stamp.cpp
     src/objects_step.cpp
+    src/object_properties.cpp
     src/object_copies.cpp
     src/object_clipboard.cpp
     src/viewport_pick.cpp
@@ -136,6 +137,8 @@ target_sources(editor
         src/definitions_window.cpp
         src/open_project.cpp
         src/play_contacts.cpp
+        src/assistant_link.cpp
+        src/assistant_scene.cpp
         src/play_controls.cpp
         src/play_mode.cpp
         src/scene_change.cpp

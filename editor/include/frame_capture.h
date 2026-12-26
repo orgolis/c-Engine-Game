@@ -39,6 +39,15 @@ bool record_picture_capture(gws::renderer::gpu::VulkanDevice& device, VkImage im
 /// written. Frees the capture.
 bool write_picture_png(gws::renderer::gpu::VulkanDevice& device, FrameCapture& cap, const std::string& path);
 
+/// The bytes of a capture whose frame is done, and the .png of them: the second part takes a
+/// tenth of a second and needs no card, so it can go into another thread.
+struct CapturedPicture {
+    uint32_t w = 0, h = 0, bytes_per_pixel = 4;   // 4: the window (BGRA), 8: the 3D picture (half floats)
+    std::vector<uint8_t> bytes;
+};
+CapturedPicture take_capture(gws::renderer::gpu::VulkanDevice& device, FrameCapture& cap);
+bool write_png(const CapturedPicture& picture, const std::string& path);
+
 /// GWS_TEST_SHOTS_ASYNC: a capture read back once its frame's fence has been
 /// waited on anyway (no stall), kept in memory at half size, and written when
 /// the run ends -- a sequence of frames with the timing of an ordinary run.

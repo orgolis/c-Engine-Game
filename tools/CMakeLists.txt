@@ -250,6 +250,15 @@ if(MINGW)
     target_link_options(autosave_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
+# assistant_check: what an AI assistant asks of the open editor arrives, is read as it was
+# meant, and several changes are one undo step or none.
+add_executable(assistant_check assistant_check/main.cpp)
+target_link_libraries(assistant_check PRIVATE editor_core gws_platform)
+target_compile_features(assistant_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(assistant_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
 # objectedit_check: undo for what the Inspector changes on an object. It reads the
 # editor's source for every setter that is called there, sets it, takes it back, and
 # compares the object's text.

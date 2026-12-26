@@ -1059,6 +1059,11 @@ std::string keep_changed_components(CoalescedEdit& edit) {
     return verb + names;
 }
 
+std::vector<uint8_t> component_state(EcsSceneBridge& bridge, const schizo::scene::Entity& object) {
+    const auto at = bridge.components_of(object);
+    return at ? object_state(*at.world, static_cast<ecs::Entity>(at.entity)) : std::vector<uint8_t>{};
+}
+
 bool apply_component_state(EcsSceneBridge& bridge, const schizo::scene::Entity& object,
                            const std::vector<uint8_t>& state) {
     const auto at = bridge.components_of(object, /*make=*/true);

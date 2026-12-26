@@ -18,9 +18,11 @@
 //   * no subcommand lies about what it did — anything unimplemented says so and
 //     exits non-zero rather than silently succeeding
 // ============================================================================
+#include "gws/platform/local_link.h"
 #include "gws/platform/user_dirs.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -28,6 +30,7 @@
 #include <sstream>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <vector>
 #include <cstdint>
 
@@ -669,6 +672,154 @@ int cmd_screenshot(int argc, char** argv) {
     return 0;
 }
 
+// ---- editor: the open editor, from outside ------------------------------------
+
+const char* const kEditorHelp =
+    "gws editor <request> -- works in the editor that is open. A change is on the screen with\n"
+    "the next frame; nothing is saved or loaded for it. The editor asks its user the first time\n"
+    "(View > AI assistant).\n"
+    "\n"
+    "see:\n"
+    "  state                      project, scene, selection, windows, camera, last step\n"
+    "  events [since]             what has happened: steps, selection, Play, windows, messages\n"
+    "  watch                      the same as it happens, until Ctrl+C\n"
+    "  log [n] [warnings|errors]  the Output panel\n"
+    "  find [name=part] [has=Light] [model=part] [tag=part] [under=#12]\n"
+    "       [near=x,y,z,metres] [selected] [limit=50]\n"
+    "  show [object] [all]        its settings, those that are not as always; none: the selected one\n"
+    "  show scene                 sky, fog, wind\n"
+    "  ground x,z                 how high the ground is there\n"
+    "  picture [window] [--out <file.png>]   the 3D view, or the whole window\n"
+    "\n"
+    "change (each is one step for Ctrl+Z):\n"
+    "  do < file                  blocks as below, all of them or none\n"
+    "  undo, redo                 only steps that were made this way\n"
+    "  select <object|none>       look x,y,z,tx,ty,tz    look <object> from=10\n"
+    "  play, pause, stop          save    open <scene>\n"
+    "  commands, run <command>    what the command palette (Ctrl+P) has\n"
+    "\n"
+    "An object is #12 (from `find`), its ID in the scene file (x871), or a name only it has.\n"
+    "\n"
+    "blocks:\n"
+    "  [SET #12]            also [SET #12 #13] and [SET where has=Light near=0,0,0,20]\n"
+    "  AT=4,0,2             where it is in the world     TURN=0,90,0  degrees    SIZE=2 or 1,2,1\n"
+    "  ON_GROUND=0.5        so far above the ground      PARENT=#7 or none\n"
+    "  LIGHT_INTENSITY=5    any line that `show` lists; a component it lacks comes with its lines\n"
+    "  Health.current=50    the gameplay components      ADD=Health    REMOVE=Light\n"
+    "  [ADD]                a new object: NAME=, MODEL=assets/models/crate.glb or SHAPE=cube, ...\n"
+    "  [COPY #12]           a copy of it, with the lines below changed\n"
+    "  [PREFAB assets/prefabs/House.prefab]\n"
+    "  [DELETE #12]\n"
+    "  [SCENE]              FOG=..., as `show scene` lists them\n"
+    "\n"
+    "  --pid <n>            which editor, when more than one is open\n"
+    "  --wait <seconds>     for the answer (default 120: its user may have to allow it first)\n";
+
+struct OpenEditor { std::string pid, version, project, scene; };
+std::vector<OpenEditor> open_editors() {
+    std::vector<OpenEditor> out;
+    const fs::path cache = gws::platform::user_dir(gws::platform::UserDir::Cache);
+    std::error_code ec;
+    for (const auto& f : fs::directory_iterator(cache / "assistant", ec)) {
+        if (f.path().extension() != ".txt") continue;
+        OpenEditor e;
+        std::ifstream in(f.path());
+        for (std::string l; std::getline(in, l);) {
+            const auto equals = l.find('=');
+            const std::string key = l.substr(0, equals), value = equals == std::string::npos ? "" : l.substr(equals + 1);
+            if (key == "pid") e.pid = value;
+            else if (key == "version") e.version = value;
+            else if (key == "project") e.project = value;
+            else if (key == "scene") e.scene = value;
+        }
+        in.close();
+        if (!e.pid.empty() && gws::platform::local_server_there("editor-" + e.pid)) out.push_back(std::move(e));
+        else fs::remove(f.path(), ec);      // of one that went down
+    }
+    return out;
+}
+
+int cmd_editor(int argc, char** argv, bool json) {
+    const auto fail = [&](const std::string& why) {
+        if (json) std::printf("{\"ok\":false,\"answer\":\"%s\"}\n", json_escape(why).c_str());
+        else      std::fprintf(stderr, "gws editor: %s%s", why.c_str(), !why.empty() && why.back() == '\n' ? "" : "\n");
+        return 1;
+    };
+    std::string request, out_file, pid;
+    double      wait = 120.0;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--json") continue;
+        if ((a == "--out" || a == "--pid" || a == "--wait") && i + 1 < argc) {
+            const std::string v = argv[++i];
+            if (a == "--out") out_file = v;
+            else if (a == "--pid") pid = v;
+            else wait = std::max(1.0, std::atof(v.c_str()));
+            continue;
+        }
+        // name="Old Lamp" comes here without its quotes.
+        const auto equals = a.find('=');
+        const bool space = a.find(' ') != std::string::npos;
+        request += (request.empty() ? "" : " ");
+        request += !space ? a : equals != std::string::npos ? a.substr(0, equals + 1) + "\"" + a.substr(equals + 1) + "\"" : argc == 3 || request.empty() ? a : "\"" + a + "\"";
+    }
+    if (request.empty() || request == "help") { std::printf("%s", kEditorHelp); return 0; }
+    if (request == "do") {
+        std::string body;
+        char part[4096];
+        for (size_t n; (n = std::fread(part, 1, sizeof part, stdin)) > 0;) body.append(part, n);
+        request += "\n" + body;
+    }
+
+    const auto editors = open_editors();
+    if (editors.empty())
+        return fail("no editor is open that can be asked. One is needed from version 0.9.55 on, with View > AI assistant not on Never");
+    const OpenEditor* to = nullptr;
+    for (const auto& e : editors) if (pid.empty() ? editors.size() == 1 : e.pid == pid) to = &e;
+    if (!to) {
+        std::string all = "which one? --pid ...\n";
+        for (const auto& e : editors) all += "  " + e.pid + "  " + (e.project.empty() ? "no project" : e.project) + "  " + e.scene + "\n";
+        return fail(all);
+    }
+
+    const auto ask = [&](const std::string& what, std::string& answer) {
+        std::string text;
+        switch (gws::platform::ask_local("editor-" + to->pid, what, text, wait)) {
+            case gws::platform::LinkResult::Ok: break;
+            case gws::platform::LinkResult::NobodyThere: answer = "the editor is gone"; return false;
+            case gws::platform::LinkResult::TimedOut:    answer = "the editor did not answer in time"; return false;
+            case gws::platform::LinkResult::Failed:      answer = "the editor broke off"; return false;
+        }
+        answer = text.size() > 3 ? text.substr(3) : std::string();
+        return text.compare(0, 3, "OK\n") == 0;
+    };
+    std::string answer;
+    if (request == "watch") {
+        for (std::string since = "0";;) {
+            if (!ask("events " + since, answer)) return fail(answer);
+            if (answer.compare(0, 13, "nothing since") != 0) {
+                std::printf("%s", answer.c_str());
+                std::fflush(stdout);
+                const auto line = answer.rfind('\n', answer.size() - 2);
+                const std::string last = answer.substr(line == std::string::npos ? 0 : line + 1);
+                since = last.substr(0, last.find(' '));
+            }
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+    }
+    if (!ask(request, answer)) return fail(answer);
+    if (request.compare(0, 7, "picture") == 0 && !out_file.empty()) {
+        const fs::path made(answer.substr(0, answer.find('\n')));
+        std::error_code ec;
+        fs::copy_file(made, out_file, fs::copy_options::overwrite_existing, ec);
+        if (ec) return fail("the picture is " + made.string() + ", and could not be copied to " + out_file);
+        answer = out_file + "\n";
+    }
+    if (json) std::printf("{\"ok\":true,\"answer\":\"%s\"}\n", json_escape(answer).c_str());
+    else      std::printf("%s", answer.c_str());
+    return 0;
+}
+
 int usage() {
     std::printf(
         "gws — GameWorldshaper engine CLI (%s)\n"
@@ -716,6 +867,8 @@ int usage() {
         "                         (default: the editor's own start view)\n"
         "     --size <w>x<h>      default 1920x1080\n"
         "     --project <dir>     default: the project the scene lies in\n"
+        "  editor <request>     see and change what is open in the editor right now\n"
+        "                       (`gws editor help`)\n"
         "\n"
         "every command accepts --json. exit code is the contract: 0 = success.\n",
         GWS_ENGINE_VERSION);
@@ -727,6 +880,7 @@ int usage() {
 int main(int argc, char** argv) {
     g_exe_dir = fs::absolute(fs::path(argv[0])).parent_path();
 
+    if (argc > 1 && std::strcmp(argv[1], "editor") == 0) return cmd_editor(argc, argv, has_flag(argc, argv, "--json"));
     if (argc < 2 || has_flag(argc, argv, "--help") || has_flag(argc, argv, "-h"))
         return usage();
 

@@ -24,6 +24,7 @@
 | [Sounds and music](systems/AUDIO.md) | sound sources, which files work, long files |
 | [Online play](systems/ONLINE_PLAY.md) | hosted co-op, raids and duels, lobby codes |
 | [Exporting a game](EXPORTING_A_GAME.md) | a folder a player can start without tools |
+| [An AI assistant](AI_ASSISTANT.md) | it sees the open editor and changes the scene live |
 | [The test game](systems/TEST_GAME.md) | a small complete game made with the engine |
 
 ## The world and the picture

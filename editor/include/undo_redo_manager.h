@@ -136,6 +136,14 @@ public:
     void PushFinished(std::unique_ptr<EditorCommand> command);
 
     /**
+     * All steps from here to EndGroup are one, called `name` of what they were. Or, with
+     * CancelGroup, none: what they did is undone. For changes that only make sense together.
+     */
+    void BeginGroup();
+    void EndGroup(const std::function<std::string(const std::vector<std::string>&)>& name);
+    void CancelGroup();
+
+    /**
      * Undo last command
      */
     void Undo();
@@ -196,6 +204,8 @@ private:
     void ForgetOldest();
     std::vector<std::unique_ptr<EditorCommand>> undo_stack_;
     std::vector<std::unique_ptr<EditorCommand>> redo_stack_;
+    std::vector<std::unique_ptr<EditorCommand>> group_;
+    bool                                        grouping_ = false;
     // While the game runs: how many steps are from before it, and what could be redone then.
     bool        playing_ = false;
     std::size_t before_play_ = 0;

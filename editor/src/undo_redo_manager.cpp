@@ -2,7 +2,11 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
+#include <memory>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace schizo::editor {
 
@@ -19,9 +23,31 @@ void UndoRedoManager::FinishOpenEdits() {
 
 void UndoRedoManager::PushFinished(std::unique_ptr<EditorCommand> command) {
     if (!command) return;
+    if (grouping_) { group_.push_back(std::move(command)); return; }
     undo_stack_.push_back(std::move(command));
     redo_stack_.clear();
     ForgetOldest();
+}
+
+void UndoRedoManager::BeginGroup() {
+    FinishOpenEdits();
+    group_.clear();
+    grouping_ = true;
+}
+
+void UndoRedoManager::EndGroup(const std::function<std::string(const std::vector<std::string>&)>& name) {
+    if (!std::exchange(grouping_, false)) return;
+    auto all = std::exchange(group_, {});
+    if (all.empty()) return;
+    std::vector<std::string> what;
+    for (const auto& c : all) what.push_back(c->GetDescription());
+    PushFinished(std::make_unique<CommandGroup>(std::move(all), name(what)));
+}
+
+void UndoRedoManager::CancelGroup() {
+    if (!std::exchange(grouping_, false)) return;
+    const auto all = std::exchange(group_, {});
+    for (auto c = all.rbegin(); c != all.rend(); ++c) (*c)->Undo();
 }
 
 void UndoRedoManager::ForgetOldest() {

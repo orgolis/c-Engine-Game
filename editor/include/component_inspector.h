@@ -39,6 +39,10 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::E
 // ("Edit Health", "Add Movement", "Remove Weapon", "Edit Inventory, Equipment").
 std::string keep_changed_components(CoalescedEdit& edit);
 
+/// All the gameplay components of an object that has some, as the bytes that such a change
+/// (CoalescedEdit) is made of.
+std::vector<uint8_t> component_state(EcsSceneBridge& bridge, const schizo::scene::Entity& object);
+
 // Puts the components in `state` (a reported edit's before or after) back on
 // `object`: those it names as absent are removed. Where they are is looked up
 // now, not when the edit was made: its ECS entity is another one after a delete
