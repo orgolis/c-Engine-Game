@@ -809,7 +809,7 @@ endif()
 # the settle window is exercised exactly rather than flakily.
 add_executable(materialcache_check materialcache_check/main.cpp)
 target_include_directories(materialcache_check PRIVATE ../editor/include)
-target_link_libraries(materialcache_check PRIVATE gws_assets gws_logging)
+target_link_libraries(materialcache_check PRIVATE gws_assets gws_logging gws_platform)
 target_compile_features(materialcache_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(materialcache_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -1152,7 +1152,7 @@ target_compile_features(gbufferresize_check PRIVATE cxx_std_20)
 add_executable(terraingpu_check terraingpu_check/main.cpp
     ${CMAKE_SOURCE_DIR}/editor/src/terrain_meshes.cpp ${CMAKE_SOURCE_DIR}/editor/src/terrain_materials.cpp)
 target_include_directories(terraingpu_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
-target_link_libraries(terraingpu_check PRIVATE renderer scene gws_jobs gws_assets)
+target_link_libraries(terraingpu_check PRIVATE renderer scene gws_jobs gws_assets gws_platform)
 target_compile_features(terraingpu_check PRIVATE cxx_std_20)
 
 # scenedraws_check: the list of draws that stays from frame to frame
@@ -1164,7 +1164,7 @@ add_executable(scenedraws_check scenedraws_check/main.cpp
     ${CMAKE_SOURCE_DIR}/editor/src/scene_draws.cpp
     ${CMAKE_SOURCE_DIR}/editor/src/terrain_meshes.cpp ${CMAKE_SOURCE_DIR}/editor/src/terrain_materials.cpp)
 target_include_directories(scenedraws_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
-target_link_libraries(scenedraws_check PRIVATE editor_core renderer scene gws_ecs gws_jobs gws_assets gws_serialization meshoptimizer gws_model_import tinygltf)
+target_link_libraries(scenedraws_check PRIVATE editor_core renderer scene gws_ecs gws_jobs gws_assets gws_serialization meshoptimizer gws_model_import tinygltf gws_platform)
 target_compile_features(scenedraws_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(scenedraws_check PRIVATE -static -static-libgcc -static-libstdc++)
@@ -1176,7 +1176,7 @@ endif()
 # (load failure) and false-cull regressions without launching the editor.
 add_executable(model_check model_check/main.cpp ${CMAKE_SOURCE_DIR}/editor/src/collider_mesh.cpp)
 target_include_directories(model_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
-target_link_libraries(model_check PRIVATE renderer scene gws_ecs gws_jobs gws_serialization meshoptimizer gws_model_import tinygltf)
+target_link_libraries(model_check PRIVATE renderer scene gws_ecs gws_jobs gws_serialization meshoptimizer gws_model_import tinygltf gws_platform)
 target_compile_features(model_check PRIVATE cxx_std_20)
 
 # modelimport_check: one plate with a picture, written in every model format
