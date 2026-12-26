@@ -208,7 +208,9 @@ it or turned 35 degrees from it -- one foot at a time, the other holding --
 and then steps back to where the clip has it, a little lifted on the way (a
 shuffle when turning on the spot). Standing still a moment with a foot held
 off its spot, that foot steps back into the stance. Where a held foot is past
-the leg's reach the hips come down for it. A teleport lets go at once.
+the leg's reach the hips come down for it. A teleport lets go at once. On
+something that moves or turns (a lift, a platform: docs/systems/DOORS_AND_LIFTS.md)
+the feet are held on that thing, not in the world, and ride along with it.
 `GWS_NO_FOOT_LOCK=1` turns it off.
 
 ## Feet on the ground
@@ -464,8 +466,6 @@ library, `player@melee.glb` (a copy beside rifleman.glb for the swordsmen), made
 - The player is not knocked down (its camera is in its body), knockdowns are
   not shown to online guests yet, and a ragdoll is not powered (no motors
   holding a pose for a stumble): a knockdown is limp, then a get-up clip.
-- Feet are held in the world: a character standing on something that moves
-  (a lift, a vehicle) would leave its feet behind until they step.
 - No additive layers yet (a breathing or recoil layer added onto any pose), and
   no montage sections or branching. Online, the host sends parameters (an NPC's
   look, aim and flinch; scripts' montages and graph parameters), never poses:
