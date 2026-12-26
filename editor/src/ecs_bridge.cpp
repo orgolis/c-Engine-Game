@@ -1385,9 +1385,9 @@ void EcsSceneBridge::sync_and_run(
     //
     // The second pass is the original code, run for whatever the first could
     // not do: authoritative entities, components the ECS does not have yet,
-    // removals. With few entities the first goes over them alone. (It was left out for
-    // those once, and a small scene never came to rest: all of it counted as moved in
-    // every frame, for the draw list too.)
+    // removals. With few entities the first goes over all of them by itself, in every
+    // frame: that costs next to nothing, and what the ECS side wrote where the scene
+    // decides is put right again. (What the second pass touches counts as moved.)
     shadow.resize(oop_tf.size());
     auto& serial = impl_->needs_serial;
     serial.assign(oop_tf.size(), 1);
@@ -1405,7 +1405,7 @@ void EcsSceneBridge::sync_and_run(
         // Per entity, so a frame where the list changed still skips every
         // entity that kept its slot: a reused slot was mirrored by the
         // last sync, and its ECS entity and components persisted.
-        const bool may_skip = !force_full_mirror && impl_->have_prev_mirror &&
+        const bool may_skip = !force_full_mirror && impl_->have_prev_mirror && oop_tf.size() >= kParallelMirrorMin &&
                               impl_->oop_cstamp.size() == oop_tf.size();
         const uint64_t since = impl_->prev_sync_begin;
         const auto& cst = impl_->oop_cstamp;
@@ -1733,7 +1733,7 @@ void EcsSceneBridge::sync_and_run(
     }
     impl_->prev_sync_begin = sync_begin;
     // (An object on the serial path is mirrored in every frame.)
-    impl_->still = incremental && created_ == 0 && destroyed_ == 0 && matrices_written_ == 0 && std::find(serial.begin(), serial.end(), 1) == serial.end();
+    impl_->still = incremental && shadow.size() >= kParallelMirrorMin && created_ == 0 && destroyed_ == 0 && matrices_written_ == 0 && std::find(serial.begin(), serial.end(), 1) == serial.end();
 
     next("sync.verify");
     // --- Verify: the ECS world matrix must equal the OOP one. A match
