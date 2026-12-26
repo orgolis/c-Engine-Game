@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -149,6 +150,8 @@ struct ThreadBuffer {
     ~ThreadBuffer();             // unregisters from the profiler (defined below)
 };
 
+ThreadBuffer& thread_buffer();   // the calling thread's (below)
+
 class Profiler {
 public:
     // Never destroyed: threads that end during process exit still hand their
@@ -159,6 +162,10 @@ public:
         uint64_t total_ns = 0;   // summed across ALL threads (total CPU work)
         uint64_t max_ns   = 0;   // slowest single call
         uint32_t calls    = 0;
+        // On the main thread alone: the frame waits for these.
+        uint64_t main_ns  = 0;
+        uint64_t own_ns   = 0;          // ... without the zones inside it
+        const char* under = nullptr;    // the zone it was in, for the longest call
     };
 
     void register_buffer(ThreadBuffer* b) {
@@ -189,6 +196,7 @@ public:
         bool slow = false;
         uint64_t begin = 0, end = 0;
         {
+        const uint32_t main_thread = thread_buffer().thread_id;   // (before the lock: the first call takes it too)
         end = now_ns();
         std::lock_guard<std::mutex> lk(mutex_);
         begin = frame_begin_ns_;
@@ -206,14 +214,30 @@ public:
         retired_.clear();
         last_.clear();
         last_frame_ns_ = end - frame_begin_ns_;
-        auto accumulate = [this](const Event& e) {
+        // A thread's zones are noted as they end, so from the back each comes after the one it is in.
+        struct Open { const Event* e = nullptr; TagStat* s = nullptr; };
+        Open open[ZoneStack::kMax];
+        uint32_t thread = ~0u;
+        for (auto it = frame_events_.rbegin(); it != frame_events_.rend(); ++it) {
+            const Event& e = *it;
             TagStat& s = last_[e.tag];
             const uint64_t d = e.end_ns - e.start_ns;
             s.total_ns += d;
             s.calls    += 1;
-            if (d > s.max_ns) s.max_ns = d;
-        };
-        for (const Event& e : frame_events_) accumulate(e);
+            const bool longest = d > s.max_ns;
+            if (longest) s.max_ns = d;
+            if (e.thread_id != thread) { thread = e.thread_id; std::fill(std::begin(open), std::end(open), Open{}); }
+            if (thread != main_thread) continue;
+            s.main_ns += d;
+            s.own_ns  += d;
+            if (e.depth >= ZoneStack::kMax) continue;
+            open[e.depth] = {&e, &s};
+            if (e.depth == 0) continue;
+            const Open& in = open[e.depth - 1];
+            if (!in.e || in.e->start_ns > e.start_ns || in.e->end_ns < e.end_ns) continue;   // it is still open
+            in.s->own_ns -= d;
+            if (longest) s.under = in.e->tag;
+        }
         if (sink) sink_events_.swap(frame_events_);
 
         // A frame that took absurdly long is the single most useful thing this

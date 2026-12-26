@@ -59,6 +59,7 @@
 // migration is a separate pass.)
 #include "jobs/job_system.h"
 #include "tracking_panel.h"
+#include "performance_panel.h"
 #include "live_panel.h"      // View > Debug switches: the live switches and a before/after split
 #include "memory/memory.h"
 #include "vulkan/hzb_streak.h"   // HZB hysteresis table
@@ -1648,7 +1649,7 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             ImGui::MenuItem("Animation State Machine", nullptr, &editor_state.show_anim_graph);
             ImGui::MenuItem("VFX Stack", nullptr, &editor_state.show_vfx_stack);
             ImGui::MenuItem("Items and Weapons", nullptr, &editor_state.show_items);
-            ImGui::MenuItem("Performance (Stage 14)", nullptr, &editor_state.show_performance);
+            ImGui::MenuItem("Performance", nullptr, &editor_state.show_performance);
             ImGui::MenuItem("Tracking (timeline, compare)", nullptr, &editor_state.show_tracking);
             ImGui::MenuItem("Shaders (hot reload)", nullptr, &editor_state.show_shaders);
             ImGui::MenuItem("Debug switches", nullptr, &editor_state.show_live);
@@ -3749,39 +3750,8 @@ void ShowPlaybackControls(EditorState& editor_state) {
     }
 }
 
-// ============================================================================
-// Performance Overlay (Master Plan Stage 14 — Pillar N: one profiler overlay)
-// ============================================================================
-//
-// A single window surfacing every hot path the engine exposes, replacing the
-// older Phase-6 CPU/GPU panels that read a now-superseded profiler:
-//   N1 CPU    — canonical gws::profile::Profiler per-tag zones (the same ones
-//               the spdlog frame report prints), sorted + colored by tag.
-//   N2 GPU    — engine::vulkan::GPUProfiler per-pass timestamp timings.
-//   N3 Memory — gws::memory per-tag live/peak + any registered allocators.
-//   N4 Net    — engine::network::NetProfiler view (offline until a transport
-//               is live in the session; lights up in Stage 7 integration).
-
-// Fed by the networking layer when a session is live (Stage 7 integration);
-// stays zero in a plain editor session, so the Net section reads "offline".
+// Fed by the networking layer while a session is live; shown in the Performance window.
 engine::network::NetProfiler g_editor_net_profiler;
-
-static ImU32 PerfTagColor(const char* tag) {
-    // Stable pastel hue derived from the tag so each subsystem keeps its color.
-    uint32_t h = 2166136261u;
-    for (const char* c = tag; *c; ++c) h = (h ^ static_cast<uint8_t>(*c)) * 16777619u;
-    float r, g, b;
-    ImGui::ColorConvertHSVtoRGB((h % 360) / 360.0f, 0.55f, 0.85f, r, g, b);
-    return ImGui::GetColorU32(ImVec4(r, g, b, 1.0f));
-}
-
-static void PerfFmtBytes(char* buf, size_t n, uint64_t bytes) {
-    const char* unit[] = {"B", "KB", "MB", "GB"};
-    double v = static_cast<double>(bytes);
-    int i = 0;
-    while (v >= 1024.0 && i < 3) { v /= 1024.0; ++i; }
-    std::snprintf(buf, n, "%.1f %s", v, unit[i]);
-}
 
 // Spawn a local multiplayer test session (Unreal-style "Play as N clients"):
 // save the current scene to a shared file, become the host, and launch
@@ -4011,289 +3981,6 @@ void ShowShadersWindow(EditorState& editor_state) {
                                       ImVec2(-1, -1), ImGuiInputTextFlags_ReadOnly);
         }
     }
-    ImGui::End();
-}
-
-void ShowPerformanceOverlay(EditorState& editor_state) {
-    if (!editor_state.show_performance) return;
-
-    ImGui::SetNextWindowPos(ImVec2(1090, 40), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(410, 580), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Performance", &editor_state.show_performance)) { ImGui::End(); return; }
-
-    // ---- Frame header + rolling history (last completed frame's stats) ----
-    auto& cpu = gws::profile::Profiler::instance();
-    const double frame_ms = cpu.last_frame_ns() / 1.0e6;
-    static float hist[120] = {};
-    static int   hist_i = 0;
-    hist[hist_i] = static_cast<float>(frame_ms);
-    hist_i = (hist_i + 1) % IM_ARRAYSIZE(hist);
-    char overlay[64];
-    const bool resting = schizo::editor::editor_rest().resting() > 0.0;
-    std::snprintf(overlay, sizeof overlay, "%.2f ms  (%.0f FPS)%s",
-                  frame_ms, frame_ms > 0.0 ? 1000.0 / frame_ms : 0.0, resting ? ", resting" : "");
-    ImGui::PlotLines("##frame", hist, IM_ARRAYSIZE(hist), hist_i, overlay, 0.0f, 33.0f, ImVec2(0.0f, 45.0f));
-    // ---- Trace (the tracking tool, trace.h): the raw timeline of the last frames ----
-    {
-        bool rec = gws::trace::enabled();
-        if (ImGui::Checkbox("Record trace", &rec)) gws::trace::set_enabled(rec);
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!rec);
-        if (ImGui::Button("Save trace")) {
-            std::string dir = gws::platform::user_dir(gws::platform::UserDir::Diagnostics).string();
-            if (dir.empty()) dir = "diagnostics";
-            char name[64];
-            std::snprintf(name, sizeof name, "/traces/trace_%lld.json",
-                          static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(
-                              std::chrono::system_clock::now().time_since_epoch()).count()));
-            gws::trace::request_write(dir + name);
-        }
-        ImGui::EndDisabled();
-        ImGui::SetItemTooltip("The last frames' zones on every thread, the GPU's, counters and warnings,\n"
-                              "as Chrome trace JSON: open it in ui.perfetto.dev.");
-        ImGui::SameLine();
-        if (ImGui::Button("Tracking...")) editor_state.show_tracking = true;
-        ImGui::SetItemTooltip("The timeline, each zone's cost, memory over time, the issues found,\n"
-                              "and two captures compared zone by zone.");
-        if (rec)
-            ImGui::TextDisabled("%zu / %zu frames, one zone %.0f ns", gws::trace::frames_recorded(),
-                                gws::trace::capacity(), gws::trace::zone_cost_ns());
-        const std::string last = gws::trace::last_written();
-        if (!last.empty()) ImGui::TextWrapped("Saved: %s", last.c_str());
-    }
-    // ---- Memory (memtrack.h): every C++ allocation, by the zone that made it ----
-    if (gws::mem::active() && ImGui::CollapsingHeader("Memory (CPU)")) {
-        const gws::mem::FrameMem m = gws::mem::last_frame();
-        constexpr double MB = 1024.0 * 1024.0;
-        ImGui::Text("Heap %.1f MB in %lld blocks (peak %.1f MB)", double(m.live_bytes) / MB,
-                    static_cast<long long>(m.live_count), double(m.peak_bytes) / MB);
-        ImGui::Text("This frame: %lld allocations (%.1f KB), %lld frees", static_cast<long long>(m.allocs),
-                    double(m.alloc_bytes) / 1024.0, static_cast<long long>(m.frees));
-        if (m.process_private)
-            ImGui::Text("Process %.1f MB private, %.1f MB in RAM; not seen here %.1f MB", double(m.process_private) / MB,
-                        double(m.process_working_set) / MB, double(m.untracked) / MB);
-        ImGui::SetItemTooltip("Not seen here: memory C libraries, the graphics driver and the OS took without\n"
-                              "operator new (the process's private bytes less the tracked heap).");
-        static bool by_frame = false;
-        ImGui::Checkbox("Sort by this frame's allocations", &by_frame);
-        auto zs = gws::mem::zones();
-        if (by_frame)
-            std::sort(zs.begin(), zs.end(), [](const auto& a, const auto& b) { return a.frame_alloc_bytes > b.frame_alloc_bytes; });
-        if (ImGui::BeginTable("##memzones", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Zone");
-            ImGui::TableSetupColumn("Live MB");
-            ImGui::TableSetupColumn("Blocks");
-            ImGui::TableSetupColumn("Allocs/frame");
-            ImGui::TableHeadersRow();
-            for (size_t i = 0; i < zs.size() && i < 20; ++i) {
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn(); ImGui::TextUnformatted(zs[i].zone);
-                ImGui::TableNextColumn(); ImGui::Text("%.2f", double(zs[i].live_bytes) / MB);
-                ImGui::TableNextColumn(); ImGui::Text("%lld", static_cast<long long>(zs[i].live_count));
-                ImGui::TableNextColumn(); ImGui::Text("%lld", static_cast<long long>(zs[i].frame_allocs));
-            }
-            ImGui::EndTable();
-        }
-    }
-    // ---- GPU memory and commands (gpumem.h, gws_vk_track.h) ----
-    if (gws::gpumem::active() && ImGui::CollapsingHeader("Memory and commands (GPU)")) {
-        const gws::gpumem::FrameGpu g = gws::gpumem::last_frame();
-        constexpr double MB = 1024.0 * 1024.0;
-        ImGui::Text("Device memory %.1f MB in %lld allocations (%.1f MB on the GPU's own heaps; peak %.1f MB)",
-                    double(g.live_bytes) / MB, static_cast<long long>(g.live_count),
-                    double(g.live_device_local) / MB, double(g.peak_bytes) / MB);
-        if (g.vma_blocks)
-            ImGui::Text("VMA: %.1f MB used of %.1f MB in its blocks", double(g.vma_used) / MB, double(g.vma_blocks) / MB);
-        if (g.budget_known) {
-            ImGui::Text("Driver: %.1f MB used of a %.1f MB budget; not seen here %.1f MB",
-                        double(g.usage_device_local) / MB, double(g.budget_device_local) / MB, double(g.untracked) / MB);
-            ImGui::SetItemTooltip("The driver's own count for this process on the GPU's heaps (VK_EXT_memory_budget),\n"
-                                  "less what the engine allocated: the swapchain, driver internals.");
-        }
-        schizo::editor::ShowGpuMemoryKinds();
-        const gws::gpumem::CmdFrame& c = g.cmd;
-        ImGui::Text("This frame: %llu draws (%llu indexed, %llu indirect), %llu dispatches",
-                    static_cast<unsigned long long>(c.draws + c.draws_indexed + c.draws_indirect),
-                    static_cast<unsigned long long>(c.draws_indexed), static_cast<unsigned long long>(c.draws_indirect),
-                    static_cast<unsigned long long>(c.dispatches));
-        ImGui::Text("  %llu copies (%.1f KB of buffers), %llu clears, %llu barriers (%llu items)",
-                    static_cast<unsigned long long>(c.copies), double(c.copy_bytes) / 1024.0,
-                    static_cast<unsigned long long>(c.clears), static_cast<unsigned long long>(c.barriers),
-                    static_cast<unsigned long long>(c.barrier_items));
-        ImGui::Text("  %llu render passes, %llu pipeline binds, %llu descriptor binds, %llu push constants",
-                    static_cast<unsigned long long>(c.render_passes), static_cast<unsigned long long>(c.pipeline_binds),
-                    static_cast<unsigned long long>(c.descriptor_binds), static_cast<unsigned long long>(c.push_constants));
-        auto sites = gws::gpumem::sites();
-        std::sort(sites.begin(), sites.end(), [](const auto& a, const auto& b) { return a.live_bytes > b.live_bytes; });
-        if (ImGui::BeginTable("##gpumemsites", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Allocated at");
-            ImGui::TableSetupColumn("Live MB");
-            ImGui::TableSetupColumn("Allocations");
-            ImGui::TableHeadersRow();
-            for (size_t i = 0; i < sites.size() && i < 20; ++i) {
-                if (sites[i].live_count <= 0) break;
-                const char* site = sites[i].site;
-                for (const char* q = site; *q; ++q)
-                    if (*q == '/' || *q == '\\') site = q + 1;
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn(); ImGui::TextUnformatted(site);
-                ImGui::TableNextColumn(); ImGui::Text("%.2f", double(sites[i].live_bytes) / MB);
-                ImGui::TableNextColumn(); ImGui::Text("%lld", static_cast<long long>(sites[i].live_count));
-            }
-            ImGui::EndTable();
-        }
-    }
-    ImGui::Separator();
-
-    // ---- N1 CPU (canonical scoped-zone profiler) ----
-    if (ImGui::CollapsingHeader("CPU (N1)", ImGuiTreeNodeFlags_DefaultOpen)) {
-        std::vector<std::pair<std::string, gws::profile::Profiler::TagStat>>
-            rows(cpu.last_frame().begin(), cpu.last_frame().end());
-        std::sort(rows.begin(), rows.end(),
-                  [](const auto& a, const auto& b) { return a.second.total_ns > b.second.total_ns; });
-        const double denom = frame_ms > 0.0 ? frame_ms : 1.0;
-        if (rows.empty()) ImGui::TextDisabled("no zones this frame");
-        for (const auto& [tag, s] : rows) {
-            const double ms = s.total_ns / 1.0e6;
-            char lbl[96];
-            std::snprintf(lbl, sizeof lbl, "%s  %.2fms x%u", tag.c_str(), ms, s.calls);
-            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, PerfTagColor(tag.c_str()));
-            ImGui::ProgressBar(static_cast<float>(ms / denom), ImVec2(-FLT_MIN, 0.0f), lbl);
-            ImGui::PopStyleColor();
-        }
-    }
-
-    // ---- N2 GPU (per-pass timestamps) ----
-    if (ImGui::CollapsingHeader("GPU (N2)", ImGuiTreeNodeFlags_DefaultOpen)) {
-        auto& gpu = engine::vulkan::GPUProfiler::instance();
-        const auto& passes = gpu.get_all_timings();
-        const float gpu_total = gpu.get_total_gpu_time_ms();
-        ImGui::Text("total %.2f ms   load %.0f%%", gpu_total, gpu.get_gpu_load_percent());
-        ImGui::SameLine();
-        // Reading a live overlay off a screen and retyping it is how a
-        // performance report gets rounded, reordered and half-remembered. One
-        // button puts the exact numbers somewhere they can be pasted, and the
-        // log line means a report can be reconstructed after the fact.
-        if (ImGui::SmallButton("Copy breakdown")) {
-            std::vector<const engine::vulkan::GPUProfiler::PassTiming*> sorted;
-            for (const auto& [n, t] : passes) sorted.push_back(&t);
-            std::sort(sorted.begin(), sorted.end(),
-                      [](const auto* a2, const auto* b2) { return a2->duration_ms > b2->duration_ms; });
-            std::string rep = "GPU breakdown - total " +
-                              std::to_string(gpu_total) + " ms\n";
-            for (const auto* t : sorted) {
-                char row[160];
-                std::snprintf(row, sizeof row, "  %-18s %7.3f ms  %5.1f%%\n",
-                              t->name.c_str(), t->duration_ms,
-                              gpu_total > 0.0f ? 100.0f * t->duration_ms / gpu_total : 0.0f);
-                rep += row;
-            }
-            ImGui::SetClipboardText(rep.c_str());
-            spdlog::info("[perf] {}", rep);
-            editor_state.set_status("GPU breakdown copied to the clipboard");
-        }
-        if (passes.empty()) {
-            ImGui::TextDisabled("no GPU timings (timestamps disabled?)");
-        } else {
-            std::vector<const engine::vulkan::GPUProfiler::PassTiming*> ps;
-            for (const auto& [name, p] : passes) ps.push_back(&p);
-            std::sort(ps.begin(), ps.end(),
-                      [](const auto* a, const auto* b) { return a->duration_ms > b->duration_ms; });
-            const float gdenom = gpu_total > 0.0f ? gpu_total : 1.0f;
-            for (const auto* p : ps) {
-                char lbl[96];
-                std::snprintf(lbl, sizeof lbl, "%s  %.2fms", p->name.c_str(), p->duration_ms);
-                ImGui::PushStyleColor(ImGuiCol_PlotHistogram, PerfTagColor(p->name.c_str()));
-                ImGui::ProgressBar(p->duration_ms / gdenom, ImVec2(-FLT_MIN, 0.0f), lbl);
-                ImGui::PopStyleColor();
-            }
-        }
-    }
-
-    // ---- N3 Memory (per-tag attribution + registered allocators) ----
-    if (ImGui::CollapsingHeader("Memory (N3)", ImGuiTreeNodeFlags_DefaultOpen)) {
-        const gws::memory::MemorySnapshot snap = gws::memory::snapshot_memory();
-        char tb[32];
-        PerfFmtBytes(tb, sizeof tb, snap.total_live_bytes);
-        ImGui::Text("live %s in %zu allocs", tb, snap.total_live_count);
-        bool any = false;
-        for (const auto& u : snap.tags) {
-            if (u.stats.live_bytes == 0 && u.stats.peak_bytes == 0) continue;
-            any = true;
-            char lb[32], pb[32];
-            PerfFmtBytes(lb, sizeof lb, u.stats.live_bytes);
-            PerfFmtBytes(pb, sizeof pb, u.stats.peak_bytes);
-            ImGui::BulletText("%-9s %s  (peak %s, x%zu)", u.name, lb, pb, u.stats.live_count);
-        }
-        if (!any) {
-#if GWS_MEMORY_TRACKING
-            ImGui::TextDisabled("per-tag tracking on; nothing routed through allocate_tracked yet");
-#else
-            ImGui::TextDisabled("per-tag tracking compiled out (release build)");
-#endif
-        }
-
-        auto allocs = gws::memory::AllocatorRegistry::instance().snapshot();
-        if (!allocs.empty()) {
-            ImGui::Separator();
-            ImGui::TextDisabled("allocators (used / reserved, frag):");
-            for (const auto& [name, st] : allocs) {
-                const float occ = st.total_reserved
-                    ? static_cast<float>(st.total_allocated) / static_cast<float>(st.total_reserved) : 0.0f;
-                char ub[32], rb[32];
-                PerfFmtBytes(ub, sizeof ub, st.total_allocated);
-                PerfFmtBytes(rb, sizeof rb, st.total_reserved);
-                char lbl[112];
-                std::snprintf(lbl, sizeof lbl, "%s  %s/%s  frag %zu%%", name.c_str(), ub, rb, st.fragmentation);
-                ImGui::ProgressBar(occ, ImVec2(-FLT_MIN, 0.0f), lbl);
-            }
-        }
-    }
-
-    // ---- N4 Network (bandwidth / RTT / loss / rollback) ----
-    if (ImGui::CollapsingHeader("Network (N4)", ImGuiTreeNodeFlags_DefaultOpen)) {
-        const engine::network::NetProfileView& v = g_editor_net_profiler.view();
-        if (v.peers == 0 && v.total_bytes_sent == 0 && v.total_bytes_recv == 0) {
-            ImGui::TextDisabled("offline — no active transport in this session");
-        } else {
-            ImGui::Text("peers %zu   RTT %u ms   loss %.1f%%", v.peers, v.rtt_ms, v.packet_loss * 100.0f);
-            ImGui::Text("up %.1f kbit/s   down %.1f kbit/s",
-                        v.send_bps * 8.0 / 1000.0, v.recv_bps * 8.0 / 1000.0);
-            ImGui::Text("rollback last %zu (max %zu)", v.rollback_last, v.rollback_max);
-        }
-    }
-
-    // ---- N5 Frame capture (one-frame draw/dispatch-list snapshot) ----
-    if (ImGui::CollapsingHeader("Frame Capture (N5)", ImGuiTreeNodeFlags_DefaultOpen)) {
-        auto& fc = gws::profile::FrameCapture::instance();
-        if (ImGui::Button(fc.armed() ? "Arming... (next frame)" : "Capture Next Frame"))
-            fc.arm();
-        if (fc.has_capture()) {
-            const gws::profile::CapturedFrame& cap = fc.last();
-            ImGui::SameLine();
-            if (ImGui::Button("Save .txt")) {
-                const std::string txt = fc.to_text();
-                if (std::FILE* f = std::fopen("frame_capture.txt", "wb")) {
-                    std::fwrite(txt.data(), 1, txt.size(), f);
-                    std::fclose(f);
-                    spdlog::info("[frame-capture] wrote frame_capture.txt ({} bytes)", txt.size());
-                }
-            }
-            ImGui::Text("frame #%llu  -  %zu draws, %llu tris",
-                        static_cast<unsigned long long>(cap.frame_index), cap.draw_count(),
-                        static_cast<unsigned long long>(cap.total_triangles()));
-            ImGui::BeginChild("##capture_list", ImVec2(0.0f, 160.0f), true);
-            for (const gws::profile::CapturedDraw& d : cap.draws) {
-                ImGui::Text("%-11s %-16s sm%u  v%u i%u%s",
-                            d.pass.c_str(), d.label.c_str(), d.submesh,
-                            d.vertices, d.indices, d.blend ? " [blend]" : "");
-            }
-            ImGui::EndChild();
-        } else {
-            ImGui::TextDisabled("no capture yet - click Capture Next Frame");
-        }
-    }
-
     ImGui::End();
 }
 
@@ -10970,7 +10657,7 @@ int main(int argc, char** argv) {
                                                     editor_state.commands,
                                                     editor_state.extension_api);
             }
-            { GWS_PROFILE_ZONE("ui_performance"); ShowPerformanceOverlay(editor_state); }
+            { GWS_PROFILE_ZONE("ui_performance"); schizo::editor::draw_performance_panel(editor_state, g_editor_net_profiler.view()); }
             if (static bool test_open = std::getenv("GWS_TEST_TRACKING") != nullptr; test_open) {
                 editor_state.show_tracking = true;   // automation: the Tracking window open
                 test_open = false;

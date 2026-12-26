@@ -1,8 +1,11 @@
 #pragma once
 
+#include "profiler/calm_times.h"
+
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
+#include <utility>
 
 struct ImDrawList;
 struct ImVec2;
@@ -71,6 +74,7 @@ private:
 
     // The frame's cost, smoothed; and what it was when the picture was kept.
     float cpu_avg_ = 0, gpu_avg_ = 0;
+    gws::profile::Calm<std::pair<float, float>> shown_;   // the two, as they stand there
     float cpu_before_ = 0, gpu_before_ = 0;
     char  before_label_[96] = {};
 };

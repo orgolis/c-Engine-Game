@@ -229,14 +229,16 @@ void LivePanel::draw(bool* open, float cpu_ms, float gpu_ms) {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Each switch you flip first keeps a picture of the viewport as it was.\n"
                           "Move the camera and the picture no longer matches: take a new one.");
-    ImGui::Text("Frame now:    CPU %6.2f ms   GPU %6.2f ms", cpu_avg_, gpu_avg_);
+    // (Read twice a second: a number that changes with every frame cannot be read.)
+    const auto [cpu_shown, gpu_shown] = shown_.get(ImGui::GetTime(), [&] { return std::pair(cpu_avg_, gpu_avg_); });
+    ImGui::Text("Frame now:    CPU %6.2f ms   GPU %6.2f ms", cpu_shown, gpu_shown);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("CPU: the main thread's own work a frame (waits for the GPU and vsync left out).\n"
                           "GPU: every timed pass. Both smoothed over about a third of a second.");
     if (ready_) {
         const auto pct = [](float now, float was) { return was > 0.001f ? 100.0f * (now - was) / was : 0.0f; };
         ImGui::Text("Frame before: CPU %6.2f ms   GPU %6.2f ms", cpu_before_, gpu_before_);
-        const float dc = pct(cpu_avg_, cpu_before_), dg = pct(gpu_avg_, gpu_before_);
+        const float dc = pct(cpu_shown, cpu_before_), dg = pct(gpu_shown, gpu_before_);
         ImGui::TextColored(std::fabs(dg) > 5 || std::fabs(dc) > 5 ? ImVec4(1, 0.8f, 0.3f, 1) : ImVec4(0.6f, 0.6f, 0.6f, 1),
                            "Change:       CPU %+5.1f %%    GPU %+5.1f %%", dc, dg);
     }

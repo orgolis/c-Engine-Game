@@ -1,5 +1,6 @@
 #include "tracking_panel.h"
 
+#include "profiler/calm_times.h"
 #include "profiler/capture.h"
 #include "profiler/gpumem.h"
 #include "profiler/live_switches.h"
@@ -534,8 +535,12 @@ void draw_memory(State& s) {
     if (ImGui::BeginTable("##live", 2, ImGuiTableFlags_SizingStretchSame)) {
         ImGui::TableNextColumn();
         if (gws::mem::active()) {
-            auto zs = gws::mem::zones();
-            std::sort(zs.begin(), zs.end(), [](const auto& x, const auto& y) { return x.live_bytes > y.live_bytes; });
+            static gws::profile::Calm<decltype(gws::mem::zones())> held;
+            const auto& zs = held.get(ImGui::GetTime(), [] {
+                auto all = gws::mem::zones();
+                std::sort(all.begin(), all.end(), [](const auto& x, const auto& y) { return x.live_bytes > y.live_bytes; });
+                return all;
+            });
             ImGui::TextDisabled("CPU heap, by the zone that allocated");
             for (size_t i = 0; i < zs.size() && i < 14; ++i)
                 ImGui::Text("%8.2f MB  x%-7lld %s", double(zs[i].live_bytes) / MB, static_cast<long long>(zs[i].live_count), zs[i].zone);
@@ -545,8 +550,12 @@ void draw_memory(State& s) {
         ImGui::TableNextColumn();
         if (gws::gpumem::active()) {
             ShowGpuMemoryKinds();
-            auto ss = gws::gpumem::sites();
-            std::sort(ss.begin(), ss.end(), [](const auto& x, const auto& y) { return x.live_bytes > y.live_bytes; });
+            static gws::profile::Calm<decltype(gws::gpumem::sites())> held;
+            const auto& ss = held.get(ImGui::GetTime(), [] {
+                auto all = gws::gpumem::sites();
+                std::sort(all.begin(), all.end(), [](const auto& x, const auto& y) { return x.live_bytes > y.live_bytes; });
+                return all;
+            });
             ImGui::TextDisabled("GPU memory, by the file:line that allocated");
             for (size_t i = 0; i < ss.size() && i < 14; ++i) {
                 if (ss[i].live_bytes <= 0) break;
@@ -830,7 +839,8 @@ void draw_compare(State& s) {
 
 void ShowGpuMemoryKinds() {
     using gws::gpumem::Kind;
-    const gws::gpumem::FrameGpu g = gws::gpumem::last_frame();
+    static gws::profile::Calm<gws::gpumem::FrameGpu> held;
+    const gws::gpumem::FrameGpu& g = held.get(ImGui::GetTime(), [] { return gws::gpumem::last_frame(); });
     constexpr double MB = 1024.0 * 1024.0;
     if (!ImGui::BeginTable("##gpumemkinds", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) return;
     ImGui::TableSetupColumn("Graphics memory for");

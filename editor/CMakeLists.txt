@@ -205,6 +205,7 @@ target_sources(editor
         src/net_session.cpp
         src/online_game.cpp
         src/tracking_panel.cpp
+        src/performance_panel.cpp
         src/live_panel.cpp
         src/debug_shapes.cpp
         src/debug_view.cpp

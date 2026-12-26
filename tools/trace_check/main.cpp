@@ -20,6 +20,7 @@
 #include "memory/frame_allocator.h"
 #include "profiler/gpumem.h"
 #include "profiler/capture.h"
+#include "profiler/calm_times.h"
 #include "jobs/job_system.h"
 
 #include <nlohmann/json.hpp>
@@ -664,6 +665,58 @@ static void open_zones_live() {
           "open zones: a thread with nothing open is left out");
 }
 
+// What the Performance window shows: what a zone costs itself, and numbers that stand still.
+static void costs_to_read() {
+    using namespace gws::profile;
+    auto& prof = Profiler::instance();
+    const auto wait = [](uint64_t ns) { for (const uint64_t to = now_ns() + ns; now_ns() < to;) {} };
+    prof.end_frame();
+    prof.begin_frame();
+    {
+        GWS_PROFILE_ZONE("read.whole");
+        wait(400000);
+        { GWS_PROFILE_ZONE("read.part"); wait(1000000); { GWS_PROFILE_ZONE("read.piece"); wait(300000); } }
+        { GWS_PROFILE_ZONE("read.part"); wait(200000); }
+        std::thread([&] { GWS_PROFILE_ZONE("read.part"); wait(500000); }).join();
+    }
+    prof.end_frame();
+    const auto& all = prof.last_frame();
+    const auto of = [&](const char* tag) { const auto it = all.find(tag); return it != all.end() ? it->second : Profiler::TagStat{}; };
+    const auto whole = of("read.whole"), part = of("read.part"), piece = of("read.piece");
+    check(whole.own_ns == whole.main_ns - part.main_ns && part.own_ns == part.main_ns - piece.main_ns && piece.own_ns == piece.main_ns,
+          "a zone's own time is without the zones inside it");
+    check(part.calls == 3 && part.total_ns >= part.main_ns + 500000, "what another thread did is not the main thread's");
+    check(!whole.under && part.under == std::string("read.whole") && piece.under == std::string("read.part"), "and each knows what it is a part of");
+
+    CalmTimes calm;
+    const auto names = [&] { std::string s; for (const auto& r : calm.rows()) s += std::string(static_cast<size_t>(r.depth), '>') + r.name + " "; return s; };
+    int new_numbers = 0;
+    double now = 0.0;
+    // Sixty frames a second: b takes a little longer than a in every second half second, and both change all the time.
+    const auto second = [&](double a, double b, int frames) {
+        for (int i = 0; i < frames; ++i, now += 1.0 / 60.0) {
+            const double shake = i % 2 ? 0.5 : -0.5;
+            calm.add("a", "all", a + shake, a + shake, 1);
+            calm.add("b", "all", b - shake, b - shake, 1);
+            calm.add("all", nullptr, a + b, 0.0, 1);
+            if (i % 30 == 0) calm.add("seldom", nullptr, 3.0, 3.0, 1);
+            new_numbers += calm.end_frame(i == 7 ? 40.0 : 16.0, now);
+        }
+    };
+    second(2.0, 1.9, 61);
+    const std::string first = names();
+    const double a_was = calm.rows().size() > 1 ? calm.rows()[1].ms : 0.0;
+    check(new_numbers == 3 && first == "all >a >b seldom " && std::abs(a_was - 2.0) < 0.05,
+          "numbers for the eye: averages, twice a second (" + std::to_string(new_numbers) + ": " + first + std::to_string(a_was) + ")");
+    second(2.0, 2.1, 60);
+    check(names() == first, "two that cost about the same do not change places");
+    second(2.0, 4.0, 60);
+    check(names() == "all >b >a seldom ", "one that costs clearly more goes up");
+    calm.hold = true;
+    second(9.0, 1.0, 60);
+    check(names() == "all >b >a seldom " && calm.rows()[1].ms < 5.0, "held, nothing changes");
+}
+
 int main(int argc, char** argv) {
     if (argc > 3 && std::string(argv[1]) == "--compare") return compare_files(argv[2], argv[3]);
     if (argc > 1) return summarise(argv[1]);
@@ -1066,6 +1119,7 @@ int main(int argc, char** argv) {
     sampler_live();
     memwatch_detector();
     memwatch_sites_live();
+    costs_to_read();
     gws::trace::set_enabled(false);
     std::printf("\ntrace_check: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

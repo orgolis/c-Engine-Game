@@ -388,6 +388,16 @@ public:
         return a.kept;
     }
 
+    /// So many can grow at most, by the mask and the density alone.
+    static double most(const TerrainComponent& tc, const FoliageLayer& l) {
+        const foliage_detail::Growth<TerrainComponent> g(tc, l);
+        const double all = static_cast<double>(g.steps) * g.steps;
+        if (l.mask.empty() || all <= static_cast<double>(kFoliageMost)) return all;
+        const double texel = std::ceil(static_cast<double>(tc.GetSize()) / l.mask_res() / g.spacing) + 2.0;      // squares that reach into one, along a side
+        const auto   some = static_cast<double>(l.mask.size() - static_cast<size_t>(std::count(l.mask.begin(), l.mask.end(), uint8_t{0})));
+        return std::min(all, some * texel * texel);
+    }
+
     /// How many regions there are, for the checks and the statistics.
     size_t size() const {
         size_t n = 0;
@@ -434,16 +444,6 @@ private:
         return n;
     }
     static int tiles_across(int side) { return (side + kTile - 1) / kTile; }
-
-    /// So many can grow at most, by the mask and the density alone.
-    static double most(const TerrainComponent& tc, const FoliageLayer& l) {
-        const foliage_detail::Growth<TerrainComponent> g(tc, l);
-        const double all = static_cast<double>(g.steps) * g.steps;
-        if (l.mask.empty() || all <= static_cast<double>(kFoliageMost)) return all;
-        const double texel = std::ceil(static_cast<double>(tc.GetSize()) / l.mask_res() / g.spacing) + 2.0;      // squares that reach into one, along a side
-        const auto   some = static_cast<double>(l.mask.size() - static_cast<size_t>(std::count(l.mask.begin(), l.mask.end(), uint8_t{0})));
-        return std::min(all, some * texel * texel);
-    }
 
     /// A layer has been added or taken away: each of the others keeps what it has, at its new place.
     void match(FoliageComponent& fc) {

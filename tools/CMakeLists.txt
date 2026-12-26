@@ -1256,6 +1256,7 @@ target_compile_features(ai_check PRIVATE cxx_std_20)
 # rebinding, the settings text.
 add_executable(controls_check controls_check/main.cpp)
 target_include_directories(controls_check PRIVATE ${CMAKE_SOURCE_DIR}/engine/core)
+target_link_libraries(controls_check PRIVATE glm)
 target_compile_features(controls_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(controls_check PRIVATE -static -static-libgcc -static-libstdc++)

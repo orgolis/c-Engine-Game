@@ -60,6 +60,14 @@ B.
 
 A trace file is Chrome trace JSON and also opens in https://ui.perfetto.dev.
 
+## The Performance window
+
+**View > Performance** shows what a frame costs right now. Its numbers are averages of
+half a second and change twice a second, so that they can be read; **Hold the numbers**
+keeps them as they are. A row that stands further in is a part of the row above it:
+`draw.emit` is inside `build_draw_items`, its time is not on top. Its tooltip says what
+the row costs without its parts. What the other cores did is a list of its own.
+
 ## What each part does
 
 ### Zones

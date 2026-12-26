@@ -21,19 +21,13 @@
 
 namespace schizo::editor {
 
-/// How many places in the physics world they take, at most. Until they are counted: as many as
-/// there would be if one grew at every spot.
-inline size_t count_solid_plants(schizo::scene::FoliageComponent& foliage, const schizo::scene::TerrainComponent& terrain) {
-    auto& regions = schizo::scene::foliage_regions(foliage);
-    regions.look(foliage, terrain);
+/// How many places in the physics world they take, at most: as many as there would be if one grew
+/// at every spot. By the sizes alone, so that the same scene begins the same way every time.
+inline size_t count_solid_plants(const schizo::scene::FoliageComponent& foliage, const schizo::scene::TerrainComponent& terrain) {
     size_t n = 0;
-    for (size_t l = 0; l < foliage.Layers().size(); ++l) {
-        const auto& layer = std::as_const(foliage).Layers()[l];
-        if (!schizo::scene::foliage_solid(layer)) continue;
-        const auto now = regions.number(l);
-        const double spots = static_cast<double>(terrain.GetSize()) * terrain.GetSize() * std::max(0.0f, layer.density) * 1.25 + 1024.0;
-        n += now.counted ? now.plants : static_cast<size_t>(std::min(spots, static_cast<double>(schizo::scene::kFoliageMost)));
-    }
+    for (const auto& layer : foliage.Layers())
+        if (schizo::scene::foliage_solid(layer) && layer.density > 0.0f && terrain.GetSize() > 0.0f)
+            n += static_cast<size_t>(std::min(schizo::scene::FoliageRegions::most(terrain, layer), static_cast<double>(schizo::scene::kFoliageMost)));
     return n;
 }
 
