@@ -243,6 +243,10 @@ typedef struct SchizoScriptApi {
     void (*set_wind)(void* ctx, float x, float z, float strength, float gusts);
     // Bend grass away from a point (an explosion, a landing ship) within radius m, for seconds.
     void (*foliage_push)(void* ctx, const float pos[3], float radius, float seconds);
+    // A prefab of the project ("assets/prefabs/crate.prefab") placed in the running game (0.9.55; query
+    // engine.spawn_prefab first), turned by yaw degrees: with its scripts, its gameplay components and
+    // its bodies. Its first object, 0 when it cannot be read. destroy_entity takes it away; Stop too.
+    unsigned (*spawn_prefab)(void* ctx, const char* prefab, const float pos[3], float yaw);
 
 } SchizoScriptApi;
 

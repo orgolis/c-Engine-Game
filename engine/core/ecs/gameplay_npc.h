@@ -8,7 +8,7 @@
 // reputation is a per-entity standing toward a faction (stored as G0 attributes
 // "rep.<faction>", so it composes with the stat system). Aggro tracks a threat
 // table per NPC and picks the highest-threat target (fed by combat events).
-// Spawners fire "spawn.request" events on an interval up to a live cap — the
+// Spawners place a prefab on an interval up to a live cap (and publish "spawn.request") — the
 // integration layer instantiates (e.g. From-Prefab) and reports deaths back.
 
 #include "world.h"
@@ -98,21 +98,30 @@ inline void tick_aggro(World& w, float dt, float decay_per_sec = 0.0f) {
 
 // ---------------- spawner / encounter ----------------
 struct Spawner {
-    std::string spawn_id;      // prefab/marker the integration layer instantiates
+    std::string spawn_id;      // a prefab of the project ("assets/prefabs/wolf.prefab"), or a name of the game's own
     int   max_alive = 3;
     float interval  = 5.0f;
-    float radius    = 5.0f;
-    float timer = 0.0f;        // runtime
-    int   alive = 0;           // runtime
+    float radius    = 5.0f;    // how far around it they appear
+    // ---- while playing
+    float timer = 0.0f;
+    int   alive = 0;           // of a prefab: counted anew in every frame
+    int   wanted = 0;          // prefabs asked for that nobody has placed yet
+    int   made = 0;            // placed since the start, so that each gets another place
+    bool  failed = false;      // the prefab could not be read: it is not tried again
+
+    bool places_prefab() const { return spawn_id.size() > 7 && spawn_id.compare(spawn_id.size() - 7, 7, ".prefab") == 0; }
 };
-// Fire "spawn.request" (param = spawn_id, target = spawner) each interval while alive < max.
+// Fire "spawn.request" (param = spawn_id, target = spawner) each interval while alive < max. For a
+// prefab that is all a game needs: it is placed as well. Any other name is for a script of the
+// game, which answers the event and says spawner_report_death.
 inline void tick_spawners(World& w, float dt, GameplayEventBus* bus = nullptr) {
     w.each<Spawner>([&](Entity e, Spawner& s) {
-        if (s.alive >= s.max_alive) return;
+        if (s.failed || s.alive >= s.max_alive) return;
         s.timer += dt;
         if (s.timer >= s.interval) {
             s.timer = 0.0f;
             ++s.alive;
+            if (s.places_prefab()) ++s.wanted;
             if (bus) { GameplayEvent ev; ev.name = "spawn.request"; ev.target = e; ev.param = s.spawn_id;
                        ev.value = static_cast<float>(s.alive); bus->publish(ev); }
         }
@@ -152,7 +161,9 @@ inline void deserialize_spawner(void* obj, const uint8_t* data, size_t n) {
     detail::get_i32(p, e, s.max_alive);
     detail::get_f32(p, e, s.interval);
     detail::get_f32(p, e, s.radius);
-    s.timer = 0.0f; s.alive = 0;
+    s.timer = 0.0f;
+    s.alive = s.wanted = s.made = 0;
+    s.failed = false;
 }
 
 inline void register_npc_components() {

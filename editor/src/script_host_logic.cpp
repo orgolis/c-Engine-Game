@@ -128,6 +128,11 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
         return EntityId{API && API->spawn_mesh ? API->spawn_mesh(API->ctx, file.c_str(), &pos.x, float(scale)) : 0u};
     }, {"File", "Position", "Scale", "Entity"}).tip("Places a model file of the project in the scene. It has no collision."),
         {{"Scale", Value::number(1.0)}});
+    r.fn("entity.spawn_prefab", E, "Spawn Prefab", [s](std::string prefab, glm::vec3 pos, double yaw) {
+        return EntityId{API && API->spawn_prefab ? API->spawn_prefab(API->ctx, prefab.c_str(), &pos.x, float(yaw)) : 0u};
+    }, {"Prefab", "Position", "Yaw", "Entity"})
+        .tip("Places a prefab of the project (assets/prefabs/crate.prefab) with its scripts, its gameplay components and its "
+             "collision, turned by Yaw degrees. Entity is its first object, for Destroy Entity. Stop takes it away.");
     r.fn("entity.destroy", E, "Destroy Entity", [s](EntityId e) {
         if (API && API->destroy_entity) API->destroy_entity(API->ctx, e.id);
     }, {"Entity"});

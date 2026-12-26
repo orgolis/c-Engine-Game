@@ -3,6 +3,8 @@
 // ============================================================
 
 #include "script_api_editor.h"
+
+#include "ability_objects.h"
 #include "play_save.h"           // save_game / load_game
 #include "play_ui.h"             // the project's UI documents in Play
 #include "play_wind.h"           // Play's wind and foliage pushers (0.9.13)
@@ -198,6 +200,13 @@ uint32_t api_spawn(void* ctx, int shape, const float pos[3], float size,
             c->playback->AddRuntimeBody(ent);
     }
     return ent->GetId();
+}
+uint32_t api_spawn_prefab(void* ctx, const char* prefab, const float pos[3], float yaw) {
+    auto* c = C(ctx);
+    if (!prefab || !pos || !c->bridge || !c->playback || !std::isfinite(yaw)) return 0;
+    const auto root = schizo::editor::place_prefab(c->scene, *c->bridge, *c->playback, prefab, glm::vec3(pos[0], pos[1], pos[2]),
+                                                   glm::angleAxis(glm::radians(yaw), glm::vec3(0, 1, 0)));
+    return root ? root->GetId() : 0;
 }
 void api_destroy(void* ctx, uint32_t e) {
     auto* c = C(ctx);
@@ -607,6 +616,7 @@ int api_get_setting(void*, const char* name, char* out, int size) {
     // 0.8.70: explode, shake_camera.
     if (name && std::strcmp(name, "engine.explosions") == 0)
         return copy_out("1", out, size);
+    if (name && std::strcmp(name, "engine.spawn_prefab") == 0) return copy_out("1", out, size);
     return copy_out(name ? schizo::editor::play_settings().get(name) : std::string(), out, size);
 }
 int api_next_setting(void*, const char* name, char* out, int size) {
@@ -1136,6 +1146,7 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     api.mouse_down         = &api_mouse_down;
     api.mouse_delta        = &api_mouse_delta;
     api.spawn_primitive    = &api_spawn;
+    api.spawn_prefab       = &api_spawn_prefab;
     api.destroy_entity     = &api_destroy;
     api.set_velocity       = &api_set_velocity;
     api.add_impulse        = &api_add_impulse;

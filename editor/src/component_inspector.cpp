@@ -1,5 +1,6 @@
 #include "component_inspector.h"
 
+#include "asset_browser_panel.h"
 #include "ecs_bridge.h"
 #include "entity.h"
 #include "ecs/world.h"
@@ -465,8 +466,14 @@ bool draw_aggro(void* comp) {
 bool draw_spawner(void* comp) {
     auto& s = *static_cast<ecs::Spawner*>(comp);
     bool changed = false;
-    char id[64]; std::snprintf(id, sizeof(id), "%s", s.spawn_id.c_str());
-    if (ImGui::InputText("spawn id", id, sizeof(id))) { s.spawn_id = id; changed = true; }
+    char id[256]; std::snprintf(id, sizeof(id), "%s", s.spawn_id.c_str());
+    if (ImGui::InputTextWithHint("prefab", "assets/prefabs/wolf.prefab", id, sizeof(id))) { s.spawn_id = id; changed = true; }
+    if (ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(AssetBrowserPanel::kPayloadPrefab))
+            if (const char* path = static_cast<const char*>(pl->Data); path && path[0]) { s.spawn_id = path; changed = true; }
+        ImGui::EndDragDropTarget();
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("What it places. Drop a prefab from the Asset Browser here.\nAny other name is only sent as the event spawn.request, for a script of the game.");
     if (ImGui::DragInt("max alive", &s.max_alive, 0.1f, 0, 999)) changed = true;
     if (ImGui::DragFloat("interval (s)", &s.interval, 0.1f, 0.0f, 0.0f)) changed = true;
     if (ImGui::DragFloat("radius", &s.radius, 0.1f, 0.0f, 0.0f)) changed = true;

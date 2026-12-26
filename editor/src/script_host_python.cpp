@@ -171,6 +171,15 @@ void build_engine_module(pkpy::VM* vm) {
         }
         return VAR(id);
     });
+    vm->bind(mod, "spawn_prefab(prefab: str, x: float, y: float, z: float, yaw: float) -> int",
+             [](pkpy::VM* vm, pkpy::ArgsView args) {
+        pkpy::i64 id = 0;
+        if (g_api && g_api->spawn_prefab) {
+            const float p[3] = {farg(vm, args[1]), farg(vm, args[2]), farg(vm, args[3])};
+            id = g_api->spawn_prefab(g_api->ctx, std::string(CAST(pkpy::Str&, args[0]).sv()).c_str(), p, farg(vm, args[4]));
+        }
+        return VAR(id);
+    });
     vm->bind(mod, "destroy(e: int) -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
         if (g_api && g_api->destroy_entity) g_api->destroy_entity(g_api->ctx, earg(vm, args[0]));
         return vm->None;

@@ -315,6 +315,9 @@ struct ScriptApi {
     void (*set_wind)(void* ctx, float x, float z, float strength, float gusts) = nullptr;
     // Bend grass away from a point within radius m, for seconds.
     void (*foliage_push)(void* ctx, const float pos[3], float radius, float seconds) = nullptr;
+    // A prefab of the project placed in the running game (0.9.55; engine.spawn_prefab), turned by
+    // `yaw` degrees; its first object, 0 when it cannot be read.
+    uint32_t (*spawn_prefab)(void* ctx, const char* prefab, const float pos[3], float yaw) = nullptr;
 
 };
 

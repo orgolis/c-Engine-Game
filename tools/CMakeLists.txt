@@ -1189,9 +1189,10 @@ endif()
 # many sizes it stands there in.
 add_executable(playphysics_check
     playphysics_check/main.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/ability_objects.cpp
     ${CMAKE_SOURCE_DIR}/editor/src/scene_playback_manager.cpp
     ${CMAKE_SOURCE_DIR}/editor/src/collider_mesh.cpp)
-target_link_libraries(playphysics_check PRIVATE editor_core gws_physics character renderer gws_model_import tinygltf)
+target_link_libraries(playphysics_check PRIVATE editor_core gws_physics character renderer gws_model_import tinygltf network)
 target_compile_features(playphysics_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(playphysics_check PRIVATE -static -static-libgcc -static-libstdc++)

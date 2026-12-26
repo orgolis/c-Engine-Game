@@ -239,6 +239,10 @@ static bool script_nodes_work(const std::shared_ptr<scene::Scene>& scn, editor::
         said("mesh %s (%.0f %.0f %.0f) %.2f", path, p[0], p[1], p[2], scale);
         return uint32_t(777);
     };
+    api.spawn_prefab = [](void*, const char* prefab, const float p[3], float yaw) {
+        said("prefab %s (%.0f %.0f %.0f) %.0f", prefab, p[0], p[1], p[2], yaw);
+        return uint32_t(778);
+    };
     api.set_damage_receiver = [](void*, uint32_t part, uint32_t owner, float multiplier) {
         said("receiver %u %u %.2f", part, owner, multiplier);
         return true;
@@ -293,6 +297,8 @@ static bool script_nodes_work(const std::shared_ptr<scene::Scene>& scn, editor::
     set(m2, "Clip", Value::string("wave"));
     const int mesh = then("entity.spawn_mesh");
     set(mesh, "File", Value::string("part.glb")); set(mesh, "Position", Value::vec3({1.0f, 2.0f, 3.0f}));
+    const int wolf = then("entity.spawn_prefab");
+    set(wolf, "Prefab", Value::string("wolf.prefab")); set(wolf, "Position", Value::vec3({4.0f, 5.0f, 6.0f})); set(wolf, "Yaw", Value::number(90.0));
     const int recv = then("combat.set_damage_receiver");
     g.link(mesh, "Entity", recv, "Part"); g.link(self, "Self", recv, "Owner"); set(recv, "Multiplier", Value::number(2.5));
     const int wind = then("world.set_wind");
@@ -335,6 +341,7 @@ static bool script_nodes_work(const std::shared_ptr<scene::Scene>& scn, editor::
         "montage " + me + " swing full 1.50 0.25 0.75",
         "montage " + me + " wave upper 1.00 0.10 0.20",
         "mesh part.glb (1 2 3) 1.00",
+        "prefab wolf.prefab (4 5 6) 90",
         "receiver 777 " + me + " 2.50",
         "wind 3 4 2.00 0.50",
         "bone 0 mouth",

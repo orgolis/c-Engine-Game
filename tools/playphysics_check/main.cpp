@@ -14,8 +14,13 @@
 //   [4] a model that is missing is said, one without any height is as solid as the others
 //   [5] an object that is mirrored, by itself or by a parent, has a turn that is one
 //   [6] many models got ready while somebody edits: stopped halfway, and Play begun meanwhile
+//   [7] prefabs placed while playing: solid, by a script and by a Spawner, and gone after Stop
 // ============================================================================
+#include "ability_objects.h"
+#include "ecs_bridge.h"
+#include "project_paths.h"
 #include "scene_playback_manager.h"
+#include "scene_serializer.h"
 
 #include "collider_component.h"
 #include "entity.h"
@@ -25,6 +30,8 @@
 #include "terrain_component.h"
 #include "transform.h"
 
+#include "ecs/gameplay_attributes.h"
+#include "ecs/gameplay_npc.h"
 #include "jobs/job_system.h"
 #include "physics/jolt_physics.h"
 
@@ -336,6 +343,69 @@ int main() {
         const bool again = during.StartPlayback(scene);
         check(again && during.ModelsKept() == kModels && look(during) == kModels, "and the next one too");
         during.StopPlayback();
+    }
+
+    std::printf("[7] prefabs placed while playing\n");
+    {
+        namespace ecs = schizo::ecs;
+        using namespace schizo::editor;
+        const fs::path before = project_root();
+        set_project_root(folder);
+        EcsSceneBridge bridge;
+        ScenePlaybackManager play;
+        auto scene = new_scene("Farm");
+        put(*scene, "Floor", {0.0f, -10.0f, 0.0f}, ColliderShape::Box)->GetComponent<ColliderComponent>()->SetHalfExtents({50.0f, 10.0f, 50.0f});
+        {   // A post one metre thick and two high, with health.
+            Scene drawing("Drawing");
+            auto post = put(drawing, "Post", {}, ColliderShape::Box);
+            post->GetComponent<ColliderComponent>()->SetHalfExtents({0.5f, 1.0f, 0.5f});
+            bridge.world().add<ecs::AttributeSet>(bridge.components_of(*post, true)).define("Health", 10.0f);
+            SceneSerializer::SavePrefab((folder / "post.prefab").string(), post, &bridge);
+        }
+        auto nest = scene->CreateEntity("Nest");
+        nest->GetTransform()->SetWorldPosition({20.0f, 1.0f, 0.0f});
+        auto& w = bridge.world();
+        const auto at = bridge.components_of(*nest, true);
+        w.add<ecs::Spawner>(at, ecs::Spawner{"post.prefab", 3, 0.1f, 6.0f, 0.0f, 0});
+        const size_t from_the_start = scene->GetEntities().size();
+        const auto posts = [&] {
+            std::vector<std::shared_ptr<Entity>> all;
+            for (const auto& e : scene->GetEntities()) if (e && e->GetName().starts_with("Post")) all.push_back(e);
+            return all;
+        };
+        const auto run = [&](int frames) {
+            for (int i = 0; i < frames; ++i) {
+                bridge.sync_and_run(scene);
+                ecs::tick_spawners(w, 0.05f);
+                tick_ability_objects(scene, bridge, play, 0.05f);
+            }
+        };
+        check(!place_prefab(scene, bridge, play, "post.prefab", {}, glm::quat(1, 0, 0, 0)), "while nobody plays nothing is placed");
+        const bool started = play.StartPlayback(scene);
+        const auto post = place_prefab(scene, bridge, play, "post.prefab", {-20.0f, 1.0f, 0.0f}, glm::quat(1, 0, 0, 0));
+        const Below on_top = started ? below(play, {-20.0f, 50.0f, 0.0f}) : Below{};
+        check(post && on_top.whose == post->GetId() && std::fabs(on_top.y - 2.0f) < 0.01f, "one placed by a script is there and solid at once");
+        check(!place_prefab(scene, bridge, play, "../post.prefab", {}, glm::quat(1, 0, 0, 0)) &&
+              !place_prefab(scene, bridge, play, "none.prefab", {}, glm::quat(1, 0, 0, 0)), "none from outside the project, and none that is missing");
+        run(40);
+        auto all = posts();
+        bool spread = true, solid = true;
+        for (size_t i = 0; i < all.size(); ++i) {
+            const glm::vec3 p = all[i]->GetTransform()->GetWorldPosition();
+            solid = solid && below(play, p + glm::vec3(0.0f, 20.0f, 0.0f)).whose == all[i]->GetId();
+            for (size_t k = 0; k < i; ++k) spread = spread && glm::distance(p, all[k]->GetTransform()->GetWorldPosition()) > 1.0f;
+        }
+        check(all.size() == 4 && spread && solid, "a Spawner places three, each in a place of its own, and stops (" + std::to_string(all.size() - 1) + ")");
+        const uint32_t killed = all.back()->GetId();
+        w.get<ecs::AttributeSet>(bridge.components_of(*all.back(), true)).set("Health", 0.0f);
+        run(1);
+        const bool gone = !scene->GetEntityById(killed) && posts().size() == 3;
+        run(10);
+        check(gone && posts().size() == 4, "one that is killed goes, and another one comes");
+        clear_ability_objects(scene, bridge, play);
+        check(scene->GetEntities().size() == from_the_start, "after Stop the scene is what it was");
+        play.StopPlayback();
+        set_project_root(before);
     }
 
     fs::remove_all(folder, ec);
