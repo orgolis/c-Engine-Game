@@ -161,12 +161,51 @@ jobs:
           echo "editor --frames 30 on lavapipe: $verdict" >> "$GITHUB_STEP_SUMMARY"
           [ "$verdict" = "clean exit" ]
 
+      - name: Compare its speed with the last release (informational)
+        # The last release's editor and this one draw the scenes of tests/pictures
+        # by turns on this machine, three rounds each: numbers from two machines, or
+        # from two days, say nothing about each other. Reports and does not gate.
+        # (An older tag built by hand may have neither the scenes nor --against.)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          mkdir -p dist
+          run="$PWD/stage/${{ steps.stage.outputs.name }}/scenario_run"
+          "$run" --help > "$RUNNER_TEMP/help.txt" || true
+          if [ ! -d tests/pictures/scenarios ] || ! grep -q -- --against "$RUNNER_TEMP/help.txt"; then echo "not in this version"; exit 0; fi
+          last=$(gh release list --repo "${{ github.repository }}" --exclude-drafts --exclude-pre-releases --limit 10 --json tagName \
+                   --jq '[.[].tagName | select(. != "${{ inputs.upload_tag }}")][0]')
+          mkdir -p "$RUNNER_TEMP/last"
+          gh release download "$last" --repo "${{ github.repository }}" --pattern '*linux-x86_64.tar.gz' --dir "$RUNNER_TEMP/last"
+          tar -C "$RUNNER_TEMP/last" -xzf "$RUNNER_TEMP"/last/*.tar.gz
+          old=$(ls "$RUNNER_TEMP"/last/*/editor)
+          rc=0
+          xvfb-run -a -s "-screen 0 1280x800x24" "$run" tests/pictures --against "$old" || rc=1
+          speed="dist/engine-${{ inputs.version_label }}-speed.txt"
+          {
+            echo "${{ inputs.version_label }} beside $last, drawn on the processor by Mesa's software driver."
+            echo "A zone is listed when it costs 15 % and 0.2 ms a frame more or less than before."
+            echo ""
+            cat tests/pictures/scenarios/results/against.txt
+          } > "$speed"
+          { echo "### Speed beside $last"; echo ""; echo '```'; cat "$speed"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
       - name: Archive
+        env:
+          BUDGET_MB: 25      # what the archive may weigh; it fails at four times that
         run: |
           mkdir -p dist
-          tar -C stage -czf "dist/engine-${{ inputs.version_label }}-linux-x86_64.tar.gz" \
-            "${{ steps.stage.outputs.name }}"
+          archive="dist/engine-${{ inputs.version_label }}-linux-x86_64.tar.gz"
+          tar -C stage -czf "$archive" "${{ steps.stage.outputs.name }}"
           ls -la dist
+          mb=$(( $(stat -c %s "$archive") / 1000000 ))
+          echo "Package: $mb MB of a budget of $BUDGET_MB MB" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$mb" -gt $(( 4 * BUDGET_MB )) ]; then
+            echo "::error title=package size::$mb MB, more than four times its budget of $BUDGET_MB MB"; exit 1
+          fi
 
       - name: Keep the CI build as a workflow artifact
         if: inputs.upload_tag == ''
@@ -181,5 +220,7 @@ jobs:
         uses: softprops/action-gh-release@v2   # NOTE: no `shell:` — it's invalid on a `uses:` step
         with:
           tag_name: ${{ inputs.upload_tag }}
-          files: dist/engine-*-linux-x86_64.tar.gz
-          fail_on_unmatched_files: true
+          files: |
+            dist/engine-*-linux-x86_64.tar.gz
+            dist/engine-*-speed.txt
+          fail_on_unmatched_files: false   # (the comparison may be missing)

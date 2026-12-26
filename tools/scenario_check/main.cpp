@@ -321,6 +321,36 @@ static tr::Comparison comparison(double p50a, double p50b, std::vector<std::pair
     return c;
 }
 
+static void budgets_and_rounds() {
+    sc::Scenario s;
+    std::string why;
+    CHECK(sc::parse("scene = a.scene\nbudget = cmd.draws 200 2x\nbudget = gpu.kind.textures_MB 50\n", s, why) && s.budgets.size() == 2 &&
+              s.budgets[0].times == 2.0 && s.budgets[1].times == 4.0, "two budgets: %s", why.c_str());
+    sc::Scenario t;
+    CHECK(!sc::parse("scene = a.scene\nbudget = cmd.draws\n", t, why) && !sc::parse("scene = a.scene\nbudget = cmd.draws 200 2\n", t, why),
+          "a budget without a number, or with times that are none, is an error");
+    tr::Summary now;
+    now.counter_mean = {{"cmd.draws", 390.0}, {"gpu.kind.textures_MB", 40.0}};
+    auto v = sc::judge_budgets(now, s);
+    CHECK(v.size() == 2 && !v[0].failed && !v[1].failed && v[0].text.find("over it") != std::string::npos, "over a budget is said, twice as much fails");
+    now.counter_mean["cmd.draws"] = 401.0;
+    CHECK(sc::judge_budgets(now, s)[0].failed, "more than twice the draws");
+    now.counter_mean["cmd.draws"] = 100.0; now.counter_mean["gpu.kind.textures_MB"] = 201.0;
+    CHECK(sc::judge_budgets(now, s)[1].failed, "more than four times the textures");
+    now.counter_mean.erase("gpu.kind.textures_MB");
+    CHECK(sc::judge_budgets(now, s)[1].failed, "a counter that is gone does not pass for nothing");
+
+    // Three rounds, another program busy beside the second: the middle one counts, and the
+    // slowdown of zone0, there in all three, shows.
+    const auto all = sc::middle_of({comparison(10.0, 11.0, {{1.0, 2.0}, {3, 3}}), comparison(30.0, 12.0, {{9.0, 2.1}, {9, 3}}), comparison(10.2, 11.2, {{1.1, 1.9}, {3, 3.1}})});
+    CHECK(all.a.frame_p50 == 10.2 && all.b.frame_p50 == 11.2 && all.zones.size() == 2 && all.zones[0].name == "zone0" && all.zones[0].a_ms == 1.1 && all.zones[0].b_ms == 2.0,
+          "the middle of three rounds: frame %.1f -> %.1f", all.a.frame_p50, all.b.frame_p50);
+    const auto p = sc::judge_perf(all, sc::Scenario{}, true);
+    CHECK(p.judged && p.slower.size() == 1 && p.slower[0].find("zone0") != std::string::npos, "one zone is slower: %zu", p.slower.size());
+    // By turns on one machine, everything three times as slow is the program.
+    CHECK(sc::judge_perf(comparison(16.0, 48.0, {{1, 3}, {2, 6}, {3, 9}, {1, 3.1}, {0.5, 1.5}, {4, 12}}), sc::Scenario{}, true).slower.size() == 7, "all of it slower");
+}
+
 static void timings() {
     sc::Scenario s;   // 15% and 0.2 ms
     // One zone got slower, the rest the same.
@@ -369,6 +399,7 @@ int main() {
     pictures();
     logs();
     timings();
+    budgets_and_rounds();
     warmup();
     std::printf("scenario_check: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed ? 1 : 0;

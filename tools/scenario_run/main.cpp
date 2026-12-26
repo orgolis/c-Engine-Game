@@ -7,6 +7,9 @@
 //     --accept-last     keep the last run's results as the baseline (no run)
 //     --validation      also run each with the Vulkan validation layers
 //     --editor <exe>    the editor to run (default: the one beside this tool)
+//     --against <exe>   only measure: this older editor and ours by turns, on this
+//                       machine, and what got slower or faster (results/against.txt)
+//     --rounds <n>      how often each with --against (3); the middle value counts
 //
 // For a project folder it runs every <project>/scenarios/*.scenario. Each run
 // writes <project>/scenarios/results/<name>/ (the shots, the viewport cropped
@@ -228,7 +231,8 @@ const char* status_word(Outcome::Status s) {
 }
 
 struct Options {
-    fs::path editor;
+    fs::path editor, against;
+    int      rounds = 3;
     bool accept = false, accept_last = false, validation = false;
     bool strict = false;   // without a baseline a scenario fails (CI)
     std::vector<std::string> only;
@@ -245,6 +249,80 @@ std::vector<std::string> read_shapes(const fs::path& p) {
     std::string l;
     while (std::getline(in, l)) if (!l.empty()) v.push_back(l);
     return v;
+}
+
+/// What an editor is started with to show a scenario: everything but what is pressed and photographed,
+/// and its own `env` lines, which come last.
+std::vector<std::pair<std::string, std::string>> switches_of(const sc::Scenario& s, const fs::path& res, const fs::path& trace) {
+    std::vector<std::pair<std::string, std::string>> env = {
+        {"GWS_TEST_ASSUME_FOCUS", "1"},
+        {"GWS_TRACE", trace.string()},
+        {"GWS_TRACE_SPIKES", (res / "spikes").string()},   // the catcher's files with the run's, not the user's
+        {"GWS_RENDER_SETTINGS_FILE", (res / "render_settings.txt").string()},
+        {"GWS_EDITOR_INI", (res / "editor.ini").string()},
+    };
+    if (s.fixed_dt > 0.0) { char b[32]; std::snprintf(b, sizeof b, "%.9g", s.fixed_dt); env.emplace_back("GWS_FIXED_DT", b); }
+    env.emplace_back("GWS_VSYNC", s.vsync ? "1" : "0");
+    if (!s.camera.empty()) env.emplace_back("GWS_TEST_CAMERA", s.camera);
+    if (s.play > 0) env.emplace_back("GWS_TEST_PLAY", std::to_string(s.play));
+    if (!s.settings.empty()) env.emplace_back("GWS_RENDER_SETTINGS_OVERRIDE", s.settings);
+    return env;
+}
+
+/// The older editor and ours by turns, and what became slower or faster. A slower zone is
+/// news and not a failure; an editor that does not run is one.
+Outcome run_against(const fs::path& file, const Options& opt) {
+    Outcome o;
+    o.name = file.stem().string();
+    const fs::path project = project_of(file);
+    o.results = project / "scenarios" / "results" / o.name;
+    const fs::path res = o.results / "against", base = project / "scenarios" / "baselines" / o.name;
+    const auto error = [&](const std::string& why) { o.status = Outcome::Error; o.lines.push_back(why); return o; };
+    sc::Scenario s;
+    std::string err;
+    if (!sc::parse(read_file(file), s, err)) return error(file.filename().string() + ": " + err);
+    std::error_code ec;
+    fs::remove_all(res, ec);
+    const uint64_t warm = static_cast<uint64_t>(s.warmup_frame());
+    std::vector<tr::Comparison> runs;
+    for (int round = 0; round < opt.rounds; ++round) {
+        tr::Capture cap[2];
+        for (int turn = 0; turn < 2; ++turn) {
+            const int  ours = (round + turn) % 2;        // (whoever is first differs from round to round)
+            const std::string who = std::string(ours ? "new_" : "old_") + std::to_string(round + 1);
+            const fs::path dir = res / who;
+            fs::create_directories(dir, ec);
+            for (const char* keep : {"render_settings.txt", "editor.ini"})
+                if (fs::exists(base / keep)) fs::copy_file(base / keep, dir / keep, fs::copy_options::overwrite_existing, ec);
+            std::printf("  %-24s %s, round %d of %d...\n", o.name.c_str(), ours ? "new" : "old", round + 1, opt.rounds);
+            std::fflush(stdout);
+            auto env = switches_of(s, dir, dir / "trace.json");
+            env.insert(env.end(), s.env.begin(), s.env.end());
+            const RunResult run = run_process(ours ? opt.editor : opt.against, {"--scene", s.scene, "--frames", std::to_string(s.frames)}, project,
+                                              dir / "editor.log", env, s.timeout_s);
+            o.seconds += run.seconds;
+            tr::Capture whole;
+            if (!run.started || run.timed_out || run.exit_code != 0 || !tr::load((dir / "trace.json").string(), whole))
+                return error(std::string("the ") + (ours ? "new" : "old") + " editor did not finish (results/" + o.name + "/against/" + who + "/editor.log)");
+            cap[ours] = sc::from_frame(whole, warm);
+        }
+        runs.push_back(tr::compare(cap[0], cap[1]));
+    }
+    const tr::Comparison all = sc::middle_of(runs);
+    const sc::PerfVerdict v = sc::judge_perf(all, s, true);
+    char b[200];
+    std::snprintf(b, sizeof b, "frame median %.2f -> %.2f ms (%d round(s), frames %d on)", v.p50_a, v.p50_b, opt.rounds, s.warmup_frame());
+    o.lines.push_back(b);
+    for (const auto& l : v.slower) o.lines.push_back("slower  " + l);
+    for (const auto& l : v.faster) o.lines.push_back("faster  " + l);
+    for (const char* n : {"cmd.draws", "gpu.mem_live_MB", "mem.heap_live_MB"})
+        for (const auto& c : all.counters)
+            if (c.name == n && std::abs(c.b - c.a) > 0.02 * std::max(c.a, 1.0)) {
+                std::snprintf(b, sizeof b, "%s: %.0f -> %.0f", n, c.a, c.b);
+                o.lines.push_back(b);
+            }
+    write_file(res / "compare.txt", tr::format_comparison(all, 60));
+    return o;
 }
 
 Outcome run_one(const fs::path& file, const Options& opt) {
@@ -303,15 +381,7 @@ Outcome run_one(const fs::path& file, const Options& opt) {
         if (f < s.frames) shots_env += (shots_env.empty() ? "" : ",") + std::to_string(f);
     const fs::path raw = res / "raw" / "shot.tga";
 
-    std::vector<std::pair<std::string, std::string>> env = {
-        {"GWS_TEST_ASSUME_FOCUS", "1"},
-        {"GWS_TRACE", (res / "trace.json").string()},
-        {"GWS_TRACE_SPIKES", (res / "spikes").string()},   // the catcher's files with the run's, not the user's
-        {"GWS_RENDER_SETTINGS_FILE", (res / "render_settings.txt").string()},
-        {"GWS_EDITOR_INI", (res / "editor.ini").string()},
-    };
-    if (s.fixed_dt > 0.0) { char b[32]; std::snprintf(b, sizeof b, "%.9g", s.fixed_dt); env.emplace_back("GWS_FIXED_DT", b); }
-    env.emplace_back("GWS_VSYNC", s.vsync ? "1" : "0");
+    std::vector<std::pair<std::string, std::string>> env = switches_of(s, res, res / "trace.json");
     const bool plays = !s.play_test.empty(), pictures = s.pictures();
     const fs::path play_result = res / "play_result.txt";
     if (plays) {
@@ -323,11 +393,8 @@ Outcome run_one(const fs::path& file, const Options& opt) {
         env.emplace_back("GWS_SAVE_DIR", (res / "save").string());
         env.emplace_back("GWS_SETTINGS_DIR", (res / "settings").string());
     }
-    if (!s.camera.empty()) env.emplace_back("GWS_TEST_CAMERA", s.camera);
-    if (s.play > 0) env.emplace_back("GWS_TEST_PLAY", std::to_string(s.play));
     if (pictures && !shots_env.empty()) env.emplace_back("GWS_TEST_SHOTS", shots_env);
-    if (!s.settings.empty()) env.emplace_back("GWS_RENDER_SETTINGS_OVERRIDE", s.settings);
-    for (const auto& kv : s.env) env.push_back(kv);
+    env.insert(env.end(), s.env.begin(), s.env.end());
 
     std::vector<std::string> args = {"--scene", s.scene, "--frames", std::to_string(s.frames)};
     if (pictures) args.insert(args.end(), {"--screenshot", raw.string()});
@@ -469,7 +536,14 @@ Outcome run_one(const fs::path& file, const Options& opt) {
     tr::Capture now_cap, old_cap;
     const bool have_now = tr::load((res / "trace.json").string(), now_cap);
     if (!have_now) notes.push_back("no trace written");
-    else if (s.perf != "off" && have_base && tr::load((base / "trace.json").string(), old_cap)) {
+    if (!s.budgets.empty()) {
+        const tr::Summary used = have_now ? tr::summarize(sc::from_frame(now_cap, static_cast<uint64_t>(s.warmup_frame()))) : tr::Summary{};
+        for (const auto& v : sc::judge_budgets(used, s)) {
+            perf_lines.push_back((v.failed ? "x " : "  ") + v.text);
+            failed |= v.failed;
+        }
+    }
+    if (have_now && s.perf != "off" && have_base && tr::load((base / "trace.json").string(), old_cap)) {
         const uint64_t warm = static_cast<uint64_t>(s.warmup_frame());
         const tr::Comparison cmp = tr::compare(sc::from_frame(old_cap, warm), sc::from_frame(now_cap, warm));
         const sc::PerfVerdict pv = sc::judge_perf(cmp, s);
@@ -557,14 +631,16 @@ int main(int argc, char** argv) {
         else if (a == "--validation") opt.validation = true;
         else if (a == "--strict") opt.strict = true;
         else if (a == "--only" && i + 1 < argc) opt.only.push_back(argv[++i]);
-        else if (a == "--editor" && i + 1 < argc) opt.editor = argv[++i];
+        else if (a == "--editor" && i + 1 < argc) opt.editor = fs::absolute(argv[++i]);
+        else if (a == "--against" && i + 1 < argc) opt.against = fs::absolute(argv[++i]);
+        else if (a == "--rounds" && i + 1 < argc) opt.rounds = std::clamp(std::atoi(argv[++i]), 1, 50);
         else if (a == "-h" || a == "--help") { inputs.clear(); break; }
         else if (!a.empty() && a[0] == '-') { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
         else inputs.emplace_back(a);
     }
     if (inputs.empty()) {
         std::printf("scenario_run <project folder | file.scenario>... [--only name] [--accept] [--accept-last]\n"
-                    "             [--validation] [--strict] [--editor path]\n"
+                    "             [--validation] [--strict] [--editor path] [--against older-editor [--rounds 3]]\n"
                     "Renders each scenario (<project>/scenarios/*.scenario) and compares it to its baseline.\n"
                     "--strict: a scenario without a baseline fails.\n"
                     "What a scenario expects of the game (expect, never) is judged too; one that only expects needs no baseline.\n");
@@ -579,6 +655,11 @@ int main(int argc, char** argv) {
     }
     if (!opt.accept_last && !fs::exists(opt.editor)) {
         std::fprintf(stderr, "no editor at %s (--editor <path>)\n", opt.editor.string().c_str());
+        return 2;
+    }
+
+    if (!opt.against.empty() && !fs::exists(opt.against)) {
+        std::fprintf(stderr, "no editor at %s (--against <path>)\n", opt.against.string().c_str());
         return 2;
     }
 
@@ -612,7 +693,7 @@ int main(int argc, char** argv) {
     }
 
     std::vector<Outcome> all;
-    for (const auto& f : files) all.push_back(run_one(f, opt));
+    for (const auto& f : files) all.push_back(opt.against.empty() ? run_one(f, opt) : run_against(f, opt));
 
     // The report: on screen, results/report.txt, results/report.html (per project).
     std::string text;
@@ -637,6 +718,11 @@ int main(int argc, char** argv) {
         for (const auto& o : list) {
             t += std::string(status_word(o.status)) + "  " + o.name + "\n";
             for (const auto& l : o.lines) t += "      " + l + "\n";
+        }
+        if (!opt.against.empty()) {
+            write_file(dir / "against.txt", t);
+            std::printf("report: %s\n", (dir / "against.txt").string().c_str());
+            continue;
         }
         write_file(dir / "report.txt", t);
         write_html(dir / "report.html", list);

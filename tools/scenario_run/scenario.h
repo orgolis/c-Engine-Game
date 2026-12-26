@@ -59,6 +59,10 @@ struct Scenario {
     double      perf_change = 0.15;
     double      perf_floor_ms = 0.2;
     std::string perf = "warn";
+    /// What it may use: a counter of the trace (cmd.draws, gpu.kind.textures_MB ...), its mean from
+    /// the warm-up on. Shown every time; the scenario fails at `times` as much.
+    struct Budget { std::string counter; double value = 0.0, times = 4.0; };
+    std::vector<Budget> budgets;
     // What it presses and expects. Its frames are those of Play, which begins at
     // frame `play` of the run and lasts to the end of it.
     schizo::playtest::Plan play_test;
@@ -133,6 +137,16 @@ struct PerfVerdict {
 /// loading at the start of a run costs differently every time.
 gws::trace::Capture from_frame(const gws::trace::Capture& c, uint64_t first);
 
-PerfVerdict judge_perf(const gws::trace::Comparison& c, const Scenario& s);
+/// `by_turns`: both were measured at the same time on one machine, so everything slower is
+/// the program and not the machine.
+PerfVerdict judge_perf(const gws::trace::Comparison& c, const Scenario& s, bool by_turns = false);
+
+/// Several comparisons of the same two programs as one: of each number the middle one, so a
+/// run beside which something else was busy does not count.
+gws::trace::Comparison middle_of(const std::vector<gws::trace::Comparison>& runs);
+
+struct BudgetVerdict { std::string text; bool failed = false; };
+/// Each budget and what was used of it ("cmd.draws: 143 of 200").
+std::vector<BudgetVerdict> judge_budgets(const gws::trace::Summary& now, const Scenario& s);
 
 }  // namespace gws::scenario

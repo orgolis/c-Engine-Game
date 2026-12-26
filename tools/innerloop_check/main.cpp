@@ -25,6 +25,8 @@
 // quietly dropped.
 //
 // Report-only by default; `--enforce` makes a violation a non-zero exit.
+// `--given <name> <value> <budget> <unit>` adds a row somebody else measured: how
+// long the build itself took, how large the package is.
 // `--tolerance N` moves the failure line to budget * N — see opt_double below
 // for why CI wants that and a developer's machine does not.
 // ============================================================================
@@ -90,6 +92,7 @@ struct Metric {
     double      ms      = -1.0;   // -1 = not measured
     double      budget  = -1.0;   // -1 = tracked, not capped
     std::string note;
+    std::string unit    = "ms";
 };
 
 } // namespace
@@ -290,6 +293,13 @@ int main(int argc, char** argv) {
                                "UNMEASURED — needs glslangValidator, a shader source and a GPU"});
     }
 
+    for (int i = 1; i + 4 < argc; ++i)
+        if (std::strcmp(argv[i], "--given") == 0) {
+            const double value = std::atof(argv[i + 2]);
+            metrics.push_back({argv[i + 1], value > 0.0 ? value : -1.0, std::atof(argv[i + 3]), "measured by the caller", argv[i + 4]});
+            i += 4;
+        }
+
     int over = 0, measured = 0, unmeasured = 0, failing = 0;
     for (const auto& m : metrics) {
         if (m.ms < 0.0) { ++unmeasured; continue; }
@@ -304,8 +314,8 @@ int main(int argc, char** argv) {
                     measured, unmeasured, over, tolerance, failing);
         for (size_t i = 0; i < metrics.size(); ++i) {
             const auto& m = metrics[i];
-            std::printf("%s{\"name\":\"%s\",\"ms\":%.2f,\"budget_ms\":%.2f,\"note\":\"%s\"}",
-                        i ? "," : "", m.name.c_str(), m.ms, m.budget, m.note.c_str());
+            std::printf("%s{\"name\":\"%s\",\"%s\":%.2f,\"budget_%s\":%.2f,\"note\":\"%s\"}",
+                        i ? "," : "", m.name.c_str(), m.unit.c_str(), m.ms, m.unit.c_str(), m.budget, m.note.c_str());
         }
         std::printf("]}\n");
     } else {
@@ -316,7 +326,7 @@ int main(int argc, char** argv) {
                 std::printf("%-22s %10s %10.0f   %s\n", m.name.c_str(), "--", m.budget, m.note.c_str());
             } else {
                 const bool bad = (m.budget > 0.0 && m.ms > m.budget);
-                std::printf("%-22s %9.1fms %9.0fms %s %s\n", m.name.c_str(), m.ms, m.budget,
+                std::printf("%-22s %9.1f%s %9.0f%s %s %s\n", m.name.c_str(), m.ms, m.unit.c_str(), m.budget, m.unit.c_str(),
                             bad ? "OVER " : "ok   ", m.note.c_str());
             }
         }

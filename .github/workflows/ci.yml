@@ -86,6 +86,7 @@ jobs:
           # shadersource_check and terrainmat_check were left out while they
           # failed on main; both pass now and are back. The last line adds the
           # checks written in v0.8.7's performance and correctness work.
+          SECONDS=0
           cmake --build build -j $(nproc) --target \
             gameplay_check physics_check net_check repl_check server_check \
             mp_check prediction_check audio_check profiler_check texture_check \
@@ -103,6 +104,7 @@ jobs:
             rendersettings_check userdirs_check gbuffer_reconstruct_check cameradepth_check             shadersource_check terrainmat_check             componentlookup_check ecssync_check scenehooks_check draworder_check assetbrowserpaths_check             primitivelod_check shadowskip_check shadowvote_check rtsync_check presentsync_check hierarchygen_check hzbstreak_check ecsincremental_check componentstamp_check gbufferresize_check scenario_check scenario_run \
             script_check assetcook dedicated_server editor gws headless docgen projectctl worldgen innerloop_check \
             export_check lobby_check lobby_server
+          echo "BUILD_SECONDS=$SECONDS" >> "$GITHUB_ENV"
 
       - name: Run the check suite
         # Driven through `gws test` rather than a shell loop. The tool owns
@@ -164,7 +166,7 @@ jobs:
         run: |
           set -o pipefail
           rc=0
-          ./build/bin/innerloop_check.exe --enforce --tolerance 4 | tee innerloop.txt || rc=1
+          ./build/bin/innerloop_check.exe --enforce --tolerance 4 --given clean_build "$BUILD_SECONDS" 2100 s | tee innerloop.txt || rc=1
           {
             echo "### Inner-loop budgets"
             echo ""
@@ -240,6 +242,7 @@ jobs:
             rendersettings_check userdirs_check gbuffer_reconstruct_check cameradepth_check             shadersource_check terrainmat_check             componentlookup_check ecssync_check scenehooks_check draworder_check assetbrowserpaths_check             primitivelod_check shadowskip_check shadowvote_check rtsync_check presentsync_check hierarchygen_check hzbstreak_check ecsincremental_check componentstamp_check gbufferresize_check scenario_check scenario_run \
             script_check assetcook dedicated_server editor gws headless docgen projectctl worldgen \
             innerloop_check gws_tests culling_test export_check lobby_check lobby_server
+          echo "BUILD_SECONDS=$SECONDS" >> "$GITHUB_ENV"
 
       - name: Run the check suite, with the checks that need a card
         run: |
@@ -331,7 +334,7 @@ jobs:
         run: |
           set -o pipefail
           rc=0
-          ./build/linux-debug/bin/innerloop_check --enforce --tolerance 4 | tee innerloop.txt || rc=1
+          ./build/linux-debug/bin/innerloop_check --enforce --tolerance 4 --given clean_build "$BUILD_SECONDS" 1200 s | tee innerloop.txt || rc=1
           {
             echo "### Linux inner-loop budgets"
             echo ""

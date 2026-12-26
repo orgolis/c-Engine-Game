@@ -1,13 +1,18 @@
 #include "scenario.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace gws::scenario {
 
@@ -135,6 +140,14 @@ bool parse(const std::string& text, Scenario& s, std::string& error) {
             if (!to_fraction(val, s.perf_change)) return fail("perf_change: a share, like 15%");
         } else if (key == "perf_floor") {
             if (!to_double(val, s.perf_floor_ms) || s.perf_floor_ms < 0.0) return fail("perf_floor: milliseconds");
+        } else if (key == "budget") {
+            std::istringstream in(val);
+            Scenario::Budget b;
+            std::string times, rest;
+            const std::string bad = "budget: a counter of the trace, how much, and from how many times that on it fails (4x): cmd.draws 200 2x";
+            if (!(in >> b.counter >> b.value) || !(b.value > 0.0)) return fail(bad);
+            if (in >> times && (times.back() != 'x' || !to_double(times.substr(0, times.size() - 1), b.times) || b.times < 1.0 || in >> rest)) return fail(bad);
+            s.budgets.push_back(b);
         } else if (key == "perf") {
             if (val != "warn" && val != "fail" && val != "off") return fail("perf: warn, fail or off");
             s.perf = val;
@@ -355,7 +368,80 @@ gws::trace::Capture from_frame(const gws::trace::Capture& c, uint64_t first) {
     return o;
 }
 
-PerfVerdict judge_perf(const gws::trace::Comparison& c, const Scenario& s) {
+namespace {
+double middle(std::vector<double> v) {
+    if (v.empty()) return 0.0;
+    std::sort(v.begin(), v.end());
+    const size_t n = v.size();
+    return n % 2 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) * 0.5;
+}
+}  // namespace
+
+gws::trace::Comparison middle_of(const std::vector<gws::trace::Comparison>& runs) {
+    gws::trace::Comparison out;
+    if (runs.empty()) return out;
+    const auto of = [&](auto&& number) {
+        std::vector<double> v;
+        for (const auto& r : runs) v.push_back(number(r));
+        return middle(std::move(v));
+    };
+    for (const bool b : {false, true}) {
+        const auto side = [b](const gws::trace::Comparison& r) -> const gws::trace::Summary& { return b ? r.b : r.a; };
+        gws::trace::Summary& s = b ? out.b : out.a;
+        s = side(runs.front());
+        s.frame_avg = of([&](const auto& r) { return side(r).frame_avg; });
+        s.frame_p50 = of([&](const auto& r) { return side(r).frame_p50; });
+        s.frame_p95 = of([&](const auto& r) { return side(r).frame_p95; });
+        s.frame_p99 = of([&](const auto& r) { return side(r).frame_p99; });
+        s.frame_max = of([&](const auto& r) { return side(r).frame_max; });
+        s.gpu_busy_ms = of([&](const auto& r) { return side(r).gpu_busy_ms; });
+    }
+    // A zone or counter that a run did not have cost nothing in it.
+    std::map<std::pair<bool, std::string>, std::array<std::vector<double>, 4>> zones;
+    std::map<std::string, std::array<std::vector<double>, 2>> counters;
+    for (size_t i = 0; i < runs.size(); ++i) {
+        for (const auto& z : runs[i].zones) {
+            auto& v = zones[{z.gpu, z.name}];
+            for (auto& one : v) one.resize(runs.size(), 0.0);
+            v[0][i] = z.a_ms; v[1][i] = z.b_ms; v[2][i] = z.a_calls; v[3][i] = z.b_calls;
+        }
+        for (const auto& c : runs[i].counters) {
+            auto& v = counters[c.name];
+            for (auto& one : v) one.resize(runs.size(), 0.0);
+            v[0][i] = c.a; v[1][i] = c.b;
+        }
+    }
+    for (auto& [key, v] : zones) {
+        gws::trace::ZoneDelta z;
+        z.gpu = key.first; z.name = key.second;
+        z.a_ms = middle(v[0]); z.b_ms = middle(v[1]); z.a_calls = middle(v[2]); z.b_calls = middle(v[3]);
+        out.zones.push_back(std::move(z));
+    }
+    std::stable_sort(out.zones.begin(), out.zones.end(),
+                     [](const auto& x, const auto& y) { return std::abs(x.delta()) > std::abs(y.delta()); });
+    for (auto& [name, v] : counters) out.counters.push_back({name, middle(v[0]), middle(v[1])});
+    return out;
+}
+
+std::vector<BudgetVerdict> judge_budgets(const gws::trace::Summary& now, const Scenario& s) {
+    std::vector<BudgetVerdict> out;
+    for (const auto& b : s.budgets) {
+        char t[256];
+        const auto it = now.counter_mean.find(b.counter);
+        if (it == now.counter_mean.end()) {      // (a renamed counter would otherwise never fail again)
+            std::snprintf(t, sizeof t, "budget %s: the trace has no such counter", b.counter.c_str());
+            out.push_back({t, true});
+            continue;
+        }
+        const bool failed = it->second > b.value * b.times;
+        std::snprintf(t, sizeof t, "budget %s: %.6g of %.6g%s", b.counter.c_str(), std::round(it->second * 10.0) / 10.0, b.value,
+                      failed ? ", far too much" : it->second > b.value ? ", over it" : "");
+        out.push_back({t, failed});
+    }
+    return out;
+}
+
+PerfVerdict judge_perf(const gws::trace::Comparison& c, const Scenario& s, bool by_turns) {
     PerfVerdict v;
     v.p50_a = c.a.frame_p50; v.p50_b = c.b.frame_p50;
     if (c.a.frames == 0 || c.b.frames == 0) return v;
@@ -370,7 +456,7 @@ PerfVerdict judge_perf(const gws::trace::Comparison& c, const Scenario& s) {
         v.scale = ratios[ratios.size() / 2];
     }
     const double frame_ratio = v.p50_a > 0 ? v.p50_b / v.p50_a : 1.0;
-    if (v.scale > 1.5 && frame_ratio > 1.4) { v.machine_slow = true; return v; }
+    if (!by_turns && v.scale > 1.5 && frame_ratio > 1.4) { v.machine_slow = true; return v; }
     v.judged = true;
     auto line = [](const std::string& name, bool gpu, double a, double b) {
         char buf[320];

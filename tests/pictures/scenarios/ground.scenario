@@ -6,3 +6,9 @@ shots  = 60
 settings = PRESET=Custom;RENDER_SCALE=1;SSAO=1;SSR=1;CLOUDS=0;VOLUMETRIC=1;FROXEL=1;DDGI=0;CAUSTICS=1;RAY_TRACING=0;SHADOW_RAYS=8;AO_TECHNIQUE=0;SHADOW_DISTANCE=120;DETAIL_DISTANCE=4;FOLIAGE_PATH=gpu;CLUSTER_BACKFACES=0
 perf   = off
 timeout = 900
+# What it may use, and from how many times that on it fails ("In CI" in docs/testing/SCENARIOS.md).
+budget = cmd.draws 60 2x
+budget = gpu.mem_live_MB 300 2x
+budget = gpu.kind.textures_MB 100 2x
+budget = mem.heap_live_MB 50
+budget = frame_ms 500

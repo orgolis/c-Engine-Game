@@ -55,6 +55,7 @@ the `camera = ...` line for where the editor camera is now on the clipboard.
 | `pixel_delta` | per-channel change that counts a pixel as changed (0..255) | 16 |
 | `max_changed` | share of the view allowed to change | 0.5% |
 | `perf` | `warn` reports slower zones, `fail` fails on them, `off` skips timings | warn |
+| `budget` | what it may use: a counter of the trace, how much, and from how many times that on it fails: `cmd.draws 200 2x`. One per line | none; 4x |
 | `perf_change`, `perf_floor` | a zone is slower when it costs this much more *and* this many ms more | 15%, 0.2 |
 
 A typo in a key is an error rather than being ignored, so a scenario never
@@ -77,6 +78,27 @@ scenario_run <project folder | file.scenario>... [--only name] [--accept] [--acc
   `GWS_RENDER_SETTINGS_FILE`.
 - Exit code: 0 when everything passed or is new, 1 when something failed, 2 for
   bad input.
+
+### Two versions beside each other
+
+```
+scenario_run <project folder> --against <older editor.exe> [--rounds 3] [--only name]
+```
+
+runs the older editor and ours by turns and says which zones became slower or faster. There are
+no pictures and no baseline in this. Timings from two days or two machines say little about each
+other, because everything else on the machine moves them too; run by turns, both versions meet the
+same machine. The middle value of the rounds counts, so one round beside a busy program does no
+harm. The result is in `scenarios/results/against.txt`, every zone in
+`results/<name>/against/compare.txt`. A slower zone is reported and does not fail.
+
+### Budgets
+
+A `budget` line names a counter of the trace (`cmd.draws`, `gpu.mem_live_MB`,
+`gpu.kind.textures_MB`, `mem.heap_live_MB`, `frame_ms`; the Tracking window lists them all). Its
+mean from `warmup` on is shown with every run, and the scenario fails when it is more than so many
+times the budget. The distance is wide on purpose: the limit catches a jump, and the numbers in
+every run show slow growth. A counter that no longer exists fails too.
 
 The runner writes these outputs:
 
@@ -243,11 +265,21 @@ change. Do not make these baselines on a card of your own: it draws slightly dif
 
 `--strict` makes a scenario without a baseline fail, so a new scene cannot be forgotten.
 
+Each scene also has budgets for draws, memory, textures and the frame's time. The run summary
+shows what was used. The time of a clean build and the size of the package have budgets of their
+own, in `ci.yml` (`innerloop_check --given`) and `package-linux.yml`.
+
+**Every release is measured against the last one.** The Linux package job downloads the last
+release and runs it and the new one by turns (`--against`). The result is in the run summary, and
+`engine-<version>-speed.txt` lies beside the release's downloads. It is drawn on the processor, so
+it shows how the engine's own work changed, and not how fast a graphics card would be.
+
 It also plays `tests/play` without a window, and then `tests/play/shut/nobody_walks.scenario`, in which the
 door stays shut: that one has to fail.
 
 `scenario_check` tests the comparing itself on made-up inputs with known answers: reading
 scenario files, TGA and BMP files, picture diffs (noise under the tolerance, a moved block found
 and boxed, a size change), log problems grouped by shape, and timings (one slow zone, a tiny zone
-that doesn't count, the whole machine slower, a slower frame, the warm-up cut). It also plays a game whose every frame is known and asks
+that doesn't count, the whole machine slower, a slower frame, the warm-up cut), the middle of several
+rounds, and each kind of budget going over its limit. It also plays a game whose every frame is known and asks
 the judge of `expect` and `never` about it.
