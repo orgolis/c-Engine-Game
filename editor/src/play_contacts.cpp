@@ -9,6 +9,7 @@
 #include "scene.h"
 #include "scene_playback_manager.h"
 
+#include <cstdint>
 #include <memory>
 #include <utility>
 

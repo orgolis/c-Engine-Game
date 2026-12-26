@@ -1895,6 +1895,7 @@ int main() {
             ecs::mover_stands(again, size, p, q);
             check("it turns about its hinge, and knows its closed place from where it stands",
                   glm::distance(edge(p, q), edge(at, turned)) < 1e-4f && glm::distance(p, at) > 0.1f && glm::distance(again.closed_position, at) < 1e-4f);
+            ecs::register_mover_component();
             const auto* type = ecs::find_authorable("Mover");
             m.event = "lever";
             Mover back;

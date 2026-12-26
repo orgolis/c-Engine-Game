@@ -15,6 +15,7 @@
 #include "transform.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -47,6 +48,7 @@ std::vector<glm::vec3> everybody(EcsSceneBridge& bridge, const ScenePlaybackMana
 }  // namespace
 
 void PlayMovers::frame(const std::shared_ptr<scene::Scene>& scene, EcsSceneBridge& bridge, ScenePlaybackManager& play, float dt) {
+    GWS_PROFILE_ZONE("movers");
     if (listens_ != &bridge) {
         listens_ = &bridge;
         bridge.events().subscribe("*", [this, &bridge](const ecs::GameplayEvent& ev) {
@@ -58,7 +60,6 @@ void PlayMovers::frame(const std::shared_ptr<scene::Scene>& scene, EcsSceneBridg
     auto& w = bridge.world();
     std::vector<Heard> heard = std::exchange(heard_, {});
     if (w.registry().view<ecs::Mover>().empty() || play.IsNetClientMode()) return;
-    GWS_PROFILE_ZONE("movers");
 
     // In the order of the scene's objects: the same in every run.
     std::vector<std::pair<uint32_t, ecs::Entity>> all;

@@ -838,11 +838,11 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
             if (i < to_make.size()) {
                 Ground& g = *to_make[i];
                 g.now.shape = PhysicsWorld::make_terrain_shape(terrain_grid(*g.terrain, g.terrain->Heights(), g.terrain->Holes()));
-                return;
+            } else {
+                GWS_PROFILE_ZONE("physics.collider_parse");
+                i -= to_make.size();
+                read[i] = ColliderMesh::read(*to_read[i].first, to_read[i].second->still, to_read[i].second->moving, *to_disk_);
             }
-            GWS_PROFILE_ZONE("physics.collider_parse");
-            i -= to_make.size();
-            read[i] = ColliderMesh::read(*to_read[i].first, to_read[i].second->still, to_read[i].second->moving, *to_disk_);
         });
         for (size_t i = 0; i < to_read.size(); ++i) collider_meshes_[*to_read[i].first] = std::move(read[i]);
         for (Ground* g : to_make) KeepGround(g->now);
@@ -1293,8 +1293,8 @@ void ScenePlaybackManager::PlaceOne(uint32_t coming) {
 }
 
 void ScenePlaybackManager::JoinColliders(double most_ms) {
-    if (coming_.empty() || !physics_world_) return;
     GWS_PROFILE_ZONE("play.colliders_join");
+    if (coming_.empty() || !physics_world_) return;
     const auto begin = std::chrono::steady_clock::now();
     const auto in_time = [&] { return most_ms < 0.0 || std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count() < most_ms; };
     const std::vector<glm::vec2> focus = FocusPoints();

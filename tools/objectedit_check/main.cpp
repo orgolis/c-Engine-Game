@@ -965,7 +965,7 @@ int main() {
             PropertyValue next = was;
             if (p.kind == PropertyKind::YesNo) next.v[0] = was.v[0] != 0.0f ? 0.0f : 1.0f;
             else if (p.kind == PropertyKind::Text) next.text = "materials/other.mat";
-            else if (p.kind == PropertyKind::Number) next.v[0] = was.v[0] > 0.5f ? was.v[0] * 0.5f : was.v[0] + 1.0f;      // (some are whole numbers)
+            else if (p.kind == PropertyKind::Number) next.v[0] = was.v[0] > 1.5f ? was.v[0] * 0.5f : was.v[0] + 1.0f;      // (some are whole numbers)
             else for (int i = 0; i < 3; ++i) next.v[i] = was.v[i] > 0.5f ? was.v[i] * 0.5f : was.v[i] + 0.25f;
             const bool set = set_property(*o, nullptr, 0, p.name, next);
             get_property(*o, nullptr, 0, p.name, now);
