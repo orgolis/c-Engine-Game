@@ -426,14 +426,16 @@ void SceneDraws::make(const sc::Scene& scene, const From& from, bool full) {
         lay_out |= measure(ents, from, lay_out);
         for (const uint32_t i : terrains_) ground(*ents[i], from, known_[at_[i]]);
     }
-    GWS_PROFILE_ZONE("draw.emit");
-    if (lay_out) {
-        put_all();
-        return;
+    {
+        GWS_PROFILE_ZONE("draw.emit");
+        if (lay_out) {
+            put_all();
+            return;
+        }
+        spread(parts_of(changed_.size()), kPart, [&](size_t p) {      // (strays are always among them)
+            for (size_t c = p * kPart, last = std::min(changed_.size(), c + kPart); c < last; ++c) put(known_[at_[changed_[c]]]);
+        });
     }
-    spread(parts_of(changed_.size()), kPart, [&](size_t p) {      // (strays are always among them)
-        for (size_t c = p * kPart, last = std::min(changed_.size(), c + kPart); c < last; ++c) put(known_[at_[changed_[c]]]);
-    });
 }
 
 /// The kept lists, with the terrains in between where they are in the scene.

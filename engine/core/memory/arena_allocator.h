@@ -41,7 +41,9 @@ public:
     // Returns nullptr on exhaustion so call sites can fall back to a
     // general allocator instead of crashing.
     void* allocate(size_t size, size_t alignment = 16) override {
-        const size_t aligned = align_up(offset_, alignment);
+        // (the address is what has to be even, not the place in the block: the block itself may begin anywhere)
+        const size_t start   = reinterpret_cast<uintptr_t>(buffer_);
+        const size_t aligned = align_up(start + offset_, alignment) - start;
         if (aligned + size > capacity_) return nullptr;  // out of arena
         void* p = buffer_ + aligned;
         offset_ = aligned + size;

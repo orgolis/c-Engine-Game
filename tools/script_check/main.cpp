@@ -403,7 +403,7 @@ bool old_graph_works(const std::shared_ptr<scene::Scene>& scn, editor::ScriptApi
     const auto flag = [&](const char* key, int expected) {
         if (mini_get_flag(nullptr, key) != expected) wrong += std::string(" ") + key + "=" + std::to_string(mini_get_flag(nullptr, key));
     };
-    const auto step = [&] { sys.update(scn, true, 0.1f, api); };
+    const auto step = [&] { api.time += 0.1f; sys.update(scn, true, 0.1f, api); };      // (waits go on once per new time)
     step();
     flag("started", 1); flag("flipped", 1); flag("wrong", 0); flag("right", 7); flag("heard", 0);
     g_events = {{"ping", 0.0f}};

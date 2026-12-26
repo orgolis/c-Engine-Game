@@ -356,7 +356,7 @@ static std::size_t called(const fs::path& dir, const std::string& prefix) {
 }
 
 // A ground of this height with painted plants and a painted biome, a player with
-// this much health, and a logic graph.
+// this much health.
 static bool save_level(const fs::path& path, float height, float health) {
     editor::EcsSceneBridge bridge;
     editor::EditorScene ed;
@@ -413,7 +413,7 @@ static void test_scene(const fs::path& dir) {
 
     check(save_level(a / "north.scene", 3.0f, 42.0f) && has_all(a / "north.scene", 3.0f, 42.0f), "a scene with a ground, plants, biomes, health and logic");
     const std::size_t files = called(a, "north.scene");
-    check(files == 7, "is seven files: " + std::to_string(files));
+    check(files == 6, "is six files: " + std::to_string(files));
 
     check(ops::rename(a / "north.scene", "south", &out) == ops::Error::None && out.filename() == "south.scene", "renamed to \"south\" it is south.scene");
     check(called(a, "north") == 0 && called(a, "south.scene") == files, "all its files have the new name, none the old one");

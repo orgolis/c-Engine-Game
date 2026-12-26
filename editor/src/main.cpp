@@ -6949,9 +6949,8 @@ int main(int argc, char** argv) {
             const double left = frame_began + schizo::editor::editor_rest().least(now) - now.seconds;
             if (left > 0.001) {
                 FrameWait fw_;
-                GWS_PROFILE_ZONE("rest");
                 gws::diag::hang_waiting_for_events(true);
-                glfwWaitEventsTimeout(left);       // the first input ends it
+                { GWS_PROFILE_ZONE("rest"); glfwWaitEventsTimeout(left); }      // the first input ends it
                 gws::diag::hang_waiting_for_events(false);
                 g_frame_rest_ms = (glfwGetTime() - now.seconds) * 1000.0;
             }
