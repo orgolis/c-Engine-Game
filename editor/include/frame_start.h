@@ -30,16 +30,20 @@ public:
     /// Right after glfwPollEvents. `woken`: an input ended the editor's rest.
     void read(bool woken);
     /// The picture of this frame went to the screen.
-    void handed(gws::renderer::gpu::VulkanSwapchain* swapchain, uint32_t slot);
+    void handed(uint32_t slot);
     /// Whether another picture is on the screen by now: asked a few times in a frame.
-    void look(gws::renderer::gpu::VulkanSwapchain* swapchain);
+    void look();
 
     /// The loop starts its frames by the screen.
     bool paced() const { return paced_; }
-    /// From a key or a movement of the mouse to the picture that shows it (0: not known yet).
+    /// From a key or a movement of the mouse to the picture that shows it.
     const gws::renderer::gpu::InputDelay& delay() const { return delay_; }
+    /// Whether delay() is known: with vsync only while the loop is paced().
+    bool known() const;
 
 private:
+    void for_screen(gws::renderer::gpu::VulkanSwapchain* swapchain, double work_ms, double card_ms);
+
     VkDevice                     device_ = VK_NULL_HANDLE;
     GLFWwindow*                  window_ = nullptr;
     const VkFence*               fences_ = nullptr;
@@ -47,10 +51,9 @@ private:
     gws::renderer::gpu::InputDelay delay_;
     std::array<uint32_t, 16>     slot_of_{};          // by the picture's number
     uint64_t                     pictures_ = 0;       // handed over so far
-    uint64_t                     first_of_screen_ = 0; // the screen's own number less ours
     uint32_t                     frames_ = 0;
     double                       refresh_ms_ = 0.0;
-    bool                         paced_ = false, by_screen_ = false;
+    bool                         paced_ = false;
 };
 
 FrameStart& frame_start();

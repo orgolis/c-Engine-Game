@@ -11453,7 +11453,7 @@ int main(int argc, char** argv) {
             // the four scope bugs in F12, one layer in.
             //
             // (Most of the wait is behind us: it comes before the input is read, frame_start.h.)
-            schizo::editor::frame_start().look(swapchain);
+            schizo::editor::frame_start().look();
             { GWS_PROFILE_ZONE("wait_prev_frame_fence");
             FrameWait fw_;
             if (vkWaitForFences(device.get_device(), 1, &frame_fences[current_frame],
@@ -13775,7 +13775,7 @@ int main(int argc, char** argv) {
             { GWS_PROFILE_ZONE("present");
               FrameWait fw_;
               swapchain->present_image(image_index, present_sems[image_index]); }
-            schizo::editor::frame_start().handed(swapchain, current_frame);
+            schizo::editor::frame_start().handed(current_frame);
             current_frame = (current_frame + 1) % kMaxFrames;
             ++frame_count;
 

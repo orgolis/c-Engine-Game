@@ -190,7 +190,7 @@ picture that shows it, and a capture has it as the counter `frame.input_ms`. It 
 estimated: each picture is followed from the moment its input was read until the screen shows it
 (with vsync, `VK_KHR_present_wait`) or the card has finished it (without). Half the time between two
 readings is added, because a key that is pressed waits for the next one. What the mouse and the
-screen take themselves comes on top.
+screen take themselves comes on top. With vsync it is known only while the loop is paced (see below).
 
 A frame first waits, for the screen and for the card, and reads the input after that
 (`frame_start.h`), so the wait does not make the input older. Debug switches > Rendering > **Input

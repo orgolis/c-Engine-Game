@@ -58,9 +58,6 @@ public:
     /// screen (0: the latest, 1: the one before it ...), or until timeout_ns.
     /// Returns true if it waited for a frame that was shown.
     bool wait_presented(uint64_t behind, uint64_t timeout_ns);
-    /// The number of the latest present, and whether one is on screen by now (pacing_available()).
-    uint64_t last_present() const { return present_id_; }
-    bool is_shown(uint64_t present);
 
     /// Recreate swapchain (called on window resize)
     void recreate(uint32_t width, uint32_t height);

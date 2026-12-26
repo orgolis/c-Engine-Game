@@ -80,9 +80,9 @@ void gather(Numbers& n) {
     const double frame = static_cast<double>(cpu.last_frame_ns()) / 1.0e6;
     n.others.end_frame(frame, now);
     n.gpu.end_frame(gpu.get_total_gpu_time_ms(), now);
-    if (const auto& d = frame_start().delay(); d.shown()) { n.input_sum += d.ms(); ++n.input_n; }
+    if (frame_start().known()) { n.input_sum += frame_start().delay().ms(); ++n.input_n; }
     if (!n.cpu.end_frame(frame, now)) return;
-    if (n.input_n) n.input_ms = n.input_sum / n.input_n;
+    n.input_ms = n.input_n ? n.input_sum / n.input_n : 0.0;
     n.input_sum = 0.0;
     n.input_n = 0;
 

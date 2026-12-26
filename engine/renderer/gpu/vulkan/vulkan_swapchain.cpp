@@ -223,10 +223,6 @@ bool VulkanSwapchain::wait_presented(uint64_t behind, uint64_t timeout_ns) {
     return r == VK_SUCCESS;
 }
 
-bool VulkanSwapchain::is_shown(uint64_t present) {
-    return pacing_available() && present > 0 && present <= present_id_ && wait_fn_(device, swapchain, present, 0) == VK_SUCCESS;
-}
-
 void VulkanSwapchain::recreate(uint32_t new_width, uint32_t new_height) {
     if (new_width == 0 || new_height == 0) {
         return;
