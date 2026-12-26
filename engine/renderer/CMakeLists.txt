@@ -39,6 +39,7 @@ target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_ddgi_pass.h
     gpu/vulkan/vulkan_rt_functions.h
     gpu/vulkan/vulkan_rt_scene.h
+    gpu/vulkan/vulkan_rt_reach.h
     gpu/vulkan/vulkan_vxao_pass.h
     gpu/vulkan/vulkan_shader_registry.h
     gpu/vulkan/vulkan_render_graph.h
@@ -88,6 +89,7 @@ target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_rt_functions.cpp
     gpu/vulkan/vulkan_rt_scene.cpp
     gpu/vulkan/vulkan_vxao_pass.cpp
+    gpu/vulkan/vulkan_rt_reach.cpp
     gpu/vulkan/vulkan_shader_registry.cpp
     gpu/vulkan/vulkan_render_graph.cpp
     gpu/vulkan/vulkan_texture.cpp

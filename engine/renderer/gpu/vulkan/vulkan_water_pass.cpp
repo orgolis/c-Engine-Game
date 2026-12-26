@@ -91,6 +91,7 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
     g_buffer_ = g_buffer;
     width_    = width;
     height_   = height;
+    hdr_view_ = hdr_color_view;
     VkDevice vk = device->get_device();
 
     // ---- nearest sampler for the position G-buffer tap ----
@@ -234,8 +235,6 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         w[0].pBufferInfo = &cbinfo;
         vkUpdateDescriptorSets(vk, static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
     }
-    if (!create_copy(width, height)) return false;
-    write_copy_descriptor();
 
     // ---- render pass over the borrowed HDR view (LOAD, keep lit content) ----
     {
@@ -317,17 +316,7 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
             else if (!create_under_framebuffer(hdr_color_view)) spdlog::warn("[water] no view from under the water");
         }
 
-        if (!create_depth(width, height)) return false;
-        const VkImageView views[2] = {hdr_color_view, depth_view_};
-        VkFramebufferCreateInfo fb{};
-        fb.sType           = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-        fb.renderPass      = render_pass_;
-        fb.attachmentCount = 2;
-        fb.pAttachments    = views;
-        fb.width           = width;
-        fb.height          = height;
-        fb.layers          = 1;
-        if (vkCreateFramebuffer(vk, &fb, nullptr, &framebuffer_) != VK_SUCCESS) return false;
+        if (!make_targets(false)) return false;
     }
 
     // ---- pipeline: procedural grid, alpha blend, no depth attachment ----
@@ -931,7 +920,7 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
     auto next = [&](const char* name) { if (step) step(name); };
     under_ = false;
     ++frame_count_;
-    if (!enabled_ || no_water() || pipeline_ == VK_NULL_HANDLE) return;
+    if (!enabled_ || no_water() || pipeline_ == VK_NULL_HANDLE || !full_ || !framebuffer_) return;
     update_rivers();
     // The body of water the eye is in, if any (W6.1): its waves may reach the
     // lens, so a little above its level counts (the shader decides per pixel).
@@ -1771,24 +1760,10 @@ void VulkanWaterPass::record_casters(VkCommandBuffer cmd, VkRenderPass caster_rp
 void VulkanWaterPass::resize(VkImageView hdr_color_view, uint32_t width, uint32_t height) {
     if (!device_ || render_pass_ == VK_NULL_HANDLE) return;
     VkDevice vk = device_->get_device();
-    if (framebuffer_) { vkDestroyFramebuffer(vk, framebuffer_, nullptr); framebuffer_ = VK_NULL_HANDLE; }
     width_ = width; height_ = height;
-    destroy_depth();
-    if (!create_depth(width, height)) spdlog::error("VulkanWaterPass::resize: depth creation failed");
-    destroy_copy();
-    if (!create_copy(width, height)) spdlog::error("VulkanWaterPass::resize: scene copy creation failed");
-    write_copy_descriptor();
+    hdr_view_ = hdr_color_view;
+    if (!make_targets(full_)) spdlog::error("VulkanWaterPass::resize: its targets could not be made");
     scene_src_ = VK_NULL_HANDLE;   // the caller hands the new HDR image again
-    const VkImageView views[2] = {hdr_color_view, depth_view_};
-    VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-    fb.renderPass      = render_pass_;
-    fb.attachmentCount = 2;
-    fb.pAttachments    = views;
-    fb.width           = width;
-    fb.height          = height;
-    fb.layers          = 1;
-    if (vkCreateFramebuffer(vk, &fb, nullptr, &framebuffer_) != VK_SUCCESS)
-        spdlog::error("VulkanWaterPass::resize: framebuffer creation failed");
     if (under_rp_ && !create_under_framebuffer(hdr_color_view))
         spdlog::error("VulkanWaterPass::resize: under-water framebuffer creation failed");
     // The G-buffer depth this pass tests against is a new image too.
@@ -1802,6 +1777,39 @@ void VulkanWaterPass::resize(VkImageView hdr_color_view, uint32_t width, uint32_
         w.dstSet = caster_set_;
         vkUpdateDescriptorSets(vk, 1, &w, 0, nullptr);
     }
+}
+
+bool VulkanWaterPass::make_targets(bool full) {
+    VkDevice vk = device_->get_device();
+    if (framebuffer_) { vkDestroyFramebuffer(vk, framebuffer_, nullptr); framebuffer_ = VK_NULL_HANDLE; }
+    destroy_depth();
+    destroy_copy();
+    full_ = full;
+    const uint32_t width = full ? width_ : 1u, height = full ? height_ : 1u;
+    if (!create_depth(width, height) || !create_copy(width, height)) return false;
+    write_copy_descriptor();
+    const VkImageView views[2] = {hdr_view_, depth_view_};
+    VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    fb.renderPass      = render_pass_;
+    fb.attachmentCount = 2;
+    fb.pAttachments    = views;
+    fb.width           = width;
+    fb.height          = height;
+    fb.layers          = 1;
+    return vkCreateFramebuffer(vk, &fb, nullptr, &framebuffer_) == VK_SUCCESS;
+}
+
+void VulkanWaterPass::make_room() {
+    if (!device_ || render_pass_ == VK_NULL_HANDLE) return;
+    constexpr uint32_t kDryFrames = 1200;
+    const bool wet = !no_water() || ::gws::live::on(::gws::live::KeepTargets);
+    dry_frames_ = wet ? 0 : dry_frames_ + 1;
+    const bool full = wet || (full_ && dry_frames_ < kDryFrames);
+    if (full == full_) return;
+    GWS_PROFILE_ZONE("water.make_room");
+    vkDeviceWaitIdle(device_->get_device());
+    if (!make_targets(full)) spdlog::error("VulkanWaterPass: its targets could not be made");
+    spdlog::info("[water] targets {}", full ? "made" : "let go: no water");
 }
 
 bool VulkanWaterPass::create_depth(uint32_t width, uint32_t height) {

@@ -16,7 +16,15 @@ struct Rec {
     uint64_t    bytes;
     uint32_t    heap;
     const char* site;
+    Kind        kind;
 };
+
+thread_local Kind t_kind = Kind::Count;
+
+void add(KindMem& m, uint64_t bytes, bool on_card, int64_t sign) {
+    (on_card ? m.card : m.host) += sign * int64_t(bytes);
+    m.count += sign;
+}
 
 struct State {
     std::mutex m;
@@ -26,6 +34,8 @@ struct State {
     int64_t live_bytes = 0, live_count = 0, live_device_local = 0, peak = 0;
     int64_t f_allocs = 0, f_frees = 0, f_alloc_bytes = 0;   // this frame so far
     uint64_t vma_used = 0, vma_blocks = 0;
+    KindMem whole[size_t(Kind::Count) + 1];   // allocations of their own; the last one: VMA's blocks
+    KindMem parts[size_t(Kind::Count)];       // what is taken of those blocks
     void (*poller)() = nullptr;
     FrameGpu last;
     std::atomic<bool> active{false};
@@ -40,15 +50,46 @@ bool device_local(const State& s, uint32_t heap) {
     return heap < s.heaps.size() && s.heaps[heap].device_local;
 }
 
+/// All kinds, and what is unused in VMA's blocks.
+void fill_kinds(const State& s, KindMem (&kinds)[size_t(Kind::Count)], KindMem& unused) {
+    unused = s.whole[size_t(Kind::Count)];
+    unused.count = 0;
+    for (size_t k = 0; k < size_t(Kind::Count); ++k) {
+        kinds[k].card  = s.whole[k].card + s.parts[k].card;
+        kinds[k].host  = s.whole[k].host + s.parts[k].host;
+        kinds[k].count = s.whole[k].count + s.parts[k].count;
+        unused.card -= s.parts[k].card;
+        unused.host -= s.parts[k].host;
+    }
+}
+
 uint64_t take(std::atomic<uint64_t>& c) { return c.exchange(0, std::memory_order_relaxed); }
 
 }  // namespace
 
-void on_alloc(uint64_t handle, uint64_t bytes, uint32_t heap, const char* site) {
+const char* kind_name(Kind k) {
+    static const char* const names[size_t(Kind::Count)] = {
+        "vertices", "indices", "ray tracing", "ray tracing scratch", "textures", "terrain", "plants",
+        "render targets", "written by the CPU", "other"};
+    return k < Kind::Count ? names[size_t(k)] : "";
+}
+
+KindScope::KindScope(Kind k) : before_(t_kind) { t_kind = k; }
+KindScope::~KindScope() { t_kind = before_; }
+Kind scoped_kind() { return t_kind; }
+
+void on_part(Kind kind, uint64_t bytes, bool on_card, bool taken) {
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.m);
+    add(s.parts[size_t(kind < Kind::Count ? kind : Kind::Other)], bytes, on_card, taken ? 1 : -1);
+}
+
+void on_alloc(uint64_t handle, uint64_t bytes, uint32_t heap, const char* site, Kind kind) {
     State& s = st();
     s.active.store(true, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lk(s.m);
-    s.live[handle] = Rec{bytes, heap, site};
+    s.live[handle] = Rec{bytes, heap, site, kind};
+    add(s.whole[size_t(kind)], bytes, device_local(s, heap), 1);
     SiteMem& sm = s.sites[site];
     sm.site = site;
     sm.live_bytes += int64_t(bytes);
@@ -72,6 +113,7 @@ void on_free(uint64_t handle) {
     if (it == s.live.end()) return;   // not seen allocated (made before the wrapper)
     const Rec r = it->second;
     s.live.erase(it);
+    add(s.whole[size_t(r.kind)], r.bytes, device_local(s, r.heap), -1);
     SiteMem& sm = s.sites[r.site];
     sm.live_bytes -= int64_t(r.bytes);
     sm.live_count -= 1;
@@ -89,8 +131,11 @@ void set_heaps(const Heap* heaps, uint32_t n) {
     if (first) {
         // Allocations made before the heaps were known: count them again.
         s.live_device_local = 0;
-        for (const auto& [h, r] : s.live)
+        for (KindMem& m : s.whole) m = {};
+        for (const auto& [h, r] : s.live) {
             if (device_local(s, r.heap)) s.live_device_local += int64_t(r.bytes);
+            add(s.whole[size_t(r.kind)], r.bytes, device_local(s, r.heap), 1);
+        }
     }
 }
 
@@ -154,6 +199,7 @@ void end_frame() {
     f.untracked = f.budget_known ? int64_t(f.usage_device_local) - f.live_device_local : 0;
     f.vma_used = s.vma_used;
     f.vma_blocks = s.vma_blocks;
+    fill_kinds(s, f.kinds, f.unused);
     f.cmd = c;
     s.last = f;
 }
@@ -196,6 +242,39 @@ std::string live_report(size_t top) {
             if (*p == '/' || *p == '\\') site = p + 1;
         std::snprintf(buf, sizeof buf, " | %s %.2f MB x%lld", site, double(v[i].live_bytes) / (1024.0 * 1024.0),
                       static_cast<long long>(v[i].live_count));
+        out += buf;
+    }
+    return out;
+}
+
+std::string kinds_report() {
+    KindMem kinds[size_t(Kind::Count)], unused;
+    double used = 0.0, budget = 0.0;
+    {
+        State& s = st();
+        std::lock_guard<std::mutex> lk(s.m);
+        fill_kinds(s, kinds, unused);
+        for (const Heap& h : s.heaps)
+            if (h.device_local) { used += double(h.usage); budget += double(h.budget); }
+    }
+    std::vector<std::pair<const char*, KindMem>> rows;
+    for (size_t k = 0; k < size_t(Kind::Count); ++k)
+        if (kinds[k].bytes() > 0) rows.emplace_back(kind_name(Kind(k)), kinds[k]);
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.bytes() > b.second.bytes(); });
+    if (unused.bytes() > 0) rows.emplace_back("unused in VMA's blocks", unused);
+    constexpr double MB = 1024.0 * 1024.0;
+    std::string out;
+    char buf[160];
+    for (const auto& [name, m] : rows) {
+        std::snprintf(buf, sizeof buf, "%s%s %.1f MB", out.empty() ? "" : " | ", name, double(m.bytes()) / MB);
+        out += buf;
+        if (m.host > 0) {
+            std::snprintf(buf, sizeof buf, " (%.1f in main memory)", double(m.host) / MB);
+            out += buf;
+        }
+    }
+    if (budget > 0.0) {
+        std::snprintf(buf, sizeof buf, "%sdriver: %.0f of a budget of %.0f MB", out.empty() ? "" : " | ", used / MB, budget / MB);
         out += buf;
     }
     return out;

@@ -85,6 +85,11 @@ public:
                  const glm::mat4& view,
                  const glm::mat4& proj,
                  const glm::vec3& camera_position);
+    /// The volumes (21 MB) are as large as the fog needs only while it runs, and for some 20
+    /// seconds after; else one cell stands in for each. Once a frame before the fog is
+    /// recorded. True when they were made again (it waited for the card): give the readers
+    /// the new view.
+    bool make_room(bool runs);
     /// In a frame the fog does not run: its volumes into the layout the readers (the
     /// transparent pass) expect, once. Nothing after that.
     void prime(VkCommandBuffer cmd);
@@ -131,6 +136,11 @@ private:
                     VkImageView shadow_view, VkSampler shadow_sampler,
                     VkBuffer light_buffer, uint32_t width, uint32_t height);
     bool create_volume(VkImage& img, VkDeviceMemory& mem, VkImageView& view);
+    bool create_volumes(bool full);
+    void destroy_volumes();
+    void write_volumes();
+    bool     full_ = false;     // the volumes are at their size
+    uint32_t idle_frames_ = 0;  // in a row without fog
     bool create_dummy();
     void write_image(int set_pair, uint32_t binding, VkImageView view, VkSampler sampler, VkImageLayout layout);
     void destroy();

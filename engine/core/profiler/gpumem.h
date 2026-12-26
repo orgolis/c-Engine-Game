@@ -17,6 +17,7 @@
 // dispatches, copies and their bytes, barriers, binds, render passes.
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -44,10 +45,45 @@ struct CmdFrame {
 };
 
 // ---- device memory ---------------------------------------------------------
+/// What a piece of memory is for. One part of a block of VMA has a kind of its own.
+enum class Kind : uint8_t {
+    Vertices, Indices,       // of models
+    RayTracing, RayScratch,  // the structures rays walk; the room for building them and what goes into them
+    Textures, Terrain, Plants,
+    Targets,                 // what the passes draw into, and their own small buffers
+    Written,                 // written by the CPU: every frame's numbers, uploads
+    Other,
+    Count,
+};
+const char* kind_name(Kind k);
+
+/// Memory taken on this thread while it stands is of this kind, whatever it looks like (the
+/// meshes of the ground are vertices and indices too).
+class KindScope {
+public:
+    explicit KindScope(Kind k);
+    ~KindScope();
+    KindScope(const KindScope&) = delete;
+    KindScope& operator=(const KindScope&) = delete;
+private:
+    Kind before_;
+};
+/// The kind a KindScope on this thread says; Count without one.
+Kind scoped_kind();
+
+struct KindMem {
+    int64_t card = 0, host = 0;   // bytes on the graphics card's own heaps, and in main memory
+    int64_t count = 0;
+    int64_t bytes() const { return card + host; }
+};
+
 /// A device memory allocation (handle as an integer), its heap, and who made
 /// it (a string literal kept by pointer: "file.cpp:123", "VMA block").
-void on_alloc(uint64_t handle, uint64_t bytes, uint32_t heap, const char* site);
+/// `kind` Count: a block of VMA, whose parts say what they are for with on_part.
+void on_alloc(uint64_t handle, uint64_t bytes, uint32_t heap, const char* site, Kind kind = Kind::Other);
 void on_free(uint64_t handle);
+/// A part of a VMA block taken (or, with `taken` false, given back).
+void on_part(Kind kind, uint64_t bytes, bool on_card, bool taken);
 
 struct Heap {
     uint64_t size = 0;
@@ -76,6 +112,8 @@ struct FrameGpu {
     int64_t  untracked = 0;              // usage on device-local heaps less tracked there
     bool     budget_known = false;
     uint64_t vma_used = 0, vma_blocks = 0;
+    KindMem  kinds[size_t(Kind::Count)];
+    KindMem  unused;                     // in VMA's blocks, taken by nothing. All kinds and this: live_bytes
     CmdFrame cmd;
 };
 
@@ -88,5 +126,8 @@ std::vector<SiteMem> sites();
 std::vector<Heap> heaps();
 /// "X MB in N allocations still live | site MB xN | ..." (largest first).
 std::string live_report(size_t top = 15);
+/// What the memory is for now, largest first, and the driver's use and budget:
+/// "vertices X MB | textures Y MB (Z in main memory) | ... | driver: A of B MB".
+std::string kinds_report();
 
 }  // namespace gws::gpumem

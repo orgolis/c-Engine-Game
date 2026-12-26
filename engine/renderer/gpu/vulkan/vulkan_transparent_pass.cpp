@@ -33,6 +33,7 @@
 #include <cstring>
 #include <cstdint>
 #include "profiler/profiler.h"
+#include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace gws::renderer::gpu {
 
@@ -907,6 +908,28 @@ void VulkanTransparentPass::resize(VkImageView hdr_color_view,
                                    VkImageView depth_view,
                                    uint32_t width, uint32_t height) {
     if (device_ == nullptr) return;
+    hdr_view_ = hdr_color_view;
+    depth_view_ = depth_view;
+    scene_w_ = width;
+    scene_h_ = height;
+    remake();
+}
+
+void VulkanTransparentPass::make_room(bool any) {
+    if (device_ == nullptr || hdr_view_ == VK_NULL_HANDLE) return;
+    constexpr uint32_t kUnusedFrames = 1200;
+    any = any || ::gws::live::on(::gws::live::KeepTargets);
+    unused_ = any ? 0 : unused_ + 1;
+    const bool full = any || (full_ && unused_ < kUnusedFrames);
+    if (full == full_) return;
+    GWS_PROFILE_ZONE("transparent.make_room");
+    vkDeviceWaitIdle(device_->get_device());
+    full_ = full;
+    remake();
+    spdlog::info("[transparent] targets {}", full ? "made" : "let go: nothing is see-through");
+}
+
+void VulkanTransparentPass::remake() {
     VkDevice vk = device_->get_device();
 
     if (composite_framebuffer_ != VK_NULL_HANDLE) {
@@ -920,12 +943,12 @@ void VulkanTransparentPass::resize(VkImageView hdr_color_view,
     destroy_wboit_targets();
     destroy_scene_copy();
 
-    width_ = width; height_ = height;
+    width_ = full_ ? scene_w_ : 1u;
+    height_ = full_ ? scene_h_ : 1u;
     if (!create_wboit_targets()) {
         spdlog::error("VulkanTransparentPass::resize: failed to create WBOIT targets");
         return;
     }
-    depth_view_ = depth_view;
     if (!create_scene_copy())
         spdlog::error("VulkanTransparentPass::resize: failed to create the scene copy");
     destroy_back_targets();
@@ -934,7 +957,7 @@ void VulkanTransparentPass::resize(VkImageView hdr_color_view,
     write_scene_descriptors();
 
     // Recreate the accum framebuffer.
-    std::array<VkImageView, 3> aatt = { accum_view_, reveal_view_, depth_view };
+    std::array<VkImageView, 3> aatt = { accum_view_, reveal_view_, depth_view_ };
     VkFramebufferCreateInfo fbi{};
     fbi.sType           = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
     fbi.renderPass      = accum_render_pass_;
@@ -948,7 +971,7 @@ void VulkanTransparentPass::resize(VkImageView hdr_color_view,
     // Recreate the composite framebuffer onto the new HDR view.
     fbi.renderPass      = composite_render_pass_;
     fbi.attachmentCount = 1;
-    fbi.pAttachments    = &hdr_color_view;
+    fbi.pAttachments    = &hdr_view_;
     vkCreateFramebuffer(vk, &fbi, nullptr, &composite_framebuffer_);
 
     // Rewrite the composite descriptor set to point at the new accum/reveal views.
@@ -970,8 +993,11 @@ bool VulkanTransparentPass::initialize(VulkanDevice* device,
                                        uint32_t width, uint32_t height,
                                        VkDescriptorSetLayout material_layout) {
     device_       = device;
-    width_        = width;
-    height_       = height;
+    hdr_view_     = hdr_color_view;
+    scene_w_      = width;
+    scene_h_      = height;
+    width_        = 1;             // until something is see-through (make_room)
+    height_       = 1;
     hdr_format_   = hdr_format;
     depth_format_ = depth_format;
     VkDevice vk   = device_->get_device();

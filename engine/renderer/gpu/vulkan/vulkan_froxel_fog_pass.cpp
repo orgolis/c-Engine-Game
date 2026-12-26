@@ -15,6 +15,7 @@
 #include <cstring>
 #include <cstdint>
 #include "profiler/profiler.h"
+#include "profiler/live_switches.h"   // debug switches, changeable live
 
 namespace gws::renderer::gpu {
 
@@ -87,7 +88,8 @@ bool VulkanFroxelFogPass::create_volume(VkImage& img, VkDeviceMemory& mem,
     ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ii.imageType     = VK_IMAGE_TYPE_3D;
     ii.format        = VK_FORMAT_R16G16B16A16_SFLOAT;
-    ii.extent        = {kFroxelX, kFroxelY, kFroxelZ};
+    if (full_) ii.extent = {kFroxelX, kFroxelY, kFroxelZ};
+    else       ii.extent = {1, 1, 1};
     ii.mipLevels     = 1;
     ii.arrayLayers   = 1;
     ii.samples       = VK_SAMPLE_COUNT_1_BIT;
@@ -116,6 +118,68 @@ bool VulkanFroxelFogPass::create_volume(VkImage& img, VkDeviceMemory& mem,
     vi.subresourceRange.levelCount = 1;
     vi.subresourceRange.layerCount = 1;
     return vkCreateImageView(vk, &vi, nullptr, &view) == VK_SUCCESS;
+}
+
+bool VulkanFroxelFogPass::create_volumes(bool full) {
+    full_ = full;
+    volumes_initialized_ = false;
+    history_valid_ = false;
+    for (int i = 0; i < 2; ++i)
+        if (!create_volume(scatter_image_[i], scatter_memory_[i], scatter_view_[i])) return false;
+    return create_volume(integrated_image_, integrated_memory_, integrated_view_);
+}
+
+void VulkanFroxelFogPass::destroy_volumes() {
+    VkDevice vk = device_->get_device();
+    for (int i = 0; i < 2; ++i) {
+        if (scatter_view_[i])   vkDestroyImageView(vk, scatter_view_[i], nullptr);
+        if (scatter_image_[i])  vkDestroyImage(vk, scatter_image_[i], nullptr);
+        if (scatter_memory_[i]) vkFreeMemory(vk, scatter_memory_[i], nullptr);
+        scatter_view_[i] = VK_NULL_HANDLE; scatter_image_[i] = VK_NULL_HANDLE; scatter_memory_[i] = VK_NULL_HANDLE;
+    }
+    if (integrated_view_)   vkDestroyImageView(vk, integrated_view_, nullptr);
+    if (integrated_image_)  vkDestroyImage(vk, integrated_image_, nullptr);
+    if (integrated_memory_) vkFreeMemory(vk, integrated_memory_, nullptr);
+    integrated_view_ = VK_NULL_HANDLE; integrated_image_ = VK_NULL_HANDLE; integrated_memory_ = VK_NULL_HANDLE;
+}
+
+// The volumes in the sets. Parity i writes scatter i and reads the other as its history.
+void VulkanFroxelFogPass::write_volumes() {
+    const VkDescriptorImageInfo integrated{VK_NULL_HANDLE, integrated_view_, VK_IMAGE_LAYOUT_GENERAL};
+    const VkDescriptorImageInfo sampled{volume_sampler_, integrated_view_, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo scatter[2], history[2];
+    std::array<VkWriteDescriptorSet, 9> w{};
+    uint32_t n = 0;
+    const auto add = [&](VkDescriptorSet set, uint32_t binding, VkDescriptorType type, const VkDescriptorImageInfo* image) {
+        w[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[n].dstSet = set; w[n].dstBinding = binding;
+        w[n].descriptorCount = 1; w[n].descriptorType = type; w[n].pImageInfo = image;
+        ++n;
+    };
+    for (int i = 0; i < 2; ++i) {
+        scatter[i] = {VK_NULL_HANDLE, scatter_view_[i], VK_IMAGE_LAYOUT_GENERAL};
+        history[i] = {volume_sampler_, scatter_view_[1 - i], VK_IMAGE_LAYOUT_GENERAL};
+        add(scatter_set_[i], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &scatter[i]);
+        add(scatter_set_[i], 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &history[i]);
+        add(integrate_set_[i], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &scatter[i]);
+        add(integrate_set_[i], 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &integrated);
+    }
+    add(composite_set_, 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &sampled);
+    vkUpdateDescriptorSets(device_->get_device(), n, w.data(), 0, nullptr);
+}
+
+bool VulkanFroxelFogPass::make_room(bool runs) {
+    constexpr uint32_t kIdleFrames = 1200;
+    runs = runs || ::gws::live::on(::gws::live::KeepTargets);
+    idle_frames_ = runs ? 0 : idle_frames_ + 1;
+    const bool full = runs || (full_ && idle_frames_ < kIdleFrames);
+    if (full == full_) return false;
+    GWS_PROFILE_ZONE("froxel_fog.make_room");
+    vkDeviceWaitIdle(device_->get_device());
+    destroy_volumes();
+    if (!create_volumes(full)) spdlog::error("VulkanFroxelFogPass: its volumes could not be made");
+    write_volumes();
+    spdlog::info("[fog] volumes {}", full ? "made" : "let go: no fog");
+    return true;
 }
 
 bool VulkanFroxelFogPass::create_dummy() {
@@ -184,10 +248,7 @@ bool VulkanFroxelFogPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buff
         vkBindBufferMemory(vk, ubo_, ubo_memory_, 0);
     }
 
-    for (int i = 0; i < 2; ++i)
-        if (!create_volume(scatter_image_[i], scatter_memory_[i], scatter_view_[i])) return false;
-    if (!create_volume(integrated_image_, integrated_memory_, integrated_view_)) return false;
-    if (!create_dummy()) return false;
+    if (!create_volumes(false) || !create_dummy()) return false;
 
     // ---- shared descriptor pool: 2 scatter + 2 integrate + 1 composite ----
     {
@@ -258,18 +319,11 @@ bool VulkanFroxelFogPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buff
     {
         VkDescriptorBufferInfo ubo_bi{ubo_, 0, sizeof(FroxelUBO)};
         VkDescriptorBufferInfo light_bi{light_buffer, 0, VK_WHOLE_SIZE};
-        VkDescriptorImageInfo scatter_st[2], history_ci[2];
-        for (int i = 0; i < 2; ++i) {
-            scatter_st[i] = {VK_NULL_HANDLE, scatter_view_[i], VK_IMAGE_LAYOUT_GENERAL};
-            history_ci[i] = {volume_sampler_, scatter_view_[i], VK_IMAGE_LAYOUT_GENERAL};
-        }
-        VkDescriptorImageInfo integr_st{VK_NULL_HANDLE, integrated_view_, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo shadow_ci{shadow_sampler, shadow_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo dummy_ci{volume_sampler_, dummy_view_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         // The composite reads depth (F5), not the position target.
         VkDescriptorImageInfo depth_ci{gbuffer_sampler_, g_buffer_->get_depth_view(),
                                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo integr_ci{volume_sampler_, integrated_view_, VK_IMAGE_LAYOUT_GENERAL};
 
         std::vector<VkWriteDescriptorSet> w;
         auto add = [&](VkDescriptorSet set, uint32_t bind, VkDescriptorType t,
@@ -280,22 +334,17 @@ bool VulkanFroxelFogPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buff
             w.push_back(x);
         };
         for (int i = 0; i < 2; ++i) {
-            // Parity i writes scatter i and reads the other as its history.
             add(scatter_set_[i], 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubo_bi);
-            add(scatter_set_[i], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &scatter_st[i], nullptr);
             add(scatter_set_[i], 2, CIS, &shadow_ci, nullptr);
             add(scatter_set_[i], 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &light_bi);
-            add(scatter_set_[i], 4, CIS, &history_ci[1 - i], nullptr);
             add(scatter_set_[i], 5, CIS, &dummy_ci, nullptr);
             add(scatter_set_[i], 6, CIS, &dummy_ci, nullptr);
             add(integrate_set_[i], 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubo_bi);
-            add(integrate_set_[i], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &scatter_st[i], nullptr);
-            add(integrate_set_[i], 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &integr_st, nullptr);
         }
         add(composite_set_, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubo_bi);
         add(composite_set_, 1, CIS, &depth_ci, nullptr);
-        add(composite_set_, 2, CIS, &integr_ci, nullptr);
         vkUpdateDescriptorSets(vk, static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
+        write_volumes();
     }
 
     // ---- compute pipelines ----
@@ -716,15 +765,7 @@ void VulkanFroxelFogPass::destroy() {
     if (composite_framebuffer_) vkDestroyFramebuffer(vk, composite_framebuffer_, nullptr);
     if (composite_render_pass_) vkDestroyRenderPass(vk, composite_render_pass_, nullptr);
     if (pool_) vkDestroyDescriptorPool(vk, pool_, nullptr);
-    for (int i = 0; i < 2; ++i) {
-        if (scatter_view_[i])   vkDestroyImageView(vk, scatter_view_[i], nullptr);
-        if (scatter_image_[i])  vkDestroyImage(vk, scatter_image_[i], nullptr);
-        if (scatter_memory_[i]) vkFreeMemory(vk, scatter_memory_[i], nullptr);
-        scatter_view_[i] = VK_NULL_HANDLE; scatter_image_[i] = VK_NULL_HANDLE; scatter_memory_[i] = VK_NULL_HANDLE;
-    }
-    if (integrated_view_)   vkDestroyImageView(vk, integrated_view_, nullptr);
-    if (integrated_image_)  vkDestroyImage(vk, integrated_image_, nullptr);
-    if (integrated_memory_) vkFreeMemory(vk, integrated_memory_, nullptr);
+    destroy_volumes();
     if (dummy_view_)        vkDestroyImageView(vk, dummy_view_, nullptr);
     if (dummy_image_)       vkDestroyImage(vk, dummy_image_, nullptr);
     if (dummy_memory_)      vkFreeMemory(vk, dummy_memory_, nullptr);

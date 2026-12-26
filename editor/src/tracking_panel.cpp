@@ -544,6 +544,7 @@ void draw_memory(State& s) {
         }
         ImGui::TableNextColumn();
         if (gws::gpumem::active()) {
+            ShowGpuMemoryKinds();
             auto ss = gws::gpumem::sites();
             std::sort(ss.begin(), ss.end(), [](const auto& x, const auto& y) { return x.live_bytes > y.live_bytes; });
             ImGui::TextDisabled("GPU memory, by the file:line that allocated");
@@ -826,6 +827,28 @@ void draw_compare(State& s) {
 }
 
 }  // namespace
+
+void ShowGpuMemoryKinds() {
+    using gws::gpumem::Kind;
+    const gws::gpumem::FrameGpu g = gws::gpumem::last_frame();
+    constexpr double MB = 1024.0 * 1024.0;
+    if (!ImGui::BeginTable("##gpumemkinds", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) return;
+    ImGui::TableSetupColumn("Graphics memory for");
+    ImGui::TableSetupColumn("On the card, MB");
+    ImGui::TableSetupColumn("Main memory, MB");
+    ImGui::TableSetupColumn("Pieces");
+    ImGui::TableHeadersRow();
+    const auto row = [&](const char* name, const gws::gpumem::KindMem& m) {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn(); ImGui::TextUnformatted(name);
+        ImGui::TableNextColumn(); ImGui::Text("%.1f", double(m.card) / MB);
+        ImGui::TableNextColumn(); ImGui::Text("%.1f", double(m.host) / MB);
+        ImGui::TableNextColumn(); ImGui::Text("%lld", static_cast<long long>(m.count));
+    };
+    for (size_t k = 0; k < size_t(Kind::Count); ++k) row(gws::gpumem::kind_name(Kind(k)), g.kinds[k]);
+    row("unused in VMA's blocks", g.unused);
+    ImGui::EndTable();
+}
 
 void ShowTrackingWindow(bool* open, const std::string& captures_dir) {
     if (!*open) return;

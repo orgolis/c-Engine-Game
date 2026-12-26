@@ -716,8 +716,17 @@ int main(int argc, char** argv) {
         // Device memory: 64 MiB kept from frame 2 (site_a), 4 MiB on the host
         // heap made in frame 2 and freed in 5 (site_b), 1 MiB made in 7 and
         // freed in 8 (site_a again).
+        // The 64 MiB are a block of VMA: 20 of them hold corners, 6 the ground's; 2 more were
+        // taken and given back.
         if (f == 2) {
-            gws::gpumem::on_alloc(0x1000, 64 * kMiB, 0, "gpu/site_a.cpp:10");
+            using gws::gpumem::Kind;
+            gws::gpumem::on_alloc(0x1000, 64 * kMiB, 0, "gpu/site_a.cpp:10", Kind::Count);
+            gws::gpumem::on_part(Kind::Vertices, 20 * kMiB, true, true);
+            const gws::gpumem::KindScope ground(Kind::Terrain);
+            { const gws::gpumem::KindScope inner(Kind::Textures);
+              gws::gpumem::on_part(gws::gpumem::scoped_kind(), 2 * kMiB, true, true);
+              gws::gpumem::on_part(gws::gpumem::scoped_kind(), 2 * kMiB, true, false); }
+            gws::gpumem::on_part(gws::gpumem::scoped_kind(), 6 * kMiB, true, true);
             gws::gpumem::on_alloc(0x2000, 4 * kMiB, 1, "gpu/site_b.cpp:20");
         }
         if (f == 5) gws::gpumem::on_free(0x2000);
@@ -928,6 +937,22 @@ int main(int argc, char** argv) {
                   g.live_device_local == int64_t(64 * kMiB),
               "GPU memory: 64 MiB in 1 allocation live, on the device-local heap (" +
                   std::to_string(g.live_bytes / int64_t(kMiB)) + " MiB x" + std::to_string(g.live_count) + ")");
+        {
+            using gws::gpumem::Kind;
+            int64_t sum = g.unused.bytes();
+            for (const auto& k : g.kinds) sum += k.bytes();
+            const auto of = [&g](Kind k) { return g.kinds[size_t(k)].card / int64_t(kMiB); };
+            check(sum == g.live_bytes && of(Kind::Vertices) == 20 && of(Kind::Terrain) == 6 && of(Kind::Textures) == 0 &&
+                      g.unused.card == int64_t(38 * kMiB) && gws::gpumem::scoped_kind() == Kind::Count,
+                  "GPU memory by what it is for, and all of it together is what is live");
+            const std::string kinds = gws::gpumem::kinds_report();
+            check(kinds.starts_with("vertices 20.0 MB | terrain 6.0 MB | unused in VMA's blocks 38.0 MB") &&
+                      kinds.find("driver: 100 of a budget of 6000 MB") != std::string::npos,
+                  "the line at close says it, the largest first, and the driver's own count: " + kinds);
+            const auto in = [&p](const char* name) { return p.counters.count(name) ? p.counters.at(name).back() : -1.0; };
+            check(in("gpu.kind.vertices_MB") == 20.0 && in("gpu.kind.terrain_MB") == 6.0 && in("gpu.kind.unused_MB") == 38.0,
+                  "and the trace has a counter for each");
+        }
         const auto ss = gws::gpumem::sites();
         const gws::gpumem::SiteMem* a = nullptr;
         const gws::gpumem::SiteMem* b = nullptr;

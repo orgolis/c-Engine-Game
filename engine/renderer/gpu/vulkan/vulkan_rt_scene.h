@@ -18,8 +18,16 @@
  * record = instanceCustomIndex + geometry index. A part that is not among the
  * draws (the glass of a lens: see-through) is not in the BLAS either, so no ray
  * stops at it.
+ *
+ * MEMORY. Only what a ray can meet is in here (vulkan_rt_reach.h). A structure is
+ * copied to one of the size it really needs some frames after it was built, one
+ * that nothing used for a while is let go, and without a user of rays all of it
+ * is. Whatever a frame may still use is kept until that frame is done; nobody
+ * waits for it.
  */
 #pragma once
+
+#include "vulkan_rt_reach.h"
 
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
@@ -30,6 +38,7 @@
 
 typedef struct VmaAllocator_T*  VmaAllocator;    // as vk_mem_alloc.h declares them
 typedef struct VmaAllocation_T* VmaAllocation;
+typedef struct VmaPool_T*       VmaPool;
 
 namespace gws::renderer::gpu {
 
@@ -73,7 +82,9 @@ public:
     /// @param items Pointer to the draw item array. The parts of a model stand
     ///              next to each other in it, as its loader lists them.
     /// @param count Number of draw items.
-    void update(VkCommandBuffer cmd, const DrawItem* items, size_t count);
+    /// @param reach Where this frame's rays can go; without any, the scene for
+    ///              them empties itself after a while.
+    void update(VkCommandBuffer cmd, const DrawItem* items, size_t count, const RtReach& reach = RtReach::all());
 
     /// Drop the per-mesh BLAS cache and the current TLAS. Call this when
     /// the editor swaps scenes (or otherwise destroys all the `Mesh*`
@@ -98,6 +109,19 @@ public:
     /// Number of shading records that go with it: one for each part of an object.
     /// 0 while the two do not belong together (one of them could not be built).
     uint32_t get_record_count() const { return last_record_count_; }
+
+    /// Is everything in it that belongs in it? A large scene is built over a few frames.
+    bool settled() const { return !more_to_build_; }
+
+    /// What it holds on the graphics card now.
+    struct Holds {
+        uint32_t     structures = 0;      // of meshes, in use or kept for a while
+        VkDeviceSize structure_bytes = 0;
+        uint32_t     at_first_size = 0;   // of them: not copied to their real size yet
+        uint32_t     going = 0;           // replaced or let go, until no frame uses them
+        VkDeviceSize other_bytes = 0;     // the scene's own structure, room for building, records
+    };
+    Holds holds() const;
 
     /// Shading data SSBO, one record for each part of an object (where its
     /// triangles are + PBR factors), indexed by the TLAS instanceCustomIndex +
@@ -124,6 +148,10 @@ private:
         struct Built {
             std::vector<Part>     parts;
             AccelerationStructure blas;
+            VkDeviceSize          bytes = 0;
+            bool                  first_size = false;   // to be copied to its real size
+            uint32_t              used = 0;             // the last update that put it in the scene
+            uint32_t              idle_since = 0;       // the update that no longer did; 0: it is in it
         };
         std::vector<Built> built;
     };
@@ -148,6 +176,36 @@ private:
     /// The BLAS of these parts of `mesh`; 0 when it cannot have one.
     VkDeviceAddress ensure_blas(const Mesh* mesh, const Record* parts, uint32_t part_count, const MeshStructures*& of);
     void destroy_structures(MeshStructures& of);
+    /// Not used by anything recorded from now on: destroyed once the frames that may trace
+    /// through it are done.
+    void retire(const MeshStructures::Built& b);
+    void retire(VkBuffer& buffer, VkDeviceMemory& memory);
+    void destroy_retired();
+    /// Lets go of structures that were in no scene for a while, and of buffers nothing needed.
+    void let_go_idle();
+    /// Every structure and buffer, now. The card must be idle.
+    void destroy_everything();
+    /// Memory for a structure. The large first ones and the small ones that stay have blocks of
+    /// their own, so a block is given back when its structures are gone.
+    bool create_structure(VkDeviceSize size, bool first_size, AccelerationStructure& out);
+    void drop_empty_pools();
+    VmaPool first_pool_ = nullptr;
+    VmaPool kept_pool_  = nullptr;
+
+    // The real sizes of the structures built in one update: the card writes them after building,
+    // and they are read when that frame is done.
+    struct RealSizes {
+        VkQueryPool           pool  = VK_NULL_HANDLE;
+        uint32_t              frame = 0;
+        struct Of { const Mesh* mesh; VkDeviceAddress blas; };
+        std::vector<Of>           of;
+        std::vector<VkDeviceSize> size;    // empty until read
+    };
+    std::vector<RealSizes> real_sizes_;
+    void ask_real_sizes(VkCommandBuffer cmd);
+    bool read_real_sizes();
+    /// Copies the structures whose real size is known, and puts the copies in their place.
+    void copy_to_real_size(VkCommandBuffer cmd);
     /// Records every BLAS build ensure_blas queued this frame: side by side,
     /// each in its own part of the scratch buffer, one barrier per batch.
     /// One build at a time with a barrier after each was 74 ms of GPU for a
@@ -173,6 +231,7 @@ private:
     VkDeviceAddress buffer_device_address(VkBuffer buffer) const;
     void destroy_buffer(VkBuffer& buffer, VkDeviceMemory& memory) const;
     bool ensure_scratch(VkDeviceSize size);
+    bool create_instance_data(VkDeviceSize size);
 
     VulkanDevice*                  device_      = nullptr;
     const VulkanRtFunctions*       fns_         = nullptr;
@@ -217,11 +276,13 @@ private:
     VkDeviceMemory  instance_data_memory_   = VK_NULL_HANDLE;
     VkDeviceSize    instance_data_capacity_ = 0;
 
-    // Reused scratch buffer — grown as needed.
+    // Reused scratch buffer — grown as needed, and let go when nothing is built.
     VkBuffer        scratch_buffer_        = VK_NULL_HANDLE;
     VkDeviceMemory  scratch_memory_        = VK_NULL_HANDLE;
     VkDeviceSize    scratch_capacity_      = 0;
     VkDeviceAddress scratch_address_       = 0;
+    VkDeviceSize    scratch_need_          = 0;   // the most that was needed since scratch_from_
+    uint32_t        scratch_from_          = 0;
 
     /// Scratch buffers replaced by a mid-frame growth, kept alive until the GPU
     /// can no longer be reading them.
@@ -273,6 +334,16 @@ private:
     bool                   have_built_  = false;
     bool                   last_skipped_ = false;
     bool                   tlas_build_ok_ = false;   // rebuild_tlas reached the build
+    uint32_t               last_build_   = 0;        // the last update that did not skip
+
+    RtKeptReach  reach_;
+    bool         keep_all_      = false;   // GWS_RT_ALL
+    bool         parked_        = false;   // no ray goes anywhere: all but an empty scene let go
+    uint32_t     unneeded_      = 0;       // updates in a row that no pass had a ray for
+    bool         more_to_build_ = false;
+    VkDeviceSize new_bytes_     = 0;       // built in this update
+    VkDeviceSize saved_bytes_   = 0;       // by copying, since it was last told in the log
+    uint32_t     copied_        = 0;
 
 public:
     /// Did the last update() find nothing changed and skip all its work?

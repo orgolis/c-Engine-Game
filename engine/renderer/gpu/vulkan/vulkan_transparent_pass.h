@@ -111,6 +111,12 @@ public:
                 VkImageView depth_view,
                 uint32_t width, uint32_t height);
 
+    /// The targets (33 bytes for each pixel of the scene: 65 MB at 1920 x 1080) are as
+    /// large as the scene only while it has something see-through, and for some 20 seconds
+    /// after; else one texel stands in for each. Once a frame before this pass is recorded; it
+    /// waits for the card when that changes.
+    void make_room(bool any);
+
     /// The image the lit scene is in (VulkanLightingPass::get_output_image). A
     /// transmissive surface (0.9.3) refracts a copy of it taken at the start of this
     /// pass, mip-mapped so a rough one sees it blurred. Call after create and after
@@ -221,6 +227,12 @@ private:
 
     VkFormat hdr_format_   = VK_FORMAT_UNDEFINED;
     VkFormat depth_format_ = VK_FORMAT_UNDEFINED;
+    // The scene's size, and what the targets have of it (one texel while nothing is see-through).
+    VkImageView hdr_view_ = VK_NULL_HANDLE;
+    uint32_t scene_w_ = 0, scene_h_ = 0;
+    bool     full_ = false;
+    uint32_t unused_ = 0;      // frames in a row without a see-through draw
+    void remake();
     uint32_t width_  = 0;
     uint32_t height_ = 0;
 };

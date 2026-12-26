@@ -49,10 +49,17 @@ B.
   pass means overdraw. Tick **Count GPU work** first; it is off by default
   because the queries can cost GPU time on some drivers.
 - **Memory.** The heap by zone and GPU memory by file and line, live, with
+<<<<<<< ours
   curves over the capture. *Over minutes* is the leak finder.
 - **Issues.** Spikes, uneven pacing, frames that take turns (*alternating
   frames: 14 ms / 25 ms*), missed refreshes, warnings and errors, memory growth,
   a GPU budget past 80 %, time in no zone. Click one to see it in the timeline.
+=======
+  curves over the capture, and what the GPU memory is for. *Over minutes* is the
+  leak finder.
+- **Issues.** Spikes, uneven pacing, warnings and errors, memory growth, a GPU
+  budget past 80 %, time in no zone. Click one to see it in the timeline.
+>>>>>>> theirs
 - **Compare.** A against B, zone by zone, the largest change first.
 - **Lines.** Where inside a zone the time goes. "open" jumps to the line in VS
   Code.
@@ -143,6 +150,25 @@ that has that DLL loaded the hook therefore stays plain `malloc`.
 `vkAllocateMemory`, draws, dispatches, copies, barriers and binds into counted
 calls that carry file and line. VMA's memory comes through its own callbacks as
 one site. Anything still listed after the device's teardown was never freed.
+
+Each piece also has a kind, which says what it is for: vertices, indices, ray
+tracing, ray tracing scratch, textures, terrain, plants, render targets, written
+by the CPU, other. VMA's pieces are told apart in one place (`vma_impl.cpp`), by
+what their buffer is used for; memory of its own by the file that asked for it
+(`gws_vk_track.cpp`). Where neither says enough, code that takes memory names the
+kind itself:
+
+```cpp
+const gws::gpumem::KindScope kind(gws::gpumem::Kind::Terrain);
+```
+
+All kinds and what is unused in VMA's blocks add up to all the memory there is. It
+shows in the Performance panel (Memory and commands), in this window's **Memory**
+tab, in the trace as `gpu.kind.<name>_MB`, and in the log at close:
+
+```
+[gpu-mem] at close, by kind: vertices 812.4 MB | textures 640.0 MB | ... | driver: 2310 of a budget of 11200 MB
+```
 
 ### Memory over minutes
 

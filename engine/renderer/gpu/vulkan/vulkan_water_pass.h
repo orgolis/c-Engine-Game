@@ -202,6 +202,11 @@ public:
     /// the G-buffer depth it reads were recreated. The caller has waited for
     /// the device to go idle.
     void resize(VkImageView hdr_color_view, uint32_t width, uint32_t height);
+    /// The depth and the copy of the scene are as large as the scene only while there is water,
+    /// and for some 20 seconds after; else one texel stands in for each. Once a frame, when
+    /// the frame's water is known and nothing of this pass is recorded yet; it waits for the
+    /// card when that changes.
+    void make_room();
     /// The HDR image this pass draws into (the one behind `hdr_color_view`).
     /// With it, the lit scene is copied before the water is drawn, so the
     /// water can show what lies under it bent by its surface (refraction) and
@@ -371,6 +376,10 @@ private:
     VulkanGBuffer* g_buffer_ = nullptr;
     uint32_t width_  = 0;
     uint32_t height_ = 0;
+    VkImageView hdr_view_ = VK_NULL_HANDLE;   // the target of the size above
+    bool     full_   = false;    // the depth and the copy are that large
+    uint32_t dry_frames_ = 0;    // in a row without water
+    bool make_targets(bool full);
     bool enabled_    = true;
 
     glm::vec3 sun_direction_ = glm::vec3(0.3f, -1.0f, 0.2f);

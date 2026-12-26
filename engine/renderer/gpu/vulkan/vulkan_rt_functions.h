@@ -25,6 +25,9 @@ struct VulkanRtFunctions {
     PFN_vkGetAccelerationStructureBuildSizesKHR    getAccelerationStructureBuildSizes    = nullptr;
     PFN_vkGetAccelerationStructureDeviceAddressKHR getAccelerationStructureDeviceAddress = nullptr;
     PFN_vkGetBufferDeviceAddressKHR                getBufferDeviceAddress                = nullptr;
+    // Making a built structure as small as it can be: ask for that size, copy it there.
+    PFN_vkCmdWriteAccelerationStructuresPropertiesKHR cmdWriteAccelerationStructuresProperties = nullptr;
+    PFN_vkCmdCopyAccelerationStructureKHR          cmdCopyAccelerationStructure          = nullptr;
 
     /// Resolve all entry points. Returns false if any required pointer is
     /// missing (which indicates a driver bug, since we already verified

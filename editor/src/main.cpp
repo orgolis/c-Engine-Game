@@ -4105,6 +4105,7 @@ void ShowPerformanceOverlay(EditorState& editor_state) {
             ImGui::SetItemTooltip("The driver's own count for this process on the GPU's heaps (VK_EXT_memory_budget),\n"
                                   "less what the engine allocated: the swapchain, driver internals.");
         }
+        schizo::editor::ShowGpuMemoryKinds();
         const gws::gpumem::CmdFrame& c = g.cmd;
         ImGui::Text("This frame: %llu draws (%llu indexed, %llu indirect), %llu dispatches",
                     static_cast<unsigned long long>(c.draws + c.draws_indexed + c.draws_indirect),
@@ -12818,6 +12819,7 @@ int main(int argc, char** argv) {
             } else
             { GWS_PROFILE_ZONE("build_draw_items");
               if (const auto scene = editor_scene.GetScene()) {
+                  const gws::gpumem::KindScope kind(gws::gpumem::Kind::Terrain);
                   terrain_meshes.frame(*scene, device, cmd, cam.position, [&](const schizo::scene::Entity& e) {
                       const glm::mat4* place = ecs_bridge.world_matrix(e.GetTransform());
                       return place ? *place : e.GetTransform()->GetWorldMatrix();
@@ -12900,6 +12902,7 @@ int main(int argc, char** argv) {
                 }
 
                 { GWS_PROFILE_ZONE("foliage_draws");
+                  const gws::gpumem::KindScope kind(gws::gpumem::Kind::Plants);
                   const auto fol_t0 = std::chrono::steady_clock::now();
                   foliage_renderer.distance_scale = render_settings.detail_distance;   // 0.9.5
                   foliage_renderer.voxel_switch_px   = ::gws::live::float_or(::gws::live::FoliageVoxelPx, foliage_voxel_px_default);
@@ -13483,7 +13486,8 @@ int main(int argc, char** argv) {
                     { GWS_PROFILE_ZONE("rt_scene_update");
                       engine::vulkan::ScopedGpuZone _gz(&gpu_zones, cmd, "RT.Build");
                       gws::gpu_ckpt::mark(cmd, "rt: acceleration structures");
-                      rt_scene->update(cmd, build_order_draws.data(), build_order_draws.size());
+                      rt_scene->update(cmd, build_order_draws.data(), build_order_draws.size(),
+                                       gws::renderer::gpu::rt_reach_of(lighting.get(), ssao.get(), ssr.get(), ddgi.get(), cam.position));
                       gws::gpu_ckpt::mark(cmd, "rt: acceleration structures (done)"); }
                     // Re-bind the TLAS handle. rebuild_tlas() always produces
                     // a valid handle (empty TLAS for empty scenes), so this is
@@ -13542,6 +13546,7 @@ int main(int argc, char** argv) {
                     GWS_PROFILE_ZONE("water.collect");
                     water_pass->set_earlier_view(&earlier.view());
                     FeedWater(editor_state, *water_pass, cam.position);
+                    water_pass->make_room();
                     if (g_buffer) {
                         g_buffer->set_wind_time(water_time);
                         // The wind foliage bends in: the scene's, unless a script has taken it over.
@@ -13608,6 +13613,7 @@ int main(int argc, char** argv) {
                         caustic_extra.emplace_back(wlo, whi);
                     caustics_on = caustics->fit(caustic_casters, caustic_extra, sun);
                 }
+                if (caustics && caustics->make_room(caustics_on)) hand_on_caustics();
 
                 // Cull shadow casters against the LIGHT'S frustum — a perf-only
                 // filter. Never cull casters with the CAMERA frustum: an object
@@ -13641,6 +13647,7 @@ int main(int argc, char** argv) {
                     : graph->get_camera().proj;
                 if (gpu_foliage_frame) {
                     GWS_PROFILE_ZONE("foliage_gpu_cull");
+                    const gws::gpumem::KindScope kind(gws::gpumem::Kind::Plants);
                     engine::vulkan::ScopedGpuZone _gz(&gpu_zones, cmd, "Foliage.Cull");
                     gpu_instances->record_cull(cmd, graph->get_camera().proj * graph->get_camera().view,
                                                graph->get_camera().position, shadow_active ? &shadow_view_proj : nullptr,
@@ -13886,6 +13893,8 @@ int main(int argc, char** argv) {
                 const bool fog_was_on = g_froxel_fog_on;
                 g_froxel_fog_on = editor_state.froxel_fog_allowed && (atmosphere.fog || !fog_volumes.empty());
                 if (froxel_fog && g_froxel_fog_on && !fog_was_on) froxel_fog->reset_history();   // last frame's is not this scene's
+                if (froxel_fog && froxel_fog->make_room(g_froxel_fog_on) && transparent)
+                    transparent->set_fog(froxel_fog->integrated_view(), froxel_fog->volume_sampler());
                 if (transparent) transparent->set_fog_far(g_froxel_fog_on ? atmosphere.range : 0.0f);
                 if (g_froxel_fog_on) {
                     froxel_fog->set_sun(sun_dir_for_rt, sun_color_for_rt * (1.0f - 0.9f * editor_state.script_ctx.environment_darkness));
@@ -13928,6 +13937,7 @@ int main(int argc, char** argv) {
                 // the back-to-front-sorted transparent draw list directly,
                 // independent of the graph's stored opaque draw_items_.
                 { GWS_PROFILE_ZONE("stage_transparent");
+                transparent->make_room(!transparent_draws.empty());
                 graph->execute_stage(cmd, RenderGraphStage::Transparent,
                     [&](VkCommandBuffer rec_cmd) {
                         // Only what is in view: one pane of glass there makes the pass copy the

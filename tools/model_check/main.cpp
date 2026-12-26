@@ -17,6 +17,11 @@
 //      off is refused by both.
 //   4. Builds the ray-traced scene of a model with several materials: one thing
 //      for the rays, and a record with its own colour and triangles for each part.
+//      Then the memory of it: only what rays can reach is in it, each structure is copied to
+//      its real size and rays still hit the same, one goes with its mesh, one that is not used
+//      goes after a while, and without a user of rays all of it goes. And the graphics memory
+//      by what it is for adds up to all of it. The large pictures of caustics, water, fog
+//      and glass are there only while a scene has any.
 //   5. Makes room for more materials than any fixed number.
 //   6. Makes the small depth picture the hidden test reads, from pictures of odd sizes:
 //      a gap of one pixel is in the part of it that covers that pixel.
@@ -25,6 +30,7 @@
 //
 //   model_check [model files...]        (default: scans assets/models)
 
+#include "vulkan/vulkan_water_pass.h"   // before what brings in windows.h, which has another "near"
 #include "scene_render_bridge.h"   // AssetMeshCache + build path (editor header)
 #include "asset_path_util.h"       // utf8_path
 #include "graph_preview.h"         // the material graph on one object
@@ -36,11 +42,18 @@
 #include "vulkan/camera_depth.h"
 #include "vulkan/vulkan_g_buffer.h"
 #include "vulkan/vulkan_hzb_culler.h"
+#include "vulkan/vulkan_caustics_pass.h"
+#include "vulkan/vulkan_froxel_fog_pass.h"
+#include "vulkan/vulkan_lighting_pass.h"
+#include "vulkan/vulkan_transparent_pass.h"
 #include "vulkan/two_sided.h"
+#include "profiler/gpumem.h"
 #include "profiler/live_switches.h"
+#include "vk_mem_alloc.h"
 #include "asset_pipeline/model_import.h"
 #include "jobs/job_system.h"
 #include "../modelimport_check/test_models.h"   // the plate in every format
+#include "ray_hits_spirv.h"
 
 #include <chrono>
 #include <cmath>
@@ -49,6 +62,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <set>
@@ -137,6 +151,83 @@ static std::vector<uint8_t> read_back(VulkanDevice& device, VkBuffer from, VkDev
     vkFreeMemory(vk, memory, nullptr);
     vkDestroyBuffer(vk, buffer, nullptr);
     return out;
+}
+
+/// The memory by what it is for (profiler/gpumem.h): nothing is counted twice, and nothing is missing.
+static int check_memory(VulkanDevice& device, const char* when) {
+    gws::gpumem::end_frame();
+    const gws::gpumem::FrameGpu g = gws::gpumem::last_frame();
+    int64_t all = g.unused.bytes();
+    for (const auto& k : g.kinds) all += k.bytes();
+    VmaTotalStatistics vma{};
+    vmaCalculateStatistics(device.allocator(), &vma);
+    const int64_t unused = static_cast<int64_t>(vma.total.statistics.blockBytes - vma.total.statistics.allocationBytes);
+    const bool ok = all == g.live_bytes && g.unused.bytes() == unused && g.live_bytes > 0;
+    std::printf("[%s] the graphics memory by what it is for, %s, is all of it: %s\n", ok ? "OK  " : "FAIL", when, gws::gpumem::kinds_report().c_str());
+    if (!ok) std::printf("       sum %lld, live %lld; unused in VMA's blocks %lld, VMA says %lld\n", (long long)all, (long long)g.live_bytes,
+                         (long long)g.unused.bytes(), (long long)unused);
+    return ok ? 0 : 1;
+}
+
+/// The large pictures of caustics, water, fog and glass exist only while a scene has any of it.
+static int check_targets(VulkanDevice& device, VkDescriptorSetLayout layout) {
+    int failures = 0;
+    constexpr double MB = 1024.0 * 1024.0;
+    GBufferConfig config{};
+    config.width = 1920;
+    config.height = 1080;
+    config.material_set_layout = layout;
+    const auto picture = VulkanGBuffer::create(&device, config);
+    const auto light = picture ? VulkanLightingPass::create(&device, LightingConfig{}, picture.get()) : nullptr;
+    if (!light) { std::printf("[FAIL] a picture to draw into\n"); return 1; }
+    const VkImageView hdr = light->get_output_view(), depth = picture->get_depth_view();
+    constexpr VkFormat kHdr = VK_FORMAT_R16G16B16A16_SFLOAT;
+    const auto targets = [] {
+        gws::gpumem::end_frame();
+        return gws::gpumem::last_frame().kinds[size_t(gws::gpumem::Kind::Targets)].bytes();
+    };
+    // `room` is what the editor calls once a frame, told whether the scene has any of it.
+    const auto check = [&](const char* what, double at_least, const std::function<void(bool)>& room) {
+        using clock = std::chrono::steady_clock;
+        const auto ms = [](clock::time_point from) { return std::chrono::duration<double, std::milli>(clock::now() - from).count(); };
+        const int64_t none = targets();
+        room(false);
+        const bool stays = targets() == none;
+        auto from = clock::now();
+        room(true);
+        const double made = ms(from);
+        const int64_t with = targets();
+        for (int i = 0; i < 1199; ++i) room(false);
+        const bool waits = targets() == with;
+        from = clock::now();
+        room(false);
+        const double let_go = ms(from);
+        const bool gone = targets() == none;
+        room(true);
+        const bool again = targets() == with;
+        const double size = double(with - none) / MB;
+        const bool ok = stays && waits && gone && again && size > at_least;
+        std::printf("[%s] %s: %.1f MB, there only while the scene has any and for a while after (made in %.1f ms, let go in %.1f)\n", ok ? "OK  " : "FAIL", what, size, made, let_go);
+        failures += ok ? 0 : 1;
+    };
+    const auto caustics = VulkanCausticsPass::create(&device, 2048, layout);
+    if (caustics) {
+        caustics->set_screen(depth, config.width, config.height);
+        check("caustics", 240.0, [&](bool any) { caustics->make_room(any); });
+    } else ++failures;
+    const auto water = caustics ? VulkanWaterPass::create(&device, picture.get(), hdr, kHdr, hdr, caustics->sampler(), config.width, config.height) : nullptr;
+    if (water)   // it knows by itself whether there is water: the switch stands for some
+        check("water", 20.0, [&](bool any) { gws::live::set(gws::live::KeepTargets, any); water->make_room(); });
+    else ++failures;
+    gws::live::set(gws::live::KeepTargets, false);
+    const auto fog = caustics ? VulkanFroxelFogPass::create(&device, picture.get(), hdr, kHdr, depth, caustics->sampler(), light->get_light_buffer(),
+                                                            config.width, config.height) : nullptr;
+    if (fog) check("fog", 20.0, [&](bool any) { fog->make_room(any); });
+    else ++failures;
+    const auto glass = VulkanTransparentPass::create(&device, hdr, kHdr, depth, VK_FORMAT_D32_SFLOAT, config.width, config.height, layout);
+    if (glass) check("glass", 60.0, [&](bool any) { glass->make_room(any); });
+    else ++failures;
+    return failures + check_memory(device, "with those pictures");
 }
 
 /// What rays meet of a model with several materials. Each part used to be the whole model
@@ -229,6 +320,255 @@ static int check_rays(VulkanDevice& device, MaterialPool* pool) {
     update();
     r = records();
     check(r.size() == 5 && r[0].glow[3] == 2.0f && r[1].glow[3] == 0.0f && r[4].glow[3] == 3.0f, "and which has two sides");
+    return failures;
+}
+
+/// 64 x 64 rays down on the ray-traced scene: what each met, and how far away.
+class RayHits {
+public:
+    explicit RayHits(VulkanDevice& device) : device_(device) {
+        VkDevice vk = device.get_device();
+        VkBufferCreateInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bi.size  = kBytes;
+        bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        VmaAllocationCreateInfo ai{};
+        ai.usage = VMA_MEMORY_USAGE_AUTO;
+        vmaCreateBuffer(device.allocator(), &bi, &ai, &hits_, &memory_, nullptr);
+        VkDescriptorSetLayoutBinding b[2]{};
+        b[0] = {0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+        b[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        li.bindingCount = 2;
+        li.pBindings    = b;
+        vkCreateDescriptorSetLayout(vk, &li, nullptr, &set_layout_);
+        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pl.setLayoutCount = 1;
+        pl.pSetLayouts    = &set_layout_;
+        vkCreatePipelineLayout(vk, &pl, nullptr, &layout_);
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        mi.codeSize = sizeof(kRayHits);
+        mi.pCode    = kRayHits;
+        VkShaderModule shader = VK_NULL_HANDLE;
+        vkCreateShaderModule(vk, &mi, nullptr, &shader);
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage        = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, shader, "main", nullptr};
+        ci.layout       = layout_;
+        vkCreateComputePipelines(vk, VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline_);
+        vkDestroyShaderModule(vk, shader, nullptr);
+        const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}};
+        VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        pi.maxSets       = 1;
+        pi.poolSizeCount = 2;
+        pi.pPoolSizes    = sizes;
+        vkCreateDescriptorPool(vk, &pi, nullptr, &pool_);
+        VkDescriptorSetAllocateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        si.descriptorPool     = pool_;
+        si.descriptorSetCount = 1;
+        si.pSetLayouts        = &set_layout_;
+        vkAllocateDescriptorSets(vk, &si, &set_);
+    }
+    ~RayHits() {
+        VkDevice vk = device_.get_device();
+        vkDestroyDescriptorPool(vk, pool_, nullptr);
+        vkDestroyPipeline(vk, pipeline_, nullptr);
+        vkDestroyPipelineLayout(vk, layout_, nullptr);
+        vkDestroyDescriptorSetLayout(vk, set_layout_, nullptr);
+        vmaDestroyBuffer(device_.allocator(), hits_, memory_);
+    }
+    struct Hit { uint32_t record; float away; };
+    std::vector<Hit> trace(VkAccelerationStructureKHR scene) {
+        VkWriteDescriptorSetAccelerationStructureKHR as{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+        as.accelerationStructureCount = 1;
+        as.pAccelerationStructures    = &scene;
+        const VkDescriptorBufferInfo out{hits_, 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet w[2]{};
+        for (uint32_t i = 0; i < 2; ++i) {
+            w[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[i].dstSet          = set_;
+            w[i].dstBinding      = i;
+            w[i].descriptorCount = 1;
+            w[i].descriptorType  = i == 0 ? VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        }
+        w[0].pNext       = &as;
+        w[1].pBufferInfo = &out;
+        vkUpdateDescriptorSets(device_.get_device(), 2, w, 0, nullptr);
+        run_now(device_, [&](VkCommandBuffer cmd) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set_, 0, nullptr);
+            vkCmdDispatch(cmd, 64, 1, 1);
+        });
+        const auto bytes = read_back(device_, hits_, kBytes);
+        std::vector<Hit> hits(64 * 64);
+        std::memcpy(hits.data(), bytes.data(), bytes.size());
+        return hits;
+    }
+private:
+    static constexpr VkDeviceSize kBytes = 64 * 64 * 8;
+    VulkanDevice&         device_;
+    VkBuffer              hits_       = VK_NULL_HANDLE;
+    VmaAllocation         memory_     = nullptr;
+    VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
+    VkPipelineLayout      layout_     = VK_NULL_HANDLE;
+    VkPipeline            pipeline_   = VK_NULL_HANDLE;
+    VkDescriptorPool      pool_       = VK_NULL_HANDLE;
+    VkDescriptorSet       set_        = VK_NULL_HANDLE;
+};
+
+/// Hilly ground of n x n squares, `size` metres wide round the origin, in two halves.
+static std::unique_ptr<Mesh> hilly_ground(VulkanDevice& device, uint32_t n, float size) {
+    std::vector<SceneVertex> points(size_t(n + 1) * (n + 1));
+    for (uint32_t z = 0; z <= n; ++z)
+        for (uint32_t x = 0; x <= n; ++x) {
+            const float px = (float(x) / float(n) - 0.5f) * size, pz = (float(z) / float(n) - 0.5f) * size;
+            points[size_t(z) * (n + 1) + x].position = {px, 3.0f * std::sin(px * 0.3f) * std::cos(pz * 0.2f), pz};
+        }
+    std::vector<uint32_t> corners;
+    corners.reserve(size_t(n) * n * 6);
+    for (uint32_t z = 0; z < n; ++z)
+        for (uint32_t x = 0; x < n; ++x) {
+            const uint32_t a = z * (n + 1) + x, b = a + n + 1;
+            corners.insert(corners.end(), {a, b, a + 1, a + 1, b, b + 1});
+        }
+    const uint32_t half = n / 2 * n * 6;
+    std::vector<Submesh> parts(2);
+    parts[0].lods.push_back({0, half, 0.0f});
+    parts[1].material_index = 1;
+    parts[1].lods.push_back({half, uint32_t(corners.size()) - half, 0.0f});
+    return Mesh::create(&device, points, corners, parts, 0, nullptr, false);
+}
+
+/// The memory of the ray-traced scene: no more than the rays need, and none without them.
+static int check_ray_memory(VulkanDevice& device) {
+    auto rays = VulkanRtScene::create(&device);
+    if (!rays) return 0;
+    int failures = 0;
+    const auto check = [&](bool ok, const char* what) {
+        std::printf("[%s] %s\n", ok ? "OK  " : "FAIL", what);
+        failures += ok ? 0 : 1;
+    };
+    constexpr double MB = 1024.0 * 1024.0;
+    RayHits hits(device);
+    auto ground = hilly_ground(device, 200, 60.0f);
+    auto thing = hilly_ground(device, 60, 10.0f);
+    std::vector<DrawItem> draws;
+    const auto put = [&](const Mesh* mesh, glm::vec3 at) {
+        for (uint32_t part = 0; part < 2; ++part) {
+            DrawItem d{};
+            d.mesh = mesh;
+            d.model = glm::translate(glm::mat4(1.0f), at);
+            d.submesh_index = part;
+            draws.push_back(d);
+        }
+    };
+    put(ground.get(), {0, 0, 0});
+    put(thing.get(), {5, 12, 5});
+    put(thing.get(), {0, 600, 0});       // towards the sun
+    put(thing.get(), {0, -600, 0});      // away from it
+    put(ground.get(), {3000, 0, 0});     // out of reach
+    // A shadow distance of 100 m, and the sun straight above.
+    RtReach reach;
+    reach.radius = 100.0f;
+    reach.spread = 0.028f;
+    const auto update = [&](const RtReach& r) { run_now(device, [&](VkCommandBuffer cmd) { rays->update(cmd, draws.data(), draws.size(), r); }); };
+    const auto same = [](const std::vector<RayHits::Hit>& a, const std::vector<RayHits::Hit>& b) {
+        size_t met = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (a[i].record != b[i].record || std::fabs(a[i].away - b[i].away) > 1e-3f) return false;
+            met += a[i].record != 0 ? 1 : 0;
+        }
+        return met > a.size() / 2 && met < a.size();
+    };
+
+    update(reach);
+    check(rays->get_instance_count() == 3 && rays->get_record_count() == 6 && rays->settled(),
+          "what rays towards the sun can meet is in the ray-traced scene, also high above, and nothing else");
+    const VulkanRtScene::Holds first = rays->holds();
+    const auto before = hits.trace(rays->get_tlas_handle());
+    constexpr size_t kOnGround = 64 * 10 + 10;
+    check(before[kOnGround].record == 1 && before[64 * 60 + 10].record == 2 && before[64 * 36 + 36].record >= 3, "rays meet the ground's two parts and what stands on it");
+    int updates = 0;
+    while (rays->holds().at_first_size > 0 && updates++ < 20) update(reach);
+    const VulkanRtScene::Holds small = rays->holds();
+    const auto after = hits.trace(rays->get_tlas_handle());
+    std::printf("       %u structures, %.2f MB as built, %.2f MB copied to their real size, after %d updates\n", first.structures,
+                double(first.structure_bytes) / MB, double(small.structure_bytes) / MB, updates);
+    check(first.at_first_size == 2 && small.at_first_size == 0 && small.structure_bytes < first.structure_bytes, "each structure is copied to its real size, which is smaller");
+    check(same(before, after), "and every ray meets the same at the same distance");
+    update(reach);
+    check(rays->last_update_skipped(), "after that nothing is done again");
+    for (int i = 0; i < 8; ++i) update(reach);
+    check(rays->holds().going == 0 && check_memory(device, "with the ray-traced scene") == 0, "the large ones are gone some frames later");
+
+    reach.from.x = 5.0f;
+    update(reach);
+    check(rays->last_update_skipped(), "a few steps change nothing");
+    reach.from.x = 3000.0f;
+    update(reach);
+    check(rays->get_instance_count() == 1 && rays->holds().structures == 2, "far away it is the other ground, and what is not in reach waits for a while");
+    for (int i = 0; i < 700; ++i) update(reach);
+    check(rays->holds().structures == 1, "after ten seconds it is let go");
+    reach.from.x = 0.0f;
+    update(reach);
+    check(rays->get_instance_count() == 3 && same(before, hits.trace(rays->get_tlas_handle())), "and back there it is again, with the same hits");
+
+    // A mesh goes, and another comes, perhaps to the same address.
+    draws.erase(draws.begin() + 2, draws.begin() + 8);
+    thing.reset();
+    check(rays->holds().structures == 1 && rays->holds().going >= 1, "a structure leaves with its mesh, and waits for the frames that may still use it");
+    thing = hilly_ground(device, 60, 10.0f);
+    put(thing.get(), {5, 12, 5});
+    update(reach);
+    check(rays->get_instance_count() == 2 && rays->holds().structures == 2, "a new mesh gets its own");
+    for (int i = 0; i < 12; ++i) update(reach);
+    check(rays->holds().going == 0 && rays->holds().at_first_size == 0, "and what was replaced is gone");
+
+    // A lamp: only what is near it.
+    RtReach lamp;
+    lamp.lamps.push_back({{3000, 5, 0}, 20.0f});
+    for (int i = 0; i < 1300; ++i) update(lamp);   // the sun is given up first, then what only it reached
+    check(rays->get_instance_count() == 1 && rays->holds().structures == 1, "with a lamp instead of the sun it is what stands round the lamp");
+    const float at = rt_lamp_reach(5.0f, 1.0f, 0.45f, 0.75f);
+    check(std::fabs(5.0f / (1.0f + 0.45f * at + 0.75f * at * at) - 1.0f / 2000.0f) < 1e-5f, "a lamp reaches as far as its light can be seen");
+
+    for (int i = 0; i < 125; ++i) update({});
+    const VulkanRtScene::Holds none = rays->holds();
+    gws::gpumem::end_frame();
+    const int64_t left = gws::gpumem::last_frame().kinds[size_t(gws::gpumem::Kind::RayTracing)].bytes() +
+                         gws::gpumem::last_frame().kinds[size_t(gws::gpumem::Kind::RayScratch)].bytes();
+    std::printf("       without a user of rays %.1f KB are left\n", double(left) / 1024.0);
+    check(none.structures == 0 && none.going == 0 && left > 0 && left < 256 * 1024 && rays->get_tlas_handle() != VK_NULL_HANDLE,
+          "when nothing traces rays only an empty scene is left");
+    check(hits.trace(rays->get_tlas_handle())[kOnGround].record == 0, "which rays may still ask");
+    update(reach);
+    check(rays->get_instance_count() == 2 && hits.trace(rays->get_tlas_handle())[kOnGround].record != 0, "and with rays again it is all there at once");
+
+    // The switch to compare: everything, as large as it was built, for as long as its mesh is there.
+    gws::live::set(gws::live::RtAll, true);
+    for (int i = 0; i < 20; ++i) update(i < 10 ? reach : RtReach{});
+    check(rays->get_instance_count() == 3 && rays->holds().structures == 2 && rays->holds().structure_bytes > small.structure_bytes * 3 / 2,
+          "GWS_RT_ALL: everything is in it, at its first size");
+    std::printf("       %.2f MB with GWS_RT_ALL\n", double(rays->holds().structure_bytes) / MB);
+    gws::live::set(gws::live::RtAll, false);
+
+    // More than one frame should build: over several, the first of them at once.
+    draws.clear();
+    std::unique_ptr<Mesh> large[3];
+    for (auto& m : large) { m = hilly_ground(device, 1000, 60.0f); put(m.get(), {0, 0, 0}); }
+    update(RtReach::all());
+    const uint32_t at_once = rays->get_instance_count();
+    const bool more = !rays->settled();
+    const VkDeviceSize bytes = rays->holds().structure_bytes / std::max(at_once, 1u);
+    int frames = 1;
+    while (!rays->settled() && frames < 10) { update(RtReach::all()); ++frames; }
+    check(at_once >= 1 && at_once < 3 && more && rays->get_instance_count() == 3, "a large scene is built over a few frames");
+    for (int i = 0; i < 12; ++i) update(RtReach::all());
+    std::printf("       two million triangles: %.1f MB as built, %.1f MB at their real size (three of them in %d frames)\n", double(bytes) / MB,
+                double(rays->holds().structure_bytes) / 3.0 / MB, frames);
+    for (auto& m : large) m.reset();
+    draws.clear();
+    for (int i = 0; i < 12; ++i) update(RtReach::all());
+    check(rays->holds().structures == 0 && rays->holds().going == 0, "and gone with its meshes");
     return failures;
 }
 
@@ -862,7 +1202,7 @@ int main(int argc, char** argv) {
     gws::jobs::JobSystem::instance().init();
 
     schizo::editor::AssetMeshCache cache;
-    int failures = argc > 1 ? 0 : check_graph_preview() + check_levels() + check_plates(device, pool) + check_rays(device, pool) + check_pool(device, layout) + check_depth_levels(device) + check_two_sides(device, pool, layout);
+    int failures = argc > 1 ? 0 : check_graph_preview() + check_levels() + check_plates(device, pool) + check_rays(device, pool) + check_ray_memory(device) + check_targets(device, layout) + check_pool(device, layout) + check_depth_levels(device) + check_two_sides(device, pool, layout);
 
     for (const std::string& path : paths) {
         const auto* scene = cache.get_or_load(path, &device, pool);
@@ -994,6 +1334,7 @@ int main(int argc, char** argv) {
             }
         }
     }
+    if (!paths.empty()) failures += check_memory(device, "with the models");
 
     // Destroy all loaded scenes (their Vulkan meshes/materials/textures) BEFORE
     // the device — otherwise their destructors run at function-scope exit after

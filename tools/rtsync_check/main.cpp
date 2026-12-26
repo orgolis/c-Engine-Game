@@ -120,8 +120,14 @@ int main(int, char** argv) {
     std::printf("\nGrowth drains the GPU before replacing what a frame may be using:\n");
     check(cpp.find("if (tlas_.handle != VK_NULL_HANDLE) vkDeviceWaitIdle(vk);\n        tlas_.destroy(vk, fns_);") != std::string::npos,
           "a grown TLAS waits before the old one is destroyed");
-    check(cpp.find("if (instance_data_buffer_ != VK_NULL_HANDLE) vkDeviceWaitIdle(vk);\n            destroy_buffer(instance_data_buffer_") != std::string::npos,
+    check(cpp.find("if (instance_data_buffer_ != VK_NULL_HANDLE) vkDeviceWaitIdle(vk);\n            create_instance_data(") != std::string::npos,
           "a grown instance-data SSBO waits before the old one is destroyed");
+    // The passes rebind it when its handle is another. The driver gives a freed handle out again.
+    const size_t made_at = cpp.find("bool VulkanRtScene::create_instance_data(");
+    const size_t new_at = cpp.find("create_buffer(instance_data_capacity_", made_at);
+    const size_t old_at = cpp.find("destroy_buffer(old, old_memory);", made_at);
+    check(made_at != std::string::npos && new_at != std::string::npos && old_at != std::string::npos && new_at < old_at,
+          "and the new one is made before the old one goes, so its handle is another");
 
     // A re-created TLAS can come back with the old one's handle VALUE (the
     // driver reuses it) while living in new memory. A pass that rebinds only

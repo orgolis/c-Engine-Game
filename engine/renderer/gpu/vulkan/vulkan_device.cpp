@@ -203,6 +203,7 @@ void VulkanDevice::shutdown() {
         // that allocated it (gws_vk_track.h).
         if (gws::gpumem::active())
             GWS_LOG_INFO("[gpu-mem] before the device goes: {}", gws::gpumem::live_report());
+        if (const std::string left = gws::gpumem::kinds_report(); !left.empty()) GWS_LOG_INFO("[gpu-mem] before the device goes, by kind: {}", left);
 
         // Cleanup device
         vkDestroyDevice(device, nullptr);

@@ -97,6 +97,14 @@ public:
     bool fit(const std::vector<DrawItem>& casters, const std::vector<AABB>& extra_bounds,
              const SunSpace& sun);
 
+    /// The maps are as large as `resolution` says only while something throws caustics, and
+    /// for some 20 seconds after (260 MB at 2048); else a few texels stand in for them. Call
+    /// once a frame, before anything of it is recorded, with what `fit` said. True when they
+    /// were made again (it waited for the card): give the readers the new views.
+    bool make_room(bool thrown);
+    /// Are they at their full size now?
+    bool at_full_size() const { return made_ == resolution_; }
+
     /// Whether a caster's light falls inside this frame's box (after a true fit): the
     /// casters light passes through leave the shadow map only then -- glass beyond the
     /// box keeps its plain shadow.
@@ -119,7 +127,7 @@ public:
     /// absorption+kind) and a depth -- for a pipeline drawing into it.
     VkRenderPass caster_render_pass() const { return caster_rp_; }
 
-    /// The eye's depth and the scene's size. Call after create and after every resize
+    /// The eye's depth and the scene's size (which the screen's caustics take once there are any). Call after create and after every resize
     /// (the device idle); before it nothing is recorded.
     void set_screen(VkImageView scene_depth, uint32_t width, uint32_t height);
 
@@ -159,7 +167,11 @@ private:
     bool make_target(Target& t, VkFormat fmt, uint32_t w, uint32_t h, VkImageUsageFlags usage,
                      VkImageAspectFlags aspect);
     void free_target(Target& t);
-    bool create_targets();
+    bool create_targets(uint32_t resolution);
+    bool create_framebuffers();
+    void write_descriptors();
+    void free_targets();
+    bool create_buffers();
     bool create_render_passes();
     bool create_descriptors();
     bool create_pipelines(VkDescriptorSetLayout material_layout);
@@ -167,6 +179,10 @@ private:
 
     VulkanDevice* device_ = nullptr;
     uint32_t resolution_ = 1024;
+    uint32_t made_ = 0;             // the maps' size now: resolution_, or kStandIn
+    uint32_t unused_ = 0;           // frames in a row without a caster
+    static constexpr uint32_t kStandIn = 64;
+    bool     no_memory_ = false;
     float    range_ = 24.0f;   // range_for(resolution_)
     uint32_t grid_ = 1024;          // photons per side
     bool     active_ = false;
@@ -189,6 +205,8 @@ private:
     Target refr_hit_, refr_flux_, refl_hit_, refl_flux_;   // the photons (grid x grid, GENERAL)
     Target screen_;                                        // half the scene's size
     uint32_t screen_w_ = 0, screen_h_ = 0;
+    VkImageView scene_depth_ = VK_NULL_HANDLE;             // what set_screen was given
+    uint32_t scene_w_ = 0, scene_h_ = 0;
 
     VkRenderPass  caster_rp_ = VK_NULL_HANDLE, back_rp_ = VK_NULL_HANDLE, receiver_rp_ = VK_NULL_HANDLE;
     VkRenderPass  splat_rp_ = VK_NULL_HANDLE;

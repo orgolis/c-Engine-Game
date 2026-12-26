@@ -157,7 +157,12 @@ enum class When : uint8_t { Live, Start };
     X(ShaderHotOff,  "GWS_SHADER_HOT",     "Set at start", FlagZero, Start, 0, 1, "No shader hot reload", "", "")  \
     X(SelfChecks,    "GWS_SELF_CHECKS",    "Set at start", Flag, Start, 0, 1, "Startup self-checks",                \
       "Play-mode physics, parallel_for and the ECS snapshot checked at start, with a 100,000-entity draw "        \
-      "benchmark (every start before 0.9.36)", "")
+      "benchmark (every start before 0.9.36)", "")                                                                  \
+    /* ---- Graphics memory ---------------------------------------------------------------------------------- */  \
+    X(RtAll,         "GWS_RT_ALL",         "Graphics memory", Flag, Live, 0, 1, "Ray tracing keeps everything",     \
+      "Every object in the ray-traced scene, at its first size, and never let go (to compare)", "")                \
+    X(KeepTargets,   "GWS_KEEP_TARGETS",   "Graphics memory", Flag, Live, 0, 1, "Keep every effect's pictures",     \
+      "Caustics, water, glass and fog hold their full-size pictures also without any of it (to compare)", "")
 
 enum Id : uint16_t {
 #define GWS_LIVE_ID(id, ...) id,

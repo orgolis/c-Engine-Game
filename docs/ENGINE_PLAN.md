@@ -105,7 +105,6 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-21] | Shadow rays spread over several frames | Missing | needs REN-1 | M |
 | [REN-22] | Cheaper water and caustics | Partial | under the sea the caustics cost 2.4 ms, the water's surface 2.4 ns a pixel, and the caustics hold 257 MB | M |
 | [REN-23] | Ray tracing sees the LOD that is drawn | Missing | glTF meshes with LOD tiers: one acceleration structure per tier | M |
-| NEW-35 | Card memory by kind, less for ray tracing and fixed pictures | Missing | the log gives one number for all that VMA holds | M |
 | NEW-36 | A vertex of half the size | Missing | 48 bytes, 5 GB of the 9.2 on that map | M |
 
 ### Physics

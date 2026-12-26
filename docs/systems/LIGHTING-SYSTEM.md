@@ -41,6 +41,22 @@ persistence* is how much light still reaches the core of a shadow.
 camera and covers about 30 m around it, with contact shadows up to 40 m away.
 Point and spot lights then light through walls.
 
+**What the rays see** (`vulkan_rt_scene.cpp`) takes memory for every model in it,
+so only what a ray can meet is there (`vulkan_rt_reach.cpp`):
+
+- The sun's rays start within the shadow distance and go 1000 m towards the sun:
+  what stands in that tube is in, a good way beyond the shadow distance's edge
+  too, and the rest of the map is not.
+- A lamp's rays end at the lamp: what stands as near to it as its light can be
+  seen.
+- With DDGI, ray-traced reflections or ray-traced occlusion, everything.
+
+Some frames after it was built, a structure is copied to one of the size it really
+needs. One that was in no reach for ten seconds is let go, and one goes with its
+mesh. New ones take at most 128 MB a frame; a large scene fills over a few frames.
+When nothing traces rays for two seconds, all of it is let go. The debug switch
+*Ray tracing keeps everything* (`GWS_RT_ALL`) does none of this, to compare.
+
 GPU-drawn foliage is not in the ray-tracing scene. While rays are on, the shadow
 map carries the foliage and covers up to 160 m, and a pixel takes the darker of
 the two answers. Clouds dim the sun under both.
@@ -116,6 +132,15 @@ Setting: Post-Processing > Caustics (Off, Low 512, Medium 1024, High 2048
 texels; the presets pick Off / Low / Medium). About 1 ms of GPU at Medium in the
 test game. `GWS_CAUSTICS_DEBUG=1|2` shows the screen caustics / the sun's
 caustics.
+
+### Pictures that are only there when used
+
+Some effects draw into pictures of their own. Those of the caustics (up to 260 MB),
+of the water (12 bytes for each pixel of the scene), of see-through surfaces (33
+bytes a pixel) and of the volumetric fog (21 MB) are made when the scene first has
+such a thing, and let go 1200 frames after the last of it; a texel stands in for
+them meanwhile. Making them waits for the GPU once. The debug switch *Keep every
+effect's pictures* (`GWS_KEEP_TARGETS`) holds them always, to compare.
 
 ### Light shafts and volumetric fog
 

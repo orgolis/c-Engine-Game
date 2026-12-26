@@ -10,6 +10,7 @@
 #include "profiler/gpumem.h"
 
 #include <mutex>
+#include <string_view>
 #include <cstdint>
 
 namespace gws::vktrack {
@@ -22,6 +23,7 @@ struct State {
     bool             budget_ext = false;
     VmaAllocator     vma = nullptr;
     uint32_t         type_heap[VK_MAX_MEMORY_TYPES] = {};
+    bool             type_written[VK_MAX_MEMORY_TYPES] = {};   // the CPU can write it
     uint32_t         heap_count = 0;
     gpumem::Heap     heaps[VK_MAX_MEMORY_HEAPS] = {};
     uint32_t         frame = 0;
@@ -39,8 +41,22 @@ uint32_t heap_of(uint32_t type) {
     return type < VK_MAX_MEMORY_TYPES ? s.type_heap[type] : 0;
 }
 
+// What an allocation of its own is for: a KindScope says it, or the file that asked. What VMA
+// hands out is told apart in vma_impl.cpp.
+gpumem::Kind kind_of(const char* site, uint32_t type) {
+    using gpumem::Kind;
+    if (const Kind k = gpumem::scoped_kind(); k != Kind::Count) return k;
+    const std::string_view at(site);
+    const auto in = [&at](const char* file) { return at.find(file) != std::string_view::npos; };
+    if (in("vulkan_rt_scene")) return Kind::RayTracing;
+    if (type < VK_MAX_MEMORY_TYPES && st().type_written[type]) return Kind::Written;
+    if (in("vulkan_skinned_mesh")) return Kind::Vertices;
+    if (in("vulkan_texture") || in("environment_map") || in("imgui_impl_vulkan")) return Kind::Textures;
+    return in("vulkan_") ? Kind::Targets : Kind::Other;
+}
+
 void VKAPI_PTR vma_alloc(VmaAllocator, uint32_t type, VkDeviceMemory memory, VkDeviceSize size, void*) {
-    gpumem::on_alloc(handle_of(memory), size, heap_of(type), "VMA (blocks and dedicated)");
+    gpumem::on_alloc(handle_of(memory), size, heap_of(type), "VMA (blocks and dedicated)", gpumem::Kind::Count);
 }
 void VKAPI_PTR vma_free(VmaAllocator, uint32_t, VkDeviceMemory memory, VkDeviceSize, void*) {
     gpumem::on_free(handle_of(memory));
@@ -81,7 +97,8 @@ int allocate(const char* site, VkDevice_T* device, const VkMemoryAllocateInfo* i
              const VkAllocationCallbacks* cb, VkDeviceMemory_T** memory) {
     const VkResult r = vkAllocateMemory(device, info, cb, memory);
     if (r == VK_SUCCESS && memory && info)
-        gpumem::on_alloc(handle_of(*memory), info->allocationSize, heap_of(info->memoryTypeIndex), site);
+        gpumem::on_alloc(handle_of(*memory), info->allocationSize, heap_of(info->memoryTypeIndex), site,
+                         kind_of(site, info->memoryTypeIndex));
     return static_cast<int>(r);
 }
 
@@ -104,7 +121,10 @@ void init(VkPhysicalDevice_T* physical, bool memory_budget) {
         s.budget_ext = memory_budget;
         VkPhysicalDeviceMemoryProperties mp{};
         vkGetPhysicalDeviceMemoryProperties(physical, &mp);
-        for (uint32_t t = 0; t < mp.memoryTypeCount; ++t) s.type_heap[t] = mp.memoryTypes[t].heapIndex;
+        for (uint32_t t = 0; t < mp.memoryTypeCount; ++t) {
+            s.type_heap[t] = mp.memoryTypes[t].heapIndex;
+            s.type_written[t] = (mp.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+        }
         s.heap_count = mp.memoryHeapCount;
         for (uint32_t h = 0; h < mp.memoryHeapCount; ++h) {
             s.heaps[h].size = mp.memoryHeaps[h].size;

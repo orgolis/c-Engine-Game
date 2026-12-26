@@ -383,6 +383,13 @@ void on_frame(uint64_t begin_ns, uint64_t end_ns, std::vector<profile::Event>& e
         r.set_counter("gpu.mem_allocations", double(g.live_count), false);
         r.set_counter("gpu.allocs", double(g.allocs), false);
         r.set_counter("gpu.frees", double(g.frees), false);
+        static const char* const kKinds[size_t(gpumem::Kind::Count)] = {
+            "gpu.kind.vertices_MB", "gpu.kind.indices_MB", "gpu.kind.ray_tracing_MB", "gpu.kind.ray_scratch_MB",
+            "gpu.kind.textures_MB", "gpu.kind.terrain_MB", "gpu.kind.plants_MB", "gpu.kind.targets_MB",
+            "gpu.kind.written_MB", "gpu.kind.other_MB"};
+        for (size_t k = 0; k < size_t(gpumem::Kind::Count); ++k)
+            r.set_counter(kKinds[k], double(g.kinds[k].bytes()) / MB, false);
+        r.set_counter("gpu.kind.unused_MB", double(g.unused.bytes()) / MB, false);
         if (g.vma_blocks) {
             r.set_counter("gpu.vma_used_MB", double(g.vma_used) / MB, false);
             r.set_counter("gpu.vma_blocks_MB", double(g.vma_blocks) / MB, false);
@@ -633,6 +640,7 @@ void shutdown() {
     Recorder& r = Recorder::get();
     if (mem::active()) spdlog::info("[mem] at close (before teardown): {}", mem::live_report(8));
     if (gpumem::active()) spdlog::info("[gpu-mem] at close (before teardown): {}", gpumem::live_report(8));
+    if (gpumem::active()) spdlog::info("[gpu-mem] at close, by kind: {}", gpumem::kinds_report());
     // A spike still waiting for its frames after (the editor closed, or a
     // freeze that ended just before): written now, with the frames there are.
     {

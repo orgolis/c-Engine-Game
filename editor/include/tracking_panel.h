@@ -12,4 +12,7 @@ namespace schizo::editor {
 /// where captures are saved and listed.
 void ShowTrackingWindow(bool* open, const std::string& captures_dir);
 
+/// What the graphics memory is for now, as a table (profiler/gpumem.h).
+void ShowGpuMemoryKinds();
+
 }  // namespace schizo::editor

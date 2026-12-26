@@ -30,13 +30,21 @@ bool VulkanRtFunctions::load(VkDevice device) {
     getBufferDeviceAddress =
         reinterpret_cast<PFN_vkGetBufferDeviceAddressKHR>(
             resolve("vkGetBufferDeviceAddressKHR"));
+    cmdWriteAccelerationStructuresProperties =
+        reinterpret_cast<PFN_vkCmdWriteAccelerationStructuresPropertiesKHR>(
+            resolve("vkCmdWriteAccelerationStructuresPropertiesKHR"));
+    cmdCopyAccelerationStructure =
+        reinterpret_cast<PFN_vkCmdCopyAccelerationStructureKHR>(
+            resolve("vkCmdCopyAccelerationStructureKHR"));
 
     return cmdBuildAccelerationStructures != nullptr &&
            createAccelerationStructure   != nullptr &&
            destroyAccelerationStructure  != nullptr &&
            getAccelerationStructureBuildSizes != nullptr &&
            getAccelerationStructureDeviceAddress != nullptr &&
-           getBufferDeviceAddress != nullptr;
+           getBufferDeviceAddress != nullptr &&
+           cmdWriteAccelerationStructuresProperties != nullptr &&
+           cmdCopyAccelerationStructure != nullptr;
 }
 
 } // namespace gws::renderer::gpu
