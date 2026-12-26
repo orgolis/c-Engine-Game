@@ -299,7 +299,7 @@ LoadedWorld load_world(const ecs::PlaySave& save, ScenePlaybackManager& play, Ec
             if (no_body.count(o.entity.get())) continue;
             const bool there = o.entity->IsActiveInHierarchy();
             // The ground of a terrain has no collider to make it from again: it stays.
-            if (there && (std::as_const(*o.entity).GetTerrainComponent() || !o.entity->GetComponent<scene::ColliderComponent>())) continue;
+            if (there && (o.entity->GetComponent<scene::TerrainComponent>() || !o.entity->GetComponent<scene::ColliderComponent>())) continue;
             play.RemoveBodyForEntity(o.entity->GetId());
             if (there) play.AddRuntimeBody(o.entity);
         }
