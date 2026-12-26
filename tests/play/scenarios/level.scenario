@@ -1,0 +1,14 @@
+# A lever opens a gate and a lift carries the player up: three Movers, no graph.
+scene  = scenes/level.scene
+press  = interact @ 5
+press  = move_forward @ 100 for 150
+
+expect = position Gate.x < 0.1 at 10          # the lever is still on its way
+expect = event lever by 40
+expect = event gate.open by 100
+expect = position Gate.x > 2.1 at 100
+expect = position Player.z < -8 by 300        # through the gate
+expect = event lift.up by 420
+expect = position Lift.y > 4 by 420
+expect = position Player.y > 4.5 at 430       # and the player on it
+never  = event died

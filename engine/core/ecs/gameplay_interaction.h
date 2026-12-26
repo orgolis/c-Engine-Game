@@ -127,8 +127,14 @@ inline void deserialize_pickup(void* obj, const uint8_t* data, size_t n) {
 }
 
 inline void register_interaction_components() {
-    register_authorable(make_authorable_custom<Interactable>("Interactable", &serialize_interactable, &deserialize_interactable));
+    register_authorable(with_names<Interactable>(make_authorable_custom<Interactable>("Interactable", &serialize_interactable, &deserialize_interactable)));
     register_authorable(make_authorable_custom<Pickup>("Pickup", &serialize_pickup, &deserialize_pickup));
 }
 
 }  // namespace schizo::ecs
+
+GWS_REFLECT_BEGIN(schizo::ecs::Interactable)
+    GWS_REFLECT_FIELD(range)
+    GWS_REFLECT_FIELD(enabled)
+    GWS_REFLECT_FIELD(consume_on_use)
+GWS_REFLECT_END()

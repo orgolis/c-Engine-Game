@@ -446,6 +446,27 @@ int main() {
                       settle_l, settle_r, rig.legs[0].locked, rig.legs[1].locked);
         check(settle_l < 0.02f && settle_r < 0.02f && rig.legs[0].locked && rig.legs[1].locked, what);
 
+        {   // On a platform that goes 3 m aside, up, and round: the feet stay where they are on it.
+            Biped p;
+            FootRig on = find_foot_rig(p.sk, p.bind);
+            glm::mat4 last(1.0f);
+            float off = 0.0f;
+            bool  held = true;
+            for (int i = 0; i <= 120; ++i) {
+                const float at = static_cast<float>(i) / 120.0f;
+                const glm::mat4 now = glm::rotate(glm::translate(glm::mat4(1.0f), glm::vec3(3.0f * at, 2.0f * at, 0.0f)), glm::radians(90.0f * at), glm::vec3(0, 1, 0));
+                const auto top = field([at](float, float) { return 2.0f * at; });
+                p.sample();
+                place_feet(p.sk, on, now, top, 1.0f, dt, true, now * glm::inverse(last));
+                last = now;
+                if (i < 10) continue;
+                held = held && on.legs[0].locked && on.legs[1].locked;
+                off = std::max({off, glm::length(on.legs[0].slip), glm::length(on.legs[1].slip)});
+            }
+            std::snprintf(what, sizeof what, "on a platform that goes, rises and turns both feet stay where they are on it (%.4f m off; held %d)", off, held);
+            check(held && off < 0.002f, what);
+        }
+
         // Turning in place: a held foot keeps its turn in the world until the body has
         // turned 35 degrees from it.
         Biped t;

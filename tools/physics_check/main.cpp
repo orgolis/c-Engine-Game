@@ -821,6 +821,57 @@ int main() {
         failures += one && hard && same && others ? 0 : 1;
     }
 
+    {   // [19] A lift made of a static box and one of a static mesh take a character, a crate and a turning rider along.
+        const auto ride = [](bool mesh, const glm::vec3& way, float turn, glm::vec3& who_at, glm::vec3& crate_at, bool& level) {
+            PhysicsWorld w; w.init(glm::vec3(0, -9.81f, 0));
+            BodyDesc d;
+            d.motion = MotionType::Static;
+            BodyId lift;
+            if (mesh) {
+                const glm::vec3 a(-2, 0, -2), b(-2, 0, 2), c(2, 0, 2), e(2, 0, -2);
+                lift = w.add_mesh_body({a, b, c, a, c, e}, d);
+            } else {
+                d.half_extents = {2.0f, 0.1f, 2.0f}; d.position = {0.0f, -0.1f, 0.0f};
+                lift = w.add_body(d);
+            }
+            const glm::vec3 from = d.position;
+            BodyDesc c;
+            c.motion = MotionType::Dynamic; c.half_extents = glm::vec3(0.25f); c.position = {-1.0f, 0.25f, 0.0f}; c.mass = 10.0f; c.friction = 0.8f;
+            const BodyId crate = w.add_body(c);
+            CharacterDesc cd; cd.position = {1.0f, 0.95f, 0.0f};
+            const CharacterId who = w.add_character(cd);
+            const float dt = 1.0f / 60.0f;
+            for (int s = 0; s < 60; ++s) { w.update_character(who, {0.0f, -1.0f, 0.0f}, dt); w.step(dt); }
+            const BodyId now = w.make_carried(lift);
+            for (int s = 1; s <= 120; ++s) {
+                const float at = static_cast<float>(s) / 120.0f;
+                w.move_kinematic(now, from + way * at, glm::angleAxis(glm::radians(turn * at), glm::vec3(0, 1, 0)), dt);
+                w.update_character(who, {0.0f, -1.0f, 0.0f}, dt);
+                w.step(dt);
+            }
+            who_at = w.character_position(who);
+            crate_at = w.get_state(crate).position;
+            const RayHit below = w.raycast_static(who_at, {0.0f, -1.0f, 0.0f}, 3.0f);      // feet stand on it as on the level
+            level = below.hit && below.body == now && w.make_carried(now) == now;
+        };
+        bool ok = true;
+        std::string told;
+        for (const bool mesh : {false, true}) {
+            glm::vec3 a, b, c, d;
+            bool la = false, lb = false;
+            ride(mesh, {3.0f, 4.0f, 0.0f}, 0.0f, a, b, la);
+            ride(mesh, glm::vec3(0.0f), 90.0f, c, d, lb);
+            const bool good = la && lb && glm::distance(a, glm::vec3(4.0f, 4.95f, 0.0f)) < 0.12f && glm::distance(b, glm::vec3(2.0f, 4.25f, 0.0f)) < 0.12f &&
+                              glm::distance(c, glm::vec3(0.0f, 0.95f, -1.0f)) < 0.12f;
+            ok = ok && good;
+            char line[160];
+            std::snprintf(line, sizeof line, " %s: who (%.2f %.2f %.2f) crate (%.2f %.2f %.2f) turned (%.2f %.2f)", mesh ? "mesh" : "box", a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.z);
+            told += line;
+        }
+        std::printf("  [19] a lift carries:%s -> %s\n", told.c_str(), ok ? "OK" : "FAIL");
+        failures += ok ? 0 : 1;
+    }
+
     std::printf("physics_check: %s\n", failures == 0 ? "ALL OK" : "FAILURES");
     return failures == 0 ? 0 : 1;
 }

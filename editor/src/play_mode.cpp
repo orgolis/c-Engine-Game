@@ -54,6 +54,7 @@ void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>&
     st.play_cursor_released_by_escape = false;
     st.game_pause_open = false;
     st.play_contacts.reset();
+    st.play_movers.reset();
     schizo::editor::play_ui().reset();
     st.scene_playback_manager->SetGamePaused(false);
     st.scene_playback_manager->SetUiHasInput(false);

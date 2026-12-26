@@ -99,8 +99,10 @@ void api_set_pos(void* ctx, uint32_t e, const float p[3]) {
             c->playback->TeleportPlayer(glm::vec3(p[0],p[1],p[2]), player->GetTransform()->GetWorldRotation());
             return;
         }
-    if (auto ent = ent_of(ctx, e))
+    if (auto ent = ent_of(ctx, e)) {
         ent->GetTransform()->SetWorldPosition(glm::vec3(p[0], p[1], p[2]));
+        if (c->playback) c->playback->CarryObject(*ent);
+    }
 }
 bool api_get_rot(void* ctx, uint32_t e, float out[3]) {
     auto ent = ent_of(ctx, e);
@@ -110,9 +112,11 @@ bool api_get_rot(void* ctx, uint32_t e, float out[3]) {
     return true;
 }
 void api_set_rot(void* ctx, uint32_t e, const float deg[3]) {
-    if (auto ent = ent_of(ctx, e))
+    if (auto ent = ent_of(ctx, e)) {
         ent->GetTransform()->SetWorldRotation(
             glm::quat(glm::radians(glm::vec3(deg[0], deg[1], deg[2]))));
+        if (auto* c = C(ctx); c->playback) c->playback->CarryObject(*ent);
+    }
 }
 bool api_get_scale(void* ctx, uint32_t e, float out[3]) {
     auto ent = ent_of(ctx, e);

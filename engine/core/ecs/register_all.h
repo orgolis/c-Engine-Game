@@ -22,6 +22,8 @@
 #include "gameplay_tags.h"
 #include "gameplay_triggers.h"
 #include "gameplay_contacts.h"
+#include "gameplay_movers.h"
+#include "gameplay_hit_parts.h"
 #include "gameplay_state_machine.h"
 #include "gameplay_combat.h"
 #include "gameplay_progression.h"
@@ -55,8 +57,10 @@ inline void register_all_components() {
     register_tags_component();           // G0  Gameplay Tags
     register_trigger_components();       // G0  Trigger Volume / Trigger Actor
     register_contact_component();        // G0  Contact Events
+    register_mover_component();          // Mover: doors, lifts, levers
     register_state_machine_component();  // G1  State Machine
     register_combat_component();         // G2  Combat Actor
+    register_hit_parts_component();      // Hit Parts: head, body, arms, legs
     register_progression_components();   // G3  Derived Stats / Regeneration / Progression
     register_skill_components();         // G3  Skill Tree / Unlocked Skills
     register_inventory_components();     // G4  Inventory / Equipment

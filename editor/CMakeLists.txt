@@ -53,6 +53,8 @@ add_library(editor_play STATIC
     src/scene_playback_manager.cpp
     src/play_colliders.cpp
     src/play_contacts.cpp
+    src/play_movers.cpp
+    src/hit_part_places.cpp
     src/collider_mesh.cpp
     src/world_save.cpp
     src/script_api_editor.cpp)

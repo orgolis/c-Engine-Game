@@ -177,8 +177,9 @@ std::vector<Entry> all_entries() {
     // The gameplay components.
     ecs::register_all_components();
     for (const ecs::AuthorableComponent& c : ecs::authorable_components()) {
-        if (!c.type) continue;
-        for (const auto& f : c.type->fields) {
+        const auto* fields = c.type ? c.type : c.named;
+        if (!fields) continue;
+        for (const auto& f : fields->fields) {
             if (kind_of(f) == Kind::None) continue;
             const auto of = c.get;
             add({{std::string(c.name) + "." + f.name, kind_of(f)},

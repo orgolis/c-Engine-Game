@@ -18,6 +18,7 @@
 | [Creatures](systems/CREATURES_AI.md) | enemies that patrol, notice, chase and fight |
 | [Characters](systems/CHARACTERS.md) | rigged models, clips, state machines, feet, ragdolls |
 | [Scripted encounters](systems/SCRIPTED_ENCOUNTERS.md) | script functions for bosses and set pieces |
+| [Doors, lifts and levers](systems/DOORS_AND_LIFTS.md) | the Mover: doors, lifts, levers and platforms without a script |
 | [Logic graph](systems/LOGIC_GRAPH.md) | visual scripting |
 | [Game UI](systems/GAME_UI.md) | menus, HUDs, screens, key bindings |
 | [Effects](systems/EFFECTS.md) | flashes, trails, impacts, particle emitters |

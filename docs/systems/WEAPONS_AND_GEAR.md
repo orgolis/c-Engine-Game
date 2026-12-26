@@ -74,6 +74,22 @@ way it is held has it. `hold` picks those clips -- `aim_pistol=...` in the
 player model's clip list, or `aim_<weapon id>=...` for one gun; a gun's own
 reload is `reload_<weapon id>=...`.
 
+### Where a shot hits
+
+A character is hit anywhere in its *hurt radius* (Combat Actor), one sphere. With the gameplay
+component **Hit Parts** it is hit where its body is: the head counts double, arms and legs less, and
+a shot between arm and body goes past.
+
+Add it to the object with the character model and press **Head, body, arms and legs**. That finds the
+bones of a human skeleton by their usual names and sizes the parts after them. Each part has a
+**bone**, a second one it reaches **to** if it is long, an **offset** along the character's own axes,
+a **radius** and the **damage** it takes, as a factor. Any skeleton can have parts added by hand, a
+boss a weak point.
+
+**View > Show > Colliders** draws them on the moving character: red takes more damage, green less.
+They count for guns and for what guns throw. Blades, abilities and explosions still go by the hurt
+radius. A hit on a part with a factor above 1 is a precision hit for the gear rules.
+
 ### Melee weapons
 
 (A blade fought with moves -- chains, a charged heavy, a roll, a guard, a

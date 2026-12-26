@@ -56,7 +56,16 @@ struct AuthorableComponent {
     // False: the running game puts it on an object when it needs it. It is saved like the
     // others, but there is nothing to set in it, so the editor does not offer it.
     bool offered = true;
+    // The plain fields of a component with a serializer of its own, for those who ask for one by
+    // its name (Get Property: "Mover.open"). Null: it has none, or they are in `type`.
+    const gws::reflect::TypeInfo* named = nullptr;
 };
+
+template <typename T>
+inline AuthorableComponent with_names(AuthorableComponent c) {
+    c.named = gws::reflect::reflect<T>();
+    return c;
+}
 
 inline AuthorableComponent set_by_the_game(AuthorableComponent c) {
     c.offered = false;

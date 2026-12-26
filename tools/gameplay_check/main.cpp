@@ -28,6 +28,7 @@
 #include "ecs/gameplay_crafting.h"
 #include "ecs/gameplay_economy.h"
 #include "ecs/gameplay_interaction.h"
+#include "ecs/gameplay_movers.h"
 #include "ecs/gameplay_quests.h"
 #include "ecs/gameplay_npc.h"
 #include "ecs/gameplay_savegame.h"
@@ -43,10 +44,12 @@
 #include "ecs/prefab.h"
 #include "reflection/reflection.h"
 
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 #include <cstdint>
 #include "ecs/project_stat_rules.h"
@@ -1848,6 +1851,102 @@ int main() {
         check("consumed interactable is no longer the nearest",
               ecs::nearest_interactable(w, glm::vec3(0)) == ecs::null_entity);
         check("nothing to interact with in range -> false", !ecs::try_interact(w, player, &bus));
+
+        {   // Mover: there and back, by itself, by who is near, and its place from where it stands
+            using ecs::Mover;
+            const auto run = [](Mover& m, ecs::MoverInput in, float seconds) {
+                int opened = 0, closed = 0;
+                for (int i = 0; i < static_cast<int>(seconds * 60.0f + 0.5f); ++i) {
+                    const auto s = ecs::step_mover(m, in, 1.0f / 60.0f);
+                    opened += s.opened; closed += s.closed;
+                    in.set_off = false;
+                }
+                return std::pair{opened, closed};
+            };
+            Mover door = ecs::mover_like(ecs::MoverKind::SwingDoor);
+            const auto went = run(door, {true, false}, 1.1f);
+            const bool stays = run(door, {}, 5.0f) == std::pair{0, 0} && door.at == 1.0f;
+            run(door, {true, false}, 0.5f);
+            const float half = door.at;
+            run(door, {true, false}, 0.25f);                       // turned round on its way
+            check("a door opens once when it is used, stays, and turns round on its way",
+                  went == std::pair{1, 0} && stays && std::fabs(half - 0.5f) < 0.03f && std::fabs(door.at - 0.75f) < 0.05f);
+            Mover glass = ecs::mover_like(ecs::MoverKind::AutomaticDoor);
+            const bool open = run(glass, {false, true}, 3.0f) == std::pair{1, 0} && glass.at == 1.0f;
+            const bool shut = run(glass, {}, 3.0f) == std::pair{0, 1} && glass.at == 0.0f;
+            Mover lift = ecs::mover_like(ecs::MoverKind::Lift);
+            run(lift, {false, true}, 20.0f);
+            const bool waits = lift.at == 1.0f;                     // while somebody stands on it
+            run(lift, {}, 7.0f);
+            Mover ferry = ecs::mover_like(ecs::MoverKind::Platform);
+            const auto trips = run(ferry, {}, 20.5f);              // 1 s, 4 s there, 1 s, 4 s back
+            check("an automatic door shuts behind you, a lift waits for you and comes back, a platform goes on",
+                  open && shut && waits && lift.at == 0.0f && trips == std::pair{2, 2});
+            // A cube of 1 x 2 x 0.1 turned by its left edge: that edge stays where it is.
+            Mover m = ecs::mover_like(ecs::MoverKind::SwingDoor);
+            const glm::vec3 size(1.0f, 2.0f, 0.1f), at(5.0f, 1.0f, -3.0f);
+            const glm::quat turned = glm::angleAxis(0.7f, glm::vec3(0, 1, 0));
+            const auto edge = [&](const glm::vec3& p, const glm::quat& q) { return p + q * (glm::vec3(-0.5f, 0.0f, 0.0f) * size); };
+            ecs::mover_stands(m, size, at, turned);
+            m.at = 0.4f;
+            glm::vec3 p; glm::quat q;
+            ecs::mover_place(m, size, p, q);
+            Mover again = m;                                        // as from a saved game: only `at`, and where it stands
+            ecs::mover_stands(again, size, p, q);
+            check("it turns about its hinge, and knows its closed place from where it stands",
+                  glm::distance(edge(p, q), edge(at, turned)) < 1e-4f && glm::distance(p, at) > 0.1f && glm::distance(again.closed_position, at) < 1e-4f);
+            const auto* type = ecs::find_authorable("Mover");
+            m.event = "lever";
+            Mover back;
+            const auto bytes = ecs::serialize_authorable(*type, &m);
+            ecs::deserialize_authorable(*type, &back, bytes.data(), bytes.size());
+            check("a Mover is saved with how far it is", back.event == "lever" && back.at == 0.4f && back.hinge == m.hinge && back.open == m.open);
+        }
+
+        {   // Hit Parts: the head counts double, between arm and body a shot goes past, without a pose the one sphere counts
+            ecs::World g;
+            ecs::WeaponDef gun; gun.id = "check_gun"; gun.damage = 10.0f; gun.range = 100.0f; gun.spread_deg = 0.0f;
+            ecs::register_weapon(gun);
+            const ecs::Entity me = g.create(), who = g.create();
+            g.add<ecs::Transform>(me, ecs::Transform{});
+            ecs::Transform there; there.position = {0.0f, 0.0f, -10.0f};
+            g.add<ecs::Transform>(who, there);
+            ecs::CombatActor body; body.hurt_height = 1.0f; body.hurt_radius = 1.2f;
+            g.add<ecs::CombatActor>(who, body);
+            ecs::HitParts parts;
+            parts.parts = {{"head", "", {}, 0.12f, 2.0f}, {"hips", "neck", {}, 0.18f, 1.0f}, {"upperarm", "hand", {}, 0.06f, 0.5f}};
+            g.add<ecs::HitParts>(who, parts);
+            const auto shot = [&](const glm::vec3& at) {
+                ecs::AttributeSet life; life.define("Health", 100.0f, 0.0f, 100.0f);
+                if (g.has<ecs::AttributeSet>(who)) g.get<ecs::AttributeSet>(who) = life; else g.add<ecs::AttributeSet>(who, life);
+                ecs::WeaponState ws; ws.weapon_id = "check_gun"; ws.ammo_in_mag = 10;
+                ecs::fire_weapon(g, me, glm::vec3(0.0f, 1.0f, 0.0f), glm::normalize(at - glm::vec3(0.0f, 1.0f, 0.0f)), ws);
+                return 100.0f - g.get<ecs::AttributeSet>(who).get("Health");
+            };
+            const float sphere = shot({0.6f, 1.2f, -10.0f});
+            auto& h = g.get<ecs::HitParts>(who);
+            h.placed = {{{0.0f, 1.7f, -10.0f}, {0.0f, 1.7f, -10.0f}, 0.12f}, {{0.0f, 0.9f, -10.0f}, {0.0f, 1.45f, -10.0f}, 0.18f}, {{0.45f, 1.4f, -10.0f}, {0.45f, 0.9f, -10.0f}, 0.06f}};
+            h.bound();
+            const float head = shot({0.0f, 1.72f, -10.0f}), chest = shot({0.05f, 1.2f, -10.0f}), arm = shot({0.45f, 1.1f, -10.0f}), past = shot({0.3f, 1.1f, -10.0f});
+            check("a shot in the head counts double, in the arm half, and between arm and body it goes past",
+                  sphere == chest && chest > 0.0f && head == 2.0f * chest && arm == 0.5f * chest && past == 0.0f);
+            const auto thrown = [&](float x) {      // past it within one step
+                g.get<ecs::AttributeSet>(who).set("Health", 100.0f);
+                const ecs::Entity ball = g.create();
+                ecs::Transform t; t.position = {x, 1.72f, 0.0f};
+                g.add<ecs::Transform>(ball, t);
+                ecs::Projectile p; p.velocity = {0.0f, 0.0f, -400.0f}; p.damage = 10.0f; p.radius = 0.05f; p.lifetime = 5.0f; p.owner = static_cast<uint32_t>(me);
+                g.add<ecs::Projectile>(ball, p);
+                ecs::tick_projectiles(g, 0.05f);
+                return 100.0f - g.get<ecs::AttributeSet>(who).get("Health");
+            };
+            check("a fast projectile does not fly through a head, and one beside it misses", thrown(0.0f) == 20.0f && thrown(0.3f) == 0.0f);
+            const auto* type = ecs::find_authorable("Hit Parts");
+            const auto bytes = ecs::serialize_authorable(*type, &h);
+            ecs::HitParts back;
+            ecs::deserialize_authorable(*type, &back, bytes.data(), bytes.size());
+            check("Hit Parts are saved as they are, without where they were", back.parts == h.parts && back.placed.empty());
+        }
 
         // container: an entity with an Inventory + an Interactable; transfer works
         const ecs::Entity chest = w.create();

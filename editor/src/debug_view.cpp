@@ -14,6 +14,7 @@
 #include "scene_playback_manager.h"
 
 #include "ecs/components.h"
+#include "ecs/gameplay_hit_parts.h"
 #include "ecs/gameplay_stealth.h"
 #include "ecs/gameplay_triggers.h"
 #include "ecs/world.h"
@@ -233,6 +234,31 @@ void add_senses(const Look& look, lines::List& to) {
     });
 }
 
+/// What a shot can meet: more damage, more red.
+void add_hit_parts(const Look& look, lines::List& to) {
+    if (!look.bridge) return;
+    for (const auto e : look.bridge->world().view<schizo::ecs::HitParts>()) {
+        const auto& h = look.bridge->world().get<schizo::ecs::HitParts>(e);
+        if (!h.ready() || !near_enough(look, h.middle, h.reach)) continue;
+        if (look.only) {
+            const auto object = look.bridge->object_of(static_cast<uint32_t>(e));
+            if (!object || !belongs_to(*object, look.only)) continue;
+        }
+        for (size_t i = 0; i < h.placed.size(); ++i) {
+            const auto& p = h.placed[i];
+            schizo::physics::BodyDesc d;
+            const glm::vec3 way = p.b - p.a;
+            d.shape    = glm::length(way) > 1e-3f ? schizo::physics::ShapeType::Capsule : schizo::physics::ShapeType::Sphere;
+            d.position = (p.a + p.b) * 0.5f;
+            d.radius   = p.radius;
+            d.height   = glm::length(way);
+            if (d.height > 1e-3f) d.rotation = glm::quat(glm::vec3(0.0f, 1.0f, 0.0f), way / d.height);      // (from the one to the other)
+            const float more = h.parts[i].damage;
+            lines::body(to, d, more > 1.0f ? lines::kSees : more < 1.0f ? lines::kCalm : lines::kAlert);
+        }
+    }
+}
+
 void add_triggers(const Look& look, lines::List& to) {
     each_component<schizo::ecs::TriggerVolume>(look, [&](const schizo::ecs::TriggerVolume& volume, const schizo::ecs::Transform& at, schizo::ecs::Entity) {
         if (near_enough(look, at.position, volume.shape == 1 ? volume.radius : glm::length(volume.half_extents))) lines::trigger(to, volume, at.position);
@@ -324,6 +350,7 @@ void DebugView::Parts::gather(const Look& look) {
     if (look.show.triggers) add_triggers(look, others);
     if (look.show.lights)   add_lights(look, others);
     if (look.show.senses)   add_senses(look, others);
+    if (look.show.colliders) add_hit_parts(look, others);
     if (look.show.fog)      add_fog(look, others);
 
     if (!changed && same(others, other_was)) return;

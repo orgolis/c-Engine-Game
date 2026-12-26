@@ -758,6 +758,35 @@ void PhysicsWorld::move_kinematic(BodyId id, const glm::vec3& pos, const glm::qu
         BodyID(id), RVec3(pos.x, pos.y, pos.z), Quat(rot.x, rot.y, rot.z, rot.w), dt);
 }
 
+bool PhysicsWorld::is_carried(BodyId id) const {
+    if (id == kInvalidBody) return false;
+    BodyLockRead lock(impl_->system.GetBodyLockInterface(), BodyID(id));
+    return lock.Succeeded() && lock.GetBody().IsKinematic();
+}
+
+BodyId PhysicsWorld::make_carried(BodyId id) {
+    if (id == kInvalidBody) return id;
+    Impl& m = *impl_;
+    BodyCreationSettings bcs;
+    {
+        BodyLockRead lock(m.system.GetBodyLockInterface(), BodyID(id));
+        if (!lock.Succeeded() || !lock.GetBody().IsStatic() || held(id)) return id;
+        bcs = lock.GetBody().GetBodyCreationSettings();
+    }
+    // In the layer it was in. Nothing pushes a kinematic body, so what it weighs says nothing --
+    // but Jolt asks, and a mesh has no answer of its own.
+    bcs.mMotionType = EMotionType::Kinematic;
+    bcs.mOverrideMassProperties = EOverrideMassProperties::MassAndInertiaProvided;
+    bcs.mMassPropertiesOverride.mMass = 1.0f;
+    bcs.mMassPropertiesOverride.mInertia = Mat44::sIdentity();
+    const bool   watched = watches_contacts(id);
+    const BodyId now = m.place(bcs, EActivation::DontActivate);
+    if (now == kInvalidBody) return id;
+    remove_body(id);
+    if (watched) watch_contacts(now);
+    return now;
+}
+
 void PhysicsWorld::set_linear_velocity(BodyId id, const glm::vec3& v) {
     if (id == kInvalidBody) return;
     if (const auto it = impl_->held.find(id); it != impl_->held.end()) { it->second.linear = Vec3(v.x, v.y, v.z); return; }
@@ -853,7 +882,17 @@ void PhysicsWorld::update_character(CharacterId id, const glm::vec3& velocity, f
     CharacterVirtual* ch = m.characters[id];
     // Caller owns the full velocity (gravity + jump in .y); we just move it and
     // resolve collisions (collide-and-slide + stair-step + stick-to-floor).
-    ch->SetLinearVelocity(Vec3(velocity.x, velocity.y, velocity.z));
+    Vec3 v(velocity.x, velocity.y, velocity.z);
+    if (ch->GetGroundState() == CharacterBase::EGroundState::OnGround) {
+        BodyLockRead lock(m.system.GetBodyLockInterface(), ch->GetGroundBodyID());
+        const bool carries = lock.Succeeded() && lock.GetBody().IsKinematic();
+        lock.ReleaseLock();
+        if (carries) {
+            ch->UpdateGroundVelocity();
+            v += ch->GetGroundVelocity();
+        }
+    }
+    ch->SetLinearVelocity(v);
     CharacterVirtual::ExtendedUpdateSettings settings;
     ch->ExtendedUpdate(dt, Vec3(m.gravity.x, m.gravity.y, m.gravity.z), settings,
                        m.system.GetDefaultBroadPhaseLayerFilter(LAYER_MOVING),

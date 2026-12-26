@@ -164,6 +164,10 @@ public:
     /// One whose own collider is still on its way gets it at the place it has now, when it is
     /// made: true, and BodyForEntity() has nothing yet.
     bool AddRuntimeBody(const std::shared_ptr<schizo::scene::Entity>& ent);
+    /// Something other than the physics has just moved this object: its bodies, and those of what
+    /// hangs on it, go there in the next step, and take along or push what is in the way. Over a
+    /// longer distance they are simply there.
+    void CarryObject(const schizo::scene::Entity& object);
     /// Remove an entity's body (entity being destroyed mid-play), also one that is on its way.
     void RemoveBodyForEntity(uint32_t entity_id);
 
@@ -497,6 +501,8 @@ private:
     float                                  world_floor_ = -FLT_MAX;
     glm::vec3                              last_ground_{0.0f};
     void ReturnPlayerToWorld();
+    struct Carried { glm::vec3 position{0.0f}; glm::quat rotation{1, 0, 0, 0}; bool moved = false; };
+    std::unordered_map<uint32_t, Carried>  carried_;         // BodyId -> where it goes in the next step (CarryObject)
     std::vector<uint32_t>                  dynamic_entities_; // entity ids w/ dynamic body
     std::vector<uint32_t>                  remote_player_bodies_; // ghost kinematic capsules (BodyIds)
     std::vector<WaterVolume>               water_volumes_;        // physical water (play-time)

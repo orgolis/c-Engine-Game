@@ -235,6 +235,12 @@ public:
     // set_transform, which teleports through them). Intended for kinematic
     // bodies driven from external state (e.g. net-replicated players).
     void      move_kinematic(BodyId id, const glm::vec3& pos, const glm::quat& rot, float dt);
+    // A static body becomes one that move_kinematic() can move: a door, a lift. For rays and
+    // feet it stays part of the level (raycast_static). It gets another id, which is returned;
+    // any other body is returned as it is.
+    BodyId    make_carried(BodyId id);
+    // Whether it is one of those, or any other kinematic body.
+    bool      is_carried(BodyId id) const;
     void      set_linear_velocity(BodyId id, const glm::vec3& v);
     glm::vec3 get_linear_velocity(BodyId id) const;
     // Instantaneous impulse at the body's center of mass (dynamic bodies).
@@ -268,7 +274,8 @@ public:
     CharacterId add_character(const CharacterDesc& desc);
     // Advance the character with the caller's FULL desired velocity (the caller
     // owns gravity + jump in velocity.y; this only does collide-and-slide +
-    // stair-step). Call at the fixed timestep.
+    // stair-step). What it stands on carries it along when that is kinematic: a lift,
+    // a platform. Call at the fixed timestep.
     void        update_character(CharacterId id, const glm::vec3& velocity, float dt);
     void        set_character_position(CharacterId id, const glm::vec3& pos);
     glm::vec3   character_position(CharacterId id) const;

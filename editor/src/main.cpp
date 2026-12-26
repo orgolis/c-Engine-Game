@@ -170,6 +170,7 @@
 #include "player_abilities.h"     // the player's abilities in Play: keys 1..8, hotbar (C5)
 #include "player_templates.h"     // Create > Player templates (C6)
 #include "play_save.h"            // F6 / F9 and scripts save and load in Play (C6)
+#include "hit_part_places.h"      // Hit Parts at their bones
 #include "play_loop.h"            // death, loot, interacting, respawning in Play (D0)
 #include "play_ui.h"              // the project's UI documents (.ui) in Play
 #include "play_wind.h"            // Play's wind and foliage pushers (0.9.13)
@@ -7421,15 +7422,27 @@ int main(int argc, char** argv) {
                 // The ground under feet: static bodies only (terrain, buildings), never a
                 // character. Jolt's queries are safe from the posing jobs (nothing steps now).
                 auto* feet_pw = sk_pm ? sk_pm->GetPhysicsWorld() : nullptr;
-                const schizo::editor::ImportedSkinnedActor::GroundFn feet_ground =
-                    [feet_pw](const glm::vec3& from, const glm::vec3& down, float reach, glm::vec3& hit, glm::vec3& normal) {
+                const auto feet_on_ground = [feet_pw](schizo::editor::ImportedSkinnedActor& a, float weight, float dt, bool lock) {
+                    // On a lift they are held on the lift: it has moved since they were placed.
+                    const auto place_of = [feet_pw](uint32_t body) {
+                        const auto s = feet_pw->get_state(body);
+                        return glm::translate(glm::mat4(1.0f), s.position) * glm::mat4_cast(s.rotation);
+                    };
+                    glm::mat4 moved(1.0f);
+                    if (feet_pw && feet_pw->is_carried(a.stands_on.body)) moved = place_of(a.stands_on.body) * glm::inverse(a.stands_on.place);
+                    uint32_t body = 0xFFFFFFFFu;
+                    a.place_feet([&](const glm::vec3& from, const glm::vec3& down, float reach, glm::vec3& hit, glm::vec3& normal) {
                         if (!feet_pw) return false;
                         const auto h = feet_pw->raycast_static(from, down, reach);
                         if (!h.hit) return false;
                         hit = h.position;
                         normal = h.normal;
+                        body = h.body;
                         return true;
-                    };
+                    }, weight, dt, lock, moved);
+                    a.stands_on = {};
+                    if (feet_pw && feet_pw->is_carried(body)) a.stands_on = {body, place_of(body)};
+                };
                 // GWS_NO_FOOT_IK=1 / GWS_NO_FOOT_LOCK=1 / GWS_NO_LEAN=1: without (to compare).
                 const bool no_foot_ik = ::gws::live::on(::gws::live::NoFootIk);
                 const bool no_foot_lock = ::gws::live::on(::gws::live::NoFootLock);
@@ -7470,7 +7483,7 @@ int main(int argc, char** argv) {
                         // ground, then the body's lean, then where it looks and aims.
                         j.actor->advance(j.step);
                         if (j.warp) j.actor->warp_locomotion(j.warp_dir, j.warp_stride, j.warp_turn, j.look_dt);
-                        if (j.feet) j.actor->place_feet(feet_ground, j.feet_weight, j.look_dt, !no_foot_lock);
+                        if (j.feet) feet_on_ground(*j.actor, j.feet_weight, j.look_dt, !no_foot_lock);
                         if (j.lean) j.actor->lean_into(j.accel, 0.5f, j.look_dt);
                         if (j.look) j.actor->look_at(j.look_point, j.look_weight, j.look_aim, j.look_dt);
                         if (!no_springs && j.actor->has_springs()) j.actor->update_springs(j.look_dt);
@@ -8196,6 +8209,16 @@ int main(int argc, char** argv) {
                     actor->set_model(sk_tf->GetWorldMatrix());
                 }
                 flush_poses();
+                }
+
+                // Where the parts of each character are that a shot can meet (also while editing: they are drawn).
+                for (const auto e : ecs_bridge.world().view<schizo::ecs::HitParts>()) {
+                    const auto who = ecs_bridge.object_of(static_cast<uint32_t>(e));
+                    auto* actor = who ? skinned_actors.find(who->GetId()) : nullptr;
+                    if (!actor || !who->IsActiveInHierarchy()) continue;
+                    const schizo::editor::PosedBones bones{actor->bone_count(), [&](int b) { return actor->bone_name(b); }, [&](int b) { return actor->bone_parent(b); },
+                                                          [&](int b) { return glm::vec3(actor->bone_world(b)[3]); }, [&](const std::string& n) { return actor->find_bone(n); }};
+                    schizo::editor::place_hit_parts(ecs_bridge.world().get<schizo::ecs::HitParts>(e), bones, who->GetTransform()->GetWorldMatrix());
                 }
 
                 // ---- melee: what the posed bodies did (0.9.1) ----------------------
@@ -9640,6 +9663,7 @@ int main(int argc, char** argv) {
             if (editor_state.scene_playback_manager &&
                 editor_state.scene_playback_manager->IsPlaying())
                 { GWS_PROFILE_ZONE("playback_update");
+                  editor_state.play_movers.frame(editor_state.editor_scene->GetScene(), ecs_bridge, *editor_state.scene_playback_manager, delta_time);
                   editor_state.scene_playback_manager->Update(delta_time);
                   editor_state.play_contacts.frame(editor_state.editor_scene->GetScene(), ecs_bridge, *editor_state.scene_playback_manager); }
             else {

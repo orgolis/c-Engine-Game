@@ -21,6 +21,8 @@
 #include "ecs/gameplay_items.h"         // G4 item registry (names/kinds)
 #include "ecs/gameplay_inventory.h"     // G4 drawers: Inventory / Equipment
 #include "ecs/gameplay_economy.h"       // G5 drawers: Vendor / Harvest Node
+#include "ecs/gameplay_movers.h"
+#include "ecs/gameplay_hit_parts.h"
 #include "ecs/gameplay_interaction.h"   // G7 drawers: Interactable / Pickup
 #include "ecs/gameplay_quests.h"        // G6 drawer: Quest Log
 #include "ecs/gameplay_npc.h"           // G8 drawers: Faction / Aggro / Spawner
@@ -417,6 +419,88 @@ bool draw_interactable(void* comp) {
     if (ImGui::Checkbox("enabled", &it.enabled)) changed = true;
     ImGui::SameLine();
     if (ImGui::Checkbox("consume on use", &it.consume_on_use)) changed = true;
+    return changed;
+}
+
+// Hit Parts: what a shot can meet, bone by bone.
+bool draw_hit_parts(void* comp) {
+    auto& h = *static_cast<ecs::HitParts*>(comp);
+    bool changed = false;
+    if (h.suggested.empty()) ImGui::TextDisabled(h.bones.empty() ? "Needs a character model on this object." : "Not a person's skeleton: add its parts by hand.");
+    else if (ImGui::Button(h.parts.empty() ? "Head, body, arms and legs" : "Start again with head, body, arms and legs")) { h.parts = h.suggested; changed = true; }
+    const auto bone = [&](const char* label, std::string& name, bool may_be_none) {
+        if (!ImGui::BeginCombo(label, name.empty() ? "(none)" : name.c_str())) return;
+        if (may_be_none && ImGui::Selectable("(none)", name.empty())) { name.clear(); changed = true; }
+        for (const auto& b : h.bones) if (ImGui::Selectable(b.c_str(), b == name)) { name = b; changed = true; }
+        ImGui::EndCombo();
+    };
+    int gone = -1;
+    for (size_t i = 0; i < h.parts.size(); ++i) {
+        ecs::HitPart& p = h.parts[i];
+        ImGui::PushID(static_cast<int>(i));
+        char title[160];
+        std::snprintf(title, sizeof(title), "%s   x%.2g###part", p.bone.empty() ? "(no bone)" : p.bone.c_str(), static_cast<double>(p.damage));
+        const bool open = ImGui::TreeNode(title);
+        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 8.0f);
+        if (ImGui::SmallButton("x")) gone = static_cast<int>(i);
+        if (open) {
+            bone("bone", p.bone, false);
+            bone("to", p.to, true);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("With a second bone it reaches from one to the other: an upper arm from shoulder to elbow.");
+            if (ImGui::DragFloat3("offset (m)", &p.offset.x, 0.005f)) changed = true;
+            if (ImGui::DragFloat("radius (m)", &p.radius, 0.005f, 0.0f, 100.0f)) changed = true;
+            if (ImGui::DragFloat("damage x", &p.damage, 0.05f, 0.0f, 100.0f)) changed = true;
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    if (gone >= 0) { h.parts.erase(h.parts.begin() + gone); changed = true; }
+    if (ImGui::Button("+ Part")) { h.parts.push_back({h.bones.empty() ? std::string() : h.bones.front()}); changed = true; }
+    ImGui::SameLine();
+    ImGui::TextDisabled("View > Show > Colliders draws them");
+    return changed;
+}
+
+// Mover: a door, a lift, a lever. One like it to begin with, then its settings.
+bool draw_mover(void* comp, bool playing) {
+    using ecs::Mover;
+    auto& m = *static_cast<Mover*>(comp);
+    bool changed = false;
+    static constexpr std::pair<const char*, ecs::MoverKind> kKinds[] = {
+        {"Swinging door", ecs::MoverKind::SwingDoor}, {"Sliding door", ecs::MoverKind::SlidingDoor},
+        {"Automatic door", ecs::MoverKind::AutomaticDoor}, {"Lift", ecs::MoverKind::Lift},
+        {"Lever", ecs::MoverKind::Lever}, {"Platform (to and fro)", ecs::MoverKind::Platform}};
+    if (ImGui::BeginCombo("make it a", "...")) {
+        for (const auto& [name, kind] : kKinds)
+            if (ImGui::Selectable(name)) { m = ecs::mover_like(kind); changed = true; }
+        ImGui::EndCombo();
+    }
+    if (ImGui::DragFloat3("moves (m)", &m.move.x, 0.05f)) changed = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("The way from closed to open, along its own axes.\nWhere it stands in the scene is closed.");
+    if (ImGui::DragFloat3("turns (deg)", &m.turn.x, 1.0f)) changed = true;
+    if (m.turn != glm::vec3(0.0f)) {
+        if (ImGui::DragFloat3("hinge", &m.hinge.x, 0.01f)) changed = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("What it turns about, in the measure of its model: -0.5 is the left edge of a cube.\n0 for a door model whose origin is at its hinges.");
+    }
+    if (ImGui::DragFloat("takes (s)", &m.seconds, 0.05f, 0.0f, 600.0f)) changed = true;
+    static const char* const kStarts[] = {"the use key", "someone near", "someone on it", "only an event", "nothing: always moving"};
+    int start = static_cast<int>(std::min<uint32_t>(m.start, 4u));
+    if (ImGui::Combo("set off by", &start, kStarts, 5)) { m.start = static_cast<uint32_t>(start); changed = true; }
+    if (m.start == Mover::Used || m.start == Mover::SomeoneNear)
+        if (ImGui::DragFloat("reach (m)", &m.range, 0.1f, 0.0f, 1000.0f)) changed = true;
+    const auto text = [&](const char* label, std::string& s, const char* hint, const char* tip) {
+        char buf[96]; std::snprintf(buf, sizeof(buf), "%s", s.c_str());
+        if (ImGui::InputTextWithHint(label, hint, buf, sizeof(buf))) { s = buf; changed = true; }
+        if (tip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+    };
+    if (m.start == Mover::Used) text("prompt", m.prompt, "Open", nullptr);
+    if (ImGui::DragFloat(m.start == Mover::Always ? "waits (s)" : "goes back after (s)", &m.back_after, 0.1f, 0.0f, 3600.0f)) changed = true;
+    if (m.start != Mover::Always && m.start != Mover::SomeoneNear && ImGui::IsItemHovered()) ImGui::SetTooltip("0: it stays open until it is set off again.");
+    text("also set off by event", m.event, "none", "The name of a gameplay event: what a lever says, a trigger volume, a script.");
+    text("says when open", m.opened_event, "nothing", "The event it sends when it is there. Another Mover can wait for it.");
+    text("says when closed", m.closed_event, "nothing", nullptr);
+    if (playing) ImGui::ProgressBar(m.at, ImVec2(-1.0f, 0.0f), m.open ? "open" : "closed");
+    else if (ImGui::Checkbox("open at the start", &m.open)) changed = true;
     return changed;
 }
 
@@ -1150,6 +1234,10 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::E
                         if (draw_harvest_node(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Interactable") == 0) {
                         if (draw_interactable(comp)) changed = true;
+                    } else if (std::strcmp(ct.name, "Mover") == 0) {
+                        if (draw_mover(comp, playing)) changed = true;
+                    } else if (std::strcmp(ct.name, "Hit Parts") == 0) {
+                        if (draw_hit_parts(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Pickup") == 0) {
                         if (draw_pickup(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Quest Log") == 0) {
@@ -1242,6 +1330,7 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::E
             if (!ct.offered || ct.has(w, e)) continue;
             std::string low;
             for (const char* p = ct.name; *p; ++p) low += static_cast<char>(std::tolower(static_cast<unsigned char>(*p)));
+            if (low == "mover") low += " door lift lever elevator platform gate";      // what somebody looks for
             if (!flt.empty() && low.find(flt) == std::string::npos) continue;
             if (ImGui::Selectable(ct.name)) {
                 ct.add(w, e);

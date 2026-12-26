@@ -627,6 +627,7 @@ void ScenePlaybackManager::ApplyOriginShift(const glm::vec3& shift) {
     // 1) The simulation. Bodies AND the player character; the character is not
     //    a rigid body, so it is not in the body list.
     if (physics_world_) physics_world_->translate_world(shift);
+    for (auto& [body, to] : carried_) to.position += shift;
     last_ground_ += shift;
     world_floor_ += shift.y;
     origin_shift_ += shift;
@@ -1671,6 +1672,7 @@ void ScenePlaybackManager::TearDownPhysicsWorld() {
     entity_bodies_.clear();
     body_entities_.clear();
     dynamic_entities_.clear();
+    carried_.clear();
     remote_player_bodies_.clear();
     water_volumes_.clear();
     water_map_ = {};
@@ -1852,11 +1854,36 @@ void ScenePlaybackManager::RemoveBodyForEntity(uint32_t entity_id) {
     auto it = entity_bodies_.find(entity_id);
     if (it == entity_bodies_.end()) return;
     if (physics_world_) physics_world_->remove_body(it->second);
+    carried_.erase(it->second);
     body_entities_.erase(it->second);
     entity_bodies_.erase(it);
     dynamic_entities_.erase(
         std::remove(dynamic_entities_.begin(), dynamic_entities_.end(), entity_id),
         dynamic_entities_.end());
+}
+
+void ScenePlaybackManager::CarryObject(const schizo::scene::Entity& object) {
+    if (!physics_world_ || !is_playing_ || &object == player_entity_.get()) return;
+    if (const auto it = entity_bodies_.find(object.GetId()); it != entity_bodies_.end() && object.GetTransform()) {
+        const auto* t   = object.GetTransform();
+        const auto  col = object.GetComponent<schizo::scene::ColliderComponent>();
+        const glm::vec3 to = t->GetWorldPosition() + (col ? col->GetOffset() : glm::vec3(0.0f));
+        const bool simulated = col && col->IsSimulated();
+        const auto is = physics_world_->get_state(it->second);
+        const bool there = is.position == to && std::abs(glm::dot(is.rotation, t->GetWorldRotation())) > 0.9999999f;
+        if (!simulated && !there)
+            if (const uint32_t now = physics_world_->make_carried(it->second); now != it->second) {
+                climbable_bodies_.erase(it->second);
+                body_entities_.erase(it->second);
+                body_entities_.emplace(now, object.GetId());
+                it->second = now;
+            }
+        // Faster than 60 m/s is no way, but another place.
+        if (!there && (simulated || glm::distance(is.position, to) > 1.0f))
+            physics_world_->set_transform(it->second, to, t->GetWorldRotation());
+        if (!simulated && (!there || carried_.count(it->second))) carried_[it->second] = {to, t->GetWorldRotation(), true};
+    }
+    for (const auto& child : object.GetChildren()) if (child) CarryObject(*child);
 }
 
 void ScenePlaybackManager::SyncRemotePlayerBodies(const std::vector<glm::vec3>& positions,
@@ -1934,6 +1961,11 @@ void ScenePlaybackManager::StepPhysics(float delta_time) {
     }
 
     HoldBodies(delta_time);
+    // What was carried on goes there in this step; what was not stands still from now on.
+    for (auto it = carried_.begin(); it != carried_.end();) {
+        physics_world_->move_kinematic(it->first, it->second.position, it->second.rotation, delta_time);
+        if (std::exchange(it->second.moved, false)) ++it; else it = carried_.erase(it);
+    }
     physics_world_->step(delta_time);
 
     // Write simulated dynamic bodies back to their entity transforms.

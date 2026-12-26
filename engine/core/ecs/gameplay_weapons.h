@@ -18,6 +18,7 @@
 #include "gameplay_attributes.h"   // bonus stats (Damage, ReloadSpeed)
 #include "gameplay_damage.h"
 #include "gameplay_combat.h"      // CombatActor / combat_hurtbox / HitSphere
+#include "gameplay_hit_parts.h"   // which part of somebody a shot meets
 #include "gameplay_items.h"       // Rng
 #include "gameplay_inventory.h"   // ammunition carried as an item
 #include "authorable_components.h"
@@ -312,15 +313,24 @@ inline glm::vec3 apply_spread(const glm::vec3& dir, float deg, uint64_t seed) {
     return glm::normalize(glm::normalize(dir) + right * std::tan(ax) + realup * std::tan(ay));
 }
 
-// Nearest CombatActor hurtbox hit by a ray (excluding the shooter), within max_t.
+// Nearest CombatActor hurtbox hit by a ray (excluding the shooter), within max_t. One with Hit
+// Parts is hit where they are; `part` gets which one (-1: it has none).
 inline Entity hitscan_target(World& w, Entity shooter, const glm::vec3& origin, const glm::vec3& dir,
-                             float max_t, float& out_t, Entity skip=null_entity) {
+                             float max_t, float& out_t, Entity skip=null_entity, int* part=nullptr) {
     Entity best = null_entity; float best_t = max_t;
     w.each<CombatActor, Transform>([&](Entity e, CombatActor& ca, Transform& t) {
         if (e == shooter || (skip!=null_entity && damage_owner(w,e)==skip)) return;
+        if (const auto* parts = w.try_get<HitParts>(e); parts && parts->ready()) {
+            float tt = best_t;
+            if (const int hit = ray_hit_parts(*parts, origin, dir, best_t, tt); hit >= 0) {
+                best_t = tt; best = e;
+                if (part) *part = hit;
+            }
+            return;
+        }
         const HitSphere hb = combat_hurtbox(ca, t.position);
         float tt;
-        if (ray_sphere(origin, dir, hb.center, hb.radius, best_t, tt) && tt < best_t) { best_t = tt; best = e; }
+        if (ray_sphere(origin, dir, hb.center, hb.radius, best_t, tt) && tt < best_t) { best_t = tt; best = e; if (part) *part = -1; }
     });
     out_t = best_t;
     return best;
@@ -385,7 +395,8 @@ inline bool fire_weapon(World& w, Entity shooter, const glm::vec3& origin, const
             glm::vec3 wall_n(0.0f, 1.0f, 0.0f);
             const bool wall = world && *world && (*world)(origin, dir, wd->range, wall_t, wall_n);
             float t;
-            const Entity hit = hitscan_target(w, shooter, origin, dir, wall ? wall_t : wd->range, t);
+            int where = -1;
+            const Entity hit = hitscan_target(w, shooter, origin, dir, wall ? wall_t : wd->range, t, null_entity, &where);
             if (hit != null_entity) {
                 // The shooter's Damage bonus (a passive, a buff).
                 const Entity owner=damage_owner(w,hit);
@@ -393,11 +404,13 @@ inline bool fire_weapon(World& w, Entity shooter, const glm::vec3& origin, const
                 const auto* actor=w.try_get<CombatActor>(hit);
                 const auto* tx=w.try_get<Transform>(hit);
                 st.end=origin+dir*t;
-                bool precise=part && part->multiplier>1;
-                if(!part && actor && tx){auto hb=combat_hurtbox(*actor,tx->position);precise=st.end.y>=hb.center.y+hb.radius*.4f;}
+                const auto* parts=where>=0?w.try_get<HitParts>(hit):nullptr;
+                const float part_damage=parts?std::max(0.0f,parts->parts[static_cast<size_t>(where)].damage):1.0f;
+                bool precise=(part && part->multiplier>1)||part_damage>1;
+                if(!part && !parts && actor && tx){auto hb=combat_hurtbox(*actor,tx->position);precise=st.end.y>=hb.center.y+hb.radius*.4f;}
                 const float base=wd->damage*damage_bonus(w.try_get<AttributeSet>(shooter),"WeaponDamage");
                 const float factor=(precise?1:gear_signal(w,shooter,"body",owner,bus))*gear_signal(w,shooter,"direct",owner,bus);
-                const float dealt=apply_damage(w,hit,DamageInfo{base*factor,wd->damage_type,"Health",shooter});
+                const float dealt=apply_damage(w,hit,DamageInfo{base*factor*part_damage,wd->damage_type,"Health",shooter});
                 if(bus){GameplayEvent ev;ev.name="weapon.hit";ev.instigator=shooter;ev.target=hit;ev.value=dealt;ev.param=wd->damage_type;bus->publish(ev);}
                 if(dealt>0 && owner!=null_entity) {
                     const bool first=std::find(impacted.begin(),impacted.end(),owner)==impacted.end();
@@ -655,16 +668,26 @@ inline void tick_weapons(World& w, float dt, GameplayEventBus* bus=nullptr) {
 inline void tick_projectiles(World& w, float dt, GameplayEventBus* bus = nullptr) {
     std::vector<Entity> dead;
     w.each<Projectile, Transform>([&](Entity e, Projectile& pr, Transform& t) {
+        const glm::vec3 from = t.position;
         t.position += pr.velocity * dt;
         pr.lifetime -= dt;
         bool hit = false;
         w.each<CombatActor, Transform>([&](Entity te, CombatActor& ca, Transform& tt) {
             if (hit || static_cast<uint32_t>(te) == pr.owner) return;
-            const HitSphere hb = combat_hurtbox(ca, tt.position);
-            const glm::vec3 d = t.position - hb.center;
-            const float rr = hb.radius + pr.radius;
-            if (glm::dot(d, d) <= rr * rr) {
-                const float dealt = apply_damage(w, te, DamageInfo{pr.damage, pr.damage_type,"Health",static_cast<Entity>(pr.owner)});
+            bool  meets;
+            float part_damage = 1.0f;
+            if (const auto* parts = w.try_get<HitParts>(te); parts && parts->ready()) {
+                const int part = ball_hit_parts(*parts, from, t.position, pr.radius);
+                meets = part >= 0;
+                if (meets) part_damage = std::max(0.0f, parts->parts[static_cast<size_t>(part)].damage);
+            } else {
+                const HitSphere hb = combat_hurtbox(ca, tt.position);
+                const glm::vec3 d = t.position - hb.center;
+                const float rr = hb.radius + pr.radius;
+                meets = glm::dot(d, d) <= rr * rr;
+            }
+            if (meets) {
+                const float dealt = apply_damage(w, te, DamageInfo{pr.damage * part_damage, pr.damage_type,"Health",static_cast<Entity>(pr.owner)});
                 if (bus) { GameplayEvent ev; ev.name = "projectile.hit"; ev.instigator = static_cast<Entity>(pr.owner);
                            ev.target = te; ev.value = dealt; bus->publish(ev); }
                 hit = true;

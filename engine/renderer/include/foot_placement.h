@@ -18,7 +18,8 @@
 //      spot on a quick spring, a little lifted if the clip has it down (a
 //      shuffle step). One foot steps at a time; a jump (`weight` under a half)
 //      lets go of both, a teleport snaps. Standing still a moment with a foot
-//      held off its spot, that foot steps back into the clip's stance.
+//      held off its spot, that foot steps back into the clip's stance. On a lift
+//      or a platform it is held there, not in the world (`ground_moved`).
 //
 // Every offset moves on a critically damped spring (exact for any time step),
 // so a kerb or an edge does not snap. Pure math on a Skeleton (no GPU): checked
@@ -132,10 +133,20 @@ inline FootRig find_foot_rig(const Skeleton& sk, const std::vector<BoneTransform
 /// The post-pass (see the top of this file). The skeleton holds the sampled pose
 /// with its world transforms current; `model` places it in the world (the model
 /// faces +Z, +Y up, its ground plane at y 0). `weight` 0..1 (0 in the air or
-/// dead), eased. Safe on any thread if `ground` is.
+/// dead), eased. `ground_moved`: how what the character stands on has moved and turned
+/// since the last frame (world). Safe on any thread if `ground` is.
 inline void place_feet(Skeleton& sk, FootRig& rig, const glm::mat4& model, const FootGroundFn& ground, float weight, float dt,
-                       bool lock = false) {
+                       bool lock = false, const glm::mat4& ground_moved = glm::mat4(1.0f)) {
     if (!rig.valid() || dt < 0.0f) return;
+    if (ground_moved != glm::mat4(1.0f)) {     // what is held in the world goes along
+        const glm::mat3 turn(ground_moved);
+        for (FootLeg& L : rig.legs) {
+            L.lock_at  = glm::vec3(ground_moved * glm::vec4(L.lock_at, 1.0f));
+            L.lock_fwd = turn * L.lock_fwd;
+        }
+        rig.last_pos = glm::vec3(ground_moved * glm::vec4(rig.last_pos, 1.0f));
+        rig.last_fwd = turn * rig.last_fwd;
+    }
     const float unit = glm::length(glm::vec3(model[1]));   // model units to metres, along up
     if (unit < 1e-6f) return;
     const glm::vec3 up_w = glm::vec3(model[1]) / unit;

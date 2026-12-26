@@ -546,13 +546,17 @@ public:
     /// a planted foot laid on the slope; springs on everything). `weight` 0..1 (0
     /// in the air or dead), eased. `lock`: a planted foot is held where it came down
     /// (foot locking). Model first (set_model). Any thread if `ground`.
-    void place_feet(const GroundFn& ground, float weight, float dt, bool lock = true) {
+    void place_feet(const GroundFn& ground, float weight, float dt, bool lock = true, const glm::mat4& ground_moved = glm::mat4(1.0f)) {
         if (!has_feet() || !skeleton_ || dt < 0.0f) return;
         const glm::mat4 M = model();
-        schizo::renderer::place_feet(*skeleton_, rig_, M, ground, weight, dt, lock);
+        schizo::renderer::place_feet(*skeleton_, rig_, M, ground, weight, dt, lock, ground_moved);
         const float unit = glm::length(glm::vec3(M[1]));
         if (unit > 1e-6f) report_feet(ground, M, glm::vec3(M[1]) / unit, unit, dt);
     }
+    /// The moving thing it stands on (a lift; a physics body, 0xFFFFFFFF: the ground), and where
+    /// that was when its feet were placed.
+    struct StandsOn { uint32_t body = 0xFFFFFFFFu; glm::mat4 place{1.0f}; };
+    StandsOn stands_on;
     // GWS_TEST_LOG_FEET=1: for the player's body (else one character standing on a
     // slope: the ground under a foot 6 cm or more off its own), twice a second, each
     // foot's height over the ground under it against its standing height (0: on it),

@@ -25,6 +25,7 @@
 #include "ecs/gameplay_inventory.h"
 #include "ecs/gameplay_gear_actions.h"
 #include "ecs/gameplay_interaction.h"
+#include "ecs/gameplay_movers.h"
 #include "ecs/gameplay_progression.h"
 #include "ecs/gameplay_profile.h"
 #include "play_save.h"
@@ -491,7 +492,7 @@ void OnlineGame::Impl::snapshot_send(){
  const auto object_parts=ability_object_part_ids(*bridge);
  for(const auto& object:scene->GetEntities())if(object){auto e=entity(object->GetId());const auto* skin=std::as_const(*object).GetSkinnedMeshComponent();bool player=false,player_child=false;for(auto& [a,id]:fighters){if(id==object->GetId())player=true;if(auto root=scene->GetEntityById(id))for(auto* parent=object->GetTransform()->GetParent();parent;parent=parent->GetParent())if(parent==root->GetTransform())player_child=true;}
   if(object_parts.count(object->GetId()))continue;
-  if(player||(w.valid(e)&&(w.has<ecs::CombatActor>(e)||w.has<ecs::Interactable>(e)))||tracked_objects.count(object->GetId())||object->GetName()=="script_visual"||(skin&&!skin->gltf_path.empty()&&!player_child&&object->GetName().rfind("[net]",0)!=0)){records.push_back(object);tracked_objects.insert(object->GetId());}
+  if(player||(w.valid(e)&&(w.has<ecs::CombatActor>(e)||w.has<ecs::Interactable>(e)||w.has<ecs::Mover>(e)))||tracked_objects.count(object->GetId())||object->GetName()=="script_visual"||(skin&&!skin->gltf_path.empty()&&!player_child&&object->GetName().rfind("[net]",0)!=0)){records.push_back(object);tracked_objects.insert(object->GetId());}
  }
  out.pod(uint32_t(records.size()));
  for(auto& object:records){uint32_t id=object->GetId();auto e=entity(id);uint64_t avatar=0,ack=0;for(auto& [a,fid]:fighters)if(fid==id)avatar=a;for(auto& [peer,input]:inputs)if(net->peer_avatar(peer)==avatar)ack=input.seq;
@@ -697,7 +698,7 @@ void OnlineGame::update(float dt,const std::shared_ptr<scene::Scene>& scene,cons
   p.profile_timer+=dt;if(p.profile_timer>15.0f){p.profile_timer=0;p.save_profile();}
  }
  if(p.is_client){
-  for(auto& [id,target]:p.smooth)if(auto object=scene->GetEntityById(id)){auto* t=object->GetTransform();float blend=std::min(1.f,dt/.07f);t->SetWorldPosition(glm::mix(t->GetWorldPosition(),target.p,blend));t->SetWorldRotation(glm::slerp(t->GetWorldRotation(),target.q,blend));t->SetLocalScale(target.s);if(auto* physics=play.GetPhysicsWorld()){auto body=play.BodyForEntity(id);if(body!=0xFFFFFFFFu)physics->set_transform(body,t->GetWorldPosition(),t->GetWorldRotation());}}
+  for(auto& [id,target]:p.smooth)if(auto object=scene->GetEntityById(id)){auto* t=object->GetTransform();float blend=std::min(1.f,dt/.07f);t->SetWorldPosition(glm::mix(t->GetWorldPosition(),target.p,blend));t->SetWorldRotation(glm::slerp(t->GetWorldRotation(),target.q,blend));t->SetLocalScale(target.s);play.CarryObject(*object);}
  }else{
   if(!p.peer_ready.empty())bridge.sync_and_run(scene);
   for(auto& [peer,ready]:p.peer_ready)if(ready){auto avatar=net.peer_avatar(peer);auto id=net.avatar_entity(avatar);if(avatar&&id&&!p.fighters.count(avatar))p.fighter_setup(avatar,id,false);}
