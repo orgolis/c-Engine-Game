@@ -132,12 +132,25 @@ public:
     // also kept on disk, where there is a folder for it (shape_cache.h).
     struct ModelShape;
     using ModelShapeRef = std::shared_ptr<const ModelShape>;
-    static ModelShapeRef make_model_shape(const std::vector<glm::vec3>& triangles);
+    // `to_disk`: given, the shape is not written to the disk in here, which takes as long as
+    // making it: the work comes back in it (empty: nothing to write), for any thread, any time.
+    // `key`: what the shape is known by, for kept_model_shape().
+    static ModelShapeRef make_model_shape(const std::vector<glm::vec3>& triangles, std::function<void()>* to_disk = nullptr,
+                                          ContentHash* key = nullptr);
+    // The one make_model_shape() made before, in this start or an earlier one, without its
+    // triangles. Null when it is neither in memory nor on the disk.
+    static ModelShapeRef kept_model_shape(const ContentHash& key);
+    // One of fewer corners than this is not kept on the disk: it is made in the ten milliseconds
+    // that a virus scanner may take to let a file be opened that it has not seen before.
+    static constexpr size_t kWorthAFile = 3 * 4000;
     BodyId add_model_body(const ModelShapeRef& model, const glm::vec3& scale, const BodyDesc& desc);
     // Add a body whose shape is the CONVEX HULL of `points` — the standard way
     // to give a DYNAMIC object a custom mesh shape (Jolt triangle meshes can
     // only be static). `desc.shape` is ignored; motion/mass/friction/etc. apply.
     BodyId add_convex_body(const std::vector<glm::vec3>& points, const BodyDesc& desc);
+    // The same in two steps: the hull from any thread, and the body that only takes it.
+    static ModelShapeRef make_hull_shape(const std::vector<glm::vec3>& points);
+    BodyId add_hull_body(const ModelShapeRef& hull, const BodyDesc& desc);
 
     // A terrain grid: res x res cells of `cell` metres, (res+1)^2 vertex
     // heights (raw, times height_scale), and carved cells (holes).
@@ -158,6 +171,9 @@ public:
     // terrains, triangle meshes and hulls are kept (by what they are made of),
     // so the add_* call with the same data only places it.
     static void prepare_terrain(const TerrainGrid& grid);
+    // The same, handed out: whoever has it places it without a look at the heights
+    // (add_terrain_body), and it stays, however many other shapes are made meanwhile.
+    static ModelShapeRef make_terrain_shape(const TerrainGrid& grid);
     static void prepare_convex(const std::vector<glm::vec3>& points);
     // Drops the ones kept in memory, as a new start of the program does.
     static void forget_shapes();
@@ -178,8 +194,25 @@ public:
     // not carved, overlapping the field by a ring of cells so no edge between
     // the two is a seam (`patch`, kInvalidBody when there are no holes).
     BodyId add_terrain_body(const TerrainGrid& grid, const glm::vec3& center, BodyId* patch = nullptr);
+    // Of the grid only `res` and `cell` are read here.
+    BodyId add_terrain_body(const ModelShapeRef& ground, const TerrainGrid& grid, const glm::vec3& center, BodyId* patch = nullptr);
     // What was at rest on it wakes up, and falls.
     void   remove_body(BodyId id);
+
+    // Many bodies while the world runs, between two steps: those that stay where they are and
+    // are added from here on come in together at the end, as one well-made part of the tree that
+    // rays and contacts find them by. Until then nothing meets them.
+    void   begin_adding();
+    void   finish_adding();
+
+    // A moving body that has to wait, because the ground under it is not made yet: it stands
+    // still where it is, solid, without weight. A velocity or a push it is given meanwhile
+    // is kept, and it goes on with that when it is let go.
+    void   hold(BodyId id);
+    void   let_go(BodyId id);
+    bool   held(BodyId id) const;
+    // The box round a body where it is now. False when there is no such body.
+    bool   body_box(BodyId id, glm::vec3& lo, glm::vec3& hi) const;
 
     // Advance the simulation by `dt`. Call at a fixed timestep for determinism.
     void   step(float dt, int collision_steps = 1);

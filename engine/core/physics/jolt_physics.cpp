@@ -101,6 +101,9 @@ public:
         }
         KeptShapes s = build();   // outside the lock: two threads building the same one is only wasted work
         if (!s.shape) return s;
+        return keep(key, s);
+    }
+    KeptShapes keep(const ContentHash& key, const KeptShapes& s) {
         size_t bytes = s.shape->GetStats().mSizeBytes + (s.patch ? s.patch->GetStats().mSizeBytes : 0);
         std::lock_guard<std::mutex> lk(m_);
         const auto [mine, first] = entries_.try_emplace(key, Entry{s, bytes, ++clock_});
@@ -193,27 +196,33 @@ RefConst<Shape> mesh_from_disk(const ContentHash& key) {
     return res.Get();
 }
 
-// `on_disk`: for what comes from a model file. A terrain's hole patch is another one after
-// every stroke of the brush.
-RefConst<Shape> mesh_shape(const std::vector<glm::vec3>& tris, bool on_disk = false) {
-    ensure_jolt_globals();
+ContentHash mesh_key(const std::vector<glm::vec3>& tris) {
     ContentHash key;
     key.value(uint32_t(1));
     key.add(tris.data(), tris.size() * sizeof(glm::vec3));
+    return key;
+}
+
+void mesh_to_disk(const ContentHash& key, const RefConst<Shape>& shape) {
+    GWS_PROFILE_ZONE("physics.mesh_to_disk");
+    BytesOut bytes;
+    shape->SaveBinaryState(bytes);      // (it has no parts and no materials: this is all of it)
+    collider_cache().save(key, mesh_version(), bytes.bytes);
+}
+
+// `on_disk`: for what comes from a model file. A terrain's hole patch is another one after
+// every stroke of the brush. `to_disk`: see make_model_shape().
+RefConst<Shape> mesh_shape(const std::vector<glm::vec3>& tris, const ContentHash& key, bool on_disk, std::function<void()>* to_disk = nullptr) {
+    ensure_jolt_globals();
     return ShapeStore::get().find_or_build(key, [&] {
-        // A smaller one is made in the ten milliseconds that a virus scanner may take to let
-        // a file be opened that it has not seen before.
-        constexpr size_t kWorthAFile = 3 * 4000;
-        const bool keep = on_disk && tris.size() >= kWorthAFile && collider_cache().on();
+        const bool keep = on_disk && tris.size() >= PhysicsWorld::kWorthAFile && collider_cache().on();
         KeptShapes out;
         if (keep) out.shape = mesh_from_disk(key);
         if (out.shape) return out;
         out.shape = cook_mesh(tris);
         if (keep && out.shape) {
-            GWS_PROFILE_ZONE("physics.mesh_to_disk");
-            BytesOut bytes;
-            out.shape->SaveBinaryState(bytes);      // (it has no parts and no materials: this is all of it)
-            collider_cache().save(key, mesh_version(), bytes.bytes);
+            if (to_disk) *to_disk = [key, shape = out.shape] { mesh_to_disk(key, shape); };
+            else         mesh_to_disk(key, out.shape);
         }
         return out;
     }).shape;
@@ -254,7 +263,10 @@ glm::vec3 to_glm(Vec3Arg v) { return glm::vec3(v.GetX(), v.GetY(), v.GetZ()); }
 glm::quat to_glm(QuatArg q) { return glm::quat(q.GetW(), q.GetX(), q.GetY(), q.GetZ()); }
 }  // namespace
 
-struct PhysicsWorld::ModelShape { RefConst<Shape> shape; };
+struct PhysicsWorld::ModelShape {
+    RefConst<Shape> shape;
+    RefConst<Shape> patch;      // a terrain's: what goes round its holes
+};
 
 struct PhysicsWorld::Impl {
     std::unique_ptr<TempAllocatorImpl>   temp_alloc;
@@ -275,6 +287,10 @@ struct PhysicsWorld::Impl {
     uint32_t                             next_ragdoll = 1;
     uint64_t                             serial = 0;
     std::unique_ptr<ContactWatch>        contacts;   // once a body asked for them
+    bool                                 adding = false;   // begin_adding()
+    BodyIDVector                         added;            // made since, not in the world yet
+    struct Held { Vec3 linear, angular; float mass; };
+    std::unordered_map<BodyId, Held>     held;             // what they go on with
 
     BodyId add(const RefConst<Shape>& shape, const BodyDesc& d, MotionType motion) {
         shapes.push_back(shape);
@@ -293,7 +309,13 @@ struct PhysicsWorld::Impl {
         return place(bcs, is_static ? EActivation::DontActivate : EActivation::Activate);
     }
     BodyId place(const BodyCreationSettings& bcs, EActivation activation) {
-        const BodyID id = system.GetBodyInterface().CreateAndAddBody(bcs, activation);
+        BodyInterface& bi = system.GetBodyInterface();
+        BodyID id;
+        if (adding && activation == EActivation::DontActivate) {
+            if (const Body* body = bi.CreateBody(bcs)) added.push_back(id = body->GetID());
+        } else {
+            id = bi.CreateAndAddBody(bcs, activation);
+        }
         if (id.IsInvalid()) {      // the only reason there is
             if (refused++ == 0)
                 spdlog::error("[physics] no room for another body: this world was made for {}. Nothing collides with what comes from here on.", system.GetMaxBodies());
@@ -387,12 +409,69 @@ BodyId PhysicsWorld::add_mesh_body(const std::vector<glm::vec3>& tris, const Bod
     return add_model_body(make_model_shape(tris), glm::vec3(1.0f), d);
 }
 
-PhysicsWorld::ModelShapeRef PhysicsWorld::make_model_shape(const std::vector<glm::vec3>& tris) {
+void PhysicsWorld::begin_adding() { impl_->adding = true; }
+
+void PhysicsWorld::finish_adding() {
+    Impl& m = *impl_;
+    m.adding = false;
+    if (m.added.empty()) return;
+    BodyInterface& bi = m.system.GetBodyInterface();
+    const int n = static_cast<int>(m.added.size());
+    const BodyInterface::AddState state = bi.AddBodiesPrepare(m.added.data(), n);
+    bi.AddBodiesFinalize(m.added.data(), n, state, EActivation::DontActivate);
+    m.added.clear();
+}
+
+void PhysicsWorld::hold(BodyId id) {
+    BodyInterface& bi = impl_->system.GetBodyInterface();
+    const BodyID body(id);
+    if (id == kInvalidBody || held(id) || bi.GetMotionType(body) != EMotionType::Dynamic) return;
+    Impl::Held keep{Vec3::sZero(), Vec3::sZero(), 0.0f};
+    bi.GetLinearAndAngularVelocity(body, keep.linear, keep.angular);
+    {
+        BodyLockRead lock(impl_->system.GetBodyLockInterface(), body);
+        if (lock.Succeeded()) keep.mass = 1.0f / std::max(1.0e-6f, lock.GetBody().GetMotionProperties()->GetInverseMass());
+    }
+    impl_->held.emplace(id, keep);
+    bi.SetMotionType(body, EMotionType::Static, EActivation::DontActivate);      // (in the layer of what moves, as before)
+}
+
+void PhysicsWorld::let_go(BodyId id) {
+    const auto it = impl_->held.find(id);
+    if (it == impl_->held.end()) return;
+    BodyInterface& bi = impl_->system.GetBodyInterface();
+    bi.SetMotionType(BodyID(id), EMotionType::Dynamic, EActivation::Activate);
+    bi.SetLinearAndAngularVelocity(BodyID(id), it->second.linear, it->second.angular);
+    impl_->held.erase(it);
+}
+
+bool PhysicsWorld::held(BodyId id) const { return impl_->held.count(id) != 0; }
+
+bool PhysicsWorld::body_box(BodyId id, glm::vec3& lo, glm::vec3& hi) const {
+    if (id == kInvalidBody) return false;
+    BodyLockRead lock(impl_->system.GetBodyLockInterface(), BodyID(id));
+    if (!lock.Succeeded()) return false;
+    const AABox& box = lock.GetBody().GetWorldSpaceBounds();
+    lo = to_glm(box.mMin);
+    hi = to_glm(box.mMax);
+    return true;
+}
+
+PhysicsWorld::ModelShapeRef PhysicsWorld::make_model_shape(const std::vector<glm::vec3>& tris, std::function<void()>* to_disk, ContentHash* key) {
     GWS_PROFILE_ZONE("physics.model_shape");
     if (tris.size() < 3) return nullptr;
+    const ContentHash known_by = mesh_key(tris);
+    if (key) *key = known_by;
     auto made = std::make_shared<ModelShape>();
-    made->shape = mesh_shape(tris, /*on_disk*/ true);
+    made->shape = mesh_shape(tris, known_by, /*on_disk*/ true, to_disk);
     return made->shape ? made : nullptr;
+}
+
+PhysicsWorld::ModelShapeRef PhysicsWorld::kept_model_shape(const ContentHash& key) {
+    ensure_jolt_globals();
+    auto kept = std::make_shared<ModelShape>();
+    kept->shape = ShapeStore::get().find_or_build(key, [&] { KeptShapes s; s.shape = mesh_from_disk(key); return s; }).shape;
+    return kept->shape ? kept : nullptr;
 }
 
 BodyId PhysicsWorld::add_model_body(const ModelShapeRef& model, const glm::vec3& scale, const BodyDesc& d) {
@@ -475,7 +554,7 @@ KeptShapes build_terrain_shapes(const PhysicsWorld::TerrainGrid& g) {
                 tris.push_back(vert(x, z));     tris.push_back(vert(x, z + 1)); tris.push_back(vert(x + 1, z));
                 tris.push_back(vert(x + 1, z)); tris.push_back(vert(x, z + 1)); tris.push_back(vert(x + 1, z + 1));
             }
-        if (!tris.empty()) out.patch = mesh_shape(tris);
+        if (!tris.empty()) out.patch = mesh_shape(tris, mesh_key(tris), /*on_disk*/ false);
     }
     return out;
 }
@@ -515,13 +594,22 @@ void ContentHash::add(const void* bytes, size_t n) {
     }
 }
 
-BodyId PhysicsWorld::add_terrain_body(const TerrainGrid& g, const glm::vec3& center, BodyId* patch) {
+PhysicsWorld::ModelShapeRef PhysicsWorld::make_terrain_shape(const TerrainGrid& g) {
     GWS_PROFILE_ZONE("physics.terrain_heightfield");
+    if (g.res < 1 || (!g.height && !g.heights)) return nullptr;
+    const KeptShapes s = terrain_shapes(g);
+    return s.shape ? std::make_shared<ModelShape>(ModelShape{s.shape, s.patch}) : nullptr;
+}
+
+BodyId PhysicsWorld::add_terrain_body(const TerrainGrid& g, const glm::vec3& center, BodyId* patch) {
+    return add_terrain_body(make_terrain_shape(g), g, center, patch);
+}
+
+BodyId PhysicsWorld::add_terrain_body(const ModelShapeRef& ground, const TerrainGrid& g, const glm::vec3& center, BodyId* patch) {
     Impl& m = *impl_;
     if (patch) *patch = kInvalidBody;
-    if (g.res < 1 || (!g.height && !g.heights)) return kInvalidBody;
-    const KeptShapes s = terrain_shapes(g);
-    if (!s.shape) return kInvalidBody;
+    if (!ground || g.res < 1) return kInvalidBody;
+    const ModelShape& s = *ground;
     m.shapes.push_back(s.shape);
     const float half = 0.5f * static_cast<float>(g.res) * g.cell;
     const Quat rot = Quat::sRotation(Vec3::sAxisY(), 0.5f * JPH_PI);
@@ -568,14 +656,24 @@ float PhysicsWorld::lowest_point() const {
     return y < FLT_MAX ? y : 0.0f;
 }
 
+PhysicsWorld::ModelShapeRef PhysicsWorld::make_hull_shape(const std::vector<glm::vec3>& points) {
+    if (points.size() < 4) return nullptr;   // need a non-degenerate 3D hull
+    auto made = std::make_shared<ModelShape>();
+    made->shape = convex_shape(points);
+    return made->shape ? made : nullptr;
+}
+
+BodyId PhysicsWorld::add_hull_body(const ModelShapeRef& hull, const BodyDesc& d) {
+    return hull ? impl_->add(hull->shape, d, d.motion) : kInvalidBody;
+}
+
 BodyId PhysicsWorld::add_convex_body(const std::vector<glm::vec3>& points, const BodyDesc& d) {
-    if (points.size() < 4) return kInvalidBody;   // need a non-degenerate 3D hull
-    const RefConst<Shape> shape = convex_shape(points);
-    return shape ? impl_->add(shape, d, d.motion) : kInvalidBody;
+    return add_hull_body(make_hull_shape(points), d);
 }
 
 void PhysicsWorld::remove_body(BodyId id) {
     if (id == kInvalidBody) return;
+    impl_->held.erase(id);
     BodyInterface& bi = impl_->system.GetBodyInterface();
     BodyID bid(id);
     AABox around = bi.GetTransformedShape(bid).GetWorldSpaceBounds();
@@ -627,7 +725,7 @@ BodyState PhysicsWorld::get_state(BodyId id) const {
     BodyID bid(id);
     s.position        = to_glm(bi.GetPosition(bid));
     s.rotation        = to_glm(bi.GetRotation(bid));
-    s.linear_velocity = to_glm(bi.GetLinearVelocity(bid));
+    s.linear_velocity = get_linear_velocity(id);
     return s;
 }
 
@@ -662,16 +760,22 @@ void PhysicsWorld::move_kinematic(BodyId id, const glm::vec3& pos, const glm::qu
 
 void PhysicsWorld::set_linear_velocity(BodyId id, const glm::vec3& v) {
     if (id == kInvalidBody) return;
+    if (const auto it = impl_->held.find(id); it != impl_->held.end()) { it->second.linear = Vec3(v.x, v.y, v.z); return; }
     impl_->system.GetBodyInterface().SetLinearVelocity(BodyID(id), Vec3(v.x, v.y, v.z));
 }
 
 glm::vec3 PhysicsWorld::get_linear_velocity(BodyId id) const {
     if (id == kInvalidBody) return glm::vec3(0.0f);
+    if (const auto it = impl_->held.find(id); it != impl_->held.end()) return to_glm(it->second.linear);
     return to_glm(impl_->system.GetBodyInterface().GetLinearVelocity(BodyID(id)));
 }
 
 void PhysicsWorld::add_impulse(BodyId id, const glm::vec3& impulse) {
     if (id == kInvalidBody) return;
+    if (const auto it = impl_->held.find(id); it != impl_->held.end()) {
+        it->second.linear += Vec3(impulse.x, impulse.y, impulse.z) / it->second.mass;
+        return;
+    }
     impl_->system.GetBodyInterface().AddImpulse(
         BodyID(id), Vec3(impulse.x, impulse.y, impulse.z));
 }

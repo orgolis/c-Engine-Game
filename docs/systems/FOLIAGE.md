@@ -115,7 +115,7 @@ thrown and flying things, line of sight, and creatures (they steer round it).
 
 A tree is solid at its trunk (an upright capsule, from the ground to about
 half its height), a rock as a whole. The shapes are built from the layer when
-Play starts.
+Play starts; on a large map those far away come [while it runs](MODELS_AND_COLLIDERS.md#play-on-a-large-map).
 
 To keep a path, a doorway or a camp clear, paint the layer's density mask
 there. A mask has 128 x 128 dots over the terrain. **Where it grows, Painted density**

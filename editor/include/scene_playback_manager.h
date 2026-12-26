@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include "ecs/gameplay_movement.h"   // the player's moves (C4)
@@ -20,6 +21,7 @@
 #include "water_map.h"            // rivers carried on into still water
 #include "dry_volume_component.h" // water stays out of hulls and caves (W6.2)
 #include "scene_snapshot.h"       // Stop gives back the scene as it was
+#include "play_colliders.h"       // on a large map they come while the game runs
 
 namespace engine::character {
     class CharacterController;
@@ -29,6 +31,8 @@ namespace schizo::scene {
     class Entity;
     class Scene;
     struct MeshComponent;
+    class TerrainComponent;
+    class FoliageComponent;
 }
 
 namespace schizo::physics {
@@ -76,7 +80,30 @@ public:
     size_t ModelsKept() const { return models_kept_; }
     /// How many objects of the scene have a collider that came to nothing when Play began: no
     /// room, no size, or a model that is missing or empty. (Solid plants without room are not in it.)
+    /// While colliders are still to come (CollidersToCome) it can grow.
     size_t WithoutCollision() const { return without_; }
+
+    // ---- Colliders that come while the game runs ----
+    // A small scene has all of them when Play begins. On a large map Play begins with those
+    // around the player and the camera; the others are made in the background, near first, and
+    // join a few in each frame. One that is there stays. What moves -- the player, crates,
+    // creatures -- is held where it stands while something is missing on the ground under it.
+    // Everything is made first, as on a small scene, with the switch GWS_PLAY_ALL_AT_ONCE, and
+    // in runs that must repeat exactly (GWS_FIXED_DT, GWS_TEST_REPLAY).
+
+    /// How many pieces are still to come: models as they are placed, terrains, squares of solid plants.
+    size_t CollidersToCome() const { return places_.left(); }
+    /// Is every collider there within `radius` of a place, at any height? A ray into a place that
+    /// is not ready goes through what is still missing there.
+    bool PlaceReady(const glm::vec3& at, float radius = 1.0f) const;
+    /// Waits until everything is there.
+    void FinishColliders();
+    /// The player is held, because the ground around them is not there yet.
+    bool IsPlayerHeld() const { return player_held_; }
+    /// A scene whose colliders take less work than this (in seconds of one thread, estimated from
+    /// the sizes of its files) has all of them when Play begins. For a larger one: the time a
+    /// frame gives the colliders that join while the game runs (at least one joins, also with 0).
+    void SetSmallScene(double seconds, double join_ms = 2.0) { small_scene_ = seconds; join_ms_ = join_ms; }
 
     /**
      * Pause/resume playback
@@ -134,8 +161,10 @@ public:
     uint32_t EntityForBody(uint32_t body_id) const;
     /// Create a live rigid body for an entity spawned DURING play from its
     /// ColliderComponent (Box/Sphere only — the script-spawnable primitives).
+    /// One whose own collider is still on its way gets it at the place it has now, when it is
+    /// made: true, and BodyForEntity() has nothing yet.
     bool AddRuntimeBody(const std::shared_ptr<schizo::scene::Entity>& ent);
-    /// Remove an entity's body (entity being destroyed mid-play).
+    /// Remove an entity's body (entity being destroyed mid-play), also one that is on its way.
     void RemoveBodyForEntity(uint32_t entity_id);
 
     // ---- Physical water (terrain-integrated + WaterComponent volumes) ----
@@ -363,17 +392,100 @@ private:
         schizo::physics::PhysicsWorld::ModelShapeRef still;   // for what stays where it is: one shape, placed in any size
         std::shared_ptr<const std::vector<glm::vec3>> points; // for what moves: its hull is another one in each size
         bool has(bool for_still, bool for_moving) const { return (!for_still || still) && (!for_moving || points); }
-        static ColliderMesh read(const std::string& path, bool for_still, bool for_moving, const std::function<bool()>& stopped = {});
+        /// `later`: gets what is to be written to the disk.
+        static ColliderMesh read(const std::string& path, bool for_still, bool for_moving, LaterWrites& later, const std::function<bool()>& stopped = {});
     };
     std::unordered_map<std::string, ColliderMesh> collider_meshes_;
     /// The one for this file, read now when it is not here or the file has changed.
     const ColliderMesh& ColliderMeshOf(const std::string& path, bool for_still, bool for_moving);
     uint32_t AddModelBody(const ColliderMesh& model, bool moves, const glm::vec3& scale, const schizo::physics::BodyDesc& desc);
+    // The box of a model file, from its first lines (collider_box). Without one its collider is
+    // made before Play begins: nobody can say what is near it.
+    struct FileBox {
+        std::filesystem::file_time_type stamp{};
+        bool      known = false;
+        glm::vec3 lo{0.0f}, hi{0.0f};
+        static FileBox read(const std::string& path);
+    };
+    std::unordered_map<std::string, FileBox> file_boxes_;
+    // The shape of a terrain, for as long as it is this ground.
+    struct GroundShape {
+        std::weak_ptr<schizo::scene::TerrainComponent> of;
+        uint64_t version = 0;
+        int      res = 0;
+        float    size = 0.0f, height_scale = 0.0f;
+        schizo::physics::PhysicsWorld::ModelShapeRef shape;
+        static GroundShape of_now(const std::shared_ptr<schizo::scene::TerrainComponent>& terrain);
+        bool same(const GroundShape& o) const {
+            return !of.owner_before(o.of) && !o.of.owner_before(of) && version == o.version && res == o.res && size == o.size && height_scale == o.height_scale;
+        }
+    };
+    std::vector<GroundShape> ground_shapes_;
+    schizo::physics::PhysicsWorld::ModelShapeRef KeptGround(const GroundShape& now) const;
+    void KeepGround(const GroundShape& made);
+    void KeepMesh(const std::string& path, ColliderMesh mesh);
     struct PreparedMeshes {
         std::atomic<bool> stop{false};
         std::mutex        m;        // for what is below
         std::vector<std::pair<std::string, ColliderMesh>> meshes;
+        std::vector<std::pair<std::string, FileBox>>      boxes;
+        std::vector<GroundShape>                          grounds;
     };
+
+    // What Play has begun without. A shape is one piece of background work, and as many
+    // colliders may wait for it as there are objects with that model.
+    struct ShapeWork {
+        std::string path;                     // of a model, or empty: a terrain
+        bool        still = false;
+        std::vector<glm::vec3> moving;        // the sizes of those that move: a hull for each
+        std::shared_ptr<schizo::scene::TerrainComponent> terrain;
+        std::vector<uint32_t> waiting;        // places in coming_
+        bool        given_out = false, taken = false;
+        // The background's from here on, until it is done.
+        ColliderMesh mesh;
+        std::vector<schizo::physics::PhysicsWorld::ModelShapeRef> hulls;      // as `moving`
+        GroundShape  ground;
+        std::vector<float>   heights;
+        std::vector<uint8_t> holes;
+    };
+    struct ComingCollider {
+        uint32_t entity = 0;
+        int      work = -1;                   // in shape_works_; -1: a square of plants
+        schizo::physics::BodyDesc desc;       // where it stood when Play began
+        glm::vec3 size{1.0f};
+        bool      moves = false;
+        std::shared_ptr<schizo::scene::TerrainComponent> terrain;
+        std::shared_ptr<schizo::scene::FoliageComponent> plants;
+        glm::vec2 from{0.0f}, to{0.0f};       // the square, on the terrain
+    };
+    std::vector<ComingCollider>             coming_;          // the same places as in places_
+    std::vector<std::shared_ptr<ShapeWork>> shape_works_;
+    PlacesToCome                            places_;          // as the world was when Play began (origin_shift_)
+    std::unordered_map<uint32_t, std::vector<uint32_t>> coming_of_;   // entity id -> places in coming_
+    NearestFirst                            can_place_;       // their shape is there
+    std::unique_ptr<OrderedWork>            shapes_to_make_;
+    std::vector<std::unique_ptr<OrderedWork>> old_work_;      // of Plays that are over, until it ends
+    std::shared_ptr<LaterWrites>            to_disk_ = std::make_shared<LaterWrites>();
+    std::vector<glm::vec3>                  remote_players_;
+    std::vector<glm::vec2>                  sorted_for_;      // where everybody was when can_place_ was put in order
+    std::chrono::steady_clock::time_point   play_began_;
+    double                                  small_scene_ = 4.0, join_ms_ = 2.0;
+    size_t                                  grounds_out_ = 0; // given out and not back yet
+    bool                                    player_held_ = false;
+    bool                                    bodies_held_ = false;     // at least one
+
+    std::vector<glm::vec2> FocusPoints() const;      // on the ground as it was when Play began
+    float  AwayFrom(const std::vector<glm::vec2>& focus, uint32_t coming) const;
+    void   BeginComing();
+    bool   WaitOn(uint32_t entity, const std::string& model, const schizo::physics::BodyDesc& at, const glm::vec3& size, bool moves);
+    void   LeaveWork();                              // without waiting for what is in hand
+    void   JoinColliders(double most_ms);            // most_ms below 0: all there is
+    bool   GiveOut(uint32_t work);
+    void   TakeShape(uint32_t work);
+    void   PlaceOne(uint32_t coming);
+    void   EndComing();
+    void   HoldBodies(float delta_time);
+    bool   HoldPlayer(float delta_time);
     std::shared_ptr<PreparedMeshes>        prepared_;             // parsed in the background, not merged yet
     schizo::physics::ContentHash           water_field_hash_;     // what water_field_kept_ was built from
     schizo::scene::water::WaterField       water_field_kept_;     // from one Play to the next

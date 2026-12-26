@@ -7522,6 +7522,7 @@ int main(int argc, char** argv) {
                 // The physics world: line of sight, trees and rocks in the way, the ground.
                 const schizo::ecs::WorldRayFn npc_world =
                     schizo::editor::physics_world_ray(editor_state.scene_playback_manager->GetPhysicsWorld());
+                editor_state.npc_agents.place_ready = [&editor_state](const glm::vec3& at) { return editor_state.scene_playback_manager->PlaceReady(at); };
                 { GWS_PROFILE_ZONE("npc_agents");
                 editor_state.npc_agents.update(editor_state.editor_scene->GetScene(),
                                                editor_state.scene_navmesh, delta_time,
@@ -8345,7 +8346,8 @@ int main(int argc, char** argv) {
                                 ca.ragdoll = 0;
                                 ca.limp = ca.ragdoll_failed = false;
                                 ca.ragdoll_still = 0.0f;
-                            } else if (!ca.limp && !ca.ragdoll_failed && !no_ragdoll && !is_player && feet_pw && actor->has_ragdoll_rig()) {
+                            } else if (!ca.limp && !ca.ragdoll_failed && !no_ragdoll && !is_player && feet_pw && actor->has_ragdoll_rig() &&
+                                       sk_pm->PlaceReady(sk_tf->GetWorldPosition())) {      // (limp, it would fall through ground that is still to come)
                                 if (dead) ca.knocked = ca.getting_up = false;   // (dead now: it stays down)
                                 std::vector<schizo::physics::RagdollPart> parts;
                                 for (const auto& st : actor->ragdoll_start()) {

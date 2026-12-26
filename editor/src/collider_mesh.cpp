@@ -109,15 +109,70 @@ bool from_gltf(const std::string& path, const std::string& ext, std::vector<glm:
     return true;
 }
 
+std::string ending_of(const std::string& disk) {
+    std::string ext;
+    if (const size_t dot = disk.find_last_of('.'); dot != std::string::npos) ext = disk.substr(dot);
+    for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext;
+}
+
 }  // namespace
+
+bool collider_box(const std::string& path, glm::vec3& lo, glm::vec3& hi) {
+    if (path.empty()) return false;
+    const std::string disk = resolve_asset_path(path), ext = ending_of(disk);
+    if (ext != ".glb" && ext != ".gltf") return false;
+    tinygltf::Model model;
+    tinygltf::TinyGLTF loader;
+    loader.without_data = true;
+    std::string why, warn;
+    if (!(ext == ".glb" ? loader.LoadBinaryFromFile(&model, &why, &warn, disk) : loader.LoadASCIIFromFile(&model, &why, &warn, disk)))
+        return false;
+    if (!model.skins.empty()) return false;      // stands where its bones put it, and those are numbers of the file
+    lo = glm::vec3(1e30f);
+    hi = glm::vec3(-1e30f);
+    for (const auto& placed : model.PlacedMeshes()) {
+        const glm::mat4 place = glm::make_mat4(placed.place.data());
+        for (const auto& prim : model.meshes[placed.mesh].primitives) {
+            if (prim.mode < 4 || prim.mode > 6) continue;      // lines and points
+            const auto at = prim.attributes.find("POSITION");
+            if (at == prim.attributes.end()) continue;
+            if (at->second < 0 || at->second >= static_cast<int>(model.accessors.size())) return false;
+            const tinygltf::Accessor& a = model.accessors[at->second];
+            if (a.minValues.size() != 3 || a.maxValues.size() != 3) return false;
+            const float whole = !a.normalized ? 1.0f : a.componentType == 5120 ? 127.0f : a.componentType == 5121 ? 255.0f
+                                : a.componentType == 5122 ? 32767.0f : a.componentType == 5123 ? 65535.0f : 1.0f;
+            for (int corner = 0; corner < 8; ++corner) {
+                glm::vec3 p;
+                for (int k = 0; k < 3; ++k) p[k] = static_cast<float>(((corner >> k) & 1 ? a.maxValues : a.minValues)[static_cast<size_t>(k)]) / whole;
+                p = glm::vec3(place * glm::vec4(p, 1.0f));
+                lo = glm::min(lo, p);
+                hi = glm::max(hi, p);
+            }
+        }
+    }
+    return lo.x <= hi.x;
+}
+
+bool collider_file_bytes(const std::string& path, std::vector<char>& out) {
+    if (path.empty()) return false;
+    const std::string disk = resolve_asset_path(path), ext = ending_of(disk);
+    if (ext == ".gltf") return false;
+    std::ifstream f(utf8_path(disk), std::ios::binary | std::ios::ate);
+    if (!f) return false;
+    const std::streamoff size = f.tellg();
+    if (size <= 0) return false;
+    out.resize(static_cast<size_t>(size));
+    f.seekg(0);
+    if (!f.read(out.data(), size)) return false;
+    out.insert(out.end(), ext.begin(), ext.end());
+    return true;
+}
 
 bool collider_triangles(const std::string& path, std::vector<glm::vec3>& out) {
     out.clear();
     if (path.empty()) return false;
-    const std::string disk = resolve_asset_path(path);
-    std::string ext;
-    if (const size_t dot = disk.find_last_of('.'); dot != std::string::npos) ext = disk.substr(dot);
-    for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const std::string disk = resolve_asset_path(path), ext = ending_of(disk);
 
     std::string why;
     bool read = false;

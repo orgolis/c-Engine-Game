@@ -152,4 +152,5 @@ static_asserted, and adding a verb once exposes it everywhere.
 | `void (*set_wind)(void* ctx, float x, float z, float strength, float gusts)` | A negative strength hands the wind back to the scene's atmosphere. |
 | `void (*foliage_push)(void* ctx, const float pos[3], float radius, float seconds)` | Bend grass away from a point (an explosion, a landing ship) within radius m, for seconds. |
 | `unsigned (*spawn_prefab)(void* ctx, const char* prefab, const float pos[3], float yaw)` | its bodies. Its first object, 0 when it cannot be read. destroy_entity takes it away; Stop too. |
+| `bool (*place_ready)(void* ctx, const float pos[3], float radius)` | Are all colliders there within radius m of a point (at any height)? On a large map the far ones come while the game runs, and raycast goes through those that are missing. Query engine.place_ready first. |
 

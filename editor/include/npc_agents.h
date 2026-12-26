@@ -185,6 +185,9 @@ public:
 
             const uint32_t id = ent->GetId();
             if (nav.empty() && ag->move_speed > 0) continue;
+            // On a large map the ground there may still be on its way: until then it stands still.
+            // (Asked for its height over the ground now, it would keep a wrong one for good.)
+            if (place_ready && !place_ready(tf->GetWorldPosition())) { seen[id] = true; continue; }
             auto filtered = object_ray && bridge ? object_ray(static_cast<schizo::ecs::Entity>(bridge->ecs_entity_id(tf))) : schizo::ecs::WorldRayFn{};
             world = filtered ? &filtered : scene_ray;
             seen[id] = true;
@@ -665,6 +668,9 @@ public:
     /// muzzle), set by whoever knows where the weapon is drawn. false: from
     /// its hand.
     std::function<bool(uint32_t entity_id, glm::vec3& at)> muzzle_of;
+
+    /// Whether every collider round a place is there (ScenePlaybackManager::PlaceReady). Not set: always.
+    std::function<bool(const glm::vec3& at)> place_ready;
 
     /// What a melee fighter presses this frame (taken once: melee_play.h steps it).
     schizo::ecs::MeleeInput melee_input(schizo::ecs::Entity e) {

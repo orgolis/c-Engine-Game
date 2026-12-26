@@ -449,6 +449,9 @@ bool api_reload_weapon(void* ctx, uint32_t e) {
 void api_drive(void* ctx, uint32_t e, float throttle, float steer, int brake, int boost) {
     ecs::World* w; ecs::Entity ent;
     if (!gp_entity(ctx, e, w, ent)) return;
+    // Where the ground is still to come it waits, as everything that moves does.
+    if (const auto ent_at = ent_of(ctx, e); ent_at && ent_at->GetTransform() && C(ctx)->playback &&
+        !C(ctx)->playback->PlaceReady(ent_at->GetTransform()->GetWorldPosition(), 4.0f)) return;
     ecs::VehicleInput in;
     in.throttle = throttle; in.steer = steer; in.brake = brake != 0; in.boost = boost != 0;
     ecs::drive_vehicle(*w, ent, in, C(ctx)->dt);
@@ -618,6 +621,7 @@ int api_get_setting(void*, const char* name, char* out, int size) {
     if (name && std::strcmp(name, "engine.extended_combat_events") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.spatial_combat_events") == 0) return copy_out("1", out, size);
     // 0.8.70: explode, shake_camera.
+    if (name && std::strcmp(name, "engine.place_ready") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.explosions") == 0)
         return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.spawn_prefab") == 0) return copy_out("1", out, size);
@@ -1195,6 +1199,10 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     };
     api.set_wind=[](void*,float x,float z,float strength,float gusts){
         schizo::editor::play_wind().set(x,z,strength,gusts);
+    };
+    api.place_ready=[](void* ctx,const float pos[3],float radius){
+        const auto* play=C(ctx)->playback;
+        return !play || play->PlaceReady({pos[0],pos[1],pos[2]},radius);
     };
     api.foliage_push=[](void*,const float pos[3],float radius,float seconds){
         if(pos) schizo::editor::play_wind().push(glm::vec3(pos[0],pos[1],pos[2]),radius,seconds);

@@ -179,12 +179,49 @@ collision and nothing said so.
 **Large ones.** What a model collides as is worked out before you press Play, while you edit:
 on up to half of the processor's cores (eight at most), which give way to the editor. It
 stops when the map changes, when you press Play and when you cancel "Preparing Play"; what
-is ready by then is used. The result of a model with 4,000 triangles or more is also kept on
+is ready by then is used. It begins with what is near the player. The result of a model with 4,000 triangles or more is also kept on
 disk, so the next start of the editor, or of an exported game, reads it instead of working it
-out again: 0.04 s instead of 2 s for a million triangles. The files are in
+out again: 0.04 s instead of 2 s for a million triangles. They are written after everything
+else, so nobody waits for that; what is not written when the editor closes is worked out again
+the next time. The files are in
 `%LOCALAPPDATA%\GameWorldshaper\cache\shapes` (`~/.cache/gameworldshaper/shapes` on Linux),
 never in the project or in a game's folder. They take 1 GB at most; then those that were not
 used for the longest time go. You may delete the folder whenever you like.
+
+## Play on a large map
+
+Play does not wait for a whole city. It begins when everything within 64 m of the player and
+the camera is solid, measured to the nearest point of each thing and not to its middle. The rest
+is made in the background, near first, and joins while you play: models, terrains, and solid
+plants by squares of the ground. Whoever goes somewhere else takes "near" along, and in an online
+game the ground round every player counts. What is solid once stays solid until Stop.
+
+A map whose colliders are ready, or are little work, has all of them when Play begins, as before
+(in a forest of more than about 160,000 solid trees only the near ones).
+How much work it is is estimated from the sizes of the files, so a map begins the same way each time.
+
+**Nobody falls through ground that is not there yet.** What moves stands still where something is
+missing on the ground under it, and goes on by itself when it is there:
+
+- Crates and other dynamic objects hang where they are, solid. A push they get meanwhile is kept
+  (not by one whose own model is still being read: it has no body yet).
+- The player waits as well: after a teleport, a loaded game, or when falling or running faster than
+  the ground comes. They can look around. The ground round them is made next. The game does not stop
+  for it, because a whole frame may take seconds when a large model is in the way.
+- Creatures and vehicles stand still, and nobody goes limp there.
+
+**Rays** (of scripts, shots, abilities) go through what is missing and may hit something behind it.
+Before a script puts something far away on the ground with a ray, it asks `place_ready` (a point and
+a radius in metres; **Place Ready** in a logic graph) and tries again in the next frame when the
+answer is no. The height does not count. (A C++ script looks at `get_setting("engine.place_ready")`
+first: an older engine does not have it.)
+
+Three kinds of model have to be read before Play begins, wherever they are, because their files do
+not say how large they are: OBJ, FBX and USD, and a glTF with bones. For a large map use glTF.
+
+*View > Debug switches > Physics > Play waits for every collider* (`GWS_PLAY_ALL_AT_ONCE=1`) is the
+old way, to compare. Switched on while colliders are coming, it waits for all of them. Runs that have
+to repeat exactly (`GWS_FIXED_DT`, `GWS_TEST_REPLAY`) always have everything first.
 
 ## For programmers
 
@@ -201,13 +238,25 @@ finished shape of each model and gives it to the physics as often as it is place
 `PhysicsWorld::make_model_shape` looks for a shape in memory, then on disk
 (`engine/core/physics/shape_cache.h`), and makes it when it is in neither. It is found by a
 hash of the triangles together with Jolt's version and the settings it is built with, so a
-file can be unused but never out of date; the model file is still read at every start. A file
+file can be unused but never out of date. By which hash a model file is known is kept beside it,
+under a hash of the file's own bytes: the file is still read at every start, but not taken apart,
+which was most of the work. (Not for a `.gltf`, whose points are in another file.) Whoever changes
+what `collider_triangles` makes of a file counts `kColliderRecipe` up. A file
 that is cut off, damaged or not one of these is refused before Jolt sees any of it, and the
 shape is made again. Whoever changes how a mesh is made (`cook_mesh`) in a way those settings
 do not show counts `kRecipe` in `mesh_version` up. Nothing is kept on disk until
 `collider_cache().use(folder)` is called: the editor does it at its start, the checks and the
 dedicated server do not. The work before Play is `ScenePlaybackManager::PreparePhysics`, on
 the threads of `gws::tasks::background_for` (`engine/core/jobs/background_for.h`).
+
+What comes while the game runs is in `ScenePlaybackManager` too (`BuildPhysicsWorld` decides what is
+near, `JoinColliders` adds for 2 ms in each frame, and needs about one more to hand them over), with its parts in `editor/include/play_colliders.h`.
+Background threads only make shapes, out of copies: bodies are made and added on the main thread
+between two steps, all of a frame as one batch (`PhysicsWorld::begin_adding`). How large a model is
+comes from the first lines of its file (`collider_box`). `PlaceReady` answers whether a place is ready,
+`CollidersToCome` how many are missing, and `FinishColliders` waits for all. A body is held with
+`PhysicsWorld::hold`. Stop does not wait for the pieces in hand; closing the editor does. Solid plants
+are asked for in `editor/include/solid_plants.h` and nowhere else.
 
 `modelimport_check` writes one plate in every format and in every way a glTF can keep it, and
 compares the picture, the collider and the cooked file with it; `model_check` loads it as the
@@ -216,5 +265,7 @@ editor does, on the graphics card. `skinned_import_check` does the same for a mo
 draws a sheet and a ball with one and with two sides, and looks at the normals.
 `playphysics_check` starts Play with 66,000 trees and with one model in 2,000 sizes, and asks
 with rays what is solid; it also stops the work before Play halfway, and begins Play while it
-runs. `physics_check` asks a shape from the disk and a new one with the same rays, and spoils
+runs. It begins a map of sixty tiles with the two near ones, drops a crate and sends the player where
+the ground is still missing, stops in the middle, and compares the world in the end with the one that
+is made all at once. `physics_check` asks a shape from the disk and a new one with the same rays, and spoils
 the file in nine ways.

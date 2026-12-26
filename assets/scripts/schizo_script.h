@@ -265,6 +265,8 @@ typedef struct SchizoScriptApi {
     // instigator the other object (0 for one without gameplay), value how fast they came together in m/s;
     // event_segment gives the place and, one metre further, the direction away from the other thing.
     bool     (*watch_contacts)(void* ctx, unsigned e, bool on);
+    // Are all colliders there within radius m of a point (at any height)? On a large map the far ones come while the game runs, and raycast goes through those that are missing. Query engine.place_ready first.
+    bool (*place_ready)(void* ctx, const float pos[3], float radius);
 
 } SchizoScriptApi;
 

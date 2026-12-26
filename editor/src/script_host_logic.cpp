@@ -175,6 +175,9 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
         const bool ok = API && API->raycast && API->raycast(API->ctx, &origin.x, &dir.x, float(max_dist), pos, &hit);
         return std::make_tuple(ok, v3(pos), EntityId{hit});
     }, {"Origin", "Direction", "Max Distance", "Hit", "Position", "Entity"});
+    r.pure("physics.place_ready", P, "Place Ready", [s](glm::vec3 pos, double radius) {
+        return !API || !API->place_ready || API->place_ready(API->ctx, &pos.x, float(radius));
+    }, {"Position", "Radius", "Ready"});
 
     const char* A = "Audio";
     r.fn("audio.play", A, "Play Audio", [s](EntityId e) { if (API && API->audio_play) API->audio_play(API->ctx, e.id); }, {"Entity"});

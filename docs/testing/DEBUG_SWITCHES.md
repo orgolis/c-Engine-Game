@@ -9,7 +9,7 @@ set only by environment variables at start (`GWS_NO_SSR=1`, `GWS_WATER_DEBUG=3`
 **View > Debug switches** opens the window.
 
 - **The list.** The switches are grouped: Effects, Water, Foliage, Rendering,
-  Animation, Play view, ECS, Logging.
+  Animation, Play view, ECS, Physics, Logging.
   - A flag is a checkbox, a view is a drop-down, and a tunable is a slider with
     an "override" box. With the box clear, the engine's own value is used.
   - A switch that differs from its value at start is shown in yellow.

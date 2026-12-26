@@ -325,6 +325,10 @@ struct ScriptApi {
     // as the events contact.begin and contact.end about it: instigator the other object, value the speed
     // in m/s, event_segment the place and one metre along the normal.
     bool (*watch_contacts)(void* ctx, uint32_t e, bool on) = nullptr;
+    // On a large map colliders far from the player come while the game runs: are all of them
+    // there within radius m of a point (at any height)? Until then raycast goes through what
+    // is missing. Always true once everything is there. (A script asks engine.place_ready first.)
+    bool (*place_ready)(void* ctx, const float pos[3], float radius) = nullptr;
 
 };
 

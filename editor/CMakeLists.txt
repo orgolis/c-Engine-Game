@@ -189,6 +189,7 @@ target_sources(editor
         src/script_api_editor.cpp
         src/scene_playback_manager.cpp
         src/collider_mesh.cpp
+        src/play_colliders.cpp
         src/tracking_panel.cpp
         src/live_panel.cpp
         src/debug_shapes.cpp

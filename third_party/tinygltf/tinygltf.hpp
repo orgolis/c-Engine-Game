@@ -866,6 +866,10 @@ private:
 
 class TinyGLTF {
 public:
+    /// Only what the file says about itself: nodes, meshes, accessors with their smallest and
+    /// largest values. No numbers of its points and no pictures, so a large file is not read.
+    bool without_data = false;
+
     bool LoadASCIIFromFile(Model* model, std::string* err, std::string* warn, const std::string& filename) {
         std::ifstream ifs(detail::utf8_path(filename), std::ios::binary);
         if (!ifs) {
@@ -949,7 +953,7 @@ public:
         // the JSON is parsed — otherwise .glb geometry is silently dropped.
         std::vector<uint8_t> bin_data;
         const uint64_t bin_at = 20 + static_cast<uint64_t>(chunkLength) + 8;
-        if (bin_at <= file_size) {
+        if (!without_data && bin_at <= file_size) {
             ifs.read(reinterpret_cast<char*>(&chunkLength), 4);
             ifs.read(reinterpret_cast<char*>(&chunkType), 4);
             if (chunkType == 0x004E4942) { // 'BIN\0'
@@ -1016,7 +1020,8 @@ private:
                 buffer.uri = buf_json.GetStringAsString("uri", "");
                 buffer.byteLength = buf_json.GetNumberAsInt("byteLength", 0);
                 
-                if (detail::bytes_of_uri(buffer.uri, buffer.data)) {
+                if (without_data) {
+                } else if (detail::bytes_of_uri(buffer.uri, buffer.data)) {
                     buffer.uri.clear();
                 } else if (!buffer.uri.empty()) {   // a file beside this one
                     buffer.uri = detail::file_of_uri(buffer.uri);
@@ -1065,6 +1070,8 @@ private:
                 accessor.count = acc_json.GetNumberAsInt("count", 0);
                 accessor.normalized = acc_json.Get("normalized").bool_value;
                 accessor.type = acc_json.GetStringAsString("type", "SCALAR");
+                for (const auto& v : acc_json.GetArrayAsArray("min")) accessor.minValues.push_back(v.number_value);
+                for (const auto& v : acc_json.GetArrayAsArray("max")) accessor.maxValues.push_back(v.number_value);
                 model->accessors.push_back(accessor);
             }
         }

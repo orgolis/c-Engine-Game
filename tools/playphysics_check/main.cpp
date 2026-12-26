@@ -16,6 +16,8 @@
 //   [6] many models got ready while somebody edits: stopped halfway, and Play begun meanwhile
 //   [7] prefabs placed while playing: solid, by a script and by a Spawner, and gone after Stop
 //   [8] a saved game: everything is changed, the scene starts again, and loading brings it back
+//   [9] a large map begins with what is near: the rest comes while it runs, nobody falls
+//       through what is missing, and in the end it is the same world as all at once
 // ============================================================================
 #include "ability_objects.h"
 #include "ecs_bridge.h"
@@ -38,17 +40,22 @@
 #include "ecs/gameplay_npc.h"
 #include "jobs/job_system.h"
 #include "physics/jolt_physics.h"
+#include "physics/shape_cache.h"
+#include "profiler/live_switches.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
 #include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -83,6 +90,44 @@ void write_house(const fs::path& file, float height = 1.0f) {
         for (int x = 0; x < kSide; ++x)
             f << "f " << at(x, z) << ' ' << at(x, z + 1) << ' ' << at(x + 1, z + 1) << ' ' << at(x + 1, z) << '\n';
     f << "v -0.5 0 -0.5\nv 0.5 0 -0.5\nv 0.5 0 0.5\nv -0.5 0 0.5\nf -4 -3 -2 -1\n";
+}
+
+/// A hilly plate of 5,000 triangles and 30 m, as a .glb that says how large it is. Its middle
+/// is at `at` in the model itself, as the tiles of a city have it.
+constexpr float kPlate = 30.0f;
+void write_plate(const fs::path& file, const glm::vec3& at, float hill) {
+    constexpr int n = 50;
+    std::vector<glm::vec3> points;
+    std::vector<uint32_t>  corners;
+    glm::vec3 lo(1e30f), hi(-1e30f);
+    for (int z = 0; z <= n; ++z)
+        for (int x = 0; x <= n; ++x) {
+            points.push_back(at + glm::vec3((static_cast<float>(x) / n - 0.5f) * kPlate, hill * std::sin(0.3f * static_cast<float>(x)), (static_cast<float>(z) / n - 0.5f) * kPlate));
+            lo = glm::min(lo, points.back());
+            hi = glm::max(hi, points.back());
+        }
+    for (uint32_t z = 0; z < n; ++z)
+        for (uint32_t x = 0; x < n; ++x) {
+            const uint32_t a = z * (n + 1) + x, b = a + n + 1;
+            for (const uint32_t c : {a, b, a + 1, a + 1, b, b + 1}) corners.push_back(c);
+        }
+    const size_t p = points.size() * sizeof(glm::vec3), c = corners.size() * sizeof(uint32_t);
+    char json[1024];
+    std::snprintf(json, sizeof json, R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+                  R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"buffers":[{"byteLength":%zu}],)"
+                  R"("bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":%zu},{"buffer":0,"byteOffset":%zu,"byteLength":%zu}],)"
+                  R"("accessors":[{"bufferView":0,"componentType":5126,"count":%zu,"type":"VEC3","min":[%.9g,%.9g,%.9g],"max":[%.9g,%.9g,%.9g]},)"
+                  R"({"bufferView":1,"componentType":5125,"count":%zu,"type":"SCALAR"}]})",
+                  p + c, p, p, c, points.size(), lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, corners.size());
+    std::string text = json;
+    while (text.size() % 4) text += ' ';
+    std::ofstream f(file, std::ios::binary | std::ios::trunc);
+    const auto put32 = [&](size_t v) { const uint32_t w = static_cast<uint32_t>(v); f.write(reinterpret_cast<const char*>(&w), 4); };
+    put32(0x46546C67); put32(2); put32(12 + 8 + text.size() + 8 + p + c);
+    put32(text.size()); put32(0x4E4F534A); f << text;
+    put32(p + c); put32(0x004E4942);
+    f.write(reinterpret_cast<const char*>(points.data()), static_cast<std::streamsize>(p));
+    f.write(reinterpret_cast<const char*>(corners.data()), static_cast<std::streamsize>(c));
 }
 
 std::shared_ptr<Scene> new_scene(const char* name) {
@@ -515,6 +560,206 @@ int main() {
         play.StopPlayback();
         check(named("Wall") && named("Door")->IsActive() && !named("Lamp")->IsActive() && !named("Post"), "after Stop the scene is what it was");
         set_project_root(before);
+    }
+
+    std::printf("\n[9] a large map: Play begins with what is near\n");
+    {
+        // Sixty tiles in a row, one every 40 m, each a file of its own with its origin at 0, 0, 0.
+        // Behind them a terrain with a wood, two kilometres away. A crate hangs over each.
+        constexpr int   kTiles = 60;
+        constexpr float kFar = 2000.0f, kStep = 1.0f / 60.0f;
+        auto scene = new_scene("Large");
+        scene->GetEntityByName("Player")->GetTransform()->SetWorldPosition({0.0f, 1.5f, 0.0f});
+        std::vector<std::shared_ptr<Entity>> tiles;
+        for (int i = 0; i < kTiles; ++i) {
+            const fs::path file = folder / ("tile" + std::to_string(i) + ".glb");
+            write_plate(file, {40.0f * static_cast<float>(i), 0.0f, 0.0f}, 0.001f * static_cast<float>(i));
+            tiles.push_back(put(*scene, "Tile", glm::vec3(0.0f), ColliderShape::Mesh, file.generic_string()));
+        }
+        auto ground = scene->CreateEntity("Far ground");
+        ground->GetTransform()->SetWorldPosition({0.0f, 0.0f, kFar});
+        auto terrain = ground->AddComponent<TerrainComponent>(1024, 1024.0f);
+        FoliageLayer trees;
+        trees.density = 0.5f;
+        ground->AddComponent<FoliageComponent>()->MutableLayers().assign(1, trees);
+        const auto crate_over = [&](const char* name, const glm::vec3& at) {
+            auto c = put(*scene, name, at, ColliderShape::Box);
+            c->GetComponent<ColliderComponent>()->SetDynamic(true);
+            c->GetComponent<ColliderComponent>()->SetBounce(0.0f);
+            return c;
+        };
+        // (over the far ground where no tree is in the way)
+        glm::vec3 clear(0.0f, 5.0f, kFar);
+        for (bool free = false; !free; clear.x += 7.0f) {
+            free = true;
+            for (const auto& cell : ground->GetComponent<FoliageComponent>()->Scatter(*terrain)[0].cells)
+                for (const auto& in : cell.items) free = free && glm::distance(glm::vec2(in.pos.x, in.pos.z), glm::vec2(clear.x + 7.0f, 0.0f)) > 12.0f;
+        }
+        const auto far_crate = crate_over("Far crate", clear), near_crate = crate_over("Near crate", {4.0f, 5.0f, 0.0f});
+
+        // What is solid, by object: where, and how large. The trees by their number.
+        struct World { std::map<uint32_t, std::pair<glm::vec3, glm::vec3>> bodies; size_t count = 0; };
+        const auto world_of = [&](ScenePlaybackManager& play) {
+            World w;
+            for (const auto& e : scene->GetEntities()) {
+                glm::vec3 lo, hi;
+                if (e && play.GetPhysicsWorld()->body_box(play.BodyForEntity(e->GetId()), lo, hi)) w.bodies[e->GetId()] = {lo, hi};
+            }
+            w.count = play.GetPhysicsWorld()->body_count();
+            return w;
+        };
+        const auto same = [](const World& a, const World& b, const glm::vec3& moved = glm::vec3(0.0f)) {
+            if (a.count != b.count || a.bodies.size() != b.bodies.size()) return false;
+            for (const auto& [id, box] : a.bodies) {
+                const auto at = b.bodies.find(id);
+                if (at == b.bodies.end() || glm::distance(box.first + moved, at->second.first) > 0.01f || glm::distance(box.second + moved, at->second.second) > 0.01f) return false;
+            }
+            return true;
+        };
+        const auto tile_is_solid = [&](ScenePlaybackManager& play, int i) { return below(play, {40.0f * static_cast<float>(i) + 0.31f, 30.0f, 0.17f}).whose == tiles[static_cast<size_t>(i)]->GetId(); };
+        World all;
+        {
+            ScenePlaybackManager play;
+            const bool started = play.StartPlayback(scene);
+            check(started && play.CollidersToCome() == 0, "as it is, it counts as small: everything is there when Play begins");
+            all = world_of(play);
+            check(all.bodies.size() == kTiles + 3 && all.count > all.bodies.size() + 1000, std::to_string(all.count) + " bodies, trees among them");
+            play.StopPlayback();
+        }
+        {
+            ScenePlaybackManager play;
+            play.SetSmallScene(0.0, 0.0);      // one piece a frame: how fast the machine is does not matter
+            const bool started = play.StartPlayback(scene);
+            int solid = 0;
+            for (int i = 0; i < kTiles; ++i) solid += tile_is_solid(play, i);
+            // 64 m round the player: the tiles at 0, 40 and 80 m (that one begins at 65), no other.
+            check(started && solid == 2 && tile_is_solid(play, 0) && tile_is_solid(play, 1), "told that it is large, it begins with " + std::to_string(solid) + " of 60 tiles, the two near ones");
+            check(play.CollidersToCome() > 58 && play.PlaceReady({0.0f, 0.0f, 0.0f}) && !play.PlaceReady({2000.0f, 0.0f, 0.0f}) && play.PlaceReady({0.0f, 0.0f, 900.0f}),
+                  "and says which places are ready (where nothing is to come, it is)");
+            play.RemoveBodyForEntity(tiles[59]->GetId());
+            check(play.AddRuntimeBody(tiles[58]) && play.BodyForEntity(tiles[58]->GetId()) == schizo::physics::kInvalidBody, "an object whose collider is on its way gets no second one");
+
+            // Moved while its collider is on its way, as a loaded game does it: taken out and added again, or only added.
+            const auto to = [&](int i, float z) { tiles[static_cast<size_t>(i)]->GetTransform()->SetWorldPosition({0.0f, 0.0f, z}); };
+            const size_t to_come = play.CollidersToCome();
+            to(56, -300.0f);
+            play.RemoveBodyForEntity(tiles[56]->GetId());
+            const bool taken_out = play.CollidersToCome() == to_come - 1;
+            const bool again = play.AddRuntimeBody(tiles[56]);
+            to(57, -400.0f);
+            const bool only = play.AddRuntimeBody(tiles[57]) && play.AddRuntimeBody(tiles[57]);
+            check(taken_out && again && only && play.CollidersToCome() == to_come && play.BodyForEntity(tiles[56]->GetId()) == schizo::physics::kInvalidBody &&
+                  !play.PlaceReady({40.0f * 56.0f, 0.0f, -300.0f}) && play.PlaceReady({40.0f * 56.0f, 0.0f, 0.0f}), "two that were moved meanwhile go on waiting, at their new places");
+
+            // Pushed while it is held, and let go: the push is not lost.
+            const float hung = far_crate->GetTransform()->GetWorldPosition().y;
+            play.Update(kStep);
+            play.GetPhysicsWorld()->set_linear_velocity(play.BodyForEntity(far_crate->GetId()), {1.5f, 0.0f, 0.0f});
+            int held = 0, early = 0;
+            for (int i = 0; i < 4000 && play.CollidersToCome(); ++i) {
+                const float was = far_crate->GetTransform()->GetWorldPosition().y;
+                play.Update(kStep);
+                if (play.PlaceReady(far_crate->GetTransform()->GetWorldPosition(), 0.4f)) continue;
+                ++held;
+                early += far_crate->GetTransform()->GetWorldPosition().y != was || was != hung;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            check(play.CollidersToCome() == 0 && held > 0 && early == 0, "the crate over the far ground hangs there until that is made (" + std::to_string(held) + " frames)");
+            for (int i = 0; i < 240; ++i) play.Update(kStep);
+            const glm::vec3 lies = far_crate->GetTransform()->GetWorldPosition(), near_lies = near_crate->GetTransform()->GetWorldPosition();
+            check(std::fabs(lies.y - 0.5f) < 0.05f && lies.x > clear.x + 0.3f, "then it falls with the push it was given, and lies on it (" + std::to_string(lies.y) + " m up)");
+            check(std::fabs(near_lies.y - 0.5f) < 0.05f, "the near one never had to wait");
+            check(!tile_is_solid(play, 59) && tile_is_solid(play, 58), "an object that is gone before its collider came gets none");
+            const auto at = [&](int i, float z) { return below(play, {40.0f * static_cast<float>(i) + 0.31f, 30.0f, z + 0.17f}).whose == tiles[static_cast<size_t>(i)]->GetId(); };
+            check(at(56, -300.0f) && at(57, -400.0f) && !at(56, 0.0f) && !at(57, 0.0f), "those that were moved are solid where they are now, and not where they were");
+            // And once more, now that everything is there.
+            to(56, -500.0f);
+            play.RemoveBodyForEntity(tiles[56]->GetId());
+            check(play.AddRuntimeBody(tiles[56]) && at(56, -500.0f) && !at(56, -300.0f), "moved after that, one is solid there at once");
+            to(56, 0.0f);
+            to(57, 0.0f);
+            play.StopPlayback();
+        }
+        {
+            // The player is put somewhere that is not there yet.
+            ScenePlaybackManager play;
+            play.SetSmallScene(0.0, 0.0);
+            const bool started = play.StartPlayback(scene);
+            const glm::vec3 there(clear.x + 3.0f, 4.0f, kFar);
+            play.TeleportPlayer(there, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            const auto y = [&] { return scene->GetEntityByName("Player")->GetTransform()->GetWorldPosition().y; };
+            int waited = 0, fell = 0;
+            for (int i = 0; i < 4000; ++i) {
+                play.Update(kStep);
+                if (!play.IsPlayerHeld()) break;
+                ++waited;
+                fell += std::fabs(y() - there.y) > 1e-4f;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            const size_t left = play.CollidersToCome();
+            for (int i = 0; i < 240; ++i) play.Update(kStep);
+            const Below foot = below(play, {there.x + 2.0f, 50.0f, there.z});
+            check(started && waited > 0 && fell == 0 && left > 0 && foot.whose == ground->GetId() && y() > 0.3f && y() < 2.0f,
+                  "a player sent there waits " + std::to_string(waited) + " frames in the air, and lands (" + std::to_string(y()) + " m up)");
+            std::printf("     %zu pieces were still to come then\n", left);
+            play.StopPlayback();
+        }
+        {
+            // Stop in the middle, and the next Play at once; the world moved under the camera meanwhile.
+            ScenePlaybackManager play;
+            play.SetSmallScene(0.0);
+            bool good = true;
+            for (int i = 0; i < 5; ++i) {
+                good = good && play.StartPlayback(scene) && play.CollidersToCome() > 0;
+                play.Update(kStep);
+                play.StopPlayback();
+                good = good && play.CollidersToCome() == 0 && !play.GetPhysicsWorld();
+            }
+            check(good, "Stop while they come, five times");
+            good = play.StartPlayback(scene);
+            play.FinishColliders();
+            check(good && play.CollidersToCome() == 0 && same(all, world_of(play)), "in the end it is the same world as with everything at once");
+            play.StopPlayback();
+            ScenePlaybackManager moved;
+            moved.SetSmallScene(0.0);
+            const glm::vec3 by(100.0f, 0.0f, -50.0f);
+            good = moved.StartPlayback(scene) && moved.CollidersToCome() > 0;
+            moved.ApplyOriginShift(by);
+            moved.FinishColliders();
+            check(good && same(all, world_of(moved), by), "and when the world was moved meanwhile, all of it is where it should be");
+            moved.StopPlayback();
+            gws::live::set(gws::live::PlayAllAtOnce, true);
+            check(play.StartPlayback(scene) && play.CollidersToCome() == 0 && same(all, world_of(play)), "the switch for the old way has everything there at once");
+            gws::live::set(gws::live::PlayAllAtOnce, false);
+            play.StopPlayback();
+            ScenePlaybackManager closing;      // gone while they come
+            closing.SetSmallScene(0.0);
+            closing.StartPlayback(scene);
+        }
+        {
+            // The next start of the program: the shapes are on the disk, found by the bytes of the files.
+            auto& disk = schizo::physics::collider_cache();
+            disk.use(folder / "shapes");
+            const auto begin = [&](ScenePlaybackManager& play) {
+                schizo::physics::PhysicsWorld::forget_shapes();
+                play.SetSmallScene(0.0);
+                const bool started = play.StartPlayback(scene);
+                play.FinishColliders();
+                return started && same(all, world_of(play));
+            };
+            const auto before = disk.counts();
+            ScenePlaybackManager first, second;
+            const bool one = begin(first);
+            const auto t = std::chrono::steady_clock::now();
+            while (disk.counts().written < before.written + 2 * kTiles && ms_since(t) < 20000.0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            first.StopPlayback();
+            const auto written = disk.counts();
+            const bool two = begin(second);
+            check(one && written.written == before.written + 2 * kTiles, "every shape is written to the disk after it is there");
+            check(two && disk.counts().found == written.found + 2 * kTiles && disk.counts().written == written.written, "and the next start takes them from there without reading the models");
+            second.StopPlayback();
+            disk.use({});
+        }
     }
 
     fs::remove_all(folder, ec);

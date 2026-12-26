@@ -221,6 +221,11 @@ void build_engine_module(pkpy::VM* vm) {
         }
         return vm->None;
     });
+    vm->bind(mod, "place_ready(x: float, y: float, z: float, radius: float) -> bool",
+             [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const float p[3] = {farg(vm, args[0]), farg(vm, args[1]), farg(vm, args[2])};
+        return VAR(!g_api || !g_api->place_ready || g_api->place_ready(g_api->ctx, p, farg(vm, args[3])));
+    });
     vm->bind(mod, "raycast(ox: float, oy: float, oz: float, dx: float, dy: float, dz: float, max_dist: float) -> tuple",
              [](pkpy::VM* vm, pkpy::ArgsView args) {
         bool hit = false; float hp[3] = {0, 0, 0}; uint32_t he = 0;

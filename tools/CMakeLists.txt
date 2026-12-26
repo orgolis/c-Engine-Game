@@ -1203,6 +1203,7 @@ add_executable(playphysics_check
     ${CMAKE_SOURCE_DIR}/editor/src/world_save.cpp
     ${CMAKE_SOURCE_DIR}/editor/src/project_paths.cpp
     ${CMAKE_SOURCE_DIR}/editor/src/scene_playback_manager.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/play_colliders.cpp
     ${CMAKE_SOURCE_DIR}/editor/src/collider_mesh.cpp)
 target_link_libraries(playphysics_check PRIVATE editor_core gws_physics character renderer gws_model_import tinygltf network)
 target_compile_features(playphysics_check PRIVATE cxx_std_20)

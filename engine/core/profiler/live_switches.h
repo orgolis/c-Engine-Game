@@ -122,6 +122,9 @@ enum class When : uint8_t { Live, Start };
       "Every world matrix recomputed every frame", "")                                                              \
     X(EcsVerifyAll,  "GWS_ECS_VERIFY_ALL", "ECS", Flag, Live, 0, 1, "Verify every transform",                       \
       "Check every ECS world matrix against the scene's each frame (not a slice)", "")                              \
+    /* ---- Physics ------------------------------------------------------------------------------------------ */  \
+    X(PlayAllAtOnce, "GWS_PLAY_ALL_AT_ONCE","Physics", Flag, Live, 0, 1, "Play waits for every collider",           \
+      "Play on a large map begins once everything is solid, not only what is near (to compare)", "")                \
     /* ---- Tracking ----------------------------------------------------------------------------------------- */  \
     X(NoSpikeCatcher,"GWS_NO_SPIKE_CATCHER","Tracking", Flag, Live, 0, 1, "No spike catcher",                      \
       "The editor records the last frames and saves them, with why the frame was slow, when a spike, a stall, a "  \
