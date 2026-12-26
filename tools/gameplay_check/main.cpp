@@ -1962,6 +1962,7 @@ int main() {
                 check("of two in its way a projectile hits the first",
                       two.get<ecs::AttributeSet>(made[0]).get("Health") == 100.0f && two.get<ecs::AttributeSet>(made[1]).get("Health") == 90.0f);
             }
+            ecs::register_hit_parts_component();
             const auto* type = ecs::find_authorable("Hit Parts");
             const auto bytes = ecs::serialize_authorable(*type, &h);
             ecs::HitParts back;
