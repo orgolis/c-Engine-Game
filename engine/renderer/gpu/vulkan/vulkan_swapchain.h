@@ -55,7 +55,7 @@ public:
                swapchain != VK_NULL_HANDLE;
     }
     /// Block until the present `behind` presents before the latest is on
-    /// screen (0: the latest, 1: the one before it), or until timeout_ns.
+    /// screen (0: the latest, 1: the one before it ...), or until timeout_ns.
     /// Returns true if it waited for a frame that was shown.
     bool wait_presented(uint64_t behind, uint64_t timeout_ns);
 

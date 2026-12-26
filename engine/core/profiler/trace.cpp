@@ -72,6 +72,9 @@ public:
     std::string spike_reason;
     std::deque<double>   recent_ms;     // the last 120 frame times (the running median)
     std::deque<uint64_t> hitches;       // frames over 1.5x the median in the last 120
+    double      alternating_ms = 0.0;   // short and long frames in turn: how long the long ones are; 0: no
+    uint64_t    alternated = 0;         // the last frame that belonged to such a run
+    bool        alternation_caught = false;   // that run has its file already
     uint64_t    cooldown_until = 0;     // no new trigger before this frame
     double      last_heap_mb = -1.0, last_gpu_mb = -1.0;
     std::vector<std::string> notices;   // spikes written, for the editor (take_spike_notices)
@@ -181,6 +184,10 @@ void spike_written(const std::string& path, uint64_t frame, const std::string& r
                 text = b + v.text;
                 break;
             }
+        // One frame's verdict says nothing about frames that take turns.
+        if (reason.rfind("alternating", 0) == 0 || reason.rfind("hitches", 0) == 0)
+            for (const Issue& i : summarize(c).issues)
+                if (i.text.rfind("alternating frames", 0) == 0 || i.text.rfind("missed refreshes", 0) == 0) { text = i.text; break; }
     }
     spdlog::info("[spike] {} -- {}", text, path);
     constexpr size_t kKeep = 10;   // ~16 MB each in a large scene
@@ -448,8 +455,8 @@ void on_frame(uint64_t begin_ns, uint64_t end_ns, std::vector<profile::Event>& e
         while (!r.gpu.empty() && (r.gpu.front().events.empty() || r.gpu.front().events.back().end_ns < oldest))
             r.gpu.pop_front();
 
-        // The spike catcher: a frame far over the running median, a stall, a
-        // run of hitches or a jump in memory; the ring written once half of it
+        // The spike catcher: a frame far over the running median, a stall, frames
+        // that take turns, a run of hitches or a jump in memory; the ring written once half of it
         // has passed, so the file holds as much before the trigger as after.
         const uint64_t idx = r.ring.back().index;
         const double ms = double(end_ns - begin_ns) / 1.0e6;
@@ -459,9 +466,30 @@ void on_frame(uint64_t begin_ns, uint64_t end_ns, std::vector<profile::Event>& e
             std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
             med = v[v.size() / 2];
         }
+        // Every second frame long: no spike and no hitch, however long, and the
+        // median of such frames is the one or the other. What sticks out of the
+        // long ones still is one. A few frames out of turn do not end the run.
+        Alternation turns;
+        if (r.recent_ms.size() + 1 >= Alternation::kFrames) {
+            std::vector<double> last(r.recent_ms.end() - static_cast<std::ptrdiff_t>(Alternation::kFrames - 1), r.recent_ms.end());
+            last.push_back(ms);
+            turns = alternation(last.data(), last.size());
+        }
+        if (turns.on) {
+            r.alternating_ms = turns.long_ms;
+            r.alternated = idx;
+            // Its first long frames were taken for hitches: that file names it.
+            if (r.spike_due != 0 && r.spike_reason.rfind("hitches", 0) == 0) r.alternation_caught = true;
+        } else if (idx > r.alternated + 2 * Alternation::kFrames) {
+            r.alternating_ms = 0.0;
+            r.alternation_caught = false;
+        }
+        med = std::max(med, r.alternating_ms);
         char why[160] = "";
         if (ms > 250.0 || slow)
             std::snprintf(why, sizeof why, "stall: %.1f ms", ms);
+        else if (turns.on && !r.alternation_caught)
+            std::snprintf(why, sizeof why, "alternating frames: %.1f ms / %.1f ms", turns.short_ms, turns.long_ms);
         else if (med > 0.0 && ms > std::max(2.0 * med, med + 8.0))
             std::snprintf(why, sizeof why, "spike: %.1f ms against a median of %.1f ms", ms, med);
         if (med > 0.0 && ms > 1.5 * med && ms - med > 2.0) r.hitches.push_back(idx);
@@ -485,6 +513,7 @@ void on_frame(uint64_t begin_ns, uint64_t end_ns, std::vector<profile::Event>& e
             r.spike_due = idx + r.cap / 2;
             r.spike_frame = idx;
             r.spike_reason = why;
+            r.alternation_caught = r.alternation_caught || turns.on;
             if (r.hitches.size() >= 6) r.hitches.clear();
         }
         if (r.spike_due != 0 && idx >= r.spike_due) {

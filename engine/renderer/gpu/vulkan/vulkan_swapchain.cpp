@@ -1,5 +1,6 @@
 #include "vulkan_swapchain.h"
 #include "present_mode_choice.h"
+#include "frame_pacing.h"
 #include "logging/logger.h"
 #include <algorithm>
 #include <cstdint>
@@ -77,10 +78,8 @@ void VulkanSwapchain::initialize(uint32_t width, uint32_t height) {
     image_format = surface_format.format;
     
     // Create swapchain
-    uint32_t image_count = capabilities.minImageCount + 1;
-    if (capabilities.maxImageCount > 0 && image_count > capabilities.maxImageCount) {
-        image_count = capabilities.maxImageCount;
-    }
+    const bool paced = present_wait_ && wait_fn_ && present_mode == VK_PRESENT_MODE_FIFO_KHR;   // (pacing_available, once it is made)
+    uint32_t image_count = swapchain_images(capabilities.minImageCount, capabilities.maxImageCount, paced);
     
     VkSwapchainCreateInfoKHR create_info{};
     create_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;

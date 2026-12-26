@@ -62,6 +62,8 @@
 #include "live_panel.h"      // View > Debug switches: the live switches and a before/after split
 #include "memory/memory.h"
 #include "vulkan/hzb_streak.h"   // HZB hysteresis table
+#include "vulkan/frame_pacing.h"
+#include "window_refresh.h"
 #include "profiler/profiler.h" // scoped CPU zones, per-thread (Stage 0.6)
 #include "profiler/trace.h"    // the tracking tool: raw timeline for ui.perfetto.dev
 #include "profiler/sampler.h"  // inside a zone, down to the line (D4)
@@ -7205,11 +7207,14 @@ int main(int argc, char** argv) {
             // simulation, which advances by the time between frames, judders
             // while the screen still refreshes evenly. Waiting until the frame
             // before last is on screen starts every frame one refresh after the
-            // one before. Low latency waits for the last frame instead: one
-            // frame less delay, but a frame that misses its refresh costs two.
+            // one before. Work that does not fit into the two refreshes a frame
+            // has then would take every second frame twice as long: it waits for
+            // the one before that (frame_pacing.h). Low latency waits for the last
+            // frame instead: one frame less delay, but a frame that misses its
+            // refresh costs two.
             // Before the time is read, so delta_time is the paced interval;
             // FrameWait keeps the wait out of the frame's work.
-            const int frame_pacing = ::gws::live::int_or(::gws::live::FramePacing, 0);  // 0 steady, 1 off, 2 low latency
+            const int frame_pacing = ::gws::live::int_or(::gws::live::FramePacing, 0);  // 0 steady, 1 off, 2 low latency, 3 always the one before last
             const bool paced = frame_pacing != 1 && swapchain && swapchain->pacing_available();
             // For the frame verdicts (capture.h diagnose): a wait with the GPU
             // idle is the display with vsync, something outside without it.
@@ -7217,7 +7222,13 @@ int main(int argc, char** argv) {
             if (paced) {
                 GWS_PROFILE_ZONE("wait_for_display");
                 FrameWait fw_;
-                swapchain->wait_presented(frame_pacing == 2 ? 0 : 1, 100'000'000ull);
+                static gws::renderer::gpu::FramePacer pacer;
+                static double refresh_ms = 0.0;
+                if (frame_count % 120 == 0 || refresh_ms <= 0.0) refresh_ms = schizo::editor::window_refresh_ms(glfw_window);
+                const uint32_t fitting = pacer.behind(g_frame_work_ms, engine::vulkan::GPUProfiler::instance().get_total_gpu_time_ms(), refresh_ms);
+                const uint32_t behind = frame_pacing == 2 ? 0 : frame_pacing == 3 ? 1 : fitting;
+                gws::trace::counter("frame.behind", behind);
+                swapchain->wait_presented(behind, 100'000'000ull);
             }
 
             {

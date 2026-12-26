@@ -373,6 +373,61 @@ static void synthetic_captures() {
         for (const Issue& i : sp.issues) uneven = uneven || i.text.find("uneven pacing") != std::string::npos;
         check(uneven && std::abs(sp.frame_jitter_ms - 19.0) < 1e-6, "uneven pacing is reported (frame to frame 19 ms)");
     }
+    {
+        // Frames that take turns, and what must not count as that.
+        const auto turns = [](auto ms_of) {
+            std::vector<double> ms;
+            for (int i = 0; i < 60; ++i) ms.push_back(ms_of(i));
+            return alternation(ms.data(), ms.size());
+        };
+        uint32_t seed = 7;
+        const auto any = [&] { seed = seed * 1664525u + 1013904223u; return double(seed >> 8) / 16777216.0; };
+        const Alternation t = turns([&](int i) { return (i % 2 ? 25.0 : 14.0) + any(); });
+        check(t.on && std::abs(t.short_ms - 14.5) < 0.6 && std::abs(t.long_ms - 25.5) < 0.6, "14, 25, 14, 25 ms: the frames alternate");
+        check(!turns([&](int) { return 17.0 + any(); }).on, "even frames do not");
+        int noisy = 0;
+        for (int k = 0; k < 2000; ++k) noisy += turns([&](int) { return 10.0 + 15.0 * any(); }).on ? 1 : 0;
+        check(noisy == 0, "frames of any length between 10 and 25 ms do not, in 2000 tries");
+        check(!turns([&](int i) { return i % 3 == 2 ? 26.7 : 13.3; }).on, "short, short, long does not");
+        // In a capture, with the zone that takes turns.
+        Capture p;
+        CapTrack mt; mt.name = "main";
+        double at = 0.0;
+        for (int i = 0; i < 100; ++i) {
+            const double wait = i % 2 ? 13400.0 : 100.0;
+            p.frames.push_back({uint64_t(i), at, 13200.0 + wait});
+            mt.zones.push_back({"wait_for_display", at, wait, 0});
+            mt.zones.push_back({"update", at + wait, 13000.0, 0});
+            at += 13200.0 + wait;
+        }
+        p.tracks.push_back(mt);
+        bool named = false;
+        for (const Issue& i : summarize(p).issues)
+            named = named || (i.text.find("alternating frames: 13.3 ms / 26.6 ms") == 0 && i.text.find("wait_for_display +13.3 ms") != std::string::npos &&
+                              i.text.find("update") == std::string::npos);
+        check(named, "the issues name both lengths and the zone the long frames have more of");
+        // One refresh or two, not in turn; `card`: the time is the wait for the card instead.
+        const auto missed = [](bool card, bool vsync) {
+            Capture m;
+            CapTrack t; t.name = "main";
+            double now = 0.0;
+            for (int i = 0; i < 100; ++i) {
+                const double wait = i % 7 == 2 || i % 7 == 4 ? 17300.0 : 4000.0 + 300.0 * (i % 3);
+                m.frames.push_back({uint64_t(i), now, 9400.0 + wait});
+                t.zones.push_back({card ? "wait_prev_frame_fence" : "wait_for_display", now, wait, 0});
+                t.zones.push_back({"update", now + wait, 9400.0, 0});
+                m.counters["frame.vsync"].push_back(vsync ? 1.0 : 0.0);
+                now += 9400.0 + wait;
+            }
+            m.tracks.push_back(t);
+            for (const Issue& i : summarize(m).issues)
+                if (i.text.rfind("missed refreshes", 0) == 0) return i.text;
+            return std::string();
+        };
+        const std::string text = missed(false, true);
+        check(text.find("28 of 100 frames take two (13.7 ms / 26.7 ms)") != std::string::npos, "13, 13, 27, 13, 27 ms with vsync: missed refreshes (" + text.substr(0, 90) + ")");
+        check(missed(true, true).empty() && missed(false, false).empty(), "not when they wait for the card, nor with vsync off");
+    }
     const Comparison cmp = compare(a, b);
     check(!cmp.zones.empty() && cmp.zones[0].name == "update" && std::abs(cmp.zones[0].delta() - 1.0) < 1e-9 &&
               std::abs(cmp.zones[1].delta() - 0.5) < 1e-9,
@@ -426,6 +481,42 @@ static void spike_catcher_live() {
               "spike catcher: the whole ring, the spike in its middle (frame " + std::to_string(at) + " of " +
                   std::to_string(c.frames.size()) + ")");
     }
+    fs::remove_all(dir, ec);
+}
+
+// Every second frame long, by less than what counts as a slow frame: one file that says so.
+static void alternation_live() {
+    namespace fs = std::filesystem;
+    auto& prof = gws::profile::Profiler::instance();
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "gws_trace_check_turns";
+    fs::remove_all(dir, ec);
+    auto busy = [](double ms) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(int64_t(ms * 1000.0));
+        while (std::chrono::steady_clock::now() < until) {}
+    };
+    // Even first, so that no earlier spike or hitch is in the last 120 frames.
+    const auto frames = [&](size_t n, bool turns) {
+        for (size_t f = 0; f < n; ++f) {
+            prof.begin_frame();
+            { GWS_PROFILE_ZONE("steady"); busy(6.0); }
+            if (turns && f % 2) { GWS_PROFILE_ZONE("every_other"); busy(2.7); }
+            prof.end_frame();
+        }
+    };
+    frames(gws::trace::capacity() + 10, false);
+    gws::trace::set_spike_catcher(dir.string(), true);
+    frames(gws::trace::capacity() * 5 / 2, true);
+    std::vector<std::string> notes;
+    for (int i = 0; i < 500 && notes.empty(); ++i) {
+        notes = gws::trace::take_spike_notices();
+        if (notes.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    gws::trace::set_spike_catcher("", false);
+    size_t named = 0;   // (a busy machine may add a real spike)
+    for (const std::string& n : notes) named += n.rfind("alternating frames", 0) == 0 && n.find("every_other +") != std::string::npos ? 1 : 0;
+    check(named == 1, "spike catcher: frames that take turns are one catch (" + std::to_string(named) + "), named as that" +
+                                         (notes.empty() ? std::string() : " (" + notes[0].substr(0, 160) + ")"));
     fs::remove_all(dir, ec);
 }
 
@@ -945,6 +1036,7 @@ int main(int argc, char** argv) {
     }
     synthetic_captures();
     spike_catcher_live();
+    alternation_live();
     open_zones_live();
     sampler_live();
     memwatch_detector();

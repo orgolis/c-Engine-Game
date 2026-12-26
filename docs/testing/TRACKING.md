@@ -50,8 +50,9 @@ B.
   because the queries can cost GPU time on some drivers.
 - **Memory.** The heap by zone and GPU memory by file and line, live, with
   curves over the capture. *Over minutes* is the leak finder.
-- **Issues.** Spikes, uneven pacing, warnings and errors, memory growth, a GPU
-  budget past 80 %, time in no zone. Click one to see it in the timeline.
+- **Issues.** Spikes, uneven pacing, frames that take turns (*alternating
+  frames: 14 ms / 25 ms*), missed refreshes, warnings and errors, memory growth,
+  a GPU budget past 80 %, time in no zone. Click one to see it in the timeline.
 - **Compare.** A against B, zone by zone, the largest change first.
 - **Lines.** Where inside a zone the time goes. "open" jumps to the line in VS
   Code.
@@ -89,6 +90,7 @@ It saves the whole ring, half before the moment and half after, when:
 - a frame takes over twice the running median and at least 8 ms more;
 - a frame takes over 250 ms;
 - 6 of the last 120 frames were slow;
+- 60 frames in a row were short and long in turn (one file, until that stops);
 - the CPU heap grows by 64 MB, or GPU memory by 128 MB, in one frame.
 
 The first 60 frames do not count. At most 10 files are written in a run, and the
@@ -158,9 +160,23 @@ zone and names the lines by the bytes they still hold.
 With vsync on, a loop that runs ahead of the display used to be held back in
 uneven pairs (23 ms, 4 ms, 23 ms ...), and motion looked jerky at a steady
 average. A frame now starts once the frame before last is on screen
-(`VK_KHR_present_wait`). Debug switches > Rendering > Frame pacing has steady
-(the default), off, and low latency. Without the extension the frame time is
-averaged over the last four frames.
+(`VK_KHR_present_wait`).
+
+That gives a frame two refreshes from its start to the screen. The main thread's
+work, the card's work and about 6 ms more have to fit: the image must be ready
+2 to 3 ms before the refresh, and some frames take longer than others. When they
+do not fit, frames take one refresh or
+two (13, 27, 13, 27 ms at 75 Hz), although neither part is that long. Then the
+loop waits for the frame before that one instead, which costs one refresh more
+delay (`frame_pacing.h`). The counter `frame.behind` in a capture says which: 1
+or 2.
+
+When the card alone needs longer than a refresh, some frames stay on screen for
+two whatever the loop does. Only less work for the card helps there.
+
+Debug switches > Rendering > Frame pacing has steady (the default), off, low
+latency, and two at a time (always the frame before last, to compare). Without
+the extension the frame time is averaged over the last four frames.
 
 ## What it costs
 
@@ -195,7 +211,7 @@ Set as environment variables before the start. Those marked *live* are also in
 | `GWS_HANG_SECONDS=<s>` | how long without a frame counts as a freeze (5); twelve times as long while loading |
 | `GWS_GPU_STATS=1` | count each GPU pass's work (*live*) |
 | `GWS_GPU_FRAME_ZONE=1` | one GPU zone round the whole scene (*live*) |
-| `GWS_FRAME_PACING=0/1/2` | steady, off, low latency (*live*) |
+| `GWS_FRAME_PACING=0/1/2/3` | steady, off, low latency, two at a time (*live*) |
 | `GWS_NO_PRESENT_WAIT=1` | the present-wait extension left off |
 | `GWS_MEMTRACK=0` | `operator new` is plain `malloc` |
 | `GWS_MEMWATCH_MS=<ms>` | how often the slow memory ring samples (1000) |

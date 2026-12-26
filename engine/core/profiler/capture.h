@@ -121,6 +121,17 @@ struct FrameVerdict {
     std::string text;                   // one line: what happened and where
 };
 
+/// Every second frame long and the ones between short: 13, 27, 13, 27 ms. Something then
+/// takes turns, frame by frame. `ms`: frame times in their order. Nine in ten have to go up
+/// after down or down after up, by 2 ms and a seventh of a frame: mere unrest does that for
+/// two in three, and "short, short, long" for one.
+struct Alternation {
+    bool   on = false;
+    double short_ms = 0, long_ms = 0;   // the usual one of each
+    static constexpr size_t kFrames = 60;   // in how many it shows
+};
+Alternation alternation(const double* ms, size_t n);
+
 /// Each frame over 1.5x the median (and 2 ms over it), with its cause.
 std::vector<FrameVerdict> diagnose(const Capture& c);
 

@@ -107,7 +107,6 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-23] | Ray tracing sees the LOD that is drawn | Missing | glTF meshes with LOD tiers: one acceleration structure per tier | M |
 | NEW-35 | Card memory by kind, less for ray tracing and fixed pictures | Missing | the log gives one number for all that VMA holds | M |
 | NEW-36 | A vertex of half the size | Missing | 48 bytes, 5 GB of the 9.2 on that map | M |
-| NEW-37 | Frame times that go up and down | Partial | seen in one view of a game, the cause is not known | S |
 
 ### Physics
 

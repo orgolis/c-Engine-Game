@@ -79,10 +79,11 @@ enum class When : uint8_t { Live, Start };
       "Nothing is left out for being behind something else: no solid object, plant or water (to compare)", "")      \
     X(TerrainFull,   "GWS_TERRAIN_FULL",   "Rendering", Flag, Live, 0, 1, "Ground in full detail",                  \
       "Every piece of a terrain as fine as it gets, however far away and however many (to compare)", "")            \
-    X(FramePacing,   "GWS_FRAME_PACING",   "Rendering", Int, Live, 0, 2, "Frame pacing (vsync)",                    \
-      "With vsync on, a frame starts once the one before last is on screen, so every frame is one refresh long "    \
-      "(VK_KHR_present_wait; without it the frame time is smoothed). Low latency waits for the last frame",         \
-      "steady|off|low latency")                                                                                     \
+    X(FramePacing,   "GWS_FRAME_PACING",   "Rendering", Int, Live, 0, 3, "Frame pacing (vsync)",                    \
+      "With vsync on, a frame starts once the one before last is on screen, so every frame is one refresh long, "   \
+      "or once the one before that is, when the work does not fit (VK_KHR_present_wait; without it the frame time " \
+      "is smoothed). Low latency waits for the last frame. Two at a time: always the one before last (to compare)", \
+      "steady|off|low latency|two at a time")                                                                       \
     /* ---- Animation ---------------------------------------------------------------------------------------- */  \
     X(NoAnimLod,     "GWS_NO_ANIM_LOD",    "Animation", Flag, Live, 0, 1, "No animation LOD",                       \
       "Far characters animated every frame like near ones", "")                                                     \

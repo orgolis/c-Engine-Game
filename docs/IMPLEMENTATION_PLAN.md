@@ -150,7 +150,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] NEW-34 · Plants, grown trees, terrain and characters without a freeze (M)
 - [ ] NEW-35 · Card memory by kind, less for ray tracing and fixed pictures (M)
 - [ ] NEW-36 · A vertex of half the size (M)
-- [ ] NEW-37 · Frame times that go up and down (S)
+- [x] NEW-37 · Frame times that go up and down (S)
 
 ### Step 3: What a game cannot do without
 
@@ -567,9 +567,6 @@ this and lets the objects themselves come and go.
 - **NEW-36** (M) **A vertex of half the size.** 48 bytes today. Normal and tangent fit into 4
   bytes each. It touches every shader that reads vertices, so it is done alone. *Proof:* the
   same picture, and half the memory. *After* NEW-32, NEW-35.
-- **NEW-37** (S) **Frame times that go up and down.** In one view of a game the time jumps
-  between about 15 and 25 ms from frame to frame. Find out why. The spike recorder has to
-  notice such a pattern. *Proof:* the same view with even times.
 
 ### 3. What a game cannot do without
 

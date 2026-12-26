@@ -376,6 +376,102 @@ bool is_wait_zone(const char* n) {
 double overlap(double a0, double a1, double b0, double b1) { return std::max(0.0, std::min(a1, b1) - std::max(a0, b0)); }
 }  // namespace
 
+Alternation alternation(const double* ms, size_t n) {
+    Alternation a;
+    if (n < Alternation::kFrames) return a;
+    auto middle = [](std::vector<double>& v) {
+        std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
+        return v[v.size() / 2];
+    };
+    std::vector<double> all(ms, ms + n), lows, highs;
+    const double enough = std::max(2.0, middle(all) / 7.0);
+    for (size_t i = 1; i + 1 < n; ++i) {
+        const double in = ms[i] - ms[i - 1], out = ms[i + 1] - ms[i];
+        if (in > enough && out < -enough) highs.push_back(ms[i]);
+        else if (in < -enough && out > enough) lows.push_back(ms[i]);
+    }
+    if (lows.empty() || highs.empty() || static_cast<double>(lows.size() + highs.size()) < 0.9 * static_cast<double>(n - 2)) return a;
+    a.on = true;
+    a.short_ms = middle(lows);
+    a.long_ms = middle(highs);
+    return a;
+}
+
+namespace {
+// The stretch of a capture in which frames alternate, and the main thread's zones that
+// take longer in the long ones: what takes turns. Empty text: there is none.
+Issue find_alternation(const Capture& c) {
+    Issue is;
+    std::vector<double> ms;
+    for (const CapFrame& f : c.frames) ms.push_back(f.dur_us / 1000.0);
+    constexpr size_t W = Alternation::kFrames;
+    size_t from = 0, to = 0;   // the first stretch: windows that overlap
+    for (size_t i = 0; i + W <= ms.size(); i += 5) {
+        if (alternation(ms.data() + i, W).on) { if (!to) from = i; to = i + W; }
+        else if (to && i > to) break;
+    }
+    if (!to) return is;
+    const Alternation a = alternation(ms.data() + from, W);
+    const double limit = 0.5 * (a.short_ms + a.long_ms);
+    std::unordered_map<std::string_view, double> more;   // ms in a long frame less ms in a short one
+    double n_long = 0, n_short = 0;
+    for (size_t i = from; i < to; ++i) (ms[i] > limit ? n_long : n_short) += 1;
+    if (const CapTrack* mt = main_track(c); mt && n_long > 0 && n_short > 0)
+        for (const CapZone& z : mt->zones) {
+            const int fi = c.frame_at(z.start_us);
+            if (fi < static_cast<int>(from) || fi >= static_cast<int>(to)) continue;
+            more[z.name] += ms[static_cast<size_t>(fi)] > limit ? z.dur_us / 1000.0 / n_long : -z.dur_us / 1000.0 / n_short;
+        }
+    std::vector<std::pair<double, std::string_view>> by;
+    for (const auto& [name, d] : more) if (d > 0.1 * (a.long_ms - a.short_ms)) by.push_back({d, name});
+    std::sort(by.rbegin(), by.rend());
+    std::string what;
+    for (size_t k = 0; k < by.size() && k < 3; ++k) what += fmt("%s%s +%.1f ms", k ? ", " : "; the long ones have ", std::string(by[k].second).c_str(), by[k].first);
+    is.level = 1;
+    is.ts_us = c.frames[from].begin_us;
+    is.text = fmt("alternating frames: %.1f ms / %.1f ms, turn by turn for %zu frames%s", a.short_ms, a.long_ms, to - from, what.c_str());
+    return is;
+}
+
+// Frames of one refresh and of two, mixed: 13, 13, 27, 13, 27 ms. The long ones wait that much
+// longer for the screen: an earlier frame was finished too late for its refresh. (Judged one by
+// one they look like work for the card, which is busy while the loop waits.)
+Issue find_missed_refreshes(const Capture& c) {
+    Issue is;
+    const CapTrack* mt = main_track(c);
+    const auto vs = c.counters.find("frame.vsync");
+    if (!mt || c.frames.size() < 30 || (vs != c.counters.end() && !vs->second.empty() && vs->second.back() < 0.5)) return is;
+    std::vector<double> ms, waited(c.frames.size(), 0.0), shorts, longs, wait_short, wait_long;
+    for (const CapFrame& f : c.frames) ms.push_back(f.dur_us / 1000.0);
+    for (const CapZone& z : mt->zones)
+        if (std::string_view(z.name) == "wait_for_display")
+            if (const int i = c.frame_at(z.start_us); i >= 0) waited[static_cast<size_t>(i)] += z.dur_us / 1000.0;
+    auto middle = [](std::vector<double> v) {
+        std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
+        return v[v.size() / 2];
+    };
+    std::vector<double> sorted = ms;
+    std::sort(sorted.begin(), sorted.end());
+    const double one = sorted[sorted.size() / 4];   // up to half of the frames are long: not the median
+    size_t first = 0;
+    for (size_t i = 0; i < ms.size(); ++i) {
+        const bool two = ms[i] > 1.6 * one && ms[i] < 2.6 * one;
+        if (two && longs.empty()) first = i;
+        if (two)                    { longs.push_back(ms[i]);  wait_long.push_back(waited[i]); }
+        else if (ms[i] < 1.4 * one) { shorts.push_back(ms[i]); wait_short.push_back(waited[i]); }
+    }
+    const size_t n = ms.size();
+    if (longs.size() * 10 < n || (shorts.size() + longs.size()) * 10 < n * 9) return is;
+    const double a = middle(shorts), b = middle(longs);
+    if (middle(wait_long) - middle(wait_short) < 0.7 * (b - a)) return is;
+    is.level = 1;
+    is.ts_us = c.frames[first].begin_us;
+    is.text = fmt("missed refreshes: %zu of %zu frames take two (%.1f ms / %.1f ms), waiting for the screen; the frame before was "
+                  "finished too late -- less work for the card, or Frame pacing", longs.size(), n, a, b);
+    return is;
+}
+}  // namespace
+
 std::vector<FrameVerdict> diagnose(const Capture& c) {
     std::vector<FrameVerdict> out;
     const CapTrack* mt = main_track(c);
@@ -618,6 +714,8 @@ Summary summarize(const Capture& c) {
             is.push_back({1, fmt("%zu slow frame%s (over 1.5x the median): %s", s.verdicts.size(),
                                  s.verdicts.size() == 1 ? "" : "s", parts.c_str()), s.verdicts.front().begin_us});
         }
+        if (Issue a = find_alternation(c); !a.text.empty()) is.push_back(std::move(a));
+        if (Issue m = find_missed_refreshes(c); !m.text.empty()) is.push_back(std::move(m));
         // Frames that start unevenly: the time changes a lot from one frame to
         // the next even when the average is fine (the 0.9.41 pacing judder:
         // 23, 4, 22, 4 ms with vsync).
