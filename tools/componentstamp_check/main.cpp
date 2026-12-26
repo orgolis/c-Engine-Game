@@ -111,6 +111,7 @@ void source_part(const fs::path& root) {
             if (!std::regex_search(line, m, sig)) continue;
             const std::string name = m[1];
             if (m[3].matched) continue;                                   // const member
+            if (std::regex_search(line, std::regex(R"(^\s+(static|return)\s)"))) continue;   // has no component; a call
             bool skip = name.rfind("Get", 0) == 0 || name.rfind("Is", 0) == 0 ||
                         name.rfind("Has", 0) == 0;
             for (const char* e : exempt) skip = skip || name == e;

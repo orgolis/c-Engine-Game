@@ -69,6 +69,10 @@ static_assert(sizeof(CausticUniforms) == 384, "CausticUniforms must match causti
 
 class VulkanCausticsPass {
 public:
+    /// Without a caster the full size is kept for so many frames: one at the edge of the range
+    /// comes and goes.
+    static constexpr uint32_t kUnusedFrames = 7200;
+
     /// `resolution`: the caster and caustic maps' texels per side (512 / 1024 / 2048);
     /// the photon grid is half that. `material_layout`: the scene materials'
     /// descriptor-set layout (set 1 of the casters, set 0 of the receivers).

@@ -49,17 +49,11 @@ B.
   pass means overdraw. Tick **Count GPU work** first; it is off by default
   because the queries can cost GPU time on some drivers.
 - **Memory.** The heap by zone and GPU memory by file and line, live, with
-<<<<<<< ours
-  curves over the capture. *Over minutes* is the leak finder.
+  curves over the capture, and what the GPU memory is for. *Over minutes* is the
+  leak finder.
 - **Issues.** Spikes, uneven pacing, frames that take turns (*alternating
   frames: 14 ms / 25 ms*), missed refreshes, warnings and errors, memory growth,
   a GPU budget past 80 %, time in no zone. Click one to see it in the timeline.
-=======
-  curves over the capture, and what the GPU memory is for. *Over minutes* is the
-  leak finder.
-- **Issues.** Spikes, uneven pacing, warnings and errors, memory growth, a GPU
-  budget past 80 %, time in no zone. Click one to see it in the timeline.
->>>>>>> theirs
 - **Compare.** A against B, zone by zone, the largest change first.
 - **Lines.** Where inside a zone the time goes. "open" jumps to the line in VS
   Code.

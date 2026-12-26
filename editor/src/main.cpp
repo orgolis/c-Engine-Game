@@ -14065,7 +14065,8 @@ int main(int argc, char** argv) {
                 static PictureWait wait;
                 static const double from = glfwGetTime();
                 const bool loading = frame_count < 8 || !render_scene || asset_cache.loads_in_flight() > 0 ||
-                                     editor_state.tasks.active_count() > 0;
+                                     editor_state.tasks.active_count() > 0 || (rt_scene && !rt_scene->settled()) ||
+                                     foliage_renderer.loading() || terrain_meshes.loading() || skinned_actors.loading();
                 if (wait.ready(loading, glfwGetTime() - from) && render_scene && post_processing) {
                     if (loading) spdlog::warn("[picture] still loading after {:.0f} s: taken as it is", wait.most_seconds);
                     record_picture_capture(device, post_processing->get_output_vk_image(), post_processing->output_width(),

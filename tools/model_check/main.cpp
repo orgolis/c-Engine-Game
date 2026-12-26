@@ -187,7 +187,7 @@ static int check_targets(VulkanDevice& device, VkDescriptorSetLayout layout) {
         return gws::gpumem::last_frame().kinds[size_t(gws::gpumem::Kind::Targets)].bytes();
     };
     // `room` is what the editor calls once a frame, told whether the scene has any of it.
-    const auto check = [&](const char* what, double at_least, const std::function<void(bool)>& room) {
+    const auto check = [&](const char* what, double at_least, const std::function<void(bool)>& room, uint32_t frames = 1200) {
         using clock = std::chrono::steady_clock;
         const auto ms = [](clock::time_point from) { return std::chrono::duration<double, std::milli>(clock::now() - from).count(); };
         const int64_t none = targets();
@@ -197,7 +197,7 @@ static int check_targets(VulkanDevice& device, VkDescriptorSetLayout layout) {
         room(true);
         const double made = ms(from);
         const int64_t with = targets();
-        for (int i = 0; i < 1199; ++i) room(false);
+        for (uint32_t i = 1; i < frames; ++i) room(false);
         const bool waits = targets() == with;
         from = clock::now();
         room(false);
@@ -213,7 +213,7 @@ static int check_targets(VulkanDevice& device, VkDescriptorSetLayout layout) {
     const auto caustics = VulkanCausticsPass::create(&device, 2048, layout);
     if (caustics) {
         caustics->set_screen(depth, config.width, config.height);
-        check("caustics", 240.0, [&](bool any) { caustics->make_room(any); });
+        check("caustics", 240.0, [&](bool any) { caustics->make_room(any); }, VulkanCausticsPass::kUnusedFrames);
     } else ++failures;
     const auto water = caustics ? VulkanWaterPass::create(&device, picture.get(), hdr, kHdr, hdr, caustics->sampler(), config.width, config.height) : nullptr;
     if (water)   // it knows by itself whether there is water: the switch stands for some

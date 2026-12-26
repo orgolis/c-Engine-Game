@@ -79,8 +79,7 @@ bool VulkanCausticsPass::initialize(VulkanDevice* device, uint32_t resolution,
 }
 
 bool VulkanCausticsPass::make_room(bool thrown) {
-    // Without a caster the full size is kept for a while: one at the edge of the range comes and goes.
-    constexpr uint32_t kUnusedFrames = 1200;
+    // Without a caster the full size is kept for a minute or two: who walks past a glass now and
     unused_ = thrown ? 0 : unused_ + 1;
     const bool full = !no_memory_ && (thrown || ::gws::live::on(::gws::live::KeepTargets) || (at_full_size() && unused_ < kUnusedFrames));
     const uint32_t size = full ? resolution_ : std::min(kStandIn, resolution_);

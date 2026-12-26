@@ -538,7 +538,7 @@ void nothing_forgotten(const fs::path& root) {
     const std::map<std::string, std::set<std::string>> no_setting = {
         {"AudioSourceComponent", {"SetClipGuid" /* made from the path */, "SetPlaying" /* while the game runs */}},
         {"BiomeComponent", {"Touch", "Map"}},
-        {"FoliageComponent", {"Touch", "Scatter"}},
+        {"FoliageComponent", {"Touch", "Scatter", "ForgetScatter", "ForgetRegions"}},
         {"ScriptComponent", {"SetStatus" /* what came of running it */, "ClearParams"}},
         {"TerrainComponent",
          {"Flatten", "PaintSplatLocal", "ClearSettledFlow", "MarkDirty", "MarkAllDirty", "MarkDirtyRect", "ConsumeDirtyRect", "MarkSplatDirty",

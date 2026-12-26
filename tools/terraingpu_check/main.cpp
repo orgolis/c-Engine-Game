@@ -243,8 +243,13 @@ void the_shape(Card& card) {
     frame(true);
     check(right(seen_a) && right(seen_b), "the first frame shows all of the ground (" + say(seen_a) + "; " + say(seen_b) + ")");
     check(meshes.counts().missing == 0 && meshes.counts().terrains == 2 && meshes.counts().drawn == made, "and nothing is missing (" + std::to_string(made) + " pieces)");
+    // It begins coarse, and is as fine as it gets a few frames later.
+    int looked = 1;
+    while (meshes.loading() && looked < 200) { frame(false); ++looked; }
+    frame(true);
+    check(!meshes.loading() && right(seen_a) && right(seen_b), "after " + std::to_string(looked) + " frames it is as fine as it should be (" + say(seen_a) + ")");
     frame(false);
-    check(meshes.counts().made == 0, "a second look from the same place makes nothing");
+    check(meshes.counts().made == 0, "another look from the same place makes nothing");
 
     bool ok_a = true, ok_b = true, few = true;
     std::size_t looks = 0, steps = 0;

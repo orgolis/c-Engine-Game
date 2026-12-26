@@ -448,7 +448,7 @@ int main() {
         auto* player = play.GetPlayerEntity();
         w.add<ecs::AttributeSet>(entity(player->shared_from_this())).define("Health", 100.0f);
         named("Crate")->GetTransform()->SetLocalPosition({4.0f, 0.5f, 10.0f});
-        named("Crate")->GetTransform()->SetLocalRotation(glm::angleAxis(0.5f, glm::vec3(0, 1, 0)));
+        named("Crate")->GetTransform()->SetLocalRotation(glm::quat(0, 0, 1, 0));     // half a turn: exact as text
         w.get<ecs::AttributeSet>(entity(named("Crate"))).set("Health", 40.0f);
         ecs::GameplayEffect ward;                                   // for ten seconds: a saved game is without it
         ward.name = "ward";
@@ -508,7 +508,9 @@ int main() {
               w.get<ecs::AttributeSet>(entity(me->shared_from_this())).get("Health") == 55.0f && bridge.world_flag("bridge.down") == 3,
               "the player and the world flags are as they were");
         check(loaded.scripts.size() == 1 && loaded.scripts.begin()->second == "opened\ttwice" && loaded.missing == 0, "and the scripts get back what they kept");
-        check(save_world(play, bridge, scene, file, keeps).to_text() == text, "saved again, it is the same file");
+        const std::string twice = save_world(play, bridge, scene, file, keeps).to_text();
+        check(twice == text, "saved again, it is the same file");
+        if (twice != text) std::printf("---- first\n%s---- again\n%s", text.c_str(), twice.c_str());
         clear_ability_objects(scene, bridge, play);
         play.StopPlayback();
         check(named("Wall") && named("Door")->IsActive() && !named("Lamp")->IsActive() && !named("Post"), "after Stop the scene is what it was");

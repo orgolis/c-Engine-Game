@@ -138,7 +138,7 @@ caustics.
 Some effects draw into pictures of their own. Those of the caustics (up to 260 MB),
 of the water (12 bytes for each pixel of the scene), of see-through surfaces (33
 bytes a pixel) and of the volumetric fog (21 MB) are made when the scene first has
-such a thing, and let go 1200 frames after the last of it; a texel stands in for
+such a thing, and let go 7200 frames after the last of it; a texel stands in for
 them meanwhile. Making them waits for the GPU once. The debug switch *Keep every
 effect's pictures* (`GWS_KEEP_TARGETS`) holds them always, to compare.
 
