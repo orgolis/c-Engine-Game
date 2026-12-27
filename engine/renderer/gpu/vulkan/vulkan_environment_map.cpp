@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_environment_map.h"
+#include "gpu_memory.h"
 #include "vulkan_device.h"
 #include "equirect_to_cubemap_spirv.h"
 #include "ibl_irradiance_spirv.h"
@@ -156,13 +157,13 @@ void VulkanEnvironmentMap::destroy_ibl() {
     if (brdf_lut_sampler_ != VK_NULL_HANDLE) { vkDestroySampler  (vk, brdf_lut_sampler_, nullptr); brdf_lut_sampler_ = VK_NULL_HANDLE; }
     if (brdf_lut_view_    != VK_NULL_HANDLE) { vkDestroyImageView(vk, brdf_lut_view_,    nullptr); brdf_lut_view_    = VK_NULL_HANDLE; }
     if (brdf_lut_image_   != VK_NULL_HANDLE) { vkDestroyImage    (vk, brdf_lut_image_,   nullptr); brdf_lut_image_   = VK_NULL_HANDLE; }
-    if (brdf_lut_memory_  != VK_NULL_HANDLE) { vkFreeMemory      (vk, brdf_lut_memory_,  nullptr); brdf_lut_memory_  = VK_NULL_HANDLE; }
+    give_back(brdf_lut_memory_);
     if (prefiltered_view_    != VK_NULL_HANDLE) { vkDestroyImageView(vk, prefiltered_view_,    nullptr); prefiltered_view_    = VK_NULL_HANDLE; }
     if (prefiltered_image_   != VK_NULL_HANDLE) { vkDestroyImage    (vk, prefiltered_image_,   nullptr); prefiltered_image_   = VK_NULL_HANDLE; }
-    if (prefiltered_memory_  != VK_NULL_HANDLE) { vkFreeMemory      (vk, prefiltered_memory_,  nullptr); prefiltered_memory_  = VK_NULL_HANDLE; }
+    give_back(prefiltered_memory_);
     if (irradiance_view_    != VK_NULL_HANDLE) { vkDestroyImageView(vk, irradiance_view_,    nullptr); irradiance_view_    = VK_NULL_HANDLE; }
     if (irradiance_image_   != VK_NULL_HANDLE) { vkDestroyImage    (vk, irradiance_image_,   nullptr); irradiance_image_   = VK_NULL_HANDLE; }
-    if (irradiance_memory_  != VK_NULL_HANDLE) { vkFreeMemory      (vk, irradiance_memory_,  nullptr); irradiance_memory_  = VK_NULL_HANDLE; }
+    give_back(irradiance_memory_);
     ibl_baked_      = false;
     prefilter_mips_ = 0;
 }
@@ -174,7 +175,7 @@ void VulkanEnvironmentMap::destroy() {
     if (sampler_       != VK_NULL_HANDLE) { vkDestroySampler  (vk, sampler_,       nullptr); sampler_       = VK_NULL_HANDLE; }
     if (cubemap_view_  != VK_NULL_HANDLE) { vkDestroyImageView(vk, cubemap_view_,  nullptr); cubemap_view_  = VK_NULL_HANDLE; }
     if (cubemap_image_ != VK_NULL_HANDLE) { vkDestroyImage    (vk, cubemap_image_, nullptr); cubemap_image_ = VK_NULL_HANDLE; }
-    if (cubemap_memory_!= VK_NULL_HANDLE) { vkFreeMemory      (vk, cubemap_memory_,nullptr); cubemap_memory_= VK_NULL_HANDLE; }
+    give_back(cubemap_memory_);
     device_ = nullptr;
 }
 
@@ -233,15 +234,7 @@ bool VulkanEnvironmentMap::create_cubemap_image(VkFormat format) {
     if (vkCreateImage(vk, &ii, nullptr, &cubemap_image_) != VK_SUCCESS) {
         spdlog::error("VulkanEnvironmentMap: vkCreateImage failed"); return false;
     }
-    VkMemoryRequirements mr{};
-    vkGetImageMemoryRequirements(vk, cubemap_image_, &mr);
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize  = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(
-        mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &cubemap_memory_) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, cubemap_image_, cubemap_memory_, 0);
+    if (!memory_for(cubemap_image_, cubemap_memory_)) return false;
 
     VkImageViewCreateInfo vi{};
     vi.sType                       = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -276,26 +269,18 @@ void VulkanEnvironmentMap::upload_procedural_faces() {
     const VkDeviceSize bytes_total = bytes_per_face * 6;
 
     VkBuffer       staging      = VK_NULL_HANDLE;
-    VkDeviceMemory staging_mem  = VK_NULL_HANDLE;
+    GpuMemory      staging_mem  = VK_NULL_HANDLE;
     VkBufferCreateInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bi.size  = bytes_total;
     bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     vkCreateBuffer(vk, &bi, nullptr, &staging);
-    VkMemoryRequirements mr{};
-    vkGetBufferMemoryRequirements(vk, staging, &mr);
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize  = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(
-        mr.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    vkAllocateMemory(vk, &ai, nullptr, &staging_mem);
-    vkBindBufferMemory(vk, staging, staging_mem, 0);
-
     void* mapped = nullptr;
-    vkMapMemory(vk, staging_mem, 0, bytes_total, 0, &mapped);
+    if (!memory_for(staging, staging_mem, MemoryFor::Writing, &mapped)) {
+        vkDestroyBuffer(vk, staging, nullptr);
+        return;
+    }
     auto* dst = static_cast<uint16_t*>(mapped);
     for (uint32_t face = 0; face < 6; ++face) {
         for (uint32_t y = 0; y < face_size_; ++y) {
@@ -310,7 +295,6 @@ void VulkanEnvironmentMap::upload_procedural_faces() {
             }
         }
     }
-    vkUnmapMemory(vk, staging_mem);
 
     run_one_time_command(device_, [&](VkCommandBuffer cmd) {
         VkImageMemoryBarrier b{};
@@ -350,7 +334,7 @@ void VulkanEnvironmentMap::upload_procedural_faces() {
     });
 
     vkDestroyBuffer(vk, staging, nullptr);
-    vkFreeMemory(vk, staging_mem, nullptr);
+    give_back(staging_mem);
 }
 
 // ---- HDR equirectangular → cubemap (compute) ------------------------------
@@ -364,7 +348,7 @@ bool VulkanEnvironmentMap::build_from_equirect_buffer(const float* rgba_data,
     // Stage the equirectangular texture as a 2D R32G32B32A32_SFLOAT image
     // we can sample from in the compute shader.
     VkImage        src_image  = VK_NULL_HANDLE;
-    VkDeviceMemory src_memory = VK_NULL_HANDLE;
+    GpuMemory      src_memory = VK_NULL_HANDLE;
     VkImageView    src_view   = VK_NULL_HANDLE;
     VkSampler      src_sampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout dsl  = VK_NULL_HANDLE;
@@ -383,7 +367,7 @@ bool VulkanEnvironmentMap::build_from_equirect_buffer(const float* rgba_data,
         if (src_sampler != VK_NULL_HANDLE) vkDestroySampler(vk, src_sampler, nullptr);
         if (src_view  != VK_NULL_HANDLE) vkDestroyImageView(vk, src_view, nullptr);
         if (src_image != VK_NULL_HANDLE) vkDestroyImage(vk, src_image, nullptr);
-        if (src_memory != VK_NULL_HANDLE) vkFreeMemory(vk, src_memory, nullptr);
+        give_back(src_memory);
     };
 
     // -- create the equirect source image --
@@ -402,15 +386,7 @@ bool VulkanEnvironmentMap::build_from_equirect_buffer(const float* rgba_data,
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &src_image) != VK_SUCCESS) { cleanup(); return false; }
 
-    VkMemoryRequirements mr{};
-    vkGetImageMemoryRequirements(vk, src_image, &mr);
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize  = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(
-        mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &src_memory) != VK_SUCCESS) { cleanup(); return false; }
-    vkBindImageMemory(vk, src_image, src_memory, 0);
+    if (!memory_for(src_image, src_memory)) { cleanup(); return false; }
 
     VkImageViewCreateInfo vi{};
     vi.sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -427,27 +403,20 @@ bool VulkanEnvironmentMap::build_from_equirect_buffer(const float* rgba_data,
         const VkDeviceSize bytes =
             static_cast<VkDeviceSize>(src_width) * src_height * 4 * sizeof(float);
         VkBuffer       sb  = VK_NULL_HANDLE;
-        VkDeviceMemory sbm = VK_NULL_HANDLE;
+        GpuMemory      sbm = VK_NULL_HANDLE;
         VkBufferCreateInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bi.size  = bytes;
         bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         vkCreateBuffer(vk, &bi, nullptr, &sb);
-        VkMemoryRequirements smr{};
-        vkGetBufferMemoryRequirements(vk, sb, &smr);
-        VkMemoryAllocateInfo sai{};
-        sai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        sai.allocationSize  = smr.size;
-        sai.memoryTypeIndex = device_->find_memory_type(
-            smr.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        vkAllocateMemory(vk, &sai, nullptr, &sbm);
-        vkBindBufferMemory(vk, sb, sbm, 0);
         void* mapped = nullptr;
-        vkMapMemory(vk, sbm, 0, bytes, 0, &mapped);
+        if (!memory_for(sb, sbm, MemoryFor::Writing, &mapped)) {
+            vkDestroyBuffer(vk, sb, nullptr);
+            cleanup();
+            return false;
+        }
         std::memcpy(mapped, rgba_data, bytes);
-        vkUnmapMemory(vk, sbm);
 
         run_one_time_command(device_, [&](VkCommandBuffer cmd) {
             VkImageMemoryBarrier b{};
@@ -479,7 +448,7 @@ bool VulkanEnvironmentMap::build_from_equirect_buffer(const float* rgba_data,
                                  0, 0, nullptr, 0, nullptr, 1, &b);
         });
         vkDestroyBuffer(vk, sb, nullptr);
-        vkFreeMemory(vk, sbm, nullptr);
+        give_back(sbm);
     }
 
     // -- compute pipeline for the projection --
@@ -634,7 +603,7 @@ namespace {
 // Cube image with N mips, usage = sampled + storage + transfer_dst.
 struct CubeAlloc {
     VkImage        image  = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
+    GpuMemory      memory = VK_NULL_HANDLE;
 };
 
 bool create_cube_storage(VulkanDevice* device, uint32_t face_size, uint32_t mips,
@@ -654,15 +623,7 @@ bool create_cube_storage(VulkanDevice* device, uint32_t face_size, uint32_t mips
     ii.flags         = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &out.image) != VK_SUCCESS) return false;
-    VkMemoryRequirements mr{};
-    vkGetImageMemoryRequirements(vk, out.image, &mr);
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize  = mr.size;
-    ai.memoryTypeIndex = device->find_memory_type(mr.memoryTypeBits,
-                                                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &out.memory) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, out.image, out.memory, 0);
+    if (!memory_for(out.image, out.memory)) return false;
     return true;
 }
 
@@ -978,15 +939,7 @@ bool VulkanEnvironmentMap::bake_brdf_lut(uint32_t size) {
     ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &brdf_lut_image_) != VK_SUCCESS) return false;
-    VkMemoryRequirements mr{};
-    vkGetImageMemoryRequirements(vk, brdf_lut_image_, &mr);
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize  = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits,
-                                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &brdf_lut_memory_) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, brdf_lut_image_, brdf_lut_memory_, 0);
+    if (!memory_for(brdf_lut_image_, brdf_lut_memory_)) return false;
 
     VkImageViewCreateInfo vi{};
     vi.sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;

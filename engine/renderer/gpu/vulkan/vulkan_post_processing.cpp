@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_post_processing.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "vulkan_device.h"
 #include "vulkan_shader_registry.h"
@@ -96,7 +97,7 @@ void VulkanPostProcessing::create_output_image() {
     VkImageCreateInfo image_info{};
     image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     image_info.imageType = VK_IMAGE_TYPE_2D;
-    image_info.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    image_info.format = output_format();
     image_info.extent = {config_.width, config_.height, 1};
     image_info.mipLevels = 1;
     image_info.arrayLayers = 1;
@@ -113,26 +114,16 @@ void VulkanPostProcessing::create_output_image() {
         throw std::runtime_error("Failed to create output image");
     }
     
-    VkMemoryRequirements mem_reqs;
-    vkGetImageMemoryRequirements(vk_device, output_image_, &mem_reqs);
-    
-    VkMemoryAllocateInfo alloc_info{};
-    alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    alloc_info.allocationSize = mem_reqs.size;
-    alloc_info.memoryTypeIndex = device_->find_memory_type(
-        mem_reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    
-    if (vkAllocateMemory(vk_device, &alloc_info, nullptr, &output_memory_) != VK_SUCCESS) {
+    if (!memory_for(output_image_, output_memory_)) {
         throw std::runtime_error("Failed to allocate output image memory");
     }
     
-    vkBindImageMemory(vk_device, output_image_, output_memory_, 0);
     
     VkImageViewCreateInfo view_info{};
     view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     view_info.image = output_image_;
     view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    view_info.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    view_info.format = output_format();
     view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     view_info.subresourceRange.baseMipLevel = 0;
     view_info.subresourceRange.levelCount = 1;
@@ -161,7 +152,7 @@ void VulkanPostProcessing::create_bloom_resources() {
         VkImageCreateInfo image_info{};
         image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         image_info.imageType = VK_IMAGE_TYPE_2D;
-        image_info.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        image_info.format = kLitFormat;
         image_info.extent = {mip_width, mip_height, 1};
         image_info.mipLevels = 1;
         image_info.arrayLayers = 1;
@@ -174,26 +165,16 @@ void VulkanPostProcessing::create_bloom_resources() {
             throw std::runtime_error("Failed to create bloom mip image");
         }
         
-        VkMemoryRequirements mem_reqs;
-        vkGetImageMemoryRequirements(vk_device, bloom_mips_[i], &mem_reqs);
-        
-        VkMemoryAllocateInfo alloc_info{};
-        alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        alloc_info.allocationSize = mem_reqs.size;
-        alloc_info.memoryTypeIndex = device_->find_memory_type(
-            mem_reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        
-        if (vkAllocateMemory(vk_device, &alloc_info, nullptr, &bloom_mip_memories_[i]) != VK_SUCCESS) {
+        if (!memory_for(bloom_mips_[i], bloom_mip_memories_[i])) {
             throw std::runtime_error("Failed to allocate bloom mip memory");
         }
         
-        vkBindImageMemory(vk_device, bloom_mips_[i], bloom_mip_memories_[i], 0);
         
         VkImageViewCreateInfo view_info{};
         view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         view_info.image = bloom_mips_[i];
         view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        view_info.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        view_info.format = kLitFormat;
         view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         view_info.subresourceRange.baseMipLevel = 0;
         view_info.subresourceRange.levelCount = 1;
@@ -227,20 +208,10 @@ void VulkanPostProcessing::create_taa_resources() {
         throw std::runtime_error("Failed to create TAA history image");
     }
     
-    VkMemoryRequirements mem_reqs;
-    vkGetImageMemoryRequirements(vk_device, taa_history_, &mem_reqs);
-    
-    VkMemoryAllocateInfo alloc_info{};
-    alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    alloc_info.allocationSize = mem_reqs.size;
-    alloc_info.memoryTypeIndex = device_->find_memory_type(
-        mem_reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    
-    if (vkAllocateMemory(vk_device, &alloc_info, nullptr, &taa_history_memory_) != VK_SUCCESS) {
+    if (!memory_for(taa_history_, taa_history_memory_)) {
         throw std::runtime_error("Failed to allocate TAA history memory");
     }
     
-    vkBindImageMemory(vk_device, taa_history_, taa_history_memory_, 0);
     
     VkImageViewCreateInfo view_info{};
     view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -262,7 +233,7 @@ void VulkanPostProcessing::create_bloom_render_pass() {
     VkDevice vk_device = device_->get_device();
 
     VkAttachmentDescription color{};
-    color.format         = VK_FORMAT_R16G16B16A16_SFLOAT;
+    color.format         = kLitFormat;
     color.samples        = VK_SAMPLE_COUNT_1_BIT;
     color.loadOp         = VK_ATTACHMENT_LOAD_OP_CLEAR;
     color.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
@@ -499,7 +470,7 @@ void VulkanPostProcessing::create_bloom_chain() {
     try {
         // The up pass: LOAD what the down pass left, add to it.
         VkAttachmentDescription color{};
-        color.format         = VK_FORMAT_R16G16B16A16_SFLOAT;
+        color.format         = kLitFormat;
         color.samples        = VK_SAMPLE_COUNT_1_BIT;
         color.loadOp         = VK_ATTACHMENT_LOAD_OP_LOAD;
         color.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
@@ -740,16 +711,9 @@ void VulkanPostProcessing::create_taa_output_image() {
         throw std::runtime_error("Failed to create TAA output image");
     }
 
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(vk_device, taa_output_image_, &req);
-    VkMemoryAllocateInfo alloc{};
-    alloc.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    alloc.allocationSize  = req.size;
-    alloc.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk_device, &alloc, nullptr, &taa_output_memory_) != VK_SUCCESS) {
+    if (!memory_for(taa_output_image_, taa_output_memory_)) {
         throw std::runtime_error("Failed to allocate TAA output memory");
     }
-    vkBindImageMemory(vk_device, taa_output_image_, taa_output_memory_, 0);
 
     VkImageViewCreateInfo view_info{};
     view_info.sType    = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -1044,7 +1008,7 @@ void VulkanPostProcessing::create_tonemap_render_pass() {
     VkDevice vk_device = device_->get_device();
 
     VkAttachmentDescription color{};
-    color.format         = VK_FORMAT_R16G16B16A16_SFLOAT;
+    color.format         = output_format();
     color.samples        = VK_SAMPLE_COUNT_1_BIT;
     color.loadOp         = VK_ATTACHMENT_LOAD_OP_CLEAR;
     color.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
@@ -1770,7 +1734,7 @@ void VulkanPostProcessing::cleanup() {
     
     for (auto memory : bloom_mip_memories_) {
         if (memory != VK_NULL_HANDLE) {
-            vkFreeMemory(vk_device, memory, nullptr);
+            give_back(memory);
         }
     }
     bloom_mip_memories_.clear();
@@ -1785,10 +1749,7 @@ void VulkanPostProcessing::cleanup() {
         bloom_output_ = VK_NULL_HANDLE;
     }
     
-    if (bloom_output_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, bloom_output_memory_, nullptr);
-        bloom_output_memory_ = VK_NULL_HANDLE;
-    }
+    give_back(bloom_output_memory_);
     
     // Cleanup TAA resources
     if (taa_history_view_ != VK_NULL_HANDLE) {
@@ -1801,10 +1762,7 @@ void VulkanPostProcessing::cleanup() {
         taa_history_ = VK_NULL_HANDLE;
     }
     
-    if (taa_history_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, taa_history_memory_, nullptr);
-        taa_history_memory_ = VK_NULL_HANDLE;
-    }
+    give_back(taa_history_memory_);
     
     // Cleanup output resources
     if (output_view_ != VK_NULL_HANDLE) {
@@ -1817,10 +1775,7 @@ void VulkanPostProcessing::cleanup() {
         output_image_ = VK_NULL_HANDLE;
     }
     
-    if (output_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, output_memory_, nullptr);
-        output_memory_ = VK_NULL_HANDLE;
-    }
+    give_back(output_memory_);
 
     if (input_sampler_ != VK_NULL_HANDLE) {
         vkDestroySampler(vk_device, input_sampler_, nullptr);
@@ -1901,10 +1856,7 @@ void VulkanPostProcessing::cleanup() {
         vkDestroyImage(vk_device, taa_output_image_, nullptr);
         taa_output_image_ = VK_NULL_HANDLE;
     }
-    if (taa_output_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, taa_output_memory_, nullptr);
-        taa_output_memory_ = VK_NULL_HANDLE;
-    }
+    give_back(taa_output_memory_);
 
     // Auto-exposure resources.
     if (auto_exposure_pipeline_ != VK_NULL_HANDLE) {
@@ -1932,10 +1884,7 @@ void VulkanPostProcessing::cleanup() {
         vkDestroyBuffer(vk_device, auto_exposure_buffer_, nullptr);
         auto_exposure_buffer_ = VK_NULL_HANDLE;
     }
-    if (auto_exposure_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, auto_exposure_memory_, nullptr);
-        auto_exposure_memory_ = VK_NULL_HANDLE;
-    }
+    give_back(auto_exposure_memory_);
     auto_exposure_initialized_ = false;
 
     // FXAA resources.
@@ -1976,10 +1925,7 @@ void VulkanPostProcessing::cleanup() {
         vkDestroyImage(vk_device, fxaa_intermediate_image_, nullptr);
         fxaa_intermediate_image_ = VK_NULL_HANDLE;
     }
-    if (fxaa_intermediate_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, fxaa_intermediate_memory_, nullptr);
-        fxaa_intermediate_memory_ = VK_NULL_HANDLE;
-    }
+    give_back(fxaa_intermediate_memory_);
     fxaa_initialized_ = false;
 
     // Colour-FX resources.
@@ -1992,7 +1938,7 @@ void VulkanPostProcessing::cleanup() {
     if (colorfx_sampler_ != VK_NULL_HANDLE) { vkDestroySampler(vk_device, colorfx_sampler_, nullptr); colorfx_sampler_ = VK_NULL_HANDLE; }
     if (colorfx_intermediate_view_ != VK_NULL_HANDLE) { vkDestroyImageView(vk_device, colorfx_intermediate_view_, nullptr); colorfx_intermediate_view_ = VK_NULL_HANDLE; }
     if (colorfx_intermediate_image_ != VK_NULL_HANDLE) { vkDestroyImage(vk_device, colorfx_intermediate_image_, nullptr); colorfx_intermediate_image_ = VK_NULL_HANDLE; }
-    if (colorfx_intermediate_memory_ != VK_NULL_HANDLE) { vkFreeMemory(vk_device, colorfx_intermediate_memory_, nullptr); colorfx_intermediate_memory_ = VK_NULL_HANDLE; }
+    give_back(colorfx_intermediate_memory_);
     colorfx_initialized_ = false;
 
     // Drop the shader registry last so its cached VkShaderModules are torn
@@ -2005,7 +1951,7 @@ void VulkanPostProcessing::cleanup() {
 namespace {
 
 bool create_auto_exposure_resources(VulkanDevice* device,
-                                     VkBuffer& buffer, VkDeviceMemory& mem,
+                                     VkBuffer& buffer, GpuMemory& mem,
                                      VkSampler& sampler) {
     VkDevice vk = device->get_device();
 
@@ -2019,15 +1965,7 @@ bool create_auto_exposure_resources(VulkanDevice* device,
                      VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(vk, &bi, nullptr, &buffer) != VK_SUCCESS) return false;
-    VkMemoryRequirements mr{};
-    vkGetBufferMemoryRequirements(vk, buffer, &mr);
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize  = mr.size;
-    ai.memoryTypeIndex = device->find_memory_type(
-        mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &mem) != VK_SUCCESS) return false;
-    vkBindBufferMemory(vk, buffer, mem, 0);
+    if (!memory_for(buffer, mem)) return false;
 
     // Linear sampler for sampling HDR — the strided fetch in the compute
     // shader uses texelFetch so the sampler is mostly nominal, but Vulkan
@@ -2229,7 +2167,7 @@ bool VulkanPostProcessing::init_fxaa_resources() {
         VkImageCreateInfo ii{};
         ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         ii.imageType     = VK_IMAGE_TYPE_2D;
-        ii.format        = VK_FORMAT_R16G16B16A16_SFLOAT;
+        ii.format        = output_format();
         ii.extent        = { config_.width, config_.height, 1 };
         ii.mipLevels     = 1;
         ii.arrayLayers   = 1;
@@ -2241,23 +2179,15 @@ bool VulkanPostProcessing::init_fxaa_resources() {
         if (vkCreateImage(vk, &ii, nullptr, &fxaa_intermediate_image_) != VK_SUCCESS) {
             spdlog::error("FXAA: failed to create intermediate image"); return false;
         }
-        VkMemoryRequirements mr{};
-        vkGetImageMemoryRequirements(vk, fxaa_intermediate_image_, &mr);
-        VkMemoryAllocateInfo ai{};
-        ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize  = mr.size;
-        ai.memoryTypeIndex = device_->find_memory_type(
-            mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(vk, &ai, nullptr, &fxaa_intermediate_memory_) != VK_SUCCESS) {
+        if (!memory_for(fxaa_intermediate_image_, fxaa_intermediate_memory_)) {
             spdlog::error("FXAA: alloc failed"); return false;
         }
-        vkBindImageMemory(vk, fxaa_intermediate_image_, fxaa_intermediate_memory_, 0);
 
         VkImageViewCreateInfo vi{};
         vi.sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         vi.image            = fxaa_intermediate_image_;
         vi.viewType         = VK_IMAGE_VIEW_TYPE_2D;
-        vi.format           = VK_FORMAT_R16G16B16A16_SFLOAT;
+        vi.format           = output_format();
         vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         vi.subresourceRange.levelCount = 1;
         vi.subresourceRange.layerCount = 1;
@@ -2282,7 +2212,7 @@ bool VulkanPostProcessing::init_fxaa_resources() {
     // shader overwrites every pixel anyway — DONT_CARE is also valid.
     {
         VkAttachmentDescription att{};
-        att.format         = VK_FORMAT_R16G16B16A16_SFLOAT;
+        att.format         = output_format();
         att.samples        = VK_SAMPLE_COUNT_1_BIT;
         att.loadOp         = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         att.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
@@ -2562,7 +2492,7 @@ bool VulkanPostProcessing::init_colorfx_resources() {
         VkImageCreateInfo ii{};
         ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         ii.imageType     = VK_IMAGE_TYPE_2D;
-        ii.format        = VK_FORMAT_R16G16B16A16_SFLOAT;
+        ii.format        = output_format();
         ii.extent        = { config_.width, config_.height, 1 };
         ii.mipLevels     = 1;
         ii.arrayLayers   = 1;
@@ -2572,19 +2502,12 @@ bool VulkanPostProcessing::init_colorfx_resources() {
         ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
         ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vkCreateImage(vk, &ii, nullptr, &colorfx_intermediate_image_) != VK_SUCCESS) return false;
-        VkMemoryRequirements mr{};
-        vkGetImageMemoryRequirements(vk, colorfx_intermediate_image_, &mr);
-        VkMemoryAllocateInfo ai{};
-        ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize  = mr.size;
-        ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(vk, &ai, nullptr, &colorfx_intermediate_memory_) != VK_SUCCESS) return false;
-        vkBindImageMemory(vk, colorfx_intermediate_image_, colorfx_intermediate_memory_, 0);
+        if (!memory_for(colorfx_intermediate_image_, colorfx_intermediate_memory_)) return false;
         VkImageViewCreateInfo vi{};
         vi.sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         vi.image            = colorfx_intermediate_image_;
         vi.viewType         = VK_IMAGE_VIEW_TYPE_2D;
-        vi.format           = VK_FORMAT_R16G16B16A16_SFLOAT;
+        vi.format           = output_format();
         vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         vi.subresourceRange.levelCount = 1;
         vi.subresourceRange.layerCount = 1;
@@ -2602,7 +2525,7 @@ bool VulkanPostProcessing::init_colorfx_resources() {
     }
     {
         VkAttachmentDescription att{};
-        att.format         = VK_FORMAT_R16G16B16A16_SFLOAT;
+        att.format         = output_format();
         att.samples        = VK_SAMPLE_COUNT_1_BIT;
         att.loadOp         = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         att.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;

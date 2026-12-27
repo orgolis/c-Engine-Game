@@ -15,6 +15,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 #include <memory>
@@ -78,14 +80,14 @@ private:
 
     // 3D occupancy grid.
     VkImage        voxel_image_  = VK_NULL_HANDLE;
-    VkDeviceMemory voxel_memory_ = VK_NULL_HANDLE;
+    GpuMemory      voxel_memory_ = VK_NULL_HANDLE;
     VkImageView    voxel_storage_view_ = VK_NULL_HANDLE; // image3D (write)
     VkImageView    voxel_sampled_view_ = VK_NULL_HANDLE; // sampler3D (read)
     VkSampler      voxel_sampler_      = VK_NULL_HANDLE;
 
     // Volume params UBO (host-visible).
     VkBuffer       vol_ubo_        = VK_NULL_HANDLE;
-    VkDeviceMemory vol_ubo_memory_ = VK_NULL_HANDLE;
+    GpuMemory      vol_ubo_memory_ = VK_NULL_HANDLE;
     void*          vol_ubo_mapped_ = nullptr;
 
     // Voxelization graphics pipeline (attachment-less).
@@ -99,7 +101,7 @@ private:
 
     // Occlusion output image.
     VkImage        ao_image_   = VK_NULL_HANDLE;
-    VkDeviceMemory ao_memory_  = VK_NULL_HANDLE;
+    GpuMemory      ao_memory_  = VK_NULL_HANDLE;
     VkImageView    ao_view_    = VK_NULL_HANDLE;
     VkSampler      ao_sampler_ = VK_NULL_HANDLE;
 

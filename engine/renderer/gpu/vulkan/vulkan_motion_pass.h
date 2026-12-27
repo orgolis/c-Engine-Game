@@ -16,6 +16,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include "last_view.h"
 
 #include <vulkan/vulkan.h>
@@ -55,7 +57,7 @@ public:
 
     /// The motion as colours over a finished picture (RGBA16F, ready to be read, before and after),
     /// in the same frame after run(). `picture` stays the same until forget_target().
-    void show(VkCommandBuffer cmd, VkImageView picture, uint32_t width, uint32_t height);
+    void show(VkCommandBuffer cmd, VkImageView picture, VkFormat format, uint32_t width, uint32_t height);
 
     VkImageView get_view() const { return view_; }
     VkImage     get_image() const { return image_; }
@@ -70,7 +72,7 @@ public:
 private:
     struct Buffer {
         VkBuffer        buffer = VK_NULL_HANDLE;
-        VkDeviceMemory  memory = VK_NULL_HANDLE;
+        GpuMemory       memory = VK_NULL_HANDLE;
         void*           at = nullptr;
         VkDeviceSize    room = 0;
         VkDescriptorSet set = VK_NULL_HANDLE;
@@ -79,7 +81,7 @@ private:
     bool make();
     bool make_target(const Depth& depth);
     bool fill(Buffer& b, const Depth& depth, const LastView& camera, const std::vector<glm::mat4>& moves);
-    bool make_show(VkImageView picture, uint32_t width, uint32_t height);
+    bool make_show(VkImageView picture, VkFormat format, uint32_t width, uint32_t height);
     enum class What { Camera, Objects, ObjectsClamped, Skinned, SkinnedClamped, Show };
     VkPipeline pipeline(What what);
 
@@ -92,7 +94,7 @@ private:
     VkPipeline            camera_ = VK_NULL_HANDLE, objects_ = VK_NULL_HANDLE, objects_clamp_ = VK_NULL_HANDLE;
     VkPipeline            skinned_ = VK_NULL_HANDLE, skinned_clamp_ = VK_NULL_HANDLE;
     VkImage               image_ = VK_NULL_HANDLE;
-    VkDeviceMemory        memory_ = VK_NULL_HANDLE;
+    GpuMemory        memory_ = VK_NULL_HANDLE;
     VkImageView           view_ = VK_NULL_HANDLE;
     VkFramebuffer         framebuffer_ = VK_NULL_HANDLE;
     uint32_t              width_ = 0, height_ = 0;

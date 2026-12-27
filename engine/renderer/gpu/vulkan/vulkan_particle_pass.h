@@ -1,4 +1,6 @@
 #pragma once
+
+#include "gpu_memory.h"
 // ============================================================================
 // VulkanParticlePass — draws the CPU particle simulation's billboards (3.9).
 //
@@ -98,7 +100,7 @@ public:
 private:
     std::unique_ptr<Texture> atlas_;
     VkBuffer       rects_        = VK_NULL_HANDLE;
-    VkDeviceMemory rects_memory_ = VK_NULL_HANDLE;
+    GpuMemory      rects_memory_ = VK_NULL_HANDLE;
     void*          rects_mapped_ = nullptr;
     void write_atlas_descriptor();
     glm::vec3 sun_dir_{0.0f, -1.0f, 0.0f}, sun_color_{1.0f};
@@ -134,11 +136,11 @@ private:
     // frame overwrote what the last one might still be reading).
     struct Slot {
         VkBuffer       ibo        = VK_NULL_HANDLE;
-        VkDeviceMemory ibo_memory = VK_NULL_HANDLE;
+        GpuMemory      ibo_memory = VK_NULL_HANDLE;
         void*          ibo_mapped = nullptr;
         uint32_t       ibo_quads  = 0;
         VkBuffer       vbo        = VK_NULL_HANDLE;
-        VkDeviceMemory vbo_memory = VK_NULL_HANDLE;
+        GpuMemory      vbo_memory = VK_NULL_HANDLE;
         void*          vbo_mapped = nullptr;
         size_t         vbo_bytes  = 0;
     };

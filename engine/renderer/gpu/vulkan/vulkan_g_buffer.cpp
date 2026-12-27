@@ -4,6 +4,8 @@
  */
 
 #include "vulkan_g_buffer.h"
+#include "target_formats.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "vulkan_indirect_draws.h"
 #include "vulkan_device.h"
@@ -52,12 +54,12 @@ std::unique_ptr<VulkanGBuffer> VulkanGBuffer::create(VulkanDevice* device,
     VkPhysicalDevice physical_device = device->get_physical_device();
     
     try {
-        // The RGBA16F image template (the normal target copies it). There is no
+        // The image template (the normal target copies it). There is no
         // position target any more: every reader rebuilds positions from depth (F5).
         VkImageCreateInfo pos_info{};
         pos_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         pos_info.imageType = VK_IMAGE_TYPE_2D;
-        pos_info.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        pos_info.format = kNormalFormat;
         pos_info.extent = {config.width, config.height, 1};
         pos_info.mipLevels = 1;
         pos_info.arrayLayers = 1;
@@ -71,7 +73,7 @@ std::unique_ptr<VulkanGBuffer> VulkanGBuffer::create(VulkanDevice* device,
         VkImageViewCreateInfo pos_view_info{};
         pos_view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         pos_view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        pos_view_info.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        pos_view_info.format = kNormalFormat;
         pos_view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         pos_view_info.subresourceRange.baseMipLevel = 0;
         pos_view_info.subresourceRange.levelCount = 1;
@@ -79,27 +81,17 @@ std::unique_ptr<VulkanGBuffer> VulkanGBuffer::create(VulkanDevice* device,
         pos_view_info.subresourceRange.layerCount = 1;
         
         
-        // Create normal image (RGBA16F)
+        // Create normal image
         VkImageCreateInfo norm_info = pos_info;
         if (config.readable) norm_info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         if (vkCreateImage(vk_device, &norm_info, nullptr, &gbuffer->normal_image_) != VK_SUCCESS) {
             throw std::runtime_error("Failed to create normal image");
         }
         
-        VkMemoryRequirements norm_mem_reqs;
-        vkGetImageMemoryRequirements(vk_device, gbuffer->normal_image_, &norm_mem_reqs);
-        
-        VkMemoryAllocateInfo norm_alloc{};
-        norm_alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        norm_alloc.allocationSize = norm_mem_reqs.size;
-        norm_alloc.memoryTypeIndex = device->find_memory_type(
-            norm_mem_reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        
-        if (vkAllocateMemory(vk_device, &norm_alloc, nullptr, &gbuffer->normal_memory_) != VK_SUCCESS) {
+        if (!memory_for(gbuffer->normal_image_, gbuffer->normal_memory_)) {
             throw std::runtime_error("Failed to allocate memory for normal image");
         }
         
-        vkBindImageMemory(vk_device, gbuffer->normal_image_, gbuffer->normal_memory_, 0);
         
         VkImageViewCreateInfo norm_view_info = pos_view_info;
         norm_view_info.image = gbuffer->normal_image_;
@@ -116,20 +108,10 @@ std::unique_ptr<VulkanGBuffer> VulkanGBuffer::create(VulkanDevice* device,
             throw std::runtime_error("Failed to create albedo image");
         }
         
-        VkMemoryRequirements alb_mem_reqs;
-        vkGetImageMemoryRequirements(vk_device, gbuffer->albedo_image_, &alb_mem_reqs);
-        
-        VkMemoryAllocateInfo alb_alloc{};
-        alb_alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        alb_alloc.allocationSize = alb_mem_reqs.size;
-        alb_alloc.memoryTypeIndex = device->find_memory_type(
-            alb_mem_reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        
-        if (vkAllocateMemory(vk_device, &alb_alloc, nullptr, &gbuffer->albedo_memory_) != VK_SUCCESS) {
+        if (!memory_for(gbuffer->albedo_image_, gbuffer->albedo_memory_)) {
             throw std::runtime_error("Failed to allocate memory for albedo image");
         }
         
-        vkBindImageMemory(vk_device, gbuffer->albedo_image_, gbuffer->albedo_memory_, 0);
         
         VkImageViewCreateInfo alb_view_info = pos_view_info;
         alb_view_info.image = gbuffer->albedo_image_;
@@ -148,20 +130,10 @@ std::unique_ptr<VulkanGBuffer> VulkanGBuffer::create(VulkanDevice* device,
             throw std::runtime_error("Failed to create material image");
         }
         
-        VkMemoryRequirements mat_mem_reqs;
-        vkGetImageMemoryRequirements(vk_device, gbuffer->material_image_, &mat_mem_reqs);
-        
-        VkMemoryAllocateInfo mat_alloc{};
-        mat_alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        mat_alloc.allocationSize = mat_mem_reqs.size;
-        mat_alloc.memoryTypeIndex = device->find_memory_type(
-            mat_mem_reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        
-        if (vkAllocateMemory(vk_device, &mat_alloc, nullptr, &gbuffer->material_memory_) != VK_SUCCESS) {
+        if (!memory_for(gbuffer->material_image_, gbuffer->material_memory_)) {
             throw std::runtime_error("Failed to allocate memory for material image");
         }
         
-        vkBindImageMemory(vk_device, gbuffer->material_image_, gbuffer->material_memory_, 0);
         
         VkImageViewCreateInfo mat_view_info = alb_view_info;
         mat_view_info.image = gbuffer->material_image_;
@@ -176,15 +148,8 @@ std::unique_ptr<VulkanGBuffer> VulkanGBuffer::create(VulkanDevice* device,
             VkImageCreateInfo sur_info = alb_info;
             if (vkCreateImage(vk_device, &sur_info, nullptr, &gbuffer->surface_image_) != VK_SUCCESS)
                 throw std::runtime_error("Failed to create surface image");
-            VkMemoryRequirements sur_reqs;
-            vkGetImageMemoryRequirements(vk_device, gbuffer->surface_image_, &sur_reqs);
-            VkMemoryAllocateInfo sur_alloc{};
-            sur_alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-            sur_alloc.allocationSize = sur_reqs.size;
-            sur_alloc.memoryTypeIndex = device->find_memory_type(sur_reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-            if (vkAllocateMemory(vk_device, &sur_alloc, nullptr, &gbuffer->surface_memory_) != VK_SUCCESS)
+            if (!memory_for(gbuffer->surface_image_, gbuffer->surface_memory_))
                 throw std::runtime_error("Failed to allocate memory for surface image");
-            vkBindImageMemory(vk_device, gbuffer->surface_image_, gbuffer->surface_memory_, 0);
             VkImageViewCreateInfo sur_view = alb_view_info;
             sur_view.image = gbuffer->surface_image_;
             if (vkCreateImageView(vk_device, &sur_view, nullptr, &gbuffer->surface_view_) != VK_SUCCESS)
@@ -200,20 +165,10 @@ std::unique_ptr<VulkanGBuffer> VulkanGBuffer::create(VulkanDevice* device,
             throw std::runtime_error("Failed to create depth image");
         }
         
-        VkMemoryRequirements depth_mem_reqs;
-        vkGetImageMemoryRequirements(vk_device, gbuffer->depth_image_, &depth_mem_reqs);
-        
-        VkMemoryAllocateInfo depth_alloc{};
-        depth_alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        depth_alloc.allocationSize = depth_mem_reqs.size;
-        depth_alloc.memoryTypeIndex = device->find_memory_type(
-            depth_mem_reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        
-        if (vkAllocateMemory(vk_device, &depth_alloc, nullptr, &gbuffer->depth_memory_) != VK_SUCCESS) {
+        if (!memory_for(gbuffer->depth_image_, gbuffer->depth_memory_)) {
             throw std::runtime_error("Failed to allocate memory for depth image");
         }
         
-        vkBindImageMemory(vk_device, gbuffer->depth_image_, gbuffer->depth_memory_, 0);
         
         VkImageViewCreateInfo depth_view_info = pos_view_info;
         depth_view_info.image = gbuffer->depth_image_;
@@ -266,7 +221,7 @@ void VulkanGBuffer::create_render_pass() {
     std::vector<VkAttachmentDescription> attachments(5);
 
     // Normal attachment
-    attachments[0].format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    attachments[0].format = kNormalFormat;
     attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
     attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -396,7 +351,7 @@ void VulkanGBuffer::begin_geometry_pass(VkCommandBuffer cmd) {
     begin_info.renderArea.extent = drawn(config_.width, config_.height);
     
     std::vector<VkClearValue> clear_values(5);
-    clear_values[0].color = {{0.0f, 0.0f, 1.0f, 0.0f}};  // Normal default (0, 0, 1)
+    clear_values[0].color = {{0.0f, 0.0f, 0.0f, 0.0f}};  // no surface (normal_target.glsl)
     clear_values[1].color = {{0.04f, 0.04f, 0.04f, 0.0f}};  // Dark gray background
     // Layout per the scene fragment shader: (emissive.rgb, ao). emissive
     // must clear to 0 so the lighting pass doesn't add a phantom glow on
@@ -582,9 +537,9 @@ bool VulkanGBuffer::ensure_instance_capacity(InstanceSlot& slot, VkDeviceSize by
     VkDevice vk_device = device_->get_device();
     // Safe without waiting: this slot was last read three frames ago (see the
     // header), and only this frame's slot is ever replaced.
-    if (slot.mapped)            { vkUnmapMemory(vk_device, slot.memory); slot.mapped = nullptr; }
+    slot.mapped = nullptr;
     if (slot.buffer)            { vkDestroyBuffer(vk_device, slot.buffer, nullptr); slot.buffer = VK_NULL_HANDLE; }
-    if (slot.memory)            { vkFreeMemory(vk_device, slot.memory, nullptr);    slot.memory = VK_NULL_HANDLE; }
+    give_back(slot.memory);
     slot.capacity = 0;
 
     const VkDeviceSize size = std::max<VkDeviceSize>(bytes + bytes / 2, 64 * 1024);
@@ -594,17 +549,7 @@ bool VulkanGBuffer::ensure_instance_capacity(InstanceSlot& slot, VkDeviceSize by
     bi.usage       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(vk_device, &bi, nullptr, &slot.buffer) != VK_SUCCESS) return false;
-    VkMemoryRequirements req{};
-    vkGetBufferMemoryRequirements(vk_device, slot.buffer, &req);
-    VkMemoryAllocateInfo mi{};
-    mi.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    mi.allocationSize  = req.size;
-    mi.memoryTypeIndex = device_->find_memory_type(
-        req.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (vkAllocateMemory(vk_device, &mi, nullptr, &slot.memory) != VK_SUCCESS) return false;
-    vkBindBufferMemory(vk_device, slot.buffer, slot.memory, 0);
-    if (vkMapMemory(vk_device, slot.memory, 0, size, 0, &slot.mapped) != VK_SUCCESS) return false;
+    if (!memory_for(slot.buffer, slot.memory, MemoryFor::Writing, &slot.mapped)) return false;
     slot.capacity = size;
 
     VkDescriptorBufferInfo bufi{};
@@ -726,9 +671,8 @@ void VulkanGBuffer::destroy_instancing(VkDevice vk_device) {
     instanced_pipeline_back_ = instanced_pipeline_none_ = VK_NULL_HANDLE;
     instanced_pipeline_layout_ = VK_NULL_HANDLE;
     for (auto& slot : instance_slots_) {
-        if (slot.mapped) vkUnmapMemory(vk_device, slot.memory);
         if (slot.buffer) vkDestroyBuffer(vk_device, slot.buffer, nullptr);
-        if (slot.memory) vkFreeMemory(vk_device, slot.memory, nullptr);
+        give_back(slot.memory);
         slot = InstanceSlot{};
     }
     if (instance_pool_)       vkDestroyDescriptorPool(vk_device, instance_pool_, nullptr);
@@ -1060,19 +1004,9 @@ bool VulkanGBuffer::create_frame_resources(VkDevice vk_device) {
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(vk_device, &bi, nullptr, &frame_buffer_) != VK_SUCCESS) return false;
 
-    VkMemoryRequirements req{};
-    vkGetBufferMemoryRequirements(vk_device, frame_buffer_, &req);
-    VkMemoryAllocateInfo mi{};
-    mi.sType          = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    mi.allocationSize = req.size;
-    mi.memoryTypeIndex = device_->find_memory_type(
-        req.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (vkAllocateMemory(vk_device, &mi, nullptr, &frame_memory_) != VK_SUCCESS) return false;
-    vkBindBufferMemory(vk_device, frame_buffer_, frame_memory_, 0);
+    if (!memory_for(frame_buffer_, frame_memory_, MemoryFor::Writing, &frame_mapped_)) return false;
     // Persistently mapped: the block is written once per frame and coherent
     // memory needs no flush, so a map/unmap pair each frame would be pure cost.
-    vkMapMemory(vk_device, frame_memory_, 0, kSize, 0, &frame_mapped_);
 
     VkDescriptorBufferInfo bufi{};
     bufi.buffer = frame_buffer_;
@@ -1652,9 +1586,9 @@ void VulkanGBuffer::cleanup() {
         vkDestroyPipelineLayout(vk_device, scene_pipeline_layout_, nullptr);
         // Per-frame set-0 resources. Unmapped before the memory is freed: the
         // mapping is persistent, and freeing mapped memory is undefined.
-        if (frame_mapped_)     { vkUnmapMemory(vk_device, frame_memory_); frame_mapped_ = nullptr; }
+        frame_mapped_ = nullptr;
         if (frame_buffer_)     vkDestroyBuffer(vk_device, frame_buffer_, nullptr);
-        if (frame_memory_)     vkFreeMemory(vk_device, frame_memory_, nullptr);
+        give_back(frame_memory_);
         if (frame_pool_)       vkDestroyDescriptorPool(vk_device, frame_pool_, nullptr);
         if (frame_set_layout_) vkDestroyDescriptorSetLayout(vk_device, frame_set_layout_, nullptr);
         frame_buffer_ = VK_NULL_HANDLE; frame_memory_ = VK_NULL_HANDLE;
@@ -1721,26 +1655,11 @@ void VulkanGBuffer::cleanup() {
     }
     
     // Free memory
-    if (normal_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, normal_memory_, nullptr);
-        normal_memory_ = VK_NULL_HANDLE;
-    }
-    if (albedo_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, albedo_memory_, nullptr);
-        albedo_memory_ = VK_NULL_HANDLE;
-    }
-    if (material_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, material_memory_, nullptr);
-        material_memory_ = VK_NULL_HANDLE;
-    }
-    if (surface_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, surface_memory_, nullptr);
-        surface_memory_ = VK_NULL_HANDLE;
-    }
-    if (depth_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, depth_memory_, nullptr);
-        depth_memory_ = VK_NULL_HANDLE;
-    }
+    give_back(normal_memory_);
+    give_back(albedo_memory_);
+    give_back(material_memory_);
+    give_back(surface_memory_);
+    give_back(depth_memory_);
 }
 
 VkFormat VulkanGBuffer::format_to_vk(GBufferFormat fmt) {

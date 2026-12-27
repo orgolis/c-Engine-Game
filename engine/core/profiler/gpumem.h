@@ -71,6 +71,20 @@ private:
 /// The kind a KindScope on this thread says; Count without one.
 Kind scoped_kind();
 
+/// Memory taken on this thread while it stands is listed under this place ("file.cpp:123",
+/// kept by pointer for good), although it lies in one of VMA's blocks.
+class SiteScope {
+public:
+    explicit SiteScope(const char* site);
+    ~SiteScope();
+    SiteScope(const SiteScope&) = delete;
+    SiteScope& operator=(const SiteScope&) = delete;
+private:
+    const char* before_;
+};
+/// The place a SiteScope on this thread says; null without one.
+const char* scoped_site();
+
 struct KindMem {
     int64_t card = 0, host = 0;   // bytes on the graphics card's own heaps, and in main memory
     int64_t count = 0;
@@ -82,8 +96,8 @@ struct KindMem {
 /// `kind` Count: a block of VMA, whose parts say what they are for with on_part.
 void on_alloc(uint64_t handle, uint64_t bytes, uint32_t heap, const char* site, Kind kind = Kind::Other);
 void on_free(uint64_t handle);
-/// A part of a VMA block taken (or, with `taken` false, given back).
-void on_part(Kind kind, uint64_t bytes, bool on_card, bool taken);
+/// A part of a VMA block taken (or, with `taken` false, given back). `site`: who asked, if known.
+void on_part(Kind kind, uint64_t bytes, bool on_card, bool taken, const char* site = nullptr);
 
 struct Heap {
     uint64_t size = 0;
@@ -102,6 +116,7 @@ struct SiteMem {
     int64_t live_bytes = 0, live_count = 0;
     int64_t allocs = 0, alloc_bytes = 0;   // since start
     uint32_t heap_mask = 0;
+    bool     part = false;   // lies in blocks of VMA, which have a row of their own: not to be added up with it
 };
 
 struct FrameGpu {

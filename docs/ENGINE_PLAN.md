@@ -85,8 +85,6 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
 | [REN-2] | Frame generation, DLSS and XeSS | Partial | FSR 3.1 upscales on every card. See the [notes](#upscaling-ren-2) | L |
-| [REN-7] | Smaller render targets | Missing | B10G11R11 for HDR, two channels for normals: 37 MiB less at 1920x1032 | M |
-| [REN-9] | GPU memory through one allocator | Partial | about 77 allocations in 29 files go past VMA. Ray-tracing meshes are not compacted (an estimated 66 to 82 MiB less) | M |
 | [REN-10] | Share memory between render targets | Missing | F10 in PERFORMANCE_AUDIT.md | M |
 | [REN-11] | Smaller geometry | Missing | terrain vertices at 16 bytes and not 48 (35 MiB), one index buffer for all terrain chunks (35 MiB), 16-bit indices | M |
 | [REN-12] | Cull ordinary meshes on the GPU; mesh shaders | Partial | only foliage is culled there. Factory games with huge numbers of objects need it | L |
@@ -504,8 +502,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [AST-5]: https://github.com/orgolis/c-Engine-Game/issues/187
 [AST-6]: https://github.com/orgolis/c-Engine-Game/issues/186
 [REN-2]: https://github.com/orgolis/c-Engine-Game/issues/54
-[REN-7]: https://github.com/orgolis/c-Engine-Game/issues/180
-[REN-9]: https://github.com/orgolis/c-Engine-Game/issues/178
 [REN-10]: https://github.com/orgolis/c-Engine-Game/issues/177
 [REN-11]: https://github.com/orgolis/c-Engine-Game/issues/176
 [REN-12]: https://github.com/orgolis/c-Engine-Game/issues/175

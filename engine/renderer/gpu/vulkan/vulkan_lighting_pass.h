@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "gpu_memory.h"
+
 #include "sun_maps.h"
 #include "vulkan_light_list.h"
 
@@ -344,7 +346,7 @@ public:
         proj_matrix_ = proj;
     }
 
-    /// HDR output of this pass (R16G16B16A16_SFLOAT, in SHADER_READ_ONLY_OPTIMAL
+    /// HDR output of this pass (kLitFormat, in SHADER_READ_ONLY_OPTIMAL
     /// after `end_pass`). Downstream passes (post-processing) sample this.
     VkImageView get_output_view() const { return output_view_; }
     /// The lit HDR image itself (0.9.3: the transparent pass copies it for refraction).
@@ -424,7 +426,7 @@ private:
     // Output
     VkImage output_image_ = VK_NULL_HANDLE;
     VkImageView output_view_ = VK_NULL_HANDLE;
-    VkDeviceMemory output_memory_ = VK_NULL_HANDLE;
+    GpuMemory output_memory_ = VK_NULL_HANDLE;
     
     VkRenderPass render_pass_ = VK_NULL_HANDLE;
     VkFramebuffer framebuffer_ = VK_NULL_HANDLE;
@@ -442,15 +444,15 @@ private:
     VkImage      dummy_shadow_2d_array_image_  = VK_NULL_HANDLE;
     VkImageView  dummy_shadow_2d_array_view_   = VK_NULL_HANDLE;
     VkImageView  dummy_shadow_2d_view_         = VK_NULL_HANDLE;   // the same picture, not as an array
-    VkDeviceMemory dummy_shadow_2d_array_mem_  = VK_NULL_HANDLE;
+    GpuMemory dummy_shadow_2d_array_mem_  = VK_NULL_HANDLE;
     VkImage      dummy_shadow_cube_image_      = VK_NULL_HANDLE;
     VkImageView  dummy_shadow_cube_view_       = VK_NULL_HANDLE;
-    VkDeviceMemory dummy_shadow_cube_mem_      = VK_NULL_HANDLE;
+    GpuMemory dummy_shadow_cube_mem_      = VK_NULL_HANDLE;
     // 1x1 R8_UNORM image cleared to 1.0 — SSAO sampler fallback so the
     // shader's `ambient *= ssao` is a no-op when SSAO isn't bound.
     VkImage        dummy_ssao_image_  = VK_NULL_HANDLE;
     VkImageView    dummy_ssao_view_   = VK_NULL_HANDLE;
-    VkDeviceMemory dummy_ssao_mem_    = VK_NULL_HANDLE;
+    GpuMemory      dummy_ssao_mem_    = VK_NULL_HANDLE;
 
     // Camera position pushed to the shader each frame for view-direction
     // computation. Set via `set_camera_position`; defaults to origin.
@@ -530,7 +532,7 @@ private:
     VkBuffer       caustic_ubo_          = VK_NULL_HANDLE;
     VkDeviceSize   caustic_ubo_range_    = 0;
     VkBuffer       caustic_off_ubo_      = VK_NULL_HANDLE;
-    VkDeviceMemory caustic_off_memory_   = VK_NULL_HANDLE;
+    GpuMemory      caustic_off_memory_   = VK_NULL_HANDLE;
     void create_caustics_off_ubo();
     glm::vec4   cloud_params_ = glm::vec4(0.0f); // center.xz, half_extent, enabled
 

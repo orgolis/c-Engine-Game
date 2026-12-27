@@ -15,6 +15,7 @@
  */
 
 #include "vulkan_transparent_pass.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "vulkan_inline_update.h"   // per-frame UBO data in the command stream
 
@@ -99,10 +100,10 @@ void VulkanTransparentPass::destroy_wboit_targets() {
     VkDevice vk = device_->get_device();
     if (accum_view_    != VK_NULL_HANDLE) { vkDestroyImageView(vk, accum_view_,  nullptr); accum_view_  = VK_NULL_HANDLE; }
     if (accum_image_   != VK_NULL_HANDLE) { vkDestroyImage    (vk, accum_image_, nullptr); accum_image_ = VK_NULL_HANDLE; }
-    if (accum_memory_  != VK_NULL_HANDLE) { vkFreeMemory      (vk, accum_memory_,nullptr); accum_memory_= VK_NULL_HANDLE; }
+    give_back(accum_memory_);
     if (reveal_view_   != VK_NULL_HANDLE) { vkDestroyImageView(vk, reveal_view_, nullptr); reveal_view_ = VK_NULL_HANDLE; }
     if (reveal_image_  != VK_NULL_HANDLE) { vkDestroyImage    (vk, reveal_image_,nullptr); reveal_image_= VK_NULL_HANDLE; }
-    if (reveal_memory_ != VK_NULL_HANDLE) { vkFreeMemory      (vk, reveal_memory_,nullptr);reveal_memory_=VK_NULL_HANDLE; }
+    give_back(reveal_memory_);
 }
 
 // ---------------------------------------------------------------------------
@@ -114,7 +115,7 @@ void VulkanTransparentPass::destroy_scene_copy() {
     VkDevice vk = device_->get_device();
     if (scene_copy_view_   != VK_NULL_HANDLE) { vkDestroyImageView(vk, scene_copy_view_,  nullptr); scene_copy_view_   = VK_NULL_HANDLE; }
     if (scene_copy_image_  != VK_NULL_HANDLE) { vkDestroyImage    (vk, scene_copy_image_, nullptr); scene_copy_image_  = VK_NULL_HANDLE; }
-    if (scene_copy_memory_ != VK_NULL_HANDLE) { vkFreeMemory      (vk, scene_copy_memory_,nullptr); scene_copy_memory_ = VK_NULL_HANDLE; }
+    give_back(scene_copy_memory_);
     scene_copy_ready_ = false;
 }
 
@@ -138,14 +139,7 @@ bool VulkanTransparentPass::create_scene_copy() {
     ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &scene_copy_image_) != VK_SUCCESS) return false;
-    VkMemoryRequirements mr{};
-    vkGetImageMemoryRequirements(vk, scene_copy_image_, &mr);
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize  = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &scene_copy_memory_) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, scene_copy_image_, scene_copy_memory_, 0);
+    if (!memory_for(scene_copy_image_, scene_copy_memory_)) return false;
     VkImageViewCreateInfo vi{};
     vi.sType                       = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vi.image                       = scene_copy_image_;
@@ -273,30 +267,24 @@ void VulkanTransparentPass::destroy_back_targets() {
     if (back_framebuffer_   != VK_NULL_HANDLE) { vkDestroyFramebuffer(vk, back_framebuffer_, nullptr); back_framebuffer_ = VK_NULL_HANDLE; }
     if (back_view_          != VK_NULL_HANDLE) { vkDestroyImageView(vk, back_view_, nullptr);          back_view_          = VK_NULL_HANDLE; }
     if (back_image_         != VK_NULL_HANDLE) { vkDestroyImage    (vk, back_image_, nullptr);         back_image_         = VK_NULL_HANDLE; }
-    if (back_memory_        != VK_NULL_HANDLE) { vkFreeMemory      (vk, back_memory_, nullptr);        back_memory_        = VK_NULL_HANDLE; }
+    give_back(back_memory_);
     if (back_depth_view_    != VK_NULL_HANDLE) { vkDestroyImageView(vk, back_depth_view_, nullptr);    back_depth_view_    = VK_NULL_HANDLE; }
     if (back_depth_image_   != VK_NULL_HANDLE) { vkDestroyImage    (vk, back_depth_image_, nullptr);   back_depth_image_   = VK_NULL_HANDLE; }
-    if (back_depth_memory_  != VK_NULL_HANDLE) { vkFreeMemory      (vk, back_depth_memory_, nullptr);  back_depth_memory_  = VK_NULL_HANDLE; }
+    give_back(back_depth_memory_);
     back_ready_ = false;
 }
 
 bool VulkanTransparentPass::create_back_targets() {
     VkDevice vk = device_->get_device();
     auto make = [&](VkFormat fmt, VkImageUsageFlags usage, VkImageAspectFlags aspect,
-                    VkImage& img, VkImageView& view, VkDeviceMemory& mem) -> bool {
+                    VkImage& img, VkImageView& view, GpuMemory& mem) -> bool {
         VkImageCreateInfo ii{};
         ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO; ii.imageType = VK_IMAGE_TYPE_2D; ii.format = fmt;
         ii.extent = {width_, height_, 1}; ii.mipLevels = 1; ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT;
         ii.tiling = VK_IMAGE_TILING_OPTIMAL; ii.usage = usage; ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vkCreateImage(vk, &ii, nullptr, &img) != VK_SUCCESS) return false;
-        VkMemoryRequirements mr{};
-        vkGetImageMemoryRequirements(vk, img, &mr);
-        VkMemoryAllocateInfo ai{};
-        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO; ai.allocationSize = mr.size;
-        ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(vk, &ai, nullptr, &mem) != VK_SUCCESS) return false;
-        vkBindImageMemory(vk, img, mem, 0);
+        if (!memory_for(img, mem)) return false;
         VkImageViewCreateInfo vi{};
         vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO; vi.image = img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
         vi.format = fmt; vi.subresourceRange = {aspect, 0, 1, 0, 1};
@@ -462,10 +450,10 @@ void VulkanTransparentPass::destroy() {
     if (light_env_pool_       != VK_NULL_HANDLE) { vkDestroyDescriptorPool(vk, light_env_pool_,       nullptr); light_env_pool_       = VK_NULL_HANDLE; light_env_set_ = VK_NULL_HANDLE; }
     if (light_env_layout_     != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(vk, light_env_layout_, nullptr); light_env_layout_     = VK_NULL_HANDLE; }
     if (light_env_buffer_     != VK_NULL_HANDLE) {
-        if (light_env_mapped_ != nullptr) { vkUnmapMemory(vk, light_env_memory_); light_env_mapped_ = nullptr; }
+        light_env_mapped_ = nullptr;
         vkDestroyBuffer(vk, light_env_buffer_, nullptr); light_env_buffer_ = VK_NULL_HANDLE;
     }
-    if (light_env_memory_     != VK_NULL_HANDLE) { vkFreeMemory(vk, light_env_memory_, nullptr); light_env_memory_ = VK_NULL_HANDLE; }
+    give_back(light_env_memory_);
 
     shader_registry_.reset();
     device_ = nullptr;
@@ -475,7 +463,7 @@ bool VulkanTransparentPass::create_wboit_targets() {
     VkDevice vk = device_->get_device();
 
     auto make_image = [&](VkFormat fmt,
-                          VkImage& img, VkImageView& view, VkDeviceMemory& mem) -> bool {
+                          VkImage& img, VkImageView& view, GpuMemory& mem) -> bool {
         VkImageCreateInfo ii{};
         ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         ii.imageType     = VK_IMAGE_TYPE_2D;
@@ -492,15 +480,7 @@ bool VulkanTransparentPass::create_wboit_targets() {
         ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vkCreateImage(vk, &ii, nullptr, &img) != VK_SUCCESS) return false;
 
-        VkMemoryRequirements mr{};
-        vkGetImageMemoryRequirements(vk, img, &mr);
-        VkMemoryAllocateInfo ai{};
-        ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize  = mr.size;
-        ai.memoryTypeIndex = device_->find_memory_type(
-            mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(vk, &ai, nullptr, &mem) != VK_SUCCESS) return false;
-        vkBindImageMemory(vk, img, mem, 0);
+        if (!memory_for(img, mem)) return false;
 
         VkImageViewCreateInfo vi{};
         vi.sType                       = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -528,17 +508,7 @@ bool VulkanTransparentPass::create_light_env_resources() {
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(vk, &bi, nullptr, &light_env_buffer_) != VK_SUCCESS) return false;
 
-    VkMemoryRequirements req{};
-    vkGetBufferMemoryRequirements(vk, light_env_buffer_, &req);
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize  = req.size;
-    ai.memoryTypeIndex = device_->find_memory_type(
-        req.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &light_env_memory_) != VK_SUCCESS) return false;
-    vkBindBufferMemory(vk, light_env_buffer_, light_env_memory_, 0);
-    if (vkMapMemory(vk, light_env_memory_, 0, sizeof(LightEnvUniform), 0, &light_env_mapped_) != VK_SUCCESS) return false;
+    if (!memory_for(light_env_buffer_, light_env_memory_, MemoryFor::Writing, &light_env_mapped_)) return false;
 
     // Bindings 0..3: legacy (UBO + 2 shadow samplers + light SSBO).
     // Bindings 4..6: IBL (irradiance cube + prefiltered specular cube +

@@ -31,6 +31,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include "hzb_test.h"
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
@@ -152,7 +154,7 @@ private:
 
     // ---- HZB image (R32_SFLOAT, mip chain) ----
     VkImage        hzb_image_   = VK_NULL_HANDLE;
-    VkDeviceMemory hzb_memory_  = VK_NULL_HANDLE;
+    GpuMemory      hzb_memory_  = VK_NULL_HANDLE;
     std::vector<VkImageView> hzb_mip_views_;  // one writeable view per mip
     VkImageView    hzb_sample_view_ = VK_NULL_HANDLE; // full-chain sampler view
 
@@ -178,7 +180,7 @@ private:
 
     // ---- Readback: one buffer per frame in flight ----
     VkBuffer       readback_buffer_[kReadbackSlots] = {};
-    VkDeviceMemory readback_memory_[kReadbackSlots] = {};
+    GpuMemory      readback_memory_[kReadbackSlots] = {};
     void*          readback_mapped_[kReadbackSlots] = {};
     uint32_t       write_slot_      = 0;
     uint32_t       readback_width_  = 0;

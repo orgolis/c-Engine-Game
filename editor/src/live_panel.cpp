@@ -1,4 +1,5 @@
 #include "live_panel.h"
+#include "vulkan/gpu_memory.h"
 #include "number_field.h"
 
 #include "profiler/live_switches.h"
@@ -35,7 +36,7 @@ void LivePanel::destroy() {
     if (tex_)    ImGui_ImplVulkan_RemoveTexture(tex_);
     if (view_)   vkDestroyImageView(d, view_, nullptr);
     if (image_)  vkDestroyImage(d, image_, nullptr);
-    if (memory_) vkFreeMemory(d, memory_, nullptr);
+    gws::renderer::gpu::give_back(memory_);
     tex_ = VK_NULL_HANDLE; view_ = VK_NULL_HANDLE; image_ = VK_NULL_HANDLE; memory_ = VK_NULL_HANDLE;
     w_ = h_ = 0;
     ready_ = false;
@@ -53,7 +54,7 @@ void LivePanel::request_picture() { want_ = true; }
 // ---------------------------------------------------------------------------
 // The picture: a copy of the viewport's image, same size and format.
 // ---------------------------------------------------------------------------
-void LivePanel::record(VkCommandBuffer cmd, VkImage src, uint32_t width, uint32_t height) {
+void LivePanel::record(VkCommandBuffer cmd, VkImage src, VkFormat format, uint32_t width, uint32_t height) {
     if (!want_ || !device_ || src == VK_NULL_HANDLE || width == 0 || height == 0) return;
     want_ = false;
     VkDevice d = device_->get_device();
@@ -64,7 +65,7 @@ void LivePanel::record(VkCommandBuffer cmd, VkImage src, uint32_t width, uint32_
     if (!image_) {
         VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         ii.imageType = VK_IMAGE_TYPE_2D;
-        ii.format = VK_FORMAT_R16G16B16A16_SFLOAT;   // the post-processing output's
+        ii.format = format;
         ii.extent = {width, height, 1};
         ii.mipLevels = 1;
         ii.arrayLayers = 1;
@@ -73,13 +74,7 @@ void LivePanel::record(VkCommandBuffer cmd, VkImage src, uint32_t width, uint32_
         ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vkCreateImage(d, &ii, nullptr, &image_) != VK_SUCCESS) { image_ = VK_NULL_HANDLE; return; }
-        VkMemoryRequirements req;
-        vkGetImageMemoryRequirements(d, image_, &req);
-        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        ai.allocationSize = req.size;
-        ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(d, &ai, nullptr, &memory_) != VK_SUCCESS) { memory_ = VK_NULL_HANDLE; destroy(); return; }
-        vkBindImageMemory(d, image_, memory_, 0);
+        if (!gws::renderer::gpu::memory_for(image_, memory_)) { memory_ = VK_NULL_HANDLE; destroy(); return; }
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image = image_;
         vi.viewType = VK_IMAGE_VIEW_TYPE_2D;

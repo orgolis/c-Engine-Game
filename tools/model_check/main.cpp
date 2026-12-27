@@ -227,7 +227,7 @@ static int check_targets(VulkanDevice& device, VkDescriptorSetLayout layout) {
     } else ++failures;
     const auto water = caustics ? VulkanWaterPass::create(&device, picture.get(), hdr, kHdr, hdr, caustics->sampler(), config.width, config.height) : nullptr;
     if (water)   // it knows by itself whether there is water: the switch stands for some
-        check("water", 20.0, [&](bool any) { gws::live::set(gws::live::KeepTargets, any); water->make_room(); });
+        check("water", 16.0, [&](bool any) { gws::live::set(gws::live::KeepTargets, any); water->make_room(); });
     else ++failures;
     gws::live::set(gws::live::KeepTargets, false);
     const auto fog = caustics ? VulkanFroxelFogPass::create(&device, picture.get(), hdr, kHdr, depth, caustics->sampler(), light->get_light_buffer(),
@@ -890,6 +890,16 @@ static int check_graph_preview() {
     return ok ? 0 : 1;
 }
 
+/// What pack_surface of tools/normal_target.glsl wrote: the normal, and the roughness in w.
+static glm::vec4 normal_and_roughness(uint32_t packed) {
+    if (packed >> 30 == 0) return glm::vec4(0.0f);
+    const auto part = [packed](int shift) { return static_cast<float>(packed >> shift & 1023u); };
+    glm::vec2 p = (glm::vec2(part(0), part(10)) - 512.0f) / 511.0f;
+    const float y = 1.0f - std::abs(p.x) - std::abs(p.y);
+    if (y < 0.0f) p = (1.0f - glm::abs(glm::vec2(p.y, p.x))) * glm::vec2(p.x >= 0.0f ? 1.0f : -1.0f, p.y >= 0.0f ? 1.0f : -1.0f);
+    return glm::vec4(glm::normalize(glm::vec3(p.x, y, p.y)), part(20) / 1023.0f);
+}
+
 /// A surface with two sides is there from behind too, and is lit as the side that is seen.
 static int check_two_sides(VulkanDevice& device, MaterialPool* pool, VkDescriptorSetLayout layout) {
     int failures = 0;
@@ -957,7 +967,7 @@ static int check_two_sides(VulkanDevice& device, MaterialPool* pool, VkDescripto
         const Frustum   frustum = Frustum::from_matrix(proj * view);
         VkBufferCreateInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        bi.size  = VkDeviceSize{kSize} * kSize * 8;
+        bi.size  = VkDeviceSize{kSize} * kSize * 4;
         bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         VkBuffer buffer = VK_NULL_HANDLE;
         vkCreateBuffer(device.get_device(), &bi, nullptr, &buffer);
@@ -995,9 +1005,9 @@ static int check_two_sides(VulkanDevice& device, MaterialPool* pool, VkDescripto
         vkDestroyBuffer(device.get_device(), buffer, nullptr);
         vkFreeMemory(device.get_device(), memory, nullptr);
         for (uint32_t i = 0; i < kSize * kSize; ++i) {
-            uint64_t half4 = 0;
-            std::memcpy(&half4, bytes.data() + size_t{i} * 8, 8);
-            const glm::vec4 n = glm::unpackHalf4x16(half4);
+            uint32_t packed = 0;
+            std::memcpy(&packed, bytes.data() + size_t{i} * 4, 4);
+            const glm::vec4 n = normal_and_roughness(packed);
             if (std::abs(n.w - 0.25f) > 0.01f) continue;
             ++seen.pixels;
             seen.sideways += n.x > 0.5f ? 1 : 0;

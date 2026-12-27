@@ -16,6 +16,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 #include <algorithm>
@@ -323,13 +325,13 @@ private:
     // (q + 1)^2 lattice points, each shaded once and shared by its six triangles --
     // drawn without indices every corner was shaded again (6 vertices a quad). One
     // per grid size (the LOD nodes', the caustic casters'), made the first time.
-    struct GridIndices { int q = 0; VkBuffer buffer = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; uint32_t count = 0; };
+    struct GridIndices { int q = 0; VkBuffer buffer = VK_NULL_HANDLE; GpuMemory memory = VK_NULL_HANDLE; uint32_t count = 0; };
     std::vector<GridIndices> grid_indices_;
     const GridIndices* grid_indices(int q);
     /// Draw a q x q grid (water.vert) with its indices bound (`bound`: the size bound now).
     void draw_grid(VkCommandBuffer cmd, int q, int& bound);
     VkBuffer       river_vbo_[kRiverRing]    = {};
-    VkDeviceMemory river_mem_[kRiverRing]    = {};
+    GpuMemory      river_mem_[kRiverRing]    = {};
     void*          river_mapped_[kRiverRing] = {};
     VkDeviceSize   river_cap_[kRiverRing]    = {};
     VkDeviceSize   river_indices_at_ = 0;      // in the buffer drawn now
@@ -340,7 +342,7 @@ private:
     // The caster side (0.9.3): the sun's frame block and set, and pipelines for the
     // caustics pass's caster render pass.
     VkBuffer         caster_ubo_ = VK_NULL_HANDLE;
-    VkDeviceMemory   caster_ubo_memory_ = VK_NULL_HANDLE;
+    GpuMemory        caster_ubo_memory_ = VK_NULL_HANDLE;
     VkDescriptorSet  caster_set_ = VK_NULL_HANDLE;
     VkRenderPass     caster_rp_ = VK_NULL_HANDLE;   // not owned: the pipelines below were made for it
     VkPipeline       caster_pipeline_ = VK_NULL_HANDLE;
@@ -390,7 +392,7 @@ private:
     VkSampler gbuffer_sampler_ = VK_NULL_HANDLE;   // nearest, for position tex
 
     VkBuffer       ubo_        = VK_NULL_HANDLE;   // persistently mapped
-    VkDeviceMemory ubo_memory_ = VK_NULL_HANDLE;
+    GpuMemory      ubo_memory_ = VK_NULL_HANDLE;
     void*          ubo_mapped_ = nullptr;
 
     VkRenderPass          render_pass_ = VK_NULL_HANDLE;
@@ -400,7 +402,7 @@ private:
     // river running on under a lake, two ribbons where rivers meet) is not
     // blended through the one on top.
     VkImage               depth_image_  = VK_NULL_HANDLE;
-    VkDeviceMemory        depth_memory_ = VK_NULL_HANDLE;
+    GpuMemory        depth_memory_ = VK_NULL_HANDLE;
     VkImageView           depth_view_   = VK_NULL_HANDLE;
     VkPipeline            depth_pipeline_       = VK_NULL_HANDLE;   // the grid, depth only
     VkPipeline            river_depth_pipeline_ = VK_NULL_HANDLE;   // rivers and shaped lakes, depth only
@@ -411,7 +413,7 @@ private:
     // each frame there is water, read for refraction and reflection (binding 3).
     VkImage               scene_src_    = VK_NULL_HANDLE;   // not owned
     VkImage               copy_image_   = VK_NULL_HANDLE;
-    VkDeviceMemory        copy_memory_  = VK_NULL_HANDLE;
+    GpuMemory        copy_memory_  = VK_NULL_HANDLE;
     VkImageView           copy_view_    = VK_NULL_HANDLE;
     VkSampler             linear_sampler_ = VK_NULL_HANDLE;
     bool                  copy_ready_   = false;            // in SHADER_READ_ONLY at least once
@@ -420,10 +422,10 @@ private:
     struct GpuGrid {
         uint32_t       n = 0, layers = 0;
         VkImage        image = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
+        GpuMemory      memory = VK_NULL_HANDLE;
         VkImageView    view = VK_NULL_HANDLE;
         VkBuffer       stage[3] = {};
-        VkDeviceMemory stage_mem[3] = {};
+        GpuMemory      stage_mem[3] = {};
         void*          stage_ptr[3] = {};
         uint32_t       next = 0;
         int            pending = -1;   // the staging slot to copy from, -1: none

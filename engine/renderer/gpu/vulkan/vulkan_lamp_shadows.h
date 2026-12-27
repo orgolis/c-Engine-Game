@@ -11,6 +11,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include "lamp_tiles.h"
 #include "vulkan_sun_shadows.h"
 
@@ -50,7 +52,7 @@ private:
 
     VulkanDevice*  device_  = nullptr;
     VkImage        image_   = VK_NULL_HANDLE;
-    VkDeviceMemory memory_  = VK_NULL_HANDLE;
+    GpuMemory      memory_  = VK_NULL_HANDLE;
     VkImageView    view_    = VK_NULL_HANDLE;
     VkSampler      sampler_ = VK_NULL_HANDLE;
     VkRenderPass   pass_    = VK_NULL_HANDLE;   // keeps what is there

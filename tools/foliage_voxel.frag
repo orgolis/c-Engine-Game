@@ -46,6 +46,7 @@ layout(depth_less) out float gl_FragDepth;   // the camera's depth: nearer is gr
 
 #ifndef GWS_VOXEL_SHADOW
 #include "pbr_brdf.glsl"
+#include "normal_target.glsl"
 layout(set = 1, binding = 0) uniform MaterialUBO {
     vec4  base_color_factor;
     float metallic_factor;
@@ -178,7 +179,7 @@ void main() {
         }
     const vec3 leaf_c = mat.base_color_factor.rgb * (acc.a > 1e-3 ? acc.rgb / acc.a : textureLod(albedoMap, vec2(0.5), 16.0).rgb);
     const vec3 albedo = mix(mat.sheen.rgb, leaf_c, leaf);
-    outNormalRoughness = vec4(nw, clamp(mat.roughness_factor, 0.04, 1.0));
+    outNormalRoughness = pack_surface(nw, clamp(mat.roughness_factor, 0.04, 1.0));
     outAlbedoMetallic = vec4(albedo, 0.0);
     outMaterial = vec4(0.0, 0.0, 0.0, 1.0);
     outSurface = pbr_pack_surface(PBR_MODEL_STANDARD, mat.pbr.x, 0.0, 0.0, vec3(0.0), 0.0);

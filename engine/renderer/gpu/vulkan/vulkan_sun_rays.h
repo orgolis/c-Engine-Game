@@ -12,6 +12,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 
@@ -58,7 +60,7 @@ public:
 private:
     struct Picture {
         VkImage        image = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
+        GpuMemory      memory = VK_NULL_HANDLE;
         VkImageView    view = VK_NULL_HANDLE;
     };
     bool make();
@@ -75,7 +77,7 @@ private:
     VkPipeline            seek_ = VK_NULL_HANDLE, look_ = VK_NULL_HANDLE;
     VkSampler             sampler_ = VK_NULL_HANDLE;
     VkBuffer              block_ = VK_NULL_HANDLE;
-    VkDeviceMemory        block_memory_ = VK_NULL_HANDLE;
+    GpuMemory        block_memory_ = VK_NULL_HANDLE;
     Picture               found_, sun_;         // the first rays; the result
     std::array<Picture, 2> known_;              // what is known, of this frame and the one before
     uint32_t              width_ = 0, height_ = 0;

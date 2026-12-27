@@ -27,6 +27,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include "vulkan_rt_reach.h"
 
 #include <chrono>
@@ -53,7 +55,7 @@ struct VulkanRtFunctions;
 struct AccelerationStructure {
     VkAccelerationStructureKHR handle  = VK_NULL_HANDLE;
     VkBuffer                   buffer  = VK_NULL_HANDLE;
-    VkDeviceMemory             memory  = VK_NULL_HANDLE;
+    GpuMemory             memory  = VK_NULL_HANDLE;
     // A BLAS's buffer is sub-allocated from the device's VMA (0.9.36): one
     // vkAllocateMemory each cost ~0.45 ms, 118 ms for a scene's 260 meshes on
     // its first frame. Then `memory` is null and these free it.
@@ -180,7 +182,7 @@ private:
     /// Not used by anything recorded from now on: destroyed once the frames that may trace
     /// through it are done.
     void retire(const MeshStructures::Built& b);
-    void retire(VkBuffer& buffer, VkDeviceMemory& memory);
+    void retire(VkBuffer& buffer, GpuMemory& memory);
     void destroy_retired();
     /// Lets go of structures that were in no scene for a while, and of buffers nothing needed.
     void let_go_idle();
@@ -228,9 +230,9 @@ private:
     // Helpers — buffer with usage bits and device address allocated.
     bool create_buffer(VkDeviceSize size, VkBufferUsageFlags usage,
                         VkMemoryPropertyFlags props,
-                        VkBuffer& out_buffer, VkDeviceMemory& out_memory) const;
+                        VkBuffer& out_buffer, GpuMemory& out_memory, void** at = nullptr) const;
     VkDeviceAddress buffer_device_address(VkBuffer buffer) const;
-    void destroy_buffer(VkBuffer& buffer, VkDeviceMemory& memory) const;
+    void destroy_buffer(VkBuffer& buffer, GpuMemory& memory) const;
     bool ensure_scratch(VkDeviceSize size);
     bool create_instance_data(VkDeviceSize size);
 
@@ -256,7 +258,7 @@ private:
     static constexpr uint32_t kHostRing = 3;
     struct HostSlot {
         VkBuffer       buffer   = VK_NULL_HANDLE;
-        VkDeviceMemory memory   = VK_NULL_HANDLE;
+        GpuMemory      memory   = VK_NULL_HANDLE;
         void*          mapped   = nullptr;
         VkDeviceSize   capacity = 0;
     };
@@ -274,12 +276,12 @@ private:
     // after the previous frame's reads.
     HostSlot        instance_data_staging_[kHostRing];
     VkBuffer        instance_data_buffer_   = VK_NULL_HANDLE;
-    VkDeviceMemory  instance_data_memory_   = VK_NULL_HANDLE;
+    GpuMemory       instance_data_memory_   = VK_NULL_HANDLE;
     VkDeviceSize    instance_data_capacity_ = 0;
 
     // Reused scratch buffer — grown as needed, and let go when nothing is built.
     VkBuffer        scratch_buffer_        = VK_NULL_HANDLE;
-    VkDeviceMemory  scratch_memory_        = VK_NULL_HANDLE;
+    GpuMemory       scratch_memory_        = VK_NULL_HANDLE;
     VkDeviceSize    scratch_capacity_      = 0;
     VkDeviceAddress scratch_address_       = 0;
     VkDeviceSize    scratch_need_          = 0;   // the most that was needed since scratch_from_
@@ -301,7 +303,7 @@ private:
     /// grow it — which is why this hid until a project had both.
     struct RetiredBuffer {
         VkBuffer       buffer = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
+        GpuMemory      memory = VK_NULL_HANDLE;
         uint32_t       frame  = 0;
     };
     std::vector<RetiredBuffer> retired_scratch_;

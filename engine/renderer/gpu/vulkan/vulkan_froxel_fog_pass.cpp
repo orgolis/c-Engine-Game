@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_froxel_fog_pass.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "vulkan_inline_update.h"   // per-frame UBO data in the command stream
 #include "vulkan_device.h"
@@ -81,7 +82,7 @@ std::unique_ptr<VulkanFroxelFogPass> VulkanFroxelFogPass::create(
     return pass;
 }
 
-bool VulkanFroxelFogPass::create_volume(VkImage& img, VkDeviceMemory& mem,
+bool VulkanFroxelFogPass::create_volume(VkImage& img, GpuMemory& mem,
                                         VkImageView& view) {
     VkDevice vk = device_->get_device();
     VkImageCreateInfo ii{};
@@ -99,15 +100,7 @@ bool VulkanFroxelFogPass::create_volume(VkImage& img, VkDeviceMemory& mem,
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &img) != VK_SUCCESS) return false;
 
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(vk, img, &req);
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize  = req.size;
-    ai.memoryTypeIndex = device_->find_memory_type(
-        req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &mem) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, img, mem, 0);
+    if (!memory_for(img, mem)) return false;
 
     VkImageViewCreateInfo vi{};
     vi.sType                       = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -134,12 +127,12 @@ void VulkanFroxelFogPass::destroy_volumes() {
     for (int i = 0; i < 2; ++i) {
         if (scatter_view_[i])   vkDestroyImageView(vk, scatter_view_[i], nullptr);
         if (scatter_image_[i])  vkDestroyImage(vk, scatter_image_[i], nullptr);
-        if (scatter_memory_[i]) vkFreeMemory(vk, scatter_memory_[i], nullptr);
+        give_back(scatter_memory_[i]);
         scatter_view_[i] = VK_NULL_HANDLE; scatter_image_[i] = VK_NULL_HANDLE; scatter_memory_[i] = VK_NULL_HANDLE;
     }
     if (integrated_view_)   vkDestroyImageView(vk, integrated_view_, nullptr);
     if (integrated_image_)  vkDestroyImage(vk, integrated_image_, nullptr);
-    if (integrated_memory_) vkFreeMemory(vk, integrated_memory_, nullptr);
+    give_back(integrated_memory_);
     integrated_view_ = VK_NULL_HANDLE; integrated_image_ = VK_NULL_HANDLE; integrated_memory_ = VK_NULL_HANDLE;
 }
 
@@ -191,13 +184,7 @@ bool VulkanFroxelFogPass::create_dummy() {
     ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &dummy_image_) != VK_SUCCESS) return false;
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(vk, dummy_image_, &req);
-    VkMemoryAllocateInfo ai{};
-    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO; ai.allocationSize = req.size;
-    ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &dummy_memory_) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, dummy_image_, dummy_memory_, 0);
+    if (!memory_for(dummy_image_, dummy_memory_)) return false;
     VkImageViewCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO; vi.image = dummy_image_;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = VK_FORMAT_R8G8B8A8_UNORM;
@@ -238,14 +225,7 @@ bool VulkanFroxelFogPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buff
         bi.size  = sizeof(FroxelUBO);
         bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         if (vkCreateBuffer(vk, &bi, nullptr, &ubo_) != VK_SUCCESS) return false;
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(vk, ubo_, &req);
-        VkMemoryAllocateInfo ai{};
-        ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize  = req.size;
-        ai.memoryTypeIndex = device->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(vk, &ai, nullptr, &ubo_memory_) != VK_SUCCESS) return false;
-        vkBindBufferMemory(vk, ubo_, ubo_memory_, 0);
+        if (!memory_for(ubo_, ubo_memory_)) return false;
     }
 
     if (!create_volumes(false) || !create_dummy()) return false;
@@ -761,9 +741,9 @@ void VulkanFroxelFogPass::destroy() {
     destroy_volumes();
     if (dummy_view_)        vkDestroyImageView(vk, dummy_view_, nullptr);
     if (dummy_image_)       vkDestroyImage(vk, dummy_image_, nullptr);
-    if (dummy_memory_)      vkFreeMemory(vk, dummy_memory_, nullptr);
+    give_back(dummy_memory_);
     if (ubo_)               vkDestroyBuffer(vk, ubo_, nullptr);
-    if (ubo_memory_)        vkFreeMemory(vk, ubo_memory_, nullptr);
+    give_back(ubo_memory_);
     if (gbuffer_sampler_)   vkDestroySampler(vk, gbuffer_sampler_, nullptr);
     if (volume_sampler_)    vkDestroySampler(vk, volume_sampler_, nullptr);
     composite_framebuffer_ = VK_NULL_HANDLE;

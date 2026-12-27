@@ -1,5 +1,7 @@
 #pragma once
 
+#include "vulkan/gpu_memory.h"
+
 #include "profiler/calm_times.h"
 
 #include <vulkan/vulkan.h>
@@ -32,7 +34,7 @@ public:
     /// After the frame's post-processing, before the UI pass: keep the picture
     /// if one was asked for. `src` is the viewport's image, in
     /// SHADER_READ_ONLY_OPTIMAL (and left so).
-    void record(VkCommandBuffer cmd, VkImage src, uint32_t width, uint32_t height);
+    void record(VkCommandBuffer cmd, VkImage src, VkFormat format, uint32_t width, uint32_t height);
     /// Over the viewport image (min..max): the picture left of the divider.
     void draw_viewport_overlay(ImDrawList* dl, const ImVec2& min, const ImVec2& max, bool hovered);
 
@@ -52,7 +54,7 @@ private:
 
     gws::renderer::gpu::VulkanDevice* device_ = nullptr;
     VkImage         image_  = VK_NULL_HANDLE;
-    VkDeviceMemory  memory_ = VK_NULL_HANDLE;
+    gws::renderer::gpu::GpuMemory       memory_ = VK_NULL_HANDLE;
     VkImageView     view_   = VK_NULL_HANDLE;
     VkDescriptorSet tex_    = VK_NULL_HANDLE;
     uint32_t        w_ = 0, h_ = 0;

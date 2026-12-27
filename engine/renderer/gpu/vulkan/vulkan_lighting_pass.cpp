@@ -4,6 +4,8 @@
  */
 
 #include "vulkan_lighting_pass.h"
+#include "target_formats.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "vulkan_device.h"
 #include "vulkan_inline_update.h"   // per-frame data in the command stream
@@ -195,7 +197,7 @@ void VulkanLightingPass::create_output_image(uint32_t width, uint32_t height) {
     VkImageCreateInfo image_info{};
     image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     image_info.imageType = VK_IMAGE_TYPE_2D;
-    image_info.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    image_info.format = kLitFormat;
     image_info.extent = {width, height, 1};
     image_info.mipLevels = 1;
     image_info.arrayLayers = 1;
@@ -209,26 +211,16 @@ void VulkanLightingPass::create_output_image(uint32_t width, uint32_t height) {
         throw std::runtime_error("Failed to create output image");
     }
     
-    VkMemoryRequirements mem_reqs;
-    vkGetImageMemoryRequirements(vk_device, output_image_, &mem_reqs);
-    
-    VkMemoryAllocateInfo alloc_info{};
-    alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    alloc_info.allocationSize = mem_reqs.size;
-    alloc_info.memoryTypeIndex = device_->find_memory_type(
-        mem_reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    
-    if (vkAllocateMemory(vk_device, &alloc_info, nullptr, &output_memory_) != VK_SUCCESS) {
+    if (!memory_for(output_image_, output_memory_)) {
         throw std::runtime_error("Failed to allocate output image memory");
     }
     
-    vkBindImageMemory(vk_device, output_image_, output_memory_, 0);
     
     VkImageViewCreateInfo view_info{};
     view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     view_info.image = output_image_;
     view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    view_info.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    view_info.format = kLitFormat;
     view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     view_info.subresourceRange.baseMipLevel = 0;
     view_info.subresourceRange.levelCount = 1;
@@ -244,7 +236,7 @@ void VulkanLightingPass::create_render_pass() {
     VkDevice vk_device = device_->get_device();
 
     VkAttachmentDescription color{};
-    color.format         = VK_FORMAT_R16G16B16A16_SFLOAT;
+    color.format         = kLitFormat;
     color.samples        = VK_SAMPLE_COUNT_1_BIT;
     color.loadOp         = VK_ATTACHMENT_LOAD_OP_CLEAR;
     color.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
@@ -352,21 +344,13 @@ void VulkanLightingPass::create_dummy_shadow_textures() {
     VkDevice vk_device = device_->get_device();
 
     auto allocate_image = [&](VkImageCreateInfo& image_info,
-                              VkImage& out_image, VkDeviceMemory& out_mem) {
+                              VkImage& out_image, GpuMemory& out_mem) {
         if (vkCreateImage(vk_device, &image_info, nullptr, &out_image) != VK_SUCCESS) {
             throw std::runtime_error("Failed to create dummy shadow image");
         }
-        VkMemoryRequirements req;
-        vkGetImageMemoryRequirements(vk_device, out_image, &req);
-        VkMemoryAllocateInfo alloc{};
-        alloc.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        alloc.allocationSize  = req.size;
-        alloc.memoryTypeIndex = device_->find_memory_type(
-            req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(vk_device, &alloc, nullptr, &out_mem) != VK_SUCCESS) {
+        if (!memory_for(out_image, out_mem)) {
             throw std::runtime_error("Failed to allocate dummy shadow memory");
         }
-        vkBindImageMemory(vk_device, out_image, out_mem, 0);
     };
 
     // 2D array (1 layer) — matches sampler2DArray binding.
@@ -1034,21 +1018,10 @@ void VulkanLightingPass::create_caustics_off_ubo() {
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(vk, &bi, nullptr, &caustic_off_ubo_) != VK_SUCCESS)
         throw std::runtime_error("Failed to create the caustics-off block");
-    VkMemoryRequirements req{};
-    vkGetBufferMemoryRequirements(vk, caustic_off_ubo_, &req);
-    VkMemoryAllocateInfo ai{};
-    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &caustic_off_memory_) != VK_SUCCESS)
-        throw std::runtime_error("Failed to allocate the caustics-off block");
-    vkBindBufferMemory(vk, caustic_off_ubo_, caustic_off_memory_, 0);
     void* p = nullptr;
-    if (vkMapMemory(vk, caustic_off_memory_, 0, kSize, 0, &p) == VK_SUCCESS) {
-        std::memset(p, 0, static_cast<size_t>(kSize));
-        vkUnmapMemory(vk, caustic_off_memory_);
-    }
+    if (!memory_for(caustic_off_ubo_, caustic_off_memory_, MemoryFor::Writing, &p))
+        throw std::runtime_error("Failed to allocate the caustics-off block");
+    std::memset(p, 0, static_cast<size_t>(kSize));
 }
 
 uint32_t VulkanLightingPass::add_area_light(const glm::vec3& center,
@@ -1336,7 +1309,7 @@ void VulkanLightingPass::resize(uint32_t width, uint32_t height) {
     if (framebuffer_ != VK_NULL_HANDLE)  { vkDestroyFramebuffer(vk_device, framebuffer_, nullptr); framebuffer_ = VK_NULL_HANDLE; }
     if (output_view_ != VK_NULL_HANDLE)  { vkDestroyImageView(vk_device, output_view_, nullptr); output_view_ = VK_NULL_HANDLE; }
     if (output_image_ != VK_NULL_HANDLE) { vkDestroyImage(vk_device, output_image_, nullptr); output_image_ = VK_NULL_HANDLE; }
-    if (output_memory_ != VK_NULL_HANDLE){ vkFreeMemory(vk_device, output_memory_, nullptr); output_memory_ = VK_NULL_HANDLE; }
+    give_back(output_memory_);
     try {
         create_output_image(width, height);
         create_framebuffer(width, height);
@@ -1392,20 +1365,14 @@ void VulkanLightingPass::cleanup() {
         output_image_ = VK_NULL_HANDLE;
     }
     
-    if (output_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, output_memory_, nullptr);
-        output_memory_ = VK_NULL_HANDLE;
-    }
+    give_back(output_memory_);
     
     light_list_.destroy();
     if (caustic_off_ubo_ != VK_NULL_HANDLE) {
         vkDestroyBuffer(vk_device, caustic_off_ubo_, nullptr);
         caustic_off_ubo_ = VK_NULL_HANDLE;
     }
-    if (caustic_off_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, caustic_off_memory_, nullptr);
-        caustic_off_memory_ = VK_NULL_HANDLE;
-    }
+    give_back(caustic_off_memory_);
     
     if (gbuffer_sampler_ != VK_NULL_HANDLE) {
         vkDestroySampler(vk_device, gbuffer_sampler_, nullptr);
@@ -1425,10 +1392,7 @@ void VulkanLightingPass::cleanup() {
         vkDestroyImage(vk_device, dummy_shadow_2d_array_image_, nullptr);
         dummy_shadow_2d_array_image_ = VK_NULL_HANDLE;
     }
-    if (dummy_shadow_2d_array_mem_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, dummy_shadow_2d_array_mem_, nullptr);
-        dummy_shadow_2d_array_mem_ = VK_NULL_HANDLE;
-    }
+    give_back(dummy_shadow_2d_array_mem_);
     vkDestroyImageView(vk_device, dummy_shadow_2d_view_, nullptr);
     dummy_shadow_2d_view_ = VK_NULL_HANDLE;
     if (dummy_shadow_cube_view_ != VK_NULL_HANDLE) {
@@ -1439,10 +1403,7 @@ void VulkanLightingPass::cleanup() {
         vkDestroyImage(vk_device, dummy_shadow_cube_image_, nullptr);
         dummy_shadow_cube_image_ = VK_NULL_HANDLE;
     }
-    if (dummy_shadow_cube_mem_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, dummy_shadow_cube_mem_, nullptr);
-        dummy_shadow_cube_mem_ = VK_NULL_HANDLE;
-    }
+    give_back(dummy_shadow_cube_mem_);
 
     if (dummy_ssao_view_ != VK_NULL_HANDLE) {
         vkDestroyImageView(vk_device, dummy_ssao_view_, nullptr);
@@ -1452,10 +1413,7 @@ void VulkanLightingPass::cleanup() {
         vkDestroyImage(vk_device, dummy_ssao_image_, nullptr);
         dummy_ssao_image_ = VK_NULL_HANDLE;
     }
-    if (dummy_ssao_mem_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, dummy_ssao_mem_, nullptr);
-        dummy_ssao_mem_ = VK_NULL_HANDLE;
-    }
+    give_back(dummy_ssao_mem_);
 
     // Drop the registry last so its cached VkShaderModules are torn down
     // while the device is still alive.

@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "drawn_part.glsl"
+#include "normal_target.glsl"
 // Voxel-cone-traced ambient occlusion. For each pixel, trace several cones
 // over the hemisphere through the scene's voxel occupancy grid (built by
 // the voxelization pass) and accumulate occupancy front-to-back. Because
@@ -45,7 +46,7 @@ void main() {
     if (px.x >= pc.output_size.x || px.y >= pc.output_size.y) return;
     vec2 uv = (vec2(px) + 0.5) / vec2(pc.output_size);
 
-    vec3 N = seen(normalTex, uv).xyz;
+    vec3 N = seen_surface(normalTex, uv).xyz;
     if (dot(N, N) < 0.01) { imageStore(dstOcclusion, px, vec4(1.0)); return; }
     N = normalize(N);
     vec4 Ph = pc.inv_view_proj * vec4(uv * 2.0 - 1.0, seen(depthTex, uv).r, 1.0);

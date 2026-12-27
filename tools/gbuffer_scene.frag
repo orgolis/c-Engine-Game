@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "pbr_brdf.glsl"   // pbr_pack_surface: the surface target's layout
+#include "normal_target.glsl"
 layout(location = 0) in vec3 inWorldPos;
 layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inUV;
@@ -195,7 +196,7 @@ void main() {
     vec3 emis = mat.parallax.w > 0.5 ? mat.emissive_factor.rgb * sampledEmission
                                      : mat.emissive_factor.rgb + sampledEmission;
 
-    outNormalRoughness  = vec4(N, roughness);
+    outNormalRoughness  = pack_surface(N, roughness);
     outAlbedoMetallic   = vec4(base.rgb, metallic);
     outMaterial         = vec4(emis, ao);
     // A clearcoat wins over a sheen when a material asks for both.

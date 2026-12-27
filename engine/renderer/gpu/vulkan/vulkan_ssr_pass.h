@@ -13,6 +13,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 #include <memory>
@@ -195,7 +197,7 @@ private:
 
     // Reflection target — written by compute, sampled by composite.
     VkImage        reflection_image_  = VK_NULL_HANDLE;
-    VkDeviceMemory reflection_memory_ = VK_NULL_HANDLE;
+    GpuMemory      reflection_memory_ = VK_NULL_HANDLE;
     VkImageView    reflection_view_   = VK_NULL_HANDLE;
 
     // Compute resources.

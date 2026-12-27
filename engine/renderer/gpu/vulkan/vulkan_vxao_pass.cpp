@@ -1,4 +1,5 @@
 #include "vulkan_vxao_pass.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "vulkan_inline_update.h"   // per-frame UBO data in the command stream
 #include "vulkan_device.h"
@@ -74,12 +75,7 @@ bool VulkanVxaoPass::create_voxel_image() {
                VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &voxel_image_) != VK_SUCCESS) return false;
-    VkMemoryRequirements mr{}; vkGetImageMemoryRequirements(vk, voxel_image_, &mr);
-    VkMemoryAllocateInfo ai{}; ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &voxel_memory_) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, voxel_image_, voxel_memory_, 0);
+    if (!memory_for(voxel_image_, voxel_memory_)) return false;
 
     VkImageViewCreateInfo vi{}; vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vi.image = voxel_image_; vi.viewType = VK_IMAGE_VIEW_TYPE_3D; vi.format = kVoxelFormat;
@@ -101,14 +97,7 @@ bool VulkanVxaoPass::create_volume_ubo() {
     bi.size = sizeof(VolUBO); bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(vk, &bi, nullptr, &vol_ubo_) != VK_SUCCESS) return false;
-    VkMemoryRequirements mr{}; vkGetBufferMemoryRequirements(vk, vol_ubo_, &mr);
-    VkMemoryAllocateInfo ai{}; ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &vol_ubo_memory_) != VK_SUCCESS) return false;
-    vkBindBufferMemory(vk, vol_ubo_, vol_ubo_memory_, 0);
-    vkMapMemory(vk, vol_ubo_memory_, 0, sizeof(VolUBO), 0, &vol_ubo_mapped_);
+    if (!memory_for(vol_ubo_, vol_ubo_memory_, MemoryFor::Writing, &vol_ubo_mapped_)) return false;
     return true;
 }
 
@@ -218,12 +207,7 @@ bool VulkanVxaoPass::create_ao_image() {
     ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &ao_image_) != VK_SUCCESS) return false;
-    VkMemoryRequirements mr{}; vkGetImageMemoryRequirements(vk, ao_image_, &mr);
-    VkMemoryAllocateInfo ai{}; ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &ao_memory_) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, ao_image_, ao_memory_, 0);
+    if (!memory_for(ao_image_, ao_memory_)) return false;
     VkImageViewCreateInfo vi{}; vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vi.image = ao_image_; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = kAoFormat;
     vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -375,7 +359,7 @@ void VulkanVxaoPass::resize(uint32_t width, uint32_t height) {
     VkDevice vk = device_->get_device();
     if (ao_view_)   { vkDestroyImageView(vk, ao_view_, nullptr); ao_view_ = VK_NULL_HANDLE; }
     if (ao_image_)  { vkDestroyImage(vk, ao_image_, nullptr); ao_image_ = VK_NULL_HANDLE; }
-    if (ao_memory_) { vkFreeMemory(vk, ao_memory_, nullptr); ao_memory_ = VK_NULL_HANDLE; }
+    give_back(ao_memory_);
     // create_ao_image() makes the sampler along with the image.
     if (ao_sampler_) { vkDestroySampler(vk, ao_sampler_, nullptr); ao_sampler_ = VK_NULL_HANDLE; }
     width_ = width; height_ = height;
@@ -435,15 +419,15 @@ void VulkanVxaoPass::destroy() {
     if (ao_sampler_) { vkDestroySampler(vk, ao_sampler_, nullptr); ao_sampler_ = VK_NULL_HANDLE; }
     if (ao_view_)    { vkDestroyImageView(vk, ao_view_, nullptr); ao_view_ = VK_NULL_HANDLE; }
     if (ao_image_)   { vkDestroyImage(vk, ao_image_, nullptr); ao_image_ = VK_NULL_HANDLE; }
-    if (ao_memory_)  { vkFreeMemory(vk, ao_memory_, nullptr); ao_memory_ = VK_NULL_HANDLE; }
-    if (vol_ubo_mapped_) { vkUnmapMemory(vk, vol_ubo_memory_); vol_ubo_mapped_ = nullptr; }
+    give_back(ao_memory_);
+    vol_ubo_mapped_ = nullptr;
     if (vol_ubo_)        { vkDestroyBuffer(vk, vol_ubo_, nullptr); vol_ubo_ = VK_NULL_HANDLE; }
-    if (vol_ubo_memory_) { vkFreeMemory(vk, vol_ubo_memory_, nullptr); vol_ubo_memory_ = VK_NULL_HANDLE; }
+    give_back(vol_ubo_memory_);
     if (voxel_sampler_)      { vkDestroySampler(vk, voxel_sampler_, nullptr); voxel_sampler_ = VK_NULL_HANDLE; }
     if (voxel_storage_view_) { vkDestroyImageView(vk, voxel_storage_view_, nullptr); voxel_storage_view_ = VK_NULL_HANDLE; }
     if (voxel_sampled_view_) { vkDestroyImageView(vk, voxel_sampled_view_, nullptr); voxel_sampled_view_ = VK_NULL_HANDLE; }
     if (voxel_image_)  { vkDestroyImage(vk, voxel_image_, nullptr); voxel_image_ = VK_NULL_HANDLE; }
-    if (voxel_memory_) { vkFreeMemory(vk, voxel_memory_, nullptr); voxel_memory_ = VK_NULL_HANDLE; }
+    give_back(voxel_memory_);
     if (gbuffer_sampler_) { vkDestroySampler(vk, gbuffer_sampler_, nullptr); gbuffer_sampler_ = VK_NULL_HANDLE; }
     device_ = nullptr;
 }

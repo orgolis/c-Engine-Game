@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_debug_lines.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "vulkan_device.h"
 #include "debug_lines_spirv.h"
@@ -208,13 +209,7 @@ bool VulkanDebugLines::grow(Buffer& b, size_t lines) {
     bi.size  = room * sizeof(DebugLine);
     bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
     if (vkCreateBuffer(vk, &bi, nullptr, &b.buffer) != VK_SUCCESS) return false;
-    VkMemoryRequirements need{};
-    vkGetBufferMemoryRequirements(vk, b.buffer, &need);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize  = need.size;
-    ai.memoryTypeIndex = device_->find_memory_type(need.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &b.memory) != VK_SUCCESS || vkBindBufferMemory(vk, b.buffer, b.memory, 0) != VK_SUCCESS ||
-        vkMapMemory(vk, b.memory, 0, VK_WHOLE_SIZE, 0, &b.at) != VK_SUCCESS) {
+    if (!memory_for(b.buffer, b.memory, MemoryFor::Writing, &b.at)) {
         release(b);
         return false;
     }
@@ -264,7 +259,7 @@ bool VulkanDebugLines::draw(VulkanDevice* device, VkCommandBuffer cmd, const Tar
 void VulkanDebugLines::release(Buffer& b) {
     VkDevice vk = device_->get_device();
     if (b.buffer) vkDestroyBuffer(vk, b.buffer, nullptr);
-    if (b.memory) vkFreeMemory(vk, b.memory, nullptr);      // no longer mapped, either
+    give_back(b.memory);      // no longer mapped, either
     b = Buffer{};
 }
 

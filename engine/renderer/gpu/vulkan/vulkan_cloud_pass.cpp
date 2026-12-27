@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_cloud_pass.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "vulkan_device.h"
 #include "vulkan_g_buffer.h"
@@ -87,8 +88,8 @@ void VulkanCloudPass::destroy() {
     auto del_lay  = [&](VkPipelineLayout& p){ if (p) { vkDestroyPipelineLayout(vk, p, nullptr); p = VK_NULL_HANDLE; } };
     auto del_pool = [&](VkDescriptorPool& p){ if (p) { vkDestroyDescriptorPool(vk, p, nullptr); p = VK_NULL_HANDLE; } };
     auto del_dsl  = [&](VkDescriptorSetLayout& p){ if (p) { vkDestroyDescriptorSetLayout(vk, p, nullptr); p = VK_NULL_HANDLE; } };
-    auto del_tgt  = [&](Target& t){ if (t.view) vkDestroyImageView(vk, t.view, nullptr); if (t.image) vkDestroyImage(vk, t.image, nullptr); if (t.mem) vkFreeMemory(vk, t.mem, nullptr); t = {}; };
-    auto del_vol  = [&](Volume& v){ if (v.view) vkDestroyImageView(vk, v.view, nullptr); if (v.image) vkDestroyImage(vk, v.image, nullptr); if (v.mem) vkFreeMemory(vk, v.mem, nullptr); v = {}; };
+    auto del_tgt  = [&](Target& t){ if (t.view) vkDestroyImageView(vk, t.view, nullptr); if (t.image) vkDestroyImage(vk, t.image, nullptr); give_back(t.mem); t = {}; };
+    auto del_vol  = [&](Volume& v){ if (v.view) vkDestroyImageView(vk, v.view, nullptr); if (v.image) vkDestroyImage(vk, v.image, nullptr); give_back(v.mem); v = {}; };
 
     if (composite_framebuffer_) { vkDestroyFramebuffer(vk, composite_framebuffer_, nullptr); composite_framebuffer_ = VK_NULL_HANDLE; }
     if (composite_render_pass_) { vkDestroyRenderPass(vk, composite_render_pass_, nullptr); composite_render_pass_ = VK_NULL_HANDLE; }
@@ -102,16 +103,16 @@ void VulkanCloudPass::destroy() {
     del_tgt(current_); del_tgt(history_); del_tgt(resolved_); del_tgt(cloud_shadow_); del_tgt(cloud_sky_);
     del_vol(shape_); del_vol(detail_);
 
-    if (shadow_ubo_mapped_) { vkUnmapMemory(vk, shadow_ubo_mem_); shadow_ubo_mapped_ = nullptr; }
+    shadow_ubo_mapped_ = nullptr;
     if (shadow_ubo_) { vkDestroyBuffer(vk, shadow_ubo_, nullptr); shadow_ubo_ = VK_NULL_HANDLE; }
-    if (shadow_ubo_mem_) { vkFreeMemory(vk, shadow_ubo_mem_, nullptr); shadow_ubo_mem_ = VK_NULL_HANDLE; }
+    give_back(shadow_ubo_mem_);
 
-    if (raymarch_ubo_mapped_) { vkUnmapMemory(vk, raymarch_ubo_mem_); raymarch_ubo_mapped_ = nullptr; }
+    raymarch_ubo_mapped_ = nullptr;
     if (raymarch_ubo_) { vkDestroyBuffer(vk, raymarch_ubo_, nullptr); raymarch_ubo_ = VK_NULL_HANDLE; }
-    if (raymarch_ubo_mem_) { vkFreeMemory(vk, raymarch_ubo_mem_, nullptr); raymarch_ubo_mem_ = VK_NULL_HANDLE; }
-    if (resolve_ubo_mapped_) { vkUnmapMemory(vk, resolve_ubo_mem_); resolve_ubo_mapped_ = nullptr; }
+    give_back(raymarch_ubo_mem_);
+    resolve_ubo_mapped_ = nullptr;
     if (resolve_ubo_) { vkDestroyBuffer(vk, resolve_ubo_, nullptr); resolve_ubo_ = VK_NULL_HANDLE; }
-    if (resolve_ubo_mem_) { vkFreeMemory(vk, resolve_ubo_mem_, nullptr); resolve_ubo_mem_ = VK_NULL_HANDLE; }
+    give_back(resolve_ubo_mem_);
 
     if (noise_sampler_) { vkDestroySampler(vk, noise_sampler_, nullptr); noise_sampler_ = VK_NULL_HANDLE; }
     if (cloud_sampler_) { vkDestroySampler(vk, cloud_sampler_, nullptr); cloud_sampler_ = VK_NULL_HANDLE; }
@@ -172,13 +173,7 @@ bool VulkanCloudPass::create_noise_volumes() {
         ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vkCreateImage(vk, &ii, nullptr, &v.image) != VK_SUCCESS) return false;
-        VkMemoryRequirements mr{}; vkGetImageMemoryRequirements(vk, v.image, &mr);
-        VkMemoryAllocateInfo ai{};
-        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize = mr.size;
-        ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(vk, &ai, nullptr, &v.mem) != VK_SUCCESS) return false;
-        vkBindImageMemory(vk, v.image, v.mem, 0);
+        if (!memory_for(v.image, v.mem)) return false;
         VkImageViewCreateInfo vi{};
         vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         vi.image = v.image; vi.viewType = VK_IMAGE_VIEW_TYPE_3D; vi.format = kNoiseFormat;
@@ -204,13 +199,7 @@ bool VulkanCloudPass::create_cloud_targets() {
         ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vkCreateImage(vk, &ii, nullptr, &t.image) != VK_SUCCESS) return false;
-        VkMemoryRequirements mr{}; vkGetImageMemoryRequirements(vk, t.image, &mr);
-        VkMemoryAllocateInfo ai{};
-        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize = mr.size;
-        ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(vk, &ai, nullptr, &t.mem) != VK_SUCCESS) return false;
-        vkBindImageMemory(vk, t.image, t.mem, 0);
+        if (!memory_for(t.image, t.mem)) return false;
         VkImageViewCreateInfo vi{};
         vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         vi.image = t.image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = kCloudFormat;
@@ -222,21 +211,14 @@ bool VulkanCloudPass::create_cloud_targets() {
 
 bool VulkanCloudPass::create_uniform_buffers() {
     VkDevice vk = device_->get_device();
-    auto make_ubo = [&](VkBuffer& buf, VkDeviceMemory& mem, void*& mapped, VkDeviceSize size) {
+    auto make_ubo = [&](VkBuffer& buf, GpuMemory& mem, void*& mapped, VkDeviceSize size) {
         VkBufferCreateInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bi.size = size; bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
         bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         if (vkCreateBuffer(vk, &bi, nullptr, &buf) != VK_SUCCESS) return false;
-        VkMemoryRequirements mr{}; vkGetBufferMemoryRequirements(vk, buf, &mr);
-        VkMemoryAllocateInfo ai{};
-        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize = mr.size;
-        ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (vkAllocateMemory(vk, &ai, nullptr, &mem) != VK_SUCCESS) return false;
-        vkBindBufferMemory(vk, buf, mem, 0);
-        return vkMapMemory(vk, mem, 0, size, 0, &mapped) == VK_SUCCESS;
+        if (!memory_for(buf, mem, MemoryFor::Writing, &mapped)) return false;
+        return true;
     };
     return make_ubo(raymarch_ubo_, raymarch_ubo_mem_, raymarch_ubo_mapped_, sizeof(RaymarchUBO))
         && make_ubo(resolve_ubo_,  resolve_ubo_mem_,  resolve_ubo_mapped_,  sizeof(ResolveUBO))
@@ -257,13 +239,7 @@ bool VulkanCloudPass::create_shadow_target() {
     ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &cloud_shadow_.image) != VK_SUCCESS) return false;
-    VkMemoryRequirements mr{}; vkGetImageMemoryRequirements(vk, cloud_shadow_.image, &mr);
-    VkMemoryAllocateInfo ai{};
-    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &cloud_shadow_.mem) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, cloud_shadow_.image, cloud_shadow_.mem, 0);
+    if (!memory_for(cloud_shadow_.image, cloud_shadow_.mem)) return false;
     VkImageViewCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vi.image = cloud_shadow_.image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = VK_FORMAT_R16_SFLOAT;
@@ -348,13 +324,7 @@ bool VulkanCloudPass::create_cloud_sky() {
     ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &cloud_sky_.image) != VK_SUCCESS) return false;
-    VkMemoryRequirements mr{}; vkGetImageMemoryRequirements(vk, cloud_sky_.image, &mr);
-    VkMemoryAllocateInfo ai{};
-    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &cloud_sky_.mem) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, cloud_sky_.image, cloud_sky_.mem, 0);
+    if (!memory_for(cloud_sky_.image, cloud_sky_.mem)) return false;
     VkImageViewCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vi.image = cloud_sky_.image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = kCloudFormat;
@@ -726,7 +696,7 @@ bool VulkanCloudPass::rebuild_targets() {
     auto del_tgt = [&](Target& t){
         if (t.view)  vkDestroyImageView(vk, t.view, nullptr);
         if (t.image) vkDestroyImage(vk, t.image, nullptr);
-        if (t.mem)   vkFreeMemory(vk, t.mem, nullptr);
+        give_back(t.mem);
         t = {};
     };
     del_tgt(current_); del_tgt(history_); del_tgt(resolved_);

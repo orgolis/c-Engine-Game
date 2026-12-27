@@ -13,6 +13,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include <vulkan/vulkan.h>
 #include <memory>
 #include <string>
@@ -95,7 +97,7 @@ private:
     uint32_t      face_size_ = 0;
 
     VkImage        cubemap_image_  = VK_NULL_HANDLE;
-    VkDeviceMemory cubemap_memory_ = VK_NULL_HANDLE;
+    GpuMemory      cubemap_memory_ = VK_NULL_HANDLE;
     VkImageView    cubemap_view_   = VK_NULL_HANDLE;  // viewType = CUBE
     VkSampler      sampler_        = VK_NULL_HANDLE;
 
@@ -104,15 +106,15 @@ private:
     uint32_t prefilter_mips_ = 0;
 
     VkImage        irradiance_image_   = VK_NULL_HANDLE;
-    VkDeviceMemory irradiance_memory_  = VK_NULL_HANDLE;
+    GpuMemory      irradiance_memory_  = VK_NULL_HANDLE;
     VkImageView    irradiance_view_    = VK_NULL_HANDLE; // viewType = CUBE
 
     VkImage        prefiltered_image_  = VK_NULL_HANDLE;
-    VkDeviceMemory prefiltered_memory_ = VK_NULL_HANDLE;
+    GpuMemory      prefiltered_memory_ = VK_NULL_HANDLE;
     VkImageView    prefiltered_view_   = VK_NULL_HANDLE; // viewType = CUBE, all mips
 
     VkImage        brdf_lut_image_     = VK_NULL_HANDLE;
-    VkDeviceMemory brdf_lut_memory_    = VK_NULL_HANDLE;
+    GpuMemory      brdf_lut_memory_    = VK_NULL_HANDLE;
     VkImageView    brdf_lut_view_      = VK_NULL_HANDLE; // viewType = 2D
     VkSampler      brdf_lut_sampler_   = VK_NULL_HANDLE;
 };

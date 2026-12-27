@@ -36,6 +36,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include "vulkan_sun_shadows.h"
 
 #include <vulkan/vulkan.h>
@@ -174,7 +176,7 @@ private:
     struct Target {
         VkImage image = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
+        GpuMemory memory = VK_NULL_HANDLE;
     };
 
     bool initialize(VulkanDevice* device, uint32_t resolution, VkDescriptorSetLayout material_layout);
@@ -236,11 +238,11 @@ private:
     VkSampler point_sampler_ = VK_NULL_HANDLE;     // nearest
 
     VkBuffer       ubo_ = VK_NULL_HANDLE;
-    VkDeviceMemory ubo_memory_ = VK_NULL_HANDLE;
+    GpuMemory      ubo_memory_ = VK_NULL_HANDLE;
     // Where each branch's photons landed and the splats' draws from it (0.9.39,
     // caustic_photons.comp -> caustic_splat_args.comp -> vkCmdDrawIndirect).
     VkBuffer       bounds_ = VK_NULL_HANDLE;
-    VkDeviceMemory bounds_memory_ = VK_NULL_HANDLE;
+    GpuMemory      bounds_memory_ = VK_NULL_HANDLE;
 
     VkDescriptorSetLayout ubo_layout_ = VK_NULL_HANDLE;      // casters: the block
     VkDescriptorSetLayout photon_layout_ = VK_NULL_HANDLE;   // photons: the block, 8 maps, 4 images

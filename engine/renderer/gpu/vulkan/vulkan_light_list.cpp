@@ -1,4 +1,5 @@
 #include "vulkan_light_list.h"
+#include "gpu_memory.h"
 
 #include "light_cells_spirv.h"
 #include "light_grid.h"
@@ -33,12 +34,7 @@ bool VulkanLightList::create(VulkanDevice* device) {
     bi.size  = kSize;
     bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if (vkCreateBuffer(vk, &bi, nullptr, &buffer_) != VK_SUCCESS) return false;
-    VkMemoryRequirements req{};
-    vkGetBufferMemoryRequirements(vk, buffer_, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize  = req.size;
-    ai.memoryTypeIndex = device->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &memory_) != VK_SUCCESS || vkBindBufferMemory(vk, buffer_, memory_, 0) != VK_SUCCESS) return false;
+    if (!memory_for(buffer_, memory_)) return false;
 
     const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -94,7 +90,7 @@ void VulkanLightList::destroy() {
     vkDestroyDescriptorPool(vk, pool_, nullptr);
     vkDestroyDescriptorSetLayout(vk, set_layout_, nullptr);
     vkDestroyBuffer(vk, buffer_, nullptr);
-    vkFreeMemory(vk, memory_, nullptr);
+    give_back(memory_);
     pipeline_ = VK_NULL_HANDLE; layout_ = VK_NULL_HANDLE; pool_ = VK_NULL_HANDLE; set_ = VK_NULL_HANDLE;
     set_layout_ = VK_NULL_HANDLE; buffer_ = VK_NULL_HANDLE; memory_ = VK_NULL_HANDLE; device_ = nullptr;
 }

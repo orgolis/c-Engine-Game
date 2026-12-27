@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_upscaler.h"
+#include "gpu_memory.h"
 #include "upscale_spirv.h"
 #include "vulkan_device.h"
 
@@ -124,12 +125,7 @@ bool VulkanUpscaler::make() {
     bi.size  = kConstantBytes;
     bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     if (vkCreateBuffer(vk, &bi, nullptr, &constants_) != VK_SUCCESS) return false;
-    VkMemoryRequirements need{};
-    vkGetBufferMemoryRequirements(vk, constants_, &need);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize  = need.size;
-    ai.memoryTypeIndex = device_->find_memory_type(need.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &constants_memory_) != VK_SUCCESS || vkBindBufferMemory(vk, constants_, constants_memory_, 0) != VK_SUCCESS) return false;
+    if (!memory_for(constants_, constants_memory_)) return false;
 
     const std::array<VkDescriptorPoolSize, 4> sizes{{{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2 * 48},
                                                      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * 48},
@@ -195,13 +191,8 @@ bool VulkanUpscaler::make_image(Img which, VkFormat format, uint32_t w, uint32_t
     ii.usage       = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (which != kLut && which != kNothing) ii.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     if (vkCreateImage(vk, &ii, nullptr, &im.image) != VK_SUCCESS) return false;
-    VkMemoryRequirements need{};
-    vkGetImageMemoryRequirements(vk, im.image, &need);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize  = need.size;
-    ai.memoryTypeIndex = device_->find_memory_type(need.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &im.memory) != VK_SUCCESS || vkBindImageMemory(vk, im.image, im.memory, 0) != VK_SUCCESS) return false;
-    bytes_ += need.size;
+    if (!memory_for(im.image, im.memory)) return false;
+    bytes_ += bytes_of(im.memory);
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image            = im.image;
     vi.viewType         = VK_IMAGE_VIEW_TYPE_2D;
@@ -403,7 +394,7 @@ void VulkanUpscaler::forget_images() {
     for (Image& i : images_) {
         if (i.view) vkDestroyImageView(vk, i.view, nullptr);
         if (i.image) vkDestroyImage(vk, i.image, nullptr);
-        if (i.memory) vkFreeMemory(vk, i.memory, nullptr);
+        give_back(i.memory);
         i = {};
     }
     given_ = {};
@@ -424,7 +415,7 @@ void VulkanUpscaler::destroy() {
     set_layouts_ = {};
     if (pool_) vkDestroyDescriptorPool(vk, pool_, nullptr);
     if (constants_) vkDestroyBuffer(vk, constants_, nullptr);
-    if (constants_memory_) vkFreeMemory(vk, constants_memory_, nullptr);
+    give_back(constants_memory_);
     if (linear_) vkDestroySampler(vk, linear_, nullptr);
     if (point_) vkDestroySampler(vk, point_, nullptr);
     pool_ = VK_NULL_HANDLE;

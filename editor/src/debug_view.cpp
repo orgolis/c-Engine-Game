@@ -428,7 +428,7 @@ void DebugView::draw(EditorState& st, gws::renderer::gpu::VulkanDevice& device, 
 
     gws::renderer::gpu::VulkanDebugLines::Target target;
     target.picture = picture.get_output_image();
-    target.format  = VK_FORMAT_R16G16B16A16_SFLOAT;
+    target.format  = picture.output_format();
     target.width   = picture.output_width();
     target.height  = picture.output_height();
     target.depth   = scene.get_depth_view();

@@ -1,4 +1,5 @@
 #include "vulkan_lamp_shadows.h"
+#include "gpu_memory.h"
 
 #include "culling.h"
 #include "light_grid.h"
@@ -24,7 +25,7 @@ void LampShadows::destroy() {
     vkDestroySampler(vk, sampler_, nullptr);
     vkDestroyImageView(vk, view_, nullptr);
     vkDestroyImage(vk, image_, nullptr);
-    vkFreeMemory(vk, memory_, nullptr);
+    give_back(memory_);
     frame_ = VK_NULL_HANDLE; pass_ = VK_NULL_HANDLE; sampler_ = VK_NULL_HANDLE; view_ = VK_NULL_HANDLE;
     image_ = VK_NULL_HANDLE; memory_ = VK_NULL_HANDLE; device_ = nullptr;
 }
@@ -42,13 +43,7 @@ bool LampShadows::ready(VulkanDevice* device) {
     ii.samples = VK_SAMPLE_COUNT_1_BIT;
     ii.tiling = VK_IMAGE_TILING_OPTIMAL;
     ii.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    VkMemoryRequirements need{};
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    const bool image = vkCreateImage(vk, &ii, nullptr, &image_) == VK_SUCCESS &&
-        (vkGetImageMemoryRequirements(vk, image_, &need), ai.allocationSize = need.size,
-         ai.memoryTypeIndex = device->find_memory_type(need.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
-         vkAllocateMemory(vk, &ai, nullptr, &memory_) == VK_SUCCESS) &&
-        vkBindImageMemory(vk, image_, memory_, 0) == VK_SUCCESS;
+    const bool image = vkCreateImage(vk, &ii, nullptr, &image_) == VK_SUCCESS && memory_for(image_, memory_);
 
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = image_;

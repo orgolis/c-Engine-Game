@@ -18,6 +18,7 @@
 
 #extension GL_GOOGLE_include_directive : require
 #include "drawn_part.glsl"
+#include "normal_target.glsl"
 #include "depth.glsl"
 #include "pbr_brdf.glsl"
 
@@ -128,12 +129,8 @@ void main() {
     if (px.x >= pc.output_size.x || px.y >= pc.output_size.y) return;
     vec2 uv = (vec2(px) + 0.5) / vec2(pc.output_size);
 
-    // Sky pixels (G-buffer depth at the far plane) carry NO geometry. The
-    // normal G-buffer clears to (0,0,1) — NOT zero — so the dot(N,N) test
-    // below does NOT catch them. Without this depth gate, SSR treats every
-    // sky pixel as a mirror (P=(0,0,0), V=normalize(-camera_pos)), traces a
-    // bogus reflection, and composites grey over the sky background that
-    // drifts with camera position. Use the same sky test as the lighting pass.
+    // Sky pixels (G-buffer depth at the far plane) carry NO geometry. The same sky
+    // test as the lighting pass.
     if (depth_is_sky(seen(depthTex, uv).r)) {
         imageStore(dstReflection, px, vec4(0.0));
         return;
@@ -148,7 +145,7 @@ void main() {
         return;
     }
 
-    vec4 normal_sample = seen(normalTex, uv);
+    vec4 normal_sample = seen_surface(normalTex, uv);
     vec3 N = normal_sample.xyz;
     float roughness = normal_sample.w;
     if (dot(N, N) < 0.01) { imageStore(dstReflection, px, vec4(0.0)); return; }

@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_ssr_pass.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "vulkan_device.h"
 #include "vulkan_g_buffer.h"
@@ -66,7 +67,7 @@ void VulkanSsrPass::destroy() {
     if (compute_dsl_          != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(vk, compute_dsl_, nullptr); compute_dsl_ = VK_NULL_HANDLE; }
     if (reflection_view_      != VK_NULL_HANDLE) { vkDestroyImageView(vk, reflection_view_, nullptr); reflection_view_ = VK_NULL_HANDLE; }
     if (reflection_image_     != VK_NULL_HANDLE) { vkDestroyImage(vk, reflection_image_, nullptr); reflection_image_ = VK_NULL_HANDLE; }
-    if (reflection_memory_    != VK_NULL_HANDLE) { vkFreeMemory(vk, reflection_memory_, nullptr); reflection_memory_ = VK_NULL_HANDLE; }
+    give_back(reflection_memory_);
     if (hdr_sampler_          != VK_NULL_HANDLE) { vkDestroySampler(vk, hdr_sampler_, nullptr); hdr_sampler_ = VK_NULL_HANDLE; }
     if (gbuffer_sampler_      != VK_NULL_HANDLE) { vkDestroySampler(vk, gbuffer_sampler_, nullptr); gbuffer_sampler_ = VK_NULL_HANDLE; }
     device_ = nullptr;
@@ -121,15 +122,7 @@ bool VulkanSsrPass::create_reflection_target() {
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &reflection_image_) != VK_SUCCESS) return false;
 
-    VkMemoryRequirements mr{};
-    vkGetImageMemoryRequirements(vk, reflection_image_, &mr);
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize  = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(
-        mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &reflection_memory_) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, reflection_image_, reflection_memory_, 0);
+    if (!memory_for(reflection_image_, reflection_memory_)) return false;
 
     VkImageViewCreateInfo vi{};
     vi.sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -582,7 +575,7 @@ void VulkanSsrPass::resize(VkImageView hdr_color_view, uint32_t width, uint32_t 
     if (composite_framebuffer_ != VK_NULL_HANDLE) { vkDestroyFramebuffer(vk, composite_framebuffer_, nullptr); composite_framebuffer_ = VK_NULL_HANDLE; }
     if (reflection_view_   != VK_NULL_HANDLE) { vkDestroyImageView(vk, reflection_view_, nullptr); reflection_view_ = VK_NULL_HANDLE; }
     if (reflection_image_  != VK_NULL_HANDLE) { vkDestroyImage(vk, reflection_image_, nullptr); reflection_image_ = VK_NULL_HANDLE; }
-    if (reflection_memory_ != VK_NULL_HANDLE) { vkFreeMemory(vk, reflection_memory_, nullptr); reflection_memory_ = VK_NULL_HANDLE; }
+    give_back(reflection_memory_);
     width_ = width; height_ = height;
     hdr_color_view_ = hdr_color_view;
     if (!create_reflection_target()) {

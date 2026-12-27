@@ -2,6 +2,7 @@
 // vulkan_water_waves.cpp -- the sea's waves on the GPU (W5.2). See the header.
 // ============================================================================
 #include "vulkan_water_waves.h"
+#include "gpu_memory.h"
 #include "vulkan_device.h"
 #include "water_fft_spirv.h"
 
@@ -44,13 +45,7 @@ bool VulkanWaterWaves::create_image(Image& im, VkFormat format, VkImageUsageFlag
     ii.usage = usage;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &im.image) != VK_SUCCESS) return false;
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(vk, im.image, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &im.memory) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, im.image, im.memory, 0);
+    if (!memory_for(im.image, im.memory)) return false;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = im.image;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
@@ -64,7 +59,7 @@ void VulkanWaterWaves::destroy_image(Image& im) {
     VkDevice vk = device_->get_device();
     if (im.view) vkDestroyImageView(vk, im.view, nullptr);
     if (im.image) vkDestroyImage(vk, im.image, nullptr);
-    if (im.memory) vkFreeMemory(vk, im.memory, nullptr);
+    give_back(im.memory);
     im = Image{};
 }
 
@@ -83,16 +78,8 @@ bool VulkanWaterWaves::initialize(VulkanDevice* device) {
         bi.size = static_cast<VkDeviceSize>(kN) * kN * kLayers * 8;
         bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         if (vkCreateBuffer(vk, &bi, nullptr, &rb_[i]) != VK_SUCCESS) return false;
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(vk, rb_[i], &req);
-        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        ai.allocationSize = req.size;
-        ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (vkAllocateMemory(vk, &ai, nullptr, &rb_mem_[i]) != VK_SUCCESS) return false;
-        vkBindBufferMemory(vk, rb_[i], rb_mem_[i], 0);
         void* p = nullptr;
-        if (vkMapMemory(vk, rb_mem_[i], 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS) return false;
+        if (!memory_for(rb_[i], rb_mem_[i], MemoryFor::Reading, &p)) return false;
         rb_ptr_[i] = p;
     }
     {   // Tiled: the patches repeat over the water.
@@ -305,7 +292,7 @@ void VulkanWaterWaves::destroy() {
     if (sampler_) { vkDestroySampler(vk, sampler_, nullptr); sampler_ = VK_NULL_HANDLE; }
     destroy_image(a_); destroy_image(b_); destroy_image(disp_); destroy_image(slope_);
     for (int i = 0; i < kReadback; ++i) {
-        if (rb_mem_[i]) { vkUnmapMemory(vk, rb_mem_[i]); vkFreeMemory(vk, rb_mem_[i], nullptr); rb_mem_[i] = VK_NULL_HANDLE; }
+        give_back(rb_mem_[i]);
         if (rb_[i]) { vkDestroyBuffer(vk, rb_[i], nullptr); rb_[i] = VK_NULL_HANDLE; }
         rb_ptr_[i] = nullptr;
     }

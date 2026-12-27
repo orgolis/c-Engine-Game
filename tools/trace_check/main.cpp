@@ -794,7 +794,10 @@ int main(int argc, char** argv) {
         if (f == 2) {
             using gws::gpumem::Kind;
             gws::gpumem::on_alloc(0x1000, 64 * kMiB, 0, "gpu/site_a.cpp:10", Kind::Count);
-            gws::gpumem::on_part(Kind::Vertices, 20 * kMiB, true, true);
+            {
+                const gws::gpumem::SiteScope place("gpu/site_c.cpp:30");
+                gws::gpumem::on_part(Kind::Vertices, 20 * kMiB, true, true, gws::gpumem::scoped_site());
+            }
             const gws::gpumem::KindScope ground(Kind::Terrain);
             { const gws::gpumem::KindScope inner(Kind::Textures);
               gws::gpumem::on_part(gws::gpumem::scoped_kind(), 2 * kMiB, true, true);
@@ -1029,13 +1032,17 @@ int main(int argc, char** argv) {
         const auto ss = gws::gpumem::sites();
         const gws::gpumem::SiteMem* a = nullptr;
         const gws::gpumem::SiteMem* b = nullptr;
+        const gws::gpumem::SiteMem* c = nullptr;
         for (const auto& m : ss) {
             if (std::string(m.site) == "gpu/site_a.cpp:10") a = &m;
             if (std::string(m.site) == "gpu/site_b.cpp:20") b = &m;
+            if (std::string(m.site) == "gpu/site_c.cpp:30") c = &m;
         }
         check(a && a->live_bytes == int64_t(64 * kMiB) && a->live_count == 1 && a->allocs == 2 && b &&
                   b->live_bytes == 0 && b->live_count == 0 && b->allocs == 1,
               "GPU memory by the file:line that allocated it (kept, freed, made again)");
+        check(c && c->part && c->live_bytes == int64_t(20 * kMiB) && c->live_count == 1 && !a->part && !gws::gpumem::scoped_site(),
+              "a part of a shared block is listed under who asked for it");
         check(g.budget_known && g.untracked == int64_t(36 * kMiB),
               "not seen here = the driver's usage less what is tracked on its heaps (" +
                   std::to_string(g.untracked / int64_t(kMiB)) + " MiB)");
@@ -1045,6 +1052,8 @@ int main(int argc, char** argv) {
         const std::string rep = gws::gpumem::live_report();
         check(rep.find("site_a.cpp:10 64.00 MB x1") != std::string::npos && rep.find("site_b") == std::string::npos,
               "the GPU leak list names what is still live: " + rep);
+        check(rep.starts_with("64.00 MB in 1 allocations") && rep.find("site_c.cpp:30 20.00 MB x1") != std::string::npos,
+              "and what lies in a shared block, which is not added twice");
         bool draws_ok = p.counters.count("cmd.draws") && p.counters.at("cmd.draws").size() == size_t(kFrames);
         if (draws_ok)
             for (int f = 0; f < kFrames; ++f) draws_ok = draws_ok && p.counters.at("cmd.draws")[f] == double(5 + f);

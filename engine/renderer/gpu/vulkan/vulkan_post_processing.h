@@ -7,6 +7,9 @@
 
 #pragma once
 
+#include "gpu_memory.h"
+#include "target_formats.h"
+
 #include <vulkan/vulkan.h>
 #include <vector>
 #include <memory>
@@ -157,6 +160,8 @@ public:
      * @brief Get output image view (after post-processing) — for sampling.
      */
     VkImageView get_output_image() const { return output_view_; }
+    /// Linear values (tone mapping with a gamma of 1) are spaced by the card.
+    VkFormat output_format() const { return finished_format(config_.tone_mapping.gamma == 1.0f); }
 
     /**
      * @brief Get the underlying output VkImage — for blits / transfers.
@@ -321,20 +326,20 @@ private:
     VkImageView input_view_ = VK_NULL_HANDLE;
     VkImage output_image_ = VK_NULL_HANDLE;
     VkImageView output_view_ = VK_NULL_HANDLE;
-    VkDeviceMemory output_memory_ = VK_NULL_HANDLE;
+    GpuMemory output_memory_ = VK_NULL_HANDLE;
     
     // Bloom resources
     std::vector<VkImage> bloom_mips_;
     std::vector<VkImageView> bloom_mip_views_;
-    std::vector<VkDeviceMemory> bloom_mip_memories_;
+    std::vector<GpuMemory> bloom_mip_memories_;
     VkImage bloom_output_ = VK_NULL_HANDLE;
     VkImageView bloom_output_view_ = VK_NULL_HANDLE;
-    VkDeviceMemory bloom_output_memory_ = VK_NULL_HANDLE;
+    GpuMemory bloom_output_memory_ = VK_NULL_HANDLE;
     
     // TAA resources
     VkImage taa_history_ = VK_NULL_HANDLE;
     VkImageView taa_history_view_ = VK_NULL_HANDLE;
-    VkDeviceMemory taa_history_memory_ = VK_NULL_HANDLE;
+    GpuMemory taa_history_memory_ = VK_NULL_HANDLE;
     
     // Pipeline resources
     VkDescriptorSetLayout descriptor_layout_ = VK_NULL_HANDLE;
@@ -362,7 +367,7 @@ private:
     VkPipeline       taa_pipeline_            = VK_NULL_HANDLE;
     VkImage          taa_output_image_        = VK_NULL_HANDLE;
     VkImageView      taa_output_view_         = VK_NULL_HANDLE;
-    VkDeviceMemory   taa_output_memory_       = VK_NULL_HANDLE;
+    GpuMemory        taa_output_memory_       = VK_NULL_HANDLE;
 
     // Bloom: bright-pass + Gaussian blur into bloom_mips_[0] (1/2 res).
     // Tone mapping samples this with linear filtering for automatic upsample.
@@ -410,7 +415,7 @@ private:
     // Auto-exposure resources. Buffer persists across frames so the
     // smoothed exposure value carries over without CPU readback.
     VkBuffer              auto_exposure_buffer_  = VK_NULL_HANDLE;
-    VkDeviceMemory        auto_exposure_memory_  = VK_NULL_HANDLE;
+    GpuMemory        auto_exposure_memory_  = VK_NULL_HANDLE;
     VkDescriptorSetLayout auto_exposure_dsl_     = VK_NULL_HANDLE;
     VkDescriptorPool      auto_exposure_pool_    = VK_NULL_HANDLE;
     VkDescriptorSet       auto_exposure_set_     = VK_NULL_HANDLE;
@@ -431,7 +436,7 @@ private:
     bool                  fxaa_enabled_       = true;
     bool                  fxaa_initialized_   = false;
     VkImage               fxaa_intermediate_image_  = VK_NULL_HANDLE;
-    VkDeviceMemory        fxaa_intermediate_memory_ = VK_NULL_HANDLE;
+    GpuMemory        fxaa_intermediate_memory_ = VK_NULL_HANDLE;
     VkImageView           fxaa_intermediate_view_   = VK_NULL_HANDLE;
     VkSampler             fxaa_sampler_       = VK_NULL_HANDLE;
     VkRenderPass          fxaa_render_pass_   = VK_NULL_HANDLE;
@@ -449,7 +454,7 @@ private:
     bool                  colorfx_initialized_ = false;
     float                 colorfx_time_        = 0.0f; // accumulates dt for grain
     VkImage               colorfx_intermediate_image_  = VK_NULL_HANDLE;
-    VkDeviceMemory        colorfx_intermediate_memory_ = VK_NULL_HANDLE;
+    GpuMemory        colorfx_intermediate_memory_ = VK_NULL_HANDLE;
     VkImageView           colorfx_intermediate_view_   = VK_NULL_HANDLE;
     VkSampler             colorfx_sampler_     = VK_NULL_HANDLE;
     VkRenderPass          colorfx_render_pass_ = VK_NULL_HANDLE;

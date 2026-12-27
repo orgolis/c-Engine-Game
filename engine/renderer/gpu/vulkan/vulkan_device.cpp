@@ -23,6 +23,7 @@
 #include "vulkan_rt_functions.h"
 
 #include "vulkan_device.h"
+#include "gpu_memory.h"
 #include "gpu_checkpoints.h"
 
 #include <cstdlib>
@@ -124,6 +125,8 @@ void VulkanDevice::create_allocator() {
     ci.physicalDevice   = physical_device;
     ci.device           = device;
     ci.pVulkanFunctions = &fns;
+    // Blocks of 16 MB at first, then twice as large each time up to this: a small scene leaves little of them unused.
+    ci.preferredLargeHeapBlockSize = VkDeviceSize{128} << 20;
     // Every device allocation VMA makes or frees, into the GPU memory tracking
     // (gws_vk_track.h); the heaps must be known first.
     gws::vktrack::init(physical_device, memory_budget_);
@@ -136,6 +139,7 @@ void VulkanDevice::create_allocator() {
         throw std::runtime_error("vmaCreateAllocator failed");
     }
     gws::vktrack::attach_vma(allocator_);
+    take_memory_from(allocator_);
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(physical_device, &props);
     // Logged because it is the ceiling one-allocation-per-asset ran into, and
@@ -196,6 +200,7 @@ void VulkanDevice::shutdown() {
         // asserts (and leaks the blocks) otherwise.
         gws::vktrack::shutdown();   // no more polling of VMA or the driver
         if (allocator_ != nullptr) {
+            take_memory_from(nullptr);
             vmaDestroyAllocator(allocator_);
             allocator_ = nullptr;
         }

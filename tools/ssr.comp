@@ -24,6 +24,7 @@
 
 #extension GL_GOOGLE_include_directive : require
 #include "drawn_part.glsl"
+#include "normal_target.glsl"
 #include "depth.glsl"
 #include "pbr_brdf.glsl"
 
@@ -118,9 +119,10 @@ bool point_is_behind(vec3 world_pos, out vec3 ndc, out vec2 uv,
     if (!in_ndc(ndc))            { uv = vec2(0); return false; }
     uv = ndc.xy * 0.5 + 0.5;
 
-    // Empty-pixel rejection: the normal G-Buffer is cleared to ~0 where no
-    // geometry was drawn. Skip those so the ray passes over the sky.
-    vec3 scene_n = seen(normalTex, uv).xyz;
+    // Empty-pixel rejection: there is no normal where no geometry was drawn.
+    // Skip those so the ray passes over the sky: taken for a surface, it was
+    // "hit" by rays off faces seen from the side, which shone at their edges.
+    vec3 scene_n = seen_surface(normalTex, uv).xyz;
     if (dot(scene_n, scene_n) < 0.01) { return false; }
 
     // Camera-relative positions (F5). The scene point at this pixel and the
@@ -145,11 +147,8 @@ void main() {
     if (px.x >= pc.output_size.x || px.y >= pc.output_size.y) return;
     vec2 uv = (vec2(px) + 0.5) / vec2(pc.output_size);
 
-    // Sky pixels (depth at the far plane) carry NO geometry. The normal
-    // G-buffer clears to (0,0,1), not zero, so the dot(N,N) test below does
-    // not catch them: SSR took every sky pixel for a mirror and composited its
-    // bogus reflection over the sky -- white speckle over whole regions of it.
-    // The same sky test as ssr_rt.comp and the lighting pass.
+    // Sky pixels (depth at the far plane) carry NO geometry. The same sky test as
+    // ssr_rt.comp and the lighting pass.
     if (depth_is_sky(seen(depthTex, uv).r)) {
         imageStore(dstReflection, px, vec4(0.0));
         return;
@@ -164,7 +163,7 @@ void main() {
         return;
     }
 
-    vec4 normal_sample = seen(normalTex, uv);
+    vec4 normal_sample = seen_surface(normalTex, uv);
     vec3 N = normal_sample.xyz;
     float roughness = normal_sample.w;
     if (dot(N, N) < 0.01) {

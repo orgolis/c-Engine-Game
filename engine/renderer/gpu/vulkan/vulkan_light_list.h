@@ -7,6 +7,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 
@@ -41,7 +43,7 @@ public:
 private:
     VulkanDevice*         device_ = nullptr;
     VkBuffer              buffer_ = VK_NULL_HANDLE;
-    VkDeviceMemory        memory_ = VK_NULL_HANDLE;
+    GpuMemory        memory_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool      pool_ = VK_NULL_HANDLE;
     VkDescriptorSet       set_ = VK_NULL_HANDLE;

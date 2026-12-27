@@ -9,6 +9,7 @@
  * fence has been waited on.
  */
 
+#include "vulkan/gpu_memory.h"
 #include "vulkan/vulkan_device.h"
 #include "vulkan/vulkan_swapchain.h"
 
@@ -18,9 +19,9 @@
 
 struct FrameCapture {
     VkBuffer       buf = VK_NULL_HANDLE;
-    VkDeviceMemory mem = VK_NULL_HANDLE;
+    gws::renderer::gpu::GpuMemory mem = nullptr;
+    void*          at = nullptr;   // the pixels, once the card has copied them
     uint32_t       w = 0, h = 0;
-    uint32_t       bytes_per_pixel = 4;
 };
 
 /// The window's picture, between the UI pass and vkEndCommandBuffer (the
@@ -42,7 +43,7 @@ bool write_picture_png(gws::renderer::gpu::VulkanDevice& device, FrameCapture& c
 /// The bytes of a capture whose frame is done, and the .png of them: the second part takes a
 /// tenth of a second and needs no card, so it can go into another thread.
 struct CapturedPicture {
-    uint32_t w = 0, h = 0, bytes_per_pixel = 4;   // 4: the window (BGRA), 8: the 3D picture (half floats)
+    uint32_t w = 0, h = 0;   // four bytes a pixel, blue first: the window and the 3D picture alike
     std::vector<uint8_t> bytes;
 };
 CapturedPicture take_capture(gws::renderer::gpu::VulkanDevice& device, FrameCapture& cap);

@@ -67,18 +67,26 @@ bool on_card(VmaAllocator vma, uint32_t type) {
     return (mp.memoryHeaps[mp.memoryTypes[type].heapIndex].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0;
 }
 
-/// The kind goes with the allocation, in its user data (nothing else uses that).
+Kind or_said(Kind otherwise) {
+    const Kind k = gws::gpumem::scoped_kind();
+    return k != Kind::Count ? k : otherwise;
+}
+
+/// The kind and who asked go with the allocation, in its user data (nothing else uses that):
+/// the kind in the lowest 8 bits, the rest is the place (an address has 48 bits at most).
 VkResult taken(VkResult r, VmaAllocator vma, VmaAllocation* a, Kind kind) {
     if (r != VK_SUCCESS || a == nullptr || *a == nullptr) return r;
-    vmaSetAllocationUserData(vma, *a, reinterpret_cast<void*>(uintptr_t(kind) + 1));
-    gws::gpumem::on_part(kind, (*a)->GetSize(), on_card(vma, (*a)->GetMemoryTypeIndex()), true);
+    const char* site = gws::gpumem::scoped_site();
+    vmaSetAllocationUserData(vma, *a, reinterpret_cast<void*>((reinterpret_cast<uintptr_t>(site) << 8) | (uintptr_t(kind) + 1)));
+    gws::gpumem::on_part(kind, (*a)->GetSize(), on_card(vma, (*a)->GetMemoryTypeIndex()), true, site);
     return r;
 }
 
 void given_back(VmaAllocator vma, VmaAllocation a) {
     if (a == nullptr) return;
-    if (const auto kind = reinterpret_cast<uintptr_t>(a->GetUserData()); kind != 0)
-        gws::gpumem::on_part(Kind(kind - 1), a->GetSize(), on_card(vma, a->GetMemoryTypeIndex()), false);
+    if (const auto tag = reinterpret_cast<uintptr_t>(a->GetUserData()); tag != 0)
+        gws::gpumem::on_part(Kind((tag & 0xFF) - 1), a->GetSize(), on_card(vma, a->GetMemoryTypeIndex()), false,
+                             reinterpret_cast<const char*>(tag >> 8));
 }
 
 }  // namespace
@@ -99,15 +107,15 @@ VMA_CALL_PRE VkResult VMA_CALL_POST vmaCreateImage(VmaAllocator vma, const VkIma
 }
 VMA_CALL_PRE VkResult VMA_CALL_POST vmaAllocateMemory(VmaAllocator vma, const VkMemoryRequirements* r, const VmaAllocationCreateInfo* c,
                                                       VmaAllocation* a, VmaAllocationInfo* info) {
-    return taken(vma_plain_allocate(vma, r, c, a, info), vma, a, Kind::Other);
+    return taken(vma_plain_allocate(vma, r, c, a, info), vma, a, or_said(Kind::Other));
 }
 VMA_CALL_PRE VkResult VMA_CALL_POST vmaAllocateMemoryForBuffer(VmaAllocator vma, VkBuffer buffer, const VmaAllocationCreateInfo* c,
                                                                VmaAllocation* a, VmaAllocationInfo* info) {
-    return taken(vma_plain_allocate_for_buffer(vma, buffer, c, a, info), vma, a, Kind::Other);
+    return taken(vma_plain_allocate_for_buffer(vma, buffer, c, a, info), vma, a, or_said(Kind::Other));
 }
 VMA_CALL_PRE VkResult VMA_CALL_POST vmaAllocateMemoryForImage(VmaAllocator vma, VkImage image, const VmaAllocationCreateInfo* c,
                                                               VmaAllocation* a, VmaAllocationInfo* info) {
-    return taken(vma_plain_allocate_for_image(vma, image, c, a, info), vma, a, Kind::Textures);
+    return taken(vma_plain_allocate_for_image(vma, image, c, a, info), vma, a, or_said(Kind::Textures));
 }
 VMA_CALL_PRE void VMA_CALL_POST vmaDestroyBuffer(VmaAllocator vma, VkBuffer buffer, VmaAllocation a) {
     given_back(vma, a);

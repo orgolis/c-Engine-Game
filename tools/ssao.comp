@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "drawn_part.glsl"
+#include "normal_target.glsl"
 // Screen-space ambient occlusion. Per pixel:
 //   1. Read G-Buffer world position + world normal.
 //   2. Sample N points in a world-space hemisphere oriented along the
@@ -76,7 +77,7 @@ void main() {
 
     // Skip pixels that don't have geometry — normal magnitude near zero
     // means the G-Buffer was cleared at that pixel (sky, etc.).
-    vec3 N = seen(normalTex, uv).xyz;
+    vec3 N = seen_surface(normalTex, uv).xyz;
     if (dot(N, N) < 0.01) {
         imageStore(dstOcclusion, px, vec4(1.0));
         return;

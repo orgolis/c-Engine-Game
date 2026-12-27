@@ -31,7 +31,7 @@ void PictureMotion::frame(gws::renderer::gpu::VulkanDevice& device, VkCommandBuf
 }
 
 void PictureMotion::show(VkCommandBuffer cmd, const gws::renderer::gpu::VulkanPostProcessing& picture) {
-    if (ran_ && ::gws::live::on(::gws::live::MotionView)) pass_.show(cmd, picture.get_output_image(), picture.output_width(), picture.output_height());
+    if (ran_ && ::gws::live::on(::gws::live::MotionView)) pass_.show(cmd, picture.get_output_image(), picture.output_format(), picture.output_width(), picture.output_height());
 }
 
 void PictureMotion::resized() {

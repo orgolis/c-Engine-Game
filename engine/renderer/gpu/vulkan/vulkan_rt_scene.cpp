@@ -16,6 +16,7 @@
  */
 
 #include "profiler/profiler.h"
+#include "gpu_memory.h"
 #include <algorithm>
 #include <chrono>
 #include "vulkan_rt_scene.h"
@@ -79,10 +80,7 @@ void AccelerationStructure::destroy(VkDevice device, const VulkanRtFunctions* fn
         vkDestroyBuffer(device, buffer, nullptr);
         buffer = VK_NULL_HANDLE;
     }
-    if (memory != VK_NULL_HANDLE) {
-        vkFreeMemory(device, memory, nullptr);
-        memory = VK_NULL_HANDLE;
-    }
+    give_back(memory);
     device_address = 0;
 }
 
@@ -139,7 +137,7 @@ void VulkanRtScene::retire(const MeshStructures::Built& b) {
     retired_blas_.push_back(RetiredBlas{b.blas, rt_frame_});
 }
 
-void VulkanRtScene::retire(VkBuffer& buffer, VkDeviceMemory& memory) {
+void VulkanRtScene::retire(VkBuffer& buffer, GpuMemory& memory) {
     if (buffer != VK_NULL_HANDLE) retired_scratch_.push_back(RetiredBuffer{buffer, memory, rt_frame_});
     buffer = VK_NULL_HANDLE;
     memory = VK_NULL_HANDLE;
@@ -277,20 +275,14 @@ bool VulkanRtScene::ensure_host_slot(HostSlot& slot, VkDeviceSize size, VkBuffer
     const gws::gpumem::KindScope kind(gws::gpumem::Kind::RayScratch);
     if (!create_buffer(slot.capacity, usage,
                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                       slot.buffer, slot.memory)) {
+                       slot.buffer, slot.memory, &slot.mapped)) {
         slot.capacity = 0;
-        return false;
-    }
-    if (vkMapMemory(device_->get_device(), slot.memory, 0, slot.capacity, 0, &slot.mapped) != VK_SUCCESS) {
-        destroy_host_slot(slot);
         return false;
     }
     return true;
 }
 
 void VulkanRtScene::destroy_host_slot(HostSlot& slot) {
-    if (slot.mapped != nullptr && slot.memory != VK_NULL_HANDLE)
-        vkUnmapMemory(device_->get_device(), slot.memory);
     slot.mapped = nullptr;
     destroy_buffer(slot.buffer, slot.memory);
     slot.capacity = 0;
@@ -301,34 +293,25 @@ void VulkanRtScene::destroy_host_slot(HostSlot& slot) {
 bool VulkanRtScene::create_buffer(VkDeviceSize size, VkBufferUsageFlags usage,
                                    VkMemoryPropertyFlags props,
                                    VkBuffer& out_buffer,
-                                   VkDeviceMemory& out_memory) const {
-    VkDevice vk = device_->get_device();
+                                   GpuMemory& out_memory, void** at) const {
     VkBufferCreateInfo bi{};
     bi.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bi.size        = size;
     bi.usage       = usage;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (vkCreateBuffer(vk, &bi, nullptr, &out_buffer) != VK_SUCCESS) return false;
-
-    VkMemoryRequirements mr{};
-    vkGetBufferMemoryRequirements(vk, out_buffer, &mr);
-
-    // Buffers that participate in AS builds / instance records / scratch
-    // need device addresses; that requires the device-address allocation
-    // flag in addition to the standard memory type selection.
-    VkMemoryAllocateFlagsInfo flags_info{};
-    flags_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
-    flags_info.flags = (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT)
-                          ? VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT
-                          : 0;
-
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.pNext           = &flags_info;
-    ai.allocationSize  = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits, props);
-    if (vkAllocateMemory(vk, &ai, nullptr, &out_memory) != VK_SUCCESS) return false;
-    vkBindBufferMemory(vk, out_buffer, out_memory, 0);
+    // The card's own memory, unless the CPU writes it. Built from and into at addresses the
+    // hardware wants round: the start of the buffer has to be so too, now that it lies in a
+    // block with others.
+    VmaAllocationCreateInfo ci{};
+    ci.requiredFlags = props;
+    if (props & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) ci.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    const gws::gpumem::Kind said = gws::gpumem::scoped_kind();
+    const gws::gpumem::KindScope kind(said != gws::gpumem::Kind::Count ? said : gws::gpumem::Kind::RayTracing);
+    VmaAllocationInfo info{};
+    if (vmaCreateBufferWithAlignment(device_->allocator(), &bi, &ci, std::max<VkDeviceSize>(256, scratch_align_),
+                                     &out_buffer, &out_memory, &info) != VK_SUCCESS)
+        return false;
+    if (at) *at = info.pMappedData;
     return true;
 }
 
@@ -339,10 +322,10 @@ VkDeviceAddress VulkanRtScene::buffer_device_address(VkBuffer buffer) const {
     return fns_->getBufferDeviceAddress(device_->get_device(), &info);
 }
 
-void VulkanRtScene::destroy_buffer(VkBuffer& buffer, VkDeviceMemory& memory) const {
+void VulkanRtScene::destroy_buffer(VkBuffer& buffer, GpuMemory& memory) const {
     VkDevice vk = device_->get_device();
     if (buffer != VK_NULL_HANDLE) { vkDestroyBuffer(vk, buffer, nullptr); buffer = VK_NULL_HANDLE; }
-    if (memory != VK_NULL_HANDLE) { vkFreeMemory(vk, memory, nullptr); memory = VK_NULL_HANDLE; }
+    give_back(memory);
 }
 
 bool VulkanRtScene::create_structure(VkDeviceSize size, bool first_size, AccelerationStructure& out) {
@@ -484,7 +467,7 @@ bool VulkanRtScene::create_instance_data(VkDeviceSize size) {
     // The new one before the old one goes: the passes tell by the handle that it is another, and
     // the driver gives a freed handle out again.
     VkBuffer       old = instance_data_buffer_;
-    VkDeviceMemory old_memory = instance_data_memory_;
+    GpuMemory      old_memory = instance_data_memory_;
     instance_data_buffer_   = VK_NULL_HANDLE;
     instance_data_memory_   = VK_NULL_HANDLE;
     instance_data_capacity_ = align(size, 256);

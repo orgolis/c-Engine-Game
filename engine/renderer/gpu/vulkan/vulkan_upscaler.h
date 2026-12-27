@@ -13,6 +13,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include "upscale_frame.h"
 
 #include <vulkan/vulkan.h>
@@ -71,7 +73,7 @@ private:
     };
     struct Image {
         VkImage        image = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
+        GpuMemory      memory = VK_NULL_HANDLE;
         VkImageView    view = VK_NULL_HANDLE;      // all levels
         uint32_t       levels = 1;
     };
@@ -92,7 +94,7 @@ private:
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     VkSampler        linear_ = VK_NULL_HANDLE, point_ = VK_NULL_HANDLE;
     VkBuffer         constants_ = VK_NULL_HANDLE;
-    VkDeviceMemory   constants_memory_ = VK_NULL_HANDLE;
+    GpuMemory        constants_memory_ = VK_NULL_HANDLE;
     UpscaleConstants numbers_;
     glm::ivec2       size_{0}, full_{0};
     std::array<VkImageView, 3> given_{};                                   // the ones the sets name

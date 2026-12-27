@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_volumetric_light_pass.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "vulkan_inline_update.h"   // per-frame UBO data in the command stream
 #include "vulkan_device.h"
@@ -73,10 +74,10 @@ void VulkanVolumetricLightPass::destroy() {
     if (compute_dsl_           != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(vk, compute_dsl_, nullptr); compute_dsl_ = VK_NULL_HANDLE; }
     if (scatter_view_          != VK_NULL_HANDLE) { vkDestroyImageView(vk, scatter_view_, nullptr); scatter_view_ = VK_NULL_HANDLE; }
     if (scatter_image_         != VK_NULL_HANDLE) { vkDestroyImage(vk, scatter_image_, nullptr); scatter_image_ = VK_NULL_HANDLE; }
-    if (scatter_memory_        != VK_NULL_HANDLE) { vkFreeMemory(vk, scatter_memory_, nullptr); scatter_memory_ = VK_NULL_HANDLE; }
-    if (ubo_mapped_ != nullptr) { vkUnmapMemory(vk, ubo_memory_); ubo_mapped_ = nullptr; }
+    give_back(scatter_memory_);
+    ubo_mapped_ = nullptr;
     if (ubo_                   != VK_NULL_HANDLE) { vkDestroyBuffer(vk, ubo_, nullptr); ubo_ = VK_NULL_HANDLE; }
-    if (ubo_memory_            != VK_NULL_HANDLE) { vkFreeMemory(vk, ubo_memory_, nullptr); ubo_memory_ = VK_NULL_HANDLE; }
+    give_back(ubo_memory_);
     if (scatter_sampler_       != VK_NULL_HANDLE) { vkDestroySampler(vk, scatter_sampler_, nullptr); scatter_sampler_ = VK_NULL_HANDLE; }
     if (gbuffer_sampler_       != VK_NULL_HANDLE) { vkDestroySampler(vk, gbuffer_sampler_, nullptr); gbuffer_sampler_ = VK_NULL_HANDLE; }
     device_ = nullptr;
@@ -134,15 +135,7 @@ bool VulkanVolumetricLightPass::create_scatter_target() {
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &scatter_image_) != VK_SUCCESS) return false;
 
-    VkMemoryRequirements mr{};
-    vkGetImageMemoryRequirements(vk, scatter_image_, &mr);
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize  = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(
-        mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &scatter_memory_) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, scatter_image_, scatter_memory_, 0);
+    if (!memory_for(scatter_image_, scatter_memory_)) return false;
 
     VkImageViewCreateInfo vi{};
     vi.sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -164,17 +157,8 @@ bool VulkanVolumetricLightPass::create_uniform_buffer() {
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(vk, &bi, nullptr, &ubo_) != VK_SUCCESS) return false;
 
-    VkMemoryRequirements mr{};
-    vkGetBufferMemoryRequirements(vk, ubo_, &mr);
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize  = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(
-        mr.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &ubo_memory_) != VK_SUCCESS) return false;
-    vkBindBufferMemory(vk, ubo_, ubo_memory_, 0);
-    return vkMapMemory(vk, ubo_memory_, 0, sizeof(VolUBO), 0, &ubo_mapped_) == VK_SUCCESS;
+    if (!memory_for(ubo_, ubo_memory_, MemoryFor::Writing, &ubo_mapped_)) return false;
+    return true;
 }
 
 bool VulkanVolumetricLightPass::create_compute_pipeline() {
@@ -488,7 +472,7 @@ void VulkanVolumetricLightPass::resize(VkImageView hdr_color_view, uint32_t widt
     if (composite_framebuffer_ != VK_NULL_HANDLE) { vkDestroyFramebuffer(vk, composite_framebuffer_, nullptr); composite_framebuffer_ = VK_NULL_HANDLE; }
     if (scatter_view_   != VK_NULL_HANDLE) { vkDestroyImageView(vk, scatter_view_, nullptr); scatter_view_ = VK_NULL_HANDLE; }
     if (scatter_image_  != VK_NULL_HANDLE) { vkDestroyImage(vk, scatter_image_, nullptr); scatter_image_ = VK_NULL_HANDLE; }
-    if (scatter_memory_ != VK_NULL_HANDLE) { vkFreeMemory(vk, scatter_memory_, nullptr); scatter_memory_ = VK_NULL_HANDLE; }
+    give_back(scatter_memory_);
     width_  = width;
     height_ = height;
     scatter_w_ = (width  + 1) / 2;  // half resolution, as initialize()

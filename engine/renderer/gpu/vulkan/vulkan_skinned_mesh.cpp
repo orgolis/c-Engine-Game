@@ -3,6 +3,7 @@
 // ============================================================================
 
 #include "vulkan_skinned_mesh.h"
+#include "gpu_memory.h"
 #include "card_vertex.h"
 #include "vulkan_device.h"
 #include "vulkan_upload_batch.h"
@@ -33,7 +34,7 @@ static_assert(sizeof(GpuSkinnedVertex) == 80, "GpuSkinnedVertex must match std43
 struct SkinPush { uint32_t vertex_count; uint32_t bone_count; };
 
 bool make_host_buffer(VulkanDevice* device, VkBufferUsageFlags usage,
-                      VkDeviceSize size, VkBuffer& buf, VkDeviceMemory& mem) {
+                      VkDeviceSize size, VkBuffer& buf, GpuMemory& mem, void** at) {
     VkDevice vk = device->get_device();
     VkBufferCreateInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -41,19 +42,10 @@ bool make_host_buffer(VulkanDevice* device, VkBufferUsageFlags usage,
     bi.usage = usage;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(vk, &bi, nullptr, &buf) != VK_SUCCESS) return false;
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(vk, buf, &req);
-    VkMemoryAllocateInfo ai{};
-    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = device->find_memory_type(
-        req.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &mem) != VK_SUCCESS) {
-        vkDestroyBuffer(vk, buf, nullptr); buf = VK_NULL_HANDLE; return false;
-    }
-    vkBindBufferMemory(vk, buf, mem, 0);
-    return true;
+    if (memory_for(buf, mem, MemoryFor::Writing, at)) return true;
+    vkDestroyBuffer(vk, buf, nullptr);
+    buf = VK_NULL_HANDLE;
+    return false;
 }
 
 } // namespace
@@ -123,12 +115,10 @@ bool SkinnedMesh::init(VulkanDevice* device, const std::vector<SkinnedVertex>& v
     const VkDeviceSize in_size = sizeof(GpuSkinnedVertex) * packed.size();
     static const bool skin_host = std::getenv("GWS_TEST_SKIN_HOST") != nullptr;   // A/B: the old way
     if (skin_host) {
-        if (!make_host_buffer(device, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, in_size,
-                              in_ssbo_, in_mem_)) return false;
         void* p = nullptr;
-        vkMapMemory(vk, in_mem_, 0, in_size, 0, &p);
+        if (!make_host_buffer(device, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, in_size,
+                              in_ssbo_, in_mem_, &p)) return false;
         std::memcpy(p, packed.data(), static_cast<size_t>(in_size));
-        vkUnmapMemory(vk, in_mem_);
     } else {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size        = in_size;
@@ -151,8 +141,7 @@ bool SkinnedMesh::init(VulkanDevice* device, const std::vector<SkinnedVertex>& v
     // 3) Bone SSBO (skinning matrices), host-visible + persistently mapped.
     const VkDeviceSize bone_size = sizeof(glm::mat4) * bone_count_;
     if (!make_host_buffer(device, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, bone_size,
-                          bone_ssbo_, bone_mem_)) return false;
-    if (vkMapMemory(vk, bone_mem_, 0, bone_size, 0, &bone_mapped_) != VK_SUCCESS) return false;
+                          bone_ssbo_, bone_mem_, &bone_mapped_)) return false;
     // Initialise to the inverse-bind's inverse? No — leave identity-ish until
     // first skin(); write identity so a pre-skin draw is at bind pose.
     {
@@ -330,12 +319,11 @@ void SkinnedMesh::destroy() {
     if (layout_)   vkDestroyPipelineLayout(vk, layout_, nullptr);
     if (pool_)     vkDestroyDescriptorPool(vk, pool_, nullptr);
     if (dsl_)      vkDestroyDescriptorSetLayout(vk, dsl_, nullptr);
-    if (bone_mapped_) vkUnmapMemory(vk, bone_mem_);
     if (bone_ssbo_) vkDestroyBuffer(vk, bone_ssbo_, nullptr);
-    if (bone_mem_)  vkFreeMemory(vk, bone_mem_, nullptr);
+    give_back(bone_mem_);
     if (in_alloc_)  vmaDestroyBuffer(device_->allocator(), in_ssbo_, in_alloc_);
     else if (in_ssbo_) vkDestroyBuffer(vk, in_ssbo_, nullptr);
-    if (in_mem_)    vkFreeMemory(vk, in_mem_, nullptr);
+    give_back(in_mem_);
     if (before_alloc_) vmaDestroyBuffer(device_->allocator(), before_, before_alloc_);
     before_ = VK_NULL_HANDLE; before_alloc_ = nullptr;
     output_.reset();

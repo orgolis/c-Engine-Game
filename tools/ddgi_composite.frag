@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "drawn_part.glsl"
+#include "normal_target.glsl"
 #include "depth.glsl"
 // DDGI composite — adds probe-grid indirect diffuse onto the lit HDR target
 // (blend ONE, ONE). Per pixel: 8-probe trilinear gather with smooth backface
@@ -60,7 +61,7 @@ void main() {
     // Sky gate — same far-plane test as the other screen passes.
     if (depth_is_sky(seen(depthTex, inUV).r)) { outColor = vec4(0.0); return; }
 
-    vec4 nrm = seen(normalTex, inUV);
+    vec4 nrm = seen_surface(normalTex, inUV);
     vec3 N = nrm.xyz;
     if (dot(N, N) < 0.01) { outColor = vec4(0.0); return; }
     N = normalize(N);

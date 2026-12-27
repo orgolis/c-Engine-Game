@@ -9,6 +9,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include "ao_blur_params.h"
 
 #include <algorithm>
@@ -134,20 +136,20 @@ private:
     bool build_compute_for_technique();
 
     VkImage        output_image_  = VK_NULL_HANDLE;
-    VkDeviceMemory output_memory_ = VK_NULL_HANDLE;
+    GpuMemory      output_memory_ = VK_NULL_HANDLE;
     VkImageView    output_view_   = VK_NULL_HANDLE;
     VkSampler      sampler_       = VK_NULL_HANDLE;
 
     // Blurred output — the public view returned by get_output_view().
     VkImage        blurred_image_  = VK_NULL_HANDLE;
-    VkDeviceMemory blurred_memory_ = VK_NULL_HANDLE;
+    GpuMemory      blurred_memory_ = VK_NULL_HANDLE;
     VkImageView    blurred_view_   = VK_NULL_HANDLE;
 
     // Previous frame's accumulated AO (RT temporal reprojection). The RT shader
     // samples this via the reprojected UV (binding 5); output_image_ is copied
     // into it at the end of each frame.
     VkImage        history_image_  = VK_NULL_HANDLE;
-    VkDeviceMemory history_memory_ = VK_NULL_HANDLE;
+    GpuMemory      history_memory_ = VK_NULL_HANDLE;
     VkImageView    history_view_   = VK_NULL_HANDLE;
 
     // RT AO's matrices (binding 6). They used to be push constants: 156 bytes,
@@ -155,7 +157,7 @@ private:
     // device that reports exactly 128 (AMD commonly does). Updated inline in
     // the command buffer each frame, so no host write races a frame in flight.
     VkBuffer       rt_params_        = VK_NULL_HANDLE;
-    VkDeviceMemory rt_params_memory_ = VK_NULL_HANDLE;
+    GpuMemory      rt_params_memory_ = VK_NULL_HANDLE;
 
     VkDescriptorSetLayout dsl_      = VK_NULL_HANDLE;
     VkDescriptorPool      pool_     = VK_NULL_HANDLE;

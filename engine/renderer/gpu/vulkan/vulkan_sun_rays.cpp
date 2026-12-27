@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_sun_rays.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "sun_rays_seek_spirv.h"
 #include "sun_rays_spirv.h"
@@ -98,12 +99,7 @@ bool SunRays::make() {
     bi.size  = sizeof(Block);
     bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if (vkCreateBuffer(vk, &bi, nullptr, &block_) != VK_SUCCESS) return false;
-    VkMemoryRequirements need{};
-    vkGetBufferMemoryRequirements(vk, block_, &need);
-    VkMemoryAllocateInfo mi{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    mi.allocationSize  = need.size;
-    mi.memoryTypeIndex = device_->find_memory_type(need.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &mi, nullptr, &block_memory_) != VK_SUCCESS || vkBindBufferMemory(vk, block_, block_memory_, 0) != VK_SUCCESS) return false;
+    if (!memory_for(block_, block_memory_)) return false;
 
     seek_ = make_pipeline(vk, layout_, kSunRaysSeekSpv, kSunRaysSeekSpv_size);
     look_ = make_pipeline(vk, layout_, kSunRaysSpv, kSunRaysSpv_size);
@@ -121,12 +117,7 @@ bool SunRays::make_picture(Picture& p, VkFormat format, uint32_t width, uint32_t
     ii.tiling      = VK_IMAGE_TILING_OPTIMAL;
     ii.usage       = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     if (vkCreateImage(vk, &ii, nullptr, &p.image) != VK_SUCCESS) return false;
-    VkMemoryRequirements need{};
-    vkGetImageMemoryRequirements(vk, p.image, &need);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize  = need.size;
-    ai.memoryTypeIndex = device_->find_memory_type(need.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &p.memory) != VK_SUCCESS || vkBindImageMemory(vk, p.image, p.memory, 0) != VK_SUCCESS) return false;
+    if (!memory_for(p.image, p.memory)) return false;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image            = p.image;
     vi.viewType         = VK_IMAGE_VIEW_TYPE_2D;
@@ -139,7 +130,7 @@ void SunRays::drop(Picture& p) {
     VkDevice vk = device_->get_device();
     vkDestroyImageView(vk, p.view, nullptr);
     vkDestroyImage(vk, p.image, nullptr);
-    vkFreeMemory(vk, p.memory, nullptr);
+    give_back(p.memory);
     p = {};
 }
 
@@ -278,7 +269,7 @@ void SunRays::destroy() {
     vkDestroyDescriptorSetLayout(vk, set_layout_, nullptr);
     vkDestroySampler(vk, sampler_, nullptr);
     vkDestroyBuffer(vk, block_, nullptr);
-    vkFreeMemory(vk, block_memory_, nullptr);
+    give_back(block_memory_);
     seek_ = look_ = VK_NULL_HANDLE;
     layout_ = VK_NULL_HANDLE;
     pool_ = VK_NULL_HANDLE;

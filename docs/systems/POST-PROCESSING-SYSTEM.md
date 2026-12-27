@@ -29,6 +29,19 @@ effects, the ambient strength, the shadows' softness, and how the clouds look. T
 last until the editor closes and do not reach an exported game. That is in
 [ENGINE_PLAN.md](../ENGINE_PLAN.md).
 
+## How the pictures are stored
+
+`target_formats.h` says it once for all passes, four bytes a pixel:
+
+| picture | format | why it is enough |
+|---|---|---|
+| lit scene, its copies, bloom | B10G11R11 | bright values, no alpha |
+| finished picture | BGRA8, spaced as the eye sees it | the screen has no more |
+
+What goes on from its own last frame (TAA, the upscaler) stays at 16 bits a channel:
+there a small step towards the new frame would be rounded away and leave a trail. So
+does what needs its alpha: glass, fog, clouds, light shafts.
+
 ## Tone map
 
 The curve is ACES. The output is then linear when the window's swapchain is sRGB

@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_caustics_pass.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "vulkan_inline_update.h"   // the block in the command stream
 #include "vulkan_device.h"
@@ -107,7 +108,7 @@ void VulkanCausticsPass::free_target(Target& t) {
     VkDevice vk = device_->get_device();
     if (t.view)   vkDestroyImageView(vk, t.view, nullptr);
     if (t.image)  vkDestroyImage(vk, t.image, nullptr);
-    if (t.memory) vkFreeMemory(vk, t.memory, nullptr);
+    give_back(t.memory);
     t = Target{};
 }
 
@@ -139,9 +140,9 @@ void VulkanCausticsPass::destroy() {
     for (VkSampler* s : {&sampler_, &point_sampler_})
         if (*s) { vkDestroySampler(vk, *s, nullptr); *s = VK_NULL_HANDLE; }
     if (ubo_) { vkDestroyBuffer(vk, ubo_, nullptr); ubo_ = VK_NULL_HANDLE; }
-    if (ubo_memory_) { vkFreeMemory(vk, ubo_memory_, nullptr); ubo_memory_ = VK_NULL_HANDLE; }
+    give_back(ubo_memory_);
     if (bounds_) { vkDestroyBuffer(vk, bounds_, nullptr); bounds_ = VK_NULL_HANDLE; }
-    if (bounds_memory_) { vkFreeMemory(vk, bounds_memory_, nullptr); bounds_memory_ = VK_NULL_HANDLE; }
+    give_back(bounds_memory_);
     shaders_.reset();
     device_ = nullptr;
 }
@@ -155,13 +156,7 @@ bool VulkanCausticsPass::make_target(Target& t, VkFormat fmt, uint32_t w, uint32
     ii.samples = VK_SAMPLE_COUNT_1_BIT; ii.tiling = VK_IMAGE_TILING_OPTIMAL; ii.usage = usage;
     ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &t.image) != VK_SUCCESS) return false;
-    VkMemoryRequirements mr{};
-    vkGetImageMemoryRequirements(vk, t.image, &mr);
-    VkMemoryAllocateInfo ai{};
-    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO; ai.allocationSize = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &t.memory) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, t.image, t.memory, 0);
+    if (!memory_for(t.image, t.memory)) return false;
     VkImageViewCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO; vi.image = t.image;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = fmt; vi.subresourceRange = {aspect, 0, 1, 0, 1};
@@ -205,23 +200,13 @@ bool VulkanCausticsPass::create_buffers() {
     bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(vk, &bi, nullptr, &ubo_) != VK_SUCCESS) return false;
-    VkMemoryRequirements req{};
-    vkGetBufferMemoryRequirements(vk, ubo_, &req);
-    VkMemoryAllocateInfo ai{};
-    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO; ai.allocationSize = req.size;
-    ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &ubo_memory_) != VK_SUCCESS) return false;
-    vkBindBufferMemory(vk, ubo_, ubo_memory_, 0);
+    if (!memory_for(ubo_, ubo_memory_)) return false;
 
     bi.size  = kBoundsSize;
     bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if (vkCreateBuffer(vk, &bi, nullptr, &bounds_) != VK_SUCCESS) return false;
-    vkGetBufferMemoryRequirements(vk, bounds_, &req);
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &bounds_memory_) != VK_SUCCESS) return false;
-    vkBindBufferMemory(vk, bounds_, bounds_memory_, 0);
+    if (!memory_for(bounds_, bounds_memory_)) return false;
     return true;
 }
 

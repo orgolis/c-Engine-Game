@@ -22,6 +22,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 #include <memory>
@@ -103,7 +105,7 @@ private:
                     VkImageView env_cubemap_view, VkSampler env_cubemap_sampler,
                     uint32_t width, uint32_t height);
     bool create_atlas(VkFormat format, uint32_t w, uint32_t h,
-                      VkImage& img, VkDeviceMemory& mem, VkImageView& view);
+                      VkImage& img, GpuMemory& mem, VkImageView& view);
     void destroy();
 
     VulkanDevice*  device_   = nullptr;
@@ -127,15 +129,15 @@ private:
     VkSampler atlas_sampler_   = VK_NULL_HANDLE;  // linear, clamp
 
     VkBuffer       ubo_        = VK_NULL_HANDLE;
-    VkDeviceMemory ubo_memory_ = VK_NULL_HANDLE;
+    GpuMemory      ubo_memory_ = VK_NULL_HANDLE;
     void*          ubo_mapped_ = nullptr;
 
     // Probe atlases (2D, kept in GENERAL layout).
     VkImage        irr_image_  = VK_NULL_HANDLE;   // rgba16f
-    VkDeviceMemory irr_memory_ = VK_NULL_HANDLE;
+    GpuMemory      irr_memory_ = VK_NULL_HANDLE;
     VkImageView    irr_view_   = VK_NULL_HANDLE;
     VkImage        dep_image_  = VK_NULL_HANDLE;   // rg16f
-    VkDeviceMemory dep_memory_ = VK_NULL_HANDLE;
+    GpuMemory      dep_memory_ = VK_NULL_HANDLE;
     VkImageView    dep_view_   = VK_NULL_HANDLE;
 
     // Trace (compute).

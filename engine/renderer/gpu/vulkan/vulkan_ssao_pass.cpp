@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_ssao_pass.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "vulkan_device.h"
 #include "vulkan_g_buffer.h"
@@ -84,7 +85,7 @@ void VulkanSsaoPass::destroy() {
     if (sampler_   != VK_NULL_HANDLE) { vkDestroySampler(vk, sampler_, nullptr); sampler_ = VK_NULL_HANDLE; }
     if (gbuffer_sampler_ != VK_NULL_HANDLE) { vkDestroySampler(vk, gbuffer_sampler_, nullptr); gbuffer_sampler_ = VK_NULL_HANDLE; }
     if (rt_params_        != VK_NULL_HANDLE) { vkDestroyBuffer(vk, rt_params_, nullptr); rt_params_ = VK_NULL_HANDLE; }
-    if (rt_params_memory_ != VK_NULL_HANDLE) { vkFreeMemory(vk, rt_params_memory_, nullptr); rt_params_memory_ = VK_NULL_HANDLE; }
+    give_back(rt_params_memory_);
     destroy_output_image();
     device_ = nullptr;
 }
@@ -94,13 +95,13 @@ void VulkanSsaoPass::destroy_output_image() {
     VkDevice vk = device_->get_device();
     if (output_view_   != VK_NULL_HANDLE) { vkDestroyImageView(vk, output_view_, nullptr); output_view_ = VK_NULL_HANDLE; }
     if (output_image_  != VK_NULL_HANDLE) { vkDestroyImage(vk, output_image_, nullptr); output_image_ = VK_NULL_HANDLE; }
-    if (output_memory_ != VK_NULL_HANDLE) { vkFreeMemory(vk, output_memory_, nullptr); output_memory_ = VK_NULL_HANDLE; }
+    give_back(output_memory_);
     if (blurred_view_   != VK_NULL_HANDLE) { vkDestroyImageView(vk, blurred_view_, nullptr); blurred_view_ = VK_NULL_HANDLE; }
     if (blurred_image_  != VK_NULL_HANDLE) { vkDestroyImage(vk, blurred_image_, nullptr); blurred_image_ = VK_NULL_HANDLE; }
-    if (blurred_memory_ != VK_NULL_HANDLE) { vkFreeMemory(vk, blurred_memory_, nullptr); blurred_memory_ = VK_NULL_HANDLE; }
+    give_back(blurred_memory_);
     if (history_view_   != VK_NULL_HANDLE) { vkDestroyImageView(vk, history_view_, nullptr); history_view_ = VK_NULL_HANDLE; }
     if (history_image_  != VK_NULL_HANDLE) { vkDestroyImage(vk, history_image_, nullptr); history_image_ = VK_NULL_HANDLE; }
-    if (history_memory_ != VK_NULL_HANDLE) { vkFreeMemory(vk, history_memory_, nullptr); history_memory_ = VK_NULL_HANDLE; }
+    give_back(history_memory_);
 }
 
 bool VulkanSsaoPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
@@ -143,14 +144,7 @@ bool VulkanSsaoPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         bi.usage       = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         if (vkCreateBuffer(vk, &bi, nullptr, &rt_params_) != VK_SUCCESS) return false;
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(vk, rt_params_, &req);
-        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        ai.allocationSize  = req.size;
-        ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits,
-                                                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(vk, &ai, nullptr, &rt_params_memory_) != VK_SUCCESS) return false;
-        vkBindBufferMemory(vk, rt_params_, rt_params_memory_, 0);
+        if (!memory_for(rt_params_, rt_params_memory_)) return false;
     }
     if (!build_compute_for_technique()) return false;
     if (!create_blur_pipeline()) return false;
@@ -202,7 +196,7 @@ void VulkanSsaoPass::set_technique(AoTechnique t) {
 
 bool VulkanSsaoPass::create_output_image() {
     VkDevice vk = device_->get_device();
-    auto make_r8 = [&](VkImage& img, VkDeviceMemory& mem, VkImageView& view) -> bool {
+    auto make_r8 = [&](VkImage& img, GpuMemory& mem, VkImageView& view) -> bool {
         VkImageCreateInfo ii{};
         ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         ii.imageType     = VK_IMAGE_TYPE_2D;
@@ -219,15 +213,7 @@ bool VulkanSsaoPass::create_output_image() {
         ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
         ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vkCreateImage(vk, &ii, nullptr, &img) != VK_SUCCESS) return false;
-        VkMemoryRequirements mr{};
-        vkGetImageMemoryRequirements(vk, img, &mr);
-        VkMemoryAllocateInfo ai{};
-        ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize  = mr.size;
-        ai.memoryTypeIndex = device_->find_memory_type(
-            mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(vk, &ai, nullptr, &mem) != VK_SUCCESS) return false;
-        vkBindImageMemory(vk, img, mem, 0);
+        if (!memory_for(img, mem)) return false;
         VkImageViewCreateInfo vi{};
         vi.sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         vi.image            = img;

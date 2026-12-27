@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include "gpu_memory.h"
+
 #include <vulkan/vulkan.h>
 #include <array>
 #include <vector>
@@ -318,11 +320,11 @@ private:
     VkImageView depth_view_ = VK_NULL_HANDLE;
     
     // Memory
-    VkDeviceMemory normal_memory_ = VK_NULL_HANDLE;
-    VkDeviceMemory albedo_memory_ = VK_NULL_HANDLE;
-    VkDeviceMemory material_memory_ = VK_NULL_HANDLE;
-    VkDeviceMemory surface_memory_ = VK_NULL_HANDLE;
-    VkDeviceMemory depth_memory_ = VK_NULL_HANDLE;
+    GpuMemory normal_memory_ = VK_NULL_HANDLE;
+    GpuMemory albedo_memory_ = VK_NULL_HANDLE;
+    GpuMemory material_memory_ = VK_NULL_HANDLE;
+    GpuMemory surface_memory_ = VK_NULL_HANDLE;
+    GpuMemory depth_memory_ = VK_NULL_HANDLE;
     
     // Render pass and framebuffer
     VkRenderPass render_pass_ = VK_NULL_HANDLE;
@@ -378,7 +380,7 @@ private:
     VkDescriptorSet       frame_set_        = VK_NULL_HANDLE;
     float                 texture_bias_     = 0.0f;
     VkBuffer              frame_buffer_     = VK_NULL_HANDLE;
-    VkDeviceMemory        frame_memory_     = VK_NULL_HANDLE;
+    GpuMemory        frame_memory_     = VK_NULL_HANDLE;
     void*                 frame_mapped_     = nullptr;
     bool create_frame_resources(VkDevice vk_device);
 
@@ -441,7 +443,7 @@ private:
     static constexpr uint32_t kInstanceRing = 3;
     struct InstanceSlot {
         VkBuffer        buffer   = VK_NULL_HANDLE;
-        VkDeviceMemory  memory   = VK_NULL_HANDLE;
+        GpuMemory       memory   = VK_NULL_HANDLE;
         void*           mapped   = nullptr;
         VkDescriptorSet set      = VK_NULL_HANDLE;
         VkDeviceSize    capacity = 0;

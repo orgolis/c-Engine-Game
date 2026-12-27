@@ -15,6 +15,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 #include <memory>
@@ -129,8 +131,8 @@ private:
     void generate_noise(VkCommandBuffer cmd);
     void destroy();
 
-    struct Volume { VkImage image = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; uint32_t res = 0; };
-    struct Target { VkImage image = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
+    struct Volume { VkImage image = VK_NULL_HANDLE; GpuMemory mem = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; uint32_t res = 0; };
+    struct Target { VkImage image = VK_NULL_HANDLE; GpuMemory mem = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
 
     VulkanDevice*  device_   = nullptr;
     VulkanGBuffer* g_buffer_ = nullptr;
@@ -162,9 +164,9 @@ private:
     VkSampler cloud_sampler_ = VK_NULL_HANDLE;  // 2D linear clamp
     VkSampler depth_sampler_ = VK_NULL_HANDLE;  // 2D nearest clamp
 
-    VkBuffer raymarch_ubo_ = VK_NULL_HANDLE; VkDeviceMemory raymarch_ubo_mem_ = VK_NULL_HANDLE; void* raymarch_ubo_mapped_ = nullptr;
-    VkBuffer resolve_ubo_  = VK_NULL_HANDLE; VkDeviceMemory resolve_ubo_mem_  = VK_NULL_HANDLE; void* resolve_ubo_mapped_  = nullptr;
-    VkBuffer shadow_ubo_   = VK_NULL_HANDLE; VkDeviceMemory shadow_ubo_mem_   = VK_NULL_HANDLE; void* shadow_ubo_mapped_   = nullptr;
+    VkBuffer raymarch_ubo_ = VK_NULL_HANDLE; GpuMemory raymarch_ubo_mem_ = VK_NULL_HANDLE; void* raymarch_ubo_mapped_ = nullptr;
+    VkBuffer resolve_ubo_  = VK_NULL_HANDLE; GpuMemory resolve_ubo_mem_  = VK_NULL_HANDLE; void* resolve_ubo_mapped_  = nullptr;
+    VkBuffer shadow_ubo_   = VK_NULL_HANDLE; GpuMemory shadow_ubo_mem_   = VK_NULL_HANDLE; void* shadow_ubo_mapped_   = nullptr;
 
     VkDescriptorSetLayout shadow_dsl_ = VK_NULL_HANDLE;
     VkDescriptorPool      shadow_pool_ = VK_NULL_HANDLE;

@@ -206,8 +206,8 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **4d · Memory and loading**
 
-- [ ] **67** · [REN-9] · GPU memory through one allocator (M)
-- [ ] **68** · [REN-7] · Smaller render targets (M)
+- [x] **67** · [REN-9] · GPU memory through one allocator (M)
+- [x] **68** · [REN-7] · Smaller render targets (M)
 - [ ] **69** · [REN-10] · Share memory between render targets (M)
 - [ ] **70** · [REN-11] · Smaller geometry (M)
 - [ ] **71** · [FND-6] · Load without a freeze (M)
@@ -580,13 +580,6 @@ Nobody can make a whole game without these, and step 5 builds on them.
 
 #### 4d. Memory and loading
 
-- **67 · [REN-9]** (M) **GPU memory through one allocator.** One helper for images and one
-  for buffers, both on VMA. Replace the direct allocations, about 77, file by file. Then
-  compact the ray-tracing meshes after building them. *Proof:* the same picture, and the
-  memory in the tracking tool.
-- **68 · [REN-7]** (M) **Smaller render targets.** After [REN-9] each format stands in one
-  place. Change HDR colour, look for stripes in skies and fog, then the normals. *Proof:* 37
-  MiB less, with pictures side by side. *After* [REN-9].
 - **69 · [REN-10]** (M) **Share memory between render targets.** The render graph knows the
   first and last use of each target. Those that never overlap get the same memory. *Proof:*
   the memory before and after, and the same picture. *After* [REN-9].

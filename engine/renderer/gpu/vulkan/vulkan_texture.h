@@ -5,7 +5,7 @@
  *
  * Lives in `gws::renderer::gpu::` so `VulkanGBuffer`, `Material`, the glTF
  * loader, and the TextureManager can pass these around. Owns its `VkImage`,
- * `VkImageView`, and backing `VkDeviceMemory`. The `VkSampler` is either owned
+ * `VkImageView`, and backing `GpuMemory`. The `VkSampler` is either owned
  * (standalone factories bake a default sampler) or borrowed from a shared
  * `SamplerCache` (the managed path) — see `owns_sampler_`.
  *
@@ -14,6 +14,8 @@
  */
 
 #pragma once
+
+#include "gpu_memory.h"
 
 #include <vulkan/vulkan.h>
 #include <cstdint>

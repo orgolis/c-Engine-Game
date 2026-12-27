@@ -2,6 +2,7 @@
 // VulkanParticlePass — see vulkan_particle_pass.h.
 // ============================================================================
 #include "vulkan_particle_pass.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 
 #include "vulkan_device.h"
@@ -33,20 +34,20 @@ std::unique_ptr<VulkanParticlePass> VulkanParticlePass::create(
 VulkanParticlePass::~VulkanParticlePass() {
     if (vk_ == VK_NULL_HANDLE) return;
     for (Slot& s : slots_) {
-        if (s.vbo_mapped) { vkUnmapMemory(vk_, s.vbo_memory); s.vbo_mapped = nullptr; }
+        s.vbo_mapped = nullptr;
         if (s.vbo)        vkDestroyBuffer(vk_, s.vbo, nullptr);
-        if (s.vbo_memory) vkFreeMemory(vk_, s.vbo_memory, nullptr);
-        if (s.ibo_mapped) { vkUnmapMemory(vk_, s.ibo_memory); s.ibo_mapped = nullptr; }
+        give_back(s.vbo_memory);
+        s.ibo_mapped = nullptr;
         if (s.ibo)        vkDestroyBuffer(vk_, s.ibo, nullptr);
-        if (s.ibo_memory) vkFreeMemory(vk_, s.ibo_memory, nullptr);
+        give_back(s.ibo_memory);
         s = Slot{};
     }
     if (pipeline_)        vkDestroyPipeline(vk_, pipeline_, nullptr);
     if (pipeline_layout_) vkDestroyPipelineLayout(vk_, pipeline_layout_, nullptr);
     atlas_.reset();
-    if (rects_mapped_)    { vkUnmapMemory(vk_, rects_memory_); rects_mapped_ = nullptr; }
+    rects_mapped_ = nullptr;
     if (rects_)           vkDestroyBuffer(vk_, rects_, nullptr);
-    if (rects_memory_)    vkFreeMemory(vk_, rects_memory_, nullptr);
+    give_back(rects_memory_);
     if (depth_pool_)      vkDestroyDescriptorPool(vk_, depth_pool_, nullptr);
     if (depth_dsl_)       vkDestroyDescriptorSetLayout(vk_, depth_dsl_, nullptr);
     if (depth_sampler_)   vkDestroySampler(vk_, depth_sampler_, nullptr);
@@ -195,7 +196,7 @@ bool VulkanParticlePass::create_framebuffer(VkImageView hdr_color_view, VkImageV
 }
 
 static bool make_mapped_buffer(VkDevice vk, VkPhysicalDevice pdev, VkBufferUsageFlags usage, size_t bytes,
-                               VkBuffer& out_buf, VkDeviceMemory& out_mem, void*& out_mapped);
+                               VkBuffer& out_buf, GpuMemory& out_mem, void*& out_mapped);
 
 bool VulkanParticlePass::create_depth_descriptor(VkImageView depth_view) {
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -466,7 +467,7 @@ bool VulkanParticlePass::create_pipeline() {
 // Shared by the vertex and index paths so the memory-type search exists once.
 static bool make_mapped_buffer(VkDevice vk, VkPhysicalDevice pdev,
                                VkBufferUsageFlags usage, size_t bytes,
-                               VkBuffer& out_buf, VkDeviceMemory& out_mem,
+                               VkBuffer& out_buf, GpuMemory& out_mem,
                                void*& out_mapped) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size        = bytes;
@@ -474,26 +475,8 @@ static bool make_mapped_buffer(VkDevice vk, VkPhysicalDevice pdev,
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(vk, &bi, nullptr, &out_buf) != VK_SUCCESS) return false;
 
-    VkMemoryRequirements req{};
-    vkGetBufferMemoryRequirements(vk, out_buf, &req);
-
-    VkPhysicalDeviceMemoryProperties mp{};
-    vkGetPhysicalDeviceMemoryProperties(pdev, &mp);
-
-    const VkMemoryPropertyFlags want =
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    uint32_t type_index = UINT32_MAX;
-    for (uint32_t i = 0; i < mp.memoryTypeCount; ++i)
-        if ((req.memoryTypeBits & (1u << i)) &&
-            (mp.memoryTypes[i].propertyFlags & want) == want) { type_index = i; break; }
-    if (type_index == UINT32_MAX) return false;
-
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize  = req.size;
-    ai.memoryTypeIndex = type_index;
-    if (vkAllocateMemory(vk, &ai, nullptr, &out_mem) != VK_SUCCESS) return false;
-    vkBindBufferMemory(vk, out_buf, out_mem, 0);
-    return vkMapMemory(vk, out_mem, 0, bytes, 0, &out_mapped) == VK_SUCCESS;
+    if (!memory_for(out_buf, out_mem, MemoryFor::Writing, &out_mapped)) return false;
+    return true;
 }
 
 // Two triangles per quad, from the four corners build_billboards emits.
@@ -512,9 +495,9 @@ bool VulkanParticlePass::ensure_index_capacity(Slot& s, uint32_t quads) {
     const uint32_t want_quads = quads + quads / 2 + 256;
     const size_t   bytes      = size_t(want_quads) * 6 * sizeof(uint32_t);
 
-    if (s.ibo_mapped) { vkUnmapMemory(vk_, s.ibo_memory); s.ibo_mapped = nullptr; }
+    s.ibo_mapped = nullptr;
     if (s.ibo)        { vkDestroyBuffer(vk_, s.ibo, nullptr); s.ibo = VK_NULL_HANDLE; }
-    if (s.ibo_memory) { vkFreeMemory(vk_, s.ibo_memory, nullptr); s.ibo_memory = VK_NULL_HANDLE; }
+    give_back(s.ibo_memory);
 
     if (!make_mapped_buffer(vk_, device_->get_physical_device(),
                             VK_BUFFER_USAGE_INDEX_BUFFER_BIT, bytes,
@@ -547,9 +530,9 @@ bool VulkanParticlePass::ensure_vertex_capacity(Slot& s, size_t bytes) {
     // exactly the frames that are already the most expensive.
     const size_t want = bytes + bytes / 2 + 4096;
 
-    if (s.vbo_mapped) { vkUnmapMemory(vk_, s.vbo_memory); s.vbo_mapped = nullptr; }
+    s.vbo_mapped = nullptr;
     if (s.vbo)        { vkDestroyBuffer(vk_, s.vbo, nullptr); s.vbo = VK_NULL_HANDLE; }
-    if (s.vbo_memory) { vkFreeMemory(vk_, s.vbo_memory, nullptr); s.vbo_memory = VK_NULL_HANDLE; }
+    give_back(s.vbo_memory);
 
     if (!make_mapped_buffer(vk_, device_->get_physical_device(),
                             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, want,

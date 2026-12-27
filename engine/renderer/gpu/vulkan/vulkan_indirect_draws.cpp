@@ -2,6 +2,7 @@
 // VulkanIndirectDrawBuffer — see vulkan_indirect_draws.h.
 // ============================================================================
 #include "vulkan_indirect_draws.h"
+#include "gpu_memory.h"
 
 #include "vulkan_device.h"
 
@@ -25,15 +26,15 @@ std::unique_ptr<VulkanIndirectDrawBuffer> VulkanIndirectDrawBuffer::create(
 VulkanIndirectDrawBuffer::~VulkanIndirectDrawBuffer() {
     if (vk_ == VK_NULL_HANDLE) return;
     for (uint32_t s = 0; s < kRing; ++s) {
-        if (mapped_[s]) { vkUnmapMemory(vk_, memory_[s]); mapped_[s] = nullptr; }
+        mapped_[s] = nullptr;
         if (buffer_[s]) vkDestroyBuffer(vk_, buffer_[s], nullptr);
-        if (memory_[s]) vkFreeMemory(vk_, memory_[s], nullptr);
+        give_back(memory_[s]);
     }
     // The device is idle by the time the renderer tears its buffers down, so
     // anything still on the retirement list can go now.
-    for (const Retired& r : retired_) {
+    for (Retired& r : retired_) {
         if (r.buffer) vkDestroyBuffer(vk_, r.buffer, nullptr);
-        if (r.memory) vkFreeMemory(vk_, r.memory, nullptr);
+        give_back(r.memory);
     }
     retired_.clear();
 }
@@ -52,7 +53,7 @@ void VulkanIndirectDrawBuffer::begin_frame() {
     for (size_t i = 0; i < retired_.size();) {
         if (frame_ - retired_[i].frame >= kIndirectRetireFrames) {
             if (retired_[i].buffer) vkDestroyBuffer(vk_, retired_[i].buffer, nullptr);
-            if (retired_[i].memory) vkFreeMemory(vk_, retired_[i].memory, nullptr);
+            give_back(retired_[i].memory);
             retired_[i] = retired_.back();
             retired_.pop_back();
         } else {
@@ -91,9 +92,9 @@ bool VulkanIndirectDrawBuffer::grow(uint32_t commands) {
     const VkDeviceSize bytes = VkDeviceSize(commands) * sizeof(VkDrawIndexedIndirectCommand);
 
     VkBuffer&       buffer_c   = buffer_[cur_];
-    VkDeviceMemory& memory_c   = memory_[cur_];
+    GpuMemory&      memory_c   = memory_[cur_];
     void*&          mapped_c   = mapped_[cur_];
-    if (mapped_c) { vkUnmapMemory(vk_, memory_c); mapped_c = nullptr; }
+    mapped_c = nullptr;
     // Retire, never destroy here. Draws recorded earlier in THIS frame's
     // command buffer -- and draws still executing from previous frames --
     // reference the outgoing buffer by handle. Destroying it on the spot is a
@@ -119,33 +120,8 @@ bool VulkanIndirectDrawBuffer::grow(uint32_t commands) {
         return false;
     }
 
-    VkMemoryRequirements req{};
-    vkGetBufferMemoryRequirements(vk_, buffer_c, &req);
-
-    VkPhysicalDeviceMemoryProperties mp{};
-    vkGetPhysicalDeviceMemoryProperties(device_->get_physical_device(), &mp);
-
-    const VkMemoryPropertyFlags want =
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    uint32_t type_index = UINT32_MAX;
-    for (uint32_t i = 0; i < mp.memoryTypeCount; ++i)
-        if ((req.memoryTypeBits & (1u << i)) &&
-            (mp.memoryTypes[i].propertyFlags & want) == want) { type_index = i; break; }
-    if (type_index == UINT32_MAX) {
-        spdlog::error("[Indirect] no host-visible coherent memory type");
-        return false;
-    }
-
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize  = req.size;
-    ai.memoryTypeIndex = type_index;
-    if (vkAllocateMemory(vk_, &ai, nullptr, &memory_c) != VK_SUCCESS) {
+    if (!memory_for(buffer_c, memory_c, MemoryFor::Writing, &mapped_c)) {
         spdlog::error("[Indirect] memory allocation failed");
-        return false;
-    }
-    vkBindBufferMemory(vk_, buffer_c, memory_c, 0);
-    if (vkMapMemory(vk_, memory_c, 0, bytes, 0, &mapped_c) != VK_SUCCESS) {
-        spdlog::error("[Indirect] memory map failed");
         return false;
     }
 

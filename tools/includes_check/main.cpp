@@ -17,6 +17,10 @@
 // on every compiler. Crude on purpose -- the precise version is the one that
 // cannot be trusted.
 // ============================================================================
+//
+// And one rule of the same sort: the renderer and the editor take graphics memory
+// with memory_for (gpu_memory.h), never with vkAllocateMemory. Each such call is one
+// of the 4096 allocations a driver may allow, and cannot share a block.
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -101,7 +105,7 @@ int main(int argc, char** argv) {
     const fs::path root = argc > 1 ? fs::path(argv[1]) : fs::current_path();
     const std::vector<std::string> scan = {"engine", "editor", "tools"};
 
-    std::vector<Finding> findings;
+    std::vector<Finding> findings, own_memory;
     size_t scanned = 0;
 
     for (const std::string& dir : scan) {
@@ -123,6 +127,11 @@ int main(int argc, char** argv) {
             const std::string code = strip_noise(ss.str());
             ++scanned;
 
+            const std::string file = e.path().filename().string();
+            if (int line = 0; dir != "tools" && file.rfind("gws_vk_", 0) != 0 && file != "vk_mem_alloc.h" &&
+                              uses_word(code, "vkAllocateMemory", line))
+                own_memory.push_back({fs::relative(e.path(), root).string(), "vkAllocateMemory", line});
+
             if (code.find("<cstdint>") != std::string::npos ||
                 code.find("<stdint.h>") != std::string::npos)
                 continue;
@@ -139,20 +148,23 @@ int main(int argc, char** argv) {
 
     std::printf("  scanned %zu files\n\n", scanned);
 
-    if (findings.empty()) {
+    if (findings.empty())
         std::printf("  OK   every file naming a fixed-width type includes <cstdint>\n");
-        std::printf("\n1 passed, 0 failed\n");
-        return 0;
-    }
-
+    if (own_memory.empty())
+        std::printf("  OK   all graphics memory comes from memory_for\n");
     for (const Finding& f : findings)
         std::printf("  FAIL %s:%d uses %s without including <cstdint>\n",
                     f.file.c_str(), f.line, f.type.c_str());
+    for (const Finding& f : own_memory)
+        std::printf("  FAIL %s:%d calls vkAllocateMemory: use memory_for (gpu_memory.h)\n", f.file.c_str(), f.line);
 
-    std::printf("\n0 passed, %zu failed\n", findings.size());
+    const size_t failed = (findings.empty() ? 0 : 1) + (own_memory.empty() ? 0 : 1);
+    std::printf("\n%zu passed, %zu failed\n", 2 - failed, failed);
+    if (failed == 0) return 0;
     std::printf("FAIL includes_check\n");
-    std::printf("\n  These compile only because some other header happens to pull\n"
-                "  <cstdint> in first. That is not portable, and it is what broke\n"
-                "  the v0.6.0 release build.\n");
+    if (!findings.empty())
+        std::printf("\n  A file without <cstdint> compiles only because some other header happens to\n"
+                    "  pull it in first. That is not portable, and it is what broke the v0.6.0\n"
+                    "  release build.\n");
     return 1;
 }

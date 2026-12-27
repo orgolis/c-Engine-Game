@@ -1,4 +1,5 @@
 #include "frame_capture.h"
+#include "vulkan/gpu_memory.h"
 
 #include <spdlog/spdlog.h>
 
@@ -8,7 +9,6 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <glm/gtc/packing.hpp>
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_STATIC
@@ -39,21 +39,14 @@ struct Use {
 bool record_copy(VulkanDevice& device, VkImage src, VkCommandBuffer cmd, Use before, Use after, FrameCapture& cap) {
     VkDevice vk = device.get_device();
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size  = VkDeviceSize(cap.w) * cap.h * cap.bytes_per_pixel;
+    bi.size  = VkDeviceSize(cap.w) * cap.h * 4;
     bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if (vkCreateBuffer(vk, &bi, nullptr, &cap.buf) != VK_SUCCESS) return false;
-    VkMemoryRequirements req{};
-    vkGetBufferMemoryRequirements(vk, cap.buf, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize  = req.size;
-    ai.memoryTypeIndex = device.find_memory_type(
-        req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &cap.mem) != VK_SUCCESS) {
+    if (!gws::renderer::gpu::memory_for(cap.buf, cap.mem, gws::renderer::gpu::MemoryFor::Reading, &cap.at)) {
         vkDestroyBuffer(vk, cap.buf, nullptr);
         cap.buf = VK_NULL_HANDLE;
         return false;
     }
-    vkBindBufferMemory(vk, cap.buf, cap.mem, 0);
 
     const Use read{VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT};
     auto barrier = [&](const Use& from, const Use& to) {
@@ -81,16 +74,11 @@ template <class F>
 bool read_and_free(VulkanDevice& device, FrameCapture& cap, F&& use) {
     if (cap.buf == VK_NULL_HANDLE) return false;
     VkDevice vk = device.get_device();
-    void* mapped = nullptr;
-    const bool ok = vkMapMemory(vk, cap.mem, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS && mapped != nullptr;
-    if (ok) {
-        use(static_cast<const uint8_t*>(mapped));
-        vkUnmapMemory(vk, cap.mem);
-    }
-    vkFreeMemory(vk, cap.mem, nullptr);
+    use(static_cast<const uint8_t*>(cap.at));
+    gws::renderer::gpu::give_back(cap.mem);
     vkDestroyBuffer(vk, cap.buf, nullptr);
     cap = FrameCapture{};
-    return ok;
+    return true;
 }
 
 // TGA needs no library: 18 bytes of header and raw BGR, which is exactly the
@@ -115,7 +103,6 @@ bool record_swapchain_capture(VulkanDevice& device, VulkanSwapchain* swapchain, 
     if (swapchain == nullptr || cmd == VK_NULL_HANDLE) return false;
     cap.w = swapchain->get_width();
     cap.h = swapchain->get_height();
-    cap.bytes_per_pixel = 4;
     // The UI pass left the image in PRESENT_SRC; read it, then hand it back.
     return record_copy(device, swapchain->get_image(image_index), cmd,
                        {VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
@@ -163,7 +150,6 @@ bool record_picture_capture(VulkanDevice& device, VkImage image, uint32_t w, uin
     if (image == VK_NULL_HANDLE || cmd == VK_NULL_HANDLE || w == 0 || h == 0) return false;
     cap.w = w;
     cap.h = h;
-    cap.bytes_per_pixel = 8;   // R16G16B16A16_SFLOAT
     return record_copy(device, image, cmd,
                        {VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT},
@@ -175,30 +161,19 @@ CapturedPicture take_capture(VulkanDevice& device, FrameCapture& cap) {
     CapturedPicture p;
     p.w = cap.w;
     p.h = cap.h;
-    p.bytes_per_pixel = cap.bytes_per_pixel;
-    const size_t size = size_t(p.w) * p.h * p.bytes_per_pixel;
+    const size_t size = size_t(p.w) * p.h * 4;
     read_and_free(device, cap, [&](const uint8_t* px) { p.bytes.assign(px, px + size); });
     return p;
 }
 
 bool write_png(const CapturedPicture& p, const std::string& path) {
     const size_t pixels = size_t(p.w) * p.h;
-    if (pixels == 0 || p.bytes.size() != pixels * p.bytes_per_pixel) return false;
+    if (pixels == 0 || p.bytes.size() != pixels * 4) return false;
     std::vector<uint8_t> rgb(pixels * 3);
     double sum = 0.0;
     for (size_t i = 0; i < pixels; ++i) {
-        const uint8_t* px = &p.bytes[i * p.bytes_per_pixel];
-        if (p.bytes_per_pixel == 4) {
-            rgb[i * 3] = px[2]; rgb[i * 3 + 1] = px[1]; rgb[i * 3 + 2] = px[0];
-        } else {
-            uint16_t half[3];
-            std::memcpy(half, px, sizeof half);
-            for (int c = 0; c < 3; ++c) {
-                const float v = glm::unpackHalf1x16(half[c]);
-                // `v > 0` is false for "not a number" too.
-                rgb[i * 3 + c] = v > 0.0f ? static_cast<uint8_t>(std::min(v, 1.0f) * 255.0f + 0.5f) : uint8_t(0);
-            }
-        }
+        const uint8_t* px = &p.bytes[i * 4];
+        rgb[i * 3] = px[2]; rgb[i * 3 + 1] = px[1]; rgb[i * 3 + 2] = px[0];   // blue comes first
         sum += 0.2126 * rgb[i * 3] + 0.7152 * rgb[i * 3 + 1] + 0.0722 * rgb[i * 3 + 2];
     }
     std::error_code ec;

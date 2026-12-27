@@ -3,6 +3,7 @@
 // sun_rays.comp looks closer only there.
 #extension GL_GOOGLE_include_directive : require
 #include "sun_rays.glsl"
+#include "normal_target.glsl"
 layout(set = 0, binding = 4, r8ui) uniform writeonly uimage2D seekOut;
 
 void main() {
@@ -13,7 +14,7 @@ void main() {
     ivec2 px = min(at * 2 + ivec2(k & 1, k >> 1), f.size.xy - 1);
     vec3 from_eye;
     if (!place(px, from_eye)) { imageStore(seekOut, at, uvec4(kNothing)); return; }
-    vec3 N = normalize(texelFetch(normalTex, px, 0).xyz);
+    vec3 N = unpack_surface(texelFetch(normalTex, px, 0)).xyz;
     vec3 P = from_eye + f.eye.xyz, way = f.to_sun.xyz;
     vec3 from = P + N * shadow_ray_lift(P, N, way, f.eye.xyz);
     if (f.to_sun.w > 0.0) {

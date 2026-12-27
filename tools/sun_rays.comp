@@ -9,6 +9,7 @@
 // whose object moves: such a shadow has no trail.
 #extension GL_GOOGLE_include_directive : require
 #include "sun_rays.glsl"
+#include "normal_target.glsl"
 layout(set = 0, binding = 4, r8ui) uniform readonly uimage2D seekIn;
 layout(set = 0, binding = 5) uniform sampler2D known;                       // x: what was seen of the sun, y: how far off (m)
 layout(set = 0, binding = 6, rg16f) uniform writeonly image2D knownOut;
@@ -74,7 +75,7 @@ void main() {
         if (!knew || off < 1.0 / 64.0 || off > 0.6) { put(px, says, dist); return; }
     }
 
-    vec3 N = normalize(texelFetch(normalTex, px, 0).xyz);
+    vec3 N = unpack_surface(texelFetch(normalTex, px, 0)).xyz;
     vec3 P = from_eye + f.eye.xyz, way = f.to_sun.xyz;
     vec3 from = P + N * shadow_ray_lift(P, N, way, f.eye.xyz);
     float spread = f.to_sun.w;

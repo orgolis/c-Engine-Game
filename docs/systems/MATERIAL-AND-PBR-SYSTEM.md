@@ -127,7 +127,7 @@ not found counts as none, and the log names the file.
 
 | target | format | holds |
 |---|---|---|
-| 0 normal | RGBA16F | world normal, roughness |
+| 0 normal | A2B10G10R10 | world normal in two numbers, roughness, whether there is a surface (`normal_target.glsl`) |
 | 1 albedo | RGBA8 | base colour, metallic |
 | 2 material | RGBA16F | emission (HDR), the material's occlusion |
 | 3 surface | RGBA8 | the shading model and its layer: `pbr_pack_surface` -- the model in alpha's low 2 bits, the reflectance (or the sheen's roughness) in its high 6; rgb the clearcoat (strength, roughness) or the sheen's colour |

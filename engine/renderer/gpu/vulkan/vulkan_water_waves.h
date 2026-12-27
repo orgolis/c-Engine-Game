@@ -11,6 +11,8 @@
 // ============================================================================
 #pragma once
 
+#include "gpu_memory.h"
+
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 #include <atomic>
@@ -59,7 +61,7 @@ public:
     void set_readback(bool on) { readback_on_ = on; }
 
 private:
-    struct Image { VkImage image = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
+    struct Image { VkImage image = VK_NULL_HANDLE; GpuMemory memory = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
     bool create_image(Image& im, VkFormat format, VkImageUsageFlags usage);
     void destroy_image(Image& im);
 
@@ -79,7 +81,7 @@ private:
     // read two runs back).
     static constexpr int kReadback = 3;
     VkBuffer       rb_[kReadback] = {};
-    VkDeviceMemory rb_mem_[kReadback] = {};
+    GpuMemory      rb_mem_[kReadback] = {};
     const void*    rb_ptr_[kReadback] = {};
     uint64_t       rb_run_[kReadback] = {~0ull, ~0ull, ~0ull};   // the run each slot holds
     uint64_t       runs_ = 0;

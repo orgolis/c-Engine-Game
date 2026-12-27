@@ -8,6 +8,7 @@
 #endif
 #extension GL_GOOGLE_include_directive : require
 #include "drawn_part.glsl"
+#include "normal_target.glsl"
 #include "depth.glsl"
 // The surface model (0.9.2): the same lobes as the transparent and reflection passes.
 #include "pbr_brdf.glsl"
@@ -594,7 +595,7 @@ void main() {
         return;
     }
 
-    vec4 normalSample   = seen(normalTex,   inTexCoord);
+    vec4 normalSample   = seen_surface(normalTex,   inTexCoord);
     vec4 albedoSample   = seen(albedoTex,   inTexCoord);
     vec4 materialSample = seen(materialTex, inTexCoord);
     vec3 worldPos = worldPosFromDepth(inTexCoord, gbufferDepth);

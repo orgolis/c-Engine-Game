@@ -11,6 +11,8 @@
 #include <cstdio>
 // gws Vulkan renderer
 #include "vulkan/vulkan_device.h"
+#include "vulkan/gpu_memory.h"
+#include "vulkan/target_formats.h"
 #include "number_field.h"
 #include "vulkan/vulkan_swapchain.h"
 #include "vulkan/vulkan_g_buffer.h"
@@ -438,11 +440,10 @@ void ShowSceneReloadPrompt(EditorState& editor_state) {
 struct FlickerRecorder {
     struct Slot {
         VkBuffer       buf = VK_NULL_HANDLE;
-        VkDeviceMemory mem = VK_NULL_HANDLE;
+        gws::renderer::gpu::GpuMemory      mem = VK_NULL_HANDLE;
         void*          map = nullptr;
-        bool           coherent = true;
         VkImage        img = VK_NULL_HANDLE;   // the frame at half size (a GPU blit)
-        VkDeviceMemory img_mem = VK_NULL_HANDLE;
+        gws::renderer::gpu::GpuMemory      img_mem = VK_NULL_HANDLE;
         bool           img_fresh = true;       // its layout is still UNDEFINED
         uint32_t       w = 0, h = 0, frame = 0;   // w, h: the half size
         bool           pending = false;
@@ -475,49 +476,25 @@ struct FlickerRecorder {
             ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
             ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             if (vkCreateImage(vk, &ii, nullptr, &s.img) != VK_SUCCESS) { s.img = VK_NULL_HANDLE; return false; }
-            VkMemoryRequirements ir{};
-            vkGetImageMemoryRequirements(vk, s.img, &ir);
-            VkMemoryAllocateInfo ia{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-            ia.allocationSize = ir.size;
-            ia.memoryTypeIndex = device.find_memory_type(ir.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-            if (vkAllocateMemory(vk, &ia, nullptr, &s.img_mem) != VK_SUCCESS) { free_slot(device, s); return false; }
-            vkBindImageMemory(vk, s.img, s.img_mem, 0);
+            if (!gws::renderer::gpu::memory_for(s.img, s.img_mem)) { free_slot(device, s); return false; }
             s.img_fresh = true;
         }
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size = VkDeviceSize(w) * h * 4;
         bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         if (vkCreateBuffer(vk, &bi, nullptr, &s.buf) != VK_SUCCESS) { s.buf = VK_NULL_HANDLE; return false; }
-        VkMemoryRequirements req{};
-        vkGetBufferMemoryRequirements(vk, s.buf, &req);
-        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        ai.allocationSize = req.size;
-        // Cached memory: the CPU reads it every frame (uncached reads crawl).
-        try {
-            ai.memoryTypeIndex = device.find_memory_type(req.memoryTypeBits,
-                                                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-            VkPhysicalDeviceMemoryProperties mp{};
-            vkGetPhysicalDeviceMemoryProperties(device.get_physical_device(), &mp);
-            s.coherent = (mp.memoryTypes[ai.memoryTypeIndex].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
-        } catch (...) {
-            ai.memoryTypeIndex = device.find_memory_type(req.memoryTypeBits,
-                                                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-            s.coherent = true;
-        }
-        if (vkAllocateMemory(vk, &ai, nullptr, &s.mem) != VK_SUCCESS) { free_slot(device, s); return false; }
-        vkBindBufferMemory(vk, s.buf, s.mem, 0);
-        if (vkMapMemory(vk, s.mem, 0, VK_WHOLE_SIZE, 0, &s.map) != VK_SUCCESS) { free_slot(device, s); return false; }
+        // Memory the CPU has a cache for: it reads this every frame (uncached reads crawl).
+        if (!gws::renderer::gpu::memory_for(s.buf, s.mem, gws::renderer::gpu::MemoryFor::Reading, &s.map)) { free_slot(device, s); return false; }
         s.w = w;
         s.h = h;
         return true;
     }
     void free_slot(gws::renderer::gpu::VulkanDevice& device, Slot& s) {
         VkDevice vk = device.get_device();
-        if (s.map) vkUnmapMemory(vk, s.mem);
         if (s.buf) vkDestroyBuffer(vk, s.buf, nullptr);
-        if (s.mem) vkFreeMemory(vk, s.mem, nullptr);
+        gws::renderer::gpu::give_back(s.mem);
         if (s.img) vkDestroyImage(vk, s.img, nullptr);
-        if (s.img_mem) vkFreeMemory(vk, s.img_mem, nullptr);
+        gws::renderer::gpu::give_back(s.img_mem);
         s = Slot{};
     }
     /// Record this frame's copy (after the UI pass, the image in PRESENT_SRC).
@@ -579,12 +556,6 @@ struct FlickerRecorder {
     void take(gws::renderer::gpu::VulkanDevice& device, Slot& s) {
         if (!s.pending || !s.map) return;
         s.pending = false;
-        if (!s.coherent) {
-            VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
-            r.memory = s.mem;
-            r.size = VK_WHOLE_SIZE;
-            vkInvalidateMappedMemoryRanges(device.get_device(), 1, &r);
-        }
         if (ring.size() < kRing) { ring.resize(kRing); lines.resize(kRing); }
         HeldShot& o = ring[next];
         o.frame = s.frame;
@@ -4832,7 +4803,7 @@ int main(int argc, char** argv) {
         auto transparent = VulkanTransparentPass::create(
             &device,
             lighting->get_output_view(),
-            VK_FORMAT_R16G16B16A16_SFLOAT,
+            gws::renderer::gpu::kLitFormat,
             g_buffer->get_depth_view(),
             VK_FORMAT_D32_SFLOAT,
             kW, kH,
@@ -4847,7 +4818,7 @@ int main(int argc, char** argv) {
         auto particles_pass = VulkanParticlePass::create(
             &device,
             lighting->get_output_view(),
-            VK_FORMAT_R16G16B16A16_SFLOAT,
+            gws::renderer::gpu::kLitFormat,
             g_buffer->get_depth_view(),
             VK_FORMAT_D32_SFLOAT,
             kW, kH);
@@ -5002,7 +4973,7 @@ int main(int argc, char** argv) {
             ? VulkanSsrPass::create(
                   &device, g_buffer.get(),
                   lighting->get_output_view(),
-                  VK_FORMAT_R16G16B16A16_SFLOAT,
+                  gws::renderer::gpu::kLitFormat,
                   env_map->get_view(), env_map->get_sampler(),
                   // SSR is the ONLY screen-space effect here running at full
                   // resolution -- volumetrics and clouds both run at 960x540 --
@@ -5055,7 +5026,7 @@ int main(int argc, char** argv) {
             ? VulkanVolumetricLightPass::create(
                   &device, g_buffer.get(),
                   lighting->get_output_view(),
-                  VK_FORMAT_R16G16B16A16_SFLOAT,
+                  gws::renderer::gpu::kLitFormat,
                   shadow_map->get_shadow_view(),
                   shadow_map->get_shadow_sampler(),
                   kW, kH)
@@ -5070,7 +5041,7 @@ int main(int argc, char** argv) {
             ? VulkanFroxelFogPass::create(
                   &device, g_buffer.get(),
                   lighting->get_output_view(),
-                  VK_FORMAT_R16G16B16A16_SFLOAT,
+                  gws::renderer::gpu::kLitFormat,
                   shadow_map->get_shadow_view(),
                   shadow_map->get_shadow_sampler(),
                   lighting->get_light_buffer(),
@@ -5090,7 +5061,7 @@ int main(int argc, char** argv) {
             ? VulkanDdgiPass::create(
                   &device, g_buffer.get(),
                   lighting->get_output_view(),
-                  VK_FORMAT_R16G16B16A16_SFLOAT,
+                  gws::renderer::gpu::kLitFormat,
                   env_map->get_view(), env_map->get_sampler(),
                   kW, kH)
             : nullptr;
@@ -5124,7 +5095,7 @@ int main(int argc, char** argv) {
         auto clouds = VulkanCloudPass::create(
             &device, g_buffer.get(),
             lighting->get_output_view(),
-            VK_FORMAT_R16G16B16A16_SFLOAT,
+            gws::renderer::gpu::kLitFormat,
             kW, kH);
 
         // Feed the cloud shadow map to the deferred lighting pass (clouds
@@ -5236,7 +5207,7 @@ int main(int argc, char** argv) {
             ? VulkanWaterPass::create(
                   &device, g_buffer.get(),
                   lighting->get_output_view(),
-                  VK_FORMAT_R16G16B16A16_SFLOAT,
+                  gws::renderer::gpu::kLitFormat,
                   env_map->get_view(), env_map->get_sampler(),
                   kW, kH)
             : nullptr;
@@ -13681,7 +13652,7 @@ int main(int argc, char** argv) {
 
             // View > Debug switches: the before picture, if one was asked for.
             if (render_scene && post_processing)
-                schizo::editor::live_panel().record(cmd, post_processing->get_output_vk_image(),
+                schizo::editor::live_panel().record(cmd, post_processing->get_output_vk_image(), post_processing->output_format(),
                                                     post_processing->output_width(), post_processing->output_height());
 
             if (render_scene && post_processing)
@@ -14108,10 +14079,7 @@ int main(int argc, char** argv) {
         ssao.reset();
         env_map.reset();
         transparent.reset();
-        // Both hold host-visible mappings. They must be released BEFORE
-        // device.shutdown(), or their destructors call vkUnmapMemory on a dead
-        // device -- which is what this explicit list exists to prevent, and
-        // what I broke by adding them and not adding them here.
+        // These hold memory of the device: they have to go BEFORE device.shutdown().
         if (editor_state.material_pipeline != VK_NULL_HANDLE) {
             vkDestroyPipeline(device.get_device(), editor_state.material_pipeline, nullptr);
             editor_state.material_pipeline = VK_NULL_HANDLE;

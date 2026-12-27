@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_motion_pass.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "gbuffer_scene_spirv.h"
 #include "motion_spirv.h"
@@ -212,12 +213,7 @@ bool VulkanMotionPass::make_target(const Depth& depth) {
     ii.tiling      = VK_IMAGE_TILING_OPTIMAL;
     ii.usage       = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     if (vkCreateImage(vk, &ii, nullptr, &image_) != VK_SUCCESS) return false;
-    VkMemoryRequirements need{};
-    vkGetImageMemoryRequirements(vk, image_, &need);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize  = need.size;
-    ai.memoryTypeIndex = device_->find_memory_type(need.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &memory_) != VK_SUCCESS || vkBindImageMemory(vk, image_, memory_, 0) != VK_SUCCESS) return false;
+    if (!memory_for(image_, memory_)) return false;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image            = image_;
     vi.viewType         = VK_IMAGE_VIEW_TYPE_2D;
@@ -242,7 +238,7 @@ bool VulkanMotionPass::fill(Buffer& b, const Depth& depth, const LastView& camer
     const bool larger = bytes > b.room;
     if (larger) {
         if (b.buffer) vkDestroyBuffer(vk, b.buffer, nullptr);
-        if (b.memory) vkFreeMemory(vk, b.memory, nullptr);      // no longer mapped, either
+        give_back(b.memory);      // no longer mapped, either
         b.buffer = VK_NULL_HANDLE;
         b.memory = VK_NULL_HANDLE;
         b.at     = nullptr;
@@ -252,13 +248,7 @@ bool VulkanMotionPass::fill(Buffer& b, const Depth& depth, const LastView& camer
         bi.size  = room;
         bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         if (vkCreateBuffer(vk, &bi, nullptr, &b.buffer) != VK_SUCCESS) return false;
-        VkMemoryRequirements need{};
-        vkGetBufferMemoryRequirements(vk, b.buffer, &need);
-        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        ai.allocationSize  = need.size;
-        ai.memoryTypeIndex = device_->find_memory_type(need.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (vkAllocateMemory(vk, &ai, nullptr, &b.memory) != VK_SUCCESS || vkBindBufferMemory(vk, b.buffer, b.memory, 0) != VK_SUCCESS ||
-            vkMapMemory(vk, b.memory, 0, VK_WHOLE_SIZE, 0, &b.at) != VK_SUCCESS)
+        if (!memory_for(b.buffer, b.memory, MemoryFor::Writing, &b.at))
             return false;
         b.room = room;
     }
@@ -358,12 +348,12 @@ bool VulkanMotionPass::run(VulkanDevice* device, VkCommandBuffer cmd, const Dept
     return true;
 }
 
-bool VulkanMotionPass::make_show(VkImageView picture, uint32_t width, uint32_t height) {
+bool VulkanMotionPass::make_show(VkImageView picture, VkFormat format, uint32_t width, uint32_t height) {
     if (show_framebuffer_) return true;
     VkDevice vk = device_->get_device();
     if (!show_pass_) {
         VkAttachmentDescription att{};
-        att.format         = VK_FORMAT_R16G16B16A16_SFLOAT;
+        att.format         = format;
         att.samples        = VK_SAMPLE_COUNT_1_BIT;
         att.loadOp         = VK_ATTACHMENT_LOAD_OP_LOAD;      // its alpha stays
         att.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
@@ -420,9 +410,9 @@ bool VulkanMotionPass::make_show(VkImageView picture, uint32_t width, uint32_t h
     return vkCreateFramebuffer(vk, &fb, nullptr, &show_framebuffer_) == VK_SUCCESS;
 }
 
-void VulkanMotionPass::show(VkCommandBuffer cmd, VkImageView picture, uint32_t width, uint32_t height) {
+void VulkanMotionPass::show(VkCommandBuffer cmd, VkImageView picture, VkFormat format, uint32_t width, uint32_t height) {
     if (!view_ || failed_ || !picture || width == 0 || height == 0) return;
-    if (!make_show(picture, width, height)) {
+    if (!make_show(picture, format, width, height)) {
         spdlog::error("VulkanMotionPass: the motion cannot be shown");
         failed_ = true;
         return;
@@ -454,7 +444,7 @@ void VulkanMotionPass::forget_target() {
     if (framebuffer_) vkDestroyFramebuffer(vk, framebuffer_, nullptr);
     if (view_)        vkDestroyImageView(vk, view_, nullptr);
     if (image_)       vkDestroyImage(vk, image_, nullptr);
-    if (memory_)      vkFreeMemory(vk, memory_, nullptr);
+    give_back(memory_);
     framebuffer_ = VK_NULL_HANDLE; view_ = VK_NULL_HANDLE; image_ = VK_NULL_HANDLE; memory_ = VK_NULL_HANDLE;
     for (Buffer& b : buffers_) b.depth = VK_NULL_HANDLE;      // another one may get the same number
 }
@@ -465,7 +455,7 @@ void VulkanMotionPass::destroy() {
     forget_target();
     for (Buffer& b : buffers_) {
         if (b.buffer) vkDestroyBuffer(vk, b.buffer, nullptr);
-        if (b.memory) vkFreeMemory(vk, b.memory, nullptr);
+        give_back(b.memory);
         b = Buffer{};
     }
     for (VkPipeline* p : {&camera_, &objects_, &objects_clamp_, &skinned_, &skinned_clamp_, &show_}) {

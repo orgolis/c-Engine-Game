@@ -14,6 +14,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 #include <memory>
@@ -136,12 +138,12 @@ private:
 
     // Per-frame uniform buffer (matrices + params), persistently mapped.
     VkBuffer       ubo_         = VK_NULL_HANDLE;
-    VkDeviceMemory ubo_memory_  = VK_NULL_HANDLE;
+    GpuMemory      ubo_memory_  = VK_NULL_HANDLE;
     void*          ubo_mapped_  = nullptr;
 
     // Half-res scatter target — written by compute, sampled by composite.
     VkImage        scatter_image_  = VK_NULL_HANDLE;
-    VkDeviceMemory scatter_memory_ = VK_NULL_HANDLE;
+    GpuMemory      scatter_memory_ = VK_NULL_HANDLE;
     VkImageView    scatter_view_   = VK_NULL_HANDLE;
 
     // Compute resources.

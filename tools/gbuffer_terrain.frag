@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "pbr_brdf.glsl"   // pbr_pack_surface: the surface target's layout
+#include "normal_target.glsl"
 // Terrain splat-blend G-buffer fragment stage — full per-layer PBR.
 //
 // WHAT CHANGED AND WHY. This shader used to reuse the standard 6-binding
@@ -321,7 +322,7 @@ void main() {
         }
     }
 
-    outNormalRoughness = vec4(N, roughness);
+    outNormalRoughness = pack_surface(N, roughness);
     outAlbedoMetallic  = vec4(albedo, metallic);
     // Terrain has no emissive channel — a glowing terrain layer is not a thing
     // anyone has asked for, and the four spare UBO floats it would cost are

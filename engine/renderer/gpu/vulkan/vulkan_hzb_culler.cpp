@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_hzb_culler.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "hzb_view.h"
 #include "vulkan_device.h"
@@ -85,12 +86,12 @@ void VulkanHzbCuller::destroy() {
     for (auto v : hzb_mip_views_) if (v != VK_NULL_HANDLE) vkDestroyImageView(vk, v, nullptr);
     hzb_mip_views_.clear();
     if (hzb_image_ != VK_NULL_HANDLE) { vkDestroyImage(vk, hzb_image_, nullptr); hzb_image_ = VK_NULL_HANDLE; }
-    if (hzb_memory_ != VK_NULL_HANDLE) { vkFreeMemory(vk, hzb_memory_, nullptr); hzb_memory_ = VK_NULL_HANDLE; }
+    give_back(hzb_memory_);
 
     for (uint32_t s = 0; s < kReadbackSlots; ++s) {
-        if (readback_mapped_[s] != nullptr) { vkUnmapMemory(vk, readback_memory_[s]); readback_mapped_[s] = nullptr; }
+        readback_mapped_[s] = nullptr;
         if (readback_buffer_[s] != VK_NULL_HANDLE) { vkDestroyBuffer(vk, readback_buffer_[s], nullptr); readback_buffer_[s] = VK_NULL_HANDLE; }
-        if (readback_memory_[s] != VK_NULL_HANDLE) { vkFreeMemory(vk, readback_memory_[s], nullptr); readback_memory_[s] = VK_NULL_HANDLE; }
+        give_back(readback_memory_[s]);
     }
 
     device_ = nullptr;
@@ -118,17 +119,9 @@ bool VulkanHzbCuller::create_hzb_image() {
         return false;
     }
 
-    VkMemoryRequirements mr{};
-    vkGetImageMemoryRequirements(vk, hzb_image_, &mr);
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize  = mr.size;
-    ai.memoryTypeIndex = device_->find_memory_type(
-        mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &hzb_memory_) != VK_SUCCESS) {
+    if (!memory_for(hzb_image_, hzb_memory_)) {
         spdlog::error("VulkanHzbCuller: failed to allocate HZB memory"); return false;
     }
-    vkBindImageMemory(vk, hzb_image_, hzb_memory_, 0);
 
     // Per-mip storage views.
     hzb_mip_views_.assign(mip_count_, VK_NULL_HANDLE);
@@ -356,17 +349,7 @@ bool VulkanHzbCuller::create_readback_buffer() {
         bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         if (vkCreateBuffer(vk, &bi, nullptr, &readback_buffer_[s]) != VK_SUCCESS) return false;
 
-        VkMemoryRequirements mr{};
-        vkGetBufferMemoryRequirements(vk, readback_buffer_[s], &mr);
-        VkMemoryAllocateInfo ai{};
-        ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize  = mr.size;
-        ai.memoryTypeIndex = device_->find_memory_type(
-            mr.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (vkAllocateMemory(vk, &ai, nullptr, &readback_memory_[s]) != VK_SUCCESS) return false;
-        vkBindBufferMemory(vk, readback_buffer_[s], readback_memory_[s], 0);
-        if (vkMapMemory(vk, readback_memory_[s], 0, bytes, 0, &readback_mapped_[s]) != VK_SUCCESS) return false;
+        if (!memory_for(readback_buffer_[s], readback_memory_[s], MemoryFor::Reading, &readback_mapped_[s])) return false;
     }
 
     cpu_hzb_.assign(static_cast<size_t>(readback_width_) * readback_height_, kFarDepth);

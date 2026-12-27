@@ -1,4 +1,6 @@
 #pragma once
+
+#include "gpu_memory.h"
 // ============================================================================
 // VulkanIndirectDrawBuffer — the GPU-driven indirect draw path (3.2).
 //
@@ -109,7 +111,7 @@ private:
     VulkanDevice*  device_ = nullptr;
     VkDevice       vk_     = VK_NULL_HANDLE;
     VkBuffer       buffer_[kRing]   = {};
-    VkDeviceMemory memory_[kRing]   = {};
+    GpuMemory      memory_[kRing]   = {};
     void*          mapped_[kRing]   = {};
     uint32_t       capacity_[kRing] = {};
     uint32_t       cur_ = 0;   // this frame's buffer
@@ -121,7 +123,7 @@ private:
     /// frames in flight.
     struct Retired {
         VkBuffer       buffer;
-        VkDeviceMemory memory;
+        GpuMemory      memory;
         uint64_t       frame;
     };
     std::vector<Retired> retired_;

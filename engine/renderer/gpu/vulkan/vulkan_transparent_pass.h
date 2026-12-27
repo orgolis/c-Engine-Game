@@ -22,6 +22,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 #include <memory>
@@ -167,10 +169,10 @@ private:
     // Two extra render targets owned by the pass.
     VkImage        accum_image_     = VK_NULL_HANDLE;
     VkImageView    accum_view_      = VK_NULL_HANDLE;
-    VkDeviceMemory accum_memory_    = VK_NULL_HANDLE;
+    GpuMemory      accum_memory_    = VK_NULL_HANDLE;
     VkImage        reveal_image_    = VK_NULL_HANDLE;
     VkImageView    reveal_view_     = VK_NULL_HANDLE;
-    VkDeviceMemory reveal_memory_   = VK_NULL_HANDLE;
+    GpuMemory      reveal_memory_   = VK_NULL_HANDLE;
 
     // ---- Composite sub-pass (full-screen over HDR) -------------------
     VkRenderPass          composite_render_pass_     = VK_NULL_HANDLE;
@@ -184,7 +186,7 @@ private:
 
     // ---- Per-frame lighting env UBO (set=0 of the accum pipeline) ----
     VkBuffer              light_env_buffer_  = VK_NULL_HANDLE;
-    VkDeviceMemory        light_env_memory_  = VK_NULL_HANDLE;
+    GpuMemory        light_env_memory_  = VK_NULL_HANDLE;
     void*                 light_env_mapped_  = nullptr;
     VkDescriptorSetLayout light_env_layout_  = VK_NULL_HANDLE;
     VkDescriptorPool      light_env_pool_    = VK_NULL_HANDLE;
@@ -201,7 +203,7 @@ private:
     VkImage        scene_source_      = VK_NULL_HANDLE;   // the lit HDR image (not owned)
     VkImage        scene_copy_image_  = VK_NULL_HANDLE;   // its copy, with mips
     VkImageView    scene_copy_view_   = VK_NULL_HANDLE;
-    VkDeviceMemory scene_copy_memory_ = VK_NULL_HANDLE;
+    GpuMemory      scene_copy_memory_ = VK_NULL_HANDLE;
     uint32_t       scene_copy_mips_   = 1;
     float          fog_far_           = 0.0f;   // 0: no fog over the transparent surfaces
     bool           scene_copy_ready_  = false;            // in SHADER_READ_ONLY at least once
@@ -211,10 +213,10 @@ private:
     glm::mat4      view_proj_         = glm::mat4(1.0f);
     VkImage        back_image_        = VK_NULL_HANDLE;   // outward normal + eye distance
     VkImageView    back_view_         = VK_NULL_HANDLE;
-    VkDeviceMemory back_memory_       = VK_NULL_HANDLE;
+    GpuMemory      back_memory_       = VK_NULL_HANDLE;
     VkImage        back_depth_image_  = VK_NULL_HANDLE;   // its own depth: the nearest back face
     VkImageView    back_depth_view_   = VK_NULL_HANDLE;
-    VkDeviceMemory back_depth_memory_ = VK_NULL_HANDLE;
+    GpuMemory      back_depth_memory_ = VK_NULL_HANDLE;
     VkRenderPass   back_render_pass_  = VK_NULL_HANDLE;
     VkFramebuffer  back_framebuffer_  = VK_NULL_HANDLE;
     VkPipeline     back_pipeline_     = VK_NULL_HANDLE;

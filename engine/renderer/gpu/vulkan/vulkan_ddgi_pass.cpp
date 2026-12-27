@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_ddgi_pass.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "vulkan_inline_update.h"   // per-frame UBO data in the command stream
 #include "vulkan_device.h"
@@ -71,7 +72,7 @@ std::unique_ptr<VulkanDdgiPass> VulkanDdgiPass::create(
 }
 
 bool VulkanDdgiPass::create_atlas(VkFormat format, uint32_t w, uint32_t h,
-                                  VkImage& img, VkDeviceMemory& mem, VkImageView& view) {
+                                  VkImage& img, GpuMemory& mem, VkImageView& view) {
     VkDevice vk = device_->get_device();
     VkImageCreateInfo ii{};
     ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -87,15 +88,7 @@ bool VulkanDdgiPass::create_atlas(VkFormat format, uint32_t w, uint32_t h,
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &img) != VK_SUCCESS) return false;
 
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(vk, img, &req);
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize  = req.size;
-    ai.memoryTypeIndex = device_->find_memory_type(
-        req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &mem) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, img, mem, 0);
+    if (!memory_for(img, mem)) return false;
 
     VkImageViewCreateInfo vi{};
     vi.sType                       = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -140,18 +133,7 @@ bool VulkanDdgiPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         bi.size  = sizeof(DdgiUBO);
         bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         if (vkCreateBuffer(vk, &bi, nullptr, &ubo_) != VK_SUCCESS) return false;
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(vk, ubo_, &req);
-        VkMemoryAllocateInfo ai{};
-        ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize  = req.size;
-        ai.memoryTypeIndex = device->find_memory_type(
-            req.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (vkAllocateMemory(vk, &ai, nullptr, &ubo_memory_) != VK_SUCCESS) return false;
-        vkBindBufferMemory(vk, ubo_, ubo_memory_, 0);
-        if (vkMapMemory(vk, ubo_memory_, 0, sizeof(DdgiUBO), 0, &ubo_mapped_) != VK_SUCCESS)
-            return false;
+        if (!memory_for(ubo_, ubo_memory_, MemoryFor::Writing, &ubo_mapped_)) return false;
     }
 
     // ---- probe atlases ----
@@ -585,13 +567,12 @@ void VulkanDdgiPass::destroy() {
     if (pool_)             vkDestroyDescriptorPool(vk, pool_, nullptr);
     if (irr_view_)         vkDestroyImageView(vk, irr_view_, nullptr);
     if (irr_image_)        vkDestroyImage(vk, irr_image_, nullptr);
-    if (irr_memory_)       vkFreeMemory(vk, irr_memory_, nullptr);
+    give_back(irr_memory_);
     if (dep_view_)         vkDestroyImageView(vk, dep_view_, nullptr);
     if (dep_image_)        vkDestroyImage(vk, dep_image_, nullptr);
-    if (dep_memory_)       vkFreeMemory(vk, dep_memory_, nullptr);
-    if (ubo_mapped_)       vkUnmapMemory(vk, ubo_memory_);
+    give_back(dep_memory_);
     if (ubo_)              vkDestroyBuffer(vk, ubo_, nullptr);
-    if (ubo_memory_)       vkFreeMemory(vk, ubo_memory_, nullptr);
+    give_back(ubo_memory_);
     if (gbuffer_sampler_)  vkDestroySampler(vk, gbuffer_sampler_, nullptr);
     if (atlas_sampler_)    vkDestroySampler(vk, atlas_sampler_, nullptr);
     trace_pipeline_ = VK_NULL_HANDLE; trace_layout_ = VK_NULL_HANDLE; trace_dsl_ = VK_NULL_HANDLE;

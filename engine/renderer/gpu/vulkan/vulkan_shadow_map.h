@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "gpu_memory.h"
+
 #include <vulkan/vulkan.h>
 #include <array>
 #include <vector>
@@ -215,7 +217,7 @@ private:
     VkImage shadow_image_ = VK_NULL_HANDLE;
     VkImageView shadow_view_ = VK_NULL_HANDLE;       // sampled: 2D_ARRAY over every layer
     std::vector<VkImageView> attachment_views_;      // rendered into: one 2D view a layer
-    VkDeviceMemory shadow_memory_ = VK_NULL_HANDLE;
+    GpuMemory shadow_memory_ = VK_NULL_HANDLE;
     VkSampler shadow_sampler_ = VK_NULL_HANDLE;
     
     // Render pass and framebuffer
@@ -224,7 +226,7 @@ private:
 
     // What stands still (keep_still)
     VkImage                    still_image_  = VK_NULL_HANDLE;
-    VkDeviceMemory             still_memory_ = VK_NULL_HANDLE;
+    GpuMemory             still_memory_ = VK_NULL_HANDLE;
     VkRenderPass               still_pass_   = VK_NULL_HANDLE;   // leaves it ready to be copied
     VkRenderPass               over_pass_    = VK_NULL_HANDLE;   // begins with what was copied
     std::vector<VkImageView>   still_views_;

@@ -11,6 +11,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include "../debug_line.h"
 
 #include <vulkan/vulkan.h>
@@ -56,7 +58,7 @@ public:
 private:
     struct Buffer {
         VkBuffer       buffer = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
+        GpuMemory      memory = VK_NULL_HANDLE;
         void*          at = nullptr;
         size_t         room = 0;                   // lines
         uint64_t       version = 0;

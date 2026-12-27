@@ -20,6 +20,7 @@ struct Rec {
 };
 
 thread_local Kind t_kind = Kind::Count;
+thread_local const char* t_site = nullptr;
 
 void add(KindMem& m, uint64_t bytes, bool on_card, int64_t sign) {
     (on_card ? m.card : m.host) += sign * int64_t(bytes);
@@ -78,10 +79,21 @@ KindScope::KindScope(Kind k) : before_(t_kind) { t_kind = k; }
 KindScope::~KindScope() { t_kind = before_; }
 Kind scoped_kind() { return t_kind; }
 
-void on_part(Kind kind, uint64_t bytes, bool on_card, bool taken) {
+SiteScope::SiteScope(const char* site) : before_(t_site) { t_site = site; }
+SiteScope::~SiteScope() { t_site = before_; }
+const char* scoped_site() { return t_site; }
+
+void on_part(Kind kind, uint64_t bytes, bool on_card, bool taken, const char* site) {
     State& s = st();
     std::lock_guard<std::mutex> lk(s.m);
     add(s.parts[size_t(kind < Kind::Count ? kind : Kind::Other)], bytes, on_card, taken ? 1 : -1);
+    if (site == nullptr) return;
+    SiteMem& sm = s.sites[site];
+    sm.site = site;
+    sm.part = true;
+    sm.live_bytes += taken ? int64_t(bytes) : -int64_t(bytes);
+    sm.live_count += taken ? 1 : -1;
+    if (taken) { sm.allocs += 1; sm.alloc_bytes += int64_t(bytes); }
 }
 
 void on_alloc(uint64_t handle, uint64_t bytes, uint32_t heap, const char* site, Kind kind) {
@@ -230,7 +242,7 @@ std::string live_report(size_t top) {
     v.erase(std::remove_if(v.begin(), v.end(), [](const SiteMem& m) { return m.live_count <= 0; }), v.end());
     std::sort(v.begin(), v.end(), [](const SiteMem& a, const SiteMem& b) { return a.live_bytes > b.live_bytes; });
     int64_t bytes = 0, count = 0;
-    for (const SiteMem& m : v) { bytes += m.live_bytes; count += m.live_count; }
+    for (const SiteMem& m : v) if (!m.part) { bytes += m.live_bytes; count += m.live_count; }
     char buf[256];
     std::snprintf(buf, sizeof buf, "%.2f MB in %lld allocations still live", double(bytes) / (1024.0 * 1024.0),
                   static_cast<long long>(count));

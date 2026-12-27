@@ -150,14 +150,29 @@ that has that DLL loaded the hook therefore stays plain `malloc`.
 
 `gws_vk_track.h` is force-included into the renderer and turns
 `vkAllocateMemory`, draws, dispatches, copies, barriers and binds into counted
-calls that carry file and line. VMA's memory comes through its own callbacks as
-one site. Anything still listed after the device's teardown was never freed.
+calls that carry file and line. Anything still listed after the device's teardown
+was never freed.
+
+The renderer takes all its memory from one allocator, VMA, which hands out parts of
+large blocks. A picture or a buffer gets its memory with `memory_for`, and gives it
+back with `give_back` (`gpu_memory.h`):
+
+```cpp
+vkCreateImage(vk, &info, nullptr, &image_);
+if (!memory_for(image_, memory_)) return false;                       // the card's own
+if (!memory_for(buffer_, buffer_memory_, MemoryFor::Writing, &at_)) return false;   // written at at_
+```
+
+VMA's blocks are one row in the list of places. What `memory_for` took has a row of
+its own beneath it, with the line that asked: a part of a block, not more memory.
+Nothing in the renderer or the editor calls `vkAllocateMemory` itself;
+`includes_check` fails if something does.
 
 Each piece also has a kind, which says what it is for: vertices, indices, ray
 tracing, ray tracing scratch, textures, terrain, plants, render targets, written
 by the CPU, other. VMA's pieces are told apart in one place (`vma_impl.cpp`), by
-what their buffer is used for; memory of its own by the file that asked for it
-(`gws_vk_track.cpp`). Where neither says enough, code that takes memory names the
+what their buffer is used for; what `memory_for` takes by the file that asked for it
+(`gpu_memory.cpp`). Where neither says enough, code that takes memory names the
 kind itself:
 
 ```cpp

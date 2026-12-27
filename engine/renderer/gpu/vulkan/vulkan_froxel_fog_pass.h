@@ -20,6 +20,8 @@
  */
 #pragma once
 
+#include "gpu_memory.h"
+
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 #include <memory>
@@ -133,7 +135,7 @@ private:
                     VkImageView hdr_color_view, VkFormat hdr_format,
                     VkImageView shadow_view, VkSampler shadow_sampler,
                     VkBuffer light_buffer, uint32_t width, uint32_t height);
-    bool create_volume(VkImage& img, VkDeviceMemory& mem, VkImageView& view);
+    bool create_volume(VkImage& img, GpuMemory& mem, VkImageView& view);
     bool create_volumes(bool full);
     void destroy_volumes();
     void write_volumes();
@@ -166,20 +168,20 @@ private:
     VkSampler volume_sampler_  = VK_NULL_HANDLE;   // trilinear (integrated, history)
 
     VkBuffer       ubo_        = VK_NULL_HANDLE;
-    VkDeviceMemory ubo_memory_ = VK_NULL_HANDLE;
+    GpuMemory      ubo_memory_ = VK_NULL_HANDLE;
 
     // 3D volumes (rgba16f, kept in GENERAL layout): two scatter (this frame's and the
     // history, alternating) and the integrated one.
     VkImage        scatter_image_[2]  = {};
-    VkDeviceMemory scatter_memory_[2] = {};
+    GpuMemory      scatter_memory_[2] = {};
     VkImageView    scatter_view_[2]   = {};
     VkImage        integrated_image_  = VK_NULL_HANDLE;
-    VkDeviceMemory integrated_memory_ = VK_NULL_HANDLE;
+    GpuMemory      integrated_memory_ = VK_NULL_HANDLE;
     VkImageView    integrated_view_   = VK_NULL_HANDLE;
 
     // A 1x1 white image: the cloud shadow and the cookie until real ones are bound.
     VkImage        dummy_image_  = VK_NULL_HANDLE;
-    VkDeviceMemory dummy_memory_ = VK_NULL_HANDLE;
+    GpuMemory      dummy_memory_ = VK_NULL_HANDLE;
     VkImageView    dummy_view_   = VK_NULL_HANDLE;
     bool           dummy_ready_  = false;
 

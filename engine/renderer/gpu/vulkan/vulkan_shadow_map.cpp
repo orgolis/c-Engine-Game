@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_shadow_map.h"
+#include "gpu_memory.h"
 #include "vulkan_device.h"
 #include "vulkan_shader_registry.h"
 #include "vulkan_scene_mesh.h"
@@ -87,20 +88,10 @@ void VulkanShadowMap::create_shadow_image() {
         throw std::runtime_error("Failed to create shadow image");
     }
     
-    VkMemoryRequirements mem_reqs;
-    vkGetImageMemoryRequirements(vk_device, shadow_image_, &mem_reqs);
-    
-    VkMemoryAllocateInfo alloc_info{};
-    alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    alloc_info.allocationSize = mem_reqs.size;
-    alloc_info.memoryTypeIndex = device_->find_memory_type(
-        mem_reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    
-    if (vkAllocateMemory(vk_device, &alloc_info, nullptr, &shadow_memory_) != VK_SUCCESS) {
+    if (!memory_for(shadow_image_, shadow_memory_)) {
         throw std::runtime_error("Failed to allocate shadow image memory");
     }
     
-    vkBindImageMemory(vk_device, shadow_image_, shadow_memory_, 0);
     
     // Create image view
     VkImageViewCreateInfo view_info{};
@@ -268,14 +259,7 @@ bool VulkanShadowMap::keep_still() {
         image.tiling = VK_IMAGE_TILING_OPTIMAL;
         image.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         if (vkCreateImage(vk_device, &image, nullptr, &still_image_) != VK_SUCCESS) throw std::runtime_error("no picture");
-        VkMemoryRequirements needs;
-        vkGetImageMemoryRequirements(vk_device, still_image_, &needs);
-        VkMemoryAllocateInfo alloc{};
-        alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        alloc.allocationSize = needs.size;
-        alloc.memoryTypeIndex = device_->find_memory_type(needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(vk_device, &alloc, nullptr, &still_memory_) != VK_SUCCESS) throw std::runtime_error("no memory");
-        vkBindImageMemory(vk_device, still_image_, still_memory_, 0);
+        if (!memory_for(still_image_, still_memory_)) throw std::runtime_error("no memory");
         still_pass_ = make_pass(VK_ATTACHMENT_LOAD_OP_CLEAR, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         over_pass_  = make_pass(VK_ATTACHMENT_LOAD_OP_LOAD, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
         make_framebuffers(still_image_, still_pass_, still_views_, still_framebuffers_);
@@ -297,7 +281,7 @@ void VulkanShadowMap::drop_still() {
     vkDestroyRenderPass(vk_device, still_pass_, nullptr);
     vkDestroyRenderPass(vk_device, over_pass_, nullptr);
     vkDestroyImage(vk_device, still_image_, nullptr);
-    vkFreeMemory(vk_device, still_memory_, nullptr);
+    give_back(still_memory_);
     still_pass_ = over_pass_ = VK_NULL_HANDLE;
     still_image_ = VK_NULL_HANDLE;
     still_memory_ = VK_NULL_HANDLE;
@@ -738,10 +722,7 @@ void VulkanShadowMap::cleanup() {
         shadow_image_ = VK_NULL_HANDLE;
     }
 
-    if (shadow_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, shadow_memory_, nullptr);
-        shadow_memory_ = VK_NULL_HANDLE;
-    }
+    give_back(shadow_memory_);
 }
 
 } // namespace gws::renderer::gpu

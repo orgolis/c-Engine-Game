@@ -4,6 +4,8 @@
  */
 
 #include "vulkan_water_pass.h"
+#include "target_formats.h"
+#include "gpu_memory.h"
 #include "drawn_part.h"
 #include "hzb_view.h"
 #include "vulkan_inline_update.h"   // per-frame UBO data in the command stream
@@ -118,18 +120,7 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         if (vkCreateBuffer(vk, &bi, nullptr, &ubo_) != VK_SUCCESS) return false;
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(vk, ubo_, &req);
-        VkMemoryAllocateInfo ai{};
-        ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize  = req.size;
-        ai.memoryTypeIndex = device->find_memory_type(
-            req.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (vkAllocateMemory(vk, &ai, nullptr, &ubo_memory_) != VK_SUCCESS) return false;
-        vkBindBufferMemory(vk, ubo_, ubo_memory_, 0);
-        if (vkMapMemory(vk, ubo_memory_, 0, sizeof(FrameUBO), 0, &ubo_mapped_) != VK_SUCCESS)
-            return false;
+        if (!memory_for(ubo_, ubo_memory_, MemoryFor::Writing, &ubo_mapped_)) return false;
     }
 
     // ---- descriptor set: 0 = UBO, 1 = position tex, 2 = env cubemap ----
@@ -222,14 +213,7 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         cbi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         cbi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         if (vkCreateBuffer(vk, &cbi, nullptr, &caster_ubo_) != VK_SUCCESS) return false;
-        VkMemoryRequirements creq{};
-        vkGetBufferMemoryRequirements(vk, caster_ubo_, &creq);
-        VkMemoryAllocateInfo cai{};
-        cai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        cai.allocationSize = creq.size;
-        cai.memoryTypeIndex = device->find_memory_type(creq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(vk, &cai, nullptr, &caster_ubo_memory_) != VK_SUCCESS) return false;
-        vkBindBufferMemory(vk, caster_ubo_, caster_ubo_memory_, 0);
+        if (!memory_for(caster_ubo_, caster_ubo_memory_)) return false;
         if (vkAllocateDescriptorSets(vk, &si, &caster_set_) != VK_SUCCESS) return false;
         VkDescriptorBufferInfo cbinfo{caster_ubo_, 0, sizeof(FrameUBO)};
         for (auto& x : w) x.dstSet = caster_set_;
@@ -833,9 +817,9 @@ bool VulkanWaterPass::ensure_river_buffer(uint32_t slot, VkDeviceSize bytes) {
     if (bytes <= river_cap_[slot] && river_mapped_[slot]) return true;
     VkDevice vk = device_->get_device();
     // Safe without waiting: nothing in flight draws from this one (kRiverRing).
-    if (river_mapped_[slot]) { vkUnmapMemory(vk, river_mem_[slot]); river_mapped_[slot] = nullptr; }
+    river_mapped_[slot] = nullptr;
     if (river_vbo_[slot]) { vkDestroyBuffer(vk, river_vbo_[slot], nullptr); river_vbo_[slot] = VK_NULL_HANDLE; }
-    if (river_mem_[slot]) { vkFreeMemory(vk, river_mem_[slot], nullptr); river_mem_[slot] = VK_NULL_HANDLE; }
+    give_back(river_mem_[slot]);
     river_cap_[slot] = 0;
     const VkDeviceSize size = std::max<VkDeviceSize>(bytes + bytes / 2, 64 * 1024);
     VkBufferCreateInfo bi{};
@@ -844,24 +828,7 @@ bool VulkanWaterPass::ensure_river_buffer(uint32_t slot, VkDeviceSize bytes) {
     bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(vk, &bi, nullptr, &river_vbo_[slot]) != VK_SUCCESS) return false;
-    VkMemoryRequirements req{};
-    vkGetBufferMemoryRequirements(vk, river_vbo_[slot], &req);
-    VkMemoryAllocateInfo ai{};
-    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize  = req.size;
-    // Memory of the card that the processor can write into, when there is some: it is drawn from
-    // three times a frame and written only after a change.
-    constexpr VkMemoryPropertyFlags kWritable = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    VkResult got = VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    for (const VkMemoryPropertyFlags also : {VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), VkMemoryPropertyFlags(0)}) {
-        try { ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits, kWritable | also); }
-        catch (const std::runtime_error&) { continue; }
-        got = vkAllocateMemory(vk, &ai, nullptr, &river_mem_[slot]);
-        if (got == VK_SUCCESS) break;
-    }
-    if (got != VK_SUCCESS) return false;
-    vkBindBufferMemory(vk, river_vbo_[slot], river_mem_[slot], 0);
-    if (vkMapMemory(vk, river_mem_[slot], 0, size, 0, &river_mapped_[slot]) != VK_SUCCESS) return false;
+    if (!memory_for(river_vbo_[slot], river_mem_[slot], MemoryFor::WritingOnCard, &river_mapped_[slot])) return false;
     river_cap_[slot] = size;
     return true;
 }
@@ -878,17 +845,8 @@ const VulkanWaterPass::GridIndices* VulkanWaterPass::grid_indices(int q) {
     bi.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(vk, &bi, nullptr, &g.buffer) != VK_SUCCESS) return nullptr;
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(vk, g.buffer, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = device_->find_memory_type(
-        req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     void* p = nullptr;
-    if (vkAllocateMemory(vk, &ai, nullptr, &g.memory) != VK_SUCCESS ||
-        vkBindBufferMemory(vk, g.buffer, g.memory, 0) != VK_SUCCESS ||
-        vkMapMemory(vk, g.memory, 0, bi.size, 0, &p) != VK_SUCCESS) {
-        if (g.memory) vkFreeMemory(vk, g.memory, nullptr);
+    if (!memory_for(g.buffer, g.memory, MemoryFor::Writing, &p)) {
         vkDestroyBuffer(vk, g.buffer, nullptr);
         return nullptr;
     }
@@ -900,7 +858,6 @@ const VulkanWaterPass::GridIndices* VulkanWaterPass::grid_indices(int q) {
     for (int cz = 0; cz < q; ++cz)
         for (int cx = 0; cx < q; ++cx)
             for (const auto& o : off) *idx++ = static_cast<uint16_t>((cz + o[1]) * w + cx + o[0]);
-    vkUnmapMemory(vk, g.memory);
     grid_indices_.push_back(g);
     return &grid_indices_.back();
 }
@@ -1817,13 +1774,7 @@ bool VulkanWaterPass::create_depth(uint32_t width, uint32_t height) {
     ii.usage       = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &depth_image_) != VK_SUCCESS) return false;
-    VkMemoryRequirements req{};
-    vkGetImageMemoryRequirements(vk, depth_image_, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize  = req.size;
-    ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &depth_memory_) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, depth_image_, depth_memory_, 0);
+    if (!memory_for(depth_image_, depth_memory_)) return false;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image    = depth_image_;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -1836,7 +1787,7 @@ bool VulkanWaterPass::create_copy(uint32_t width, uint32_t height) {
     VkDevice vk = device_->get_device();
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType   = VK_IMAGE_TYPE_2D;
-    ii.format      = VK_FORMAT_R16G16B16A16_SFLOAT;   // as the HDR target
+    ii.format      = kLitFormat;   // copied from the lit scene
     ii.extent      = {std::max(1u, width), std::max(1u, height), 1};
     ii.mipLevels   = 1;
     ii.arrayLayers = 1;
@@ -1845,13 +1796,7 @@ bool VulkanWaterPass::create_copy(uint32_t width, uint32_t height) {
     ii.usage       = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &copy_image_) != VK_SUCCESS) return false;
-    VkMemoryRequirements req{};
-    vkGetImageMemoryRequirements(vk, copy_image_, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize  = req.size;
-    ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &copy_memory_) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, copy_image_, copy_memory_, 0);
+    if (!memory_for(copy_image_, copy_memory_)) return false;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image    = copy_image_;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -1866,7 +1811,7 @@ void VulkanWaterPass::destroy_copy() {
     VkDevice vk = device_->get_device();
     if (copy_view_)   vkDestroyImageView(vk, copy_view_, nullptr);
     if (copy_image_)  vkDestroyImage(vk, copy_image_, nullptr);
-    if (copy_memory_) vkFreeMemory(vk, copy_memory_, nullptr);
+    give_back(copy_memory_);
     copy_view_ = VK_NULL_HANDLE; copy_image_ = VK_NULL_HANDLE; copy_memory_ = VK_NULL_HANDLE;
     copy_ready_ = false;
 }
@@ -1889,7 +1834,7 @@ void VulkanWaterPass::destroy_depth() {
     VkDevice vk = device_->get_device();
     if (depth_view_)   vkDestroyImageView(vk, depth_view_, nullptr);
     if (depth_image_)  vkDestroyImage(vk, depth_image_, nullptr);
-    if (depth_memory_) vkFreeMemory(vk, depth_memory_, nullptr);
+    give_back(depth_memory_);
     depth_view_ = VK_NULL_HANDLE; depth_image_ = VK_NULL_HANDLE; depth_memory_ = VK_NULL_HANDLE;
 }
 
@@ -1908,13 +1853,7 @@ bool VulkanWaterPass::create_grid(GpuGrid& g, uint32_t n, uint32_t layers) {
     ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(vk, &ii, nullptr, &g.image) != VK_SUCCESS) return false;
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(vk, g.image, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = device_->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(vk, &ai, nullptr, &g.memory) != VK_SUCCESS) return false;
-    vkBindImageMemory(vk, g.image, g.memory, 0);
+    if (!memory_for(g.image, g.memory)) return false;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = g.image;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
@@ -1928,15 +1867,7 @@ bool VulkanWaterPass::create_grid(GpuGrid& g, uint32_t n, uint32_t layers) {
         bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         if (vkCreateBuffer(vk, &bi, nullptr, &g.stage[s]) != VK_SUCCESS) return false;
-        VkMemoryRequirements breq;
-        vkGetBufferMemoryRequirements(vk, g.stage[s], &breq);
-        VkMemoryAllocateInfo bai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        bai.allocationSize = breq.size;
-        bai.memoryTypeIndex = device_->find_memory_type(
-            breq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (vkAllocateMemory(vk, &bai, nullptr, &g.stage_mem[s]) != VK_SUCCESS) return false;
-        vkBindBufferMemory(vk, g.stage[s], g.stage_mem[s], 0);
-        if (vkMapMemory(vk, g.stage_mem[s], 0, bytes, 0, &g.stage_ptr[s]) != VK_SUCCESS) return false;
+        if (!memory_for(g.stage[s], g.stage_mem[s], MemoryFor::Writing, &g.stage_ptr[s])) return false;
     }
     // Empty (all zero) until something is written.
     std::memset(g.begin_write(), 0, static_cast<size_t>(bytes));
@@ -1973,13 +1904,12 @@ void VulkanWaterPass::flush_grid(VkCommandBuffer cmd, GpuGrid& g) {
 void VulkanWaterPass::destroy_grid(GpuGrid& g) {
     VkDevice vk = device_->get_device();
     for (uint32_t s = 0; s < 3; ++s) {
-        if (g.stage_ptr[s]) vkUnmapMemory(vk, g.stage_mem[s]);
         if (g.stage[s]) vkDestroyBuffer(vk, g.stage[s], nullptr);
-        if (g.stage_mem[s]) vkFreeMemory(vk, g.stage_mem[s], nullptr);
+        give_back(g.stage_mem[s]);
     }
     if (g.view) vkDestroyImageView(vk, g.view, nullptr);
     if (g.image) vkDestroyImage(vk, g.image, nullptr);
-    if (g.memory) vkFreeMemory(vk, g.memory, nullptr);
+    give_back(g.memory);
     g = GpuGrid{};
 }
 
@@ -1996,11 +1926,9 @@ void VulkanWaterPass::destroy() {
     if (dsl_)             vkDestroyDescriptorSetLayout(vk, dsl_, nullptr);
     if (framebuffer_)     vkDestroyFramebuffer(vk, framebuffer_, nullptr);
     if (render_pass_)     vkDestroyRenderPass(vk, render_pass_, nullptr);
-    if (ubo_mapped_)      vkUnmapMemory(vk, ubo_memory_);
     for (uint32_t s = 0; s < kRiverRing; ++s) {
-        if (river_mapped_[s]) vkUnmapMemory(vk, river_mem_[s]);
         if (river_vbo_[s])    vkDestroyBuffer(vk, river_vbo_[s], nullptr);
-        if (river_mem_[s])    vkFreeMemory(vk, river_mem_[s], nullptr);
+        give_back(river_mem_[s]);
         river_mapped_[s] = nullptr; river_vbo_[s] = VK_NULL_HANDLE; river_mem_[s] = VK_NULL_HANDLE; river_cap_[s] = 0;
     }
     if (river_pipeline_) { vkDestroyPipeline(vk, river_pipeline_, nullptr); river_pipeline_ = VK_NULL_HANDLE; }
@@ -2013,15 +1941,15 @@ void VulkanWaterPass::destroy() {
     if (caster_pipeline_) { vkDestroyPipeline(vk, caster_pipeline_, nullptr); caster_pipeline_ = VK_NULL_HANDLE; }
     if (caster_river_pipeline_) { vkDestroyPipeline(vk, caster_river_pipeline_, nullptr); caster_river_pipeline_ = VK_NULL_HANDLE; }
     if (caster_ubo_) { vkDestroyBuffer(vk, caster_ubo_, nullptr); caster_ubo_ = VK_NULL_HANDLE; }
-    if (caster_ubo_memory_) { vkFreeMemory(vk, caster_ubo_memory_, nullptr); caster_ubo_memory_ = VK_NULL_HANDLE; }
+    give_back(caster_ubo_memory_);
     destroy_depth();
     destroy_copy();
     if (linear_sampler_) { vkDestroySampler(vk, linear_sampler_, nullptr); linear_sampler_ = VK_NULL_HANDLE; }
     if (ubo_)             vkDestroyBuffer(vk, ubo_, nullptr);
-    if (ubo_memory_)      vkFreeMemory(vk, ubo_memory_, nullptr);
+    give_back(ubo_memory_);
     for (GridIndices& g : grid_indices_) {
         if (g.buffer) vkDestroyBuffer(vk, g.buffer, nullptr);
-        if (g.memory) vkFreeMemory(vk, g.memory, nullptr);
+        give_back(g.memory);
     }
     grid_indices_.clear();
     if (gbuffer_sampler_) vkDestroySampler(vk, gbuffer_sampler_, nullptr);
