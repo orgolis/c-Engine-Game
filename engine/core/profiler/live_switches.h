@@ -171,7 +171,12 @@ enum class When : uint8_t { Live, Start };
     X(RtAll,         "GWS_RT_ALL",         "Graphics memory", Flag, Live, 0, 1, "Ray tracing keeps everything",     \
       "Every object in the ray-traced scene, at its first size, and never let go (to compare)", "")                \
     X(KeepTargets,   "GWS_KEEP_TARGETS",   "Graphics memory", Flag, Live, 0, 1, "Keep every effect's pictures",     \
-      "Caustics, water, glass and fog hold their full-size pictures also without any of it (to compare)", "")
+      "Caustics, water, glass and fog hold their full-size pictures also without any of it (to compare)", "")          \
+    /* ---- Loading ------------------------------------------------------------------------------------------ */  \
+    X(NoKeptModels,  "GWS_NO_KEPT_MODELS", "Loading", Flag, Live, 0, 1, "Make every model anew",               \
+      "Models are made from their files as if for the first time, and not kept for the next start", "")             \
+    X(ModelsAtOnce,  "GWS_MODELS_AT_ONCE", "Loading", Flag, Live, 0, 1, "All models at once",                       \
+      "Every model of the scene is read in no order and stays on the graphics card, whatever there is room for", "")
 
 enum Id : uint16_t {
 #define GWS_LIVE_ID(id, ...) id,

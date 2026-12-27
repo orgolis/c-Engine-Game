@@ -6,8 +6,8 @@
 // thing of its own. For tools; a running game only reads.
 // ============================================================================
 //
-// The blocks are cut out of the text as they are written, comments and all, and
-// never go through the writers of the Items window. No existing file is ever
+// The blocks are cut out of the text as they are written, comments and all
+// (cut_definitions), and never go through the writers of the Items window. No existing file is ever
 // overwritten here.
 
 #include "gameplay_definitions.h"
@@ -27,58 +27,6 @@
 #include <vector>
 
 namespace schizo::ecs {
-
-// ---- blocks as text ----------------------------------------------------------------------
-
-struct DefinitionBlock {
-    std::size_t kind = 0;      // in definition_types()
-    std::string id, part;      // as DefinitionList has them; no id: the game does not read it
-    std::string text;          // with the comment lines directly above it
-    int         line = 0;      // where it begins
-};
-
-/// The blocks of a text, in order, each as it is written.
-inline std::vector<DefinitionBlock> cut_definitions(const std::string& text) {
-    const auto& types = definition_types();
-    std::vector<DefinitionBlock> out;
-    constexpr std::size_t none = std::string::npos;
-    std::size_t begin = none, comments = none;       // of the open block; of the comment lines directly above this line
-    auto close = [&](std::size_t end) {
-        if (begin == none) return;
-        out.back().text = text.substr(begin, end - begin);
-        const auto one = types[out.back().kind].list();
-        one->read(out.back().text);
-        if (one->size() == 1) { out.back().id = one->id(0); out.back().part = one->part(0); }
-        begin = none;
-    };
-    int line_number = 0;
-    for (std::size_t at = 0, next; at < text.size(); at = next) {
-        next = text.find('\n', at);
-        next = next == none ? text.size() : next + 1;
-        ++line_number;
-        std::string word;
-        std::istringstream(text.substr(at, next - at)) >> word;
-        if (begins_definition(word, begin != none)) {
-            const std::size_t from = comments != none ? comments : at;
-            close(from);                             // one that has no `end`
-            DefinitionBlock b;
-            while (word != types[b.kind].word) ++b.kind;
-            b.line = line_number;
-            out.push_back(std::move(b));
-            begin = from;
-            comments = none;
-        } else if (word == "end" && begin != none) {
-            close(next);
-            comments = none;
-        } else if (!word.empty() && word[0] == '#') {
-            if (comments == none) comments = at;
-        } else {
-            comments = none;
-        }
-    }
-    close(text.size());
-    return out;
-}
 
 /// The same text for another thing: its id (a tree: the `tree` line of every skill).
 inline std::string with_definition_id(const DefinitionType& type, const std::string& text, const std::string& id) {

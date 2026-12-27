@@ -143,7 +143,7 @@ void TerrainMeshes::make(gpu::VulkanDevice& device, VkCommandBuffer cmd) {
     counts_.missing = left - some;
 
     gpu::UploadBatch batch(&device);
-    batch.reserve(jobs_.size() * (sizeof(gpu::SceneVertex) * 65 * 69 + sizeof(std::uint32_t) * 6 * 64 * 68));
+    batch.reserve(jobs_.size() * (sizeof(gpu::CardVertex) * 65 * 69 + sizeof(std::uint32_t) * 6 * 64 * 68));
     on_all_cores(jobs_.size(), [&](std::size_t i) {
         Job& j = jobs_[i];
         const auto shape = schizo::scene::terrain_piece_mesh<gpu::SceneVertex>(*j.terrain, j.ground->pieces.tree(), j.what.piece);

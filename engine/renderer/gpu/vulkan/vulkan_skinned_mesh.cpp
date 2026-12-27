@@ -184,7 +184,7 @@ bool SkinnedMesh::init(VulkanDevice* device, const std::vector<SkinnedVertex>& v
     VkDescriptorBufferInfo in_bi{in_ssbo_, 0, in_size};
     VkDescriptorBufferInfo bn_bi{bone_ssbo_, 0, bone_size};
     VkDescriptorBufferInfo out_bi{output_->get_vertex_buffer(), 0,
-                                  sizeof(SceneVertex) * vertex_count_};
+                                  sizeof(CardVertex) * vertex_count_};
     std::array<VkWriteDescriptorSet, 3> w{};
     const VkDescriptorBufferInfo* infos[3] = {&in_bi, &bn_bi, &out_bi};
     for (uint32_t i = 0; i < 3; ++i) {

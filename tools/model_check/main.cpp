@@ -35,6 +35,7 @@
 #include "asset_path_util.h"       // utf8_path
 #include "graph_preview.h"         // the material graph on one object
 #include "collider_mesh.h"         // the triangles a Mesh collider takes from a file
+#include "mesh_tangents.h"
 #include "vulkan/vulkan_device.h"
 #include "vulkan/vulkan_rt_scene.h"
 #include "vulkan/vulkan_scene_material.h"
@@ -292,7 +293,7 @@ static int check_rays(VulkanDevice& device, MaterialPool* pool) {
     if (r.size() == 5) {
         const auto is = [&](const Record& x, int green, uint32_t first) {
             return x.colour[0] == float(1 - green) && x.colour[1] == float(green) && x.corner_count == (green ? 6u : 3u) && x.point_count == 12 &&
-                   x.points == r[0].points && x.corners == r[0].corners + first * sizeof(uint32_t);
+                   x.points == r[0].points && x.corners == r[0].corners + first * sizeof(uint16_t);   // few vertices: indices of two bytes
         };
         check(is(r[0], 0, 0) && is(r[1], 1, 6) && is(r[2], 0, 0) && is(r[3], 1, 6) && is(r[4], 1, 6), "each record has its part's colour and its part's triangles");
     }
@@ -308,9 +309,9 @@ static int check_rays(VulkanDevice& device, MaterialPool* pool) {
     for (size_t i = 0; i < colors.size(); ++i) colors[i] = {uint16_t(i * 5000), uint16_t(65535 - i * 5000), uint16_t(i), 65535};
     const auto colored = Mesh::create(&device, points, corners, parts, 0, nullptr, true, colors);
     const auto behind = [&](const Mesh& m, size_t count) {
-        const auto all = read_back(device, m.get_vertex_buffer(), sizeof(SceneVertex) * points.size() + count * 8);
+        const auto all = read_back(device, m.get_vertex_buffer(), sizeof(CardVertex) * points.size() + count * 8);
         std::vector<schizo::assets::VertexColor> c(count);
-        std::memcpy(c.data(), all.data() + sizeof(SceneVertex) * points.size(), count * 8);
+        std::memcpy(c.data(), all.data() + sizeof(CardVertex) * points.size(), count * 8);
         return c;
     };
     check(behind(*colored, colors.size()) == colors && behind(*mesh, 1)[0] == schizo::assets::kWhiteCorner, "the colours lie behind the vertices, and one white where there are none");
@@ -319,7 +320,7 @@ static int check_rays(VulkanDevice& device, MaterialPool* pool) {
     draws[1].mesh = mesh.get();
     update();
     r = records();
-    check(r.size() == 5 && r[0].glow[3] == 0.0f && r[2].glow[3] == 1.0f && r[4].glow[3] == 1.0f, "a ray knows which of the two has colours");
+    check(r.size() == 5 && r[0].glow[3] == 4.0f && r[2].glow[3] == 5.0f && r[4].glow[3] == 5.0f, "a ray knows which of the two has colours");
 
     // Two sides: beside the colours in the same number.
     colour[1].sheen.w = 1.0f;
@@ -328,7 +329,7 @@ static int check_rays(VulkanDevice& device, MaterialPool* pool) {
     draws[4].material = both.get();
     update();
     r = records();
-    check(r.size() == 5 && r[0].glow[3] == 2.0f && r[1].glow[3] == 0.0f && r[4].glow[3] == 3.0f, "and which has two sides");
+    check(r.size() == 5 && r[0].glow[3] == 6.0f && r[1].glow[3] == 4.0f && r[4].glow[3] == 7.0f, "and which has two sides");
     return failures;
 }
 

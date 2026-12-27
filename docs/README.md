@@ -68,7 +68,7 @@ What was measured or read before something was built:
 
 ## Also here
 
-- [LICENSING.md](LICENSING.md): why the licence is what it is, and what is open
+- [LICENSING.md](LICENSING.md): the engine's licence, and those of what it contains
 - [design/](design/GAME-DESIGN.md) and [game-design/](game-design/project-schizo.md):
   the game this engine began with
 

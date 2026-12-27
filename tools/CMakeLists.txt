@@ -1162,6 +1162,7 @@ target_compile_features(terraingpu_check PRIVATE cxx_std_20)
 # `scenedraws_check time` says how long it takes with 36,000 objects.
 add_executable(scenedraws_check scenedraws_check/main.cpp
     ${CMAKE_SOURCE_DIR}/editor/src/scene_draws.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/material_pictures.cpp ${CMAKE_SOURCE_DIR}/editor/src/model_stream.cpp ${CMAKE_SOURCE_DIR}/editor/src/read_model.cpp
     ${CMAKE_SOURCE_DIR}/editor/src/terrain_meshes.cpp ${CMAKE_SOURCE_DIR}/editor/src/terrain_materials.cpp)
 target_include_directories(scenedraws_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
 target_link_libraries(scenedraws_check PRIVATE editor_core renderer scene gws_ecs gws_jobs gws_assets gws_serialization meshoptimizer gws_model_import tinygltf gws_platform)
@@ -1174,7 +1175,8 @@ endif()
 # through the editor's own AssetMeshCache (scene_render_bridge.h) and runs the
 # CPU frustum cull over the results. Diagnoses "model falls back to a cube"
 # (load failure) and false-cull regressions without launching the editor.
-add_executable(model_check model_check/main.cpp ${CMAKE_SOURCE_DIR}/editor/src/collider_mesh.cpp)
+add_executable(model_check model_check/main.cpp ${CMAKE_SOURCE_DIR}/editor/src/collider_mesh.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/material_pictures.cpp ${CMAKE_SOURCE_DIR}/editor/src/model_stream.cpp ${CMAKE_SOURCE_DIR}/editor/src/read_model.cpp)
 target_include_directories(model_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
 target_link_libraries(model_check PRIVATE renderer scene gws_ecs gws_jobs gws_serialization meshoptimizer gws_model_import tinygltf gws_platform)
 target_compile_features(model_check PRIVATE cxx_std_20)

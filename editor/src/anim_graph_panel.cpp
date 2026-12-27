@@ -12,6 +12,7 @@
 // It did not. The canvas is unchanged by this file.
 // ============================================================================
 #include "anim_graph_panel.h"
+#include "number_field.h"
 
 #include "anim_graph.h"
 #include "node_canvas.h"
@@ -137,7 +138,7 @@ void draw_anim_graph_panel(bool& open, AnimGraph& graph, NodeCanvas& canvas,
         const char* kinds[] = {"a clip", "a 1D blend space", "a 2D blend space", "nothing (the layer below shows)"};
         if (ImGui::Combo("plays", &kind, kinds, IM_ARRAYSIZE(kinds))) { s->kind = static_cast<AnimGraphStateKind>(kind); out_modified = true; }
         const int layers = 1 + static_cast<int>(graph.layers().size());
-        if (layers > 1 && ImGui::SliderInt("layer", &s->layer, 0, layers - 1)) out_modified = true;
+        if (layers > 1 && schizo::editor::field::Number("layer", &s->layer, 0, layers - 1)) out_modified = true;
         if (s->kind == AnimGraphStateKind::Clip) {
             if (edit_string("clip name", s->clip)) out_modified = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("a clip of the model by name (or part of it); empty: the index below");

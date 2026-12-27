@@ -15,6 +15,9 @@ hand. Nothing about a particular game's weapons is in the engine.
 | `.skilltree` | a whole skill tree: all its `skill` blocks, in their order | `skilltrees/` |
 | `.moveset` | the moves of a blade (docs/systems/MELEE.md) | `movesets/` |
 | `.effect` | what a shot or an ability looks like (docs/systems/EFFECTS.md) | `effects/` |
+| `.enemy` | what the enemies of one type have in common (docs/systems/CREATURES_AI.md) | `enemies/` |
+| `.loot` | a loot table (docs/systems/PLAYER_AND_SAVING.md) | `loot/` |
+| `.gamemode` | the rules of a mode of the online game (docs/systems/ONLINE_PLAY.md) | `gamemodes/` |
 
 - **New > Gameplay** in the Asset Browser makes one; double-click opens it. All
   files below `assets/gameplay/` are loaded, in whatever folder they are.
@@ -32,7 +35,26 @@ hand. Nothing about a particular game's weapons is in the engine.
   file (a `.skilltree` for the whole tree); between two of the same sort the last
   one by path counts, and the log names both.
 
-A new kind of file is a row in `engine/core/ecs/gameplay_definitions.h`.
+**The Items editor** shows any of them as a form: each value with its name, its
+unit and its range, a hint when the mouse rests on it. A field that names
+another thing (the ammunition of a gun, the status an ability puts on someone)
+is a list of what there is of that type, with a search. A name nothing has, or a
+picture or prefab that is not in the project, is red. Free words (attributes,
+tags, labels, clips) are offered from what is in use, and can be new ones.
+**as text** shows the block as it stands in the file.
+
+Saving changes only the lines that say something else now. Comments, the order
+and spacing of the lines, and words this version of the engine does not know
+stay as they are. A `#` behind a value begins a comment, but where a line may
+have one more word (`damage 9 fire`), write the word before the comment:
+`damage 9 # hot` reads `#` as the type.
+
+A new kind of file is a row in `engine/core/ecs/gameplay_definitions.h`. Which
+fields it has is one list beside its struct (`weapon_fields()`, written with
+`engine/core/ecs/definition_text.h`): the reader, the writer, the form and the
+check for names nothing has come from that list, so a new field is one entry in
+it. `tools/gameplay_check` writes and reads every field of every type, and fails
+when a struct has a member its list does not name.
 
 ## Guns
 

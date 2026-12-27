@@ -659,7 +659,9 @@ bool VulkanGBuffer::enable_gpu_instances(VkDescriptorSetLayout draw_set_layout) 
     if (vvert && vfrag) {
         gpu_voxel_keepalive_[0] = std::static_pointer_cast<void>(vvert);
         gpu_voxel_keepalive_[1] = std::static_pointer_cast<void>(vfrag);
-        gpu_inst_voxel_ = build_scene_variant(vvert->handle, vfrag->handle, VK_CULL_MODE_NONE, gpu_inst_layout_);
+        // A brick's box is wound inward: its faces away from the camera are the front ones. The
+        // shader would throw every pixel of theirs away.
+        gpu_inst_voxel_ = build_scene_variant(vvert->handle, vfrag->handle, VK_CULL_MODE_FRONT_BIT, gpu_inst_layout_);
     }
     if (!gpu_inst_voxel_) spdlog::warn("[gbuffer] the voxel brick pipeline could not be built; far voxel trees are not drawn");
     gpu_inst_failed_ = false;

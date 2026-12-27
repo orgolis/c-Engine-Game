@@ -37,6 +37,7 @@
 // (gameplay_perks.h).
 
 #include "world.h"
+#include "definition_text.h"
 #include "gameplay_abilities.h"
 #include "gameplay_attributes.h"
 #include "gameplay_combat.h"
@@ -62,24 +63,6 @@
 namespace schizo::ecs {
 
 enum class AbilityTargeting : uint8_t { Self, Aimed, AreaAroundSelf, AreaAtAim, Cone };
-
-inline const char* ability_targeting_name(AbilityTargeting t) {
-    switch (t) {
-        case AbilityTargeting::Self:           return "self";
-        case AbilityTargeting::Aimed:          return "aimed";
-        case AbilityTargeting::AreaAroundSelf: return "area";
-        case AbilityTargeting::AreaAtAim:      return "area_at_aim";
-        case AbilityTargeting::Cone:           return "cone";
-    }
-    return "self";
-}
-inline AbilityTargeting parse_ability_targeting(const std::string& s) {
-    if (s == "aimed")       return AbilityTargeting::Aimed;
-    if (s == "area")        return AbilityTargeting::AreaAroundSelf;
-    if (s == "area_at_aim") return AbilityTargeting::AreaAtAim;
-    if (s == "cone")        return AbilityTargeting::Cone;
-    return AbilityTargeting::Self;
-}
 
 // One change an ability makes to an attribute: at once, or for a while (and
 // undone after).
@@ -855,86 +838,139 @@ inline int step_ability_bar(World& w, Entity caster, AbilityBar& bar, const Abil
 //                           # its centre, knocks people near it down; below 0 pulls in
 //     shake 0.6             # shakes the camera of those near it (0..1)
 //   end
-inline std::vector<AbilityDef> parse_abilities_text(const std::string& text) {
-    std::vector<AbilityDef> out;
-    AbilityDef cur; bool have = false;
-    auto flush = [&] { if (have && !cur.id.empty()) out.push_back(cur); cur = AbilityDef{}; have = false; };
-    std::istringstream in(text);
-    std::string line;
-    auto rest_of = [](std::istringstream& ls) {
-        std::string r; std::getline(ls, r);
-        size_t a = 0, b = r.size();
-        while (a < b && std::isspace(static_cast<unsigned char>(r[a]))) ++a;
-        while (b > a && std::isspace(static_cast<unsigned char>(r[b - 1]))) --b;
-        return r.substr(a, b - a);
-    };
-    while (std::getline(in, line)) {
-        std::istringstream ls(line);
-        std::string key;
-        if (!(ls >> key) || key[0] == '#') continue;
-        if (key == "ability")       { flush(); ls >> cur.id; cur.name = cur.id; have = true; }
-        else if (key == "item" || key == "weapon" || key == "skill" || key == "status" || key == "perk") { flush(); }
-        else if (!have)             { continue; }
-        else if (key == "end")      { flush(); }
-        else if (key == "name")     { cur.name = rest_of(ls); }
-        else if (key == "cost")     { ls >> cur.cost_attribute >> cur.cost; }
-        else if (key == "recasts") ls >> cur.recasts >> cur.recast_window;
-        else if (key == "signal_only") cur.signal_only = true;
-        else if (key == "report_impact") cur.report_impact = true;
-        else if (key == "spawn_prefab") cur.spawn_prefab = rest_of(ls);
-        else if (key == "spawn_lifetime") ls >> cur.spawn_lifetime;
-        else if (key == "spawn_health") ls >> cur.spawn_health;
-        else if (key == "spawn_hurtbox") ls >> cur.spawn_hurt_radius >> cur.spawn_hurt_height;
-        else if (key == "spawn_limit") ls >> cur.spawn_limit;
-        else if (key == "spawn_offset") ls >> cur.spawn_forward >> cur.spawn_up;
-        else if (key == "recharge_stat") { ls >> cur.recharge_stat; }
-        else if (key == "damage_stat") { ls >> cur.damage_stat; }
-        else if (key == "cooldown") { ls >> cur.cooldown; }
-        else if (key == "charges")  { int n; if (ls >> n) cur.charges = std::max(1, n); }
-        else if (key == "cast")     { ls >> cur.cast_time; }
-        else if (key == "still")    { cur.cast_while_moving = false; }
-        else if (key == "channel")  { ls >> cur.channel_time; float p; if (ls >> p) cur.channel_period = p; }
-        else if (key == "target")   { std::string v; ls >> v; cur.targeting = parse_ability_targeting(v); }
-        else if (key == "range")    { ls >> cur.range; }
-        else if (key == "radius")   { ls >> cur.radius; }
-        else if (key == "damage")   { ls >> cur.damage; std::string ty; if (ls >> ty) cur.damage_type = ty; }
-        else if (key == "self" || key == "effect") {
-            AbilityEffect e; ls >> e.attribute >> e.amount; float dur; if (ls >> dur) e.duration = dur;
-            if (!e.attribute.empty()) (key == "self" ? cur.self_effects : cur.target_effects).push_back(e);
-        }
-        else if (key == "require")  { std::string t; ls >> t; if (!t.empty()) cur.require_tags.push_back(t); }
-        else if (key == "block")    { std::string t; ls >> t; if (!t.empty()) cur.block_tags.push_back(t); }
-        else if (key == "vfx")      { ls >> cur.vfx; }
-        else if (key == "speed")    { ls >> cur.speed; }
-        else if (key == "arc")      { ls >> cur.arc; }
-        else if (key == "spread")   { ls >> cur.spread; }
-        else if (key == "knockdown") { ls >> cur.knockdown; }
-        else if (key == "falloff")  { ls >> cur.falloff; }
-        else if (key == "force")    { ls >> cur.force; }
-        else if (key == "shake")    { ls >> cur.shake; }
-        else if (key == "about")    { cur.about = rest_of(ls); }
-        else if (key == "inflict" || key == "self_status") {
-            AbilityDef::StatusPut p; ls >> p.id; if (!(ls >> p.stacks)) p.stacks = 1;
-            if (!p.id.empty()) (key == "inflict" ? cur.inflict : cur.self_statuses).push_back(p);
-        }
-        else if (key == "angle")    { ls >> cur.angle; }
-        else if (key == "zone")     { ls >> cur.zone_time; float p; if (ls >> p) cur.zone_period = p; }
-        else if (key == "zone_hits") {
-            std::string v; ls >> v;
-            cur.zone_hits = v == "allies" ? AbilityDef::ZoneHits::Allies : v == "all" ? AbilityDef::ZoneHits::All : AbilityDef::ZoneHits::Enemies;
-        }
-        else if (key == "labels" || key == "label") { for (std::string w; ls >> w;) { if (w[0] == '#') break; cur.labels.push_back(w); } }
-        else if (key == "move")     {
-            std::string k;
-            ls >> k >> cur.move_a;
-            if (!(ls >> cur.move_b)) cur.move_b = 0.0f;
-            cur.move = k == "blink" ? AbilityDef::Move::Blink : k == "dash" ? AbilityDef::Move::Dash
-                     : k == "leap" ? AbilityDef::Move::Leap : AbilityDef::Move::None;
-        }
-    }
-    flush();
-    return out;
+inline const def::Fields& ability_effect_fields() {
+    using E = AbilityEffect;
+    static const def::Fields f = def::describe<E>("", std::vector<def::Field>{
+        def::field<&E::attribute>("", "attribute").names("attribute").required(),
+        def::field<&E::amount>("", "amount").drag(0.5f).written(),
+        def::field<&E::duration>("", "for").unit("s").range(0, 3600).drag(0.05f).zero("at once"),
+    });
+    return f;
 }
+inline const def::Fields& status_put_fields() {
+    using P = AbilityDef::StatusPut;
+    static const def::Fields f = def::describe<P>("", std::vector<def::Field>{
+        def::field<&P::id>("", "status").names("status").required(),
+        def::field<&P::stacks>("", "stacks").range(1, 100).left_out(1),
+    });
+    return f;
+}
+
+inline const def::Fields& ability_fields() {
+    using D = AbilityDef;
+    using T = AbilityTargeting;
+    using def::field;
+    static const auto of = [](const void* p) -> const D& { return *static_cast<const D*>(p); };
+    static const auto aimed   = [](const void* p) { return of(p).targeting == T::Aimed || of(p).targeting == T::AreaAtAim; };
+    static const auto area    = [](const void* p) { return of(p).targeting == T::AreaAroundSelf || of(p).targeting == T::AreaAtAim; };
+    static const auto zone    = [](const void* p) { return of(p).zone_time > 0.0f; };
+    static const auto moves   = [](const void* p) { return of(p).move != D::Move::None; };
+    static const auto places  = [](const void* p) { return !of(p).spawn_prefab.empty(); };
+    static const auto breaks  = [](const void* p) { return places(p) && of(p).spawn_health > 0.0f; };
+    static const def::Fields f = def::describe<D>("ability", {
+        def::under(nullptr, {field<&D::name>("name", "name").text()}),
+        def::under("Cost and timing", {
+            field<&D::cost_attribute>("cost", "cost attribute").names("attribute", "(free)"),
+            field<&D::cost>("cost", "cost").range(0, 100000).drag(0.2f).must_be().show_if([](const void* p) { return !static_cast<const D*>(p)->cost_attribute.empty(); }),
+            field<&D::cooldown>("cooldown", "cooldown").unit("s").range(0, 3600).drag(0.05f),
+            field<&D::charges>("charges", "charges").range(1, 99).at_least(1).may_be()
+                .hint("Above 1: it can be used this many times in a row, and the cooldown gives back one use after another."),
+            field<&D::cast_time>("cast", "cast time").unit("s").range(0, 60).drag(0.01f),
+            field<&D::cast_while_moving>("still", "can move while casting").off().hint("Off: moving breaks the cast."),
+            field<&D::channel_time>("channel", "channel for").unit("s").range(0, 600).drag(0.05f).zero("no channel")
+                .hint("Above 0: keeps going off while the key is held, this long at most."),
+            field<&D::channel_period>("channel", "channel pulse every").unit("s").range(0.02f, 60).drag(0.01f)
+                .show_if([](const void* p) { return of(p).channel_time > 0.0f; }),
+        }),
+        def::under("Whom it reaches", {
+            field<&D::targeting>("target", "reaches").one_of({{"self", "the caster"}, {"aimed", "the one aimed at"}, {"area", "everyone around the caster"},
+                                                              {"area_at_aim", "everyone around the aimed point"}, {"cone", "those in front (a cone)"}}).written(),
+            field<&D::range>("range", "range").unit("m").range(0.1f, 10000).drag(0.2f).show_if(aimed),
+            field<&D::radius>("radius", "radius").unit("m").range(0.1f, 1000).drag(0.05f)
+                .hint("Of its area; of a cone, how far it reaches.").show_if([](const void* p) { return of(p).targeting == T::Cone || area(p) || zone(p); }),
+        }),
+        def::under("What it does", {
+            field<&D::damage>("damage", "damage").range(0, 100000).drag(0.2f),
+            field<&D::damage_type>("damage", "damage type").names("damage type"),
+        }),
+        def::under("Effects on the caster", {def::list<&D::self_effects>("self", "effect", &ability_effect_fields)}),
+        def::under("Effects on each one reached", {def::list<&D::target_effects>("effect", "effect", &ability_effect_fields)}),
+        def::under("Tags", {
+            field<&D::require_tags>("require", "needs tag").names("tag"),
+            field<&D::block_tags>("block", "blocked by tag").names("tag"),
+        }),
+        def::under(nullptr, {
+            field<&D::vfx>("vfx", "vfx").names("effects of", "(by its damage type)")
+                .hint("The effects named <vfx>_windup, _cast, _trail, _beam, _hit, _area, _self, _zone;\na stage without one shows the built-in effect for its damage type."),
+        }),
+        def::under("Whom it reaches", {
+            field<&D::speed>("speed", "speed").unit("m/s").range(0, 1000).drag(0.5f).zero("at once").show_if(aimed)
+                .hint("Above 0: it flies at this speed and takes effect where it lands (a fireball, a spit, a grenade)."),
+            field<&D::arc>("arc", "arc").unit("m/s2").range(0, 100).drag(0.1f).zero("straight")
+                .hint("It falls by this on the way: 9.8 for something thrown.").show_if([](const void* p) { return aimed(p) && of(p).speed > 0.0f; }),
+            field<&D::spread>("spread", "spread").unit("deg").range(0, 45).drag(0.05f).zero("dead on").show_if(aimed),
+        }),
+        def::under("What it does", {
+            field<&D::knockdown>("knockdown", "knocks down within").unit("m").range(0, 1000).drag(0.05f).zero("nobody"),
+            field<&D::falloff>("falloff", "damage at its edge").range(0, 1).drag(0.01f).show_if(area)
+                .hint("The share of its damage that reaches the edge of its area (all of it at the centre)."),
+            field<&D::force>("force", "force").unit("m/s").range(-100, 100).drag(0.1f).zero("none")
+                .hint("An explosion: throws what has a body (props, the dead, the player) at this speed at its centre and\nknocks people near it down. Below 0 pulls in (a vortex)."),
+            field<&D::shake>("shake", "camera shake").range(0, 1).drag(0.01f).zero("none").hint("Shakes the camera of those near it."),
+        }),
+        def::under("Moves the caster", {
+            field<&D::move>("move", "move").one_of({{"none", "no"}, {"blink", "blink (there at once)"}, {"dash", "dash"}, {"leap", "leap"}}),
+            field<&D::move_a>("move", "distance").must_be().unit("m").range(0, 200).drag(0.1f).show_if(moves).hint("A leap: up, in m/s."),
+            field<&D::move_b>("move", "forward").unit("m/s").range(0, 100).drag(0.1f).left_out(0)
+                .show_if([](const void* p) { return of(p).move == D::Move::Leap; }),
+        }),
+        def::under("Statuses on each one reached", {def::list<&D::inflict>("inflict", "status", &status_put_fields)}),
+        def::under("Statuses on the caster", {def::list<&D::self_statuses>("self_status", "status", &status_put_fields)}),
+        def::under("Whom it reaches", {
+            field<&D::angle>("angle", "angle").unit("deg").range(5, 360).drag(0.5f).show_if([](const void* p) { return of(p).targeting == T::Cone; }),
+        }),
+        def::under("Stays a while (a zone)", {
+            field<&D::zone_time>("zone", "stays").unit("s").range(0, 600).drag(0.05f).zero("no")
+                .hint("Above 0: its area stays this long and goes off again every pulse (damage, effects, statuses)."),
+            field<&D::zone_period>("zone", "pulse every").unit("s").range(0.1f, 60).drag(0.01f).show_if(zone),
+            field<&D::zone_hits>("zone_hits", "works on").one_of({{"enemies", "enemies"}, {"allies", "the caster's side"}, {"all", "everyone"}}).show_if(zone),
+        }),
+        def::under("What it does", {
+            field<&D::signal_only>("signal_only", "only sends its events").hint("A script of the game does the rest."),
+        }),
+        def::under("Physical object", {
+            field<&D::spawn_prefab>("spawn_prefab", "prefab").text().names("prefab").hint("Placed where it goes off: assets/prefabs/wall.prefab"),
+            field<&D::spawn_lifetime>("spawn_lifetime", "lifetime").unit("s").range(0, 86400).drag(0.1f).zero("until destroyed").show_if(places),
+            field<&D::spawn_limit>("spawn_limit", "active per caster").range(0, 2048).zero("unlimited").show_if(places),
+            field<&D::spawn_health>("spawn_health", "health").range(0, 1000000).drag(1).zero("indestructible").show_if(places),
+            field<&D::spawn_hurt_radius>("spawn_hurtbox", "hurtbox radius").unit("m").range(0.01f, 100).drag(0.01f).show_if(breaks),
+            field<&D::spawn_hurt_height>("spawn_hurtbox", "hurtbox centre height").must_be().unit("m").drag(0.01f).show_if(breaks),
+            field<&D::spawn_forward>("spawn_offset", "forward").unit("m").drag(0.05f).show_if(places),
+            field<&D::spawn_up>("spawn_offset", "up").must_be().unit("m").drag(0.05f).show_if(places),
+        }),
+        def::under("Cost and timing", {
+            field<&D::recasts>("recasts", "recasts").range(0, 100).zero("none").hint("It can be used this many times again ..."),
+            field<&D::recast_window>("recasts", "recast within").must_be().unit("s").range(0, 600).drag(0.05f).hint("... within this time.")
+                .show_if([](const void* p) { return of(p).recasts > 0; }),
+        }),
+        def::under("What it does", {
+            field<&D::report_impact>("report_impact", "reports where it hits").hint("Sends the event ability.impact."),
+        }),
+        def::under("Raised by attributes", {
+            field<&D::recharge_stat>("recharge_stat", "recharge").names("attribute").hint("% faster cooldown for each point of this attribute."),
+            field<&D::damage_stat>("damage_stat", "damage").names("attribute").hint("% more damage for each point of this attribute."),
+        }),
+        def::under("Labels", {
+            field<&D::labels>("labels", "label").called_too("label").in_one_line().names("label")
+                .hint("Free words the game's own rules look for: a perk's `when hit label <word>`, `recharge <word>`."),
+        }),
+        def::under(nullptr, {
+            field<&D::about>("about", "about").text().hint("What it does, in a sentence. Shown with it: a HUD slot's or an abilities screen's {grid.info}."),
+        }),
+    });
+    return f;
+}
+inline std::vector<AbilityDef> parse_abilities_text(const std::string& text) { return def::read_blocks<AbilityDef>(ability_fields(), text); }
 
 // ---- explosions -----------------------------------------------------------------
 /// A blast anywhere (a barrel, a mine, a charge a script sets off): `damage`

@@ -1,4 +1,5 @@
 #include "asset_import_dialog.h"
+#include "number_field.h"
 #include <imgui.h>
 #include <spdlog/spdlog.h>
 
@@ -32,7 +33,7 @@ bool AssetImportDialog::RenderDialog() {
         
         // General Settings
         if (ImGui::CollapsingHeader("General Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
-            ImGui::SliderFloat("Scale##import", &settings_.scale, 0.1f, 10.0f);
+            schizo::editor::field::Number("Scale##import", &settings_.scale, 0.1f, 10.0f);
             ImGui::Checkbox("Generate Normals##import", &settings_.generate_normals);
             ImGui::Checkbox("Generate Tangents##import", &settings_.generate_tangents);
             ImGui::Checkbox("Optimize Mesh##import", &settings_.optimize_mesh);

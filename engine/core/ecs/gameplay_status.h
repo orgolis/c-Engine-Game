@@ -52,6 +52,7 @@
 // Pure ECS: checked by tools/gameplay_check.
 
 #include "world.h"
+#include "definition_text.h"
 #include "gameplay_attributes.h"
 #include "gameplay_combat.h"
 #include "gameplay_damage.h"
@@ -82,53 +83,38 @@ struct TriggerAction {
     bool operator==(const TriggerAction&) const = default;
 };
 
-/// Read an action from the rest of a line ("burst flare", "apply chilled 2" ...).
-inline bool parse_trigger_action(std::istringstream& ls, TriggerAction& out) {
+/// An action's words: `burst flare`, `apply chilled 2` ... What stands behind the first
+/// one depends on it.
+inline const def::Fields& trigger_action_fields() {
+    using D = TriggerAction;
     using K = TriggerAction::Kind;
-    std::string k;
-    if (!(ls >> k)) return false;
-    TriggerAction a;
-    if (k == "burst") { a.kind = K::Burst; ls >> a.id; }
-    else if (k == "apply" || k == "self") {
-        a.kind = k == "apply" ? K::Apply : K::Self;
-        ls >> a.id;
-        if (!(ls >> a.a)) a.a = 1.0f;
-    }
-    else if (k == "spread") { a.kind = K::Spread; ls >> a.id >> a.a >> a.c; }
-    else if (k == "chain") { a.kind = K::Chain; ls >> a.a >> a.type >> a.b >> a.c; }
-    else if (k == "damage") { a.kind = K::Damage; ls >> a.a; if (!(ls >> a.type)) a.type.clear(); }
-    else if (k == "heal") { a.kind = K::Heal; ls >> a.a; }
-    else if (k == "add") { a.kind = K::Add; ls >> a.id >> a.a; std::string p; if (ls >> p) a.per = p == "per"; }
-    else if (k == "recharge") { a.kind = K::Recharge; ls >> a.id >> a.a; }
-    else if (k == "clear") { a.kind = K::Clear; if (!(ls >> a.id)) a.id.clear(); }
-    else return false;
-    const bool needs_id = a.kind == K::Burst || a.kind == K::Apply || a.kind == K::Self || a.kind == K::Spread ||
-                          a.kind == K::Add || a.kind == K::Recharge;
-    if (needs_id && a.id.empty()) return false;
-    out = a;
-    return true;
-}
-
-inline std::string trigger_action_text(const TriggerAction& a) {
-    using K = TriggerAction::Kind;
-    auto num = [](float v) {
-        std::ostringstream o;
-        o << v;
-        return o.str();
+    using def::field;
+    static const auto is = [](const void* p, std::initializer_list<K> kinds) {
+        for (const K k : kinds) if (static_cast<const D*>(p)->kind == k) return true;
+        return false;
     };
-    switch (a.kind) {
-        case K::Burst:    return "burst " + a.id;
-        case K::Apply:    return "apply " + a.id + (a.a != 1.0f ? " " + num(a.a) : "");
-        case K::Self:     return "self " + a.id + (a.a != 1.0f ? " " + num(a.a) : "");
-        case K::Spread:   return "spread " + a.id + " " + num(a.a) + " " + num(a.c);
-        case K::Chain:    return "chain " + num(a.a) + " " + a.type + " " + num(a.b) + " " + num(a.c);
-        case K::Damage:   return "damage " + num(a.a) + (a.type.empty() ? "" : " " + a.type);
-        case K::Heal:     return "heal " + num(a.a);
-        case K::Add:      return "add " + a.id + " " + num(a.a) + (a.per ? " per" : "");
-        case K::Recharge: return "recharge " + a.id + " " + num(a.a);
-        case K::Clear:    return "clear" + (a.id.empty() ? std::string() : " " + a.id);
-    }
-    return {};
+    static const def::Fields f = def::describe<D>("", std::vector<def::Field>{
+        field<&D::kind>("", "do").required().one_of({
+            {"burst", "set an ability off around it"}, {"apply", "put a status on it"}, {"self", "put a status on the one responsible"},
+            {"spread", "spread a status to those near it"}, {"chain", "damage that leaps on"}, {"damage", "hurt it"},
+            {"heal", "heal the one responsible"}, {"add", "raise an attribute of the one responsible"},
+            {"recharge", "cool abilities down sooner"}, {"clear", "end a status"}}),
+        field<&D::id>("", "ability").names("ability").required().if_line([](const void* p, int) { return is(p, {K::Burst}); }),
+        field<&D::id>("", "status").names("status").required().if_line([](const void* p, int) { return is(p, {K::Apply, K::Self, K::Spread}); }),
+        field<&D::id>("", "status").names("status", "(this one)").if_line([](const void* p, int) { return is(p, {K::Clear}); }),
+        field<&D::id>("", "attribute").names("attribute").required().if_line([](const void* p, int) { return is(p, {K::Add}); }),
+        field<&D::id>("", "label").names("label or all").required().if_line([](const void* p, int) { return is(p, {K::Recharge}); }),
+        field<&D::a>("", "stacks").range(1, 100).drag(0.1f).left_out(1).if_line([](const void* p, int) { return is(p, {K::Apply, K::Self}); }),
+        field<&D::a>("", "stacks").range(1, 100).drag(0.1f).written().if_line([](const void* p, int) { return is(p, {K::Spread}); }),
+        field<&D::a>("", "damage").range(0, 100000).drag(0.2f).written().if_line([](const void* p, int) { return is(p, {K::Chain, K::Damage}); }),
+        field<&D::a>("", "amount").drag(0.2f).written().if_line([](const void* p, int) { return is(p, {K::Heal, K::Add}); }),
+        field<&D::a>("", "percent").unit("%").range(0, 100).drag(0.5f).written().if_line([](const void* p, int) { return is(p, {K::Recharge}); }),
+        field<&D::type>("", "damage type").names("damage type").if_line([](const void* p, int) { return is(p, {K::Chain, K::Damage}); }),
+        field<&D::b>("", "others").range(0, 100).drag(0.1f).written().if_line([](const void* p, int) { return is(p, {K::Chain}); }),
+        field<&D::c>("", "within").unit("m").range(0, 1000).drag(0.05f).written().if_line([](const void* p, int) { return is(p, {K::Spread, K::Chain}); }),
+        field<&D::per>("", "times the moment's amount").by_word("per").hint("The damage of a hit.").if_line([](const void* p, int) { return is(p, {K::Add}); }),
+    });
+    return f;
 }
 
 // ---- definitions ---------------------------------------------------------------------
@@ -174,54 +160,82 @@ inline const StatusDef* find_status_def(const std::string& id) {
 }
 
 // ---- data: `status <id>` blocks --------------------------------------------------------
-inline std::vector<StatusDef> parse_statuses_text(const std::string& text) {
-    std::vector<StatusDef> out;
-    StatusDef cur;
-    bool have = false;
-    auto flush = [&] { if (have && !cur.id.empty()) out.push_back(cur); cur = StatusDef{}; have = false; };
-    auto rest_of = [](std::istringstream& ls) {
-        std::string r;
-        std::getline(ls, r);
-        size_t a = 0, b = r.size();
-        while (a < b && std::isspace(static_cast<unsigned char>(r[a]))) ++a;
-        while (b > a && std::isspace(static_cast<unsigned char>(r[b - 1]))) --b;
-        return r.substr(a, b - a);
-    };
-    std::istringstream in(text);
-    std::string line;
-    while (std::getline(in, line)) {
-        std::istringstream ls(line);
-        std::string key;
-        if (!(ls >> key) || key[0] == '#') continue;
-        if (key == "status") { flush(); ls >> cur.id; cur.name = cur.id; have = true; }
-        else if (key == "item" || key == "weapon" || key == "ability" || key == "skill" || key == "perk") { flush(); }
-        else if (!have) { continue; }
-        else if (key == "end") { flush(); }
-        else if (key == "name") { cur.name = rest_of(ls); }
-        else if (key == "labels" || key == "label") { for (std::string w; ls >> w;) { if (w[0] == '#') break; cur.labels.push_back(w); } }
-        else if (key == "stacks") { ls >> cur.max_stacks; cur.max_stacks = std::max(1, cur.max_stacks); }
-        else if (key == "duration") { ls >> cur.duration; }
-        else if (key == "decay") { ls >> cur.decay; }
-        else if (key == "tick") { ls >> cur.tick_period >> cur.tick_amount; if (!(ls >> cur.tick_type)) cur.tick_type.clear(); }
-        else if (key == "mod") { StatusMod m; ls >> m.attribute >> m.amount; if (!m.attribute.empty()) cur.mods.push_back(m); }
-        else if (key == "taken") { StatusMod m{"DamageTaken", 0.0f}; ls >> m.amount; cur.mods.push_back(m); }
-        else if (key == "dealt") { StatusMod m{"Damage", 0.0f}; ls >> m.amount; cur.mods.push_back(m); }
-        else if (key == "report_break") cur.report_break = true;
-        else if (key == "shield") { ls >> cur.shield; }
-        else if (key == "tag") { std::string t; ls >> t; if (!t.empty()) cur.tags.push_back(t); }
-        else if (key == "at" || key == "hurt" || key == "death" || key == "expire") {
-            StatusTrigger t;
-            t.when = key == "at" ? StatusTrigger::When::Stacks : key == "hurt" ? StatusTrigger::When::Hurt
-                   : key == "death" ? StatusTrigger::When::Death : StatusTrigger::When::Expire;
-            if (t.when == StatusTrigger::When::Stacks || t.when == StatusTrigger::When::Hurt) ls >> t.value;
-            if (parse_trigger_action(ls, t.action)) cur.triggers.push_back(t);
-        }
-        else if (key == "vfx") { ls >> cur.vfx; }
-        else if (key == "about") { cur.about = rest_of(ls); }
-    }
-    flush();
-    return out;
+/// The words of an attribute that raises something: `mod Armor 3`.
+template <class T> const def::Fields& attribute_amount_fields() {
+    static const def::Fields f = def::describe<T>("", std::vector<def::Field>{
+        def::field<&T::attribute>("", "attribute").names("attribute").required(),
+        def::field<&T::amount>("", "amount").drag(0.1f).written(),
+    });
+    return f;
 }
+inline const def::Fields& status_mod_fields() {
+    using M = StatusMod;
+    static const def::Fields f = def::describe<M>("", std::vector<def::Field>{
+        def::field<&M::attribute>("", "attribute").names("attribute").required().if_line([](const void*, int word) { return word == 0; }),
+        def::field<&M::amount>("", "amount").drag(0.1f).written(),
+    });
+    return f;
+}
+/// `mod MoveSpeed -5`; `taken 15` and `dealt -20` are short for two of them.
+inline int status_mod_word(const void* p) {
+    const std::string& a = static_cast<const StatusMod*>(p)->attribute;
+    return a == "DamageTaken" ? 1 : a == "Damage" ? 2 : 0;
+}
+inline void status_mod_begin(void* p, int word) {
+    if (word > 0) static_cast<StatusMod*>(p)->attribute = word == 1 ? "DamageTaken" : "Damage";
+}
+inline const def::Fields& status_trigger_fields() {
+    using D = StatusTrigger;
+    using W = StatusTrigger::When;
+    static const def::Fields f = def::describe<D>("", std::vector<def::Field>{
+        def::field<&D::value>("", "stacks").range(1, 1000).drag(0.1f).written().if_line([](const void*, int word) { return word == static_cast<int>(W::Stacks); }),
+        def::field<&D::value>("", "damage at least").range(0, 100000).drag(0.5f).written().if_line([](const void*, int word) { return word == static_cast<int>(W::Hurt); }),
+        def::part<&D::action>("", "", &trigger_action_fields),
+    });
+    return f;
+}
+
+inline const def::Fields& status_fields() {
+    using D = StatusDef;
+    using def::field;
+    static const def::Fields f = def::describe<D>("status", {
+        def::under(nullptr, {
+            field<&D::name>("name", "name").text(),
+            field<&D::about>("about", "about").text().hint("What it does, in a sentence."),
+        }),
+        def::under("Labels", {
+            field<&D::labels>("labels", "label").called_too("label").in_one_line().names("label").hint("Free words the game's rules look for (perks)."),
+        }),
+        def::under("How long", {
+            field<&D::max_stacks>("stacks", "stacks at most").range(1, 1000).at_least(1).hint("1: it does not stack."),
+            field<&D::duration>("duration", "duration").unit("s").range(0, 3600).drag(0.05f).zero("until cleared")
+                .hint("Every time it is put on again begins it anew."),
+            field<&D::decay>("decay", "a stack falls off every").unit("s").range(0, 3600).drag(0.05f).zero("all go at the end"),
+        }),
+        def::under("What it does, per stack", {
+            field<&D::tick_period>("tick", "ticks every").unit("s").range(0, 3600).drag(0.05f).zero("never"),
+            field<&D::tick_amount>("tick", "tick amount").must_be().range(0, 100000).drag(0.1f).show_if([](const void* p) { return static_cast<const D*>(p)->tick_period > 0.0f; }),
+            field<&D::tick_type>("tick", "tick type").left_out(0).names("damage type or heal").hint("A type of damage, or heal.")
+                .show_if([](const void* p) { return static_cast<const D*>(p)->tick_period > 0.0f; }),
+            def::list<&D::mods>("mod", "bonus", &status_mod_fields).words({"mod", "taken", "dealt"}, &status_mod_word, &status_mod_begin)
+                .hint("DamageTaken: % more damage taken. Damage: % more dealt. MoveSpeed ..."),
+            field<&D::shield>("shield", "shield").range(0, 100000).drag(0.5f).zero("none").hint("Takes damage before health."),
+        }),
+        def::under("Tags while on", {field<&D::tags>("tag", "tag").names("tag").hint("status.stunned, status.disarmed, status.hidden, or the game's own.")}),
+        def::under("Moments of its own", {
+            def::list<&D::triggers>("at", "moment", &status_trigger_fields).words({"at", "hurt", "death", "expire"},
+                [](const void* p) { return static_cast<int>(static_cast<const StatusTrigger*>(p)->when); },
+                [](void* p, int word) { static_cast<StatusTrigger*>(p)->when = static_cast<StatusTrigger::When>(word); })
+                .word_labels({"at so many stacks (it ends then)", "hit hard at once", "its bearer dies", "it runs out"}),
+            field<&D::report_break>("report_break", "reports a broken shield").hint("Sends the event status.shield_broken."),
+        }),
+        def::under(nullptr, {
+            field<&D::vfx>("vfx", "vfx").names("effect on").hint("Its look on the bearer: the effect of this name, or <vfx>_on."),
+        }),
+    });
+    return f;
+}
+inline std::vector<StatusDef> parse_statuses_text(const std::string& text) { return def::read_blocks<StatusDef>(status_fields(), text); }
 
 // ---- on an entity ------------------------------------------------------------------------
 struct StatusInstance {

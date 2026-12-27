@@ -78,6 +78,7 @@
 //   end
 
 #include "world.h"
+#include "definition_text.h"
 #include "components.h"
 #include "authorable_components.h"
 #include "component_serialize.h"
@@ -169,105 +170,130 @@ inline const MovesetDef* find_moveset(const std::string& id) {
     return nullptr;
 }
 
-/// The `moveset` blocks in a text (other blocks are left alone).
-inline std::vector<MovesetDef> parse_movesets_text(const std::string& text) {
-    std::vector<MovesetDef> out;
-    MovesetDef cur;
-    bool have = false, other = false;   // other: inside an item / weapon / ability ... block
-    MeleeMove* mv = nullptr;
-    auto flush = [&] {
-        if (have && !cur.id.empty()) out.push_back(cur);
-        cur = MovesetDef{};
-        have = false;
-        mv = nullptr;
+inline const def::Fields& melee_window_fields() {
+    using W = MeleeWindow;
+    static const def::Fields f = [] {
+        def::Fields d = def::describe<W>("", std::vector<def::Field>{
+            def::field<&W::from>("", "from").unit("s").range(0, 60).drag(0.005f).must_be().written(),
+            def::field<&W::to>("", "to").unit("s").range(0, 60).drag(0.005f).must_be().written(),
+        });
+        d.finish = [](void* p) { auto& w = *static_cast<W*>(p); if (w.to < w.from) std::swap(w.from, w.to); };
+        return d;
+    }();
+    return f;
+}
+
+inline const def::Fields& melee_move_fields() {
+    using D = MeleeMove;
+    using W = MeleeWindow;
+    using K = MeleeMove::Kind;
+    using def::field;
+    static const auto is = [](const void* p, std::initializer_list<K> kinds) {
+        for (const K k : kinds) if (static_cast<const D*>(p)->kind == k) return true;
+        return false;
     };
-    auto window = [](std::istringstream& ls, MeleeWindow& w) { ls >> w.from >> w.to; if (w.to < w.from) std::swap(w.from, w.to); };
-    std::istringstream in(text);
-    std::string line;
-    while (std::getline(in, line)) {
-        std::istringstream ls(line);
-        std::string key;
-        if (!(ls >> key) || key[0] == '#') continue;
-        // A weapon's own `moveset <id>` line names one; it does not start one.
-        if (key == "moveset" && !other) { flush(); ls >> cur.id; cur.name = cur.id; have = true; continue; }
-        if (key == "item" || key == "weapon" || key == "ability" || key == "skill" || key == "status" || key == "perk" ||
-            key == "effect") {
-            if (have) flush();
-            other = true;
-            continue;
-        }
-        if (!have) { if (key == "end") other = false; continue; }
-        if (key == "end") { flush(); continue; }
-        // A move's header.
-        if (key == "attack" || key == "dodge" || key == "guard" || key == "parry") {
-            MeleeMove m;
-            m.kind = key == "attack" ? MeleeMove::Kind::Attack : key == "dodge" ? MeleeMove::Kind::Dodge
-                   : key == "guard" ? MeleeMove::Kind::Guard : MeleeMove::Kind::Parry;
-            ls >> m.id;
-            if (m.kind == MeleeMove::Kind::Dodge) m.input = m.id;   // dodge roll | dodge backstep
-            if (m.kind == MeleeMove::Kind::Guard || m.kind == MeleeMove::Kind::Parry) m.id = key;
-            if (m.kind == MeleeMove::Kind::Attack) m.input = "light";
-            cur.moves.push_back(m);
-            mv = &cur.moves.back();
-            continue;
-        }
-        if (key == "react") {
-            MeleeMove m;
-            m.kind = MeleeMove::Kind::React;
-            ls >> m.id >> m.clip;
-            float s = 0.0f;
-            if (ls >> s) m.length = s;
-            cur.moves.push_back(m);
-            mv = nullptr;
-            continue;
-        }
-        // The moveset's own lines.
-        if (!mv) {
-            if (key == "name") { std::getline(ls >> std::ws, cur.name); }
-            else if (key == "stance") ls >> cur.stance;
-            else if (key == "stamina_regen") ls >> cur.stamina_regen;
-            else if (key == "stamina_delay") ls >> cur.stamina_delay;
-            else if (key == "poise_regen") ls >> cur.poise_regen;
-            else if (key == "poise_delay") ls >> cur.poise_delay;
-            else if (key == "buffer") ls >> cur.buffer;
-            else if (key == "riposte_reach") ls >> cur.riposte_reach;
-            continue;
-        }
-        // A move's lines.
-        if (key == "input") ls >> mv->input;
-        else if (key == "after") ls >> mv->after;
-        else if (key == "clip") ls >> mv->clip;
-        else if (key == "rate") ls >> mv->rate;
-        else if (key == "hit") { MeleeWindow w; window(ls, w); mv->hits.push_back(w); }
-        else if (key == "cancel") ls >> mv->cancel;
-        else if (key == "finish") ls >> mv->end;   // (not `end`: that closes a block)
-        else if (key == "damage") ls >> mv->damage;
-        else if (key == "stamina") ls >> mv->stamina;
-        else if (key == "poise") ls >> mv->poise;
-        else if (key == "hyperarmor") window(ls, mv->hyperarmor);
-        else if (key == "iframes") window(ls, mv->iframes);
-        else if (key == "window") window(ls, mv->window);
-        else if (key == "track") ls >> mv->track;
-        else if (key == "reach") ls >> mv->reach;
-        else if (key == "arc") ls >> mv->arc;
-        else if (key == "charge") {
-            ls >> mv->charge_clip >> mv->charge_max >> mv->charge_damage;
-            // then the attack it lets go into and/or when holding becomes the charge, either order
-            for (std::string t; ls >> t;) {
+    static const auto attack  = [](const void* p) { return is(p, {K::Attack}); };
+    static const auto dodge   = [](const void* p) { return is(p, {K::Dodge}); };
+    static const auto guard   = [](const void* p) { return is(p, {K::Guard}); };
+    static const auto parry   = [](const void* p) { return is(p, {K::Parry}); };
+    static const auto acts    = [](const void* p) { return is(p, {K::Attack, K::Dodge, K::Parry}); };
+    static const auto in_order = [](W& w) { if (w.to < w.from) std::swap(w.from, w.to); };
+    static const auto charged = [](const void* p) { return !static_cast<const D*>(p)->charge_clip.empty(); };
+    static const def::Fields f = [] {
+        def::Fields d = def::describe<D>("", std::vector<def::Field>{
+            // On its own line: attack <id>, dodge roll, react <what> <clip> [seconds]
+            field<&D::id>("", "id").if_line([](const void*, int w) { return w == static_cast<int>(K::Attack); }),
+            field<&D::id>("", "dodge").one_of({{"roll", "roll (moving)"}, {"backstep", "backstep (standing)"}})
+                .then([](void* p) { auto& m = *static_cast<D*>(p); m.input = m.id; }).if_line([](const void*, int w) { return w == static_cast<int>(K::Dodge); }),
+            field<&D::id>("", "to").one_of({{"stagger", "stagger"}, {"stagger_heavy", "heavy stagger"}, {"guard_hit", "blocked hit"},
+                                            {"guard_break", "broken guard"}, {"parried", "being parried"}, {"riposted", "being riposted"}})
+                .if_line([](const void*, int w) { return w == static_cast<int>(K::React); }),
+            field<&D::clip>("", "clip").names("clip").if_line([](const void*, int w) { return w == static_cast<int>(K::React); }),
+            field<&D::length>("", "lasts").unit("s").range(-1, 60).drag(0.01f).hint("Below 0: as long as its clip.").if_line([](const void*, int w) { return w == static_cast<int>(K::React); }),
+            // The lines below it
+            field<&D::input>("input", "input").one_of({{"light", "light"}, {"heavy", "heavy"}, {"run_light", "light, running"}, {"run_heavy", "heavy, running"},
+                                                       {"roll_light", "light, out of a roll"}, {"jump_light", "light, in the air"}, {"riposte", "riposte"}}).show_if(attack),
+            field<&D::after>("after", "after").names("move", "(starts a chain)").hint("Pressed again in that attack's cancel window.").show_if(attack),
+            field<&D::clip>("clip", "clip").names("clip").show_if([](const void* p) { return !is(p, {K::React}); }),
+            field<&D::rate>("rate", "clip speed").range(0.05f, 10).drag(0.01f).show_if(acts),
+            def::list<&D::hits>("hit", "hits", &melee_window_fields).hint("When the blade hurts, in seconds of the clip.").show_if(attack),
+            field<&D::cancel>("cancel", "next move from").unit("s").range(-1, 60).drag(0.005f).hint("From here a press starts the next move; below 0: at its end.").show_if(acts),
+            field<&D::end>("finish", "over at").unit("s").range(-1, 60).drag(0.005f).hint("Below 0: at the end of its clip.").show_if(acts),
+            field<&D::damage>("damage", "damage").unit("x").range(0, 100).drag(0.01f).hint("Times the weapon's damage.").show_if(attack),
+            field<&D::stamina>("stamina", "stamina").range(0, 1000).drag(0.1f).show_if(acts),
+            field<&D::poise>("poise", "poise damage").range(0, 1000).drag(0.1f).show_if(attack),
+            field<&D::hyperarmor, &W::from>("hyperarmor", "not staggered from").unit("s").range(-1, 60).drag(0.005f).show_if(attack),
+            field<&D::hyperarmor, &W::to>("hyperarmor", "not staggered to").unit("s").range(-1, 60).drag(0.005f).must_be().written_with_it()
+                .then([](void* p) { in_order(static_cast<D*>(p)->hyperarmor); }).show_if(attack),
+            field<&D::iframes, &W::from>("iframes", "not hit from").unit("s").range(-1, 60).drag(0.005f).show_if(dodge),
+            field<&D::iframes, &W::to>("iframes", "not hit to").unit("s").range(-1, 60).drag(0.005f).must_be().written_with_it()
+                .then([](void* p) { in_order(static_cast<D*>(p)->iframes); }).show_if(dodge),
+            field<&D::window, &W::from>("window", "parries from").unit("s").range(-1, 60).drag(0.005f).show_if(parry),
+            field<&D::window, &W::to>("window", "parries to").unit("s").range(-1, 60).drag(0.005f).must_be().written_with_it()
+                .then([](void* p) { in_order(static_cast<D*>(p)->window); }).show_if(parry),
+            field<&D::track>("track", "turns to its target").unit("deg/s").range(0, 3600).drag(1).show_if(attack),
+            field<&D::reach>("reach", "reach").unit("m").range(0, 50).drag(0.02f).hint("Without a blade: everyone this near ...").show_if(attack),
+            field<&D::arc>("arc", "arc").unit("deg").range(0, 360).drag(1).hint("... in this many degrees in front.").show_if(attack),
+            field<&D::charge_clip>("charge", "charge clip").names("clip", "(it cannot be held)").show_if(attack),
+            field<&D::charge_max>("charge", "charged after").unit("s").range(0, 60).drag(0.01f).written().show_if(charged),
+            field<&D::charge_damage>("charge", "charged damage").unit("x").range(0, 100).drag(0.01f).must_be().written().show_if(charged),
+            field<&D::charge_release>("charge", "lets go into").names("move", "(itself)").or_next().show_if(charged),
+            field<&D::charge_from>("charge", "charges from").unit("s").range(0, 60).drag(0.005f).hint("Still held this far into the move, it becomes the charge.").show_if(charged),
+            field<&D::absorb>("absorb", "absorbs").range(0, 1).drag(0.01f).hint("The share of a blocked hit's damage it stops.").show_if(guard),
+            field<&D::stability>("stability", "stability").range(0, 100).drag(0.5f).hint("How little of a hit's poise damage it costs in stamina.").show_if(guard),
+            field<&D::angle>("angle", "angle").unit("deg").range(0, 360).drag(1).show_if(guard),
+        });
+        // charge <clip> <seconds> <damage>, then the attack it lets go into and/or when holding becomes the charge, either order
+        d.reads = [](void* p, const def::Field& first, std::istringstream& line) {
+            if (std::string(first.line) != "charge") return false;
+            auto& m = *static_cast<D*>(p);
+            line >> m.charge_clip >> m.charge_max >> m.charge_damage;
+            for (std::string t; line >> t;) {
                 if (t[0] == '#') break;
                 char* end = nullptr;
                 const float v = std::strtof(t.c_str(), &end);
-                if (end && *end == '\0') mv->charge_from = std::max(0.0f, v);
-                else mv->charge_release = t;
+                if (end && *end == '\0') m.charge_from = std::max(0.0f, v);
+                else m.charge_release = t;
             }
-        }
-        else if (key == "absorb") ls >> mv->absorb;
-        else if (key == "stability") ls >> mv->stability;
-        else if (key == "angle") ls >> mv->angle;
-    }
-    flush();
-    return out;
+            return true;
+        };
+        return d;
+    }();
+    return f;
 }
+
+inline const def::Fields& moveset_fields() {
+    using D = MovesetDef;
+    using def::field;
+    static const def::Fields f = def::describe<D>("moveset", {
+        def::under(nullptr, {
+            field<&D::name>("name", "name").text().or_kept(),
+            field<&D::stance>("stance", "stance").names("clip").hint("Its clip while drawn, standing."),
+            field<&D::stamina_regen>("stamina_regen", "stamina comes back").unit("1/s").range(0, 10000).drag(0.5f),
+            field<&D::stamina_delay>("stamina_delay", "... after").unit("s").range(0, 60).drag(0.01f).hint("This long without spending any."),
+            field<&D::poise_regen>("poise_regen", "poise comes back").unit("1/s").range(0, 10000).drag(0.5f),
+            field<&D::poise_delay>("poise_delay", "... after").unit("s").range(0, 60).drag(0.01f),
+            field<&D::buffer>("buffer", "a press waits").unit("s").range(0, 5).drag(0.01f).hint("For its move's cancel point."),
+            field<&D::riposte_reach>("riposte_reach", "riposte reach").unit("m").range(0, 50).drag(0.02f),
+        }),
+        def::under("Moves", {
+            def::list<&D::moves>("attack", "move", &melee_move_fields).words({"attack", "dodge", "guard", "parry", "react"},
+                [](const void* p) { return static_cast<int>(static_cast<const MeleeMove*>(p)->kind); },
+                [](void* p, int word) {
+                    auto& m = *static_cast<MeleeMove*>(p);
+                    m.kind = static_cast<MeleeMove::Kind>(word);
+                    if (m.kind == MeleeMove::Kind::Attack) m.input = "light";
+                    if (m.kind == MeleeMove::Kind::Guard)  m.id = "guard";
+                    if (m.kind == MeleeMove::Kind::Parry)  m.id = "parry";
+                })
+                .word_labels({"attack", "dodge", "guard", "parry", "reaction"})
+                .opens([](const void* p) { return static_cast<const MeleeMove*>(p)->kind != MeleeMove::Kind::React; }, true),
+        }),
+    });
+    return f;
+}
+/// The `moveset` blocks in a text (other blocks are left alone).
+inline std::vector<MovesetDef> parse_movesets_text(const std::string& text) { return def::read_blocks<MovesetDef>(moveset_fields(), text); }
 
 // ---- the fighter -----------------------------------------------------------------------
 

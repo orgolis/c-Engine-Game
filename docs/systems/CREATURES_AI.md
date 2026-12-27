@@ -23,6 +23,57 @@ it can walk (see [Debug switches](../testing/DEBUG_SWITCHES.md)).
 | `keep_distance` | the distance it keeps while fighting; -1: a ranged one (attack range above 5) keeps 60% of its attack range, a melee one closes in |
 | `hearing_range` | gunfire within this distance brings it to look |
 
+## Enemy types
+
+What the creatures of one kind have in common is a file of its own: **New > Gameplay >
+Enemy** in the Asset Browser (`assets/gameplay/enemies/raider.enemy`).
+
+```
+enemy raider
+  name Raider
+  sight 25 110            # how far, how wide
+  hearing 40
+  alert 20                # calls others within
+  speed 4.2
+  patrol 10
+  leash 60
+  attack raider_shot      # the ability ...
+  range 18                # ... and from how far
+  health 120
+  stat Armor 20 100       # another attribute, and what it can rise to
+  stat resist.fire 0.5
+  tag team.enemy
+  drops soldier           # a loot table
+  corpse 5
+end
+```
+
+One that fights hand to hand has `wields <weapon>`, or `moves <moveset>` with
+`damage 30 physical`, and `aggression` and `defense`. `hurt 0.6 1` is the radius and height
+it can be hit in, `poise` what blows use up, `keep` the distance it keeps, `hunts` its target.
+
+Choose the **type** at the top of an object's **NPC Agent**. Change a number in the file,
+and it is another for every object of the type, also in scenes that are not open. What an
+object has itself stays:
+
+- **What the AI goes by** (senses, movement, attack): a value you change on the object is its
+  own from then on. The Inspector lists them; the **x** gives one back to the type. The scene
+  file holds the type's name and the object's own values, nothing else. An object that
+  already had other values than a new agent keeps them when it gets a type.
+- **Health, attributes, tags, blade and death** are put on when the object comes into the
+  running game, so they are not in the Inspector while editing. For a value of its own give
+  the object the component: an **Attributes** with a Health of 400, a **Mortal** with its own
+  loot. Of attributes only the ones it has count as its own; a Mortal, a Melee Fighter or a
+  Combat Actor counts whole.
+
+A file changed while the game runs changes how those on the field move and see at once; its
+health is that of the ones placed from then on. Objects without a type are as they always
+were. A type that is not there is red in the Inspector and in the log.
+
+`engine/core/ecs/gameplay_enemy.h` has the fields, `gameplay_enemy_body.h` what is given in
+Play, `editor/include/enemy_types.h` whose value counts. `tools/prefab_check` changes a
+number in a file and looks at three objects of the type.
+
 ## Placing them while the game runs
 
 An object with a **Spawner** (Inspector, Gameplay) places a prefab again and again:

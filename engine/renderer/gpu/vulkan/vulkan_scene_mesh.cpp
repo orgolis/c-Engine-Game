@@ -144,64 +144,8 @@ void Mesh::destroy() {
     device_ = nullptr;
 }
 
-std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
-                                   const std::vector<SceneVertex>& vertices,
-                                   const std::vector<uint32_t>& indices,
-                                   std::vector<Submesh> submeshes,
-                                   VkBufferUsageFlags extra_vbo_usage,
-                                   UploadBatch* batch,
-                                   bool bake_meshlets,
-                                   const std::vector<schizo::assets::VertexColor>& colors) {
-    if (!device || vertices.empty() || indices.empty()) {
-        spdlog::error("Mesh::create: invalid args (vertices={}, indices={})",
-                      vertices.size(), indices.size());
-        return nullptr;
-    }
-
-    auto out     = std::unique_ptr<Mesh>(new Mesh());
-    out->device_ = device;
-    out->vertex_count_ = static_cast<uint32_t>(vertices.size());
-    out->index_count_  = static_cast<uint32_t>(indices.size());
-
-    // Compute bounding box from vertex positions.
-    {
-        glm::vec3 min(1e9f);
-        glm::vec3 max(-1e9f);
-        for (const auto& v : vertices) {
-            min = glm::min(min, v.position);
-            max = glm::max(max, v.position);
-        }
-        out->bounding_box_ = AABB(min, max);
-    }
-
-    if (submeshes.empty()) {
-        // No submeshes supplied: synthesise a single submesh covering the
-        // whole index buffer at a single LOD tier.
-        Submesh s{};
-        s.material_index = 0;
-        MeshLod lod{};
-        lod.index_offset = 0;
-        lod.index_count  = out->index_count_;
-        lod.distance_threshold = 0.0f;
-        s.lods.push_back(lod);
-        submeshes.push_back(std::move(s));
-    } else {
-        // Caller supplied submeshes but without LODs: synthesise a single
-        // LOD per submesh that covers the whole submesh range. Detect this
-        // by an empty `lods` vector and read from the legacy fields if the
-        // caller set them via a pre-LOD-aware path. Otherwise leave alone.
-        for (auto& s : submeshes) {
-            if (s.lods.empty()) {
-                MeshLod lod{};
-                lod.index_offset = 0;
-                lod.index_count  = out->index_count_;
-                lod.distance_threshold = 0.0f;
-                s.lods.push_back(lod);
-            }
-        }
-    }
-    out->submeshes_ = std::move(submeshes);
-
+void Mesh::make_meshlets(const std::vector<SceneVertex>& vertices, std::vector<uint32_t>& indices, std::vector<Submesh>& submeshes) {
+    if (vertices.empty()) return;
     // -----------------------------------------------------------------------
     // Meshlet baking — per submesh, for LOD 0 only.
     //
@@ -215,20 +159,18 @@ std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
     // benefit, and reordering them would invalidate the LOD index
     // sequence.
     // -----------------------------------------------------------------------
-    std::vector<uint32_t> mutable_indices = bake_meshlets ? indices : std::vector<uint32_t>{};
     constexpr size_t MAX_MESHLET_VERTICES  = 64;
     constexpr size_t MAX_MESHLET_TRIANGLES = 124;
     constexpr float  CONE_WEIGHT           = 0.5f;
     constexpr size_t MIN_TRIS_TO_BAKE      = 256; // below this, brute draw is faster
 
-    for (auto& sm : out->submeshes_) {
-        if (!bake_meshlets) break;   // caller rebuilds this mesh too often to pay for it
+    for (auto& sm : submeshes) {
         if (sm.lods.empty()) continue;
         auto& lod0 = sm.lods[0];
         if (lod0.index_count < MIN_TRIS_TO_BAKE * 3) continue;
-        if (lod0.index_offset + lod0.index_count > mutable_indices.size()) continue;
+        if (lod0.index_offset + lod0.index_count > indices.size()) continue;
 
-        const uint32_t* src   = mutable_indices.data() + lod0.index_offset;
+        const uint32_t* src   = indices.data() + lod0.index_offset;
         const size_t   src_n = lod0.index_count;
 
         const size_t max_meshlets = meshopt_buildMeshletsBound(
@@ -247,6 +189,7 @@ std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
         // Rebuild LOD 0's indices in meshlet order; record per-meshlet ranges
         // and bounds.
         std::vector<uint32_t> rebuilt; rebuilt.reserve(src_n);
+        sm.lod0_meshlets.clear();
         sm.lod0_meshlets.reserve(actual_count);
 
         for (const auto& rm : raw_meshlets) {
@@ -278,14 +221,92 @@ std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
         // bail on this submesh to avoid corrupting the index buffer.
         if (rebuilt.size() == src_n) {
             std::copy(rebuilt.begin(), rebuilt.end(),
-                      mutable_indices.begin() + lod0.index_offset);
+                      indices.begin() + lod0.index_offset);
         } else {
-            spdlog::warn("Mesh::create: meshlet rebuild changed index count ({} → {}), "
+            spdlog::warn("Mesh: meshlet rebuild changed index count ({} → {}), "
                          "keeping original ordering — meshlet culling disabled for this submesh",
                          src_n, rebuilt.size());
             sm.lod0_meshlets.clear();
         }
     }
+}
+
+std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
+                                   const std::vector<SceneVertex>& vertices,
+                                   const std::vector<uint32_t>& indices,
+                                   std::vector<Submesh> submeshes,
+                                   VkBufferUsageFlags extra_vbo_usage,
+                                   UploadBatch* batch,
+                                   bool bake_meshlets,
+                                   const std::vector<schizo::assets::VertexColor>& colors) {
+    if (!device || vertices.empty() || indices.empty()) {
+        spdlog::error("Mesh::create: invalid args (vertices={}, indices={})",
+                      vertices.size(), indices.size());
+        return nullptr;
+    }
+
+    if (submeshes.empty()) {
+        // No submeshes supplied: synthesise a single submesh covering the
+        // whole index buffer at a single LOD tier.
+        Submesh s{};
+        s.material_index = 0;
+        MeshLod lod{};
+        lod.index_offset = 0;
+        lod.index_count  = static_cast<uint32_t>(indices.size());
+        lod.distance_threshold = 0.0f;
+        s.lods.push_back(lod);
+        submeshes.push_back(std::move(s));
+    } else {
+        // Caller supplied submeshes but without LODs: synthesise a single
+        // LOD per submesh that covers the whole submesh range. Detect this
+        // by an empty `lods` vector and read from the legacy fields if the
+        // caller set them via a pre-LOD-aware path. Otherwise leave alone.
+        for (auto& s : submeshes) {
+            if (s.lods.empty()) {
+                MeshLod lod{};
+                lod.index_offset = 0;
+                lod.index_count  = static_cast<uint32_t>(indices.size());
+                lod.distance_threshold = 0.0f;
+                s.lods.push_back(lod);
+            }
+        }
+    }
+    std::vector<uint32_t> ordered;
+    if (bake_meshlets) {
+        ordered = indices;
+        make_meshlets(vertices, ordered, submeshes);
+    }
+    std::vector<CardVertex> card(vertices.size());
+    std::transform(vertices.begin(), vertices.end(), card.begin(), [](const SceneVertex& v) { return to_card(v); });
+    return create(device, card, bake_meshlets ? ordered : indices, std::move(submeshes), extra_vbo_usage, batch, colors);
+}
+
+std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
+                                   const std::vector<CardVertex>& vertices,
+                                   const std::vector<uint32_t>& indices,
+                                   std::vector<Submesh> submeshes,
+                                   VkBufferUsageFlags extra_vbo_usage,
+                                   UploadBatch* batch,
+                                   const std::vector<schizo::assets::VertexColor>& colors) {
+    if (!device || vertices.empty() || indices.empty()) return nullptr;
+
+    auto out     = std::unique_ptr<Mesh>(new Mesh());
+    out->device_ = device;
+    out->vertex_count_ = static_cast<uint32_t>(vertices.size());
+    out->index_count_  = static_cast<uint32_t>(indices.size());
+
+    // Compute bounding box from vertex positions.
+    {
+        glm::vec3 min(1e9f);
+        glm::vec3 max(-1e9f);
+        for (const auto& v : vertices) {
+            min = glm::min(min, v.position);
+            max = glm::max(max, v.position);
+        }
+        out->bounding_box_ = AABB(min, max);
+    }
+
+    out->submeshes_ = std::move(submeshes);
 
     // Add the AS-build + device-address usage bits when the device
     // supports ray tracing — they're harmless on non-RT paths and let
@@ -316,18 +337,20 @@ std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
         // caller owns the flush and pays for one submit across many meshes.
         UploadBatch local(device);
         UploadBatch& up = batch ? *batch : local;
-        const std::vector<uint32_t>& ordered = bake_meshlets ? mutable_indices : indices;
-        if (!batch) up.reserve(sizeof(SceneVertex) * vertices.size() + behind_bytes + sizeof(uint32_t) * ordered.size() + 32);
-        create_device_buffer(device, vbo_usage,
-                             sizeof(SceneVertex) * vertices.size(),
-                             vertices.data(), up,
+        std::vector<uint16_t> small;
+        if (out->index_size() == 2) {
+            small.assign(indices.begin(), indices.end());
+            if (small.size() % 2) small.push_back(0);   // whole words: a ray's shader reads them so
+        }
+        const void*        corners      = small.empty() ? static_cast<const void*>(indices.data()) : small.data();
+        const VkDeviceSize corner_bytes = small.empty() ? sizeof(uint32_t) * indices.size() : sizeof(uint16_t) * small.size();
+        if (!batch) up.reserve(sizeof(CardVertex) * vertices.size() + behind_bytes + corner_bytes + 32);
+        create_device_buffer(device, vbo_usage, sizeof(CardVertex) * vertices.size(), vertices.data(), up,
                              out->vbo_, out->vbo_alloc_, behind.data(), behind_bytes);
-        create_device_buffer(device, ibo_usage,
-                             sizeof(uint32_t) * ordered.size(),
-                             ordered.data(), up,
-                             out->ibo_, out->ibo_alloc_);
+        create_device_buffer(device, ibo_usage, corner_bytes, corners, up, out->ibo_, out->ibo_alloc_);
     } catch (const std::exception& e) {
         spdlog::error("Mesh::create: {}", e.what());
+        out->destroy();      // nobody has seen it: nobody needs to hear of its end, least of all from a worker
         return nullptr;
     }
 
@@ -343,19 +366,19 @@ void Mesh::bind(VkCommandBuffer cmd) const {
     // 0: the vertices. 1: the corners' colours behind them -- without any, a step of 0 from
     // one vertex to the next lets all of them read the one white there.
     const VkBuffer     from[2]   = {vbo_, vbo_};
-    const VkDeviceSize at[2]     = {0, sizeof(SceneVertex) * VkDeviceSize{vertex_count_}};
-    const VkDeviceSize stride[2] = {sizeof(SceneVertex), has_colors_ ? sizeof(schizo::assets::VertexColor) : 0};
+    const VkDeviceSize at[2]     = {0, sizeof(CardVertex) * VkDeviceSize{vertex_count_}};
+    const VkDeviceSize stride[2] = {sizeof(CardVertex), has_colors_ ? sizeof(schizo::assets::VertexColor) : 0};
     if (const auto with_strides = device_->bind_vertex_buffers_with_strides())
         with_strides(cmd, 0, 2, from, at, nullptr, stride);
     else
         vkCmdBindVertexBuffers(cmd, 0, 2, from, at);
-    vkCmdBindIndexBuffer(cmd, ibo_, 0, VK_INDEX_TYPE_UINT32);
+    vkCmdBindIndexBuffer(cmd, ibo_, 0, index_type());
 }
 
 void Mesh::bind_shape(VkCommandBuffer cmd) const {
     const VkDeviceSize at = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &vbo_, &at);
-    vkCmdBindIndexBuffer(cmd, ibo_, 0, VK_INDEX_TYPE_UINT32);
+    vkCmdBindIndexBuffer(cmd, ibo_, 0, index_type());
 }
 
 void Mesh::draw_submesh(VkCommandBuffer cmd, size_t submesh_idx,
@@ -512,17 +535,17 @@ void Mesh::generate_lods(const std::vector<SceneVertex>& vertices,
 VkVertexInputBindingDescription Mesh::vertex_binding() {
     VkVertexInputBindingDescription b{};
     b.binding   = 0;
-    b.stride    = sizeof(SceneVertex);
+    b.stride    = sizeof(CardVertex);
     b.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
     return b;
 }
 
 std::vector<VkVertexInputAttributeDescription> Mesh::vertex_attributes() {
     std::vector<VkVertexInputAttributeDescription> a(4);
-    a[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT,    offsetof(SceneVertex, position)};
-    a[1] = {1, 0, VK_FORMAT_R32G32B32_SFLOAT,    offsetof(SceneVertex, normal)};
-    a[2] = {2, 0, VK_FORMAT_R32G32_SFLOAT,       offsetof(SceneVertex, uv)};
-    a[3] = {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SceneVertex, tangent)};
+    a[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(CardVertex, position)};
+    a[1] = {1, 0, VK_FORMAT_R16G16_SNORM,     offsetof(CardVertex, normal)};    // tools/card_vertex.glsl unpacks both
+    a[2] = {2, 0, VK_FORMAT_R32G32_SFLOAT,    offsetof(CardVertex, uv)};
+    a[3] = {3, 0, VK_FORMAT_R32_UINT,         offsetof(CardVertex, tangent)};
     return a;
 }
 

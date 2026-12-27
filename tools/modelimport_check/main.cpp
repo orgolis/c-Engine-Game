@@ -21,6 +21,8 @@
 #include "collider_mesh.h"                  // the triangles a Mesh collider takes from a file
 #include "mesh_tangents.h"
 #include "test_models.h"
+#include "vulkan/card_vertex.h"
+#include "vulkan/ready_model_file.h"        // a finished model, kept from one start to the next
 #include "vulkan/vulkan_gltf_loader.h"      // what the renderer draws
 #include "vulkan/vulkan_scene_mesh.h"
 #include "vulkan/two_sided.h"
@@ -124,7 +126,7 @@ ImportedScene as_model(const std::vector<ImportedVertex>& v) {
 /// What is wrong with this face in any of the three that read a glTF: the cooked file, the
 /// picture and the Mesh collider. In the picture the tangents count too, along `across`, and
 /// cross(normal, tangent) * w up in the picture: a normal map is lit by them.
-std::string wrong_in_any(const std::string& file, const V3 (&at)[4], V3 normal, V3 across = {1, 0, 0}) {
+std::string wrong_in_any(const std::string& file, const V3 (&at)[4], V3 normal, V3 across = {1, 0, 0}, bool slanted = false) {
     std::string why;
     ImportedScene cooked;
     if (!import_gltf(file, cooked, &why)) return "not read: " + why;
@@ -144,6 +146,22 @@ std::string wrong_in_any(const std::string& file, const V3 (&at)[4], V3 normal, 
     }
     if (const std::string w = wrong(as_model(drawn), at, normal); !w.empty()) return "the picture has " + w;
     if (!tangents.empty()) return tangents;
+
+    // What the head of the file says of itself, without its numbers: how far it reaches and how
+    // much it shows. The models of a scene are put in order by that before they are read.
+    gws::renderer::gpu::GltfLoader::Header head;
+    if (!gws::renderer::gpu::GltfLoader::peek(file, head)) return "its head is not read";
+    glm::vec3 lo(1e30f), hi(-1e30f);
+    for (const ImportedVertex& v : drawn) { lo = glm::min(lo, glm::vec3(v.px, v.py, v.pz)); hi = glm::max(hi, glm::vec3(v.px, v.py, v.pz)); }
+    // A slanted part is said to be larger than it is: only the box of its own points is known.
+    const glm::vec3 under = lo - head.box.min, over = head.box.max - hi;
+    const float     least = std::min({under.x, under.y, under.z, over.x, over.y, over.z}), most = std::max({under.x, under.y, under.z, over.x, over.y, over.z});
+    if (least < -0.001f || most > (slanted ? glm::distance(lo, hi) : 0.001f) || head.triangles != drawn.size() / 3 || head.bytes == 0) {
+        char b[200];
+        std::snprintf(b, sizeof b, "its head says %.3f %.3f %.3f to %.3f %.3f %.3f and %llu triangles", head.box.min.x, head.box.min.y, head.box.min.z,
+                      head.box.max.x, head.box.max.y, head.box.max.z, static_cast<unsigned long long>(head.triangles));
+        return b;
+    }
 
     std::vector<glm::vec3> solid;
     if (!schizo::editor::collider_triangles(file, solid)) return "the collider does not read it";
@@ -308,7 +326,7 @@ int run() {
         How g;
         g.face = &lies;
         write(dir / "placed.gltf", gltf(g, {.order = {0, 2, 1, 0, 3, 2}, .nodes = nodes_json(chain)}));
-        const std::string w = wrong_in_any(utf8(dir / "placed.gltf"), kSlanted.corner, kSlanted.normal);
+        const std::string w = wrong_in_any(utf8(dir / "placed.gltf"), kSlanted.corner, kSlanted.normal, {1, 0, 0}, true);
         check(w.empty(), "placed.gltf: the picture, the collider and the cooked file" + (w.empty() ? "" : ": " + w));
     }
 
@@ -641,9 +659,127 @@ int run() {
 
 }  // namespace
 
+// What the card gets of a vertex says the same as the vertex.
+void packed_vertices() {
+    using namespace gws::renderer::gpu;
+    std::printf("A vertex as the card keeps it:\n");
+    float normal_off = 0, tangent_off = 0, wood_off = 0;      // the worst angle, in degrees
+    bool  codes = true;
+    const auto angle = [](const glm::vec3& a, const glm::vec3& b) { return glm::degrees(std::atan2(glm::length(glm::cross(a, b)), glm::dot(a, b))); };
+    const float hands[] = {-1.0f, 1.0f, 2.0f, 3.0f, 4.0f, 8.0f, 100.0f};
+    const float bones[] = {101.0f, 4096.0f, 131071.0f};
+    constexpr int N = 20000;
+    for (int i = 0; i < N; ++i) {
+        const float y = 1.0f - 2.0f * (static_cast<float>(i) + 0.5f) / N, r = std::sqrt(1.0f - y * y), a = static_cast<float>(i) * 2.39996f;
+        const glm::vec3 d(r * std::cos(a), y, r * std::sin(a));
+        const glm::vec4 t = unpack_tangent(pack_tangent({d, hands[i % 7]})), w = unpack_tangent(pack_tangent({d, bones[i % 3]}));
+        normal_off  = std::max(normal_off, angle(d, unpack_normal(pack_normal(d))));
+        tangent_off = std::max(tangent_off, angle(d, glm::vec3(t)));
+        wood_off    = std::max(wood_off, angle(d, glm::vec3(w)));
+        codes       = codes && t.w == hands[i % 7] && w.w == bones[i % 3];
+    }
+    char b[120];
+    std::snprintf(b, sizeof b, "a normal is off by %.4f degrees at most, a tangent by %.3f, one of a tree's wood by %.2f", normal_off, tangent_off, wood_off);
+    // Half a step off both ways, where the octahedron stretches most: 1.93 degrees with 7 bits.
+    check(normal_off < 0.005f && tangent_off < 0.06f && wood_off < 1.94f, b);
+    check(codes, "the hand of a tangent, a plant's kind and the number of a bone stay as they are");
+    bool axes = true;
+    for (int k = 0; k < 3; ++k)
+        for (const float s : {-1.0f, 1.0f}) {
+            glm::vec3 d(0.0f);
+            d[k] = s;
+            axes = axes && glm::distance(unpack_normal(pack_normal(d)), d) < 1e-6f && glm::distance(glm::vec3(unpack_tangent(pack_tangent({d, 1.0f}))), d) < 1e-6f;
+        }
+    check(axes, "the axes are hit exactly");
+    const glm::vec3 none = unpack_normal(pack_normal(glm::vec3(0.0f)));
+    check(std::abs(glm::length(none) - 1.0f) < 1e-6f, "a direction of no length becomes one that has a length");
+}
+
+// A finished model comes back from its bytes as it was, and never from bytes that are not right.
+void kept_model() {
+    using namespace gws::renderer::gpu;
+    std::printf("A model kept from one start to the next:\n");
+    ReadyModel m;
+    m.meshes.resize(2);                         // the second without anything: it only keeps its place
+    ReadyMesh& hills = m.meshes[0];
+    constexpr uint32_t n = 60;
+    for (uint32_t y = 0; y <= n; ++y)
+        for (uint32_t x = 0; x <= n; ++x) {
+            const float h = std::sin(static_cast<float>(x) * 0.3f) * std::cos(static_cast<float>(y) * 0.2f);
+            hills.vertices.push_back({{x, h, y}, glm::normalize(glm::vec3(-h, 1.0f, h)), {x * 0.1f, y * 0.1f}, {1.0f, 0.0f, 0.0f, x % 2 ? -1.0f : 1.0f}});
+            hills.colors.push_back({});
+            const uint32_t at = y * (n + 1) + x;
+            if (x < n && y < n) for (const uint32_t c : {at, at + n + 1, at + n + 2, at, at + n + 2, at + 1}) hills.indices.push_back(c);
+        }
+    hills.submeshes.push_back({});
+    hills.submeshes[0].lods.push_back({0, static_cast<uint32_t>(hills.indices.size()), 0.0f});
+    Mesh::generate_lods(hills.vertices, hills.indices, hills.submeshes, {0.5f, 0.25f, 0.1f}, {10.0f, 20.0f, 40.0f}, hills.colors);
+    make_clusters(m);
+    hills.double_sided = hills.submeshes[0].closed = true;
+    m.pictures.resize(2);
+    m.pictures[0].file                       = "materials/M\xC3\xBCnchen.png";
+    m.pictures[0].settings.srgb              = true;
+    m.pictures[0].settings.sampler.address_u = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    m.pictures[1].width = 3; m.pictures[1].height = 2;
+    for (uint8_t i = 0; i < 24; ++i) m.pictures[1].data.push_back(i);
+    m.looks.resize(1);
+    m.looks[0].numbers.roughness_factor = 0.25f;
+    m.looks[0].pictures = {0, 1, -1, -1, -1};
+    m.draws.push_back({0, 0, 0, glm::translate(glm::mat4(1.0f), glm::vec3(1, 2, 3)), true});
+    check(to_bytes(m).empty(), "one whose points are not packed for the card is not kept");
+    for (ReadyMesh& mesh : m.meshes) mesh.pack();
+
+    const std::vector<unsigned char> bytes = to_bytes(m);
+    const auto back = from_bytes(bytes);
+    const auto as_is = [](const auto& a, const auto& b) { return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0); };
+    // The corners of a triangle may begin at another one; its order and its front stay.
+    const auto same_triangles = [](const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) {
+        bool same = a.size() == b.size();
+        for (size_t i = 0; same && i + 2 < a.size(); i += 3) {
+            bool one = false;
+            for (size_t turn = 0; turn < 3; ++turn) one = one || (a[i] == b[i + turn] && a[i + 1] == b[i + (turn + 1) % 3] && a[i + 2] == b[i + (turn + 2) % 3]);
+            same = one;
+        }
+        return same;
+    };
+    bool same = back && back->meshes.size() == 2 && back->meshes[1].points() == 0 && back->bytes_on_card() == m.bytes_on_card() && back->triangles() == m.triangles();
+    if (same) {
+        const ReadyMesh &a = m.meshes[0], &b = back->meshes[0];
+        same = as_is(a.card, b.card) && as_is(a.colors, b.colors) && same_triangles(a.indices, b.indices) && b.double_sided && b.submeshes.size() == 1 && b.submeshes[0].closed &&
+               !b.submeshes[0].corners_turned && as_is(a.submeshes[0].lods, b.submeshes[0].lods) && as_is(a.submeshes[0].lod0_meshlets, b.submeshes[0].lod0_meshlets);
+        check(a.submeshes[0].lods.size() == 4 && a.submeshes[0].lod0_meshlets.size() > 10, "it has four levels and " + std::to_string(a.submeshes[0].lod0_meshlets.size()) + " clusters");
+    }
+    check(same, "points, corners, levels and clusters come back as they were");
+    check(back && back->pictures[0].file == m.pictures[0].file && back->pictures[0].settings.srgb && !back->pictures[0].usable() &&
+          back->pictures[0].settings.sampler == m.pictures[0].settings.sampler && back->pictures[1].width == 3 && as_is(back->pictures[1].data, m.pictures[1].data),
+          "a picture in a file as its name, one inside as its dots");
+    check(back && back->looks[0].numbers.roughness_factor == 0.25f && back->looks[0].pictures == m.looks[0].pictures && back->draws[0].at == m.draws[0].at && back->draws[0].blend,
+          "and its looks and where they are drawn");
+    check(bytes.size() * 2 < m.bytes_on_card(), std::to_string(bytes.size()) + " bytes for " + std::to_string(m.bytes_on_card()) + " on the card");
+
+    bool refused = true;
+    for (size_t cut = 0; cut < bytes.size(); cut += 1 + bytes.size() / 300) refused = refused && !from_bytes({bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(cut)});
+    std::vector<unsigned char> longer = bytes;
+    longer.push_back(0);
+    check(refused && !from_bytes(longer), "cut off anywhere, or too long, it is refused");
+    size_t taken = 0;
+    for (size_t i = 0; i < 3000; ++i) {         // one byte changed: refused, or still a model whose numbers stay within it
+        std::vector<unsigned char> spoilt = bytes;
+        spoilt[(i * 7919) % spoilt.size()] ^= static_cast<unsigned char>(1u << i % 8);
+        const auto got = from_bytes(spoilt);
+        if (!got) continue;
+        ++taken;
+        for (const ReadyMesh& mesh : got->meshes)
+            for (const uint32_t c : mesh.indices) if (c >= mesh.points()) refused = false;
+    }
+    check(refused, "3,000 spoilt ones never point outside (" + std::to_string(taken) + " are still models; the checksum refuses those)");
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     try {
+        packed_vertices();
+        kept_model();
         return run();
     } catch (const std::exception& e) {      // nothing came out where a test looked for a mesh, for one
         std::printf("  FAIL it stops here: %s\n", e.what());

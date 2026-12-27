@@ -1,6 +1,8 @@
 #include "component_inspector.h"
+#include "number_field.h"
 
 #include "asset_browser_panel.h"
+#include "definition_form.h"
 #include "ecs_bridge.h"
 #include "entity.h"
 #include "ecs/world.h"
@@ -71,7 +73,7 @@ bool draw_field(const gws::reflect::FieldInfo& f, void* p) {
 
     if (f.type_id == TID_FLOAT) {
         float* v = static_cast<float*>(p);
-        if (f.attr.has_range) return ImGui::SliderFloat(label, v, f.attr.range_min, f.attr.range_max);
+        if (f.attr.has_range) return schizo::editor::field::Number(label, v, f.attr.range_min, f.attr.range_max);
         return ImGui::DragFloat(label, v, 0.1f);
     }
     if (f.type_id == TID_I32) return ImGui::DragInt(label, static_cast<int*>(p));
@@ -107,7 +109,7 @@ bool draw_attribute_set(void* comp) {
         ImGui::PushID(static_cast<int>(i));
         char buf[64]; std::snprintf(buf, sizeof(buf), "%s", a.name.c_str());
         if (ImGui::InputText("name", buf, sizeof(buf))) { a.name = buf; changed = true; }
-        if (ImGui::SliderFloat("current", &a.current, a.min, a.max)) changed = true;
+        if (schizo::editor::field::Number("current", &a.current, a.min, a.max)) changed = true;
         if (ImGui::DragFloat("base", &a.base, 0.5f)) changed = true;
         if (ImGui::DragFloat("min", &a.min, 0.5f))   changed = true;
         if (ImGui::DragFloat("max", &a.max, 0.5f))   changed = true;
@@ -800,6 +802,8 @@ bool draw_mortal(ecs::World& w, ecs::Entity e, void* comp) {
     if (m.dead) ImGui::TextDisabled("dead for %.1f s", m.dead_time);
 
     ImGui::SeparatorText("What it drops");
+    if (definition_combo("loot table", "loot", m.table, project_names(), "(the list below)")) changed = true;
+    ImGui::SetItemTooltip("A loot table of the project (assets/gameplay/loot). A list of its own counts instead.");
     int remove = -1;
     for (size_t i = 0; i < m.loot.size(); ++i) {
         ecs::DropEntry& d = m.loot[i];
@@ -811,7 +815,7 @@ bool draw_mortal(ecs::World& w, ecs::Entity e, void* comp) {
         if (ImGui::DragFloat("weight", &d.weight, 0.05f, 0.0f, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) changed = true;
         ImGui::SetItemTooltip("Each roll picks one line of this list. Twice the weight, picked twice as often.");
         float percent = d.chance * 100.0f;
-        if (ImGui::SliderFloat("chance", &percent, 0.0f, 100.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp)) { d.chance = percent / 100.0f; changed = true; }
+        if (schizo::editor::field::Number("chance", &percent, 0.0f, 100.0f, "%.0f %%")) { d.chance = percent / 100.0f; changed = true; }
         ImGui::SetItemTooltip("When this line is picked: how often there is something in it.");
         ImGui::Separator();
         ImGui::PopID();
@@ -908,9 +912,9 @@ bool draw_melee_fighter(void* comp) {
     }
     if (ImGui::DragFloat("blade radius", &m.blade_radius, 0.005f, 0.0f, 2.0f, "%.3f m")) changed = true;
     ImGui::SeparatorText("as an NPC");
-    if (ImGui::SliderFloat("aggression", &m.aggression, 0.0f, 1.0f, "%.2f")) changed = true;
+    if (schizo::editor::field::Number("aggression", &m.aggression, 0.0f, 1.0f, "%.2f")) changed = true;
     ImGui::SetItemTooltip("How soon it attacks once in reach, and how long its combos run.");
-    if (ImGui::SliderFloat("defense", &m.defense, 0.0f, 1.0f, "%.2f")) changed = true;
+    if (schizo::editor::field::Number("defense", &m.defense, 0.0f, 1.0f, "%.2f")) changed = true;
     ImGui::SetItemTooltip("How often it guards or dodges a swing it sees coming.");
     if (const ecs::MovesetDef* ms = ecs::find_moveset(wd ? wd->moveset : m.moveset))
         ImGui::TextDisabled("%s: %d moves%s", ms->name.empty() ? ms->id.c_str() : ms->name.c_str(), static_cast<int>(ms->moves.size()),
@@ -1028,7 +1032,7 @@ bool draw_needs(void* comp) {
 bool draw_sanity(void* comp) {
     auto& s = *static_cast<ecs::Sanity*>(comp);
     bool changed = false;
-    if (ImGui::SliderFloat("sanity", &s.value, 0.0f, s.max)) changed = true;
+    if (schizo::editor::field::Number("sanity", &s.value, 0.0f, s.max)) changed = true;
     if (ImGui::DragFloat("max", &s.max, 1.0f, 1.0f, 0.0f)) changed = true;
     if (ImGui::DragFloat("dark drain/s", &s.dark_drain, 0.1f)) changed = true;
     if (ImGui::DragFloat("light regen/s", &s.light_regen, 0.1f)) changed = true;
@@ -1074,7 +1078,7 @@ bool draw_awareness(void* comp) {
 }
 bool draw_stealth(void* comp) {
     auto& s = *static_cast<ecs::Stealth*>(comp);
-    if (ImGui::SliderFloat("detectability", &s.detectability, 0.0f, 2.0f)) return true;
+    if (schizo::editor::field::Number("detectability", &s.detectability, 0.0f, 2.0f)) return true;
     ImGui::TextDisabled("< 1 = stealthier (crouch / cover)");
     return false;
 }

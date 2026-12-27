@@ -17,13 +17,17 @@
 // definition_types() is the one list of the kinds. Whoever asks "is this such a
 // file", "which ones are there", "what does a new one look like" asks it: the
 // loader, the asset browser, the Items window, the online game's check that both
-// sides have the same things. A new kind is one more row.
+// sides have the same things. A new kind is one more row. What such a thing has for
+// fields its description says (definition_text.h): `fields`.
 //
 // What counts when a thing is there twice: a file of its own before a block in an
 // .items file, else the last one in the order of definition_files(). A tree's own
 // file counts for the whole tree.
 
+#include "gameplay_enemy.h"
 #include "gameplay_item_file.h"
+#include "gameplay_loot.h"
+#include "gameplay_mode.h"
 
 #include <algorithm>
 #include <cctype>
@@ -31,6 +35,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -120,6 +125,9 @@ private:
 };
 template <auto Read, auto Catalog>
 std::unique_ptr<DefinitionList> definition_list() { return std::make_unique<DefinitionListOf<Read, Catalog>>(); }
+/// Everything of a kind that the game has.
+template <auto Catalog>
+void each_in_game(const std::function<void(const void*)>& fn) { for (const auto& d : Catalog()) fn(&d); }
 }  // namespace detail
 
 struct DefinitionType {
@@ -132,42 +140,54 @@ struct DefinitionType {
     float       color[3];
     const char* starter;    // the text of a new one; {id} is its id
     std::unique_ptr<DefinitionList> (*list)();
+    const def::Fields& (*fields)();
+    void (*each)(const std::function<void(const void*)>& fn);     // in the game now
     const char* whole = nullptr;          // a thing of several blocks: the line that says which one a block belongs to ...
     const char* whole_unnamed = nullptr;  // ... and which it is without such a line
 };
 
 inline const std::vector<DefinitionType>& definition_types() {
     using detail::definition_list;
+    using detail::each_in_game;
     static const std::vector<DefinitionType> types = {
         {"item", ".item", "Item", "Items", "items", "It", {0.95f, 0.80f, 0.40f},
          "item {id}\n  name New Item\n  kind consumable          # misc|weapon|armor|consumable|material|currency\n"
          "  max_stack 10\n  weight 0.1\n  on_use Health 25\nend\n",
-         &definition_list<&parse_items_text, &item_registry>},
+         &definition_list<&parse_items_text, &item_registry>, &item_fields, &each_in_game<&item_registry>},
         {"weapon", ".weapon", "Weapon", "Weapons", "weapons", "We", {0.95f, 0.50f, 0.40f},
          "weapon {id}\n  name New Weapon\n  fire auto                # semi | auto | burst\n  damage 20 kinetic\n  rpm 600\n"
          "  magazine 30\n  reload 1.8\n  spread 0.6\n  bloom 0.35 5\n  recoil 0.8 0.4\n  aim 0.75 0.3\n  tracer 3\n"
          "  impact 0.12\n  flash\nend\n",
-         &definition_list<&parse_weapons_text, &weapon_registry>},
+         &definition_list<&parse_weapons_text, &weapon_registry>, &weapon_fields, &each_in_game<&weapon_registry>},
         {"ability", ".ability", "Ability", "Abilities", "abilities", "Ab", {0.60f, 0.65f, 1.00f},
          "ability {id}\n  name New Ability\n  cooldown 3\n  target aimed\n  range 30\n  damage 35 fire\nend\n",
-         &definition_list<&parse_abilities_text, &ability_def_registry>},
+         &definition_list<&parse_abilities_text, &ability_def_registry>, &ability_fields, &each_in_game<&ability_def_registry>},
         {"status", ".status", "Status", "Statuses", "statuses", "St", {0.55f, 0.90f, 0.60f},
          "status {id}\n  name New Status\n  duration 5\n  stacks 1\n  mod Speed -1\nend\n",
-         &definition_list<&parse_statuses_text, &status_def_registry>},
+         &definition_list<&parse_statuses_text, &status_def_registry>, &status_fields, &each_in_game<&status_def_registry>},
         {"perk", ".perk", "Perk", "Perks", "perks", "Pe", {0.90f, 0.60f, 0.95f},
          "perk {id}\n  name New Perk\n  mod Damage 10\nend\n",
-         &definition_list<&parse_perks_text, &perk_def_registry>},
+         &definition_list<&parse_perks_text, &perk_def_registry>, &perk_fields, &each_in_game<&perk_def_registry>},
         {"skill", ".skilltree", "Skill tree", "Skill trees", "skilltrees", "Tr", {0.45f, 0.85f, 0.80f},
          "skill {id}_first\n  name First Skill\n  tree {id}\n  cost 1\n  grant Health 25\nend\n\n"
          "skill {id}_second\n  name Second Skill\n  tree {id}\n  cost 1\n  requires {id}_first\nend\n",
-         &definition_list<&parse_skills_text, &skill_def_registry>, "tree", "default"},
+         &definition_list<&parse_skills_text, &skill_def_registry>, &skill_fields, &each_in_game<&skill_def_registry>, "tree", "default"},
         {"moveset", ".moveset", "Moveset", "Movesets", "movesets", "Mo", {0.85f, 0.70f, 0.55f},
          "moveset {id}\n  name New Moveset\n  attack light1\n    input light\n    clip Sword_Light_1\n    hit 0.25 0.40\n"
          "    cancel 0.55\n    finish 0.90\n    stamina 12\nend\n",
-         &definition_list<&parse_movesets_text, &moveset_registry>},
+         &definition_list<&parse_movesets_text, &moveset_registry>, &moveset_fields, &each_in_game<&moveset_registry>},
         {"effect", ".effect", "Effect", "Effects", "effects", "Ef", {1.00f, 0.65f, 0.75f},
          "effect {id}\n  layer sparks count 12 life 0.2 0.5 speed 2 6 spread 180 size 0.05 0.02 color 5 3 1.2 1 to 2 0.5 0.1 0 gravity 9.8\nend\n",
-         &definition_list<&schizo::vfx::parse_effects_text, &schizo::vfx::effect_registry>},
+         &definition_list<&schizo::vfx::parse_effects_text, &schizo::vfx::effect_registry>, &schizo::vfx::effect_fields, &each_in_game<&schizo::vfx::effect_registry>},
+        {"enemy", ".enemy", "Enemy", "Enemies", "enemies", "En", {0.90f, 0.35f, 0.35f},
+         "enemy {id}\n  name New Enemy\n  health 100\n  speed 3.5\n  sight 20 100\n  tag team.enemy\nend\n",
+         &definition_list<&parse_enemies_text, &enemy_def_registry>, &enemy_fields, &each_in_game<&enemy_def_registry>},
+        {"loot", ".loot", "Loot table", "Loot tables", "loot", "Lo", {0.80f, 0.75f, 0.35f},
+         "loot {id}\n  name New Loot\n  rolls 1\nend\n",
+         &definition_list<&parse_loot_text, &loot_def_registry>, &loot_fields, &each_in_game<&loot_def_registry>},
+        {"gamemode", ".gamemode", "Game mode", "Game modes", "gamemodes", "Gm", {0.50f, 0.80f, 0.95f},
+         "gamemode {id}\n  name New Mode\n  players 4\n  respawn 6\n  wipe 8\nend\n",
+         &definition_list<&parse_game_modes_text, &game_mode_registry>, &game_mode_fields, &each_in_game<&game_mode_registry>},
     };
     return types;
 }
@@ -178,7 +198,7 @@ inline constexpr const char* kItemsExtension = ".items";
 inline constexpr const char* kGameplayFolder = "assets/gameplay";
 
 inline bool begins_definition(const std::string& word, bool in_block) {
-    if (in_block && (word == "effect" || word == "moveset")) return false;
+    if (in_block && def::detail::is_line_elsewhere(word)) return false;
     const auto& types = definition_types();
     return std::any_of(types.begin(), types.end(), [&](const DefinitionType& t) { return word == t.word; });
 }
@@ -361,6 +381,7 @@ inline int register_items_text(const std::string& text) {
         list->put_in_game(*replaced);
         n += static_cast<int>(list->size());
     }
+    ++definitions_version();
     return n;
 }
 
@@ -386,6 +407,7 @@ inline int load_items_dir(const std::string& dir, std::vector<std::string>* warn
         now.kinds[k].list->put_in_game(*last.replaced.back());
         last.put.push_back(std::move(now.kinds[k].list));
     }
+    ++definitions_version();
     int n = 0;
     for (const auto& list : last.put) n += static_cast<int>(list->size());
     if (warnings) *warnings = std::move(now.warnings);
@@ -393,3 +415,5 @@ inline int load_items_dir(const std::string& dir, std::vector<std::string>* warn
 }
 
 }  // namespace schizo::ecs
+
+#include "gameplay_definition_doc.h"   // a file as a document: its blocks, and what they say

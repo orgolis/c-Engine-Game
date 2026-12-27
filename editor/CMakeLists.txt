@@ -23,6 +23,7 @@ add_library(editor_core STATIC
     src/play_mode_changes.cpp
     src/unsaved_question.cpp
     src/component_inspector.cpp
+    src/definition_form.cpp
     src/sequence.cpp
     src/curve_editor.cpp
     src/timeline_panel.cpp
@@ -157,6 +158,7 @@ target_sources(editor
         src/edit_commands.cpp
         src/editor_commands.cpp
         src/open_documents.cpp
+        src/enemy_types.cpp
         src/definitions_window.cpp
         src/open_project.cpp
         src/assistant_link.cpp
@@ -169,6 +171,10 @@ target_sources(editor
         src/dropped_files.cpp
         src/prefabs.cpp
         src/scene_draws.cpp
+        src/material_pictures.cpp
+        src/model_stream.cpp
+        src/read_model.cpp
+        src/model_memory_ui.cpp
         src/frame_capture.cpp
         src/terrain_brushes.cpp
         src/terrain_materials.cpp
@@ -283,7 +289,7 @@ install(DIRECTORY
 # The licence and the third-party notices travel with every engine package.
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/examples/ability-objects"
         DESTINATION "${GWS_ENGINE_DEST}/examples" COMPONENT engine)
-# LICENSE section 6 requires it, and so do the MIT/BSD components themselves;
+# The engine's own licence goes along, and those of the components ask for it;
 # before 0.8.6 no package carried either file.
 install(FILES ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/THIRD_PARTY_NOTICES.md
         DESTINATION "${GWS_ENGINE_DEST}" COMPONENT engine)

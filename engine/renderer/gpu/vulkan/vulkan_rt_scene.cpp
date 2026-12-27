@@ -468,7 +468,10 @@ void VulkanRtScene::copy_to_real_size(VkCommandBuffer cmd) {
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
                              VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, 1, &mb, 0, nullptr, 0, nullptr);
     }
-    if (real_sizes_.empty() && copied_ > 0) {
+    // While a large map loads there are some each frame: one line in ten seconds is enough.
+    const auto now = std::chrono::steady_clock::now();
+    if (real_sizes_.empty() && copied_ > 0 && now - copies_told_ > std::chrono::seconds(10)) {
+        copies_told_ = now;
         const Holds h = holds();
         spdlog::info("[rt] {} structures copied to their real size, {:.1f} MB less; now {} of {:.1f} MB", copied_,
                      double(saved_bytes_) / (1024.0 * 1024.0), h.structures, double(h.structure_bytes) / (1024.0 * 1024.0));
@@ -729,11 +732,11 @@ VkDeviceAddress VulkanRtScene::ensure_blas(const Mesh* mesh, const Record* parts
         tri.sType                    = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
         tri.vertexFormat             = VK_FORMAT_R32G32B32_SFLOAT;
         tri.vertexData.deviceAddress = vbo_addr;
-        // Stride must match SceneVertex exactly; any mismatch makes the builder
+        // Stride must match CardVertex exactly; any mismatch makes the builder
         // walk past valid data into random memory.
-        tri.vertexStride             = sizeof(SceneVertex);
+        tri.vertexStride             = sizeof(CardVertex);
         tri.maxVertex                = mesh->vertex_count() - 1;
-        tri.indexType                = VK_INDEX_TYPE_UINT32;
+        tri.indexType                = mesh->index_type();
         tri.indexData.deviceAddress  = ibo_addr;
 
         VkAccelerationStructureGeometryKHR g{};
@@ -746,7 +749,7 @@ VkDeviceAddress VulkanRtScene::ensure_blas(const Mesh* mesh, const Record* parts
         VkAccelerationStructureBuildRangeInfoKHR r{};
         r.primitiveCount  = index_count / 3;
         // BYTE offset into the index buffer, not an index count.
-        r.primitiveOffset = index_offset * static_cast<uint32_t>(sizeof(uint32_t));
+        r.primitiveOffset = index_offset * mesh->index_size();
         ranges.push_back(r);
         max_prims.push_back(r.primitiveCount);
     };
@@ -987,7 +990,7 @@ struct RtInstanceDataGpu {
     uint32_t index_count;
     uint32_t vertex_count;
     float    emissive[4];     // [3]: 1 when the corners have colours, which lie behind the vertices;
-                              // and 2 when its backs are surfaces too (two_sided.h)
+                              // 2 when its backs are surfaces too (two_sided.h); 4 for indices of two bytes
 };
 static_assert(sizeof(RtInstanceDataGpu) == 64, "RtInstanceData layout drift");
 } // namespace
@@ -1147,14 +1150,14 @@ void VulkanRtScene::update(VkCommandBuffer cmd, const DrawItem* items, size_t co
                 const Part&     part = records_[i].part;
                 const DrawItem& it   = items[records_[i].draw];
                 d.vbo_addr = o.mesh->vertices;
-                d.ibo_addr = o.mesh->indices + VkDeviceSize{part.index_offset} * sizeof(uint32_t);
+                d.ibo_addr = o.mesh->indices + VkDeviceSize{part.index_offset} * it.mesh->index_size();
                 // Publish the extents the shader validates against. These
                 // describe the SAME snapshot of the mesh as the addresses
                 // on the line above, which is the property that makes the
                 // check meaningful.
                 d.index_count  = part.index_count;
                 d.vertex_count = it.mesh->vertex_count();
-                d.emissive[3]  = it.mesh->has_colors() ? 1.0f : 0.0f;
+                d.emissive[3]  = (it.mesh->has_colors() ? 1.0f : 0.0f) + (it.mesh->index_size() == 2 ? 4.0f : 0.0f);
                 if (it.material != nullptr) {
                     const auto& p = it.material->params();
                     d.base_color[0] = p.base_color_factor.x;

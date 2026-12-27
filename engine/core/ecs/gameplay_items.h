@@ -180,6 +180,7 @@ struct DropEntry {
     float chance = 1.0f;      // 0..1 chance the selected entry actually drops
     int   min_qty = 1, max_qty = 1;
     int   affixes = 0;        // >0 = procedurally roll this many affixes
+    bool operator==(const DropEntry&) const = default;
 };
 struct DropTable { std::vector<DropEntry> entries; int rolls = 1; };
 

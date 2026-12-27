@@ -1,4 +1,5 @@
 #include "viewport_bar.h"
+#include "number_field.h"
 
 #include "editor_state.h"
 #include "render_settings.h"
@@ -19,13 +20,12 @@ void ShowCameraMenu(EditorState& st) {
 
     float speed = camera.GetFlySpeed();
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11.0f);
-    if (ImGui::SliderFloat("Fly speed (m/s)", &speed, 0.5f, 2000.0f, "%.1f", ImGuiSliderFlags_Logarithmic)) camera.SetFlySpeed(speed);
+    if (schizo::editor::field::Number("Fly speed (m/s)", &speed, 0.5f, 2000.0f, "%.1f")) camera.SetFlySpeed(speed);
     ImGui::SetItemTooltip("Near the ground. It grows with height.");
     float reach = camera.GetViewDistance();
     using Settings = schizo::editor::RenderSettings;
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11.0f);
-    if (ImGui::SliderFloat("View distance (m)", &reach, Settings::kMinViewDistance, Settings::kMaxViewDistance, "%.0f",
-                           ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp))
+    if (schizo::editor::field::Number("View distance (m)", &reach, Settings::kMinViewDistance, Settings::kMaxViewDistance, "%.0f"))
         camera.SetViewDistance(reach);
     ImGui::SetItemTooltip("How far the editor shows, for you alone.\nA camera of the game has its own: Far, in the Inspector.");
     if (ImGui::MenuItem("Reset Camera")) camera.Reset();

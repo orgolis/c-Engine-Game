@@ -8,6 +8,7 @@
 #include "asset_browser_paths.h"
 #include "autosave_folder.h"
 #include "ecs/gameplay_definition_files.h"
+#include "prefab_kind.h"   // what a prefab is, from its components
 #include "doc_io.h"        // Phase 4 document templates + the .matgraph/.animgraph/.seq types
 
 #include "scene.h"
@@ -69,8 +70,12 @@ ImVec4 type_color(const char* type) {
 
 ImVec4 entry_color(const AssetEntry& e) {
     if (e.defines) return {e.defines->color[0], e.defines->color[1], e.defines->color[2], 1.0f};
+    if (e.prefab)  return {e.prefab->color[0], e.prefab->color[1], e.prefab->color[2], 1.0f};
     return type_color(e.type);
 }
+
+/// "Mesh", "Weapon", "Enemy prefab".
+std::string shown_type(const AssetEntry& e) { return e.prefab ? std::string(e.prefab->label) + " prefab" : e.type; }
 
 /// Does this file, or a file in this folder, define items, weapons ...?
 bool has_definitions(const fs::path& p) {
@@ -177,9 +182,10 @@ void draw_entry_icon(ImDrawList* dl, ImVec2 tl, float h, const AssetEntry& e) {
         dl->AddRectFilled(a, b, page, 2.0f);                                                       // page body
         dl->AddTriangleFilled(ImVec2(b.x - f, a.y), ImVec2(b.x, a.y), ImVec2(b.x, a.y + f), fold); // folded corner
         dl->AddRectFilled(ImVec2(a.x + 1, b.y - (b.y - a.y) * 0.30f), ImVec2(b.x - 1, b.y - 2), accent, 1.0f);  // type bar
-        if (e.defines && h >= 30.0f) {                                                             // and which kind of thing
+        const char* icon = e.defines ? e.defines->icon : e.prefab ? e.prefab->icon : nullptr;
+        if (icon && h >= 30.0f) {                                                                  // and which kind of thing
             const float size = h * 0.36f;
-            dl->AddText(ImGui::GetFont(), size, ImVec2(a.x + h * 0.14f, a.y + h * 0.20f), ImGui::GetColorU32(ImVec4(0.25f, 0.26f, 0.32f, 1.0f)), e.defines->icon);
+            dl->AddText(ImGui::GetFont(), size, ImVec2(a.x + h * 0.14f, a.y + h * 0.20f), ImGui::GetColorU32(ImVec4(0.25f, 0.26f, 0.32f, 1.0f)), icon);
         }
     }
 }
@@ -237,7 +243,7 @@ std::string AssetBrowserPanel::runtime_relative(const fs::path& abs) const {
 // lifecycle / navigation
 // ---------------------------------------------------------------------------
 
-AssetBrowserPanel::AssetBrowserPanel() {
+AssetBrowserPanel::AssetBrowserPanel() : prefab_kinds_(std::make_unique<PrefabKinds>()) {
     detect_roots();
     // Start where gameplay assets live at runtime.
     std::error_code ec;
@@ -335,6 +341,7 @@ void AssetBrowserPanel::list_current() {
             e.defines = ecs::definition_type_of(de.path());
             e.type = e.defines ? e.defines->label : classify(e.ext);
             e.size = de.file_size(e2);
+            if (e.ext == ".prefab") e.prefab = prefab_kinds_->of(de.path(), de.last_write_time(e2), e.size);
         } else {
             e.type = "Folder";
         }
@@ -390,6 +397,8 @@ void AssetBrowserPanel::list_current() {
 void AssetBrowserPanel::Render(const std::shared_ptr<schizo::scene::Scene>& /*scene*/,
                                bool* open) {
     if (dirty_) list_current();
+    if (prefab_kinds_->news())
+        for (AssetEntry& e : entries_) if (e.ext == ".prefab") e.prefab = prefab_kinds_->known(fs::path(e.abs_path));
 
     // Docked window = child window internally; End() must run unconditionally.
     ImGui::Begin("Asset Browser##panel", open);
@@ -434,7 +443,7 @@ void AssetBrowserPanel::Render(const std::shared_ptr<schizo::scene::Scene>& /*sc
                 ImGui::Text("%zu items  |  %s", entries_.size(), s.rel_path.c_str());
             } else {
                 ImGui::Text("%zu items  |  %s  (%s, %s)", entries_.size(), s.rel_path.c_str(),
-                            s.type, human_size(s.size).c_str());
+                            shown_type(s).c_str(), human_size(s.size).c_str());
             }
             ImGui::SameLine();
             if (ImGui::SmallButton("Copy Path"))
@@ -705,7 +714,7 @@ void AssetBrowserPanel::render_entries() {
                 ImGui::SetDragDropPayload(e.is_dir ? kPayloadOther : payload_for(e.type),
                                           data.c_str(), data.size() + 1);
                 drag_abs_path_ = e.abs_path;
-                ImGui::Text("%s  (%s)", e.name.c_str(), e.type);
+                ImGui::Text("%s  (%s)", e.name.c_str(), shown_type(e).c_str());
                 ImGui::EndDragDropSource();
             }
             if (e.is_dir) render_move_target(e.abs_path);
@@ -778,7 +787,7 @@ void AssetBrowserPanel::render_entries() {
                 ImGui::SetDragDropPayload(e.is_dir ? kPayloadOther : payload_for(e.type),
                                           data.c_str(), data.size() + 1);
                 drag_abs_path_ = e.abs_path;
-                ImGui::Text("%s  (%s)", e.name.c_str(), e.type);
+                ImGui::Text("%s  (%s)", e.name.c_str(), shown_type(e).c_str());
                 ImGui::EndDragDropSource();
             }
             if (e.is_dir) render_move_target(e.abs_path);
@@ -786,7 +795,7 @@ void AssetBrowserPanel::render_entries() {
             render_context_menu(e);
 
             ImGui::TableSetColumnIndex(1);
-            ImGui::TextDisabled("%s", e.type);
+            ImGui::TextDisabled("%s", shown_type(e).c_str());
             ImGui::TableSetColumnIndex(2);
             if (!e.is_dir) ImGui::TextDisabled("%s", human_size(e.size).c_str());
 

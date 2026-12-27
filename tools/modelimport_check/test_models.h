@@ -221,6 +221,18 @@ inline std::string gltf(const How& h, const Kept& k = {}) {
         }
         b.resize(end);
     };
+    // The least and the most of the places, as the file has to say them.
+    auto reach = [&](const Attribute& a) {
+        std::string least, most;
+        for (size_t i = 0; i < a.numbers; ++i) {
+            double lo = 1e30, hi = -1e30;
+            for (const int c : points) { lo = std::fmin(lo, value(a, c, i)); hi = std::fmax(hi, value(a, c, i)); }
+            const auto kept = [&](double v) { return a.type == 5122 ? std::to_string(std::lround(v * 32767)) : num(v); };
+            least += (i ? "," : "") + kept(lo);
+            most  += (i ? "," : "") + kept(hi);
+        }
+        return R"(,"min":[)" + least + R"(],"max":[)" + most + "]";
+    };
     size_t together = 0;
     for (const Attribute& a : attributes) together += bytes_of(a);
     std::string views, lists, names;
@@ -236,7 +248,7 @@ inline std::string gltf(const How& h, const Kept& k = {}) {
             for (const int c : points) write_point(a, c);
         }
         lists += (i ? "," : "") + (R"({"bufferView":)" + s(k.mixed ? 0 : i)) + R"(,"byteOffset":)" + s(k.mixed ? at : 0) + R"(,"componentType":)" + s(static_cast<size_t>(a.type)) + R"(,"count":)" + s(n)
-               + (a.type != 5126 ? R"(,"normalized":true)" : "") + R"(,"type":"VEC)" + s(a.numbers) + "\"}";
+               + (a.type != 5126 ? R"(,"normalized":true)" : "") + (i ? "" : reach(a)) + R"(,"type":"VEC)" + s(a.numbers) + "\"}";
         names += (i ? ",\"" : "\"") + std::string(a.name) + "\":" + s(i);
         at += bytes_of(a);
     }

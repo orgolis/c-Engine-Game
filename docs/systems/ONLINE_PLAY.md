@@ -46,6 +46,40 @@ mode.2.victory_flag=boss.defeated   # (a raid) the world flag that ends it
 mode.2.victory_text=Boss defeated
 ```
 
+### A mode as a file
+
+The rules of a mode can stand in a file of their own (**New > Gameplay > Game
+mode**, `assets/gameplay/gamemodes/`), which opens as a form in the Items editor:
+
+```
+gamemode duel
+  name PvP Duel
+  scene scenes/duel_arena.scene
+  objective Win three rounds
+  players 2
+  guest_offset 3 0 0
+  rounds 3                # to win; without it players are on one side
+  arena 54
+  health 150
+  skill_points 12
+end
+```
+
+A mode where all are on one side has `respawn 6` and `wipe 8` (seconds), and
+`victory boss.defeated` with `victory_text Boss defeated` where it can be won.
+
+The config says which modes the menu has, and names the file's mode:
+
+```
+mode.2.type=duel
+mode.2.health=200                   # a line of its own counts before the file
+```
+
+Everything the config does not say is as in the file, so several modes can share
+one type and differ in single values. A mode without `type` is as the config
+says, as before. `key` is the type's id where the config has none. A changed file
+counts from the next session on; a running one keeps its rules.
+
 The menu document's buttons are found by id:
 
 | Id | |

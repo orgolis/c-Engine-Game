@@ -1,4 +1,5 @@
 #include "terrain_toolbar.h"
+#include "number_field.h"
 
 #include "biome.h"
 #include "editor_scene.h"
@@ -163,15 +164,15 @@ void ShowBrush(EditorState& st, const std::shared_ptr<Entity>& object, const Vie
     const Brush brush = BrushInUse(st);
     Row(picture);
     ImGui::SetNextItemWidth(160.0f);
-    ImGui::SliderFloat("##tbsize", brush.radius, 0.5f, brush.widest, "Size %.1f m", ImGuiSliderFlags_Logarithmic);
+    schizo::editor::field::Number("##tbsize", brush.radius, 0.5f, brush.widest, "Size %.1f m");
     if (brush.strength) {
         ImGui::SameLine();
         ImGui::SetNextItemWidth(140.0f);
-        ImGui::SliderFloat("##tbstr", brush.strength, 0.01f, brush.strongest, "Strength %.2f");
+        schizo::editor::field::Number("##tbstr", brush.strength, 0.01f, brush.strongest, "Strength %.2f");
     }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("##tbfall", &st.terrain_brush_falloff, 0.0f, 1.0f, "Soft %.2f");
+    schizo::editor::field::Number("##tbfall", &st.terrain_brush_falloff, 0.0f, 1.0f, "Soft %.2f");
     Gap();
     if (st.terrain_tool == TerrainTool::Foliage) {
         ShowFoliage(st, object);
@@ -196,14 +197,14 @@ void ShowWaterShape(EditorState& st) {
         if (st.water_lake_to_rim) return;
         ImGui::SameLine();
         ImGui::SetNextItemWidth(130.0f);
-        ImGui::SliderFloat("##twldepth", &st.water_lake_depth, 0.2f, 50.0f, "Depth %.1f m", ImGuiSliderFlags_Logarithmic);
+        schizo::editor::field::Number("##twldepth", &st.water_lake_depth, 0.2f, 50.0f, "Depth %.1f m");
         return;
     }
     ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("##twwidth", &st.terrain_river_width, 0.5f, 30.0f, "Width %.1f m");
+    schizo::editor::field::Number("##twwidth", &st.terrain_river_width, 0.5f, 30.0f, "Width %.1f m");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(120.0f);
-    ImGui::SliderFloat("##twdepth", &st.terrain_river_depth, 0.1f, 10.0f, "Bed %.1f m");
+    schizo::editor::field::Number("##twdepth", &st.terrain_river_depth, 0.1f, 10.0f, "Bed %.1f m");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(150.0f);
     ImGui::Combo("##twbed", &st.terrain_river_bed, kRiverBedItems);
@@ -246,7 +247,7 @@ void ShowWaterInWork(EditorState& st, const Entity& object, const TerrainCompone
     const float ground = terrain.SampleHeightLocal(st.water_lake_seed.x, st.water_lake_seed.y);
     float depth = st.water_lake_level - ground;      // at the spot that was clicked
     ImGui::SetNextItemWidth(220.0f);
-    if (ImGui::SliderFloat("##twlevel", &depth, 0.1f, 60.0f, "Depth %.1f m", ImGuiSliderFlags_Logarithmic)) {
+    if (schizo::editor::field::Number("##twlevel", &depth, 0.1f, 60.0f, "Depth %.1f m")) {
         const float level = ground + depth;
         const auto  shape = schizo::scene::lake_at(terrain, st.water_lake_seed.x, st.water_lake_seed.y, level);
         if (shape.cells >= 8 && ApplyLakeShape(*lake, terrain, object.GetTransform()->GetWorldPosition(), shape)) st.water_lake_level = level;

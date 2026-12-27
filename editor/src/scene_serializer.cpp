@@ -1,4 +1,5 @@
 #include "scene_serializer.h"
+#include "enemy_types.h"
 #include "field_edits.h"
 #include "entity.h"
 #include "transform.h"
@@ -118,6 +119,21 @@ const char* const kNewerOnDisk = "the file on the disk is from a newer version o
 // would win, and the next save would make it look as if nothing had happened.
 bool is_conflict(const std::string& line) { return line.compare(0, 8, "<<<<<<< ") == 0; }
 
+// An agent with a type: only what is its own, so that the others go on following the
+// type's file.
+void write_typed_agent(std::ostream& file, const schizo::scene::NpcAgentComponent& agent) {
+    file << "NPCAGENT_TYPE=" << agent.type << "\n";
+    std::stringstream all;
+    schizo::scene::write_reflected(all, "NPCAGENT", &agent, *gws::reflect::reflect<schizo::scene::NpcAgentComponent>());
+    for (std::string line; std::getline(all, line);) {
+        const std::string key = line.substr(9, line.find('=') - 9);     // behind "NPCAGENT."
+        const size_t value = enemy_value_at(key);
+        if (value < kEnemyAll ? is_own_value(agent, value) : key != "ability_index" || agent.ability_index != 0) file << line << "\n";
+    }
+    if (is_own_value(agent, kEnemyTarget))  file << "NPCAGENT_TARGET=" << agent.target_name << "\n";
+    if (is_own_value(agent, kEnemyAbility)) file << "NPCAGENT_ABILITY=" << agent.ability << "\n";
+}
+
 }  // namespace
 
 // The format, line by line: KEY=value.
@@ -226,14 +242,18 @@ static void write_settings(std::ostream& file, const schizo::scene::Entity& enti
             file << "EMITTER_VFX_PATH=" << pec->vfx_path << "\n";
     }
     if (auto* nac = entity.GetNpcAgentComponent(); every || *nac != schizo::scene::NpcAgentComponent{}) {
-        schizo::scene::write_reflected(
-            file, "NPCAGENT", nac,
-            *gws::reflect::reflect<schizo::scene::NpcAgentComponent>());
-        // target_name is a std::string, so offset reflection cannot
-        // carry it -- an agent that forgot who it was hunting would
-        // simply stand still, with nothing to explain why.
-        file << "NPCAGENT_TARGET=" << nac->target_name << "\n";
-        if (!nac->ability.empty()) file << "NPCAGENT_ABILITY=" << nac->ability << "\n";
+        if (!nac->type.empty()) {
+            write_typed_agent(file, *nac);
+        } else {
+            schizo::scene::write_reflected(
+                file, "NPCAGENT", nac,
+                *gws::reflect::reflect<schizo::scene::NpcAgentComponent>());
+            // target_name is a std::string, so offset reflection cannot
+            // carry it -- an agent that forgot who it was hunting would
+            // simply stand still, with nothing to explain why.
+            file << "NPCAGENT_TARGET=" << nac->target_name << "\n";
+            if (!nac->ability.empty()) file << "NPCAGENT_ABILITY=" << nac->ability << "\n";
+        }
     }
 
     // TransformComponent (separate Component-derived wrapper users can
@@ -1089,8 +1109,15 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     // Reflected components first: they own any line starting with their
     // prefix, and fall through when they do not recognise the key, so every
     // legacy parser below still gets its turn and old scenes keep loading.
-    if (starts_with(line, "NPCAGENT_TARGET", v)) { p.npc.target_name = v; p.has_npc = true; return true; }
-    if (starts_with(line, "NPCAGENT_ABILITY", v)) { p.npc.ability = v; p.has_npc = true; return true; }
+    // (Every value that has a line is the agent's own. That counts for one with a type:
+    // agent_of().)
+    if (starts_with(line, "NPCAGENT_TYPE", v)) { p.npc.type = v; p.has_npc = true; return true; }
+    if (starts_with(line, "NPCAGENT_TARGET", v)) {
+        p.npc.target_name = v; p.npc.own |= schizo::editor::enemy_bit(schizo::editor::kEnemyTarget); p.has_npc = true; return true;
+    }
+    if (starts_with(line, "NPCAGENT_ABILITY", v)) {
+        p.npc.ability = v; p.npc.own |= schizo::editor::enemy_bit(schizo::editor::kEnemyAbility); p.has_npc = true; return true;
+    }
     if (starts_with(line, "EMITTER_VFX_PATH", v)) { p.emitter.vfx_path = v; p.has_emitter = true; return true; }
     if (schizo::scene::apply_reflected_line(
             "EMITTER", line, &p.emitter,
@@ -1100,6 +1127,8 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     if (schizo::scene::apply_reflected_line(
             "NPCAGENT", line, &p.npc,
             *gws::reflect::reflect<schizo::scene::NpcAgentComponent>())) {
+        const size_t value = schizo::editor::enemy_value_at(line.substr(9, line.find('=') - 9));   // behind "NPCAGENT."
+        if (value < schizo::editor::kEnemyAll) p.npc.own |= schizo::editor::enemy_bit(value);
         p.has_npc = true; return true;
     }
 
@@ -1591,6 +1620,13 @@ std::shared_ptr<T> component_of(schizo::scene::Entity& e, bool is_new, bool in_b
     return in_block ? e.AddComponent<T>(std::forward<Args>(args)...) : nullptr;
 }
 
+// The agent of a block. Without a type nobody asks which values are its own.
+schizo::scene::NpcAgentComponent agent_of(const ParsedEntity& p) {
+    schizo::scene::NpcAgentComponent a = p.npc;
+    if (a.type.empty()) a.own = 0;
+    return a;
+}
+
 // Puts what a block says onto an object.
 //
 // A new one gets all of it, and its ground, plants and the like out of `data`. For one
@@ -1620,7 +1656,11 @@ void apply_block(schizo::scene::Entity& e, const ParsedEntity& p, const ParsedEn
         mc.use_asset_mesh = p.mesh_use_asset;
     }
     if (is_new ? p.has_emitter : p.emitter != was->emitter) *e.GetParticleEmitterComponent() = p.emitter;
-    if (is_new ? p.has_npc : p.npc != was->npc)             *e.GetNpcAgentComponent() = p.npc;
+    if (is_new ? p.has_npc : agent_of(p) != agent_of(*was)) {
+        NpcAgentComponent agent = agent_of(p);
+        schizo::editor::follow_type(agent);
+        *e.GetNpcAgentComponent() = agent;
+    }
     if (is_new ? p.rig.active() : p.rig != was->rig)        *e.GetSkinnedMeshComponent() = p.rig;
 
     component_of<TransformComponent>(e, is_new, p.has_transform_comp);

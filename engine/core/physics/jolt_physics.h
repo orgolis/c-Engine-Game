@@ -14,6 +14,8 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include "assets/kept_files.h"   // ContentHash
+
 #include <cstdint>
 #include <memory>
 #include <functional>
@@ -99,12 +101,7 @@ struct Contact {
 
 // A hash of what a shape (or a water field) is built from: 128 bits over the
 // bytes themselves, so what is kept by it can never be out of date.
-struct ContentHash {
-    uint64_t a = 0x9E3779B97F4A7C15ull, b = 0xC2B2AE3D27D4EB4Full;
-    void add(const void* bytes, size_t n);
-    template <typename T> void value(const T& v) { add(&v, sizeof v); }
-    bool operator==(const ContentHash& o) const { return a == o.a && b == o.b; }
-};
+using ContentHash = gws::assets::ContentHash;
 
 class PhysicsWorld {
 public:

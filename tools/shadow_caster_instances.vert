@@ -16,12 +16,14 @@ layout(std430, set = 1, binding = 2) readonly buffer Placements { vec4 place[]; 
 layout(push_constant) uniform PC { mat4 viewProj; mat4 local; } pc;
 
 layout(location = 0) in vec3 inPosition;
-layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inUV;
-layout(location = 3) in vec4 inTangent;
+layout(location = 3) in uint inPackedTangent;
 layout(location = 0) out vec2 outUV;
 
+#include "card_vertex.glsl"
+
 void main() {
+    const vec4 inTangent = unpack_tangent(inPackedTangent);
     // The draw's start in the visible list rides in the local matrix's unused
     // w row (an affine matrix has 0 there): indirect draws keep firstInstance
     // 0, which needs no drawIndirectFirstInstance feature.

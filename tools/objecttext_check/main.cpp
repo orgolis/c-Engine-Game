@@ -207,9 +207,12 @@ template <typename Fn> void fields(scene::ParticleEmitterComponent& c, Fn&& f) {
 }
 template <typename Fn> void fields(scene::NpcAgentComponent& c, Fn&& f) {
     auto& [enabled, target_name, sight_range, sight_fov_deg, move_speed, patrol_radius, attack_range, ability_index, ability, alert_radius,
-           leash_radius, keep_distance, hearing_range] = c;
+           leash_radius, keep_distance, hearing_range, type, own, given] = c;
     F(enabled); F(target_name); F(sight_range); F(sight_fov_deg); F(move_speed); F(patrol_radius); F(attack_range); F(ability_index);
     F(ability); F(alert_radius); F(leash_radius); F(keep_distance); F(hearing_range);
+    F(type);
+    own = type.empty() ? 0 : 0x7ff;    // with a type: every value its own (one that follows its type: prefab_check)
+    given = 0;
 }
 template <typename Fn> void fields(scene::TerrainLayerRule& c, Fn&& f) {
     auto& [enabled, min_height, max_height, height_blend, min_slope, max_slope, slope_blend, noise, noise_scale, weight] = c;

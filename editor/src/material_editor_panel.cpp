@@ -1,4 +1,5 @@
 #include "material_editor_panel.h"
+#include "number_field.h"
 
 #include "asset_browser_panel.h"   // drag-drop payload names
 #include "asset_path_util.h"
@@ -115,17 +116,17 @@ bool Surface(MaterialDesc& m, bool in_file) {
     bool changed = false;
     changed |= ImGui::ColorEdit4("Base Color", &m.base_color.r, ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
     Hint("Multiplies the base-colour texture. White = the texture unchanged.");
-    changed |= ImGui::SliderFloat("Metallic", &m.metallic, 0.0f, 1.0f);
-    changed |= ImGui::SliderFloat("Roughness", &m.roughness, 0.04f, 1.0f);
+    changed |= schizo::editor::field::Number("Metallic", &m.metallic, 0.0f, 1.0f);
+    changed |= schizo::editor::field::Number("Roughness", &m.roughness, 0.04f, 1.0f);
     Hint("0.04 is a mirror, 1.0 is fully diffuse. It cannot reach 0:\n"
          "the BRDF divides by roughness.");
-    changed |= ImGui::SliderFloat("Occlusion", &m.occlusion, 0.0f, 1.0f);
+    changed |= schizo::editor::field::Number("Occlusion", &m.occlusion, 0.0f, 1.0f);
     if (in_file) {
-        changed |= ImGui::SliderFloat("Normal Scale", &m.normal_scale, 0.0f, 4.0f);
+        changed |= schizo::editor::field::Number("Normal Scale", &m.normal_scale, 0.0f, 4.0f);
         Hint("Strength of the normal map. No effect without one bound.");
     }
     changed |= ImGui::ColorEdit3("Emissive", &m.emissive.r, ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
-    changed |= ImGui::SliderFloat("Emissive Glow", &m.emissive_intensity, 0.0f, 10.0f);
+    changed |= schizo::editor::field::Number("Emissive Glow", &m.emissive_intensity, 0.0f, 10.0f);
     Hint("HDR multiplier on the emissive colour. Bloom kicks in around 1.0,\n"
          "so push past ~1.5 for a surface that reads as a light source.");
     if (!in_file) {
@@ -135,22 +136,22 @@ bool Surface(MaterialDesc& m, bool in_file) {
 
     // The surface model's layer (0.9.2): how a dielectric reflects, a clear coat, a sheen.
     ImGui::SeparatorText("Surface");
-    changed |= ImGui::SliderFloat("Reflectance", &m.reflectance, 0.0f, 1.0f);
+    changed |= schizo::editor::field::Number("Reflectance", &m.reflectance, 0.0f, 1.0f);
     Hint("How strongly a non-metal reflects, face on: 0.5 is plastic, stone, wood, skin\n"
          "(4%, an IOR of 1.5); water ~0.35; gemstones up to 1. Metals ignore it --\n"
          "their base colour is their reflection.");
-    changed |= ImGui::SliderFloat("Clearcoat", &m.clearcoat, 0.0f, 1.0f);
+    changed |= schizo::editor::field::Number("Clearcoat", &m.clearcoat, 0.0f, 1.0f);
     Hint("A clear layer on top: car paint, varnish, lacquer, a wet surface. It reflects\n"
          "sharply over whatever the base does. 0 = none.");
-    if (m.clearcoat > 0.0f) changed |= ImGui::SliderFloat("Clearcoat Roughness", &m.clearcoat_roughness, 0.0f, 1.0f);
+    if (m.clearcoat > 0.0f) changed |= schizo::editor::field::Number("Clearcoat Roughness", &m.clearcoat_roughness, 0.0f, 1.0f);
     changed |= ImGui::ColorEdit3("Sheen", &m.sheen_color.r);
     Hint("A soft rim of light at grazing angles: cloth, velvet, dust, fuzz. Black = none.\n"
          "A clearcoat wins when both are set.");
-    if (m.sheen_color.r + m.sheen_color.g + m.sheen_color.b > 0.0f) changed |= ImGui::SliderFloat("Sheen Roughness", &m.sheen_roughness, 0.0f, 1.0f);
+    if (m.sheen_color.r + m.sheen_color.g + m.sheen_color.b > 0.0f) changed |= schizo::editor::field::Number("Sheen Roughness", &m.sheen_roughness, 0.0f, 1.0f);
 
     // Light through the surface (0.9.3): glass, liquids, gems -- refraction and caustics.
     ImGui::SeparatorText("Transmission");
-    changed |= ImGui::SliderFloat("Transmission", &m.transmission, 0.0f, 1.0f);
+    changed |= schizo::editor::field::Number("Transmission", &m.transmission, 0.0f, 1.0f);
     Hint("How much light passes THROUGH the surface: 1 is clear glass, water, a gem.\n"
          "What is behind it is seen bent by its IOR (Reflectance above) and tinted\n"
          "by its base colour; in sunlight it throws caustics. 0 = an ordinary surface.");
@@ -163,7 +164,7 @@ bool Surface(MaterialDesc& m, bool in_file) {
         changed |= ImGui::DragFloat("Absorption Distance", &m.attenuation_distance, 0.01f, 0.0f, 1000.0f, "%.2f m");
         Hint("White light turns the colour above after travelling this far inside\n"
              "(thick tinted glass, a liquid, a gem). 0 = no absorption.");
-        changed |= ImGui::SliderFloat("Dispersion", &m.dispersion, 0.0f, 5.0f);
+        changed |= schizo::editor::field::Number("Dispersion", &m.dispersion, 0.0f, 5.0f);
         Hint("How much the bending differs per colour: a crystal splits light into a\n"
              "rainbow at its edges and in its caustics. 0 = none; glass ~0.3, crystal ~1.");
     }
@@ -222,13 +223,13 @@ bool Textures(MaterialDesc& m) {
                                            "are authored around.", m.detail_albedo_map);
     changed |= TextureSlot("Detail Normal", "Higher-frequency normal added to the base normal.", m.detail_normal_map);
     changed |= ImGui::DragFloat("Detail tiling", &m.detail_scale, 0.1f, 1.0f, 128.0f, "%.1fx");
-    changed |= ImGui::SliderFloat("Detail color strength", &m.detail_albedo_strength, 0.0f, 1.0f);
-    changed |= ImGui::SliderFloat("Detail normal strength", &m.detail_normal_strength, 0.0f, 2.0f);
+    changed |= schizo::editor::field::Number("Detail color strength", &m.detail_albedo_strength, 0.0f, 1.0f);
+    changed |= schizo::editor::field::Number("Detail normal strength", &m.detail_normal_strength, 0.0f, 2.0f);
     if (m.detail_albedo_map.empty() && m.detail_normal_map.empty()) ImGui::TextDisabled("  No detail maps - strengths have no effect.");
 
     ImGui::SeparatorText("Parallax");
     changed |= TextureSlot("Height", "Greyscale depth. White is the surface, black is deepest.", m.height_map);
-    changed |= ImGui::SliderFloat("Parallax depth", &m.parallax_depth, 0.0f, 0.2f, "%.3f");
+    changed |= schizo::editor::field::Number("Parallax depth", &m.parallax_depth, 0.0f, 0.2f, "%.3f");
     if (m.height_map.empty())           ImGui::TextDisabled("  No height map - parallax is off.");
     else if (m.parallax_depth <= 0.0f)  ImGui::TextDisabled("  Depth 0 - the ray march is skipped entirely.");
 
@@ -307,12 +308,12 @@ bool Overrides(const std::shared_ptr<MeshRendererComponent>& mr) {
     if (flag("Metallic##ovm", MR::kOverrideMetallic)) {
         float v = mr->GetMetallic();
         ImGui::SameLine(); ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::SliderFloat("##ovmv", &v, 0.0f, 1.0f)) { mr->SetMetallic(v); changed = true; }
+        if (schizo::editor::field::Number("##ovmv", &v, 0.0f, 1.0f)) { mr->SetMetallic(v); changed = true; }
     }
     if (flag("Roughness##ovr", MR::kOverrideRoughness)) {
         float v = mr->GetRoughness();
         ImGui::SameLine(); ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::SliderFloat("##ovrv", &v, 0.0f, 1.0f)) { mr->SetRoughness(v); changed = true; }
+        if (schizo::editor::field::Number("##ovrv", &v, 0.0f, 1.0f)) { mr->SetRoughness(v); changed = true; }
     }
     if (flag("Emissive##ove", MR::kOverrideEmissive)) {
         glm::vec3 e = mr->GetEmissive();
@@ -535,7 +536,7 @@ bool ShowMaterial(EditorState& st, const std::shared_ptr<Entity>& object) {
                         "Blend: real translucency (forward pass, after lighting).");
     if (mr->GetAlphaMode() == AlphaMode::Cutout) {
         float cutoff = mr->GetAlphaCutoff();
-        if (ImGui::SliderFloat("Alpha Cutoff##mr", &cutoff, 0.0f, 1.0f)) {
+        if (schizo::editor::field::Number("Alpha Cutoff##mr", &cutoff, 0.0f, 1.0f)) {
             mr->SetAlphaCutoff(cutoff);
             changed = true;
         }

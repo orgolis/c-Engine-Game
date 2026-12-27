@@ -164,7 +164,7 @@ skill tough
 end
 ```
 
-The Items editor lists the skills of the file and keeps them as written.
+The Items editor lists the skills of the file on the left, each with its form.
 
 **Passives and bonus stats.** `grant` raises an attribute for good; a few
 attributes are read by the engine's systems when the player has them, and a

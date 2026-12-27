@@ -589,6 +589,10 @@ from one has its health, its side, its weapon and its loot.
   the bottom of the Inspector. The file goes to `assets/prefabs`. For another folder, drag the
   row there in the Asset Browser. No file is written over: the second Guard becomes
   `Guard (2).prefab`.
+- The Asset Browser says what each one is: an enemy (it has an NPC agent), a pickup, a
+  vehicle, a door (somebody can use it or a script moves it, and its name, prompt, event or
+  script says door or gate), a character (a rigged model). It reads that out of the file,
+  beside the editor's work (`editor/include/prefab_kind.h`).
 - **Place** it with **+ Add Entity > From Prefab**, which lists every prefab in `assets`, or
   drag the file into the viewport or the hierarchy. It stands where it was saved. Dropped on an
   object in the hierarchy, it hangs below that one.

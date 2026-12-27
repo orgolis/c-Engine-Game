@@ -93,10 +93,11 @@ void called_names(const std::string& s, std::set<std::string>& out) {
 // The widgets whose value is a null pointer: ImGui::Checkbox("Vsync", nullptr).
 std::vector<std::string> null_values(const std::string& s) {
     std::vector<std::string> out;
-    for (size_t at = s.find("ImGui::"); at != std::string::npos; at = s.find("ImGui::", at + 7)) {
+    for (size_t at = s.find("::"); at != std::string::npos; at = s.find("::", at + 2)) {
+        if (s.compare(at + 2, 6, "Number") != 0 && (at < 5 || s.compare(at - 5, 5, "ImGui") != 0)) continue;   // number_field.h
         bool widget = false;
-        for (const char* w : {"Checkbox", "Slider", "Drag", "Input", "ColorEdit", "ColorPicker", "Combo", "RadioButton"})
-            widget = widget || s.compare(at + 7, std::strlen(w), w) == 0;
+        for (const char* w : {"Checkbox", "Number", "Slider", "Drag", "Input", "ColorEdit", "ColorPicker", "Combo", "RadioButton"})
+            widget = widget || s.compare(at + 2, std::strlen(w), w) == 0;
         const size_t open = s.find('(', at);
         if (!widget || open == std::string::npos) continue;
         int depth = 0;

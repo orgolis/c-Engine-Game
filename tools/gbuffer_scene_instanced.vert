@@ -64,9 +64,9 @@ layout(set = 0, binding = 0) uniform FrameUBO {
 } frame;
 
 layout(location = 0) in vec3 inPosition;
-layout(location = 1) in vec3 inNormal;
+layout(location = 1) in vec2 inPackedNormal;    // card_vertex.glsl
 layout(location = 2) in vec2 inUV;
-layout(location = 3) in vec4 inTangent;
+layout(location = 3) in uint inPackedTangent;
 layout(location = 4) in vec4 inColor;   // linear; white for a mesh without colours (Mesh::bind)
 
 layout(location = 0) out vec3 outWorldPos;
@@ -77,7 +77,11 @@ layout(location = 4) out vec3 outBitangent;
 layout(location = 6) out vec4 outColor;
 layout(location = 5) flat out uint outLodFade;   // LOD fade code (gpu_instances_cull.comp), see gbuffer_scene.frag
 
+#include "card_vertex.glsl"
+
 void main() {
+    const vec3 inNormal  = from_octahedron(inPackedNormal);
+    const vec4 inTangent = unpack_tangent(inPackedTangent);
 #ifdef GWS_GPU_INSTANCES
     // The draw's start in the visible list rides in the local matrix's unused
     // w row (an affine matrix has 0 there): indirect draws keep firstInstance

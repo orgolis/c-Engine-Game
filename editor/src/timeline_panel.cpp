@@ -12,6 +12,7 @@
 // editor.
 // ============================================================================
 #include "timeline_panel.h"
+#include "number_field.h"
 
 #include "curve_editor.h"
 #include "sequence.h"
@@ -100,7 +101,7 @@ void draw_timeline_panel(bool& open,
     // Dragging the playhead is scrubbing, and scrubbing must apply values --
     // otherwise the scene does not move while you drag and the timeline looks
     // dead.
-    if (ImGui::SliderFloat("##time", &st.time, 0.0f, seq.duration(), "%.2f s"))
+    if (field::Number("##time", &st.time, 0.0f, seq.duration(), "%.2f s"))
         st.scrubbing = true;
 
     if (st.playing) st.time = seq.advance(st.time, delta_time, st.loop);

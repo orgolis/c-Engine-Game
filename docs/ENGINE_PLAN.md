@@ -105,7 +105,6 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-21] | Shadow rays spread over several frames | Missing | needs REN-1 | M |
 | [REN-22] | Cheaper water and caustics | Partial | under the sea the caustics cost 2.4 ms, the water's surface 2.4 ns a pixel, and the caustics hold 257 MB | M |
 | [REN-23] | Ray tracing sees the LOD that is drawn | Missing | glTF meshes with LOD tiers: one acceleration structure per tier | M |
-| NEW-36 | A vertex of half the size | Missing | 48 bytes, 5 GB of the 9.2 on that map | M |
 
 ### Physics
 
@@ -177,8 +176,6 @@ GPU; and a floating origin for large worlds. See
 | [WLD-2] | Merged far geometry (HLOD), simpler far materials | Missing | | L |
 | [WLD-3] | Several terrains as one large world | Partial | needs WLD-1 and WLD-6 | L |
 | NEW-26 | Terrains of more than 2,048 cells a side | Missing | on 16 km a cell is 8 m wide. A larger one loads with wrong heights, without a word | M |
-| NEW-32 | Models load near first, and what is far away leaves the card | Missing | all are read at once, in no order, and none ever leaves: 97 s and 9.2 GB on a map with 8,800 model files | L |
-| NEW-33 | Play begins with the colliders that are near | Missing | all of them are made first: 13 s on that map | M |
 | [WLD-4] | Day and night | Missing | a clock that moves the sun, the sky and the fog, and that a game can read | M |
 | [WLD-5] | Weather | Missing | rain, snow, wetness, wind | M |
 | [WLD-6] | Water for larger worlds | Partial | one 512² map covers all terrains and is rebuilt on the main thread (29 ms). Wanted: a tile per terrain, built in the background. Also: a depth per river point, finer flow in streams under 2 m, Settle that runs again by itself, two lakes at one level | M |
@@ -345,7 +342,7 @@ tools, and Linux for the editor, the server and exported Python games. See
 |---|---|---|---|---|
 | [SHP-1] | Steam (Hub#10) | Missing | upload, achievements, cloud saves, workshop | M |
 | [SHP-2] | Small updates for a shipped game | Missing | packages are addressed by content, so a difference is easy to find | M |
-| [SHP-3] | Licences | Partial | a legal review of the engine's own licence, the governing law and the holder are open | S |
+| [SHP-3] | Licences | Partial | the engine is under the PolyForm Strict License; open are the terms for commercial games, and whether the holder stays `orgolis` or gets a legal name | S |
 | [SHP-4] | A module format | Missing | `module.schizo`: what it needs, and installing from Git. The format only, no shop | M |
 | [SHP-5] | Git in the editor | Missing | state of files, scene differences in words ("2 entities added"), locks for files that cannot be merged | M |
 | [SHP-6] | Crash reports from players | Partial | a report is written on the player's machine, and `gws crash` groups reports and opens one issue per cause. Missing: a way for a player to send one | M |

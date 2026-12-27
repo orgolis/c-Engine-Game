@@ -142,6 +142,9 @@ void RenderSettings::sanitize() {
     if (detail_distance > 4.0f) detail_distance = 4.0f;
     if (!(editor_view_distance >= kMinViewDistance)) editor_view_distance = kMinViewDistance;   // also catches NaN
     if (editor_view_distance > kMaxViewDistance) editor_view_distance = kMaxViewDistance;
+    if (model_memory_mb < 0) model_memory_mb = 0;
+    if (model_memory_mb > 0 && model_memory_mb < kMinModelMemory) model_memory_mb = kMinModelMemory;
+    if (model_memory_mb > kMaxModelMemory) model_memory_mb = kMaxModelMemory;
     if (autosave_minutes < 0) autosave_minutes = 0;
     if (autosave_minutes > kMaxAutosaveMinutes) autosave_minutes = kMaxAutosaveMinutes;
 }
@@ -171,6 +174,7 @@ std::string render_settings_to_text(const RenderSettings& s) {
     o << "SHOW="         << s.show << "\n";
     o << "FOLIAGE_PATH=" << (s.foliage_gpu ? "gpu" : "classic") << "\n";
     o << "CLUSTER_BACKFACES=" << (s.cluster_backfaces ? 1 : 0) << "\n";
+    o << "MODEL_MEMORY_MB=" << s.model_memory_mb << "\n";
     // 2 (0.9.4): FROXEL means "volumetric fog allowed" -- see load_render_settings.
     o << "SETTINGS_VERSION=2\n";
     return o.str();
@@ -209,6 +213,7 @@ void render_settings_from_text(const std::string& text, RenderSettings& out) {
         else if (k == "SHOW")         out.show = trim(v);
         else if (k == "FOLIAGE_PATH") out.foliage_gpu = trim(v) == "gpu";
         else if (k == "CLUSTER_BACKFACES") out.cluster_backfaces = as_bool(v);
+        else if (k == "MODEL_MEMORY_MB") out.model_memory_mb = as_int(trim(v), 0.0f);
     }
     out.sanitize();
 }

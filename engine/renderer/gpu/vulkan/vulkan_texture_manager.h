@@ -47,6 +47,29 @@ struct TextureImportSettings {
     SamplerDesc sampler{};
 };
 
+class UploadBatch;
+
+/// A picture in main memory, ready to be put on the card. Reading it needs no device and may be done
+/// on any thread.
+struct ReadyPicture {
+    std::string           file;            ///< as it was asked for; the manager shares it. Empty: of one model alone
+    TextureImportSettings settings;
+    uint32_t              width = 0, height = 0;
+    uint32_t              levels = 1;      ///< that are in `data`; with blocks only
+    VkFormat              blocks = VK_FORMAT_UNDEFINED;   ///< a compressed format, else four bytes a dot
+    std::vector<uint8_t>  data;
+    std::string           disk;            ///< the file it was read from
+    std::shared_ptr<Texture> shared;       ///< another model has brought it already: nothing to do
+
+    bool   usable() const { return shared || !data.empty(); }
+    /// With the smaller levels that are made on the card. 0: it is there already.
+    size_t bytes_on_card() const { return shared ? 0 : blocks != VK_FORMAT_UNDEFINED ? data.size() : data.size() / 3 * 4; }
+    /// Decode a PNG, JPG ... False: it cannot be read.
+    bool decode(const uint8_t* bytes, size_t size);
+    /// Its texture, with nothing in it before the batch is done, and without a sampler. Any thread.
+    std::unique_ptr<Texture> make(VulkanDevice* device, UploadBatch& batch) const;
+};
+
 class TextureManager {
 public:
     /// Called after a texture is hot-reloaded in place. Args: its AssetId and
@@ -69,6 +92,19 @@ public:
     /// default white on any failure (never null), so callers can bind it safely.
     std::shared_ptr<Texture> load(const std::string& path,
                                   const TextureImportSettings& settings = {});
+
+    /// The texture load() would share for this path, if it is there. Null: it has to be read.
+    std::shared_ptr<Texture> known(const std::string& path) const {
+        std::lock_guard<std::mutex> lk(mutex_);
+        return known_(path);
+    }
+
+    /// load() in three steps, for a model that comes in the background. First, on any thread: is it
+    /// there already (`shared`), or else what is in the file. False: it cannot be read.
+    bool read(ReadyPicture& picture) const;
+    /// (ReadyPicture::make follows, on any thread.) Then, on the thread that owns the device: from
+    /// now on it is shared. Gives back another one if somebody else has brought it meanwhile.
+    std::shared_ptr<Texture> adopt(const ReadyPicture& picture, std::shared_ptr<Texture> texture);
 
     /// Load a cooked `.ctex` blob directly (already BC-compressed + mipped),
     /// borrowing a cache sampler. `srgb` selects the BC VkFormat's colour-space
@@ -113,10 +149,9 @@ private:
         uint64_t                        watch_token = 0;         // AssetWatcher
     };
 
-    // Decode a source image via stb and upload (mips + shared sampler).
-    std::shared_ptr<Texture> load_source_(const std::string& path,
-                                          const TextureImportSettings& settings,
-                                          std::filesystem::file_time_type& out_mtime);
+    std::shared_ptr<Texture> known_(const std::string& path) const;      // with the lock held
+    bool read_(ReadyPicture& picture) const;                              // without it
+    std::shared_ptr<Texture> adopt_(const ReadyPicture& picture, std::shared_ptr<Texture> texture);
 
     VulkanDevice*                       device_ = nullptr;
     SamplerCache                        sampler_cache_;

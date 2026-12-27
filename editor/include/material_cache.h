@@ -36,6 +36,7 @@
 // ============================================================================
 
 #include "material_asset_cache.h"   // the Vulkan-free half: .mat -> MaterialDesc
+#include "material_pictures.h"
 #include "vulkan/vulkan_scene_material.h"
 #include "vulkan/vulkan_texture.h"
 #include "vulkan/vulkan_texture_manager.h"
@@ -124,15 +125,19 @@ public:
 
         if (Material* made = find(key)) return made;
 
-        GWS_PROFILE_ZONE("material.create");   // a miss: its textures loaded now
-        // ---- Load the five maps, each with the colour space its DATA needs.
+        GWS_PROFILE_ZONE("material.create");
+        // ---- The maps, each with the colour space its DATA needs.
         // Getting this wrong is silent: an sRGB-decoded normal map still
         // renders, just with every normal pulled toward the surface.
         auto made = std::make_shared<Entry>();
         Entry& e = *made;
-        auto load_map = [&](const std::string& path, bool srgb)
-            -> std::shared_ptr<Texture> {
-            if (path.empty() || !textures) return nullptr;
+        const auto map = [&](int slot, const std::string& path, bool srgb) {
+            if (path.empty() || !textures) return;
+            if ((e.tex[slot] = textures->known(path))) return;
+            if (pictures_.on()) {
+                e.coming[slot] = pictures_.want(path, srgb);       // drawn without it until it is there
+                return;
+            }
             TextureImportSettings st;
             st.srgb     = srgb;
             st.gen_mips = true;
@@ -144,59 +149,20 @@ public:
             if (sp && sp.get() == textures->white()) {
                 spdlog::warn("[MaterialCache] texture '{}' failed to load — slot "
                              "falls back to the engine default", path);
-                return nullptr;
+                return;
             }
-            return sp;
+            e.tex[slot] = std::move(sp);
         };
-        e.tex[0] = load_map(desc.albedo_map,             /*srgb=*/true);
-        e.tex[1] = load_map(desc.normal_map,             /*srgb=*/false);
-        e.tex[2] = load_map(desc.metallic_roughness_map, /*srgb=*/false);
-        e.tex[3] = load_map(desc.occlusion_map,          /*srgb=*/false);
-        e.tex[4] = load_map(desc.emissive_map,           /*srgb=*/true);
-        e.tex[5] = load_map(desc.detail_albedo_map,      /*srgb=*/true);
-        e.tex[6] = load_map(desc.detail_normal_map,      /*srgb=*/false);
-        e.tex[7] = load_map(desc.height_map,             /*srgb=*/false);
+        map(0, desc.albedo_map,             /*srgb=*/true);
+        map(1, desc.normal_map,             /*srgb=*/false);
+        map(2, desc.metallic_roughness_map, /*srgb=*/false);
+        map(3, desc.occlusion_map,          /*srgb=*/false);
+        map(4, desc.emissive_map,           /*srgb=*/true);
+        map(5, desc.detail_albedo_map,      /*srgb=*/true);
+        map(6, desc.detail_normal_map,      /*srgb=*/false);
+        map(7, desc.height_map,             /*srgb=*/false);
 
-        MaterialUniforms params{};
-        params.base_color_factor  = desc.base_color;
-        params.metallic_factor    = desc.metallic;
-        params.roughness_factor   = desc.roughness;
-        params.occlusion_strength = desc.occlusion;
-        params.normal_scale       = desc.normal_scale;
-        params.uv_transform       = glm::vec4(desc.uv_scale.x,  desc.uv_scale.y,
-                                              desc.uv_offset.x, desc.uv_offset.y);
-        // Strength is forced to 0 when the corresponding map is absent. The
-        // slot then holds a shared default (white / flat blue) whose blend
-        // would NOT be neutral -- white detail albedo doubles to 2.0 and would
-        // blow the surface out. Zeroing here makes "no map" mean "no effect"
-        // rather than "a bright surprise".
-        params.detail = glm::vec4(
-            desc.detail_scale,
-            desc.detail_albedo_map.empty() ? 0.0f : desc.detail_albedo_strength,
-            desc.detail_normal_map.empty() ? 0.0f : desc.detail_normal_strength,
-            0.0f);
-        // Depth 0 whenever there is no height map, so the shader's bypass is
-        // taken and the ray march never runs against a flat white default.
-        params.parallax = glm::vec4(
-            desc.height_map.empty() ? 0.0f : desc.parallax_depth, desc.near_fade, 0.0f, 0.0f);
-        // emissive_factor.a doubles as the G-Buffer's alpha_cutoff (see
-        // MaterialUniforms). Cutoff 0 means "opaque, no discard"; Blend needs a
-        // non-zero cutoff anyway so it casts a binarised shadow, since it skips
-        // the G-Buffer entirely and only the shadow pipeline sees it.
-        const float cutoff =
-            (desc.alpha_mode == gws::assets::MaterialAlphaMode::Cutout) ? desc.alpha_cutoff
-          : (desc.alpha_mode == gws::assets::MaterialAlphaMode::Blend)  ? 0.5f
-          : 0.0f;
-        params.emissive_factor = glm::vec4(desc.emissive_linear(), cutoff);
-        // The surface model's layer (0.9.2): reflectance, clearcoat, sheen.
-        params.pbr   = glm::vec4(desc.reflectance, desc.clearcoat, desc.clearcoat_roughness, desc.sheen_roughness);
-        params.sheen = glm::vec4(desc.sheen_color, desc.double_sided ? 1.0f : 0.0f);
-        // Light through the surface (0.9.3).
-        params.transmission = glm::vec4(desc.transmission, desc.thickness,
-                                        desc.attenuation_distance, desc.dispersion);
-        params.attenuation  = glm::vec4(desc.attenuation_color,
-                                        static_cast<float>(static_cast<int>(desc.caustics)));
-
+        const MaterialUniforms params = numbers(desc, e);
         e.material = Material::create(
             pool, params,
             e.tex[0].get(), e.tex[1].get(), e.tex[2].get(), e.tex[3].get(), e.tex[4].get(),
@@ -213,9 +179,41 @@ public:
         }
 
         e.last_used = frame_;
+        for (const auto& c : e.coming) if (c) {
+            e.desc = desc;
+            waiting_.push_back(made);
+            break;
+        }
         entries_.emplace(key, std::move(made));
         return e.material.get();
     }
+
+    /// Pictures are read on workers from now on (material_pictures.h).
+    void set_task_runner(gws::tasks::TaskRunner* tasks) { pictures_.set_task_runner(tasks); }
+
+    /// Once a frame, before the draw list is built and outside a render pass: materials whose
+    /// pictures have come get them. The pointers to them stay what they are.
+    void frame(VkCommandBuffer cmd, gws::renderer::gpu::VulkanDevice* device, gws::renderer::gpu::TextureManager* textures) {
+        pictures_.frame(cmd, device, textures);
+        std::erase_if(waiting_, [&](const std::weak_ptr<Entry>& w) {
+            const std::shared_ptr<Entry> e = w.lock();
+            if (!e) return true;
+            const gws::renderer::gpu::Texture* now[8] = {};
+            for (int i = 0; i < 8; ++i) {
+                if (e->coming[i] && !e->coming[i]->here) return false;
+                if (e->coming[i]) e->tex[i] = e->coming[i]->texture;
+                now[i] = e->tex[i].get();
+            }
+            auto old = e->material->change(numbers(e->desc, *e), now);
+            if (!old) return false;         // no memory for it now: it stays plain until there is
+            pictures_.keep(std::move(old));
+            for (auto& c : e->coming) c.reset();
+            return true;
+        });
+    }
+
+    /// A material is drawn without a picture that it should have.
+    bool still_loading() const { return pictures_.loading() || !waiting_.empty(); }
 
     /// Advance the frame counter and free materials nothing has referenced for
     /// the grace period. Call once per frame, after the draw list is built.
@@ -259,7 +257,7 @@ public:
     }
 
     size_t size() const { return entries_.size(); }
-    void   clear() { entries_.clear(); }
+    void   clear() { waiting_.clear(); entries_.clear(); pictures_.clear(); }
 
 private:
     struct Entry {
@@ -268,8 +266,57 @@ private:
         std::shared_ptr<gws::renderer::gpu::Texture> tex[8];   // 5 PBR + 2 detail + height
         std::unique_ptr<gws::renderer::gpu::Material> material;
         uint64_t last_used = 0;
+        std::shared_ptr<MaterialPictures::Coming> coming[8];   // those that are not there yet
+        gws::assets::MaterialDesc desc;                        // while some are not
     };
+
+    /// What the shader gets, with the pictures that are there.
+    static gws::renderer::gpu::MaterialUniforms numbers(const gws::assets::MaterialDesc& desc, const Entry& e) {
+        using namespace gws::renderer::gpu;
+        MaterialUniforms params{};
+        params.base_color_factor  = desc.base_color;
+        params.metallic_factor    = desc.metallic;
+        params.roughness_factor   = desc.roughness;
+        params.occlusion_strength = desc.occlusion;
+        params.normal_scale       = desc.normal_scale;
+        params.uv_transform       = glm::vec4(desc.uv_scale.x,  desc.uv_scale.y,
+                                              desc.uv_offset.x, desc.uv_offset.y);
+        // Strength is forced to 0 when the corresponding map is absent, or not there yet. The
+        // slot then holds a shared default (white / flat blue) whose blend
+        // would NOT be neutral -- white detail albedo doubles to 2.0 and would
+        // blow the surface out. Zeroing here makes "no map" mean "no effect"
+        // rather than "a bright surprise".
+        params.detail = glm::vec4(
+            desc.detail_scale,
+            !e.tex[5] ? 0.0f : desc.detail_albedo_strength,
+            !e.tex[6] ? 0.0f : desc.detail_normal_strength,
+            0.0f);
+        // Depth 0 whenever there is no height map, so the shader's bypass is
+        // taken and the ray march never runs against a flat white default.
+        params.parallax = glm::vec4(
+            !e.tex[7] ? 0.0f : desc.parallax_depth, desc.near_fade, 0.0f, 0.0f);
+        // emissive_factor.a doubles as the G-Buffer's alpha_cutoff (see
+        // MaterialUniforms). Cutoff 0 means "opaque, no discard"; Blend needs a
+        // non-zero cutoff anyway so it casts a binarised shadow, since it skips
+        // the G-Buffer entirely and only the shadow pipeline sees it.
+        const float cutoff =
+            (desc.alpha_mode == gws::assets::MaterialAlphaMode::Cutout) ? desc.alpha_cutoff
+          : (desc.alpha_mode == gws::assets::MaterialAlphaMode::Blend)  ? 0.5f
+          : 0.0f;
+        params.emissive_factor = glm::vec4(desc.emissive_linear(), cutoff);
+        // The surface model's layer (0.9.2): reflectance, clearcoat, sheen.
+        params.pbr   = glm::vec4(desc.reflectance, desc.clearcoat, desc.clearcoat_roughness, desc.sheen_roughness);
+        params.sheen = glm::vec4(desc.sheen_color, desc.double_sided ? 1.0f : 0.0f);
+        // Light through the surface (0.9.3).
+        params.transmission = glm::vec4(desc.transmission, desc.thickness,
+                                        desc.attenuation_distance, desc.dispersion);
+        params.attenuation  = glm::vec4(desc.attenuation_color,
+                                        static_cast<float>(static_cast<int>(desc.caustics)));
+        return params;
+    }
     std::unordered_map<uint64_t, std::shared_ptr<Entry>> entries_;
+    std::vector<std::weak_ptr<Entry>> waiting_;     // for their pictures
+    MaterialPictures pictures_;
     uint64_t frame_ = 0;
 };
 

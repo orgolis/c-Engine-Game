@@ -4,7 +4,7 @@
 layout(buffer_reference, scalar) readonly buffer ColorBuf { uvec2 c[]; };
 
 vec3 corner_color(uint64_t vertices, uint vertex_count, uvec3 corner, vec3 share) {
-    ColorBuf at = ColorBuf(vertices + uint64_t(vertex_count) * 48ul);
+    ColorBuf at = ColorBuf(vertices + uint64_t(vertex_count) * 28ul);   // CardVertex
     vec3 sum = vec3(0.0);
     for (int k = 0; k < 3; ++k) {
         const uvec2 c = at.c[corner[k]];

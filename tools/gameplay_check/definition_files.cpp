@@ -2,12 +2,18 @@
 // and the split of an old .items file into them (ecs/gameplay_definition_files.h).
 
 #include "ecs/gameplay_definition_files.h"
+#include "ecs/gameplay_enemy_body.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ecs = schizo::ecs;
@@ -190,9 +196,300 @@ bool has(const std::vector<std::string>& lines, const char* a, const char* b = "
     return false;
 }
 
+// ---- every field of every type ----------------------------------------------------------
+
+using schizo::def::Field;
+using schizo::def::Fields;
+using schizo::def::Value;
+
+void fill(const Fields& F, void* thing, int variant, int word);
+
+/// Another value than the one it has: `n` makes each field's its own.
+void set_other(const Fields& F, std::size_t i, void* thing, int n, int variant, int word) {
+    const Field& f = F.all[i];
+    void* p = f.at(thing);
+    const auto in_range = [&](float v) { return f.clamped ? f.high * 0.25f + 0.001f * v : v; };
+    switch (f.type) {
+        case Field::Type::Number: *static_cast<float*>(p) = in_range(static_cast<float>(n) + 0.25f); break;
+        case Field::Type::Whole:  *static_cast<int*>(p) = n + 2; break;
+        case Field::Type::Switch: *static_cast<bool*>(p) = !*static_cast<bool*>(p); break;
+        case Field::Type::Word:   schizo::def::set_string(f, thing, f.choices.empty() ? "word" + std::to_string(n) : f.choices.back().word); break;
+        case Field::Type::Text:   schizo::def::set_string(f, thing, f.get ? "ability label l" + std::to_string(n) + " id i1" : "Some text, # no comment " + std::to_string(n)); break;
+        case Field::Type::Choice: schizo::def::set_choice(f, p, i == 0 ? variant : static_cast<int>(f.choices.size()) - 1); break;
+        case Field::Type::Vector: *static_cast<glm::vec3*>(p) = {n + 0.5f, n + 1.5f, -n - 0.125f}; break;
+        case Field::Type::Color:  *static_cast<glm::vec4*>(p) = {n + 0.5f, 0.25f, 0.125f, 0.75f}; break;
+        case Field::Type::Colors: f.set_colors(thing, {{1, 2, 3, 0.5f}, {4, 5, 6, 0.25f}, {7, 8, 9, 0.125f}}); break;
+        case Field::Type::Struct: fill(f.of(), p, variant, word); break;
+        case Field::Type::List: {
+            const auto& l = f.list;
+            // One of each word, of each thing the first value can be; at least two.
+            std::size_t many = std::max<std::size_t>(2, l.words.size());
+            const Fields* inner = l.of ? &l.of() : nullptr;
+            while (inner && inner->all[0].line[0] == '\0') {
+                many = std::max(many, inner->all[0].type == Field::Type::Choice ? inner->all[0].choices.size() : 0);
+                const Field& last = inner->all[inner->all.size() - 1];
+                inner = last.type == Field::Type::Struct ? &last.of() : nullptr;
+            }
+            for (std::size_t k = 0; k < many; ++k) {
+                void* one = l.insert(p, l.size(p));
+                if (!l.of) { *static_cast<std::string*>(one) = "w" + std::to_string(n) + "_" + std::to_string(k); continue; }
+                const int w = l.words.empty() ? 0 : static_cast<int>(k % l.words.size());
+                if (l.begin) l.begin(one, w);
+                fill(l.of(), one, static_cast<int>(k), w);
+            }
+        }
+    }
+    if (f.also) f.also(thing);
+}
+void fill(const Fields& F, void* thing, int variant, int word) {
+    int n = 0;
+    for (std::size_t i = 0; i < F.all.size(); ++i) {
+        ++n;
+        const Field& f = F.all[i];
+        if (!f.hidden && (!f.here || f.here(thing, word)) && (!f.shown || f.shown(thing))) set_other(F, i, thing, n, variant, word);
+    }
+    if (F.finish) F.finish(thing);
+}
+
+struct Any { template <class T> operator T() const; };
+template <class T, std::size_t... I> constexpr bool takes(std::index_sequence<I...>) { return requires { T{((void)I, Any{})...}; }; }
+/// How many members a struct has (each of an array).
+template <class T, std::size_t N = 90> constexpr std::size_t members() {
+    if constexpr (N == 0 || takes<T>(std::make_index_sequence<N>{})) return N;
+    else return members<T, N - 1>();
+}
+/// ... and how many a description has. A member that a line has parts of counts for each.
+std::size_t described(const Fields& F) {
+    const Value v(F);
+    std::set<const void*> at;
+    for (const Field& f : F.all) at.insert(f.at(const_cast<void*>(v.get())));
+    return at.size();
+}
+
+void check_fields(void (*check)(const char*, bool)) {
+    std::string wrong, silent;
+    for (const auto& t : ecs::definition_types()) {
+        const Fields& F = t.fields();
+        Value v(F);
+        *F.id(v.get()) = "all_of_it";
+        if (F.begin) F.begin(v.get());
+        const Value fresh = v;
+        fill(F, v.get(), 1, 0);
+        const std::string text = schizo::def::block_text(F, v.get());
+        if (!(schizo::def::read_one(F, text) == v)) wrong += std::string(" ") + t.word;
+        if (!(schizo::def::read_one(F, schizo::def::change_block(schizo::def::block_text(F, fresh.get()), fresh, v)) == v)) wrong += std::string(" ") + t.word + "(changed)";
+        // Each by itself: one that is not written would be the default when read. One that the
+        // form shows only with another (a blade's reach) with the first other that makes it show,
+        // or the first two (an arc: something that is aimed, and flies).
+        for (std::size_t i = 0; i < F.all.size(); ++i) {
+            Value one = fresh;
+            if (F.all[i].hidden) continue;
+            const auto shown = F.all[i].shown;
+            for (std::size_t first = 0; shown && !shown(one.get()) && first <= F.all.size(); ++first) {
+                Value base = fresh;
+                if (first > 0) {
+                    if (F.all[first - 1].hidden || first - 1 == i) continue;
+                    set_other(F, first - 1, base.get(), 2, 1, 0);
+                }
+                for (std::size_t with = 0; !shown(one.get()) && with < F.all.size(); ++with) {
+                    const Field& w = F.all[with];
+                    for (std::size_t choice = 0; !w.hidden && with != i && !shown(one.get()) && choice < std::max<std::size_t>(1, w.choices.size()); ++choice) {
+                        one = base;
+                        if (w.type == Field::Type::Choice) schizo::def::set_choice(w, w.at(one.get()), static_cast<int>(choice));
+                        else set_other(F, with, one.get(), 2, 1, 0);
+                    }
+                }
+            }
+            if (shown && !shown(one.get())) { silent += std::string(" ") + t.word + "." + F.all[i].name + "(never shown)"; continue; }
+            const Value before = one;
+            set_other(F, i, one.get(), 3, 1, 0);
+            if (F.finish) F.finish(one.get());
+            if (one == before || !(schizo::def::read_one(F, schizo::def::block_text(F, one.get())) == one)) silent += std::string(" ") + t.word + "." + F.all[i].name;
+        }
+    }
+    check(("definition fields: every field of every type, written and read, is the same" + (wrong.empty() ? "" : " -- not" + wrong)).c_str(), wrong.empty());
+    check(("definition fields: each field alone, too" + (silent.empty() ? "" : " -- not" + silent)).c_str(), silent.empty());
+
+    // A new member of one of these needs an entry in its description. (+: the id, a kind the
+    // word of the line says, an array; -: a member whose two values are two entries)
+    std::string missing;
+    const auto all_there = [&](const char* name, std::size_t has, std::size_t in_description, int besides) {
+        if (has != in_description + static_cast<std::size_t>(besides)) missing += std::string(" ") + name + " (" + std::to_string(has) + " members, " + std::to_string(in_description) + " described)";
+    };
+    all_there("ItemDef", members<ecs::ItemDef>(), described(ecs::item_fields()), 1);
+    all_there("WeaponDef", members<ecs::WeaponDef>(), described(ecs::weapon_fields()), 1);
+    all_there("AbilityDef", members<ecs::AbilityDef>(), described(ecs::ability_fields()), 1);
+    all_there("StatusDef", members<ecs::StatusDef>(), described(ecs::status_fields()), 1);
+    all_there("StatusTrigger", members<ecs::StatusTrigger>(), described(ecs::status_trigger_fields()), 1);
+    all_there("TriggerAction", members<ecs::TriggerAction>(), described(ecs::trigger_action_fields()), 0);
+    all_there("PerkDef", members<ecs::PerkDef>(), described(ecs::perk_fields()), 1);
+    all_there("PerkTrigger", members<ecs::PerkTrigger>(), described(ecs::perk_trigger_fields()), 0);
+    all_there("SkillNode", members<ecs::SkillNode>(), described(ecs::skill_fields()) - 1, 1);
+    all_there("MovesetDef", members<ecs::MovesetDef>(), described(ecs::moveset_fields()), 1);
+    all_there("MeleeMove", members<ecs::MeleeMove>() + 3, described(ecs::melee_move_fields()), 1);
+    all_there("EnemyDef", members<ecs::EnemyDef>(), described(ecs::enemy_fields()), 1);
+    all_there("LootDef", members<ecs::LootDef>(), described(ecs::loot_fields()), 1);
+    all_there("GameModeDef", members<ecs::GameModeDef>(), described(ecs::game_mode_fields()), 1);
+    all_there("DropEntry", members<ecs::DropEntry>(), described(ecs::drop_fields()), 0);
+    all_there("EffectLayer", members<schizo::vfx::EffectLayer>(), described(schizo::vfx::effect_layer_fields()), 6);
+    check(("definition fields: no member of a definition is without a description" + (missing.empty() ? "" : " -- but" + missing)).c_str(), missing.empty());
+}
+
+/// Changing a file in the Items window: what is not changed stays as it is written.
+void check_document(void (*check)(const char*, bool)) {
+    const std::string text =
+        "# About this file.\n\n# The gun.\nweapon dd_gun   # mine\n\tname  Old Gun\n  damage   20 fire  # a lot\n  # slow\n  rpm 300\n"
+        "  from_a_later_version 7\n  ammo dd_rounds\nend\n\n# Nobody's comment.\n\n"
+        "status dd_wet\n  duration 5   # s\n  at 3 burst dd_blast\n  mod Speed -1\n  mod Armor 2 # rust\nend\n\nitem\n  name No id\nend\n"
+        "effect dd_glow\n  layer core   count 2  life 0.1 0.2   size 1   # small\n  layer rim    count 1\nend\n# The end.";
+    ecs::ItemsDoc doc = ecs::parse_items_doc(text);
+    const bool same = doc.entries.size() == 4 && ecs::items_doc_to_text(doc) == text;
+    check("items doc: nothing changed, every byte is the same, also of a block that does not read", same);
+    if (!same) return;
+
+    auto& gun = doc.entries[0];
+    gun.as<ecs::WeaponDef>().damage = 25;
+    gun.as<ecs::WeaponDef>().reload_time = 3;
+    gun.edited();
+    auto& wet = doc.entries[1];
+    wet.as<ecs::StatusDef>().mods.erase(wet.as<ecs::StatusDef>().mods.begin());
+    wet.as<ecs::StatusDef>().triggers[0].value = 4;
+    wet.edited();
+    auto& glow = doc.entries[3];
+    glow.as<schizo::vfx::EffectDef>().layers[0].count = 5;
+    glow.edited();
+    std::string expected = text;
+    const auto put_in = [&](const std::string& from, const std::string& to) { expected.replace(expected.find(from), from.size(), to); };
+    put_in("damage   20 fire  # a lot", "damage 25 fire  # a lot");
+    put_in("  rpm 300\n", "  rpm 300\n  reload 3\n");
+    put_in("  mod Speed -1\n", "");
+    put_in("at 3 burst", "at 4 burst");
+    put_in("core   count 2", "core   count 5");
+    const std::string now = ecs::items_doc_to_text(doc);
+    if (now != expected) std::cout << "    it is now:\n" << now << "\n";
+    check("items doc: a change touches its own lines only; comments, spacing and what this version does not know stay", now == expected);
+
+    // What the comment behind a line says is never taken for a value that was left out.
+    ecs::ItemsDoc other = ecs::parse_items_doc("ability dd_a\n  damage 9 fire # hot\nend\n");
+    other.entries[0].as<ecs::AbilityDef>().damage_type = "magic";
+    other.entries[0].edited();
+    const std::string plain = ecs::items_doc_to_text(other);
+    check("items doc: a value that becomes the default does not turn a comment into one",
+          ecs::parse_abilities_text(plain).at(0).damage_type == "magic" && plain.find("# hot") != std::string::npos);
+
+    doc.swap(0, 1);
+    doc.erase(1);
+    const std::string moved = ecs::items_doc_to_text(doc);
+    check("items doc: moved and deleted, other comments stay where they are",
+          moved.rfind("# About this file.\n\nstatus dd_wet\n", 0) == 0 && moved.find("dd_gun") == std::string::npos && moved.find("# The gun.") == std::string::npos &&
+          moved.find("# Nobody's comment.\n") != std::string::npos && moved.ends_with("# The end."));
+}
+
+/// A field that names another thing has what there is of that type, and says when there is no such thing.
+void check_names(void (*check)(const char*, bool)) {
+    ecs::register_items_text("item dn_rounds\nend\nability dn_bolt\nend\nweapon dn_gun\nend\n");
+    const ecs::ItemsDoc open = ecs::parse_items_doc(
+        "weapon dn_new\n  ammo dn_shells\n  moveset dn_moves\nend\nitem dn_shells\nend\n"
+        "status dn_on\n  at 2 burst dn_bolt\n  expire apply dn_of\n  tag any.word\nend\nability dn_put\n  inflict dn_on\nend\n"
+        "moveset dn_two\n  attack a\n  attack b\n    after a\n  attack c\n    after z\nend\n");
+    ecs::DefinitionNames names(&open);
+    const auto wrong = [&](std::size_t i) { return ecs::missing_names(open.entries[i].type(), open.entries[i].now.get(), names); };
+    const auto& items = names.of("item");
+    check("names: a weapon's ammo is one of the items, those of the open file too; an attack of a status one of the abilities",
+          items.count("dn_rounds") && items.count("dn_shells") && !items.count("dn_gun") && !items.count("dn_bolt") &&
+          names.of("ability").count("dn_bolt") && names.of("ability").count("dn_put") && !names.of("ability").count("dn_rounds"));
+    check("names: one that nothing has is found, in a list and in what it holds too; a free word is never wrong",
+          wrong(0) == std::vector<std::string>{"moveset: dn_moves"} && wrong(1).empty() && wrong(2) == std::vector<std::string>{"status: dn_of"} &&
+          wrong(3).empty() && wrong(4) == std::vector<std::string>{"after: z"});
+}
+
+/// An enemy type gives what its object does not have; the fallen drop what their loot table says.
+void check_enemies(void (*check)(const char*, bool)) {
+    ecs::register_items_text("item de_coin\n  max_stack 99\nend\nitem de_gem\nend\nloot de_loot\n  rolls 3\n  drop de_coin count 2 4\nend\n"
+                             "enemy de_wolf\n  health 60\n  stat Armor 5\n  stat Damage 20\n  tag team.enemy\n  moves de_bite\n  damage 12\n  drops de_loot\n  corpse 1\nend\n");
+    ecs::World w;
+    const auto* wolf = ecs::find_enemy("de_wolf");
+    const ecs::Entity plain = w.create(), own = w.create();
+    ecs::AttributeSet tough;
+    tough.define("Health", 200.0f, 0.0f, 200.0f);
+    w.add<ecs::AttributeSet>(own, tough);
+    ecs::Mortal mortal;
+    mortal.loot.push_back({"de_gem", 1.0f, 1.0f, 1, 1});
+    w.add<ecs::Mortal>(own, mortal);
+    ecs::GameplayTags friendly;
+    friendly.add("team.player");
+    w.add<ecs::GameplayTags>(own, friendly);
+    for (int twice = 0; twice < 2; ++twice) for (const auto e : {plain, own}) ecs::give_enemy_body(w, e, wolf);
+    const auto stat = [&](ecs::Entity e, const char* name) { return w.get<ecs::AttributeSet>(e).get(name, -1.0f); };
+    check("enemy type: its health, attributes, side, bite and death are on an object that has none",
+          stat(plain, "Health") == 60 && stat(plain, "Armor") == 5 && stat(plain, "Damage") == 20 && w.get<ecs::GameplayTags>(plain).has("team.enemy") &&
+              w.get<ecs::MeleeFighter>(plain).damage == 12 && w.has<ecs::CombatActor>(plain) && ecs::given_by_type(w, plain, "Mortal"));
+    check("enemy type: what the object has itself counts",
+          stat(own, "Health") == 200 && stat(own, "Armor") == 5 && !w.get<ecs::GameplayTags>(own).has("team.enemy") && w.get<ecs::Mortal>(own).table.empty() &&
+              !ecs::given_by_type(w, own, "Mortal") && !ecs::given_by_type(w, own, "Attributes"));
+
+    for (const auto e : {plain, own}) w.get<ecs::AttributeSet>(e).set("Health", 0.0f);
+    ecs::Rng rng(3);
+    std::vector<ecs::LifeEvent> events;
+    ecs::tick_life(w, 0.1f, nullptr, rng, events);
+    bool coins = false, gem = false;
+    for (const auto& ev : events) {
+        const auto all = [&](const char* id, int least, int most) {
+            return std::all_of(ev.loot.begin(), ev.loot.end(), [&](const auto& i) { return i.def_id == id && i.quantity >= least && i.quantity <= most; });
+        };
+        if (ev.entity == plain) coins = ev.loot.size() == 3 && all("de_coin", 2, 4);
+        if (ev.entity == own)   gem   = ev.loot.size() == 1 && all("de_gem", 1, 1);
+    }
+    check("loot table: the fallen drop what it says, one with a list of its own drops that", events.size() == 2 && coins && gem);
+
+    // A Mortal without a table is written as ever; with one it is read again.
+    std::vector<std::uint8_t> before, after;
+    ecs::serialize_mortal(&w.get<ecs::Mortal>(own), before);
+    ecs::serialize_mortal(&w.get<ecs::Mortal>(plain), after);
+    ecs::Mortal back;
+    ecs::deserialize_mortal(&back, after.data(), after.size());
+    check("loot table: a Mortal keeps its name in a file, and without one its bytes are the old ones",
+          before[0] == 1 && after[0] == 3 && back.table == "de_loot" && back.corpse_time == 1.0f);
+}
+
+/// A mode of the config has the rules of its type, and what the config says counts before them.
+void check_game_modes(void (*check)(const char*, bool)) {
+    using Lines = std::map<std::string, std::string>;
+    const auto mode = [](const Lines& lines) {
+        return ecs::game_mode_of([&](const char* word) -> const std::string* {
+            const auto it = lines.find(word);
+            return it == lines.end() ? nullptr : &it->second;
+        });
+    };
+    const auto say = [](const char* rounds) {
+        ecs::register_items_text(std::string("gamemode de_duel\n  name Duel of Two\n  scene scenes/a.scene\n  guest_offset 3 0 -1\n  rounds ") + rounds + "\n  arena 54\n  health 150\nend\n");
+    };
+    say("3");
+    const ecs::GameModeDef typed = mode({{"type", "de_duel"}}), own = mode({{"type", "de_duel"}, {"rounds_to_win", "1"}, {"title", "Quick"}});
+    check("game mode: a mode of the config has the rules of its type, a line of its own counts before them",
+          typed.name == "Duel of Two" && typed.scene == "scenes/a.scene" && typed.rounds_to_win == 3 && typed.guest_offset.z == -1.0f && typed.players == 2 &&
+              own.rounds_to_win == 1 && own.name == "Quick" && own.health == 150 && own.arena_radius == 54.0f);
+    say("5");
+    check("game mode: a number changed in the file is that of the modes without their own",
+          mode({{"type", "de_duel"}}).rounds_to_win == 5 && mode({{"type", "de_duel"}, {"rounds_to_win", "1"}}).rounds_to_win == 1);
+    const ecs::GameModeDef old = mode({{"scene", "scenes/b.scene"}, {"title", "Raid"}, {"objective", "Win"}, {"players", "99"}, {"rounds_to_win", "2"}, {"health", "120"},
+                                       {"skill_points", "4"}, {"arena_radius", "12"}, {"respawn_seconds", "6"}, {"wipe_seconds", "8"}, {"guest_offset", "3,0,1.5"},
+                                       {"victory_flag", "won"}, {"victory_text", "Done"}});
+    ecs::GameModeDef same;
+    same.scene = "scenes/b.scene"; same.name = "Raid"; same.objective = "Win"; same.players = 32; same.rounds_to_win = 2; same.health = 120;
+    same.skill_points = 4; same.arena_radius = 12; same.respawn_seconds = 6; same.wipe_seconds = 8; same.guest_offset.x = 3; same.guest_offset.z = 1.5f;
+    same.victory_flag = "won"; same.victory_text = "Done";
+    check("game mode: one without a type is as the config says", old == same && mode({}) == ecs::GameModeDef{});
+}
+
 }  // namespace
 
 void check_definition_files(void (*check)(const char*, bool)) {
+    check_fields(check);
+    check_document(check);
+    check_names(check);
+    check_enemies(check);
+    check_game_modes(check);
     const fs::path root = fs::temp_directory_path() / "gws_definition_files";
     std::error_code ec;
     fs::remove_all(root, ec);
@@ -203,10 +500,11 @@ void check_definition_files(void (*check)(const char*, bool)) {
         const ecs::ItemsDoc doc = ecs::parse_items_doc(unix_text);
         const fs::path a = root / "read", b = root / "written";
         put(a / "all.items", unix_text);
-        put(b / "all.items", ecs::items_doc_to_text(doc));
+        for (const auto& e : doc.entries) written += schizo::def::block_text(e.type().fields(), e.now.get());
+        put(b / "all.items", written);
         const auto x = ecs::read_definitions(a), y = ecs::read_definitions(b);
         const std::string differs = ecs::definitions_differ(x, y);
-        check(("definition files: written by the Items window, every field is as it was" + (differs.empty() ? "" : " -- not " + differs)).c_str(),
+        check(("definition files: written anew, every field is as it was" + (differs.empty() ? "" : " -- not " + differs)).c_str(),
               x.count() == 15 && differs.empty());
         const auto guns = ecs::parse_weapons_text(ecs::weapon_def_text(ecs::parse_weapons_text(kItems)[0]));
         const auto items = ecs::parse_items_text(ecs::item_def_text(ecs::parse_items_text(kItems)[0]));

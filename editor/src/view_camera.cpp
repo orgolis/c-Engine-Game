@@ -110,4 +110,12 @@ ViewCamera view_camera(const EditorState& st, float aspect) {
     return cam;
 }
 
+std::vector<glm::vec3> player_places(EditorState& st) {
+    std::vector<glm::vec3> all;
+    if (!st.scene_playback_manager || !st.scene_playback_manager->IsPlaying()) return all;
+    if (st.net_session.active()) st.net_session.remote_player_positions(all);
+    if (const auto* player = st.scene_playback_manager->GetPlayerEntity()) all.push_back(player->GetTransform()->GetWorldPosition());
+    return all;
+}
+
 }  // namespace schizo::editor

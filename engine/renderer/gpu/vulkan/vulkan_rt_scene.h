@@ -29,6 +29,7 @@
 
 #include "vulkan_rt_reach.h"
 
+#include <chrono>
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 #include <memory>
@@ -344,6 +345,7 @@ private:
     VkDeviceSize new_bytes_     = 0;       // built in this update
     VkDeviceSize saved_bytes_   = 0;       // by copying, since it was last told in the log
     uint32_t     copied_        = 0;
+    std::chrono::steady_clock::time_point copies_told_{};   ///< when the log last said so
 
 public:
     /// Did the last update() find nothing changed and skip all its work?

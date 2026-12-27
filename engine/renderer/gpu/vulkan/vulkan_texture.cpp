@@ -10,6 +10,7 @@
 #include "vulkan_texture.h"
 #include "vk_mem_alloc.h"
 #include "vulkan_device.h"
+#include "vulkan_upload_batch.h"
 
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -267,7 +268,7 @@ bool Texture::make_view_(VkFormat format) {
 }
 
 bool Texture::build_rgba_(const uint8_t* rgba, uint32_t width, uint32_t height,
-                          bool srgb, bool gen_mips) {
+                          bool srgb, bool gen_mips, UploadBatch* batch) {
     const VkFormat format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
 
     // Decide the mip count. Generating mips on the GPU requires the format to
@@ -288,42 +289,36 @@ bool Texture::build_rgba_(const uint8_t* rgba, uint32_t width, uint32_t height,
 
     const VkDeviceSize size = static_cast<VkDeviceSize>(width) * height * 4;
 
-    VkBuffer       staging     = VK_NULL_HANDLE;
-    VmaAllocation  staging_mem = nullptr;
-    if (!make_staging(device_, rgba, size, staging, staging_mem)) return false;
-
     // Device-local image (mipLevels = mips; TRANSFER_SRC needed when we blit
     // to generate the chain).
     VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     if (mips > 1) usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
-    if (!make_image_(format, width, height, mips, usage)) {
-        free_staging(device_, staging, staging_mem);
-        return false;
-    }
+    if (!make_image_(format, width, height, mips, usage)) return false;
 
-    run_one_time_command(device_, [&](VkCommandBuffer cmd) {
+    const auto fill = [image = image_, width, height, mips](VkCommandBuffer cmd, VkBuffer staging, VkDeviceSize at) {
         // All mips -> TRANSFER_DST, then copy the base level from staging.
-        transition_image_layout(cmd, image_, VK_IMAGE_LAYOUT_UNDEFINED,
+        transition_image_layout(cmd, image, VK_IMAGE_LAYOUT_UNDEFINED,
                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, mips);
 
         VkBufferImageCopy region{};
+        region.bufferOffset                = at;
         region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         region.imageSubresource.mipLevel   = 0;
         region.imageSubresource.layerCount = 1;
         region.imageExtent                 = {width, height, 1};
-        vkCmdCopyBufferToImage(cmd, staging, image_,
+        vkCmdCopyBufferToImage(cmd, staging, image,
                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
         if (mips == 1) {
-            transition_image_layout(cmd, image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            transition_image_layout(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1);
         } else {
             // Generate the mip chain by successively blitting level i-1 -> i,
             // transitioning each finished source level to SHADER_READ.
             VkImageMemoryBarrier b{};
             b.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            b.image               = image_;
+            b.image               = image;
             b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             b.subresourceRange.aspectMask   = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -357,8 +352,8 @@ bool Texture::build_rgba_(const uint8_t* rgba, uint32_t width, uint32_t height,
                 blit.dstSubresource.mipLevel   = i;
                 blit.dstSubresource.layerCount = 1;
                 vkCmdBlitImage(cmd,
-                               image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                               image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                1, &blit, VK_FILTER_LINEAR);
 
                 // Level i-1 done as a source -> SHADER_READ.
@@ -383,9 +378,9 @@ bool Texture::build_rgba_(const uint8_t* rgba, uint32_t width, uint32_t height,
                                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
                                  0, nullptr, 0, nullptr, 1, &b);
         }
-    });
-
-    free_staging(device_, staging, staging_mem);
+    };
+    UploadBatch own(device_);
+    if (!(batch ? *batch : own).stage(rgba, size, fill) || !own.flush()) return false;
 
     return make_view_(format);
 }
@@ -422,31 +417,39 @@ std::unique_ptr<Texture> Texture::create_from_pixels(VulkanDevice* device,
         return nullptr;
     }
 
-    if (shared_sampler != VK_NULL_HANDLE) {
-        out->sampler_      = shared_sampler;
-        out->owns_sampler_ = false;
-    } else {
-        // Baked default sampler: linear, repeat, samples the full mip chain
-        // (maxLod = CLAMP_NONE so it stays valid across an in-place reload that
-        // changes the mip count).
-        VkSamplerCreateInfo si{};
-        si.sType        = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-        si.magFilter    = VK_FILTER_LINEAR;
-        si.minFilter    = VK_FILTER_LINEAR;
-        si.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-        si.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        si.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        si.minLod       = 0.0f;
-        si.maxLod       = VK_LOD_CLAMP_NONE;
-        si.borderColor  = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
-        if (vkCreateSampler(device->get_device(), &si, nullptr, &out->sampler_) != VK_SUCCESS) {
-            return nullptr;
-        }
-        out->owns_sampler_ = true;
-    }
-
+    if (!out->use_sampler(shared_sampler)) return nullptr;
     return out;
+}
+
+std::unique_ptr<Texture> Texture::create_from_pixels(UploadBatch& batch, VulkanDevice* device, const uint8_t* rgba_pixels,
+                                                     uint32_t width, uint32_t height, bool srgb, bool gen_mips) {
+    if (!device || !rgba_pixels || width == 0 || height == 0) return nullptr;
+    auto out           = std::unique_ptr<Texture>(new Texture());
+    out->device_       = device;
+    out->owns_sampler_ = false;
+    return out->build_rgba_(rgba_pixels, width, height, srgb, gen_mips, &batch) ? std::move(out) : nullptr;
+}
+
+bool Texture::use_sampler(VkSampler shared) {
+    if (owns_sampler_ && sampler_ != VK_NULL_HANDLE) vkDestroySampler(device_->get_device(), sampler_, nullptr);
+    sampler_      = shared;
+    owns_sampler_ = false;
+    if (shared != VK_NULL_HANDLE) return true;
+    // Linear, repeat, samples the full mip chain (maxLod = CLAMP_NONE so it stays
+    // valid across an in-place reload that changes the mip count).
+    VkSamplerCreateInfo si{};
+    si.sType        = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    si.magFilter    = VK_FILTER_LINEAR;
+    si.minFilter    = VK_FILTER_LINEAR;
+    si.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    si.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    si.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    si.minLod       = 0.0f;
+    si.maxLod       = VK_LOD_CLAMP_NONE;
+    si.borderColor  = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+    owns_sampler_   = vkCreateSampler(device_->get_device(), &si, nullptr, &sampler_) == VK_SUCCESS;
+    return owns_sampler_;
 }
 
 bool Texture::reload_from_pixels(const uint8_t* rgba, uint32_t width, uint32_t height,
@@ -620,12 +623,18 @@ std::unique_ptr<Texture> Texture::create_compressed(VulkanDevice* device,
                                                     const uint8_t* block_data,
                                                     size_t data_size,
                                                     VkSampler shared_sampler) {
+    UploadBatch own(device);
+    auto out = create_compressed(own, device, format, width, height, mip_count, block_data, data_size);
+    return out && own.flush() && out->use_sampler(shared_sampler) ? std::move(out) : nullptr;
+}
+
+std::unique_ptr<Texture> Texture::create_compressed(UploadBatch& batch, VulkanDevice* device, VkFormat format,
+                                                    uint32_t width, uint32_t height, uint32_t mip_count,
+                                                    const uint8_t* block_data, size_t data_size) {
     if (!device || !block_data || width == 0 || height == 0 || mip_count == 0 || data_size == 0) {
         spdlog::error("Texture::create_compressed: invalid args");
         return nullptr;
     }
-
-    VkDevice vkdev = device->get_device();
 
     // Bail (let the caller fall back) if the GPU can't sample this BC format.
     VkFormatProperties fp{};
@@ -636,46 +645,16 @@ std::unique_ptr<Texture> Texture::create_compressed(VulkanDevice* device,
         return nullptr;
     }
 
-    auto out     = std::unique_ptr<Texture>(new Texture());
-    out->device_      = device;
-    out->width_       = width;
-    out->height_      = height;
-    out->mip_levels_  = mip_count;
-
-    const uint32_t bb = bc_vk_block_bytes(format);
-
-    VkBuffer       staging     = VK_NULL_HANDLE;
-    VmaAllocation  staging_mem = nullptr;
-    if (!make_staging(device, block_data, data_size, staging, staging_mem)) return nullptr;
-
-    // Device-local compressed image with the full mip chain.
-    VkImageCreateInfo ii{};
-    ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    ii.imageType     = VK_IMAGE_TYPE_2D;
-    ii.extent        = {width, height, 1};
-    ii.mipLevels     = mip_count;
-    ii.arrayLayers   = 1;
-    ii.format        = format;
-    ii.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    ii.usage         = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    ii.samples       = VK_SAMPLE_COUNT_1_BIT;
-    ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
-    if (vkCreateImage(vkdev, &ii, nullptr, &out->image_) != VK_SUCCESS) {
-        free_staging(device, staging, staging_mem);
-        return nullptr;
-    }
-    if (!alloc_image_memory(device, out->image_, out->memory_)) {
-        free_staging(device, staging, staging_mem);
-        return nullptr;
-    }
+    auto out           = std::unique_ptr<Texture>(new Texture());
+    out->device_       = device;
+    out->owns_sampler_ = false;
+    if (!out->make_image_(format, width, height, mip_count, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) return nullptr;
 
     // One copy region per mip (compressed: imageExtent is in texels, buffer
     // offset advances by each mip's BC-block byte size).
-    run_one_time_command(device, [&](VkCommandBuffer cmd) {
-        transition_image_layout(cmd, out->image_, VK_IMAGE_LAYOUT_UNDEFINED,
+    const auto fill = [image = out->image_, width, height, mip_count, bb = bc_vk_block_bytes(format)](VkCommandBuffer cmd, VkBuffer staging, VkDeviceSize offset) {
+        transition_image_layout(cmd, image, VK_IMAGE_LAYOUT_UNDEFINED,
                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, mip_count);
-        VkDeviceSize offset = 0;
         uint32_t mw = width, mh = height;
         std::vector<VkBufferImageCopy> regions;
         regions.reserve(mip_count);
@@ -692,46 +671,13 @@ std::unique_ptr<Texture> Texture::create_compressed(VulkanDevice* device,
             offset += static_cast<VkDeviceSize>(blocks) * bb;
             mw = std::max(1u, mw / 2); mh = std::max(1u, mh / 2);
         }
-        vkCmdCopyBufferToImage(cmd, staging, out->image_,
+        vkCmdCopyBufferToImage(cmd, staging, image,
                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                static_cast<uint32_t>(regions.size()), regions.data());
-        transition_image_layout(cmd, out->image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        transition_image_layout(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mip_count);
-    });
-    free_staging(device, staging, staging_mem);
-
-    // View over all mips.
-    VkImageViewCreateInfo vi{};
-    vi.sType                           = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    vi.image                           = out->image_;
-    vi.viewType                        = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format                          = format;
-    vi.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-    vi.subresourceRange.baseMipLevel   = 0;
-    vi.subresourceRange.levelCount     = mip_count;
-    vi.subresourceRange.baseArrayLayer = 0;
-    vi.subresourceRange.layerCount     = 1;
-    if (vkCreateImageView(vkdev, &vi, nullptr, &out->view_) != VK_SUCCESS) return nullptr;
-
-    if (shared_sampler != VK_NULL_HANDLE) {
-        out->sampler_      = shared_sampler;
-        out->owns_sampler_ = false;
-    } else {
-        VkSamplerCreateInfo si{};
-        si.sType        = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-        si.magFilter    = VK_FILTER_LINEAR;
-        si.minFilter    = VK_FILTER_LINEAR;
-        si.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-        si.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        si.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        si.minLod       = 0.0f;
-        si.maxLod       = static_cast<float>(mip_count - 1);
-        si.borderColor  = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
-        if (vkCreateSampler(vkdev, &si, nullptr, &out->sampler_) != VK_SUCCESS) return nullptr;
-        out->owns_sampler_ = true;
-    }
-
+    };
+    if (!out->make_view_(format) || !batch.stage(block_data, data_size, fill)) return nullptr;
     return out;
 }
 

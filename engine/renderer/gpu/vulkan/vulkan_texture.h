@@ -24,6 +24,7 @@ typedef struct VmaAllocation_T* VmaAllocation;   // as vk_mem_alloc.h declares i
 
 namespace gws::renderer::gpu {
 
+class UploadBatch;
 class VulkanDevice;
 
 class Texture {
@@ -93,6 +94,17 @@ public:
                                                       size_t data_size,
                                                       VkSampler shared_sampler = VK_NULL_HANDLE);
 
+    /// The same two through a batch: nothing is submitted here and nobody waits, so any thread may do
+    /// it. There is nothing in the picture before the batch is flushed or recorded, and it has no
+    /// sampler before use_sampler().
+    static std::unique_ptr<Texture> create_from_pixels(UploadBatch& batch, VulkanDevice* device, const uint8_t* rgba_pixels,
+                                                       uint32_t width, uint32_t height, bool srgb, bool gen_mips);
+    static std::unique_ptr<Texture> create_compressed(UploadBatch& batch, VulkanDevice* device, VkFormat format, uint32_t width, uint32_t height,
+                                                      uint32_t mip_count, const uint8_t* block_data, size_t data_size);
+    /// One that is not destroyed with it, or, for VK_NULL_HANDLE, one of its own: linear, repeating.
+    /// False: there is none.
+    bool use_sampler(VkSampler shared);
+
     /// 1×1 opaque white texture. Standard fallback for unbound color slots.
     static std::unique_ptr<Texture> create_default_white(VulkanDevice* device);
 
@@ -141,9 +153,10 @@ private:
 
     // Build the device-local RGBA8 image (+ optional generated mip chain) into
     // image_/view_/memory_/width_/height_/mip_levels_. Sampler handled by the
-    // caller. `device_` must already be set. Returns false on failure.
+    // caller. `device_` must already be set. Returns false on failure. Without a
+    // batch it is uploaded and waited for here.
     bool build_rgba_(const uint8_t* rgba_pixels, uint32_t width, uint32_t height,
-                     bool srgb, bool gen_mips);
+                     bool srgb, bool gen_mips, UploadBatch* batch = nullptr);
 
     // Free image/view/memory (but keep sampler + device_) for in-place reload.
     void destroy_image_only_();

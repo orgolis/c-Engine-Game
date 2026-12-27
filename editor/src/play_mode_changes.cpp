@@ -6,6 +6,7 @@
 #include "transform.h"
 
 #include "ecs/authorable_components.h"
+#include "ecs/gameplay_enemy_body.h"
 #include "ecs/world.h"
 #include "reflection/reflection.h"
 
@@ -209,9 +210,17 @@ PlayChangeReport PlayModeChanges::Diff(
 
             const void* comp = ct.get(world, e);
             if (!comp) continue;
+            // What its enemy type added to its own is not the object's.
+            schizo::ecs::AttributeSet own_attributes;
+            schizo::ecs::GameplayTags own_tags;
+            if (had && ct.name == std::string("Attributes"))
+                comp = &(own_attributes = schizo::ecs::own_attributes(world, e, *static_cast<const schizo::ecs::AttributeSet*>(comp)));
+            else if (had && ct.name == std::string("Tags"))
+                comp = &(own_tags = schizo::ecs::own_tags(world, e, *static_cast<const schizo::ecs::GameplayTags*>(comp)));
             std::vector<uint8_t> now = schizo::ecs::serialize_authorable(ct, comp);
 
             if (!had) {
+                if (schizo::ecs::given_by_type(world, e, ct.name)) continue;   // its enemy type has it, and gives it again
                 PlayChange c;
                 c.entity_id   = id;
                 c.entity_name = ent->GetName();

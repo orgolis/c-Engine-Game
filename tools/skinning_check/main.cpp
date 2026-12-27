@@ -35,8 +35,11 @@ bool check(bool ok, const char* what) {
 #define REQUIRE(c, w) do { if (!check((c), (w))) { \
     std::printf("skinning_check: FAILED at '%s'\n", w); return 1; } } while (0)
 
+// On the lower half of the octahedron, the other hand: what the shader packs, and what the program does, must agree.
+const glm::vec3 kNormal  = glm::normalize(glm::vec3(0.3f, -0.2f, -0.9f));
+const glm::vec4 kTangent = glm::vec4(glm::normalize(glm::vec3(-0.9f, 0.1f, -0.3f)), -1.0f);
 SkinnedVertex mk(glm::vec3 p, glm::uvec4 j, glm::vec4 w) {
-    SkinnedVertex v; v.position = p; v.normal = glm::vec3(0, 1, 0);
+    SkinnedVertex v; v.position = p; v.normal = kNormal; v.tangent = kTangent;
     v.joints = j; v.weights = w; return v;
 }
 }
@@ -102,8 +105,8 @@ int main() {
     // the GPU), so mapping it is invalid and the test segfaulted on the garbage
     // pointer. Device-local memory is read back by copying it to a host buffer,
     // which is what this does.
-    const VkDeviceSize readback_size = sizeof(SceneVertex) * 4;
-    std::vector<SceneVertex> out(4);
+    const VkDeviceSize readback_size = sizeof(CardVertex) * 4;
+    std::vector<CardVertex> out(4);
     {
         VkBuffer       host_buf = VK_NULL_HANDLE;
         VkDeviceMemory host_mem = VK_NULL_HANDLE;
@@ -172,7 +175,11 @@ int main() {
     REQUIRE(near(out[1].position, {2, 0, 0}), "bone1-only vertex moves +2x");
     REQUIRE(near(out[2].position, {1, 0, 0}), "50/50 vertex lands halfway (+1x)");
     REQUIRE(near(out[3].position, {5, 0, 0}), "unbound vertex passes through unchanged");
-    REQUIRE(std::abs(glm::length(out[0].normal) - 1.0f) < 1e-2f, "normal stays unit length");
+    for (const CardVertex& v : out) {
+        REQUIRE(near(unpack_normal(v.normal), kNormal, 1e-4f), "the normal, packed by the card, read as the program reads it");
+        const glm::vec4 t = unpack_tangent(v.tangent);
+        REQUIRE(near(glm::vec3(t), glm::vec3(kTangent), 2e-3f) && t.w == -1.0f, "the tangent and its hand");
+    }
 
     sm.reset();   // free GPU resources BEFORE the device (avoids Invalid-device at exit)
     device.shutdown();

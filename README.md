@@ -9,15 +9,14 @@ Deferred renderer, ECS gameplay layer, Jolt physics, spatial audio, and an edito
 you can extend in Python, C++ or C# without rebuilding it. Projects are launched and
 kept up to date through the [GameWorldshaper Hub](https://github.com/orgolis/WorldShaper-Hub).
 
-> **Licence:** source-available, not open source. Free to use, learn from and ship
-> with; attribution required; a 3% royalty applies only above EUR 250,000 lifetime
-> revenue per product. See [Licence](#licence).
+> **Licence:** the source is public to read and to try out, but this is not open source:
+> passing the engine on and commercial use are not allowed. See [Licence](#licence).
 
 ---
 
 ## Status
 
-**v0.9.55.** Usable and under active development by a small team.
+**v0.9.56.** Usable and under active development by a small team.
 
 | | |
 |---|---|
@@ -239,13 +238,8 @@ without its scripts and extensions
 
 ## Contributing
 
-Issues and pull requests are welcome. [LICENSE](LICENSE) section 10 covers
-contributions, and the short version is that **contributing costs you nothing**: you
-keep the copyright in what you write, and you keep every right the licence grants
-anyone else — use, modify, and publish and sell your own products on the same terms.
-What you grant back is permission for the Licensor to ship your contribution as part
-of the Engine, including under future licence versions, which is what makes the
-Engine relicensable as a whole without tracing every past contributor.
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the terms: you
+keep the copyright in what you write.
 
 Conventions worth knowing:
 
@@ -266,19 +260,17 @@ Conventions worth knowing:
 
 ## Licence
 
-**Source-available. Not open source.** See [LICENSE](LICENSE) for the terms; in short:
+The engine is under the [PolyForm Strict License 1.0.0](LICENSE). In short:
 
-- Free to read, build, modify and ship products with, commercially or otherwise.
-- **Attribution required** — "Made with GameWorldshaper" and "Engine by orgolis" in a
-  splash, credits or About screen of any publicly distributed product.
-- **3% royalty** on gross revenue **above EUR 250,000 lifetime, per product**. The
-  first €250,000 is always free and is never clawed back; non-commercial use always is.
-- **Contributors keep every right everyone else has** — contributing costs you nothing
-  and does not narrow what you may build, publish or sell (licence section 10).
-- You may not sell the Engine itself, or a fork of it, as an engine or tool.
+- You may read it, build it and use it for anything that is not commercial.
+- You may not pass it on, changed or unchanged. An exported game contains the engine, so
+  publishing one needs a permission too.
+- You may not change it, except [to contribute](CONTRIBUTING.md).
+
+For everything else, a commercial game for example, ask first.
 
 Third-party components keep their own licences —
 see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which must be distributed with
 the Engine or with anything embedding it. Nothing bundled is copyleft.
 
-Licensing questions and royalty waivers: orgolis123@gmail.com
+Licensing questions: orgolis123@gmail.com

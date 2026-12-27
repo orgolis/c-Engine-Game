@@ -55,6 +55,7 @@ target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_scene_material.h
     gpu/vulkan/vulkan_terrain_material.h
     gpu/vulkan/vulkan_gltf_loader.h
+    gpu/vulkan/vulkan_ready_model.h
     gpu/vulkan/camera_depth.h
     gpu/vulkan/culling.h
     gpu/vulkan/hzb_test.h
@@ -107,6 +108,8 @@ target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_bindless_textures.cpp
     gpu/vulkan/vulkan_terrain_material.cpp
     gpu/vulkan/vulkan_gltf_loader.cpp
+    gpu/vulkan/vulkan_ready_model.cpp
+    gpu/vulkan/ready_model_file.cpp
     gpu/vulkan/culling.cpp
     gpu/vulkan/imgui_vulkan.cpp
     # Phase 6 editor/debug components — excluded pending GCC compat fixes:

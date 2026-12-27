@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 # Files that change on disk (asset_watcher.h), material files, permanent ids
 add_library(gws_assets STATIC
     asset_watcher.cpp
+    kept_files.cpp
 )
 
 target_include_directories(gws_assets PUBLIC

@@ -41,6 +41,8 @@
 #include "ecs/gameplay_interaction.h"    // G7 interactables / pickups
 #include "ecs/gameplay_quests.h"         // G6 quests (event-driven objectives)
 #include "ecs/gameplay_npc.h"            // G8 factions / aggro / spawners
+#include "ecs/gameplay_enemy_body.h"     // what an enemy type gives its objects
+#include "enemy_types.h"
 #include "ecs/gameplay_savegame.h"       // G9 save/load + world flags
 #include "ecs/gameplay_social.h"         // G10 parties / guilds / chat / trade
 #include "ecs/gameplay_weapons.h"        // G12 weapons / ammo / projectiles
@@ -468,6 +470,7 @@ const std::vector<UnsavedComponent>& unsaved_components() {
         {ecs::make_authorable_custom<ecs::TimedWeaponRatings>("Timed Weapon Ratings", nullptr, nullptr), true, true},
         {ecs::make_authorable_custom<ecs::DamageReceiver>("Damage Receiver", nullptr, nullptr), true, true},
         {ecs::make_authorable_custom<ecs::AbilityObjectPart>("Ability Object Part", nullptr, nullptr), true, true},
+        {ecs::make_authorable_custom<ecs::EnemyBody>("Enemy Body", nullptr, nullptr), true, true},
         {ecs::make_authorable_custom<ecs::AbilitySet>("Ability Set", nullptr, nullptr), true, false},
         {ecs::make_authorable_custom<ecs::AbilityZones>("Ability Zones", nullptr, nullptr), false, true},
         {ecs::make_authorable_custom<ecs::AbilityShots>("Ability Shots", nullptr, nullptr), false, true},
@@ -676,6 +679,30 @@ struct EcsSceneBridge::Impl {
     ecs::Entity           world_flags_entity = ecs::null_entity;   // holds WorldFlags
     float                 combat_accum = 0.0f;   // fixed 60 Hz accumulator for frame-data combat
     bool                  playing = false;       // as of the last update_gameplay()
+
+    // The agents of a scene that name an enemy type take over what its file says now, also
+    // those that are switched off.
+    uint32_t types_followed = 0;                 // the reading of the types they have
+    const scene::Scene* types_scene = nullptr;   // the scene that was
+    void follow_types(const scene::Scene& of) {
+        types_followed = ecs::definitions_version();
+        types_scene    = &of;
+        for (const auto& e : of.GetEntities())
+            if (e && type_is_newer(*std::as_const(*e).GetNpcAgentComponent())) follow_type(*e->GetNpcAgentComponent());
+    }
+    // What their type gives them in the running game, once for each.
+    void give_enemy_bodies() {
+        auto& reg = world.registry();
+        std::vector<std::pair<ecs::Entity, std::string>> fresh;
+        for (const auto e : reg.view<ecs::NpcAgent, ShadowObject>(entt::exclude<ecs::EnemyBody>))
+            if (const auto object = reg.get<ShadowObject>(e).value.lock())
+                if (const auto& type = std::as_const(*object).GetNpcAgentComponent()->type; !type.empty()) fresh.emplace_back(e, type);
+        for (const auto& [e, type] : fresh) {
+            const ecs::EnemyDef* def = ecs::find_enemy(type);
+            if (!def) spdlog::warn("[gameplay] there is no enemy type '{}': '{}' has only its own values", type, reg.get<ShadowObject>(e).value.lock()->GetName());
+            ecs::give_enemy_body(world, e, def);
+        }
+    }
 };
 
 // TRS compose (defined below; forward-declared for draw_benchmark above the def).
@@ -698,8 +725,12 @@ void EcsSceneBridge::tick_gameplay(float dt) {
 
 void EcsSceneBridge::update_gameplay(bool playing, bool paused, float dt) {
     impl_->playing = playing;
-    if (playing) tick_gameplay(paused ? 0.0f : dt);
-    else         impl_->event_bus.flush();
+    if (playing) {
+        impl_->give_enemy_bodies();
+        tick_gameplay(paused ? 0.0f : dt);
+    } else {
+        impl_->event_bus.flush();
+    }
 }
 
 void EcsSceneBridge::clear_play() {
@@ -807,6 +838,7 @@ int EcsSceneBridge::load_gameplay_data(const std::string& dir) {
     std::vector<std::string> warnings;
     const int n = ecs::load_items_dir(dir, &warnings);
     for (const std::string& w : warnings) spdlog::warn("[gameplay] {}: {}", dir, w);
+    if (const auto scene = impl_->scene.lock()) impl_->follow_types(*scene);
     return n;
 }
 
@@ -1141,6 +1173,7 @@ void EcsSceneBridge::sync_and_run(
 
     entity_count_ = matrices_written_ = checked_ = verified_ = 0;
     created_ = reused_ = destroyed_ = 0;
+    if (scene && (impl_->types_followed != ecs::definitions_version() || impl_->types_scene != scene.get())) impl_->follow_types(*scene);
 
     // Nothing at all has changed since the last sync began: no object and no transform has
     // been stamped, none came, went, or hangs elsewhere, and none is moved from the ECS.

@@ -101,6 +101,7 @@ private:
     bool find(const schizo::scene::Entity& e, const From& from, Known& k);
     bool measure(const Entities& ents, const From& from, bool anew);
     void ground(const schizo::scene::Entity& e, const From& from, Known& k);
+    void tell_users(const Entities& ents, const From& from);
     void put_all();
     void put(const Known& k);
     void hand_over(std::vector<gws::renderer::gpu::DrawItem>& solid, std::vector<gws::renderer::gpu::DrawItem>& through) const;
@@ -114,6 +115,7 @@ private:
     std::vector<uint32_t>                          strays_;          // and in every frame: what the ECS does not know,
     std::vector<uint32_t>                          terrains_;        // and these
     std::vector<Limit>                             limits_;
+    std::vector<uint32_t>                          again_too_;      // whose model came or went
     std::vector<gws::renderer::gpu::DrawItem>      solid_, through_; // without the terrains
     const schizo::scene::Scene*                    scene_ = nullptr;
     const EcsSceneBridge*                          ecs_ = nullptr;

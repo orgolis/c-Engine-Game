@@ -7,16 +7,16 @@
 
 #include "vulkan_gltf_loader.h"
 #include "vulkan_device.h"
+#include "vulkan_ready_model.h"
 #include "vulkan_scene_mesh.h"
 #include "vulkan_scene_material.h"
-#include "vulkan_texture.h"
 #include "vulkan_texture_manager.h"
 
 #include "gltf_material.h"
 #include "two_sided.h"
 #include "../../include/mesh_tangents.h"
 #include "tinygltf.hpp"
-#include <stb_image.h>
+#include "profiler/profiler.h"
 
 #include <spdlog/spdlog.h>
 #include <glm/gtc/type_ptr.hpp>
@@ -34,38 +34,18 @@ Scene::~Scene() = default;
 
 namespace {
 
-// Given a glTF image entry, decode its pixels via stb_image and return
-// (rgba_pixels, width, height). On success, caller MUST `stbi_image_free`.
-struct DecodedImage {
-    stbi_uc* pixels = nullptr;
-    int      width  = 0;
-    int      height = 0;
-};
-
-DecodedImage decode_glb_image(const tinygltf::Model& model,
-                              const tinygltf::Image& img) {
-    DecodedImage out;
-    int comp = 0;
-
-    if (img.bufferView >= 0 && img.bufferView < (int)model.bufferViews.size()) {
-        // Embedded in a glTF buffer view (common with .glb).
+// The picture inside the file, a PNG or JPG, as dots.
+void decode_image(const tinygltf::Model& model, const tinygltf::Image& img, ReadyPicture& out) {
+    GWS_PROFILE_ZONE("model.decode");
+    if (img.bufferView >= 0 && img.bufferView < static_cast<int>(model.bufferViews.size())) {
         const auto& view = model.bufferViews[img.bufferView];
-        if (view.buffer < 0 || view.buffer >= (int)model.buffers.size()) return out;
-        const auto& buf  = model.buffers[view.buffer];
+        if (view.buffer < 0 || view.buffer >= static_cast<int>(model.buffers.size())) return;
+        const auto& data = model.buffers[view.buffer].data;
         if (view.byteOffset < 0 || view.byteLength < 0 ||
-            static_cast<size_t>(view.byteOffset) + view.byteLength > buf.data.size()) return out;
-
-        const uint8_t* src = buf.data.data() + view.byteOffset;
-        out.pixels = stbi_load_from_memory(src, view.byteLength,
-                                           &out.width, &out.height, &comp,
-                                           STBI_rgb_alpha);
+            static_cast<size_t>(view.byteOffset) + view.byteLength > data.size()) return;
+        if (out.decode(data.data() + view.byteOffset, static_cast<size_t>(view.byteLength))) return;
     }
-
-    if (!out.pixels) {
-        spdlog::warn("glTF: failed to decode image '{}': {}", img.name,
-                     stbi_failure_reason() ? stbi_failure_reason() : "(no reason)");
-    }
-    return out;
+    spdlog::warn("glTF: failed to decode image '{}'", img.name);
 }
 
 // glTF wrap mode (GL enum) → Vulkan address mode.
@@ -92,14 +72,10 @@ void gltf_min_filter(int mode, VkFilter& out_filter, VkSamplerMipmapMode& out_mi
 }
 
 // A mesh of the file, ready to be uploaded. Without triangles it is empty.
-struct MeshData {
-    std::vector<SceneVertex> vertices;
-    std::vector<schizo::assets::VertexColor> colors;   // one for each vertex, or none
-    std::vector<uint32_t>    indices;
-    std::vector<Submesh>     submeshes;   // one for each primitive with triangles
-};
+using MeshData = ReadyMesh;
 
 MeshData mesh_data(const tinygltf::Model& model, const tinygltf::Mesh& mesh, size_t& parts_without_triangles) {
+    GWS_PROFILE_ZONE("model.points");
     MeshData out;
     for (const auto& prim : mesh.primitives) {
         const tinygltf::Model::Shape shape = model.ShapeOf(prim);
@@ -159,6 +135,7 @@ MeshData mesh_data(const tinygltf::Model& model, const tinygltf::Mesh& mesh, siz
     // scales all of them (Mesh::set_lod_distance_scale). Skip generation for very
     // small meshes (meshopt has nothing to simplify).
     if (out.vertices.size() >= 24 && out.indices.size() >= 64) {
+        GWS_PROFILE_ZONE("model.lods");
         glm::vec3 lo(1e30f), hi(-1e30f);
         for (const SceneVertex& v : out.vertices) { lo = glm::min(lo, v.position); hi = glm::max(hi, v.position); }
         const float radius = std::max(0.25f, 0.5f * glm::length(hi - lo));
@@ -195,6 +172,7 @@ struct ParsedGltfModel {
 };
 
 std::shared_ptr<ParsedGltfModel> GltfLoader::parse(const std::string& path) {
+    GWS_PROFILE_ZONE("model.parse");
     if (!std::filesystem::exists(path)) {
         spdlog::error("GltfLoader::parse: file not found: {}", path);
         return nullptr;
@@ -287,9 +265,145 @@ std::unique_ptr<Scene> GltfLoader::load(VulkanDevice* device,
     return build(device, material_pool, path, parsed, textures);
 }
 
-// Everything that touches the device. Must run on the thread that owns it --
-// which is why the async path hands the parsed model back and calls this from
-// the task completion callback, not from the worker.
+bool GltfLoader::peek(const std::string& path, Header& out) {
+    tinygltf::Model    model;
+    tinygltf::TinyGLTF loader;
+    std::string        err, warn;
+    loader.without_data = true;
+    const std::string ext = std::filesystem::path(path).extension().string();
+    if (!(ext == ".glb" || ext == ".GLB" ? loader.LoadBinaryFromFile(&model, &err, &warn, path) : loader.LoadASCIIFromFile(&model, &err, &warn, path))) return false;
+    out = Header{};
+    glm::vec3 lo(1e30f), hi(-1e30f);
+    std::map<std::pair<int, bool>, uint64_t> triangles;      // of the meshes that are counted, [mirrored]
+    for (auto& p : model.PlacedMeshes()) {
+        // One with bones stands where they put it. How they were bound to it is among the numbers;
+        // together the two are nearly nothing in the pose it was made in.
+        const bool      bones = p.node >= 0 && model.nodes[p.node].skin >= 0;
+        const glm::mat4 at    = bones ? glm::mat4(1.0f) : glm::make_mat4(p.place.data());
+        const auto [mesh, fresh] = triangles.try_emplace({p.mesh, p.mirrored()}, 0);
+        uint64_t points = 0, corners = 0;
+        for (const auto& prim : model.meshes[p.mesh].primitives) {
+            const auto position = prim.attributes.find("POSITION");
+            if (prim.mode < 4 || prim.mode > 6 || position == prim.attributes.end() || position->second < 0 ||
+                position->second >= static_cast<int>(model.accessors.size())) continue;
+            const tinygltf::Accessor& a = model.accessors[position->second];
+            if (a.count <= 0 || a.minValues.size() < 3 || a.maxValues.size() < 3) return false;
+            const float whole = !a.normalized ? 1.0f : a.componentType == 5120 ? 127.0f : a.componentType == 5121 ? 255.0f
+                                : a.componentType == 5122 ? 32767.0f : a.componentType == 5123 ? 65535.0f : 1.0f;
+            const glm::vec3 least(a.minValues[0], a.minValues[1], a.minValues[2]), most(a.maxValues[0], a.maxValues[1], a.maxValues[2]);
+            const AABB box = AABB(least / whole, most / whole).transform(at);
+            lo = glm::min(lo, box.min);
+            hi = glm::max(hi, box.max);
+            const uint64_t listed = prim.indices >= 0 && prim.indices < static_cast<int>(model.accessors.size())
+                                    ? static_cast<uint64_t>(std::max(model.accessors[prim.indices].count, 0)) : static_cast<uint64_t>(a.count);
+            const uint64_t c = prim.mode == 4 ? listed : listed > 2 ? (listed - 2) * 3 : 0;      // a strip or a fan
+            // Without normals the triangles are flat, and few corners are shared.
+            const uint64_t n = prim.attributes.count("NORMAL") ? static_cast<uint64_t>(a.count) : std::max<uint64_t>(static_cast<uint64_t>(a.count), c * 2 / 3);
+            corners += c;
+            points  += n;
+            if (fresh) out.bytes += n * (sizeof(CardVertex) + (prim.attributes.count("COLOR_0") ? sizeof(schizo::assets::VertexColor) : 0));
+        }
+        if (fresh) {
+            mesh->second = corners / 3;
+            out.bytes += Mesh::index_size_for(points) * (points >= 24 && corners >= 64 ? corners * 37 / 20 : corners);      // with the coarser levels
+        }
+        out.triangles += mesh->second;
+    }
+    if (lo.x > hi.x) return false;
+    out.box = AABB(lo, hi);
+    for (const auto& t : model.textures) {
+        if (t.source < 0 || t.source >= static_cast<int>(model.images.size())) continue;
+        const int view = model.images[t.source].bufferView;
+        // Packed about eight times smaller than on the card, smaller levels and all.
+        if (view >= 0 && view < static_cast<int>(model.bufferViews.size())) out.bytes += 8 * static_cast<uint64_t>(std::max(model.bufferViews[view].byteLength, 0));
+    }
+    return true;
+}
+
+std::unique_ptr<ReadyModel> GltfLoader::ready(ParsedGltfModel& parsed, const std::string& path, const TextureManager* textures) {
+    const tinygltf::Model& model = parsed.model;
+    const std::string gltf_dir = path.substr(0, path.find_last_of("/\\") + 1);   // with its slash; UTF-8
+    auto out = std::make_unique<ReadyModel>();
+    out->alone = std::all_of(model.buffers.begin(), model.buffers.end(), [](const tinygltf::Buffer& b) { return b.uri.empty(); });
+    const auto pictures = [&](const tinygltf::Material& gm) -> std::array<int, 5> {
+        return {gm.pbrMetallicRoughness.baseColorTexture.index, gm.normalTexture.index, gm.pbrMetallicRoughness.metallicRoughnessTexture.index,
+                gm.occlusionTexture.index, gm.emissiveTexture.index};
+    };
+
+    // 1) One picture per glTF *texture* (image + sampler), decided per usage:
+    //    baseColor/emissive are sRGB, normal/MR/occlusion are linear. (The same
+    //    image referenced by two textures with different sampler or colour space
+    //    yields two GPU textures — correct, if rare.)
+    std::vector<char> used(model.textures.size(), 0);      // 2: as a colour
+    for (const auto& gm : model.materials) {
+        const auto p = pictures(gm);
+        for (size_t i = 0; i < p.size(); ++i)
+            if (p[i] >= 0 && p[i] < static_cast<int>(used.size())) used[p[i]] = i == 0 || i == 4 ? 2 : std::max<char>(used[p[i]], 1);
+    }
+    out->pictures.resize(model.textures.size());
+    for (size_t ti = 0; ti < model.textures.size(); ++ti) {
+        const auto& gt = model.textures[ti];
+        if (!used[ti] || gt.source < 0 || gt.source >= static_cast<int>(model.images.size())) continue;
+        const tinygltf::Image& img = model.images[gt.source];
+        ReadyPicture& p = out->pictures[ti];
+        p.settings.srgb = used[ti] == 2;
+        SamplerDesc& d  = p.settings.sampler;      // 16x anisotropy, clamped to device limit by the cache
+        if (gt.sampler >= 0 && gt.sampler < static_cast<int>(model.samplers.size())) {
+            const auto& s = model.samplers[gt.sampler];
+            d.address_u = gltf_wrap(s.wrapS);
+            d.address_v = gltf_wrap(s.wrapT);
+            d.address_w = d.address_u;
+            d.mag_filter = (s.magFilter == 9728) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+            gltf_min_filter(s.minFilter, d.min_filter, d.mipmap_mode);
+        }
+        if (!img.uri.empty() && img.bufferView < 0) {
+            // A file beside the model. Through the manager when there is one:
+            // dedup across scenes, cooked-`.ctex` support, hot reload.
+            const std::u8string file = tinygltf::detail::utf8_path(gltf_dir + img.uri).lexically_normal().generic_u8string();
+            p.file = std::string(file.begin(), file.end());
+        } else {
+            decode_image(model, img, p);
+        }
+    }
+
+    // 2) The materials. Their alpha mode decides whether a draw goes through the forward
+    //    transparent pass.
+    for (const auto& gm : model.materials) {
+        ReadyModel::Look look;
+        look.pictures = pictures(gm);
+        out->looks.push_back(look);
+    }
+    read_pictures(*out, textures);      // one that is not there: no picture at all is right for each slot
+    for (size_t i = 0; i < model.materials.size(); ++i) {
+        ReadyModel::Look& look = out->looks[i];
+        look.numbers = gltf_material(model.materials[i], look.pictures[4] >= 0);
+        look.blend   = gltf_see_through(model.materials[i], look.numbers);
+    }
+    // The plain one, for the parts that name no material.
+    out->looks.emplace_back();
+
+    // 3) The meshes, and one draw for each part of every mesh the file shows.
+    out->meshes = std::move(parsed.meshes);
+    parsed.meshes.clear();
+    make_clusters(*out);
+    bool some_without = false;
+    for (const auto& p : parsed.placed) {
+        if (p.mesh >= static_cast<int>(out->meshes.size()) || out->meshes[p.mesh].indices.empty()) continue;
+        const auto& parts = out->meshes[p.mesh].submeshes;
+        for (size_t si = 0; si < parts.size(); ++si) {
+            const uint32_t look = parts[si].material_index;
+            some_without |= look + 1 == out->looks.size();
+            out->draws.push_back({static_cast<uint32_t>(p.mesh), static_cast<uint32_t>(si), static_cast<int>(look), p.at, out->looks[look].blend});
+        }
+    }
+    if (!some_without) out->looks.pop_back();
+    if (out->draws.empty()) {
+        spdlog::error("GltfLoader: {}: nothing in it can be drawn", path);
+        return nullptr;
+    }
+    return out;
+}
+
 std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
                                          MaterialPool* material_pool,
                                          const std::string& path,
@@ -299,163 +413,11 @@ std::unique_ptr<Scene> GltfLoader::build(VulkanDevice* device,
         spdlog::error("GltfLoader::build: null device");
         return nullptr;
     }
-    if (!parsed) return nullptr;
-    tinygltf::Model& model = parsed->model;
-
-    const std::string gltf_dir = path.substr(0, path.find_last_of("/\\") + 1);   // with its slash; UTF-8
-
-    auto scene = std::make_unique<Scene>();
-
-    // 1) Build one Texture per glTF *texture* (image + sampler), decided per
-    //    usage: baseColor/emissive are sRGB, normal/MR/occlusion are linear.
-    //    (The same image referenced by two textures with different sampler or
-    //    colour space yields two GPU textures — correct, if rare.)
-
-    // 1a) Classify each texture index's colour space by scanning materials.
-    std::vector<bool> tex_is_srgb(model.textures.size(), false);
-    auto mark_srgb = [&](int ti) {
-        if (ti >= 0 && ti < (int)tex_is_srgb.size()) tex_is_srgb[ti] = true;
-    };
-    for (const auto& gm : model.materials) {
-        mark_srgb(gm.pbrMetallicRoughness.baseColorTexture.index);
-        mark_srgb(gm.emissiveTexture.index);
-        // normalTexture / metallicRoughnessTexture / occlusionTexture stay linear.
-    }
-
-    // 1b) Build a SamplerDesc from a glTF sampler index (defaults when -1).
-    auto sampler_desc_for = [&](int sampler_index) -> SamplerDesc {
-        SamplerDesc d;
-        d.max_anisotropy = 16.0f;  // clamped to device limit by the cache
-        if (sampler_index >= 0 && sampler_index < (int)model.samplers.size()) {
-            const auto& s = model.samplers[sampler_index];
-            d.address_u = gltf_wrap(s.wrapS);
-            d.address_v = gltf_wrap(s.wrapT);
-            d.address_w = d.address_u;
-            d.mag_filter = (s.magFilter == 9728) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
-            gltf_min_filter(s.minFilter, d.min_filter, d.mipmap_mode);
-        }
-        return d;
-    };
-
-    // 1c) Upload each glTF texture.
-    scene->textures.resize(model.textures.size());
-    for (size_t ti = 0; ti < model.textures.size(); ++ti) {
-        const auto& gt = model.textures[ti];
-        if (gt.source < 0 || gt.source >= (int)model.images.size()) continue;
-        const tinygltf::Image& img = model.images[gt.source];
-        const bool        srgb = tex_is_srgb[ti];
-        const SamplerDesc sd   = sampler_desc_for(gt.sampler);
-
-        std::shared_ptr<Texture> tex;
-        if (!img.uri.empty() && img.bufferView < 0) {
-            // A file beside the model. Through the manager when there is one:
-            // dedup across scenes, cooked-`.ctex` support, hot reload.
-            const std::u8string file = tinygltf::detail::utf8_path(gltf_dir + img.uri).lexically_normal().generic_u8string();
-            const std::string p(file.begin(), file.end());
-            if (textures) {
-                TextureImportSettings st;
-                st.srgb     = srgb;
-                st.gen_mips = true;
-                st.sampler  = sd;
-                tex = textures->load(p, st);
-                // One that is not there comes back as plain white. As a normal map that
-                // tilts every surface: no picture at all is right for each slot.
-                if (tex.get() == textures->white()) tex.reset();
-            } else {
-                tex = Texture::create_from_file(device, p, srgb, /*gen_mips=*/true);
-            }
-        } else {
-            // Inside the model: decode + upload directly, borrowing a cached
-            // sampler when a manager is present.
-            DecodedImage di = decode_glb_image(model, img);
-            if (di.pixels) {
-                const VkSampler s = textures ? textures->sampler(sd) : VK_NULL_HANDLE;
-                tex = Texture::create_from_pixels(device, di.pixels,
-                                                  static_cast<uint32_t>(di.width),
-                                                  static_cast<uint32_t>(di.height),
-                                                  srgb, /*gen_mips=*/true, s);
-                stbi_image_free(di.pixels);
-            }
-        }
-        scene->textures[ti] = std::move(tex);
-    }
-
-    // Helper: glTF Texture index → our Texture* (or nullptr).
-    auto resolve_tex = [&](int tex_index) -> const Texture* {
-        if (tex_index < 0 || tex_index >= (int)scene->textures.size()) return nullptr;
-        return scene->textures[tex_index].get();
-    };
-
-    // Shared engine-wide defaults for unbound material slots (avoids one 1×1
-    // texture + sampler per material). Null when no manager was supplied.
-    const Texture* def_white  = textures ? textures->white()  : nullptr;
-    const Texture* def_normal = textures ? textures->normal() : nullptr;
-    const Texture* def_black  = textures ? textures->black()  : nullptr;
-
-    // 2) Build materials.
-    // Track per-material alpha mode so the DrawItems we emit later know
-    // whether to route through the forward transparent pass.
-    std::vector<bool> material_is_blend;
-    material_is_blend.reserve(model.materials.size());
-    scene->materials.reserve(model.materials.size());
-    for (const auto& gm : model.materials) {
-        const MaterialUniforms u = gltf_material(gm, resolve_tex(gm.emissiveTexture.index) != nullptr);
-        material_is_blend.push_back(gltf_see_through(gm, u));
-
-        auto mat = Material::create(material_pool, u,
-                                    resolve_tex(gm.pbrMetallicRoughness.baseColorTexture.index),
-                                    resolve_tex(gm.normalTexture.index),
-                                    resolve_tex(gm.pbrMetallicRoughness.metallicRoughnessTexture.index),
-                                    resolve_tex(gm.occlusionTexture.index),
-                                    resolve_tex(gm.emissiveTexture.index),
-                                    def_white, def_normal, def_black);
-        scene->materials.push_back(std::move(mat));
-    }
-    // The plain one, for the parts that name no material.
-    const bool some_without = std::any_of(parsed->meshes.begin(), parsed->meshes.end(), [&](const MeshData& m) {
-        return std::any_of(m.submeshes.begin(), m.submeshes.end(),
-                           [&](const Submesh& s) { return s.material_index >= model.materials.size(); });
-    });
-    if (some_without) {
-        material_is_blend.push_back(false);
-        scene->materials.push_back(
-            Material::create(material_pool, MaterialUniforms{},
-                             nullptr, nullptr, nullptr, nullptr, nullptr,
-                             def_white, def_normal, def_black));
-    }
-
-    // 3) Upload the meshes. One place for each, null when it has no triangles:
-    //    `placed` counts them.
-    scene->meshes.reserve(parsed->meshes.size());
-    for (const MeshData& m : parsed->meshes)
-        scene->meshes.push_back(m.indices.empty() ? nullptr : Mesh::create(device, m.vertices, m.indices, m.submeshes, 0, nullptr, true, m.colors));
-
-    // 4) One draw for each part of every mesh the file shows.
-    for (const auto& p : parsed->placed) {
-        const Mesh* mesh = scene->meshes[p.mesh].get();
-        if (!mesh) continue;
-        for (size_t si = 0; si < mesh->submeshes().size(); ++si) {
-            const uint32_t material = mesh->submeshes()[si].material_index;
-            DrawItem d{};
-            d.mesh          = mesh;
-            d.material      = scene->materials[material].get();
-            d.model         = p.at;
-            d.submesh_index = static_cast<uint32_t>(si);
-            d.is_blend      = material_is_blend[material];
-            scene->draw_items.push_back(d);
-        }
-    }
-
-    if (scene->draw_items.empty()) {
-        spdlog::error("GltfLoader: {}: nothing in it can be drawn", path);
-        return nullptr;
-    }
-
-    spdlog::info("GltfLoader: loaded {} ({} meshes, {} materials, {} textures, {} draws)",
-                 path,
-                 scene->meshes.size(), scene->materials.size(),
-                 scene->textures.size(), scene->draw_items.size());
-
+    const auto model = parsed ? ready(*parsed, path, textures) : nullptr;
+    auto       scene = model ? build_scene(*model, device, material_pool, textures) : nullptr;
+    if (scene)
+        spdlog::info("GltfLoader: loaded {} ({} meshes, {} materials, {} textures, {} draws)", path,
+                     scene->meshes.size(), scene->materials.size(), scene->textures.size(), scene->draw_items.size());
     return scene;
 }
 

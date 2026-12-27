@@ -574,26 +574,6 @@ KeptShapes terrain_shapes(const PhysicsWorld::TerrainGrid& g) {
 }
 }  // namespace
 
-void ContentHash::add(const void* bytes, size_t n) {
-    auto mix = [this](uint64_t w) {
-        a = (a ^ w) * 0x9FB21C651E98DF25ull;
-        a ^= a >> 32;
-        b = (((b << 27) | (b >> 37)) + w) * 0xD6E8FEB86659FD93ull;
-    };
-    const unsigned char* p = static_cast<const unsigned char*>(bytes);
-    mix(static_cast<uint64_t>(n));
-    for (; n >= 8; p += 8, n -= 8) {
-        uint64_t w;
-        std::memcpy(&w, p, 8);
-        mix(w);
-    }
-    if (n) {
-        uint64_t w = 0;
-        std::memcpy(&w, p, n);
-        mix(w);
-    }
-}
-
 PhysicsWorld::ModelShapeRef PhysicsWorld::make_terrain_shape(const TerrainGrid& g) {
     GWS_PROFILE_ZONE("physics.terrain_heightfield");
     if (g.res < 1 || (!g.height && !g.heights)) return nullptr;

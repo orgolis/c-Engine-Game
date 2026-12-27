@@ -60,6 +60,17 @@ public:
     // as a change, which is what makes "export into the project folder" work.
     uint64_t watch(std::string path, Callback on_change);
 
+    // What a look at a file found.
+    struct State {
+        bool      exists = false;
+        int64_t   mtime = 0;
+        uintmax_t size = 0;
+    };
+    // The same for a file that was looked at already: this one does not touch the
+    // disk. look() may be called on any thread.
+    uint64_t watch(std::string path, const State& now, Callback on_change);
+    static State look(const std::string& path);
+
     void unwatch(uint64_t token);
     void unwatch_path(const std::string& path);
     void clear();
@@ -92,13 +103,6 @@ public:
     // Files seen changing but not yet settled. Exposed so a UI can honestly say
     // "importing…" instead of appearing to have missed the edit.
     size_t pending_count() const;
-
-    // What a look at a file found.
-    struct State {
-        bool      exists = false;
-        int64_t   mtime = 0;
-        uintmax_t size = 0;
-    };
 
 private:
     struct Entry {

@@ -78,7 +78,7 @@ jobs:
         run: |
           NAME="GameWorldshaper-Engine-${{ inputs.version_label }}-linux-x86_64"
           cmake --install build/linux-release --component engine --strip --prefix "stage/$NAME"
-          # Licence section 6: the notices travel with the Engine. Trees from
+          # The licence and the notices travel with the Engine. Trees from
           # after v0.8.5 install these themselves; older tags need the copy.
           for f in LICENSE THIRD_PARTY_NOTICES.md; do
             [ -f "stage/$NAME/$f" ] || cp "$f" "stage/$NAME/"

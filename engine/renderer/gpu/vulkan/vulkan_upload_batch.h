@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <vector>
 
@@ -38,6 +39,11 @@ public:
     /// write its dots, four bytes each, row by row. The first time it has to be all of the picture.
     /// Null: there is no memory. The picture has to live until flush() or record().
     uint8_t* stage(Texture& dst, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
+    /// `size` bytes, and what the card does with them: `copy` gets the commands, the memory they are
+    /// in and where they begin there. For what is not simply copied, a picture with its smaller ones.
+    /// It has to leave everything as shaders read it.
+    using CopyFn = std::function<void(VkCommandBuffer cmd, VkBuffer from, VkDeviceSize at)>;
+    bool stage(const void* src, VkDeviceSize size, CopyFn copy);
     /// Room for this many bytes more, in one piece: for a caller that knows how many there will be.
     void reserve(size_t more_bytes);
 
@@ -69,8 +75,13 @@ public:
     /// comes after it sees the new content.
     Memory record(VkCommandBuffer cmd);
 
+    /// Forgets everything queued: what it was for is not wanted any more, or could not be made.
+    void drop();
+
     /// How many copies are waiting. Used by tests and diagnostics.
-    size_t pending() const { return copies_.size() + pictures_.size(); }
+    size_t pending() const { return copies_.size() + pictures_.size() + others_.size(); }
+    /// How many bytes they are.
+    VkDeviceSize bytes() const;
 
 private:
     struct Copy {
@@ -85,6 +96,11 @@ private:
         VkDeviceSize offset = 0;
         VkRect2D     part{};
     };
+    struct Other {
+        CopyFn       copy;
+        VkBuffer     from   = VK_NULL_HANDLE;
+        VkDeviceSize offset = 0;
+    };
     Memory::Block* make_room(VkDeviceSize size);
     void copy_with(VkCommandBuffer cmd);
     void copy_buffers(VkCommandBuffer cmd);
@@ -94,6 +110,7 @@ private:
     Memory               memory_;
     std::vector<Copy>    copies_;
     std::vector<Picture> pictures_;
+    std::vector<Other>   others_;
 };
 
 }  // namespace gws::renderer::gpu

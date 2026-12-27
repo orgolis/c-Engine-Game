@@ -109,6 +109,7 @@
 //
 // Checked by tools/vfx_check.
 
+#include "ecs/definition_text.h"
 #include "vfx/particle_system.h"   // BillboardVertex
 
 #include <glm/glm.hpp>
@@ -119,7 +120,7 @@
 #include <cstdlib>
 #include <functional>
 #include <initializer_list>
-#include <sstream>
+#include <iterator>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -179,14 +180,9 @@ inline int effect_texture_index(const std::string& path) {
     return static_cast<int>(t.size() - 1);
 }
 
-/// The shapes a particle is drawn as (the particle shader's kinds).
+/// The shapes a particle is drawn as (the particle shader's kinds; their words are in effect_layer_fields).
 enum EffectShape : int { kShapeSoft = 0, kShapeGlow, kShapeSmoke, kShapeOrb, kShapeShell, kShapeFire, kShapeRing,
                          kShapeFlare, kShapeLightning, kShapeShard, kShapeWisp };
-inline int effect_shape_named(const std::string& s) {
-    static const char* names[] = {"soft", "glow", "smoke", "orb", "shell", "fire", "ring", "flare", "lightning", "shard", "wisp"};
-    for (int i = 0; i < 11; ++i) if (s == names[i]) return i;
-    return -1;
-}
 /// The size's growth over a life (0..1 in, 0..1 out).
 inline float effect_ease(EffectLayer::Ease e, float t) {
     if (e == EffectLayer::Ease::Out) { const float u = 1.0f - t; return 1.0f - u * u * u; }
@@ -210,149 +206,160 @@ struct EffectDef {
     bool operator==(const EffectDef&) const = default;
 };
 
-// ---- parsing ---------------------------------------------------------------------------------
-namespace effect_detail {
-inline bool number(const std::string& s, float& v) {
-    if (s.empty()) return false;
-    char* end = nullptr;
-    v = std::strtof(s.c_str(), &end);
-    return end && *end == '\0';
-}
-}  // namespace effect_detail
+// ---- as text -----------------------------------------------------------------------------------
 
-/// Read one `layer ...` line (after the word layer).
-inline EffectLayer parse_effect_layer(std::istringstream& ls) {
-    EffectLayer L;
-    std::vector<std::string> tok;
-    for (std::string t; ls >> t;) {
-        if (t[0] == '#') break;
-        tok.push_back(t);
-    }
-    size_t i = 0;
-    if (i < tok.size()) {
-        float probe = 0.0f;
-        if (!effect_detail::number(tok[i], probe) && tok[i] != "count" && tok[i] != "rate") L.name = tok[i++];
-    }
-    auto num = [&](float& out) {
-        float v = 0.0f;
-        if (i < tok.size() && effect_detail::number(tok[i], v)) { out = v; ++i; return true; }
-        return false;
-    };
-    auto pair = [&](float& a, float& b) {
-        if (num(a)) { if (!num(b)) b = a; }
-    };
-    bool to_set = false;
-    while (i < tok.size()) {
-        const std::string k = tok[i++];
-        float v = 0.0f;
-        if (k == "count")        { if (num(v)) L.count = std::max(0, static_cast<int>(v)); }
-        else if (k == "rate")    { num(L.rate); }
-        else if (k == "path")    { num(L.per_metre); }
-        else if (k == "life")    { pair(L.life_min, L.life_max); }
-        else if (k == "speed")   { pair(L.speed_min, L.speed_max); }
-        else if (k == "spread")  { num(L.spread_deg); }
-        else if (k == "size")    { pair(L.size_start, L.size_end); }
-        else if (k == "color")   { for (int c = 0; c < 4; ++c) num(L.color_start[c]); }
-        else if (k == "to")      {
-            // Each `to` past the first pushes the one before it into the middle.
-            if (to_set && L.color_mids < 5) L.color_mid[L.color_mids++] = L.color_end;
-            for (int c = 0; c < 4; ++c) num(L.color_end[c]);
-            to_set = true;
-        }
-        else if (k == "add")     { L.blend = false; }
-        else if (k == "blend")   { L.blend = true; }
-        else if (k == "gravity") { num(L.gravity); }
-        else if (k == "drag")    { num(L.drag); }
-        else if (k == "streak")  { num(L.streak); }
-        else if (k == "jitter")  { num(L.jitter); }
-        else if (k == "ring")    { num(L.ring); }
-        else if (k == "sphere")  { num(L.sphere); }
-        else if (k == "flat")    { L.flat = true; }
-        else if (k == "spin")    { pair(L.spin_min, L.spin_max); }
-        else if (k == "turbulence") { if (num(L.turbulence) && !num(L.turb_freq)) L.turb_freq = 1.0f; }
-        else if (k == "bounce")  { num(L.bounce); L.bounce = std::clamp(L.bounce, 0.0f, 1.0f); }
-        else if (k == "fade_in") { num(L.fade_in); L.fade_in = std::clamp(L.fade_in, 0.0f, 0.95f); }
-        else if (k == "inherit") { num(L.inherit); }
-        else if (k == "orbit")   { num(L.orbit); }
-        else if (k == "attract") { num(L.attract); }
-        else if (k == "box")     { num(L.box.x); if (!num(L.box.y)) L.box.y = L.box.x; if (!num(L.box.z)) L.box.z = L.box.x; }
-        else if (k == "on_death" && i < tok.size()) { L.on_death = tok[i++]; }
-        else if (k == "ease" && i < tok.size()) {
-            const std::string e = tok[i++];
-            L.ease = e == "out" ? EffectLayer::Ease::Out : e == "in" ? EffectLayer::Ease::In : EffectLayer::Ease::Linear;
-        }
-        else if (k == "delay")   { num(L.delay); }
-        else if (k == "reach")   { L.reach = true; }
-        else if (k == "collide") {
-            if (!num(L.collide)) L.collide = 0.3f;
-            L.collide = std::clamp(L.collide, 0.0f, 1.0f);
-            if (i < tok.size() && tok[i] == "die") { L.collide_die = true; ++i; }
-        }
-        else if (k == "on_hit" && i < tok.size()) { L.on_hit = tok[i++]; if (L.collide < 0.0f) L.collide = 0.3f; }
-        else if (k == "ribbon")  { L.ribbon = true; }
-        else if (k == "tile")    { num(L.tile); }
-        else if (k == "trail")   { num(L.trail); }
-        else if (k == "texture" && i < tok.size()) {
-            L.texture = effect_texture_index(tok[i++]);
-            float c = 0.0f, r = 0.0f, f = 0.0f;
-            if (num(c)) {
-                L.cols = std::max(1, static_cast<int>(c));
-                L.rows = num(r) ? std::max(1, static_cast<int>(r)) : 1;
-                if (num(f)) L.frames = std::max(1, static_cast<int>(f));
-            }
-        }
-        else if (k == "fps")     { num(L.fps); }
-        else if (k == "random_frame") { L.random_frame = true; }
-        else if (k == "motion" && i < tok.size()) { L.motion = effect_texture_index(tok[i++]); num(L.motion_strength); }
-        else if (k == "shape" && i < tok.size()) {
-            const std::string s = tok[i++];
-            L.shape = effect_shape_named(s);
-        }
-        else if (k == "dir" && i < tok.size()) {
-            const std::string d = tok[i++];
-            L.dir = d == "back" ? EffectLayer::Dir::Back : d == "normal" ? EffectLayer::Dir::Normal
-                  : d == "up" ? EffectLayer::Dir::Up : d == "any" ? EffectLayer::Dir::Any
-                  : d == "out" ? EffectLayer::Dir::Out : d == "in" ? EffectLayer::Dir::In : EffectLayer::Dir::Along;
-        }
-    }
-    if (!to_set) L.color_end = glm::vec4(glm::vec3(L.color_start), 0.0f);
-    if (L.life_max < L.life_min) std::swap(L.life_min, L.life_max);
-    return L;
+/// An image by its place in effect_textures().
+template <int EffectLayer::*Image> def::Field effect_image(const char* line, const char* name) {
+    return def::field<Image>(line, name).names("image").through(
+        [](const void* p) {
+            const int i = static_cast<const EffectLayer*>(p)->*Image;
+            return i >= 0 && i < static_cast<int>(effect_textures().size()) ? effect_textures()[static_cast<size_t>(i)] : std::string();
+        },
+        [](void* p, const std::string& s) { static_cast<EffectLayer*>(p)->*Image = s.empty() ? -1 : effect_texture_index(s); });
+}
+/// The `to`s of a layer. Until one is read its last colour is no number.
+inline std::vector<glm::vec4> effect_to_colors(const void* p) {
+    const auto& l = *static_cast<const EffectLayer*>(p);
+    if (std::isnan(l.color_end.x) || (l.color_mids == 0 && l.color_end == glm::vec4(glm::vec3(l.color_start), 0.0f))) return {};
+    std::vector<glm::vec4> all(l.color_mid, l.color_mid + l.color_mids);
+    all.push_back(l.color_end);
+    return all;
+}
+inline void add_effect_to_color(void* p, const float* rgba, int n) {
+    auto& l = *static_cast<EffectLayer*>(p);
+    if (std::isnan(l.color_end.x)) l.color_end = EffectLayer{}.color_end;
+    else if (l.color_mids < 5)     l.color_mid[l.color_mids++] = l.color_end;     // each one past the first pushes the one before it into the middle
+    for (int c = 0; c < n; ++c) l.color_end[c] = rgba[c];
+}
+inline void set_effect_to_colors(void* p, const std::vector<glm::vec4>& all) {
+    auto& l = *static_cast<EffectLayer*>(p);
+    const EffectLayer fresh;
+    std::copy(std::begin(fresh.color_mid), std::end(fresh.color_mid), l.color_mid);
+    l.color_mids = 0;
+    l.color_end  = glm::vec4(glm::vec3(l.color_start), 0.0f);
+    if (all.empty()) return;
+    l.color_end.x = std::nanf("");
+    for (const glm::vec4& c : all) add_effect_to_color(p, &c.x, 4);
 }
 
-/// The `effect` blocks in a text (other blocks are skipped).
-inline std::vector<EffectDef> parse_effects_text(const std::string& text) {
-    std::vector<EffectDef> out;
-    EffectDef cur;
-    bool have = false, other = false;   // other: inside an item / weapon / ability / skill block
-    std::istringstream in(text);
-    std::string line;
-    auto flush = [&] {
-        if (have && !cur.id.empty()) out.push_back(cur);
-        cur = EffectDef{};
-        have = false;
-    };
-    while (std::getline(in, line)) {
-        std::istringstream ls(line);
-        std::string key;
-        if (!(ls >> key) || key[0] == '#') continue;
-        // Inside an ability, `effect Speed -3 3` is one of its lines, not a block.
-        if (key == "effect" && !other) { flush(); ls >> cur.id; have = true; }
-        else if (key == "item" || key == "weapon" || key == "ability" || key == "skill") { flush(); other = true; }
-        else if (!have) { if (key == "end") other = false; continue; }
-        else if (key == "end") { flush(); }
-        else if (key == "layer") { cur.layers.push_back(parse_effect_layer(ls)); }
-        else if (key == "light") {
-            EffectLight& l = cur.light;
-            ls >> l.color.r >> l.color.g >> l.color.b >> l.intensity;
-            float v = 0.0f;
-            if (ls >> v) l.range = v;
-            if (ls >> v) l.life = v;
-        }
-    }
-    flush();
-    return out;
+/// What stands behind `layer core`: words with their values, in any order.
+inline const def::Fields& effect_layer_fields() {
+    using D = EffectLayer;
+    using def::field;
+    static const auto of = [](const void* p) -> const D& { return *static_cast<const D*>(p); };
+    static const auto pictures = [](const void* p) { return of(p).texture >= 0; };
+    static const def::Fields f = [] {
+        def::Field to = field<&D::color_end>("to", "then").color().hint("The colours it passes through, evenly over its life; the last is at its death.\nWithout one: the same colour, clear.");
+        to.type       = def::Field::Type::Colors;
+        to.get_colors = &effect_to_colors;
+        to.add_color  = &add_effect_to_color;
+        to.set_colors = &set_effect_to_colors;
+        def::Fields d = def::describe<D>("", {
+            def::under(nullptr, {field<&D::name>("", "name")}),
+            def::under("How many, and when", {
+                field<&D::count>("count", "at the start").range(0, 10000).at_least(0).hint("A burst of so many."),
+                field<&D::rate>("rate", "a second").range(0, 10000).drag(0.5f).hint("While it streams (a trail, a flame)."),
+                field<&D::per_metre>("path", "a metre").range(0, 1000).drag(0.1f).hint("Along the line to what it reaches (a beam)."),
+                field<&D::delay>("delay", "starts after").unit("s").range(0, 60).drag(0.01f),
+                field<&D::life_min>("life", "lives").unit("s").range(0, 60).drag(0.01f),
+                field<&D::life_max>("life", "... to").unit("s").range(0, 60).drag(0.01f).as_before(),
+            }),
+            def::under("Where", {
+                field<&D::jitter>("jitter", "within").unit("m").range(0, 100).drag(0.005f).hint("Born up to this far from the point."),
+                field<&D::ring>("ring", "on a ring").unit("m").range(0, 100).drag(0.01f).zero("no").hint("Its radius; moving outward (novas)."),
+                field<&D::sphere>("sphere", "on a sphere").unit("m").range(0, 100).drag(0.01f).zero("no"),
+                field<&D::box>("box", "in a box").unit("m").range(0, 1000).drag(0.02f).as_first().hint("Its half sizes."),
+            }),
+            def::under("How they move", {
+                field<&D::speed_min>("speed", "speed").unit("m/s").range(0, 1000).drag(0.05f),
+                field<&D::speed_max>("speed", "... to").unit("m/s").range(0, 1000).drag(0.05f).as_before(),
+                field<&D::dir>("dir", "which way").one_of({{"along", "along"}, {"back", "back"}, {"normal", "off the surface"}, {"up", "up"},
+                                                           {"any", "any"}, {"out", "away from the point"}, {"in", "towards the point"}}),
+                field<&D::spread_deg>("spread", "spread").unit("deg").range(0, 180).drag(0.5f).hint("A cone round that way; 180: every way."),
+                field<&D::gravity>("gravity", "gravity").unit("m/s2").drag(0.05f).hint("Down; below 0 it rises."),
+                field<&D::drag>("drag", "slows down").unit("1/s").range(0, 100).drag(0.02f),
+                field<&D::turbulence>("turbulence", "swirling air").unit("m/s2").range(0, 1000).drag(0.05f),
+                field<&D::turb_freq>("turbulence", "swirls a metre").range(0, 100).drag(0.01f).left_out(1)
+                    .show_if([](const void* p) { return of(p).turbulence != 0.0f; }),
+                field<&D::orbit>("orbit", "swept round").unit("deg/s").drag(1).hint("Round the effect's point: a vortex."),
+                field<&D::attract>("attract", "pulled in").unit("m/s2").drag(0.05f).hint("Below 0: pushed away."),
+                field<&D::inherit>("inherit", "keeps the emitter's speed").range(0, 1).drag(0.01f),
+                field<&D::reach>("reach", "lives until it is there").hint("Until it has travelled to what the effect reaches (tracers)."),
+            }),
+            def::under("What they hit", {
+                field<&D::bounce>("bounce", "bounces off the surface").range(-1, 1).drag(0.01f).keep_in(0, 1)
+                    .hint("The share of its speed it keeps at the surface it came off. Below 0: passes through."),
+                field<&D::collide>("collide", "bounces off the scene").range(-1, 1).drag(0.01f).left_out(0.3f).keep_in(0, 1)
+                    .hint("The share of its speed it keeps. Below 0: passes through."),
+                field<&D::collide_die>("collide", "ends where it hits").by_word("die").show_if([](const void* p) { return of(p).collide >= 0.0f; }),
+                field<&D::on_hit>("on_hit", "where it hits").names("effect")
+                    .then([](void* p) { auto& l = *static_cast<D*>(p); if (l.collide < 0.0f && !l.on_hit.empty()) l.collide = 0.3f; }),
+                field<&D::on_death>("on_death", "where it dies").names("effect"),
+            }),
+            def::under("How they look", {
+                field<&D::size_start>("size", "size").unit("m").range(0, 100).drag(0.005f),
+                field<&D::size_end>("size", "... to").unit("m").range(0, 100).drag(0.005f).as_before(),
+                field<&D::ease>("ease", "grows").one_of({{"linear", "evenly"}, {"out", "fast, then slow"}, {"in", "slow, then fast"}}),
+                field<&D::color_start>("color", "colour").color().hint("Above 1 it glows."),
+                to,
+                field<&D::blend>("blend", "covers what is behind").hint("Smoke, dust. Off: it adds light."),
+                field<&D::blend>("add", "").off().hide(),
+                field<&D::fade_in>("fade_in", "fades in over").range(0, 0.95f).drag(0.01f).keep_in(0, 0.95f).hint("The first share of its life."),
+                field<&D::shape>("shape", "shape").only({{"soft", "soft disc"}, {"glow", "glow"}, {"smoke", "smoke"}, {"orb", "orb"}, {"shell", "shell"},
+                                                         {"fire", "fire"}, {"ring", "ring"}, {"flare", "flare"}, {"lightning", "lightning"},
+                                                         {"shard", "shard"}, {"wisp", "wisp"}}, -1),
+                field<&D::streak>("streak", "stretched").range(0, 10).drag(0.002f).hint("Along its motion: length = speed x this."),
+                field<&D::spin_min>("spin", "turns").unit("deg/s").drag(1),
+                field<&D::spin_max>("spin", "... to").unit("deg/s").drag(1).as_before(),
+                field<&D::flat>("flat", "flat on the surface"),
+                field<&D::ribbon>("ribbon", "joined into a ribbon"),
+                field<&D::tile>("tile", "pattern repeats every").unit("m").range(0, 100).drag(0.01f).zero("once").show_if([](const void* p) { return of(p).ribbon; }),
+                field<&D::trail>("trail", "tail").unit("s").range(0, 10).drag(0.01f).zero("none"),
+            }),
+            def::under("Drawn from an image", {
+                effect_image<&D::texture>("texture", "image"),
+                field<&D::cols>("texture", "columns").range(1, 64).at_least(1).show_if(pictures),
+                field<&D::rows>("texture", "rows").range(1, 64).at_least(1).left_out(1).show_if(pictures),
+                field<&D::frames>("texture", "frames").range(0, 4096).at_least(1).zero("all").show_if(pictures),
+                field<&D::fps>("fps", "frames a second").range(0, 240).drag(0.1f).zero("once over its life").show_if(pictures),
+                field<&D::random_frame>("random_frame", "one frame at random").show_if(pictures),
+                effect_image<&D::motion>("motion", "motion vectors").show_if(pictures),
+                field<&D::motion_strength>("motion", "their strength").range(0, 10).drag(0.01f).show_if([](const void* p) { return of(p).motion >= 0; }),
+            }),
+        });
+        d.finish = [](void* p) {
+            auto& l = *static_cast<D*>(p);
+            if (std::isnan(l.color_end.x)) l.color_end = glm::vec4(glm::vec3(l.color_start), 0.0f);
+            if (l.life_max < l.life_min) std::swap(l.life_min, l.life_max);
+        };
+        return d;
+    }();
+    return f;
 }
+
+inline const def::Fields& effect_fields() {
+    using D = EffectDef;
+    using L = EffectLight;
+    using def::field;
+    static const auto lit = [](const void* p) { return static_cast<const D*>(p)->light.intensity != 0.0f; };
+    static const def::Fields f = def::describe<D>("effect", {
+        def::under("Light on what is round it", {
+            field<&D::light, &L::color>("light", "colour").color().show_if(lit),
+            field<&D::light, &L::intensity>("light", "brightness").range(0, 10000).drag(0.1f).zero("none").must_be().written(),
+            field<&D::light, &L::range>("light", "range").unit("m").range(0, 1000).drag(0.05f).show_if(lit),
+            field<&D::light, &L::life>("light", "lasts").unit("s").range(0, 60).drag(0.005f).show_if(lit),
+        }),
+        def::under("Layers", {
+            def::list<&D::layers>("layer", "layer", &effect_layer_fields)
+                .words({"layer"}, [](const void*) { return 0; },
+                       [](void* p, int) { static_cast<EffectLayer*>(p)->color_end.x = std::nanf(""); }).in_parts(),
+        }),
+    });
+    return f;
+}
+
+/// The `effect` blocks in a text (other blocks are left alone).
+inline std::vector<EffectDef> parse_effects_text(const std::string& text) { return def::read_blocks<EffectDef>(effect_fields(), text); }
 
 // ---- the catalog -------------------------------------------------------------------------------
 inline std::vector<EffectDef>& effect_registry() { static std::vector<EffectDef> r; return r; }

@@ -135,6 +135,21 @@ std::unique_ptr<Material> Material::create(MaterialPool* pool,
     return out;
 }
 
+std::unique_ptr<Material> Material::change(const MaterialUniforms& params, const Texture* const pictures[8]) {
+    if (!pool_) return nullptr;
+    auto old    = std::make_unique<Material>();
+    old->pool_  = pool_;
+    old->place_ = pool_->take();
+    if (!old->place_) return nullptr;
+    std::swap(old->place_, place_);
+    params_ = params;
+    std::memcpy(place_.memory, &params, sizeof(MaterialUniforms));
+    pool_->flush(place_);
+    for (uint32_t i = 0; i < kPictures; ++i) if (pictures[i]) tex_[i] = pictures[i];
+    rewrite_textures();
+    return old;
+}
+
 void Material::rewrite_textures() {
     if (!place_) return;
     for (const Texture* t : tex_) if (!t) return;  // never fully resolved

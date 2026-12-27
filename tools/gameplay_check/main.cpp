@@ -393,8 +393,7 @@ int main() {
         const ecs::ItemsDoc doc = ecs::parse_items_doc(data);
         const std::string written = ecs::items_doc_to_text(doc);
         check("items editor: skill blocks are kept, in place, as written",
-              doc.entries.size() == 6 && doc.entries[2].kind == ecs::ItemsDoc::Kind::Text && doc.entries[2].id() == "sk_a" &&
-              written.find("skill sk_c\n  name Nova\n  tree sk_test\n  cost 1\n  requires sk_a\n") != std::string::npos);
+              doc.entries.size() == 6 && doc.entries[2].is("skill") && doc.entries[2].id() == "sk_a" && written == data);
     }
 
     // Guns carried: giving, switching (each magazine kept, a draw time),
@@ -742,7 +741,7 @@ int main() {
         const ecs::ItemsDoc doc = ecs::parse_items_doc(data);
         check("speed and arc are written back; an effect block is kept as written, an ability's effect line is not a block",
               back.find("  speed 12\n") != std::string::npos && back.find("  arc 9.8\n") != std::string::npos &&
-              doc.entries.size() == 4 && doc.entries[3].kind == ecs::ItemsDoc::Kind::Text && doc.entries[3].text_id == "fl_bolt_trail" &&
+              doc.entries.size() == 4 && doc.entries[3].is("effect") && doc.entries[3].id() == "fl_bolt_trail" &&
               jab->target_effects.size() == 1 && schizo::vfx::find_effect("fl_bolt_trail") &&
               schizo::vfx::find_effect("Speed") == nullptr);
     }
@@ -933,8 +932,7 @@ int main() {
         const auto doc = ecs::parse_items_doc(
             "ability place_test\n target self\n spawn_prefab assets/prefabs/test wall.prefab\n"
             " spawn_offset 2 0.25\n spawn_health 40\n spawn_hurtbox 0.7 0.5\n spawn_lifetime 8\n spawn_limit 2\nend\n");
-        const auto saved = ecs::parse_items_doc(ecs::items_doc_to_text(doc));
-        auto def = saved.entries.at(0).ability;
+        auto def = ecs::parse_abilities_text(ecs::ability_def_text(doc.entries.at(0).as<ecs::AbilityDef>())).at(0);
         check("ability object: editor preserves prefab, offsets and lifecycle",
               def.spawn_prefab == "assets/prefabs/test wall.prefab" && def.spawn_health == 40 &&
               def.spawn_lifetime == 8 && def.spawn_limit == 2 && def.spawn_hurt_radius == .7f && def.spawn_hurt_height == .5f);
@@ -1099,15 +1097,15 @@ int main() {
         check("ability bar: saves its slots; authorable", b2.slots == bar.slots && b2.casting == -1 &&
                                                           ecs::find_authorable("Ability Bar") != nullptr);
         // Written back from the Items editor, an ability reads the same.
-        ecs::ItemsDoc doc = ecs::parse_items_doc(
+        const ecs::ItemsDoc doc = ecs::parse_items_doc(
             "ability c5_x\n  name X\n  cost Mana 3\n  cooldown 2\n  cast 0.25\n  still\n  channel 4 0.25\n"
             "  target area_at_aim\n  range 9\n  radius 1.5\n  damage 7 cold\n  self Mana 1 2\n  effect Speed -1\n"
             "  require a.b\n  block c.d\n  vfx frost\nend\n");
-        const std::string t1 = ecs::items_doc_to_text(doc);
+        const std::string t1 = ecs::ability_def_text(doc.entries.at(0).as<ecs::AbilityDef>());
         const ecs::ItemsDoc doc2 = ecs::parse_items_doc(t1);
-        const auto& x = doc2.entries.at(0).ability;
+        const auto& x = doc2.entries.at(0).as<ecs::AbilityDef>();
         check("ability data: every setting survives the Items editor",
-              doc2.entries.size() == 1 && doc2.entries[0].is_ability() && ecs::items_doc_to_text(doc2) == t1 &&
+              doc2.entries.size() == 1 && doc2.entries[0].is("ability") && ecs::ability_def_text(x) == t1 &&
               x.name == "X" && x.cost == 3.0f && x.cast_time == 0.25f && !x.cast_while_moving && x.channel_time == 4.0f &&
               x.channel_period == 0.25f && x.targeting == ecs::AbilityTargeting::AreaAtAim && x.range == 9.0f &&
               x.radius == 1.5f && x.damage_type == "cold" && x.self_effects.size() == 1 && x.self_effects[0].duration == 2.0f &&
@@ -1120,10 +1118,10 @@ int main() {
                            "ability ch_one\n  cooldown 2\n  target self\nend\n";
         ecs::register_items_text(text);
         const ecs::ItemsDoc doc = ecs::parse_items_doc(text);
-        const std::string written = ecs::items_doc_to_text(doc);
-        const ecs::ItemsDoc again = ecs::parse_items_doc(written);
+        const std::string written = ecs::ability_def_text(doc.entries.at(0).as<ecs::AbilityDef>()) + ecs::ability_def_text(doc.entries.at(1).as<ecs::AbilityDef>());
+        const auto again = ecs::parse_abilities_text(written);
         check("charges: read and written back; without the line one, and none is written",
-              again.entries.size() == 2 && again.entries[0].ability.charges == 3 && again.entries[1].ability.charges == 1 &&
+              again.size() == 2 && again[0].charges == 3 && again[1].charges == 1 &&
                   written.find("charges") == written.rfind("charges"));
 
         ecs::World w;
@@ -2493,15 +2491,15 @@ int main() {
             const ecs::ItemsDoc d2 = ecs::parse_items_doc(t1);
             const std::string t2 = ecs::items_doc_to_text(d2);
             check("items doc: blocks in file order, comments above them kept",
-                  d1.entries.size() == 5 && !d1.entries[0].is_weapon() && d1.entries[1].is_weapon() &&
-                  d1.entries[2].is_ability() && d1.entries[3].id() == "my_sword" && d1.entries[4].id() == "shotgun" &&
-                  d1.header == "# My items\n# for the test\n\n# Item definitions (.items). One 'item <id>' block per item; the editor\n"
-                               "# loads every .items file under the project at startup / on reload.\n");
-            check("items doc: written back and read again is the same file", t1 == t2);
-            const auto& r = d2.entries[1].weapon;
-            const auto& sg = d2.entries[4].weapon;
-            const auto& sw = d2.entries[3].item;
-            const auto& po = d2.entries[0].item;
+                  d1.entries.size() == 5 && d1.entries[0].is("item") && d1.entries[1].is("weapon") &&
+                  d1.entries[2].is("ability") && d1.entries[3].id() == "my_sword" && d1.entries[4].id() == "shotgun" &&
+                  d1.entries[0].gap == "# My items\n# for the test\n\n# Item definitions (.items). One 'item <id>' block per item; the editor\n"
+                               "# loads every .items file under the project at startup / on reload.\n\n");
+            check("items doc: written back and read again is the same file", t1 == src && t2 == src);
+            const auto& r = d2.entries[1].as<ecs::WeaponDef>();
+            const auto& sg = d2.entries[4].as<ecs::WeaponDef>();
+            const auto& sw = d2.entries[3].as<ecs::ItemDef>();
+            const auto& po = d2.entries[0].as<ecs::ItemDef>();
             check("items doc: every weapon setting survives",
                   r.fire_mode == ecs::FireMode::Auto && r.damage == 20.0f && r.rpm == 600.0f && r.mag_size == 30 &&
                   r.spread_deg == 0.6f && r.spread_bloom == 0.35f && r.spread_max == 5.0f && r.recoil_pitch == 0.8f &&
@@ -3280,7 +3278,8 @@ int main() {
                   ecs::find_ability_def("pw_bomb")->has_label("thrown") &&
                   ecs::find_ability_def("pw_rift")->zone_hits == ecs::AbilityDef::ZoneHits::Allies);
         {
-            const std::string again = ecs::items_doc_to_text(ecs::parse_items_doc(data));
+            std::string again;
+            for (const auto& e : ecs::parse_items_doc(data).entries) again += schizo::def::block_text(e.type().fields(), e.now.get());
             check("statuses and perks: the Items editor writes their blocks back, and the abilities' new lines",
                   again.find("status pw_burn\n  name Burn") != std::string::npos && again.find("perk pw_hands\n") != std::string::npos &&
                       again.find("  inflict pw_burn 2\n") != std::string::npos && again.find("  zone_hits allies\n") != std::string::npos &&
@@ -3575,7 +3574,7 @@ int main() {
             const auto perks = ecs::parse_perks_text(text);
             const auto movesets = ecs::parse_movesets_text(text);
             size_t weapons = 0;
-            for (const auto& e : doc.entries) weapons += e.kind == ecs::ItemsDoc::Kind::Weapon ? 1 : 0;
+            for (const auto& e : doc.entries) weapons += e.is("weapon") ? 1 : 0;
             bool ok = doc.entries.size() == blocks && abilities.size() + statuses.size() + perks.size() + movesets.size() + weapons == blocks &&
                       text.find("{id}") == std::string::npos;
             auto here = [&](const std::string& id) {
@@ -3611,9 +3610,9 @@ int main() {
                 }
             }
             for (const auto& e : doc.entries)
-                if (e.kind == ecs::ItemsDoc::Kind::Weapon && !e.weapon.moveset.empty()) {
+                if (e.is("weapon") && !e.as<ecs::WeaponDef>().moveset.empty()) {
                     bool found = false;
-                    for (const auto& m : movesets) found = found || m.id == e.weapon.moveset;
+                    for (const auto& m : movesets) found = found || m.id == e.as<ecs::WeaponDef>().moveset;
                     ok = ok && found;
                 }
             if (!ok) { all = false; bad += std::string(" ") + t.title; }

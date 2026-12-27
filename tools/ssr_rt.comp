@@ -31,10 +31,8 @@ layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D dstReflection;
 layout(set = 0, binding = 6) uniform samplerCube envCubemap;
 layout(set = 0, binding = 7) uniform accelerationStructureEXT sceneTlas;
 
-// SceneVertex = position(3) + normal(3) + uv(2) + tangent(4) = 48 bytes.
-struct Vertex { vec3 pos; vec3 normal; vec2 uv; vec4 tangent; };
-layout(buffer_reference, scalar) readonly buffer VertexBuf { Vertex v[]; };
-layout(buffer_reference, scalar) readonly buffer IndexBuf  { uint   i[]; };
+#include "card_vertex.glsl"
+#include "mesh_by_address.glsl"
 #include "vertex_colors.glsl"
 
 struct RtInstanceData {
@@ -214,23 +212,19 @@ void main() {
             uint tri_base = uint(prim_idx) * 3u;
             if (prim_idx >= 0 && inst.vbo_addr != 0ul && inst.ibo_addr != 0ul &&
                 tri_base + 2u < inst.index_count) {
-                IndexBuf  ib = IndexBuf(inst.ibo_addr);
+                uint more = uint(inst.emissive.w + 0.5);   // 1: corners with colours, 2: two sides, 4: indices of 2 bytes
                 VertexBuf vb = VertexBuf(inst.vbo_addr);
-                uint i0 = ib.i[tri_base + 0u];
-                uint i1 = ib.i[tri_base + 1u];
-                uint i2 = ib.i[tri_base + 2u];
-                if (i0 < inst.vertex_count && i1 < inst.vertex_count &&
-                    i2 < inst.vertex_count) {
-                    vec3 n0 = vb.v[i0].normal;
-                    vec3 n1 = vb.v[i1].normal;
-                    vec3 n2 = vb.v[i2].normal;
+                uvec3 tri = corners(inst.ibo_addr, tri_base, (more & 4u) != 0u);
+                if (all(lessThan(tri, uvec3(inst.vertex_count)))) {
+                    vec3 n0 = vertex_normal(vb, tri.x);
+                    vec3 n1 = vertex_normal(vb, tri.y);
+                    vec3 n2 = vertex_normal(vb, tri.z);
                     vec3 bc = vec3(1.0 - bary.x - bary.y, bary.x, bary.y);
                     vec3 local_n = normalize(n0 * bc.x + n1 * bc.y + n2 * bc.z);
                     mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(rq, true);
                     world_n = normalize(mat3(o2w) * local_n);
-                    uint more = uint(inst.emissive.w + 0.5);   // 1: corners with colours, 2: two sides
                     if ((more & 2u) != 0u && dot(world_n, R) > 0.0) world_n = -world_n;   // its back
-                    if ((more & 1u) != 0u) albedo *= corner_color(inst.vbo_addr, inst.vertex_count, uvec3(i0, i1, i2), bc);
+                    if ((more & 1u) != 0u) albedo *= corner_color(inst.vbo_addr, inst.vertex_count, tri, bc);
                 }
             }
         }

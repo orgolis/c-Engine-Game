@@ -105,6 +105,34 @@ uint8_t* UploadBatch::stage(Texture& dst, uint32_t x, uint32_t y, uint32_t width
     return to;
 }
 
+bool UploadBatch::stage(const void* src, VkDeviceSize size, CopyFn copy) {
+    if (src == nullptr || size == 0) return false;
+    uint8_t* to = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        Memory::Block* b = make_room(size);
+        if (!b) return false;
+        to = b->at + b->used;
+        others_.push_back({std::move(copy), b->buffer, b->used});
+        b->take(size);
+    }
+    std::memcpy(to, src, static_cast<size_t>(size));
+    return true;
+}
+
+void UploadBatch::drop() {
+    copies_.clear();
+    pictures_.clear();
+    others_.clear();
+    memory_ = {};
+}
+
+VkDeviceSize UploadBatch::bytes() const {
+    VkDeviceSize all = 0;
+    for (const Memory::Block& b : memory_.blocks_) all += b.used;
+    return all;
+}
+
 // All the buffers, and one barrier for them: whatever reads vertices, indices or, for ray tracing,
 // both, comes after it.
 void UploadBatch::copy_buffers(VkCommandBuffer cmd) {
@@ -128,6 +156,16 @@ void UploadBatch::copy_with(VkCommandBuffer cmd) {
         vmaFlushAllocation(device_->allocator(), b.memory, 0, b.used);      // needed only where memory is not coherent
     if (!copies_.empty()) copy_buffers(cmd);
     copies_.clear();
+    if (!others_.empty()) {
+        for (const Other& o : others_) o.copy(cmd, o.from, o.offset);
+        others_.clear();
+        VkMemoryBarrier seen{};      // by every kind of shader, not only by those they thought of
+        seen.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        seen.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        seen.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             0, 1, &seen, 0, nullptr, 0, nullptr);
+    }
     if (pictures_.empty()) return;
 
     std::vector<VkImageMemoryBarrier> turn;              // each picture once, however many parts of it there are
@@ -200,8 +238,7 @@ bool UploadBatch::flush() {
         spdlog::debug("UploadBatch: {} copies, 1 submit", copies);
     } else {
         spdlog::error("UploadBatch: no command buffer for {} copies -- what this batch was for holds nothing", copies);
-        copies_.clear();
-        pictures_.clear();
+        drop();
     }
     memory_ = {};
     return ok;

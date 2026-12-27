@@ -28,11 +28,26 @@ Give anything that can die **Inspector > Gameplay Components > Mortal**
 - it is tagged `state.dead` and a `died` gameplay event goes out (scripts
   count kills on it); enemies (NPC agents) stop, and stop seeing a dead player;
 - its **loot** list is rolled (item, weight, chance, how many) and what drops
-  lies on the ground as small glowing pickups;
+  lies on the ground as small glowing pickups. Many that drop the same name a
+  **loot table** instead (below);
 - after its **corpse time** the body disappears;
 - the player instead sees "You died" and comes back after a moment: from the
   game that was saved or loaded last since Play began, otherwise where Play
   started, with full health.
+
+A loot table is a file (**New > Gameplay > Loot table**, `assets/gameplay/loot/`):
+
+```
+loot soldier
+  rolls 2                          # so many lines are picked
+  drop ammo_rifle weight 3 count 10 30
+  drop medkit chance 0.5           # when it is picked: half the time
+  drop rifle affixes 2             # with two extra properties
+end
+```
+
+A Mortal names it (**loot table**), and so does an enemy type (`drops soldier`,
+docs/systems/CREATURES_AI.md). A Mortal with a list of its own drops from that list.
 
 **E** picks up loot and uses anything with an Interactable; the view shows
 what E would do ("E  Pick up Health Potion") when something is in reach.

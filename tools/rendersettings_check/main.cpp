@@ -121,6 +121,7 @@ int main() {
         a.editor_view_distance = 6400.0f;
         a.autosave_minutes = 5;
         a.cluster_backfaces = true;
+        a.model_memory_mb = 5120;
 
         RenderSettings b;
         render_settings_from_text(render_settings_to_text(a), b);
@@ -137,6 +138,8 @@ int main() {
         check("how often it copies what is not saved survives", b.autosave_minutes == 5);
         check("leaving out what shows its back survives, and is off to begin with",
               b.cluster_backfaces && !RenderSettings{}.cluster_backfaces);
+        check("how much the models may take survives, and is automatic to begin with",
+              b.model_memory_mb == 5120 && RenderSettings{}.model_memory_mb == 0);
         check("text is stable", render_settings_to_text(b) == render_settings_to_text(a));
     }
 

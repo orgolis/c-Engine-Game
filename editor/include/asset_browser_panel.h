@@ -29,6 +29,9 @@ namespace schizo::ecs { struct DefinitionType; }
 
 namespace schizo::editor {
 
+struct PrefabKind;
+class PrefabKinds;
+
 struct AssetEntry {
     std::string abs_path;    // absolute, native separators
     std::string rel_path;    // relative to the runtime CWD (what gameplay code loads)
@@ -38,6 +41,7 @@ struct AssetEntry {
     uint64_t    size = 0;
     bool        is_dir = false;
     const ecs::DefinitionType* defines = nullptr;   // a .weapon, an .item ...: which kind of thing
+    const PrefabKind* prefab = nullptr;             // a prefab: an enemy, a pickup ... (prefab_kind.h)
 };
 
 class AssetBrowserPanel {
@@ -122,6 +126,7 @@ private:
     std::filesystem::path   cwd_;            // runtime working dir
     std::filesystem::path   current_;        // directory shown in the right pane
     std::vector<AssetEntry> entries_;        // current dir listing (or search hits)
+    std::unique_ptr<PrefabKinds> prefab_kinds_;
     // Sorted subfolders per folder, for the tree. Cleared with the file listing
     // (list_current) and at most every kTreeRevalidateSeconds, so a folder made
     // in Explorer still appears -- it used to be read from disk every frame for

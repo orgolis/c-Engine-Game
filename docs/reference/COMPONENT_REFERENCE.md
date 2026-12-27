@@ -366,7 +366,7 @@ reflection support for containers.
 
 ## Mortal
 
-`schizo::ecs::Mortal` — 104 bytes
+`schizo::ecs::Mortal` — 144 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs

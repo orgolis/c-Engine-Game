@@ -11,6 +11,7 @@
 #include <cstdio>
 // gws Vulkan renderer
 #include "vulkan/vulkan_device.h"
+#include "number_field.h"
 #include "vulkan/vulkan_swapchain.h"
 #include "vulkan/vulkan_g_buffer.h"
 #include "vulkan/vulkan_lighting_pass.h"
@@ -75,6 +76,7 @@
 #include "vulkan/shader_hot_reload.h"   // edit a shader in tools/, see it in the running editor
 #include "vulkan/gpu_zones.h"        // perf F2: per-pass GPU timestamps for EVERY pass
 #include "vulkan/gpu_checkpoints.h"  // GWS_GPU_CHECKPOINTS: which pass a GPU hang was in
+#include "model_memory_ui.h"        // how much of the card the models may take
 #include "render_settings.h"        // perf F1/F7: render scale + quality presets
 #include "audio/audio_engine.h"     // Stage 6: miniaudio device + spatial mixer
 #include "audio_mixer_panel.h"       // Phase 4.9: mix-bus faders / mute / solo / meters
@@ -201,6 +203,7 @@
 #include "scene_draws.h"
 #include "frame_capture.h"     // pictures of a frame: --screenshot, --picture
 #include "scene_render_bridge.h"
+#include "cooked_mesh_loader.h"   // what is in a cooked model
 #include "terrain_materials.h"
 #include "terrain_meshes.h"
 #include "net_session.h"
@@ -5667,6 +5670,7 @@ int main(int argc, char** argv) {
         // Game windows never touch editor.ini (they draw no docked layout and
         // must not clobber the editor's persisted one).
         ImGui::GetIO().IniFilename = game_window_mode ? nullptr : "editor.ini";
+        ImGui::GetIO().ConfigDragClickToInputText = true;   // a click into a number, and it can be typed (number_field.h)
         // A --frames run is automation (smoke tests, measurements): it reads the
         // user's layout, so the viewport is the size they actually work at, but
         // never writes it back. It used to save editor.ini on every exit --
@@ -5957,8 +5961,10 @@ int main(int argc, char** argv) {
         editor_state.scene_playback_manager = std::make_unique<schizo::editor::ScenePlaybackManager>();
         // Finished collision shapes stay from one start to the next, beside the pipeline cache: of the
         // user, not of the project, so nothing of it gets into a repository, an exported game or its folder.
-        if (const auto cache = gws::platform::user_dir(gws::platform::UserDir::Cache); !cache.empty())
+        if (const auto cache = gws::platform::user_dir(gws::platform::UserDir::Cache); !cache.empty()) {
             schizo::physics::collider_cache().use(cache / "shapes");
+            schizo::editor::kept_models().use(cache / "models", 4ull << 30);      // and finished models (read_model.h)
+        }
         // Play floats and swims on the waves as drawn (W5.2).
         if (water_pass)
             editor_state.scene_playback_manager->SetWaveOffset(
@@ -6444,6 +6450,7 @@ int main(int argc, char** argv) {
         // thread when the parse completes. Opt-in, so the cache stays fully
         // synchronous for headless tools that have no runner.
         asset_cache.set_task_runner(&editor_state.tasks);
+        mat_cache.set_task_runner(&editor_state.tasks);
         spdlog::info("Entering editor loop...");
         startup_step.reset();
         gws::trace::label_next_frame("startup");
@@ -7129,7 +7136,8 @@ int main(int argc, char** argv) {
                     trace_event("scene travel: " + path);
                 }
             }
-            schizo::editor::scene_change().frame(editor_state, delta_time, asset_cache.loads_in_flight() == 0 && editor_state.tasks.active_count() == 0);
+            schizo::editor::scene_change().frame(editor_state, delta_time, !asset_cache.surroundings_loading() && !foliage_renderer.loading_near() &&
+                                                     !terrain_meshes.loading() && !skinned_actors.loading());
             editor_state.script_system.network_client=editor_state.online_game.client();
             editor_state.play_loop.network_client=editor_state.online_game.client();
             editor_state.play_loop.managed_players=editor_state.online_game.active();
@@ -10920,7 +10928,7 @@ int main(int argc, char** argv) {
 
                     ImGui::SetNextItemWidth(160);
                     float rs = render_settings.render_scale;
-                    if (ImGui::SliderFloat("Render scale", &rs,
+                    if (schizo::editor::field::Number("Render scale", &rs,
                                            schizo::editor::RenderSettings::kMinScale,
                                            schizo::editor::RenderSettings::kMaxScale, "%.2f")) {
                         render_settings.render_scale = rs;
@@ -10962,7 +10970,7 @@ int main(int argc, char** argv) {
                     {
                         ImGui::SetNextItemWidth(160);
                         float sd = render_settings.shadow_distance;
-                        if (ImGui::SliderFloat("Shadow distance", &sd, 20.0f, 1000.0f, "%.0f m", ImGuiSliderFlags_Logarithmic))
+                        if (schizo::editor::field::Number("Shadow distance", &sd, 20.0f, 1000.0f, "%.0f m"))
                             render_settings.shadow_distance = sd;
                         if (ImGui::IsItemDeactivatedAfterEdit()) {
                             render_settings.preset = render_settings.detect_preset();
@@ -10976,7 +10984,7 @@ int main(int argc, char** argv) {
                                               "Without ray tracing the shadow map itself covers about 30 m.");
                         ImGui::SetNextItemWidth(160);
                         float dd = render_settings.detail_distance;
-                        if (ImGui::SliderFloat("Detail distance", &dd, 0.5f, 4.0f, "x%.2f"))
+                        if (schizo::editor::field::Number("Detail distance", &dd, 0.5f, 4.0f, "x%.2f"))
                             render_settings.detail_distance = dd;
                         if (ImGui::IsItemDeactivatedAfterEdit()) {
                             render_settings.preset = render_settings.detect_preset();
@@ -10988,6 +10996,8 @@ int main(int argc, char** argv) {
                                               "terrain switch to lighter versions, how far trees, grass and rocks are\n"
                                               "drawn, how far the light shafts reach. Low / Medium / High: x0.75 / 1 / 1.5.");
                     }
+                    if (schizo::editor::model_memory_setting(render_settings, asset_cache))
+                        schizo::editor::save_render_settings(render_settings);
                     bool fg_on = render_settings.foliage_gpu;
                     if (ImGui::Checkbox("GPU foliage", &fg_on)) {
                         render_settings.foliage_gpu = fg_on;
@@ -11109,11 +11119,11 @@ int main(int argc, char** argv) {
                             volumetric_light->set_enabled(vol);
                         if (vol) {
                             auto& vc = volumetric_light->mutable_config();
-                            ImGui::SliderFloat("  Intensity##vol",   &vc.intensity,    0.0f, 5.0f);
-                            ImGui::SliderFloat("  Density##vol",      &vc.density,      0.0f, 0.2f, "%.3f");
-                            ImGui::SliderFloat("  Anisotropy##vol",   &vc.anisotropy,   0.0f, 0.95f);
-                            ImGui::SliderFloat("  Max distance##vol", &vc.max_distance, 10.0f, 300.0f);
-                            ImGui::SliderInt  ("  Steps##vol",        &vc.num_steps,    8, 128);
+                            schizo::editor::field::Number("  Intensity##vol",   &vc.intensity,    0.0f, 5.0f);
+                            schizo::editor::field::Number("  Density##vol",      &vc.density,      0.0f, 0.2f, "%.3f");
+                            schizo::editor::field::Number("  Anisotropy##vol",   &vc.anisotropy,   0.0f, 0.95f);
+                            schizo::editor::field::Number("  Max distance##vol", &vc.max_distance, 10.0f, 300.0f);
+                            schizo::editor::field::Number("  Steps##vol",        &vc.num_steps,    8, 128);
                             if (auto vs = editor_state.editor_scene->GetScene(); vs && vs->GetAtmosphere().fog)
                                 ImGui::TextDisabled("  this scene's fog sets the air (density, glow)");
                         }
@@ -11186,7 +11196,7 @@ int main(int argc, char** argv) {
                                 ? "  Ray-queried against real geometry."
                                 : "  One shadow map with PCF.");
                         float soft = lighting->shadow_softness();
-                        if (ImGui::SliderFloat("Light scattering##shadow", &soft, 0.0f, 1.0f))
+                        if (schizo::editor::field::Number("Light scattering##shadow", &soft, 0.0f, 1.0f))
                             lighting->set_shadow_softness(soft);
                         ImGui::TextDisabled("  How far light spreads into shadow:");
                         ImGui::TextDisabled("  0 is a hard edge, higher softens it.");
@@ -11196,7 +11206,7 @@ int main(int argc, char** argv) {
                         // RTX 3060 with an 18-draw scene. Softness 0 already
                         // takes the 1-ray path; this makes the middle reachable.
                         int rays = lighting->shadow_ray_count();
-                        if (ImGui::SliderInt("Shadow rays##shadow", &rays, 1, 8)) {
+                        if (schizo::editor::field::Number("Shadow rays##shadow", &rays, 1, 8)) {
                             lighting->set_shadow_ray_count(rays);
                             render_settings.shadow_rays = rays;
                         }
@@ -11210,7 +11220,7 @@ int main(int argc, char** argv) {
                                 "a near-empty scene. 1 gives a hard edge and costs an eighth.");
                         ImGui::TextDisabled("  Cost is linear in this: 4 halves the shadow cost.");
                         float persist = lighting->shadow_persistence();
-                        if (ImGui::SliderFloat("Light persistence##shadow", &persist, 0.0f, 0.5f))
+                        if (schizo::editor::field::Number("Light persistence##shadow", &persist, 0.0f, 0.5f))
                             lighting->set_shadow_persistence(persist);
                         ImGui::TextDisabled("  Light still reaching a shadow's core:");
                         ImGui::TextDisabled("  0 is pure black, which reads flat.");
@@ -11230,7 +11240,7 @@ int main(int argc, char** argv) {
                         ImGui::Separator();
                         ImGui::TextUnformatted("Ambient / sky light");
                         float amb = l_cfg.global_ambient;
-                        if (ImGui::SliderFloat("Strength##ambient", &amb, 0.0f, 1.0f)) {
+                        if (schizo::editor::field::Number("Strength##ambient", &amb, 0.0f, 1.0f)) {
                             l_cfg.global_ambient = amb;
                             lighting->set_ambient_light(amb);
                             // IBL is the sky half of the same term. Scaled by the
@@ -11260,7 +11270,7 @@ int main(int argc, char** argv) {
                         // dialled out still pays for 864 probe traces every frame.
                         auto& gc = ddgi->mutable_config();
                         float gi_strength = ddgi->is_enabled() ? gc.intensity : 0.0f;
-                        if (ImGui::SliderFloat("Intensity##ddgi", &gi_strength, 0.0f, 4.0f)) {
+                        if (schizo::editor::field::Number("Intensity##ddgi", &gi_strength, 0.0f, 4.0f)) {
                             const bool want_on = gi_strength > 0.0f;
                             if (want_on != ddgi->is_enabled()) {
                                 ddgi->set_enabled(want_on);
@@ -11275,8 +11285,8 @@ int main(int argc, char** argv) {
                                 ddgi_autofit_pending = true;
                             ImGui::SameLine();
                             ImGui::TextDisabled("(auto on enable)");
-                            ImGui::SliderFloat ("  Hysteresis##ddgi",  &gc.hysteresis,  0.5f, 0.995f, "%.3f");
-                            ImGui::SliderFloat ("  Normal bias##ddgi", &gc.normal_bias, 0.0f, 1.0f);
+                            schizo::editor::field::Number("  Hysteresis##ddgi",  &gc.hysteresis,  0.5f, 0.995f, "%.3f");
+                            schizo::editor::field::Number("  Normal bias##ddgi", &gc.normal_bias, 0.0f, 1.0f);
                             ImGui::DragFloat3  ("  Grid origin##ddgi", &gc.origin.x,    0.5f);
                             ImGui::DragFloat3  ("  Probe spacing##ddgi", &gc.spacing.x, 0.1f, 0.5f, 10.0f);
                             ImGui::TextDisabled("  %u probes (%dx%dx%d, fixed at startup)",
@@ -11294,19 +11304,19 @@ int main(int argc, char** argv) {
                             clouds->set_enabled(con);
                         if (con) {
                             auto& cc = clouds->mutable_config();
-                            ImGui::SliderFloat("  Coverage##cloud",   &cc.coverage,    0.0f, 1.0f);
-                            ImGui::SliderFloat("  Cloud size##cloud",  &cc.shape_scale, 0.0004f, 0.0040f, "%.4f");
-                            ImGui::SliderFloat("  Wispiness##cloud",   &cc.detail_strength, 0.0f, 1.0f);
-                            ImGui::SliderFloat("  Brightness##cloud",  &cc.brightness,  0.5f, 6.0f);
-                            ImGui::SliderFloat("  Density##cloud",     &cc.density,     0.1f, 4.0f);
-                            ImGui::SliderFloat("  Extinction##cloud",  &cc.extinction,  0.01f, 0.4f, "%.3f");
-                            ImGui::SliderFloat("  Wind speed##cloud",  &cc.wind_speed,  0.0f, 40.0f);
-                            ImGui::SliderInt  ("  March steps##cloud", &cc.march_steps, 16, 128);
-                            ImGui::SliderInt  ("  Light steps##cloud", &cc.light_steps, 2, 12);
-                            ImGui::SliderFloat("  Bottom alt##cloud",  &cc.cloud_bottom, 100.0f, 2000.0f);
-                            ImGui::SliderFloat("  Top alt##cloud",     &cc.cloud_top,    200.0f, 4000.0f);
-                            ImGui::SliderFloat("  Sky flatness##cloud", &cc.earth_radius, 10000.0f, 200000.0f, "%.0f");
-                            ImGui::SliderFloat("  Max distance##cloud", &cc.max_march, 500.0f, 12000.0f, "%.0f");
+                            schizo::editor::field::Number("  Coverage##cloud",   &cc.coverage,    0.0f, 1.0f);
+                            schizo::editor::field::Number("  Cloud size##cloud",  &cc.shape_scale, 0.0004f, 0.0040f, "%.4f");
+                            schizo::editor::field::Number("  Wispiness##cloud",   &cc.detail_strength, 0.0f, 1.0f);
+                            schizo::editor::field::Number("  Brightness##cloud",  &cc.brightness,  0.5f, 6.0f);
+                            schizo::editor::field::Number("  Density##cloud",     &cc.density,     0.1f, 4.0f);
+                            schizo::editor::field::Number("  Extinction##cloud",  &cc.extinction,  0.01f, 0.4f, "%.3f");
+                            schizo::editor::field::Number("  Wind speed##cloud",  &cc.wind_speed,  0.0f, 40.0f);
+                            schizo::editor::field::Number("  March steps##cloud", &cc.march_steps, 16, 128);
+                            schizo::editor::field::Number("  Light steps##cloud", &cc.light_steps, 2, 12);
+                            schizo::editor::field::Number("  Bottom alt##cloud",  &cc.cloud_bottom, 100.0f, 2000.0f);
+                            schizo::editor::field::Number("  Top alt##cloud",     &cc.cloud_top,    200.0f, 4000.0f);
+                            schizo::editor::field::Number("  Sky flatness##cloud", &cc.earth_radius, 10000.0f, 200000.0f, "%.0f");
+                            schizo::editor::field::Number("  Max distance##cloud", &cc.max_march, 500.0f, 12000.0f, "%.0f");
                             // Render-resolution scale (recreates the cloud buffers).
                             const char* res_items[] = { "Quarter", "Half", "Full" };
                             const float res_scales[] = { 0.25f, 0.5f, 1.0f };
@@ -11328,7 +11338,7 @@ int main(int argc, char** argv) {
                         post_processing->set_chromatic(
                             chroma, post_processing->chromatic_intensity_ref());
                     if (chroma)
-                        ImGui::SliderFloat("  Chroma amount",
+                        schizo::editor::field::Number("  Chroma amount",
                             &post_processing->chromatic_intensity_ref(), 0.0f, 0.05f, "%.4f");
 
                     bool vig = post_processing->is_vignette_enabled();
@@ -11337,9 +11347,9 @@ int main(int argc, char** argv) {
                             vig, post_processing->vignette_intensity_ref(),
                             post_processing->vignette_radius_ref());
                     if (vig) {
-                        ImGui::SliderFloat("  Vignette strength",
+                        schizo::editor::field::Number("  Vignette strength",
                             &post_processing->vignette_intensity_ref(), 0.0f, 1.0f);
-                        ImGui::SliderFloat("  Vignette radius",
+                        schizo::editor::field::Number("  Vignette radius",
                             &post_processing->vignette_radius_ref(), 0.2f, 1.2f);
                     }
 
@@ -11348,21 +11358,21 @@ int main(int argc, char** argv) {
                         post_processing->set_film_grain(
                             grain, post_processing->film_grain_intensity_ref());
                     if (grain)
-                        ImGui::SliderFloat("  Grain amount",
+                        schizo::editor::field::Number("  Grain amount",
                             &post_processing->film_grain_intensity_ref(), 0.0f, 0.3f);
 
                     bool sharpen = post_processing->is_sharpen_enabled();
                     if (ImGui::Checkbox("Sharpen", &sharpen))
                         post_processing->set_sharpen(sharpen);
                     if (sharpen)
-                        ImGui::SliderFloat("  Sharpen amount",
+                        schizo::editor::field::Number("  Sharpen amount",
                             &post_processing->sharpen_intensity_ref(), 0.0f, 2.0f);
 
                     bool lens = post_processing->is_lens_distortion_enabled();
                     if (ImGui::Checkbox("Lens distortion", &lens))
                         post_processing->set_lens_distortion(lens);
                     if (lens)
-                        ImGui::SliderFloat("  Distort (barrel/pincushion)",
+                        schizo::editor::field::Number("  Distort (barrel/pincushion)",
                             &post_processing->lens_distortion_ref(), -0.5f, 0.5f);
 
                     ImGui::Separator();
@@ -11371,11 +11381,11 @@ int main(int argc, char** argv) {
                     if (ImGui::Checkbox("Enable grading", &grade))
                         post_processing->set_color_grade(grade);
                     if (grade) {
-                        ImGui::SliderFloat("  Temperature", &post_processing->cg_temperature_ref(), -1.0f, 1.0f);
-                        ImGui::SliderFloat("  Tint",        &post_processing->cg_tint_ref(),        -1.0f, 1.0f);
-                        ImGui::SliderFloat("  Saturation",  &post_processing->cg_saturation_ref(),   0.0f, 2.0f);
-                        ImGui::SliderFloat("  Contrast",    &post_processing->cg_contrast_ref(),     0.5f, 2.0f);
-                        ImGui::SliderFloat("  Brightness",  &post_processing->cg_brightness_ref(),   0.5f, 2.0f);
+                        schizo::editor::field::Number("  Temperature", &post_processing->cg_temperature_ref(), -1.0f, 1.0f);
+                        schizo::editor::field::Number("  Tint",        &post_processing->cg_tint_ref(),        -1.0f, 1.0f);
+                        schizo::editor::field::Number("  Saturation",  &post_processing->cg_saturation_ref(),   0.0f, 2.0f);
+                        schizo::editor::field::Number("  Contrast",    &post_processing->cg_contrast_ref(),     0.5f, 2.0f);
+                        schizo::editor::field::Number("  Brightness",  &post_processing->cg_brightness_ref(),   0.5f, 2.0f);
                     }
 
                     ImGui::Separator();
@@ -11384,21 +11394,21 @@ int main(int argc, char** argv) {
                     if (ImGui::Checkbox("Posterize", &poster))
                         post_processing->set_posterize(poster);
                     if (poster)
-                        ImGui::SliderFloat("  Levels",
+                        schizo::editor::field::Number("  Levels",
                             &post_processing->posterize_levels_ref(), 2.0f, 32.0f);
 
                     bool pix = post_processing->is_pixelate_enabled();
                     if (ImGui::Checkbox("Pixelate", &pix))
                         post_processing->set_pixelate(pix);
                     if (pix)
-                        ImGui::SliderFloat("  Block size (px)",
+                        schizo::editor::field::Number("  Block size (px)",
                             &post_processing->pixelate_size_ref(), 1.0f, 32.0f);
 
                     bool scan = post_processing->is_scanlines_enabled();
                     if (ImGui::Checkbox("Scanlines (CRT)", &scan))
                         post_processing->set_scanlines(scan);
                     if (scan)
-                        ImGui::SliderFloat("  Scanline strength",
+                        schizo::editor::field::Number("  Scanline strength",
                             &post_processing->scanline_intensity_ref(), 0.0f, 1.0f);
                 }
 
@@ -12364,7 +12374,7 @@ int main(int argc, char** argv) {
             }
             if (!game_window_mode)
                 schizo::editor::assistant_link().frame(editor_state, schizo::editor::AssistantLink::Where::Editor,
-                                                       asset_cache.loads_in_flight() > 0 || !editor_state.tasks.idle());
+                                                       asset_cache.still_loading() || mat_cache.still_loading() || !editor_state.tasks.idle());
             editor_state.unsaved_question.frame();   // last: it may put another scene in this one's place
             AutosaveFrame(editor_state);
 
@@ -12420,6 +12430,11 @@ int main(int argc, char** argv) {
                   });
                   terrain_materials.frame(*scene, {device, terrain_mat_pool.get(), mat_pool, texture_manager, material_assets}, cmd);
               }
+              // Before the list is made: models that are too far off go, others come.
+              asset_cache.frame(cmd, {&device, mat_pool, &texture_manager, cam.position,
+                                      -glm::vec3(cam.view[0][2], cam.view[1][2], cam.view[2][2]), schizo::editor::player_places(editor_state),
+                                      static_cast<uint64_t>(render_settings.model_memory_mb) << 20, rt_scene && rt_scene->get_instance_count() > 0});
+              mat_cache.frame(cmd, &device, &texture_manager);
               scene_draws.build(editor_scene.GetScene(),
                                 {prim_cache, mat_cache, asset_cache, terrain_meshes, terrain_materials, material_assets,
                                  &ecs_bridge, &device, mat_pool, &texture_manager, cam.position},
@@ -12553,9 +12568,10 @@ int main(int argc, char** argv) {
 
             // DDGI grid auto-fit: enclose the scene's world AABB (from the
             // opaque draw list) with the fixed probe grid so probes actually
-            // cover the geometry. Runs on first enable / "Fit to scene". A
+            // cover the geometry. Runs on first enable / "Fit to scene", when the
+            // models around the camera are there. A
             // grid that doesn't fit is the #1 reason DDGI looks flat or wrong.
-            if (ddgi && ddgi_autofit_pending && !opaque_draws.empty()) {
+            if (ddgi && ddgi_autofit_pending && !opaque_draws.empty() && !asset_cache.surroundings_loading()) {
                 glm::vec3 mn( std::numeric_limits<float>::infinity());
                 glm::vec3 mx(-std::numeric_limits<float>::infinity());
                 for (const auto& d : opaque_draws) {
@@ -13664,7 +13680,7 @@ int main(int argc, char** argv) {
             if (!picture_path.empty()) {
                 static PictureWait wait;
                 static const double from = glfwGetTime();
-                const bool loading = frame_count < 8 || !render_scene || asset_cache.loads_in_flight() > 0 ||
+                const bool loading = frame_count < 8 || !render_scene || asset_cache.still_loading() || mat_cache.still_loading() ||
                                      editor_state.tasks.active_count() > 0 || (rt_scene && !rt_scene->settled()) ||
                                      foliage_renderer.loading() || terrain_meshes.loading() || skinned_actors.loading();
                 if (wait.ready(loading, glfwGetTime() - from) && render_scene && post_processing) {

@@ -8,6 +8,7 @@
 #include "vulkan_texture_manager.h"
 #include "vulkan_texture.h"
 #include "vulkan_device.h"
+#include "vulkan_upload_batch.h"
 
 // Asset pipeline (header-only, runtime-safe): content-addressed ids + the
 // cooked-texture format/reader. The renderer target adds
@@ -101,17 +102,24 @@ TextureManager::TextureManager(VulkanDevice* device)
 
 TextureManager::~TextureManager() = default;
 
-std::shared_ptr<Texture> TextureManager::load_source_(const std::string& path,
-                                                      const TextureImportSettings& settings,
-                                                      fs::file_time_type& out_mtime) {
-    const VkSampler s = sampler_cache_.get(settings.sampler);
-    std::shared_ptr<Texture> tex =
-        Texture::create_from_file(device_, path, settings.srgb, settings.gen_mips, s);
-    if (tex) {
-        std::error_code ec;
-        out_mtime = fs::last_write_time(u8p(path), ec);
-    }
-    return tex;
+bool ReadyPicture::decode(const uint8_t* bytes, size_t size) {
+    int w = 0, h = 0, comp = 0;
+    stbi_uc* pixels = stbi_load_from_memory(bytes, static_cast<int>(size), &w, &h, &comp, STBI_rgb_alpha);
+    if (!pixels) return false;
+    width  = static_cast<uint32_t>(w);
+    height = static_cast<uint32_t>(h);
+    levels = 1;
+    blocks = VK_FORMAT_UNDEFINED;
+    data.assign(pixels, pixels + size_t{4} * width * height);
+    stbi_image_free(pixels);
+    return true;
+}
+
+std::unique_ptr<Texture> ReadyPicture::make(VulkanDevice* device, UploadBatch& batch) const {
+    if (data.empty()) return nullptr;
+    return blocks != VK_FORMAT_UNDEFINED
+        ? Texture::create_compressed(batch, device, blocks, width, height, levels, data.data(), data.size())
+        : Texture::create_from_pixels(batch, device, data.data(), width, height, settings.srgb, settings.gen_mips);
 }
 
 std::shared_ptr<Texture> TextureManager::load_cooked(const std::string& ctex_path,
@@ -146,30 +154,21 @@ std::shared_ptr<Texture> TextureManager::load_cooked(const std::string& ctex_pat
     return tex;
 }
 
-std::shared_ptr<Texture> TextureManager::load(const std::string& path,
-                                              const TextureImportSettings& settings) {
-    GWS_PROFILE_ZONE("asset.texture");
-    const uint64_t id = id_for(path);
+std::shared_ptr<Texture> TextureManager::known_(const std::string& path) const {
+    const auto it = cache_.find(id_for(path));
+    return it != cache_.end() ? it->second.tex.lock() : nullptr;
+}
 
-    std::lock_guard<std::mutex> lk(mutex_);
-    if (auto it = cache_.find(id); it != cache_.end()) {
-        if (auto sp = it->second.tex.lock()) return sp;   // cache hit, still alive
-    }
-
+/// What is in the file, or in its cooked form. The device is not asked: only whether it takes blocks.
+bool TextureManager::read_(ReadyPicture& picture) const {
     // CWD-independent + UTF-8-safe resolution of the on-disk location. The
     // cache stays keyed on the caller's original path.
-    const std::string disk = resolve_disk_path(path);
-
-    Entry entry;
-    entry.path     = disk;
-    entry.settings = settings;
-
-    std::shared_ptr<Texture> tex;
+    const std::string disk = resolve_disk_path(picture.file);
 
     // Resolve a cooked BC blob (no CPU decode): first `<cooked_root>/<stem>.ctex`
     // (assetcook output), then a `<stem>.ctex` sibling next to the source.
     std::string ctex;
-    if (settings.prefer_cooked) {
+    if (picture.settings.prefer_cooked) {
         std::error_code ec;
         if (!cooked_root_.empty()) {
             const std::string c =
@@ -182,35 +181,83 @@ std::shared_ptr<Texture> TextureManager::load(const std::string& path,
         }
     }
 
-    std::error_code exist_ec;
+    std::vector<uint8_t> bytes;
     if (!ctex.empty()) {
-        tex = load_cooked(ctex, settings.sampler, settings.srgb);
-        entry.path           = ctex;
-        entry.hot_reloadable = false;   // BC blob: can't reload_from_pixels
-    } else if (fs::exists(u8p(disk), exist_ec)) {
-        fs::file_time_type ignored{};
-        tex = load_source_(disk, settings, ignored);
-        entry.hot_reloadable = static_cast<bool>(tex);
-    } else {
-        spdlog::warn("TextureManager: texture not found '{}', using default white", path);
-        return default_white_;
+        picture.disk = ctex;
+        schizo::assets::CookedTextureView view;
+        if (!read_file(ctex, bytes) || !view.open(bytes.data(), bytes.size())) {
+            spdlog::warn("TextureManager: '{}' is not a valid cooked texture", ctex);
+            return false;
+        }
+        picture.width  = view.header->width;
+        picture.height = view.header->height;
+        picture.levels = view.header->mip_count;
+        picture.blocks = bc_vkformat(static_cast<schizo::assets::TexFormat>(view.header->format), picture.settings.srgb);
+        picture.data.assign(view.blocks, static_cast<const uint8_t*>(bytes.data()) + bytes.size());
+        return true;
     }
+    picture.disk = disk;
+    std::error_code ec;
+    if (!fs::exists(u8p(disk), ec)) {
+        spdlog::warn("TextureManager: texture not found '{}'", picture.file);
+        return false;
+    }
+    if (read_file(disk, bytes) && picture.decode(bytes.data(), bytes.size())) return true;
+    spdlog::error("TextureManager: '{}' cannot be read: {}", disk, bytes.empty() ? "empty or locked" : stbi_failure_reason());
+    return false;
+}
 
-    if (!tex) return default_white_;
+bool TextureManager::read(ReadyPicture& picture) const {
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        picture.shared = known_(picture.file);
+    }
+    return picture.shared || read_(picture);
+}
 
+std::shared_ptr<Texture> TextureManager::adopt_(const ReadyPicture& picture, std::shared_ptr<Texture> texture) {
+    const uint64_t id = id_for(picture.file);
+    Entry& entry = cache_[id];
+    if (auto known = entry.tex.lock()) return known;
+    if (entry.watch_token) watcher_.unwatch(entry.watch_token);      // it was here before, and has gone
+    if (!texture) { cache_.erase(id); return nullptr; }
+    texture->use_sampler(sampler_cache_.get(picture.settings.sampler));
+    entry = Entry{};
+    entry.path           = picture.disk;
+    entry.settings       = picture.settings;
+    entry.hot_reloadable = picture.blocks == VK_FORMAT_UNDEFINED;   // BC blob: can't reload_from_pixels
     // Register with the shared watcher. The callback only FLAGS the asset —
     // decoding and the GPU upload happen in poll_hot_reload on the caller's
     // thread, outside this mutex, because reload needs device_->wait_idle().
-    if (entry.hot_reloadable) {
-        const uint64_t asset_id = id;
-        entry.watch_token = watcher_.watch(entry.path, [this, asset_id](const std::string&) {
-            dirty_.push_back(asset_id);
-        });
-    }
+    if (entry.hot_reloadable)
+        entry.watch_token = watcher_.watch(entry.path, [this, id](const std::string&) { dirty_.push_back(id); });
+    entry.tex = texture;
+    return texture;
+}
 
-    entry.tex = tex;
-    cache_[id] = std::move(entry);
-    return tex;
+std::shared_ptr<Texture> TextureManager::adopt(const ReadyPicture& picture, std::shared_ptr<Texture> texture) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return adopt_(picture, std::move(texture));
+}
+
+std::shared_ptr<Texture> TextureManager::load(const std::string& path,
+                                              const TextureImportSettings& settings) {
+    GWS_PROFILE_ZONE("asset.texture");
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (auto sp = known_(path)) return sp;   // cache hit, still alive
+
+    ReadyPicture picture;
+    picture.file     = path;
+    picture.settings = settings;
+    if (!read_(picture)) return default_white_;
+    UploadBatch batch(device_);
+    std::shared_ptr<Texture> tex = picture.make(device_, batch);
+    if (!tex || !batch.flush()) {
+        batch.drop();
+        spdlog::warn("TextureManager: the graphics card did not take '{}', using default white", picture.disk);
+        return default_white_;
+    }
+    return adopt_(picture, std::move(tex));
 }
 
 void TextureManager::poll_hot_reload() {

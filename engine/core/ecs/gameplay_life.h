@@ -10,8 +10,9 @@
 //
 //   - it is tagged state.dead and a "died" gameplay event goes out (scripts
 //     count kills, the AI stops: npc agents skip the dead),
-//   - its loot table is rolled -- what drops is handed back for the host to
-//     put in the world as pickups,
+//   - its loot is rolled, from its own list or the loot table it names
+//     (gameplay_loot.h) -- what drops is handed back for the host to put in the
+//     world as pickups,
 //   - after its corpse time it is "removed" (the host hides it) -- unless it
 //     respawns (the player), in which case the host brings it back.
 //
@@ -23,6 +24,7 @@
 #include "gameplay_attributes.h"
 #include "gameplay_events.h"
 #include "gameplay_items.h"
+#include "gameplay_loot.h"
 #include "gameplay_tags.h"
 
 #include <cstdint>
@@ -37,6 +39,7 @@ struct Mortal {
     bool  respawns = false;             // the player: comes back instead of being removed
     std::vector<DropEntry> loot;        // what it may drop
     int   loot_rolls = 1;
+    std::string table;                  // a loot table; a list of its own counts instead
     // Runtime (not saved)
     bool  dead = false;
     float dead_time = 0.0f;
@@ -84,6 +87,8 @@ inline void tick_life(World& w, float dt, GameplayEventBus* bus, Rng& rng, std::
                 t.entries = m.loot;
                 t.rolls = m.loot_rolls;
                 ev.loot = roll_loot(t, rng);
+            } else if (const LootDef* table = find_loot(m.table)) {
+                ev.loot = roll_loot(DropTable{table->drops, table->rolls}, rng);
             }
             if(!m.bonus_loot.empty()){DropTable t;t.entries=m.bonus_loot;t.rolls=1;auto extra=roll_loot(t,rng);ev.loot.insert(ev.loot.end(),extra.begin(),extra.end());}
             if (bus) {
@@ -120,7 +125,7 @@ inline void tick_life(World& w, float dt, GameplayEventBus* bus, Rng& rng, std::
 // ---- saving: the settings ------------------------------------------------------
 inline void serialize_mortal(const void* obj, std::vector<uint8_t>& out) {
     const auto& m = *static_cast<const Mortal*>(obj);
-    detail::put_i32(out, m.bonus_loot.empty()?1:2);
+    detail::put_i32(out, !m.table.empty() ? 3 : m.bonus_loot.empty() ? 1 : 2);
     detail::put_str(out, m.health);
     detail::put_f32(out, m.corpse_time);
     detail::put_i32(out, m.respawns ? 1 : 0);
@@ -130,10 +135,11 @@ inline void serialize_mortal(const void* obj, std::vector<uint8_t>& out) {
         detail::put_str(out, d.item_id); detail::put_f32(out, d.weight); detail::put_f32(out, d.chance);
         detail::put_i32(out, d.min_qty); detail::put_i32(out, d.max_qty);
     }
-    if(!m.bonus_loot.empty()){
+    if(!m.bonus_loot.empty() || !m.table.empty()){
         detail::put_i32(out,int32_t(m.bonus_loot.size()));
         for(const auto& d:m.bonus_loot){detail::put_str(out,d.item_id);detail::put_f32(out,d.weight);detail::put_f32(out,d.chance);detail::put_i32(out,d.min_qty);detail::put_i32(out,d.max_qty);}
     }
+    if (!m.table.empty()) detail::put_str(out, m.table);
 }
 inline void deserialize_mortal(void* obj, const uint8_t* data, size_t n) {
     auto& m = *static_cast<Mortal*>(obj);
@@ -156,6 +162,7 @@ inline void deserialize_mortal(void* obj, const uint8_t* data, size_t n) {
         DropEntry d;if(!detail::get_str(p,e,d.item_id)||!detail::get_f32(p,e,d.weight)||!detail::get_f32(p,e,d.chance)||!detail::get_i32(p,e,d.min_qty)||!detail::get_i32(p,e,d.max_qty))return;
         m.bonus_loot.push_back(d);
     }
+    if (ver >= 3) detail::get_str(p, e, m.table);
 }
 inline void register_life_components() {
     register_authorable(make_authorable_custom<Mortal>("Mortal", &serialize_mortal, &deserialize_mortal));

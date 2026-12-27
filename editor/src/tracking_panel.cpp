@@ -1,4 +1,5 @@
 #include "tracking_panel.h"
+#include "number_field.h"
 
 #include "profiler/calm_times.h"
 #include "profiler/capture.h"
@@ -624,7 +625,7 @@ void draw_over_minutes(State& s) {
     ImGui::InputTextWithHint("Zone##sites", "the zone that allocates", s.site_zone, sizeof s.site_zone);
     ImGui::SameLine();
     ImGui::SetNextItemWidth(120);
-    ImGui::SliderFloat("seconds##sites", &s.site_secs, 2.0f, 60.0f, "%.0f s");
+    schizo::editor::field::Number("seconds##sites", &s.site_secs, 2.0f, 60.0f, "%.0f s");
     ImGui::SameLine();
     const bool busy = mw::finding_sites();
     ImGui::BeginDisabled(busy || s.site_zone[0] == 0);
@@ -684,7 +685,7 @@ void draw_lines(State& s) {
                           "A zone clicked in the timeline or the Zones table is filled in here.");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(120);
-    ImGui::SliderFloat("seconds", &s.sample_secs, 1.0f, 15.0f, "%.0f s");
+    schizo::editor::field::Number("seconds", &s.sample_secs, 1.0f, 15.0f, "%.0f s");
     ImGui::SameLine();
     const bool busy = sm::running();
     ImGui::BeginDisabled(busy);

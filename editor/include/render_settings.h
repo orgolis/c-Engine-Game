@@ -101,6 +101,11 @@ struct RenderSettings {
     /// picture either way. In no preset: whether it pays depends on the models.
     bool cluster_backfaces = false;
 
+    /// How much of the graphics card the models of a scene may take, in MB; 0: what the driver
+    /// gives, less a reserve (near_first.h). What has no room is not shown, the furthest first.
+    /// In no preset: it depends on the card.
+    int model_memory_mb = 0;
+
     /// Take hardware ray tracing when the device offers it.
     ///
     /// The single most expensive thing measured in this engine. On an RTX 3060
@@ -142,6 +147,7 @@ struct RenderSettings {
 
     static constexpr float kMinScale = 0.25f;
     static constexpr float kMaxScale = 1.0f;
+    static constexpr int   kMinModelMemory = 64, kMaxModelMemory = 1024 * 1024;   // MB
     static constexpr float kMinViewDistance = 100.0f;
     static constexpr float kMaxViewDistance = 100000.0f;
     static constexpr int   kMaxAutosaveMinutes = 60;

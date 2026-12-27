@@ -97,11 +97,11 @@ GWS_REFLECT_END()
 #if defined(_LIBCPP_VERSION)
 inline constexpr std::size_t kExpectedSkinnedMeshComponentSize = 184;   // + gameplay drive, clips/upper/attach bone/graph (strings, by hand: SKINNED_*), attach offset
 inline constexpr std::size_t kExpectedParticleEmitterComponentSize = 80;
-inline constexpr std::size_t kExpectedNpcAgentComponentSize = 96;
+inline constexpr std::size_t kExpectedNpcAgentComponentSize = 128;
 #else
 inline constexpr std::size_t kExpectedSkinnedMeshComponentSize = 224;   // + gameplay drive, clips/upper/attach bone/graph (strings, by hand: SKINNED_*), attach offset
 inline constexpr std::size_t kExpectedParticleEmitterComponentSize = 88;
-inline constexpr std::size_t kExpectedNpcAgentComponentSize = 112;   // + ability (by hand: NPCAGENT_ABILITY), 4 floats
+inline constexpr std::size_t kExpectedNpcAgentComponentSize = 152;   // + ability, type (by hand: NPCAGENT_ABILITY, NPCAGENT_TYPE), which values are its own (their lines say it)
 #endif
 
 static_assert(sizeof(schizo::scene::SkinnedMeshComponent) == kExpectedSkinnedMeshComponentSize,

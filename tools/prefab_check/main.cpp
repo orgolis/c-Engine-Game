@@ -27,20 +27,28 @@
 
 #include "collider_component.h"
 #include "ecs/gameplay_combat.h"
+#include "ecs/gameplay_definitions.h"
+#include "ecs/gameplay_enemy_body.h"
+#include "ecs/gameplay_interaction.h"
 #include "ecs/gameplay_item_file.h"
 #include "ecs/gameplay_life.h"
 #include "ecs/gameplay_savegame.h"
+#include "ecs/gameplay_vehicles.h"
 #include "ecs/gameplay_weapons.h"
 #include "ecs_bridge.h"
+#include "enemy_types.h"
 #include "entity.h"
 #include "mesh_renderer_component.h"
 #include "npc_agent_component.h"
 #include "particle_emitter_component.h"
+#include "play_mode_changes.h"
 #include "prefab_files.h"
+#include "prefab_kind.h"
 #include "scene.h"
 #include "transform.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -51,6 +59,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -352,6 +361,146 @@ void files_of_a_project() {
 
 }  // namespace
 
+// ---------------------------------------------------------------------------
+// Enemy types
+// ---------------------------------------------------------------------------
+
+// Three of one type, one of them with a speed and a health of its own. A number changed in
+// the type's file is the number of the others, and of those in a saved scene.
+void enemy_types(const std::string& path) {
+    std::printf("\nEnemy types:\n");
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "gws_enemy_types";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "enemies", ec);
+    const auto say = [&](const std::string& numbers) {
+        std::ofstream(dir / "enemies/et_wolf.enemy") << "enemy et_wolf\n" << numbers << "  attack et_bite\n  range 2\n  tag team.enemy\n  tag et.furry\n  stat Armor 5\nend\n";
+    };
+    const std::string scene_file = path + ".scene";
+    const auto agent = [](const Object& o) -> const scene::NpcAgentComponent& { return *std::as_const(*o).GetNpcAgentComponent(); };
+    const auto health = [](editor::EcsSceneBridge& b, const Object& o) {
+        const auto* a = part<ecs::AttributeSet>(b, o);
+        return a ? a->get("Health", -1.0f) : -1.0f;
+    };
+
+    say("  speed 4\n  sight 30\n  health 50\n");
+    editor::EcsSceneBridge bridge;
+    const Scene scn = std::make_shared<scene::Scene>("wolves");
+    std::vector<Object> wolves;
+    bridge.sync_and_run(scn);
+    bridge.load_gameplay_data(dir.string());
+    for (const char* name : {"A", "B", "Own"}) {
+        const Object o = wolves.emplace_back(scn->CreateEntity(name));
+        o->GetNpcAgentComponent()->enabled = true;
+        editor::set_enemy_type(*o->GetNpcAgentComponent(), "et_wolf");
+    }
+    const scene::NpcAgentComponent before = agent(wolves[2]);
+    wolves[2]->GetNpcAgentComponent()->move_speed = 9.0f;
+    editor::keep_edited(*wolves[2]->GetNpcAgentComponent(), before);
+    bridge.sync_and_run(scn);
+    part<ecs::AttributeSet>(bridge, wolves[2], true)->define("Health", 400.0f, 0.0f, 400.0f);
+    part<ecs::GameplayTags>(bridge, wolves[2], true)->add("et.old");
+    check(agent(wolves[0]).move_speed == 4 && agent(wolves[1]).sight_range == 30 && agent(wolves[2]).sight_range == 30 && agent(wolves[2]).move_speed == 9 &&
+              agent(wolves[0]).ability == "et_bite",
+          "three objects of a type have its values, one of them a speed of its own");
+    const std::string as_text = Io::WriteSettings(*wolves[2]);
+    check(as_text.find("NPCAGENT_TYPE=et_wolf\n") != std::string::npos && as_text.find("NPCAGENT.move_speed=9\n") != std::string::npos &&
+              as_text.find("NPCAGENT.sight_range") == std::string::npos && Io::WriteSettings(*wolves[0]).find("NPCAGENT.move_speed") == std::string::npos,
+          "only what is an object's own is in its text");
+    check(Io::SaveScene(scene_file, scn) && bridge.save_gameplay(scn, scene_file + ".gameplay"), "the scene is saved");
+
+    // One number in the file.
+    say("  speed 6\n  sight 30\n  health 80\n");
+    bridge.load_gameplay_data(dir.string());
+    check(agent(wolves[0]).move_speed == 6 && agent(wolves[1]).move_speed == 6 && agent(wolves[2]).move_speed == 9, "its speed changed in the file: it is that of all but the one");
+    editor::PlayModeChanges play;
+    play.Capture(scn, &bridge);
+    check(health(bridge, wolves[0]) == -1, "(their health is not in the scene)");
+    bridge.update_gameplay(/*playing=*/true, /*paused=*/false, 0.0f);
+    check(health(bridge, wolves[0]) == 80 && health(bridge, wolves[1]) == 80 && health(bridge, wolves[2]) == 400 &&
+              part<ecs::AttributeSet>(bridge, wolves[2])->get("Armor") == 5 && part<ecs::GameplayTags>(bridge, wolves[2])->has("et.furry"), "so is its health in Play");
+    bool offered = false;
+    for (const auto& c : play.Diff(scn, &bridge).changes) offered = offered || c.component == "Attributes" || c.component == "Tags" || c.component == "Mortal";
+    check(!offered, "and Stop does not ask whether to keep what the type gave");
+
+    // A scene from the disk, with a file that has changed since.
+    {
+        editor::EcsSceneBridge other;
+        const Scene back = Io::LoadScene(scene_file);
+        if (back) other.load_gameplay(back, scene_file + ".gameplay");
+        const Object a = back ? back->GetEntityByName("A") : nullptr, own = back ? back->GetEntityByName("Own") : nullptr;
+        check(a && own && agent(a).move_speed == 6 && agent(own).move_speed == 9 && agent(own).own == editor::enemy_bit(editor::enemy_value_at("move_speed")),
+              "a scene saved before has the new number, too, and the one its own");
+        if (back) other.sync_and_run(back);
+        say("  speed 7\n  sight 30\n  health 90\n");
+        ecs::load_items_dir(dir.string());                // by somebody who does not know of this scene
+        if (back) other.sync_and_run(back);
+        if (back) other.update_gameplay(true, false, 0.0f);
+        check(a && own && agent(a).move_speed == 7 && agent(own).move_speed == 9 && health(other, a) == 90 && health(other, own) == 400, "read anew by anybody, it is there with the next frame");
+    }
+
+    // Values that stand in a scene win, whatever they are; an object without a type is written as ever.
+    {
+        const Object plain = scn->CreateEntity("Plain");
+        plain->GetNpcAgentComponent()->enabled = true;
+        plain->GetNpcAgentComponent()->sight_range = 12.0f;
+        const std::string old = Io::WriteSettings(*plain);
+        check(old.find("NPCAGENT_TYPE") == std::string::npos && old.find("NPCAGENT.move_speed=3.5\n") != std::string::npos && old.find("NPCAGENT_TARGET=Player\n") != std::string::npos,
+              "without a type every value is in the text, and no word of a type");
+        editor::set_enemy_type(*plain->GetNpcAgentComponent(), "et_wolf");
+        check(agent(plain).sight_range == 12 && agent(plain).move_speed == 7, "given a type, it keeps what somebody had set, and follows it in the rest");
+        editor::drop_own_value(*plain->GetNpcAgentComponent(), editor::enemy_value_at("sight_range"));
+        check(agent(plain).sight_range == 30, "until it is told to follow in that, too");
+        editor::set_enemy_type(*plain->GetNpcAgentComponent(), "et_gone");
+        check(agent(plain).sight_range == 30 && agent(plain).move_speed == 7, "a type that is not there changes nothing");
+    }
+    // The undo of the editor: lines of the text.
+    {
+        const Object o = wolves[0];
+        const std::string was = Io::WriteSettings(*o);
+        const scene::NpcAgentComponent from = agent(o);
+        o->GetNpcAgentComponent()->patrol_radius = 2.0f;
+        editor::keep_edited(*o->GetNpcAgentComponent(), from);
+        const auto step = editor::changed_fields(was, Io::WriteSettings(*o));
+        const bool said = Io::ChangeSettings(*o, step, /*after=*/false);
+        const bool undone = said && agent(o).patrol_radius == 8 && Io::WriteSettings(*o) == was;
+        const bool again = Io::ChangeSettings(*o, step, /*after=*/true);
+        check(step.size() == 1 && undone && again && agent(o).patrol_radius == 2 && agent(o).move_speed == 7, "a value of its own is undone and done again");
+    }
+
+    // What the asset browser says of a prefab.
+    const auto kind = [](const std::string& text) {
+        std::istringstream in(text);
+        const auto* k = editor::prefab_kind(in);
+        return std::string(k ? k->label : "");
+    };
+    const auto file = [&](const Object& o) { Io::SavePrefab(path, o, &bridge); return kind(read_all(path)); };
+    const Object car = scn->CreateEntity("Car"), box = scn->CreateEntity("Box"), door = scn->CreateEntity("Hatch"), lever = scn->CreateEntity("Lever");
+    bridge.sync_and_run(scn);
+    wolves[1]->SetParent(car);
+    part<ecs::Vehicle>(bridge, car, true);
+    part<ecs::Interactable>(bridge, door, true)->prompt = "Open the Door";
+    part<ecs::Interactable>(bridge, lever, true)->prompt = "Pull";
+    const std::string crate = file(box);
+    part<ecs::Pickup>(bridge, box, true);
+    check(file(wolves[0]) == "Enemy" && file(car) == "Vehicle" && crate.empty() && file(box) == "Pickup" && file(door) == "Door" && file(lever).empty() &&
+              kind("NAME=Hero\nSKINNED_PATH=assets/hero.glb\n") == "Character",
+          "a prefab is told by its components: enemy, vehicle, pickup, door, character, or just an object");
+    {
+        editor::PrefabKinds kinds;
+        Io::SavePrefab(path, box, &bridge);
+        const auto look = [&] { return kinds.of(path, fs::last_write_time(path), fs::file_size(path)); };
+        const auto* first = look();
+        for (int i = 0; i < 500 && !kinds.news(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        check(!first && look() && std::string(look()->label) == "Pickup" && !kinds.news(), "it is read beside, once, and then known");
+    }
+    fs::remove_all(dir, ec);
+    fs::remove(scene_file, ec);
+    fs::remove(scene_file + ".gameplay", ec);
+    ecs::load_items_dir(dir.string());
+}
+
 int main() {
     std::printf("=== prefab_check ===\n\n");
 
@@ -547,6 +696,7 @@ int main() {
     gameplay(path);
     older_files(path);
     files_of_a_project();
+    enemy_types(path);
 
     std::error_code ec;
     std::filesystem::remove(path, ec);

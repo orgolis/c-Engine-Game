@@ -37,10 +37,8 @@ layout(set = 0, binding = 1, rgba16f) uniform image2D irradianceAtlas;
 layout(set = 0, binding = 2, rg16f)   uniform image2D depthAtlas;
 layout(set = 0, binding = 3) uniform accelerationStructureEXT sceneTlas;
 
-// Same SceneVertex / instance layout as ssr_rt.comp (48-byte vertices).
-struct Vertex { vec3 pos; vec3 normal; vec2 uv; vec4 tangent; };
-layout(buffer_reference, scalar) readonly buffer VertexBuf { Vertex v[]; };
-layout(buffer_reference, scalar) readonly buffer IndexBuf  { uint   i[]; };
+#include "card_vertex.glsl"
+#include "mesh_by_address.glsl"
 #include "vertex_colors.glsl"
 
 struct RtInstanceData {
@@ -162,22 +160,19 @@ void main() {
 
         uint first = uint(prim_idx) * 3u;
         if (inst.vbo_addr != 0ul && inst.ibo_addr != 0ul && first + 2u < inst.index_count) {
-            IndexBuf  ib = IndexBuf(inst.ibo_addr);
+            uint more = uint(inst.emissive.w + 0.5);   // 1: corners with colours, 2: two sides, 4: indices of 2 bytes
             VertexBuf vb = VertexBuf(inst.vbo_addr);
-            uint i0 = ib.i[first + 0u];
-            uint i1 = ib.i[first + 1u];
-            uint i2 = ib.i[first + 2u];
-            if (i0 < inst.vertex_count && i1 < inst.vertex_count && i2 < inst.vertex_count) {
+            uvec3 tri = corners(inst.ibo_addr, first, (more & 4u) != 0u);
+            if (all(lessThan(tri, uvec3(inst.vertex_count)))) {
                 vec3 bc = vec3(1.0 - bary.x - bary.y, bary.x, bary.y);
-                vec3 local_n = normalize(vb.v[i0].normal * bc.x +
-                                         vb.v[i1].normal * bc.y +
-                                         vb.v[i2].normal * bc.z);
+                vec3 local_n = normalize(vertex_normal(vb, tri.x) * bc.x +
+                                         vertex_normal(vb, tri.y) * bc.y +
+                                         vertex_normal(vb, tri.z) * bc.z);
                 mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(rq, true);
                 world_n = normalize(mat3(o2w) * local_n);
-                uint more = uint(inst.emissive.w + 0.5);   // 1: corners with colours, 2: two sides
                 // The back of a leaf or a sheet is a surface like its front, not the inside of a body.
                 if ((more & 2u) != 0u && dot(world_n, dir) > 0.0) world_n = -world_n;
-                if ((more & 1u) != 0u) albedo *= corner_color(inst.vbo_addr, inst.vertex_count, uvec3(i0, i1, i2), bc);
+                if ((more & 1u) != 0u) albedo *= corner_color(inst.vbo_addr, inst.vertex_count, tri, bc);
             }
         }
 

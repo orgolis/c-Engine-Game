@@ -149,6 +149,11 @@ public:
     /// must ensure the GPU is idle. No-op if the material bound only defaults.
     void rewrite_textures();
 
+    /// Other numbers, and other pictures where one is given (8, in binding order; null: as before),
+    /// from the next bind() on. Pictures on their way still use what it had: it comes back, to be
+    /// kept until they are done. Null: there is no memory, and nothing has changed.
+    std::unique_ptr<Material> change(const MaterialUniforms& params, const Texture* const pictures[8]);
+
     /// Bind this material's descriptor set. The pipeline layout must have
     /// been built with the same layout returned by `create_descriptor_set_layout`.
     void bind(VkCommandBuffer cmd, VkPipelineLayout pipeline_layout, uint32_t set_index) const;

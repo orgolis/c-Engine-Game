@@ -65,11 +65,8 @@ std::vector<std::string> split(const std::string& value) {
     return parts;
 }
 
-struct SessionMode {
-    std::string key, title, objective, victory_flag, victory_text, diagnostic_actor;
-    int players = 2, rounds_to_win = 0, health = 0, skill_points = 0;
-    float arena_radius = 0, respawn_seconds = 0, wipe_seconds = 0;
-    glm::vec3 guest_offset{};
+struct SessionMode : schizo::ecs::GameModeDef {
+    std::string key, diagnostic_actor;
 };
 
 uint64_t fingerprint(const std::string& scene, std::vector<std::string> files) {
@@ -95,6 +92,32 @@ struct OnlineGame::Impl {
  int mode=0,selected_mode=1,host_score=0,guest_score=0,round=1;uint32_t epoch=1;
  std::map<int,std::string> maps;std::string start_scene,travel,status="",result;
  std::map<int, SessionMode> modes;
+ // The modes of the config, each with what its type has (ecs/gameplay_mode.h). Read again
+ // in the menu when the project's definitions were; a running session keeps its rules.
+ std::uint32_t definitions_seen=0;
+ void read_modes() {
+     definitions_seen = ecs::definitions_version();
+     modes.clear(); maps.clear();
+     for (int id = 1; id <= 64; ++id) {
+         const std::string prefix = "mode." + std::to_string(id) + ".";
+         const auto line = [&](const char* name) -> const std::string* {
+             const auto it = settings.find(prefix + name);
+             return it == settings.end() ? nullptr : &it->second;
+         };
+         const std::string* type = line("type");
+         if (!line("scene") && !type) continue;
+         if (type && !ecs::find_game_mode(*type)) spdlog::warn("[online] mode {}: there is no game mode '{}' in the project", id, *type);
+         SessionMode m;
+         static_cast<ecs::GameModeDef&>(m) = ecs::game_mode_of(line);
+         if (m.scene.empty() && !line("scene")) continue;
+         if (type) m.key = *type;
+         if (const auto* s = line("key")) m.key = *s;
+         if (const auto* s = line("diagnostic_actor")) m.diagnostic_actor = *s;
+         maps[id] = m.scene;
+         modes[id] = std::move(m);
+     }
+     configured = !maps.empty() && !start_scene.empty() && !settings["game_id"].empty() && !settings["menu_ui"].empty();
+ }
  std::map<std::string,std::string> settings;
  std::vector<std::string> flags, hidden_ui, sync_ui, compatibility_files,project_actions;
  bool project_action(const std::string& id) const {
@@ -208,8 +231,8 @@ struct OnlineGame::Impl {
   if(!net)return;net->shutdown();local_session=local_only;mode=host?m:0;reset_scene();session=true;is_client=!host;ready=false;hello=false;menu=!host;selected_mode=m;mode=host?m:0;++epoch;host_score=guest_score=0;round=1;result.clear();connect_timer=0;peer_ready.clear();welcomes.clear();
   shown_code.clear();
   const bool direct_join=!host&&!direct_code.empty();
-  bool ok=local_only || (host?(via_lobby?(hosting_direct()?net->host_direct(settings["game_id"],modes.at(m).players,modes.at(m).title)
-                                                          :net->host_lobby(lobby_server,settings["game_id"],modes.at(m).players,modes.at(m).title))
+  bool ok=local_only || (host?(via_lobby?(hosting_direct()?net->host_direct(settings["game_id"],modes.at(m).players,modes.at(m).name)
+                                                          :net->host_lobby(lobby_server,settings["game_id"],modes.at(m).players,modes.at(m).name))
                                         :net->host(uint16_t(port),modes.at(m).players-1))
                              :(direct_join?net->join_direct(settings["game_id"],direct_code):net->join(address,uint16_t(port))));
   if(!ok){session=false;menu=true;via_lobby=false;status="Could not open the connection. Check the address and port.";return;}
@@ -296,23 +319,7 @@ void OnlineGame::configure(const std::string& root) {
         auto at = entry.find(':');
         if (at != std::string::npos) p.supplies.emplace_back(entry.substr(0,at), std::atoi(entry.c_str()+at+1));
     }
-    for (int id = 1; id <= 64; ++id) {
-        std::string prefix = "mode." + std::to_string(id) + ".";
-        if (!cfg.count(prefix+"scene")) continue;
-        auto value = [&](const char* name) { return cfg[prefix+name]; };
-        auto number = [&](const char* name) { return std::atoi(value(name).c_str()); };
-        auto& m = p.modes[id];
-        p.maps[id] = value("scene");
-        m.key = value("key"); m.title = value("title"); m.objective = value("objective");
-        m.victory_flag = value("victory_flag"); m.victory_text = value("victory_text");
-        m.diagnostic_actor = value("diagnostic_actor");
-        m.players = std::clamp(number("players"), 2, 32);
-        m.rounds_to_win = number("rounds_to_win"); m.health = number("health");
-        m.skill_points = number("skill_points"); m.arena_radius = number("arena_radius");
-        m.respawn_seconds = number("respawn_seconds"); m.wipe_seconds = number("wipe_seconds");
-        std::sscanf(value("guest_offset").c_str(), "%f,%f,%f", &m.guest_offset.x, &m.guest_offset.y, &m.guest_offset.z);
-    }
-    p.configured = !p.maps.empty() && !p.start_scene.empty() && !cfg["game_id"].empty() && !cfg["menu_ui"].empty();
+    p.read_modes();
     if (p.configured) spdlog::info("[online] multiplayer project configuration loaded");
 }
 
@@ -347,7 +354,7 @@ std::string OnlineGame::take_travel() {
     }
     if(p.travel.empty() || !p.session || p.is_client) return std::exchange(p.travel,{});
     p.preparing_scene=p.travel;
-    p.status="Loading "+p.rules().title+"...";
+    p.status="Loading "+p.rules().name+"...";
     p.preparation=std::async(std::launch::async,[path=p.travel] { return prepare_scene_scripts(path); });
     return {};
 }
@@ -614,7 +621,7 @@ void OnlineGame::Impl::outcomes(float dt){
 }
 
 void OnlineGame::update(float dt,const std::shared_ptr<scene::Scene>& scene,const std::string& scene_path,ScenePlaybackManager& play,EcsSceneBridge& bridge,NetSession& net,EditorScriptCtx& ctx,PlayEffects& effects){
- auto& p=*impl_;if(!p.configured)return;p.net=&net;p.play=&play;p.bridge=&bridge;p.ctx=&ctx;p.effects=&effects;
+ auto& p=*impl_;if(!p.session&&!p.settings.empty()&&p.definitions_seen!=ecs::definitions_version())p.read_modes();if(!p.configured)return;p.net=&net;p.play=&play;p.bridge=&bridge;p.ctx=&ctx;p.effects=&effects;
  if(!p.events_bound){p.events_bound=true;
   bridge.events().subscribe("item.equipped",[this](const ecs::GameplayEvent& ev){
    auto& p=*impl_;
@@ -833,7 +840,7 @@ void OnlineGame::draw_ui(ScenePlaybackManager& play,NetSession&) {
         ui.set_text(menu,"message",p.status);
     }
     if(p.session) {
-        std::string details=p.rules().title+"   /   "+(p.local_session?"Solo":p.is_client?"Guest":"Host")+"   /   "+std::to_string(p.fighters.size())+" players";
+        std::string details=p.rules().name+"   /   "+(p.local_session?"Solo":p.is_client?"Guest":"Host")+"   /   "+std::to_string(p.fighters.size())+" players";
         if(!p.shown_code.empty())details+="   /   code "+p.shown_code;
         ui.set_visible(panel,"online_restart",!p.is_client && p.ready && !p.result.empty());
         ui.set_visible(panel,"online_back",!connecting);

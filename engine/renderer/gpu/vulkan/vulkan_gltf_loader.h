@@ -13,8 +13,10 @@
 
 #pragma once
 
+#include "culling.h"             // AABB
 #include "vulkan_render_graph.h" // for DrawItem
 #include <vulkan/vulkan.h>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -27,6 +29,7 @@ namespace gws::renderer::gpu {
 // a lot. Construction and destruction happen in the .cpp where the type is
 // complete, which is all a shared_ptr needs.
 struct ParsedGltfModel;
+struct ReadyModel;      // vulkan_ready_model.h
 
 class VulkanDevice;
 class MaterialPool;
@@ -89,8 +92,24 @@ public:
     static std::shared_ptr<ParsedGltfModel> parse(const std::string& path);
 
     /**
-     * @brief Turn a parsed model into GPU resources. Touches the device, so it
-     *        must run on the thread that owns it.
+     * @brief The rest that needs no device: its pictures, its materials, clusters. The
+     *        meshes are taken out of `parsed`. Any thread. Null: nothing in it can be drawn.
+     */
+    static std::unique_ptr<ReadyModel> ready(ParsedGltfModel& parsed, const std::string& path, const TextureManager* textures);
+
+    /// What a file says of itself, without its points: quick however large it is. Any thread.
+    struct Header {
+        AABB     box;                   ///< round all it shows; as good as the file's own minimum and maximum
+        uint64_t bytes = 0;             ///< about what the graphics card will need for it
+        uint64_t triangles = 0;
+    };
+    /// False: not to be read, or it does not say where its points are.
+    static bool peek(const std::string& path, Header& out);
+
+    /**
+     * @brief Turn a parsed model into GPU resources, and wait for it. Touches the
+     *        device, so it must run on the thread that owns it. It takes the
+     *        meshes out of `parsed`: once for each.
      */
     static std::unique_ptr<Scene> build(VulkanDevice* device,
                                         MaterialPool* material_pool,

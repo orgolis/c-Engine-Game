@@ -12,6 +12,7 @@
 #pragma once
 
 #include "asset_pipeline/vertex_colors.h"
+#include "card_vertex.h"
 #include "culling.h" // for AABB (used by-value as a member)
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
@@ -27,8 +28,8 @@ namespace gws::renderer::gpu {
 class UploadBatch;      // vulkan_upload_batch.h
 class VulkanDevice;
 
-/// Standard PBR vertex. Position/normal/UV0/tangent — matches what the
-/// glTF loader produces and what the textured G-Buffer pipeline consumes.
+/// Standard PBR vertex. Position/normal/UV0/tangent, as the loaders make it. The card
+/// gets it as a CardVertex, in little more than half the bytes.
 /// The colours of a model that has some are a list of their own (vertex_colors.h).
 struct SceneVertex {
     glm::vec3 position;
@@ -147,6 +148,14 @@ public:
                                         UploadBatch* batch = nullptr,
                                         bool bake_meshlets = true,
                                         const std::vector<schizo::assets::VertexColor>& colors = {});
+    /// The same with everything done already: the points packed, the clusters made.
+    static std::unique_ptr<Mesh> create(VulkanDevice* device,
+                                        const std::vector<CardVertex>& vertices,
+                                        const std::vector<uint32_t>& indices,
+                                        std::vector<Submesh> submeshes,
+                                        VkBufferUsageFlags extra_vbo_usage,
+                                        UploadBatch* batch,
+                                        const std::vector<schizo::assets::VertexColor>& colors);
 
     /// Bind vertex+index buffers on the supplied command buffer, for a pipeline made with
     /// ColoredInput.
@@ -210,6 +219,11 @@ public:
                               const std::vector<float>& lod_distances,
                               const std::vector<schizo::assets::VertexColor>& colors = {});
 
+    /// Clusters (Submesh::lod0_meshlets) for every part that is worth it: the corners of its
+    /// finest level are put into their order. create() does it unless it is told not to; done
+    /// before, on any thread, create() has nothing left to work out.
+    static void make_meshlets(const std::vector<SceneVertex>& vertices, std::vector<uint32_t>& indices, std::vector<Submesh>& submeshes);
+
     const std::vector<Submesh>& submeshes() const { return submeshes_; }
     uint32_t vertex_count() const { return vertex_count_; }
     uint32_t index_count() const  { return index_count_; }
@@ -220,6 +234,10 @@ public:
     /// AS-build usage bits when the device supports ray tracing.
     VkBuffer get_vertex_buffer() const { return vbo_; }
     VkBuffer get_index_buffer()  const { return ibo_; }
+    /// Two bytes for an index where every vertex can be named with them, else four.
+    static constexpr uint32_t index_size_for(uint64_t vertices) { return vertices <= 65535 ? 2u : 4u; }
+    uint32_t    index_size() const { return index_size_for(vertex_count_); }
+    VkIndexType index_type() const { return index_size() == 2 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32; }
 
     /// Get the mesh's bounding box in local space (computed at load time).
     const AABB& bounding_box() const { return bounding_box_; }

@@ -40,6 +40,7 @@
 // Pure ECS: checked by tools/gameplay_check.
 
 #include "world.h"
+#include "definition_text.h"
 #include "authorable_components.h"
 #include "gameplay_ability_cast.h"
 #include "gameplay_attributes.h"
@@ -91,64 +92,71 @@ inline const PerkDef* find_perk_def(const std::string& id) {
 }
 
 // ---- data: `perk <id>` blocks -------------------------------------------------------------
-inline std::vector<PerkDef> parse_perks_text(const std::string& text) {
-    std::vector<PerkDef> out;
-    PerkDef cur;
-    bool have = false;
-    auto flush = [&] { if (have && !cur.id.empty()) out.push_back(cur); cur = PerkDef{}; have = false; };
-    auto rest_of = [](std::istringstream& ls) {
-        std::string r;
-        std::getline(ls, r);
-        size_t a = 0, b = r.size();
-        while (a < b && std::isspace(static_cast<unsigned char>(r[a]))) ++a;
-        while (b > a && std::isspace(static_cast<unsigned char>(r[b - 1]))) --b;
-        return r.substr(a, b - a);
-    };
-    auto words = [](std::istringstream& ls) {
-        std::vector<std::string> w;
-        for (std::string x; ls >> x;) { if (x[0] == '#') break; w.push_back(x); }
-        return w;
-    };
-    std::istringstream in(text);
-    std::string line;
-    while (std::getline(in, line)) {
-        std::istringstream ls(line);
-        std::string key;
-        if (!(ls >> key) || key[0] == '#') continue;
-        if (key == "perk") { flush(); ls >> cur.id; cur.name = cur.id; have = true; }
-        else if (key == "item" || key == "weapon" || key == "ability" || key == "skill" || key == "status") { flush(); }
-        else if (!have) { continue; }
-        else if (key == "end") { flush(); }
-        else if (key == "name") { cur.name = rest_of(ls); }
-        else if (key == "about") { cur.about = rest_of(ls); }
-        else if (key == "labels" || key == "label") { for (const auto& w : words(ls)) cur.labels.push_back(w); }
-        else if (key == "mod") { StatusMod m; ls >> m.attribute >> m.amount; if (!m.attribute.empty()) cur.mods.push_back(m); }
-        else if (key == "tag") { std::string t; ls >> t; if (!t.empty()) cur.tags.push_back(t); }
-        else if (key == "when") {
-            PerkTrigger t;
-            const std::vector<std::string> w = words(ls);
-            if (w.empty()) continue;
-            t.event = w[0];
-            for (size_t i = 1; i < w.size(); ++i) {
-                if ((w[i] == "label" || w[i] == "id") && i + 1 < w.size()) { t.filters.push_back(w[i] + ":" + w[i + 1]); ++i; continue; }
-                if (w[i] == "ability" || w[i] == "weapon" || w[i] == "status") { t.filters.push_back(w[i]); continue; }
-                t.filters.push_back("id:" + w[i]);
-            }
-            cur.triggers.push_back(t);
-        }
-        else if (cur.triggers.empty()) { continue; }   // the rest belong to a moment
-        else if (key == "if") {
-            auto& t = cur.triggers.back();
-            ls >> t.if_kind;
-            if (t.if_kind == "health_below") ls >> t.if_value; else ls >> t.if_what;
-        }
-        else if (key == "chance") { ls >> cur.triggers.back().chance; }
-        else if (key == "every") { ls >> cur.triggers.back().every; }
-        else if (key == "do") { TriggerAction a; if (parse_trigger_action(ls, a)) cur.triggers.back().actions.push_back(a); }
+/// The words behind a moment: `ability label fire frostbolt`.
+inline std::string perk_filters_text(const void* p) {
+    std::string s;
+    for (std::string f : static_cast<const PerkTrigger*>(p)->filters) {
+        if (f.rfind("label:", 0) == 0)   f = "label " + f.substr(6);
+        else if (f.rfind("id:", 0) == 0) f = "id " + f.substr(3);
+        s += (s.empty() ? "" : " ") + f;
     }
-    flush();
-    return out;
+    return s;
 }
+inline void set_perk_filters(void* p, const std::string& text) {
+    auto& out = static_cast<PerkTrigger*>(p)->filters;
+    out.clear();
+    std::istringstream in(text);
+    std::vector<std::string> w;
+    for (std::string x; in >> x;) w.push_back(x);
+    for (std::size_t i = 0; i < w.size(); ++i) {
+        if ((w[i] == "label" || w[i] == "id") && i + 1 < w.size()) { out.push_back(w[i] + ":" + w[i + 1]); ++i; }
+        else if (w[i] == "ability" || w[i] == "weapon" || w[i] == "status") out.push_back(w[i]);
+        else out.push_back("id:" + w[i]);
+    }
+}
+
+inline const def::Fields& perk_trigger_fields() {
+    using D = PerkTrigger;
+    using def::field;
+    static const auto asks = [](const void* p, const char* what) { return static_cast<const D*>(p)->if_kind == what; };
+    static const def::Fields f = def::describe<D>("", std::vector<def::Field>{
+        field<&D::event>("", "when").required().one_of({{"hit", "it hurts someone"}, {"kill", "it kills someone"}, {"cast", "it uses an ability"}, {"hurt", "it is hit"},
+                                                        {"applied", "it puts a status on someone"}, {"triggered", "a status it put on goes off"}}),
+        field<&D::filters>("", "only from").through(&perk_filters_text, &set_perk_filters, def::Field::Type::Text)
+            .hint("Words that must all hold: ability, weapon, status (what it came from),\nlabel <word>, id <the ability or status>."),
+        field<&D::if_kind>("if", "if").one_of({{"", "(always)"}, {"target", "the other one has a status"}, {"self", "it has a status itself"},
+                                               {"tag", "it has a tag"}, {"health_below", "its health is below"}}),
+        field<&D::if_value>("if", "percent").unit("%").range(0, 100).drag(0.5f).must_be().written().if_line([](const void* p, int) { return asks(p, "health_below"); }),
+        field<&D::if_what>("if", "status").names("status").if_line([](const void* p, int) { return asks(p, "target") || asks(p, "self"); }),
+        field<&D::if_what>("if", "tag").names("tag").if_line([](const void* p, int) { return !asks(p, "target") && !asks(p, "self") && !asks(p, "health_below"); })
+            .show_if([](const void* p) { return asks(p, "tag"); }),
+        field<&D::chance>("chance", "chance").range(0, 1).drag(0.01f),
+        field<&D::every>("every", "at most once in").unit("s").range(0, 3600).drag(0.05f).zero("any time"),
+        def::list<&D::actions>("do", "do", &trigger_action_fields),
+    });
+    return f;
+}
+
+inline const def::Fields& perk_fields() {
+    using D = PerkDef;
+    using def::field;
+    static const def::Fields f = def::describe<D>("perk", {
+        def::under(nullptr, {
+            field<&D::name>("name", "name").text(),
+            field<&D::about>("about", "about").text().hint("What it does, in a sentence."),
+        }),
+        def::under("Labels", {
+            field<&D::labels>("labels", "label").called_too("label").in_one_line().names("label").hint("Free words: the game's own groups and slots."),
+        }),
+        def::under("Bonuses while carried", {def::list<&D::mods>("mod", "bonus", &attribute_amount_fields<StatusMod>)}),
+        def::under("Tags while carried", {field<&D::tags>("tag", "tag").names("tag")}),
+        def::under("When something happens", {
+            def::list<&D::triggers>("when", "moment", &perk_trigger_fields).until_comment().opens([](const void*) { return true; }),
+        }),
+    });
+    return f;
+}
+inline std::vector<PerkDef> parse_perks_text(const std::string& text) { return def::read_blocks<PerkDef>(perk_fields(), text); }
 
 // ---- the perks a character carries ------------------------------------------------------------
 struct Perks {

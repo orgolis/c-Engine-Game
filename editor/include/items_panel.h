@@ -6,12 +6,13 @@
 // ============================================================================
 //
 // Opened from the Asset Browser. A file with one thing in it (.weapon, .item,
-// .perk ...) shows that thing: its form, or its text for the kinds without one.
-// An older .items file, and the skills of a .skilltree, have a list on the left.
-// Saving writes the file back (ecs::items_doc_to_text: blocks keep their order,
-// the comment lines at the top are kept, comments between blocks are not) and
-// loads the project's definitions again, so Play and the Inspector see the
-// change without a restart.
+// .perk ...) shows that thing; an older .items file, and the skills of a
+// .skilltree, have a list on the left. The form comes from the description of the
+// type's fields (definition_form.h); "as text" shows the block as it is written.
+// Saving writes the file back (ecs::items_doc_to_text: only the lines that were
+// changed are others, comments and what this version does not know stay) and loads
+// the project's definitions again, so Play and the Inspector see the change without
+// a restart.
 
 #include "document_bar.h"
 #include "ecs/gameplay_item_file.h"
@@ -24,6 +25,9 @@ struct ItemsPanelState {
     ecs::ItemsDoc doc;
     int           selected = 0;
     char          filter[64] = "";
+    bool          as_text = false;           // the block, not the form
+    ecs::DefinitionNames names;              // what a field can choose from
+    double        names_at = -1.0;           // when they were read; below 0: read them again
     bool          split_requested = false;   // the button for it; done by the owner
     std::string   report;                    // how a split went, until it was read
 };

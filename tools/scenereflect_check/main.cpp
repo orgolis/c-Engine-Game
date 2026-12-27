@@ -161,8 +161,9 @@ int main() {
               "SkinnedMeshComponent's registered fields account for every non-string field");
 
         // NpcAgentComponent: 1 bool + 9 floats + 1 int (0.8.44: alert_radius,
-        // leash_radius, keep_distance, hearing_range). `ability` is a string,
-        // written by hand like target_name.
+        // leash_radius, keep_distance, hearing_range). `ability` and `type` are
+        // strings, written by hand like target_name; `own` and `given` are not
+        // values: the lines an agent with a type has say which are its own.
         check(reflected_bytes<scene::NpcAgentComponent>() ==
                   sizeof(bool) + 9 * sizeof(float) + sizeof(int),
               "NpcAgentComponent's registered fields account for every non-string field");

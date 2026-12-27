@@ -6,9 +6,11 @@
 //
 // One thing is one block of text, `item <id>` to `end`. A file of its own holds
 // one of them (`potion_hp.item`, `rifle.weapon`), an older `.items` file any
-// number of any kind: the blocks read the same. This file has the readers and
-// writers of the blocks; which kinds of files there are, and how a project's are
-// found and registered, is gameplay_definitions.h (included at the end).
+// number of any kind: the blocks read the same. This file says which fields an
+// item, a weapon and a skill have; the readers, the writers and the form in the
+// editor follow from that (definition_text.h). Which kinds of files there are, and
+// how a project's are found and registered, is gameplay_definitions.h (included at
+// the end).
 //
 //   # comments start with '#'
 //   item potion_hp
@@ -33,6 +35,7 @@
 //     set guardian             # set id (for set bonuses)
 //   end
 
+#include "definition_text.h"
 #include "gameplay_items.h"
 #include "gameplay_weapons.h"
 #include "gameplay_ability_cast.h"
@@ -41,24 +44,16 @@
 #include "gameplay_skills.h"
 #include "vfx/effects.h"   // effect blocks: what guns and abilities look like
 
-#include <cctype>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace schizo::ecs {
 
-inline ItemKind parse_item_kind(const std::string& s) {
-    if (s == "weapon")     return ItemKind::Weapon;
-    if (s == "armor")      return ItemKind::Armor;
-    if (s == "consumable") return ItemKind::Consumable;
-    if (s == "material")   return ItemKind::Material;
-    if (s == "currency")   return ItemKind::Currency;
-    return ItemKind::Misc;
-}
 inline const char* item_kind_name(ItemKind k) {
     switch (k) {
         case ItemKind::Weapon:     return "weapon";
@@ -70,52 +65,104 @@ inline const char* item_kind_name(ItemKind k) {
     }
 }
 
-namespace detail {
-inline std::string trim(std::string s) {
-    size_t a = 0, b = s.size();
-    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
-    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
-    return s.substr(a, b - a);
+/// What using an item does: `on_use Health 25`.
+inline const def::Fields& on_use_fields() {
+    static const def::Fields f = def::describe<EffectModifier>("", std::vector<def::Field>{
+        def::field<&EffectModifier::attribute>("", "attribute").names("attribute").required(),
+        def::field<&EffectModifier::magnitude>("", "amount").drag(0.5f).written(),
+    });
+    return f;
 }
-}  // namespace detail
-
-// Parse .items text into a list of ItemDefs (forgiving: unknown keys ignored).
-inline std::vector<ItemDef> parse_items_text(const std::string& text) {
-    std::vector<ItemDef> out;
-    ItemDef cur; bool have = false;
-    auto flush = [&] { if (have && !cur.id.empty()) out.push_back(cur); cur = ItemDef{}; have = false; };
-
-    std::istringstream in(text);
-    std::string line;
-    while (std::getline(in, line)) {
-        std::istringstream ls(line);
-        std::string key;
-        if (!(ls >> key)) continue;
-        if (key.empty() || key[0] == '#') continue;
-
-        if (key == "item")      { flush(); ls >> cur.id; have = true; }
-        else if (key == "weapon" || key == "ability" || key == "skill" || key == "status" || key == "perk") { flush(); }   // not an item block
-        else if (!have)         { continue; }
-        else if (key == "end")  { flush(); }
-        else if (key == "name")      { std::string rest; std::getline(ls, rest); cur.name = detail::trim(rest); }
-        else if (key == "kind")      { std::string v; ls >> v; cur.kind = parse_item_kind(v); }
-        else if (key == "rarity")    { ls >> cur.rarity; }
-        else if (key == "max_stack") { std::string value;ls>>value;if(value=="unlimited")cur.max_stack=-1;else std::istringstream(value)>>cur.max_stack; }
-        else if (key == "weight")    { ls >> cur.weight; }
-        else if (key == "value")     { ls >> cur.value; }
-        else if (key == "slot")      { ls >> cur.equip_slot; }
-        else if (key == "set")       { ls >> cur.set_id; }
-        else if (key == "tag")       { std::string t; ls >> t; if (!t.empty()) cur.granted_tags.push_back(t); }
-        else if (key == "mod")       { ItemModifier m; ls >> m.attribute >> m.amount; if (!m.attribute.empty()) cur.modifiers.push_back(m); }
-        else if (key == "on_use")    { std::string a; float amt = 0; ls >> a >> amt; if (!a.empty()) cur.on_use.push_back(make_instant("Use", a, amt)); }
-        else if (key == "about")     { std::string rest; std::getline(ls, rest); cur.description = detail::trim(rest); }
-        else if (key == "icon")      { std::string rest; std::getline(ls, rest); cur.icon = detail::trim(rest); }
-        else if (key == "casts")     { ls >> cur.cast_ability; }
-        else if (key == "affix")     { ItemAffix af; ls >> af.attribute >> af.min_roll >> af.max_roll; std::string rest; std::getline(ls, rest); af.name = detail::trim(rest); cur.affix_pool.push_back(af); }
-    }
-    flush();
-    return out;
+/// Each is an effect with one modifier; the file and the form are about the modifiers.
+inline def::Field on_use_list() {
+    using Effects = std::vector<GameplayEffect>;
+    def::Field f = def::list<&ItemDef::on_use>("on_use", "when used", &on_use_fields);
+    static const auto find = [](const void* v, std::size_t i, std::size_t& effect, std::size_t& modifier) {
+        const Effects& all = *static_cast<const Effects*>(v);
+        for (effect = 0; effect < all.size(); ++effect) {
+            if (i < all[effect].modifiers.size()) break;
+            i -= all[effect].modifiers.size();
+        }
+        modifier = i;
+    };
+    f.list.size = [](const void* v) {
+        std::size_t n = 0;
+        for (const GameplayEffect& e : *static_cast<const Effects*>(v)) n += e.modifiers.size();
+        return n;
+    };
+    f.list.at = [](void* v, std::size_t i) -> void* {
+        std::size_t e = 0, m = 0;
+        find(v, i, e, m);
+        return &(*static_cast<Effects*>(v))[e].modifiers[m];
+    };
+    f.list.insert = [](void* v, std::size_t i) -> void* {
+        Effects& all = *static_cast<Effects*>(v);
+        std::size_t e = 0, m = 0;
+        find(v, i, e, m);
+        return &all.insert(all.begin() + static_cast<std::ptrdiff_t>(e), make_instant("Use", "", 0.0f))->modifiers[0];
+    };
+    f.list.erase = [](void* v, std::size_t i) {
+        Effects& all = *static_cast<Effects*>(v);
+        std::size_t e = 0, m = 0;
+        find(v, i, e, m);
+        auto& mods = all[e].modifiers;
+        mods.erase(mods.begin() + static_cast<std::ptrdiff_t>(m));
+        if (mods.empty()) all.erase(all.begin() + static_cast<std::ptrdiff_t>(e));
+    };
+    f.list.swap = [](void* v, std::size_t a, std::size_t b) {
+        std::size_t ea = 0, ma = 0, eb = 0, mb = 0;
+        find(v, a, ea, ma);
+        find(v, b, eb, mb);
+        Effects& all = *static_cast<Effects*>(v);
+        std::swap(all[ea].modifiers[ma], all[eb].modifiers[mb]);
+    };
+    return f;
 }
+inline const def::Fields& affix_fields() {
+    static const def::Fields f = def::describe<ItemAffix>("", std::vector<def::Field>{
+        def::field<&ItemAffix::attribute>("", "attribute").names("attribute"),
+        def::field<&ItemAffix::min_roll>("", "from").drag(0.1f).written(),
+        def::field<&ItemAffix::max_roll>("", "to").drag(0.1f).written(),
+        def::field<&ItemAffix::name>("", "name").text().hint("Behind the item's name: of Might"),
+    });
+    return f;
+}
+
+inline const def::Fields& item_fields() {
+    using D = ItemDef;
+    using def::field;
+    using def::list;
+    static const def::Fields f = [] {
+        def::Fields d = def::describe<D>("item", {
+            def::under(nullptr, {
+                field<&D::name>("name", "name").text(),
+                field<&D::kind>("kind", "kind").one_of({{"misc", "misc"}, {"weapon", "weapon"}, {"armor", "armor"},
+                                                        {"consumable", "consumable"}, {"material", "material"}, {"currency", "currency"}}),
+                field<&D::rarity>("rarity", "rarity").range(0, 20),
+                field<&D::max_stack>("max_stack", "max stack").range(1, 100000).word_for(-1, "unlimited"),
+                field<&D::weight>("weight", "weight").range(0, 10000).drag(0.01f),
+                field<&D::value>("value", "value").range(0, 1e7f).drag(0.1f).hint("What it is worth: the base of its price."),
+                field<&D::equip_slot>("slot", "equip slot").names("slot", "(not worn)").hint("Where it is worn: weapon, head, chest ..."),
+                field<&D::set_id>("set", "set").names("set", "(not part of a set)"),
+            }),
+            def::under("Tags while equipped", {field<&D::granted_tags>("tag", "tag").names("tag")}),
+            def::under("Bonuses while equipped", {list<&D::modifiers>("mod", "bonus", &attribute_amount_fields<ItemModifier>)}),
+            def::under("When used", {on_use_list()}),
+            def::under(nullptr, {
+                field<&D::cast_ability>("casts", "casts").names("ability").hint("An ability that goes off from the view when it is used (a grenade)."),
+                field<&D::description>("about", "about").text().hint("A line for the player (inventory screens)."),
+                field<&D::icon>("icon", "icon").text().names("image").hint("The picture in inventory cells: assets/icons/potion.png"),
+            }),
+            def::under("Random bonuses (affixes)", {list<&D::affix_pool>("affix", "affix", &affix_fields)}),
+        });
+        d.begin = nullptr;   // an item without a name has none
+        return d;
+    }();
+    return f;
+}
+
+/// The `item` blocks in a text (forgiving: lines it does not know are left alone).
+inline std::vector<ItemDef> parse_items_text(const std::string& text) { return def::read_blocks<ItemDef>(item_fields(), text); }
 
 // Weapon blocks in the same files:
 //
@@ -135,85 +182,126 @@ inline std::vector<ItemDef> parse_items_text(const std::string& text) {
 //     impact 0.12              # mark size where it hits the world
 //     flash                    # muzzle flash
 //   end
-inline std::vector<WeaponDef> parse_weapons_text(const std::string& text) {
-    std::vector<WeaponDef> out;
-    WeaponDef cur; bool have = false;
-    auto flush = [&] {
-        if (have && !cur.id.empty()) {
-            apply_weapon_ratings(cur);
-            out.push_back(cur);
-        }
-        cur = WeaponDef{};
-        have = false;
-    };
-    std::istringstream in(text);
-    std::string line;
-    while (std::getline(in, line)) {
-        std::istringstream ls(line);
-        std::string key;
-        if (!(ls >> key) || key[0] == '#') continue;
-        if (key == "weapon")        { flush(); ls >> cur.id; cur.name = cur.id; have = true; }
-        else if (key == "item" || key == "ability" || key == "skill" || key == "status" || key == "perk") { flush(); }   // not a weapon block
-        else if (!have)             { continue; }
-        else if (key == "end")      { flush(); }
-        else if (key == "name")     { std::string rest; std::getline(ls, rest); cur.name = detail::trim(rest); }
-        else if (key == "rated") {
-            WeaponRating r;
-            if (ls >> r.label >> r.field >> r.points >> r.at_zero >> r.at_max &&
-                r.at_zero >= 0 && r.at_max >= 0 && std::isfinite(r.at_zero) && std::isfinite(r.at_max))
-                cur.ratings.push_back(std::move(r));
-        }
-        else if (key == "fire")     { std::string v; ls >> v; cur.fire_mode = v == "auto" ? FireMode::Auto : v == "burst" ? FireMode::Burst : FireMode::Semi; }
-        else if (key == "burst")    { ls >> cur.burst; }
-        else if (key == "damage")   { ls >> cur.damage; std::string ty; if (ls >> ty) cur.damage_type = ty; }
-        else if (key == "rpm")      { ls >> cur.rpm; }
-        else if (key == "icon")     { std::string rest; std::getline(ls, rest); cur.icon = detail::trim(rest); }
-        else if (key == "magazine") { ls >> cur.mag_size; }
-        else if (key == "draw")     { ls >> cur.draw_time; }
-        else if (key == "pellets")  { ls >> cur.pellets; }
-        else if (key == "reload")   { ls >> cur.reload_time; }
-        else if (key == "spread")   { ls >> cur.spread_deg; }
-        else if (key == "bloom")    { ls >> cur.spread_bloom; float mx; if (ls >> mx) cur.spread_max = mx; float rc; if (ls >> rc) cur.bloom_recovery = rc; }
-        else if (key == "recoil")   { ls >> cur.recoil_pitch; float y; if (ls >> y) cur.recoil_yaw = y; }
-        else if (key == "aim")      { ls >> cur.ads_fov_scale; float s; if (ls >> s) cur.ads_spread = s; float tm; if (ls >> tm) cur.ads_time = tm; }
-        else if (key == "range")    { ls >> cur.range; }
-        else if (key == "projectile") { ls >> cur.projectile_speed; }
-        else if (key == "tracer")   { ls >> cur.tracer_every; float r, g, b; if (ls >> r >> g >> b) cur.tracer_color = glm::vec3(r, g, b); }
-        else if (key == "impact")   { ls >> cur.impact_size; }
-        else if (key == "flash")    { cur.muzzle_flash = true; }
-        else if (key == "ammo")     { ls >> cur.ammo_item; }
-        else if (key == "model")    { ls >> cur.model; }
-        else if (key == "view")     {
-            ls >> cur.view_offset.x >> cur.view_offset.y >> cur.view_offset.z;
-            float yaw, pitch, roll;
-            if (ls >> yaw) { cur.view_angles.x = yaw; if (ls >> pitch) { cur.view_angles.y = pitch; if (ls >> roll) cur.view_angles.z = roll; } }
-        }
-        else if (key == "hold")     { ls >> cur.hold; }
-        else if (key == "grip")     {
-            ls >> cur.grip_bone;
-            float x, y, z;
-            if (ls >> x >> y >> z) { cur.grip_pos = glm::vec3(x, y, z); if (ls >> x >> y >> z) cur.grip_rot = glm::vec3(x, y, z); }
-        }
-        else if (key == "melee")    {
-            cur.melee = true;
-            cur.mag_size = 0;
-            float r, a;
-            if (ls >> r) { cur.melee_reach = r; if (ls >> a) cur.melee_arc = a; }
-        }
-        else if (key == "moveset")  { ls >> cur.moveset; }
-        else if (key == "blade")    {
-            // blade x y z  x y z (hilt, tip), or blade from to (along the model's +Y)
+inline const def::Fields& weapon_rating_fields() {
+    using R = WeaponRating;
+    static const def::Fields f = def::describe<R>("", std::vector<def::Field>{
+        def::field<&R::label>("", "label").required().hint("What the game's screens call it."),
+        def::field<&R::field>("", "sets").required().one_of({{"damage", "damage"}, {"reload", "reload"}, {"draw", "draw"}, {"aim_time", "time to aim"},
+                                                             {"range", "range"}, {"reach", "reach"}, {"recoil", "recoil"}, {"bloom", "bloom"}, {"zoom", "zoom"}}),
+        def::field<&R::points>("", "points").required().range(0, 100),
+        def::field<&R::at_zero>("", "at 0").required().drag(0.1f).hint("The value with no points ..."),
+        def::field<&R::at_max>("", "at 100").required().drag(0.1f).hint("... and with all of them."),
+    });
+    return f;
+}
+
+inline const def::Fields& weapon_fields() {
+    using D = WeaponDef;
+    using def::field;
+    static const auto is_blade = [](const void* p) { return static_cast<const D*>(p)->melee; };
+    static const auto gripped = [](const void* p) { return !static_cast<const D*>(p)->grip_bone.empty(); };
+    static const def::Fields f = [] {
+        def::Fields d = def::describe<D>("weapon", {
+            def::under("Ratings", {def::list<&D::ratings>("rated", "rating", &weapon_rating_fields).only_if([](const void* p) {
+                const auto& r = *static_cast<const WeaponRating*>(p);
+                return r.at_zero >= 0 && r.at_max >= 0 && std::isfinite(r.at_zero) && std::isfinite(r.at_max);
+            }).hint("Points from 0 to 100 that set one of the values below.")}),
+            def::under(nullptr, {
+                field<&D::name>("name", "name").text(),
+                field<&D::icon>("icon", "icon").text().names("image").hint("The picture in inventory cells: assets/icons/rifle.png"),
+                field<&D::fire_mode>("fire", "fire").one_of({{"semi", "single shots"}, {"auto", "automatic"}, {"burst", "burst"}}).written(),
+                field<&D::burst>("burst", "rounds per burst").range(1, 20)
+                    .show_if([](const void* p) { return static_cast<const D*>(p)->fire_mode == FireMode::Burst; }),
+            }),
+            def::under("Damage and ammunition", {
+                field<&D::damage>("damage", "damage").range(0, 100000).drag(0.1f).rated("damage").written(),
+                field<&D::damage_type>("damage", "damage type").names("damage type"),
+                field<&D::rpm>("rpm", "rounds per minute").range(1, 6000).drag(1).written(),
+            }),
+            def::under("Blade (melee)", {
+                field<&D::melee>("melee", "a blade (melee)").then([](void* p) { static_cast<D*>(p)->mag_size = 0; })
+                    .hint("Swung, not fired: without a moveset, one swing at all in front within its reach and arc."),
+                field<&D::melee_reach>("melee", "reach").unit("m").range(0.1f, 20).drag(0.02f).rated("reach").show_if(is_blade),
+                field<&D::melee_arc>("melee", "arc").unit("deg").range(1, 360).drag(1).show_if(is_blade),
+                field<&D::moveset>("moveset", "moveset").names("moveset", "(none: one swing)")
+                    .hint("Its moves: attacks that chain, a charged heavy, a roll, a guard, a parry, the reactions.\nHeld, fire is the light attack, aim the heavy."),
+                field<&D::blade_hilt>("blade", "edge from (hilt)").unit("m").range(-10, 10).drag(0.005f)
+                    .hint("Where its edge runs, in the weapon model's own space: what it sweeps through is hit.")
+                    .show_if([](const void* p) { return !static_cast<const D*>(p)->moveset.empty(); }),
+                field<&D::blade_tip>("blade", "edge to (tip)").unit("m").range(-10, 10).drag(0.005f).written_with_it()
+                    .show_if([](const void* p) { return !static_cast<const D*>(p)->moveset.empty(); }),
+                field<&D::camera>("camera", "camera while held").one_of({{"", "as it is (a moveset: orbit)"}, {"first", "first person"},
+                                                                         {"third", "third person (over the shoulder)"}, {"orbit", "orbit (third person)"}})
+                    .hint("Orbit: the mouse turns the camera round the player, who turns to where it goes."),
+            }),
+            def::under("Damage and ammunition", {
+                field<&D::mag_size>("magazine", "magazine").range(0, 10000).written(),       // (behind `melee`, which empties it)
+                field<&D::draw_time>("draw", "draw").unit("s").range(0, 5).drag(0.01f).rated("draw").hint("From switching to it until it fires."),
+                field<&D::reload_time>("reload", "reload").unit("s").range(0, 30).drag(0.01f).rated("reload"),
+                field<&D::pellets>("pellets", "pellets").range(1, 64).hint("More than 1: a shotgun."),
+            }),
+            def::under("Accuracy and recoil", {
+                field<&D::spread_deg>("spread", "spread").unit("deg").range(0, 45).drag(0.01f).written(),
+                field<&D::spread_bloom>("bloom", "bloom per shot").unit("deg").range(0, 20).drag(0.01f).rated("bloom"),
+                field<&D::spread_max>("bloom", "bloom at most").unit("deg").range(0, 90).drag(0.05f),
+                field<&D::bloom_recovery>("bloom", "bloom recovery").unit("deg/s").range(0, 200).drag(0.05f),
+                field<&D::recoil_pitch>("recoil", "recoil up").unit("deg").range(0, 30).drag(0.01f).rated("recoil"),
+                field<&D::recoil_yaw>("recoil", "recoil sideways").unit("deg").range(0, 30).drag(0.01f),
+            }),
+            def::under("Aiming", {
+                field<&D::ads_fov_scale>("aim", "view while aiming").range(0.1f, 1).drag(0.01f).rated("zoom")
+                    .hint("Field of view as a share of normal: 0.5 zooms in twice."),
+                field<&D::ads_spread>("aim", "spread while aiming").range(0, 1).drag(0.01f).hint("As a share of the spread from the hip."),
+                field<&D::ads_time>("aim", "time to aim").unit("s").range(0, 2).drag(0.005f).rated("aim_time"),
+            }),
+            def::under("Damage and ammunition", {
+                field<&D::range>("range", "range").unit("m").range(0.1f, 100000).drag(0.5f).rated("range"),
+                field<&D::projectile_speed>("projectile", "projectile speed").unit("m/s").range(0, 10000).drag(1).zero("hits at once"),
+            }),
+            def::under("Effects", {
+                field<&D::tracer_every>("tracer", "tracer every").range(0, 100).zero("none").hint("A visible tracer every Nth round."),
+                field<&D::tracer_color>("tracer", "tracer colour").color().all_three()
+                    .show_if([](const void* p) { return static_cast<const D*>(p)->tracer_every > 0; }),
+                field<&D::impact_size>("impact", "impact mark").unit("m").range(0, 5).drag(0.005f).zero("none"),
+                field<&D::muzzle_flash>("flash", "muzzle flash"),
+            }),
+            def::under("Damage and ammunition", {
+                field<&D::ammo_item>("ammo", "ammunition item").names("item", "(own reserve)")
+                    .hint("The reserve is what the inventory has of this item."),
+            }),
+            def::under("In the hand", {
+                field<&D::hold>("hold", "held as").one_of({{"", "rifle (two hands)"}, {"rifle", "rifle"}, {"pistol", "pistol"}, {"melee", "melee"}})
+                    .hint("A character's clips for it are <state>_<hold>: aim_pistol=..."),
+                field<&D::grip_bone>("grip", "grip bone").names("bone", "(weapon_socket)").hint("The bone of the character that holds it."),
+                field<&D::grip_pos>("grip", "grip position").unit("m").drag(0.005f).all_three().show_if(gripped),
+                field<&D::grip_rot>("grip", "grip turned").unit("deg").drag(0.5f).all_three().show_if(gripped),
+                field<&D::model>("model", "model").names("model").hint("The gun in first person: assets/models/rifle.glb (no spaces in the path)."),
+                field<&D::view_offset>("view", "from the eye").unit("m").drag(0.005f).hint("Right, up, forward."),
+                field<&D::view_angles>("view", "turned").unit("deg").drag(0.5f).hint("Yaw, pitch, roll."),
+            }),
+        });
+        d.finish = [](void* p) { apply_weapon_ratings(*static_cast<D*>(p)); };
+        d.worked_out = [](const void* p, const def::Field& v) {
+            if (!v.rated_as) return false;
+            for (const WeaponRating& r : static_cast<const D*>(p)->ratings) if (r.field == v.rated_as) return true;
+            return false;
+        };
+        // blade x y z  x y z (hilt, tip), or blade from to (along the model's +Y)
+        d.reads = [](void* p, const def::Field& first, std::istringstream& line) {
+            if (std::string(first.line) != "blade") return false;
+            WeaponDef& w = *static_cast<D*>(p);
             float v[6] = {0, 0, 0, 0, 0, 0};
             int n = 0;
-            while (n < 6 && (ls >> v[n])) ++n;
-            if (n >= 6) { cur.blade_hilt = glm::vec3(v[0], v[1], v[2]); cur.blade_tip = glm::vec3(v[3], v[4], v[5]); }
-            else if (n >= 2) { cur.blade_hilt = glm::vec3(0, v[0], 0); cur.blade_tip = glm::vec3(0, v[1], 0); }
-        }
-        else if (key == "camera")   { ls >> cur.camera; }
-    }
-    flush();
-    return out;
+            while (n < 6 && (line >> v[n])) ++n;
+            if (n >= 6) { w.blade_hilt = glm::vec3(v[0], v[1], v[2]); w.blade_tip = glm::vec3(v[3], v[4], v[5]); }
+            else if (n >= 2) { w.blade_hilt = glm::vec3(0, v[0], 0); w.blade_tip = glm::vec3(0, v[1], 0); }
+            return true;
+        };
+        return d;
+    }();
+    return f;
 }
+inline std::vector<WeaponDef> parse_weapons_text(const std::string& text) { return def::read_blocks<WeaponDef>(weapon_fields(), text); }
 
 // Skill blocks: one node of a skill tree each.
 //
@@ -226,301 +314,42 @@ inline std::vector<WeaponDef> parse_weapons_text(const std::string& text) {
 //     grant Health 25          # a lasting bonus to an attribute
 //     tag perk.frost           # a gameplay tag the player gains
 //   end
+inline const def::Fields& skill_fields() {
+    using D = std::pair<std::string, SkillNode>;    // its tree, and it
+    using N = SkillNode;
+    using def::field;
+    static const def::Fields f = [] {
+        def::Fields d = def::describe<D>("skill", {
+            def::under(nullptr, {
+                field<&D::second, &N::name>("name", "name").text(),
+                field<&D::first>("tree", "tree").names("tree", "(default)").hint("The skill tree it belongs to (Set Skill Tree)."),
+                field<&D::second, &N::cost>("cost", "cost").unit("points").range(0, 100),
+                field<&D::second, &N::prerequisites>("requires", "requires").names("skill").hint("Skills to learn first."),
+                field<&D::second, &N::abilities>("unlocks", "unlocks").names("ability").hint("Abilities put on the Ability Bar when it is learned."),
+            }),
+            def::under("Lasting bonuses", {def::list<&D::second, &N::grants>("grant", "bonus", &attribute_amount_fields<StatGrant>)}),
+            def::under("Tags", {field<&D::second, &N::granted_tags>("tag", "tag").names("tag")}),
+            def::under(nullptr, {
+                field<&D::second, &N::about>("about", "about").text().hint("What it does, in a sentence (the tree's detail)."),
+                field<&D::second, &N::col>("pos", "column").drag(0.05f).hint("Its place in a drawn tree; below 0: found from what it requires."),
+                field<&D::second, &N::row>("pos", "row").drag(0.05f).must_be(),
+            }),
+        });
+        d.id     = [](void* p) { return &static_cast<D*>(p)->second.id; };
+        d.begin  = [](void* p) { auto& n = static_cast<D*>(p)->second; n.name = n.id; };
+        d.finish = [](void* p) { if (auto& tree = static_cast<D*>(p)->first; tree.empty()) tree = "default"; };
+        return d;
+    }();
+    return f;
+}
 inline std::vector<std::pair<std::string, SkillNode>> parse_skills_text(const std::string& text) {
-    std::vector<std::pair<std::string, SkillNode>> out;
-    SkillNode cur;
-    std::string tree;
-    bool have = false;
-    auto flush = [&] {
-        if (have && !cur.id.empty()) out.push_back({tree.empty() ? std::string("default") : tree, cur});
-        cur = SkillNode{};
-        tree.clear();
-        have = false;
-    };
-    std::istringstream in(text);
-    std::string line;
-    while (std::getline(in, line)) {
-        std::istringstream ls(line);
-        std::string key;
-        if (!(ls >> key) || key[0] == '#') continue;
-        if (key == "skill") { flush(); ls >> cur.id; cur.name = cur.id; have = true; }
-        else if (key == "item" || key == "weapon" || key == "ability" || key == "status" || key == "perk") { flush(); }
-        else if (!have) { continue; }
-        else if (key == "end") { flush(); }
-        else if (key == "name") { std::string r; std::getline(ls, r); cur.name = detail::trim(r); }
-        else if (key == "tree") { ls >> tree; }
-        else if (key == "cost") { ls >> cur.cost; }
-        else if (key == "requires") { std::string r; ls >> r; if (!r.empty()) cur.prerequisites.push_back(r); }
-        else if (key == "unlocks") { std::string a; ls >> a; if (!a.empty()) cur.abilities.push_back(a); }
-        else if (key == "grant") { StatGrant g; ls >> g.attribute >> g.amount; if (!g.attribute.empty()) cur.grants.push_back(g); }
-        else if (key == "tag") { std::string g; ls >> g; if (!g.empty()) cur.granted_tags.push_back(g); }
-        else if (key == "about") { std::string r; std::getline(ls, r); cur.about = detail::trim(r); }
-        else if (key == "pos") { ls >> cur.col >> cur.row; }
-    }
-    flush();
-    return out;
+    return def::read_blocks<std::pair<std::string, SkillNode>>(skill_fields(), text);
 }
 
-/// Does this word begin a block? The words are those of definition_types()
-/// (gameplay_definitions.h). Inside a block, `effect` is an ability's line and
-/// `moveset` a weapon's.
-inline bool begins_definition(const std::string& word, bool in_block);
-
-// ---- A definition file as a document (the Items editor) -----------------------
-// The blocks in file order, and the comment lines above the first block. A
-// file written back from it keeps its blocks and their order; comments between
-// blocks are not kept.
-struct ItemsDoc {
-    enum class Kind : uint8_t { Item, Weapon, Ability, Text };   // Text: a block kept as written (every other kind)
-    struct Entry {
-        Kind       kind = Kind::Item;
-        ItemDef    item;
-        WeaponDef  weapon;
-        AbilityDef ability;
-        std::string text, text_id;   // Kind::Text: the block as written, and its id
-        bool is_weapon() const { return kind == Kind::Weapon; }
-        bool is_ability() const { return kind == Kind::Ability; }
-        const std::string& id() const {
-            return kind == Kind::Weapon ? weapon.id : kind == Kind::Ability ? ability.id : kind == Kind::Text ? text_id : item.id;
-        }
-        const std::string& name() const {
-            return kind == Kind::Weapon ? weapon.name : kind == Kind::Ability ? ability.name : kind == Kind::Text ? text_id : item.name;
-        }
-        std::string& id_ref() {
-            return kind == Kind::Weapon ? weapon.id : kind == Kind::Ability ? ability.id : kind == Kind::Text ? text_id : item.id;
-        }
-    };
-    std::string        header;   // leading '#' lines, kept verbatim
-    std::vector<Entry> entries;
-};
-
-inline ItemsDoc parse_items_doc(const std::string& text) {
-    ItemsDoc doc;
-    std::istringstream in(text);
-    std::string line, block;
-    bool in_header = true, in_block = false;
-    std::string block_key;
-    auto flush = [&] {
-        if (!in_block) return;
-        in_block = false;
-        if (block_key != "item" && block_key != "weapon" && block_key != "ability") {   // kept as written
-            ItemsDoc::Entry e;
-            e.kind = ItemsDoc::Kind::Text;
-            e.text = block;
-            std::istringstream ls(block);
-            std::string k;
-            ls >> k >> e.text_id;
-            doc.entries.push_back(e);
-            block.clear();
-            return;
-        }
-        for (const auto& d : parse_items_text(block)) { ItemsDoc::Entry e; e.item = d; doc.entries.push_back(e); }
-        for (const auto& d : parse_weapons_text(block)) { ItemsDoc::Entry e; e.kind = ItemsDoc::Kind::Weapon; e.weapon = d; doc.entries.push_back(e); }
-        for (const auto& d : parse_abilities_text(block)) { ItemsDoc::Entry e; e.kind = ItemsDoc::Kind::Ability; e.ability = d; doc.entries.push_back(e); }
-        block.clear();
-    };
-    while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        std::istringstream ls(line);
-        std::string key;
-        ls >> key;
-        if (begins_definition(key, in_block)) {
-            flush();
-            block_key = key;
-            in_header = false;
-            in_block = true;
-            block = line + "\n";
-            continue;
-        }
-        if (in_header) {
-            if (key.empty() || key[0] == '#') doc.header += line + "\n";
-            continue;
-        }
-        if (!in_block) continue;
-        block += line + "\n";
-        if (key == "end") flush();
-    }
-    flush();
-    // Trailing blank lines of the header are the writer's to add.
-    while (doc.header.size() >= 2 && doc.header[doc.header.size() - 1] == '\n' && doc.header[doc.header.size() - 2] == '\n')
-        doc.header.pop_back();
-    return doc;
-}
-
-namespace detail {
-// Shortest text that reads back as the same float.
-inline std::string num(float v) {
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%.9g", static_cast<double>(v));
-    for (int prec = 1; prec <= 9; ++prec) {
-        char t[32];
-        std::snprintf(t, sizeof t, "%.*g", prec, static_cast<double>(v));
-        if (std::strtof(t, nullptr) == v) return t;
-    }
-    return buf;
-}
-}  // namespace detail
-
-inline std::string item_def_text(const ItemDef& d) {
-    using detail::num;
-    std::string s = "item " + d.id + "\n";
-    if (!d.name.empty()) s += "  name " + d.name + "\n";
-    if (d.kind != ItemKind::Misc) s += std::string("  kind ") + item_kind_name(d.kind) + "\n";
-    if (d.rarity != 0) s += "  rarity " + std::to_string(d.rarity) + "\n";
-    if (d.max_stack != 1) s += "  max_stack " + (d.max_stack==-1 ? std::string("unlimited") : std::to_string(d.max_stack)) + "\n";
-    if (d.weight != 0.0f) s += "  weight " + num(d.weight) + "\n";
-    if (d.value != 0.0f) s += "  value " + num(d.value) + "\n";
-    if (!d.equip_slot.empty()) s += "  slot " + d.equip_slot + "\n";
-    if (!d.set_id.empty()) s += "  set " + d.set_id + "\n";
-    for (const auto& t : d.granted_tags) s += "  tag " + t + "\n";
-    for (const auto& m : d.modifiers) s += "  mod " + m.attribute + " " + num(m.amount) + "\n";
-    for (const auto& fx : d.on_use)
-        for (const auto& m : fx.modifiers) s += "  on_use " + m.attribute + " " + num(m.magnitude) + "\n";
-    if (!d.cast_ability.empty()) s += "  casts " + d.cast_ability + "\n";
-    if (!d.description.empty()) s += "  about " + d.description + "\n";
-    if (!d.icon.empty()) s += "  icon " + d.icon + "\n";
-    for (const auto& a : d.affix_pool) {
-        s += "  affix " + a.attribute + " " + num(a.min_roll) + " " + num(a.max_roll);
-        if (!a.name.empty()) s += " " + a.name;
-        s += "\n";
-    }
-    return s + "end\n";
-}
-
-inline std::string weapon_def_text(const WeaponDef& w) {
-    using detail::num;
-    const WeaponDef def;
-    std::string s = "weapon " + w.id + "\n";
-    for (const auto& r : w.ratings)
-        s += "  rated " + r.label + " " + r.field + " " + std::to_string(r.points) +
-             " " + num(r.at_zero) + " " + num(r.at_max) + "\n";
-    if (!w.name.empty() && w.name != w.id) s += "  name " + w.name + "\n";
-    if (!w.icon.empty()) s += "  icon " + w.icon + "\n";
-    s += std::string("  fire ") + (w.fire_mode == FireMode::Auto ? "auto" : w.fire_mode == FireMode::Burst ? "burst" : "semi") + "\n";
-    if (w.fire_mode == FireMode::Burst || w.burst != def.burst) s += "  burst " + std::to_string(w.burst) + "\n";
-    s += "  damage " + num(w.damage) + (w.damage_type.empty() ? "" : " " + w.damage_type) + "\n";
-    s += "  rpm " + num(w.rpm) + "\n";
-    if (w.melee) s += "  melee " + num(w.melee_reach) + " " + num(w.melee_arc) + "\n";
-    if (!w.moveset.empty()) s += "  moveset " + w.moveset + "\n";
-    if (w.blade_hilt != def.blade_hilt || w.blade_tip != def.blade_tip)
-        s += "  blade " + num(w.blade_hilt.x) + " " + num(w.blade_hilt.y) + " " + num(w.blade_hilt.z) + "  " + num(w.blade_tip.x) +
-             " " + num(w.blade_tip.y) + " " + num(w.blade_tip.z) + "\n";
-    if (!w.camera.empty()) s += "  camera " + w.camera + "\n";
-    s += "  magazine " + std::to_string(w.mag_size) + "\n";   // after `melee`, which empties it
-    if (w.draw_time != def.draw_time) s += "  draw " + num(w.draw_time) + "\n";
-    if (w.reload_time != def.reload_time) s += "  reload " + num(w.reload_time) + "\n";
-    if (w.pellets != def.pellets) s += "  pellets " + std::to_string(w.pellets) + "\n";
-    s += "  spread " + num(w.spread_deg) + "\n";
-    if (w.spread_bloom != def.spread_bloom || w.spread_max != def.spread_max || w.bloom_recovery != def.bloom_recovery)
-        s += "  bloom " + num(w.spread_bloom) + " " + num(w.spread_max) + " " + num(w.bloom_recovery) + "\n";
-    if (w.recoil_pitch != def.recoil_pitch || w.recoil_yaw != def.recoil_yaw)
-        s += "  recoil " + num(w.recoil_pitch) + " " + num(w.recoil_yaw) + "\n";
-    if (w.ads_fov_scale != def.ads_fov_scale || w.ads_spread != def.ads_spread || w.ads_time != def.ads_time)
-        s += "  aim " + num(w.ads_fov_scale) + " " + num(w.ads_spread) + " " + num(w.ads_time) + "\n";
-    if (w.range != def.range) s += "  range " + num(w.range) + "\n";
-    if (w.projectile_speed != def.projectile_speed) s += "  projectile " + num(w.projectile_speed) + "\n";
-    if (w.tracer_every != 0 || w.tracer_color != def.tracer_color) {
-        s += "  tracer " + std::to_string(w.tracer_every);
-        if (w.tracer_color != def.tracer_color)
-            s += " " + num(w.tracer_color.r) + " " + num(w.tracer_color.g) + " " + num(w.tracer_color.b);
-        s += "\n";
-    }
-    if (w.impact_size != 0.0f) s += "  impact " + num(w.impact_size) + "\n";
-    if (w.muzzle_flash) s += "  flash\n";
-    if (!w.ammo_item.empty()) s += "  ammo " + w.ammo_item + "\n";
-    if (!w.hold.empty()) s += "  hold " + w.hold + "\n";
-    if (!w.grip_bone.empty())
-        s += "  grip " + w.grip_bone + " " + num(w.grip_pos.x) + " " + num(w.grip_pos.y) + " " + num(w.grip_pos.z) + " " +
-             num(w.grip_rot.x) + " " + num(w.grip_rot.y) + " " + num(w.grip_rot.z) + "\n";
-    if (!w.model.empty()) s += "  model " + w.model + "\n";
-    if (w.view_offset != def.view_offset || w.view_angles != def.view_angles) {
-        s += "  view " + num(w.view_offset.x) + " " + num(w.view_offset.y) + " " + num(w.view_offset.z);
-        if (w.view_angles != def.view_angles)
-            s += " " + num(w.view_angles.x) + " " + num(w.view_angles.y) + " " + num(w.view_angles.z);
-        s += "\n";
-    }
-    return s + "end\n";
-}
-
-inline std::string ability_def_text(const AbilityDef& a) {
-    using detail::num;
-    const AbilityDef def;
-    std::string s = "ability " + a.id + "\n";
-    if (!a.name.empty() && a.name != a.id) s += "  name " + a.name + "\n";
-    if (!a.cost_attribute.empty()) s += "  cost " + a.cost_attribute + " " + num(a.cost) + "\n";
-    if (a.cooldown != 0.0f) s += "  cooldown " + num(a.cooldown) + "\n";
-    if (a.charges > 1) s += "  charges " + std::to_string(a.charges) + "\n";
-    if (a.cast_time != 0.0f) s += "  cast " + num(a.cast_time) + "\n";
-    if (!a.cast_while_moving) s += "  still\n";
-    if (a.channel_time != 0.0f || a.channel_period != def.channel_period)
-        s += "  channel " + num(a.channel_time) + " " + num(a.channel_period) + "\n";
-    s += std::string("  target ") + ability_targeting_name(a.targeting) + "\n";
-    if (a.range != def.range) s += "  range " + num(a.range) + "\n";
-    if (a.radius != def.radius) s += "  radius " + num(a.radius) + "\n";
-    if (a.damage != 0.0f || a.damage_type != def.damage_type)
-        s += "  damage " + num(a.damage) + (a.damage_type.empty() ? "" : " " + a.damage_type) + "\n";
-    auto eff = [&](const char* key, const AbilityEffect& e) {
-        s += std::string("  ") + key + " " + e.attribute + " " + num(e.amount);
-        if (e.duration != 0.0f) s += " " + num(e.duration);
-        s += "\n";
-    };
-    for (const auto& e : a.self_effects) eff("self", e);
-    for (const auto& e : a.target_effects) eff("effect", e);
-    for (const auto& t : a.require_tags) s += "  require " + t + "\n";
-    for (const auto& t : a.block_tags) s += "  block " + t + "\n";
-    if (!a.vfx.empty()) s += "  vfx " + a.vfx + "\n";
-    if (a.speed != 0.0f) s += "  speed " + num(a.speed) + "\n";
-    if (a.arc != 0.0f) s += "  arc " + num(a.arc) + "\n";
-    if (a.spread != 0.0f) s += "  spread " + num(a.spread) + "\n";
-    if (a.knockdown != 0.0f) s += "  knockdown " + num(a.knockdown) + "\n";
-    if (a.falloff != 1.0f) s += "  falloff " + num(a.falloff) + "\n";
-    if (a.force != 0.0f) s += "  force " + num(a.force) + "\n";
-    if (a.shake != 0.0f) s += "  shake " + num(a.shake) + "\n";
-    if (a.move != AbilityDef::Move::None) {
-        s += std::string("  move ") + (a.move == AbilityDef::Move::Blink ? "blink" : a.move == AbilityDef::Move::Dash ? "dash" : "leap") +
-             " " + num(a.move_a);
-        if (a.move == AbilityDef::Move::Leap || a.move_b != 0.0f) s += " " + num(a.move_b);
-        s += "\n";
-    }
-    for (const auto& p : a.inflict) s += "  inflict " + p.id + (p.stacks != 1 ? " " + std::to_string(p.stacks) : "") + "\n";
-    for (const auto& p : a.self_statuses) s += "  self_status " + p.id + (p.stacks != 1 ? " " + std::to_string(p.stacks) : "") + "\n";
-    if (a.angle != def.angle) s += "  angle " + num(a.angle) + "\n";
-    if (a.zone_time != 0.0f || a.zone_period != def.zone_period) s += "  zone " + num(a.zone_time) + " " + num(a.zone_period) + "\n";
-    if (a.zone_hits != AbilityDef::ZoneHits::Enemies)
-        s += std::string("  zone_hits ") + (a.zone_hits == AbilityDef::ZoneHits::Allies ? "allies" : "all") + "\n";
-    if (a.signal_only) s += "  signal_only\n";
-    if (!a.spawn_prefab.empty()) s += "  spawn_prefab " + a.spawn_prefab + "\n";
-    if (a.spawn_lifetime != 0) s += "  spawn_lifetime " + num(a.spawn_lifetime) + "\n";
-    if (a.spawn_limit != 0) s += "  spawn_limit " + std::to_string(a.spawn_limit) + "\n";
-    if (a.spawn_health != 0) s += "  spawn_health " + num(a.spawn_health) + "\n";
-    if (a.spawn_hurt_radius != def.spawn_hurt_radius || a.spawn_hurt_height != def.spawn_hurt_height)
-        s += "  spawn_hurtbox " + num(a.spawn_hurt_radius) + " " + num(a.spawn_hurt_height) + "\n";
-    if (a.spawn_forward != 0 || a.spawn_up != 0)
-        s += "  spawn_offset " + num(a.spawn_forward) + " " + num(a.spawn_up) + "\n";
-    if (a.recasts != 0 || a.recast_window != 0) s += "  recasts " + std::to_string(a.recasts) + " " + num(a.recast_window) + "\n";
-    if (a.report_impact) s += "  report_impact\n";
-    if (!a.recharge_stat.empty()) s += "  recharge_stat " + a.recharge_stat + "\n";
-    if (!a.damage_stat.empty()) s += "  damage_stat " + a.damage_stat + "\n";
-    if (!a.labels.empty()) {
-        s += "  labels";
-        for (const auto& l : a.labels) s += " " + l;
-        s += "\n";
-    }
-    if (!a.about.empty()) s += "  about " + a.about + "\n";
-    return s + "end\n";
-}
-
-inline std::string items_doc_to_text(const ItemsDoc& doc) {
-    std::string s = doc.header;
-    for (const auto& e : doc.entries) {
-        if (!s.empty()) s += "\n";
-        s += e.kind == ItemsDoc::Kind::Weapon ? weapon_def_text(e.weapon)
-           : e.kind == ItemsDoc::Kind::Ability ? ability_def_text(e.ability)
-           : e.kind == ItemsDoc::Kind::Text ? e.text
-           : item_def_text(e.item);
-    }
-    return s;
-}
+// ---- one of them as a block of its own ------------------------------------------
+inline std::string item_def_text(const ItemDef& d)       { return def::block_text(item_fields(), &d); }
+inline std::string weapon_def_text(const WeaponDef& d)   { return def::block_text(weapon_fields(), &d); }
+inline std::string ability_def_text(const AbilityDef& d) { return def::block_text(ability_fields(), &d); }
 
 // An example of each of the kinds most games begin with.
 inline const char* item_file_template() {

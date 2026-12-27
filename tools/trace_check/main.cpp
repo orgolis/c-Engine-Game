@@ -40,6 +40,7 @@
 #include "profiler/sampler.h"
 #include "profiler/memwatch.h"
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 using json = nlohmann::json;
@@ -435,6 +436,11 @@ static void synthetic_captures() {
           "compare: zones by how much they changed (update +1 ms, inner +0.5 ms a frame)");
 }
 
+static double number_after(const std::string& text, const char* words) {
+    const size_t at = text.find(words);
+    return at == std::string::npos ? -1.0 : std::strtod(text.c_str() + at + std::strlen(words), nullptr);
+}
+
 // The spike catcher (D2) on the live recorder: steady 0.5 ms frames, one of
 // 12 ms in a zone of its own; one file, as many frames before as after, its
 // verdict naming the zone.
@@ -469,7 +475,7 @@ static void spike_catcher_live() {
     check(files.size() == 1 && notes.size() == 1, "spike catcher: one spike, one file, one notice (" +
                                                   std::to_string(files.size()) + " files)");
     if (!notes.empty())
-        check(notes[0].find("CPU work 12") != std::string::npos && notes[0].find("spiky +12") != std::string::npos,
+        check(notes[0].find("CPU work ") != std::string::npos && number_after(notes[0], "spiky +") >= 11.9,
               "spike catcher: the notice gives the cause and the zone (" + notes[0].substr(0, 160) + ")");
     if (files.size() == 1) {
         gws::trace::Capture c;

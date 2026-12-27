@@ -1,4 +1,5 @@
 #include "editor_windows.h"
+#include "number_field.h"
 #include "open_documents.h"
 
 #include "all_cores.h"
@@ -18,6 +19,7 @@
 #include "ecs_bridge.h"
 #include "editor_scene.h"
 #include "editor_state.h"
+#include "enemy_types.h"
 #include "fog_volume_component.h"
 #include "foliage.h"
 #include "foliage_regions.h"
@@ -362,20 +364,20 @@ void ShowInspector(EditorState& editor_state) {
                     ImGui::SetTooltip("Volumetric fog over the whole scene, lit by the sun, the lamps and the sky.\n"
                                       "Shown where the player's quality allows volumetric fog (Medium and up).");
                 if (atm.fog) {
-                    changed |= ImGui::SliderFloat("Density##atm", &atm.density, 0.0f, 0.08f, "%.4f", ImGuiSliderFlags_Logarithmic);
+                    changed |= schizo::editor::field::Number("Density##atm", &atm.density, 0.0f, 0.08f, "%.4f");
                     changed |= ImGui::DragFloat("Height##atm", &atm.height_base, 0.5f, -500.0f, 2000.0f, "%.1f m");
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Densest at and below this height");
-                    changed |= ImGui::SliderFloat("Thins above##atm", &atm.height_falloff, 0.0f, 0.5f, "%.3f");
-                    changed |= ImGui::SliderFloat("Range##atm", &atm.range, 20.0f, 20000.0f, "%.0f m", ImGuiSliderFlags_Logarithmic);
+                    changed |= schizo::editor::field::Number("Thins above##atm", &atm.height_falloff, 0.0f, 0.5f, "%.3f");
+                    changed |= schizo::editor::field::Number("Range##atm", &atm.range, 20.0f, 20000.0f, "%.0f m");
                     changed |= ImGui::ColorEdit3("Colour##atm", &atm.colour.x);
                     changed |= ImGui::ColorEdit3("Sky light##atm", &atm.ambient.x);
-                    changed |= ImGui::SliderFloat("Sunlight##atm", &atm.sun_scatter, 0.0f, 3.0f);
-                    changed |= ImGui::SliderFloat("Glow toward sun##atm", &atm.anisotropy, 0.0f, 0.9f);
-                    changed |= ImGui::SliderFloat("Back scatter##atm", &atm.back_scatter, 0.0f, 1.0f);
-                    changed |= ImGui::SliderFloat("Lamps##atm", &atm.local_lights, 0.0f, 4.0f);
-                    changed |= ImGui::SliderFloat("Wisps##atm", &atm.wisps, 0.0f, 1.0f);
+                    changed |= schizo::editor::field::Number("Sunlight##atm", &atm.sun_scatter, 0.0f, 3.0f);
+                    changed |= schizo::editor::field::Number("Glow toward sun##atm", &atm.anisotropy, 0.0f, 0.9f);
+                    changed |= schizo::editor::field::Number("Back scatter##atm", &atm.back_scatter, 0.0f, 1.0f);
+                    changed |= schizo::editor::field::Number("Lamps##atm", &atm.local_lights, 0.0f, 4.0f);
+                    changed |= schizo::editor::field::Number("Wisps##atm", &atm.wisps, 0.0f, 1.0f);
                     if (atm.wisps > 0.0f) {
-                        changed |= ImGui::SliderFloat("Wisp size##atm", &atm.wisp_size, 1.0f, 40.0f, "%.1f m");
+                        changed |= schizo::editor::field::Number("Wisp size##atm", &atm.wisp_size, 1.0f, 40.0f, "%.1f m");
                         changed |= ImGui::DragFloat3("Wind##atm", &atm.wind.x, 0.05f, -20.0f, 20.0f, "%.2f");
                     }
                 }
@@ -386,9 +388,9 @@ void ShowInspector(EditorState& editor_state) {
                     if (ImGui::DragFloat2("Direction##wind", wd, 0.05f, -20.0f, 20.0f, "%.2f")) {
                         atm.wind.x = wd[0]; atm.wind.z = wd[1]; changed = true;
                     }
-                    changed |= ImGui::SliderFloat("Foliage sway##wind", &atm.foliage_wind, 0.0f, 3.0f, "%.2f");
-                    changed |= ImGui::SliderFloat("Gusts##wind", &atm.gusts, 0.0f, 2.0f, "%.2f");
-                    changed |= ImGui::SliderFloat("Tree stiffness##wind", &atm.tree_stiffness, 0.5f, 2.0f, "%.2f");
+                    changed |= schizo::editor::field::Number("Foliage sway##wind", &atm.foliage_wind, 0.0f, 3.0f, "%.2f");
+                    changed |= schizo::editor::field::Number("Gusts##wind", &atm.gusts, 0.0f, 2.0f, "%.2f");
+                    changed |= schizo::editor::field::Number("Tree stiffness##wind", &atm.tree_stiffness, 0.5f, 2.0f, "%.2f");
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("How stiffly trees bend in the wind and when pushed (GPU foliage path)");
                 }
@@ -475,6 +477,8 @@ void ShowInspector(EditorState& editor_state) {
         {
             if (ImGui::CollapsingHeader("NPC Agent")) {
                 auto* nac = selected_entity->GetNpcAgentComponent();
+                if (schizo::editor::draw_enemy_type(*nac)) editor_state.editor_scene->MarkModified();
+                const schizo::scene::NpcAgentComponent before = *nac;
                 // target_name is a std::string, which offset reflection cannot
                 // carry, so it needs its own widget -- and it is the field that
                 // decides who the agent hunts, so leaving it out would make the
@@ -485,12 +489,7 @@ void ShowInspector(EditorState& editor_state) {
                     nac->target_name = buf;
                     editor_state.editor_scene->MarkModified();
                 }
-                char abuf[64];
-                std::snprintf(abuf, sizeof abuf, "%s", nac->ability.c_str());
-                if (ImGui::InputText("ability", abuf, sizeof abuf)) {
-                    nac->ability = abuf;
-                    editor_state.editor_scene->MarkModified();
-                }
+                if (schizo::editor::draw_agent_ability(*nac)) editor_state.editor_scene->MarkModified();
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("The ability it attacks with: the id of one in the project's assets/gameplay\n"
                                       "(damage, reach, cast time as its wind-up, speed for something it throws).");
@@ -500,6 +499,8 @@ void ShowInspector(EditorState& editor_state) {
                 if (ImGui::SmallButton("Reset##npcagent")) {
                     *nac = schizo::scene::NpcAgentComponent{};
                     editor_state.editor_scene->MarkModified();
+                } else {
+                    schizo::editor::keep_edited(*nac, before);
                 }
             }
             ImGui::Separator();
@@ -935,15 +936,15 @@ void ShowInspector(EditorState& editor_state) {
                 }
 
                 float vol = audio_src->GetVolume();
-                if (ImGui::SliderFloat("Volume##audiosrc", &vol, 0.0f, 2.0f)) {
+                if (schizo::editor::field::Number("Volume##audiosrc", &vol, 0.0f, 2.0f)) {
                     audio_src->SetVolume(vol); editor_state.editor_scene->MarkModified();
                 }
                 float pitch = audio_src->GetPitch();
-                if (ImGui::SliderFloat("Pitch##audiosrc", &pitch, 0.1f, 4.0f)) {
+                if (schizo::editor::field::Number("Pitch##audiosrc", &pitch, 0.1f, 4.0f)) {
                     audio_src->SetPitch(pitch); editor_state.editor_scene->MarkModified();
                 }
                 float radius = audio_src->GetRadius();
-                if (ImGui::SliderFloat("Radius##audiosrc", &radius, 1.0f, 100.0f)) {
+                if (schizo::editor::field::Number("Radius##audiosrc", &radius, 1.0f, 100.0f)) {
                     audio_src->SetRadius(radius); editor_state.editor_scene->MarkModified();
                 }
                 bool loop = audio_src->IsLooping();
@@ -1016,7 +1017,7 @@ void ShowInspector(EditorState& editor_state) {
                     audio_listener->SetActive(active); editor_state.editor_scene->MarkModified();
                 }
                 float gain = audio_listener->GetMasterGain();
-                if (ImGui::SliderFloat("Master Volume##audiolisten", &gain, 0.0f, 1.0f)) {
+                if (schizo::editor::field::Number("Master Volume##audiolisten", &gain, 0.0f, 1.0f)) {
                     audio_listener->SetMasterGain(gain); editor_state.editor_scene->MarkModified();
                 }
                 ImGui::TextDisabled("The active listener (usually the camera or\n"
@@ -1084,10 +1085,10 @@ void ShowInspector(EditorState& editor_state) {
                     std::snprintf(nbuf, sizeof nbuf, "%s", bi.name.c_str());
                     if (ImGui::InputText("Name", nbuf, sizeof nbuf)) { bi.name = nbuf; changed = true; }
                     changed |= ImGui::DragFloatRange2("Height", &bi.min_height, &bi.max_height, 0.5f, -1000.0f, 1000.0f, "from %.1f", "to %.1f");
-                    changed |= ImGui::SliderFloat("Height fade", &bi.height_blend, 0.0f, 50.0f);
+                    changed |= schizo::editor::field::Number("Height fade", &bi.height_blend, 0.0f, 50.0f);
                     changed |= ImGui::DragFloatRange2("Moisture", &bi.min_moisture, &bi.max_moisture, 0.01f, 0.0f, 1.0f, "from %.2f", "to %.2f");
-                    changed |= ImGui::SliderFloat("Moisture fade", &bi.moisture_blend, 0.0f, 0.5f);
-                    changed |= ImGui::SliderFloat("Weight", &bi.weight, 0.0f, 4.0f);
+                    changed |= schizo::editor::field::Number("Moisture fade", &bi.moisture_blend, 0.0f, 0.5f);
+                    changed |= schizo::editor::field::Number("Weight", &bi.weight, 0.0f, 4.0f);
                     const char* gl[] = {"(leave as it is)", "texture layer 0", "texture layer 1", "texture layer 2", "texture layer 3"};
                     int g = bi.ground_layer + 1;
                     if (ImGui::Combo("Ground", &g, gl, 5)) { bi.ground_layer = g - 1; changed = true; }
@@ -1095,15 +1096,15 @@ void ShowInspector(EditorState& editor_state) {
                         for (size_t fl = 0; fl < foliage_comp->Layers().size(); ++fl) {
                             if (bi.foliage.size() <= fl) bi.foliage.resize(fl + 1, 1.0f);
                             ImGui::PushID(static_cast<int>(fl));
-                            changed |= ImGui::SliderFloat(foliage_comp->Layers()[fl].name.c_str(), &bi.foliage[fl], 0.0f, 1.0f);
+                            changed |= schizo::editor::field::Number(foliage_comp->Layers()[fl].name.c_str(), &bi.foliage[fl], 0.0f, 1.0f);
                             ImGui::PopID();
                         }
                         ImGui::TreePop();
                     }
                     changed |= ImGui::Checkbox("Own atmosphere", &bi.atmosphere);
                     if (bi.atmosphere) {
-                        changed |= ImGui::SliderFloat("Ambient light", &bi.ambient_scale, 0.0f, 3.0f, "x %.2f");
-                        changed |= ImGui::SliderFloat("Fog", &bi.fog_scale, 0.0f, 10.0f, "x %.2f");
+                        changed |= schizo::editor::field::Number("Ambient light", &bi.ambient_scale, 0.0f, 3.0f, "x %.2f");
+                        changed |= schizo::editor::field::Number("Fog", &bi.fog_scale, 0.0f, 10.0f, "x %.2f");
                         changed |= ImGui::ColorEdit3("Fog colour", &bi.fog_color.x, ImGuiColorEditFlags_NoInputs);
                         ImGui::TextDisabled("Fog shows when Volumetric Fog is on (Post-Processing).");
                     }
@@ -1125,9 +1126,9 @@ void ShowInspector(EditorState& editor_state) {
                 sc::MoistureSettings ms = biome_comp->Moisture();
                 if (ImGui::TreeNode("Moisture")) {
                     bool mc = false;
-                    mc |= ImGui::SliderFloat("Reach of water", &ms.reach, 2.0f, 300.0f, "%.0f");
-                    mc |= ImGui::SliderFloat("Patchiness", &ms.noise, 0.0f, 1.0f);
-                    mc |= ImGui::SliderFloat("Patch size", &ms.noise_scale, 5.0f, 300.0f, "%.0f");
+                    mc |= schizo::editor::field::Number("Reach of water", &ms.reach, 2.0f, 300.0f, "%.0f");
+                    mc |= schizo::editor::field::Number("Patchiness", &ms.noise, 0.0f, 1.0f);
+                    mc |= schizo::editor::field::Number("Patch size", &ms.noise_scale, 5.0f, 300.0f, "%.0f");
                     ImGui::TextDisabled("Wet near the terrain's water and any water surface over it.");
                     if (mc) { biome_comp->SetMoisture(ms); editor_state.editor_scene->MarkModified(); }
                     ImGui::TreePop();
@@ -1170,7 +1171,7 @@ void ShowInspector(EditorState& editor_state) {
                             editor_state.biome_paint_index = b;
                     ImGui::EndCombo();
                 }
-                ImGui::SliderFloat("Brush radius##bpaint", &editor_state.terrain_brush_radius, 0.5f, 120.0f);
+                schizo::editor::field::Number("Brush radius##bpaint", &editor_state.terrain_brush_radius, 0.5f, 120.0f);
             }
 
             if (changed || committed) {
@@ -1281,8 +1282,8 @@ void ShowInspector(EditorState& editor_state) {
                             changed |= ImGui::ColorEdit3("Trunk", &l.color_b.x, ImGuiColorEditFlags_NoInputs);
                         }
                     }
-                    changed |= ImGui::SliderFloat("Per 100 m2", &l.density, 0.01f, 400.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
-                    changed |= ImGui::SliderFloat("Size", &l.size, 0.1f, 40.0f);
+                    changed |= schizo::editor::field::Number("Per 100 m2", &l.density, 0.01f, 400.0f, "%.2f");
+                    changed |= schizo::editor::field::Number("Size", &l.size, 0.1f, 40.0f);
                     changed |= ImGui::DragFloatRange2("Scale", &l.min_scale, &l.max_scale, 0.01f, 0.1f, 4.0f);
                     changed |= ImGui::Checkbox("Lean with the slope", &l.align_to_slope);
                     ImGui::SameLine();
@@ -1296,7 +1297,7 @@ void ShowInspector(EditorState& editor_state) {
                             ImGui::SetTooltip("In Play, solid foliage stops the player, rounds, grenades and creatures.\n"
                                               "By kind: trees, rocks and model files are solid; grass and bushes are not.");
                     }
-                    changed |= ImGui::SliderFloat("Draw distance", &l.draw_distance, 10.0f, 2000.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+                    changed |= schizo::editor::field::Number("Draw distance", &l.draw_distance, 10.0f, 2000.0f, "%.0f");
                     int seed = static_cast<int>(l.seed);
                     if (ImGui::InputInt("Seed", &seed)) { l.seed = static_cast<uint32_t>(std::max(0, seed)); changed = true; }
                     if (ImGui::TreeNode("Where it grows")) {
@@ -1306,13 +1307,13 @@ void ShowInspector(EditorState& editor_state) {
                                                           "from %.1f", "to %.1f");
                         changed |= ImGui::DragFloatRange2("Slope", &l.rule.min_slope, &l.rule.max_slope, 0.5f, 0.0f, 90.0f,
                                                           "from %.0f deg", "to %.0f deg");
-                        changed |= ImGui::SliderFloat("Break up", &l.rule.noise, 0.0f, 1.0f);
-                        changed |= ImGui::SliderFloat("Patch size", &l.rule.noise_scale, 1.0f, 100.0f);
+                        changed |= schizo::editor::field::Number("Break up", &l.rule.noise, 0.0f, 1.0f);
+                        changed |= schizo::editor::field::Number("Patch size", &l.rule.noise_scale, 1.0f, 100.0f);
                         ImGui::EndDisabled();
                         const char* tex[] = {"anywhere", "texture layer 0", "texture layer 1", "texture layer 2", "texture layer 3"};
                         int on = l.on_texture_layer + 1;
                         if (ImGui::Combo("On", &on, tex, 5)) { l.on_texture_layer = on - 1; changed = true; }
-                        if (l.on_texture_layer >= 0) changed |= ImGui::SliderFloat("Layer at least", &l.min_texture_weight, 0.05f, 1.0f);
+                        if (l.on_texture_layer >= 0) changed |= schizo::editor::field::Number("Layer at least", &l.min_texture_weight, 0.05f, 1.0f);
                         // How fine the brush can paint: on a terrain of 4 km a dot of 128 is 32 m wide.
                         const int  dots = l.mask_res();
                         const auto side = [&](int n) { return terrain_comp->GetSize() / static_cast<float>(n); };
@@ -1331,20 +1332,20 @@ void ShowInspector(EditorState& editor_state) {
                         ImGui::TreePop();
                     }
                     if (ImGui::TreeNode("How it grows")) {
-                        changed |= ImGui::SliderFloat("Groves", &l.clump, -1.0f, 1.0f, "%.2f");
+                        changed |= schizo::editor::field::Number("Groves", &l.clump, -1.0f, 1.0f, "%.2f");
                         if (ImGui::IsItemHovered())
                             ImGui::SetTooltip("Above 0: gathers into groves with open ground between them.\n"
                                               "Below 0: grows in those gaps instead. Layers with the same\n"
                                               "grove seed share one pattern (a meadow in a forest's clearings).");
                         ImGui::BeginDisabled(l.clump == 0.0f);
-                        changed |= ImGui::SliderFloat("Grove size", &l.clump_size, 4.0f, 300.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+                        changed |= schizo::editor::field::Number("Grove size", &l.clump_size, 4.0f, 300.0f, "%.0f");
                         int gseed = static_cast<int>(l.clump_seed);
                         if (ImGui::InputInt("Grove seed", &gseed)) { l.clump_seed = static_cast<uint32_t>(std::max(0, gseed)); changed = true; }
-                        changed |= ImGui::SliderFloat("Old in the middle", &l.clump_scale, 0.0f, 1.0f);
+                        changed |= schizo::editor::field::Number("Old in the middle", &l.clump_scale, 0.0f, 1.0f);
                         ImGui::EndDisabled();
-                        changed |= ImGui::SliderFloat("Lean", &l.lean, 0.0f, 45.0f, "%.0f deg");
-                        changed |= ImGui::SliderFloat("Width", &l.width, 0.3f, 2.5f, "%.2f");
-                        changed |= ImGui::SliderFloat("Width varies", &l.width_jitter, 0.0f, 0.9f, "%.2f");
+                        changed |= schizo::editor::field::Number("Lean", &l.lean, 0.0f, 45.0f, "%.0f deg");
+                        changed |= schizo::editor::field::Number("Width", &l.width, 0.3f, 2.5f, "%.2f");
+                        changed |= schizo::editor::field::Number("Width varies", &l.width_jitter, 0.0f, 0.9f, "%.2f");
                         if (l.kind == schizo::scene::FoliageKind::Conifer || l.kind == schizo::scene::FoliageKind::Broadleaf) {
                             ImGui::SeparatorText("Crown");
                             // Taken when the slider is let go: every crown is grown and
@@ -1354,7 +1355,7 @@ void ShowInspector(EditorState& editor_state) {
                                 static float held_v = 0.0f;
                                 const ImGuiID id = ImGui::GetID(label);
                                 float v = held == id ? held_v : field;
-                                if (ImGui::SliderFloat(label, &v, lo, hi, "%.2f")) { held = id; held_v = v; }
+                                if (schizo::editor::field::Number(label, &v, lo, hi, "%.2f")) { held = id; held_v = v; }
                                 if (held == id && ImGui::IsItemDeactivated()) {
                                     if (field != held_v) { field = held_v; changed = true; }
                                     held = 0;
@@ -1369,7 +1370,7 @@ void ShowInspector(EditorState& editor_state) {
                             crown_slider("Crown starts", l.crown_start, 0.3f, 2.5f);
                             if (ImGui::IsItemHovered())
                                 ImGui::SetTooltip("How high the crown begins: above 1 a longer bare trunk.\n"
-                                                  "Each distinct crown is grown and baked once, when the slider\n"
+                                                  "Each distinct crown is grown and baked once, when the number\n"
                                                   "is let go (at most 32 per session).");
                             crown_slider("Leaves", l.leafiness, 0.5f, 2.0f);
                             if (ImGui::IsItemHovered())
@@ -1419,8 +1420,8 @@ void ShowInspector(EditorState& editor_state) {
                             editor_state.foliage_paint_layer = li;
                     ImGui::EndCombo();
                 }
-                ImGui::SliderFloat("Brush radius##folpaint", &editor_state.foliage_brush_radius, 0.5f, 200.0f);
-                ImGui::SliderFloat("Strength##folpaint", &editor_state.foliage_paint_strength, 0.05f, 1.0f);
+                schizo::editor::field::Number("Brush radius##folpaint", &editor_state.foliage_brush_radius, 0.5f, 200.0f);
+                schizo::editor::field::Number("Strength##folpaint", &editor_state.foliage_paint_strength, 0.05f, 1.0f);
             }
 
             // Write back. A drag (colour, slider) changes the forest live but is
@@ -1451,32 +1452,32 @@ void ShowInspector(EditorState& editor_state) {
                             terrain_comp->GetResolution(), terrain_comp->GetResolution(),
                             terrain_comp->GetSize());
 
-                ImGui::SliderInt("Resolution##terrain", &terr_pending_res.value, 8, schizo::scene::TerrainComponent::kMaxResolution, "%d", ImGuiSliderFlags_Logarithmic);
+                schizo::editor::field::Number("Resolution##terrain", &terr_pending_res.value, 8, schizo::scene::TerrainComponent::kMaxResolution, "%d");
                 const bool res_commit = ImGui::IsItemDeactivatedAfterEdit();
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("How many cells the ground has along a side. It keeps its\n"
                                       "shape: with more cells there is room for finer detail, with\n"
                                       "fewer the detail between them is lost. Ctrl+Z brings it back.\n\n"
-                                      "Applied when you release the slider.");
+                                      "Applied with Enter, or when you let go.");
 
-                ImGui::SliderFloat("Size (m)##terrain", &terr_pending_size.value, 4.0f, 64000.0f,
-                                   "%.0f", ImGuiSliderFlags_Logarithmic);
+                schizo::editor::field::Number("Size (m)##terrain", &terr_pending_size.value, 4.0f, 64000.0f,
+                                   "%.0f");
                 const bool size_commit = ImGui::IsItemDeactivatedAfterEdit();
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("How long a side is. The ground is stretched to it, with its\n"
                                       "paint and its plants; the heights stay. Stamps, roads and\n"
                                       "water stay where they are.\n\n"
-                                      "Applied when you release the slider.");
+                                      "Applied with Enter, or when you let go.");
 
                 if (res_commit || size_commit) {
-                    // Not for a click on a slider that has moved nothing.
+                    // Not for a click on a field that has changed nothing.
                     if (terr_pending_res.value != terrain_comp->GetResolution() ||
                         std::abs(terr_pending_size.value - terrain_comp->GetSize()) > 1e-3f) {
                         ResizeTerrain(editor_state, selected_entity, terr_pending_res.value, terr_pending_size.value);
                     }
                 }
 
-                ImGui::SliderFloat("Height Scale##terrain", &terr_pending_hs.value, 0.1f, 10.0f);
+                schizo::editor::field::Number("Height Scale##terrain", &terr_pending_hs.value, 0.1f, 10.0f);
                 if (ImGui::IsItemDeactivatedAfterEdit() &&
                     std::abs(terr_pending_hs.value - terrain_comp->GetHeightScale()) > 1e-4f) {
                     terrain_comp->SetHeightScale(terr_pending_hs.value);
@@ -1493,7 +1494,7 @@ void ShowInspector(EditorState& editor_state) {
                     std::abs(terr_pending_size.value - terrain_comp->GetSize()) > 1e-3f ||
                     std::abs(terr_pending_hs.value - terrain_comp->GetHeightScale()) > 1e-4f) {
                     ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.35f, 1.0f),
-                                       "Pending — release the slider to apply.");
+                                       "Pending: press Enter, or let go, to apply.");
                 }
                 // A tool for the whole terrain: one undo step.
                 const auto whole = [&](const char* what, const char* done, const std::function<void()>& edit) {
@@ -1525,24 +1526,24 @@ void ShowInspector(EditorState& editor_state) {
                         ImGui::TextDisabled("Levels to the height where the stroke began.");
                         break;
                     case schizo::scene::TerrainBrush::Noise:
-                        ImGui::SliderFloat("Bump size##terrain", &editor_state.terrain_brush_noise, 0.5f, 40.0f);
+                        schizo::editor::field::Number("Bump size##terrain", &editor_state.terrain_brush_noise, 0.5f, 40.0f);
                         break;
                     case schizo::scene::TerrainBrush::Terrace:
-                        ImGui::SliderFloat("Step height##terrain", &editor_state.terrain_brush_step, 0.25f, 20.0f);
+                        schizo::editor::field::Number("Step height##terrain", &editor_state.terrain_brush_step, 0.25f, 20.0f);
                         break;
                     case schizo::scene::TerrainBrush::Ramp:
                         ImGui::TextDisabled("Press where the slope starts, drag to where it ends.\n"
                                             "Radius is the ramp's half-width.");
                         break;
                     case schizo::scene::TerrainBrush::Erode:
-                        ImGui::SliderFloat("Slope that holds##terrain", &editor_state.terrain_brush_talus, 0.1f, 3.0f);
+                        schizo::editor::field::Number("Slope that holds##terrain", &editor_state.terrain_brush_talus, 0.1f, 3.0f);
                         ImGui::TextDisabled("Steeper ground slides down until it is this steep.");
                         break;
                     default: break;
                 }
-                ImGui::SliderFloat("Radius##terrain",   &editor_state.terrain_brush_radius,   0.5f, 50.0f);
-                ImGui::SliderFloat("Strength##terrain", &editor_state.terrain_brush_strength, 0.01f, 5.0f);
-                ImGui::SliderFloat("Falloff##terrain",  &editor_state.terrain_brush_falloff,  0.0f, 1.0f);
+                schizo::editor::field::Number("Radius##terrain",   &editor_state.terrain_brush_radius,   0.5f, 50.0f);
+                schizo::editor::field::Number("Strength##terrain", &editor_state.terrain_brush_strength, 0.01f, 5.0f);
+                schizo::editor::field::Number("Falloff##terrain",  &editor_state.terrain_brush_falloff,  0.0f, 1.0f);
 
                 // ── Water: let it out at a spring and see where it goes ──
                 ImGui::Separator();
@@ -1552,16 +1553,16 @@ void ShowInspector(EditorState& editor_state) {
                 if (editor_state.terrain_tool == TerrainTool::Water) {
                     ImGui::TextDisabled("The water runs downhill, fills hollows into lakes up to\n"
                                         "their rim, and runs on to the sea or the edge of the land.");
-                    ImGui::SliderFloat("River width##terrainwater", &editor_state.terrain_river_width, 0.5f, 20.0f);
-                    ImGui::SliderFloat("Bed depth##terrainwater", &editor_state.terrain_river_depth, 0.1f, 10.0f);
+                    schizo::editor::field::Number("River width##terrainwater", &editor_state.terrain_river_width, 0.5f, 20.0f);
+                    schizo::editor::field::Number("Bed depth##terrainwater", &editor_state.terrain_river_depth, 0.1f, 10.0f);
                     ImGui::Combo("Bed shape##terrainwater", &editor_state.terrain_river_bed, kRiverBedItems);
                     ImGui::Checkbox("Cut the bed into the terrain##terrainwater", &editor_state.terrain_river_carve);
                 }
 
                 // ── Whole-terrain tools ──
                 if (ImGui::TreeNode("Whole terrain##terraintools")) {
-                    ImGui::SliderFloat("Height##terraingen", &editor_state.terrain_gen_height, 1.0f, 300.0f);
-                    ImGui::SliderFloat("Hill size##terraingen", &editor_state.terrain_gen_feature, 5.0f, 500.0f);
+                    schizo::editor::field::Number("Height##terraingen", &editor_state.terrain_gen_height, 1.0f, 300.0f);
+                    schizo::editor::field::Number("Hill size##terraingen", &editor_state.terrain_gen_feature, 5.0f, 500.0f);
                     ImGui::InputInt("Seed##terraingen", &editor_state.terrain_gen_seed);
                     if (ImGui::Button("Generate hills##terraingen"))
                         whole("Generate hills", "Generated hills", [&] {
@@ -1623,8 +1624,8 @@ void ShowInspector(EditorState& editor_state) {
                     if (i) ImGui::SameLine();
                     ImGui::RadioButton(rb, &editor_state.terrain_paint_layer, i);
                 }
-                ImGui::SliderFloat("Paint Strength##terrain", &editor_state.terrain_paint_strength, 0.01f, 1.0f);
-                ImGui::SliderFloat("Paint Radius##terrain",   &editor_state.terrain_brush_radius,   0.5f, 50.0f);
+                schizo::editor::field::Number("Paint Strength##terrain", &editor_state.terrain_paint_strength, 0.01f, 1.0f);
+                schizo::editor::field::Number("Paint Radius##terrain",   &editor_state.terrain_brush_radius,   0.5f, 50.0f);
 
                 // Layers by rule: rewrite the splatmap from each layer's rule
                 // (set under the layer). One undo step; paint on top after.
@@ -1667,7 +1668,7 @@ void ShowInspector(EditorState& editor_state) {
                     if (tri) {
                         float sh = terrain_comp->GetTriplanarSharpness();
                         ImGui::SetNextItemWidth(-70.0f);
-                        if (ImGui::SliderFloat("##trisharp", &sh, 1.0f, 16.0f, "%.1f")) {
+                        if (schizo::editor::field::Number("##trisharp", &sh, 1.0f, 16.0f, "%.1f")) {
                             terrain_comp->SetTriplanarSharpness(sh);
                             editor_state.editor_scene->MarkModified();
                         }
@@ -1677,7 +1678,7 @@ void ShowInspector(EditorState& editor_state) {
                     // 0.9.4: break up the textures' repeat.
                     float var = terrain_comp->GetTilingVariation();
                     ImGui::SetNextItemWidth(-70.0f);
-                    if (ImGui::SliderFloat("##tilevar", &var, 0.0f, 1.0f, "%.2f")) {
+                    if (schizo::editor::field::Number("##tilevar", &var, 0.0f, 1.0f, "%.2f")) {
                         terrain_comp->SetTilingVariation(var);
                         editor_state.editor_scene->MarkModified();
                     }
@@ -1790,13 +1791,13 @@ void ShowInspector(EditorState& editor_state) {
                             ImGui::BeginDisabled(!lr.enabled);
                             rule_changed |= ImGui::DragFloatRange2("Height##rule", &lr.min_height, &lr.max_height, 0.5f,
                                                                    -1000.0f, 1000.0f, "from %.1f", "to %.1f");
-                            rule_changed |= ImGui::SliderFloat("Height fade##rule", &lr.height_blend, 0.0f, 50.0f);
+                            rule_changed |= schizo::editor::field::Number("Height fade##rule", &lr.height_blend, 0.0f, 50.0f);
                             rule_changed |= ImGui::DragFloatRange2("Slope##rule", &lr.min_slope, &lr.max_slope, 0.5f,
                                                                    0.0f, 90.0f, "from %.0f deg", "to %.0f deg");
-                            rule_changed |= ImGui::SliderFloat("Slope fade##rule", &lr.slope_blend, 0.0f, 30.0f);
-                            rule_changed |= ImGui::SliderFloat("Break up##rule", &lr.noise, 0.0f, 1.0f);
-                            rule_changed |= ImGui::SliderFloat("Patch size##rule", &lr.noise_scale, 1.0f, 100.0f);
-                            rule_changed |= ImGui::SliderFloat("Weight##rule", &lr.weight, 0.0f, 4.0f);
+                            rule_changed |= schizo::editor::field::Number("Slope fade##rule", &lr.slope_blend, 0.0f, 30.0f);
+                            rule_changed |= schizo::editor::field::Number("Break up##rule", &lr.noise, 0.0f, 1.0f);
+                            rule_changed |= schizo::editor::field::Number("Patch size##rule", &lr.noise_scale, 1.0f, 100.0f);
+                            rule_changed |= schizo::editor::field::Number("Weight##rule", &lr.weight, 0.0f, 4.0f);
                             ImGui::EndDisabled();
                             ImGui::TreePop();
                         }
@@ -1808,8 +1809,7 @@ void ShowInspector(EditorState& editor_state) {
 
                     float t = terrain_comp->GetTiling(i);
                     ImGui::SetNextItemWidth(-70.0f);
-                    if (ImGui::SliderFloat("##tiling", &t, 1.0f, 512.0f, "%.0f",
-                                           ImGuiSliderFlags_Logarithmic)) {
+                    if (schizo::editor::field::Number("##tiling", &t, 1.0f, 512.0f, "%.0f")) {
                         terrain_comp->SetTiling(i, t);
                         editor_state.editor_scene->MarkModified();
                     }
@@ -1828,16 +1828,16 @@ void ShowInspector(EditorState& editor_state) {
                         ImGui::BeginDisabled();
                         float dummy_m = 0.0f, dummy_r = 0.0f;
                         ImGui::SetNextItemWidth(-70.0f);
-                        ImGui::SliderFloat("##metal_d", &dummy_m, 0.0f, 1.0f, "from material");
+                        schizo::editor::field::Number("##metal_d", &dummy_m, 0.0f, 1.0f, "from material");
                         ImGui::SameLine(); ImGui::TextDisabled("metallic");
                         ImGui::SetNextItemWidth(-70.0f);
-                        ImGui::SliderFloat("##rough_d", &dummy_r, 0.0f, 1.0f, "from material");
+                        schizo::editor::field::Number("##rough_d", &dummy_r, 0.0f, 1.0f, "from material");
                         ImGui::SameLine(); ImGui::TextDisabled("roughness");
                         ImGui::EndDisabled();
                     } else {
                         float me = terrain_comp->GetLayerMetallic(i);
                         ImGui::SetNextItemWidth(-70.0f);
-                        if (ImGui::SliderFloat("##metal", &me, 0.0f, 1.0f, "%.2f")) {
+                        if (schizo::editor::field::Number("##metal", &me, 0.0f, 1.0f, "%.2f")) {
                             terrain_comp->SetLayerMetallic(i, me);
                             editor_state.editor_scene->MarkModified();
                         }
@@ -1849,7 +1849,7 @@ void ShowInspector(EditorState& editor_state) {
 
                         float ro = terrain_comp->GetLayerRoughness(i);
                         ImGui::SetNextItemWidth(-70.0f);
-                        if (ImGui::SliderFloat("##rough", &ro, 0.02f, 1.0f, "%.2f")) {
+                        if (schizo::editor::field::Number("##rough", &ro, 0.02f, 1.0f, "%.2f")) {
                             terrain_comp->SetLayerRoughness(i, ro);
                             editor_state.editor_scene->MarkModified();
                         }
@@ -1860,7 +1860,7 @@ void ShowInspector(EditorState& editor_state) {
 
                         float ns = terrain_comp->GetLayerNormalScale(i);
                         ImGui::SetNextItemWidth(-70.0f);
-                        if (ImGui::SliderFloat("##nscale", &ns, 0.0f, 4.0f, "%.2f")) {
+                        if (schizo::editor::field::Number("##nscale", &ns, 0.0f, 4.0f, "%.2f")) {
                             terrain_comp->SetLayerNormalScale(i, ns);
                             editor_state.editor_scene->MarkModified();
                         }
@@ -1897,7 +1897,7 @@ void ShowInspector(EditorState& editor_state) {
                         ImGui::SetTooltip("Physical: buoyancy + swimming in Play mode.\n"
                                           "Unchecked: visual only.");
                     float tlvl = terrain_comp->GetWaterLevel();
-                    if (ImGui::SliderFloat("Water Level##terrain", &tlvl, -50.0f, 100.0f)) {
+                    if (schizo::editor::field::Number("Water Level##terrain", &tlvl, -50.0f, 100.0f)) {
                         terrain_comp->SetWaterLevel(tlvl);
                         editor_state.editor_scene->MarkModified();
                     }
@@ -1912,27 +1912,27 @@ void ShowInspector(EditorState& editor_state) {
                         editor_state.editor_scene->MarkModified();
                     }
                     float twh = terrain_comp->GetWaterWaveHeight();
-                    if (ImGui::SliderFloat("Wave Height##terrainwater", &twh, 0.0f, 2.0f)) {
+                    if (schizo::editor::field::Number("Wave Height##terrainwater", &twh, 0.0f, 2.0f)) {
                         terrain_comp->SetWaterWaveHeight(twh);
                         editor_state.editor_scene->MarkModified();
                     }
                     float tws = terrain_comp->GetWaterWaveSpeed();
-                    if (ImGui::SliderFloat("Wave Speed##terrainwater", &tws, 0.0f, 5.0f)) {
+                    if (schizo::editor::field::Number("Wave Speed##terrainwater", &tws, 0.0f, 5.0f)) {
                         terrain_comp->SetWaterWaveSpeed(tws);
                         editor_state.editor_scene->MarkModified();
                     }
                     float twsc = terrain_comp->GetWaterWaveScale();
-                    if (ImGui::SliderFloat("Wave Length##terrainwater", &twsc, 0.5f, 100.0f)) {
+                    if (schizo::editor::field::Number("Wave Length##terrainwater", &twsc, 0.5f, 100.0f)) {
                         terrain_comp->SetWaterWaveScale(twsc);
                         editor_state.editor_scene->MarkModified();
                     }
                     float tcl = terrain_comp->GetWaterClarity();
-                    if (ImGui::SliderFloat("Clarity (m)##terrainwater", &tcl, 0.05f, 20.0f)) {
+                    if (schizo::editor::field::Number("Clarity (m)##terrainwater", &tcl, 0.05f, 20.0f)) {
                         terrain_comp->SetWaterClarity(tcl);
                         editor_state.editor_scene->MarkModified();
                     }
                     float trf = terrain_comp->GetWaterReflectivity();
-                    if (ImGui::SliderFloat("Reflectivity##terrainwater", &trf, 0.0f, 1.0f)) {
+                    if (schizo::editor::field::Number("Reflectivity##terrainwater", &trf, 0.0f, 1.0f)) {
                         terrain_comp->SetWaterReflectivity(trf);
                         editor_state.editor_scene->MarkModified();
                     }
@@ -2428,23 +2428,23 @@ void ShowInspector(EditorState& editor_state) {
                     water_comp->SetShallowColor(shc); editor_state.editor_scene->MarkModified();
                 }
                 float wh = water_comp->GetWaveHeight();
-                if (ImGui::SliderFloat("Wave Height##water", &wh, 0.0f, 2.0f)) {
+                if (schizo::editor::field::Number("Wave Height##water", &wh, 0.0f, 2.0f)) {
                     water_comp->SetWaveHeight(wh); editor_state.editor_scene->MarkModified();
                 }
                 float ws = water_comp->GetWaveSpeed();
-                if (ImGui::SliderFloat("Wave Speed##water", &ws, 0.0f, 5.0f)) {
+                if (schizo::editor::field::Number("Wave Speed##water", &ws, 0.0f, 5.0f)) {
                     water_comp->SetWaveSpeed(ws); editor_state.editor_scene->MarkModified();
                 }
                 float wsc = water_comp->GetWaveScale();
-                if (ImGui::SliderFloat("Wave Length##water", &wsc, 0.5f, 100.0f)) {
+                if (schizo::editor::field::Number("Wave Length##water", &wsc, 0.5f, 100.0f)) {
                     water_comp->SetWaveScale(wsc); editor_state.editor_scene->MarkModified();
                 }
                 float cl = water_comp->GetClarity();
-                if (ImGui::SliderFloat("Clarity (m)##water", &cl, 0.05f, 20.0f)) {
+                if (schizo::editor::field::Number("Clarity (m)##water", &cl, 0.05f, 20.0f)) {
                     water_comp->SetClarity(cl); editor_state.editor_scene->MarkModified();
                 }
                 float rf = water_comp->GetReflectivity();
-                if (ImGui::SliderFloat("Reflectivity##water", &rf, 0.0f, 1.0f)) {
+                if (schizo::editor::field::Number("Reflectivity##water", &rf, 0.0f, 1.0f)) {
                     water_comp->SetReflectivity(rf); editor_state.editor_scene->MarkModified();
                 }
                 if (water_comp->IsRiver()) {
@@ -2458,7 +2458,7 @@ void ShowInspector(EditorState& editor_state) {
                 }
                 if (!water_comp->IsRiver()) {
                     int pr = water_comp->GetPriority();
-                    if (ImGui::SliderInt("Priority##water", &pr, -10, 10)) {
+                    if (schizo::editor::field::Number("Priority##water", &pr, -10, 10)) {
                         water_comp->SetPriority(pr); editor_state.editor_scene->MarkModified();
                     }
                     if (ImGui::IsItemHovered())
@@ -2486,7 +2486,7 @@ void ShowInspector(EditorState& editor_state) {
                     fog_comp->SetSize(sz); editor_state.editor_scene->MarkModified();
                 }
                 float dens = fog_comp->GetDensity();
-                if (ImGui::SliderFloat("Density##fogvol", &dens, 0.0f, 2.0f, "%.3f", ImGuiSliderFlags_Logarithmic)) {
+                if (schizo::editor::field::Number("Density##fogvol", &dens, 0.0f, 2.0f, "%.3f")) {
                     fog_comp->SetDensity(dens); editor_state.editor_scene->MarkModified();
                 }
                 if (ImGui::IsItemHovered())
@@ -2502,7 +2502,7 @@ void ShowInspector(EditorState& editor_state) {
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Light of its own (black: none). Values above 1 glow brighter.");
                 float edge = fog_comp->GetEdge();
-                if (ImGui::SliderFloat("Soft edge##fogvol", &edge, 0.0f, 1.0f)) {
+                if (schizo::editor::field::Number("Soft edge##fogvol", &edge, 0.0f, 1.0f)) {
                     fog_comp->SetEdge(edge); editor_state.editor_scene->MarkModified();
                 }
                 if (ImGui::Button("Remove Fog Volume##fogvol")) {
@@ -2570,14 +2570,14 @@ void ShowInspector(EditorState& editor_state) {
 
                     // Intensity
                     float intensity = light_comp->GetIntensity();
-                    if (ImGui::SliderFloat("Intensity##light", &intensity, 0.0f, 5.0f)) {
+                    if (schizo::editor::field::Number("Intensity##light", &intensity, 0.0f, 5.0f)) {
                         light_comp->SetIntensity(intensity);
                         editor_state.editor_scene->MarkModified();
                     }
 
                     // Temperature
                     float temperature = light_comp->GetTemperature();
-                    if (ImGui::SliderFloat("Temperature (K)##light", &temperature, 1000.0f, 10000.0f)) {
+                    if (schizo::editor::field::Number("Temperature (K)##light", &temperature, 1000.0f, 10000.0f)) {
                         light_comp->SetTemperature(temperature);
                         editor_state.editor_scene->MarkModified();
                     }
@@ -2593,7 +2593,7 @@ void ShowInspector(EditorState& editor_state) {
                         ImGui::Text("Range");
 
                         float range = light_comp->GetRange();
-                        if (ImGui::SliderFloat("Range##light", &range, 0.1f, 100.0f)) {
+                        if (schizo::editor::field::Number("Range##light", &range, 0.1f, 100.0f)) {
                             light_comp->SetRange(range);
                             editor_state.editor_scene->MarkModified();
                         }
@@ -2604,11 +2604,11 @@ void ShowInspector(EditorState& editor_state) {
                         ImGui::Text("Spot Light");
 
                         glm::vec2 angles = light_comp->GetSpotAngles();
-                        if (ImGui::SliderFloat("Inner Angle##spot", &angles.x, 0.0f, 90.0f)) {
+                        if (schizo::editor::field::Number("Inner Angle##spot", &angles.x, 0.0f, 90.0f)) {
                             light_comp->SetSpotAngles(angles.x, angles.y);
                             editor_state.editor_scene->MarkModified();
                         }
-                        if (ImGui::SliderFloat("Outer Angle##spot", &angles.y, 0.0f, 90.0f)) {
+                        if (schizo::editor::field::Number("Outer Angle##spot", &angles.y, 0.0f, 90.0f)) {
                             light_comp->SetSpotAngles(angles.x, angles.y);
                             editor_state.editor_scene->MarkModified();
                         }
@@ -2644,7 +2644,7 @@ void ShowInspector(EditorState& editor_state) {
                         ImGui::Separator();
                         ImGui::Text("Area Light (rectangle)");
                         glm::vec2 sz = light_comp->GetAreaSize();
-                        if (ImGui::SliderFloat2("Size W,H##area", &sz.x, 0.1f, 20.0f)) {
+                        if (schizo::editor::field::Number2("Size W,H##area", &sz.x, 0.1f, 20.0f)) {
                             light_comp->SetAreaSize(sz);
                             editor_state.editor_scene->MarkModified();
                         }
@@ -2756,12 +2756,12 @@ void ShowInspector(EditorState& editor_state) {
                         collider->SetMass(mass);
                         editor_state.editor_scene->MarkModified();
                     }
-                    if (float friction = collider->GetFriction(); ImGui::SliderFloat("Friction##collider", &friction, 0.0f, 1.0f, "%.2f")) {
+                    if (float friction = collider->GetFriction(); schizo::editor::field::Number("Friction##collider", &friction, 0.0f, 1.0f, "%.2f")) {
                         collider->SetFriction(friction);
                         editor_state.editor_scene->MarkModified();
                     }
                     ImGui::SetItemTooltip("0 is ice, 1 is rubber. Both that touch count. Not for people: they walk on anything.");
-                    if (float bounce = collider->GetBounce(); ImGui::SliderFloat("Bounce##collider", &bounce, 0.0f, 1.0f, "%.2f")) {
+                    if (float bounce = collider->GetBounce(); schizo::editor::field::Number("Bounce##collider", &bounce, 0.0f, 1.0f, "%.2f")) {
                         collider->SetBounce(bounce);
                         editor_state.editor_scene->MarkModified();
                     }
@@ -2850,7 +2850,7 @@ void ShowInspector(EditorState& editor_state) {
 
                 if (cam->GetProjection() == schizo::scene::CameraProjection::Perspective) {
                     float fov = cam->GetFOV();
-                    if (ImGui::SliderFloat("FOV (deg)##cam", &fov, 10.0f, 120.0f)) {
+                    if (schizo::editor::field::Number("FOV (deg)##cam", &fov, 10.0f, 120.0f)) {
                         cam->SetFOV(fov);
                         editor_state.editor_scene->MarkModified();
                     }

@@ -26,9 +26,54 @@ v0.9.53, in the viewport.
 **When the file changes**, the model in the editor changes with it. Export it again from
 Blender and look.
 
-**While an object is still a cube**, its model has not been read. The log says why: the file
+**When an object stays a cube**, its model cannot be read. The log says why: the file
 is not there, or a `.gltf` came without its `.bin`, or it is damaged. When only the picture
 is missing, the log names the picture.
+
+**While nothing is there yet**, the model is still on its way, or the graphics card has no room
+for it. See the next part.
+
+## Large maps: near first
+
+When a scene is opened, in the editor or in Play, it is there at once and its models come after:
+those around the camera first, then those further away. You can already look around, select, move
+and frame (**F**) objects whose model is not there yet. At about the same distance,
+large ones come before small ones, and what is in front of the camera before what is behind it.
+Fly somewhere else while a map loads, and the models there are next. In Play, what is near a
+player counts like what is near the camera.
+
+A map may have more models than the graphics card has memory for. Then the nearest are there and
+the furthest are not shown. Nothing further away is there while something nearer is missing.
+Models that no object uses any more leave the card after about 15 seconds, also after another
+scene was opened. A map whose models all fit keeps every one of them.
+
+**Memory for models** in the render settings says how much they may take. *Automatic* is what the
+driver gives the program, less what everything else needs, less a reserve of a sixth. The line
+below it says how many models are there, how much memory they take and, when they do not all fit,
+how far they reach. Untick *automatic* to set a limit of your own; it is saved with the other
+render settings.
+
+- The pictures of a material file (`.mat`) are read in the background too. Until they are there, the
+  object is drawn with the plain colours of its material.
+- One model is there as a whole or not at all, with its pictures. A town in one file cannot come
+  bit by bit: keep houses and streets in files of their own.
+- A model that is larger than all the memory for models is not shown, and the log names it.
+- Only what is drawn is let go. Colliders, scripts and sounds of an object far away stay.
+- Plants and characters are not part of this. The models that plants use are, and count as near.
+- The log says when the 300 m around the camera are complete (`[models] the surroundings (300 m)
+  are there`), and when everything is that there is room for (`[models] everything that is wanted is
+  there`), each with the seconds since the first picture of the scene and the memory used. How long
+  reading the scene file itself took before that is the zone `scene.load`.
+- While the Viewport is hidden nothing is drawn, and no model comes.
+
+**The second time is much faster.** The first time a `.glb` is read, its coarser levels, clusters
+and tangents are worked out. The finished model is then kept in your user folder (`cache/models`
+beside the collision shapes, at most 4 GB; what was not used for longest goes first). It is made
+again when its file changes. You may delete the folder at any time. *Make every model anew* in
+**View > Debug switches** (`GWS_NO_KEPT_MODELS=1`) does without it.
+
+*All models at once* in **View > Debug switches** (`GWS_MODELS_AT_ONCE=1`) reads every model in no
+order and keeps it, as before. A model that is on its way is a cube then.
 
 ## Size and direction
 
@@ -235,8 +280,31 @@ from `collider_triangles` (`editor/src/collider_mesh.cpp`). `ScenePlaybackManage
 finished shape of each model and gives it to the physics as often as it is placed
 (`PhysicsWorld::add_model_body`).
 
+What the picture has of a still model is kept by `AssetMeshCache`
+(`editor/include/scene_render_bridge.h`). `AssetMeshCache::frame` (`editor/src/model_stream.cpp`)
+runs once a frame before the objects are drawn. Which models are wanted, in which order and what
+goes is decided in `engine/core/world/near_first.h`, which knows no graphics card. A model takes
+these steps:
+
+1. A worker reads what the file says of itself (`GltfLoader::peek`: how far it reaches, how many
+   points), 64 files at a time. Other formats say nothing without being read, so until then their
+   object's own size and the size of the file have to do.
+2. When its turn comes, a worker reads all of it (`read_model`) into a `ReadyModel`
+   (`vulkan/vulkan_ready_model.h`): points, coarser levels, clusters, tangents and pictures, as
+   they go to the card. A finished `.glb` is kept as bytes (`vulkan/ready_model_file.h`,
+   `engine/core/assets/kept_files.h`) and only read back the next time. Raise
+   `kReadyModelVersion` when a model is made in another way than before.
+3. When there is room, a worker makes its buffers and fills staging memory (`put_on_card`).
+4. The main thread makes its materials (`finish_scene`) and records the copies into the commands
+   of that frame: 32 MB or 2 ms of them at most. It never waits for the card.
+
+What is let go lives four more frames, until no frame can need it. `Model&` stays where it is until
+`clear()`, but its `scene` can go: whoever keeps something of it from one frame to the next has to
+look at `Model::stamp`, as `SceneDraws` does, or ask again every frame. A `Mesh::DestroyListener`
+is called on the main thread when a mesh is freed. `Model::coming()` means: draw nothing.
+
 `PhysicsWorld::make_model_shape` looks for a shape in memory, then on disk
-(`engine/core/physics/shape_cache.h`), and makes it when it is in neither. It is found by a
+(`engine/core/physics/shape_cache.h`, `engine/core/assets/kept_files.h`), and makes it when it is in neither. It is found by a
 hash of the triangles together with Jolt's version and the settings it is built with, so a
 file can be unused but never out of date. By which hash a model file is known is kept beside it,
 under a hash of the file's own bytes: the file is still read at every start, but not taken apart,
@@ -257,6 +325,10 @@ comes from the first lines of its file (`collider_box`). `PlaceReady` answers wh
 `CollidersToCome` how many are missing, and `FinishColliders` waits for all. A body is held with
 `PhysicsWorld::hold`. Stop does not wait for the pieces in hand; closing the editor does. Solid plants
 are asked for in `editor/include/solid_plants.h` and nowhere else.
+
+`world_check` lets a camera walk, fly and jump through a map that does not fit, without a card, and
+`scenedraws_check` does it with one and reads back what the meshes that are drawn have in the
+card's memory.
 
 `modelimport_check` writes one plate in every format and in every way a glTF can keep it, and
 compares the picture, the collider and the cooked file with it; `model_check` loads it as the

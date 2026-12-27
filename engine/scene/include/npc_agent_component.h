@@ -9,6 +9,7 @@
 
 #include <glm/glm.hpp>
 
+#include <cstdint>
 #include <string>
 
 namespace schizo::scene {
@@ -59,6 +60,16 @@ struct NpcAgentComponent {
     float keep_distance = -1.0f;
     /// Gunfire within this distance makes it come and look.
     float hearing_range = 35.0f;
+
+    // ---- type ---------------------------------------------------------------
+    /// The enemy type it is one of: an `enemy` block's id in the project's
+    /// assets/gameplay. The values above are then the type's, but for its own.
+    /// Empty: they are all its own. (editor/include/enemy_types.h)
+    std::string type;
+    /// Which values are its own although it has a type.
+    std::uint32_t own = 0;
+    /// Which reading of the types its values are from. Not saved.
+    std::uint32_t given = 0;
 
     bool active() const { return enabled; }
     /// It hears its target this close, whichever way it looks.

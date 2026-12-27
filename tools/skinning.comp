@@ -1,7 +1,8 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // GPU compute skinning (Animation Stage 5). One thread per vertex: linear-
 // blend-skin the input vertex by up to 4 weighted bone matrices, writing a
-// plain SceneVertex (pos/nrm/uv/tangent) into the OUTPUT vertex buffer. That
+// plain CardVertex (card_vertex.h) into the OUTPUT vertex buffer. That
 // output is an ordinary vertex buffer, so the existing G-buffer / shadow /
 // cull / RT paths consume the skinned result with zero changes.
 //
@@ -21,15 +22,17 @@ struct InVertex {
 };
 layout(std430, set = 0, binding = 0) readonly buffer InBuf  { InVertex v[]; } inb;
 layout(std430, set = 0, binding = 1) readonly buffer BoneBuf { mat4 m[]; }    bones;
-// Output: a flat float array laid out EXACTLY as the 48-byte SceneVertex
-// (pos12 + nrm12 + uv8 + tangent16 = 12 floats). A std430 struct of vec3s
-// would pad to 16 and break the vertex-attribute stride, so we write floats.
-layout(std430, set = 0, binding = 2) writeonly buffer OutBuf { float data[]; } outb;
+// Output: words laid out EXACTLY as the 28-byte CardVertex (position 12, uv 8,
+// normal 4, tangent 4). A std430 struct with a vec3 would pad to 16 and break
+// the vertex-attribute stride, so we write words.
+layout(std430, set = 0, binding = 2) writeonly buffer OutBuf { uint data[]; } outb;
 
 layout(push_constant) uniform PC {
     uint vertex_count;
     uint bone_count;
 } pc;
+
+#include "card_vertex.glsl"
 
 void main() {
     const uint i = gl_GlobalInvocationID.x;
@@ -56,10 +59,12 @@ void main() {
     vec3 n = normalize(nm * nrm);
     vec3 t = normalize(nm * iv.tangent.xyz);
 
-    const uint o = i * 12u;               // 12 floats == 48-byte SceneVertex
-    outb.data[o + 0u] = p.x; outb.data[o + 1u] = p.y; outb.data[o + 2u] = p.z;
-    outb.data[o + 3u] = n.x; outb.data[o + 4u] = n.y; outb.data[o + 5u] = n.z;
-    outb.data[o + 6u] = uv.x; outb.data[o + 7u] = uv.y;
-    outb.data[o + 8u] = t.x; outb.data[o + 9u] = t.y; outb.data[o + 10u] = t.z;
-    outb.data[o + 11u] = iv.tangent.w;
+    const uint o = i * 7u;                // 7 words == CardVertex
+    outb.data[o + 0u] = floatBitsToUint(p.x);
+    outb.data[o + 1u] = floatBitsToUint(p.y);
+    outb.data[o + 2u] = floatBitsToUint(p.z);
+    outb.data[o + 3u] = floatBitsToUint(uv.x);
+    outb.data[o + 4u] = floatBitsToUint(uv.y);
+    outb.data[o + 5u] = pack_normal(n);
+    outb.data[o + 6u] = pack_tangent(t, iv.tangent.w);
 }

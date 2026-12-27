@@ -333,7 +333,7 @@ gesture works on a table and across a whole map:
 | Right drag | grabs the ground under the cursor and drags it (the point stays under the mouse) |
 | Middle drag | looks around |
 | Alt + middle drag | orbits round the point under the cursor |
-| WASD / arrows, E or Space up, Q down | fly, in metres per second: the *Fly speed* (12 m/s by default, slider in the **Camera** menu) near the ground, up to 20 times that high up; Shift x4 |
+| WASD / arrows, E or Space up, Q down | fly, in metres per second: the *Fly speed* (12 m/s by default, a number in the **Camera** menu) near the ground, up to 20 times that high up; Shift x4 |
 | Right mouse + scroll | changes the fly speed (shown in the viewport) |
 | F | flies to the selection (a terrain is framed whole) |
 | 1, 2, 3 | handles that move, rotate or scale the selection, as with **Move**, **Rotate** and **Scale** in the menu bar; the same key again hides them. While a terrain tool is on, the keys are its own |
@@ -422,11 +422,11 @@ here whatever its rules say, Shift+drag takes that back.
   An end near water joins it (see *Joining and editing rivers* above).
 - **Lake**: click inside a hollow. It fills up to where the hollow would spill
   (**Up to the rim**), or to a set **Depth** above the spot. Afterwards the
-  **Depth** slider raises or lowers that lake, as one undo step.
+  **Depth** number raises or lowers that lake, as one undo step.
 - **Follow downhill**: the old way, where the water finds its own path from
   the spot clicked.
 
-**Slope** and **Lines** (0.9.23, next to the sliders while sculpting or
+**Slope** and **Lines** (0.9.23, next to the numbers while sculpting or
 painting) draw over the ground: Slope colours it by steepness (green flat,
 yellow, fully red from 35 degrees), Lines draws lines of equal height every 2 m,
 bolder every 10 m. They are editor-only (`TerrainMaterialUniforms::overlay`,

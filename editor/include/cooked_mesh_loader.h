@@ -18,6 +18,7 @@
 // in the cooked blob becomes the mesh's LODs verbatim (so cooked LODs ARE the
 // runtime LODs — Stage 2 acceptance "cooked LODs match runtime-generated").
 
+#include "vulkan/vulkan_ready_model.h"     // what it becomes, on any thread
 #include "vulkan/vulkan_scene_mesh.h"      // SceneVertex, Mesh, Submesh, MeshLod
 #include "vulkan/vulkan_scene_material.h"  // Material, MaterialUniforms
 #include "vulkan/vulkan_texture.h"         // Texture (cooked BC7 albedo upload)
@@ -39,6 +40,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <spdlog/spdlog.h>
@@ -76,11 +78,10 @@ inline VkFormat bc_to_vk_format(assets::TexFormat f, bool srgb) {
     return VK_FORMAT_UNDEFINED;
 }
 
-/// Expand a cooked mesh blob into a GPU Mesh, preserving the cooked LOD chain.
+/// Expand a cooked mesh blob, preserving the cooked LOD chain. Empty: there is nothing in it.
 /// `view` must already be open()'d over the cooked-mesh bytes.
-inline std::unique_ptr<gws::renderer::gpu::Mesh> build_cooked_mesh(
+inline gws::renderer::gpu::ReadyMesh ready_cooked_mesh(
     const assets::CookedMeshView& view,
-    gws::renderer::gpu::VulkanDevice* device,
     CookedSceneStats* first_stats)
 {
     using gws::renderer::gpu::SceneVertex;
@@ -90,7 +91,7 @@ inline std::unique_ptr<gws::renderer::gpu::Mesh> build_cooked_mesh(
     const assets::CookedMeshHeader& h = *view.header;
     const uint32_t vcount = h.vertex_count;
     const uint32_t stride = h.vertex_stride;
-    if (vcount == 0 || h.total_index_count == 0) return nullptr;
+    if (vcount == 0 || h.total_index_count == 0) return {};
 
     // --- vertices: expand cooked stride-byte records into SceneVertex ---
     std::vector<SceneVertex> verts(vcount);
@@ -146,11 +147,10 @@ inline std::unique_ptr<gws::renderer::gpu::Mesh> build_cooked_mesh(
         sm.lods.push_back({0, h.total_index_count, 0.0f});
     }
 
-    auto mesh = gws::renderer::gpu::Mesh::create(device, verts, indices, {sm});
-    if (!mesh) return nullptr;
+    gws::renderer::gpu::ReadyMesh mesh;
     // Cooked content currently originates from OBJ, whose winding is not
     // standardised — draw both sides so back-faces never vanish.
-    mesh->set_double_sided(true);
+    mesh.double_sided = true;
 
     if (first_stats) {
         first_stats->total_vertices += vcount;
@@ -162,6 +162,9 @@ inline std::unique_ptr<gws::renderer::gpu::Mesh> build_cooked_mesh(
             first_stats->bounds_max   = glm::vec3(h.bounds_max[0], h.bounds_max[1], h.bounds_max[2]);
         }
     }
+    mesh.vertices  = std::move(verts);
+    mesh.indices   = std::move(indices);
+    mesh.submeshes = {std::move(sm)};
     return mesh;
 }
 
@@ -228,16 +231,20 @@ inline bool inspect_cooked_pak(const std::string& pak_path, CookedSceneStats& st
     return true;
 }
 
-/// Load a cooked `.pak` bundle into a renderable Scene. Returns nullptr if the
-/// file isn't a scene bundle (e.g. a `.tex.pak`) or on GPU upload failure.
-inline std::unique_ptr<gws::renderer::gpu::Scene> load_cooked_pak_scene(
+/// Reflection must know these types before an archive can rebuild them. On the main thread, once
+/// before read_cooked_pak() is given to another one: the list of types has no lock.
+inline void know_cooked_types() {
+    gws::reflect::reflect<assets::CookedMaterial>();
+    gws::reflect::reflect<assets::CookedNode>();
+    gws::reflect::reflect<assets::SceneManifest>();
+}
+
+/// A cooked `.pak` bundle, ready for the graphics card. Needs no device. Null when the file isn't
+/// a scene bundle (e.g. a `.tex.pak`).
+inline std::unique_ptr<gws::renderer::gpu::ReadyModel> read_cooked_pak(
     const std::string& pak_path,
-    gws::renderer::gpu::VulkanDevice* device,
-    gws::renderer::gpu::MaterialPool* mat_pool,
     CookedSceneStats* out_stats = nullptr)
 {
-    if (!device) { spdlog::error("[CookedLoader] null device"); return nullptr; }
-
     assets::PakFile pak;
     if (!pak.open(pak_path)) {
         spdlog::warn("[CookedLoader] could not mmap pak: {}", pak_path);
@@ -258,11 +265,7 @@ inline std::unique_ptr<gws::renderer::gpu::Scene> load_cooked_pak_scene(
         return nullptr;
     }
 
-    // Reflection must know these types before the archive can rebuild them.
-    gws::reflect::reflect<assets::CookedMaterial>();
-    gws::reflect::reflect<assets::CookedNode>();
-    gws::reflect::reflect<assets::SceneManifest>();
-
+    know_cooked_types();
     std::vector<uint8_t> manifest_bytes = reader.read(manifest_id);
     assets::SceneManifest manifest;
     if (manifest_bytes.empty() ||
@@ -271,7 +274,7 @@ inline std::unique_ptr<gws::renderer::gpu::Scene> load_cooked_pak_scene(
         return nullptr;
     }
 
-    auto scene = std::make_unique<gws::renderer::gpu::Scene>();
+    auto out = std::make_unique<gws::renderer::gpu::ReadyModel>();
     CookedSceneStats stats;
 
     // --- meshes (one per manifest.mesh_ids entry, in order) ---
@@ -280,24 +283,24 @@ inline std::unique_ptr<gws::renderer::gpu::Scene> load_cooked_pak_scene(
         assets::CookedMeshView view;
         if (mbytes.empty() || !view.open(mbytes.data(), mbytes.size())) {
             spdlog::warn("[CookedLoader] bad cooked mesh {} in {}", mid, pak_path);
-            scene->meshes.push_back(nullptr);   // keep index alignment with nodes
+            out->meshes.emplace_back();   // keep index alignment with nodes
             continue;
         }
-        scene->meshes.push_back(detail::build_cooked_mesh(view, device, &stats));
+        out->meshes.push_back(detail::ready_cooked_mesh(view, &stats));
     }
-    stats.mesh_count = static_cast<uint32_t>(scene->meshes.size());
+    stats.mesh_count = static_cast<uint32_t>(out->meshes.size());
+    make_clusters(*out);
 
     // --- materials (parameter block + cooked BC7 albedo bound by GUID) ---
     for (const assets::CookedMaterial& cm : manifest.materials) {
-        gws::renderer::gpu::MaterialUniforms params{};
-        params.base_color_factor = glm::vec4(cm.base_color[0], cm.base_color[1],
-                                             cm.base_color[2], cm.base_color[3]);
-        params.metallic_factor   = cm.metallic;
-        params.roughness_factor  = cm.roughness;
+        gws::renderer::gpu::ReadyModel::Look look;
+        look.numbers.base_color_factor = glm::vec4(cm.base_color[0], cm.base_color[1],
+                                                   cm.base_color[2], cm.base_color[3]);
+        look.numbers.metallic_factor   = cm.metallic;
+        look.numbers.roughness_factor  = cm.roughness;
 
-        // Resolve the albedo texture by GUID and upload it straight as BCn (no
+        // Resolve the albedo texture by GUID: its BCn blocks go to the card as they are (no
         // CPU decode) so the cooked material renders WITH its texture.
-        gws::renderer::gpu::Texture* albedo = nullptr;
         if (cm.albedo_tex[0]) {
             stats.linked_textures++;
             const std::string tex = cm.albedo_tex;
@@ -306,28 +309,22 @@ inline std::unique_ptr<gws::renderer::gpu::Scene> load_cooked_pak_scene(
             assets::CookedTextureView tv;
             if (!tb.empty() && tv.open(tb.data(), tb.size())) {
                 stats.resolved_textures++;
-                const auto fmt = static_cast<assets::TexFormat>(tv.header->format);
-                const VkFormat vkfmt = detail::bc_to_vk_format(fmt, /*srgb=*/true);
-                const size_t block_bytes = tb.size() - sizeof(assets::CookedTextureHeader);
-                auto t = gws::renderer::gpu::Texture::create_compressed(
-                    device, vkfmt, tv.header->width, tv.header->height,
-                    tv.header->mip_count, tv.blocks, block_bytes);
-                if (t) {
-                    albedo = t.get();
-                    scene->textures.push_back(std::move(t));
-                    stats.uploaded_textures++;
-                    spdlog::info("[CookedLoader] albedo BC7 uploaded: {}x{} {} mips -> material '{}'",
-                                 tv.header->width, tv.header->height, tv.header->mip_count, cm.name);
-                }
+                gws::renderer::gpu::ReadyPicture p;
+                p.settings.srgb                   = true;
+                p.settings.sampler.max_anisotropy = 1.0f;
+                p.width  = tv.header->width;
+                p.height = tv.header->height;
+                p.levels = tv.header->mip_count;
+                p.blocks = detail::bc_to_vk_format(static_cast<assets::TexFormat>(tv.header->format), /*srgb=*/true);
+                p.data.assign(tv.blocks, static_cast<const uint8_t*>(tb.data()) + tb.size());
+                look.pictures[0] = static_cast<int>(out->pictures.size());
+                out->pictures.push_back(std::move(p));
+                stats.uploaded_textures++;
             }
         }
-
-        auto mat = gws::renderer::gpu::Material::create(
-            mat_pool, params,
-            albedo, nullptr, nullptr, nullptr, nullptr);
-        scene->materials.push_back(std::move(mat));
+        out->looks.push_back(look);
     }
-    stats.material_count = static_cast<uint32_t>(scene->materials.size());
+    stats.material_count = static_cast<uint32_t>(out->looks.size());
     stats.node_count     = static_cast<uint32_t>(manifest.nodes.size());
 
     // --- draw items from the node hierarchy ---
@@ -341,40 +338,33 @@ inline std::unique_ptr<gws::renderer::gpu::Scene> load_cooked_pak_scene(
         world[i] = (n.parent >= 0 && static_cast<size_t>(n.parent) < i)
                        ? world[n.parent] * local
                        : local;
-        if (n.mesh < 0 || static_cast<size_t>(n.mesh) >= scene->meshes.size()) continue;
-        gws::renderer::gpu::Mesh* mesh = scene->meshes[n.mesh].get();
-        if (!mesh) continue;
-        gws::renderer::gpu::Material* mat =
-            (n.material >= 0 && static_cast<size_t>(n.material) < scene->materials.size())
-                ? scene->materials[n.material].get() : nullptr;
-
-        gws::renderer::gpu::DrawItem di;
-        di.mesh          = mesh;
-        di.material      = mat;
-        di.model         = world[i];
-        di.submesh_index = 0;
-        di.is_blend      = false;
-        scene->draw_items.push_back(di);
+        if (n.mesh < 0 || static_cast<size_t>(n.mesh) >= out->meshes.size() || out->meshes[n.mesh].indices.empty()) continue;
+        out->draws.push_back({static_cast<uint32_t>(n.mesh), 0, n.material, world[i], false});
     }
 
     // Fallback: a bundle with meshes but no mesh-bearing nodes still renders.
-    if (scene->draw_items.empty()) {
-        for (auto& m : scene->meshes) {
-            if (!m) continue;
-            gws::renderer::gpu::DrawItem di;
-            di.mesh = m.get();
-            di.material = scene->materials.empty() ? nullptr : scene->materials[0].get();
-            di.model = glm::mat4(1.0f);
-            scene->draw_items.push_back(di);
-        }
-    }
+    if (out->draws.empty())
+        for (size_t m = 0; m < out->meshes.size(); ++m)
+            if (!out->meshes[m].indices.empty()) out->draws.push_back({static_cast<uint32_t>(m), 0, out->looks.empty() ? -1 : 0, glm::mat4(1.0f), false});
 
-    if (scene->draw_items.empty()) {
+    if (out->draws.empty()) {
         spdlog::warn("[CookedLoader] {} produced no draw items", pak_path);
         return nullptr;
     }
     if (out_stats) *out_stats = stats;
-    return scene;
+    return out;
+}
+
+/// The same on the card. Null too when there is no memory for it there.
+inline std::unique_ptr<gws::renderer::gpu::Scene> load_cooked_pak_scene(
+    const std::string& pak_path,
+    gws::renderer::gpu::VulkanDevice* device,
+    gws::renderer::gpu::MaterialPool* mat_pool,
+    CookedSceneStats* out_stats = nullptr)
+{
+    if (!device) { spdlog::error("[CookedLoader] null device"); return nullptr; }
+    const auto model = read_cooked_pak(pak_path, out_stats);
+    return model ? gws::renderer::gpu::build_scene(*model, device, mat_pool, nullptr) : nullptr;
 }
 
 }  // namespace schizo::editor

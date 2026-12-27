@@ -1,4 +1,5 @@
 #include "terrain_stamp_tools.h"
+#include "number_field.h"
 
 #include "all_cores.h"
 #include "editor_scene.h"
@@ -115,7 +116,7 @@ bool Name(std::string& name) {
 }
 bool PaintsLayer(int& layer) {
     int shown = layer + 1;      // 0 is none
-    if (!ImGui::SliderInt("Paints layer", &shown, 0, schizo::scene::kTerrainLayers, shown == 0 ? "none" : "%d")) return false;
+    if (!schizo::editor::field::Number("Paints layer", &shown, 0, schizo::scene::kTerrainLayers, shown == 0 ? "none" : "%d")) return false;
     layer = shown - 1;
     return true;
 }
@@ -132,11 +133,11 @@ void ShowStamp(TerrainStamp& s, const char*& what) {
     if (ImGui::DragFloat("Radius", &s.radius, 0.1f, 0.5f, 5000.0f)) what = "Resize a stamp";
     if (ImGui::DragFloat(s.shape == TerrainStamp::Flatten ? "Level" : s.shape == TerrainStamp::Crater ? "Depth" : "Height", &s.height, 0.1f))
         what = "Change a stamp's height";
-    if (ImGui::SliderFloat("Soft edge", &s.falloff, 0.0f, 1.0f)) what = "Change a stamp's edge";
+    if (schizo::editor::field::Number("Soft edge", &s.falloff, 0.0f, 1.0f)) what = "Change a stamp's edge";
     if (ImGui::DragFloat("Turn", &s.rotation, 0.5f, -360.0f, 360.0f, "%.0f deg")) what = "Turn a stamp";
     if (ImGui::DragFloat("Stretch", &s.stretch, 0.01f, 0.2f, 8.0f)) what = "Stretch a stamp";
     if (s.shape == TerrainStamp::Mountain) {
-        if (ImGui::SliderFloat("Roughness", &s.roughness, 0.0f, 1.0f)) what = "Change a mountain's roughness";
+        if (schizo::editor::field::Number("Roughness", &s.roughness, 0.0f, 1.0f)) what = "Change a mountain's roughness";
         int seed = static_cast<int>(s.seed);
         if (ImGui::InputInt("Seed", &seed)) { s.seed = static_cast<std::uint32_t>(seed); what = "Change a mountain's seed"; }
     }

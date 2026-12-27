@@ -137,7 +137,15 @@ AssetWatcher::~AssetWatcher() = default;
 AssetWatcher::AssetWatcher(AssetWatcher&&) noexcept = default;
 AssetWatcher& AssetWatcher::operator=(AssetWatcher&&) noexcept = default;
 
+AssetWatcher::State AssetWatcher::look(const std::string& path) { return stat_file(path); }
+
 uint64_t AssetWatcher::watch(std::string path, Callback on_change) {
+    if (path.empty() || !on_change) return 0;
+    const State now = stat_file(path);
+    return watch(std::move(path), now, std::move(on_change));
+}
+
+uint64_t AssetWatcher::watch(std::string path, const State& now, Callback on_change) {
     if (path.empty() || !on_change) return 0;
 
     Entry e;
@@ -146,7 +154,6 @@ uint64_t AssetWatcher::watch(std::string path, Callback on_change) {
     e.on_change = std::move(on_change);
     // Seed with the CURRENT state so merely starting to watch never fires a
     // change. Watching a file must not itself look like an edit.
-    const State now = stat_file(e.path);
     e.exists = now.exists;
     e.mtime  = now.mtime;
     e.size   = now.size;

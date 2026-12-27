@@ -6,5 +6,5 @@ cmake_minimum_required(VERSION 3.20)
 # ABI-defining compile definitions to this lib's sources.
 add_library(gws_physics STATIC jolt_physics.cpp shape_cache.cpp)
 target_include_directories(gws_physics PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(gws_physics PUBLIC glm PRIVATE Jolt gws_profiler)
+target_link_libraries(gws_physics PUBLIC glm gws_assets PRIVATE Jolt gws_profiler)
 target_compile_features(gws_physics PUBLIC cxx_std_20)

@@ -1,4 +1,5 @@
 #include "live_panel.h"
+#include "number_field.h"
 
 #include "profiler/live_switches.h"
 #include "vulkan/vulkan_device.h"
@@ -309,7 +310,7 @@ void LivePanel::draw(bool* open, float cpu_ms, float gpu_ms) {
                 }
             } else {
                 ImGui::SetNextItemWidth(160);
-                if (ImGui::SliderInt(in.label, &v, lo, hi)) apply(i, true, static_cast<float>(v));
+                if (schizo::editor::field::Number(in.label, &v, lo, hi)) apply(i, true, static_cast<float>(v));
             }
             break;
         }
@@ -323,7 +324,7 @@ void LivePanel::draw(bool* open, float cpu_ms, float gpu_ms) {
             ImGui::BeginDisabled(!over && !start);
             // A number follows the slider without a picture each step: the
             // picture is the one from before the drag started.
-            if (ImGui::SliderFloat(in.label, &v, in.min, in.max, "%.2f")) {
+            if (schizo::editor::field::Number(in.label, &v, in.min, in.max, "%.2f")) {
                 const bool keep = auto_picture_;
                 if (ImGui::IsItemActivated() == false) auto_picture_ = false;
                 apply(i, true, v);

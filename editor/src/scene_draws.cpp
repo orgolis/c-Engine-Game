@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <utility>
 
 namespace schizo::editor {
@@ -231,9 +232,11 @@ bool SceneDraws::find(const sc::Entity& e, const From& from, Known& k) {
         k.model = &from.models.model(e.GetMeshComponent()->mesh_path, from.device, from.pool, from.textures);
 
     // An imported model has materials of its own, and they are usually why it looks right. The
-    // object's own takes their place only when it says so. While there is no model, its shape is seen.
+    // object's own takes their place only when it says so. When its file cannot be read, its shape is
+    // seen, and nothing while it is on its way.
     const bool here = k.model && k.model->scene;
-    const bool own  = k.renderer && (here ? k.replaces : k.shape != nullptr);
+    const bool none = k.model && k.model->coming();
+    const bool own  = k.renderer && (here ? k.replaces : !none && k.shape);
     if (!own) {
         k.material = {};
         k.file     = nullptr;
@@ -258,7 +261,7 @@ bool SceneDraws::find(const sc::Entity& e, const From& from, Known& k) {
         const bool one   = own && k.material;
         return k.count(draws, blend || (one && k.clear) ? draws : one ? k.model->n_blend : k.model->n_through);
     }
-    return k.shape && k.material ? k.count(1, blend || k.clear ? 1 : 0) : k.count(0, 0);
+    return k.shape && k.material && !none ? k.count(1, blend || k.clear ? 1 : 0) : k.count(0, 0);
 }
 
 bool SceneDraws::Limit::away(const glm::vec3& eye) const {
@@ -294,6 +297,24 @@ bool SceneDraws::measure(const Entities& ents, const From& from, bool anew) {
         if (const bool away = l.away(from.eye); away != k.away) other |= k.show(!away);
     }
     return other;
+}
+
+/// Who shows which model, and where: the models come near first (AssetMeshCache::users).
+void SceneDraws::tell_users(const Entities& ents, const From& from) {
+    std::vector<AssetMeshCache::User> all(ents.size());
+    spread(parts_of(ents.size()), kPart, [&](size_t p) {
+        for (size_t i = p * kPart, last = std::min(ents.size(), i + kPart); i < last; ++i) {
+            const Known& k = known_[at_[i]];
+            if (k.kind == Known::Model && k.model) {
+                all[i] = {k.model, k.model->box.transform(k.place), false};
+            } else if (k.kind == Known::Nothing && ents[i]) {
+                const sc::Entity&  e    = *ents[i];      // (only looked at: it does not count as changed)
+                const std::string& path = e.GetMeshComponent()->mesh_path;      // switched off
+                if (!path.empty()) all[i] = {from.models.known(path), {}, true};
+            }
+        }
+    });
+    from.models.users(all, scene_);
 }
 
 /// A terrain's pieces (terrain_meshes.h), as they are now.
@@ -413,9 +434,18 @@ void SceneDraws::make(const sc::Scene& scene, const From& from, bool full) {
     {
         GWS_PROFILE_ZONE("draw.find");
         const uint64_t models = from.models.changes(), files = from.files.changes();
-        if (models != models_ || files != files_ || again_) {      // a model came or went, a .mat changed: everybody asks again
+        if (files != files_ || again_) {      // a .mat changed: everybody asks again
             changed_.resize(ents.size());
             for (size_t i = 0; i < changed_.size(); ++i) changed_[i] = static_cast<uint32_t>(i);
+        } else if (models != models_) {       // models came or went: those that show one of them
+            again_too_.clear();
+            for (uint32_t i = 0; i < ents.size(); ++i)
+                if (const Known& k = known_[at_[i]]; k.kind == Known::Model && k.model && k.model->changed() > models_) again_too_.push_back(i);
+            if (!again_too_.empty()) {
+                changed_.insert(changed_.end(), again_too_.begin(), again_too_.end());
+                std::sort(changed_.begin(), changed_.end());
+                changed_.erase(std::unique(changed_.begin(), changed_.end()), changed_.end());
+            }
         }
         models_ = models;
         files_  = files;
@@ -464,6 +494,7 @@ void SceneDraws::build(const std::shared_ptr<sc::Scene>& scene, const From& from
         return;
     }
     make(*scene, from, ::gws::live::on(::gws::live::DrawFull));
+    if (from.models.ask_for_users(scene_)) tell_users(scene->GetEntities(), from);
     {
         GWS_PROFILE_ZONE("draw.copy");      // (the renderer sorts and adds to what it gets)
         hand_over(solid, through);
