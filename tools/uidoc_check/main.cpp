@@ -4,6 +4,7 @@
 // setting text, and lines it cannot read.
 // ============================================================================
 #include "ui/ui_document.h"
+#include "ui/rich_text.h"
 
 #include <cmath>
 #include <cstdio>
@@ -282,6 +283,124 @@ int main() {
     }
 
     // Lines it cannot read.
+    // A game's texts, one file per language.
+    {
+        std::vector<std::string> wrong;
+        auto en = TextTable::parse("\xEF\xBB\xBF# English\r\nmenu.start = Start\r\nhud.ammo = {player.ammo} of {player.reserve}\n\n"
+                                   "item.sword = Sword\nwin = {text.item.sword} = yours\\nWell done\n", &wrong);
+        check("texts: comments, Windows line ends, a second '=', \\n",
+              wrong.empty() && en.size() == 4 && en["menu.start"] == "Start" && en["win"] == "{text.item.sword} = yours\nWell done");
+        auto de = TextTable::parse("menu.start = Los\nhud.ammo = {player.ammo} von {player.reserve}\nmenu.start = Start\nno sign\na b = c\n", &wrong);
+        check("texts: what cannot be read is named with its line", wrong.size() == 3 && wrong[0].rfind("line 3", 0) == 0 && de.size() == 2 && de["menu.start"] == "Los");
+
+        TextTable words;
+        words.set(en, de);
+        check("texts: the chosen language, what it lacks from the first one, an unknown name as it is",
+              words.filled("> {text.menu.start} <") == "> Los <" && words.filled("{text.win}") == "Sword = yours\nWell done" &&
+              words.filled("{text.nope} {time}") == "nope {time}" && words.missing() == std::vector<std::string>{"item.sword", "win"});
+        words.set({{"a", "{text.b}"}, {"b", "{text.a}"}}, {});
+        check("texts: two that name each other come to an end", !words.filled("{text.a}").empty());
+        words.set(en, de);
+
+        auto doc = parse_ui_document("button id=start text=\"{text.menu.start}\"\nlabel id=ammo text=\"{text.hud.ammo}\"\n"
+                                     "label id=thing text=\"{item.name}\"\nslots id=bag cols=1 rows=1 bind=player.inventory\n");
+        const auto live = [](const std::string& s) {
+            UiValue v;
+            v.found = true;
+            if (s == "item.name") v.text = "{text.item.sword}";
+            else v.value = s == "player.ammo" ? 17 : 90;
+            return v;
+        };
+        const auto slots = [](const std::string&) { return std::vector<UiSlot>{{"{text.item.sword}", 1, ""}}; };
+        refresh_ui_bindings(*doc, live, slots, {}, words);
+        check("texts: in a document, with live values in them, and in the names the game hands over",
+              dynamic_cast<Button*>(doc->ids["start"])->text == "Los" && dynamic_cast<Label*>(doc->ids["ammo"])->text == "17 von 90" &&
+              dynamic_cast<Label*>(doc->ids["thing"])->text == "Sword" && doc->grids[0].grid->slots[0].name == "Sword");
+        words.set(en, {});
+        refresh_ui_bindings(*doc, live, slots, {}, words);
+        check("texts: another language at the next frame", dynamic_cast<Button*>(doc->ids["start"])->text == "Start");
+    }
+
+    // A list that scrolls, with columns.
+    {
+        std::string file = "list id=shop anchor=top_left x=0 y=0 w=600 h=440 row=40 columns=\"name={text.item}; 2=Price:100:right\"\n"
+                           "row list=shop text=\"Potion | 25 gold\"\nrow list=nowhere text=\"x\"\n";
+        auto doc = parse_ui_document(file);
+        check("list: a line for a list that is not there is reported", doc->errors.size() == 1 && doc->lists.size() == 1);
+        ListView& l = *doc->lists[0].list;
+        const auto none = [](const std::string&) { return UiValue{}; };
+        TextTable words;
+        words.set({{"item", "Thing"}, {"sword", "Sword"}}, {});
+        const auto frame = [&] {
+            refresh_ui_bindings(*doc, none, {}, {}, words);
+            doc->canvas.layout(1920.0f, 1080.0f);
+            l.tick(1.0f);
+        };
+        frame();
+        check("list: lines and titles from the file", l.rows.size() == 1 && l.rows[0].name == "Potion" && ListView::cell(l.rows[0], "2") == "25 gold" && l.columns[0].title == "Thing");
+
+        std::string many = "{text.sword} | 1 gold\n";
+        for (int n = 1; n < 1000; ++n) many += "Thing " + std::to_string(n) + " | " + std::to_string(n) + " gold\n";
+        check("list: a script gives it its lines", set_ui_text(*doc, "shop", many));
+        frame();
+        UiDrawList dl;
+        l.paint(dl);
+        size_t texts = 0, clips = 0;
+        for (const auto& c : dl) { texts += c.type == UiCmdType::Text; clips += c.type == UiCmdType::Clip ? 1 : 0; }
+        check("list: of 1,000 lines only those that are seen are drawn", l.rows.size() == 1000 && l.rows[0].name == "Sword" && l.fitting() == 10 && texts <= 2 + 2 * 12 && clips == 1);
+
+        int clicked = -1;
+        l.on_click = [&](int r) { clicked = r; };
+        const auto click = [&](float x, float y) { doc->canvas.pointer_move(x, y); doc->canvas.pointer_button(true); doc->canvas.pointer_button(false); };
+        click(50.0f, 40.0f + 40.0f * 2 + 5.0f);              // under the titles
+        check("list: a click picks the line under it", clicked == 2 && l.shown() == 2);
+        doc->canvas.pointer_wheel(-2.0f);
+        frame();
+        click(50.0f, 45.0f);
+        check("list: the wheel moves it, a click after that picks what stands there", l.first() == 6.0f && clicked == 6);
+        doc->canvas.pointer_wheel(100.0f);
+        frame();
+        check("list: not beyond its beginning", l.first() == 0.0f);
+        clicked = -1;
+        doc->canvas.pointer_move(595.0f, 45.0f);
+        doc->canvas.pointer_button(true);
+        doc->canvas.pointer_move(800.0f, 2000.0f);           // the bar is held, wherever the mouse goes
+        frame();
+        const float end = l.first();
+        doc->canvas.pointer_button(false);
+        check("list: its bar pulled down goes to the end, and is no click on a line", end == 990.0f && clicked == -1);
+        l.scroll_to(0.0f, true);
+        frame();
+        doc->canvas.pointer_step({0, 0}, true);
+        for (int n = 0; n < 25; ++n) { doc->canvas.pointer_step({0, 1}, false); frame(); }
+        doc->canvas.pointer_button(true);
+        doc->canvas.pointer_button(false);
+        check("list: a gamepad goes down through all of it", clicked == 25 && l.first() == 16.0f);
+        set_ui_text(*doc, "shop", "one\ntwo");
+        frame();
+        check("list: fewer lines, back to where there are some", l.first() == 0.0f && l.selected == -1);
+
+        auto bag = parse_ui_document("list id=bag w=300 h=200 bind=player.inventory\nlabel id=t text=\"{bag.name} {bag.rows}\"\n");
+        const auto slots = [](const std::string&) { return std::vector<UiSlot>{{"Rope", 2, "tool"}, {"Lamp", 1, "tool"}}; };
+        bag->lists[0].list->selected = 1;
+        refresh_ui_bindings(*bag, none, slots);
+        check("list: bound to the game, its picked line in a text", dynamic_cast<Label*>(bag->ids["t"])->text == "Lamp 2" && !set_ui_text(*bag, "bag", "x"));
+    }
+
+    // Marks inside a text.
+    {
+        const MeasureText ten = [](const std::string& s, float, bool) { return 10.0f * static_cast<float>(s.size()); };
+        auto l = lay_out("You have <c=#ff0000>12 <b>gold</></> <icon=a.png> now", 20.0f, false, 0.0f, ten);
+        check("marks: colour, bold and an icon in one line",
+              l.size() == 1 && l[0].pieces.size() == 6 && l[0].pieces[1].own_color && l[0].pieces[1].color.r == 1.0f && !l[0].pieces[1].bold &&
+              l[0].pieces[2].bold && l[0].pieces[2].own_color && l[0].pieces[4].icon && l[0].pieces[4].text == "a.png" &&
+              !l[0].pieces[5].own_color && close_to(l[0].w, 90 + 30 + 40 + 10 + 20 + 40));
+        l = lay_out("a < b and <x> c", 20.0f, false, 0.0f, ten);
+        check("marks: what is none stays text", l[0].pieces.size() == 1 && l[0].pieces[0].text == "a < b and <x> c");
+        l = lay_out("one two <s=2>three</s> four\nfive", 20.0f, false, 80.0f, ten);
+        check("marks: lines end between words, and at \\n", l.size() == 4 && l[0].pieces[0].text == "one two" && l[1].pieces[0].text == "three" && l[1].h == 40.0f && l[3].pieces[0].text == "five");
+    }
+
     auto bad = parse_ui_document("ui modal sideways\nslider id=s\nlabel id=l anchor=middle text=hi\nbutton text=\"No id\"\n");
     check("bad lines are reported with their line numbers, the rest still builds",
           bad->errors.size() == 4 && bad->errors[0].rfind("line 1:", 0) == 0 && bad->errors[1].rfind("line 2:", 0) == 0 &&

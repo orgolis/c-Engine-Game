@@ -125,11 +125,16 @@ bool VulkanTransparentPass::create_scene_copy() {
     uint32_t mips = 1;
     for (uint32_t m = std::max(width_, height_); m > 8; m >>= 1) ++mips;
     scene_copy_mips_ = mips;
+    // Each level is blitted from the one before. A card need not be able to blit into the small
+    // format of the lit scene: there the copy has 16 bits a channel.
+    VkFormatProperties can{};
+    vkGetPhysicalDeviceFormatProperties(device_->get_physical_device(), hdr_format_, &can);
+    scene_copy_format_ = (can.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) ? hdr_format_ : VK_FORMAT_R16G16B16A16_SFLOAT;
 
     VkImageCreateInfo ii{};
     ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ii.imageType     = VK_IMAGE_TYPE_2D;
-    ii.format        = hdr_format_;
+    ii.format        = scene_copy_format_;
     ii.extent        = {width_, height_, 1};
     ii.mipLevels     = mips;
     ii.arrayLayers   = 1;
@@ -144,7 +149,7 @@ bool VulkanTransparentPass::create_scene_copy() {
     vi.sType                       = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vi.image                       = scene_copy_image_;
     vi.viewType                    = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format                      = hdr_format_;
+    vi.format                      = scene_copy_format_;
     vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     vi.subresourceRange.levelCount = mips;
     vi.subresourceRange.layerCount = 1;
@@ -231,8 +236,17 @@ void VulkanTransparentPass::copy_scene(VkCommandBuffer cmd) {
     cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     const VkExtent2D filled = drawn(width_, height_);
     cp.extent = {filled.width, filled.height, 1};
-    vkCmdCopyImage(cmd, scene_source_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                   scene_copy_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    if (scene_copy_format_ == hdr_format_)
+        vkCmdCopyImage(cmd, scene_source_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       scene_copy_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    else {                                                            // (a copy does not convert)
+        VkImageBlit whole{};
+        whole.srcSubresource = cp.srcSubresource;
+        whole.dstSubresource = cp.dstSubresource;
+        whole.srcOffsets[1] = whole.dstOffsets[1] = {static_cast<int32_t>(filled.width), static_cast<int32_t>(filled.height), 1};
+        vkCmdBlitImage(cmd, scene_source_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       scene_copy_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &whole, VK_FILTER_NEAREST);
+    }
     barrier(scene_source_, 0, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ro,
             VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT,

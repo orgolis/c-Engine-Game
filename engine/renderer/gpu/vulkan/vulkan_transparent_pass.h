@@ -205,6 +205,7 @@ private:
     VkImageView    scene_copy_view_   = VK_NULL_HANDLE;
     GpuMemory      scene_copy_memory_ = VK_NULL_HANDLE;
     uint32_t       scene_copy_mips_   = 1;
+    VkFormat       scene_copy_format_ = VK_FORMAT_UNDEFINED;   // the lit image's, where the card can blit into it
     float          fog_far_           = 0.0f;   // 0: no fog over the transparent surfaces
     bool           scene_copy_ready_  = false;            // in SHADER_READ_ONLY at least once
     VkSampler      scene_sampler_     = VK_NULL_HANDLE;   // linear, mip-mapped, clamped

@@ -1,5 +1,7 @@
 #include "play_step.h"
 
+#include <spdlog/spdlog.h>
+
 #include "ability_objects.h"
 #include "ecs/gameplay_ability_cast.h"
 #include "ecs/gameplay_movement.h"
@@ -8,6 +10,7 @@
 #include "ecs_bridge.h"
 #include "entity.h"
 #include "physics_ray.h"
+#include "game_texts.h"
 #include "play_save.h"                   // play_message, play_camera_shake
 #include "play_test_host.h"
 #include "profiler/profiler.h"
@@ -39,6 +42,7 @@ const T* of_player(const ScenePlaybackManager& play, EcsSceneBridge& bridge) {
 bool StartPlayWorld(const std::shared_ptr<schizo::scene::Scene>& scene, EcsSceneBridge* bridge, ScenePlaybackManager& play,
                     schizo::ai::NavMesh& navmesh, NavBakeStats& stats) {
     if (bridge) bridge->clear_play();
+    for (const auto& wrong : game_texts().read()) spdlog::warn("[texts] {}", wrong);   // edited since the last time
     play_message() = {};          // its time counts from the start of Play
     play_camera_shake() = 0.0f;
     { GWS_PROFILE_ZONE("play.navmesh_bake"); bake_navmesh_for_play(scene, navmesh, stats); }

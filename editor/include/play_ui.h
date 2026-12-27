@@ -17,13 +17,16 @@
 //   player.weapon        the weapon's name
 //   flag.<key>           a world flag
 //   time                 seconds of play
+//   text.<id>            a line of the project's texts (game_texts.h)
 //
 // With a gamepad the pointer goes from one button (or cell) to the next: `pad`,
 // filled each frame by play_controls.cpp.
 //
 // The format is ui/ui_document.h (checked by tools/uidoc_check).
 
+#include "game_texts.h"
 #include "ui/ui_document.h"
+#include "ui_text.h"
 
 #include <imgui.h>
 
@@ -42,22 +45,6 @@
 #include <vector>
 
 namespace schizo::editor {
-
-/// Whether the window encodes to sRGB as it is written (an sRGB swapchain).
-/// Then colours meant as they look -- a UI document's, the game HUD's -- are
-/// handed over linear, or they would be encoded twice and come out pale.
-inline bool& ui_output_srgb() { static bool v = false; return v; }
-
-/// A colour as it should look (0..255 per channel) for the game's overlays.
-inline ImU32 hud32(int r, int g, int b, int a = 255) {
-    if (!ui_output_srgb()) return IM_COL32(r, g, b, a);
-    auto lin = [](int v) {
-        const float c = std::clamp(v, 0, 255) / 255.0f;
-        const float l = c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
-        return static_cast<int>(l * 255.0f + 0.5f);
-    };
-    return IM_COL32(lin(r), lin(g), lin(b), a);
-}
 
 class PlayUi {
 public:
@@ -90,6 +77,10 @@ public:
         for (auto& g : doc->grids) {
             const std::string gid = g.id;
             g.grid->on_click = [this, gid](int cell) { clicks_.push_back({gid, cell}); };
+        }
+        for (auto& l : doc->lists) {
+            const std::string lid = l.id;
+            l.list->on_click = [this, lid](int row) { clicks_.push_back({lid, row}); };
         }
         // A skill tree's box: the click its game rules hear for that skill
         // (`learn_<skill>` -- what a Learn button of its own would send).
@@ -143,7 +134,7 @@ public:
     /// Fill the live values (call once a frame, where the game is at hand).
     void refresh(const schizo::ui::UiLookup& lookup, const schizo::ui::UiSlotLookup& slots = {},
                  const schizo::ui::UiTreeLookup& trees = {}) {
-        for (auto& d : docs_) schizo::ui::refresh_ui_bindings(*d, lookup, slots, trees);
+        for (auto& d : docs_) schizo::ui::refresh_ui_bindings(*d, lookup, slots, trees, game_texts().table());
     }
     /// Does a shown document show this live value (a grid bound to it, or
     /// {it} in a text)? The game's own HUD steps back for what a document
@@ -151,19 +142,24 @@ public:
     bool binds(const std::string& source) const {
         for (const auto& d : docs_) {
             for (const auto& g : d->grids) if (g.source == source) return true;
-            for (const auto& t : d->texts) if (t.templ.find("{" + source) != std::string::npos) return true;
+            for (const auto& l : d->lists) if (l.source == source) return true;
+            for (const auto& t : d->texts) if (game_texts().shown(t.templ).find("{" + source) != std::string::npos) return true;
         }
         return false;
     }
-    /// The selected cell of a slots grid in a shown document (-1: none).
+    /// The selected cell of a slots grid, or line of a list, in a shown document (-1: none).
     int selected(const std::string& path, const std::string& id) const {
         const auto* d = find(norm(path));
         if (!d) return -1;
         for (const auto& g : d->grids) if (g.id == id) return g.grid->shown();
+        for (const auto& l : d->lists) if (l.id == id) return l.list->shown();
         return -1;
     }
     /// Pick a cell of a shown slots grid, as a click on it would (tests).
     bool pick(const std::string& id, int cell) {
+        for (auto& d : docs_)
+            for (auto& l : d->lists)
+                if (l.id == id) { l.list->selected = cell; l.list->show(cell); return true; }
         for (auto& d : docs_)
             for (auto& g : d->grids)
                 if (g.id == id) { g.grid->selected = cell; return true; }
@@ -186,6 +182,7 @@ public:
         out->PushClipRect(vmin, vmax, true);
         for (auto& d : docs_) {
             d->canvas.layout(w, h);
+            for (auto& l : d->lists) l.list->tick(io.DeltaTime);
             if (pad.on && d.get() == top_modal) {
                 d->canvas.pointer_step(pad.step, pad_at_ != d->path);
                 pad_at_ = d->path;
@@ -193,6 +190,7 @@ public:
                 if (pad.release) d->canvas.pointer_button(false);
             } else if (pointer && d.get() == top_modal) {
                 d->canvas.pointer_move(io.MousePos.x - vmin.x, io.MousePos.y - vmin.y);
+                d->canvas.pointer_wheel(io.MouseWheel);
                 if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) d->canvas.pointer_button(true);
                 if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) d->canvas.pointer_button(false);
             }
@@ -229,20 +227,6 @@ private:
         auto b = [](float v) { return static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
         return hud32(b(c.r), b(c.g), b(c.b), b(c.a));
     }
-    /// The bold face loaded beside the regular one (imgui_vulkan.cpp names it "UiBold"); else the regular.
-    static ImFont* bold_font() {
-        static ImFont* bold = [] {
-            ImFontAtlas* atlas = ImGui::GetIO().Fonts;
-            for (ImFont* f : atlas->Fonts)
-                if (f && std::string(f->GetDebugName()).rfind("UiBold", 0) == 0) return f;
-            return static_cast<ImFont*>(nullptr);
-        }();
-        return bold ? bold : ImGui::GetFont();
-    }
-public:
-    /// The host turns an image path into a drawable texture (null: not drawn).
-    static std::function<void*(const std::string&)>& image_source() { static std::function<void*(const std::string&)> f; return f; }
-private:
     static void draw(const schizo::ui::UiDrawList& dl, float scale, ImDrawList* out, ImVec2 o) {
         for (const auto& c : dl) {
             const ImVec2 mn(o.x + c.rect.x, o.y + c.rect.y), mx(mn.x + c.rect.w, mn.y + c.rect.h);
@@ -263,23 +247,29 @@ private:
                 }
             } else if (c.type == schizo::ui::UiCmdType::Image) {
                 // An image: a texture id, else a project path resolved (and cached) by the host.
-                void* tex = c.texture ? reinterpret_cast<void*>(c.texture) : (image_source() && !c.text.empty() ? image_source()(c.text) : nullptr);
+                void* tex = c.texture ? reinterpret_cast<void*>(c.texture) : (ui_image_source() && !c.text.empty() ? ui_image_source()(c.text) : nullptr);
                 if (tex) out->AddImage((ImTextureID)(intptr_t)tex, mn, mx, ImVec2(0, 0), ImVec2(1, 1), col(c.color));
             } else if (c.type == schizo::ui::UiCmdType::Line) {
                 out->AddLine(mn, mx, col(c.color), std::max(1.0f, c.font_size * scale));
+            } else if (c.type == schizo::ui::UiCmdType::Clip) {
+                out->PushClipRect(mn, mx, true);
+            } else if (c.type == schizo::ui::UiCmdType::Unclip) {
+                out->PopClipRect();
             } else if (c.type == schizo::ui::UiCmdType::Text && !c.text.empty()) {
-                ImFont* font = c.bold ? bold_font() : ImGui::GetFont();
                 const float size = std::max(6.0f, c.font_size * scale);
-                const ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, 0.0f, c.text.c_str());
+                const UiText t(c.text, size, c.bold, c.wrap ? c.rect.w : 0.0f);
                 float x = mn.x;
-                if (c.align == schizo::ui::UiAlign::Center) x = mn.x + (c.rect.w - ts.x) * 0.5f;
-                else if (c.align == schizo::ui::UiAlign::Right) x = mx.x - ts.x;
-                const float y = mn.y + (c.rect.h - ts.y) * 0.5f;
+                if (c.align == schizo::ui::UiAlign::Center) x = mn.x + (c.rect.w - t.extent.x) * 0.5f;
+                else if (c.align == schizo::ui::UiAlign::Right) x = mx.x - t.extent.x;
+                if (c.cut) x = std::max(x, mn.x);          // too long: its beginning is seen
+                const float y = c.wrap ? mn.y : mn.y + (c.rect.h - t.extent.y) * 0.5f;
+                const ImVec4 edge(mn.x, mn.y, mx.x, mx.y);
+                const ImVec4* clip = c.cut ? &edge : nullptr;
                 if (c.shadow) {
                     const float d = std::max(1.0f, size * 0.06f);
-                    out->AddText(font, size, ImVec2(x + d, y + d), IM_COL32(0, 0, 0, static_cast<int>(170.0f * c.color.a)), c.text.c_str());
+                    t.draw(out, ImVec2(x + d, y + d), IM_COL32(0, 0, 0, static_cast<int>(170.0f * c.color.a)), c.align, clip, true);
                 }
-                out->AddText(font, size, ImVec2(x, y), col(c.color), c.text.c_str());
+                t.draw(out, ImVec2(x, y), col(c.color), c.align, clip);
             }
         }
     }

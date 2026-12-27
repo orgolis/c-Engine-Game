@@ -36,6 +36,8 @@ public:
     /// Press/release at the last pointer position. A press+release over the
     /// same interactive widget fires its activation.
     void pointer_button(bool down);
+    /// The mouse wheel, in notches (up positive). False when nothing under the pointer scrolls.
+    bool pointer_wheel(float notches);
 
     // --- focus (gamepad / keyboard) ---
     void navigate(int dir);   // +1 = next, -1 = previous (wraps)

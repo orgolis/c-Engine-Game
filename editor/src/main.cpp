@@ -155,6 +155,7 @@
 #include "gws/platform/user_dirs.h"   // diagnostics directory
 #include "physics/shape_cache.h"      // finished collision shapes, from one start to the next
 #include "scene.h"
+#include "scene_look_panel.h"
 #include "entity_factory.h"
 #include "transform_component.h"
 #include "light_component.h"
@@ -2159,10 +2160,12 @@ static void DrawPickupLabels(EditorState& st, ImDrawList* dl, ImVec2 image_min, 
             if (pk->quantity > 1) name += " x" + std::to_string(pk->quantity);
         }
         if (name.empty()) continue;
+        schizo::editor::game_texts().table().fill(name);
         const bool reach = glm::length(base - me) <= ia->range;
         const float fade = std::clamp((kSee - d) / (kSee / 3.0f), 0.0f, 1.0f);
         const ImVec2 p(image_min.x + (ndc.x * 0.5f + 0.5f) * vw, image_min.y + (ndc.y * 0.5f + 0.5f) * vh);
-        const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, name.c_str());
+        const schizo::editor::UiText line(name, fs);
+        const ImVec2 ts = line.extent;
         const float r = 4.5f * k;
         const ImU32 mark = reach ? schizo::editor::hud32(255, 214, 120, static_cast<int>(255 * fade))
                                  : schizo::editor::hud32(235, 235, 225, static_cast<int>(210 * fade));
@@ -2170,8 +2173,8 @@ static void DrawPickupLabels(EditorState& st, ImDrawList* dl, ImVec2 image_min, 
         const ImVec2 t0(p.x - ts.x * 0.5f, p.y - r - 7.0f * k - ts.y);
         dl->AddRectFilled(ImVec2(t0.x - 6.0f * k, t0.y - 3.0f * k), ImVec2(t0.x + ts.x + 6.0f * k, t0.y + ts.y + 3.0f * k),
                           schizo::editor::hud32(10, 14, 20, static_cast<int>(160 * fade)), 4.0f * k);
-        dl->AddText(font, fs, t0, reach ? schizo::editor::hud32(255, 225, 150, static_cast<int>(255 * fade))
-                                        : schizo::editor::hud32(240, 240, 232, static_cast<int>(235 * fade)), name.c_str());
+        line.draw(dl, t0, reach ? schizo::editor::hud32(255, 225, 150, static_cast<int>(255 * fade))
+                                : schizo::editor::hud32(240, 240, 232, static_cast<int>(235 * fade)));
         if (++drawn >= 24) break;
     }
 }
@@ -2231,7 +2234,8 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
                             s.charges > 0 ? schizo::editor::hud32(255, 225, 140, 240) : schizo::editor::hud32(150, 150, 150, 200), left.c_str());
             }
             // The whole name, its text made smaller when it would not fit the slot.
-            const char* nm = s.name.c_str();
+            const std::string word = schizo::editor::game_texts().shown(s.name);
+            const char* nm = word.c_str();
             float fs = ImGui::GetFontSize();
             ImVec2 ns = ImGui::CalcTextSize(nm);
             if (ns.x > box - 6.0f && ns.x > 0.0f) {
@@ -2247,8 +2251,9 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
             dl->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), schizo::editor::hud32(10, 14, 20, 180), 3.0f);
             dl->AddRectFilled(p0, ImVec2(p0.x + w * ah.cast_progress, p0.y + h),
                               ah.channelling ? schizo::editor::hud32(120, 200, 255, 230) : schizo::editor::hud32(240, 200, 90, 230), 3.0f);
-            const ImVec2 ts = ImGui::CalcTextSize(ah.cast_name.c_str());
-            dl->AddText(ImVec2(p0.x + (w - ts.x) * 0.5f, p0.y - ts.y - 2), schizo::editor::hud32(235, 240, 250, 240), ah.cast_name.c_str());
+            const std::string word = schizo::editor::game_texts().shown(ah.cast_name);
+            const ImVec2 ts = ImGui::CalcTextSize(word.c_str());
+            dl->AddText(ImVec2(p0.x + (w - ts.x) * 0.5f, p0.y - ts.y - 2), schizo::editor::hud32(235, 240, 250, 240), word.c_str());
         }
     }
     if (viewport_playing && editor_state.script_ctx.environment_whiteout > 0.0f)
@@ -2262,29 +2267,33 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
     // A script's message (Show Message), across the top of the view --
     // at its bottom while a menu is up, so it does not cover the menu's title.
     if (viewport_playing) {
-        const auto& msg = schizo::editor::play_message();
+        auto msg = schizo::editor::play_message();
+        schizo::editor::game_texts().table().fill(msg.text);
         if (!msg.text.empty() && editor_state.scene_playback_manager->GetPlaybackTime() < msg.until) {
             ImDrawList* dl = hud_dl;
             const float cx = (image_min.x + image_max.x) * 0.5f;
             const float mfs = ImGui::GetFontSize() * 1.35f * hud_k;
-            const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(mfs, FLT_MAX, 0.0f, msg.text.c_str());
+            const schizo::editor::UiText line(msg.text, mfs);
+            const ImVec2 ts = line.extent;
             const ImVec2 p(cx - ts.x * 0.5f, ui_menu_up ? image_max.y - 18.0f - ts.y : image_min.y + 60.0f);
             dl->AddRectFilled(ImVec2(p.x - 14, p.y - 8), ImVec2(p.x + ts.x + 14, p.y + ts.y + 8), schizo::editor::hud32(10, 14, 20, 190), 6.0f);
-            dl->AddText(ImGui::GetFont(), mfs, p, schizo::editor::hud32(255, 245, 210, 255), msg.text.c_str());
+            line.draw(dl, p, schizo::editor::hud32(255, 245, 210, 255));
         }
     }
     // What E would do, and the death notice.
     if (viewport_playing) {
-        const auto& lh = editor_state.play_loop.hud();
+        auto lh = editor_state.play_loop.hud();
+        schizo::editor::game_texts().table().fill(lh.prompt);
         ImDrawList* dl = hud_dl;
         const float cx = (image_min.x + image_max.x) * 0.5f;
         if (!lh.prompt.empty() && !ui_menu_up) {
             const float pfs = ImGui::GetFontSize() * 1.2f * hud_k;
-            const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(pfs, FLT_MAX, 0.0f, lh.prompt.c_str());
+            const schizo::editor::UiText line(lh.prompt, pfs);
+            const ImVec2 ts = line.extent;
             const ImVec2 p(cx - ts.x * 0.5f, (image_min.y + image_max.y) * 0.5f + 44.0f * hud_k);
             dl->AddRectFilled(ImVec2(p.x - 12 * hud_k, p.y - 6 * hud_k), ImVec2(p.x + ts.x + 12 * hud_k, p.y + ts.y + 6 * hud_k),
                               schizo::editor::hud32(10, 14, 20, 190), 5.0f * hud_k);
-            dl->AddText(ImGui::GetFont(), pfs, p, schizo::editor::hud32(245, 240, 220, 255), lh.prompt.c_str());
+            line.draw(dl, p, schizo::editor::hud32(245, 240, 220, 255));
         }
         if (lh.player_dead) {
             dl->AddRectFilled(image_min, image_max, schizo::editor::hud32(60, 0, 0, 90));
@@ -2402,7 +2411,8 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
             std::snprintf(mag, sizeof mag, "%d", hud.ammo);
             std::snprintf(res, sizeof res, "/ %d", hud.reserve);
             const ImVec2 ms = f->CalcTextSizeA(big, FLT_MAX, 0.0f, mag), rs = f->CalcTextSizeA(small * 1.2f, FLT_MAX, 0.0f, res);
-            const ImVec2 ns = f->CalcTextSizeA(small, FLT_MAX, 0.0f, hud.name);
+            const std::string gun = schizo::editor::game_texts().shown(hud.name);
+            const ImVec2 ns = f->CalcTextSizeA(small, FLT_MAX, 0.0f, gun.c_str());
             const float pw = std::max(ms.x + rs.x + 10.0f * k, ns.x) + 28.0f * k;
             const float ph = ns.y + ms.y + 22.0f * k;
             const ImVec2 b1(image_max.x - 18.0f * k, image_max.y - 16.0f * k), b0(b1.x - pw, b1.y - ph);
@@ -2411,7 +2421,7 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
             dl->AddRect(b0, b1, schizo::editor::hud32(255, 210, 120, 70), 7.0f * k, 0, 1.5f * k);
             const bool low = hud.magazine > 0 && hud.ammo <= std::max(1, hud.magazine / 4);
             const ImU32 mc = hud.ammo <= 0 ? schizo::editor::hud32(255, 90, 70, 255) : low ? schizo::editor::hud32(255, 190, 90, 255) : schizo::editor::hud32(245, 245, 245, 255);
-            dl->AddText(f, small, ImVec2(b1.x - 14.0f * k - ns.x, b0.y + 8.0f * k), schizo::editor::hud32(255, 215, 140, 230), hud.name);
+            dl->AddText(f, small, ImVec2(b1.x - 14.0f * k - ns.x, b0.y + 8.0f * k), schizo::editor::hud32(255, 215, 140, 230), gun.c_str());
             const float ty = b0.y + 8.0f * k + ns.y;
             dl->AddText(f, big, ImVec2(b1.x - 14.0f * k - rs.x - 8.0f * k - ms.x, ty), mc, mag);
             dl->AddText(f, small * 1.2f, ImVec2(b1.x - 14.0f * k - rs.x, ty + ms.y - rs.y - 4.0f * k), schizo::editor::hud32(200, 205, 215, 220), res);
@@ -4696,7 +4706,7 @@ int main(int argc, char** argv) {
         // UI images (item icons): a project path -> a texture ImGui can draw, loaded once and kept.
         struct UiImage { std::unique_ptr<gws::renderer::gpu::Texture> tex; VkDescriptorSet ds = VK_NULL_HANDLE; };
         auto ui_images = std::make_shared<std::unordered_map<std::string, UiImage>>();
-        schizo::editor::PlayUi::image_source() = [ui_images, &device](const std::string& rel) -> void* {
+        schizo::editor::ui_image_source() = [ui_images, &device](const std::string& rel) -> void* {
             auto it = ui_images->find(rel);
             if (it == ui_images->end()) {
                 UiImage img;
@@ -5169,7 +5179,6 @@ int main(int argc, char** argv) {
             lighting->set_shadow_distance(rs.shadow_distance);
             gws::renderer::gpu::Mesh::set_lod_distance_scale(rs.detail_distance);
             g_buffer->set_cull_cluster_backs(rs.cluster_backfaces);
-            if (volumetric_light) volumetric_light->mutable_config().max_distance = 80.0f * rs.detail_distance;
             if (ssao && ssao->is_enabled() != rs.ssao) {
                 vkDeviceWaitIdle(device.get_device());   // the lighting's set may be in flight
                 ssao->set_enabled(rs.ssao);
@@ -5181,12 +5190,6 @@ int main(int argc, char** argv) {
             if (froxel_fog)       froxel_fog->set_enabled(rs.froxel);
             if (ddgi)             ddgi->set_enabled(rs.ddgi);
             if (lighting)         lighting->set_shadow_ray_count(rs.shadow_rays);
-            // GWS_VOL_TUNE="density,anisotropy,intensity" (automation: tuning the light shafts).
-            if (const char* vt = std::getenv("GWS_VOL_TUNE"); vt && volumetric_light) {
-                auto& vc = volumetric_light->mutable_config();
-                std::sscanf(vt, "%f,%f,%f", &vc.density, &vc.anisotropy, &vc.intensity);
-                spdlog::info("[test] light shafts: density {} anisotropy {} intensity {}", vc.density, vc.anisotropy, vc.intensity);
-            }
         };
 
         // The first-launch DECISION (which preset, from which device) was
@@ -11066,19 +11069,12 @@ int main(int argc, char** argv) {
                     ImGui::Separator();
                 }
                 {
-                    bool bloom = post_processing->is_effect_enabled(
-                        gws::renderer::gpu::PostProcessEffect::Bloom);
-                    if (ImGui::Checkbox("Bloom", &bloom))
-                        post_processing->set_effect_enabled(
-                            gws::renderer::gpu::PostProcessEffect::Bloom, bloom);
+                    schizo::editor::DrawSceneLook(editor_state);
+                    ImGui::SeparatorText("This computer");
 
                     bool fxaa = post_processing->is_fxaa_enabled();
                     if (ImGui::Checkbox("FXAA (anti-aliasing)", &fxaa))
                         post_processing->set_fxaa_enabled(fxaa);
-
-                    bool ae = post_processing->is_auto_exposure_enabled();
-                    if (ImGui::Checkbox("Auto-exposure", &ae))
-                        post_processing->set_auto_exposure_enabled(ae);
 
                     // Reflections. The ray-traced toggle used to be an
                     // environment variable read once at startup, which made it
@@ -11137,10 +11133,6 @@ int main(int argc, char** argv) {
                             volumetric_light->set_enabled(vol);
                         if (vol) {
                             auto& vc = volumetric_light->mutable_config();
-                            schizo::editor::field::Number("  Intensity##vol",   &vc.intensity,    0.0f, 5.0f);
-                            schizo::editor::field::Number("  Density##vol",      &vc.density,      0.0f, 0.2f, "%.3f");
-                            schizo::editor::field::Number("  Anisotropy##vol",   &vc.anisotropy,   0.0f, 0.95f);
-                            schizo::editor::field::Number("  Max distance##vol", &vc.max_distance, 10.0f, 300.0f);
                             schizo::editor::field::Number("  Steps##vol",        &vc.num_steps,    8, 128);
                             if (auto vs = editor_state.editor_scene->GetScene(); vs && vs->GetAtmosphere().fog)
                                 ImGui::TextDisabled("  this scene's fog sets the air (density, glow)");
@@ -11213,11 +11205,6 @@ int main(int argc, char** argv) {
                             ImGui::TextDisabled(rts
                                 ? "  Ray-queried against real geometry."
                                 : "  Shadow maps: three for the sun, tiles for lamps.");
-                        float soft = lighting->shadow_softness();
-                        if (schizo::editor::field::Number("Light scattering##shadow", &soft, 0.0f, 1.0f))
-                            lighting->set_shadow_softness(soft);
-                        ImGui::TextDisabled("  How far light spreads into shadow:");
-                        ImGui::TextDisabled("  0 is a hard edge, higher softens it.");
                         // The most expensive number in the renderer. Eight rays
                         // per pixel PER LIGHT at 1080p is ~16.6M ray traversals
                         // a frame, and the lighting pass measured 10-12 ms on an
@@ -11237,45 +11224,6 @@ int main(int argc, char** argv) {
                                 "at 8 the lighting pass measured 10-12 ms on an RTX 3060 with "
                                 "a near-empty scene. 1 gives a hard edge and costs an eighth.");
                         ImGui::TextDisabled("  Cost is linear in this: 4 halves the shadow cost.");
-                        float persist = lighting->shadow_persistence();
-                        if (schizo::editor::field::Number("Light persistence##shadow", &persist, 0.0f, 0.5f))
-                            lighting->set_shadow_persistence(persist);
-                        ImGui::TextDisabled("  Light still reaching a shadow's core:");
-                        ImGui::TextDisabled("  0 is pure black, which reads flat.");
-                    }
-
-                    // Ambient / sky light -- the floor under everything.
-                    //
-                    // 0 here means ZERO. It could not before: global_ambient was
-                    // 1.0 against a 0.3 ambient colour, so every surface received
-                    // 0.3 x albedo for free, and a further slice of the ambient
-                    // term came from IBL whose intensity (0.4) had no UI at all.
-                    // Turning "ambient" down therefore never reached darkness --
-                    // the sky half kept shining.
-                    //
-                    // One control drives both halves, so the two cannot disagree.
-                    {
-                        ImGui::Separator();
-                        ImGui::TextUnformatted("Ambient / sky light");
-                        float amb = l_cfg.global_ambient;
-                        if (schizo::editor::field::Number("Strength##ambient", &amb, 0.0f, 1.0f)) {
-                            l_cfg.global_ambient = amb;
-                            lighting->set_ambient_light(amb);
-                            // IBL is the sky half of the same term. Scaled by the
-                            // same slider so 0 silences it too -- otherwise the
-                            // slider bottoms out at "still lit by the sky".
-                            lighting->set_ibl_intensity(amb * kIblShareOfAmbient);
-                            // SSR and clouds re-read l_cfg every frame; the
-                            // transparent pass is handed its ambient ONCE at
-                            // startup, so without this push glass keeps the old
-                            // value while everything else goes dark -- which reads
-                            // as a bug in transparency rather than in ambient.
-                            if (transparent)
-                                transparent->set_ambient(l_cfg.ambient_color, amb);
-                        }
-                        if (amb <= 0.0f)
-                            ImGui::TextDisabled("  0 — no ambient, no sky light:\n"
-                                                "  surfaces with no light on them are black.");
                     }
 
                     // DDGI probe-grid global illumination (Master Plan §3.2).
@@ -11322,18 +11270,8 @@ int main(int argc, char** argv) {
                             clouds->set_enabled(con);
                         if (con) {
                             auto& cc = clouds->mutable_config();
-                            schizo::editor::field::Number("  Coverage##cloud",   &cc.coverage,    0.0f, 1.0f);
-                            schizo::editor::field::Number("  Cloud size##cloud",  &cc.shape_scale, 0.0004f, 0.0040f, "%.4f");
-                            schizo::editor::field::Number("  Wispiness##cloud",   &cc.detail_strength, 0.0f, 1.0f);
-                            schizo::editor::field::Number("  Brightness##cloud",  &cc.brightness,  0.5f, 6.0f);
-                            schizo::editor::field::Number("  Density##cloud",     &cc.density,     0.1f, 4.0f);
-                            schizo::editor::field::Number("  Extinction##cloud",  &cc.extinction,  0.01f, 0.4f, "%.3f");
-                            schizo::editor::field::Number("  Wind speed##cloud",  &cc.wind_speed,  0.0f, 40.0f);
                             schizo::editor::field::Number("  March steps##cloud", &cc.march_steps, 16, 128);
                             schizo::editor::field::Number("  Light steps##cloud", &cc.light_steps, 2, 12);
-                            schizo::editor::field::Number("  Bottom alt##cloud",  &cc.cloud_bottom, 100.0f, 2000.0f);
-                            schizo::editor::field::Number("  Top alt##cloud",     &cc.cloud_top,    200.0f, 4000.0f);
-                            schizo::editor::field::Number("  Sky flatness##cloud", &cc.earth_radius, 10000.0f, 200000.0f, "%.0f");
                             schizo::editor::field::Number("  Max distance##cloud", &cc.max_march, 500.0f, 12000.0f, "%.0f");
                             // Render-resolution scale (recreates the cloud buffers).
                             const char* res_items[] = { "Quarter", "Half", "Full" };
@@ -11348,86 +11286,6 @@ int main(int argc, char** argv) {
                         }
                     }
 
-                    ImGui::Separator();
-                    ImGui::TextUnformatted("Color FX");
-
-                    bool chroma = post_processing->is_chromatic_enabled();
-                    if (ImGui::Checkbox("Chromatic aberration", &chroma))
-                        post_processing->set_chromatic(
-                            chroma, post_processing->chromatic_intensity_ref());
-                    if (chroma)
-                        schizo::editor::field::Number("  Chroma amount",
-                            &post_processing->chromatic_intensity_ref(), 0.0f, 0.05f, "%.4f");
-
-                    bool vig = post_processing->is_vignette_enabled();
-                    if (ImGui::Checkbox("Vignette", &vig))
-                        post_processing->set_vignette(
-                            vig, post_processing->vignette_intensity_ref(),
-                            post_processing->vignette_radius_ref());
-                    if (vig) {
-                        schizo::editor::field::Number("  Vignette strength",
-                            &post_processing->vignette_intensity_ref(), 0.0f, 1.0f);
-                        schizo::editor::field::Number("  Vignette radius",
-                            &post_processing->vignette_radius_ref(), 0.2f, 1.2f);
-                    }
-
-                    bool grain = post_processing->is_film_grain_enabled();
-                    if (ImGui::Checkbox("Film grain", &grain))
-                        post_processing->set_film_grain(
-                            grain, post_processing->film_grain_intensity_ref());
-                    if (grain)
-                        schizo::editor::field::Number("  Grain amount",
-                            &post_processing->film_grain_intensity_ref(), 0.0f, 0.3f);
-
-                    bool sharpen = post_processing->is_sharpen_enabled();
-                    if (ImGui::Checkbox("Sharpen", &sharpen))
-                        post_processing->set_sharpen(sharpen);
-                    if (sharpen)
-                        schizo::editor::field::Number("  Sharpen amount",
-                            &post_processing->sharpen_intensity_ref(), 0.0f, 2.0f);
-
-                    bool lens = post_processing->is_lens_distortion_enabled();
-                    if (ImGui::Checkbox("Lens distortion", &lens))
-                        post_processing->set_lens_distortion(lens);
-                    if (lens)
-                        schizo::editor::field::Number("  Distort (barrel/pincushion)",
-                            &post_processing->lens_distortion_ref(), -0.5f, 0.5f);
-
-                    ImGui::Separator();
-                    ImGui::TextUnformatted("Color Grade");
-                    bool grade = post_processing->is_color_grade_enabled();
-                    if (ImGui::Checkbox("Enable grading", &grade))
-                        post_processing->set_color_grade(grade);
-                    if (grade) {
-                        schizo::editor::field::Number("  Temperature", &post_processing->cg_temperature_ref(), -1.0f, 1.0f);
-                        schizo::editor::field::Number("  Tint",        &post_processing->cg_tint_ref(),        -1.0f, 1.0f);
-                        schizo::editor::field::Number("  Saturation",  &post_processing->cg_saturation_ref(),   0.0f, 2.0f);
-                        schizo::editor::field::Number("  Contrast",    &post_processing->cg_contrast_ref(),     0.5f, 2.0f);
-                        schizo::editor::field::Number("  Brightness",  &post_processing->cg_brightness_ref(),   0.5f, 2.0f);
-                    }
-
-                    ImGui::Separator();
-                    ImGui::TextUnformatted("Stylized");
-                    bool poster = post_processing->is_posterize_enabled();
-                    if (ImGui::Checkbox("Posterize", &poster))
-                        post_processing->set_posterize(poster);
-                    if (poster)
-                        schizo::editor::field::Number("  Levels",
-                            &post_processing->posterize_levels_ref(), 2.0f, 32.0f);
-
-                    bool pix = post_processing->is_pixelate_enabled();
-                    if (ImGui::Checkbox("Pixelate", &pix))
-                        post_processing->set_pixelate(pix);
-                    if (pix)
-                        schizo::editor::field::Number("  Block size (px)",
-                            &post_processing->pixelate_size_ref(), 1.0f, 32.0f);
-
-                    bool scan = post_processing->is_scanlines_enabled();
-                    if (ImGui::Checkbox("Scanlines (CRT)", &scan))
-                        post_processing->set_scanlines(scan);
-                    if (scan)
-                        schizo::editor::field::Number("  Scanline strength",
-                            &post_processing->scanline_intensity_ref(), 0.0f, 1.0f);
                 }
 
                 // Individual effect toggles live further down this panel and
@@ -12461,6 +12319,17 @@ int main(int argc, char** argv) {
                             amb_scale = a + (1.0f - claimed);
                             fog_scale = f + (1.0f - claimed);
                             break;
+                        }
+                    }
+                    // The scene's look: what does not change is not handed on again. One control for the
+                    // light of the sky and the rest of the ambient light, so that 0 means none.
+                    if (const auto shown = editor_scene.GetScene()) {
+                        const auto& look = shown->GetLook();
+                        schizo::editor::apply_look(look, {post_processing.get(), lighting.get(), clouds.get(), volumetric_light.get()},
+                                                   render_settings.detail_distance);
+                        if (l_cfg.global_ambient != look.ambient) {
+                            l_cfg.global_ambient = look.ambient;
+                            if (transparent) transparent->set_ambient(l_cfg.ambient_color, look.ambient);   // it is told once
                         }
                     }
                     static float applied_ambient = -1.0f;
@@ -14088,7 +13957,7 @@ int main(int argc, char** argv) {
             vkDestroyPipeline(device.get_device(), editor_state.material_pipeline, nullptr);
             editor_state.material_pipeline = VK_NULL_HANDLE;
         }
-        schizo::editor::PlayUi::image_source() = nullptr;   // UI icons: their GPU images go before the device
+        schizo::editor::ui_image_source() = nullptr;   // UI icons: their GPU images go before the device
         ui_images->clear();
         texture_manager_holder.reset();
         particles_pass.reset();

@@ -162,6 +162,12 @@ std::shared_ptr<scene::Scene> scene_of_odd_numbers() {
     a.wisps = odd(0.0f, 1.0f); a.wisp_size = odd(1.0f, 30.0f); a.wind = odd.v3(-4.0f, 4.0f);
     a.foliage_wind = odd(0.1f, 3.0f); a.gusts = odd(0.1f, 2.0f); a.tree_stiffness = odd(0.5f, 2.0f);
     s->SetAtmosphere(a);
+    scene::SceneLook look;
+    for (const auto& f : scene::kLookFields) {
+        if (f.flag) look.*f.flag = !(look.*f.flag);
+        else look.*f.number = odd(f.low, f.high);
+    }
+    s->SetLook(look);
 
     for (const auto type : {scene::LightType::Directional, scene::LightType::Point, scene::LightType::Spot, scene::LightType::Area}) {
         auto l = object("Light " + std::to_string(static_cast<int>(type)))->AddComponent<scene::LightComponent>(type, "Light");

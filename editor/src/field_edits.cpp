@@ -68,7 +68,7 @@ std::string name_of(const FieldChanges& changes, const std::string& object) {
         {"NPCAGENT", "NPC agent"},    {"LIGHT", "light"},          {"CAMERA", "camera"},         {"COLLIDER", "collider"},
         {"AUDIO_SRC", "sound"},       {"AUDIO_LISTENER", "ears"},  {"TERRAIN", "terrain"},       {"BIOME", "biomes"},
         {"SCRIPT", "script"},         {"WATER", "water"},          {"FOG_VOLUME", "fog volume"}, {"DRY_VOLUME", "dry volume"},
-        {"SKY", "sky"},               {"FOG", "fog"},              {"WIND", "wind"},
+        {"SKY", "sky"},               {"FOG", "fog"},              {"WIND", "wind"},          {"LOOK", "look"},
     };
     if (changes.empty()) return "Edit " + object;
     const FieldChange& c = changes.front();

@@ -153,6 +153,7 @@ target_sources(editor
     PRIVATE
         src/main.cpp
         src/inspector_panel.cpp
+        src/scene_look_panel.cpp
         src/hierarchy_panel.cpp
         src/undo_commands.cpp
         src/edit_commands.cpp

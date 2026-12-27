@@ -92,7 +92,6 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-16] | Decals projected on surfaces | Missing | bullet holes, dirt, blood | M |
 | [REN-17] | Reflection and light probes | Missing | without ray tracing, light from the surroundings is only the sky | M |
 | [REN-18] | Depth of field, motion blur, HDR displays, a photo mode | Missing | photo mode is nearly free after DBG-1 | M |
-| [REN-19] | Keep the look with the scene | Partial | colour effects, bloom, ambient strength, shadow softness and the clouds' look last until the editor closes and never reach a game | S |
 | [REN-20] | Drawn styles: outlines, cel shading | Missing | posterize is the only one. The material graph is the base for the rest | M |
 | [REN-23] | Ray tracing sees the LOD that is drawn | Missing | glTF meshes with LOD tiers: one acceleration structure per tier | M |
 
@@ -233,9 +232,8 @@ See [GAME_UI.md](systems/GAME_UI.md).
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [UI-2] | Translation | Missing | text tables, Chinese, Japanese and Korean fonts, right-to-left, subtitles. Cheap while few texts are fixed in code | M |
+| [UI-2] | Translation | Partial | texts lie in one file per language (`texts/en.txt`, v0.9.62). Missing: a check for texts fixed in code ("Pick up", "You died", "Learned"), Chinese, Japanese and Korean fonts, right-to-left, subtitles | M |
 | [UI-3] | Accessibility | Missing | colour-blind palettes, larger text, menus a screen reader can read | S |
-| [UI-4] | Rich text, tables, long lists | Missing | strategy and management games live on them | M |
 | [UI-5] | The game UI without ImGui | Missing | | M |
 | [UI-6] | A designer for `.ui` files | Missing | they are typed by hand and place widgets by numbers | M |
 
@@ -507,7 +505,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [REN-16]: https://github.com/orgolis/c-Engine-Game/issues/171
 [REN-17]: https://github.com/orgolis/c-Engine-Game/issues/170
 [REN-18]: https://github.com/orgolis/c-Engine-Game/issues/169
-[REN-19]: https://github.com/orgolis/c-Engine-Game/issues/168
 [REN-20]: https://github.com/orgolis/c-Engine-Game/issues/49
 [REN-23]: https://github.com/orgolis/c-Engine-Game/issues/165
 [PHY-2]: https://github.com/orgolis/c-Engine-Game/issues/162
@@ -554,7 +551,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [GAM-14]: https://github.com/orgolis/c-Engine-Game/issues/111
 [UI-2]: https://github.com/orgolis/c-Engine-Game/issues/53
 [UI-3]: https://github.com/orgolis/c-Engine-Game/issues/109
-[UI-4]: https://github.com/orgolis/c-Engine-Game/issues/51
 [UI-5]: https://github.com/orgolis/c-Engine-Game/issues/108
 [UI-6]: https://github.com/orgolis/c-Engine-Game/issues/107
 [EDI-3]: https://github.com/orgolis/c-Engine-Game/issues/104

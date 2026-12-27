@@ -24,11 +24,13 @@
 //   mouse_sensitivity  0.25 .. 4                    (controls)
 //   invert_y           On, Off                      (controls)
 //   pad_sensitivity    0.25 .. 4                    (controls: the right stick)
+//   language           the files in texts/, as they are named (game_texts.h)
 //   fullscreen         On, Off                      (the game on the whole screen; F11 / Alt+Enter)
 // Graphics settings are the machine's (the same as the editor's Render
 // Settings, saved there) -- an exported game's are its own, per player (in
 // user_game_dir); main applies requests and publishes what is set.
 
+#include "game_texts.h"
 #include "input/action_map.h"
 #include "gws/platform/user_dirs.h"
 
@@ -76,6 +78,7 @@ public:
         fullscreen = -1;
         rebinding.clear();
         states.clear();
+        game_texts().open(project_dir);
         std::string text;
         if (read_file((std::filesystem::path(project_dir) / "input.cfg").string(), text)) map.read(text);
         user_file_ = settings_dir(project_name) / "controls.txt";
@@ -91,6 +94,7 @@ public:
         char buf[48];
         std::snprintf(buf, sizeof buf, "fov = %.0f\n", static_cast<double>(fov));
         f << buf;
+        if (!game_texts().chosen().empty()) f << "language = " << game_texts().chosen() << "\n";
         if (fullscreen >= 0) f << "fullscreen = " << fullscreen << "\n";
     }
     /// The project's controls again (its input.cfg over the engine's).
@@ -107,6 +111,7 @@ public:
         if (name == "shadow_quality") return {"Low", "Medium", "High", "Ultra"};
         if (name == "render_scale") return {"50%", "67%", "75%", "100%"};
         if (name == "hold_fps") return {"Off", "30", "60", "75", "90", "120", "144"};
+        if (name == "language") return game_texts().languages();
         if (name == "fov") return {"Camera", "70", "80", "90", "100", "110"};
         if (name == "ambient_occlusion" || name == "reflections" || name == "clouds" || name == "volumetric" ||
             name == "vsync" || name == "invert_y" || name == "fullscreen")
@@ -116,6 +121,7 @@ public:
     /// The value a setting has now, as text ("" for an unknown name).
     std::string get(const std::string& name) const {
         if (name == "fov") return fov <= 0.0f ? "Camera" : number(fov, 0);
+        if (name == "language") return game_texts().language();
         if (name == "mouse_sensitivity") return number(map.mouse_sensitivity, 2);
         if (name == "invert_y") return map.invert_y ? "On" : "Off";
         if (name == "pad_sensitivity") return number(map.pad_sensitivity, 2);
@@ -126,6 +132,11 @@ public:
     bool set(const std::string& name, const std::string& value) {
         if (name == "fov") {
             fov = (value == "Camera" || value == "0") ? 0.0f : std::clamp(static_cast<float>(std::atof(value.c_str())), 40.0f, 130.0f);
+            save();
+            return true;
+        }
+        if (name == "language") {
+            if (!game_texts().choose(value)) return false;
             save();
             return true;
         }
@@ -199,6 +210,11 @@ private:
         while (std::getline(in, line)) {
             if (line.rfind("fov", 0) == 0 && line.find('=') != std::string::npos) {
                 fov = static_cast<float>(std::atof(line.substr(line.find('=') + 1).c_str()));
+                continue;
+            }
+            if (line.rfind("language", 0) == 0 && line.find('=') != std::string::npos) {
+                const size_t from = line.find_first_not_of(" \t", line.find('=') + 1), to = line.find_last_not_of(" \t\r");
+                if (from != std::string::npos && from <= to) game_texts().choose(line.substr(from, to - from + 1));
                 continue;
             }
             if (line.rfind("fullscreen", 0) == 0 && line.find('=') != std::string::npos) {

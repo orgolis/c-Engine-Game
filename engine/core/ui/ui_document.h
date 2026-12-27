@@ -30,6 +30,9 @@
 // tools/uidoc_check.
 
 #include "ui/canvas.h"
+#include "ui/list_view.h"
+#include "ui/text_table.h"
+#include "ui/ui_slot.h"
 #include "ui/widget.h"
 
 #include <glm/glm.hpp>
@@ -47,21 +50,6 @@
 #include <vector>
 
 namespace schizo::ui {
-
-/// One cell's content in a slots grid (an inventory).
-struct UiSlot {
-    std::string name;     // what is in it ("" empty)
-    int         count = 0;
-    std::string detail;   // a second line: kind, equipped...
-    std::string info;     // a description, for {<grid>.info} (not drawn in the cell)
-    bool        marked = false;   // drawn with a frame (the gun in hand)
-    std::string corner;           // small, top left (the key it is on)
-    float       shade = 0.0f;     // 0..1: so much of the cell dark from the top (a cooldown left)
-    std::string overlay;          // large, over the middle (the seconds left)
-    std::string stats;            // optional second detail row for the selected item
-    int         tier = -1;        // a rarity: with the grid's `tiers` colours, a stripe and a tint (-1 none)
-    std::string icon;             // an image (project path) drawn as a square at the cell's left
-};
 
 /// One node of a drawn skill tree (`skilltree`).
 struct UiTreeNode {
@@ -311,6 +299,12 @@ struct UiDocument {
     struct EnableBinding { Button* button; std::string source; };   // enabled while the source is above 0
     struct SlotsBinding { SlotGrid* grid; std::string id, source; };
     struct TreeBinding { SkillTreeView* view; std::string id, source, prefix; };   // prefix + skill id: its click
+    struct ListBinding {
+        ListView* list; std::string id, source;
+        std::vector<UiSlot> given;           // without a source: its lines as written, in the file or by a script
+        int words = -1;                      // the state of the texts they were last filled with
+    };
+    std::vector<ListBinding> lists;
     std::vector<TextBinding> texts;
     std::vector<BarBinding>  bars;
     std::vector<EnableBinding> enables;
@@ -425,7 +419,23 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
             if (kv.count("layer")) doc->layer = std::atoi(kv["layer"].c_str());
             continue;
         }
+        if (kind == "row") {
+            const auto to = std::find_if(doc->lists.begin(), doc->lists.end(), [&](const auto& l) { return l.id == kv["list"]; });
+            if (to == doc->lists.end()) err("row: no list '" + kv["list"] + "' above it");
+            else to->given.push_back(ListView::read_row(kv["text"]));
+            continue;
+        }
         auto num = [&](const char* k, float d) { return kv.count(k) ? static_cast<float>(std::atof(kv[k].c_str())) : d; };
+        auto tiers = [&](std::vector<UiColor>& to) {
+            if (kv.count("tiers")) {   // tiers=r,g,b,a;r,g,b,a;...  (rarity 0, 1, ...)
+                std::string list = kv["tiers"]; size_t at = 0;
+                while (at <= list.size()) {
+                    size_t end = list.find(';', at); if (end == std::string::npos) end = list.size();
+                    UiColor c; if (parse_color(list.substr(at, end - at), c)) to.push_back(c); else err("bad tier colour in tiers=");
+                    at = end + 1;
+                }
+            }
+        };
         Widget* w = nullptr;
         if (kind == "panel") {
             UiColor c{0, 0, 0, 0.5f};
@@ -441,6 +451,7 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
             auto* l = doc->canvas.root().add<Label>(kv["text"], num("size", 22.0f), c, a);
             l->bold = flag_on(kv, "bold");
             l->shadow = flag_on(kv, "shadow");
+            l->wrap = flag_on(kv, "wrap");
             if (l->text.find('{') != std::string::npos) doc->texts.push_back({l, nullptr, l->text});
             w = l;
         } else if (kind == "button") {
@@ -479,19 +490,26 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
             if(kv.count("selected"))parse_color(kv["selected"],g->cell_selected);
             if (kv.count("color")) parse_color(kv["color"], g->cell);
             if (kv.count("frame")) parse_color(kv["frame"], g->frame);
-            if (kv.count("tiers")) {   // tiers=r,g,b,a;r,g,b,a;...  (rarity 0, 1, ...)
-                std::string list = kv["tiers"]; size_t at = 0;
-                while (at <= list.size()) {
-                    size_t end = list.find(';', at); if (end == std::string::npos) end = list.size();
-                    UiColor c; if (parse_color(list.substr(at, end - at), c)) g->tiers.push_back(c); else err("bad tier colour in tiers=");
-                    at = end + 1;
-                }
-            }
+            tiers(g->tiers);
             g->hover_preview = num("hover_preview", 0.0f) > 0.0f;
             parse_box_style(kv, g->box, false);
             if (!kv.count("id")) err("slots need an id (it is what On UI Button names, with the cell as Index)");
             else doc->grids.push_back({g, kv["id"], kv.count("bind") ? kv["bind"] : std::string()});
             w = g;
+        } else if (kind == "list") {
+            auto* l = doc->canvas.root().add<ListView>();
+            l->row_h = std::max(8.0f, num("row", 44.0f));
+            l->font_size = num("size", 20.0f);
+            l->columns = ListView::read_columns(kv["columns"]);
+            l->hover_preview = flag_on(kv, "hover_preview");
+            for (const auto& [key, color] : {std::pair{"color", &l->back}, {"stripe", &l->stripe}, {"hover", &l->hover}, {"selected", &l->picked},
+                                             {"text_color", &l->text}, {"head_color", &l->head}, {"bar_color", &l->bar}})
+                if (kv.count(key) && !parse_color(kv[key], *color)) err("bad color '" + kv[key] + "'");
+            tiers(l->tiers);
+            parse_box_style(kv, l->box, false);
+            if (!kv.count("id")) err("a list needs an id (it is what On UI Button names, with the line as Index)");
+            else doc->lists.push_back({l, kv["id"], kv["bind"], {}, -1});
+            w = l;
         } else if (kind == "skilltree") {
             auto* v = doc->canvas.root().add<SkillTreeView>();
             v->font_size = num("size", 18.0f);
@@ -507,7 +525,7 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
                                        kv.count("click") ? kv["click"] : std::string("learn_")});
             w = v;
         } else {
-            err("unknown widget '" + kind + "' (panel, label, button, bar, slots, skilltree)");
+            err("unknown widget '" + kind + "' (panel, label, button, bar, slots, list, skilltree)");
             continue;
         }
         // Placement.
@@ -530,22 +548,58 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
 }
 
 /// Fill {source} placeholders and bars from the game. Unknown sources show
-/// as "?" (and leave a bar as it is).
+/// as "?" (and leave a bar as it is). `words`: the game's texts, for every {text.<id>} -- in
+/// the document and in what the game hands over (an item's name).
 inline void refresh_ui_bindings(UiDocument& doc, const UiLookup& game_lookup, const UiSlotLookup& slot_lookup = {},
-                                const UiTreeLookup& tree_lookup = {}) {
+                                const UiTreeLookup& tree_lookup = {}, const TextTable& words = {}) {
     for (auto& g : doc.grids) {
         g.grid->scale_hint = doc.canvas.scale();
-        if (slot_lookup && !g.source.empty()) g.grid->slots = slot_lookup(g.source);
+        if (slot_lookup && !g.source.empty()) {
+            g.grid->slots = slot_lookup(g.source);
+            for (auto& s : g.grid->slots)
+                for (auto* t : {&s.name, &s.detail, &s.info, &s.stats}) words.fill(*t);
+        }
         if (g.grid->selected >= g.grid->cols * g.grid->rows * g.grid->pages) g.grid->selected = -1;
+    }
+    for (auto& l : doc.lists) {
+        l.list->scale_hint = doc.canvas.scale();
+        const bool game = slot_lookup && !l.source.empty(), again = l.words != words.state();
+        if (game) l.list->rows = slot_lookup(l.source);
+        else if (again) l.list->rows = l.given;
+        if (game || again)
+            for (auto& s : l.list->rows) {
+                for (auto* t : {&s.name, &s.detail, &s.info, &s.stats}) words.fill(*t);
+                for (auto& t : s.cells) words.fill(t);
+            }
+        if (again)
+            for (auto& c : l.list->columns) c.title = words.filled(c.title_as_written);
+        l.words = words.state();
+        if (l.list->selected >= static_cast<int>(l.list->rows.size())) l.list->selected = -1;
     }
     for (auto& t : doc.trees) {
         t.view->scale_hint = doc.canvas.scale();
-        if (tree_lookup && !t.source.empty()) t.view->nodes = tree_lookup(t.source);
+        if (tree_lookup && !t.source.empty()) {
+            t.view->nodes = tree_lookup(t.source);
+            for (auto& n : t.view->nodes) { words.fill(n.name); words.fill(n.about); }
+        }
         const int n = static_cast<int>(t.view->nodes.size());
         if (t.view->selected >= n) t.view->selected = -1;
         if (t.view->hovered >= n) t.view->hovered = -1;
     }
     // {<slots id>.name / .count / .detail / .info / .index / .filled}: the selected cell.
+    const auto of_slot = [](const UiSlot* s, const std::string& what) {
+        UiValue v;
+        v.found = true;
+        if (what == "count") v.value = s ? s->count : 0;
+        else if (what == "name") v.text = s && !s->name.empty() ? s->name : std::string(" ");
+        else if (what == "detail") v.text = s && !s->detail.empty() ? s->detail : std::string(" ");
+        else if (what == "info") v.text = s && !s->info.empty() ? s->info : std::string(" ");
+        else if (what == "stats") v.text = s && !s->stats.empty() ? s->stats : std::string(" ");
+        else if (what == "filled") v.value = s && !s->name.empty() ? 1 : 0;
+        else if (const int n = std::atoi(what.c_str()); n > 0) v.text = s && !ListView::cell(*s, what).empty() ? ListView::cell(*s, what) : std::string(" ");
+        else v.found = false;
+        return v;
+    };
     const UiLookup lookup = [&](const std::string& src) {
         // {<skilltree id>.name / .about / .cost / .state / .info}: the skill under
         // the pointer, else the one picked last.
@@ -587,13 +641,18 @@ inline void refresh_ui_bindings(UiDocument& doc, const UiLookup& game_lookup, co
             else if(what=="has_prev")v.value=g.grid->page>0;
             else if(what=="has_next")v.value=g.grid->page+1<g.grid->pages;
             else if (what == "index") v.value = i;
-            else if (what == "count") v.value = s ? s->count : 0;
-            else if (what == "name") v.text = s && !s->name.empty() ? s->name : std::string(" ");
-            else if (what == "detail") v.text = s && !s->detail.empty() ? s->detail : std::string(" ");
-            else if (what == "info") v.text = s && !s->info.empty() ? s->info : std::string(" ");
-            else if (what == "stats") v.text = s && !s->stats.empty() ? s->stats : std::string(" ");
-            else if (what == "filled") v.value = s && !s->name.empty() ? 1 : 0;
-            else v.found = false;
+            else return of_slot(s, what);
+            return v;
+        }
+        for (const auto& l : doc.lists) {
+            if (src.rfind(l.id + ".", 0) != 0) continue;
+            const std::string what = src.substr(l.id.size() + 1);
+            const int i = l.list->shown();
+            UiValue v;
+            v.found = true;
+            if (what == "index") v.value = i;
+            else if (what == "rows") v.value = static_cast<double>(l.list->rows.size());
+            else return of_slot(i >= 0 && i < static_cast<int>(l.list->rows.size()) ? &l.list->rows[static_cast<size_t>(i)] : nullptr, what);
             return v;
         }
         return game_lookup(src);
@@ -605,12 +664,13 @@ inline void refresh_ui_bindings(UiDocument& doc, const UiLookup& game_lookup, co
     }
     for (auto& t : doc.texts) {
         std::string out;
-        const std::string& s = t.templ;
+        const std::string s = words.filled(t.templ);   // first: a text may have live values in it
         for (size_t i = 0; i < s.size();) {
             if (s[i] == '{') {
                 const size_t j = s.find('}', i);
                 if (j != std::string::npos) {
-                    const UiValue v = lookup(s.substr(i + 1, j - i - 1));
+                    UiValue v = lookup(s.substr(i + 1, j - i - 1));
+                    words.fill(v.text);
                     if (!v.found) out += "?";
                     else if (!v.text.empty()) out += v.text;
                     else {
@@ -656,6 +716,13 @@ inline bool set_ui_color(UiDocument& doc, const std::string& id, UiColor c) {
 inline bool set_ui_text(UiDocument& doc, const std::string& id, const std::string& text) {
     auto it = doc.ids.find(id);
     if (it == doc.ids.end()) return false;
+    for (auto& l : doc.lists)                                    // a list: a line each, "Potion | 3 | 25 gold"
+        if (l.list == it->second) {
+            if (!l.source.empty()) return false;                 // the game fills it
+            l.given = ListView::read_rows(text);
+            l.words = -1;
+            return true;
+        }
     const size_t open = text.find('{');
     const bool live = open != std::string::npos && text.find('}', open) != std::string::npos;
     auto* l = dynamic_cast<Label*>(it->second);

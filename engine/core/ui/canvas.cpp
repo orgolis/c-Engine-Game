@@ -49,8 +49,11 @@ void Canvas::pointer_move(float x, float y) {
         hovered_ = hit;
         if (hovered_) hovered_->on_hover(true);
     }
-    if (hovered_) hovered_->on_pointer(x, y);
+    // What is held hears of the pointer wherever it goes: a scroll bar.
+    if (Widget* w = pressed_ ? pressed_ : hovered_) w->on_pointer(x, y);
 }
+
+bool Canvas::pointer_wheel(float notches) { return hovered_ && notches != 0.0f && hovered_->on_wheel(notches); }
 
 void Canvas::pointer_button(bool down) {
     if (down) {
@@ -81,6 +84,10 @@ void Canvas::activate() {
 }
 
 bool Canvas::pointer_step(glm::vec2 step, bool fresh) {
+    if (!fresh && hovered_ && glm::length(step) > 0.5f && hovered_->on_step(step)) {
+        pointer_move(pointer_.x, pointer_.y);
+        return true;
+    }
     std::vector<UiRect> stops;
     for (const Widget* w : focusables_) {
         const size_t first = stops.size();

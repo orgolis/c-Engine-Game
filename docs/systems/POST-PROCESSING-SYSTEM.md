@@ -20,14 +20,19 @@ The game's UI is drawn after these and is not changed by them.
 
 ## What is kept
 
-The quality preset, render scale, upscaling and its sharpness, the held frame rate, ray tracing, caustics, ambient occlusion,
-reflections, clouds on or off, and the fog, shadow and detail settings are kept per
-machine. A scene keeps its sky, its fog and **Sky ignores exposure**.
+**With the scene:** its sky, its fog, **Sky ignores exposure** and its **look**: bloom,
+auto-exposure, the strength of the ambient light, the softness of shadows, the colour
+effects, the light shafts and how the clouds look. Each value is a line `LOOK_...=` in the
+scene file, only when it is not as it always is. `engine/scene/include/scene_look.h` lists
+all of them once, for the file, the undo and the window. Changing one marks the scene as
+changed, Ctrl+Z takes it back, and an exported game reads the same lines. Another scene
+brings its own.
 
-**Not kept anywhere yet:** bloom, FXAA and auto-exposure being on or off, the colour
-effects, the ambient strength, the shadows' softness, and how the clouds look. They
-last until the editor closes and do not reach an exported game. That is in
-[ENGINE_PLAN.md](../ENGINE_PLAN.md).
+**With the computer:** the quality preset, render scale, upscaling and its sharpness, the
+held frame rate, ray tracing, caustics, ambient occlusion, reflections, whether clouds, fog
+and light shafts are drawn at all, and the shadow and detail settings.
+
+FXAA is on again at every start.
 
 ## How the pictures are stored
 

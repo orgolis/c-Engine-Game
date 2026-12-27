@@ -366,6 +366,15 @@ const std::vector<SceneSetting>& scene_settings() {
         {"scene->SetSkyIntensity", [](Scene& s, int i) { s.SetSkyIntensity(pick(i, 1.0f, 2.4f, 0.1f)); }},
         {"scene->SetSkyFixedExposure", [](Scene& s, int i) { s.SetSkyFixedExposure(i != 0); }},
         {"scene->SetAtmosphere", [](Scene& s, int i) { A a; a.fog = i != 0; a.density = pick(i, a.density, 0.03f, 0.05f); s.SetAtmosphere(a); }},
+        {"scene->SetLook", [](Scene& s, int i) {        // all of it, each value elsewhere than it is
+            SceneLook l;
+            if (i != 0)
+                for (const auto& f : kLookFields) {
+                    if (f.flag) l.*f.flag = !(l.*f.flag);
+                    else l.*f.number = i == 1 ? f.low : f.high;
+                }
+            s.SetLook(l);
+        }},
         air("atm.fog", &A::fog, true, true),
         air("atm.density", &A::density, 0.02f, 0.0011f),
         air("atm.height_base", &A::height_base, 40.0f, -12.5f),

@@ -763,6 +763,14 @@ static void write_environment(std::ostream& file, const schizo::scene::Scene& sc
              << "\n";
         file << "WIND=" << a.foliage_wind << "," << a.gusts << "," << a.tree_stiffness << "\n";   // 0.9.13 sway; 0.9.14 stiffness
     }
+    // How it is shown (0.9.62): a line for each value that is not as it always is.
+    const schizo::scene::SceneLook& look = scene.GetLook();
+    constexpr schizo::scene::SceneLook plain;
+    for (const auto& f : schizo::scene::kLookFields) {
+        if (f.flag) {
+            if (every || look.*f.flag != plain.*f.flag) file << "LOOK_" << f.key << "=" << (look.*f.flag ? 1 : 0) << "\n";
+        } else if (every || look.*f.number != plain.*f.number) file << "LOOK_" << f.key << "=" << look.*f.number << "\n";
+    }
 }
 
 bool SceneSerializer::WriteScene(schizo::scene::SaveFiles& files, const std::string& filepath,
@@ -1922,6 +1930,7 @@ struct ParsedFile {
     float sky_intensity = 1.0f;
     bool  sky_fixed_exposure = false;
     schizo::scene::SceneAtmosphere atmosphere;
+    schizo::scene::SceneLook look;
     std::vector<ParsedEntity> objects;
     std::vector<std::string> unknown;    // lines of the header for a newer version
     std::vector<std::string> sections;   // and whole blocks: [SOMETHING] and what follows
@@ -1954,6 +1963,15 @@ bool apply_line_to_header(ParsedFile& f, const std::string& line) {
         return true;
     }
     if (starts_with(line, "WIND", v)) { std::sscanf(v.c_str(), "%f,%f,%f", &a.foliage_wind, &a.gusts, &a.tree_stiffness); return true; }
+    if (line.starts_with("LOOK_")) {
+        const std::string name = line.substr(5);
+        for (const auto& field : schizo::scene::kLookFields)
+            if (starts_with(name, field.key, v)) {
+                if (field.flag) f.look.*field.flag = std::atoi(v.c_str()) != 0;
+                else read_float(v, f.look.*field.number);
+                return true;
+            }
+    }
     return false;
 }
 
@@ -1962,6 +1980,7 @@ void set_environment(schizo::scene::Scene& scene, const ParsedFile& f) {
     scene.SetSkyIntensity(f.sky_intensity);
     scene.SetSkyFixedExposure(f.sky_fixed_exposure);
     scene.SetAtmosphere(f.atmosphere);
+    scene.SetLook(f.look);
 }
 
 // Up to 0.9.49 "Save as Prefab" in the Inspector wrote files of another kind, also with

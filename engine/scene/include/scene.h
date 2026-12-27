@@ -1,5 +1,6 @@
 #pragma once
 
+#include "scene_look.h"
 #include "entity.h"
 #include <glm/glm.hpp>
 #include <memory>
@@ -122,6 +123,8 @@ public:
     void  SetSkyIntensity(float v) { config_.sky_intensity = v; }
     /// The scene's air: its fog (0.9.4).
     const SceneAtmosphere& GetAtmosphere() const { return atmosphere_; }
+    const SceneLook& GetLook() const { return look_; }
+    void  SetLook(const SceneLook& look) { look_ = look; }
     void  SetAtmosphere(const SceneAtmosphere& a) { atmosphere_ = a; }
     
     // ========== Entity Management ==========
@@ -247,6 +250,7 @@ protected:
     std::string name_;
     SceneConfig config_;
     SceneAtmosphere atmosphere_;
+    SceneLook       look_;
     
     // Entity management
     std::vector<std::shared_ptr<Entity>> entities_;

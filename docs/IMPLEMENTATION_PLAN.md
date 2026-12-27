@@ -215,9 +215,9 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **5a · What the rest builds on**
 
-- [ ] **72** · [UI-2] · Translation, part one: a table for texts (M)
-- [ ] **73** · [UI-4] · Rich text, tables, long lists (M)
-- [ ] **74** · [REN-19] · Save the look with the scene (S)
+- [x] **72** · [UI-2] · Translation, part one: a table for texts (M)
+- [x] **73** · [UI-4] · Rich text, tables, long lists (M)
+- [x] **74** · [REN-19] · Save the look with the scene (S)
 
 **5b · Rules a project can use**
 
@@ -587,16 +587,6 @@ Most of the rules exist and have tests. What is missing is a way for a project t
 
 #### 5a. What the rest builds on
 
-- **72 · [UI-2]** (M) **Translation, part one: a table for texts.** A table with an ID per
-  line that `.ui`, the data types and dialogue refer to. It comes this early so that the
-  many new texts of this step are written there from the start. *Proof:* the test game's
-  start screen reads its lines from the table.
-- **73 · [UI-4]** (M) **Rich text, tables, long lists.** The scrolling list first: shops,
-  crafting and the journal need it, and `.ui` has none. Then tables, then icons and colours
-  inside a line. *Proof:* a list of 1,000 entries scrolls at full speed.
-- **74 · [REN-19]** (S) **Save the look with the scene.** A block in the scene file next to
-  the one for fog: colour effects, bloom, ambient light, softness of shadows, clouds. The
-  exported game reads the same lines. *Proof:* an exported game looks like the editor.
 
 #### 5b. Rules a project can use
 

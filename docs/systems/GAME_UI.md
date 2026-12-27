@@ -26,6 +26,8 @@ button id=quit    anchor=center x=0 y=170 w=400 h=66 text="Quit" size=28
   an inventory: `cols=`, `rows=`, `bind=player.inventory` or
   `bind=player.weapons` -- the weapon slots, the gun in hand framed in
   `frame=r,g,b,a`; needs an `id`).
+- **`list`**: lines that scroll -- a shop, a journal, a table of scores. See
+  [Lists and tables](#lists-and-tables).
 - **Slots options:** `tiers=r,g,b,a;r,g,b,a;...` -- a colour per rarity (0, 1, ...): an
   item's cell gets a stripe and a light tint of its rarity's colour. `hover_preview=1` --
   while the pointer is over a filled cell, the grid reads as having that cell selected
@@ -49,7 +51,12 @@ button id=quit    anchor=center x=0 y=170 w=400 h=66 text="Quit" size=28
   radius), `border=r,g,b,a` and `border_width=` (an outline), `shadow=1` on a
   panel (a soft drop shadow); `border_hover=` on a button (its outline while
   hovered). Text (labels, buttons): `bold=1`, `shadow=1` (a dark shadow under
-  it, so it reads over the game).
+  it, so it reads over the game). `wrap=1` on a label: the text starts at the top
+  of its box and goes on in the next line where the box ends.
+- **Marks inside a text:** `<c=1,0.8,0.3>gold</>` or `<c=#ffcc4d>gold</>` (colour),
+  `<b>bold</>`, `<s=1.4>larger</>`, `<icon=assets/icons/coin.png>` (an image as high
+  as the letters). `</>` ends the last mark. They work in every text of a UI
+  document, in the names of things, in **Show Message** and in prompts.
 - **Live values:** text in braces and a bar's `bind=` read the game each frame:
   `player.<Attribute>` (e.g. `player.Health`; a bar shows it against its
   maximum), `player.ammo`, `player.reserve`, `player.weapon`, `player.level`,
@@ -122,7 +129,7 @@ map = M, Pad Back
 ```
 
 A player rebinds them in the game; their choices (and mouse and stick sensitivity,
-invert-Y, field of view, full screen) are kept per user and game, in the config
+invert-Y, field of view, language, full screen) are kept per user and game, in the config
 folder (`games/<project>/controls.txt`).
 
 | Node | |
@@ -139,7 +146,7 @@ High, Ultra), `render_scale` (50%, 67%, 75%, 100%), `hold_fps` (Off, 30, 60, 75,
 smaller while the graphics card is too slow for that many frames), `vsync` (On,
 Off -- on restart), `fov` (Camera, 70 .. 110), `mouse_sensitivity` (0.05 .. 10),
 `pad_sensitivity` (0.05 .. 10: how fast the right stick turns the view),
-`invert_y` (On, Off), `fullscreen` (On, Off -- also F11 and, in a game, Alt+Enter).
+`invert_y` (On, Off), `language` (the files in `texts/`, below), `fullscreen` (On, Off -- also F11 and, in a game, Alt+Enter).
 Graphics settings in the editor are the machine's: the same as the editor's
 render settings; an exported game keeps its own per player
 (`games/<project>/render_settings.txt`, docs/EXPORTING_A_GAME.md). Next Setting Value steps through a setting's
@@ -180,6 +187,71 @@ up -- are those of the device used last.
 In UI documents, `{key.<action>}` shows an action's key or pad input ("press a key..."
 while it is being rebound) and `{setting.<name>}` a setting's value -- in
 labels and on buttons.
+
+## Lists and tables
+
+```
+list id=shop anchor=center w=900 h=780 row=48 size=24 columns="name=Item; 2=Kind:180; 3=Price:140:right"
+row list=shop text="Potion | Drink | 25 gold"
+row list=shop text="Old sword | Weapon | 90 gold"
+label id=picked anchor=bottom w=600 h=40 text="{shop.name}: {shop.3}"
+```
+
+The lines come from one of three places:
+
+- **the file:** `row` lines below the list, columns separated by `|`,
+- **a script:** **Set UI Text** on the list, one line of text for each line of it,
+- **the game:** `bind=player.inventory` and the other sources of `slots`.
+
+`columns="what=Title:width:side; ..."` makes a table of it. `what` is `name`, `count`,
+`detail`, `info` or `stats` for things of the game, or a number: the column of the
+line, from 1. Without a width a column shares what is left. Without `columns=` a line
+shows its name, and its count and kind at the right.
+
+A click picks a line: **On UI Button** with the list's id and the line as Index,
+**Selected Slot**, and in texts `{shop.name}`, `{shop.index}`, `{shop.rows}` (how many
+there are) or `{shop.3}` (a column). The mouse wheel, the bar at the right and a gamepad
+scroll it. Only the lines that are seen are drawn, so a thousand cost as much as ten.
+
+Looks: `row=` (a line's height), `size=`, `color=` (behind it), `stripe=` (every second
+line), `hover=`, `selected=`, `text_color=`, `head_color=`, `bar_color=`, and `tiers=`,
+`hover_preview=1`, `radius=` and `border=` as for `slots`.
+
+## Texts and languages
+
+A game can keep its texts in a folder `texts/`, one file per language:
+
+```
+# texts/en.txt
+language    = English
+menu.start  = Start
+hud.ammo    = {player.ammo} of {player.reserve}
+item.potion = Health potion
+```
+
+```
+# texts/de.txt
+language   = Deutsch
+menu.start = Los
+```
+
+A line is `name = text`; `\n` in it begins a new line. The name has no spaces
+and no braces. Wherever the game shows a text, `{text.<name>}` stands for the
+line: in a UI document (`text="{text.menu.start}"`), in the name or description
+of an item, an ability, a perk or a skill, in the prompt of something to pick up,
+in **Show Message** and in **Set UI Text**. A text may name other texts, and one
+that a UI document shows may have live values in it. Scripts that read such a name get `{text.item.potion}` as it is
+written; it becomes words when it is shown.
+
+`en` is the language that has everything (without it, the first file by name).
+What another language does not have is taken from there. A name that is in no
+file is shown as the name itself, so that it is easy to find. Lines that cannot
+be read are named in the log when Play starts.
+
+The player's language is the setting `language`: its values are the names of the
+files, and **Next Setting Value** goes from one to the next. It is kept with
+their other choices. A button that shows `{text.language}` says it in its own
+words. The files are read when Play starts.
 
 ## A skill tree, drawn
 

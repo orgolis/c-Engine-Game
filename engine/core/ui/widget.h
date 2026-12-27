@@ -35,9 +35,10 @@ struct UiColor {
     float r = 1, g = 1, b = 1, a = 1;
 };
 
+// Clip: until Unclip nothing is drawn outside its rect.
 // Line: from (rect.x, rect.y) to (rect.x + rect.w, rect.y + rect.h), font_size
 // reference pixels wide.
-enum class UiCmdType : uint8_t { Rect, Text, Image, Line };
+enum class UiCmdType : uint8_t { Rect, Text, Image, Line, Clip, Unclip };
 enum class UiAlign   : uint8_t { Left, Center, Right };
 
 struct UiDrawCmd {
@@ -55,6 +56,8 @@ struct UiDrawCmd {
     bool        drop = false;         // Rect: a soft shadow under it
     bool        bold = false;         // Text: the bold face
     bool        shadow = false;       // Text: a dark shadow under it (reads over anything)
+    bool        cut = false;          // Text: nothing of it outside the rect
+    bool        wrap = false;         // Text: goes on below where the rect ends, from its top
 };
 
 /// How a box looks besides its colour: rounded corners, an outline, a shadow.
@@ -140,6 +143,8 @@ public:
     virtual void on_press(bool) {}
     virtual void on_focus(bool) {}
     virtual void on_activate() {}
+    virtual bool on_wheel(float) { return false; }       // notches, up positive; true: it was for this one
+    virtual bool on_step(glm::vec2) { return false; }    // a gamepad's step, before the pointer goes on; true: used up
     /// The places a gamepad stops at: the whole widget, or each of its cells.
     virtual void stops(std::vector<UiRect>& out) const { out.push_back(rect); }
 };
@@ -173,10 +178,11 @@ public:
           UiAlign a = UiAlign::Left)
         : text(std::move(t)), font_size(size), color(c), align(a) {}
     std::string text; float font_size; UiColor color; UiAlign align;
-    bool bold = false, shadow = false;
+    bool bold = false, shadow = false, wrap = false;
     void paint_self(UiDrawList& dl) const override {
         UiDrawCmd c{UiCmdType::Text, rect, color, text, font_size, align, 0};
         c.bold = bold;
+        c.wrap = wrap;
         c.shadow = shadow;
         dl.push_back(c);
     }
