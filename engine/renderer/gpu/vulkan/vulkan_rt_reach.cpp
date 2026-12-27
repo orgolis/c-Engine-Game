@@ -1,5 +1,6 @@
 #include "vulkan_rt_reach.h"
 
+#include "light_grid.h"
 #include "vulkan_ddgi_pass.h"
 #include "vulkan_lighting_pass.h"
 #include "vulkan_ssao_pass.h"
@@ -59,7 +60,8 @@ RtReach rt_reach_of(const VulkanLightingPass* lighting, const VulkanSsaoPass* ss
             r.spread = lighting->shadow_softness() * 0.08f;
         } else {
             const float bright = std::max({l.color_radius.x, l.color_radius.y, l.color_radius.z}) * l.direction.w;
-            const float reach = rt_lamp_reach(bright, l.attenuation.x, l.attenuation.y, l.attenuation.z);
+            float reach = rt_lamp_reach(bright, l.attenuation.x, l.attenuation.y, l.attenuation.z);
+            if (l.color_radius.w > 0.0f) reach = std::min(reach, l.color_radius.w * kLightReach);
             if (reach > 0.0f) r.lamps.push_back({glm::vec3(l.position), reach});
         }
     }

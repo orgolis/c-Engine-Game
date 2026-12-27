@@ -803,7 +803,8 @@ void VulkanTransparentPass::set_lighting_resources(
     VkSampler   dir_sampler,
     VkImageLayout dir_layout,
     VkImageView pt_view,
-    VkSampler   pt_sampler)
+    VkSampler   pt_sampler,
+    VkImageLayout pt_layout)
 {
     if (device_ == nullptr || light_env_set_ == VK_NULL_HANDLE) return;
     if (light_buffer == VK_NULL_HANDLE || max_lights == 0) return;
@@ -815,7 +816,7 @@ void VulkanTransparentPass::set_lighting_resources(
     di.imageLayout = dir_layout;
     VkDescriptorImageInfo pi{};
     pi.sampler = pt_sampler;  pi.imageView = pt_view;
-    pi.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    pi.imageLayout = pt_layout;
     VkDescriptorBufferInfo lb{};
     lb.buffer = light_buffer; lb.offset = 0; lb.range = VK_WHOLE_SIZE;
 
@@ -876,7 +877,7 @@ void VulkanTransparentPass::upload_light_env(VkCommandBuffer cmd, const glm::vec
     if (light_env_mapped_ == nullptr) return;
     LightEnvUniform u{};
     u.ambient_color   = glm::vec4(ambient_color_, ambient_intensity_);
-    u.camera_position = glm::vec4(camera_position, static_cast<float>(light_count_));
+    u.camera_position = glm::vec4(camera_position, 0.0f);
     // ibl_params.x = max valid prefilter mip; 0 disables the IBL branch.
     const float mips = ibl_prefilter_mips_ > 0 ? float(ibl_prefilter_mips_ - 1) : 0.0f;
     u.ibl_params = glm::vec4(mips,

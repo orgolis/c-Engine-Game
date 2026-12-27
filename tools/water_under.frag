@@ -13,6 +13,8 @@
 // is tested against the surface, so where the camera straddles it the
 // waterline runs across the screen with the waves.
 
+#include "sun_maps.glsl"
+
 layout(set = 0, binding = 0) uniform FrameUBO {
     mat4 view;
     mat4 proj;
@@ -28,8 +30,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 waves;        // FFT waves (W5.2)
     vec4 dry_count;
     vec4 dry[32];
-    mat4 shadow_vp;    // the sun's shadow map
-    vec4 shadow_on;    // x = 1 when it is there, y = bias
+    SunMaps sun;       // the sun's shadow maps
 } u;
 
 layout(set = 0, binding = 1) uniform sampler2D depthTex;     // G-buffer depth (depth.glsl)
@@ -38,6 +39,9 @@ layout(set = 0, binding = 3) uniform sampler2D sceneCopy;    // the view after t
 layout(set = 0, binding = 6) uniform sampler2DArray waveDisp;
 layout(set = 0, binding = 7) uniform sampler2DArray waveSlope;
 layout(set = 0, binding = 8) uniform sampler2DArray shadowMap;
+#define SUN_MAPS u.sun
+#define SUN_SHADOW_MAP shadowMap
+#include "sun_shadow.glsl"
 
 // The body the eye is in (VulkanWaterPass::find_camera_water): its draw's
 // push constants, centre y = its level.
@@ -66,15 +70,6 @@ float un(vec2 p) {
 // slanting from the surface down the sun's way. Marched through the water
 // in front of the eye; each sample lit through the water above it, unless a
 // bank, a rock or a swimmer stands between it and the sun (the shadow map).
-float sun_seen(vec3 p) {
-    if (u.shadow_on.x < 0.5) return 1.0;
-    vec4 ls = u.shadow_vp * vec4(p, 1.0);
-    if (ls.w <= 0.0) return 1.0;
-    vec3 q = ls.xyz / ls.w;
-    vec2 uv = q.xy * 0.5 + 0.5;                    // ortho, depth 0..1
-    if (q.z < 0.0 || q.z > 1.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 1.0;
-    return q.z - u.shadow_on.y > textureLod(shadowMap, vec3(uv, 0.0), 0.0).r ? 0.0 : 1.0;
-}
 vec3 shafts(vec3 cam, vec3 dir, float dist, float level, vec3 L, vec3 absorb, float t) {
     if (L.y <= 0.05) return vec3(0.0);
     const int kSteps = 20;
@@ -92,7 +87,7 @@ vec3 shafts(vec3 cam, vec3 dir, float dist, float level, vec3 L, vec3 absorb, fl
         float n = un(s * 0.55 + vec2(t * 0.21, t * 0.13)) * un(s * 1.4 - vec2(t * 0.17, -t * 0.11));
         float focus = pow(n, 2.5) * 3.0;
         vec3 through = exp(-absorb * (down / L.y + ds * float(i)));   // down from the surface, then to the eye
-        sum += focus * through * ds * sun_seen(q);
+        sum += focus * through * ds * sun_in_air(q);
     }
     float phase = 0.25 + 1.5 * pow(max(dot(dir, L), 0.0), 4.0);      // brighter looking toward the sun
     return sum * phase;
@@ -145,7 +140,7 @@ void main() {
     // GWS_WATER_DEBUG=13: where the sun reaches under the water (the shadow
     // map the shafts test against), on what the eye sees: lit white, in shade red.
     if (int(u.debug_view.x + 0.5) == 13 && scene_dist < 1e8) {
-        float lit = sun_seen(cam + dir * scene_dist);
+        float lit = sun_in_air(cam + dir * scene_dist);
         outColor = vec4(mix(vec3(1.0, 0.1, 0.05), vec3(1.0), lit) * (0.3 + 0.7 * dot(seen, vec3(0.3, 0.5, 0.2))), 1.0);
         return;
     }

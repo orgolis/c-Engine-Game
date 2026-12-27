@@ -637,7 +637,7 @@ void VulkanCausticsPass::set_screen(VkImageView scene_depth, uint32_t width, uin
 }
 
 void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>& casters,
-                                const std::vector<DrawItem>& receivers,
+                                const SunShadows::Casters& receivers,
                                 const std::function<void(VkCommandBuffer)>& extra,
                                 const std::function<void(const char*)>& step) {
     if (!device_ || cmd == VK_NULL_HANDLE || screen_fb_ == VK_NULL_HANDLE) return;   // set_screen first
@@ -656,8 +656,8 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
         // A sphere per draw (its box's centre and half-diagonal, scaled): one transform,
         // not eight -- this runs over every shadow caster, thousands with foliage.
         const glm::mat4 lv_model_base = caster_view_;
-        for (const DrawItem& d : receivers) {
-            if (!d.mesh) continue;
+        for (const auto& list : receivers.lists) for (const DrawItem& d : list) {
+            if (!d.mesh || !d.casts_shadow) continue;
             // Cut-out and blended surfaces (grass, leaves, cards) are not where caustics
             // land -- what they hide from the sun their shadow already hides -- and they are
             // most of a landscape's draws.
@@ -675,6 +675,7 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
             const glm::vec3 v(lv_model_base * (d.model * glm::vec4((bb.min + bb.max) * 0.5f, 1.0f)));
             if (v.x + radius < box_lo.x || v.x - radius > box_hi.x || v.y + radius < box_lo.y || v.y - radius > box_hi.y)
                 continue;
+            if (receivers.leave_out && receivers.leave_out(d)) continue;
             in_box.push_back(&d);
             // view z is negative: the nearest the sun is the largest
             top_depth = std::min(top_depth, (-(v.z + radius) - sun_.near_z) / (sun_.far_z - sun_.near_z));
@@ -685,7 +686,7 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
         static uint32_t n = 0;
         if (active_ && (n++ % 300) == 0)
             spdlog::debug("[caustics] {} caster draw(s), {} receiver draw(s), {} in the box ({:.0f} m)",
-                          casters.size(), receivers.size(), in_box.size(), side_);
+                          casters.size(), receivers.lists[0].size(), in_box.size(), side_);
     }
     if (!active_) uniforms_.params.x = 0.0f;
     uniforms_.drawn = glm::vec4(drawn_part().share(), 0.0f, 0.0f);

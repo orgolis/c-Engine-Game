@@ -28,12 +28,12 @@ enum class LightType : uint8_t {
  * @enum ShadowQuality
  * @brief Shadow map quality
  */
-enum class ShadowQuality : uint8_t {
-    None,          // No shadows
-    Low,           // 512x512
-    Medium,        // 1024x1024
-    High,          // 2048x2048
-    Ultra,         // 4096x4096
+enum class ShadowQuality : uint8_t {   // of a lamp, without ray tracing (lamp_tiles.h)
+    None,          // as Medium
+    Low,           // small tiles
+    Medium,        // by how large the lamp is in the view
+    High,          // large tiles
+    Ultra,         // as High
 };
 
 // ============================================================================
@@ -197,14 +197,14 @@ public:
     }
     
     /**
-     * Get shadow filter radius
+     * Get how soft its shadow is, times what the render settings say (1: as there, 0: hard)
      */
     float GetShadowFilterRadius() const { return shadow_filter_radius_; }
     
     /**
-     * Set shadow filter radius
+     * Set how soft its shadow is
      */
-    void SetShadowFilterRadius(float radius) { MarkChanged(); shadow_filter_radius_ = std::max(0.5f, radius); }
+    void SetShadowFilterRadius(float radius) { MarkChanged(); shadow_filter_radius_ = std::max(0.0f, radius); }
     
     /**
      * Get shadow near/far planes

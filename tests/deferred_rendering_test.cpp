@@ -79,7 +79,7 @@ TEST_CASE("Light packing matches lighting_pass.frag layout", "[deferred][lightin
 
 TEST_CASE("LightingConfig defaults reflect Phase 4 plan", "[deferred][lighting]") {
     LightingConfig config;
-    CHECK(config.max_lights == 128);
+    CHECK(config.max_lights == VulkanLightList::kMost);
     CHECK(config.max_shadow_casting_lights == 8);
     CHECK_THAT(config.global_ambient, WithinAbs(0.1f, 1e-6f));
     CHECK(config.enable_ibl);

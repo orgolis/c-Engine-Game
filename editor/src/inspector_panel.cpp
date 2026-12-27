@@ -2664,8 +2664,25 @@ void ShowInspector(EditorState& editor_state) {
                             light_comp->SetCastShadow(cast_shadow);
                             editor_state.editor_scene->MarkModified();
                         }
-                        if (light_comp->GetType() != schizo::scene::LightType::Directional)
-                            ImGui::SetItemTooltip("Seen with ray tracing only. Without it, the sun is the one light with shadows.");
+                        if (cast_shadow) {
+                            float soft = light_comp->GetShadowFilterRadius();
+                            if (schizo::editor::field::Number("Shadow softness##light", &soft, 0.0f, 8.0f, "%.2f")) {
+                                light_comp->SetShadowFilterRadius(soft);
+                                editor_state.editor_scene->MarkModified();
+                            }
+                            ImGui::SetItemTooltip("How far the edge of this light's shadow spreads, times Light scattering in the\n"
+                                                  "Post-Processing panel. 1: as set there. 0: a hard edge.");
+                        }
+                        if (cast_shadow && light_comp->GetType() != schizo::scene::LightType::Directional) {
+                            using Q = schizo::scene::ShadowQuality;
+                            const Q q = light_comp->GetShadowQuality();
+                            int detail = q == Q::Low ? 1 : q == Q::High || q == Q::Ultra ? 2 : 0;
+                            if (ImGui::Combo("Shadow detail##light", &detail, "By its size in the view\0Small\0Large\0")) {
+                                light_comp->SetShadowQuality(detail == 1 ? Q::Low : detail == 2 ? Q::High : Q::Medium);
+                                editor_state.editor_scene->MarkModified();
+                            }
+                            ImGui::SetItemTooltip("How fine this lamp's shadow map is. Only without ray tracing: rays need none.");
+                        }
                     }
 
                 ImGui::TreePop();

@@ -15,7 +15,6 @@ layout(set = 0, binding = 1) uniform sampler2D depthTex;     // full-res depth (
 // The light-shaft pass's own UBO; only inv_view_proj is read here.
 layout(set = 0, binding = 2, std140) uniform Params {
     mat4 inv_view_proj;
-    mat4 shadow_matrix;
     vec4 camera_pos;
     vec4 sun_dir;
     vec4 sun_color;

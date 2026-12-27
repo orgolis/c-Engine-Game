@@ -20,6 +20,8 @@
 #include <cstdint>
 #include <functional>
 
+#include "sun_maps.h"
+
 namespace gws::renderer::gpu {
 
 class VulkanDevice;
@@ -40,7 +42,6 @@ struct VolumetricLightConfig {
     // bilateral upsample cleans residual dither). 80 at half-res reads well.
     int   num_steps    = 80;
     // Shadow-map depth comparison bias.
-    float shadow_bias  = 0.0015f;
 };
 
 class VulkanVolumetricLightPass {
@@ -73,7 +74,7 @@ public:
         sun_direction_ = direction; sun_color_ = color;
     }
     /// Sun light view-projection matrix (the shadow map's matrix).
-    void set_shadow_matrix(const glm::mat4& m) { shadow_matrix_ = m; }
+    void set_sun_maps(const SunMapSet& maps) { sun_maps_ = maps; }
 
     /// Bind the cloud shadow map so shafts are occluded by clouds (god rays
     /// through gaps). Call once after the cloud pass is created.
@@ -122,7 +123,7 @@ private:
 
     glm::vec3 sun_direction_ = glm::vec3(0.3f, -1.0f, 0.2f);
     glm::vec3 sun_color_     = glm::vec3(1.0f, 0.95f, 0.85f);
-    glm::mat4 shadow_matrix_ = glm::mat4(1.0f);
+    SunMapSet sun_maps_;
     VkImageView cloud_shadow_view_    = VK_NULL_HANDLE; // borrowed from cloud pass
     VkSampler   cloud_shadow_sampler_ = VK_NULL_HANDLE;
     glm::vec4   cloud_params_ = glm::vec4(0.0f); // center.xz, half_extent, enabled

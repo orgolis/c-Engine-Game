@@ -26,6 +26,12 @@ target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_swapchain.h
     gpu/vulkan/vulkan_g_buffer.h
     gpu/vulkan/vulkan_lighting_pass.h
+    gpu/vulkan/vulkan_light_list.h
+    gpu/vulkan/sun_maps.h
+    gpu/vulkan/vulkan_sun_shadows.h
+    gpu/vulkan/lamp_tiles.h
+    gpu/vulkan/vulkan_lamp_shadows.h
+    gpu/vulkan/light_grid.h
     gpu/vulkan/vulkan_shadow_map.h
     gpu/vulkan/vulkan_post_processing.h
     gpu/vulkan/vulkan_transparent_pass.h
@@ -70,6 +76,9 @@ target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_swapchain.cpp
     gpu/vulkan/vulkan_g_buffer.cpp
     gpu/vulkan/vulkan_lighting_pass.cpp
+    gpu/vulkan/vulkan_light_list.cpp
+    gpu/vulkan/vulkan_sun_shadows.cpp
+    gpu/vulkan/vulkan_lamp_shadows.cpp
     gpu/vulkan/vulkan_shadow_map.cpp
     gpu/vulkan/vulkan_post_processing.cpp
     gpu/vulkan/vulkan_indirect_draws.cpp

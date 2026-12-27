@@ -85,7 +85,8 @@ public:
                                 VkSampler   directional_shadow_sampler,
                                 VkImageLayout directional_shadow_layout,  // the real map and the dummy differ
                                 VkImageView point_shadow_view,
-                                VkSampler   point_shadow_sampler);
+                                VkSampler   point_shadow_sampler,
+                                VkImageLayout point_shadow_layout);
 
     /// Bind the IBL textures baked by VulkanEnvironmentMap::bake_ibl. Same
     /// data the deferred lighting pass uses. Pass VK_NULL_HANDLE for any
@@ -99,10 +100,6 @@ public:
     /// Blend factor between the constant ambient and the IBL ambient.
     /// 0 = constant only, 1 = IBL only. Default 1.
     void set_ibl_intensity(float intensity) { ibl_intensity_ = intensity; }
-
-    /// Per-frame: how many entries in the light SSBO are valid. The shader
-    /// iterates 0..light_count - 1 and skips the rest.
-    void set_light_count(uint32_t count) { light_count_ = count; }
 
     /// Recreate the framebuffer for a new HDR view / depth view at new
     /// extents. The render pass is reusable across resizes; only the
@@ -199,7 +196,6 @@ private:
     // Match the deferred lighting default — keeps blend-mode and opaque
     // surfaces visually consistent under the same env map.
     float     ibl_intensity_      = 0.4f;
-    uint32_t  light_count_       = 0;
 
     // ---- The scene behind transmissive surfaces (0.9.3) ----
     VkImage        scene_source_      = VK_NULL_HANDLE;   // the lit HDR image (not owned)

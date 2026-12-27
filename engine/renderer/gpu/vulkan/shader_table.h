@@ -41,6 +41,7 @@
 #include "ibl_brdf_lut_spirv.h"
 #include "ibl_irradiance_spirv.h"
 #include "ibl_prefilter_env_spirv.h"
+#include "light_cells_spirv.h"
 #include "lighting_pass_nort_spirv.h"
 #include "lighting_pass_rt_novote_spirv.h"
 #include "lighting_pass_spirv.h"
@@ -111,6 +112,7 @@
     GWS_SHADER_ROW(X, "volumetric_light.comp", "", kVolLightComputeSpv)                                       \
     GWS_SHADER_ROW(X, "volumetric_composite.vert", "", kVolCompositeVertSpv)                                  \
     GWS_SHADER_ROW(X, "volumetric_composite.frag", "", kVolCompositeFragSpv)                                  \
+    GWS_SHADER_ROW(X, "light_cells.comp", "", kLightCellsSpv)                                                 \
     GWS_SHADER_ROW(X, "froxel_scatter.comp", "", kFroxelScatterSpv)                                           \
     GWS_SHADER_ROW(X, "froxel_integrate.comp", "", kFroxelIntegrateSpv)                                       \
     GWS_SHADER_ROW(X, "froxel_composite.vert", "", kFroxelCompositeVertSpv)                                   \

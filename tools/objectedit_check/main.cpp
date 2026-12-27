@@ -213,6 +213,8 @@ const std::vector<Setting>& settings() {
         setter<Li>("light_comp->SetAreaSize", [](Li& c, int i) { c.SetAreaSize(pick(i, Li().GetAreaSize(), V2(3.0f, 0.5f), V2(7.0f))); }),
         setter<Li>("light_comp->SetTwoSided", [](Li& c, int i) { c.SetTwoSided(i != 0); }),
         setter<Li>("light_comp->SetCastShadow", [](Li& c, int i) { c.SetCastShadow(i == 0); }),
+        setter<Li>("light_comp->SetShadowFilterRadius", [](Li& c, int i) { c.SetShadowFilterRadius(pick(i, Li().GetShadowFilterRadius(), 0.0f, 4.5f)); }),
+        setter<Li>("light_comp->SetShadowQuality", [](Li& c, int i) { c.SetShadowQuality(pick(i, Li().GetShadowQuality(), schizo::scene::ShadowQuality::Low, schizo::scene::ShadowQuality::High)); }),
 
         setter<Co>("collider->SetShape", [](Co& c, int i) { c.SetShape(pick(i, ColliderShape::Box, ColliderShape::Capsule, ColliderShape::Plane)); }),
         setter<Co>("collider->SetHalfExtents", [](Co& c, int i) { c.SetHalfExtents(pick(i, V3(0.5f), V3(1.0f, 2.0f, 3.0f), V3(0.1f))); }),

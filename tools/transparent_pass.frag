@@ -34,19 +34,15 @@ layout(set = 0, binding = 0) uniform LightEnv {
     vec4 screen;              // xy = render size, z = the scene copy's mips (0: no copy)
 } env;
 layout(set = 0, binding = 1) uniform sampler2DArray shadowMap;
-layout(set = 0, binding = 2) uniform samplerCube    pointShadowMap;
-struct Light {
-    vec4 position;
-    vec4 direction;
-    vec4 colorRadius;
-    vec4 attenuation;
-    mat4 shadowMatrix;
-    uint shadowMapIndex;
-    uint castsShadow;
-    uint _pad0;
-    uint _pad1;
-};
-layout(set = 0, binding = 3) readonly buffer LightBuffer { Light lights[]; } lightBuffer;
+layout(set = 0, binding = 2) uniform sampler2D      lampShadowMap;
+#define LIGHTS_SET 0
+#define LIGHTS_BINDING 3
+#include "light_list.glsl"
+#define SUN_MAPS light_list.sun
+#define SUN_SHADOW_MAP shadowMap
+#include "sun_shadow.glsl"
+#define LAMP_SHADOW_MAP lampShadowMap
+#include "lamp_shadow.glsl"
 
 // IBL bindings — same data as the deferred lighting pass uses. Baked once
 // at startup by VulkanEnvironmentMap. Skipped at runtime if ibl_params.x
@@ -90,38 +86,14 @@ layout(set = 1, binding = 5) uniform sampler2D emissiveMap;
 layout(location = 0) out vec4 outAccum;
 layout(location = 1) out float outReveal;
 
-float PCF(sampler2DArray sm, vec3 coords, float bias) {
-    float shadow = 0.0;
-    vec2 texelSize = 1.0 / vec2(textureSize(sm, 0).xy);
-    for (int x = -1; x <= 1; ++x)
-        for (int y = -1; y <= 1; ++y) {
-            float pcfDepth = texture(sm, coords + vec3(vec2(x, y) * texelSize, 0.0)).r;
-            shadow += (coords.z - bias) > pcfDepth ? 0.0 : 1.0;
-        }
-    return shadow / 9.0;
-}
 float directionalShadow(vec3 wp, vec3 n, Light L) {
     if (L.castsShadow == 0u) return 1.0;
-    vec4 ls = L.shadowMatrix * vec4(wp, 1.0);
-    vec3 p  = ls.xyz / max(ls.w, 1e-4);
-    p.xy = p.xy * 0.5 + 0.5;
-    if (p.z > 1.0) return 1.0;
-    float bias = max(0.05 * (1.0 - dot(n, -L.direction.xyz)), 0.005);
-    float sm = PCF(shadowMap, vec3(p.xy, float(L.shadowMapIndex)), bias);
-    // As the lighting pass (0.9.5): the map's edge and the player's shadow distance
-    // (colorRadius.w on a directional light) fade it out.
-    vec2 edge = abs(p.xy * 2.0 - 1.0);
-    sm = mix(sm, 1.0, smoothstep(0.85, 1.0, max(edge.x, edge.y)));
+    float sm = L.shadowMapIndex == 0u ? 1.0 : sun_on_surface(wp, n, normalize(-L.direction.xyz), 1.0);
+    // As the lighting pass (0.9.5): the player's shadow distance fades it out.
     float reach = L.colorRadius.w;
     if (reach > 0.0)
         sm = mix(sm, 1.0, smoothstep(reach * 0.85, reach, length(wp - env.camera_position.xyz)));
     return sm;
-}
-float pointShadow(vec3 wp, Light L) {
-    if (L.castsShadow == 0u) return 1.0;
-    vec3 ftl = wp - L.position.xyz;
-    float closest = texture(pointShadowMap, ftl).r * L.colorRadius.w;
-    return length(ftl) - 0.005 > closest ? 0.0 : 1.0;
 }
 // One light on the surface, split: what passes into it and what its interface reflects.
 void evaluateLight(Light L, PbrSurface srf, vec3 V, vec3 wp, vec2 dfg, float sheenE, float material_ao,
@@ -133,12 +105,22 @@ void evaluateLight(Light L, PbrSurface srf, vec3 V, vec3 wp, vec2 dfg, float she
         vec3 tl = L.position.xyz - wp;
         dist = length(tl);
         lightDir = tl / max(dist, 1e-4);
-        atten = 1.0 / max(L.attenuation.x + L.attenuation.y * dist +
-                          L.attenuation.z * dist * dist, 1e-4);
+        if (L.position.w == 3.0) {
+            // An area light as a point in its middle: its size, how much of it shows, the distance.
+            vec3  face  = cross(L.direction.xyz, L.attenuation.xyz);
+            float size  = 4.0 * length(face);
+            float shows = dot(-lightDir, normalize(face + vec3(0.0, 1e-9, 0.0)));
+            float range = L.colorRadius.w;
+            float fade  = range > 0.0 ? clamp(1.0 - (dist / range) * (dist / range), 0.0, 1.0) : 1.0;
+            atten = size * (L.attenuation.w > 0.5 ? abs(shows) : max(shows, 0.0)) / (dist * dist + size) * fade * fade;
+        } else {
+            atten = light_window(dist, L.colorRadius.w) * light_cone(L, lightDir) /
+                    max(L.attenuation.x + L.attenuation.y * dist + L.attenuation.z * dist * dist, 1e-4);
+        }
     }
     vec3 rad = L.colorRadius.xyz * L.direction.w * atten;
     if (dot(srf.N, lightDir) <= 0.0 || all(equal(rad, vec3(0.0)))) return;
-    float sh = (L.position.w == 1.0) ? pointShadow(wp, L) : directionalShadow(wp, srf.N, L);
+    float sh = (L.position.w == 0.0) ? directionalShadow(wp, srf.N, L) : lamp_on_surface(L, wp, srf.N, 1.0);
     sh *= pbr_microshadow(dot(srf.N, lightDir), material_ao);
     vec3 d, sp;
     pbr_direct_split(srf, V, lightDir, dfg, sheenE, d, sp);
@@ -245,9 +227,9 @@ void main() {
     float sheenE = srf.model == PBR_MODEL_SHEEN ? texture(iblBrdfLut, vec2(NoV, srf.sheen_roughness)).z : 0.0;
 
     vec3 diffuse = vec3(0.0), specular = vec3(0.0);
-    uint count = uint(env.camera_position.w);
-    for (uint i = 0u; i < count; ++i)
-        evaluateLight(lightBuffer.lights[i], srf, V, inWorldPos, dfg, sheenE, ao, diffuse, specular);
+    LightsAt at = lights_at(inWorldPos);
+    for (uint i; next_light(at, i); )
+        evaluateLight(light_list.lights[i], srf, V, inWorldPos, dfg, sheenE, ao, diffuse, specular);
     // The image light: diffuse and specular apart, its occlusion on it alone.
     vec3 amb_diffuse = env.ambient_color.xyz * env.ambient_color.w * pbr_diffuse_color(srf) * ao;
     vec3 amb_specular = vec3(0.0);

@@ -595,6 +595,39 @@ if(MINGW)
     target_link_options(cameradepth_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
+# lightgrid_check: which lights a pixel goes through (light_grid.h). Asserts that a place
+# lies in its cell, that no light which reaches it is missing there, and that the lists stay
+# short with a thousand lights.
+add_executable(lightgrid_check lightgrid_check/main.cpp)
+target_include_directories(lightgrid_check PRIVATE ${CMAKE_SOURCE_DIR}/engine/renderer/gpu/vulkan)
+target_link_libraries(lightgrid_check PRIVATE renderer)
+target_compile_features(lightgrid_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(lightgrid_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+# sunshadow_check: where the sun's shadow maps lie and when one is drawn again (sun_maps.h).
+# Asserts that they cover the shadow distance wherever the camera walks, and that a map
+# nothing changed in is kept.
+add_executable(sunshadow_check sunshadow_check/main.cpp)
+target_include_directories(sunshadow_check PRIVATE ${CMAKE_SOURCE_DIR}/engine/renderer/gpu/vulkan)
+target_link_libraries(sunshadow_check PRIVATE renderer)
+target_compile_features(sunshadow_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(sunshadow_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+# lampshadow_check: the tiles of the lamps' shadow map (lamp_tiles.h). Asserts that a place is
+# looked up where it was drawn, that no two lamps share a tile, and that a lamp nothing moves
+# around is drawn once.
+add_executable(lampshadow_check lampshadow_check/main.cpp)
+target_include_directories(lampshadow_check PRIVATE ${CMAKE_SOURCE_DIR}/engine/renderer/gpu/vulkan)
+target_link_libraries(lampshadow_check PRIVATE renderer)
+target_compile_features(lampshadow_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(lampshadow_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
 # palette_check: the command palette RANKS the way a person expects. A palette
 # that finds the right command but puts it fourth is one people stop using --
 # the whole value is that the first hit is the one you meant. These assert

@@ -210,7 +210,7 @@ bool VulkanWaterPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         w[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[5].pImageInfo = &wdisp;
         w[6].dstSet = set_; w[6].dstBinding = 7; w[6].descriptorCount = 1;
         w[6].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[6].pImageInfo = &wslope;
-        // The sun's shadow map until set_sun_shadow: the waves stand in (never sampled: shadow_on = 0).
+        // The sun's shadow map until set_sun_shadow: the waves stand in (never sampled: no maps).
         w[7].dstSet = set_; w[7].dstBinding = 8; w[7].descriptorCount = 1;
         w[7].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[7].pImageInfo = &wdisp;
         vkUpdateDescriptorSets(vk, static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
@@ -1059,8 +1059,7 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
     last_time_ = time_seconds;
     u.dry_count = glm::vec4(static_cast<float>(dry_count_), 0.0f, 0.0f, 0.0f);
     for (uint32_t i = 0; i < kMaxDry * 4; ++i) u.dry[i] = dry_[i];
-    u.shadow_vp = shadow_vp_;
-    u.shadow_on = glm::vec4(shadow_on_ ? 1.0f : 0.0f, 0.0015f, 0.0f, 0.0f);   // y = bias (the volumetric pass's)
+    u.sun = sun_maps_;
     cmd_update_uniform(cmd, ubo_, &u, sizeof(u));   // not a memcpy: a frame in flight may read it
 
     next("depth");
@@ -1613,7 +1612,10 @@ bool VulkanWaterPass::water_bounds(glm::vec3& lo, glm::vec3& hi, const glm::vec3
         add(c - half, c + half);
     }
     for (const RiverDraw& r : rivers_) add(r.lo - glm::vec3(0.0f, 0.5f, 0.0f), r.hi + glm::vec3(0.0f, 0.5f, 0.0f));
-    return wanted;
+    // Water at the edge of what is hidden is seen in one frame and not in the next. The box
+    // with and without it are not the same, and all that is in it would be drawn again each time.
+    bounds_wanted_ = wanted ? 60 : std::max(0, bounds_wanted_ - 1);
+    return bounds_wanted_ > 0;
 }
 
 void VulkanWaterPass::prepare_casters(VkCommandBuffer cmd, const glm::mat4& view, const glm::mat4& proj,

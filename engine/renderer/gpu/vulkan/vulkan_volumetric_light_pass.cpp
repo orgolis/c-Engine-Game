@@ -24,13 +24,13 @@ constexpr VkFormat kScatterFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 // std140-compatible uniform block — mirrors `Params` in volumetric_light.comp.
 struct VolUBO {
     glm::mat4 inv_view_proj;
-    glm::mat4 shadow_matrix;
     glm::vec4 camera_pos;
     glm::vec4 sun_dir;    // xyz = direction, w = density
     glm::vec4 sun_color;  // rgb = colour*intensity, w = anisotropy g
-    glm::vec4 params;     // x = max_distance, y = intensity, z = num_steps, w = bias
+    glm::vec4 params;     // x = max_distance, y = intensity, z = num_steps
     glm::vec4 misc;       // x = scatter_w, y = scatter_h
     glm::vec4 cloud_params; // x = center.x, y = center.z, z = half_extent, w = enabled
+    SunMapSet sun;          // SunMaps in sun_maps.glsl
 };
 } // namespace
 
@@ -580,15 +580,15 @@ void VulkanVolumetricLightPass::execute(VkCommandBuffer cmd,
     // Update the per-frame uniform block.
     VolUBO ub{};
     ub.inv_view_proj = glm::inverse(proj * view);
-    ub.shadow_matrix = shadow_matrix_;
     ub.camera_pos    = glm::vec4(camera_position, 1.0f);
     ub.sun_dir       = glm::vec4(sun_direction_, config_.density);
     ub.sun_color     = glm::vec4(sun_color_, config_.anisotropy);
     ub.params        = glm::vec4(config_.max_distance, config_.intensity,
-                                 static_cast<float>(config_.num_steps), config_.shadow_bias);
+                                 static_cast<float>(config_.num_steps), 0.0f);
     const VkExtent2D filled = drawn(scatter_w_, scatter_h_);
     ub.misc          = glm::vec4(static_cast<float>(filled.width), static_cast<float>(filled.height), 0.0f, 0.0f);
     ub.cloud_params  = cloud_params_;
+    ub.sun           = sun_maps_;
     cmd_update_uniform(cmd, ubo_, &ub, sizeof(ub));   // not a memcpy: a frame in flight may read it
 
     // Transition scatter target to GENERAL for the compute write.

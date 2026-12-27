@@ -286,6 +286,9 @@ public:
     /// one that kept its shape.
     VkBuffer shape_before() const { return shape_before_; }
     void     set_shape_before(VkBuffer b) { shape_before_ = b; }
+    /// The card writes its vertices anew (a skinned mesh): it may look different in every frame.
+    bool     shape_changes() const { return shape_changes_; }
+    void     set_shape_changes() { shape_changes_ = true; }
 
     /// Vertex input descriptors compatible with this mesh's layout. Used by
     /// the geometry pipeline at creation time.
@@ -317,6 +320,7 @@ private:
     bool           has_colors_   = false;
     bool           double_sided_ = false;
     bool           lod_error_bounded_ = false;
+    bool           shape_changes_ = false;
     VkBuffer       shape_before_ = VK_NULL_HANDLE;   // not owned
     static float   lod_distance_scale_;   // the player's detail distance (0.9.5)
     std::vector<Submesh> submeshes_;

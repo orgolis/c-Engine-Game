@@ -40,7 +40,7 @@ inline void cmd_update_uniform(VkCommandBuffer cmd, VkBuffer buffer,
 
 /// The same for a STORAGE buffer read by shaders (a light list, skinning
 /// matrices): any size, in pieces of 64 KiB, made visible as shader reads.
-inline void cmd_update_storage(VkCommandBuffer cmd, VkBuffer buffer, const void* data, VkDeviceSize size) {
+inline void cmd_update_storage(VkCommandBuffer cmd, VkBuffer buffer, const void* data, VkDeviceSize size, VkDeviceSize to = 0) {
     assert((size % 4) == 0);
     if (size == 0) return;
     VkMemoryBarrier pre{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -51,7 +51,7 @@ inline void cmd_update_storage(VkCommandBuffer cmd, VkBuffer buffer, const void*
     const auto* bytes = static_cast<const unsigned char*>(data);
     for (VkDeviceSize at = 0; at < size; at += 65536) {
         const VkDeviceSize n = size - at < 65536 ? size - at : 65536;
-        vkCmdUpdateBuffer(cmd, buffer, at, n, bytes + at);
+        vkCmdUpdateBuffer(cmd, buffer, to + at, n, bytes + at);
     }
     VkMemoryBarrier post{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     post.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;

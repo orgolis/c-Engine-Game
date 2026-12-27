@@ -95,6 +95,7 @@ bool SkinnedMesh::init(VulkanDevice* device, const std::vector<SkinnedVertex>& v
     output_ = Mesh::create(device, bind, indices, std::move(submeshes),
                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, nullptr, /*bake_meshlets=*/false, colors);
     if (!output_) { spdlog::error("SkinnedMesh: output Mesh::create failed"); return false; }
+    output_->set_shape_changes();
     {
         // Bounds for every pose: the sphere round the bind-pose box, as a box.
         const AABB b = output_->bounding_box();

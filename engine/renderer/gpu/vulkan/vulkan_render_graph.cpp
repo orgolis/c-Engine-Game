@@ -489,10 +489,9 @@ void VulkanRenderGraph::insert_barrier_between(VkCommandBuffer cmd,
 
 void VulkanRenderGraph::record_shadow(VkCommandBuffer cmd, const StageRecorder& recorder) {
     if (config_.shadow_map == nullptr) return;
+    if (recorder) { recorder(cmd); return; }   // opens a pass for each map it draws (SunShadows)
     config_.shadow_map->begin_directional_pass(cmd, 0);
-    if (recorder) {
-        recorder(cmd);
-    } else if (!draw_items_.empty()) {
+    if (!draw_items_.empty()) {
         // Default: rasterise every draw item with the depth-only pipeline.
         // Shadow caster matrices come from the camera for now (single
         // directional cascade); a future cascade-matrix setter will replace

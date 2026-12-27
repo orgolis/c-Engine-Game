@@ -28,23 +28,16 @@ layout(set = 0, binding = 2) uniform sampler2D albedoTex;
 layout(set = 0, binding = 3) uniform sampler2D materialTex;
 layout(set = 0, binding = 4) uniform sampler2D depthTex;
 layout(set = 0, binding = 5) uniform sampler2DArray shadowMap;
-layout(set = 0, binding = 6) uniform samplerCube   pointShadowMap;
+layout(set = 0, binding = 6) uniform sampler2D     lampShadowMap;
 
-struct Light {
-    vec4 position;
-    vec4 direction;
-    vec4 colorRadius;
-    vec4 attenuation;
-    mat4 shadowMatrix;
-    uint shadowMapIndex;
-    uint castsShadow;
-    uint _pad0;
-    uint _pad1;
-};
-
-layout(set = 0, binding = 7) readonly buffer LightBuffer {
-    Light lights[];
-} lightBuffer;
+#define LIGHTS_SET 0
+#define LIGHTS_BINDING 7
+#include "light_list.glsl"
+#define SUN_MAPS light_list.sun
+#define SUN_SHADOW_MAP shadowMap
+#include "sun_shadow.glsl"
+#define LAMP_SHADOW_MAP lampShadowMap
+#include "lamp_shadow.glsl"
 
 layout(set = 0, binding = 8)  uniform samplerCube iblIrradiance;
 layout(set = 0, binding = 9)  uniform samplerCube iblPrefilter;
@@ -67,7 +60,7 @@ layout(push_constant) uniform Constants {
     vec3  cameraPos;
     float ambientIntensity;
     vec3  ambientColor;
-    uint  lightCount;
+    uint  unused;
     float iblPrefilterMips;
     float iblIntensity;
     // Three booleans packed into one float, because this block is EXACTLY
@@ -156,28 +149,6 @@ vec3 computeIBL(PbrSurface s, vec3 V, vec2 dfg, float sheenE, float ao) {
     return a.diffuse + a.specular;
 }
 
-// Percentage-closer filtering. The kernel RADIUS is what produces a penumbra:
-// a fixed 3x3 at one texel spans three texels of gradient, which on a 2048 map
-// covering a large scene collapses to a hard edge on screen. Widening the
-// radius spreads the transition over more texels; the sample count grows with
-// it so the gradient stays smooth instead of banding into rings.
-float PCF(sampler2DArray sm, vec2 uv, float layer, float expected_depth, float bias) {
-    vec2 texelSize = 1.0 / vec2(textureSize(sm, 0).xy);
-    float radius = 1.0 + pc.shadowSoftness * 6.0;      // texels
-    int   steps  = int(clamp(radius, 1.0, 4.0));       // 3x3 .. 9x9 taps
-    float shadow = 0.0;
-    float taken  = 0.0;
-    for (int x = -steps; x <= steps; ++x) {
-        for (int y = -steps; y <= steps; ++y) {
-            vec2 o = vec2(x, y) * (radius / float(steps)) * texelSize;
-            float pcfDepth = texture(sm, vec3(uv + o, layer)).r;
-            shadow += (expected_depth - bias) > pcfDepth ? 0.0 : 1.0;
-            taken  += 1.0;
-        }
-    }
-    return shadow / taken;
-}
-
 // Trace a single occlusion ray. Returns 1.0 if the ray reaches `t_max`
 // without hitting anything (lit), 0.0 if it hits geometry first (shadowed).
 // `worldPos` is offset by `+normal * 0.01` before tracing to avoid the
@@ -238,15 +209,15 @@ vec3 coneRayDir(vec3 ray_dir, vec3 tx, vec3 ty, float spread, float ang, int i, 
 // centre. Real shadows soften because the sun is a disc, not a point: near the
 // edge only part of it is hidden. Spreading a few rays over a cone the width of
 // that disc reproduces it, and the fraction that get through IS the gradient.
-float rayQueryShadow(vec3 worldPos, vec3 normal, vec3 ray_dir, float t_max) {
+float rayQueryShadow(vec3 worldPos, vec3 normal, vec3 ray_dir, float t_max, float soft) {
     vec3 origin = worldPos + normal * shadowRayEpsilon(worldPos, normal, ray_dir);
 
-    if (pc.shadowSoftness <= 0.001)
+    if (soft <= 0.001)
         return rayQueryShadowOne(origin, ray_dir, t_max);
 
     // Cone half-angle. The real sun is ~0.27 degrees; the slider scales up from
     // there so the effect is dialable rather than physically fixed.
-    float spread = pc.shadowSoftness * 0.08;
+    float spread = soft * 0.08;
     vec3 up = abs(ray_dir.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 tx = normalize(cross(up, ray_dir));
     vec3 ty = cross(ray_dir, tx);
@@ -322,7 +293,7 @@ float rayQueryShadow(vec3 worldPos, vec3 normal, vec3 ray_dir, float t_max) {
 #else
 // No ray query on this device: fully lit, so shadowing falls back to
 // the shadow map path the caller already blends with.
-float rayQueryShadow(vec3 worldPos, vec3 normal, vec3 ray_dir, float t_max) { return 1.0; }
+float rayQueryShadow(vec3 worldPos, vec3 normal, vec3 ray_dir, float t_max, float soft) { return 1.0; }
 #endif
 
 // Cheap hash for per-pixel ray jitter (decorrelates the AO sample set so
@@ -426,29 +397,13 @@ float shadowFadeOut(vec3 worldPos, float reach) {
 // Contact shadows are contact-scale (a 0.6 m march): past 40 m they are under a pixel.
 const float kContactReach = 40.0;
 
-// The sun's raster shadow: its map (PCF, the map's edge faded out) refined by
-// contact shadows near the camera. 1 outside the map.
+// The sun's shadow from its maps, refined by contact shadows near the camera.
 float rasterSunShadow(vec3 worldPos, vec3 normal, Light L) {
-    vec4 fragPosLS = L.shadowMatrix * vec4(worldPos, 1.0);
-    vec3 proj = fragPosLS.xyz / max(fragPosLS.w, 1e-4);
-    proj.xy = proj.xy * 0.5 + 0.5;
-    float sm = 1.0;
-    if (proj.z <= 1.0 && proj.z >= 0.0 &&
-        proj.x >= 0.0 && proj.x <= 1.0 &&
-        proj.y >= 0.0 && proj.y <= 1.0) {
-        // The bias is meant in metres for a 150 m deep box; attenuation.w carries the
-        // box's depth (0.9.19: wider under RT), so a deeper box keeps the same bias.
-        float bias = max(0.05 * (1.0 - dot(normal, -L.direction.xyz)), 0.005) *
-                     (150.0 / max(L.attenuation.w > 0.0 ? L.attenuation.w : 150.0, 1.0));
-        sm = PCF(shadowMap, proj.xy, float(L.shadowMapIndex), proj.z, bias);
-        // The map's own edge fades too, instead of a hard line where it ends.
-        vec2 edge = abs(proj.xy * 2.0 - 1.0);
-        sm = mix(sm, 1.0, smoothstep(0.85, 1.0, max(edge.x, edge.y)));
-    }
-    // Contact shadows refine the mapped result near occluders.
+    vec3  to_sun = normalize(-L.direction.xyz);
+    float sm = L.shadowMapIndex == 0u ? 1.0 : sun_on_surface(worldPos, normal, to_sun, 1.0 + pc.shadowSoftness * light_softness(L) * 6.0);
     float cam_d = length(worldPos - pc.cameraPos);
     if (sm > 0.0 && cam_d < kContactReach)
-        sm *= mix(contactShadow(worldPos, normal, normalize(-L.direction.xyz)), 1.0,
+        sm *= mix(contactShadow(worldPos, normal, to_sun), 1.0,
                   smoothstep(kContactReach * 0.75, kContactReach, cam_d));
     return sm;
 }
@@ -461,7 +416,7 @@ float directionalShadow(vec3 worldPos, vec3 normal, Light L) {
         // Sun direction is -L.direction (light direction is "from" the
         // sun toward the surface; the ray to the sun goes the other way).
         // 1000 is well past any plausible scene extent.
-        float rt = rayQueryShadow(worldPos, normal, normalize(-L.direction.xyz), 1000.0);
+        float rt = rayQueryShadow(worldPos, normal, normalize(-L.direction.xyz), 1000.0, pc.shadowSoftness * light_softness(L));
         // Casters missing from the TLAS (GPU-instanced foliage) are in the map
         // and the depth buffer: the darker of the ray and the raster result.
         if (MAP_WITH_RT && rt > 0.0) rt = min(rt, rasterSunShadow(worldPos, normal, L));
@@ -476,26 +431,24 @@ float pointShadow(vec3 worldPos, vec3 normal, Light L) {
         vec3 to_light = L.position.xyz - worldPos;
         float dist = length(to_light);
         if (dist < 1e-4) return 1.0;
-        return rayQueryShadow(worldPos, normal, to_light / dist, dist - 0.005);
+        return rayQueryShadow(worldPos, normal, to_light / dist, dist - 0.005, pc.shadowSoftness * light_softness(L));
     }
-    vec3 fragToLight = worldPos - L.position.xyz;
-    float closest = texture(pointShadowMap, fragToLight).r * L.colorRadius.w;
-    return length(fragToLight) - 0.005 > closest ? 0.0 : 1.0;
+    return lamp_on_surface(L, worldPos, normal, 1.0 + pc.shadowSoftness * light_softness(L) * 2.0);
 }
 
 // Spot-light shadow. On RT GPUs (the primary path here) traces a ray toward the
 // spot's position — the correct occlusion test for a positional light (the old
 // path reused directionalShadow, which traced a parallel ray and looked wrong).
-// Without RT there is no per-spot shadow map, so it returns lit (no shadow).
+// Without RT it looks into the lamps' shadow map.
 float spotShadow(vec3 worldPos, vec3 normal, Light L) {
     if (L.castsShadow == 0u) return 1.0;
     if (RT_SHADOWS_ON) {
         vec3 to_light = L.position.xyz - worldPos;
         float dist = length(to_light);
         if (dist < 1e-4) return 1.0;
-        return rayQueryShadow(worldPos, normal, to_light / dist, dist - 0.01);
+        return rayQueryShadow(worldPos, normal, to_light / dist, dist - 0.01, pc.shadowSoftness * light_softness(L));
     }
-    return 1.0;
+    return lamp_on_surface(L, worldPos, normal, 1.0 + pc.shadowSoftness * light_softness(L) * 2.0);
 }
 
 vec3 evaluateLight(Light L, PbrSurface s, vec3 V, vec3 worldPos, vec2 dfg, float sheenE, float material_ao) {
@@ -509,22 +462,14 @@ vec3 evaluateLight(Light L, PbrSurface s, vec3 V, vec3 worldPos, vec2 dfg, float
         vec3 toLight = L.position.xyz - worldPos;
         distance     = length(toLight);
         lightDir     = toLight / max(distance, 1e-4);
-        attenuation  = 1.0 / max(L.attenuation.x +
+        attenuation  = light_window(distance, L.colorRadius.w) / max(L.attenuation.x +
                                  L.attenuation.y * distance +
                                  L.attenuation.z * distance * distance, 1e-4);
     }
     float NdotL = max(dot(N, lightDir), 0.0);
     vec3 radiance = L.colorRadius.xyz * L.direction.w * attenuation;
-    // Spot cone falloff (smooth inner→outer). Without this a spot light is
-    // omnidirectional like a point. attenuation.w = cos(outer angle);
-    // _pad0 of the GLSL struct maps to the cookie flag, _pad1 = cos(inner) bits.
-    if (L.position.w == 2.0) {
-        float cosA   = dot(-lightDir, normalize(L.direction.xyz));
-        float outerC = L.attenuation.w;
-        float innerC = uintBitsToFloat(L._pad1);
-        float spotF  = clamp((cosA - outerC) / max(innerC - outerC, 1e-4), 0.0, 1.0);
-        radiance *= spotF * spotF;
-    }
+    // Without its cone a spot light shines in every direction, like a point light.
+    radiance *= light_cone(L, lightDir);
     // Spot cookie/gobo: project the surface through the spot's matrix and
     // modulate the light by the cookie texture. Outside the projection frustum
     // is dark, which also gives the cookie-spot a defined cone shape.
@@ -728,8 +673,9 @@ void main() {
     vec3 ambient = mix(ambient_const, ambient_ibl, pc.iblIntensity);
 
     vec3 direct  = vec3(0.0);
-    for (uint i = 0u; i < pc.lightCount; ++i) {
-        Light Lt = lightBuffer.lights[i];
+    LightsAt at = lights_at(worldPos);
+    for (uint i; next_light(at, i); ) {
+        Light Lt = light_list.lights[i];
         if (Lt.position.w == 3.0)   // area (rect) light → LTC
             direct += evaluateAreaLight(Lt, s, V, worldPos);
         else

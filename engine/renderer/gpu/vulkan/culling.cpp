@@ -110,8 +110,6 @@ bool Frustum::is_sphere_visible(const glm::vec3& center, float radius) const {
     return true;
 }
 
-namespace {
-
 // Per item, a bounding-SPHERE test runs first — one matrix*vec4 + six dot
 // products. Only when the sphere straddles a plane does the exact 8-corner
 // AABB transform + test run. Fully-outside and fully-inside items (the vast
@@ -140,6 +138,8 @@ bool frustum_keeps(const DrawItem& item, const Frustum& frustum) {
     // Borderline: exact (conservative) AABB test.
     return frustum.is_visible(local.transform(item.model));
 }
+
+namespace {
 
 // The TEST is embarrassingly parallel; the COMPACTION is not, because the
 // output order has to stay stable (draw order affects both batching and

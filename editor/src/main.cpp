@@ -15,10 +15,13 @@
 #include "vulkan/vulkan_swapchain.h"
 #include "vulkan/vulkan_g_buffer.h"
 #include "vulkan/vulkan_lighting_pass.h"
+#include "vulkan/light_grid.h"
 #include "vulkan/culling.h"   // Frustum::is_sphere_visible — per-light culling
 #include "vulkan/draw_order.h"   // front-to-back radix order for draw_sort
 #include "vulkan/vulkan_texture.h"  // Texture::create_from_file — spot cookies
 #include "vulkan/vulkan_shadow_map.h"
+#include "vulkan/vulkan_sun_shadows.h"
+#include "vulkan/vulkan_lamp_shadows.h"
 #include "vulkan/vulkan_post_processing.h"
 #include "vulkan/vulkan_indirect_draws.h"     // GPU-driven indirect draws (3.2)
 #include "vulkan/vulkan_particle_pass.h"
@@ -4775,18 +4778,16 @@ int main(int argc, char** argv) {
         // an empty scene isn't pitch black.
 
         ShadowMapConfig s_cfg{};
-        // 2048² is the sweet spot for a single cascade on a desktop GPU:
-        // crisp without dominating frame time. Drop to 1024 on lower-end
-        // hardware if needed.
-        // 4096 on a ray-tracing GPU (0.9.19): there the map spans up to 320 m for
-        // foliage shadows (see the shadow box below) and 2048 got too coarse.
-        s_cfg.width = s_cfg.height = device.has_ray_tracing() ? 4096u : 2048u;
-        s_cfg.cascade_count = 1;
+        // Three maps for the sun (sun_maps.h): 48 MB.
+        s_cfg.width = s_cfg.height = 2048u;
+        s_cfg.cascade_count = kSunMaps;
         // Bind the material descriptor set in the shadow caster pipeline so
         // Cutout/Blend objects can do alpha-tested shadow casting (sampling
         // the albedo + reading the per-material cutoff from emissive.a).
         s_cfg.material_set_layout = mat_layout;
         auto shadow_map = VulkanShadowMap::create(&device, s_cfg);
+        SunShadows sun_shadows;
+        LampShadows lamp_shadows;
         // Bind the shadow map view + sampler to the deferred lighting pass.
         // Static binding — the shadow_map's image identity doesn't change
         // across frames; only the depth contents do (rewritten each frame
@@ -5287,7 +5288,8 @@ int main(int argc, char** argv) {
                 lighting->get_effective_directional_shadow_sampler(),
                 lighting->get_effective_directional_shadow_layout(),
                 lighting->get_effective_point_shadow_view(),
-                lighting->get_effective_point_shadow_sampler());
+                lighting->get_effective_point_shadow_sampler(),
+                lighting->get_effective_point_shadow_layout());
 
             // Same IBL data the deferred lighting samples — keeps the
             // blend-mode and opaque ambient terms consistent.
@@ -11019,7 +11021,7 @@ int main(int argc, char** argv) {
                             ImGui::SetTooltip("How far from the camera the sun's shadow reaches. It fades over the last\n"
                                               "15%; beyond, the ground is lit and no shadow ray is traced (ray-traced\n"
                                               "shadows are most of a frame's cost). Low / Medium / High: 60 / 120 / 250 m.\n"
-                                              "Without ray tracing the shadow map itself covers about 30 m.");
+                                              "Without ray tracing it is 500 m at most.");
                         ImGui::SetNextItemWidth(160);
                         float dd = render_settings.detail_distance;
                         if (schizo::editor::field::Number("Detail distance", &dd, 0.5f, 4.0f, "x%.2f"))
@@ -11236,7 +11238,7 @@ int main(int argc, char** argv) {
                         else
                             ImGui::TextDisabled(rts
                                 ? "  Ray-queried against real geometry."
-                                : "  One shadow map with PCF.");
+                                : "  Shadow maps: three for the sun, tiles for lamps.");
                         float soft = lighting->shadow_softness();
                         if (schizo::editor::field::Number("Light scattering##shadow", &soft, 0.0f, 1.0f))
                             lighting->set_shadow_softness(soft);
@@ -11673,8 +11675,10 @@ int main(int argc, char** argv) {
             if (span_pool) {
                 uint64_t ts[6] = {};
                 if (span_frame[current_frame] &&
-                    vkGetQueryPoolResults(device.get_device(), span_pool, current_frame * 6, 6, sizeof ts, ts, sizeof(uint64_t),
+                    vkGetQueryPoolResults(device.get_device(), span_pool, current_frame * 6, 4, 4 * sizeof(uint64_t), ts, sizeof(uint64_t),
                                           VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+                    // The last two are only there in a frame with characters.
+                    (void)vkGetQueryPoolResults(device.get_device(), span_pool, current_frame * 6 + 4, 2, 2 * sizeof(uint64_t), ts + 4, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
                     // GPU ticks and CPU time share no clock: both are written, the
                     // analysis compares GPU to GPU (busy, gaps) and CPU to CPU.
                     char sl[200];
@@ -11817,18 +11821,9 @@ int main(int argc, char** argv) {
             // LightComponent is present, inject a default sun so empty
             // scenes aren't pitch black.
             //
-            // For the (first) shadow-casting directional light we also
-            // build a light-space view-projection matrix so:
-            //   1) the Shadow stage renders casters from the sun's POV,
-            //   2) the lighting shader can project worldPos to light space
-            //      and PCF-sample the shadow map.
-            // Scene-bounds approximation: an ortho box of ±kShadowExtent
-            // around the world origin, depth [0, kShadowFar]. Good enough
-            // for now; cascades / per-frame fitting come later.
-            glm::mat4 shadow_view_proj{1.0f};
-            // The same light space, in parts: the caustics (0.9.3) fit their box in it.
-            glm::mat4 shadow_light_view{1.0f};
-            float     shadow_half_extent = 30.0f, shadow_near_z = 0.1f, shadow_far_z = 150.0f;
+            // The first directional light that throws a shadow gets the sun's shadow maps
+            // (sun_shadows), and the caustics their box in its light.
+            SunBox    caustic_box;
             glm::vec3 shadow_light_dir{0.3f, -1.0f, 0.2f};
             bool      shadow_active = false;
             // Primary directional light captured for the RT reflection
@@ -11839,40 +11834,25 @@ int main(int argc, char** argv) {
             sun_color_for_rt *= 1.5f;
             {
                 GWS_PROFILE_ZONE("lights_setup");
-                // Camera-anchored ortho frustum. The shadow box follows
-                // the camera around so shadows exist where the player is
-                // looking, not just near the world origin. Anchor point
-                // is the camera position; eye is offset by -sun_dir
-                // along the depth axis.
-                //
-                // Under ray tracing the map only carries what the rays cannot see
-                // (GPU-instanced foliage, 0.9.18), so it covers far more ground
-                // (0.9.19): half of the shadow distance, up to 160 m, and centred
-                // ahead of the camera, where the view goes. Its texels are coarser,
-                // which suits trees; contact shadows keep the grass near the camera.
-                const bool  wide_map = lighting->is_rt_enabled() && gpu_instances != nullptr &&
-                                       render_settings.foliage_gpu;
-                const float kShadowExtent = wide_map
-                    ? std::clamp(render_settings.shadow_distance * 0.5f, 30.0f, 160.0f) : 30.0f;
-                constexpr float kShadowNear   = 0.1f;
-                const float kShadowFar    = std::max(150.0f, kShadowExtent * 3.0f);
-                lighting->set_sun_shadow_depth(kShadowFar - kShadowNear);
-                // Small plants cast only near the camera in the wide map: a clump of
-                // grass 40 m off throws a shadow too small to see (0.9.19).
-                foliage_renderer.hiding.shadow_reach = glm::vec2(wide_map ? 25.0f : 0.0f, 30.0f);
-                if (gpu_instances) gpu_instances->set_shadow_reach(wide_map ? 25.0f : 0.0f, 30.0f);
-                glm::vec3 anchor = cam.position;
-                if (wide_map) {
-                    const glm::mat3 r(cam.view);
-                    glm::vec3 fwd(-r[0][2], 0.0f, -r[2][2]);   // the view direction, flat
-                    if (glm::dot(fwd, fwd) > 1e-6f) anchor += glm::normalize(fwd) * (kShadowExtent * 0.6f);
-                }
+                // Small plants cast only near the camera: a clump of grass 40 m off throws a
+                // shadow too small to see (0.9.19).
+                foliage_renderer.hiding.shadow_reach = glm::vec2(25.0f, 30.0f);
+                if (gpu_instances) gpu_instances->set_shadow_reach(25.0f, 30.0f);
 
                 lighting->clear_lights();
+                lamp_shadows.begin();
+                // A lamp's own shadow settings, and its tiles where rays do not do it.
+                const auto lamp_added = [&](uint32_t light, const schizo::scene::Entity& of, const schizo::scene::LightComponent& lc) {
+                    lighting->set_softness(light, lc.GetShadowFilterRadius());
+                    if (lighting->is_rt_enabled()) return;
+                    using Q = schizo::scene::ShadowQuality;
+                    const Q q = lc.GetShadowQuality();
+                    lamp_shadows.offer(light, of.GetId(), *lighting, q == Q::Low ? -1 : q == Q::High || q == Q::Ultra ? 1 : 0);
+                };
                 bool has_directional = false;
                 // Per-light frustum culling: a local light whose influence
                 // sphere (position, range) can't reach anything the camera sees
-                // is skipped, so we don't burn one of the 128 light slots on it.
+                // is skipped: it would only cost.
                 // Directional lights are infinite, so they're never culled.
                 const gws::renderer::gpu::Frustum light_frustum =
                     gws::renderer::gpu::Frustum::from_matrix(cam.proj * cam.view);
@@ -11887,7 +11867,7 @@ int main(int argc, char** argv) {
                     if (!lc || !lc->IsEnabled()) continue;
                     ++lights_total;
                     if (lc->GetType() != schizo::scene::LightType::Directional &&
-                        !light_frustum.is_sphere_visible(lc->GetPosition(), lc->GetRange())) {
+                        !light_frustum.is_sphere_visible(lc->GetPosition(), lc->GetRange() * gws::renderer::gpu::kLightReach)) {
                         ++lights_culled;
                         continue;
                     }
@@ -11902,49 +11882,29 @@ int main(int argc, char** argv) {
                                 sun_dir_for_rt   = dir;
                                 sun_color_for_rt = color * intensity;
                             }
-                            glm::mat4 light_vp{1.0f};
-                            if (shadow && !shadow_active) {
-                                const glm::vec3 nd = glm::normalize(
-                                    glm::length(dir) > 0.0f ? dir : glm::vec3(0,-1,0));
-                                const glm::vec3 light_pos =
-                                    anchor - nd * (kShadowFar * 0.5f);
-                                const glm::vec3 up =
-                                    (std::abs(nd.y) > 0.99f)
-                                        ? glm::vec3(0.0f, 0.0f, 1.0f)
-                                        : glm::vec3(0.0f, 1.0f, 0.0f);
-                                glm::mat4 light_view =
-                                    glm::lookAt(light_pos, anchor, up);
-                                // Whole texels in light space: a box that slides with the
-                                // camera by part-texels makes every shadow edge crawl.
-                                {
-                                    const float texel = 2.0f * kShadowExtent /
-                                        static_cast<float>(shadow_map ? shadow_map->get_width() : 2048u);
-                                    const glm::vec4 o = light_view * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
-                                    const float sx = o.x - std::floor(o.x / texel) * texel;
-                                    const float sy = o.y - std::floor(o.y / texel) * texel;
-                                    light_view = glm::translate(glm::mat4(1.0f), glm::vec3(-sx, -sy, 0.0f)) * light_view;
-                                }
-                                const glm::mat4 light_proj =
-                                    glm::orthoZO(-kShadowExtent, kShadowExtent,
-                                                  -kShadowExtent, kShadowExtent,
-                                                  kShadowNear, kShadowFar);
-                                light_vp = light_proj * light_view;
-                                shadow_view_proj = light_vp;
-                                shadow_light_dir = nd;
-                                shadow_light_view = light_view;
-                                shadow_half_extent = kShadowExtent;
-                                shadow_near_z = kShadowNear;
-                                shadow_far_z = kShadowFar;
+                            const bool has_maps = shadow && !shadow_active;
+                            if (has_maps) {
+                                SunShadows::Frame f;
+                                f.number   = static_cast<uint64_t>(frame_count);
+                                f.eye      = cam.position;
+                                f.ahead    = -glm::vec3(cam.view[0][2], cam.view[1][2], cam.view[2][2]);
+                                f.sun      = glm::length(dir) > 0.0f ? glm::normalize(dir) : glm::vec3(0.0f, -1.0f, 0.0f);
+                                f.distance = render_settings.shadow_distance;
+                                f.rays     = lighting->is_rt_enabled();
+                                const uint32_t texels = shadow_map ? shadow_map->get_width() : 2048u;
+                                sun_shadows.begin(f, texels);
+                                shadow_light_dir = f.sun;
+                                caustic_box = sun_box(cam.position, f.sun, 160.0f, 480.0f, texels);   // at most; it fits its own into it
                                 shadow_active = true;
                             }
-                            lighting->add_directional_light(dir, color, intensity,
-                                                            shadow, light_vp);
+                            lighting->set_softness(lighting->add_directional_light(dir, color, intensity, shadow, has_maps),
+                                                   lc->GetShadowFilterRadius());
                             has_directional = true;
                             break;
                         }
                         case schizo::scene::LightType::Point: {
-                            lighting->add_point_light(lc->GetPosition(), color, intensity,
-                                                      lc->GetRange(), shadow);
+                            lamp_added(lighting->add_point_light(lc->GetPosition(), color, intensity,
+                                                                 lc->GetRange(), shadow), *entity, *lc);
                             break;
                         }
                         case schizo::scene::LightType::Spot: {
@@ -11983,10 +11943,10 @@ int main(int argc, char** argv) {
                                     has_cookie = true;
                                 }
                             }
-                            lighting->add_spot_light(lc->GetPosition(), lc->GetDirection(),
-                                                     color, intensity, lc->GetRange(),
-                                                     outer_cos, inner_cos, shadow,
-                                                     cookie_vp, has_cookie);
+                            lamp_added(lighting->add_spot_light(lc->GetPosition(), lc->GetDirection(),
+                                                                color, intensity, lc->GetRange(),
+                                                                outer_cos, inner_cos, shadow,
+                                                                cookie_vp, has_cookie), *entity, *lc);
                             break;
                         }
                         case schizo::scene::LightType::Area: {
@@ -12015,7 +11975,7 @@ int main(int argc, char** argv) {
                 // Effects that light their surroundings (muzzle flashes, blasts, fireballs).
                 if (editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying())
                     for (const auto& el : editor_state.play_effects.lights())
-                        if (el.intensity > 0.01f && light_frustum.is_sphere_visible(el.pos, el.range))
+                        if (el.intensity > 0.01f && light_frustum.is_sphere_visible(el.pos, el.range * gws::renderer::gpu::kLightReach))
                             lighting->add_point_light(el.pos, el.color, el.intensity, el.range, false);
                 // GWS_TEST_RT_AUDIT=1: the lights this frame lights with, and how many
                 // cast a shadow (each a ray or more per lit pixel with ray tracing).
@@ -12977,26 +12937,7 @@ int main(int argc, char** argv) {
             // Sync the transparent pass's view of the dynamic light list each
             // frame so newly-added lights or removed lights take effect.
             if (transparent) {
-                transparent->set_light_count(lighting->get_light_count());
             }
-
-            // Combined caster list for the shadow stage: opaque + transparent.
-            // Blend materials cast binarised shadows (cutoff=0.5 in their
-            // emissive_factor.a). Cutout materials use their per-material
-            // cutoff. Opaque materials' cutoff is 0 → no discard branch.
-            // Persistent: a fresh 2 MB list every frame otherwise (see opaque_draws).
-            // Filled at the shadow stage below: culled straight from the two
-            // lists when light culling runs, instead of concatenating all of
-            // them and then compacting.
-            static std::vector<gws::renderer::gpu::DrawItem> shadow_draws;
-            shadow_draws.clear();
-            const auto concat_shadow_draws = [&]() {
-                shadow_draws.clear();
-                shadow_draws.reserve(opaque_draws.size() + transparent_draws.size());
-                shadow_draws.insert(shadow_draws.end(), opaque_draws.begin(), opaque_draws.end());
-                shadow_draws.insert(shadow_draws.end(), transparent_draws.begin(), transparent_draws.end());
-                shadow_draws.insert(shadow_draws.end(), shadow_only_draws.begin(), shadow_only_draws.end());
-            };
 
             // Stage 6: drive per-entity AudioSource/AudioListener components.
             // The listener defaults to the editor camera (basis from the view
@@ -13048,8 +12989,7 @@ int main(int argc, char** argv) {
                         };
                     cap_list("Geometry",    opaque_draws);
                     cap_list("Transparent", transparent_draws);
-                    concat_shadow_draws();   // the caster list before light culling
-                    cap_list("Shadow",      shadow_draws);
+                    cap_list("Shadow",      shadow_only_draws);   // besides those of the other two
                     fc.end();
                     spdlog::info("[frame-capture] frame {} -> {} draws, {} triangles",
                                  frame_count, fc.last().draw_count(), fc.last().total_triangles());
@@ -13193,16 +13133,6 @@ int main(int argc, char** argv) {
                     }
                 }
 
-                // Shadow stage: render casters from the directional light's
-                // POV using the matrix we just built in the scene sync. If no
-                // shadow-casting directional light exists we still run the
-                // stage so the shadow map clears, but with the camera matrix
-                // (acts as a no-op the lighting shader ignores because the
-                // sun's `castsShadow` flag will be 0).
-                // The shadow stage just needs view+proj that, when multiplied,
-                // equal shadow_view_proj. Easiest: pass identity view and
-                // shadow_view_proj as proj — the shadow_map's caster shader
-                // only uses `proj * view * model`, so the split doesn't matter.
                 // The water's surfaces -- before the shadow stage, since the caustics (0.9.3)
                 // are fitted around them; drawn after SSR as before.
                 static float water_time = 0.0f;
@@ -13265,11 +13195,11 @@ int main(int argc, char** argv) {
                             if (d.mesh && d.material && d.material->params().casts_caustics())
                                 caustic_casters.push_back(d);
                     VulkanCausticsPass::SunSpace sun;
-                    sun.view = shadow_light_view;
-                    sun.view_proj = shadow_view_proj;
-                    sun.half_extent = shadow_half_extent;
-                    sun.near_z = shadow_near_z;
-                    sun.far_z = shadow_far_z;
+                    sun.view = caustic_box.view;
+                    sun.view_proj = caustic_box.view_proj;
+                    sun.half_extent = caustic_box.half;
+                    sun.near_z = 0.0f;
+                    sun.far_z = caustic_box.deep;
                     sun.direction = shadow_light_dir;
                     sun.camera = cam.position;
                     sun.camera_view_proj = cam.proj * cam.view;
@@ -13281,42 +13211,38 @@ int main(int argc, char** argv) {
                 }
                 if (caustics && caustics->make_room(caustics_on)) hand_on_caustics();
 
-                // Cull shadow casters against the LIGHT'S frustum — a perf-only
-                // filter. Never cull casters with the CAMERA frustum: an object
-                // outside the camera view whose shadow falls INTO the view must
-                // still render into the shadow map.
-                if (shadow_active && graph->is_frustum_culling_enabled()) {
-                    GWS_PROFILE_ZONE("shadow_light_cull");
-                    gws::renderer::gpu::Frustum light_frustum =
-                        gws::renderer::gpu::Frustum::from_matrix(shadow_view_proj);
-                    shadow_draws.clear();
-                    gws::renderer::gpu::cull_draw_items_frustum_into(
-                        opaque_draws.data(), opaque_draws.size(), shadow_draws, light_frustum);
-                    gws::renderer::gpu::cull_draw_items_frustum_into(
-                        transparent_draws.data(), transparent_draws.size(), shadow_draws, light_frustum);
-                    gws::renderer::gpu::cull_draw_items_frustum_into(
-                        shadow_only_draws.data(), shadow_only_draws.size(), shadow_draws, light_frustum);
-                } else {
-                    concat_shadow_draws();
-                }
-
+                // What throws the sun's shadow, and which of its maps that has to be drawn into
+                // again. Never culled by the camera: what stands outside the view can throw its
+                // shadow into it. Glass and water are the caustics' business while those are on.
+                if (!shadow_active) sun_shadows.none();
+                SunShadows::Casters shadow_casters;
+                shadow_casters.lists = {opaque_draws, transparent_draws, shadow_only_draws};
                 if (caustics_on)
-                    shadow_draws.erase(std::remove_if(shadow_draws.begin(), shadow_draws.end(),
-                        [&](const gws::renderer::gpu::DrawItem& d) {
-                            return d.material && d.material->params().transmission.x > 0.0f &&
-                                   d.material->params().casts_caustics() && caustics->in_box(d);
-                        }), shadow_draws.end());
+                    shadow_casters.leave_out = [&](const gws::renderer::gpu::DrawItem& d) {
+                        return d.material && d.material->params().transmission.x > 0.0f &&
+                               d.material->params().casts_caustics() && caustics->in_box(d);
+                    };
+                shadow_casters.plants = gpu_foliage_frame && gpu_instances->bucket_count() > 0;
+                sun_shadows.choose(shadow_casters);
+                const SunMapSet sun_maps = sun_shadows.maps();
+                lighting->set_sun_maps(sun_maps);
+                if (lamp_shadows.ready(&device)) {
+                    device.wait_idle();   // the first lamp: its map is bound from here on
+                    lighting->set_point_shadow_map(lamp_shadows.view(), lamp_shadows.sampler());
+                    transparent->set_lighting_resources(
+                        lighting->get_light_buffer(), lighting->get_max_lights(),
+                        lighting->get_effective_directional_shadow_view(), lighting->get_effective_directional_shadow_sampler(),
+                        lighting->get_effective_directional_shadow_layout(), lighting->get_effective_point_shadow_view(),
+                        lighting->get_effective_point_shadow_sampler(), lighting->get_effective_point_shadow_layout());
+                }
+                lamp_shadows.choose(shadow_casters, *lighting, cam.position, static_cast<uint64_t>(frame_count));
 
-                const glm::mat4 sh_view = glm::mat4(1.0f);
-                const glm::mat4 sh_proj = shadow_active
-                    ? shadow_view_proj
-                    : graph->get_camera().proj;
                 if (gpu_foliage_frame) {
                     GWS_PROFILE_ZONE("foliage_gpu_cull");
                     const gws::gpumem::KindScope kind(gws::gpumem::Kind::Plants);
                     engine::vulkan::ScopedGpuZone _gz(&gpu_zones, cmd, "Foliage.Cull");
                     gpu_instances->record_cull(cmd, graph->get_camera().proj * graph->get_camera().view,
-                                               graph->get_camera().position, shadow_active ? &shadow_view_proj : nullptr,
+                                               graph->get_camera().position, sun_shadows.plants_for(),
                                                gpu_occlusion.depth ? &gpu_occlusion : nullptr);
                 }
                 graph->set_geometry_extra(gpu_foliage_frame && gpu_instances->has_draws()
@@ -13331,16 +13257,9 @@ int main(int argc, char** argv) {
                 { GWS_PROFILE_ZONE("stage_shadow");
                 graph->execute_stage(cmd, RenderGraphStage::Shadow,
                     [&](VkCommandBuffer rec_cmd) {
-                        uint32_t calls = 0, tris = 0;
-                        shadow_map->draw_items(rec_cmd,
-                                               sh_view,
-                                               sh_proj,
-                                               graph->get_camera().position,
-                                               shadow_draws.data(),
-                                               shadow_draws.size(),
-                                               &calls, &tris);
-                        if (gpu_foliage_frame && shadow_active && gpu_instances->has_draws())
-                            shadow_map->draw_gpu_instances(rec_cmd, *gpu_instances, sh_proj);
+                        sun_shadows.record(rec_cmd, *shadow_map,
+                                           gpu_foliage_frame && gpu_instances->has_draws() ? gpu_instances.get() : nullptr);
+                        lamp_shadows.record(rec_cmd, *shadow_map);
                     }); }
                 { GWS_PROFILE_ZONE("stage_geometry");
                   graph->execute_stage(cmd, RenderGraphStage::Geometry,   {}); }
@@ -13379,7 +13298,7 @@ int main(int argc, char** argv) {
                     }
                     // The photons land on what casts the sun's shadow (glass and water are
                     // already out of that list): the opaque scene.
-                    caustics->record(cmd, caustic_casters, shadow_draws,
+                    caustics->record(cmd, caustic_casters, shadow_casters,
                                      [&](VkCommandBuffer c) {
                                          if (water_pass && !fx_off(::gws::live::NoWater))
                                              water_pass->record_casters(c, caustics->caster_render_pass());
@@ -13465,7 +13384,7 @@ int main(int argc, char** argv) {
                 // layer on top of the water).
                 if (water_pass && !fx_off(::gws::live::NoWater)) {
                     water_pass->set_sun(sun_dir_for_rt, sun_color_for_rt);
-                    water_pass->set_sun_shadow_matrix(shadow_view_proj, shadow_active);
+                    water_pass->set_sun_maps(sun_maps);
                     // A GPU zone per step (0.9.40): the scene copy, the water's depth, the
                     // wet shore, the surfaces, the copy for under the water.
                     gpu_zones.begin_zone(cmd, "Water");
@@ -13497,7 +13416,7 @@ int main(int argc, char** argv) {
                 // shadow VP the deferred lighting/shadow stage used, then march.
                 if (volumetric_light && !eye_under_water) {
                     volumetric_light->set_sun(sun_dir_for_rt, sun_color_for_rt * (1.0f - 0.9f * editor_state.script_ctx.environment_darkness));
-                    volumetric_light->set_shadow_matrix(shadow_view_proj);
+                    volumetric_light->set_sun_maps(sun_maps);
                     if (clouds) volumetric_light->set_cloud_shadow_params(clouds->get_shadow_params());
                     // A scene with fog has its shafts in that air: its density and its glow
                     // toward the sun. The pass's own haze (0.03 per metre, a strong forward
@@ -13566,8 +13485,6 @@ int main(int argc, char** argv) {
                 if (transparent) transparent->set_fog_far(g_froxel_fog_on ? atmosphere.range : 0.0f);
                 if (g_froxel_fog_on) {
                     froxel_fog->set_sun(sun_dir_for_rt, sun_color_for_rt * (1.0f - 0.9f * editor_state.script_ctx.environment_darkness));
-                    froxel_fog->set_shadow_matrix(shadow_view_proj);
-                    froxel_fog->set_light_count(lighting->get_light_count());
                     froxel_fog->set_cloud_shadow_params(clouds ? clouds->get_shadow_params() : glm::vec4(0.0f));
                     froxel_fog->set_volumes(fog_volumes);
                     // The scene's fog (none when only its volumes run), then the biome under the
@@ -14174,6 +14091,7 @@ int main(int argc, char** argv) {
         indirect_draws.reset();
         graph.reset();
         post_processing.reset();
+        lamp_shadows.destroy();
         shadow_map.reset();
         lighting.reset();
         g_buffer.reset();

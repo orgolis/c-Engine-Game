@@ -27,10 +27,12 @@
  */
 
 #include "hzb_test.h"
+#include "sun_maps.h"
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
@@ -121,7 +123,7 @@ public:
     /// upload budget is spent: it is tried again next frame.
     bool     add(const void* key, uint64_t version, const GpuInstance* data, uint32_t count);
     /// Uploads, culls and fills the indirect draws. Outside a render pass.
-    /// `light_view_proj` null: no shadow lists this frame.
+    /// `lights`: the sun's shadow maps drawn in this frame, null for those that are not.
     /// A furthest-depth grid of an earlier frame (an HZB mip read back) and
     /// the view-projection that frame drew with. Camera-view instances wholly
     /// behind it are dropped; anything near, off that frame's screen or
@@ -133,9 +135,9 @@ public:
         HzbMoved     moved;   ///< the camera since then (hzb_test.h)
     };
     void     record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_proj, const glm::vec3& cam_pos,
-                         const glm::mat4* light_view_proj, const Occlusion* occlusion = nullptr);
+                         const std::array<const glm::mat4*, kSunMaps>& lights, const Occlusion* occlusion = nullptr);
 
-    /// For the draws (valid after record_cull). view 0: camera, 1: light.
+    /// For the draws (valid after record_cull). view 0: camera, then the sun's maps.
     bool     has_draws() const { return dispatched_ > 0; }
     uint32_t bucket_count() const { return static_cast<uint32_t>(buckets_.size()); }
     const Bucket& bucket(uint32_t i) const { return buckets_[i]; }
@@ -262,7 +264,8 @@ private:
     struct Upload { uint32_t block; VkDeviceSize staging_offset; uint32_t count; };
     std::vector<Upload>    uploads_;
     std::vector<uint8_t>   upload_bytes_;
-    std::vector<uint32_t>  bases_;          // 2 views x buckets
+    static constexpr uint32_t kViews = 1 + kSunMaps;
+    std::vector<uint32_t>  bases_;          // kViews x buckets
     uint32_t dispatched_ = 0;
     Buffer   pending_copy_;                 // the pool before it grew, copied at record_cull
     VkDeviceSize pending_copy_size_ = 0;

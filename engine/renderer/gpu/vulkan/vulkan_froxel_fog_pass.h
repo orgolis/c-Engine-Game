@@ -97,8 +97,6 @@ public:
     void set_sun(const glm::vec3& direction, const glm::vec3& color) {
         sun_direction_ = direction; sun_color_ = color;
     }
-    void set_shadow_matrix(const glm::mat4& m) { shadow_matrix_ = m; }
-    void set_light_count(uint32_t n) { light_count_ = n; }
     /// The clouds' top-down sun transmittance (VulkanCloudPass) and where it lies
     /// (centre x, z, half extent, on).
     void set_cloud_shadow(VkImageView view, VkSampler sampler);
@@ -156,8 +154,6 @@ private:
 
     glm::vec3 sun_direction_ = glm::vec3(0.3f, -1.0f, 0.2f);
     glm::vec3 sun_color_     = glm::vec3(1.0f, 0.95f, 0.85f);
-    glm::mat4 shadow_matrix_ = glm::mat4(1.0f);
-    uint32_t  light_count_   = 0;
     glm::vec4 cloud_params_  = glm::vec4(0.0f);
 
     // The history.

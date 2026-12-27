@@ -1,0 +1,43 @@
+#version 460
+// Which lights reach into which cell of the view (light_grid.h): one bit each. The box of a
+// cell is LightGrid::box().
+#extension GL_GOOGLE_include_directive : require
+#define LIGHTS_SET 0
+#define LIGHTS_BINDING 0
+#define LIGHTS_ACCESS
+#include "light_list.glsl"
+
+layout(local_size_x = 64) in;
+
+void main() {
+    uvec4 n = light_list.cells;
+    uint  cell = gl_GlobalInvocationID.x;
+    if (cell >= n.x * n.y * n.z) return;
+    uvec3 c = uvec3(cell % n.x, (cell / n.x) % n.y, cell / (n.x * n.y));
+
+    vec4  lens = light_list.lens, lens_shift = light_list.lens_shift;
+    float front = c.z == 0u ? 0.0 : light_list.depth.x * exp2(float(c.z - 1u) / light_list.depth.y);
+    float back  = c.z + 1u == n.z ? 1e7 : light_list.depth.x * exp2(float(c.z) / light_list.depth.y);
+    vec3  low = vec3(1e30, 1e30, front), high = vec3(-1e30, -1e30, back);
+    for (uint i = 0u; i < 8u; ++i) {
+        float far_off = (i & 4u) != 0u ? back : front;
+        float w = lens_shift.w - lens_shift.z * far_off;
+        vec2  on = vec2(c.xy + uvec2(i & 1u, (i >> 1) & 1u)) / vec2(n.xy) * 2.0 - 1.0;
+        vec2  at = (on * w - lens_shift.xy + lens.zw * far_off) / lens.xy;
+        low.xy  = min(low.xy, at);
+        high.xy = max(high.xy, at);
+    }
+
+    uint lights = uint(light_list.eye.w), first = cell * (n.w + 1u), words = 0u;
+    for (uint w = 0u; w < n.w; ++w) {
+        uint bits = 0u;
+        for (uint i = w * 32u; i < min(lights, w * 32u + 32u); ++i) {
+            vec4 ball = light_list.balls[i];
+            vec3 d = clamp(ball.xyz, low, high) - ball.xyz;
+            if (ball.w < 0.0 || dot(d, d) <= ball.w * ball.w) bits |= 1u << (i & 31u);
+        }
+        light_list.bits[first + 1u + w] = bits;
+        if (bits != 0u) words |= 1u << w;
+    }
+    light_list.bits[first] = words;
+}

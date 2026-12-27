@@ -27,11 +27,10 @@ constexpr uint32_t kFroxelZ = 64;
 constexpr uint32_t kMaxVolumes = 16;   // froxel_scatter.comp's MAX_VOLUMES
 
 // Must match froxel_scatter.comp's FroxelUBO (std140); the integrate and composite
-// stages read its first eight members.
+// stages read its first seven members.
 struct FroxelUBO {
     glm::mat4 inv_view_proj;
     glm::mat4 prev_view_proj;
-    glm::mat4 shadow_matrix;
     glm::vec4 cam_pos;       // xyz + light_count
     glm::vec4 prev_cam_pos;  // xyz + history weight (0: none)
     glm::vec4 sun_dir;       // xyz + anisotropy
@@ -40,7 +39,7 @@ struct FroxelUBO {
     glm::vec4 ambient;       // rgb + local_intensity
     glm::vec4 albedo;        // rgb + back-scatter share
     glm::vec4 noise;         // amount, scale, time, jitter
-    glm::vec4 wind;          // xyz + shadow bias
+    glm::vec4 wind;          // xyz
     glm::vec4 cloud;         // centre x, z, half extent, on
     glm::vec4 counts;        // volumes
     glm::vec4 volumes[kMaxVolumes * 6];
@@ -630,8 +629,7 @@ void VulkanFroxelFogPass::execute(VkCommandBuffer cmd,
     FroxelUBO u{};
     u.inv_view_proj  = glm::inverse(view_proj);
     u.prev_view_proj = prev_view_proj_;
-    u.shadow_matrix  = shadow_matrix_;
-    u.cam_pos        = glm::vec4(camera_position, static_cast<float>(light_count_));
+    u.cam_pos        = glm::vec4(camera_position, 0.0f);
     u.prev_cam_pos   = glm::vec4(prev_camera_, history);
     u.sun_dir        = glm::vec4(sun_direction_, config_.anisotropy);
     u.sun_color      = glm::vec4(sun_color_, config_.sun_intensity);
@@ -643,7 +641,7 @@ void VulkanFroxelFogPass::execute(VkCommandBuffer cmd,
     time_s += 1.0f / 60.0f;   // the wisps' drift: a steady clock is enough for fog
     u.noise          = glm::vec4(config_.noise, config_.noise_scale, time_s,
                                  config_.temporal ? halton2(frame_ % 16u) : 0.5f);
-    u.wind           = glm::vec4(config_.wind, 0.0015f);
+    u.wind           = glm::vec4(config_.wind, 0.0f);
     u.cloud          = cloud_params_;
     const uint32_t n = static_cast<uint32_t>(std::min<size_t>(volumes_.size(), kMaxVolumes));
     u.counts         = glm::vec4(static_cast<float>(n), 0.0f, 0.0f, 0.0f);

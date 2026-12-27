@@ -36,6 +36,8 @@
  */
 #pragma once
 
+#include "vulkan_sun_shadows.h"
+
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 
@@ -144,7 +146,7 @@ public:
     /// "receivers", "photons", "splats" -- outside any render pass: the caller times
     /// them as GPU zones of their own (main.cpp).
     void record(VkCommandBuffer cmd, const std::vector<DrawItem>& casters,
-                const std::vector<DrawItem>& receivers,
+                const SunShadows::Casters& receivers,
                 const std::function<void(VkCommandBuffer)>& extra,
                 const std::function<void(const char*)>& step = {});
 

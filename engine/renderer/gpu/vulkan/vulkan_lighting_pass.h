@@ -8,7 +8,11 @@
 
 #pragma once
 
+#include "sun_maps.h"
+#include "vulkan_light_list.h"
+
 #include <vulkan/vulkan.h>
+#include <algorithm>
 #include <vector>
 #include <memory>
 #include <cstdint>
@@ -41,8 +45,8 @@ struct Light {
     glm::vec4 color_radius;      // xyz = color, w = radius (for point lights)
     glm::vec4 attenuation;       // x = constant, y = linear, z = quadratic, w = spot_angle
     glm::mat4 shadow_matrix;     // For shadow mapping
-    uint32_t shadow_map_index;   // Which shadow map to use (if any)
-    uint32_t casts_shadow;       // 1 if this light casts shadow, 0 otherwise
+    uint32_t shadow_map_index;   // the sun: 1 when the sun's maps are its own; a lamp: its first tile + 1; 0: none
+    uint32_t casts_shadow;       // 0: no shadow; otherwise bit 0, and from bit 8 on how soft it is (256: as set for all)
     uint32_t _pad[2];
 };
 
@@ -51,7 +55,7 @@ struct Light {
  * @brief Configuration for lighting pass
  */
 struct LightingConfig {
-    uint32_t max_lights = 128;
+    uint32_t max_lights = VulkanLightList::kMost;
     uint32_t max_shadow_casting_lights = 8;
     glm::vec3 ambient_color = glm::vec3(0.1f);
     float global_ambient = 0.1f;
@@ -95,11 +99,12 @@ public:
     /// Convenience: add a directional (sun-style) light. Direction is
     /// normalised internally; intensity is stored in direction.w.
     /// @return Index of the inserted light, or UINT32_MAX if the cap was hit.
+    /// `has_maps`: the sun's shadow maps are of this light.
     uint32_t add_directional_light(const glm::vec3& direction,
                                    const glm::vec3& color,
                                    float intensity,
                                    bool casts_shadow = true,
-                                   const glm::mat4& shadow_view_proj = glm::mat4(1.0f));
+                                   bool has_maps = false);
 
     /// Convenience: add an omnidirectional point light with smooth-falloff
     /// quadratic attenuation.
@@ -169,6 +174,13 @@ public:
      */
     uint32_t get_light_count() const { return light_count_; }
     
+    /// A lamp's place in the lamps' shadow map (LampShadows); 0: it has none.
+    void set_shadow_tile(uint32_t light, uint32_t tile) { if (light < lights_.size()) lights_[light].shadow_map_index = tile; }
+    /// How soft this light's shadow is, times what is set for all of them.
+    void set_softness(uint32_t light, float times) {
+        if (light < lights_.size() && lights_[light].casts_shadow != 0u)
+            lights_[light].casts_shadow = 1u | static_cast<uint32_t>(std::clamp(times, 0.0f, 64.0f) * 256.0f) << 8;
+    }
     /**
      * @brief Get light at index
      */
@@ -287,8 +299,8 @@ public:
     /// The sun's shadow map holds casters the TLAS lacks (GPU-instanced foliage):
     /// under RT, the sun shadow is then also tested against the map.
     void set_shadow_map_with_rt(bool on) { shadow_map_with_rt_ = on; }
-    /// Depth (far - near) of the sun's shadow box, for the next add_directional_light.
-    void set_sun_shadow_depth(float d) { sun_shadow_depth_ = d; }
+    /// Where the sun's shadow maps lie in this frame (SunShadows::maps).
+    void set_sun_maps(const SunMapSet& maps) { sun_maps_ = maps; }
     bool is_rt_ao_enabled() const { return rt_ao_enabled_; }
 
     /// Bind the scene TLAS at descriptor binding 13. Pass VK_NULL_HANDLE
@@ -343,7 +355,8 @@ public:
     /// The effective_* getters return the live shadow map when one is bound
     /// and the internal dummy 1×1 otherwise, so callers can write descriptor
     /// sets unconditionally.
-    VkBuffer    get_light_buffer() const { return light_buffer_; }
+    /// The lights and which of them reach where (light_list.glsl): bound whole.
+    VkBuffer    get_light_buffer() const { return light_list_.buffer(); }
     uint32_t    get_max_lights() const { return config_.max_lights; }
     VkImageView get_effective_directional_shadow_view() const {
         return directional_shadow_view_ != VK_NULL_HANDLE
@@ -367,7 +380,11 @@ public:
     VkImageView get_effective_point_shadow_view() const {
         return point_shadow_view_ != VK_NULL_HANDLE
                    ? point_shadow_view_
-                   : dummy_shadow_cube_view_;
+                   : dummy_shadow_2d_view_;
+    }
+    VkImageLayout get_effective_point_shadow_layout() const {
+        return point_shadow_view_ != VK_NULL_HANDLE ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                    : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
     VkSampler   get_effective_point_shadow_sampler() const {
         return point_shadow_sampler_ != VK_NULL_HANDLE
@@ -383,10 +400,11 @@ private:
     // Lights
     std::vector<Light> lights_;
     uint32_t light_count_ = 0;
+    bool     too_many_ = false;   // said so once
+    bool     room_for_light();
     
     // GPU resources
-    VkBuffer light_buffer_ = VK_NULL_HANDLE;
-    VkDeviceMemory light_buffer_memory_ = VK_NULL_HANDLE;
+    VulkanLightList light_list_;
     
     // Pipeline resources
     VkPipeline pipeline_ = VK_NULL_HANDLE;
@@ -415,6 +433,7 @@ private:
     // have something valid bound at bindings 5 + 6.
     VkImage      dummy_shadow_2d_array_image_  = VK_NULL_HANDLE;
     VkImageView  dummy_shadow_2d_array_view_   = VK_NULL_HANDLE;
+    VkImageView  dummy_shadow_2d_view_         = VK_NULL_HANDLE;   // the same picture, not as an array
     VkDeviceMemory dummy_shadow_2d_array_mem_  = VK_NULL_HANDLE;
     VkImage      dummy_shadow_cube_image_      = VK_NULL_HANDLE;
     VkImageView  dummy_shadow_cube_view_       = VK_NULL_HANDLE;
@@ -453,7 +472,7 @@ private:
     bool                        rt_enabled_    = false;
     bool                        rt_ao_enabled_ = false;
     bool                        shadow_map_with_rt_ = false;
-    float                       sun_shadow_depth_ = 150.0f;
+    SunMapSet                   sun_maps_;
     VkAccelerationStructureKHR  tlas_          = VK_NULL_HANDLE;
     uint64_t tlas_gen_ = 0;   // the TLAS generation bound
     // 0.4 default: leaves room for direct lights to dominate well-lit
@@ -510,7 +529,6 @@ private:
     glm::mat4   proj_matrix_ = glm::mat4(1.0f);
 
     // Helper functions
-    void create_light_buffer();
     void create_pipeline();
     void create_descriptor_sets();
     void create_output_image(uint32_t width, uint32_t height);
@@ -521,7 +539,6 @@ private:
     void create_dummy_shadow_textures();
     void create_ltc_textures();
     void update_descriptor_set();
-    void upload_lights(VkCommandBuffer cmd);
     void cleanup();
 };
 

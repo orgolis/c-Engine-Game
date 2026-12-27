@@ -23,7 +23,7 @@ namespace {
 
 constexpr VkDeviceSize kUploadBudget = 8ull << 20;   // instance bytes uploaded a frame, at most
 constexpr uint64_t     kEvictAfter   = 240;          // frames a batch stays unused before another may have its place
-constexpr uint32_t     kViewWords    = 22;           // vec4 before the prototypes: the views, what is where, the occlusion
+constexpr uint32_t     kViewWords    = 34;           // vec4 before the prototypes: the views, what is where, the occlusion
 
 // The four side planes of a view-projection (inside when dot(n,p)+w >= -r).
 // Near and far are left out on purpose: distance is tested separately, and the
@@ -465,11 +465,11 @@ void GpuInstances::describe() {
 }
 
 void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_proj, const glm::vec3& cam_pos,
-                               const glm::mat4* light_view_proj, const Occlusion* occlusion) {
+                               const std::array<const glm::mat4*, kSunMaps>& lights, const Occlusion* occlusion) {
     const uint32_t nb = static_cast<uint32_t>(buckets_.size());
     stats_.buckets = nb;
     stats_.resident_blocks = pool_blocks_ - static_cast<uint32_t>(free_blocks_.size());
-    bases_.assign(static_cast<size_t>(nb) * 2, UINT32_MAX);
+    bases_.assign(static_cast<size_t>(nb) * kViews, UINT32_MAX);
     if (nb == 0 || used_.empty()) return;
 
     if (!described_) describe();
@@ -483,13 +483,14 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
         for (const auto& [p, n] : r->protos)
             if (p < proto_count_.size()) proto_count_[p] += n;
     }
-    cap_.assign(static_cast<size_t>(nb) * 2, 0);
+    cap_.assign(static_cast<size_t>(nb) * kViews, 0);
     for (size_t p = 0; p < protos_.size(); ++p) {
         if (!proto_count_[p]) continue;
         for (uint32_t i = draws_from_[p]; i < draws_from_[p + 1]; ++i) {
             const Draws& d = draws_of_[i];
             if (d.camera) cap_[d.bucket] += proto_count_[p];
-            if (d.light && light_view_proj) cap_[nb + d.bucket] += proto_count_[p];
+            for (uint32_t k = 0; d.light && k < kSunMaps; ++k)
+                if (lights[k]) cap_[static_cast<size_t>(nb) * (1 + k) + d.bucket] += proto_count_[p];
         }
     }
     uint32_t total = 0;
@@ -505,8 +506,10 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
     std::vector<glm::vec4>& t = tables_now_;
     t.assign(kViewWords, glm::vec4(0.0f));
     side_planes(cam_view_proj, &t[0]);
-    if (light_view_proj) side_planes(*light_view_proj, &t[6]);
-    t[12] = glm::vec4(cam_pos, light_view_proj ? 1.0f : 0.0f);
+    uint32_t drawn = 0;   // one bit for each of the sun's maps
+    for (uint32_t k = 0; k < kSunMaps; ++k)
+        if (lights[k]) side_planes(*lights[k], &t[6 + 6 * k]), drawn |= 1u << k;
+    t[24] = glm::vec4(cam_pos, bits(drawn));
     const uint32_t protos_base = static_cast<uint32_t>(t.size());
     const uint32_t lods_base = protos_base + about_lods_, entries_base = protos_base + about_entries_;
     t.insert(t.end(), about_.begin(), about_.end());
@@ -521,27 +524,27 @@ void GpuInstances::record_cull(VkCommandBuffer cmd, const glm::mat4& cam_view_pr
             v[static_cast<int>(j)] = bits(bases_[k + j] == UINT32_MAX ? 0u : bases_[k + j]);
         t.push_back(v);
     }
-    t[13] = glm::vec4(bits(nb), bits(protos_base), bits(lods_base), bits(entries_base));
-    t[14] = glm::vec4(bits(blocks_base), bits(bases_base), shadow_reach_.x, shadow_reach_.y);
-    // Occlusion: t[15] {on, width, height, first depth row}, t[16..19] its view-projection,
-    // t[20..21] how the camera has moved since.
+    t[25] = glm::vec4(bits(nb), bits(protos_base), bits(lods_base), bits(entries_base));
+    t[26] = glm::vec4(bits(blocks_base), bits(bases_base), shadow_reach_.x, shadow_reach_.y);
+    // Occlusion: t[27] {on, width, height, first depth row}, t[28..31] its view-projection,
+    // t[32..33] how the camera has moved since.
     if (occlusion && occlusion->depth && occlusion->width && occlusion->height) {
         const uint32_t depth_base = static_cast<uint32_t>(t.size());
         const size_t n = static_cast<size_t>(occlusion->width) * occlusion->height;
         t.resize(t.size() + (n + 3) / 4, glm::vec4(kFarDepth));
         std::memcpy(&t[depth_base], occlusion->depth, n * sizeof(float));
-        t[15] = glm::vec4(bits(1u), bits(occlusion->width), bits(occlusion->height), bits(depth_base));
-        for (int c = 0; c < 4; ++c) t[16 + c] = occlusion->view_proj[c];
+        t[27] = glm::vec4(bits(1u), bits(occlusion->width), bits(occlusion->height), bits(depth_base));
+        for (int c = 0; c < 4; ++c) t[28 + c] = occlusion->view_proj[c];
         const HzbMoved& m = occlusion->moved;
-        t[20] = glm::vec4(m.by, m.any ? 1.0f : 0.0f);
-        t[21] = glm::vec4(m.a, m.b, m.lens);
+        t[32] = glm::vec4(m.by, m.any ? 1.0f : 0.0f);
+        t[33] = glm::vec4(m.a, m.b, m.lens);
         stats_.occlusion = true;
     }
 
     // Indirect commands, instance counts zero; a view a bucket can't draw in
     // keeps index count zero too.
-    std::vector<VkDrawIndexedIndirectCommand> cmds(static_cast<size_t>(nb) * 2);
-    for (uint32_t v = 0; v < 2; ++v)
+    std::vector<VkDrawIndexedIndirectCommand> cmds(static_cast<size_t>(nb) * kViews);
+    for (uint32_t v = 0; v < kViews; ++v)
         for (uint32_t b = 0; b < nb; ++b) {
             uint32_t& base = bases_[v * nb + b];
             if (base == UINT32_MAX) continue;

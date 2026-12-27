@@ -5,8 +5,8 @@
 //   distance  -- past its prototype's draw distance it is gone; past
 //                thin_from of it, kept with falling odds (its own stable
 //                random number, info.y), so the edge thins instead of cutting;
-//   frustums  -- its bounding sphere against the camera's and (when the
-//                light view is culled) the light's six planes;
+//   frustums  -- its bounding sphere against the camera's six planes and those of the
+//                sun's shadow maps that are drawn in this frame;
 //   detail    -- the first of its prototype's LODs whose distance fraction
 //                and distance-per-scale limits it is under;
 // then appends its pool index to the visible list of every bucket the LOD
@@ -16,14 +16,14 @@
 // draws the next LOD too, and each dissolves against the other with the same
 // screen-space dither. A visible entry is then index | t << 24 (t 1..127, the
 // share handed over) | 1 << 31 on the incoming side; the vertex stages mask the
-// index and pass the rest on. The light view never fades (pool index only).
+// index and pass the rest on. The sun's views never fade (pool index only).
 //
 // Tables (one vec4 array, uints as float bits):
 //   t[0..5]   camera planes (xyz normal, w distance; inside when >= -radius)
-//   t[6..11]  light planes
-//   t[12]     camera position, w: 1 when the light view is culled
-//   t[13]     x buckets per view, y protos base, z lods base, w entries base
-//   t[14]     x blocks base, y bases base (each draw's start in the visible
+//   t[6..23]  the planes of the sun's three shadow maps
+//   t[24]     camera position, w: a bit for each map that is drawn
+//   t[25]     x buckets per view, y protos base, z lods base, w entries base
+//   t[26]     x blocks base, y bases base (each draw's start in the visible
 //             list, 4 to a vec4; the draws themselves keep firstInstance 0)
 //             z shadow reach per bounding radius, w its floor (0.9.19; z 0: none)
 //   proto     2 vec4: bounding sphere (local), {draw distance, thin_from, first lod, lod count}
@@ -46,16 +46,16 @@ bool sphere_in(uint first, vec3 c, float r) {
     return true;
 }
 
-// Behind an earlier frame's depth (t[15] {on, w, h, first row}, t[16..19] its
+// Behind an earlier frame's depth (t[27] {on, w, h, first row}, t[28..31] its
 // view-projection): the sphere's box projected, nearest depth against the
 // furthest depth over its footprint. Anything uncertain stays visible. The same
-// test as hzb_test.h, also for a camera that has moved since (HzbMoved: t[20]
-// {to the right, up, ahead, moved at all}, t[21] {depth to metres, lens}).
+// test as hzb_test.h, also for a camera that has moved since (HzbMoved: t[32]
+// {to the right, up, ahead, moved at all}, t[33] {depth to metres, lens}).
 float hzb_at(uint base, uint i) { return t[base + i / 4u][i % 4u]; }
 bool occluded(mat4 m, vec3 c, vec3 h) {
-    const uvec4 o = floatBitsToUint(t[15]);
+    const uvec4 o = floatBitsToUint(t[27]);
     if (o.x == 0u) return false;
-    const mat4 vp = mat4(t[16], t[17], t[18], t[19]);
+    const mat4 vp = mat4(t[28], t[29], t[30], t[31]);
     vec3 lo = vec3(1e30), hi = vec3(-1e30);
     for (uint k = 0u; k < 8u; ++k) {
         const vec3 p = c + h * vec3((k & 1u) != 0u ? 1.0 : -1.0, (k & 2u) != 0u ? 1.0 : -1.0, (k & 4u) != 0u ? 1.0 : -1.0);
@@ -77,12 +77,12 @@ bool occluded(mat4 m, vec3 c, vec3 h) {
             near_d = max(near_d, d);
         }
     if (!(hi.z < far_d * (1.0 - 1e-3))) return false;   // a thousandth of the distance behind it, for the rounding
-    if (t[20].w == 0.0) return true;
+    if (t[32].w == 0.0) return true;
     // The lines from the new place to it pass what hides it a little further over: that
     // has to be in front of it there too. All of it counts as far away as its nearest part.
-    const float away = max(t[21].y / max(near_d + t[21].x, 1e-12), 1.5);
-    const vec2 at_lo = lo.xy + (t[21].zw * t[20].xy - lo.xy * t[20].z) / away;
-    const vec2 at_hi = hi.xy + (t[21].zw * t[20].xy - hi.xy * t[20].z) / away;
+    const float away = max(t[33].y / max(near_d + t[33].x, 1e-12), 1.5);
+    const vec2 at_lo = lo.xy + (t[33].zw * t[32].xy - lo.xy * t[32].z) / away;
+    const vec2 at_hi = hi.xy + (t[33].zw * t[32].xy - hi.xy * t[32].z) / away;
     const vec2 from = min(lo.xy, at_lo), to = max(hi.xy, at_hi);
     if (from.x < -1.0 || from.y < -1.0 || to.x > 1.0 || to.y > 1.0) return false;
     const ivec2 a2 = clamp(ivec2(floor((from * 0.5 + 0.5) * sz)), ivec2(0), ivec2(o.yz) - 1);
@@ -97,13 +97,13 @@ bool occluded(mat4 m, vec3 c, vec3 h) {
 // visible list holds the instance once (the vertex shader divides).
 void append(uint c, uint ii, uint rep) {
     uint n = atomicAdd(cmd[c * 5u + 1u], rep) / rep;
-    const uint bases = floatBitsToUint(t[14].y);
+    const uint bases = floatBitsToUint(t[26].y);
     vis[floatBitsToUint(t[bases + c / 4u][c % 4u]) + n] = ii;
 }
 
 void main() {
-    const uvec4 hdr = floatBitsToUint(t[13]);
-    const uint  blocks = floatBitsToUint(t[14].x);
+    const uvec4 hdr = floatBitsToUint(t[25]);
+    const uint  blocks = floatBitsToUint(t[26].x);
     const uvec4 blk = floatBitsToUint(t[blocks + gl_WorkGroupID.x]);
     if (gl_LocalInvocationID.x >= blk.y) return;
     const uint ii = blk.x + gl_LocalInvocationID.x;
@@ -114,7 +114,7 @@ void main() {
     const vec4 P1 = t[hdr.y + proto * 3u + 2u];
 
     const vec3  pos  = vec3(I.r0.w, I.r1.w, I.r2.w);
-    const float dist = distance(pos, t[12].xyz);
+    const float dist = distance(pos, t[24].xyz);
     if (dist > P1.x) return;
     const float f = dist / max(P1.x, 1e-3);
     if (f > P1.y) {
@@ -127,8 +127,12 @@ void main() {
     const float s = sqrt(max(dot(m[0].xyz, m[0].xyz), max(dot(m[1].xyz, m[1].xyz), dot(m[2].xyz, m[2].xyz))));
     const float r = P0.w * s;
     const bool in_cam   = sphere_in(0u, c, r) && !occluded(m, P0.xyz, P2.xyz);
-    const bool in_light = t[12].w > 0.5 && (t[14].z <= 0.0 || dist < max(t[14].w, r * t[14].z)) && sphere_in(6u, c, r);
-    if (!in_cam && !in_light) return;
+    uint in_light = 0u;   // a bit for each of the sun's maps
+    const uint drawn = floatBitsToUint(t[24].w);
+    if (drawn != 0u && (t[26].z <= 0.0 || dist < max(t[26].w, r * t[26].z)))
+        for (uint k = 0u; k < 3u; ++k)
+            if ((drawn & (1u << k)) != 0u && sphere_in(6u + 6u * k, c, r)) in_light |= 1u << k;
+    if (!in_cam && in_light == 0u) return;
 
     const uint first_lod = floatBitsToUint(P1.z), lod_count = floatBitsToUint(P1.w);
     const float per_scale = dist / max(I.info.z, 1e-4);
@@ -151,7 +155,9 @@ void main() {
     for (uint e = 0u; e < L.w; ++e) {
         const uvec4 E = floatBitsToUint(t[hdr.w + L.z + e]);
         if (in_cam && E.y != 2u) append(E.x, out_v, E.z);   // 2: shadow only
-        if (in_light && E.y != 0u) append(hdr.x + E.x, ii, E.z);
+        if (E.y != 0u)
+            for (uint left = in_light; left != 0u; left &= left - 1u)
+                append(hdr.x * uint(1 + findLSB(left)) + E.x, ii, E.z);
     }
     if (fade > 0u) {
         const uvec4 N = floatBitsToUint(t[hdr.z + li + 1u]);

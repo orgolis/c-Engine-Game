@@ -12,23 +12,32 @@ direction, so the entity's rotation aims it.
 
 | Type | Settings of its own | Its shadow |
 |---|---|---|
-| Directional (the sun) | | rays, or a shadow map near the camera |
-| Point | range | rays only |
-| Spot | range, inner and outer angle, a cookie texture | rays only |
+| Directional (the sun) | | rays, or shadow maps |
+| Point | range | rays, or tiles of a shadow map |
+| Spot | range, inner and outer angle, a cookie texture | rays, or a tile of a shadow map |
 | Area (a rectangle) | size, range, two-sided | none |
 
 - All of them have a colour, an intensity and **Cast Shadows**. **Temperature**
   (in Kelvin) sets the colour; a colour picked after it stays, also in the file.
-- Up to 128 lights are lit in a frame. A light whose range cannot reach the view
-  is left out before that.
-- Every lit pixel goes through every light in the list, so the cost grows with
-  the number of lights in view.
+- **Range** is where a point or spot light has fallen to about a hundredth. It ends at twice
+  that. An area light ends at its range, and so does the light a lamp gives to the fog.
+- Up to 1,024 lights are lit in a frame. A light that cannot reach the view is left out
+  before that.
+- A pixel only goes through the lights that reach its part of the view, so many small lights
+  cost little. Large ranges that overlap do cost, most of all with shadows.
 - All spot lights share one cookie texture: the last one loaded.
 - A scene without a directional light gets a default sun that casts no shadow.
 
-A scene file also keeps a light's shadow quality, bias, filter radius, planes and
-cascades, its volumetric intensity and a spot light's falloff. The renderer reads
-none of them, so since 0.9.52 the Inspector does not show them.
+The view is cut into 20 x 12 x 24 cells, and a small pass on the card (`light_cells.comp`)
+gives each cell one bit for every light that reaches into it. The deferred pass, glass and the
+fog bind the same buffer, include `light_list.glsl` and go through `lights_at(place)` with
+`next_light()`. The lights keep their order, so the picture is the one that all lights give:
+`GWS_TEST_ALL_LIGHTS=1` draws that one. Code: `light_grid.h` (the cells), `vulkan_light_list.h`
+(the buffer and the pass).
+
+A scene file also keeps a light's shadow bias, planes and cascades, its volumetric
+intensity and a spot light's falloff. The renderer reads none of them, so the Inspector
+does not show them.
 
 ## Shadows
 
@@ -37,9 +46,30 @@ scene directly. *Shadow rays* is how many rays a pixel spends on each light, 1 t
 8, and the cost grows with it. *Light scattering* softens the edge, and *Light
 persistence* is how much light still reaches the core of a shadow.
 
-**Without it** only the sun casts a shadow: one 2048 x 2048 map that follows the
-camera and covers about 30 m around it, with contact shadows up to 40 m away.
-Point and spot lights then light through walls.
+**Without it** they come from shadow maps:
+
+- The sun has three of 2048 x 2048 texels (`sun_maps.h`): one around the place the
+  camera looks at with texels of 1 to 3 cm, a larger one around the camera, and one
+  as far as the *shadow distance*, 500 m at most. A pixel takes the first it lies in
+  and mixes in the next near the edge. Contact shadows add what is smaller than a
+  texel, up to 40 m away. What stands still is kept
+  from frame to frame, in a second picture (48 MB, made when the first thing moves), and
+  drawn again only when the camera has gone on or turned a good way, the sun has turned or
+  something was added or came to rest; far off such a change waits up to 16 frames. What
+  moves -- characters, moving objects, plants in the wind -- is drawn over a copy of it: in
+  every frame in the first map, in every second and every fourth in the others.
+- Point and spot lights share a picture of 4096 x 4096 texels, cut into tiles
+  (`lamp_tiles.h`). A spot light takes one tile and a point light six, so 26 point
+  lights at once can throw a shadow, or more with spot lights among them; the ones
+  largest in the view come first and the others light through walls. A lamp's tiles
+  are drawn again when it or something in its light moved. The picture (64 MB) is
+  made when the first lamp asks for it. Plants that the graphics card draws by itself
+  (FOLIAGE.md) throw no shadow from a lamp.
+
+**A light's own settings**, below *Cast Shadows*: *Shadow softness* spreads the edge of
+this light's shadow, with rays and with maps, on top of *Light scattering* (1: as set
+there, 0: hard). *Shadow detail* is for lamps without ray tracing: small tiles, large
+ones, or by how large the lamp is in the view.
 
 **What the rays see** (`vulkan_rt_scene.cpp`) takes memory for every model in it,
 so only what a ray can meet is there (`vulkan_rt_reach.cpp`):

@@ -131,6 +131,7 @@ std::vector<Entry> all_entries() {
     add(by_hand<L, float>("Light.Inner Angle", Kind::Number, [](const L& c) { return c.GetSpotAngles().x; }, [](L& c, float v) { c.SetSpotAngles(v, c.GetSpotAngles().y); }));
     add(by_hand<L, float>("Light.Outer Angle", Kind::Number, [](const L& c) { return c.GetSpotAngles().y; }, [](L& c, float v) { c.SetSpotAngles(c.GetSpotAngles().x, v); }));
     add(by_hand<L, bool>("Light.Casts Shadow", Kind::YesNo, [](const L& c) { return c.GetCastShadow(); }, [](L& c, bool v) { c.SetCastShadow(v); }));
+    add(by_hand<L, float>("Light.Shadow Softness", Kind::Number, [](const L& c) { return c.GetShadowFilterRadius(); }, [](L& c, float v) { c.SetShadowFilterRadius(v); }));
     add(by_hand<L, float>("Light.Volumetric", Kind::Number, [](const L& c) { return c.GetVolumetricIntensity(); }, [](L& c, float v) { c.SetVolumetricIntensity(v); }));
 
     using M = MeshRendererComponent;

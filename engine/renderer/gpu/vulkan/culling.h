@@ -171,6 +171,9 @@ void cull_draw_items_frustum(std::vector<DrawItem>& items,
                               const Frustum& frustum,
                               CullingStats* stats = nullptr);
 
+/// Whether a draw can be seen in a frustum: the test of the functions below, for one of them.
+bool frustum_keeps(const DrawItem& item, const Frustum& frustum);
+
 /**
  * @brief Frustum-cull `in[0, count)`, APPENDING the visible items to `out` in
  * input order (clear `out` first for a fresh list; its capacity is reused).

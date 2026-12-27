@@ -30,8 +30,7 @@ const int   MAX_VOLUMES = 16;
 layout(set = 0, binding = 0) uniform FroxelUBO {
     mat4 inv_view_proj;
     mat4 prev_view_proj;   // last frame's (the history)
-    mat4 shadow_matrix;
-    vec4 cam_pos;          // xyz = camera, w = light count
+    vec4 cam_pos;          // xyz = camera
     vec4 prev_cam_pos;     // xyz = last frame's camera, w = history weight (0: none)
     vec4 sun_dir;          // xyz = direction light->scene, w = forward anisotropy g
     vec4 sun_color;        // rgb, w = sun intensity
@@ -39,7 +38,7 @@ layout(set = 0, binding = 0) uniform FroxelUBO {
     vec4 ambient;          // rgb = the sky's light, w = local-light intensity
     vec4 albedo;           // rgb = what the fog scatters (its colour), w = back-scatter share
     vec4 noise;            // x = amount (0..1), y = scale (m), z = time (s), w = jitter this frame (0..1)
-    vec4 wind;             // xyz = wind (m/s), w = shadow bias
+    vec4 wind;             // xyz = wind (m/s)
     vec4 cloud;            // xy = centre (x, z), z = half extent, w = on
     vec4 counts;           // x = fog volumes
     // Per volume, 6 vec4: centre.xyz + shape (0 box, 1 sphere); axis x.xyz + half x;
@@ -50,18 +49,12 @@ layout(set = 0, binding = 0) uniform FroxelUBO {
 layout(set = 0, binding = 1, rgba16f) uniform writeonly image3D scatterTex;
 layout(set = 0, binding = 2) uniform sampler2DArray shadowMap;
 
-struct Light {
-    vec4 position;      // w: 0=directional 1=point 2=spot 3=area
-    vec4 direction;     // xyz, w = intensity
-    vec4 colorRadius;   // rgb, w = radius
-    vec4 attenuation;   // xyz = constant, linear, quadratic; w = spot outer cos
-    mat4 shadowMatrix;  // a spot's cookie projection
-    uint shadowMapIndex;
-    uint castsShadow;
-    uint _pad0;         // a spot's cookie flag
-    uint _pad1;         // a spot's inner cos (float bits)
-};
-layout(set = 0, binding = 3) readonly buffer LightBuffer { Light lights[]; } lightBuffer;
+#define LIGHTS_SET 0
+#define LIGHTS_BINDING 3
+#include "light_list.glsl"
+#define SUN_MAPS light_list.sun
+#define SUN_SHADOW_MAP shadowMap
+#include "sun_shadow.glsl"
 layout(set = 0, binding = 4) uniform sampler3D historyTex;     // last frame's scatter
 layout(set = 0, binding = 5) uniform sampler2D cloudShadow;    // top-down sun transmittance
 layout(set = 0, binding = 6) uniform sampler2D cookieTex;      // spot cookie (the lighting's)
@@ -91,23 +84,6 @@ float fog_noise(vec3 P, float scale) {
     vec3 q = (P - ub.wind.xyz * ub.noise.z) / max(scale, 0.01);
     float n = vnoise3(q) * 0.55 + vnoise3(q * 2.07 + 17.3) * 0.3 + vnoise3(q * 4.13 + 41.7) * 0.15;
     return clamp((n - 0.2) * 1.6667, 0.0, 2.0);
-}
-
-// The sun's shadow, filtered a little (four taps half a texel apart), so a shaft's edge
-// is not a stair of shadow-map texels.
-float sun_visibility(vec3 P) {
-    vec4 ls = ub.shadow_matrix * vec4(P, 1.0);
-    vec3 proj = ls.xyz / max(ls.w, 1e-4);
-    proj.xy = proj.xy * 0.5 + 0.5;
-    if (proj.z > 1.0 || proj.z < 0.0 ||
-        proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 1.0;
-    vec2 texel = 0.5 / vec2(textureSize(shadowMap, 0).xy);
-    float lit = 0.0;
-    for (int i = 0; i < 4; ++i) {
-        vec2 o = vec2((i & 1) == 0 ? -texel.x : texel.x, (i & 2) == 0 ? -texel.y : texel.y);
-        lit += (proj.z - ub.wind.w > textureLod(shadowMap, vec3(proj.xy + o, 0.0), 0.0).r) ? 0.0 : 0.25;
-    }
-    return lit;
 }
 
 float cloud_visibility(vec3 P) {
@@ -173,16 +149,16 @@ void main() {
     if (density > 1e-6) {
         // The sun: shadowed, through the clouds, through glass and water, forward-scattering.
         vec3 L_sun = normalize(-ub.sun_dir.xyz);
-        float vis = sun_visibility(P) * cloud_visibility(P);
+        float vis = sun_in_air(P) * cloud_visibility(P);
         vec3 sun = vis > 0.0 ? ub.sun_color.rgb * ub.sun_color.w * vis * caustic_sun_volume(P) * phase(dot(dir, L_sun))
                              : vec3(0.0);
 
         // Point and spot lights: their falloff, cones and cookies as the lighting has them,
         // fading to nothing at their range.
         vec3 local = vec3(0.0);
-        uint count = uint(ub.cam_pos.w);
-        for (uint i = 0u; i < count; ++i) {
-            Light l = lightBuffer.lights[i];
+        LightsAt at = lights_at(P);
+        for (uint i; next_light(at, i); ) {
+            Light l = light_list.lights[i];
             float type = l.position.w;
             if (type != 1.0 && type != 2.0) continue;
             vec3  to_l = l.position.xyz - P;
@@ -194,12 +170,9 @@ void main() {
             float win = clamp(1.0 - pow(d / r, 4.0), 0.0, 1.0);
             vec3 rad = l.colorRadius.rgb * l.direction.w * att * win * win;
             if (type == 2.0) {
-                float cosA   = dot(-ldir, normalize(l.direction.xyz));
-                float outerC = l.attenuation.w;
-                float innerC = uintBitsToFloat(l._pad1);
-                float spotF  = clamp((cosA - outerC) / max(innerC - outerC, 1e-4), 0.0, 1.0);
-                rad *= spotF * spotF;
-                if (l._pad0 != 0u && spotF > 0.0) {
+                float cone = light_cone(l, ldir);
+                rad *= cone;
+                if (l._pad0 != 0u && cone > 0.0) {
                     vec4 cp = l.shadowMatrix * vec4(P, 1.0);
                     vec2 cuv = (cp.xy / max(cp.w, 1e-4)) * 0.5 + 0.5;
                     rad *= (cp.w > 0.0 && all(greaterThanEqual(cuv, vec2(0.0))) && all(lessThanEqual(cuv, vec2(1.0))))

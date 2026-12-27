@@ -22,6 +22,7 @@
 #include <cmath>
 #include <functional>
 
+#include "sun_maps.h"
 #include "water_shape.h"
 #include "water_map.h"
 #include "water_lod.h"
@@ -154,11 +155,11 @@ public:
     /// the water. After the air's effects, before the transparent pass. A
     /// no-op unless the eye was under at the last execute.
     void execute_under(VkCommandBuffer cmd);
-    /// The sun's shadow map (2D array, layer 0) and its view-projection: the
+    /// The sun's shadow maps (2D array) and where they lie: the
     /// light shafts under the water are cut off where a bank, a rock or a
     /// swimmer stands between them and the sun.
     void set_sun_shadow(VkImageView view);
-    void set_sun_shadow_matrix(const glm::mat4& m, bool active) { shadow_vp_ = m; shadow_on_ = active && shadow_bound_; }
+    void set_sun_maps(const SunMapSet& m) { sun_maps_ = shadow_bound_ ? m : SunMapSet{}; }
     /// Play's surface (W5.2): how far the drawn waves lift still water at
     /// `xz` above its level -- the FFT waves (as the GPU drew them two frames
     /// ago) or a pond's swell, smaller in the shallows, as water.vert moves
@@ -218,6 +219,7 @@ public:
     size_t surface_count() const { return draws_.size(); }
 
 private:
+    int bounds_wanted_ = 0;   // frames for which the water still counts as seen (water_bounds)
     // Must match the shaders' push-constant block (112 bytes).
     struct WaterDraw {
         glm::vec4 center_sx;     // center.xyz, size.x
@@ -305,8 +307,8 @@ private:
     VkRenderPass  under_rp_ = VK_NULL_HANDLE;
     VkFramebuffer under_fb_ = VK_NULL_HANDLE;
     bool create_under_framebuffer(VkImageView hdr_color_view);
-    glm::mat4 shadow_vp_{1.0f};
-    bool      shadow_on_ = false, shadow_bound_ = false;
+    SunMapSet sun_maps_;
+    bool      shadow_bound_ = false;
     bool find_camera_water(const glm::vec3& cam, WaterDraw& pc, float& level) const;
     std::function<bool(float, float, float&)> ground_height_;
     static constexpr uint32_t kRipples = 24;   // must match water.frag
@@ -362,8 +364,7 @@ private:
         glm::vec4 waves;               // the FFT waves (W5.2): metres per patch, w = 1 when they are there
         glm::vec4 dry_count;           // x = dry volumes (W6.2)
         glm::vec4 dry[kMaxDry * 4];    // per volume: 3 rows of world -> unit shape, then x = 1 an ellipsoid
-        glm::mat4 shadow_vp;           // the sun's shadow map (water_under.frag's shafts)
-        glm::vec4 shadow_on;           // x = 1 when it is there
+        SunMapSet sun;                 // the sun's shadow maps (water_under.frag's shafts)
     };
 
     bool initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,

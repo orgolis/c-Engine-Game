@@ -47,7 +47,8 @@ std::unique_ptr<VulkanLightingPass> VulkanLightingPass::create(VulkanDevice* dev
             throw std::runtime_error("Failed to initialize shader registry");
         }
 
-        pass->create_light_buffer();
+        if (!pass->light_list_.create(device)) throw std::runtime_error("Failed to create the light list");
+        pass->config_.max_lights = std::min(pass->config_.max_lights, VulkanLightList::kMost);
         pass->create_descriptor_sets();
         pass->create_output_image(w, h);
         pass->create_render_pass();
@@ -67,38 +68,6 @@ std::unique_ptr<VulkanLightingPass> VulkanLightingPass::create(VulkanDevice* dev
         pass->cleanup();
         return nullptr;
     }
-}
-
-void VulkanLightingPass::create_light_buffer() {
-    VkDevice vk_device = device_->get_device();
-    VkPhysicalDevice physical_device = device_->get_physical_device();
-    
-    VkDeviceSize buffer_size = sizeof(Light) * config_.max_lights;
-    
-    VkBufferCreateInfo buffer_info{};
-    buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    buffer_info.size = buffer_size;
-    buffer_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    
-    if (vkCreateBuffer(vk_device, &buffer_info, nullptr, &light_buffer_) != VK_SUCCESS) {
-        throw std::runtime_error("Failed to create light buffer");
-    }
-    
-    VkMemoryRequirements mem_reqs;
-    vkGetBufferMemoryRequirements(vk_device, light_buffer_, &mem_reqs);
-    
-    VkMemoryAllocateInfo alloc_info{};
-    alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    alloc_info.allocationSize = mem_reqs.size;
-    alloc_info.memoryTypeIndex = device_->find_memory_type(
-        mem_reqs.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    
-    if (vkAllocateMemory(vk_device, &alloc_info, nullptr, &light_buffer_memory_) != VK_SUCCESS) {
-        throw std::runtime_error("Failed to allocate light buffer memory");
-    }
-    
-    vkBindBufferMemory(vk_device, light_buffer_, light_buffer_memory_, 0);
 }
 
 void VulkanLightingPass::create_descriptor_sets() {
@@ -425,6 +394,11 @@ void VulkanLightingPass::create_dummy_shadow_textures() {
     if (vkCreateImageView(vk_device, &arr_view, nullptr, &dummy_shadow_2d_array_view_) != VK_SUCCESS) {
         throw std::runtime_error("Failed to create dummy 2D-array shadow view");
     }
+    VkImageViewCreateInfo flat_view = arr_view;
+    flat_view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    if (vkCreateImageView(vk_device, &flat_view, nullptr, &dummy_shadow_2d_view_) != VK_SUCCESS) {
+        throw std::runtime_error("Failed to create dummy 2D shadow view");
+    }
 
     // Cubemap (6 faces) — matches samplerCube binding.
     VkImageCreateInfo cube_info = arr_info;
@@ -745,8 +719,8 @@ void VulkanLightingPass::update_descriptor_set() {
     // one was VUID-vkCmdDraw-imageLayout-00344 on every run.
     image_infos[5].imageLayout = get_effective_directional_shadow_layout();
     image_infos[6].sampler     = point_shadow_sampler_       ? point_shadow_sampler_       : shadow_sampler_;
-    image_infos[6].imageView   = point_shadow_view_          ? point_shadow_view_          : dummy_shadow_cube_view_;
-    image_infos[6].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    image_infos[6].imageView   = get_effective_point_shadow_view();
+    image_infos[6].imageLayout = get_effective_point_shadow_layout();
 
     // IBL bindings 8 (irradiance cube), 9 (prefiltered cube), 10 (BRDF LUT 2D).
     // Fall back to the dummy point-shadow cube + dummy directional shadow
@@ -844,7 +818,7 @@ void VulkanLightingPass::update_descriptor_set() {
     }
 
     VkDescriptorBufferInfo light_info{};
-    light_info.buffer = light_buffer_;
+    light_info.buffer = light_list_.buffer();
     light_info.offset = 0;
     light_info.range  = VK_WHOLE_SIZE;
 
@@ -932,35 +906,25 @@ void VulkanLightingPass::update_descriptor_set() {
                            0, nullptr);
 }
 
-void VulkanLightingPass::upload_lights(VkCommandBuffer cmd) {
-    if (light_buffer_ == VK_NULL_HANDLE || lights_.empty() || cmd == VK_NULL_HANDLE) {
-        return;
-    }
-    // In the command stream, not a memcpy into the one buffer: with two frames
-    // in flight that overwrote the lights the previous frame was still lighting
-    // with -- a muzzle flash's light could blink on the frame before.
-    const size_t n = std::min<size_t>(lights_.size(), config_.max_lights);
-    cmd_update_storage(cmd, light_buffer_, lights_.data(), sizeof(Light) * n);
+bool VulkanLightingPass::room_for_light() {
+    if (light_count_ < config_.max_lights) return true;
+    if (!too_many_) spdlog::warn("[lights] more than {} in view: the rest stays dark", config_.max_lights);
+    too_many_ = true;
+    return false;
 }
 
 void VulkanLightingPass::add_light(const Light& light) {
-    if (light_count_ < config_.max_lights) {
-        lights_.push_back(light);
-        light_count_++;
-    } else {
-        spdlog::warn("Light limit reached, cannot add more lights");
-    }
+    if (!room_for_light()) return;
+    lights_.push_back(light);
+    light_count_++;
 }
 
 uint32_t VulkanLightingPass::add_directional_light(const glm::vec3& direction,
                                                    const glm::vec3& color,
                                                    float intensity,
                                                    bool casts_shadow,
-                                                   const glm::mat4& shadow_view_proj) {
-    if (light_count_ >= config_.max_lights) {
-        spdlog::warn("Light limit reached, cannot add directional light");
-        return UINT32_MAX;
-    }
+                                                   bool has_maps) {
+    if (!room_for_light()) return UINT32_MAX;
     Light light{};
     // Lighting shader convention: position.w == 0 => directional.
     light.position    = glm::vec4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -970,11 +934,10 @@ uint32_t VulkanLightingPass::add_directional_light(const glm::vec3& direction,
     light.direction   = glm::vec4(dir, intensity);
     // A directional light has no radius: the slot carries its shadow's reach (0.9.5).
     light.color_radius = glm::vec4(color, shadow_distance_);
-    // attenuation.w: how deep the shadow box is, so the shader's bias stays in metres.
-    light.attenuation = glm::vec4(1.0f, 0.0f, 0.0f, sun_shadow_depth_);
-    light.shadow_matrix = shadow_view_proj;
-    light.shadow_map_index = 0;
-    light.casts_shadow = casts_shadow ? 1u : 0u;
+    light.attenuation = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+    light.shadow_matrix = glm::mat4(1.0f);
+    light.shadow_map_index = has_maps ? 1u : 0u;
+    light.casts_shadow = casts_shadow ? 1u | 256u << 8 : 0u;
     add_light(light);
     return light_count_ - 1;
 }
@@ -984,10 +947,7 @@ uint32_t VulkanLightingPass::add_point_light(const glm::vec3& position,
                                              float intensity,
                                              float radius,
                                              bool casts_shadow) {
-    if (light_count_ >= config_.max_lights) {
-        spdlog::warn("Light limit reached, cannot add point light");
-        return UINT32_MAX;
-    }
+    if (!room_for_light()) return UINT32_MAX;
     Light light{};
     // position.w == 1 => point light.
     light.position = glm::vec4(position, 1.0f);
@@ -997,7 +957,7 @@ uint32_t VulkanLightingPass::add_point_light(const glm::vec3& position,
     const float r = (radius > 0.0f) ? radius : 1.0f;
     light.attenuation = glm::vec4(1.0f, 4.5f / r, 75.0f / (r * r), 0.0f);
     light.shadow_matrix = glm::mat4(1.0f);
-    light.casts_shadow = casts_shadow ? 1u : 0u;
+    light.casts_shadow = casts_shadow ? 1u | 256u << 8 : 0u;
     add_light(light);
     return light_count_ - 1;
 }
@@ -1012,10 +972,7 @@ uint32_t VulkanLightingPass::add_spot_light(const glm::vec3& position,
                                             bool casts_shadow,
                                             const glm::mat4& cookie_vp,
                                             bool has_cookie) {
-    if (light_count_ >= config_.max_lights) {
-        spdlog::warn("Light limit reached, cannot add spot light");
-        return UINT32_MAX;
-    }
+    if (!room_for_light()) return UINT32_MAX;
     Light light{};
     // position.w == 2 => spot light.
     light.position = glm::vec4(position, 2.0f);
@@ -1026,11 +983,11 @@ uint32_t VulkanLightingPass::add_spot_light(const glm::vec3& position,
     light.color_radius = glm::vec4(color, range);
     const float r = (range > 0.0f) ? range : 1.0f;
     light.attenuation = glm::vec4(1.0f, 4.5f / r, 75.0f / (r * r), outer_cone_cos);
-    // Spot shadows use ray queries (not the matrix), so shadow_matrix is free to
+    // Neither way to a spot light's shadow needs the matrix, so shadow_matrix is free to
     // carry the cookie projection. _pad[0] = cookie flag; _pad[1] = inner-cone
     // cosine (float bits) for the cone falloff in the shader.
     light.shadow_matrix = cookie_vp;
-    light.casts_shadow = casts_shadow ? 1u : 0u;
+    light.casts_shadow = casts_shadow ? 1u | 256u << 8 : 0u;
     light._pad[0] = has_cookie ? 1u : 0u;
     const float inner = (inner_cone_cos > outer_cone_cos) ? inner_cone_cos : 1.0f;
     std::memcpy(&light._pad[1], &inner, sizeof(float));
@@ -1093,10 +1050,7 @@ uint32_t VulkanLightingPass::add_area_light(const glm::vec3& center,
                                             float intensity,
                                             float range,
                                             bool two_sided) {
-    if (light_count_ >= config_.max_lights) {
-        spdlog::warn("Light limit reached, cannot add area light");
-        return UINT32_MAX;
-    }
+    if (!room_for_light()) return UINT32_MAX;
     Light light{};
     // type 3 == area. The rect spans center ± right ± up (half-edge vectors).
     light.position      = glm::vec4(center, 3.0f);
@@ -1234,9 +1188,7 @@ void VulkanLightingPass::begin_pass(VkCommandBuffer cmd, uint32_t width, uint32_
         return;
     }
 
-    // Push the latest CPU-side light list to the GPU buffer just before the
-    // pass executes (outside the render pass: an in-stream update).
-    upload_lights(cmd);
+    light_list_.record(cmd, lights_, view_matrix_, proj_matrix_, camera_position_, sun_maps_);
 
     VkClearValue clear{};
     clear.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
@@ -1278,7 +1230,7 @@ void VulkanLightingPass::render(VkCommandBuffer cmd) {
     // Push constants match the PBR shader's `Constants` block. Layout
     // (std430-like, all 4-byte slots):
     //   vec3  cameraPos        [0..2]  +  float ambientIntensity   [3]
-    //   vec3  ambientColor     [4..6]  +  uint  lightCount         [7]
+    //   vec3  ambientColor     [4..6]  +  uint  unused             [7]
     //   float iblPrefilterMips [8]     +  float iblIntensity        [9]
     //   vec2  _pad             [10..11]
     // iblPrefilterMips holds the max mip index (mips - 1); the shader
@@ -1287,7 +1239,7 @@ void VulkanLightingPass::render(VkCommandBuffer cmd) {
     struct PC {
         float camera_x, camera_y, camera_z, ambient_intensity;
         float ambient_r, ambient_g, ambient_b;
-        uint32_t light_count;
+        uint32_t unused;
         float ibl_prefilter_mips;
         float ibl_intensity;
         // This block is EXACTLY 128 bytes -- Vulkan's guaranteed minimum
@@ -1320,7 +1272,6 @@ void VulkanLightingPass::render(VkCommandBuffer cmd) {
     pc.ambient_r = config_.ambient_color.r;
     pc.ambient_g = config_.ambient_color.g;
     pc.ambient_b = config_.ambient_color.b;
-    pc.light_count = light_count_;
     pc.ibl_prefilter_mips = ibl_prefilter_mips_ > 0 ? float(ibl_prefilter_mips_ - 1) : 0.0f;
     pc.ibl_intensity      = ibl_prefilter_mips_ > 0 ? ibl_intensity_ * (1.0f - 0.45f * encounter_darkness_) : 0.0f;
     const bool rt_active  = (rt_enabled_ && tlas_ != VK_NULL_HANDLE);
@@ -1431,10 +1382,7 @@ void VulkanLightingPass::cleanup() {
         output_memory_ = VK_NULL_HANDLE;
     }
     
-    if (light_buffer_ != VK_NULL_HANDLE) {
-        vkDestroyBuffer(vk_device, light_buffer_, nullptr);
-        light_buffer_ = VK_NULL_HANDLE;
-    }
+    light_list_.destroy();
     if (caustic_off_ubo_ != VK_NULL_HANDLE) {
         vkDestroyBuffer(vk_device, caustic_off_ubo_, nullptr);
         caustic_off_ubo_ = VK_NULL_HANDLE;
@@ -1444,11 +1392,6 @@ void VulkanLightingPass::cleanup() {
         caustic_off_memory_ = VK_NULL_HANDLE;
     }
     
-    if (light_buffer_memory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(vk_device, light_buffer_memory_, nullptr);
-        light_buffer_memory_ = VK_NULL_HANDLE;
-    }
-
     if (gbuffer_sampler_ != VK_NULL_HANDLE) {
         vkDestroySampler(vk_device, gbuffer_sampler_, nullptr);
         gbuffer_sampler_ = VK_NULL_HANDLE;
@@ -1471,6 +1414,8 @@ void VulkanLightingPass::cleanup() {
         vkFreeMemory(vk_device, dummy_shadow_2d_array_mem_, nullptr);
         dummy_shadow_2d_array_mem_ = VK_NULL_HANDLE;
     }
+    vkDestroyImageView(vk_device, dummy_shadow_2d_view_, nullptr);
+    dummy_shadow_2d_view_ = VK_NULL_HANDLE;
     if (dummy_shadow_cube_view_ != VK_NULL_HANDLE) {
         vkDestroyImageView(vk_device, dummy_shadow_cube_view_, nullptr);
         dummy_shadow_cube_view_ = VK_NULL_HANDLE;

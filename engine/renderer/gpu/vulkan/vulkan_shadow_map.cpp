@@ -74,7 +74,7 @@ void VulkanShadowMap::create_shadow_image() {
     image_info.arrayLayers = config_.type == ShadowMapType::Cascaded2D ? config_.cascade_count : 1;
     image_info.samples = VK_SAMPLE_COUNT_1_BIT;
     image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
-    image_info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    image_info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     
     if (config_.type == ShadowMapType::Cubemap) {
@@ -136,8 +136,8 @@ void VulkanShadowMap::create_shadow_sampler() {
     sampler_info.maxAnisotropy = 1.0f;
     sampler_info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
     sampler_info.unnormalizedCoordinates = VK_FALSE;
-    sampler_info.compareEnable = config_.use_pcf ? VK_TRUE : VK_FALSE;
-    sampler_info.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    sampler_info.compareEnable = VK_FALSE;   // the shaders read the depth and compare it themselves
+    sampler_info.compareOp = VK_COMPARE_OP_ALWAYS;
     sampler_info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
     sampler_info.mipLodBias = 0.0f;
     sampler_info.minLod = 0.0f;
@@ -148,95 +148,182 @@ void VulkanShadowMap::create_shadow_sampler() {
     }
 }
 
-void VulkanShadowMap::create_render_pass() {
-    VkDevice vk_device = device_->get_device();
-    
+namespace {
+constexpr VkPipelineStageFlags kReaders = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+}
+
+std::array<VkSubpassDependency, 2> VulkanShadowMap::pass_dependencies() {
+    std::array<VkSubpassDependency, 2> dependencies{};
+    VkSubpassDependency& in = dependencies[0];
+    in.srcSubpass = VK_SUBPASS_EXTERNAL;
+    in.dstSubpass = 0;
+    // The previous use of this map: its depth store (late fragment tests), the lighting
+    // reading it (fragment / compute), the copy. From BOTTOM_OF_PIPE with MEMORY_READ the
+    // layout transition could overlap the last frame's depth write (SYNC-HAZARD-WRITE-AFTER-WRITE).
+    in.srcStageMask = VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | kReaders | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    in.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    in.dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    in.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+    VkSubpassDependency& out = dependencies[1];
+    out.srcSubpass = 0;
+    out.dstSubpass = VK_SUBPASS_EXTERNAL;
+    out.srcStageMask = VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    out.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    out.dstStageMask = kReaders | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    out.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    return dependencies;
+}
+
+VkRenderPass VulkanShadowMap::make_pass(VkAttachmentLoadOp load, VkImageLayout from, VkImageLayout to) {
     VkAttachmentDescription attachment{};
     attachment.format = VK_FORMAT_D32_SFLOAT;
     attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachment.loadOp = load;
     attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    attachment.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-    
+    attachment.initialLayout = from;
+    attachment.finalLayout = to;
+
     VkAttachmentReference depth_ref{};
     depth_ref.attachment = 0;
     depth_ref.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    
+
     VkSubpassDescription subpass{};
     subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.colorAttachmentCount = 0;
     subpass.pDepthStencilAttachment = &depth_ref;
-    
-    VkSubpassDependency dependency{};
-    dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-    dependency.dstSubpass = 0;
-    // In: wait for the previous use of this map -- its depth store (late
-    // fragment tests) and the lighting reading it (fragment / compute). From
-    // BOTTOM_OF_PIPE with MEMORY_READ the layout transition could overlap the
-    // last frame's depth write (SYNC-HAZARD-WRITE-AFTER-WRITE).
-    dependency.srcStageMask = VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    dependency.dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-    dependency.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    dependency.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
-    dependency.dependencyFlags = 0;
-    
-    VkRenderPassCreateInfo render_pass_info{};
-    render_pass_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    render_pass_info.attachmentCount = 1;
-    render_pass_info.pAttachments = &attachment;
-    render_pass_info.subpassCount = 1;
-    render_pass_info.pSubpasses = &subpass;
-    render_pass_info.dependencyCount = 1;
-    render_pass_info.pDependencies = &dependency;
-    
-    if (vkCreateRenderPass(vk_device, &render_pass_info, nullptr, &render_pass_) != VK_SUCCESS) {
+
+    const std::array<VkSubpassDependency, 2> dependencies = pass_dependencies();
+
+    VkRenderPassCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    info.attachmentCount = 1;
+    info.pAttachments = &attachment;
+    info.subpassCount = 1;
+    info.pSubpasses = &subpass;
+    info.dependencyCount = static_cast<uint32_t>(dependencies.size());
+    info.pDependencies = dependencies.data();
+
+    VkRenderPass pass = VK_NULL_HANDLE;
+    if (vkCreateRenderPass(device_->get_device(), &info, nullptr, &pass) != VK_SUCCESS)
         throw std::runtime_error("Failed to create shadow render pass");
+    return pass;
+}
+
+void VulkanShadowMap::create_render_pass() {
+    render_pass_ = make_pass(VK_ATTACHMENT_LOAD_OP_CLEAR, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+}
+
+void VulkanShadowMap::make_framebuffers(VkImage image, VkRenderPass pass, std::vector<VkImageView>& views,
+                                        std::vector<VkFramebuffer>& framebuffers) {
+    VkDevice vk_device = device_->get_device();
+    const uint32_t layers = config_.type == ShadowMapType::Cascaded2D ? config_.cascade_count
+                          : config_.type == ShadowMapType::Cubemap ? 6u : 1u;
+    views.assign(layers, VK_NULL_HANDLE);
+    framebuffers.assign(layers, VK_NULL_HANDLE);
+    for (uint32_t i = 0; i < layers; ++i) {
+        VkImageViewCreateInfo view_info{};
+        view_info.sType    = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        view_info.image    = image;
+        view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view_info.format   = VK_FORMAT_D32_SFLOAT;
+        view_info.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, i, 1};
+        if (vkCreateImageView(vk_device, &view_info, nullptr, &views[i]) != VK_SUCCESS) {
+            throw std::runtime_error("Failed to create depth view for shadow framebuffer");
+        }
+
+        VkFramebufferCreateInfo framebuffer_info{};
+        framebuffer_info.sType           = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        framebuffer_info.renderPass      = pass;
+        framebuffer_info.attachmentCount = 1;
+        framebuffer_info.pAttachments    = &views[i];
+        framebuffer_info.width           = config_.width;
+        framebuffer_info.height          = config_.height;
+        framebuffer_info.layers          = 1;
+        if (vkCreateFramebuffer(vk_device, &framebuffer_info, nullptr, &framebuffers[i]) != VK_SUCCESS) {
+            throw std::runtime_error("Failed to create shadow framebuffer");
+        }
     }
 }
 
 void VulkanShadowMap::create_framebuffer() {
+    // Each framebuffer has a view of its own, which lives as long as it does. The shaders
+    // sample `shadow_view_`, the 2D_ARRAY view of all the layers.
+    make_framebuffers(shadow_image_, render_pass_, attachment_views_, framebuffers_);
+}
+
+bool VulkanShadowMap::keep_still() {
+    if (still_pass_ != VK_NULL_HANDLE) return true;
+    if (still_failed_ || config_.type != ShadowMapType::Cascaded2D) return false;
     VkDevice vk_device = device_->get_device();
-
-    // The framebuffer gets its OWN view, kept alive for the framebuffer's
-    // lifetime (destroying it right after vkCreateFramebuffer, as the original
-    // code did, left a dangling handle that segfaulted in vkCmdBeginRenderPass).
-    //
-    // It used to be created INTO `shadow_view_`, overwriting the 2D_ARRAY view
-    // create_image() had just made. That leaked the array view, and handed
-    // every shader that samples the shadow map -- all four declare
-    // sampler2DArray -- a plain 2D view: VUID-vkCmdDraw-viewType-07752 and its
-    // vkCmdDispatch twin on every run. Undefined behaviour that NVIDIA forgave.
-    VkImageViewCreateInfo view_info{};
-    view_info.sType    = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    view_info.image    = shadow_image_;
-    view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    view_info.format   = VK_FORMAT_D32_SFLOAT;
-    view_info.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_DEPTH_BIT;
-    view_info.subresourceRange.baseMipLevel   = 0;
-    view_info.subresourceRange.levelCount     = 1;
-    view_info.subresourceRange.baseArrayLayer = 0;
-    view_info.subresourceRange.layerCount     = 1;
-
-    if (vkCreateImageView(vk_device, &view_info, nullptr, &attachment_view_) != VK_SUCCESS) {
-        throw std::runtime_error("Failed to create depth view for shadow framebuffer");
+    try {
+        VkImageCreateInfo image{};
+        image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        image.imageType = VK_IMAGE_TYPE_2D;
+        image.format = VK_FORMAT_D32_SFLOAT;
+        image.extent = {config_.width, config_.height, 1};
+        image.mipLevels = 1;
+        image.arrayLayers = config_.cascade_count;
+        image.samples = VK_SAMPLE_COUNT_1_BIT;
+        image.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        if (vkCreateImage(vk_device, &image, nullptr, &still_image_) != VK_SUCCESS) throw std::runtime_error("no picture");
+        VkMemoryRequirements needs;
+        vkGetImageMemoryRequirements(vk_device, still_image_, &needs);
+        VkMemoryAllocateInfo alloc{};
+        alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        alloc.allocationSize = needs.size;
+        alloc.memoryTypeIndex = device_->find_memory_type(needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (vkAllocateMemory(vk_device, &alloc, nullptr, &still_memory_) != VK_SUCCESS) throw std::runtime_error("no memory");
+        vkBindImageMemory(vk_device, still_image_, still_memory_, 0);
+        still_pass_ = make_pass(VK_ATTACHMENT_LOAD_OP_CLEAR, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        over_pass_  = make_pass(VK_ATTACHMENT_LOAD_OP_LOAD, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+        make_framebuffers(still_image_, still_pass_, still_views_, still_framebuffers_);
+        return true;
+    } catch (const std::exception& e) {
+        spdlog::warn("Shadow map: what stands still cannot be kept ({}); it is drawn again with what moves", e.what());
+        drop_still();
+        still_failed_ = true;
+        return false;
     }
+}
 
-    VkFramebufferCreateInfo framebuffer_info{};
-    framebuffer_info.sType           = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-    framebuffer_info.renderPass      = render_pass_;
-    framebuffer_info.attachmentCount = 1;
-    framebuffer_info.pAttachments    = &attachment_view_;
-    framebuffer_info.width           = config_.width;
-    framebuffer_info.height          = config_.height;
-    framebuffer_info.layers          = 1;
+void VulkanShadowMap::drop_still() {
+    VkDevice vk_device = device_->get_device();
+    for (VkFramebuffer f : still_framebuffers_) vkDestroyFramebuffer(vk_device, f, nullptr);
+    for (VkImageView v : still_views_) vkDestroyImageView(vk_device, v, nullptr);
+    still_framebuffers_.clear();
+    still_views_.clear();
+    vkDestroyRenderPass(vk_device, still_pass_, nullptr);
+    vkDestroyRenderPass(vk_device, over_pass_, nullptr);
+    vkDestroyImage(vk_device, still_image_, nullptr);
+    vkFreeMemory(vk_device, still_memory_, nullptr);
+    still_pass_ = over_pass_ = VK_NULL_HANDLE;
+    still_image_ = VK_NULL_HANDLE;
+    still_memory_ = VK_NULL_HANDLE;
+}
 
-    if (vkCreateFramebuffer(vk_device, &framebuffer_info, nullptr, &framebuffer_) != VK_SUCCESS) {
-        throw std::runtime_error("Failed to create shadow framebuffer");
-    }
+void VulkanShadowMap::begin_still_pass(VkCommandBuffer cmd, uint32_t cascade_index) {
+    begin_pass(cmd, still_pass_, still_framebuffers_.at(cascade_index));
+}
+
+void VulkanShadowMap::begin_pass_over_still(VkCommandBuffer cmd, uint32_t cascade_index) {
+    VkImageMemoryBarrier to{};
+    to.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    to.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    to.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    to.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;   // all of it is written anew
+    to.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    to.srcQueueFamilyIndex = to.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    to.image = shadow_image_;
+    to.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, cascade_index, 1};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | kReaders, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, nullptr, 0, nullptr, 1, &to);
+    VkImageCopy all{};
+    all.srcSubresource = all.dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, cascade_index, 1};
+    all.extent = {config_.width, config_.height, 1};
+    vkCmdCopyImage(cmd, still_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, shadow_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &all);
+    begin_pass(cmd, over_pass_, framebuffers_.at(cascade_index));
 }
 
 void VulkanShadowMap::create_cascade_matrices() {
@@ -252,15 +339,18 @@ void VulkanShadowMap::create_cascade_matrices() {
 }
 
 void VulkanShadowMap::begin_directional_pass(VkCommandBuffer cmd, uint32_t cascade_index) {
-    if (cascade_index >= config_.cascade_count) {
+    if (cascade_index >= framebuffers_.size()) {
         spdlog::warn("Cascade index {} out of range", cascade_index);
         return;
     }
-    
+    begin_pass(cmd, render_pass_, framebuffers_[cascade_index]);
+}
+
+void VulkanShadowMap::begin_pass(VkCommandBuffer cmd, VkRenderPass pass, VkFramebuffer framebuffer) {
     VkRenderPassBeginInfo begin_info{};
     begin_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    begin_info.renderPass = render_pass_;
-    begin_info.framebuffer = framebuffer_;
+    begin_info.renderPass = pass;
+    begin_info.framebuffer = framebuffer;
     begin_info.renderArea.offset = {0, 0};
     begin_info.renderArea.extent = {config_.width, config_.height};
     
@@ -398,14 +488,14 @@ VkPipeline VulkanShadowMap::build_caster(VkShaderModule vert_module, VkShaderMod
     // trick assumes consistent winding, but this engine's content is MIXED
     // CW/CCW (OBJ/glTF/USD imports) — front-culling there drops whole faces of
     // some casters, giving fragmented/broken shadows. CULL_NONE is winding-
-    // independent; the (now larger) depth bias handles the self-shadow acne
-    // that front-culling used to avoid.
+    // independent; what a surface's own shadow would do to it, sun_shadow.glsl keeps
+    // off it, by looking a little beside the surface.
     rs.cullMode                = VK_CULL_MODE_NONE;
     rs.frontFace               = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rs.lineWidth               = 1.0f;
     rs.depthBiasEnable         = VK_TRUE;
-    rs.depthBiasConstantFactor = 2.0f;   // primary acne control (was 1.25; +front faces now)
-    rs.depthBiasSlopeFactor    = 3.0f;   // slope-scaled kills grazing-angle acne
+    rs.depthBiasConstantFactor = 2.0f;
+    rs.depthBiasSlopeFactor    = 1.0f;   // the slope across the texel it is drawn into
 
     VkPipelineMultisampleStateCreateInfo ms{};
     ms.sType                = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
@@ -476,7 +566,7 @@ bool VulkanShadowMap::enable_gpu_instances(VkDescriptorSetLayout draw_set_layout
     return true;
 }
 
-void VulkanShadowMap::draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances& gi, const glm::mat4& light_view_proj) {
+void VulkanShadowMap::draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances& gi, const glm::mat4& light_view_proj, uint32_t view) {
     if (!gpu_caster_pipeline_ || !gi.has_draws()) return;
     VkViewport viewport{0.0f, 0.0f, static_cast<float>(config_.width), static_cast<float>(config_.height), 0.0f, 1.0f};
     VkRect2D scissor{{0, 0}, {config_.width, config_.height}};
@@ -489,7 +579,7 @@ void VulkanShadowMap::draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances
     const Material* last_material = nullptr;
     const Mesh* last_mesh = nullptr;
     for (uint32_t i = 0; i < gi.bucket_count(); ++i) {
-        const uint32_t base = gi.base(1, i);
+        const uint32_t base = gi.base(view, i);
         if (base == UINT32_MAX) continue;
         const auto& b = gi.bucket(i);
         if (!b.mesh || !b.material) continue;
@@ -504,7 +594,7 @@ void VulkanShadowMap::draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances
         glm::mat4 pcs[2];
         GpuInstances::push_constants(light_view_proj, b, base, pcs);
         vkCmdPushConstants(cmd, gpu_caster_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pcs, pcs);
-        vkCmdDrawIndexedIndirect(cmd, gi.commands(), gi.command_offset(1, i), 1, sizeof(VkDrawIndexedIndirectCommand));
+        vkCmdDrawIndexedIndirect(cmd, gi.commands(), gi.command_offset(view, i), 1, sizeof(VkDrawIndexedIndirectCommand));
     }
 }
 
@@ -515,21 +605,18 @@ void VulkanShadowMap::draw_items(VkCommandBuffer cmd,
                                  const DrawItem* draws,
                                  size_t draw_count,
                                  uint32_t* out_draw_calls,
-                                 uint32_t* out_triangles) {
+                                 uint32_t* out_triangles,
+                                 const VkRect2D* area) {
     if (out_draw_calls) *out_draw_calls = 0;
     if (out_triangles)  *out_triangles  = 0;
     if (caster_pipeline_ == VK_NULL_HANDLE || draws == nullptr || draw_count == 0) {
         return;
     }
 
-    VkViewport vp{};
-    vp.width    = static_cast<float>(config_.width);
-    vp.height   = static_cast<float>(config_.height);
-    vp.maxDepth = 1.0f;
+    const VkRect2D scissor = area ? *area : VkRect2D{{0, 0}, {config_.width, config_.height}};
+    const VkViewport vp{static_cast<float>(scissor.offset.x), static_cast<float>(scissor.offset.y),
+                        static_cast<float>(scissor.extent.width), static_cast<float>(scissor.extent.height), 0.0f, 1.0f};
     vkCmdSetViewport(cmd, 0, 1, &vp);
-
-    VkRect2D scissor{};
-    scissor.extent = {config_.width, config_.height};
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
     VkPipeline bound = VK_NULL_HANDLE;
@@ -625,10 +712,9 @@ void VulkanShadowMap::cleanup() {
     caster_frag_module_ = VK_NULL_HANDLE;
     shader_registry_.reset();
 
-    if (framebuffer_ != VK_NULL_HANDLE) {
-        vkDestroyFramebuffer(vk_device, framebuffer_, nullptr);
-        framebuffer_ = VK_NULL_HANDLE;
-    }
+    drop_still();
+    for (VkFramebuffer f : framebuffers_) vkDestroyFramebuffer(vk_device, f, nullptr);
+    framebuffers_.clear();
 
     if (render_pass_ != VK_NULL_HANDLE) {
         vkDestroyRenderPass(vk_device, render_pass_, nullptr);
@@ -644,10 +730,8 @@ void VulkanShadowMap::cleanup() {
         vkDestroyImageView(vk_device, shadow_view_, nullptr);
         shadow_view_ = VK_NULL_HANDLE;
     }
-    if (attachment_view_ != VK_NULL_HANDLE) {
-        vkDestroyImageView(vk_device, attachment_view_, nullptr);
-        attachment_view_ = VK_NULL_HANDLE;
-    }
+    for (VkImageView v : attachment_views_) vkDestroyImageView(vk_device, v, nullptr);
+    attachment_views_.clear();
 
     if (shadow_image_ != VK_NULL_HANDLE) {
         vkDestroyImage(vk_device, shadow_image_, nullptr);

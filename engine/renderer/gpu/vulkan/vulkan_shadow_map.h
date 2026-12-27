@@ -9,6 +9,7 @@
 #pragma once
 
 #include <vulkan/vulkan.h>
+#include <array>
 #include <vector>
 #include <memory>
 #include <cstdint>
@@ -114,6 +115,19 @@ public:
      */
     void begin_directional_pass(VkCommandBuffer cmd, uint32_t cascade_index);
     
+    /// What a pass that draws with these pipelines waits for. It has to be the same in all of
+    /// them (the lamps have a pass of their own), so it is what any of them needs.
+    static std::array<VkSubpassDependency, 2> pass_dependencies();
+
+    /// A second picture for each cascade: what stands still. What moves is drawn over a copy
+    /// of it, instead of drawing everything again. Made when it is first asked for (as large
+    /// as the map itself); false: no memory for it.
+    bool keep_still();
+    /// Draw what stands still in `cascade_index`. Close it with end_pass().
+    void begin_still_pass(VkCommandBuffer cmd, uint32_t cascade_index);
+    /// Puts the kept picture into the map. The pass is open afterwards, for what moves.
+    void begin_pass_over_still(VkCommandBuffer cmd, uint32_t cascade_index);
+
     /**
      * @brief End shadow pass
      */
@@ -147,14 +161,16 @@ public:
                     const DrawItem* draws,
                     size_t draw_count,
                     uint32_t* out_draw_calls = nullptr,
-                    uint32_t* out_triangles  = nullptr);
+                    uint32_t* out_triangles  = nullptr,
+                    const VkRect2D* area     = nullptr);   // the part of the picture to draw into; null: all of it
 
     /// GPU-culled instances (vulkan_gpu_instances.h). enable once with the
     /// instances' draw-set layout; false means the pipeline is unavailable
     /// and the caller should keep drawing those objects through draw_items.
-    /// draw_gpu_instances runs inside the shadow pass and draws view 1.
+    /// draw_gpu_instances runs inside the shadow pass.
     bool enable_gpu_instances(VkDescriptorSetLayout draw_set_layout);
-    void draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances& gi, const glm::mat4& light_view_proj);
+    /// `view`: the list of GpuInstances::record_cull that belongs to this map (1: the first).
+    void draw_gpu_instances(VkCommandBuffer cmd, const GpuInstances& gi, const glm::mat4& light_view_proj, uint32_t view = 1);
 
     /**
      * @brief Get shadow map view for sampling
@@ -165,11 +181,6 @@ public:
      * @brief Get shadow map sampler
      */
     VkSampler get_shadow_sampler() const { return shadow_sampler_; }
-    
-    /**
-     * @brief Get framebuffer handle
-     */
-    VkFramebuffer get_framebuffer() const { return framebuffer_; }
     
     /**
      * @brief Get render pass handle
@@ -203,13 +214,26 @@ private:
     // Shadow depth image
     VkImage shadow_image_ = VK_NULL_HANDLE;
     VkImageView shadow_view_ = VK_NULL_HANDLE;       // sampled: 2D_ARRAY over every layer
-    VkImageView attachment_view_ = VK_NULL_HANDLE;   // rendered into: layer 0, 2D
+    std::vector<VkImageView> attachment_views_;      // rendered into: one 2D view a layer
     VkDeviceMemory shadow_memory_ = VK_NULL_HANDLE;
     VkSampler shadow_sampler_ = VK_NULL_HANDLE;
     
     // Render pass and framebuffer
     VkRenderPass render_pass_ = VK_NULL_HANDLE;
-    VkFramebuffer framebuffer_ = VK_NULL_HANDLE;
+    std::vector<VkFramebuffer> framebuffers_;        // one a layer
+
+    // What stands still (keep_still)
+    VkImage                    still_image_  = VK_NULL_HANDLE;
+    VkDeviceMemory             still_memory_ = VK_NULL_HANDLE;
+    VkRenderPass               still_pass_   = VK_NULL_HANDLE;   // leaves it ready to be copied
+    VkRenderPass               over_pass_    = VK_NULL_HANDLE;   // begins with what was copied
+    std::vector<VkImageView>   still_views_;
+    std::vector<VkFramebuffer> still_framebuffers_;
+    bool                       still_failed_ = false;
+    void drop_still();
+    void begin_pass(VkCommandBuffer cmd, VkRenderPass pass, VkFramebuffer framebuffer);
+    VkRenderPass make_pass(VkAttachmentLoadOp load, VkImageLayout from, VkImageLayout to);
+    void make_framebuffers(VkImage image, VkRenderPass pass, std::vector<VkImageView>& views, std::vector<VkFramebuffer>& framebuffers);
     
     // Cascade data
     std::vector<glm::mat4> cascade_view_matrices_;

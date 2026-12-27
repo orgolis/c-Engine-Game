@@ -80,20 +80,15 @@ Before 0.9.19 the grower wound tree and bush wood inside out, so with back faces
 culled a trunk showed its far inner side, dark and wrong. The winding is fixed
 (and checked in `foliage_check`); far voxels are rebaked.
 
-## The sun's shadow map under ray tracing (0.9.19)
+## The sun's shadow maps and plants
 
-With ray tracing on, GPU foliage gets its sun shadows from the shadow map (see
-below). That map now covers half the render settings' shadow distance around the
-view (between 30 and 160 m), shifted ahead of the camera, and snapped to texels
-so it does not shimmer as the camera turns. The depth bias stays in metres however
-far the map reaches. On a GPU that can ray trace the map is 4096 texels (2048
-elsewhere); with ray tracing off it keeps its old 30 m reach.
-Small plants cast into the wide map only near the camera: an instance with
-bounding radius r casts within max(30 m, 25 r) (a grass clump about 30 m, a tree
-well over 100 m), since a small plant's far shadow is too small to see
-(`GpuInstances::set_shadow_reach`). Even so the wider map costs shadow time: at a
-shadow distance of 1000 the pass went from about 0.7 to 5.3 ms on an RTX 3060 at
-the TestGame spawn; a shorter shadow distance in the render settings costs less.
+Plants the graphics card draws by itself are in the sun's three shadow maps
+(LIGHTING-SYSTEM.md), with ray tracing too (see below). There the last map covers three
+quarters of the shadow distance, 240 m at most. A map with plants in it always has
+something moving, so the second is drawn every second frame and the third every fourth.
+Small plants throw a shadow only near the camera: an instance with bounding radius r
+within max(30 m, 25 r) (a clump of grass about 30 m, a tree well over 100 m), since a
+small plant's far shadow is too small to see (`GpuInstances::set_shadow_reach`).
 
 ## Shadows of GPU foliage under ray tracing (0.9.18)
 

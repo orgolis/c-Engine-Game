@@ -199,8 +199,8 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **4c · Light and shadow**
 
-- [ ] **63** · [REN-4] · A light list per cluster (M)
-- [ ] **64** · [REN-5] · Better shadow maps (M)
+- [x] **63** · [REN-4] · A light list per cluster (M)
+- [x] **64** · [REN-5] · Better shadow maps (M)
 - [ ] **65** · [REN-21] · Shadow rays spread over several frames (M)
 - [ ] **66** · [REN-22] · Cheaper water and caustics (M)
 
@@ -577,17 +577,6 @@ Nobody can make a whole game without these, and step 5 builds on them.
 
 #### 4c. Light and shadow
 
-- **63 · [REN-4]** (M) **A light list per cluster.** A compute pass sorts the lights into a
-  grid of blocks over the view. One shared shader file gives a pixel its list.
-  `lighting_pass.frag`, `transparent_pass.frag` and `froxel_scatter.comp` each go through
-  all lights today. *Proof:* the same picture with 128 lights, and the time with 1,000 small
-  ones.
-- **64 · [REN-5]** (M) **Better shadow maps.** `VulkanShadowMap` can do several cascades and
-  is started with one. (1) Three cascades, picked in one shared shader file. (2) The far
-  ones are kept while nothing in them moves. (3) Point and spot shadows in one atlas for
-  GPUs without ray tracing. The Inspector shows a light's shadow settings again, the ones
-  that then do something. *Proof:* with `GWS_FORCE_NO_RT`: sharp shadows near and far, and
-  a lamp that casts one. *After* [BUG-3].
 - **65 · [REN-21]** (M) **Shadow rays spread over several frames.** One ray per pixel and
   frame, gathered over the last frames along the motion vectors. Lighting is the largest
   pass: 1.6 of 5.1 ms on the RTX 3060. *Proof:* the time of the pass, and no trail behind
