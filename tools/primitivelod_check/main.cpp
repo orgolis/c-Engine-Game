@@ -89,8 +89,8 @@ std::pair<float, float> sdf_range(const Tier& t, Sdf sdf) {
 
 // ---- the lighting pass's rays, on the CPU ----------------------------------
 //
-// Mirrors tools/lighting_pass.frag (pinned below): a shadow ray starts at
-// worldPos + N * shadowRayEpsilon(...) and an AO ray at worldPos + N * 0.02,
+// Mirrors tools/shadow_ray.glsl and lighting_pass.frag (pinned below): a shadow ray starts at
+// worldPos + N * shadow_ray_lift(...) and an AO ray at worldPos + N * 0.02,
 // where N is the G-buffer's interpolated vertex normal; both use tMin 0.001
 // and no face culling. The object sits at the origin, where the epsilon's
 // distance term is smallest -- the worst case.
@@ -331,20 +331,20 @@ int main(int, char** argv) {
         if (root.empty()) {
             std::printf("  SKIP needs a source checkout (tools/lighting_pass.frag)\n");
         } else {
-            std::ifstream f(root / "tools" / "lighting_pass.frag");
-            std::stringstream ss; ss << f.rdbuf();
+            std::ifstream f(root / "tools" / "lighting_pass.frag"), r(root / "tools" / "shadow_ray.glsl");
+            std::stringstream ss; ss << f.rdbuf() << r.rdbuf();
             const std::string src = ss.str();
             for (const char* line : {
                      "float slope = sqrt(max(1.0 - ndotl * ndotl, 0.0)) / max(ndotl, 0.05);",
-                     "float scale = max(1.0, length(worldPos) * 1e-3);",
+                     "float scale = max(1.0, length(at) * 1e-3);",
                      // 0.9.5 added a lift growing with the distance from the camera; at the
                      // camera it is 0, so the model below (that lift) is still the least.
-                     "return clamp(0.02 * (1.0 + slope) * scale + 0.0006 * cam_d * (1.0 + slope), 0.02, 4.0);",
-                     "vec3 origin = worldPos + normal * shadowRayEpsilon(worldPos, normal, ray_dir);",
+                     "return clamp(0.02 * (1.0 + slope) * scale + 0.0006 * far * (1.0 + slope), 0.02, 4.0);",
+                     "vec3 origin = worldPos + normal * shadow_ray_lift(worldPos, normal, ray_dir, pc.cameraPos);",
                      "vec3  origin = worldPos + N * 0.02;",
-                     "0xFF, origin, 0.001, ray_dir, t_max);"}) {
+                     "0xFF, from, 0.001, way, reach);"}) {
                 check(src.find(line) != std::string::npos,
-                      std::string("lighting_pass.frag still has: ") + line);
+                      std::string("the shaders still have: ") + line);
             }
         }
     }

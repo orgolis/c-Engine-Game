@@ -71,6 +71,14 @@ this light's shadow, with rays and with maps, on top of *Light scattering* (1: a
 there, 0: hard). *Shadow detail* is for lamps without ray tracing: small tiles, large
 ones, or by how large the lamp is in the view.
 
+**The sun's rays are spread over frames** (`vulkan_sun_rays.cpp`, `tools/sun_rays*.comp`).
+One ray for every 2 x 2 pixels asks first. Where all of them around a pixel agree, that is
+the answer. Only at the edge of a shadow a pixel traces rays of its own, two in each frame,
+and goes on from what it saw in the frames before. What an object throws that moves (the
+ray scene says so for each object) is traced whole in every frame, so it has no trail. Its
+pictures take 9 bytes a pixel and are there only while the sun's shadow is ray-traced.
+With `GWS_NO_SUN_RAYS=1` the lighting traces every ray itself, to compare. Lamps still trace theirs there.
+
 **What the rays see** (`vulkan_rt_scene.cpp`) takes memory for every model in it,
 so only what a ray can meet is there (`vulkan_rt_reach.cpp`):
 
@@ -157,6 +165,10 @@ buffer adds what mirrors and water threw where the sun cannot see.
 
 Transmissive casters in the caustics' range are left out of the sun's shadow
 map: their caustic is their shadow.
+
+They are made again every other frame at 60 frames a second, and at least thirty times a
+second at any rate; in between the last ones are read again, from where the eye was then.
+They are made at once when a caster moves, the sun turns or the camera jumps.
 
 Setting: Post-Processing > Caustics (Off, Low 512, Medium 1024, High 2048
 texels; the presets pick Off / Low / Medium). About 1 ms of GPU at Medium in the

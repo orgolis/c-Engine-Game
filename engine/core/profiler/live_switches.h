@@ -36,6 +36,7 @@ enum class When : uint8_t { Live, Start };
     X(NoDdgi,        "GWS_NO_DDGI",        "Effects", Flag, Live, 0, 1, "No DDGI",                                  \
       "The probe-grid bounce light is not updated or composited", "")                                              \
     X(NoSsr,         "GWS_NO_SSR",         "Effects", Flag, Live, 0, 1, "No screen-space reflections", "", "")       \
+    X(NoSunRays,     "GWS_NO_SUN_RAYS",    "Effects", Flag, Live, 0, 1, "The lighting traces every shadow ray itself", "", "")\
     X(NoWater,       "GWS_NO_WATER",       "Effects", Flag, Live, 0, 1, "No water",                                 \
       "The water pass and everything under the water (tint, light shafts, caustics) off", "")                      \
     X(NoClouds,      "GWS_NO_CLOUDS",      "Effects", Flag, Live, 0, 1, "No clouds", "", "")                         \

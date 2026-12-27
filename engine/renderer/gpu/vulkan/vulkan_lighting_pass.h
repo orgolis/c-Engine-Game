@@ -49,6 +49,8 @@ struct Light {
     uint32_t casts_shadow;       // 0: no shadow; otherwise bit 0, and from bit 8 on how soft it is (256: as set for all)
     uint32_t _pad[2];
 };
+/// light_softness() in light_list.glsl
+inline float light_softness(const Light& l) { return static_cast<float>(l.casts_shadow >> 8) / 256.0f; }
 
 /**
  * @struct LightingConfig
@@ -224,6 +226,12 @@ public:
     /// Bind a cubemap shadow map view (point-light shadows). Triggers a
     /// descriptor-set update; pass VK_NULL_HANDLE to fall back to the dummy.
     void set_point_shadow_map(VkImageView view, VkSampler sampler);
+
+    /// How much of the first sun each pixel sees (SunRays::get_view), found before the lighting.
+    /// Another view writes the descriptor set: the card has to be idle then. In a frame without
+    /// use_sun_rays() the lighting traces the rays itself.
+    void set_sun_rays(VkImageView view);
+    void use_sun_rays(bool on) { sun_rays_on_ = on; }
 
     /// Bind the three IBL textures baked by VulkanEnvironmentMap::bake_ibl.
     /// Pass any null to clear; when cleared, the shader's `iblPrefilterMips`
@@ -474,6 +482,8 @@ private:
     bool                        shadow_map_with_rt_ = false;
     SunMapSet                   sun_maps_;
     VkAccelerationStructureKHR  tlas_          = VK_NULL_HANDLE;
+    VkImageView sun_rays_view_ = VK_NULL_HANDLE;
+    bool        sun_rays_on_   = false;
     uint64_t tlas_gen_ = 0;   // the TLAS generation bound
     // 0.4 default: leaves room for direct lights to dominate well-lit
     // areas (so a placed sun reads as the primary illuminant) while

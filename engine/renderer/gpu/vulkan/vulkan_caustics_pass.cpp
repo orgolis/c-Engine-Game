@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include "profiler/live_switches.h"   // debug switches, changeable live
 #include "profiler/profiler.h"
 
@@ -519,6 +520,14 @@ bool VulkanCausticsPass::create_pipelines(VkDescriptorSetLayout material_layout)
 
 bool VulkanCausticsPass::fit(const std::vector<DrawItem>& casters, const std::vector<AABB>& extra_bounds,
                              const SunSpace& sun) {
+    resting_ = may_rest(casters, extra_bounds, sun);
+    if (resting_) {
+        ++rested_;
+        return true;
+    }
+    rested_ = 0;
+    made_at_ = sun.time;
+    made_of_ = casters.size();
     sun_ = sun;
     active_ = false;
     uniforms_ = CausticUniforms{};
@@ -594,6 +603,20 @@ bool VulkanCausticsPass::fit(const std::vector<DrawItem>& casters, const std::ve
     return true;
 }
 
+bool VulkanCausticsPass::may_rest(const std::vector<DrawItem>& casters, const std::vector<AABB>& extra_bounds,
+                                  const SunSpace& sun) const {
+    constexpr float    kEvery = 0.018f;   // s: every other frame at 60 a second, each one at 50
+    constexpr uint32_t kMost  = 3;        // a clock that stands still, or very many frames
+    if (!active_ || !readied_ || made_ != resolution_ || rested_ >= kMost) return false;
+    if (sun.time < made_at_ || sun.time - made_at_ > kEvery) return false;
+    if (casters.size() != made_of_ || extra_bounds.empty() != (water_top_ < -1e29f)) return false;
+    if (glm::dot(glm::normalize(sun.direction), glm::normalize(sun_.direction)) < 0.9999999f) return false;
+    if (glm::distance(sun.camera, sun_.camera) > 1.0f) return false;
+    for (const DrawItem& d : casters)
+        if (d.moved != 0 || (d.mesh && d.mesh->shape_changes())) return false;
+    return true;
+}
+
 bool VulkanCausticsPass::in_box(const DrawItem& d) const {
     if (!active_ || !d.mesh) return false;
     const AABB& bb = d.mesh->bounding_box();
@@ -641,6 +664,7 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
                                 const std::function<void(VkCommandBuffer)>& extra,
                                 const std::function<void(const char*)>& step) {
     if (!device_ || cmd == VK_NULL_HANDLE || screen_fb_ == VK_NULL_HANDLE) return;   // set_screen first
+    if (std::exchange(resting_, false)) return;
     const glm::mat4 vp = caster_proj_ * caster_view_;
 
     // The receivers in the box (in the light's xy), and the highest of them: a photon

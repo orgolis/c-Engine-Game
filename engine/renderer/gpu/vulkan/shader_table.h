@@ -56,6 +56,8 @@
 #include "ssao_blur_spirv.h"
 #include "ssao_rt_spirv.h"
 #include "ssao_spirv.h"
+#include "sun_rays_seek_spirv.h"
+#include "sun_rays_spirv.h"
 #include "ssr_spirv.h"
 #include "transmission_back_spirv.h"
 #include "transparent_composite_spirv.h"
@@ -130,6 +132,8 @@
     GWS_SHADER_ROW(X, "ssao.comp", "", kSsaoSpv)                                                              \
     GWS_SHADER_ROW(X, "ssao_blur.comp", "", kSsaoBlurSpv)                                                     \
     GWS_SHADER_ROW(X, "ssao_rt.comp", "", kSsaoRtSpv)                                                         \
+    GWS_SHADER_ROW(X, "sun_rays_seek.comp", "", kSunRaysSeekSpv)                                              \
+    GWS_SHADER_ROW(X, "sun_rays.comp", "", kSunRaysSpv)                                                       \
     GWS_SHADER_ROW(X, "hbao.comp", "", kHbaoSpv)                                                              \
     GWS_SHADER_ROW(X, "hdao.comp", "", kHdaoSpv)                                                              \
     GWS_SHADER_ROW(X, "gtao.comp", "", kGtaoSpv)                                                              \

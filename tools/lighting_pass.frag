@@ -55,6 +55,7 @@ layout(set = 0, binding = 15) uniform sampler2D ltc1Tex;     // LTC inverse-M (a
 layout(set = 0, binding = 16) uniform sampler2D ltc2Tex;     // LTC GGX norm / fresnel / horizon
 layout(set = 0, binding = 17) uniform sampler2D cookieTex;   // spot-light cookie / gobo mask
 layout(set = 0, binding = 18) uniform sampler2D surfaceTex;  // G-buffer: the shading model and its layer
+layout(set = 0, binding = 25) uniform sampler2D sunRays;     // how much of the sun a pixel sees (sun_rays.comp)
 
 layout(push_constant) uniform Constants {
     vec3  cameraPos;
@@ -122,6 +123,8 @@ int shadowRayCount() {
 // The shadow map holds casters the TLAS does not (GPU-instanced foliage, 0.9.18):
 // under RT the sun shadow is then the darker of the ray and the map.
 #define MAP_WITH_RT    flagSet(3)
+// The first sun's rays were traced before (vulkan_sun_rays.h).
+#define SUN_RAYS_ON    flagSet(4)
 
 // How much sun reaches `worldPos` through the clouds overhead (1 = clear).
 float cloudShadowFactor(vec3 worldPos) {
@@ -158,51 +161,8 @@ vec3 computeIBL(PbrSurface s, vec3 V, vec2 dfg, float sheenE, float ao) {
 float aoHash(vec2 p);
 
 #ifdef GWS_RAY_QUERY
-// How far to lift a shadow ray off the surface it starts on.
-//
-// A fixed 1 cm was not enough and produced the terrain artefact this replaced:
-// broad, slope-following patches of false shadow. Two things defeat a constant
-// offset. Terrain triangles are METRES across, so at a grazing sun angle the
-// ray re-enters the very triangle it left; and float precision on a world
-// coordinate hundreds of units from the origin is itself coarser than 1 cm, so
-// the offset can round away entirely.
-//
-// So it scales with both. The slope term is tan(angle between the surface and
-// the ray) -- grazing rays need the most lift -- and the magnitude term keeps
-// the offset above the representable step at this distance from the origin.
-float shadowRayEpsilon(vec3 worldPos, vec3 normal, vec3 ray_dir) {
-    float ndotl = max(dot(normal, ray_dir), 0.0);
-    float slope = sqrt(max(1.0 - ndotl * ndotl, 0.0)) / max(ndotl, 0.05);
-    float scale = max(1.0, length(worldPos) * 1e-3);
-    // 0.9.5: and by how far the ground drawn may lie from the ground the ray meets.
-    // Far chunks are drawn with fewer triangles, up to half a pixel off, while the
-    // ray meets the finest ones: without this term far ground started its rays under
-    // itself and shadowed itself in speckles that crawled whenever the camera moved.
-    float cam_d = length(worldPos - pc.cameraPos);
-    return clamp(0.02 * (1.0 + slope) * scale + 0.0006 * cam_d * (1.0 + slope), 0.02, 4.0);
-}
-
-float rayQueryShadowOne(vec3 origin, vec3 ray_dir, float t_max) {
-    rayQueryEXT rq;
-    rayQueryInitializeEXT(rq, scene_tlas,
-        gl_RayFlagsOpaqueEXT |
-        gl_RayFlagsTerminateOnFirstHitEXT |
-        gl_RayFlagsSkipClosestHitShaderEXT,
-        0xFF, origin, 0.001, ray_dir, t_max);
-    while (rayQueryProceedEXT(rq)) {}
-    return (rayQueryGetIntersectionTypeEXT(rq, true) ==
-            gl_RayQueryCommittedIntersectionNoneEXT) ? 1.0 : 0.0;
-}
-
-// Direction of cone ray `i` of `n`: a golden-angle spiral over the disc,
-// rotated by `ang`. Shared by both halves of rayQueryShadow's split loop, which
-// is what keeps the penumbra estimate identical to the one-loop version.
-vec3 coneRayDir(vec3 ray_dir, vec3 tx, vec3 ty, float spread, float ang, int i, int n) {
-    float t = (float(i) + 0.5) / float(n);
-    float r = sqrt(t) * spread;
-    float a = ang + t * 6.2831853 * 2.39996;   // golden-angle spiral
-    return normalize(ray_dir + tx * (cos(a) * r) + ty * (sin(a) * r));
-}
+#define SHADOW_RAY_SCENE scene_tlas
+#include "shadow_ray.glsl"
 
 // A single ray gives a BINARY result -- lit or not -- which is why ray-traced
 // shadows had no penumbra at all and a shadow's edge was exactly as dark as its
@@ -210,17 +170,14 @@ vec3 coneRayDir(vec3 ray_dir, vec3 tx, vec3 ty, float spread, float ang, int i, 
 // edge only part of it is hidden. Spreading a few rays over a cone the width of
 // that disc reproduces it, and the fraction that get through IS the gradient.
 float rayQueryShadow(vec3 worldPos, vec3 normal, vec3 ray_dir, float t_max, float soft) {
-    vec3 origin = worldPos + normal * shadowRayEpsilon(worldPos, normal, ray_dir);
+    vec3 origin = worldPos + normal * shadow_ray_lift(worldPos, normal, ray_dir, pc.cameraPos);
 
     if (soft <= 0.001)
-        return rayQueryShadowOne(origin, ray_dir, t_max);
+        return shadow_ray(origin, ray_dir, t_max);
 
-    // Cone half-angle. The real sun is ~0.27 degrees; the slider scales up from
-    // there so the effect is dialable rather than physically fixed.
-    float spread = soft * 0.08;
-    vec3 up = abs(ray_dir.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-    vec3 tx = normalize(cross(up, ray_dir));
-    vec3 ty = cross(ray_dir, tx);
+    float spread = shadow_cone(soft);
+    vec3 tx, ty;
+    shadow_across(ray_dir, tx, ty);
 
     // Rotated per pixel so the low sample count reads as a soft gradient rather
     // than as a repeating pattern of hard copies.
@@ -267,7 +224,7 @@ float rayQueryShadow(vec3 worldPos, vec3 normal, vec3 ray_dir, float t_max, floa
     if (kConeRays >= 4) {
         const int half_count = (kConeRays + 1) / 2;
         k = 2 * min(int(aoHash(gl_FragCoord.yx + vec2(41.0, 289.0)) * float(half_count)), half_count - 1);
-        float probe = rayQueryShadowOne(origin, coneRayDir(ray_dir, tx, ty, spread, ang, k, kConeRays), t_max);
+        float probe = shadow_ray(origin, shadow_cone_ray(ray_dir, tx, ty, spread, ang, k, kConeRays), t_max);
         if (subgroupBallotBitCount(subgroupBallot(true)) >= 16u && subgroupAllEqual(probe))
             return probe;
         lit = probe;
@@ -275,19 +232,19 @@ float rayQueryShadow(vec3 worldPos, vec3 normal, vec3 ray_dir, float t_max, floa
     }
     for (int i = 0; i < kConeRays; i += 2) {
         if (i == k) continue;
-        lit += rayQueryShadowOne(origin, coneRayDir(ray_dir, tx, ty, spread, ang, i, kConeRays), t_max);
+        lit += shadow_ray(origin, shadow_cone_ray(ray_dir, tx, ty, spread, ang, i, kConeRays), t_max);
         ++probes;
     }
 #else
     for (int i = 0; i < kConeRays; i += 2) {
-        lit += rayQueryShadowOne(origin, coneRayDir(ray_dir, tx, ty, spread, ang, i, kConeRays), t_max);
+        lit += shadow_ray(origin, shadow_cone_ray(ray_dir, tx, ty, spread, ang, i, kConeRays), t_max);
         ++probes;
     }
 #endif
     if (kConeRays >= 4 && (lit == 0.0 || lit == float(probes)))
         return lit / float(probes);
     for (int i = 1; i < kConeRays; i += 2)
-        lit += rayQueryShadowOne(origin, coneRayDir(ray_dir, tx, ty, spread, ang, i, kConeRays), t_max);
+        lit += shadow_ray(origin, shadow_cone_ray(ray_dir, tx, ty, spread, ang, i, kConeRays), t_max);
     return lit / float(kConeRays);
 }
 #else
@@ -416,7 +373,9 @@ float directionalShadow(vec3 worldPos, vec3 normal, Light L) {
         // Sun direction is -L.direction (light direction is "from" the
         // sun toward the surface; the ray to the sun goes the other way).
         // 1000 is well past any plausible scene extent.
-        float rt = rayQueryShadow(worldPos, normal, normalize(-L.direction.xyz), 1000.0, pc.shadowSoftness * light_softness(L));
+        float rt = SUN_RAYS_ON && L.shadowMapIndex != 0u
+                 ? texelFetch(sunRays, ivec2(gl_FragCoord.xy), 0).r
+                 : rayQueryShadow(worldPos, normal, normalize(-L.direction.xyz), 1000.0, pc.shadowSoftness * light_softness(L));
         // Casters missing from the TLAS (GPU-instanced foliage) are in the map
         // and the depth buffer: the darker of the ray and the raster result.
         if (MAP_WITH_RT && rt > 0.0) rt = min(rt, rasterSunShadow(worldPos, normal, L));
@@ -683,14 +642,14 @@ void main() {
         // What mirrors and water threw where the sun cannot see (0.9.3): diffuse light,
         // whichever way the surface faces -- the dancing light under a bridge.
         if (Lt.position.w == 0.0 && caustics_for(Lt.direction.xyz))
-            direct += pbr_diffuse_color(s) * (1.0 / PI) * caustic_screen(share_place(inTexCoord, g_share, textureSize(causticScreen, 0))) *
+            direct += pbr_diffuse_color(s) * (1.0 / PI) * caustic_screen(worldPos) *
                       Lt.colorRadius.xyz * Lt.direction.w;
     }
     vec3 color = ambient + direct + emissive;
     // GWS_CAUSTICS_DEBUG (0.9.3): 1 shows the light thrown onto the screen, 2 the sun's
     // light through the casters (the caustic term), as colour.
     if (caustics.params.w > 0.5)
-        color = caustics.params.w < 1.5 ? caustic_screen(share_place(inTexCoord, g_share, textureSize(causticScreen, 0))) : caustic_sun(worldPos) * 0.5;
+        color = caustics.params.w < 1.5 ? caustic_screen(worldPos) : caustic_sun(worldPos) * 0.5;
 
     outColor = vec4(color, 1.0);
 }

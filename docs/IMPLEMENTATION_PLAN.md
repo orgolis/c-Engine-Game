@@ -201,8 +201,8 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 - [x] **63** · [REN-4] · A light list per cluster (M)
 - [x] **64** · [REN-5] · Better shadow maps (M)
-- [ ] **65** · [REN-21] · Shadow rays spread over several frames (M)
-- [ ] **66** · [REN-22] · Cheaper water and caustics (M)
+- [x] **65** · [REN-21] · Shadow rays spread over several frames (M)
+- [x] **66** · [REN-22] · Cheaper water and caustics (M)
 
 **4d · Memory and loading**
 
@@ -577,13 +577,6 @@ Nobody can make a whole game without these, and step 5 builds on them.
 
 #### 4c. Light and shadow
 
-- **65 · [REN-21]** (M) **Shadow rays spread over several frames.** One ray per pixel and
-  frame, gathered over the last frames along the motion vectors. Lighting is the largest
-  pass: 1.6 of 5.1 ms on the RTX 3060. *Proof:* the time of the pass, and no trail behind
-  moving objects. *After* [REN-1].
-- **66 · [REN-22]** (M) **Cheaper water and caustics.** Measure again first. Then: caustics
-  at half size and spread over frames, and their 257 MB only while water is in view.
-  *Proof:* the time and memory under the sea, before and after.
 
 #### 4d. Memory and loading
 

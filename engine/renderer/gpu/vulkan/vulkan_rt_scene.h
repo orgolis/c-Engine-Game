@@ -329,6 +329,7 @@ private:
         const Material* material = nullptr;
         VkBuffer        vbo      = VK_NULL_HANDLE;
         uint32_t        part     = 0;
+        bool            moving   = false;
         glm::mat4       model{1.0f};
     };
     std::vector<BuiltFrom> built_from_;

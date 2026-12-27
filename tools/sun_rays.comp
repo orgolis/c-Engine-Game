@@ -1,0 +1,99 @@
+#version 460
+// How much of the sun each pixel sees, from few rays (vulkan_sun_rays.h).
+//
+// All rays of sun_rays_seek.comp around a pixel agree: that is the answer, no ray is traced.
+// They do not: the pixel is at the edge of a shadow. It traces two rays in each frame and
+// goes on from what it knew. What it knew is dropped when it no longer fits: when the rays
+// around it all say the opposite, or when its two rays are not what is to be expected of it.
+// Then it traces the whole cone at once, and so it does in each frame at the edge of a shadow
+// whose object moves: such a shadow has no trail.
+#extension GL_GOOGLE_include_directive : require
+#include "sun_rays.glsl"
+layout(set = 0, binding = 4, r8ui) uniform readonly uimage2D seekIn;
+layout(set = 0, binding = 5) uniform sampler2D known;                       // x: what was seen of the sun, y: how far off (m)
+layout(set = 0, binding = 6, rg16f) uniform writeonly image2D knownOut;
+layout(set = 0, binding = 7, r8) uniform writeonly image2D sunOut;
+
+const int kSpiral = 16;        // the rays of eight frames
+
+/// `dist` below zero: the next frame must not go on from this.
+void put(ivec2 px, float sun, float dist) {
+    imageStore(sunOut, px, vec4(sun));
+    imageStore(knownOut, px, vec4(sun, dist, 0.0, 0.0));
+}
+
+/// What the last frame knew of this place; false: nothing.
+bool recall(vec3 from_eye, out float sun) {
+    sun = 0.0;
+    if (f.gone.w == 0.0) return false;
+    vec3 was = from_eye + f.gone.xyz;
+    vec4 c = f.before * vec4(was, 1.0);
+    if (c.w <= 0.0) return false;
+    vec2 uv = c.xy / c.w * 0.5 + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return false;
+    vec2  at = uv * vec2(f.size.zw) - 0.5;
+    ivec2 low = ivec2(floor(at));
+    vec2  part = at - vec2(low);
+    float dist = length(was), sum = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        ivec2 o = ivec2(i & 1, i >> 1);
+        vec2 k = texelFetch(known, clamp(low + o, ivec2(0), f.size.zw - 1), 0).xy;
+        if (abs(k.y - dist) > 0.03 * dist + 0.02) continue;      // another surface
+        float w = mix(1.0 - part.x, part.x, float(o.x)) * mix(1.0 - part.y, part.y, float(o.y));
+        sun += k.x * w;
+        sum += w;
+    }
+    if (sum < 0.05) return false;
+    sun /= sum;
+    return true;
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, f.size.xy))) return;
+    vec3 from_eye;
+    if (!place(px, from_eye)) { put(px, 1.0, 0.0); return; }
+    float dist = length(from_eye);
+
+    ivec2 mid = px / 2, last = (f.size.xy - 1) / 2;
+    int lit = 0, all = 0;
+    bool moving = false;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            uint v = imageLoad(seekIn, clamp(mid + ivec2(x, y), ivec2(0), last)).r;
+            if (v == kNothing) continue;
+            ++all;
+            if (v == kLit) ++lit;
+            if (v == kMoving) moving = true;
+        }
+    float sun;
+    bool knew = recall(from_eye, sun);
+    if (all > 0 && (lit == 0 || lit == all)) {
+        float says = lit == 0 ? 0.0 : 1.0;
+        float off = abs(sun - says);
+        if (!knew || off < 1.0 / 64.0 || off > 0.6) { put(px, says, dist); return; }
+    }
+
+    vec3 N = normalize(texelFetch(normalTex, px, 0).xyz);
+    vec3 P = from_eye + f.eye.xyz, way = f.to_sun.xyz;
+    vec3 from = P + N * shadow_ray_lift(P, N, way, f.eye.xyz);
+    float spread = f.to_sun.w;
+    if (spread <= 0.0) { put(px, shadow_ray(from, way, kSky), dist); return; }   // a hard edge: one ray says it all
+
+    vec3 tx, ty;
+    shadow_across(way, tx, ty);
+    float ang = random(vec2(px)) * 6.2831853;
+    if (knew && !moving) {
+        float got = 0.0;
+        for (int i = 0; i < 2; ++i) {
+            int n = ((f.turn.x & 7) << 1) | i;                        // 0..15, and over the disc evenly:
+            n = ((n & 1) << 3) | ((n & 2) << 1) | ((n & 4) >> 1) | ((n & 8) >> 3);
+            got += shadow_ray(from, shadow_cone_ray(way, tx, ty, spread, ang, n, kSpiral), kSky);
+        }
+        float likely = got > 1.5 ? sun * sun : got < 0.5 ? (1.0 - sun) * (1.0 - sun) : 2.0 * sun * (1.0 - sun);
+        if (likely > 0.04) { put(px, mix(sun, got * 0.5, 0.125), dist); return; }
+    }
+    float got = 0.0;
+    for (int i = 0; i < f.turn.y; ++i) got += shadow_ray(from, shadow_cone_ray(way, tx, ty, spread, ang, i, f.turn.y), kSky);
+    put(px, got / float(f.turn.y), moving ? -dist : dist);
+}

@@ -91,7 +91,8 @@ void VulkanLightingPass::create_descriptor_sets() {
     //   22    : the caustics' receivers' depth (0.9.3)
     //   23    : the caustics thrown where the sun cannot see (screen space, 0.9.3)
     //   24    : the caustics' casters' tint (the include declares it; the fog reads it)
-    std::array<VkDescriptorSetLayoutBinding, 25> bindings{};
+    //   25    : how much of the sun each pixel sees (vulkan_sun_rays.h)
+    std::array<VkDescriptorSetLayoutBinding, 26> bindings{};
     for (uint32_t i = 0; i < 7; ++i) {
         bindings[i].binding         = i;
         bindings[i].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -145,6 +146,8 @@ void VulkanLightingPass::create_descriptor_sets() {
     bindings[24].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[24].descriptorCount = 1;
     bindings[24].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[25]                 = bindings[24];
+    bindings[25].binding         = 25;
 
     VkDescriptorSetLayoutCreateInfo layout_info{};
     layout_info.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -156,7 +159,7 @@ void VulkanLightingPass::create_descriptor_sets() {
     }
 
     std::array<VkDescriptorPoolSize, 4> pool_sizes{};
-    pool_sizes[0] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 22};
+    pool_sizes[0] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 23};
     pool_sizes[1] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,          1};
     pool_sizes[2] = {device_->has_ray_tracing()
                          ? VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
@@ -806,8 +809,8 @@ void VulkanLightingPass::update_descriptor_set() {
     caustic_info.range  = caustics_bound ? caustic_ubo_range_ : VK_WHOLE_SIZE;
 
     // 7 g-buffer/shadow + 1 light SSBO + 3 IBL + 1 env + 1 SSAO + 1 cloud
-    // + 2 LTC + 1 cookie + 1 surface + 6 caustics = 24.
-    std::array<VkWriteDescriptorSet, 24> writes{};
+    // + 2 LTC + 1 cookie + 1 surface + 6 caustics + 1 for the sun's rays = 25.
+    std::array<VkWriteDescriptorSet, 25> writes{};
     for (uint32_t i = 0; i < 7; ++i) {
         writes[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstSet          = descriptor_set_;
@@ -900,6 +903,11 @@ void VulkanLightingPass::update_descriptor_set() {
     writes[23].descriptorCount = 1;
     writes[23].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     writes[23].pImageInfo      = &image_infos[21];
+    const VkDescriptorImageInfo sun_rays{gbuffer_sampler_, sun_rays_view_ ? sun_rays_view_ : dummy_ssao_view_,
+                                         sun_rays_view_ ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    writes[24]                 = writes[23];
+    writes[24].dstBinding      = 25;
+    writes[24].pImageInfo      = &sun_rays;
 
     vkUpdateDescriptorSets(device_->get_device(),
                            static_cast<uint32_t>(writes.size()), writes.data(),
@@ -1082,6 +1090,12 @@ void VulkanLightingPass::set_directional_shadow_map(VkImageView view, VkSampler 
 void VulkanLightingPass::set_point_shadow_map(VkImageView view, VkSampler sampler) {
     point_shadow_view_    = view;
     point_shadow_sampler_ = sampler;
+    update_descriptor_set();
+}
+
+void VulkanLightingPass::set_sun_rays(VkImageView view) {
+    if (view == sun_rays_view_) return;
+    sun_rays_view_ = view;
     update_descriptor_set();
 }
 
@@ -1282,6 +1296,7 @@ void VulkanLightingPass::render(VkCommandBuffer cmd) {
     if (rt_active && rt_ao_enabled_)     flag_bits |= 1 << 1;
     if (cloud_params_.w > 0.5f)          flag_bits |= 1 << 2;
     if (rt_active && shadow_map_with_rt_) flag_bits |= 1 << 3;
+    if (rt_active && sun_rays_on_ && sun_rays_view_) flag_bits |= 1 << 4;
     // Cone-ray count in bits 8-11. Packed rather than added as a field because
     // the block is at Vulkan's 128-byte floor; see the shader's comment.
     flag_bits |= (std::clamp(shadow_ray_count_, 1, 8) & 0xF) << 8;

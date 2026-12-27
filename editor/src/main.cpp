@@ -20,6 +20,7 @@
 #include "vulkan/draw_order.h"   // front-to-back radix order for draw_sort
 #include "vulkan/vulkan_texture.h"  // Texture::create_from_file — spot cookies
 #include "vulkan/vulkan_shadow_map.h"
+#include "vulkan/vulkan_sun_rays.h"
 #include "vulkan/vulkan_sun_shadows.h"
 #include "vulkan/vulkan_lamp_shadows.h"
 #include "vulkan/vulkan_post_processing.h"
@@ -4788,6 +4789,7 @@ int main(int argc, char** argv) {
         auto shadow_map = VulkanShadowMap::create(&device, s_cfg);
         SunShadows sun_shadows;
         LampShadows lamp_shadows;
+        SunRays sun_rays;
         // Bind the shadow map view + sampler to the deferred lighting pass.
         // Static binding — the shadow_map's image identity doesn't change
         // across frames; only the depth contents do (rewritten each frame
@@ -11824,6 +11826,7 @@ int main(int argc, char** argv) {
             // The first directional light that throws a shadow gets the sun's shadow maps
             // (sun_shadows), and the caustics their box in its light.
             SunBox    caustic_box;
+            uint32_t  sun_light = UINT32_MAX;   // the light that has them
             glm::vec3 shadow_light_dir{0.3f, -1.0f, 0.2f};
             bool      shadow_active = false;
             // Primary directional light captured for the RT reflection
@@ -11897,8 +11900,9 @@ int main(int argc, char** argv) {
                                 caustic_box = sun_box(cam.position, f.sun, 160.0f, 480.0f, texels);   // at most; it fits its own into it
                                 shadow_active = true;
                             }
-                            lighting->set_softness(lighting->add_directional_light(dir, color, intensity, shadow, has_maps),
-                                                   lc->GetShadowFilterRadius());
+                            const uint32_t sun = lighting->add_directional_light(dir, color, intensity, shadow, has_maps);
+                            lighting->set_softness(sun, lc->GetShadowFilterRadius());
+                            if (has_maps) sun_light = sun;
                             has_directional = true;
                             break;
                         }
@@ -13203,6 +13207,7 @@ int main(int argc, char** argv) {
                     sun.direction = shadow_light_dir;
                     sun.camera = cam.position;
                     sun.camera_view_proj = cam.proj * cam.view;
+                    sun.time = water_time;
                     glm::vec3 wlo, whi;
                     if (water_pass && !fx_off(::gws::live::NoWater) &&
                         water_pass->water_bounds(wlo, whi, cam.position, sun.view, caustics->range()))
@@ -13292,7 +13297,7 @@ int main(int argc, char** argv) {
                     // A GPU zone per step (0.9.39): the water's caster mesh, then the
                     // pass's own five -- one "Caustics" zone said only that it cost.
                     gpu_zones.begin_zone(cmd, "Caustics water");
-                    if (caustics_on && water_pass && !fx_off(::gws::live::NoWater)) {
+                    if (caustics_on && !caustics->resting() && water_pass && !fx_off(::gws::live::NoWater)) {
                         GWS_PROFILE_ZONE("caustics.water_casters");
                         water_pass->prepare_casters(cmd, caustics->caster_view(), caustics->caster_proj(), water_time);
                     }
@@ -13353,6 +13358,31 @@ int main(int argc, char** argv) {
                     if (const bool log_env = ::gws::live::on(::gws::live::LogEnvironment); log_env && frame_count % 120 == 0)
                         spdlog::info("[encounter] darkness {:.3f}, sky intensity {:.4f}", editor_state.script_ctx.environment_darkness, sky * (1.0f - 0.92f * editor_state.script_ctx.environment_darkness));
                 }
+                // Which pixels see the sun, by rays: found here with few of them (vulkan_sun_rays.h).
+                bool sun_rays_on = false;
+                if (rt_scene && sun_light < lighting->get_light_count() && lighting->is_rt_enabled() && !::gws::live::on(::gws::live::NoSunRays)) {
+                    const auto& of = graph->get_camera();
+                    const Light& sun = lighting->get_light(sun_light);
+                    SunRays::Frame f;
+                    f.depth    = g_buffer->get_depth_view();
+                    f.normal   = g_buffer->get_normal_view();
+                    f.width    = g_buffer->get_width();
+                    f.height   = g_buffer->get_height();
+                    f.scene    = rt_scene->get_tlas_handle();
+                    f.view     = of.view;
+                    f.proj     = of.proj;
+                    f.eye      = of.position;
+                    f.to_sun   = -glm::vec3(sun.direction);
+                    f.softness = lighting->shadow_softness() * light_softness(sun);
+                    f.reach    = sun.color_radius.w;
+                    f.rays     = lighting->shadow_ray_count();
+                    if (sun_rays.ready(&device, f.width, f.height)) lighting->set_sun_rays(sun_rays.get_view());
+                    engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "SunRays");
+                    sun_rays_on = sun_rays.run(cmd, f);
+                } else {
+                    sun_rays.forget();
+                }
+                lighting->use_sun_rays(sun_rays_on);
                 { GWS_PROFILE_ZONE("stage_lighting");
                   graph->execute_stage(cmd, RenderGraphStage::Lighting,   {}); }
                 // DDGI composite — adds probe irradiance (indirect diffuse) onto
@@ -14061,6 +14091,8 @@ int main(int argc, char** argv) {
         schizo::editor::picture_upscale().shutdown();
         schizo::editor::held_rate().shutdown();
         schizo::editor::picture_motion().shutdown();
+        sun_rays.destroy();
+        lamp_shadows.destroy();
         hzb_culler.reset();
         occlusion_culler.reset();
         rt_scene.reset();

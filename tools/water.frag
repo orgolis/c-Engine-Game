@@ -232,34 +232,38 @@ void main() {
         vec3  Rr   = reflect(-V, Nr);
         float hit  = 0.0;
         vec3  srefl = vec3(0.0);
-        if (Rr.y > 0.0) {
+        // Seen steeply the surface mirrors two percent: the sky's colour will do there.
+        float mirrors = smoothstep(0.03, 0.05, rk);
+        if (Rr.y > 0.0 && mirrors > 0.0) {
             // Out from the surface in growing steps (0.4 m to about 1.7 km), then
-            // halved back onto the surface it went behind.
+            // halved back onto the surface it went behind. The ray is a straight line on the
+            // way to the screen too: its two ends are carried there, not each step. How far
+            // off the scene is at a pixel follows from its depth alone: 1 / (depth * scene.x +
+            // scene.y) metres straight ahead. The ray's point there is q.w metres ahead, on the
+            // same line of sight; `past`: how many times as far as the scene.
             const int   kSteps = 40;
+            vec4 from = u.proj * (u.view * vec4(inWorldPos, 1.0)), way = u.proj * (u.view * vec4(Rr, 0.0));
+            vec2 scene = vec2(u.inv_view_proj[2][3], u.inv_view_proj[3][3]);
             float s = 0.4, prev_s = 0.0;
             for (int i = 0; i < kSteps; ++i) {
-                vec3 rp = inWorldPos + Rr * s;
-                vec4 cp = u.proj * u.view * vec4(rp, 1.0);
-                if (cp.w <= 0.0) break;
-                vec2 uv = cp.xy / cp.w * 0.5 + 0.5;
+                vec4 q = from + way * s;
+                if (q.w <= 0.0) break;
+                vec2 uv = q.xy / q.w * 0.5 + 0.5;
                 if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
                 float sd = seen(depthTex, uv).r;
-                if (!depth_is_sky(sd)) {
-                    vec4 sh = u.inv_view_proj * vec4(uv * 2.0 - 1.0, sd, 1.0);
-                    float scene_d = length(sh.xyz / sh.w - cam);
-                    float ray_d   = length(rp - cam);
-                    if (ray_d > scene_d && ray_d - scene_d < (s - prev_s) * 1.5 + 0.3) {
+                float past = q.w * (sd * scene.x + scene.y);
+                if (!depth_is_sky(sd) && past > 1.0) {
+                    float ray_d = length(inWorldPos + Rr * s - cam);
+                    if (ray_d * (1.0 - 1.0 / past) < (s - prev_s) * 1.5 + 0.3) {
                         float lo = prev_s, hi = s;
                         for (int k = 0; k < 5; ++k) {
                             float mid = 0.5 * (lo + hi);
-                            vec3 mp = inWorldPos + Rr * mid;
-                            vec4 mc = u.proj * u.view * vec4(mp, 1.0);
-                            vec2 muv = mc.xy / mc.w * 0.5 + 0.5;
-                            vec4 mh = u.inv_view_proj * vec4(muv * 2.0 - 1.0, seen(depthTex, muv).r, 1.0);
-                            if (length(mp - cam) > length(mh.xyz / mh.w - cam)) { hi = mid; uv = muv; } else lo = mid;
+                            vec4 mq = from + way * mid;
+                            vec2 muv = mq.xy / mq.w * 0.5 + 0.5;
+                            if (mq.w * (seen(depthTex, muv).r * scene.x + scene.y) > 1.0) { hi = mid; uv = muv; } else lo = mid;
                         }
                         vec2 edge = smoothstep(vec2(0.0), vec2(0.08), uv) * smoothstep(vec2(0.0), vec2(0.08), 1.0 - uv);
-                        hit = edge.x * edge.y * (1.0 - smoothstep(0.85, 1.0, float(i) / float(kSteps)));
+                        hit = edge.x * edge.y * (1.0 - smoothstep(0.85, 1.0, float(i) / float(kSteps))) * mirrors;
                         srefl = seen(sceneTex, uv).rgb;
                         break;
                     }

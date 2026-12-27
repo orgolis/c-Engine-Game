@@ -855,7 +855,7 @@ void VulkanRtScene::rebuild_tlas(VkCommandBuffer cmd, const DrawItem* items) {
         }
         inst.instanceCustomIndex                    = o.record;   // + the geometry a ray hits
         inst.mask                                   = 0xFF;
-        inst.instanceShaderBindingTableRecordOffset = 0;
+        inst.instanceShaderBindingTableRecordOffset = d.moved != 0 || d.mesh->shape_changes() ? 1 : 0;   // read by shadow_hit() in shadow_ray.glsl
         inst.flags                                  = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
         inst.accelerationStructureReference         = o.blas;
         std::memcpy(&dst[written], &inst, sizeof inst);   // stores only, never a load
@@ -1063,6 +1063,7 @@ void VulkanRtScene::update(VkCommandBuffer cmd, const DrawItem* items, size_t co
                 const DrawItem& d = items[i];
                 const BuiltFrom& b = built_from_[i];
                 if (!(d.mesh == b.mesh && d.submesh_index == b.part && d.material == b.material && d.model == b.model &&
+                      (d.moved != 0) == b.moving &&
                       (d.mesh == nullptr || d.mesh->get_vertex_buffer() == b.vbo))) {
                     differs.store(true, std::memory_order_relaxed);
                     return;
@@ -1208,7 +1209,7 @@ void VulkanRtScene::update(VkCommandBuffer cmd, const DrawItem* items, size_t co
             const DrawItem& d = items[i];
             built_from_[i] = BuiltFrom{d.mesh, d.material,
                                        d.mesh ? d.mesh->get_vertex_buffer() : VK_NULL_HANDLE,
-                                       d.submesh_index, d.model};
+                                       d.submesh_index, d.moved != 0, d.model};
         }
         have_built_ = !more_to_build_;   // the rest of it with the next frames
     }

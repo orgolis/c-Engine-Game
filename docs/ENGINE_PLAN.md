@@ -98,8 +98,6 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-18] | Depth of field, motion blur, HDR displays, a photo mode | Missing | photo mode is nearly free after DBG-1 | M |
 | [REN-19] | Keep the look with the scene | Partial | colour effects, bloom, ambient strength, shadow softness and the clouds' look last until the editor closes and never reach a game | S |
 | [REN-20] | Drawn styles: outlines, cel shading | Missing | posterize is the only one. The material graph is the base for the rest | M |
-| [REN-21] | Shadow rays spread over several frames | Missing | the motion vectors it needs are there | M |
-| [REN-22] | Cheaper water and caustics | Partial | under the sea the caustics cost 2.4 ms, the water's surface 2.4 ns a pixel, and the caustics hold 257 MB | M |
 | [REN-23] | Ray tracing sees the LOD that is drawn | Missing | glTF meshes with LOD tiers: one acceleration structure per tier | M |
 
 ### Physics
@@ -519,8 +517,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [REN-18]: https://github.com/orgolis/c-Engine-Game/issues/169
 [REN-19]: https://github.com/orgolis/c-Engine-Game/issues/168
 [REN-20]: https://github.com/orgolis/c-Engine-Game/issues/49
-[REN-21]: https://github.com/orgolis/c-Engine-Game/issues/167
-[REN-22]: https://github.com/orgolis/c-Engine-Game/issues/166
 [REN-23]: https://github.com/orgolis/c-Engine-Game/issues/165
 [PHY-2]: https://github.com/orgolis/c-Engine-Game/issues/162
 [PHY-3]: https://github.com/orgolis/c-Engine-Game/issues/161

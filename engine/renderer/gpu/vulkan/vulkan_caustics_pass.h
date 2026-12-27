@@ -95,6 +95,7 @@ public:
         glm::vec3 direction{0.0f, -1.0f, 0.0f};   // light -> scene
         glm::vec3 camera{0.0f};                   // the eye: receivers take the G-buffer's LOD tier
         glm::mat4 camera_view_proj{1.0f};         // and what it sees (the screen)
+        float     time = 0.0f;                    // the water's clock (s)
     };
 
     /// Step 1. Fit the box around `casters` (draws whose material throws caustics)
@@ -103,6 +104,12 @@ public:
     /// `record` then only marks the caustics off.
     bool fit(const std::vector<DrawItem>& casters, const std::vector<AABB>& extra_bounds,
              const SunSpace& sun);
+
+    /// After a true fit: the caustics of a frame or two ago are used once more, and nothing has
+    /// to be drawn for them (`record` does nothing, the box stays as it was). They are made
+    /// again some thirty times a second or more, which no eye tells from every frame -- at once
+    /// when a caster moves, the sun turns or the eye jumps.
+    bool resting() const { return resting_; }
 
     /// The maps are as large as `resolution` says only while something throws caustics, and
     /// for some 20 seconds after (260 MB at 2048); else a few texels stand in for them. Call
@@ -193,6 +200,11 @@ private:
     float    range_ = 24.0f;   // range_for(resolution_)
     uint32_t grid_ = 1024;          // photons per side
     bool     active_ = false;
+    bool     resting_ = false;
+    uint32_t rested_ = 0;           // frames in a row
+    float    made_at_ = 0.0f;       // SunSpace::time of what the maps hold
+    size_t   made_of_ = 0;          // how many casters, water not among them
+    bool may_rest(const std::vector<DrawItem>& casters, const std::vector<AABB>& extra_bounds, const SunSpace& sun) const;
     bool     readied_ = false;      // the readers' images in their layouts at least once
 
     // The fitted box (step 1).

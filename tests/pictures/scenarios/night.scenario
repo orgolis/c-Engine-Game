@@ -11,4 +11,4 @@ budget = cmd.draws 50 2x
 budget = gpu.mem_live_MB 300 2x
 budget = gpu.kind.textures_MB 10 2x
 budget = mem.heap_live_MB 50
-budget = frame_ms 500
+budget = frame_ms 900

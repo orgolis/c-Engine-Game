@@ -43,24 +43,39 @@ const float kRippleBase = 0.4;   // p per metre
 float ripple_shift(float wave_scale) {
     return log2((1.6 / max(wave_scale, 0.5) + 0.35) / kRippleBase) / log2(1.47);
 }
-vec3 ripple_normal(vec2 p, float strength, float t, float wind, float fine, float px, float shift) {
-    vec2  g    = vec2(0.0);
-    float freq = 0.9;
+// Wave i: the cosine and sine of its angle to the wind, its cycles per unit of p times 2 pi,
+// its speed. They grow finer from one to the next.
+const vec4 kWave[12] = vec4[12](
+    vec4(0.972988, -0.230858, 5.434043, 3.283878), vec4(0.405410, -0.914135, 8.915423, 4.206264),
+    vec4(0.967619, 0.252416, 13.075809, 5.094011), vec4(0.601445, 0.798915, 16.116013, 5.655283),
+    vec4(0.918609, 0.395167, 27.950462, 7.447664), vec4(0.653798, 0.756669, 36.523285, 8.513546),
+    vec4(0.740939, -0.671572, 60.023702, 10.914075), vec4(0.917603, 0.397498, 89.049040, 13.293525),
+    vec4(0.279710, 0.960085, 113.488452, 15.007259), vec4(0.489928, -0.871763, 156.321180, 17.613046),
+    vec4(0.949559, 0.313588, 294.374988, 24.169964), vec4(0.302784, 0.953059, 347.520046, 26.261255));
+const float kWaveStart[12] = float[12](
+    3.361623, 4.877675, 5.161845, 2.903059, 3.109379, 4.537515,
+    5.982525, 6.264778, 4.249127, 5.117360, 4.456789, 1.494864);
+// Two copies of the pattern at once, at p0 and p1 (ripple_layers): they are the same waves.
+void ripple_normals(vec2 p0, vec2 p1, float strength, float t, float wind, float fine, float px, float shift,
+                    out vec3 n0, out vec3 n1) {
+    vec2 g0 = vec2(0.0), g1 = vec2(0.0);
+    vec2 with_wind = vec2(cos(wind), sin(wind)), off_it = vec2(cos(wind + 0.8), sin(wind + 0.8));
     for (int i = 0; i < 12; ++i) {
+        vec4  v  = kWave[i];
+        float aa = 1.0 - smoothstep(0.12, 0.33, v.z / 6.2831853 * px);   // cycles per pixel
+        if (aa <= 0.0) break;                             // and the ones after it are finer still
         float j   = float(i) - shift;                     // this wave's place in the sized ladder
-        float amp = pow(0.62, max(j, 0.0)) * smoothstep(-1.0, 0.0, j);
-        float a   = wind + (j < 4.5 ? 0.0 : 0.8) + (hash(vec2(float(i), 7.3)) - 0.5) * 2.6;
-        vec2  dir = vec2(cos(a), sin(a));
-        float fq  = freq * (0.86 + 0.28 * hash(vec2(float(i), 3.1)));
-        float k   = 6.2831853 * fq;
-        float aa  = 1.0 - smoothstep(0.12, 0.33, fq * px);   // cycles per pixel
-        float w   = sqrt(9.8 * k) * 0.45;                 // slower than true deep water: calmer
-        float ph  = dot(p, dir) * k - t * w + hash(vec2(float(i), 1.9)) * 6.2831853;
-        g   += dir * cos(ph) * amp * k * aa * mix(1.0, fine, smoothstep(4.0, 5.0, j));
-        freq *= 1.47;
+        float amp = pow(0.62, max(j, 0.0)) * smoothstep(-1.0, 0.0, j) * mix(1.0, fine, smoothstep(4.0, 5.0, j));
+        vec2  to  = j < 4.5 ? with_wind : off_it;
+        vec2  dir = vec2(to.x * v.x - to.y * v.y, to.y * v.x + to.x * v.y);
+        float at  = kWaveStart[i] - t * v.w;              // slower than true deep water: calmer
+        vec2  s   = dir * (amp * v.z * aa);
+        g0 += s * cos(dot(p0, dir) * v.z + at);
+        g1 += s * cos(dot(p1, dir) * v.z + at);
     }
-    g *= 0.055 * strength * pow(1.47, -shift);   // as steep as the scaled pattern was
-    return normalize(vec3(-g.x, 1.0, -g.y));
+    float steep = 0.055 * strength * pow(1.47, -shift);   // as steep as the scaled pattern was
+    n0 = normalize(vec3(-g0.x * steep, 1.0, -g0.y * steep));
+    n1 = normalize(vec3(-g1.x * steep, 1.0, -g1.y * steep));
 }
 
 // The wind over still water (W3.3): each body its own direction, from where
@@ -88,8 +103,9 @@ vec3 ripple_layers(vec2 p, vec2 flow, float t, float strength, float wind, float
     // surface would shear the pattern more the longer it runs.
     const float cycle = 1.2;
     float ph0 = fract(t / cycle), ph1 = fract(t / cycle + 0.5);
-    vec3  n0  = ripple_normal(p - flow * kRippleBase * ph0 * cycle, strength, t, wind, fine, px, shift);
-    vec3  n1  = ripple_normal(p - flow * kRippleBase * ph1 * cycle + vec2(0.37, 0.71), strength, t, wind, fine, px, shift);
+    vec3  n0, n1;
+    ripple_normals(p - flow * kRippleBase * ph0 * cycle, p - flow * kRippleBase * ph1 * cycle + vec2(0.37, 0.71),
+                   strength, t, wind, fine, px, shift, n0, n1);
     float w0  = 1.0 - abs(2.0 * ph0 - 1.0);
     return normalize(mix(n1, n0, w0));
 }

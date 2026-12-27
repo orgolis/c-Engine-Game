@@ -30,17 +30,25 @@ layout(set = CAUSTICS_SET, binding = CAUSTICS_BINDING + 2) uniform CausticUBO {
     vec4 sun_dir;        // xyz = the direction the light travels
     vec4 params;         // x = on, y = map size, z = metres per unit of depth, w = debug view
     vec4 params2;        // x = photon range, y = covered bias, z = receiver tolerance, w = -
+    mat4 cam_vp;         // the eye they were made for (they last a frame or two)
+    mat4 cam_inv_vp;
+    vec4 cam_pos;
+    vec4 drawn;          // xy = the part of causticScreen that is drawn
 } caustics;
 layout(set = CAUSTICS_SET, binding = CAUSTICS_BINDING + 3) uniform sampler2D causticReceiverDepth;
 layout(set = CAUSTICS_SET, binding = CAUSTICS_BINDING + 4) uniform sampler2D causticScreen;
 layout(set = CAUSTICS_SET, binding = CAUSTICS_BINDING + 5) uniform sampler2D causticCasterTint;
 
-// The light mirrors and water threw onto this pixel where the sun's map could not
+// The light mirrors and water threw onto the place `P` where the sun's map could not
 // hold it (1 = a full sun's irradiance): diffuse light from the sun, whatever way the
 // surface faces.
-vec3 caustic_screen(vec2 screen_uv) {
+vec3 caustic_screen(vec3 P) {
     if (caustics.params.x < 0.5) return vec3(0.0);
-    return texture(causticScreen, screen_uv).rgb;
+    vec4 c = caustics.cam_vp * vec4(P, 1.0);
+    if (c.w <= 0.0) return vec3(0.0);
+    vec2 uv = c.xy / c.w * 0.5 + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec3(0.0);
+    return texture(causticScreen, min(uv * caustics.drawn.xy, caustics.drawn.xy - 0.5 / vec2(textureSize(causticScreen, 0)))).rgb;
 }
 
 // Whether `light_dir` (light -> scene) is the light the caustics were made for.

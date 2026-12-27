@@ -1,0 +1,28 @@
+#version 460
+// One ray for every four pixels: where is the sun, where is shadow, and where may an edge be?
+// sun_rays.comp looks closer only there.
+#extension GL_GOOGLE_include_directive : require
+#include "sun_rays.glsl"
+layout(set = 0, binding = 4, r8ui) uniform writeonly uimage2D seekOut;
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at * 2, f.size.xy))) return;
+    // Another one of the four in each frame, so that nothing is missed for good.
+    int k = (f.turn.x + at.x * 3 + at.y) & 3;
+    ivec2 px = min(at * 2 + ivec2(k & 1, k >> 1), f.size.xy - 1);
+    vec3 from_eye;
+    if (!place(px, from_eye)) { imageStore(seekOut, at, uvec4(kNothing)); return; }
+    vec3 N = normalize(texelFetch(normalTex, px, 0).xyz);
+    vec3 P = from_eye + f.eye.xyz, way = f.to_sun.xyz;
+    vec3 from = P + N * shadow_ray_lift(P, N, way, f.eye.xyz);
+    if (f.to_sun.w > 0.0) {
+        vec3 tx, ty;
+        shadow_across(way, tx, ty);
+        float a = fract(random(vec2(px)) + float(f.turn.x & 1023) * 0.6180339887) * 6.2831853;
+        float r = sqrt(fract(random(vec2(px.yx) + 71.0) + float(f.turn.x & 1023) * 0.7548776662)) * f.to_sun.w;
+        way = normalize(way + tx * (cos(a) * r) + ty * (sin(a) * r));
+    }
+    int hit = shadow_hit(from, way, kSky);
+    imageStore(seekOut, at, uvec4(hit < 0 ? kLit : hit == 0 ? kShadow : kMoving));
+}

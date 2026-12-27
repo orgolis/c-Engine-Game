@@ -28,6 +28,7 @@ target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_lighting_pass.h
     gpu/vulkan/vulkan_light_list.h
     gpu/vulkan/sun_maps.h
+    gpu/vulkan/vulkan_sun_rays.h
     gpu/vulkan/vulkan_sun_shadows.h
     gpu/vulkan/lamp_tiles.h
     gpu/vulkan/vulkan_lamp_shadows.h
@@ -77,6 +78,7 @@ target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_g_buffer.cpp
     gpu/vulkan/vulkan_lighting_pass.cpp
     gpu/vulkan/vulkan_light_list.cpp
+    gpu/vulkan/vulkan_sun_rays.cpp
     gpu/vulkan/vulkan_sun_shadows.cpp
     gpu/vulkan/vulkan_lamp_shadows.cpp
     gpu/vulkan/vulkan_shadow_map.cpp
