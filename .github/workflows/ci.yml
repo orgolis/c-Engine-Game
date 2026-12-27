@@ -192,7 +192,7 @@ jobs:
 
   linux-build-and-check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150
 
     steps:
       - name: Checkout (with submodules)
@@ -223,9 +223,19 @@ jobs:
       - name: Configure with the supported Linux preset
         run: cmake --preset linux-debug
 
+      # The preset's eight compilers at a time are too many for this machine (4 cores, 16 GB): the
+      # editor's largest files take several GB each, and twice it went away in the middle of them.
+      - name: Room for the compilers
+        continue-on-error: true
+        run: |
+          sudo fallocate -l 12G /mnt/more_memory && sudo chmod 600 /mnt/more_memory
+          sudo mkswap /mnt/more_memory && sudo swapon /mnt/more_memory
+          free -h
+
       - name: Build the editor, command line, and check suite
         run: |
-          cmake --build --preset linux-debug --target \
+          cmake --build --preset linux-debug --parallel 2 --target editor
+          cmake --build --preset linux-debug --parallel 4 --target \
             gameplay_check physics_check net_check repl_check server_check \
             mp_check prediction_check audio_check profiler_check texture_check \
             model_check modelimport_check playphysics_check debugshapes_check anim_check skinning_check skinned_import_check \
