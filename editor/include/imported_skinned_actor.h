@@ -39,6 +39,7 @@
 #include "clip_library.h"   // clip libraries (model@name.glb) and root motion
 
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_inverse.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
@@ -859,6 +860,7 @@ public:
                 if (!shown_[i]) globals[i] = gone;
         }
         mesh_->skin(cmd, globals);
+        posed_ = true;
     }
 
     /// How an actor goes into the frame.
@@ -866,14 +868,24 @@ public:
         bool only_shadow = false;   // the player's own body in first person: nothing but its shadow
         bool no_shadow   = false;   // what the player holds up to the eye
         bool near_eye    = false;   // ... of which nothing is cut off by the near plane
+        uint64_t frame   = 0;       // a number that goes up by one
     };
-    /// Its draws, one for each of its materials, to the lists they belong in.
+    /// Its draws, one for each of its materials, to the lists they belong in. `moves`: the ways
+    /// of what moved since the last frame (SceneDraws::moves), to which its own is added.
     void add_draws(const ShownAs& how, std::vector<gws::renderer::gpu::DrawItem>& opaque,
                    std::vector<gws::renderer::gpu::DrawItem>& see_through,
-                   std::vector<gws::renderer::gpu::DrawItem>& only_shadows) const {
+                   std::vector<gws::renderer::gpu::DrawItem>& only_shadows, std::vector<glm::mat4>& moves) {
         gws::renderer::gpu::DrawItem d{};
         d.mesh         = mesh_->output_mesh();
         d.model        = model();
+        // One that is far off keeps its pose for some frames (skin_now): then it moves as a whole.
+        if (!std::exchange(posed_, false)) mesh_->output_mesh()->set_shape_before(VK_NULL_HANDLE);
+        if (drawn_in_ + 1 == how.frame && (d.mesh->shape_before() || drawn_at_ != d.model)) {
+            d.moved = static_cast<uint32_t>(moves.size());
+            moves.push_back(drawn_at_ * glm::affineInverse(d.model));
+        }
+        drawn_at_ = d.model;
+        drawn_in_ = how.frame;
         d.casts_shadow = how.only_shadow || !how.no_shadow;
         d.no_near_clip = how.near_eye;
         const auto& parts = d.mesh->submeshes();
@@ -896,6 +908,10 @@ public:
 
 private:
     ImportedSkinnedActor() = default;
+
+    glm::mat4 drawn_at_{1.0f};      // where it was drawn the last time,
+    uint64_t  drawn_in_ = 0;        // and in which frame
+    bool      posed_ = false;       // skinned since then
 
     struct Track {
         int   clip = -1;

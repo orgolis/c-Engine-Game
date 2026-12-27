@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 #include "depth.glsl"
 // The surface model (0.9.2): the same lobes as the deferred lighting pass.
 #include "pbr_brdf.glsl"
@@ -170,13 +171,13 @@ vec3 refracted_scene(vec3 N, vec3 V, float ior, float thickness, float lod) {
         vec3  cam = env.camera_position.xyz;
         float front_d = length(inWorldPos - cam);
         vec3  t1 = refract(-V, N, 1.0 / ior);
-        vec4  back = texture(backFaces, here);
+        vec4  back = seen(backFaces, here);
         float d = back.a > front_d ? back.a - front_d : thickness;
         vec3  P2 = inWorldPos + t1 * d;
         vec3  N2 = -N;                                  // a slab: its back parallel to its front
         vec2  uv2;
         if (back.a > front_d && project_uv(P2, uv2)) {
-            vec4 b2 = texture(backFaces, uv2);
+            vec4 b2 = seen(backFaces, uv2);
             if (b2.a > front_d) {                       // the back face where the ray meets it
                 P2 = cam + normalize(P2 - cam) * b2.a;
                 N2 = normalize(b2.rgb);
@@ -185,7 +186,7 @@ vec3 refracted_scene(vec3 N, vec3 V, float ior, float thickness, float lod) {
         vec3 t2 = refract(t1, -N2, ior);
         if (dot(t2, t2) < 1e-6) t2 = reflect(t1, -N2);  // total internal reflection
         // The scene straight behind the surface: how far beyond the object it lies.
-        float sd = texture(sceneDepth, here).r;
+        float sd = seen(sceneDepth, here).r;
         float scene_d = front_d + 2.0 * thickness + 4.0;
         if (!depth_is_sky(sd)) {
             vec4 h = env.inv_view_proj * vec4(here * 2.0 - 1.0, sd, 1.0);
@@ -193,12 +194,13 @@ vec3 refracted_scene(vec3 N, vec3 V, float ior, float thickness, float lod) {
         }
         vec3 Pb = P2 + normalize(t2) * max(scene_d - length(P2 - cam), 0.05);
         vec2 u;
-        if (project_uv(Pb, u) && texture(sceneDepth, u).r <= gl_FragCoord.z) uv = u;   // not a thing in front of it
+        if (project_uv(Pb, u) && seen(sceneDepth, u).r <= gl_FragCoord.z) uv = u;   // not a thing in front of it
     }
-    return textureLod(sceneColor, uv, lod).rgb;
+    return seen_blurred(sceneColor, uv, lod).rgb;
 }
 
 void main() {
+    g_share = share_of(env.screen.xy, textureSize(sceneDepth, 0));
     // Same UV transform the G-buffer uses. A cutout material with a UV
     // transform would otherwise be alpha-tested at untransformed coordinates
     // here, so its shadow would be cut in a different shape than the object.

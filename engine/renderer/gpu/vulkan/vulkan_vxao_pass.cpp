@@ -1,4 +1,5 @@
 #include "vulkan_vxao_pass.h"
+#include "drawn_part.h"
 #include "vulkan_inline_update.h"   // per-frame UBO data in the command stream
 #include "vulkan_device.h"
 #include "vulkan_g_buffer.h"
@@ -407,10 +408,11 @@ void VulkanVxaoPass::compute_ao(VkCommandBuffer cmd, const glm::mat4& view_proj)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cone_pipe_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cone_layout_, 0, 1, &cone_set_, 0, nullptr);
     struct { int32_t w, h; float intensity, pad; glm::mat4 inv_view_proj; } pc{};
-    pc.w = int32_t(width_); pc.h = int32_t(height_); pc.intensity = 1.0f;
+    const VkExtent2D filled = drawn(width_, height_);
+    pc.w = int32_t(filled.width); pc.h = int32_t(filled.height); pc.intensity = 1.0f;
     pc.inv_view_proj = glm::inverse(view_proj);
     vkCmdPushConstants(cmd, cone_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-    vkCmdDispatch(cmd, (width_ + 7) / 8, (height_ + 7) / 8, 1);
+    vkCmdDispatch(cmd, (filled.width + 7) / 8, (filled.height + 7) / 8, 1);
 
     // AO output → SHADER_READ_ONLY for the lighting pass.
     b.oldLayout = VK_IMAGE_LAYOUT_GENERAL; b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;

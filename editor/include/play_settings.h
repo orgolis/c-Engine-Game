@@ -17,7 +17,8 @@
 //   clouds             On, Off                      (graphics, live)
 //   volumetric         On, Off                      (graphics, live)
 //   shadow_quality     Low, Medium, High, Ultra     (graphics, live)
-//   render_scale       50%, 67%, 75%, 100%          (graphics, on restart)
+//   render_scale       50%, 67%, 75%, 100%          (graphics, live)
+//   hold_fps           Off, 30 .. 144: drawn smaller while the card is too slow for it
 //   vsync              On, Off                      (graphics, on restart)
 //   fov                Camera, 70, 80, 90, 100, 110 (game; Camera = the camera's own)
 //   mouse_sensitivity  0.25 .. 4                    (controls)
@@ -105,6 +106,7 @@ public:
         if (name == "quality") return {"Low", "Medium", "High"};
         if (name == "shadow_quality") return {"Low", "Medium", "High", "Ultra"};
         if (name == "render_scale") return {"50%", "67%", "75%", "100%"};
+        if (name == "hold_fps") return {"Off", "30", "60", "75", "90", "120", "144"};
         if (name == "fov") return {"Camera", "70", "80", "90", "100", "110"};
         if (name == "ambient_occlusion" || name == "reflections" || name == "clouds" || name == "volumetric" ||
             name == "vsync" || name == "invert_y" || name == "fullscreen")

@@ -3,6 +3,7 @@
 // ============================================================================
 
 #include "vulkan_skinned_mesh.h"
+#include "card_vertex.h"
 #include "vulkan_device.h"
 #include "vulkan_upload_batch.h"
 #include "vulkan_inline_update.h"   // per-frame data in the command stream
@@ -13,6 +14,7 @@
 #include <array>
 #include <cstring>
 #include <cstdint>
+#include <utility>
 
 namespace gws::renderer::gpu {
 
@@ -91,7 +93,7 @@ bool SkinnedMesh::init(VulkanDevice* device, const std::vector<SkinnedVertex>& v
     // culled whenever its bind-pose cluster was out of view (the first-person
     // arms, fixed to the eye, vanished entirely).
     output_ = Mesh::create(device, bind, indices, std::move(submeshes),
-                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, nullptr, /*bake_meshlets=*/false, colors);
+                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, nullptr, /*bake_meshlets=*/false, colors);
     if (!output_) { spdlog::error("SkinnedMesh: output Mesh::create failed"); return false; }
     {
         // Bounds for every pose: the sphere round the bind-pose box, as a box.
@@ -221,8 +223,42 @@ bool SkinnedMesh::init(VulkanDevice* device, const std::vector<SkinnedVertex>& v
     return r == VK_SUCCESS;
 }
 
+/// The pose that is there goes into before_, and the output says so.
+void SkinnedMesh::keep_shape(VkCommandBuffer cmd) {
+    output_->set_shape_before(VK_NULL_HANDLE);
+    if (!remember_ || !std::exchange(has_pose_, true)) return;
+    const VkDeviceSize bytes = VkDeviceSize{vertex_count_} * sizeof(CardVertex);
+    if (!before_) {
+        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bi.size  = bytes;
+        bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        VmaAllocationCreateInfo ai{};
+        ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        if (vmaCreateBuffer(device_->allocator(), &bi, &ai, &before_, &before_alloc_, nullptr) != VK_SUCCESS) {
+            before_ = VK_NULL_HANDLE;
+            before_alloc_ = nullptr;
+            return;      // it moves as a whole, then
+        }
+    }
+    // Written by the last frame's compute pass; before_ read by its vertex fetch.
+    VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 1, &b, 0, nullptr, 0, nullptr);
+    const VkBufferCopy all{0, 0, bytes};
+    vkCmdCopyBuffer(cmd, output_->get_vertex_buffer(), before_, 1, &all);
+    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+    // (The compute pass that comes now overwrites what was copied.)
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0, 1, &b, 0, nullptr, 0, nullptr);
+    output_->set_shape_before(before_);
+}
+
 void SkinnedMesh::skin(VkCommandBuffer cmd, const std::vector<glm::mat4>& bone_global) {
     if (pipeline_ == VK_NULL_HANDLE || bone_global.empty()) return;
+    keep_shape(cmd);
 
     // skinning[j] = boneGlobal[j] * inverseBind[j]  (CPU precompute → upload).
     // In the command stream: a memcpy into the one mapped buffer overwrote the
@@ -299,6 +335,8 @@ void SkinnedMesh::destroy() {
     if (in_alloc_)  vmaDestroyBuffer(device_->allocator(), in_ssbo_, in_alloc_);
     else if (in_ssbo_) vkDestroyBuffer(vk, in_ssbo_, nullptr);
     if (in_mem_)    vkFreeMemory(vk, in_mem_, nullptr);
+    if (before_alloc_) vmaDestroyBuffer(device_->allocator(), before_, before_alloc_);
+    before_ = VK_NULL_HANDLE; before_alloc_ = nullptr;
     output_.reset();
     pipeline_ = VK_NULL_HANDLE; layout_ = VK_NULL_HANDLE; pool_ = VK_NULL_HANDLE;
     dsl_ = VK_NULL_HANDLE; bone_ssbo_ = VK_NULL_HANDLE; bone_mem_ = VK_NULL_HANDLE;

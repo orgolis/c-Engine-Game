@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_g_buffer.h"
+#include "drawn_part.h"
 #include "vulkan_indirect_draws.h"
 #include "vulkan_device.h"
 #include "vulkan_shader_registry.h"
@@ -392,7 +393,7 @@ void VulkanGBuffer::begin_geometry_pass(VkCommandBuffer cmd) {
     begin_info.renderPass = render_pass_;
     begin_info.framebuffer = framebuffer_;
     begin_info.renderArea.offset = {0, 0};
-    begin_info.renderArea.extent = {config_.width, config_.height};
+    begin_info.renderArea.extent = drawn(config_.width, config_.height);
     
     std::vector<VkClearValue> clear_values(5);
     clear_values[0].color = {{0.0f, 0.0f, 1.0f, 0.0f}};  // Normal default (0, 0, 1)
@@ -890,19 +891,9 @@ void VulkanGBuffer::create_terrain_pipeline() {
         push_range.offset     = 0;
         push_range.size       = sizeof(ScenePushConstants);
 
-        // set=0 is empty, exactly as in the scene layout, so the vertex stage
-        // and push-constant block stay identical between the two pipelines.
-        VkDescriptorSetLayoutCreateInfo empty_info{};
-        empty_info.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        empty_info.bindingCount = 0;
-        VkDescriptorSetLayout empty_layout = VK_NULL_HANDLE;
-        if (vkCreateDescriptorSetLayout(vk_device, &empty_info, nullptr, &empty_layout)
-            != VK_SUCCESS) {
-            spdlog::error("VulkanGBuffer: terrain empty set layout failed; terrain splat disabled");
-            return;
-        }
+        // Set 0 and the push constants as in the scene layout: the per-frame values.
         std::array<VkDescriptorSetLayout, 2> set_layouts = {
-            empty_layout, config_.terrain_set_layout };
+            frame_set_layout_, config_.terrain_set_layout };
 
         VkPipelineLayoutCreateInfo layout_info{};
         layout_info.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -912,7 +903,6 @@ void VulkanGBuffer::create_terrain_pipeline() {
         layout_info.pPushConstantRanges    = &push_range;
         const VkResult r = vkCreatePipelineLayout(vk_device, &layout_info, nullptr,
                                                   &terrain_pipeline_layout_);
-        vkDestroyDescriptorSetLayout(vk_device, empty_layout, nullptr);
         if (r != VK_SUCCESS) {
             spdlog::error("VulkanGBuffer: terrain pipeline layout failed; terrain splat disabled");
             terrain_pipeline_layout_ = VK_NULL_HANDLE;
@@ -1121,7 +1111,7 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
         glm::vec4 block[3 + kMaxFoliagePushers];
         block[0] = glm::vec4(camera_position, wind_time_);
         block[1] = glm::vec4(wind_dir_, wind_strength_, wind_gust_);
-        block[2] = glm::vec4(static_cast<float>(pusher_count_), 0.0f, 0.0f, 0.0f);
+        block[2] = glm::vec4(static_cast<float>(pusher_count_), texture_bias_, 0.0f, 0.0f);
         for (uint32_t i = 0; i < kMaxFoliagePushers; ++i) block[3 + i] = pushers_[i];
         std::memcpy(frame_mapped_, block, sizeof block);
     }
@@ -1130,15 +1120,7 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
         return;
     }
 
-    VkViewport vp{};
-    vp.width    = static_cast<float>(config_.width);
-    vp.height   = static_cast<float>(config_.height);
-    vp.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-
-    VkRect2D scissor{};
-    scissor.extent = {config_.width, config_.height};
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    draw_into_part(cmd, config_.width, config_.height);
 
     const glm::mat4 view_proj = proj * view;
 
@@ -1219,10 +1201,7 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
             return false;                                   // depth-clamped pipeline (the held gun)
         const DrawSides sides = sides_of(d);
         if (sides == DrawSides::BothMirrored) return false; // the pipeline for mirrored objects
-        const AABB& bb = d.mesh->bounding_box();
-        const glm::vec3 local_center = (bb.min + bb.max) * 0.5f;
-        const glm::vec3 draw_origin  = glm::vec3(d.model * glm::vec4(local_center, 1.0f));
-        const float  far_off = d.mesh->lod_distance(glm::length(draw_origin - camera_position), d.model);
+        const float  far_off = d.mesh->lod_distance_from(camera_position, d.model);
         const size_t lod = d.mesh->select_lod(d.submesh_index, far_off);
         // The per-meshlet path culls meshlet by meshlet, with exactly this
         // test. LOD 0's indices are its meshlets concatenated in order, so when
@@ -1392,12 +1371,9 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
             // the scene draws after the first terrain chunk had NO set 0 --
             // VUID-vkCmdDrawIndexed-None-08600, then a cascade of
             // invalid-command-buffer errors behind it.
-            //
-            // Only for the scene path: terrain's layout is a different one and
-            // does not declare this set.
-            if (!use_terrain && frame_set_ != VK_NULL_HANDLE) {
+            if (frame_set_ != VK_NULL_HANDLE) {
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                        scene_pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
+                                        use_terrain ? terrain_pipeline_layout_ : scene_pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
             }
         }
 
@@ -1418,19 +1394,7 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
             last_mesh = d.mesh;
         }
 
-        // Distance from the camera to the GEOMETRY, not to the model origin.
-        //
-        // Using the model's translation column assumes the geometry sits near
-        // its own origin. Terrain chunks break that assumption completely: every
-        // chunk of a terrain shares the terrain entity's transform, so all of
-        // them reported the same distance and every chunk picked the same LOD —
-        // which would have made per-chunk terrain LOD do nothing at all. The
-        // bounding-box centre is the honest answer for any large mesh.
-        const AABB& bb = d.mesh->bounding_box();
-        const glm::vec3 local_center = (bb.min + bb.max) * 0.5f;
-        const glm::vec3 draw_origin  = glm::vec3(d.model * glm::vec4(local_center, 1.0f));
-        const float distance = glm::length(draw_origin - camera_position);
-        const float  far_off = d.mesh->lod_distance(distance, d.model);
+        const float  far_off = d.mesh->lod_distance_from(camera_position, d.model);
         const size_t lod = d.mesh->select_lod(d.submesh_index, far_off);
         // (A material graph's shader has no pattern: it jumps.)
         const uint32_t fade = use_terrain || pipeline == graph_pipeline_ ? 0u : fade_of(d, far_off);

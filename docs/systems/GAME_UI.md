@@ -135,7 +135,8 @@ folder (`games/<project>/controls.txt`).
 
 Settings by name: `quality` (Low, Medium, High), `ambient_occlusion`,
 `reflections`, `clouds`, `volumetric` (On, Off), `shadow_quality` (Low, Medium,
-High, Ultra), `render_scale` (50%, 67%, 75%, 100% -- on restart), `vsync` (On,
+High, Ultra), `render_scale` (50%, 67%, 75%, 100%), `hold_fps` (Off, 30, 60, 75, 90, 120, 144: the scene is drawn
+smaller while the graphics card is too slow for that many frames), `vsync` (On,
 Off -- on restart), `fov` (Camera, 70 .. 110), `mouse_sensitivity` (0.05 .. 10),
 `pad_sensitivity` (0.05 .. 10: how fast the right stick turns the view),
 `invert_y` (On, Off), `fullscreen` (On, Off -- also F11 and, in a game, Alt+Enter).

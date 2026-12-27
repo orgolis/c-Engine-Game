@@ -35,6 +35,12 @@ layout(location = 2) in vec2 inUV;
 layout(location = 3) in vec3 inTangent;
 layout(location = 4) in vec3 inBitangent;
 
+layout(set = 0, binding = 0) uniform FrameUBO {
+    vec4 cameraPos;
+    vec4 wind;
+    vec4 misc;        // y: how much finer a texture is read than the pixels ask for (gbuffer_scene.frag)
+} frame;
+
 layout(set = 1, binding = 0) uniform TerrainMaterialUBO {
     // Per-layer UV tiling: how many times layer i repeats across the terrain.
     vec4 tiling[2];      // [0] = L0..L3, [1] = L4..L7 (0.9.23)
@@ -93,9 +99,9 @@ vec3 triWeights(vec3 n, float sharpness) {
 // world unit, so the result is independent of how the mesh happens to be
 // UV-mapped -- which is the entire point.
 vec4 triSample(sampler2D t, vec3 wpos, vec3 w, float freq) {
-    return texture(t, wpos.zy * freq) * w.x
-         + texture(t, wpos.xz * freq) * w.y
-         + texture(t, wpos.xy * freq) * w.z;
+    return texture(t, wpos.zy * freq, frame.misc.y) * w.x
+         + texture(t, wpos.xz * freq, frame.misc.y) * w.y
+         + texture(t, wpos.xy * freq, frame.misc.y) * w.z;
 }
 
 // ---- Breaking up the repeat (0.9.4) -----------------------------------------
@@ -160,11 +166,12 @@ void main() {
     float wt[8] = float[8](w.r, w.g, w.b, w.a, w2.r, w2.g, w2.b, w2.a);
 
     // Gradients taken here, outside any branch: textureGrad inside the untiling uses them.
+    const float finer = exp2(frame.misc.y);
     vec2 uv[8], dxs[8], dys[8];
     for (int i = 0; i < 8; ++i) {
         uv[i]  = inUV * mat.tiling[i >> 2][i & 3];
-        dxs[i] = dFdx(uv[i]);
-        dys[i] = dFdy(uv[i]);
+        dxs[i] = dFdx(uv[i]) * finer;
+        dys[i] = dFdy(uv[i]) * finer;
     }
 
     // The repeat's break-up: regions of some 20 m over the ground (by world position,

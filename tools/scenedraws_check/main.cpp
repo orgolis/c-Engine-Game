@@ -43,6 +43,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -108,15 +109,23 @@ gws::assets::MaterialDesc paint(float red, float through = 0.0f) {
 
 // ------------------------------------------------------------------ the lists
 
-struct Lists { std::vector<DrawItem> solid, through; };
+struct Lists {
+    std::vector<DrawItem>  solid, through;
+    std::vector<glm::mat4> moves;                               // SceneDraws::moves
+    std::unordered_map<uint32_t, glm::mat4> places;             // plain(): where the objects were the last time
+};
 
 /// The list the long way: every object, one after the other, from nothing.
 void plain(const sc::Scene& scene, const SceneDraws::From& f, Lists& out) {
     out.solid.clear();
     out.through.clear();
+    out.moves.assign(1, glm::mat4(1.0f));
+    const auto before = std::exchange(out.places, {});
+    uint32_t moved = 0;
     const auto clear = [](const Material* m) { return m && m->params().transmission.x > 0.0f; };
     const auto add = [&](DrawItem d, bool through) {
         d.is_blend = through;
+        d.moved    = moved;
         (through ? out.through : out.solid).push_back(d);
     };
     for (const auto& e : scene.GetEntities()) {
@@ -124,6 +133,7 @@ void plain(const sc::Scene& scene, const SceneDraws::From& f, Lists& out) {
         const sc::Entity& o = *e;
         const glm::mat4* known = f.ecs->world_matrix(o.GetTransform());
         const glm::mat4 place = known ? *known : o.GetTransform()->GetWorldMatrix();
+        moved = 0;
 
         if (o.GetComponent<sc::TerrainComponent>()) {
             const auto look = f.terrain_materials.of(o.GetId());
@@ -143,6 +153,13 @@ void plain(const sc::Scene& scene, const SceneDraws::From& f, Lists& out) {
         const bool blend = mr && mr->GetAlphaMode() == sc::AlphaMode::Blend;
         const auto material = [&] { return f.materials.get_or_create(resolve_entity_material(mr.get(), &f.files), f.pool, f.textures); };
         const std::string& path = o.GetMeshComponent()->mesh_path;
+        if (!path.empty() || (mr && f.shapes.get(mr->GetMeshType()))) {
+            out.places[o.GetId()] = place;
+            if (const auto was = before.find(o.GetId()); was != before.end() && was->second != place) {
+                moved = static_cast<uint32_t>(out.moves.size());
+                out.moves.push_back(was->second * glm::inverse(place));
+            }
+        }
         const auto too_far = [&](const AABB& box) {
             if (!mr || mr->GetMaxViewDistance() <= 0.0f) return false;
             const AABB b = box.transform(place);
@@ -175,6 +192,17 @@ bool same(const DrawItem& a, const DrawItem& b) {
 }
 bool same(const std::vector<DrawItem>& a, const std::vector<DrawItem>& b) {
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const DrawItem& x, const DrawItem& y) { return same(x, y); });
+}
+
+/// What moved is said to come from where it was, and what did not from where it is.
+bool same_moves(const std::vector<DrawItem>& a, const std::vector<glm::mat4>& moves, const std::vector<DrawItem>& b, const std::vector<glm::mat4>& want) {
+    for (size_t i = 0; i < a.size(); ++i) {
+        if ((a[i].moved != 0) != (b[i].moved != 0) || a[i].moved >= moves.size()) return false;
+        const glm::vec4 at = a[i].model * glm::vec4(1.0f, 2.0f, 3.0f, 1.0f);
+        const glm::vec3 is = glm::vec3(moves[a[i].moved] * at), should = glm::vec3(want[b[i].moved] * at);
+        if (glm::distance(is, should) > 1e-3f * (1.0f + glm::length(should))) return false;
+    }
+    return true;
 }
 
 // ------------------------------------------------------------------ the editor's frame
@@ -359,7 +387,8 @@ struct Editor {
         bool right = true;
         if (how == Compare) {
             plain(*scene, from(), want);
-            right = same(list.solid, want.solid) && same(list.through, want.through);
+            right = same(list.solid, want.solid) && same(list.through, want.through) &&
+                    same_moves(list.solid, draws.moves(), want.solid, want.moves) && same_moves(list.through, draws.moves(), want.through, want.moves);
             if (!right) ++wrong;
         }
         ++frames;
@@ -418,7 +447,9 @@ void one_by_one(Card& card) {
     check(ed.frame(), "and the second, in which nothing has changed");
 
     town->GetTransform()->SetLocalPosition({5, 0, 0});
-    check(ed.frame(), "a parent that is drawn as nothing itself takes along what is below it");
+    check(ed.frame() && ed.draws.moves().size() == 3, "a parent that is drawn as nothing itself takes along what is below it: two have moved");
+    check(ed.frame() && ed.draws.moves().size() == 1 && std::none_of(ed.want.solid.begin(), ed.want.solid.end(), [](const DrawItem& d) { return d.moved != 0; }),
+          "and stand still in the next frame");
     tree->SetParent(ball);
     check(ed.frame(), "hung elsewhere");
     ball->SetActive(false);

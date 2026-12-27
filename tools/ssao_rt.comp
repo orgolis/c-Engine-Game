@@ -1,4 +1,6 @@
 #version 460
+#extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 #extension GL_EXT_ray_query : require
 // Ray-traced ambient occlusion + REPROJECTED temporal accumulation. Each frame
 // casts a fresh set of rays (seed rotated by frame), then blends with the
@@ -22,6 +24,7 @@ layout(set = 0, binding = 6, std140) uniform RtMatrices {
     mat4  cur_view_proj;      // this frame's view*proj (to self-calibrate the UV convention)
     mat4  prev_view_proj;     // last frame's view*proj (to reproject the history)
     mat4  inv_cur_view_proj;  // world position from depth (F5)
+    vec4  share_before;       // xy: the part last frame was drawn into (drawn_part.glsl)
 } m;
 
 layout(push_constant) uniform PC {
@@ -40,15 +43,16 @@ float hash(vec2 p) {
 }
 
 void main() {
+    g_share = share_of(vec2(pc.output_size), imageSize(dstOcclusion));
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= pc.output_size.x || px.y >= pc.output_size.y) return;
     vec2 uv = (vec2(px) + 0.5) / vec2(pc.output_size);
 
-    vec3 N = texture(normalTex, uv).xyz;
+    vec3 N = seen(normalTex, uv).xyz;
     if (dot(N, N) < 0.01) { imageStore(dstOcclusion, px, vec4(1.0)); return; } // sky
     N = normalize(N);
     // World position from depth (F5): the rays trace the TLAS in world space.
-    vec4 Ph = m.inv_cur_view_proj * vec4(uv * 2.0 - 1.0, texture(depthTex, uv).r, 1.0);
+    vec4 Ph = m.inv_cur_view_proj * vec4(uv * 2.0 - 1.0, seen(depthTex, uv).r, 1.0);
     vec3 P  = Ph.xyz / Ph.w;
 
     // 0.9.21: with a history to blend into (10% a frame, about ten frames'
@@ -99,7 +103,7 @@ void main() {
             vec2 prev_uv = mix(prev_proj, vec2(1.0) - prev_proj, vec2(flip));
             if (all(greaterThanEqual(prev_uv, vec2(0.0))) &&
                 all(lessThanEqual(prev_uv, vec2(1.0)))) {
-                float hist = texture(historyTex, prev_uv).r;
+                float hist = seen_before(historyTex, prev_uv, m.share_before.xy).r;
                 ao = mix(hist, ao, 0.1);
             }
         }

@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_lighting_pass.h"
+#include "drawn_part.h"
 #include "vulkan_device.h"
 #include "vulkan_inline_update.h"   // per-frame data in the command stream
 #include "vulkan_g_buffer.h"
@@ -1245,7 +1246,7 @@ void VulkanLightingPass::begin_pass(VkCommandBuffer cmd, uint32_t width, uint32_
     info.renderPass            = render_pass_;
     info.framebuffer           = framebuffer_;
     info.renderArea.offset     = {0, 0};
-    info.renderArea.extent     = {width, height};
+    info.renderArea.extent     = drawn(width, height);
     info.clearValueCount       = 1;
     info.pClearValues          = &clear;
 
@@ -1268,19 +1269,7 @@ void VulkanLightingPass::render(VkCommandBuffer cmd) {
     const uint32_t width  = gbuffer_ ? gbuffer_->get_width()  : 0;
     const uint32_t height = gbuffer_ ? gbuffer_->get_height() : 0;
 
-    VkViewport vp{};
-    vp.x        = 0.0f;
-    vp.y        = 0.0f;
-    vp.width    = static_cast<float>(width);
-    vp.height   = static_cast<float>(height);
-    vp.minDepth = 0.0f;
-    vp.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-
-    VkRect2D scissor{};
-    scissor.offset = {0, 0};
-    scissor.extent = {width, height};
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    draw_into_part(cmd, width, height);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_,
@@ -1363,7 +1352,7 @@ void VulkanLightingPass::render(VkCommandBuffer cmd) {
                        0, sizeof(pc), &pc);
 
     // Fullscreen triangle: 3 vertices, no vertex buffer, derived from gl_VertexIndex.
-    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdDraw(cmd, 3, 1, 0, share_as_instance());
 }
 
 void VulkanLightingPass::set_ambient_light(float intensity) {

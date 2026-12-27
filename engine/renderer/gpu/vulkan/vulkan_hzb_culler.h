@@ -126,8 +126,8 @@ public:
     /// (0.9.14: the GPU instance cull). Empty or stale when not valid.
     const std::vector<float>& cpu_hzb() const { return cpu_hzb_; }
     bool     cpu_hzb_valid() const { return cpu_hzb_valid_; }
-    uint32_t readback_width() const { return readback_width_; }
-    uint32_t readback_height() const { return readback_height_; }
+    uint32_t readback_width() const { return cpu_size_.x; }
+    uint32_t readback_height() const { return cpu_size_.y; }
 
     /// Follow a resized scene (F1): the pyramid, its mip views, descriptor
     /// sets and readback buffer are rebuilt for the new depth size, and the
@@ -183,9 +183,11 @@ private:
     uint32_t       write_slot_      = 0;
     uint32_t       readback_width_  = 0;
     uint32_t       readback_height_ = 0;
+    glm::uvec2     readback_size_[kReadbackSlots] = {};   // what each was filled with (drawn_part.h)
 
     // ---- CPU-side HZB used by test_visibility ----
     std::vector<float> cpu_hzb_;     // size = readback_width_ * readback_height_
+    glm::uvec2         cpu_size_{0}; // how much of it is this picture
     bool               cpu_hzb_valid_ = false;
 
     // ---- Per-frame visibility ----

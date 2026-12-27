@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 // Horizon-Based Ambient Occlusion. For each of NUM_DIRECTIONS screen-space
 // directions (rotated per-pixel to decorrelate), march outward and track
 // the largest "horizon" elevation angle of nearby geometry above the
@@ -31,7 +33,7 @@ layout(push_constant) uniform PC {
 // tools/gbuffer_reconstruct_check.
 mat4 g_inv_vp;
 vec3 relPos(vec2 uv) {
-    float d = texture(depthTex, uv).r;
+    float d = seen(depthTex, uv).r;
     vec4 h = g_inv_vp * vec4(uv * 2.0 - 1.0, d, 1.0);
     return h.xyz / h.w;
 }
@@ -46,12 +48,13 @@ float hash(vec2 p) {
 const float PI = 3.14159265359;
 
 void main() {
+    g_share = share_of(vec2(pc.output_size), imageSize(dstOcclusion));
     g_inv_vp = inverse(pc.view_proj);
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= pc.output_size.x || px.y >= pc.output_size.y) return;
     vec2 uv = (vec2(px) + 0.5) / vec2(pc.output_size);
 
-    vec3 N = texture(normalTex, uv).xyz;
+    vec3 N = seen(normalTex, uv).xyz;
     if (dot(N, N) < 0.01) { imageStore(dstOcclusion, px, vec4(1.0)); return; }
     N = normalize(N);
     vec3 P = relPos(uv);

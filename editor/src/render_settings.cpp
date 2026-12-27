@@ -131,6 +131,11 @@ QualityPreset RenderSettings::detect_preset() const {
 void RenderSettings::sanitize() {
     if (!(render_scale >= kMinScale)) render_scale = kMinScale;   // also catches NaN
     if (render_scale > kMaxScale)     render_scale = kMaxScale;
+    if (!(upscale_sharpness >= 0.0f)) upscale_sharpness = 0.0f;
+    if (upscale_sharpness > 1.0f)     upscale_sharpness = 1.0f;
+    if (hold_fps != 0) hold_fps = std::clamp(hold_fps, 15, 500);
+    if (!(hold_smallest >= kMinScale)) hold_smallest = kMinScale;
+    if (hold_smallest > 1.0f)          hold_smallest = 1.0f;
     if (shadow_rays < 1) shadow_rays = 1;
     if (shadow_rays > 8) shadow_rays = 8;
     if (ao_technique < 0 || ao_technique > 5) ao_technique = 3;
@@ -154,6 +159,10 @@ std::string render_settings_to_text(const RenderSettings& s) {
     o << "# GameWorldshaper render settings (per machine)\n";
     o << "PRESET="       << quality_preset_name(s.preset) << "\n";
     o << "RENDER_SCALE=" << s.render_scale << "\n";
+    o << "UPSCALING=" << (s.upscaling ? 1 : 0) << "\n";
+    o << "UPSCALE_SHARPNESS=" << s.upscale_sharpness << "\n";
+    o << "HOLD_FPS=" << s.hold_fps << "\n";
+    o << "HOLD_SMALLEST=" << s.hold_smallest << "\n";
     o << "SSAO="         << (s.ssao ? 1 : 0) << "\n";
     o << "SSR="          << (s.ssr ? 1 : 0) << "\n";
     o << "CLOUDS="       << (s.clouds ? 1 : 0) << "\n";
@@ -193,6 +202,10 @@ void render_settings_from_text(const std::string& text, RenderSettings& out) {
 
         if      (k == "PRESET")       out.preset       = quality_preset_from_name(v);
         else if (k == "RENDER_SCALE") out.render_scale = as_float(trim(v), out.render_scale);
+        else if (k == "UPSCALING") out.upscaling = as_bool(v);
+        else if (k == "UPSCALE_SHARPNESS") out.upscale_sharpness = as_float(trim(v), out.upscale_sharpness);
+        else if (k == "HOLD_FPS") out.hold_fps = static_cast<int>(as_float(trim(v), static_cast<float>(out.hold_fps)));
+        else if (k == "HOLD_SMALLEST") out.hold_smallest = as_float(trim(v), out.hold_smallest);
         else if (k == "SSAO")         out.ssao         = as_bool(v);
         else if (k == "SSR")          out.ssr          = as_bool(v);
         else if (k == "CLOUDS")       out.clouds       = as_bool(v);

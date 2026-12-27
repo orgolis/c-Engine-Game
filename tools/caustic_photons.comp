@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 #include "depth.glsl"
 #include "pbr_brdf.glsl"
 // Caustics (0.9.3): the photons, once each.
@@ -34,6 +35,7 @@ layout(set = 0, binding = 0) uniform CausticUBO {
     mat4 cam_vp;         // the eye's view-projection (the screen)
     mat4 cam_inv_vp;
     vec4 cam_pos;        // xyz = the eye
+    vec4 drawn;          // xy = the part of the eye's depth that is drawn (drawn_part.glsl)
 } cu;
 layout(set = 0, binding = 1) uniform sampler2D casterNormal;
 layout(set = 0, binding = 2) uniform sampler2D casterTint;
@@ -126,7 +128,7 @@ bool find_screen_receiver(vec3 o, vec3 d, float range, out vec3 hit) {
         if (c.w <= 1e-4) return false;
         vec2 uv = c.xy / c.w * 0.5 + 0.5;
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return false;
-        float sd = textureLod(sceneDepth, uv, 0.0).r;
+        float sd = seen(sceneDepth, uv).r;
         if (depth_is_sky(sd)) {
             seen_front = true;                                   // the sky: nothing in front
         } else {
@@ -142,7 +144,7 @@ bool find_screen_receiver(vec3 o, vec3 d, float range, out vec3 hit) {
                     vec3 mq = o + d * m;
                     vec4 mc = cu.cam_vp * vec4(mq, 1.0);
                     vec2 muv = mc.xy / mc.w * 0.5 + 0.5;
-                    vec4 ms = cu.cam_inv_vp * vec4(muv * 2.0 - 1.0, textureLod(sceneDepth, muv, 0.0).r, 1.0);
+                    vec4 ms = cu.cam_inv_vp * vec4(muv * 2.0 - 1.0, seen(sceneDepth, muv).r, 1.0);
                     if (length(mq - cu.cam_pos.xyz) > length(ms.xyz / ms.w - cu.cam_pos.xyz)) b = m; else a = m;
                 }
                 hit = o + d * b;
@@ -266,6 +268,7 @@ shared uint s_lo[6];
 shared uint s_hi[6];
 
 void main() {
+    g_share = cu.drawn.xy;
     uint li = gl_LocalInvocationIndex;
     if (li < 6u) { s_lo[li] = 0xFFFFFFFFu; s_hi[li] = 0u; }
     barrier();

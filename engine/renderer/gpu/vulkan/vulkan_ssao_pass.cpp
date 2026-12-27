@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_ssao_pass.h"
+#include "drawn_part.h"
 #include "vulkan_device.h"
 #include "vulkan_g_buffer.h"
 #include "ssao_spirv.h"
@@ -138,7 +139,7 @@ bool VulkanSsaoPass::initialize(VulkanDevice* device, VulkanGBuffer* g_buffer,
         // RT AO parameter UBO (see the header). Tiny and created once.
         VkDevice vk = device_->get_device();
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size        = 3 * sizeof(glm::mat4);
+        bi.size        = 3 * sizeof(glm::mat4) + sizeof(glm::vec4);
         bi.usage       = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         if (vkCreateBuffer(vk, &bi, nullptr, &rt_params_) != VK_SUCCESS) return false;
@@ -353,7 +354,7 @@ void VulkanSsaoPass::write_descriptor_set() {
     infos[4].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
     std::array<VkWriteDescriptorSet, 6> ws{};
-    VkDescriptorBufferInfo rt_bi{rt_params_, 0, 3 * sizeof(glm::mat4)};
+    VkDescriptorBufferInfo rt_bi{rt_params_, 0, VK_WHOLE_SIZE};
     for (uint32_t i = 0; i < 3; ++i) {
         ws[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         ws[i].dstSet          = set_;
@@ -593,6 +594,7 @@ void VulkanSsaoPass::execute(VkCommandBuffer cmd,
         case AoTechnique::GTAO: radius_val = 3.0f;           break;
         default:                radius_val = config_.radius; break;
     }
+    const VkExtent2D filled = drawn(width_, height_);
     const int32_t frame_idx = static_cast<int32_t>(frame_counter_ & 0xFFFu); // small for fract()
 
     if (technique_ == AoTechnique::RT) {
@@ -600,13 +602,13 @@ void VulkanSsaoPass::execute(VkCommandBuffer cmd,
         // and the current inverse to rebuild world positions from depth (F5).
         // Written into the binding-6 UBO in-line: after the previous frame's
         // reads of it, before this dispatch's.
-        const glm::mat4 mats[3] = { vp, prev_view_proj_, glm::inverse(vp) };
+        const struct { glm::mat4 now, before, back; glm::vec4 share_before; } mats{ vp, prev_view_proj_, glm::inverse(vp), glm::vec4(drawn_part().before, 0.0f, 0.0f) };
         VkMemoryBarrier pre{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         pre.srcAccessMask = VK_ACCESS_UNIFORM_READ_BIT;
         pre.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 1, &pre, 0, nullptr, 0, nullptr);
-        vkCmdUpdateBuffer(cmd, rt_params_, 0, sizeof(mats), mats);
+        vkCmdUpdateBuffer(cmd, rt_params_, 0, sizeof(mats), &mats);
         VkMemoryBarrier post{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         post.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         post.dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT;
@@ -619,8 +621,8 @@ void VulkanSsaoPass::execute(VkCommandBuffer cmd,
             int32_t pad;
         } pc{};
         static_assert(sizeof(RtPC) == 32, "matches the 32-byte push range");
-        pc.output_w   = static_cast<int32_t>(width_);
-        pc.output_h   = static_cast<int32_t>(height_);
+        pc.output_w   = static_cast<int32_t>(filled.width);
+        pc.output_h   = static_cast<int32_t>(filled.height);
         pc.radius     = radius_val;
         pc.bias       = config_.bias;
         pc.intensity  = config_.intensity;
@@ -639,8 +641,8 @@ void VulkanSsaoPass::execute(VkCommandBuffer cmd,
         // positions from depth with its inverse (F5).
         const glm::mat4 vp_rot = proj * glm::mat4(glm::mat3(view));
         std::memcpy(pc.view_proj, &vp_rot[0][0], sizeof(pc.view_proj));
-        pc.output_w   = static_cast<int32_t>(width_);
-        pc.output_h   = static_cast<int32_t>(height_);
+        pc.output_w   = static_cast<int32_t>(filled.width);
+        pc.output_h   = static_cast<int32_t>(filled.height);
         pc.radius     = radius_val;
         pc.bias       = config_.bias;
         pc.intensity  = config_.intensity;
@@ -649,8 +651,8 @@ void VulkanSsaoPass::execute(VkCommandBuffer cmd,
         vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
     }
 
-    const uint32_t gx = (width_ + 7) / 8;
-    const uint32_t gy = (height_ + 7) / 8;
+    const uint32_t gx = (filled.width + 7) / 8;
+    const uint32_t gy = (filled.height + 7) / 8;
     vkCmdDispatch(cmd, gx, gy, 1);
     ao_zone.reset();   // close before the barriers; the blur gets its own zone
 
@@ -688,8 +690,8 @@ void VulkanSsaoPass::execute(VkCommandBuffer cmd,
             int32_t radius;
             float   _pad0, _pad1, _pad2;
         } bpc{};
-        bpc.output_w     = static_cast<int32_t>(width_);
-        bpc.output_h     = static_cast<int32_t>(height_);
+        bpc.output_w     = static_cast<int32_t>(filled.width);
+        bpc.output_h     = static_cast<int32_t>(filled.height);
         // The denoise is sized to the NOISE, which is a property of the
         // technique — not a constant.
         //
@@ -713,7 +715,7 @@ void VulkanSsaoPass::execute(VkCommandBuffer cmd,
                            0, sizeof(bpc), &bpc);
         // 16x16 groups: each reads its pixels once into shared memory
         // (ssao_blur.comp), where the technique above dispatches 8x8.
-        vkCmdDispatch(cmd, (width_ + 15) / 16, (height_ + 15) / 16, 1);
+        vkCmdDispatch(cmd, (filled.width + 15) / 16, (filled.height + 15) / 16, 1);
     }
 
     // Transition blurred to SHADER_READ_ONLY for the lighting pass.
@@ -752,7 +754,7 @@ void VulkanSsaoPass::execute(VkCommandBuffer cmd,
         VkImageCopy region{};
         region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
         region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-        region.extent         = { width_, height_, 1 };
+        region.extent         = { filled.width, filled.height, 1 };
         vkCmdCopyImage(cmd, output_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        history_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 

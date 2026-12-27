@@ -15,6 +15,7 @@
  */
 
 #include "vulkan_transparent_pass.h"
+#include "drawn_part.h"
 #include "vulkan_inline_update.h"   // per-frame UBO data in the command stream
 
 #include "vulkan_device.h"
@@ -234,14 +235,15 @@ void VulkanTransparentPass::copy_scene(VkCommandBuffer cmd) {
     VkImageCopy cp{};
     cp.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    cp.extent = {width_, height_, 1};
+    const VkExtent2D filled = drawn(width_, height_);
+    cp.extent = {filled.width, filled.height, 1};
     vkCmdCopyImage(cmd, scene_source_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                    scene_copy_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
     barrier(scene_source_, 0, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ro,
             VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-    int32_t w = static_cast<int32_t>(width_), h = static_cast<int32_t>(height_);
+    int32_t w = static_cast<int32_t>(filled.width), h = static_cast<int32_t>(filled.height);
     for (uint32_t m = 1; m < scene_copy_mips_; ++m) {
         barrier(scene_copy_image_, m - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
@@ -405,15 +407,11 @@ void VulkanTransparentPass::draw_backs(VkCommandBuffer cmd, const std::vector<Dr
     clears[1].depthStencil = {kFarDepth, 0};
     VkRenderPassBeginInfo rp{};
     rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO; rp.renderPass = back_render_pass_;
-    rp.framebuffer = back_framebuffer_; rp.renderArea.extent = {width_, height_};
+    rp.framebuffer = back_framebuffer_; rp.renderArea.extent = drawn(width_, height_);
     rp.clearValueCount = static_cast<uint32_t>(clears.size()); rp.pClearValues = clears.data();
     vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
     if (back_pipeline_ != VK_NULL_HANDLE) {
-        VkViewport vp{};
-        vp.width = static_cast<float>(width_); vp.height = static_cast<float>(height_); vp.maxDepth = 1.0f;
-        vkCmdSetViewport(cmd, 0, 1, &vp);
-        VkRect2D sc{}; sc.extent = {width_, height_};
-        vkCmdSetScissor(cmd, 0, 1, &sc);
+        draw_into_part(cmd, width_, height_);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, accum_pipeline_layout_, 0, 1, &light_env_set_, 0, nullptr);
         VkPipeline bound = VK_NULL_HANDLE;
         for (const auto& d : items) {
@@ -886,7 +884,8 @@ void VulkanTransparentPass::upload_light_env(VkCommandBuffer cmd, const glm::vec
                              0.0f, 0.0f);
     u.view_proj = view_proj_;
     u.inv_view_proj = glm::inverse(view_proj_);
-    u.screen = glm::vec4(static_cast<float>(width_), static_cast<float>(height_),
+    const VkExtent2D filled = drawn(width_, height_);
+    u.screen = glm::vec4(static_cast<float>(filled.width), static_cast<float>(filled.height),
                          scene_source_ != VK_NULL_HANDLE ? static_cast<float>(scene_copy_mips_) : 0.0f, fog_far_);
     cmd_update_uniform(cmd, light_env_buffer_, &u, sizeof(u));   // not a memcpy: a frame in flight may read it
 }
@@ -1247,17 +1246,13 @@ void VulkanTransparentPass::execute(VkCommandBuffer cmd,
     arp.renderPass        = accum_render_pass_;
     arp.framebuffer       = accum_framebuffer_;
     arp.renderArea.offset = {0, 0};
-    arp.renderArea.extent = {width_, height_};
+    arp.renderArea.extent = drawn(width_, height_);
     arp.clearValueCount   = static_cast<uint32_t>(clears.size());
     arp.pClearValues      = clears.data();
     vkCmdBeginRenderPass(cmd, &arp, VK_SUBPASS_CONTENTS_INLINE);
 
     if (!items.empty() && accum_pipeline_ != VK_NULL_HANDLE) {
-        VkViewport vp{};
-        vp.width = static_cast<float>(width_); vp.height = static_cast<float>(height_); vp.maxDepth = 1.0f;
-        vkCmdSetViewport(cmd, 0, 1, &vp);
-        VkRect2D sc{}; sc.extent = {width_, height_};
-        vkCmdSetScissor(cmd, 0, 1, &sc);
+        draw_into_part(cmd, width_, height_);
 
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 accum_pipeline_layout_, /*set=*/0, 1, &light_env_set_, 0, nullptr);
@@ -1294,22 +1289,18 @@ void VulkanTransparentPass::execute(VkCommandBuffer cmd,
     crp.renderPass        = composite_render_pass_;
     crp.framebuffer       = composite_framebuffer_;
     crp.renderArea.offset = {0, 0};
-    crp.renderArea.extent = {width_, height_};
+    crp.renderArea.extent = drawn(width_, height_);
     crp.clearValueCount   = 0;
     crp.pClearValues      = nullptr;
     vkCmdBeginRenderPass(cmd, &crp, VK_SUBPASS_CONTENTS_INLINE);
 
     if (composite_pipeline_ != VK_NULL_HANDLE) {
-        VkViewport vp{};
-        vp.width = static_cast<float>(width_); vp.height = static_cast<float>(height_); vp.maxDepth = 1.0f;
-        vkCmdSetViewport(cmd, 0, 1, &vp);
-        VkRect2D sc{}; sc.extent = {width_, height_};
-        vkCmdSetScissor(cmd, 0, 1, &sc);
+        draw_into_part(cmd, width_, height_);
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, composite_pipeline_);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 composite_pipeline_layout_, /*set=*/0, 1, &composite_set_, 0, nullptr);
-        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdDraw(cmd, 3, 1, 0, share_as_instance());
     }
     vkCmdEndRenderPass(cmd);
 }

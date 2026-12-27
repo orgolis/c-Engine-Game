@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 // The back of a transmissive volume (0.9.3): where an eye ray that refracted into
 // the object leaves it. Drawn before the transparent surfaces, nearest back face
 // only (its own depth test), into a target the transparent pass reads:
@@ -40,10 +42,11 @@ layout(set = 1, binding = 0) uniform MaterialUBO {
 layout(location = 0) out vec4 outBack;
 
 void main() {
+    g_share = share_of(env.screen.xy, textureSize(sceneDepth, 0));
     if (mat.transmission.x <= 0.0 || mat.transmission.y <= 0.0) discard;   // volumes only
     vec3 to_eye = env.camera_position.xyz - inWorldPos;
     vec3 n = normalize(inNormal);
     if (dot(n, to_eye) > 0.0) discard;                                       // a front face
-    if (gl_FragCoord.z < texture(sceneDepth, gl_FragCoord.xy / env.screen.xy).r) discard;   // behind the scene (nearer is greater)
+    if (gl_FragCoord.z < seen(sceneDepth, gl_FragCoord.xy / env.screen.xy).r) discard;   // behind the scene (nearer is greater)
     outBack = vec4(n, length(to_eye));
 }

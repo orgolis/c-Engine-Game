@@ -216,6 +216,9 @@ public:
      * @brief Get depth texture handle
      */
     VkImageView get_depth_view() const { return depth_view_; }
+    /// Which size of their pictures materials read: 0 the one that fits the pixels, below it a
+    /// finer one, for a picture that is upscaled afterwards.
+    void set_texture_bias(float levels) { texture_bias_ = levels; }
     /// The time the wind is at (seconds): grass sways with it.
     void set_wind_time(float seconds) { wind_time_ = seconds; }
     /// The wind foliage moves with: `dir` on the ground (x, z; normalised here),
@@ -373,6 +376,7 @@ private:
     VkDescriptorSetLayout frame_set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool      frame_pool_       = VK_NULL_HANDLE;
     VkDescriptorSet       frame_set_        = VK_NULL_HANDLE;
+    float                 texture_bias_     = 0.0f;
     VkBuffer              frame_buffer_     = VK_NULL_HANDLE;
     VkDeviceMemory        frame_memory_     = VK_NULL_HANDLE;
     void*                 frame_mapped_     = nullptr;

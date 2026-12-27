@@ -119,6 +119,10 @@
 #include "undo_commands.h"
 #include "autosave.h"
 #include "debug_view.h"
+#include "picture_motion.h"
+#include "picture_upscale.h"
+#include "held_rate.h"
+#include "vulkan/drawn_part.h"
 #include "assistant_link.h"
 #include "editor_rest.h"
 #include "edit_commands.h"
@@ -5804,13 +5808,16 @@ int main(int argc, char** argv) {
         // pointers the render graph and the editor hold stay valid; only image
         // views change, and they are handed on here. GWS_NO_VIEWPORT_RESIZE=1
         // keeps the old window-sized targets (A/B).
-        uint32_t scene_w = kW, scene_h = kH;
-        auto resize_scene = [&](uint32_t w, uint32_t h) {
+        schizo::editor::PictureUpscale::Sizes scene_size{{kW, kH}, {kW, kH}, false};   // picture_upscale.h
+        auto resize_scene = [&](const schizo::editor::PictureUpscale::Sizes& to) {
+            const uint32_t w = to.drawn.x, h = to.drawn.y;
+            const glm::uvec2 full = to.full;
             const auto t0 = std::chrono::steady_clock::now();
             { GWS_PROFILE_ZONE("resize.wait_idle"); vkDeviceWaitIdle(device.get_device()); }
             schizo::editor::live_panel().on_resize();  // its before picture no longer fits
             schizo::editor::debug_view().resized();
-            { GWS_PROFILE_ZONE("resize.graph"); graph->resize(w, h); }   // G-buffer, lighting, post-processing
+            schizo::editor::picture_motion().resized();
+            { GWS_PROFILE_ZONE("resize.graph"); graph->resize(w, h, full.x, full.y); }   // G-buffer, lighting, post-processing
             { GWS_PROFILE_ZONE("resize.ssao"); if (ssao) ssao->resize(w, h); }
             { GWS_PROFILE_ZONE("resize.vxao"); if (vxao) vxao->resize(w, h); }
             const VkImageView hdr   = lighting->get_output_view();
@@ -5843,7 +5850,7 @@ int main(int argc, char** argv) {
             if (caustics) caustics->set_screen(depth, w, h);
             hand_on_caustics();
             post_processing->set_scene_depth(depth);
-            post_processing->set_input_image(hdr);
+            post_processing->set_input_image(schizo::editor::picture_upscale().resized(device, hdr, to));
             if (clouds && ssr)
                 ssr->set_cloud_sky(clouds->get_cloud_sky_view(), clouds->get_cloud_sky_sampler());
             g_buffer->set_graph_pipeline(editor_state.material_pipeline);   // kept across the rebuild
@@ -5854,10 +5861,10 @@ int main(int argc, char** argv) {
             editor_state.viewport_texture_id = viewport_ds;
 
             spdlog::info("[perf] scene targets {}x{} -> {}x{} (follows the Viewport panel; {:.0f} ms)",
-                         scene_w, scene_h, w, h,
+                         scene_size.drawn.x, scene_size.drawn.y, w, h,
                          std::chrono::duration<double, std::milli>(
                              std::chrono::steady_clock::now() - t0).count());
-            scene_w = w; scene_h = h;
+            scene_size = to;
         };
         static const bool no_viewport_resize = std::getenv("GWS_NO_VIEWPORT_RESIZE") != nullptr;
         // GWS_TEST_RESIZE="WxH@F[,WxH@F...]" (automation): force those sizes at
@@ -5877,7 +5884,7 @@ int main(int argc, char** argv) {
             }
         }
         if (!picture_path.empty()) test_resizes.assign(1, {2, picture_size});
-        uint32_t pending_w = 0, pending_h = 0;
+        schizo::editor::PictureUpscale::Sizes pending_size{};
         int      pending_frames = 0;
 
         // Recent-projects list for the launcher (from the user config dir).
@@ -6724,30 +6731,31 @@ int main(int argc, char** argv) {
             // a rebuild idles the device, and dragging a splitter must not
             // trigger one per frame.
             {
-                uint32_t want_w = 0, want_h = 0;
-                for (const auto& tr : test_resizes)
-                    if (tr.first == frame_count) { want_w = tr.second.x; want_h = tr.second.y; }
-                if (want_w == 0 && test_resizes.empty() && !no_viewport_resize &&
-                    editor_state.viewport_panel_size_valid) {
+                const auto size_of = [&](const glm::vec2& panel) {
+                    return schizo::editor::picture_upscale().sizes(panel, render_settings.render_scale, render_settings.upscaling, render_settings.hold_fps > 0);
+                };
+                std::optional<schizo::editor::PictureUpscale::Sizes> want;
+                for (const auto& tr : test_resizes)      // the size it has in the end
+                    if (tr.first == frame_count) want = size_of(glm::vec2(tr.second) / (render_settings.upscaling || render_settings.hold_fps > 0 ? 1.0f : render_settings.render_scale));
+                if (!want && test_resizes.empty() && !no_viewport_resize && editor_state.viewport_panel_size_valid) {
                     const ImVec2 fbs = ImGui::GetIO().DisplayFramebufferScale;
-                    const float scale = render_settings.render_scale;
-                    const float pw = editor_state.viewport_panel_size.x * (fbs.x > 0.0f ? fbs.x : 1.0f) * scale;
-                    const float ph = editor_state.viewport_panel_size.y * (fbs.y > 0.0f ? fbs.y : 1.0f) * scale;
-                    const uint32_t dw = static_cast<uint32_t>(std::clamp(pw + 0.5f, 64.0f, 8192.0f));
-                    const uint32_t dh = static_cast<uint32_t>(std::clamp(ph + 0.5f, 64.0f, 8192.0f));
-                    const bool differs = std::abs(static_cast<int>(dw) - static_cast<int>(scene_w)) > 8 ||
-                                         std::abs(static_cast<int>(dh) - static_cast<int>(scene_h)) > 8;
-                    if (differs) {
-                        if (dw == pending_w && dh == pending_h) ++pending_frames;
-                        else { pending_w = dw; pending_h = dh; pending_frames = 0; }
-                        if (pending_frames >= 6) { want_w = dw; want_h = dh; }
+                    const auto to = size_of({editor_state.viewport_panel_size.x * (fbs.x > 0.0f ? fbs.x : 1.0f),
+                                             editor_state.viewport_panel_size.y * (fbs.y > 0.0f ? fbs.y : 1.0f)});
+                    const auto apart = [](const glm::uvec2& a, const glm::uvec2& b) {
+                        const glm::ivec2 d = glm::abs(glm::ivec2(a) - glm::ivec2(b));
+                        return d.x > 8 || d.y > 8;
+                    };
+                    if (apart(to.drawn, scene_size.drawn) || apart(to.full, scene_size.full) || to.held != scene_size.held) {
+                        if (to == pending_size) ++pending_frames;
+                        else { pending_size = to; pending_frames = 0; }
+                        if (pending_frames >= 6) want = to;
                     } else {
                         pending_frames = 0;
                     }
                 }
-                if (want_w != 0 && (want_w != scene_w || want_h != scene_h)) {
+                if (want && *want != scene_size) {
                     GWS_PROFILE_ZONE("viewport_resize");   // the scene targets remade (the device idled)
-                    resize_scene(want_w, want_h);
+                    resize_scene(*want);
                     pending_frames = 0;
                 }
             }
@@ -6793,6 +6801,7 @@ int main(int argc, char** argv) {
             const glm::vec3 origin_shift_this_frame = std::exchange(editor_state.origin_shift, glm::vec3(0.0f));
             if (origin_shift_this_frame != glm::vec3(0.0f)) {
                 earlier.forget();   // its camera and everything in it stood elsewhere
+                schizo::editor::picture_motion().cut();
                 // The imported preview actor is not a scene entity, so the rebase
                 // loop never reaches it -- it would sit at the old origin while the
                 // level moved out from under it.
@@ -9420,6 +9429,7 @@ int main(int argc, char** argv) {
                     else if (name == "volumetric") render_settings.volumetric = on;
                     else if (name == "shadow_quality") render_settings.shadow_rays = value == "Low" ? 1 : value == "Medium" ? 2 : value == "High" ? 4 : 8;
                     else if (name == "render_scale") render_settings.render_scale = static_cast<float>(std::atof(value.c_str())) / 100.0f;
+                    else if (name == "hold_fps") render_settings.hold_fps = std::atoi(value.c_str());   // "Off": 0
                     else if (name == "vsync") render_settings.vsync = on;
                     if (name != "quality") render_settings.preset = render_settings.detect_preset();
                     render_settings.sanitize();
@@ -9441,6 +9451,7 @@ int main(int argc, char** argv) {
                     const int pct = static_cast<int>(rs.render_scale * 100.0f + 0.5f);
                     ps.graphics["render_scale"] = std::to_string(pct == 66 ? 67 : pct) + "%";
                 }
+                ps.graphics["hold_fps"] = rs.hold_fps > 0 ? std::to_string(rs.hold_fps) : "Off";
                 ps.graphics["vsync"] = onoff(rs.vsync);
                 ps.graphics["fullscreen"] = onoff(editor_state.game_fullscreen);
             }
@@ -10913,8 +10924,7 @@ int main(int argc, char** argv) {
                                 apply_render_settings(render_settings);
                                 schizo::editor::save_render_settings(render_settings);
                                 editor_state.set_status(
-                                    std::string("Quality: ") + quality_preset_name(p) +
-                                    " (render scale applies on restart)");
+                                    std::string("Quality: ") + quality_preset_name(p));
                             }
                             if (sel) ImGui::SetItemDefaultFocus();
                         }
@@ -10939,14 +10949,42 @@ int main(int argc, char** argv) {
                     if (ImGui::IsItemDeactivatedAfterEdit()) {
                         render_settings.sanitize();
                         schizo::editor::save_render_settings(render_settings);
-                        editor_state.set_status("Render scale saved - restart to apply");
                     }
-                    ImGui::SameLine();
-                    ImGui::TextDisabled("(restart)");
                     if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip(
-                            "Render targets are created at startup, so a new scale takes "
-                            "effect on the next launch.");
+                        ImGui::SetTooltip("How large the scene is drawn, as a part of the picture shown. Menus and text keep\n"
+                                          "their full size.");
+                    {
+                        bool hold = render_settings.hold_fps > 0;
+                        if (ImGui::Checkbox("Hold frame rate", &hold)) {
+                            render_settings.hold_fps = hold ? 60 : 0;
+                            schizo::editor::save_render_settings(render_settings);
+                        }
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("Draws the scene smaller while the graphics card needs too long for a frame, and larger\n"
+                                              "again when there is time. The full size is made out of it by upscaling (AMD FSR 3.1).\n"
+                                              "Render scale is the largest size. A slow processor is not helped by it.");
+                        if (hold) {
+                            ImGui::SetNextItemWidth(160);
+                            schizo::editor::field::Number("Frames per second", &render_settings.hold_fps, 15, 500, "%d");
+                            bool saved = ImGui::IsItemDeactivatedAfterEdit();
+                            ImGui::SetNextItemWidth(160);
+                            schizo::editor::field::Number("Smallest size", &render_settings.hold_smallest, schizo::editor::RenderSettings::kMinScale, 1.0f, "%.2f");
+                            saved |= ImGui::IsItemDeactivatedAfterEdit();
+                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Never smaller than this part of the render scale's width and height.");
+                            if (saved) schizo::editor::save_render_settings(render_settings);
+                        }
+                    }
+                    if (render_settings.render_scale < 1.0f || render_settings.hold_fps > 0) {
+                        if (render_settings.hold_fps == 0 && ImGui::Checkbox("Upscaling", &render_settings.upscaling)) schizo::editor::save_render_settings(render_settings);
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("Makes a full picture out of the small one and the frames before it (AMD FSR 3.1).\n"
+                                              "Off: the small picture is stretched.");
+                        if (render_settings.upscaling || render_settings.hold_fps > 0) {
+                            ImGui::SetNextItemWidth(160);
+                            schizo::editor::field::Number("Sharpness", &render_settings.upscale_sharpness, 0.0f, 1.0f, "%.2f");
+                            if (ImGui::IsItemDeactivatedAfterEdit()) schizo::editor::save_render_settings(render_settings);
+                        }
+                    }
                     // Caustics (0.9.3): the sun through glass and water, and off mirrors.
                     {
                         ImGui::SetNextItemWidth(160);
@@ -11044,7 +11082,11 @@ int main(int argc, char** argv) {
                             "- by far the most expensive thing in the frame. Applies on restart.");
                     ImGui::SameLine();
                     ImGui::TextDisabled(device.has_ray_tracing() ? "(active)" : "(inactive)");
-                    ImGui::TextDisabled("3D renders at %ux%u", scene_w, scene_h);
+                    {
+                        const glm::uvec2 at = schizo::editor::picture_upscale().on() ? schizo::editor::picture_upscale().drawn() : scene_size.drawn;
+                        if (at == scene_size.full) ImGui::TextDisabled("3D renders at %ux%u", at.x, at.y);
+                        else ImGui::TextDisabled("3D renders at %ux%u, shown at %ux%u", at.x, at.y, scene_size.full.x, scene_size.full.y);
+                    }
                     ImGui::Separator();
                 }
                 {
@@ -11621,6 +11663,13 @@ int main(int argc, char** argv) {
                 VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
             begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
             vkBeginCommandBuffer(cmd, &begin_info);
+            {
+                // GWS_TEST_PART=<from>[,<to>,<frames>] (automation): that share of each side, or there and back.
+                static const schizo::editor::TestShare test_share(std::getenv("GWS_TEST_PART"));
+                const float held = schizo::editor::held_rate().begin(device, cmd, current_frame, picture_path.empty() ? render_settings.hold_fps : 0,
+                                                                     render_settings.hold_smallest);
+                schizo::editor::picture_upscale().part(test_share.set() ? test_share.at(frame_count) : held);
+            }
             if (span_pool) {
                 uint64_t ts[6] = {};
                 if (span_frame[current_frame] &&
@@ -11640,6 +11689,7 @@ int main(int argc, char** argv) {
             }
 
             g_cp.mark("pre_skinning");
+            gws::renderer::gpu::SkinnedMesh::remember_shapes(schizo::editor::PictureMotion::wanted());
             // The first-person gun in front of the camera as it is drawn this frame
             // (Play has moved the player since it was placed: a frame behind, it
             // shook while moving -- 14 mm a frame at a run, its bob is 10).
@@ -11718,7 +11768,7 @@ int main(int argc, char** argv) {
             float vp_w = editor_state.viewport_panel_size.x;
             float vp_h = editor_state.viewport_panel_size.y;
             float aspect = (vp_h > 0.0f && picture_path.empty()) ? vp_w / vp_h
-                                          : static_cast<float>(scene_w) / static_cast<float>(scene_h);
+                                          : static_cast<float>(scene_size.full.x) / static_cast<float>(scene_size.full.y);
 
             {
                 GWS_PROFILE_ZONE("play_camera");
@@ -11729,6 +11779,7 @@ int main(int argc, char** argv) {
             }
             cam.proj[1][1] *= -1.0f;  // GL → Vulkan Y flip
             cam.proj = gws::renderer::gpu::camera_depth(cam.proj);   // from here on 1 is near, 0 is far
+            schizo::editor::picture_upscale().camera(cam, frame_count);
             graph->set_camera(cam);
             // GWS_TEST_LOG_MOTION=<file.csv>: in Play, a line a frame -- the frame's
             // time, the camera drawn from, the player, and where the first-person
@@ -12558,13 +12609,14 @@ int main(int argc, char** argv) {
             static std::vector<gws::renderer::gpu::DrawItem> shadow_only_draws;
             shadow_only_draws.clear();
             if (imported_actor)
-                imported_actor->add_draws({}, opaque_draws, transparent_draws, shadow_only_draws);
+                imported_actor->add_draws({.frame = static_cast<uint64_t>(frame_count) + 1}, opaque_draws, transparent_draws, shadow_only_draws, scene_draws.moves());
             const bool keep_near_clip = ::gws::live::on(::gws::live::KeepNearClip);   // A/B
             for (auto* a : frame_skinned)
                 a->add_draws({.only_shadow = fp_hidden_actors.count(a) != 0,
                               .no_shadow   = no_shadow_actors.count(a) != 0,
-                              .near_eye    = view_actors.count(a) != 0 && !keep_near_clip},
-                             opaque_draws, transparent_draws, shadow_only_draws);
+                              .near_eye    = view_actors.count(a) != 0 && !keep_near_clip,
+                              .frame       = static_cast<uint64_t>(frame_count) + 1},
+                             opaque_draws, transparent_draws, shadow_only_draws, scene_draws.moves());
 
             // DDGI grid auto-fit: enclose the scene's world AABB (from the
             // opaque draw list) with the fixed probe grid so probes actually
@@ -13021,7 +13073,10 @@ int main(int argc, char** argv) {
             gpu_zones.begin_frame(cmd, gpu_frame++);
             // The scene's pixels, for the tracking tool's overdraw (pixel shader runs per pixel).
             if (::gws::live::on(::gws::live::GpuStats))
-                gws::trace::counter("gpu.scene_pixels", double(scene_w) * double(scene_h));
+                {
+                const VkExtent2D at = gws::renderer::gpu::drawn(scene_size.drawn.x, scene_size.drawn.y);
+                gws::trace::counter("gpu.scene_pixels", double(at.width) * double(at.height));
+            }
             // GWS_GPU_FRAME_ZONE=1: one zone round everything below -- the GPU's
             // whole frame, to tell untimed GPU work from the GPU waiting idle.
             const bool frame_zone = ::gws::live::on(::gws::live::GpuFrameZone);
@@ -13152,6 +13207,7 @@ int main(int argc, char** argv) {
                 // are fitted around them; drawn after SSR as before.
                 static float water_time = 0.0f;
                 water_time += world_dt;
+                if (g_buffer) g_buffer->set_texture_bias(schizo::editor::picture_upscale().texture_bias());
                 if (water_pass && !fx_off(::gws::live::NoWater)) {
                     GWS_PROFILE_ZONE("water.collect");
                     water_pass->set_earlier_view(&earlier.view());
@@ -13288,6 +13344,8 @@ int main(int argc, char** argv) {
                     }); }
                 { GWS_PROFILE_ZONE("stage_geometry");
                   graph->execute_stage(cmd, RenderGraphStage::Geometry,   {}); }
+                schizo::editor::picture_motion().frame(device, cmd, editor_scene.GetScene(), editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying(), *g_buffer, graph->get_camera(),
+                                                       schizo::editor::picture_upscale().steady_proj(), schizo::editor::picture_upscale().shift(), graph->get_draw_items(), scene_draws.moves());
                 // The sea's FFT waves (W5.2), once a frame before anything draws the
                 // water (the caustics' casters, then the water pass); its own zone.
                 if (water_pass && !fx_off(::gws::live::NoWater)) {
@@ -13625,17 +13683,26 @@ int main(int argc, char** argv) {
                             if (!bb.empty()) particles_pass->execute(rec_cmd, bb, cam.proj * cam.view, cam.proj);
                         }
                     }); }
+                if (schizo::editor::picture_upscale().on()) {
+                    GWS_PROFILE_ZONE("upscale");
+                    engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "Upscaling");
+                    schizo::editor::picture_upscale().frame(cmd, lighting->get_output_view(), *g_buffer, schizo::editor::picture_motion(), delta_time,
+                                                            render_settings.upscale_sharpness);
+                }
                 g_cp.mark("pre_post");
                 { GWS_PROFILE_ZONE("stage_post");
                   graph->execute_stage(cmd, RenderGraphStage::PostProcess, {}); }
                 if (post_processing) schizo::editor::debug_view().draw(editor_state, device, cmd, *post_processing, *g_buffer, graph->get_camera());
+                if (post_processing) schizo::editor::picture_motion().show(cmd, *post_processing);
             } else {
                 earlier.forget(current_frame);   // no pyramid built this frame
+                schizo::editor::picture_motion().cut();
             }
             graph->end_frame(cmd);
             if (frame_zone) gpu_zones.end_zone(cmd);
             gpu_zones.end_frame(device.get_device());
             if (span_pool) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, span_pool, current_frame * 6 + 3);
+            schizo::editor::held_rate().end(cmd, current_frame);
             engine::vulkan::GPUProfiler::instance().end_gpu_frame();
 
             // The honest GPU breakdown: every pass GPUProfiler knows about,
@@ -14074,6 +14141,9 @@ int main(int argc, char** argv) {
         // other passes).
         spdlog::info("[exit] releasing render passes...");
         schizo::editor::debug_view().shutdown();
+        schizo::editor::picture_upscale().shutdown();
+        schizo::editor::held_rate().shutdown();
+        schizo::editor::picture_motion().shutdown();
         hzb_culler.reset();
         occlusion_culler.reset();
         rt_scene.reset();

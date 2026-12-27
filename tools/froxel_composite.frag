@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 #include "depth.glsl"
 // Froxel fog pass 3 (Stage 3.3): composite onto the HDR target. For each
 // pixel: find its view distance (G-buffer world position; sky uses the fog
@@ -27,6 +28,7 @@ layout(set = 0, binding = 1) uniform sampler2D depthTex;     // G-buffer depth (
 layout(set = 0, binding = 2) uniform sampler3D integratedTex;
 
 layout(location = 0) in vec2 inUV;
+layout(location = 1) flat in vec2 inShare;
 layout(location = 0) out vec4 outColor;
 
 // Interleaved gradient noise (Jimenez 2014). Per-pixel jitter turns the
@@ -37,9 +39,10 @@ float ign(vec2 px) {
 }
 
 void main() {
+    g_share = inShare;
     // Distance to the surface, from depth (F5) -- this used to read a
     // position target whose w marked geometry; the cleared depth marks sky.
-    float d = texture(depthTex, inUV).r;
+    float d = seen(depthTex, inUV).r;
     float dist = ub.fog.w;
     if (!depth_is_sky(d)) {
         vec4 h = ub.inv_view_proj * vec4(inUV * 2.0 - 1.0, d, 1.0);

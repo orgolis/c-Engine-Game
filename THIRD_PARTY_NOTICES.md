@@ -35,6 +35,7 @@ are under the GPL, with an exception that lets every program use them as it like
 | **meshoptimizer** | MIT | `third_party/meshoptimizer` | https://github.com/zeux/meshoptimizer |
 | **pocketpy** | MIT; its random numbers BSD 3-Clause | `third_party/pocketpy` | https://github.com/pocketpy/pocketpy |
 | **Vulkan Memory Allocator** | MIT | `third_party/vma` | https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator |
+| **AMD FidelityFX FSR 3.1** (upscaling) | MIT | `third_party/fsr3` | https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK |
 | **glslang**, with SPIRV-Tools | BSD, MIT and Apache 2.0; GPL 3 with the Bison exception | `third_party/glslang` | https://github.com/KhronosGroup/glslang |
 | **Catch2** (only the tests) | Boost 1.0 | `third_party/catch2` | https://github.com/catchorg/Catch2 |
 | **libstdc++, libgcc** (GCC) | GPL 3 with the GCC Runtime Library Exception | `third_party/gcc-runtime` | https://gcc.gnu.org |
@@ -992,6 +993,34 @@ all copies or substantial portions of the Software.
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+````
+
+### AMD FidelityFX FSR 3.1
+
+`third_party/fsr3/LICENSE.txt`
+
+````text
+This file is part of the FidelityFX SDK.
+
+Copyright (C) 2024 Advanced Micro Devices, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files(the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and /or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions :
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN

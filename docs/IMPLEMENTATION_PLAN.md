@@ -192,10 +192,10 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **4b · Fewer pixels, the same picture**
 
-- [ ] **59** · [REN-1] · Motion vectors and a jittered projection (M)
+- [x] **59** · [REN-1] · Motion vectors and a jittered projection (M)
 - [x] **60** · [DBG-8] · The delay from input to picture (S)
-- [ ] **61** · [REN-2] · Upscaling, then frame generation (L)
-- [ ] **62** · [REN-3] · Dynamic resolution (M)
+- [x] **61** · [REN-2] · Upscaling (part one, L; part two in step 10)
+- [x] **62** · [REN-3] · Dynamic resolution (M)
 
 **4c · Light and shadow**
 
@@ -383,6 +383,7 @@ Each group matters for one kind of game. **The group you choose moves up to righ
 
 **10b · Other machines**
 
+- [ ] [REN-2] · Frame generation, DLSS and XeSS: part two, see 61 (L)
 - [ ] **163** · [PLT-2] · A platform layer (M)
 - [ ] **164** · [PLT-4] · XR, then mobile (L)
 - [ ] **165** · [PLT-6] · macOS (L)
@@ -420,9 +421,8 @@ These eight are open. Each has a recommendation, and only the first two matter n
    graphics API.
 5. **One name for the engine ([SHP-9])?** WorldShaper, because the Hub and the samples have
    it already. Every new page and release makes the change more work, so it is in step 2.
-6. **Use AMD's finished files for upscaling ([REN-2])?** Yes, as one option on Windows. They
-   cannot be built from source, so a filter that can be, and that also runs on Linux, comes
-   with them.
+6. **Use AMD's finished files for upscaling ([REN-2])?** Not needed: FSR 3.1 is built from its
+   source, under the MIT licence. FSR 4 exists only as finished files, for AMD's newest cards.
 7. **When do several people get to edit one scene together (NEW-10)?** Right after 2a at the
    earliest, because it sends what [EDI-10] makes: each change as the text of the object it
    is about. It is size L, so everything after it would come later.
@@ -568,27 +568,12 @@ Nobody can make a whole game without these, and step 5 builds on them.
 
 #### 4b. Fewer pixels, the same picture
 
-- **59 · [REN-1]** (M) **Motion vectors and a jittered projection.** A fifth target in the
-  G-buffer. First the camera's motion, then the earlier matrix of every object, the earlier
-  bones of characters, and the wind of the last frame for plants. Clouds, fog and ambient
-  occlusion each keep a last camera matrix of their own and can then share one. The shift of
-  the projection comes last and stays off until [REN-2]. *Proof:* the picture is identical,
-  and a test view shows the vectors. *After* [REN-6].
-- **61 · [REN-2]** (L) **Upscaling, then frame generation.** In five parts. (1) A test: load
-  AMD's Vulkan files from our MinGW build on the RTX 3060.
-  [FSR SDK 2.4](https://gpuopen.com/amd-fsr-sdk/) (October 2026) works with Vulkan and falls
-  back to FSR 3.1.6 where FSR 4 cannot run. It comes as signed DLLs for Windows, and its
-  page names neither NVIDIA nor Intel. (2) For Linux and everything else, build FSR 3.1 from
-  AMD's [older SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v1.1.4)
-  (MIT licence, with a Vulkan part). Write a filter of our own only if that fails. (3) Draw
-  everything up to tone mapping small, and text and UI at full size. (4) DLSS and XeSS. (5)
-  Frame generation, once [DBG-8] shows what it costs in delay. *Proof:* pictures at 67 %
-  next to full size, still and in motion, and the GPU time of both. *After* [REN-1],
-  [DBG-8].
-- **62 · [REN-3]** (M) **Dynamic resolution.** Targets keep their full size, and the passes
-  draw into a part of them. A controller reads the GPU time and changes the part in small
-  steps. *Proof:* a heavy scene holds its frame rate without a visible jump. *After*
-  [REN-2].
+- **61 · [REN-2]** (L) **Upscaling, part one, done.** AMD's FSR 3.1.4 is built from source, as
+  shaders of the engine, so it runs on every card and on Linux. Up to the exposure the scene is
+  drawn small; tone map, text and UI are full size. On the Munich map at 67 % the card needs
+  16.8 ms a frame and not 27.3 ms (RTX 3060, 1080p), and signs and wires are clearer than at
+  full size. *Part two:* frame generation, whose delay [DBG-8] shows, then DLSS and XeSS, whose
+  files cannot be built from source. *After* [REN-1], [DBG-8].
 
 #### 4c. Light and shadow
 

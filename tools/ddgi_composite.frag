@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 #include "depth.glsl"
 // DDGI composite — adds probe-grid indirect diffuse onto the lit HDR target
 // (blend ONE, ONE). Per pixel: 8-probe trilinear gather with smooth backface
@@ -7,6 +8,7 @@
 // probes behind walls don't leak light.
 
 layout(location = 0) in  vec2 inUV;
+layout(location = 1) flat in vec2 inShare;
 layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 0, std140) uniform DdgiUBO {
@@ -53,18 +55,19 @@ vec2 atlas_uv(ivec3 pi, vec3 d, int S) {
 }
 
 void main() {
+    g_share = inShare;
     if (u.ambient.w < 0.5) { outColor = vec4(0.0); return; }
     // Sky gate — same far-plane test as the other screen passes.
-    if (depth_is_sky(texture(depthTex, inUV).r)) { outColor = vec4(0.0); return; }
+    if (depth_is_sky(seen(depthTex, inUV).r)) { outColor = vec4(0.0); return; }
 
-    vec4 nrm = texture(normalTex, inUV);
+    vec4 nrm = seen(normalTex, inUV);
     vec3 N = nrm.xyz;
     if (dot(N, N) < 0.01) { outColor = vec4(0.0); return; }
     N = normalize(N);
 
-    vec4 Ph     = u.inv_view_proj * vec4(inUV * 2.0 - 1.0, texture(depthTex, inUV).r, 1.0);
+    vec4 Ph     = u.inv_view_proj * vec4(inUV * 2.0 - 1.0, seen(depthTex, inUV).r, 1.0);
     vec3 P      = Ph.xyz / Ph.w;
-    vec3 albedo = texture(albedoTex, inUV).rgb;
+    vec3 albedo = seen(albedoTex, inUV).rgb;
 
     // Bias the sample point off the surface toward the normal so surface
     // points don't self-shadow against their own probe cell.

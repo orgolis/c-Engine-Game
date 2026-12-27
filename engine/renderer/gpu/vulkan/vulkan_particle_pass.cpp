@@ -2,6 +2,7 @@
 // VulkanParticlePass — see vulkan_particle_pass.h.
 // ============================================================================
 #include "vulkan_particle_pass.h"
+#include "drawn_part.h"
 
 #include "vulkan_device.h"
 #include "vulkan_shader_registry.h"
@@ -586,20 +587,12 @@ void VulkanParticlePass::execute(VkCommandBuffer cmd,
     rp.renderPass        = render_pass_;
     rp.framebuffer       = framebuffer_;
     rp.renderArea.offset = {0, 0};
-    rp.renderArea.extent = {width_, height_};
+    rp.renderArea.extent = drawn(width_, height_);
     rp.clearValueCount   = 0;                      // both attachments LOAD
     rp.pClearValues      = nullptr;
     vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
 
-    VkViewport vp{};
-    vp.width    = static_cast<float>(width_);
-    vp.height   = static_cast<float>(height_);
-    vp.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-
-    VkRect2D sc{};
-    sc.extent = {width_, height_};
-    vkCmdSetScissor(cmd, 0, 1, &sc);
+    draw_into_part(cmd, width_, height_);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     // Soft particles: the projection's depth terms turn a depth value into a

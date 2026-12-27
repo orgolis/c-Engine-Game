@@ -15,6 +15,7 @@
 
 #include "render_settings.h"
 #include "editor_rest.h"
+#include "held_share.h"
 
 #include <cmath>
 #include <cstdint>
@@ -122,11 +123,19 @@ int main() {
         a.autosave_minutes = 5;
         a.cluster_backfaces = true;
         a.model_memory_mb = 5120;
+        a.upscaling = false;
+        a.upscale_sharpness = 0.25f;
+        a.hold_fps = 75;
+        a.hold_smallest = 0.6f;
 
         RenderSettings b;
         render_settings_from_text(render_settings_to_text(a), b);
         check("preset survives",       b.preset == QualityPreset::Custom);
         check("render scale survives", approx(b.render_scale, 0.625f));
+        check("upscaling and its sharpness survive, and it is on to begin with",
+              !b.upscaling && approx(b.upscale_sharpness, 0.25f) && RenderSettings{}.upscaling);
+        check("the held frame rate survives, and is off to begin with",
+              b.hold_fps == 75 && approx(b.hold_smallest, 0.6f) && RenderSettings{}.hold_fps == 0);
         check("every flag survives",   b.ssao == a.ssao && b.ssr == a.ssr &&
                                        b.clouds == a.clouds && b.volumetric == a.volumetric &&
                                        b.froxel == a.froxel && b.ddgi == a.ddgi &&
@@ -296,6 +305,42 @@ int main() {
         check("a file's own distances are kept", approx(mine.shadow_distance, 400.0f) && approx(mine.detail_distance, 2.5f));
         std::error_code ec;
         std::filesystem::remove(f, ec);
+    }
+
+    std::printf("\n[group] a held frame rate\n");
+    {
+        // A card that needs 4 ms for what does not depend on the size and `whole` for the rest,
+        // and tells it two frames later.
+        schizo::editor::HeldShare held;
+        const float allowed = 15.0f;
+        float shares[2] = {1.0f, 1.0f};
+        const auto run = [&](float whole, int frames, float smallest, float* lowest, float* highest, float* most) {
+            float before = held.now();
+            for (int k = 0; k < frames; ++k) {
+                const float was = shares[k % 2], ms = 4.0f + whole * was * was;
+                shares[k % 2] = held.next(ms, was, allowed, smallest);
+                if (lowest) *lowest = std::fmin(*lowest, held.now());
+                if (highest) *highest = std::fmax(*highest, held.now());
+                if (most) *most = std::fmax(*most, std::fabs(held.now() - before));
+                before = held.now();
+            }
+            return 4.0f + whole * held.now() * held.now();
+        };
+        float step = 0.0f;
+        const float soon = run(25.0f, 25, 0.5f, nullptr, nullptr, &step);
+        check("a scene twice too heavy is in time within 25 frames, in steps too small to see", soon < 16.0f && step < 0.051f);
+        float low = 1.0f, high = 0.0f;
+        run(25.0f, 600, 0.5f, &low, &high, nullptr);
+        check("then the size stays: it does not swing", high - low < 0.03f && high < 0.75f);
+        const float then = held.now();
+        held.next(90.0f, then, allowed, 0.5f);
+        check("one long frame changes nothing", std::fabs(held.now() - then) < 0.011f);
+        run(8.0f, 600, 0.5f, nullptr, nullptr, nullptr);
+        check("with time to spare it is drawn whole again", approx(held.now(), 1.0f));
+        run(400.0f, 200, 0.5f, nullptr, nullptr, nullptr);
+        check("never smaller than allowed", approx(held.now(), 0.5f));
+        const schizo::editor::TestShare sweep("0.5,1,10"), none(nullptr);
+        check("a test can sweep it", !none.set() && sweep.set() && approx(sweep.at(0), 0.5f) && approx(sweep.at(10), 1.0f) && approx(sweep.at(15), 0.75f));
     }
 
     std::printf("\n%s — %d failure(s)\n", g_failures ? "FAILED" : "PASSED", g_failures);

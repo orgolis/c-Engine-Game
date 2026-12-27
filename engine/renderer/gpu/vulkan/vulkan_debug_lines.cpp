@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_debug_lines.h"
+#include "drawn_part.h"
 #include "vulkan_device.h"
 #include "debug_lines_spirv.h"
 
@@ -24,7 +25,7 @@ struct Push {                    // debug_lines.vert and .frag
     glm::mat4 view_proj;
     float     linear_out;
     float     unused;
-    glm::vec2 one_over_size;
+    glm::vec2 one_over_size;      // from the picture to the part of the depth that is drawn
 };
 static_assert(offsetof(Push, one_over_size) == 72 && sizeof(Push) == 80);
 
@@ -251,7 +252,7 @@ bool VulkanDebugLines::draw(VulkanDevice* device, VkCommandBuffer cmd, const Tar
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set_, 0, nullptr);
-    const Push push{view_proj, target.linear ? 1.0f : 0.0f, 0.0f, {1.0f / static_cast<float>(target.width), 1.0f / static_cast<float>(target.height)}};
+    const Push push{view_proj, target.linear ? 1.0f : 0.0f, 0.0f, drawn_part().share() / glm::vec2(target.width, target.height)};
     vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
     const VkDeviceSize from = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &b.buffer, &from);

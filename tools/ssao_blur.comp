@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 // Bilateral blur for the ambient-occlusion texture. A Gaussian-weighted square
 // kernel (5x5, 7x7 for ray-traced AO) that down-weights taps whose depth or
 // normal differ from the centre pixel, so edges are preserved (no halos across
@@ -44,13 +46,14 @@ void load_texel(int i) {
     s_normal_depth[i] = vec4(0.0);
     if (any(lessThan(px, ivec2(0))) || any(greaterThanEqual(px, pc.output_size))) return;
     vec2 uv = (vec2(px) + 0.5) * (1.0 / vec2(pc.output_size));
-    vec3 n = textureLod(normalTex, uv, 0.0).xyz;
+    vec3 n = seen(normalTex, uv).xyz;
     if (dot(n, n) < 0.01) return;               // sky
-    s_normal_depth[i] = vec4(normalize(n), textureLod(depthTex, uv, 0.0).r);
-    s_ao[i] = textureLod(srcOcclusion, uv, 0.0).r;
+    s_normal_depth[i] = vec4(normalize(n), seen(depthTex, uv).r);
+    s_ao[i] = seen(srcOcclusion, uv).r;
 }
 
 void main() {
+    g_share = share_of(vec2(pc.output_size), imageSize(dstOcclusion));
     for (int i = int(gl_LocalInvocationIndex); i < kSide * kSide; i += kGroup * kGroup) load_texel(i);
     barrier();
 

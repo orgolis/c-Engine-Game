@@ -40,6 +40,7 @@ layout(push_constant) uniform PC {
     float min_exposure;
     float max_exposure;
     float near_depth;   // stored depth of the nearest metered point; 1: none excluded
+    ivec2 depth_size;   // what is drawn of the depth; smaller where the picture was upscaled
 } pc;
 
 shared float s_log_lum[256];
@@ -57,7 +58,7 @@ void main() {
     px = clamp(px, ivec2(0), pc.hdr_size - 1);
 
     // Sky pixels (depth at far plane) are excluded from metering.
-    float depth = texelFetch(depthTex, px, 0).r;
+    float depth = texelFetch(depthTex, px * pc.depth_size / textureSize(hdrTex, 0), 0).r;
     bool  is_sky = depth_is_sky(depth);
     bool  in_hand = depth > pc.near_depth;
 

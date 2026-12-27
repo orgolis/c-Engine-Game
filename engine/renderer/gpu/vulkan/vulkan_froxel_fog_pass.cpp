@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_froxel_fog_pass.h"
+#include "drawn_part.h"
 #include "vulkan_inline_update.h"   // per-frame UBO data in the command stream
 #include "vulkan_device.h"
 #include "vulkan_g_buffer.h"
@@ -706,19 +707,13 @@ void VulkanFroxelFogPass::execute(VkCommandBuffer cmd,
     rb.sType             = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     rb.renderPass        = composite_render_pass_;
     rb.framebuffer       = composite_framebuffer_;
-    rb.renderArea.extent = {width_, height_};
+    rb.renderArea.extent = drawn(width_, height_);
     vkCmdBeginRenderPass(cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
-    VkViewport vp{};
-    vp.width    = static_cast<float>(width_);
-    vp.height   = static_cast<float>(height_);
-    vp.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-    VkRect2D sc{{0, 0}, {width_, height_}};
-    vkCmdSetScissor(cmd, 0, 1, &sc);
+    draw_into_part(cmd, width_, height_);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, composite_pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, composite_layout_,
                             0, 1, &composite_set_, 0, nullptr);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdDraw(cmd, 3, 1, 0, share_as_instance());
     vkCmdEndRenderPass(cmd);
 
     prev_view_proj_ = view_proj;

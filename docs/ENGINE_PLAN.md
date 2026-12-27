@@ -84,9 +84,7 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [REN-1] | Motion vectors and a jittered projection | Missing | needed for REN-2, motion blur and REN-21 | M |
-| [REN-2] | Temporal anti-aliasing and upscaling, then frame generation | Partial | a TAA pass exists as a placeholder and is off. See the [notes](#upscaling-ren-1-ren-2-ren-3) | L |
-| [REN-3] | Dynamic resolution | Missing | the render scale is set by hand and needs a restart | M |
+| [REN-2] | Frame generation, DLSS and XeSS | Partial | FSR 3.1 upscales on every card. See the [notes](#upscaling-ren-2) | L |
 | [REN-4] | A light list per cluster | Missing | every pixel goes through every light in view, up to 128 | M |
 | [REN-5] | Better shadow maps | Partial | one 2048² map for the sun, drawn every frame. Missing: cascades, a map kept while nothing moves, any shadow of point and spot lights without ray tracing. Virtual shadow maps much later | M |
 | [REN-7] | Smaller render targets | Missing | B10G11R11 for HDR, two channels for normals: 37 MiB less at 1920x1032 | M |
@@ -102,7 +100,7 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-18] | Depth of field, motion blur, HDR displays, a photo mode | Missing | photo mode is nearly free after DBG-1 | M |
 | [REN-19] | Keep the look with the scene | Partial | colour effects, bloom, ambient strength, shadow softness and the clouds' look last until the editor closes and never reach a game | S |
 | [REN-20] | Drawn styles: outlines, cel shading | Missing | posterize is the only one. The material graph is the base for the rest | M |
-| [REN-21] | Shadow rays spread over several frames | Missing | needs REN-1 | M |
+| [REN-21] | Shadow rays spread over several frames | Missing | the motion vectors it needs are there | M |
 | [REN-22] | Cheaper water and caustics | Partial | under the sea the caustics cost 2.4 ms, the water's surface 2.4 ns a pixel, and the caustics hold 257 MB | M |
 | [REN-23] | Ray tracing sees the LOD that is drawn | Missing | glTF meshes with LOD tiers: one acceleration structure per tier | M |
 
@@ -376,16 +374,14 @@ for that reason.
 
 What the old plans had worked out and the work will need.
 
-### Upscaling (REN-1, REN-2, REN-3)
+### Upscaling (REN-2)
 
-- For a GPU five to ten times slower than an RTX 3060, no saving in a single pass is
-  enough. The frame has to be drawn with fewer pixels, and FXAA with a plain stretch is
-  not good enough for that.
-- Order: motion vectors for the camera, then for moving, skinned and wind-bent things,
-  then the jitter, then FSR (open source), then the others.
+- Motion vectors (camera, objects, characters), the shift of the projection and FSR 3.1 are
+  there: [POST-PROCESSING-SYSTEM.md](systems/POST-PROCESSING-SYSTEM.md#upscaling). Glass, particles,
+  water and swaying plants have no motion of their own yet.
 - An upscaler replaces TAA. It does not sit on top of it.
-- Render targets are created at the start. Dynamic resolution should draw into a part
-  of a full-size target and not create new ones.
+- The scene is drawn into a part of its pictures, and the part can change every frame
+  (`drawn_part.h`). Whatever reads a screen picture has to go by it.
 
 ### Recording and replay (DBG-1)
 
@@ -511,9 +507,7 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [AST-4]: https://github.com/orgolis/c-Engine-Game/issues/188
 [AST-5]: https://github.com/orgolis/c-Engine-Game/issues/187
 [AST-6]: https://github.com/orgolis/c-Engine-Game/issues/186
-[REN-1]: https://github.com/orgolis/c-Engine-Game/issues/185
 [REN-2]: https://github.com/orgolis/c-Engine-Game/issues/54
-[REN-3]: https://github.com/orgolis/c-Engine-Game/issues/184
 [REN-4]: https://github.com/orgolis/c-Engine-Game/issues/183
 [REN-5]: https://github.com/orgolis/c-Engine-Game/issues/182
 [REN-7]: https://github.com/orgolis/c-Engine-Game/issues/180

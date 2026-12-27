@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 #include "depth.glsl"
 // Post-process tonemap shader. Applies bloom add, ACES filmic tonemap,
 // contrast / saturation / gamma. Exposure now comes from a persistent
@@ -7,6 +8,7 @@
 // buffer's value is 0 (uninitialized) the push-constant fallback wins.
 
 layout(location = 0) in vec2 inTexCoord;
+layout(location = 1) flat in vec2 inShare;
 layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 0) uniform sampler2D inputTexture;
@@ -40,13 +42,14 @@ vec3 ACESFilm(vec3 x) {
 }
 
 void main() {
+    g_share = inShare;
     vec3 color = texture(inputTexture, inTexCoord).rgb;
     vec3 bloom = texture(bloomTexture, inTexCoord).rgb;
     color += bloom * pc.bloomIntensity;
 
     float live_exp = autoExposure.exposure;
     float exp_used = live_exp > 0.0 ? live_exp : pc.exposure;
-    if (pc.skyExposure > 0.0 && depth_is_sky(texture(sceneDepth, inTexCoord).r)) exp_used = pc.skyExposure;
+    if (pc.skyExposure > 0.0 && depth_is_sky(seen(sceneDepth, inTexCoord).r)) exp_used = pc.skyExposure;
     color *= exp_used;
 
     color = ACESFilm(color);

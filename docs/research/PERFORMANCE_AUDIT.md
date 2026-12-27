@@ -9,7 +9,7 @@ would produce them is itself finding **F2**.
 GPU memory, the heap, struct layouts, start-up and idle cost, and ranks what is left to do. Its tools are in
 `tools/perf_research/`.
 
-**What is still open here (0.9.46, checked in the code on 2026-12-22):** dynamic resolution (F7), aliasing of
+**What is still open here (0.9.46, checked in the code on 2026-12-22):** aliasing of
 render targets (F10), the different pictures between runs when the GPU is the bottleneck (F14 o), and ray
 tracing against glTF meshes with LOD tiers (F14 p). Those are in [ENGINE_PLAN.md](../ENGINE_PLAN.md). Two notes below are out of date: the AO
 technique is saved with the render settings now, and `VulkanGBuffer::resize()` no longer destroys anything

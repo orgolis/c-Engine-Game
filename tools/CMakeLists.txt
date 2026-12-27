@@ -1085,6 +1085,7 @@ endif()
 # visuals or yields a render scale of 0.
 add_executable(rendersettings_check
     rendersettings_check/main.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/held_share.cpp
     ${CMAKE_SOURCE_DIR}/editor/src/render_settings.cpp
     ${CMAKE_SOURCE_DIR}/engine/platform/src/user_dirs.cpp)
 target_include_directories(rendersettings_check PRIVATE

@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_cloud_pass.h"
+#include "drawn_part.h"
 #include "vulkan_device.h"
 #include "vulkan_g_buffer.h"
 #include "cloud_spirv.h"
@@ -41,6 +42,7 @@ struct ResolveUBO {
     glm::mat4 prev_view_proj;
     glm::vec4 camera_pos;
     glm::vec4 misc;    // w, h, blend, reproject_far
+    glm::vec4 share_before;
 };
 
 void img_barrier(VkCommandBuffer cmd, VkImage image,
@@ -814,7 +816,8 @@ void VulkanCloudPass::execute(VkCommandBuffer cmd, const glm::mat4& view,
     rb.scales = glm::vec4(config_.shape_scale, config_.detail_scale, config_.detail_strength, config_.powder);
     rb.phase = glm::vec4(config_.hg_forward, config_.hg_back, config_.ambient_scale, config_.max_march);
     rb.wind = glm::vec4(1.0f, 0.0f, 0.3f, config_.wind_speed * time_);
-    rb.misc = glm::vec4((float)cw_, (float)ch_, (float)frame_, 0.0f);
+    const VkExtent2D filled = drawn(cw_, ch_);
+    rb.misc = glm::vec4((float)filled.width, (float)filled.height, (float)frame_, 0.0f);
     std::memcpy(raymarch_ubo_mapped_, &rb, sizeof(rb));
 
     if (!noise_generated_) {
@@ -835,7 +838,7 @@ void VulkanCloudPass::execute(VkCommandBuffer cmd, const glm::mat4& view,
                 0, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, raymarch_pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, raymarch_layout_, 0, 1, &raymarch_set_, 0, nullptr);
-    vkCmdDispatch(cmd, (cw_ + 7) / 8, (ch_ + 7) / 8, 1);
+    vkCmdDispatch(cmd, (filled.width + 7) / 8, (filled.height + 7) / 8, 1);
     img_barrier(cmd, current_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
@@ -844,9 +847,10 @@ void VulkanCloudPass::execute(VkCommandBuffer cmd, const glm::mat4& view,
     rv.inv_view_proj = glm::inverse(vp);
     rv.prev_view_proj = prev_view_proj_;
     rv.camera_pos = glm::vec4(camera_position, 1.0f);
-    rv.misc = glm::vec4((float)cw_, (float)ch_,
+    rv.misc = glm::vec4((float)filled.width, (float)filled.height,
                         config_.temporal ? config_.temporal_blend : 1.0f,
                         config_.reproject_far);
+    rv.share_before = glm::vec4(drawn_part().before, 0.0f, 0.0f);
     std::memcpy(resolve_ubo_mapped_, &rv, sizeof(rv));
 
     // --- resolve -> resolved ---
@@ -854,7 +858,7 @@ void VulkanCloudPass::execute(VkCommandBuffer cmd, const glm::mat4& view,
                 0, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, resolve_pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, resolve_layout_, 0, 1, &resolve_set_, 0, nullptr);
-    vkCmdDispatch(cmd, (cw_ + 7) / 8, (ch_ + 7) / 8, 1);
+    vkCmdDispatch(cmd, (filled.width + 7) / 8, (filled.height + 7) / 8, 1);
 
     // --- copy resolved -> history (for next frame) ---
     img_barrier(cmd, resolved_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -864,7 +868,7 @@ void VulkanCloudPass::execute(VkCommandBuffer cmd, const glm::mat4& view,
     VkImageCopy region{};
     region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
     region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-    region.extent = { cw_, ch_, 1 };
+    region.extent = { filled.width, filled.height, 1 };
     vkCmdCopyImage(cmd, resolved_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                    history_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     img_barrier(cmd, history_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -876,15 +880,12 @@ void VulkanCloudPass::execute(VkCommandBuffer cmd, const glm::mat4& view,
     VkRenderPassBeginInfo rpi{};
     rpi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     rpi.renderPass = composite_render_pass_; rpi.framebuffer = composite_framebuffer_;
-    rpi.renderArea.offset = { 0, 0 }; rpi.renderArea.extent = { width_, height_ };
+    rpi.renderArea.offset = { 0, 0 }; rpi.renderArea.extent = drawn(width_, height_);
     vkCmdBeginRenderPass(cmd, &rpi, VK_SUBPASS_CONTENTS_INLINE);
-    VkViewport vps{}; vps.width = (float)width_; vps.height = (float)height_; vps.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &vps);
-    VkRect2D sc{}; sc.extent = { width_, height_ };
-    vkCmdSetScissor(cmd, 0, 1, &sc);
+    draw_into_part(cmd, width_, height_);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, composite_pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, composite_layout_, 0, 1, &composite_set_, 0, nullptr);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdDraw(cmd, 3, 1, 0, share_as_instance());
     vkCmdEndRenderPass(cmd);
 
     prev_view_proj_ = vp;

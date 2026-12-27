@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 #include "depth.glsl"
 // Temporal reprojection / accumulation for the cloud raymarch. Reprojects the
 // previous resolved frame by view DIRECTION (clouds are distant, so rotation
@@ -14,6 +15,7 @@ layout(set = 0, binding = 0, std140) uniform Params {
     mat4 prev_view_proj;   // previous frame
     vec4 camera_pos;       // current
     vec4 misc;             // x=w, y=h, z=blend(1=off), w=reproject_far
+    vec4 share_before;     // xy: the part last frame was drawn into (drawn_part.glsl)
 } ub;
 
 layout(set = 0, binding = 1) uniform sampler2D currentTex;
@@ -21,12 +23,13 @@ layout(set = 0, binding = 2) uniform sampler2D historyTex;
 layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D dstResolved;
 
 void main() {
+    g_share = share_of(vec2(ub.misc.xy), imageSize(dstResolved));
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = ivec2(int(ub.misc.x), int(ub.misc.y));
     if (px.x >= size.x || px.y >= size.y) return;
     vec2 uv = (vec2(px) + 0.5) / vec2(size);
 
-    vec4 cur = texture(currentTex, uv);
+    vec4 cur = seen(currentTex, uv);
     float blend = ub.misc.z;
     vec4 result = cur;
 
@@ -39,12 +42,12 @@ void main() {
             vec2 puv = (pc.xy / pc.w) * 0.5 + 0.5;
             if (all(greaterThanEqual(puv, vec2(0.0))) &&
                 all(lessThanEqual(puv, vec2(1.0)))) {
-                vec4 hist = texture(historyTex, puv);
+                vec4 hist = seen_before(historyTex, puv, ub.share_before.xy);
                 vec2 texel = 1.0 / vec2(size);
                 vec4 mn = cur, mx = cur;
                 for (int y = -1; y <= 1; ++y)
                 for (int x = -1; x <= 1; ++x) {
-                    vec4 s = texture(currentTex, uv + vec2(float(x), float(y)) * texel);
+                    vec4 s = seen(currentTex, uv + vec2(float(x), float(y)) * texel);
                     mn = min(mn, s);
                     mx = max(mx, s);
                 }

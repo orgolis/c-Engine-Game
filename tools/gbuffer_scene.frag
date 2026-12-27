@@ -13,7 +13,9 @@ layout(location = 5) flat in uint inLodFade;   // LOD fade: share handed over, b
 // layout until v0.7.11; the camera position cannot live in push constants
 // because the vertex block is already at Vulkan's 128-byte floor.
 layout(set = 0, binding = 0) uniform FrameUBO {
-    vec4 cameraPos;   // xyz = world position, w unused
+    vec4 cameraPos;   // xyz = world position, w = time (seconds)
+    vec4 wind;
+    vec4 misc;        // y: how much finer a texture is read than the pixels ask for (0, or below when upscaling)
 } frame;
 
 layout(set = 1, binding = 0) uniform MaterialUBO {
@@ -144,11 +146,11 @@ void main() {
     float view_dist  = distance(inWorldPos, frame.cameraPos.xyz);
     float detail_fade = 1.0 - smoothstep(kDetailFadeStart, kDetailFadeEnd, view_dist);
 
-    vec4 base = texture(albedoMap, uv) * mat.base_color_factor * inColor;
+    vec4 base = texture(albedoMap, uv, frame.misc.y) * mat.base_color_factor * inColor;
     // A mid-grey detail texel (0.5) doubles to 1.0 and is therefore neutral,
     // which is the convention detail maps are authored to. Strength 0 makes the
     // mix an exact identity, so a material without detail maps is unchanged.
-    base.rgb *= mix(vec3(1.0), texture(detailAlbedoMap, duv).rgb * 2.0, mat.detail.y * detail_fade);
+    base.rgb *= mix(vec3(1.0), texture(detailAlbedoMap, duv, frame.misc.y).rgb * 2.0, mat.detail.y * detail_fade);
 
     // LOD fade (0.9.15): this LOD and the next split the pixels by a dither.
     if (inLodFade != 0u) {
@@ -170,26 +172,26 @@ void main() {
         if (keep < 1.0 && keep <= n) discard;
     }
 
-    vec3 nmap = texture(normalMap, uv).xyz * 2.0 - 1.0;
+    vec3 nmap = texture(normalMap, uv, frame.misc.y).xyz * 2.0 - 1.0;
     // Detail normal, added in TANGENT space before the TBN transform. The xy of
     // a tangent-space normal is its slope, and summing slopes is the standard
     // cheap blend -- correct enough for the small perturbations a detail map
     // carries, and it costs one add rather than a second basis.
-    nmap.xy += (texture(detailNormalMap, duv).xy * 2.0 - 1.0) * (mat.detail.z * detail_fade);
+    nmap.xy += (texture(detailNormalMap, duv, frame.misc.y).xy * 2.0 - 1.0) * (mat.detail.z * detail_fade);
     nmap.xy *= mat.normal_scale;
     mat3 TBN = mat3(normalize(inTangent), normalize(inBitangent), normalize(inNormal));
     vec3 N   = normalize(TBN * nmap);
     if (kTurnBacks != 0u && gl_FrontFacing == (kTurnBacks == 2u)) N = -N;
 
-    vec3 mr  = texture(mrMap, uv).rgb;
+    vec3 mr  = texture(mrMap, uv, frame.misc.y).rgb;
     float roughness = clamp(mr.g * mat.roughness_factor, 0.04, 1.0);
     float metallic  = clamp(mr.b * mat.metallic_factor, 0.0, 1.0);
 
     // The engine's convention (not glTF's 1 + s * (map - 1)): the strength multiplies,
     // so a material without an AO map can still say how much sky reaches it (a grass
     // clump shading itself: 0.55).
-    float ao   = texture(aoMap, uv).r * mat.occlusion_strength;
-    vec3 sampledEmission = texture(emissiveMap, uv).rgb;
+    float ao   = texture(aoMap, uv, frame.misc.y).r * mat.occlusion_strength;
+    vec3 sampledEmission = texture(emissiveMap, uv, frame.misc.y).rgb;
     vec3 emis = mat.parallax.w > 0.5 ? mat.emissive_factor.rgb * sampledEmission
                                      : mat.emissive_factor.rgb + sampledEmission;
 

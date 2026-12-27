@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 #include "depth.glsl"
 // Volumetric cloud raymarch (half-res). Marches the view ray through a
 // curved-earth cloud slab, samples density from the precomputed 3D noise
@@ -113,13 +114,14 @@ float light_optical_depth(vec3 p) {
 }
 
 void main() {
+    g_share = share_of(vec2(ub.misc.xy), imageSize(dstCloud));
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = ivec2(int(ub.misc.x), int(ub.misc.y));
     if (px.x >= size.x || px.y >= size.y) return;
     vec2 uv = (vec2(px) + 0.5) / vec2(size);
 
     // No clouds in front of scene geometry (clouds sit at sky distance).
-    float depth = texture(depthTex, uv).r;
+    float depth = seen(depthTex, uv).r;
     if (!depth_is_sky(depth)) { imageStore(dstCloud, px, vec4(0.0, 0.0, 0.0, 1.0)); return; }
 
     // World view ray.

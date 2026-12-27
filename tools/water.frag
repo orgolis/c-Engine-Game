@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 #include "depth.glsl"
 // Water surface fragment stage (lakes, the sea and rivers).
 //
@@ -61,13 +62,14 @@ layout(location = 0) out vec4 outColor;
 #include "water_field.glsl"
 
 void main() {
+    g_share = share_of(u.resolution.xy, textureSize(depthTex, 0));
     const float t = u.cam_time.w;
     const vec3 cam = u.cam_time.xyz;
     const bool is_river = pc.river.x > 0.5;
 
     // Manual depth test, and how much water the eye looks through.
     vec2 suv = gl_FragCoord.xy / u.resolution.xy;
-    float d = texture(depthTex, suv).r;
+    float d = seen(depthTex, suv).r;
     float frag_dist  = length(inWorldPos - cam);
     float scene_dist = 1e9;
     if (!depth_is_sky(d)) {
@@ -165,7 +167,7 @@ void main() {
             float F     = 0.02 + 0.98 * pow(1.0 - cos_t, 5.0);
             vec3  above = textureLod(envMap, Rt, 0.5).rgb;
             if (u.resolution.z > 0.5 && scene_dist < 1e8)   // something stands above: the scene behind, bent a little
-                above = texture(sceneTex, clamp(suv + Nw.xz * 0.03, vec2(0.001), vec2(0.999))).rgb;
+                above = seen(sceneTex, clamp(suv + Nw.xz * 0.03, vec2(0.001), vec2(0.999))).rgb;
             above += u.sun_color.xyz * pow(max(dot(Rt, L), 0.0), 600.0) * 6.0;   // the sun through the window
             col = mix(above, inner, F);
         }
@@ -199,14 +201,14 @@ void main() {
         // ---- refraction: the bed seen through the surface, bent by it ----
         float bend = 0.035 * clamp(thickness, 0.0, 3.0) / (1.0 + frag_dist * 0.05);
         vec2  ruv  = clamp(suv + N.xz * bend, vec2(0.001), vec2(0.999));
-        float rd   = texture(depthTex, ruv).r;
+        float rd   = seen(depthTex, ruv).r;
         float rthick = thickness;
         if (!depth_is_sky(rd)) {
             vec4 rh = u.inv_view_proj * vec4(ruv * 2.0 - 1.0, rd, 1.0);
             rthick = length(rh.xyz / rh.w - cam) - frag_dist;
         } else rthick = 1e4;
         if (rthick < 0.0) { ruv = suv; rthick = thickness; }   // that tap was in front of the water
-        vec3 under = texture(sceneTex, ruv).rgb;
+        vec3 under = seen(sceneTex, ruv).rgb;
 
         // ---- colour by depth: red goes first, then green; the water's own
         // colour scatters in where the light is lost ----
@@ -241,7 +243,7 @@ void main() {
                 if (cp.w <= 0.0) break;
                 vec2 uv = cp.xy / cp.w * 0.5 + 0.5;
                 if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
-                float sd = texture(depthTex, uv).r;
+                float sd = seen(depthTex, uv).r;
                 if (!depth_is_sky(sd)) {
                     vec4 sh = u.inv_view_proj * vec4(uv * 2.0 - 1.0, sd, 1.0);
                     float scene_d = length(sh.xyz / sh.w - cam);
@@ -253,12 +255,12 @@ void main() {
                             vec3 mp = inWorldPos + Rr * mid;
                             vec4 mc = u.proj * u.view * vec4(mp, 1.0);
                             vec2 muv = mc.xy / mc.w * 0.5 + 0.5;
-                            vec4 mh = u.inv_view_proj * vec4(muv * 2.0 - 1.0, texture(depthTex, muv).r, 1.0);
+                            vec4 mh = u.inv_view_proj * vec4(muv * 2.0 - 1.0, seen(depthTex, muv).r, 1.0);
                             if (length(mp - cam) > length(mh.xyz / mh.w - cam)) { hi = mid; uv = muv; } else lo = mid;
                         }
                         vec2 edge = smoothstep(vec2(0.0), vec2(0.08), uv) * smoothstep(vec2(0.0), vec2(0.08), 1.0 - uv);
                         hit = edge.x * edge.y * (1.0 - smoothstep(0.85, 1.0, float(i) / float(kSteps)));
-                        srefl = textureLod(sceneTex, uv, 0.0).rgb;
+                        srefl = seen(sceneTex, uv).rgb;
                         break;
                     }
                 }

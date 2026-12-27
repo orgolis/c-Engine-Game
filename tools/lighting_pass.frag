@@ -7,6 +7,7 @@
 #extension GL_KHR_shader_subgroup_ballot : require
 #endif
 #extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 #include "depth.glsl"
 // The surface model (0.9.2): the same lobes as the transparent and reflection passes.
 #include "pbr_brdf.glsl"
@@ -18,6 +19,7 @@
 #include "caustics.glsl"
 
 layout(location = 0) in vec2 inTexCoord;
+layout(location = 1) flat in vec2 inShare;
 layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 0) uniform sampler2D positionTex;
@@ -400,7 +402,7 @@ float contactShadow(vec3 worldPos, vec3 N, vec3 Ldir) {
         if (clip.w <= 0.0) break;
         vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
         if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;
-        float sampleDepth = texture(depthTex, uv).r;
+        float sampleDepth = seen(depthTex, uv).r;
         if (depth_is_sky(sampleDepth)) continue;        // same test main() uses
         vec3 scenePos = worldPosFromDepth(uv, sampleDepth);
         float sceneDist  = length(scenePos - pc.cameraPos);
@@ -672,7 +674,8 @@ vec3 evaluateAreaLight(Light L, PbrSurface s, vec3 V, vec3 P) {
 }
 
 void main() {
-    float gbufferDepth = texture(depthTex, inTexCoord).r;
+    g_share = inShare;
+    float gbufferDepth = seen(depthTex, inTexCoord).r;
     if (depth_is_sky(gbufferDepth)) {
         // invViewProj here is the inverse of (proj * view-WITHOUT-translation),
         // so unprojecting the NDC gives the world-space ray DIRECTION
@@ -687,9 +690,9 @@ void main() {
         return;
     }
 
-    vec4 normalSample   = texture(normalTex,   inTexCoord);
-    vec4 albedoSample   = texture(albedoTex,   inTexCoord);
-    vec4 materialSample = texture(materialTex, inTexCoord);
+    vec4 normalSample   = seen(normalTex,   inTexCoord);
+    vec4 albedoSample   = seen(albedoTex,   inTexCoord);
+    vec4 materialSample = seen(materialTex, inTexCoord);
     vec3 worldPos = worldPosFromDepth(inTexCoord, gbufferDepth);
     vec3 N        = normalize(normalSample.xyz);
     float roughness = normalSample.a;
@@ -706,7 +709,7 @@ void main() {
     s.albedo = albedo;
     s.metallic = metallic;
     s.roughness = roughness;
-    pbr_unpack_surface(texture(surfaceTex, inTexCoord), s);
+    pbr_unpack_surface(seen(surfaceTex, inTexCoord), s);
     float NoV = max(dot(N, V), 1e-4);
     vec2  dfg = texture(iblBrdfLut, vec2(NoV, roughness)).xy;
     float sheenE = s.model == PBR_MODEL_SHEEN ? texture(iblBrdfLut, vec2(NoV, s.sheen_roughness)).z : 0.0;
@@ -719,7 +722,7 @@ void main() {
     // The material's own occlusion (its AO map) joins it: both hide the
     // SURROUNDINGS, so they darken the image light -- not a lamp or the sun,
     // whose light the shadows already decide.
-    float ao = texture(ssaoTex, inTexCoord).r * occlusion;
+    float ao = seen(ssaoTex, inTexCoord).r * occlusion;
     vec3 ambient_const = pc.ambientColor * pc.ambientIntensity * pbr_diffuse_color(s) * ao;
     vec3 ambient_ibl   = computeIBL(s, V, dfg, sheenE, ao);
     vec3 ambient = mix(ambient_const, ambient_ibl, pc.iblIntensity);
@@ -734,14 +737,14 @@ void main() {
         // What mirrors and water threw where the sun cannot see (0.9.3): diffuse light,
         // whichever way the surface faces -- the dancing light under a bridge.
         if (Lt.position.w == 0.0 && caustics_for(Lt.direction.xyz))
-            direct += pbr_diffuse_color(s) * (1.0 / PI) * caustic_screen(inTexCoord) *
+            direct += pbr_diffuse_color(s) * (1.0 / PI) * caustic_screen(share_place(inTexCoord, g_share, textureSize(causticScreen, 0))) *
                       Lt.colorRadius.xyz * Lt.direction.w;
     }
     vec3 color = ambient + direct + emissive;
     // GWS_CAUSTICS_DEBUG (0.9.3): 1 shows the light thrown onto the screen, 2 the sun's
     // light through the casters (the caustic term), as colour.
     if (caustics.params.w > 0.5)
-        color = caustics.params.w < 1.5 ? caustic_screen(inTexCoord) : caustic_sun(worldPos) * 0.5;
+        color = caustics.params.w < 1.5 ? caustic_screen(share_place(inTexCoord, g_share, textureSize(causticScreen, 0))) : caustic_sun(worldPos) * 0.5;
 
     outColor = vec4(color, 1.0);
 }

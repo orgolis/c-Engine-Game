@@ -57,6 +57,10 @@ public:
     /// read. Call before the geometry stage each frame.
     void skin(VkCommandBuffer cmd, const std::vector<glm::mat4>& bone_global);
 
+    /// While somebody wants to know how the picture moves, skin() keeps the pose of the frame
+    /// before (Mesh::shape_before of the output). One switch for all.
+    static void remember_shapes(bool on) { remember_ = on; }
+
     /// The skinned output as an ordinary Mesh (feed to a DrawItem).
     Mesh*    output_mesh() const { return output_.get(); }
     uint32_t bone_count() const  { return bone_count_; }
@@ -72,6 +76,11 @@ private:
 
     VulkanDevice*          device_ = nullptr;
     std::unique_ptr<Mesh>  output_;                 // skinned SceneVertex buffer
+    VkBuffer               before_ = VK_NULL_HANDLE; // as it was in the last frame
+    VmaAllocation          before_alloc_ = nullptr;
+    bool                   has_pose_ = false;       // skinned at least once
+    static inline bool     remember_ = false;
+    void keep_shape(VkCommandBuffer cmd);
     std::vector<glm::mat4> inverse_bind_;
     uint32_t vertex_count_ = 0;
     uint32_t bone_count_   = 0;

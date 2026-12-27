@@ -50,6 +50,16 @@ struct RenderSettings {
     /// 1920x1080 no matter the window, so a smaller display did MORE pixel work
     /// than it could display.
     float render_scale = 1.0f;
+    /// Below 100 %: make the full-size picture out of the small one and the frames before it
+    /// (picture_upscale.h), instead of stretching it. In no preset, and neither is how much
+    /// it sharpens (0..1).
+    bool  upscaling = true;
+    float upscale_sharpness = 0.5f;
+    /// Frames per second the card shall reach by drawing the scene smaller when it must
+    /// (held_rate.h), never below `hold_smallest` of each side. 0: off. In no preset. It upscales
+    /// whatever `upscaling` says; render_scale is the largest size then.
+    int   hold_fps      = 0;
+    float hold_smallest = 0.5f;
 
     bool ssao       = true;
     /// Which ambient-occlusion technique, as gpu::AoTechnique's index:

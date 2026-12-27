@@ -21,7 +21,7 @@
 //   terrains       are asked in every frame. Their pieces come and go with the camera, so they
 //                  are not in the kept list, but put in between when it is handed over
 //
-// GWS_DRAW_FULL=1 keeps nothing. GWS_DRAW_VERIFY=1 also makes the list from nothing and
+// GWS_DRAW_FULL=1 keeps nothing, and so does not know what moved (moves()). GWS_DRAW_VERIFY=1 also makes the list from nothing and
 // says when the two are not the same.
 // ============================================================================
 
@@ -75,6 +75,12 @@ public:
     /// Lets go of everything. Before the caches do.
     void clear();
 
+    /// What moved since the list before, by DrawItem::moved: the matrix that takes a point of
+    /// it (in the world, now) to where that point was then. [0] is for all that stands still.
+    /// Who adds draws of its own to the list (a character) adds its way here, until the next build().
+    const std::vector<glm::mat4>& moves() const { return moves_; }
+    std::vector<glm::mat4>&       moves() { return moves_; }
+
     /// How many objects build() has looked at the last time.
     size_t looked_at() const { return changed_.size(); }
 
@@ -98,6 +104,7 @@ private:
     bool line_up(const Entities& ents);
     void look_at_changed(const Entities& ents, const From& from);
     void look(const schizo::scene::Entity* e, const From& from, bool only_place, Known& k) const;
+    void list_moves();
     bool find(const schizo::scene::Entity& e, const From& from, Known& k);
     bool measure(const Entities& ents, const From& from, bool anew);
     void ground(const schizo::scene::Entity& e, const From& from, Known& k);
@@ -116,6 +123,8 @@ private:
     std::vector<uint32_t>                          terrains_;        // and these
     std::vector<Limit>                             limits_;
     std::vector<uint32_t>                          again_too_;      // whose model came or went
+    std::vector<glm::mat4>                         moves_{glm::mat4(1.0f)};
+    std::vector<uint32_t>                          moving_;          // whose those are; before make(): of the frame before
     std::vector<gws::renderer::gpu::DrawItem>      solid_, through_; // without the terrains
     const schizo::scene::Scene*                    scene_ = nullptr;
     const EcsSceneBridge*                          ecs_ = nullptr;

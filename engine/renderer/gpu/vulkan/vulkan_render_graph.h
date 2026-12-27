@@ -87,7 +87,11 @@ struct DrawItem {
     /// part nearer the eye than the camera's near plane is drawn (at the nearest
     /// depth) instead of being cut away.
     bool            no_near_clip  = false;
+    /// Which matrix of the frame's list of moves says where this stood a frame ago
+    /// (SceneDraws::moves); 0: it did not move.
+    uint32_t        moved         = 0;
 };
+static_assert(sizeof(DrawItem) == 104, "tens of thousands of these are copied in every frame");
 
 /**
  * @enum RenderGraphStage
@@ -296,8 +300,10 @@ public:
     };
     std::vector<StageTicks> take_stage_ticks();
 
-    /// Resize all owned attachments. No-op if dimensions match.
-    void resize(uint32_t width, uint32_t height);
+    /// Resize all owned attachments. No-op if dimensions match. `full_...`: post-processing's,
+    /// larger than the scene's when the picture is upscaled before it (picture_upscale.h).
+    void resize(uint32_t width, uint32_t height, uint32_t full_width, uint32_t full_height);
+    void resize(uint32_t width, uint32_t height) { resize(width, height, width, height); }
 
     /// Check whether the graph contains a given stage (some stages are
     /// skipped when their component is null).

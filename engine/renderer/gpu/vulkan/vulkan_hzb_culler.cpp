@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_hzb_culler.h"
+#include "drawn_part.h"
 #include "hzb_view.h"
 #include "vulkan_device.h"
 #include "camera_depth.h"
@@ -202,7 +203,7 @@ bool VulkanHzbCuller::create_pipeline() {
     VkPushConstantRange pc{};
     pc.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     pc.offset     = 0;
-    pc.size       = sizeof(int32_t) * 2;  // ivec2 dst_size
+    pc.size       = sizeof(int32_t) * 4;  // ivec2 dst_size, src_size
 
     VkPipelineLayoutCreateInfo pli{};
     pli.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -401,6 +402,8 @@ void VulkanHzbCuller::build_and_readback(VkCommandBuffer cmd) {
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
 
+    const VkExtent2D filled = drawn(config_.depth_width, config_.depth_height);
+    const glm::uvec2 half(std::max(1u, filled.width / 2), std::max(1u, filled.height / 2));
     for (uint32_t m = 0; m < mip_count_; ++m) {
         // The src for mip m is either the depth (m==0) or HZB[m-1]. For
         // m>0 we need a write→read barrier on the previous mip.
@@ -426,9 +429,10 @@ void VulkanHzbCuller::build_and_readback(VkCommandBuffer cmd) {
                                 pipeline_layout_, 0, 1,
                                 &descriptor_sets_[m], 0, nullptr);
 
-        int32_t pc[2] = {
-            static_cast<int32_t>(std::max(1u, hzb_width_  >> m)),
-            static_cast<int32_t>(std::max(1u, hzb_height_ >> m)),
+        const int32_t pc[4] = {
+            static_cast<int32_t>(std::max(1u, half.x >> m)), static_cast<int32_t>(std::max(1u, half.y >> m)),
+            static_cast<int32_t>(m == 0 ? filled.width  : std::max(1u, half.x >> (m - 1))),
+            static_cast<int32_t>(m == 0 ? filled.height : std::max(1u, half.y >> (m - 1))),
         };
         vkCmdPushConstants(cmd, pipeline_layout_,
                            VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
@@ -465,7 +469,9 @@ void VulkanHzbCuller::build_and_readback(VkCommandBuffer cmd) {
     region.imageSubresource.mipLevel       = config_.readback_mip;
     region.imageSubresource.baseArrayLayer = 0;
     region.imageSubresource.layerCount     = 1;
-    region.imageExtent = { readback_width_, readback_height_, 1 };
+    const glm::uvec2 back(std::clamp(half.x >> config_.readback_mip, 1u, readback_width_), std::clamp(half.y >> config_.readback_mip, 1u, readback_height_));
+    readback_size_[write_slot_] = back;
+    region.imageExtent = { back.x, back.y, 1 };
     VkBuffer dst = readback_buffer_[write_slot_];
     // The host read this slot's last contents before this frame was recorded.
     VkBufferMemoryBarrier hb{};
@@ -498,7 +504,9 @@ void VulkanHzbCuller::build_and_readback(VkCommandBuffer cmd) {
 void VulkanHzbCuller::pull_readback(uint32_t slot) {
     slot %= kReadbackSlots;
     if (!enabled_ || readback_mapped_[slot] == nullptr) return;
-    const size_t bytes = cpu_hzb_.size() * sizeof(float);
+    if (readback_size_[slot].x == 0) return;      // never filled
+    cpu_size_ = readback_size_[slot];
+    const size_t bytes = static_cast<size_t>(cpu_size_.x) * cpu_size_.y * sizeof(float);
     std::memcpy(cpu_hzb_.data(), readback_mapped_[slot], bytes);
     cpu_hzb_valid_ = true;
 }
@@ -549,7 +557,7 @@ void VulkanHzbCuller::test_visibility(const glm::vec3* aabb_mins,
         const glm::vec3& mn = aabb_mins[i];
         const glm::vec3& mx = aabb_maxs[i];
 
-        const HzbVerdict v = hzb_test_box(cpu_hzb_.data(), readback_width_, readback_height_, view_proj, mn, mx, moved);
+        const HzbVerdict v = hzb_test_box(cpu_hzb_.data(), cpu_size_.x, cpu_size_.y, view_proj, mn, mx, moved);
         if (v == HzbVerdict::AtTheEye) return 1;
         reason_[i] = v == HzbVerdict::OffScreen ? 1 : v == HzbVerdict::PartlyOff ? 2 : 3;
         // Off the old picture's screen it knew nothing about it: drawn, unless it is

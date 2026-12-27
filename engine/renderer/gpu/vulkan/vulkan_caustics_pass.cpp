@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_caustics_pass.h"
+#include "drawn_part.h"
 #include "vulkan_inline_update.h"   // the block in the command stream
 #include "vulkan_device.h"
 #include "vulkan_scene_mesh.h"
@@ -687,6 +688,7 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
                           casters.size(), receivers.size(), in_box.size(), side_);
     }
     if (!active_) uniforms_.params.x = 0.0f;
+    uniforms_.drawn = glm::vec4(drawn_part().share(), 0.0f, 0.0f);
     cmd_update_uniform(cmd, ubo_, &uniforms_, sizeof(uniforms_));
     // Off: the readers only need the images in their layouts, which the first run left.
     if (!active_ && readied_) return;
@@ -871,7 +873,8 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
     const bool other_reflects = !casters.empty();
     if (other_reflects) splat(splat_fb_, R, R, {0, 1}, static_cast<float>(R));
     else                splat(splat_fb_, R, R, {0}, static_cast<float>(R));
-    splat(screen_fb_, screen_w_, screen_h_, {2}, side_);
+    const VkExtent2D filled = drawn(screen_w_, screen_h_);
+    splat(screen_fb_, filled.width, filled.height, {2}, side_);
     readied_ = true;
 }
 

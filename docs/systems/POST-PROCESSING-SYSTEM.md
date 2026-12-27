@@ -6,6 +6,7 @@ code is `engine/renderer/gpu/vulkan/vulkan_post_processing.*`, the shaders are
 
 ## The order
 
+0. **Upscaling**, with a render scale below 100 % or a held frame rate, makes the full-size picture.
 1. **Auto-exposure** measures how bright the scene is and adapts to it.
 2. **Bloom** spreads light from what is brighter than white.
 3. **Tone map** brings the HDR colours into the display's range.
@@ -19,7 +20,7 @@ The game's UI is drawn after these and is not changed by them.
 
 ## What is kept
 
-The quality preset, render scale, ray tracing, caustics, ambient occlusion,
+The quality preset, render scale, upscaling and its sharpness, the held frame rate, ray tracing, caustics, ambient occlusion,
 reflections, clouds on or off, and the fog, shadow and detail settings are kept per
 machine. A scene keeps its sky, its fog and **Sky ignores exposure**.
 
@@ -61,6 +62,61 @@ flashes, fire, sparks, the sun. Particle colours above 1 bloom.
 
 ## Anti-aliasing
 
-FXAA is the only anti-aliasing there is. The renderer has a pass for temporal
-anti-aliasing, but it is off: it needs motion vectors and a jittered projection
-first, and the engine has neither.
+At 100 % render scale FXAA smooths the edges. Below that, upscaling does it as well.
+
+## Upscaling
+
+With a render scale below 100 % the scene is drawn small. AMD's FSR 3.1 then makes the full-size
+picture out of several small ones: the camera is shifted by a part of a pixel in every frame, so
+each shows a little more. It runs on every card, as the engine's own shaders; there is no file
+of AMD's to pass on.
+
+- **Render scale** sets the size (67 % is a good start), **Upscaling** switches it, and
+  **Sharpness** brings back what the averaging takes. Without upscaling, the small picture is
+  stretched. All three work at once, without a restart.
+- Everything up to the exposure is drawn small. Bloom, tone map, FXAA, the colour effects and the
+  game's UI work at full size.
+- Textures are read finer than the small picture asks for (`VulkanGBuffer::set_texture_bias`).
+- Known limits: glass, particles and water have no motion of their own and may leave a faint trail.
+
+Code: `third_party/fsr3/` (AMD's shaders, changes marked `GWS:`), `tools/upscale_*.comp`,
+`vulkan_upscaler.h` (the pass), `upscale_frame.h` (the shift, and what a frame hands over),
+`picture_upscale.h` (when, and at which sizes).
+
+## Holding a frame rate
+
+**Hold frame rate** draws the scene smaller while the graphics card needs too long for a frame, and
+larger again when there is time. Upscaling makes the full size out of it, so it is always on then.
+
+- **Frames per second** is what shall be reached. A tenth of the time is kept in hand.
+- **Render scale** is the largest size, **Smallest size** a part of that which it never goes below.
+- Games set it by name: `hold_fps` ([GAME_UI.md](GAME_UI.md)).
+- It helps when the graphics card is the slow part. Scripts, physics and a slow processor are not
+  made faster by it.
+- The number of frames is not capped by it. VSync does that.
+
+The pictures the scene is drawn into keep their size; a frame fills their upper left part
+(`drawn_part.h`), in steps of 8 pixels. A new pass asks `drawn(width, height)` how much to fill
+and calls `draw_into_part()`; its shader includes `drawn_part.glsl` and reads screen pictures with
+`seen()`. While a frame rate is held, `GWS_TEST_PART=0.6` draws that part of each side, and
+`0.5,1,120` goes there and back in 120 frames.
+
+Code: `held_share.h` (how large the next frame is), `held_rate.h` (the card's time).
+
+## How the picture moves
+
+`VulkanMotionPass` can tell for each point how far it has come on the screen since the last
+frame. Upscaling uses it. Without that it is off, and an off pass costs nothing and takes no memory.
+
+- **The camera** first: every point, worked out from the finished depth.
+- **What moved itself** is drawn again over that. `SceneDraws::moves()` lists where moved
+  objects were a frame ago.
+- **Characters** are drawn with the pose they had in the last frame.
+- **When there is no last picture** (the first frame, another scene, another window size,
+  Play that begins or ends, a jump of more than 8 m), nothing has moved. `LastView` decides that.
+
+**View > Debug switches > Rendering > Motion view** (`GWS_MOTION_VIEW=1`) shows it as colours:
+grey stands still, redder goes right, greener goes down.
+
+Plants that sway and the sea's waves count as standing still. Their motion is a few
+millimetres in a frame.

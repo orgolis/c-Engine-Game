@@ -64,8 +64,9 @@ struct CausticUniforms {
     glm::mat4 cam_vp{1.0f};          // the eye (the screen)
     glm::mat4 cam_inv_vp{1.0f};
     glm::vec4 cam_pos{0.0f};
+    glm::vec4 drawn{1.0f};      // xy: the part of the eye's depth that is drawn (drawn_part.h)
 };
-static_assert(sizeof(CausticUniforms) == 384, "CausticUniforms must match caustic_photons.comp");
+static_assert(sizeof(CausticUniforms) == 400, "CausticUniforms must match caustic_photons.comp");
 
 class VulkanCausticsPass {
 public:

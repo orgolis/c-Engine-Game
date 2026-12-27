@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_ssr_pass.h"
+#include "drawn_part.h"
 #include "vulkan_device.h"
 #include "vulkan_g_buffer.h"
 #include "ssr_spirv.h"
@@ -728,8 +729,9 @@ void VulkanSsrPass::execute(VkCommandBuffer cmd,
     pc.camera_pos[1] = camera_position.y;
     pc.camera_pos[2] = camera_position.z;
     pc.camera_pos[3] = 0.0f;
-    pc.output_w  = static_cast<int32_t>(width_);
-    pc.output_h  = static_cast<int32_t>(height_);
+    const VkExtent2D filled = drawn(width_, height_);
+    pc.output_w  = static_cast<int32_t>(filled.width);
+    pc.output_h  = static_cast<int32_t>(filled.height);
     pc.max_distance  = config_.max_distance;
     pc.thickness     = config_.thickness;
     pc.num_steps     = config_.num_steps;
@@ -747,8 +749,8 @@ void VulkanSsrPass::execute(VkCommandBuffer cmd,
     vkCmdPushConstants(cmd, compute_layout_, VK_SHADER_STAGE_COMPUTE_BIT,
                        0, sizeof(pc), &pc);
 
-    const uint32_t gx = (width_ + 7) / 8;
-    const uint32_t gy = (height_ + 7) / 8;
+    const uint32_t gx = (filled.width + 7) / 8;
+    const uint32_t gy = (filled.height + 7) / 8;
     vkCmdDispatch(cmd, gx, gy, 1);
 
     // Transition reflection target to SHADER_READ_ONLY for the composite pass.
@@ -766,21 +768,15 @@ void VulkanSsrPass::execute(VkCommandBuffer cmd,
     rpi.renderPass        = composite_render_pass_;
     rpi.framebuffer       = composite_framebuffer_;
     rpi.renderArea.offset = {0, 0};
-    rpi.renderArea.extent = {width_, height_};
+    rpi.renderArea.extent = drawn(width_, height_);
     vkCmdBeginRenderPass(cmd, &rpi, VK_SUBPASS_CONTENTS_INLINE);
 
-    VkViewport vp_state{};
-    vp_state.width  = static_cast<float>(width_);
-    vp_state.height = static_cast<float>(height_);
-    vp_state.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &vp_state);
-    VkRect2D sc{}; sc.extent = {width_, height_};
-    vkCmdSetScissor(cmd, 0, 1, &sc);
+    draw_into_part(cmd, width_, height_);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, composite_pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             composite_layout_, 0, 1, &composite_set_, 0, nullptr);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdDraw(cmd, 3, 1, 0, share_as_instance());
     vkCmdEndRenderPass(cmd);
 }
 

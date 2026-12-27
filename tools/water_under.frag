@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 #include "depth.glsl"
 // Under the water (W6.1): with the eye in a body of water, everything seen
 // through it -- the bed, the banks, the surface from below -- is dimmed by
@@ -98,6 +99,7 @@ vec3 shafts(vec3 cam, vec3 dir, float dist, float level, vec3 L, vec3 absorb, fl
 }
 
 void main() {
+    g_share = share_of(u.resolution.xy, textureSize(depthTex, 0));
     vec2 suv = gl_FragCoord.xy / u.resolution.xy;
     vec3 cam = u.cam_time.xyz;
     vec3 dir = depth_view_ray(u.inv_view_proj, suv * 2.0 - 1.0);
@@ -114,7 +116,7 @@ void main() {
 
     // How much water the eye looks through: to the scene, or to the surface
     // above (where the eye looks up through it).
-    float d = texture(depthTex, suv).r;
+    float d = seen(depthTex, suv).r;
     float scene_dist = 1e9;
     if (!depth_is_sky(d)) {
         vec4 h = u.inv_view_proj * vec4(suv * 2.0 - 1.0, d, 1.0);
@@ -139,7 +141,7 @@ void main() {
     float toward = pow(max(dot(dir, L), 0.0), 6.0);
     vec3  water  = mix(pc.deep_clarity.rgb, pc.shallow_refl.rgb, exp(-dist / (clarity * 3.0))) * light * (1.0 + toward * 2.0);
     vec3 rays = shafts(cam, dir, dist, level, L, absorb, t) * u.sun_color.xyz * 0.08;
-    vec3 seen = texture(sceneCopy, suv).rgb;
+    vec3 seen = seen(sceneCopy, suv).rgb;
     // GWS_WATER_DEBUG=13: where the sun reaches under the water (the shadow
     // map the shafts test against), on what the eye sees: lit white, in shade red.
     if (int(u.debug_view.x + 0.5) == 13 && scene_dist < 1e8) {

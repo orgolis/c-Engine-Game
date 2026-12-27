@@ -13,6 +13,7 @@
 // composite bilinearly upsamples it.
 
 #extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 #include "depth.glsl"
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -83,6 +84,7 @@ float cloud_visibility(vec3 P) {
 }
 
 void main() {
+    g_share = share_of(vec2(ub.misc.xy), imageSize(dstScatter));
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = ivec2(int(ub.misc.x), int(ub.misc.y));
     if (px.x >= size.x || px.y >= size.y) return;
@@ -93,7 +95,7 @@ void main() {
     vec3 origin = ub.camera_pos.xyz;
 
     // March endpoint: scene surface for geometry, max distance for sky.
-    float depth = texture(depthTex, uv).r;
+    float depth = seen(depthTex, uv).r;
     float max_distance = ub.params.x;
     float end_dist = max_distance;
     if (!depth_is_sky(depth)) {

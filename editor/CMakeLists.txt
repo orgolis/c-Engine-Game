@@ -218,6 +218,10 @@ target_sources(editor
         src/live_panel.cpp
         src/debug_shapes.cpp
         src/debug_view.cpp
+        src/picture_motion.cpp
+        src/picture_upscale.cpp
+        src/held_rate.cpp
+        src/held_share.cpp
         src/console_panel.cpp
         # ImGui core
         ${CMAKE_SOURCE_DIR}/third_party/imgui/imgui.cpp

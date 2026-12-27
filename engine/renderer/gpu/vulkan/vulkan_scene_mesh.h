@@ -275,6 +275,18 @@ public:
         return s > 0.0f ? camera_distance / s : camera_distance;
     }
 
+    /// The same for a camera at `eye`. To the middle of the mesh, not to where its model has
+    /// its origin: all pieces of a terrain have the same one.
+    float lod_distance_from(const glm::vec3& eye, const glm::mat4& model) const {
+        const glm::vec3 middle = (bounding_box_.min + bounding_box_.max) * 0.5f;
+        return lod_distance(glm::length(glm::vec3(model * glm::vec4(middle, 1.0f)) - eye), model);
+    }
+
+    /// A skinned mesh's vertices as they were in the last frame (SkinnedMesh::skin); null for
+    /// one that kept its shape.
+    VkBuffer shape_before() const { return shape_before_; }
+    void     set_shape_before(VkBuffer b) { shape_before_ = b; }
+
     /// Vertex input descriptors compatible with this mesh's layout. Used by
     /// the geometry pipeline at creation time.
     static VkVertexInputBindingDescription vertex_binding();
@@ -305,6 +317,7 @@ private:
     bool           has_colors_   = false;
     bool           double_sided_ = false;
     bool           lod_error_bounded_ = false;
+    VkBuffer       shape_before_ = VK_NULL_HANDLE;   // not owned
     static float   lod_distance_scale_;   // the player's detail distance (0.9.5)
     std::vector<Submesh> submeshes_;
     AABB           bounding_box_;

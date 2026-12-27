@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "drawn_part.glsl"
 #include "depth.glsl"
 // The wet shore (W3.4): ground just above a waterline is wet -- darker, and
 // glossy where the sun or the sky catches it -- in a band that laps up and
@@ -39,9 +40,10 @@ float vnoise(vec2 p) {
 }
 
 void main() {
+    g_share = share_of(u.resolution.xy, textureSize(depthTex, 0));
     if (u.field_rect.z <= 0.0) discard;
     vec2  suv = gl_FragCoord.xy / u.resolution.xy;
-    float d   = texture(depthTex, suv).r;
+    float d   = seen(depthTex, suv).r;
     if (depth_is_sky(d)) discard;
     vec4  h = u.inv_view_proj * vec4(suv * 2.0 - 1.0, d, 1.0);
     vec3  P = h.xyz / h.w;

@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_volumetric_light_pass.h"
+#include "drawn_part.h"
 #include "vulkan_inline_update.h"   // per-frame UBO data in the command stream
 #include "vulkan_device.h"
 #include "vulkan_g_buffer.h"
@@ -585,8 +586,8 @@ void VulkanVolumetricLightPass::execute(VkCommandBuffer cmd,
     ub.sun_color     = glm::vec4(sun_color_, config_.anisotropy);
     ub.params        = glm::vec4(config_.max_distance, config_.intensity,
                                  static_cast<float>(config_.num_steps), config_.shadow_bias);
-    ub.misc          = glm::vec4(static_cast<float>(scatter_w_),
-                                 static_cast<float>(scatter_h_), 0.0f, 0.0f);
+    const VkExtent2D filled = drawn(scatter_w_, scatter_h_);
+    ub.misc          = glm::vec4(static_cast<float>(filled.width), static_cast<float>(filled.height), 0.0f, 0.0f);
     ub.cloud_params  = cloud_params_;
     cmd_update_uniform(cmd, ubo_, &ub, sizeof(ub));   // not a memcpy: a frame in flight may read it
 
@@ -608,8 +609,8 @@ void VulkanVolumetricLightPass::execute(VkCommandBuffer cmd,
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, compute_pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                             compute_layout_, 0, 1, &compute_set_, 0, nullptr);
-    const uint32_t gx = (scatter_w_ + 7) / 8;
-    const uint32_t gy = (scatter_h_ + 7) / 8;
+    const uint32_t gx = (filled.width + 7) / 8;
+    const uint32_t gy = (filled.height + 7) / 8;
     vkCmdDispatch(cmd, gx, gy, 1);
 
     // Transition scatter target to SHADER_READ_ONLY for the composite.
@@ -627,21 +628,15 @@ void VulkanVolumetricLightPass::execute(VkCommandBuffer cmd,
     rpi.renderPass        = composite_render_pass_;
     rpi.framebuffer       = composite_framebuffer_;
     rpi.renderArea.offset = {0, 0};
-    rpi.renderArea.extent = {width_, height_};
+    rpi.renderArea.extent = drawn(width_, height_);
     vkCmdBeginRenderPass(cmd, &rpi, VK_SUBPASS_CONTENTS_INLINE);
 
-    VkViewport vp_state{};
-    vp_state.width    = static_cast<float>(width_);
-    vp_state.height   = static_cast<float>(height_);
-    vp_state.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &vp_state);
-    VkRect2D sc{}; sc.extent = {width_, height_};
-    vkCmdSetScissor(cmd, 0, 1, &sc);
+    draw_into_part(cmd, width_, height_);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, composite_pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             composite_layout_, 0, 1, &composite_set_, 0, nullptr);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdDraw(cmd, 3, 1, 0, share_as_instance());
     vkCmdEndRenderPass(cmd);
 }
 

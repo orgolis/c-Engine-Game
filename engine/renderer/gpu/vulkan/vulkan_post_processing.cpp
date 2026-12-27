@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_post_processing.h"
+#include "drawn_part.h"
 #include "vulkan_device.h"
 #include "vulkan_shader_registry.h"
 #include "post_proc_tonemap_spirv.h" // pre-compiled SPIR-V fallback for GCC builds
@@ -1542,7 +1543,7 @@ void VulkanPostProcessing::apply_tone_mapping(VkCommandBuffer cmd) {
                        0, sizeof(pc), &pc);
 
     // Fullscreen triangle: 3 vertices, no vertex buffer, derived from gl_VertexIndex.
-    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdDraw(cmd, 3, 1, 0, share_as_instance());   // it reads the depth
 
     vkCmdEndRenderPass(cmd);
 }
@@ -2072,7 +2073,7 @@ bool VulkanPostProcessing::init_auto_exposure_resources() {
 
     VkPushConstantRange pr{};
     pr.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    pr.size       = sizeof(float) * 8;
+    pr.size       = sizeof(float) * 10;
     VkPipelineLayoutCreateInfo pli{};
     pli.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pli.setLayoutCount         = 1;
@@ -2189,6 +2190,7 @@ void VulkanPostProcessing::apply_auto_exposure(VkCommandBuffer cmd, float delta_
         float min_exposure;
         float max_exposure;
         float near_depth;
+        glm::ivec2 depth_size;
     } pc{};
     pc.w = static_cast<int32_t>(config_.width);
     pc.h = static_cast<int32_t>(config_.height);
@@ -2198,6 +2200,7 @@ void VulkanPostProcessing::apply_auto_exposure(VkCommandBuffer cmd, float delta_
     pc.min_exposure = 0.05f;
     pc.max_exposure = 8.0f;
     pc.near_depth   = meter_near_depth_;
+    pc.depth_size   = drawn_part().of.x != 0 ? drawn_part().size : glm::uvec2(config_.width, config_.height);
     vkCmdPushConstants(cmd, auto_exposure_layout_, VK_SHADER_STAGE_COMPUTE_BIT,
                        0, sizeof(pc), &pc);
     vkCmdDispatch(cmd, 1, 1, 1);

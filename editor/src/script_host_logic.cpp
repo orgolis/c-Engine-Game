@@ -575,7 +575,7 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     r.fn("settings.set", ST, "Set Setting", [s](std::string name, std::string value) {
         return API && API->set_setting && API->set_setting(API->ctx, name.c_str(), value.c_str());
     }, {"Name", "Value", "Done"}).tip("A game setting by name: quality (Low/Medium/High), ambient_occlusion, reflections, clouds, "
-                                     "volumetric (On/Off), shadow_quality (Low..Ultra), render_scale (50%..100%, on restart), "
+                                     "volumetric (On/Off), shadow_quality (Low..Ultra), render_scale (50%..100%), hold_fps (Off, 30..144), "
                                      "vsync (on restart), fov (Camera or degrees), mouse_sensitivity, invert_y (On/Off).");
     r.pure("settings.get", ST, "Get Setting", [s](std::string name) {
         char buf[64] = {};

@@ -26,13 +26,14 @@ layout(set = 0, binding = 1, r32f) uniform writeonly image2D dst;
 
 layout(push_constant) uniform PC {
     ivec2 dst_size;
+    ivec2 src_size;   // what is drawn of the source, which may be larger
 } pc;
 
 void main() {
     ivec2 dst_coord = ivec2(gl_GlobalInvocationID.xy);
     if (dst_coord.x >= pc.dst_size.x || dst_coord.y >= pc.dst_size.y) return;
 
-    ivec2 size = textureSize(src, 0);
+    ivec2 size = pc.src_size;
     ivec2 from = dst_coord * 2;
     ivec2 to   = min(from + 1 + (size & 1), size - 1);
     float furthest = 1.0;

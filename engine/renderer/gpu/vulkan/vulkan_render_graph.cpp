@@ -637,7 +637,10 @@ void VulkanRenderGraph::record_post_process(VkCommandBuffer cmd, const StageReco
     }
 }
 
-void VulkanRenderGraph::resize(uint32_t width, uint32_t height) {
+void VulkanRenderGraph::resize(uint32_t width, uint32_t height, uint32_t full_width, uint32_t full_height) {
+    if (config_.post_processing != nullptr) {      // (does nothing at the size it has)
+        config_.post_processing->resize(full_width, full_height);
+    }
     if (width == config_.width && height == config_.height) {
         return;
     }
@@ -648,9 +651,6 @@ void VulkanRenderGraph::resize(uint32_t width, uint32_t height) {
     }
     if (config_.lighting != nullptr) {
         config_.lighting->resize(width, height);
-    }
-    if (config_.post_processing != nullptr) {
-        config_.post_processing->resize(width, height);
     }
 }
 

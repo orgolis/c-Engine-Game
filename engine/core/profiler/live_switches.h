@@ -82,6 +82,8 @@ enum class When : uint8_t { Live, Start };
       "without it they are made beside the picture, near ones first (to compare)", "")                              \
     X(TerrainFull,   "GWS_TERRAIN_FULL",   "Rendering", Flag, Live, 0, 1, "Ground in full detail",                  \
       "Every piece of a terrain as fine as it gets, however far away and however many (to compare)", "")            \
+    X(MotionView,    "GWS_MOTION_VIEW",    "Rendering", Flag, Live, 0, 1, "Motion view",                            \
+      "How far each point has come on the screen since the last frame, as colours. Grey: it stands still", "")      \
     X(FramePacing,   "GWS_FRAME_PACING",   "Rendering", Int, Live, 0, 3, "Frame pacing (vsync)",                    \
       "With vsync on, a frame starts once the one before last is on screen, so every frame is one refresh long, "   \
       "or once the one before that is, when the work does not fit (VK_KHR_present_wait; without it the frame time " \

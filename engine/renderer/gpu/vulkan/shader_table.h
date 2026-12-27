@@ -28,6 +28,7 @@
 #include "cloud_spirv.h"
 #include "ddgi_spirv.h"
 #include "debug_lines_spirv.h"
+#include "motion_spirv.h"
 #include "equirect_to_cubemap_spirv.h"
 #include "foliage_voxel_spirv.h"
 #include "froxel_fog_spirv.h"
@@ -58,6 +59,7 @@
 #include "transmission_back_spirv.h"
 #include "transparent_composite_spirv.h"
 #include "transparent_pass_spirv.h"
+#include "upscale_spirv.h"
 #include "volumetric_light_spirv.h"
 #include "vxao_spirv.h"
 #include "water_fft_spirv.h"
@@ -142,6 +144,20 @@
     GWS_SHADER_ROW(X, "particle.frag", "", kParticleFragSpv)                                                  \
     GWS_SHADER_ROW(X, "debug_lines.vert", "", kDebugLinesVertSpv)                                             \
     GWS_SHADER_ROW(X, "debug_lines.frag", "", kDebugLinesFragSpv)                                             \
+    GWS_SHADER_ROW(X, "motion.vert", "", kMotionVertSpv)                                                      \
+    GWS_SHADER_ROW(X, "motion_camera.frag", "", kMotionCameraFragSpv)                                         \
+    GWS_SHADER_ROW(X, "motion_object.frag", "", kMotionObjectFragSpv)                                         \
+    GWS_SHADER_ROW(X, "motion_view.frag", "", kMotionViewFragSpv)                                             \
+    GWS_SHADER_ROW(X, "motion_skinned.vert", "", kMotionSkinnedVertSpv)                                       \
+    GWS_SHADER_ROW(X, "motion_object.frag", "-DGWS_SKINNED", kMotionSkinnedFragSpv)                           \
+    GWS_SHADER_ROW(X, "upscale_prepare_inputs.comp", "", kUpscalePrepareInputsSpv)                            \
+    GWS_SHADER_ROW(X, "upscale_luma_pyramid.comp", "", kUpscaleLumaPyramidSpv)                                \
+    GWS_SHADER_ROW(X, "upscale_shading_change_pyramid.comp", "", kUpscaleShadingChangePyramidSpv)             \
+    GWS_SHADER_ROW(X, "upscale_shading_change.comp", "", kUpscaleShadingChangeSpv)                            \
+    GWS_SHADER_ROW(X, "upscale_prepare_reactivity.comp", "", kUpscalePrepareReactivitySpv)                    \
+    GWS_SHADER_ROW(X, "upscale_luma_instability.comp", "", kUpscaleLumaInstabilitySpv)                        \
+    GWS_SHADER_ROW(X, "upscale_accumulate.comp", "", kUpscaleAccumulateSpv)                                   \
+    GWS_SHADER_ROW(X, "upscale_rcas.comp", "", kUpscaleRcasSpv)                                               \
     GWS_SHADER_ROW(X, "auto_exposure.comp", "", kAutoExposureSpv)                                             \
     GWS_SHADER_ROW(X, "post_proc_tonemap.vert", "", kTonemapVertSpv)                                          \
     GWS_SHADER_ROW(X, "post_proc_tonemap.frag", "", kTonemapFragSpv)                                          \

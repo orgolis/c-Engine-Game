@@ -13,7 +13,10 @@
 
 #include <spdlog/spdlog.h>
 
+#include <glm/gtc/matrix_inverse.hpp>
+
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -49,6 +52,16 @@ struct SceneDraws::Known {
     uint64_t                         version  = 0;           // of that file
     uint64_t                         hash     = 0;           // of a material of the object's own; 0: from a file
     glm::mat4                        place{1.0f};
+    glm::mat4                        before{1.0f};           // where it was in the list before, if it stands elsewhere now
+    bool                             placed = false;         // `place` was in the list before
+    bool                             went   = false;         // from `before` to `place`
+    uint32_t                         moved  = 0;             // DrawItem::moved
+
+    void go(const glm::mat4& to) {
+        if (placed && !went && to != place) { before = place; went = true; }
+        place  = to;
+        placed = true;
+    }
     std::vector<DrawItem>            pieces;                 // a terrain's draws. `draws` does not count them
 
     /// True when it is not what it was: the lists have to be laid out anew.
@@ -103,6 +116,7 @@ void SceneDraws::forget() {
     strays_.clear();
     terrains_.clear();
     limits_.clear();
+    moving_.clear();
     solid_.clear();
     through_.clear();
     scene_  = nullptr;
@@ -160,7 +174,7 @@ void SceneDraws::look(const sc::Entity* e, const From& from, bool only_place, Kn
         k.kind      = Known::Nothing;
         k.limit     = 0.0f;
         k.has_place = true;
-        if (!e || !e->IsActiveInHierarchy()) return;
+        if (!e || !e->IsActiveInHierarchy()) { k.placed = false; return; }
 
         const auto mr = e->GetComponent<sc::MeshRendererComponent>();
         k.renderer = mr.get();
@@ -174,13 +188,29 @@ void SceneDraws::look(const sc::Entity* e, const From& from, bool only_place, Kn
         else if (k.shape)                                   k.kind = Known::Shape;
         k.limit    = mr && (k.kind == Known::Model || k.kind == Known::Shape) ? mr->GetMaxViewDistance() : 0.0f;
     }
-    if (k.kind == Known::Nothing) return;      // nobody asks where nothing is
+    if (k.kind == Known::Nothing) { k.placed = false; return; }      // nobody asks where nothing is
 
     // Its place from the ECS, which has worked it out for this frame already. Not from the
     // object: asking that fills in what is kept of its parents, and two threads must not.
     const glm::mat4* at = from.ecs ? from.ecs->world_matrix(e->GetTransform()) : nullptr;
     k.has_place = at != nullptr;
-    if (at) k.place = *at;
+    if (at) k.go(*at);
+}
+
+/// moves_, from the objects that went elsewhere in this frame.
+void SceneDraws::list_moves() {
+    moves_.resize(1);
+    moving_.clear();
+    for (const uint32_t i : changed_) {
+        Known& k = known_[at_[i]];
+        if (!std::exchange(k.went, false) || k.draws == 0) continue;
+        // One that is flat has no way back from its place.
+        const glm::mat4 way = k.before * glm::affineInverse(k.place);
+        if (!std::isfinite(glm::dot(way[0] + way[1] + way[2] + way[3], glm::vec4(1.0f)))) continue;
+        k.moved = static_cast<uint32_t>(moves_.size());
+        moves_.push_back(way);
+        moving_.push_back(i);
+    }
 }
 
 /// look() at every object that changed since the last time, into changed_. And strays_ and terrains_.
@@ -365,6 +395,7 @@ void SceneDraws::put(const Known& k) {
             d          = items[j];
             d.model    = k.place * items[j].model;
             d.is_blend = see;
+            d.moved    = k.moved;
             if (one) d.material = k.material.get();
         }
         return;
@@ -376,6 +407,7 @@ void SceneDraws::put(const Known& k) {
     d.material = k.material.get();
     d.model    = k.place;
     d.is_blend = see;
+    d.moved    = k.moved;
 }
 
 /// Every object's draws, one after the other.
@@ -423,6 +455,9 @@ void SceneDraws::make(const sc::Scene& scene, const From& from, bool full) {
 
     bool lay_out = false;      // the draws have other places in the lists than before
     changed_.clear();
+    // Who moved in the frame before stands still now, as far as is known.
+    for (const uint32_t i : moving_) known_[at_[i]].moved = 0;
+    const std::vector<uint32_t> stopped = std::exchange(moving_, {});
     {
         GWS_PROFILE_ZONE("draw.classify");
         lay_out = line_up(ents);
@@ -452,8 +487,9 @@ void SceneDraws::make(const sc::Scene& scene, const From& from, bool full) {
         again_  = false;
         for (const uint32_t i : changed_)
             if (ents[i]) lay_out |= find(*ents[i], from, known_[at_[i]]);
-        for (const uint32_t i : strays_)   known_[at_[i]].place = ents[i]->GetTransform()->GetWorldMatrix();
+        for (const uint32_t i : strays_)   known_[at_[i]].go(ents[i]->GetTransform()->GetWorldMatrix());
         lay_out |= measure(ents, from, lay_out);
+        list_moves();
         for (const uint32_t i : terrains_) ground(*ents[i], from, known_[at_[i]]);
     }
     {
@@ -462,6 +498,8 @@ void SceneDraws::make(const sc::Scene& scene, const From& from, bool full) {
             put_all();
             return;
         }
+        for (const uint32_t i : stopped)
+            if (known_[at_[i]].moved == 0) put(known_[at_[i]]);
         spread(parts_of(changed_.size()), kPart, [&](size_t p) {      // (strays are always among them)
             for (size_t c = p * kPart, last = std::min(changed_.size(), c + kPart); c < last; ++c) put(known_[at_[changed_[c]]]);
         });

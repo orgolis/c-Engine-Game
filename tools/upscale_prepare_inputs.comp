@@ -1,0 +1,4 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "upscale_options.glsl"
+#include "../third_party/fsr3/ffx_fsr3upscaler_prepare_inputs_pass.glsl"

@@ -91,7 +91,7 @@ the two answers. Clouds dim the sun under both.
 | Shadow distance | 60 m | 120 m | 250 m |
 | Detail distance | 0.75 | 1 | 1.5 |
 
-Render scale and ray tracing take effect at the next start. The settings are kept
+Ray tracing takes effect at the next start. The settings are kept
 per machine (`editor/src/render_settings.cpp`), and an exported game has its own
 file.
 

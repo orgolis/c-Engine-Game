@@ -20,12 +20,16 @@
 //   [11] no shader goes by the old numbers
 //   [12] a cluster of triangles is left out for showing its back only when the card
 //        would drop every one of them (cluster_faces_away)
+//   [13] how far a point has come on the screen since the last frame, and when there is
+//        no last frame to go on from (LastView)
 // ============================================================================
 
 #include "camera_depth.h"
 #include "culling.h"
 #include "hzb_test.h"
 #include "hzb_view.h"
+#include "last_view.h"
+#include "upscale_frame.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <meshoptimizer.h>
@@ -561,6 +565,73 @@ int main(int, char** argv) {
         std::printf("       %d clusters, %d show only backs, %d of them found, %d wrongly\n", asked, all_backs, left_out, wrong);
         check(wrong == 0, "none is left out that shows a front, stretched or far from the middle of the world too");
         check(left_out * 2 > all_backs && all_backs > asked / 10, "and more than half of those that only show backs are found");
+    }
+
+    {
+        std::printf("[13] motion on the screen\n");
+        const glm::mat4 proj = camera_depth(glm::perspective(glm::radians(60.0f), 16.0f / 9.0f, 0.1f, 1000.0f));
+        const auto view = [&](const glm::vec3& eye) { return proj * glm::lookAt(eye, eye + glm::vec3(0, 0, -1), glm::vec3(0, 1, 0)); };
+        const glm::vec3 wall(1.0f, 2.0f, -10.0f), aside(0.1f, 0.0f, 0.0f);
+        const auto is = [](const glm::vec2& a, const glm::vec2& b) { return glm::length(a - b) < 1e-6f; };
+        LastView v;
+        v.frame(view(glm::vec3(0)), glm::vec3(0));
+        check(!v.goes_on() && is(motion_of(v, wall), glm::vec2(0)), "the first frame: no motion, and nothing to go on from");
+        v.frame(view(aside), aside);
+        // The camera went 0.1 m to the right, so what is 10 m ahead goes left, by its share of the picture's width there.
+        const float width = 2.0f * 10.0f * std::tan(glm::radians(30.0f)) * 16.0f / 9.0f;
+        check(v.goes_on() && is(motion_of(v, wall), {-0.1f / width, 0.0f}), "the camera goes right: a wall goes left");
+        const glm::mat4 way = glm::translate(glm::mat4(1.0f), -aside);      // it stood 0.1 m to the left
+        check(is(motion_of(v, wall, way), glm::vec2(0)), "what goes along with it stays where it is on the screen");
+        v.frame(view(aside), aside);
+        check(is(motion_of(v, wall), glm::vec2(0)) && is(motion_of(v, wall, way), {0.1f / width, 0.0f}), "the camera stands: only what moved has come");
+        v.frame(view(glm::vec3(0, 0, 50)), glm::vec3(0, 0, 50));
+        check(!v.goes_on() && is(motion_of(v, wall, way), glm::vec2(0)), "a jump is a cut: nothing has motion, nor does what moved");
+        v.frame(view(glm::vec3(0, 0, 51)), glm::vec3(0, 0, 51));
+        check(v.goes_on(), "and the frame after goes on again");
+        v.forget();
+        v.frame(view(glm::vec3(0, 0, 51)), glm::vec3(0, 0, 51));
+        check(!v.goes_on(), "but not from a picture that was not drawn");
+    }
+
+    std::printf("[4] a small picture shown large\n");
+    {
+        using namespace gws::renderer::gpu;
+        const int steps = shift_steps(1280, 1920);
+        glm::vec2 sum(0.0f);
+        bool inside = true, all_new = true;
+        std::vector<glm::vec2> seen;
+        for (int k = 0; k < steps; ++k) {
+            const glm::vec2 s = shift_of(static_cast<uint64_t>(k), steps);
+            inside = inside && std::fabs(s.x) <= 0.5f && std::fabs(s.y) <= 0.5f;
+            for (const glm::vec2& o : seen) all_new = all_new && glm::length(o - s) > 0.02f;
+            seen.push_back(s);
+            sum += s;
+        }
+        check(steps == 18 && shift_steps(960, 1920) == 32 && shift_steps(1920, 1920) == 8, "the smaller the picture, the more places the shift goes through");
+        check(inside && all_new && glm::length(sum / static_cast<float>(steps)) < 0.06f, "all of them within the pixel, no two alike, and even about its middle");
+        check(shift_of(static_cast<uint64_t>(steps), steps) == shift_of(0, steps), "then it begins again");
+
+        const glm::mat4 p = lens(0.1f, 25000.0f), q = shifted(p, {0.25f, -0.5f}, 1280, 688);
+        const auto pixel = [](const glm::mat4& m, const glm::vec3& at) {
+            const glm::vec4 c = m * glm::vec4(at, 1.0f);
+            return glm::vec2(c) / c.w * 0.5f * glm::vec2(1280.0f, 688.0f);
+        };
+        bool same = true;
+        for (const glm::vec3 at : {glm::vec3(1, 2, -5), glm::vec3(-30, 4, -80), glm::vec3(0, 0, -9000)}) {
+            same = same && glm::length(pixel(q, at) - pixel(p, at) - glm::vec2(0.25f, -0.5f)) < 2e-3f;
+            same = same && std::fabs(depth_at(p, -at.z) - depth_at(q, -at.z)) < 1e-9f;
+        }
+        check(same, "near and far move by the same part of a pixel, and no depth changes");
+
+        UpscaleConstants c;
+        next_frame(c, {1280, 688}, {1920, 1032}, {1920, 1032}, p, {0.1f, 0.2f}, 0.016f, true);
+        bool back = true;
+        for (const float d : {0.2f, 3.0f, 900.0f}) back = back && std::fabs(c.depth_to_view.y / (depth_at(p, d) - c.depth_to_view.x) - d) < d * 2e-3f;
+        check(back, "a distance comes back out of its depth");
+        next_frame(c, {1280, 688}, {1920, 1032}, {1920, 1032}, p, {0.3f, 0.4f}, 5.0f, false);
+        check(c.frame == 1.0f && c.shift_before == glm::vec2(0.1f, 0.2f) && c.seconds == 1.0f, "the frame after knows the last shift, and a long wait counts as a second");
+        next_frame(c, {1280, 688}, {1920, 1032}, {1920, 1032}, p, {0.3f, 0.4f}, 0.016f, true);
+        check(c.frame == 0.0f, "a cut begins anew");
     }
 
     std::printf("\n%d passed, %d failed\n", g_passed, g_failed);

@@ -4,6 +4,7 @@
  */
 
 #include "vulkan_water_pass.h"
+#include "drawn_part.h"
 #include "hzb_view.h"
 #include "vulkan_inline_update.h"   // per-frame UBO data in the command stream
 #include "vulkan_device.h"
@@ -1023,7 +1024,7 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
             VkImageCopy region{};
             region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             region.dstSubresource = region.srcSubresource;
-            region.extent = {std::max(1u, width_), std::max(1u, height_), 1};
+            region.extent = {drawn(width_, height_).width, drawn(width_, height_).height, 1};
             vkCmdCopyImage(cmd, scene_src_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            copy_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         }
@@ -1041,7 +1042,8 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
                              0, nullptr, 0, nullptr, copy_scene ? 2u : 1u, b);
         copy_ready_ = true;
     }
-    u.resolution = glm::vec4(static_cast<float>(width_), static_cast<float>(height_), copy_scene ? 1.0f : 0.0f, 0);
+    const VkExtent2D filled = drawn(width_, height_);
+    u.resolution = glm::vec4(static_cast<float>(filled.width), static_cast<float>(filled.height), copy_scene ? 1.0f : 0.0f, 0);
     time_now_ = time_seconds;
     for (uint32_t i = 0; i < kRipples; ++i) u.ripples[i] = ripples_[i];
     flush_grid(cmd, map_grid_);
@@ -1068,18 +1070,12 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
     rb.sType             = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     rb.renderPass        = render_pass_;
     rb.framebuffer       = framebuffer_;
-    rb.renderArea.extent = {width_, height_};
+    rb.renderArea.extent = drawn(width_, height_);
     rb.clearValueCount   = 2;
     rb.pClearValues      = clears;
     vkCmdBeginRenderPass(cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
 
-    VkViewport vp{};
-    vp.width    = static_cast<float>(width_);
-    vp.height   = static_cast<float>(height_);
-    vp.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-    VkRect2D sc{{0, 0}, {width_, height_}};
-    vkCmdSetScissor(cmd, 0, 1, &sc);
+    draw_into_part(cmd, width_, height_);
 
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_,
                             0, 1, &set_, 0, nullptr);
@@ -1136,7 +1132,7 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
         VkImageCopy region{};
         region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.dstSubresource = region.srcSubresource;
-        region.extent = {std::max(1u, width_), std::max(1u, height_), 1};
+        region.extent = {drawn(width_, height_).width, drawn(width_, height_).height, 1};
         vkCmdCopyImage(cmd, scene_src_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        copy_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         b[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -1159,15 +1155,9 @@ void VulkanWaterPass::execute_under(VkCommandBuffer cmd) {
     VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rb.renderPass        = under_rp_;
     rb.framebuffer       = under_fb_;
-    rb.renderArea.extent = {width_, height_};
+    rb.renderArea.extent = drawn(width_, height_);
     vkCmdBeginRenderPass(cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
-    VkViewport vp{};
-    vp.width    = static_cast<float>(width_);
-    vp.height   = static_cast<float>(height_);
-    vp.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-    VkRect2D sc{{0, 0}, {width_, height_}};
-    vkCmdSetScissor(cmd, 0, 1, &sc);
+    draw_into_part(cmd, width_, height_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set_, 0, nullptr);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, under_pipeline_);
     vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
