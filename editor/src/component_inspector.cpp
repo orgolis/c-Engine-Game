@@ -369,29 +369,34 @@ bool draw_equipment(ecs::World& w, ecs::Entity e, void* comp) {
     return changed;
 }
 
-// G5 · Vendor: edit the stock list (item id / price / stock), sell ratio, currency.
+// Vendor: a shop file, or its goods listed here.
 bool draw_vendor(void* comp) {
     auto& v = *static_cast<ecs::Vendor*>(comp);
-    bool changed = false;
+    bool changed = definition_combo("shop", "shop", v.shop, project_names(), "(the list below)");
+    ImGui::SetItemTooltip("A shop of the project (assets/gameplay/shops). A list of its own counts instead.");
     int remove = -1;
     for (size_t i = 0; i < v.entries.size(); ++i) {
         auto& en = v.entries[i];
         ImGui::PushID(static_cast<int>(i));
-        char id[64]; std::snprintf(id, sizeof(id), "%s", en.item_id.c_str());
-        ImGui::SetNextItemWidth(140);
-        if (ImGui::InputText("item", id, sizeof(id))) { en.item_id = id; changed = true; }
-        ImGui::SameLine(); ImGui::SetNextItemWidth(80);
-        if (ImGui::DragFloat("price", &en.price, 1.0f, 0.0f, 0.0f)) changed = true;
-        ImGui::SameLine(); ImGui::SetNextItemWidth(80);
-        if (ImGui::DragInt("stock", &en.stock, 1.0f, -1, 0)) changed = true;   // -1 = unlimited
-        ImGui::SameLine(); if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+        if (definition_combo("item", "item", en.item_id, project_names())) changed = true;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+        if (field::Number("price", &en.price, -1.0f, 1000000.0f, "%.0f")) changed = true;
+        ImGui::SetItemTooltip("Below 0: what the item is worth.");
+        if (field::Number("how many there are", &en.stock, -1, 100000)) changed = true;
+        ImGui::SetItemTooltip("-1: never runs out.");
+        ImGui::Separator();
         ImGui::PopID();
     }
     if (remove >= 0) { v.entries.erase(v.entries.begin() + remove); changed = true; }
-    if (ImGui::SmallButton("Add stock item")) { v.entries.push_back({"potion_hp", 20.0f, -1}); changed = true; }
-    if (ImGui::DragFloat("sell ratio", &v.sell_ratio, 0.01f, 0.0f, 1.0f)) changed = true;
-    char cur[32]; std::snprintf(cur, sizeof(cur), "%s", v.currency.c_str());
-    if (ImGui::InputText("currency", cur, sizeof(cur))) { v.currency = cur; changed = true; }
+    if (ImGui::SmallButton("Add an item")) { v.entries.push_back({}); changed = true; }
+    if (v.shop.empty() || !v.entries.empty()) {
+        if (field::Number("pays for things", &v.sell_ratio, 0.0f, 10.0f, "%.2f")) changed = true;
+        ImGui::SetItemTooltip("So much of an item's value: 0.5 is half. 0: it buys nothing.");
+        char cur[32]; std::snprintf(cur, sizeof(cur), "%s", v.currency.c_str());
+        if (ImGui::InputText("money", cur, sizeof(cur))) { v.currency = cur; changed = true; }
+        ImGui::SetItemTooltip("The attribute that is paid with.");
+    }
     return changed;
 }
 
@@ -399,8 +404,7 @@ bool draw_vendor(void* comp) {
 bool draw_harvest_node(void* comp) {
     auto& h = *static_cast<ecs::HarvestNode*>(comp);
     bool changed = false;
-    char id[64]; std::snprintf(id, sizeof(id), "%s", h.item_id.c_str());
-    if (ImGui::InputText("yields item", id, sizeof(id))) { h.item_id = id; changed = true; }
+    if (definition_combo("item", "item", h.item_id, project_names())) changed = true;
     if (ImGui::DragInt("min qty", &h.min_qty, 0.1f, 0, 999)) changed = true;
     if (ImGui::DragInt("max qty", &h.max_qty, 0.1f, 0, 999)) changed = true;
     if (ImGui::DragFloat("respawn (s)", &h.respawn, 0.1f, 0.0f, 0.0f)) changed = true;
@@ -522,12 +526,11 @@ bool draw_quest_log(void* comp) {
     if (log.active.empty() && log.completed.empty()) { ImGui::TextDisabled("(no quests)"); return false; }
     for (const auto& q : log.active) {
         const ecs::QuestDef* d = ecs::find_quest(q.quest_id);
-        ImGui::BulletText("%s  (stage %d/%d)", d ? d->name.c_str() : q.quest_id.c_str(),
-                          q.stage + 1, d ? static_cast<int>(d->stages.size()) : 0);
-        if (d && q.stage < static_cast<int>(d->stages.size())) {
-            const auto& st = d->stages[q.stage];
-            for (size_t i = 0; i < st.objectives.size() && i < q.counts.size(); ++i)
-                ImGui::Text("    - %s  %d/%d", st.objectives[i].description.c_str(), q.counts[i], st.objectives[i].required);
+        ImGui::BulletText("%s  (step %d of %d)", d ? d->name.c_str() : q.quest_id.c_str(), q.stage + 1, d ? static_cast<int>(d->steps().size()) : 0);
+        if (d) {
+            const auto goals = d->goals_of(q.stage);
+            for (size_t i = 0; i < goals.size() && i < q.counts.size(); ++i)
+                ImGui::Text("    - %s  %d/%d", goals[i]->text.c_str(), q.counts[i], goals[i]->count);
         }
     }
     for (const auto& c : log.completed) ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.5f, 1), "  [done] %s", c.c_str());
@@ -1234,6 +1237,14 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::E
                         if (draw_equipment(w, e, comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Vendor") == 0) {
                         if (draw_vendor(comp)) changed = true;
+                    } else if (std::strcmp(ct.name, "Crafting Station") == 0) {
+                        auto& s = *static_cast<ecs::CraftingStation*>(comp);
+                        char kind[64]; std::snprintf(kind, sizeof kind, "%s", s.kind.c_str());
+                        if (ImGui::InputText("kind", kind, sizeof kind)) { s.kind = kind; changed = true; }
+                        ImGui::SetItemTooltip("Recipes with `at` and this word are made here: forge, workbench, kitchen.");
+                    } else if (std::strcmp(ct.name, "Quest Giver") == 0) {
+                        if (definition_combo("quest", "quest", static_cast<ecs::QuestGiver*>(comp)->quest, project_names())) changed = true;
+                        ImGui::SetItemTooltip("Begins when the player uses this object, if it can begin.");
                     } else if (std::strcmp(ct.name, "Harvest Node") == 0) {
                         if (draw_harvest_node(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Interactable") == 0) {
@@ -1456,7 +1467,7 @@ void draw_inventory_ui(EcsSceneBridge& bridge, bool playing) {
     });
 }
 
-// ---- G11 gameplay UI: HUD overlay + character sheet + quest journal ----
+// ---- G11 gameplay UI: HUD overlay + character sheet ----
 namespace {
 
 void hud_bar(const char* label, float v, float max, ImU32 col) {
@@ -1473,11 +1484,10 @@ void draw_gameplay_ui(EcsSceneBridge& bridge, bool playing, float hud_x, float h
     ecs::World& w = bridge.world();
 
     // collect entities by UI-intent tag (gather first, then draw)
-    std::vector<ecs::Entity> hud, sheet, journal;
+    std::vector<ecs::Entity> hud, sheet;
     w.each<ecs::GameplayTags>([&](ecs::Entity e, ecs::GameplayTags& t) {
         if (t.has("ui.hud")) hud.push_back(e);
         if (t.has("ui.character_open")) sheet.push_back(e);
-        if (t.has("ui.quest_open")) journal.push_back(e);
     });
 
     // --- HUD overlay (top-left, non-interactive) ---
@@ -1501,16 +1511,6 @@ void draw_gameplay_ui(EcsSceneBridge& bridge, bool playing, float hud_x, float h
                 const ecs::WeaponDef* d = ecs::find_weapon(ws->weapon_id);
                 ImGui::Text("%s  %d / %d%s", d ? d->name.c_str() : ws->weapon_id.c_str(),
                             ws->ammo_in_mag, ws->reserve, ws->reloading > 0 ? "  (reloading)" : "");
-            }
-            if (auto* ql = w.try_get<ecs::QuestLog>(e)) if (!ql->active.empty()) {
-                const auto& q = ql->active.front();
-                const ecs::QuestDef* qd = ecs::find_quest(q.quest_id);
-                ImGui::Separator();
-                ImGui::TextColored(ImVec4(0.9f, 0.85f, 0.4f, 1), "%s", qd ? qd->name.c_str() : q.quest_id.c_str());
-                if (qd && q.stage < static_cast<int>(qd->stages.size()))
-                    for (size_t i = 0; i < qd->stages[q.stage].objectives.size() && i < q.counts.size(); ++i)
-                        ImGui::Text("  %s %d/%d", qd->stages[q.stage].objectives[i].description.c_str(),
-                                    q.counts[i], qd->stages[q.stage].objectives[i].required);
             }
         }
         ImGui::End();
@@ -1539,32 +1539,6 @@ void draw_gameplay_ui(EcsSceneBridge& bridge, bool playing, float hud_x, float h
         }
         ImGui::End();
         if (!open) w.get<ecs::GameplayTags>(e).remove_exact("ui.character_open");
-    }
-
-    // --- quest journal ---
-    for (ecs::Entity e : journal) {
-        char id[48]; std::snprintf(id, sizeof(id), "Quests###quest_%u", static_cast<unsigned>(e));
-        bool open = true;
-        ImGui::SetNextWindowSize(ImVec2(340, 380), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin(id, &open)) {
-            const auto& log = w.get<ecs::QuestLog>(e);
-            if (log.active.empty() && log.completed.empty()) ImGui::TextDisabled("(no quests)");
-            for (const auto& q : log.active) {
-                const ecs::QuestDef* qd = ecs::find_quest(q.quest_id);
-                if (ImGui::CollapsingHeader(qd ? qd->name.c_str() : q.quest_id.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
-                    if (qd) {
-                        ImGui::TextDisabled("%s", qd->description.c_str());
-                        if (q.stage < static_cast<int>(qd->stages.size()))
-                            for (size_t i = 0; i < qd->stages[q.stage].objectives.size() && i < q.counts.size(); ++i)
-                                ImGui::Text("  - %s  %d/%d", qd->stages[q.stage].objectives[i].description.c_str(),
-                                            q.counts[i], qd->stages[q.stage].objectives[i].required);
-                    }
-                }
-            }
-            for (const auto& c : log.completed) ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.5f, 1), "[done] %s", c.c_str());
-        }
-        ImGui::End();
-        if (!open) w.get<ecs::GameplayTags>(e).remove_exact("ui.quest_open");
     }
 }
 

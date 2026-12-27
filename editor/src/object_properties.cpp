@@ -73,6 +73,7 @@ Kind kind_of(const gws::reflect::FieldInfo& f) {
     if (f.type_id == type_id_of<float>() || f.type_id == type_id_of<int32_t>() || f.type_id == type_id_of<uint32_t>()) return Kind::Number;
     if (f.type_id == type_id_of<glm::vec3>()) return Kind::Vector;
     if (f.type_id == type_id_of<glm::vec4>()) return Kind::Color;
+    if (f.type_id == type_id_of<std::string>()) return Kind::Text;
     return Kind::None;
 }
 void read_field(const gws::reflect::FieldInfo& f, const void* component, PropertyValue& out) {
@@ -84,6 +85,7 @@ void read_field(const gws::reflect::FieldInfo& f, const void* component, Propert
     else if (f.type_id == type_id_of<uint32_t>())  put(out, static_cast<float>(*static_cast<const uint32_t*>(p)));
     else if (f.type_id == type_id_of<glm::vec3>()) put(out, *static_cast<const glm::vec3*>(p));
     else if (f.type_id == type_id_of<glm::vec4>()) put(out, *static_cast<const glm::vec4*>(p));
+    else if (f.type_id == type_id_of<std::string>()) put(out, *static_cast<const std::string*>(p));
 }
 void write_field(const gws::reflect::FieldInfo& f, void* component, const PropertyValue& in) {
     using gws::reflect::type_id_of;
@@ -94,6 +96,7 @@ void write_field(const gws::reflect::FieldInfo& f, void* component, const Proper
     else if (f.type_id == type_id_of<uint32_t>())  *static_cast<uint32_t*>(p) = static_cast<uint32_t>(std::max(0L, std::lround(in.v[0])));
     else if (f.type_id == type_id_of<glm::vec3>()) *static_cast<glm::vec3*>(p) = taken<glm::vec3>(in);
     else if (f.type_id == type_id_of<glm::vec4>()) *static_cast<glm::vec4*>(p) = taken<glm::vec4>(in);
+    else if (f.type_id == type_id_of<std::string>()) *static_cast<std::string*>(p) = in.text;
 }
 
 /// Every field of a component that is a plain struct; `of` gives the object's (null: it has none).

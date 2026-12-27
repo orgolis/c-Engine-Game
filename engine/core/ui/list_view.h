@@ -32,6 +32,7 @@ public:
     float row_h = 44.0f, font_size = 20.0f;      // reference pixels
     float scale_hint = 1.0f;
     int   selected = -1;
+    bool  always_one = false;                    // `first=1`: a line is picked from the start
     bool  hover_preview = false;                 // as the grid's: the line under the pointer reads as selected
     std::function<void(int)> on_click;
     UiColor back{0.05f, 0.07f, 0.1f, 0.6f}, stripe{1, 1, 1, 0.035f}, hover{0.2f, 0.24f, 0.32f, 0.95f}, picked{0.32f, 0.42f, 0.62f, 0.98f};

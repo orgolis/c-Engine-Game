@@ -18,6 +18,7 @@ hand. Nothing about a particular game's weapons is in the engine.
 | `.enemy` | what the enemies of one type have in common (docs/systems/CREATURES_AI.md) | `enemies/` |
 | `.loot` | a loot table (docs/systems/PLAYER_AND_SAVING.md) | `loot/` |
 | `.gamemode` | the rules of a mode of the online game (docs/systems/ONLINE_PLAY.md) | `gamemodes/` |
+| `.quest`, `.recipe`, `.shop` | a quest, a recipe, a shop (docs/systems/QUESTS_CRAFTING_SHOPS.md) | `quests/`, `recipes/`, `shops/` |
 
 - **New > Gameplay** in the Asset Browser makes one; double-click opens it. All
   files below `assets/gameplay/` are loaded, in whatever folder they are.

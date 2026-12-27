@@ -427,6 +427,48 @@ bool api_use_item(void* ctx, uint32_t e, const char* def_id) {
             return ecs::use_item(*w, ent, *inv, i, &C(ctx)->bridge->events());
     return false;
 }
+bool api_start_quest(void* ctx, uint32_t e, const char* quest) {
+    ecs::World* w; ecs::Entity ent;
+    return quest && gp_entity(ctx, e, w, ent) && ecs::start_quest(*w, ent, quest, &C(ctx)->bridge->events());
+}
+bool api_drop_quest(void* ctx, uint32_t e, const char* quest) {
+    ecs::World* w; ecs::Entity ent;
+    return quest && gp_entity(ctx, e, w, ent) && ecs::drop_quest(*w, ent, quest, &C(ctx)->bridge->events());
+}
+int api_quest_state(void* ctx, uint32_t e, const char* quest) {
+    ecs::World* w; ecs::Entity ent;
+    const auto* log = quest && gp_entity(ctx, e, w, ent) ? w->try_get<ecs::QuestLog>(ent) : nullptr;
+    return !log ? 0 : ecs::find_progress(*log, quest) ? 1 : ecs::quest_done(*log, quest) ? 2 : 0;
+}
+bool api_craft_item(void* ctx, uint32_t e, const char* recipe) {
+    ecs::World* w; ecs::Entity ent;
+    return recipe && gp_entity(ctx, e, w, ent) && ecs::craft(*w, ent, recipe, &C(ctx)->bridge->events());
+}
+bool api_trade(void* ctx, uint32_t e, uint32_t vendor, const char* item, int count) {
+    ecs::World* w; ecs::Entity ent, shop;
+    if (!item || !gp_entity(ctx, vendor, w, shop) || !gp_entity(ctx, e, w, ent)) return false;
+    return count < 0 ? ecs::vendor_sell(*w, shop, ent, item, -count, &C(ctx)->bridge->events())
+                     : ecs::vendor_buy(*w, shop, ent, item, count, &C(ctx)->bridge->events());
+}
+float api_money(void* ctx, uint32_t e, const char* currency) {
+    ecs::World* w; ecs::Entity ent;
+    return gp_entity(ctx, e, w, ent) ? ecs::wallet_balance(*w, ent, currency && *currency ? currency : "Gold") : 0.0f;
+}
+bool api_change_money(void* ctx, uint32_t e, float amount, const char* currency) {
+    ecs::World* w; ecs::Entity ent;
+    if (!gp_entity(ctx, e, w, ent)) return false;
+    const std::string cur = currency && *currency ? currency : "Gold";
+    if (amount < 0.0f) return ecs::wallet_spend(*w, ent, -amount, cur);
+    ecs::wallet_add(*w, ent, amount, cur);
+    return true;
+}
+bool api_deal_with(void* ctx, uint32_t e, uint32_t other) {
+    ecs::World* w; ecs::Entity ent, to = ecs::null_entity;
+    if (!gp_entity(ctx, e, w, ent)) return false;
+    if (other != 0 && (!gp_entity(ctx, other, w, to) || !(w->has<ecs::Vendor>(to) || w->has<ecs::CraftingStation>(to)))) return false;
+    ecs::deal_with(*w, ent, to);
+    return true;
+}
 bool api_interact(void* ctx, uint32_t e) {
     ecs::World* w; ecs::Entity ent;
     if (!gp_entity(ctx, e, w, ent)) return false;
@@ -635,6 +677,7 @@ int api_get_setting(void*, const char* name, char* out, int size) {
     if (name && std::strcmp(name, "engine.open_scene") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.contacts") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.properties") == 0) return copy_out("1", out, size);
+    if (name && std::strcmp(name, "engine.goods") == 0) return copy_out("1", out, size);
     return copy_out(name ? schizo::editor::play_settings().get(name) : std::string(), out, size);
 }
 int api_next_setting(void*, const char* name, char* out, int size) {
@@ -1226,6 +1269,14 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     api.in_state           = &api_in_state;
     api.add_item           = &api_add_item;
     api.item_count         = &api_item_count;
+    api.start_quest        = &api_start_quest;
+    api.drop_quest         = &api_drop_quest;
+    api.quest_state        = &api_quest_state;
+    api.craft_item         = &api_craft_item;
+    api.trade              = &api_trade;
+    api.money              = &api_money;
+    api.change_money       = &api_change_money;
+    api.deal_with          = &api_deal_with;
     api.equip_item         = &api_equip_item;
     api.use_item = &api_use_item;
     api.ui_set_color=[](void*,const char* path,const char* id,const float rgba[4])->bool{

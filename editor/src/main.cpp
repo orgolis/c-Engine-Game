@@ -8941,6 +8941,10 @@ int main(int argc, char** argv) {
                         return v;
                     }
                     if (src == "time") { v.found = true; v.value = pm.GetPlaybackTime(); return v; }
+                    if (auto* pl = pm.GetPlayerEntity()) {          // quests, recipes, shops (play_goods.h)
+                        const auto pe = static_cast<schizo::ecs::Entity>(ecs_bridge.ecs_entity_id(pl->GetTransform()));
+                        if (ecs_bridge.world().valid(pe) && schizo::editor::goods_value(ecs_bridge.world(), pe, src, v)) return v;
+                    }
                     if (src.rfind("flag.", 0) == 0) { v.found = true; v.value = ecs_bridge.world_flag(src.substr(5)); return v; }
                     // The game's data by id (0.8.68): ability.<id>.name / .about / .cooldown,
                     // perk.<id>.name / .about, status.<id>.name / .about.
@@ -9060,6 +9064,10 @@ int main(int argc, char** argv) {
                 }, [&](const std::string& src) {
                     // A slots grid bound to the player's inventory.
                     std::vector<schizo::ui::UiSlot> out;
+                    if (auto* pl = pm.GetPlayerEntity()) {
+                        const auto pe = static_cast<schizo::ecs::Entity>(ecs_bridge.ecs_entity_id(pl->GetTransform()));
+                        if (ecs_bridge.world().valid(pe) && schizo::editor::goods_rows(ecs_bridge.world(), pe, src, out)) return out;
+                    }
                     if (src != "player.inventory" && src != "player.weapons" && src != "player.abilities" &&
                         src != "player.known_abilities" && src != "player.statuses" && src.rfind("player.equipped.", 0) != 0)
                         return out;
@@ -9274,6 +9282,7 @@ int main(int argc, char** argv) {
                         const std::string what = item.substr(0, colon), arg = item.substr(colon + 1, at - colon - 1);
                         if (what == "click") {
                             // click:<button>, or click:<grid>.<cell> (picks the cell too)
+                            if (ui.press(arg)) continue;
                             schizo::ecs::GameplayEvent ev; ev.name = "ui.click"; ev.param = arg; ev.value = -1.0f;
                             const size_t dot = arg.rfind('.');
                             if (dot != std::string::npos && ui.pick(arg.substr(0, dot), std::atoi(arg.c_str() + dot + 1))) {
@@ -9373,6 +9382,19 @@ int main(int argc, char** argv) {
                     ecs_bridge.events().publish(ev);
                 }
                 static const bool ui_assume_focus = std::getenv("GWS_TEST_ASSUME_FOCUS") != nullptr;   // automated runs
+                {
+                    auto* pl = pm.GetPlayerEntity();
+                    const auto pe = static_cast<schizo::ecs::Entity>(pl ? ecs_bridge.ecs_entity_id(pl->GetTransform()) : schizo::editor::kNoEcsEntity);
+                    editor_state.goods_screens.frame(ui, ecs_bridge.world(), pe, editor_state.project.project_dir, pm.GetPlaybackTime(),
+                        schizo::editor::play_settings().states.pressed("journal"), ecs_bridge.events(),
+                        [&](schizo::ecs::Entity e) {
+                            const auto o = ecs_bridge.object_of(static_cast<uint32_t>(e));
+                            return o && pl ? glm::distance(o->GetTransform()->GetWorldPosition(), pl->GetTransform()->GetWorldPosition()) : 1e9f;
+                        },
+                        [&](const std::string& what, const std::string& id) {
+                            return what != "follow" && editor_state.online_game.gear(pl ? pl->GetId() : 0u, what, -1, id);
+                        });
+                }
                 const bool app_focused = ui_assume_focus || glfwGetWindowAttrib(glfw_window, GLFW_FOCUSED) == GLFW_TRUE;
                 // (An exported game's own pause menu is one more modal document.)
                 schizo::editor::LetUiTakeInput(pm, {

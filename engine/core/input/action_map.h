@@ -132,6 +132,7 @@ public:
         add("last_weapon", 'Q', "Last weapon", pad_code(PadUp));
         for (int i = 1; i <= 4; ++i)
             b_.push_back({"weapon_" + std::to_string(i), 0, "Weapon " + std::to_string(i)});
+        add("journal", 'J', "Quests");
         add("quick_save", 295, "Quick save");    // F6
         add("quick_load", 298, "Quick load");    // F9
         pad_sensitivity = 1.0f;

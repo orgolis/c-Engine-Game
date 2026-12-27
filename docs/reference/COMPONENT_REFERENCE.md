@@ -7,7 +7,7 @@ gives it inspector UI, `.gameplay` sidecar persistence and replication at the sa
 derived from that same registration, so it cannot describe a component the engine does not have,
 and it cannot miss one the engine does.
 
-**53 components** are registered.
+**55 components** are registered.
 
 ## Contents
 
@@ -30,8 +30,10 @@ and it cannot miss one the engine does.
 - [Inventory](#inventory)
 - [Equipment](#equipment)
 - [Vendor](#vendor)
+- [Crafting Station](#crafting-station)
 - [Harvest Node](#harvest-node)
 - [Quest Log](#quest-log)
+- [Quest Giver](#quest-giver)
 - [Interactable](#interactable)
 - [Pickup](#pickup)
 - [Faction](#faction)
@@ -220,7 +222,15 @@ reflection support for containers.
 
 ## Vendor
 
-`schizo::ecs::Vendor` — 64 bytes
+`schizo::ecs::Vendor` — 96 bytes
+
+_Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
+so its layout is defined by its own serializer. Field-level documentation for these needs
+reflection support for containers.
+
+## Crafting Station
+
+`schizo::ecs::CraftingStation` — 32 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
@@ -228,7 +238,7 @@ reflection support for containers.
 
 ## Harvest Node
 
-`schizo::ecs::HarvestNode` — 48 bytes
+`schizo::ecs::HarvestNode` — 56 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
@@ -236,9 +246,17 @@ reflection support for containers.
 
 ## Quest Log
 
-`schizo::ecs::QuestLog` — 48 bytes
+`schizo::ecs::QuestLog` — 72 bytes
 
 _Set by the running game: the editor shows it, but does not offer it._
+
+_Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
+so its layout is defined by its own serializer. Field-level documentation for these needs
+reflection support for containers.
+
+## Quest Giver
+
+`schizo::ecs::QuestGiver` — 32 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
@@ -504,4 +522,4 @@ reflection support for containers.
 
 ---
 
-_3 components document their fields through reflection; 50 use custom serialization._
+_3 components document their fields through reflection; 52 use custom serialization._

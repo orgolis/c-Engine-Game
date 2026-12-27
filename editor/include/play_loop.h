@@ -21,6 +21,7 @@
 #include "ecs_bridge.h"
 #include "entity.h"
 #include "entity_factory.h"
+#include "play_goods.h"
 #include "play_save.h"
 #include "play_settings.h"
 #include "scene.h"
@@ -120,10 +121,12 @@ public:
         // Interacting: the nearest interactable in reach of the player.
         if (have_player && !hud_.player_dead) {
             const glm::vec3 at = player->GetTransform()->GetWorldPosition();
+            goods_can_be_used(w);
             ecs::Entity best = ecs::null_entity;
             float best_d2 = 0.0f;
             w.each<ecs::Interactable>([&](ecs::Entity e, ecs::Interactable& it) {
                 if (!it.enabled || e == pe) return;
+                if (const auto* h = w.try_get<ecs::HarvestNode>(e); h && h->cooldown > 0.0f) return;   // nothing there yet
                 auto ent = bridge.object_of(static_cast<uint32_t>(e));
                 if (!ent || !ent->IsActiveInHierarchy()) return;
                 const glm::vec3 d = ent->GetTransform()->GetWorldPosition() - at;
@@ -132,7 +135,10 @@ public:
             });
             if (best != ecs::null_entity) {
                 hud_.prompt = play_settings().button_name("interact") + "  " + w.get<ecs::Interactable>(best).prompt;
-                if (interact_pressed && !(network_interact&&network_interact(uint32_t(best))) && ecs::interact(w, pe, best, &bridge.events())) {
+                const bool asked = interact_pressed && network_interact && network_interact(static_cast<uint32_t>(best));
+                // (A guest's own screen opens here; what is bought there the host does.)
+                if (asked && (w.has<ecs::Vendor>(best) || w.has<ecs::CraftingStation>(best))) ecs::deal_with(w, pe, best);
+                if (interact_pressed && !asked && ecs::interact(w, pe, best, &bridge.events())) {
                     const auto* it = w.try_get<ecs::Interactable>(best);
                     if (it && !it->enabled)
                         if (auto ent = bridge.object_of(static_cast<uint32_t>(best)); ent && ent->IsActive()) take_away(ent, play, *scene);

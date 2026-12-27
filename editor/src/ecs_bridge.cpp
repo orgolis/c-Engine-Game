@@ -36,7 +36,7 @@
 #include "ecs/gameplay_items.h"          // G4 item defs / instances / loot
 #include "ecs/gameplay_inventory.h"      // G4 inventory + equipment
 #include "ecs/gameplay_definitions.h"    // F5 definition files
-#include "ecs/gameplay_crafting.h"       // G5 recipes + salvage
+#include "ecs/gameplay_crafting.h"       // recipes
 #include "ecs/gameplay_economy.h"        // G5 vendors / wallet / transfer / harvest
 #include "ecs/gameplay_interaction.h"    // G7 interactables / pickups
 #include "ecs/gameplay_quests.h"         // G6 quests (event-driven objectives)
@@ -804,12 +804,12 @@ void EcsSceneBridge::seed_demo_content() {
       d.equip_slot = "chest"; d.weight = 6.0f; d.value = 80.0f; d.modifiers.push_back({"Armor", 10.0f}); d.set_id = "guardian"; register_item(d); }
     register_set_bonus({"guardian", 2, {{"Armor", 20.0f}}, {"set.guardian"}});
 
-    // G5 demo materials + a recipe + a salvage rule so crafting/economy are testable.
+    // G5 demo materials + recipes so crafting/economy are testable.
     { ItemDef d; d.id = "iron_ore";  d.name = "Iron Ore";  d.kind = ItemKind::Material; d.max_stack = 50; d.weight = 0.5f; d.value = 3.0f;  register_item(d); }
     { ItemDef d; d.id = "iron_ingot"; d.name = "Iron Ingot"; d.kind = ItemKind::Material; d.max_stack = 50; d.weight = 0.6f; d.value = 8.0f; register_item(d); }
-    register_recipe({"smelt_iron", "Smelt Iron Ingot", {{"iron_ore", 2}}, {{"iron_ingot", 1}}, "", ""});
-    register_recipe({"forge_sword", "Forge Iron Sword", {{"iron_ingot", 3}}, {{"sword_iron", 1}}, "station.forge", ""});
-    register_salvage({"sword_iron", {{"iron_ingot", 1}}});
+    register_recipe({"smelt_iron", "Smelt Iron Ingot", {{"iron_ore", 2}}, {{"iron_ingot", 1}}, "", "", ""});
+    register_recipe({"forge_sword", "Forge Iron Sword", {{"iron_ingot", 3}}, {{"sword_iron", 1}}, "station.forge", "", ""});
+    register_recipe({"melt_sword", "Melt Iron Sword", {{"sword_iron", 1}}, {{"iron_ingot", 1}}, "station.forge", "", ""});
 
     // G12 demo weapons (a hitscan rifle + a projectile launcher).
     { WeaponDef d; d.id = "rifle"; d.name = "Assault Rifle"; d.fire_mode = FireMode::Auto;

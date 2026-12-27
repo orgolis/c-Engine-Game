@@ -26,6 +26,8 @@
 #include "ecs/gameplay_gear_actions.h"
 #include "ecs/gameplay_interaction.h"
 #include "ecs/gameplay_movers.h"
+#include "ecs/gameplay_quests.h"
+#include "play_goods.h"
 #include "ecs/gameplay_progression.h"
 #include "ecs/gameplay_profile.h"
 #include "play_save.h"
@@ -427,6 +429,12 @@ void OnlineGame::Impl::process(uint32_t peer,const std::vector<uint8_t>& data){
   auto cmd=r.str(24);auto index=r.pod<int32_t>();auto arg=r.str(64);auto wanted=r.blob(4096);
   if(!r.done())return;
   if(cmd=="focus"){ecs::gear_action(w,e,cmd,-1,"");return;}
+  if(cmd=="buy"||cmd=="sell"||cmd=="craft"||cmd=="drop"){   // at the shop they used, while they stand there
+   const auto* d=w.try_get<ecs::DealsWith>(e);const auto* use=d&&w.valid(d->other)?w.try_get<ecs::Interactable>(d->other):nullptr;
+   const auto shop=use?bridge->object_of(uint32_t(d->other)):nullptr;const auto actor=scene->GetEntityById(fit->second);
+   if(d&&!(shop&&actor&&glm::distance(shop->GetTransform()->GetWorldPosition(),actor->GetTransform()->GetWorldPosition())<=use->range+2.f))ecs::deal_with(w,e,ecs::null_entity);
+   goods_do(w,e,cmd,arg,&bridge->events());return;
+  }
   if(cmd=="stow"){
    auto* l=ecs::ensure_loadout(w,e);if(!l||!ecs::slot_filled(*l,index))return;
    std::vector<uint8_t> bytes;ecs::put_item_instance(bytes,ecs::carried_instance(l->slots[index]));
@@ -449,7 +457,7 @@ bool OnlineGame::gear(unsigned actor,const std::string& cmd,int index,const std:
  if(!p.ready || !p.net || actor!=p.local_id())return true;
  auto& world=p.bridge->world();auto e=p.entity(actor);std::vector<uint8_t> item;
  if(cmd=="stow"){auto* l=ecs::ensure_loadout(world,e);if(!l || !ecs::slot_filled(*l,index))return true;ecs::put_item_instance(item,ecs::carried_instance(l->slots[index]));}
- else if(cmd!="focus"){auto* inv=world.try_get<ecs::Inventory>(e);if(!inv || index<0 || index>=int(inv->items.size()))return true;ecs::put_item_instance(item,inv->items[index]);}
+ else if(cmd!="focus"&&cmd!="buy"&&cmd!="sell"&&cmd!="craft"&&cmd!="drop"){auto* inv=world.try_get<ecs::Inventory>(e);if(!inv || index<0 || index>=int(inv->items.size()))return true;ecs::put_item_instance(item,inv->items[index]);}
  Writer packet(Message::GearChange,p.epoch);packet.str(cmd);packet.pod(int32_t(index));packet.str(arg);packet.blob(item);p.net->send_game(0,packet.bytes);return true;
 }
 void OnlineGame::weapon(const std::string& id,const glm::vec3& origin,const glm::vec3& aim,uint32_t flags){auto& p=*impl_;if(!p.session||!p.ready||!p.net)return;if(p.is_client){Writer w(Message::Weapon,p.epoch);w.str(id);vec(w,origin-p.net->origin_offset());vec(w,aim);w.pod(++p.input_seq);w.pod(flags&15u);auto* l=p.bridge->world().try_get<ecs::WeaponLoadout>(p.entity(p.local_id()));w.pod(int32_t(l?l->current:-1));if(flags&16u&&p.predicted.size()<1024)p.predicted.push_back({p.input_seq,id});p.net->send_game(0,w.bytes);}}
@@ -512,6 +520,7 @@ void OnlineGame::Impl::snapshot_send(){
   delta<ecs::Progression>(out,w,e,ecs::serialize_progression,2);delta<ecs::Inventory>(out,w,e,ecs::serialize_inventory,3);delta<ecs::UnlockedSkills>(out,w,e,ecs::serialize_unlocked_skills,4);delta<ecs::AbilityBar>(out,w,e,ecs::serialize_ability_bar,5);
   delta<ecs::WeaponState>(out,w,e,ecs::serialize_weapon_state,6);
   auto* ws=w.valid(e)?w.try_get<ecs::WeaponState>(e):nullptr;out.pod(ws?ws->rounds_fired:0u);out.pod(ws?ws->reloading:0.f);delta<ecs::WeaponLoadout>(out,w,e,ecs::serialize_loadout,7);delta<ecs::Equipment>(out,w,e,ecs::serialize_equipment,8);delta<ecs::Interactable>(out,w,e,ecs::serialize_interactable,9);delta<ecs::Pickup>(out,w,e,ecs::serialize_pickup,10);
+  delta<ecs::QuestLog>(out,w,e,ecs::serialize_quest_log,11);delta<ecs::Vendor>(out,w,e,ecs::serialize_vendor,12);
  }
  out.pod(uint32_t(clips.size()));for(const auto& [id,v]:clips){out.pod(id);out.pod(clip_serial[id]);out.str(v.a);out.pod(v.s);out.pod(v.r);out.pod(v.flags);}
  out.pod(uint32_t(bones.size()));for(const auto& [key,v]:bones){out.pod(v.id);out.str(v.a);vec(out,v.p);}
@@ -552,7 +561,7 @@ void OnlineGame::Impl::snapshot_read(Reader& in){
   auto weapon_data=in.blob();if(!weapon_data.empty()){ecs::WeaponState received;ecs::deserialize_weapon_state(&received,weapon_data.data(),weapon_data.size());if(!w.has<ecs::WeaponState>(e))w.add<ecs::WeaponState>(e,received);
    auto& ws=w.get<ecs::WeaponState>(e);if(id==local_id()){predicted.erase(std::remove_if(predicted.begin(),predicted.end(),[&](auto& p){return p.seq<=ack;}),predicted.end());int pending=0;for(auto& p:predicted)if(p.weapon==received.weapon_id)++pending;if(ws.weapon_id==received.weapon_id){ws.ammo_in_mag=std::max(0,received.ammo_in_mag-pending);ws.reserve=received.reserve;}else if(predicted.empty()){ws=received;}}else{ws.weapon_id=received.weapon_id;ws.ammo_in_mag=received.ammo_in_mag;ws.reserve=received.reserve;}}
   auto rounds=in.pod<uint32_t>();auto reload=in.number();if(auto* ws=w.try_get<ecs::WeaponState>(e);ws&&id!=local_id()){ws->rounds_fired=rounds;ws->reloading=reload;}
-  component<ecs::WeaponLoadout>(in,w,e,ecs::deserialize_loadout);component<ecs::Equipment>(in,w,e,ecs::deserialize_equipment);component<ecs::Interactable>(in,w,e,ecs::deserialize_interactable);component<ecs::Pickup>(in,w,e,ecs::deserialize_pickup);if(avatar){fighters[avatar]=id;ecs::CombatActor body;body.hurt_radius=.65f;body.hurt_height=.5f;w.add<ecs::CombatActor>(e,body);w.remove<ecs::Mortal>(e);}
+  component<ecs::WeaponLoadout>(in,w,e,ecs::deserialize_loadout);component<ecs::Equipment>(in,w,e,ecs::deserialize_equipment);component<ecs::Interactable>(in,w,e,ecs::deserialize_interactable);component<ecs::Pickup>(in,w,e,ecs::deserialize_pickup);component<ecs::QuestLog>(in,w,e,ecs::deserialize_quest_log);component<ecs::Vendor>(in,w,e,ecs::deserialize_vendor);if(avatar){fighters[avatar]=id;ecs::CombatActor body;body.hurt_radius=.65f;body.hurt_height=.5f;w.add<ecs::CombatActor>(e,body);w.remove<ecs::Mortal>(e);}
  }
  for(auto it=spawned.begin();it!=spawned.end();){if(!seen.count(*it)){if(auto object=scene->GetEntityById(map_id(*it)))scene->RemoveEntity(object);replica.erase(*it);it=spawned.erase(it);}else++it;}
  auto nclips=in.pod<uint32_t>();if(nclips>2048)throw std::runtime_error("too many clips");for(uint32_t i=0;i<nclips;++i){auto id=in.pod<uint32_t>();auto serial=in.pod<uint64_t>();auto name=in.str(128);float speed=in.number(),blend=in.number();auto flags=in.pod<uint32_t>();auto local=map_id(id);if(local&&clip_serial[id]!=serial&&ctx->play_animation&&ctx->play_animation(local,name,flags&1,speed,blend,flags&2))clip_serial[id]=serial;}

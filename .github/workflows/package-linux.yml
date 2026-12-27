@@ -68,9 +68,18 @@ jobs:
       - name: Configure (Release)
         run: cmake --preset linux-release -DBUILD_TESTS=OFF
 
+      # As in ci.yml: the editor's largest files take several GB each, and the machine
+      # (4 cores, 16 GB) goes away when too many of them are compiled at once.
+      - name: Room for the compilers
+        continue-on-error: true
+        run: |
+          sudo fallocate -l 12G /mnt/more_memory && sudo chmod 600 /mnt/more_memory
+          sudo mkswap /mnt/more_memory && sudo swapon /mnt/more_memory
+          free -h
+
       - name: Build what the package installs
         run: >-
-          cmake --build --preset linux-release --parallel
+          cmake --build --preset linux-release --parallel 3
           --target editor gws headless projectctl docgen assetcook worldgen lobby_server scenario_run
 
       - name: Stage the engine component

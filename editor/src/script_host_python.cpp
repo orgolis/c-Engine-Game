@@ -366,6 +366,42 @@ void build_engine_module(pkpy::VM* vm) {
         pkpy::i64 r = (g_api && g_api->add_item) ? g_api->add_item(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str(), static_cast<int>(CAST(pkpy::i64, args[2]))) : 0;
         return VAR(r);
     });
+    // ---- quests, recipes, shops, money ----
+    vm->bind(mod, "start_quest(e: int, quest: str) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->start_quest && g_api->start_quest(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str());
+        return VAR(ok);
+    });
+    vm->bind(mod, "drop_quest(e: int, quest: str) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->drop_quest && g_api->drop_quest(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str());
+        return VAR(ok);
+    });
+    // 0 not begun, 1 under way, 2 done.
+    vm->bind(mod, "quest_state(e: int, quest: str) -> int", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        pkpy::i64 r = g_api && g_api->quest_state ? g_api->quest_state(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str()) : 0;
+        return VAR(r);
+    });
+    vm->bind(mod, "craft(e: int, recipe: str) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->craft_item && g_api->craft_item(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str());
+        return VAR(ok);
+    });
+    // A count below 0 sells.
+    vm->bind(mod, "trade(e: int, vendor: int, item: str, count: int = 1) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->trade &&
+                        g_api->trade(g_api->ctx, earg(vm, args[0]), earg(vm, args[1]), sarg(vm, args[2]).c_str(), static_cast<int>(CAST(pkpy::i64, args[3])));
+        return VAR(ok);
+    });
+    vm->bind(mod, "money(e: int, currency: str = 'Gold') -> float", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const double r = g_api && g_api->money ? g_api->money(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str()) : 0.0;
+        return VAR(r);
+    });
+    vm->bind(mod, "change_money(e: int, amount: float, currency: str = 'Gold') -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->change_money && g_api->change_money(g_api->ctx, earg(vm, args[0]), farg(vm, args[1]), sarg(vm, args[2]).c_str());
+        return VAR(ok);
+    });
+    vm->bind(mod, "deal_with(e: int, other: int = 0) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->deal_with && g_api->deal_with(g_api->ctx, earg(vm, args[0]), earg(vm, args[1]));
+        return VAR(ok);
+    });
     vm->bind(mod, "item_count(e: int, def_id: str) -> int", [](pkpy::VM* vm, pkpy::ArgsView args) {
         pkpy::i64 r = (g_api && g_api->item_count) ? g_api->item_count(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str()) : 0;
         return VAR(r);

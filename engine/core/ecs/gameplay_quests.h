@@ -1,57 +1,130 @@
 #pragma once
 
 // ============================================================================
-// G6 · Quests — event-driven objectives, stages, rewards, journal.
+// Quests: what to do, in steps, and what there is for it.
 // ============================================================================
 //
-// A QuestDef is authored data: ordered stages, each with objectives that advance
-// when a matching gameplay EVENT fires (e.g. "combat.hit" of a tagged enemy,
-// "pickup" of an item, "harvest.done"). QuestLog tracks per-quest progress on an
-// entity. advance_quests() routes each bus event to progress; finishing the last
-// stage grants the reward (items / XP / currency / tags) and fires quest.complete.
-// So quests are pure data over G0 events + G3/G4/G5 — no bespoke quest scripting.
+//   quest wolves
+//     name Wolves at the door
+//     about The farmer has not slept for a week.
+//     goal Kill the wolves
+//       on died
+//       of enemy
+//       count 5
+//     goal Tell the farmer
+//       step 2
+//       on npc.farmer
+//     reward potion 2
+//     xp 100
+//     money 50
+//   end
+//
+// A goal counts gameplay events: something died, was picked up, crafted, bought, or
+// whatever a script or an Interactable sends. The goals of one step are open together;
+// the next step begins when all of them are done. The Quest Log on an entity remembers
+// where it is and is saved with the game. Files: assets/gameplay/quests/*.quest.
 
 #include "world.h"
+#include "definition_text.h"
 #include "gameplay_events.h"
 #include "gameplay_tags.h"
 #include "gameplay_items.h"
 #include "gameplay_inventory.h"
+#include "gameplay_life.h"          // DamageLog: who did it
 #include "gameplay_progression.h"   // grant_xp
 #include "gameplay_economy.h"       // wallet_add
 #include "gameplay_crafting.h"      // ItemStack
 #include "authorable_components.h"
 #include "component_serialize.h"
 
-#include <string>
-#include <vector>
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace schizo::ecs {
 
-struct QuestObjective {
-    std::string description;
-    std::string event;               // gameplay event that advances it
-    std::string param;               // optional param filter ("" = any)
-    int         required = 1;
-    bool        owner_only = true;   // only count events instigated by the quest owner
-};
-struct QuestStage  { std::string name; std::vector<QuestObjective> objectives; };
-struct QuestReward {
-    std::vector<ItemStack>   items;
-    float xp = 0.0f, currency = 0.0f;
-    std::vector<std::string> tags;
+struct QuestGoal {
+    std::string text;                // "Kill the wolves"
+    std::string event;               // the gameplay event that counts
+    std::string of;                  // only with this param, or of an entity with this tag ("": any)
+    int         count = 1;
+    int         step = 1;
+    bool        anyone = false;      // whoever does it; else only the one who has the quest
+    bool operator==(const QuestGoal&) const = default;
 };
 struct QuestDef {
-    std::string id, name, description;
-    std::vector<QuestStage> stages;
-    QuestReward reward;
+    std::string id, name, about;
+    std::string needs;               // another quest that has to be done before
+    bool        again = false;       // can be taken again once it is done
+    std::vector<QuestGoal> goals;
+    std::vector<ItemStack> items;    // what there is for it
+    float xp = 0.0f, money = 0.0f;
+    std::string gives_tag, next;     // a tag, and a quest that begins at once
+    bool operator==(const QuestDef&) const = default;
+
+    /// The steps there are, in order: 1, 2, 5 when nothing has step 3.
+    std::vector<int> steps() const {
+        std::vector<int> out;
+        for (const QuestGoal& g : goals) out.push_back(g.step);
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+        return out;
+    }
+    /// The goals of the nth step (from 0).
+    std::vector<const QuestGoal*> goals_of(int nth) const {
+        const std::vector<int> all = steps();
+        std::vector<const QuestGoal*> out;
+        if (nth < 0 || nth >= static_cast<int>(all.size())) return out;
+        for (const QuestGoal& g : goals) if (g.step == all[static_cast<std::size_t>(nth)]) out.push_back(&g);
+        return out;
+    }
 };
 
-inline std::vector<QuestDef>& quest_registry() { static std::vector<QuestDef> r; return r; }
-inline void register_quest(const QuestDef& d) {
-    for (auto& e : quest_registry()) if (e.id == d.id) { e = d; return; }
-    quest_registry().push_back(d);
+inline const def::Fields& quest_goal_fields() {
+    using D = QuestGoal;
+    using def::field;
+    static const def::Fields f = def::describe<D>("", std::vector<def::Field>{
+        field<&D::text>("", "goal").text().hint("Shown to the player."),
+        field<&D::event>("on", "counts when").one_of({{"died", "something dies"}, {"pickup", "something is picked up"}, {"craft.done", "something is made"},
+                                                      {"vendor.buy", "something is bought"}, {"vendor.sell", "something is sold"}, {"harvest.done", "something is gathered"},
+                                                      {"item.used", "an item is used"}, {"level.up", "a level is reached"}})
+            .hint("A gameplay event. An Interactable sends the one it names, a script any."),
+        field<&D::of>("of", "of what").hint("The event's param (an item's id, a team), or a tag of the one it happens to. Empty: any."),
+        field<&D::count>("count", "how often").range(1, 100000).at_least(1),
+        field<&D::step>("step", "step").range(1, 100).at_least(1).hint("Goals of the same step are open together. The next step begins when they are done."),
+        field<&D::anyone>("anyone", "whoever does it").hint("Off: only what the one with the quest does."),
+    });
+    return f;
 }
+inline const def::Fields& quest_fields() {
+    using D = QuestDef;
+    using def::field;
+    static const def::Fields f = def::describe<D>("quest", {
+        def::under(nullptr, {
+            field<&D::name>("name", "name").text(),
+            field<&D::about>("about", "about").text(),
+            field<&D::needs>("needs", "only after").names("quest").hint("This quest has to be done before."),
+            field<&D::again>("again", "can be taken again"),
+        }),
+        def::under("Goals", {
+            def::list<&D::goals>("goal", "goal", &quest_goal_fields).opens([](const void*) { return true; }),
+        }),
+        def::under("What there is for it", {
+            def::list<&D::items>("reward", "item", &item_stack_fields).only_if([](const void* p) { return !static_cast<const ItemStack*>(p)->item_id.empty(); }),
+            field<&D::xp>("xp", "experience").range(0, 1000000).drag(1).at_least(0),
+            field<&D::money>("money", "money").range(0, 1000000).drag(1).at_least(0),
+            field<&D::gives_tag>("tag", "tag").hint("A gameplay tag, for example to open a door."),
+            field<&D::next>("next", "then begins").names("quest"),
+        }),
+    });
+    return f;
+}
+inline std::vector<QuestDef> parse_quests_text(const std::string& text) { return def::read_blocks<QuestDef>(quest_fields(), text); }
+
+inline std::vector<QuestDef>& quest_registry() { static std::vector<QuestDef> r; return r; }
 inline const QuestDef* find_quest(const std::string& id) {
     for (const auto& e : quest_registry()) if (e.id == id) return &e;
     return nullptr;
@@ -59,87 +132,134 @@ inline const QuestDef* find_quest(const std::string& id) {
 
 struct QuestProgress {
     std::string quest_id;
-    int stage = 0;
-    std::vector<int> counts;         // per-objective in the current stage
+    int stage = 0;                   // which step, from 0
+    std::vector<int> counts;         // for each goal of it
     bool complete = false;
 };
-struct QuestLog { std::vector<QuestProgress> active; std::vector<std::string> completed; };
+struct QuestLog {
+    std::vector<QuestProgress> active;
+    std::vector<std::string>   completed;
+    std::vector<ItemStack>     owed;     // given for a quest while the bag was full: it comes when there is room
+};
+/// On somebody: using them (an Interactable) begins the quest, if it can begin.
+struct QuestGiver { std::string quest; };
 
-inline bool has_quest(const QuestLog& log, const std::string& id) {
-    for (const auto& q : log.active) if (q.quest_id == id) return true;
-    for (const auto& c : log.completed) if (c == id) return true;
-    return false;
+inline bool quest_done(const QuestLog& log, const std::string& id) {
+    return std::find(log.completed.begin(), log.completed.end(), id) != log.completed.end();
 }
 inline const QuestProgress* find_progress(const QuestLog& log, const std::string& id) {
     for (const auto& q : log.active) if (q.quest_id == id) return &q;
     return nullptr;
 }
+inline bool has_quest(const QuestLog& log, const std::string& id) { return find_progress(log, id) || quest_done(log, id); }
 
-inline void start_quest(World& w, Entity e, const std::string& quest_id, GameplayEventBus* bus = nullptr) {
-    const QuestDef* d = find_quest(quest_id);
-    if (!d || d->stages.empty()) return;
+inline void tell_quest(GameplayEventBus* bus, const char* what, Entity e, const std::string& id, int value = 0) {
+    if (!bus) return;
+    GameplayEvent ev;
+    ev.name  = what;
+    ev.target = e;
+    ev.param = id;
+    ev.value = static_cast<float>(value);
+    bus->publish(ev);
+}
+
+/// Whether it can be taken now: it is there, not taken yet, and what it needs is done.
+inline bool can_start_quest(World& w, Entity e, const std::string& id) {
+    const QuestDef* d = find_quest(id);
+    if (!d || d->goals.empty()) return false;
+    const QuestLog* log = w.try_get<QuestLog>(e);
+    if (!log) return d->needs.empty();
+    return !find_progress(*log, id) && (d->again || !quest_done(*log, id)) && (d->needs.empty() || quest_done(*log, d->needs));
+}
+inline bool start_quest(World& w, Entity e, const std::string& id, GameplayEventBus* bus = nullptr) {
+    if (!can_start_quest(w, e, id)) return false;
     if (!w.has<QuestLog>(e)) w.add<QuestLog>(e, QuestLog{});
-    QuestLog& log = w.get<QuestLog>(e);
-    if (has_quest(log, quest_id)) return;
-    QuestProgress p; p.quest_id = quest_id; p.stage = 0;
-    p.counts.assign(d->stages[0].objectives.size(), 0);
-    log.active.push_back(std::move(p));
-    if (bus) { GameplayEvent ev; ev.name = "quest.start"; ev.target = e; ev.param = quest_id; bus->publish(ev); }
+    QuestProgress p;
+    p.quest_id = id;
+    p.counts.assign(find_quest(id)->goals_of(0).size(), 0);
+    w.get<QuestLog>(e).active.push_back(std::move(p));
+    tell_quest(bus, "quest.start", e, id);
+    return true;
+}
+/// Given up: it can be taken again, from the beginning.
+inline bool drop_quest(World& w, Entity e, const std::string& id, GameplayEventBus* bus = nullptr) {
+    QuestLog* log = w.try_get<QuestLog>(e);
+    if (!log || !std::erase_if(log->active, [&](const QuestProgress& q) { return q.quest_id == id; })) return false;
+    tell_quest(bus, "quest.dropped", e, id);
+    return true;
 }
 
-inline void grant_quest_reward(World& w, Entity e, const QuestReward& r) {
-    if (!r.items.empty()) {
-        if (!w.has<Inventory>(e)) w.add<Inventory>(e, Inventory{});
-        for (const auto& it : r.items) inventory_add(w.get<Inventory>(e), ItemInstance{it.item_id, it.quantity, 0, {}});
-    }
-    if (r.xp > 0.0f)       grant_xp(w, e, r.xp);
-    if (r.currency > 0.0f) wallet_add(w, e, r.currency);
-    if (!r.tags.empty()) {
+inline void grant_quest_reward(World& w, Entity e, const QuestDef& d) {
+    for (const ItemStack& it : d.items)
+        if (!exchange_items(w, e, {}, {it})) w.get<QuestLog>(e).owed.push_back(it);
+    if (d.xp > 0.0f)    grant_xp(w, e, d.xp);
+    if (d.money > 0.0f) wallet_add(w, e, d.money);
+    if (!d.gives_tag.empty()) {
         if (!w.has<GameplayTags>(e)) w.add<GameplayTags>(e, GameplayTags{});
-        auto& g = w.get<GameplayTags>(e);
-        for (const auto& t : r.tags) g.add(t);
+        w.get<GameplayTags>(e).add(d.gives_tag);
     }
 }
 
-// Route one gameplay event into quest progress on every QuestLog.
+/// How often an event counts: three arrows picked up at once are three.
+inline int times(const GameplayEvent& ev) {
+    return ev.name == "pickup" || ev.name == "harvest.done" ? std::max(1, static_cast<int>(ev.value)) : 1;
+}
+/// Does this event count for a goal of the one who has the quest?
+inline bool counts_for(World& w, const QuestGoal& g, const GameplayEvent& ev, Entity owner) {
+    if (g.event.empty() || g.event != ev.name) return false;
+    if (!g.of.empty() && g.of != ev.param) {
+        const GameplayTags* tags = w.valid(ev.target) ? w.try_get<GameplayTags>(ev.target) : nullptr;
+        if (!tags || !tags->has(g.of)) return false;
+    }
+    if (g.anyone || ev.instigator == owner) return true;
+    if (ev.instigator != null_entity) return false;
+    if (ev.name == "died") {                                 // the event does not say who did it, the dead one does
+        const DamageLog* hurt = w.valid(ev.target) ? w.try_get<DamageLog>(ev.target) : nullptr;
+        return hurt && hurt->last_by == owner;
+    }
+    return ev.target == owner;                               // "craft.done", "item.used": it happened to them
+}
+
+/// One gameplay event, for every Quest Log.
 inline void advance_quests(World& w, const GameplayEvent& ev, GameplayEventBus* bus = nullptr) {
+    if (ev.name.rfind("quest.", 0) == 0) return;
+    std::vector<std::pair<Entity, std::string>> done;        // rewarded after the walk: a reward can add components
+    std::vector<Entity> owed;
     w.each<QuestLog>([&](Entity e, QuestLog& log) {
-        for (size_t qi = 0; qi < log.active.size();) {
-            QuestProgress& p = log.active[qi];
+        if (!log.owed.empty()) owed.push_back(e);
+        for (QuestProgress& p : log.active) {
             const QuestDef* d = find_quest(p.quest_id);
-            if (!d || p.stage >= static_cast<int>(d->stages.size())) { ++qi; continue; }
-            const QuestStage& st = d->stages[p.stage];
-
-            bool advanced = false;
-            for (size_t oi = 0; oi < st.objectives.size() && oi < p.counts.size(); ++oi) {
-                const QuestObjective& ob = st.objectives[oi];
-                if (ob.event != ev.name) continue;
-                if (!ob.param.empty() && ob.param != ev.param) continue;
-                if (ob.owner_only && ev.instigator != e) continue;
-                if (p.counts[oi] < ob.required) { ++p.counts[oi]; advanced = true; }
+            if (!d) continue;
+            const auto goals = d->goals_of(p.stage);
+            p.counts.resize(goals.size(), 0);                // the file may have changed since the game was saved
+            bool more = false, all = !goals.empty();
+            for (std::size_t i = 0; i < goals.size(); ++i) {
+                if (p.counts[i] < goals[i]->count && counts_for(w, *goals[i], ev, e)) { p.counts[i] = std::min(goals[i]->count, p.counts[i] + times(ev)); more = true; }
+                all &= p.counts[i] >= goals[i]->count;
             }
-
-            bool stage_done = true;
-            for (size_t oi = 0; oi < st.objectives.size(); ++oi)
-                if (p.counts[oi] < st.objectives[oi].required) { stage_done = false; break; }
-
-            if (stage_done && advanced) {
-                if (p.stage + 1 < static_cast<int>(d->stages.size())) {
-                    ++p.stage;
-                    p.counts.assign(d->stages[p.stage].objectives.size(), 0);
-                    if (bus) { GameplayEvent e2; e2.name = "quest.stage"; e2.target = e; e2.param = p.quest_id;
-                               e2.value = static_cast<float>(p.stage); bus->publish(e2); }
-                } else {
-                    grant_quest_reward(w, e, d->reward);
-                    log.completed.push_back(p.quest_id);
-                    if (bus) { GameplayEvent e2; e2.name = "quest.complete"; e2.target = e; e2.param = p.quest_id; bus->publish(e2); }
-                    log.active.erase(log.active.begin() + qi);
-                    continue;   // don't ++qi (erased)
-                }
-            }
-            ++qi;
+            if (more && !all) tell_quest(bus, "quest.progress", e, p.quest_id);
+            if (!more || !all) continue;
+            const auto next = d->goals_of(p.stage + 1);
+            if (next.empty()) { p.complete = true; done.emplace_back(e, p.quest_id); continue; }
+            ++p.stage;
+            p.counts.assign(next.size(), 0);
+            tell_quest(bus, "quest.stage", e, p.quest_id, p.stage);
         }
     });
+    for (const Entity e : owed) {
+        std::vector<ItemStack> all = std::exchange(w.get<QuestLog>(e).owed, {});
+        std::erase_if(all, [&](const ItemStack& it) { return exchange_items(w, e, {}, {it}); });
+        w.get<QuestLog>(e).owed = std::move(all);
+    }
+    for (const auto& [e, id] : done) {
+        QuestLog& log = w.get<QuestLog>(e);
+        std::erase_if(log.active, [&, id = id](const QuestProgress& q) { return q.quest_id == id; });
+        if (!quest_done(log, id)) log.completed.push_back(id);
+        const QuestDef d = *find_quest(id);
+        grant_quest_reward(w, e, d);
+        tell_quest(bus, "quest.complete", e, id);
+        if (!d.next.empty()) start_quest(w, e, d.next, bus);
+    }
 }
 
 // ---------------- custom serialization (persist the journal for G9) ----------------
@@ -154,9 +274,11 @@ inline void serialize_quest_log(const void* obj, std::vector<uint8_t>& out) {
         const uint8_t cm = p.complete ? 1 : 0; detail::put_bytes(out, &cm, 1);
     }
     detail::put_str_vec(out, log.completed);
+    const uint32_t no = static_cast<uint32_t>(log.owed.size()); detail::put_bytes(out, &no, 4);
+    for (const ItemStack& o : log.owed) { detail::put_str(out, o.item_id); detail::put_i32(out, o.quantity); }
 }
 inline void deserialize_quest_log(void* obj, const uint8_t* data, size_t n) {
-    auto& log = *static_cast<QuestLog*>(obj); log.active.clear(); log.completed.clear();
+    auto& log = *static_cast<QuestLog*>(obj); log = {};
     const uint8_t* p = data; const uint8_t* e = data + n;
     uint32_t na = 0; if (!detail::get_bytes(p, e, &na, 4)) return;
     for (uint32_t i = 0; i < na; ++i) {
@@ -168,10 +290,27 @@ inline void deserialize_quest_log(void* obj, const uint8_t* data, size_t n) {
         uint8_t cm = 0; if (!detail::get_bytes(p, e, &cm, 1)) return; qp.complete = cm != 0;
         log.active.push_back(std::move(qp));
     }
-    detail::get_str_vec(p, e, log.completed);
+    if (!detail::get_str_vec(p, e, log.completed)) return;
+    uint32_t no = 0; if (!detail::get_bytes(p, e, &no, 4)) return;      // (before 0.9.63 there is none)
+    for (uint32_t i = 0; i < no; ++i) {
+        ItemStack o; int32_t q = 1;
+        if (!detail::get_str(p, e, o.item_id) || !detail::get_i32(p, e, q)) return;
+        o.quantity = q;
+        log.owed.push_back(std::move(o));
+    }
+}
+inline void serialize_quest_giver(const void* obj, std::vector<uint8_t>& out) { detail::put_str(out, static_cast<const QuestGiver*>(obj)->quest); }
+inline void deserialize_quest_giver(void* obj, const uint8_t* data, size_t n) {
+    const uint8_t* p = data;
+    detail::get_str(p, data + n, static_cast<QuestGiver*>(obj)->quest);
 }
 inline void register_quest_component() {
     register_authorable(set_by_the_game(make_authorable_custom<QuestLog>("Quest Log", &serialize_quest_log, &deserialize_quest_log)));
+    register_authorable(with_names<QuestGiver>(make_authorable_custom<QuestGiver>("Quest Giver", &serialize_quest_giver, &deserialize_quest_giver)));
 }
 
 }  // namespace schizo::ecs
+
+GWS_REFLECT_BEGIN(schizo::ecs::QuestGiver)
+    GWS_REFLECT_FIELD(quest)
+GWS_REFLECT_END()

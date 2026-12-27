@@ -276,6 +276,22 @@ typedef struct SchizoScriptApi {
     // Stop brings back what the scene says, as after everything a script does.
     bool     (*set_property)(void* ctx, unsigned e, const char* property, const float value[4], const char* text);
 
+    // Quests, recipes, shops, money (0.9.63; engine.goods): the project's .quest, .recipe and .shop files by id.
+    // Begins a quest; false: there is none, it is under way or done, or another has to be done before.
+    bool (*start_quest)(void* ctx, unsigned e, const char* quest);
+    bool (*drop_quest)(void* ctx, unsigned e, const char* quest);
+    // 0 not begun, 1 under way, 2 done.
+    int  (*quest_state)(void* ctx, unsigned e, const char* quest);
+    // False: something is missing, or there is no room for what it makes.
+    bool (*craft_item)(void* ctx, unsigned e, const char* recipe);
+    // Buys so many of an item from an object with a Vendor (a count below 0 sells them to it).
+    bool (*trade)(void* ctx, unsigned e, unsigned vendor, const char* item, int count);
+    // Money is an attribute ("Gold", or another one). change_money: false when there is not enough to take.
+    float (*money)(void* ctx, unsigned e, const char* currency);
+    bool (*change_money)(void* ctx, unsigned e, float amount, const char* currency);
+    // Opens the screen of a shop or a crafting station, as using it does (0: closes it).
+    bool (*deal_with)(void* ctx, unsigned e, unsigned other);
+
 } SchizoScriptApi;
 
 }  // extern "C"

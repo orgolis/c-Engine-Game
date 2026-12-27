@@ -1723,9 +1723,9 @@ int main() {
         ecs::register_item(ecs::ItemDef{"g5_ore", "Ore", ecs::ItemKind::Material, 0, 50, 0.5f, 3.0f, "", {}, {}, {}, {}, ""});
         ecs::register_item(ecs::ItemDef{"g5_ingot", "Ingot", ecs::ItemKind::Material, 0, 50, 0.6f, 8.0f, "", {}, {}, {}, {}, ""});
         ecs::register_item(ecs::ItemDef{"g5_blade", "Blade", ecs::ItemKind::Weapon, 0, 1, 3.0f, 60.0f, "weapon", {{"AttackPower", 12.0f}}, {}, {}, {}, ""});
-        ecs::register_recipe({"g5_smelt", "Smelt", {{"g5_ore", 2}}, {{"g5_ingot", 1}}, "", ""});
-        ecs::register_recipe({"g5_forge", "Forge", {{"g5_ingot", 3}}, {{"g5_blade", 1}}, "station.forge", ""});
-        ecs::register_salvage({"g5_blade", {{"g5_ingot", 1}}});
+        ecs::register_recipe({"g5_smelt", "Smelt", {{"g5_ore", 2}}, {{"g5_ingot", 1}}, "", "", ""});
+        ecs::register_recipe({"g5_forge", "Forge", {{"g5_ingot", 3}}, {{"g5_blade", 1}}, "station.forge", "", ""});
+        ecs::register_recipe({"g5_melt", "Melt", {{"g5_blade", 1}}, {{"g5_ingot", 1}}, "", "", ""});
 
         ecs::World w; const ecs::Entity e = w.create();
         w.add<ecs::Inventory>(e, ecs::Inventory{});
@@ -1746,9 +1746,24 @@ int main() {
         check("station-gated recipe crafts with the station tag (3 ingot -> 1 blade)",
               ecs::craft(w, e, "g5_forge") && ecs::inventory_count(inv, "g5_blade") == 1 &&
               ecs::inventory_count(inv, "g5_ingot") == 0);
-        check("salvage breaks an item into materials (blade -> 1 ingot)",
-              ecs::salvage(w, e, "g5_blade") && ecs::inventory_count(inv, "g5_blade") == 0 &&
+        check("taking apart is a recipe too (blade -> 1 ingot)",
+              ecs::craft(w, e, "g5_melt") && ecs::inventory_count(inv, "g5_blade") == 0 &&
               ecs::inventory_count(inv, "g5_ingot") == 1);
+        ecs::inventory_add(inv, ecs::ItemInstance{"g5_ore", 3, 0, {}});
+        inv.max_slots = 2;                       // ore and ingots: a blade has no place
+        ecs::inventory_add(inv, ecs::ItemInstance{"g5_ingot", 3, 0, {}});
+        check("nothing is used when there is no room for what it makes",
+              !ecs::craft(w, e, "g5_forge") && ecs::inventory_count(inv, "g5_ingot") == 4);
+
+        // A station, used as the player uses it.
+        ecs::World w2; const ecs::Entity p = w2.create(), forge = w2.create();
+        w2.add<ecs::Inventory>(p, ecs::Inventory{});
+        ecs::inventory_add(w2.get<ecs::Inventory>(p), ecs::ItemInstance{"g5_ingot", 3, 0, {}});
+        w2.add<ecs::CraftingStation>(forge, ecs::CraftingStation{"station.forge"});
+        w2.add<ecs::Interactable>(forge, ecs::Interactable{});
+        const bool before = ecs::craft(w2, p, "g5_forge");
+        ecs::interact(w2, p, forge);
+        check("a recipe with a place is made at a station of that kind", !before && ecs::craft(w2, p, "g5_forge"));
     }
 
     // G5: economy — wallet, vendor buy/sell, transfer, harvest.
@@ -1777,6 +1792,19 @@ int main() {
               ecs::vendor_sell(w, shop, buyer, "g5_ingot", 1, &bus) &&
               ecs::wallet_balance(w, buyer) == 74.0f &&
               ecs::inventory_count(w.get<ecs::Inventory>(buyer), "g5_ingot") == 2);
+
+        // A shop file: the vendor takes its goods from there, and keeps what is left itself.
+        ecs::shop_registry() = ecs::parse_shops_text("shop smith\n  name The Smith\n  sells g5_ingot price 12 stock 2\n  sells g5_ore\n  sells g5_blade stock 1\n  buys 0.25\nend\n");
+        const ecs::Entity smith = w.create();
+        { ecs::Vendor v; v.shop = "smith"; w.add<ecs::Vendor>(smith, v); }
+        const auto* goods = ecs::open_vendor(w, smith);
+        check("a shop file is read: a price of its own, or what the item is worth",
+              goods && goods->entries.size() == 3 && ecs::price_of(goods->entries[0]) == 12.0f && goods->entries[0].stock == 2 &&
+              ecs::price_of(goods->entries[1]) == 3.0f && goods->entries[1].stock == -1 && ecs::price_of(goods->entries[2]) == 60.0f &&
+              goods->entries[2].stock == 1 && ecs::pays_for(*goods, "g5_ingot") == 2.0f);
+        const bool bought = ecs::vendor_buy(w, smith, buyer, "g5_ingot", 2, &bus);
+        check("sold out is sold out", bought && !ecs::vendor_buy(w, smith, buyer, "g5_ingot", 1, &bus) && ecs::wallet_balance(w, buyer) == 50.0f);
+        ecs::vendor_sell(w, smith, buyer, "g5_ingot", 2, &bus);
 
         // transfer between inventories (container/trade basis)
         const ecs::Entity chest = w.create();
@@ -1999,13 +2027,13 @@ int main() {
     // G6: quests — event-driven objectives, stages, rewards, journal.
     {
         ecs::register_item(ecs::ItemDef{"g6_reward", "Reward", ecs::ItemKind::Misc, 0, 10, 0.0f, 0.0f, "", {}, {}, {}, {}, ""});
-        ecs::QuestDef q;
-        q.id = "hunt"; q.name = "Hunt";
-        q.stages.push_back({"Slay wolves", {{"Kill 3 wolves", "combat.hit", "wolf", 3, true}}});
-        q.stages.push_back({"Collect pelts", {{"Pick up 2 pelts", "pickup", "pelt", 2, true}}});
-        q.reward.items.push_back({"g6_reward", 1});
-        q.reward.xp = 100.0f; q.reward.currency = 50.0f; q.reward.tags.push_back("quest.hunt.done");
-        ecs::register_quest(q);
+        ecs::quest_registry() = ecs::parse_quests_text(
+            "quest hunt\n  name Hunt\n  goal Kill 3 wolves\n    on combat.hit\n    of wolf\n    count 3\n"
+            "  goal Pick up 2 pelts\n    step 2\n    on pickup\n    of pelt\n    count 2\n"
+            "  reward g6_reward 1\n  xp 100\n  money 50\n  tag quest.hunt.done\n  next tell\nend\n"
+            "quest tell\n  needs hunt\n  goal Kill the leader\n    on died\n    of wolf.leader\nend\n");
+        check("a quest file is read", ecs::quest_registry().size() == 2 && ecs::quest_registry()[0].steps().size() == 2 &&
+              ecs::quest_registry()[0].money == 50.0f && ecs::quest_registry()[0].goals[1].count == 2 && ecs::quest_registry()[1].needs == "hunt");
 
         ecs::World w; ecs::GameplayEventBus bus;
         const ecs::Entity player = w.create();
@@ -2013,6 +2041,7 @@ int main() {
         w.add<ecs::Progression>(player, ecs::Progression{});
         bus.subscribe("*", [&](const ecs::GameplayEvent& ev) { ecs::advance_quests(w, ev, &bus); });
 
+        check("a quest that needs another waits for it", !ecs::start_quest(w, player, "tell", &bus));
         ecs::start_quest(w, player, "hunt", &bus);
         check("quest starts + is in the active log", w.has<ecs::QuestLog>(player) &&
               ecs::find_progress(w.get<ecs::QuestLog>(player), "hunt") != nullptr);
@@ -2031,13 +2060,42 @@ int main() {
         auto pick_pelt = [&] { ecs::GameplayEvent e; e.name = "pickup"; e.instigator = player; e.param = "pelt"; bus.publish(e); bus.flush(); };
         pick_pelt(); pick_pelt();   // 2/2 -> quest complete + reward
         auto& log = w.get<ecs::QuestLog>(player);
-        check("finishing the last stage completes the quest",
-              log.active.empty() && log.completed.size() == 1 && log.completed[0] == "hunt");
+        check("finishing the last stage completes the quest, and the next one begins",
+              log.active.size() == 1 && log.active[0].quest_id == "tell" && log.completed.size() == 1 && log.completed[0] == "hunt");
         check("quest reward granted (item + XP + currency + tag)",
               ecs::inventory_count(w.get<ecs::Inventory>(player), "g6_reward") == 1 &&
               w.get<ecs::Progression>(player).xp == 100.0f &&
               ecs::wallet_balance(w, player) == 50.0f &&
               w.get<ecs::GameplayTags>(player).has("quest.hunt.done"));
+
+        // Who killed it stands with the dead one; one that died by itself does not count.
+        const auto die = [&](ecs::Entity by) {
+            const ecs::Entity wolf = w.create();
+            w.add<ecs::GameplayTags>(wolf, ecs::GameplayTags{});
+            w.get<ecs::GameplayTags>(wolf).add("wolf.leader");
+            ecs::DamageLog hurt; hurt.last_by = by;
+            w.add<ecs::DamageLog>(wolf, hurt);
+            ecs::GameplayEvent e; e.name = "died"; e.target = wolf; e.param = "team.enemy"; bus.publish(e); bus.flush();
+            return ecs::quest_done(w.get<ecs::QuestLog>(player), "tell");
+        };
+        const bool others = die(ecs::null_entity);
+        check("a kill counts for the one who did it", !others && die(player));
+
+        // A reward with no room for it waits.
+        ecs::QuestLog full; full.owed.push_back({"g6_reward", 1});
+        ecs::register_quest_component();
+        const ecs::AuthorableComponent* qc = ecs::find_authorable("Quest Log");
+        const auto bytes = ecs::serialize_authorable(*qc, &full);
+        ecs::QuestLog back; ecs::deserialize_authorable(*qc, &back, bytes.data(), bytes.size());
+        w.get<ecs::QuestLog>(player).owed = back.owed;
+        auto& bag = w.get<ecs::Inventory>(player);
+        bag.items.clear(); bag.max_slots = 1; ecs::inventory_add(bag, ecs::ItemInstance{"pelt", 1, 0, {}});
+        hit_wolf();
+        const bool waits = w.get<ecs::QuestLog>(player).owed.size() == 1;
+        ecs::inventory_remove(w.get<ecs::Inventory>(player), "pelt", 1);
+        hit_wolf();
+        check("a reward that has no room waits, and comes when there is some",
+              waits && w.get<ecs::QuestLog>(player).owed.empty() && ecs::inventory_count(w.get<ecs::Inventory>(player), "g6_reward") == 1);
     }
 
     // G8: NPCs — factions, reputation, aggro/threat, spawners.

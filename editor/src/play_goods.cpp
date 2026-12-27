@@ -1,0 +1,304 @@
+#include "play_goods.h"
+
+#include "ecs/gameplay_crafting.h"
+#include "ecs/gameplay_economy.h"
+#include "ecs/gameplay_interaction.h"
+#include "ecs/gameplay_quests.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <filesystem>
+
+namespace schizo::editor {
+
+namespace {
+
+std::string number(float v) {
+    char b[32];
+    std::snprintf(b, sizeof b, v == static_cast<float>(static_cast<long long>(v)) ? "%.0f" : "%.2f", v);
+    return b;
+}
+std::string item_name(const std::string& id) {
+    const auto* d = ecs::find_item(id);
+    return d && !d->name.empty() ? d->name : id;
+}
+std::string item_icon(const std::string& id) {
+    const auto* d = ecs::find_item(id);
+    return d ? d->icon : std::string();
+}
+int in_bag(ecs::World& w, ecs::Entity e, const std::string& id) {
+    const auto* inv = w.try_get<ecs::Inventory>(e);
+    return inv ? ecs::inventory_count(*inv, id) : 0;
+}
+/// "3 / 5  Iron Ingot", red while there is not enough.
+std::string needs_line(const std::string& text, int have, int need) {
+    return std::string(have < need ? "<c=1,0.55,0.5>" : "<c=0.6,0.95,0.65>") + std::to_string(std::min(have, need)) + " / " +
+           std::to_string(need) + "</>  " + text;
+}
+/// The quest the HUD shows: the first one under way.
+const ecs::QuestProgress* followed(ecs::World& w, ecs::Entity e) {
+    const auto* log = w.try_get<ecs::QuestLog>(e);
+    return log && !log->active.empty() ? &log->active.front() : nullptr;
+}
+std::string goal_lines(const ecs::QuestDef& d, const ecs::QuestProgress& p) {
+    std::string out;
+    const auto goals = d.goals_of(p.stage);
+    for (size_t i = 0; i < goals.size(); ++i)
+        out += "\n" + needs_line(goals[i]->text, i < p.counts.size() ? p.counts[i] : 0, goals[i]->count);
+    return out;
+}
+std::string reward_lines(const ecs::QuestDef& d) {
+    std::string out;
+    if (d.money > 0.0f) out += "\n" + number(d.money) + " Gold";
+    if (d.xp > 0.0f) out += "\n" + number(d.xp) + " XP";
+    for (const auto& i : d.items) out += "\n" + (i.quantity > 1 ? std::to_string(i.quantity) + " x " : std::string()) + item_name(i.item_id);
+    return out.empty() ? out : "\n\n<b>Reward</b>" + out;
+}
+ecs::Entity vendor_of(ecs::World& w, ecs::Entity player) {
+    const auto* d = w.try_get<ecs::DealsWith>(player);
+    return d && w.valid(d->other) && w.has<ecs::Vendor>(d->other) ? d->other : ecs::null_entity;
+}
+
+}  // namespace
+
+bool goods_value(ecs::World& w, ecs::Entity player, const std::string& source, ui::UiValue& out) {
+    if (source.rfind("quest.", 0) == 0) {
+        std::string id = source.substr(6), what;
+        for (const char* part : {".name", ".about"})
+            if (id.size() > std::string(part).size() && id.ends_with(part)) { what = part; id.resize(id.size() - what.size()); break; }
+        const auto* d = ecs::find_quest(id);
+        if (!d) return true;
+        out.found = true;
+        if (what == ".name") out.text = d->name;
+        else if (what == ".about") out.text = d->about.empty() ? " " : d->about;
+        else if (const auto* log = w.try_get<ecs::QuestLog>(player)) out.value = ecs::find_progress(*log, id) ? 1 : ecs::quest_done(*log, id) ? 2 : 0;
+        return true;
+    }
+    if (source == "player.quest" || source == "player.quest_about" || source == "player.quest_goals") {
+        const auto* p = followed(w, player);
+        const auto* d = p ? ecs::find_quest(p->quest_id) : nullptr;
+        out.found = true;
+        out.text  = !d ? " " : source == "player.quest" ? d->name : source == "player.quest_about" ? d->about : goal_lines(*d, *p);
+        if (d && source == "player.quest_goals" && !out.text.empty()) out.text.erase(0, 1);      // its first \n
+        if (out.text.empty()) out.text = " ";
+        out.value = d ? 1 : 0;
+        return true;
+    }
+    if (source == "station") {
+        out.found = true;
+        out.text  = ecs::station_of(w, player);
+        if (out.text.empty()) out.text = "By hand";
+        else out.text[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(out.text[0])));
+        return true;
+    }
+    if (source == "shop.name" || source == "shop.money") {
+        const auto  shop = vendor_of(w, player);
+        const auto* v = shop != ecs::null_entity ? ecs::open_vendor(w, shop) : nullptr;
+        out.found = true;
+        if (source == "shop.money") out.text = number(ecs::wallet_balance(w, player, v ? v->currency : "Gold")) + " " + (v ? v->currency : "Gold");
+        else {
+            const auto* d = v ? ecs::find_shop(v->shop) : nullptr;
+            out.text = d && !d->name.empty() ? d->name : "Shop";
+        }
+        return true;
+    }
+    return false;
+}
+
+bool goods_rows(ecs::World& w, ecs::Entity player, const std::string& source, std::vector<ui::UiSlot>& out) {
+    if (source == "player.quests") {
+        const auto* log = w.try_get<ecs::QuestLog>(player);
+        if (!log) return true;
+        for (const auto& p : log->active) {
+            const auto* d = ecs::find_quest(p.quest_id);
+            ui::UiSlot s;
+            s.id   = p.quest_id;
+            s.name = d && !d->name.empty() ? d->name : p.quest_id;
+            s.can  = true;
+            s.marked = &p == &log->active.front();
+            if (d) {
+                const auto goals = d->goals_of(p.stage);
+                const size_t steps = d->steps().size();
+                if (goals.size() == 1) s.detail = std::to_string(p.counts.empty() ? 0 : p.counts[0]) + " / " + std::to_string(goals[0]->count);
+                else {
+                    size_t done = 0;
+                    for (size_t i = 0; i < goals.size() && i < p.counts.size(); ++i) done += p.counts[i] >= goals[i]->count;
+                    s.detail = std::to_string(done) + " / " + std::to_string(goals.size());
+                }
+                if (steps > 1) s.stats = std::to_string(p.stage + 1) + " / " + std::to_string(steps);
+                s.info = d->about + "\n" + goal_lines(*d, p) + reward_lines(*d);
+            }
+            out.push_back(std::move(s));
+        }
+        for (const auto& id : log->completed) {
+            const auto* d = ecs::find_quest(id);
+            ui::UiSlot s;
+            s.id     = id;
+            s.name   = d && !d->name.empty() ? d->name : id;
+            s.detail = "done";
+            if (d) s.info = d->about;
+            out.push_back(std::move(s));
+        }
+        return true;
+    }
+    if (source == "player.goals") {
+        const auto* p = followed(w, player);
+        const auto* d = p ? ecs::find_quest(p->quest_id) : nullptr;
+        if (!d) return true;
+        const auto goals = d->goals_of(p->stage);
+        for (size_t i = 0; i < goals.size(); ++i) {
+            const int n = i < p->counts.size() ? p->counts[i] : 0;
+            ui::UiSlot s;
+            s.name   = goals[i]->text;
+            s.count  = n;
+            s.detail = std::to_string(n) + " / " + std::to_string(goals[i]->count);
+            s.marked = n >= goals[i]->count;
+            out.push_back(std::move(s));
+        }
+        return true;
+    }
+    if (source == "player.recipes") {
+        const std::string at = ecs::station_of(w, player);
+        for (const auto& r : ecs::recipe_registry()) {
+            if (!ecs::recipe_open(w, player, r) || (!at.empty() && r.station_tag != at)) continue;
+            ui::UiSlot s;
+            s.id   = r.id;
+            s.name = r.name.empty() ? r.id : r.name;
+            s.can  = ecs::can_craft(w, player, r);
+            s.info = r.about.empty() ? std::string() : r.about + "\n\n";
+            s.info += "<b>Uses</b>";
+            int often = r.inputs.empty() ? 1 : 9999;
+            for (const auto& i : r.inputs) {
+                const int have = in_bag(w, player, i.item_id);
+                often = std::min(often, have / std::max(1, i.quantity));
+                s.info += "\n" + needs_line(item_name(i.item_id), have, i.quantity);
+            }
+            s.info += "\n\n<b>Makes</b>";
+            for (const auto& o : r.outputs) {
+                s.info += "\n" + std::to_string(o.quantity) + " x " + item_name(o.item_id);
+                if (s.icon.empty()) s.icon = item_icon(o.item_id);
+            }
+            s.count  = often;
+            s.detail = often > 0 ? std::to_string(often) + " x" : "-";
+            out.push_back(std::move(s));
+        }
+        std::stable_sort(out.begin(), out.end(), [](const ui::UiSlot& a, const ui::UiSlot& b) { return a.can > b.can; });
+        return true;
+    }
+    if (source == "shop.goods" || source == "shop.bag") {
+        const auto shop = vendor_of(w, player);
+        const auto* v = shop != ecs::null_entity ? ecs::open_vendor(w, shop) : nullptr;
+        if (!v) return true;
+        if (source == "shop.goods") {
+            const float money = ecs::wallet_balance(w, player, v->currency);
+            for (const auto& g : v->entries) {
+                const auto* d = ecs::find_item(g.item_id);
+                const float price = ecs::price_of(g);
+                ui::UiSlot s;
+                s.id     = g.item_id;
+                s.name   = item_name(g.item_id);
+                s.count  = std::max(0, g.stock);
+                s.detail = g.stock == 0 ? "sold out" : number(price);
+                s.stats  = g.stock > 0 ? std::to_string(g.stock) + " left" : "";
+                s.icon   = item_icon(g.item_id);
+                s.can    = g.stock != 0 && price <= money;
+                if (d) { s.info = d->description; s.tier = d->rarity; }
+                out.push_back(std::move(s));
+            }
+            return true;
+        }
+        if (const auto* inv = w.try_get<ecs::Inventory>(player))
+            for (const auto& i : inv->items) {
+                const float pay = ecs::pays_for(*v, i.def_id);
+                const auto seen = std::find_if(out.begin(), out.end(), [&](const ui::UiSlot& s) { return s.id == i.def_id; });
+                if (seen != out.end()) { seen->count += i.quantity; continue; }
+                const auto* d = ecs::find_item(i.def_id);
+                ui::UiSlot s;
+                s.id     = i.def_id;
+                s.name   = item_name(i.def_id);
+                s.count  = i.quantity;
+                s.detail = pay > 0.0f ? number(pay) : "-";
+                s.icon   = item_icon(i.def_id);
+                s.can    = pay > 0.0f;
+                if (d) { s.info = d->description; s.tier = i.rarity; }
+                out.push_back(std::move(s));
+            }
+        return true;
+    }
+    return false;
+}
+
+bool goods_do(ecs::World& w, ecs::Entity player, const std::string& what, const std::string& id, ecs::GameplayEventBus* bus) {
+    if (!w.valid(player) || id.empty()) return false;
+    if (what == "buy")   return ecs::vendor_buy(w, vendor_of(w, player), player, id, 1, bus);
+    if (what == "sell")  return ecs::vendor_sell(w, vendor_of(w, player), player, id, 1, bus);
+    if (what == "craft") return ecs::craft(w, player, id, bus);
+    if (what == "drop")  return ecs::drop_quest(w, player, id, bus);
+    if (what == "follow") {
+        auto* log = w.try_get<ecs::QuestLog>(player);
+        if (!log) return false;
+        const auto it = std::find_if(log->active.begin(), log->active.end(), [&](const ecs::QuestProgress& p) { return p.quest_id == id; });
+        if (it == log->active.end()) return false;
+        std::rotate(log->active.begin(), it, it + 1);
+        return true;
+    }
+    return false;
+}
+
+void goods_can_be_used(ecs::World& w) {
+    std::vector<std::pair<ecs::Entity, const char*>> to_add;      // (adding while walking could move what is walked over)
+    const auto want = [&]<class C>(const char* prompt, C*) {
+        for (const auto e : w.view<C>()) if (!w.has<ecs::Interactable>(e)) to_add.emplace_back(e, prompt);
+    };
+    want("Trade", static_cast<ecs::Vendor*>(nullptr));
+    want("Craft", static_cast<ecs::CraftingStation*>(nullptr));
+    want("Talk", static_cast<ecs::QuestGiver*>(nullptr));
+    want("Gather", static_cast<ecs::HarvestNode*>(nullptr));
+    for (const auto& [e, prompt] : to_add)
+        if (!w.has<ecs::Interactable>(e)) {
+            ecs::Interactable use;
+            use.prompt = prompt;
+            w.add<ecs::Interactable>(e, use);
+        }
+}
+
+std::string own_screen(const std::string& path) {
+    const std::string name = std::filesystem::path(path).filename().string();
+    // One look for all three: a list at the left, what is picked at the right.
+    const auto screen = [](const std::string& title, const std::string& right, const std::string& body) {
+        return "ui modal layer=50\n"
+               "panel id=dim anchor=fill color=0,0,0,0.55\n"
+               "panel id=back anchor=center x=0 y=0 w=1320 h=820 color=0.045,0.06,0.085,0.97 radius=10 border=1,0.85,0.55,0.35 shadow=1\n"
+               "label id=title anchor=center x=-330 y=-360 w=600 h=60 size=36 bold=1 text=\"" + title + "\"\n"
+               "label id=side anchor=center x=300 y=-360 w=560 h=40 size=24 align=right text=\"" + right + "\"\n"
+               "button id=close anchor=center x=620 y=-368 w=44 h=44 size=24 text=\"x\" does=close color=0.12,0.15,0.2,0.9 hover=0.45,0.2,0.2,1 radius=8\n" + body;
+    };
+    const std::string list = "color=0.02,0.03,0.045,0.8 selected=0.3,0.24,0.13,1 hover=0.14,0.16,0.2,1 radius=8 row=46 size=22 ";
+    const std::string button = "h=56 size=24 bold=1 color=0.3,0.23,0.1,0.98 hover=0.45,0.34,0.14,1 radius=8 border=1,0.85,0.55,0.4 ";
+    const auto card = [](const std::string& of) {
+        return "label id=" + of + "_name anchor=center x=360 y=-270 w=520 h=46 size=30 bold=1 text=\"{" + of + ".name}\"\n"
+               "label id=" + of + "_info anchor=center x=360 y=20 w=520 h=500 size=21 wrap=1 color=0.82,0.86,0.92,1 text=\"{" + of + ".info}\"\n";
+    };
+    if (name == "shop.ui")
+        return screen("{shop.name}", "<c=1,0.84,0.32>{shop.money}</>",
+                      "list id=goods first=1 bind=shop.goods anchor=center x=-325 y=5 w=590 h=600 " + list + "columns=\"name=For sale; stats=:110:right; detail=Price:110:right\"\n"
+                      "button id=buy does=\"buy goods\" enabled=goods.can anchor=center x=-325 y=354 w=590 " + button + "text=\"Buy  {goods.name}\"\n"
+                      "list id=bag first=1 bind=shop.bag anchor=center x=325 y=-95 w=590 h=400 " + list + "columns=\"name=Your bag; count=:80:right; detail=Pays:110:right\"\n"
+                      "label id=goods_info anchor=center x=325 y=205 w=570 h=160 size=20 wrap=1 color=0.82,0.86,0.92,1 text=\"{goods.info}\"\n"
+                      "button id=sell does=\"sell bag\" enabled=bag.can anchor=center x=325 y=354 w=590 " + button + "text=\"Sell  {bag.name}\"\n");
+    if (name == "crafting.ui")
+        return screen("{station}", "", "list id=recipes first=1 bind=player.recipes anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name=Recipe; detail=Can make:140:right\"\n" + card("recipes") +
+                      "button id=craft does=\"craft recipes\" enabled=recipes.can anchor=center x=360 y=350 w=520 " + button + "text=\"Make it\"\n");
+    if (name == "journal.ui")
+        return screen("Quests", "", "list id=quests first=1 bind=player.quests anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name=Quest; stats=Step:110:right; detail=:130:right\"\n" + card("quests") +
+                      "button id=follow does=\"follow quests\" enabled=quests.can anchor=center x=230 y=350 w=250 " + button + "text=\"Follow\"\n"
+                      "button id=drop does=\"drop quests\" enabled=quests.can anchor=center x=495 y=350 w=250 " + button + "text=\"Give up\"\n");
+    if (name == "quest_hud.ui")
+        return "ui layer=1\n"
+               "label id=quest anchor=right x=-28 y=-150 w=420 h=36 size=26 bold=1 shadow=1 align=right color=1,0.92,0.7,1 text=\"{player.quest}\"\n"
+               "label id=goals anchor=right x=-28 y=-50 w=420 h=150 size=22 wrap=1 shadow=1 align=right text=\"{player.quest_goals}\"\n";
+    return {};
+}
+
+}  // namespace schizo::editor

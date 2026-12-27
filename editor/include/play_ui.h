@@ -54,19 +54,31 @@ public:
         const std::string key = norm(path);
         if (find(key)) return true;
         std::ifstream f(path, std::ios::binary);
-        if (!f) {
+        std::stringstream ss;
+        if (f) ss << f.rdbuf();
+        else if (built_in) ss << built_in(key);
+        if (ss.str().empty()) {
             if (error) *error = "cannot open UI document '" + path + "'";
             return false;
         }
-        std::stringstream ss;
-        ss << f.rdbuf();
         auto doc = schizo::ui::parse_ui_document(ss.str(), key);
         if (error && !doc->errors.empty()) {
             *error = path + ": " + doc->errors.front() + (doc->errors.size() > 1 ? " (and more)" : "");
         }
         for (auto& [id, b] : doc->buttons) {
             const std::string bid = id;
-            b->on_click = [this, bid] { clicks_.push_back({bid, -1}); };
+            const auto does = doc->does.find(id);
+            b->on_click = [this, bid, d = doc.get(), what = does != doc->does.end() ? does->second : std::string()] {
+                clicks_.push_back({bid, -1});
+                if (what.empty()) return;
+                std::istringstream in(what);
+                std::string verb, list;
+                in >> verb >> list;
+                if (verb == "close") { deeds_.push_back({verb, d->path}); return; }
+                for (const auto& l : d->lists)
+                    if (l.id == list && l.list->selected >= 0 && l.list->selected < static_cast<int>(l.list->rows.size()))
+                        deeds_.push_back({verb, l.list->rows[static_cast<size_t>(l.list->selected)].id});
+            };
         }
         for(const auto& pager:doc->page_buttons)
             for(const auto& grid:doc->grids)if(grid.id==pager.grid)
@@ -116,6 +128,7 @@ public:
     void reset() {
         docs_.clear();
         clicks_.clear();
+        deeds_.clear();
         script_pause = false;
         quit_requested = false;
     }
@@ -139,8 +152,9 @@ public:
     /// Does a shown document show this live value (a grid bound to it, or
     /// {it} in a text)? The game's own HUD steps back for what a document
     /// shows itself (the ability bar, the rounds left).
-    bool binds(const std::string& source) const {
+    bool binds(const std::string& source, const std::string& besides = {}) const {
         for (const auto& d : docs_) {
+            if (!besides.empty() && d->path == norm(besides)) continue;
             for (const auto& g : d->grids) if (g.source == source) return true;
             for (const auto& l : d->lists) if (l.source == source) return true;
             for (const auto& t : d->texts) if (game_texts().shown(t.templ).find("{" + source) != std::string::npos) return true;
@@ -163,6 +177,14 @@ public:
         for (auto& d : docs_)
             for (auto& g : d->grids)
                 if (g.id == id) { g.grid->selected = cell; return true; }
+        return false;
+    }
+
+    /// Press a button as a click would (what it `does` included).
+    bool press(const std::string& id) {
+        for (auto& d : docs_)
+            for (auto& [name, button] : d->buttons)
+                if (name == id && button->on_click) { button->on_click(); return true; }
         return false;
     }
 
@@ -210,6 +232,11 @@ public:
     } pad;
 
     /// Buttons and grid cells clicked since the last call: (id, cell or -1).
+    /// What buttons with `does` ask for since the last call: "buy" and the id of what is picked; "close" and the document.
+    struct Deed { std::string what, id; };
+    std::vector<Deed> take_deeds() { return std::exchange(deeds_, {}); }
+    /// The engine's own document where the project has no file ("": none).
+    std::string (*built_in)(const std::string& path) = nullptr;
     std::vector<std::pair<std::string, int>> take_clicks() { return std::exchange(clicks_, {}); }
 
     bool script_pause = false;     // Pause Game from a script
@@ -292,6 +319,7 @@ public:
         return false;
     }
     std::vector<std::pair<std::string, int>> clicks_;
+    std::vector<Deed> deeds_;
 };
 
 /// The one in Play (scripts reach it through the script API).

@@ -1,36 +1,91 @@
 #pragma once
 
 // ============================================================================
-// G5 · Crafting recipes + salvage — data-driven, over G4 inventory.
+// Recipes: some items become others.
 // ============================================================================
 //
-// A RecipeDef turns input item stacks into output stacks, optionally gated by a
-// station tag (the crafter must have e.g. "station.forge") and/or a skill tag.
-// Recipes live in a global registry (like the item catalog); craft() consumes the
-// inputs from an entity's Inventory and adds the outputs. Salvage is the inverse:
-// break one item into materials. Everything composes with G4 items + G0 tags.
+//   recipe forge_sword
+//     name Iron Sword
+//     uses iron_ingot 3
+//     uses wood 1
+//     makes sword_iron 1
+//     at forge                  only at a Crafting Station of this kind
+//     known recipe.sword        only with this tag
+//   end
+//
+// Taking something apart is a recipe too: it uses the thing and makes the parts.
+// Files: assets/gameplay/recipes/*.recipe.
 
 #include "world.h"
-#include "gameplay_items.h"       // ItemInstance, find_item
-#include "gameplay_inventory.h"   // Inventory, inventory_add/remove/count
+#include "definition_text.h"
+#include "gameplay_items.h"
+#include "gameplay_inventory.h"
 #include "gameplay_tags.h"
 #include "gameplay_events.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace schizo::ecs {
 
-struct ItemStack { std::string item_id; int quantity = 1; };
+/// So many of an item: what a recipe uses, what a quest gives.
+struct ItemStack {
+    std::string item_id;
+    int         quantity = 1;
+    bool operator==(const ItemStack&) const = default;
+};
+inline const def::Fields& item_stack_fields() {
+    using D = ItemStack;
+    using def::field;
+    static const def::Fields f = def::describe<D>("", std::vector<def::Field>{
+        field<&D::item_id>("", "item").names("item").required(),
+        field<&D::quantity>("", "how many").range(1, 9999).at_least(1).written(),
+    });
+    return f;
+}
+
+/// Gives `out` for `in`. All of it or nothing: false when something is missing, or
+/// there is no room for what comes.
+inline bool exchange_items(World& w, Entity e, const std::vector<ItemStack>& in, const std::vector<ItemStack>& out) {
+    if (!w.has<Inventory>(e)) w.add<Inventory>(e, Inventory{});
+    Inventory next = w.get<Inventory>(e);
+    for (const auto& i : in) {
+        if (inventory_count(next, i.item_id) < i.quantity) return false;
+        inventory_remove(next, i.item_id, i.quantity);
+    }
+    for (const auto& o : out) if (inventory_add(next, ItemInstance{o.item_id, o.quantity, 0, {}}) > 0) return false;
+    w.get<Inventory>(e) = std::move(next);
+    return true;
+}
 
 struct RecipeDef {
-    std::string id;
-    std::string name;
-    std::vector<ItemStack> inputs;
-    std::vector<ItemStack> outputs;
-    std::string station_tag;      // "" = craftable anywhere; else the crafter must have this tag
-    std::string require_tag;      // optional skill/unlock tag (e.g. "skill.smithing")
+    std::string id, name;
+    std::vector<ItemStack> inputs, outputs;
+    std::string station_tag;      // "": anywhere; else at a Crafting Station that says this
+    std::string require_tag;      // "": everyone knows it
+    std::string about;
+    bool operator==(const RecipeDef&) const = default;
 };
+inline const def::Fields& recipe_fields() {
+    using D = RecipeDef;
+    using def::field;
+    static const auto some = [](const void* p) { return !static_cast<const ItemStack*>(p)->item_id.empty(); };
+    static const def::Fields f = def::describe<D>("recipe", {
+        def::under(nullptr, {
+            field<&D::name>("name", "name").text(),
+            field<&D::about>("about", "about").text(),
+        }),
+        def::under("Uses", { def::list<&D::inputs>("uses", "item", &item_stack_fields).only_if(some) }),
+        def::under("Makes", { def::list<&D::outputs>("makes", "item", &item_stack_fields).only_if(some) }),
+        def::under("Who can", {
+            field<&D::station_tag>("at", "only at").hint("A Crafting Station of this kind has to be there. Empty: anywhere."),
+            field<&D::require_tag>("known", "only with the tag").hint("A gameplay tag that a skill, a perk or a quest gives. Empty: everyone."),
+        }),
+    });
+    return f;
+}
+inline std::vector<RecipeDef> parse_recipes_text(const std::string& text) { return def::read_blocks<RecipeDef>(recipe_fields(), text); }
 
 inline std::vector<RecipeDef>& recipe_registry() { static std::vector<RecipeDef> r; return r; }
 inline void register_recipe(const RecipeDef& d) {
@@ -42,50 +97,43 @@ inline const RecipeDef* find_recipe(const std::string& id) {
     return nullptr;
 }
 
-// Does the entity have all inputs + satisfy the station/skill tag gates?
+/// Where recipes with `at` are made: a forge, a workbench.
+struct CraftingStation { std::string kind = "workbench"; };
+/// Whom somebody deals with now: a shop or a station they used. Gone with the Play.
+struct DealsWith { Entity other = null_entity; };
+inline void deal_with(World& w, Entity e, Entity other) {
+    if (other == null_entity) w.remove<DealsWith>(e);
+    else if (w.has<DealsWith>(e)) w.get<DealsWith>(e).other = other;
+    else w.add<DealsWith>(e, DealsWith{other});
+}
+/// The station somebody is at ("": none).
+inline std::string station_of(World& w, Entity e) {
+    const DealsWith* d = w.try_get<DealsWith>(e);
+    const CraftingStation* s = d && w.valid(d->other) ? w.try_get<CraftingStation>(d->other) : nullptr;
+    return s ? s->kind : std::string();
+}
+
+/// Known, and at the right place (or with its tag). What it uses is another matter.
+inline bool recipe_open(World& w, Entity e, const RecipeDef& r) {
+    const GameplayTags* tags = w.try_get<GameplayTags>(e);
+    if (!r.require_tag.empty() && (!tags || !tags->has(r.require_tag))) return false;
+    return r.station_tag.empty() || station_of(w, e) == r.station_tag || (tags && tags->has(r.station_tag));
+}
 inline bool can_craft(World& w, Entity e, const RecipeDef& r) {
     const Inventory* inv = w.try_get<Inventory>(e);
-    if (!inv) return false;
-    if (!r.station_tag.empty() || !r.require_tag.empty()) {
-        const GameplayTags* tags = w.try_get<GameplayTags>(e);
-        if (!r.station_tag.empty() && (!tags || !tags->has(r.station_tag))) return false;
-        if (!r.require_tag.empty() && (!tags || !tags->has(r.require_tag))) return false;
-    }
-    for (const auto& in : r.inputs)
-        if (inventory_count(*inv, in.item_id) < in.quantity) return false;
+    if (!recipe_open(w, e, r) || (!inv && !r.inputs.empty())) return false;
+    for (const auto& in : r.inputs) if (inventory_count(*inv, in.item_id) < in.quantity) return false;
     return true;
 }
-
-// Consume inputs + produce outputs on the entity's inventory. Returns false if
-// not craftable. (Assumes the outputs fit; leftover that doesn't fit is dropped.)
+/// False: something is missing, or there is no room for what it makes.
 inline bool craft(World& w, Entity e, const std::string& recipe_id, GameplayEventBus* bus = nullptr) {
     const RecipeDef* r = find_recipe(recipe_id);
-    if (!r || !can_craft(w, e, *r)) return false;
-    Inventory& inv = w.get<Inventory>(e);
-    for (const auto& in : r->inputs)  inventory_remove(inv, in.item_id, in.quantity);
-    for (const auto& out : r->outputs) inventory_add(inv, ItemInstance{out.item_id, out.quantity, 0, {}});
-    if (bus) { GameplayEvent ev; ev.name = "craft.done"; ev.target = e; ev.param = recipe_id; bus->publish(ev); }
-    return true;
-}
-
-// ---- salvage: break one item into materials ----
-struct SalvageDef { std::string item_id; std::vector<ItemStack> yields; };
-inline std::vector<SalvageDef>& salvage_registry() { static std::vector<SalvageDef> r; return r; }
-inline void register_salvage(const SalvageDef& d) {
-    for (auto& e : salvage_registry()) if (e.item_id == d.item_id) { e = d; return; }
-    salvage_registry().push_back(d);
-}
-inline const SalvageDef* find_salvage(const std::string& item_id) {
-    for (const auto& e : salvage_registry()) if (e.item_id == item_id) return &e;
-    return nullptr;
-}
-inline bool salvage(World& w, Entity e, const std::string& item_id, GameplayEventBus* bus = nullptr) {
-    Inventory* inv = w.try_get<Inventory>(e);
-    const SalvageDef* s = find_salvage(item_id);
-    if (!inv || !s || inventory_count(*inv, item_id) < 1) return false;
-    inventory_remove(*inv, item_id, 1);
-    for (const auto& y : s->yields) inventory_add(*inv, ItemInstance{y.item_id, y.quantity, 0, {}});
-    if (bus) { GameplayEvent ev; ev.name = "salvage.done"; ev.target = e; ev.param = item_id; bus->publish(ev); }
+    if (!r || !can_craft(w, e, *r) || !exchange_items(w, e, r->inputs, r->outputs)) return false;
+    if (bus) {
+        GameplayEvent ev;
+        ev.name = "craft.done"; ev.target = e; ev.param = recipe_id; ev.value = 1.0f;
+        bus->publish(ev);
+    }
     return true;
 }
 

@@ -330,6 +330,12 @@ void check_fields(void (*check)(const char*, bool)) {
     all_there("EnemyDef", members<ecs::EnemyDef>(), described(ecs::enemy_fields()), 1);
     all_there("LootDef", members<ecs::LootDef>(), described(ecs::loot_fields()), 1);
     all_there("GameModeDef", members<ecs::GameModeDef>(), described(ecs::game_mode_fields()), 1);
+    all_there("QuestDef", members<ecs::QuestDef>(), described(ecs::quest_fields()), 1);
+    all_there("QuestGoal", members<ecs::QuestGoal>(), described(ecs::quest_goal_fields()), 0);
+    all_there("RecipeDef", members<ecs::RecipeDef>(), described(ecs::recipe_fields()), 1);
+    all_there("ItemStack", members<ecs::ItemStack>(), described(ecs::item_stack_fields()), 0);
+    all_there("ShopDef", members<ecs::ShopDef>(), described(ecs::shop_fields()), 1);
+    all_there("VendorEntry", members<ecs::VendorEntry>(), described(ecs::vendor_entry_fields()), 0);
     all_there("DropEntry", members<ecs::DropEntry>(), described(ecs::drop_fields()), 0);
     all_there("EffectLayer", members<schizo::vfx::EffectLayer>(), described(schizo::vfx::effect_layer_fields()), 6);
     check(("definition fields: no member of a definition is without a description" + (missing.empty() ? "" : " -- but" + missing)).c_str(), missing.empty());

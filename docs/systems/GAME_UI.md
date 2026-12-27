@@ -213,6 +213,11 @@ A click picks a line: **On UI Button** with the list's id and the line as Index,
 there are) or `{shop.3}` (a column). The mouse wheel, the bar at the right and a gamepad
 scroll it. Only the lines that are seen are drawn, so a thousand cost as much as ten.
 
+`first=1` picks the first line from the start. A button can act on the picked line by
+itself, without a script: `does="buy goods"` buys what is picked in the list `goods`, and
+`enabled=goods.can` greys the button out while that is not possible. What it can do, and
+the lists of quests, recipes and shops: [QUESTS_CRAFTING_SHOPS.md](QUESTS_CRAFTING_SHOPS.md#the-screens).
+
 Looks: `row=` (a line's height), `size=`, `color=` (behind it), `stripe=` (every second
 line), `hover=`, `selected=`, `text_color=`, `head_color=`, `bar_color=`, and `tiers=`,
 `hover_preview=1`, `radius=` and `border=` as for `slots`.

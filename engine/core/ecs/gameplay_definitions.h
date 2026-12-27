@@ -28,6 +28,7 @@
 #include "gameplay_item_file.h"
 #include "gameplay_loot.h"
 #include "gameplay_mode.h"
+#include "gameplay_quests.h"
 
 #include <algorithm>
 #include <cctype>
@@ -188,6 +189,15 @@ inline const std::vector<DefinitionType>& definition_types() {
         {"gamemode", ".gamemode", "Game mode", "Game modes", "gamemodes", "Gm", {0.50f, 0.80f, 0.95f},
          "gamemode {id}\n  name New Mode\n  players 4\n  respawn 6\n  wipe 8\nend\n",
          &definition_list<&parse_game_modes_text, &game_mode_registry>, &game_mode_fields, &each_in_game<&game_mode_registry>},
+        {"quest", ".quest", "Quest", "Quests", "quests", "Qu", {0.98f, 0.85f, 0.55f},
+         "quest {id}\n  name New Quest\n  about What there is to do, and why.\n  goal Defeat three enemies\n    on died\n    of team.enemy\n    count 3\n  money 50\nend\n",
+         &definition_list<&parse_quests_text, &quest_registry>, &quest_fields, &each_in_game<&quest_registry>},
+        {"recipe", ".recipe", "Recipe", "Recipes", "recipes", "Re", {0.75f, 0.60f, 0.45f},
+         "recipe {id}\n  name New Recipe\nend\n",
+         &definition_list<&parse_recipes_text, &recipe_registry>, &recipe_fields, &each_in_game<&recipe_registry>},
+        {"shop", ".shop", "Shop", "Shops", "shops", "Sh", {0.60f, 0.85f, 0.45f},
+         "shop {id}\n  name New Shop\n  buys 0.5\nend\n",
+         &definition_list<&parse_shops_text, &shop_registry>, &shop_fields, &each_in_game<&shop_registry>},
     };
     return types;
 }

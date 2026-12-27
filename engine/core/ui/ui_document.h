@@ -45,6 +45,7 @@
 #include <functional>
 #include <memory>
 #include <sstream>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -305,6 +306,7 @@ struct UiDocument {
         int words = -1;                      // the state of the texts they were last filled with
     };
     std::vector<ListBinding> lists;
+    std::map<std::string, std::string> does;   // what a button does by itself: "buy goods" -- buy what is picked in that list
     std::vector<TextBinding> texts;
     std::vector<BarBinding>  bars;
     std::vector<EnableBinding> enables;
@@ -469,6 +471,7 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
             for(const auto* direction:{"previous_page","next_page"})if(kv.count(direction) && kv.count("id"))
                 doc->page_buttons.push_back({kv["id"],kv[direction],std::string(direction)=="next_page"?1:-1});
             if (kv.count("enabled")) doc->enables.push_back({b, kv["enabled"]});
+            if (kv.count("does")) doc->does[kv["id"]] = kv["does"];
             if (kv.count("id")) doc->buttons.push_back({kv["id"], b});
             else err("a button needs an id (it is what On UI Button names)");
         } else if (kind == "bar") {
@@ -502,6 +505,7 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
             l->font_size = num("size", 20.0f);
             l->columns = ListView::read_columns(kv["columns"]);
             l->hover_preview = flag_on(kv, "hover_preview");
+            l->always_one = flag_on(kv, "first");
             for (const auto& [key, color] : {std::pair{"color", &l->back}, {"stripe", &l->stripe}, {"hover", &l->hover}, {"selected", &l->picked},
                                              {"text_color", &l->text}, {"head_color", &l->head}, {"bar_color", &l->bar}})
                 if (kv.count(key) && !parse_color(kv[key], *color)) err("bad color '" + kv[key] + "'");
@@ -574,7 +578,8 @@ inline void refresh_ui_bindings(UiDocument& doc, const UiLookup& game_lookup, co
         if (again)
             for (auto& c : l.list->columns) c.title = words.filled(c.title_as_written);
         l.words = words.state();
-        if (l.list->selected >= static_cast<int>(l.list->rows.size())) l.list->selected = -1;
+        if (l.list->selected >= static_cast<int>(l.list->rows.size())) l.list->selected = l.list->always_one ? static_cast<int>(l.list->rows.size()) - 1 : -1;
+        if (l.list->always_one && l.list->selected < 0 && !l.list->rows.empty()) l.list->selected = 0;
     }
     for (auto& t : doc.trees) {
         t.view->scale_hint = doc.canvas.scale();
@@ -596,6 +601,7 @@ inline void refresh_ui_bindings(UiDocument& doc, const UiLookup& game_lookup, co
         else if (what == "info") v.text = s && !s->info.empty() ? s->info : std::string(" ");
         else if (what == "stats") v.text = s && !s->stats.empty() ? s->stats : std::string(" ");
         else if (what == "filled") v.value = s && !s->name.empty() ? 1 : 0;
+        else if (what == "can") v.value = s && s->can ? 1 : 0;
         else if (const int n = std::atoi(what.c_str()); n > 0) v.text = s && !ListView::cell(*s, what).empty() ? ListView::cell(*s, what) : std::string(" ");
         else v.found = false;
         return v;

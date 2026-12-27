@@ -756,7 +756,7 @@ inline Value read_block(const Fields& F, const std::vector<std::string>& lines, 
 /// An `effect` or `moveset` line stands in other blocks, too, where it only names one.
 inline bool is_line_elsewhere(const std::string& word) { return word == "effect" || word == "moveset"; }
 inline bool begins_any_block(const std::string& word) {
-    for (const char* w : {"item", "weapon", "ability", "skill", "status", "perk", "enemy", "loot", "gamemode"}) if (word == w) return true;
+    for (const char* w : {"item", "weapon", "ability", "skill", "status", "perk", "enemy", "loot", "gamemode", "quest", "recipe", "shop"}) if (word == w) return true;
     return false;
 }
 

@@ -205,14 +205,11 @@ slots. Most have a page under [systems/](systems/). Much of it is set up through
 | [GAM-13] | Fast travel, places to discover, a codex, achievements, difficulty, statistics, permanent death, a second playthrough | Missing | | S each |
 | [GAM-14] | Depth in single genres | Partial | racing opponents and ghosts; walls and floors to build with, a grid and a preview, copying a building, pipes and signals next to power; taking cover, leaning round corners and a detection meter; ghost-hunting tools and a handheld-camera look | M each |
 
-**GAM-1 in detail.** These modules work and `gameplay_check` tests them, but a project
-cannot use them. A `.items` file defines items, weapons, abilities, skills, statuses,
-perks and effects, and nothing else:
+**GAM-1 in detail.** Quests, crafting, harvesting and shops are done (v0.9.63): files, nodes,
+script functions and a screen each, see
+[QUESTS_CRAFTING_SHOPS.md](systems/QUESTS_CRAFTING_SHOPS.md). The modules below work and
+`gameplay_check` tests them, but a project cannot use them yet:
 
-- **Quests**: progress and the journal work, and nothing can define or start a quest
-  (`register_quest`, `start_quest`).
-- **Crafting, salvage and harvesting**: `craft`, `salvage`, `harvest`.
-- **Shops**: `vendor_buy`, `vendor_sell` and the wallet.
 - **Building and factories**: machines, conveyors and power run on objects that have
   their components. Players cannot build (`place_building`).
 - **Vehicles and races**: **Drive Vehicle** works, but the only car and the only track
@@ -222,7 +219,7 @@ perks and effects, and nothing else:
 - **Parties, guilds, trade between players, chat, leaderboards**: all of
   `gameplay_social.h`.
 
-Each needs the same four things: a block in `.items`, logic nodes, script functions,
+Each needs the same four things: a file type of its own, logic nodes, script functions,
 and a screen.
 
 ### UI and input

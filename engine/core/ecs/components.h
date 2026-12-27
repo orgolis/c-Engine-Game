@@ -15,6 +15,7 @@
 #include <cstdint>
 
 #include "reflection/reflection.h"
+#include "serialization/serialization_traits.h"   // text fields: before the first component is described
 
 namespace schizo::ecs {
 

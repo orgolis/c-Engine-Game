@@ -6,7 +6,7 @@ One shared C table is exposed identically to all three scripting backends (Pytho
 so every verb below is callable from any of them. The table is the contract: its layout is
 static_asserted, and adding a verb once exposes it everywhere.
 
-**147 verbs** exposed.
+**155 verbs** exposed.
 
 | signature | notes |
 |---|---|
@@ -157,4 +157,12 @@ static_asserted, and adding a verb once exposes it everywhere.
 | `bool (*place_ready)(void* ctx, const float pos[3], float radius)` | Are all colliders there within radius m of a point (at any height)? On a large map the far ones come while the game runs, and raycast goes through those that are missing. Query engine.place_ready first. |
 | `int      (*get_property)(void* ctx, unsigned e, const char* property, float out[4], char* text, int text_size)` | text (in text, at most text_size with its end); 0 when the entity has no such setting. |
 | `bool     (*set_property)(void* ctx, unsigned e, const char* property, const float value[4], const char* text)` | Stop brings back what the scene says, as after everything a script does. |
+| `bool (*start_quest)(void* ctx, unsigned e, const char* quest)` | Begins a quest; false: there is none, it is under way or done, or another has to be done before. |
+| `bool (*drop_quest)(void* ctx, unsigned e, const char* quest)` |  |
+| `int  (*quest_state)(void* ctx, unsigned e, const char* quest)` | 0 not begun, 1 under way, 2 done. |
+| `bool (*craft_item)(void* ctx, unsigned e, const char* recipe)` | False: something is missing, or there is no room for what it makes. |
+| `bool (*trade)(void* ctx, unsigned e, unsigned vendor, const char* item, int count)` | Buys so many of an item from an object with a Vendor (a count below 0 sells them to it). |
+| `float (*money)(void* ctx, unsigned e, const char* currency)` | Money is an attribute ("Gold", or another one). change_money: false when there is not enough to take. |
+| `bool (*change_money)(void* ctx, unsigned e, float amount, const char* currency)` |  |
+| `bool (*deal_with)(void* ctx, unsigned e, unsigned other)` | Opens the screen of a shop or a crafting station, as using it does (0: closes it). |
 

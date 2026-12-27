@@ -336,6 +336,22 @@ struct ScriptApi {
     int  (*get_property)(void* ctx, uint32_t e, const char* property, float out[4], char* text, int text_size) = nullptr;
     bool (*set_property)(void* ctx, uint32_t e, const char* property, const float value[4], const char* text) = nullptr;
 
+    // Quests, recipes, shops, money (0.9.63; engine.goods): the project's .quest, .recipe and .shop files by id.
+    // Begins a quest; false: there is none, it is under way or done, or another has to be done before.
+    bool (*start_quest)(void* ctx, uint32_t e, const char* quest) = nullptr;
+    bool (*drop_quest)(void* ctx, uint32_t e, const char* quest) = nullptr;
+    // 0 not begun, 1 under way, 2 done.
+    int  (*quest_state)(void* ctx, uint32_t e, const char* quest) = nullptr;
+    // False: something is missing, or there is no room for what it makes.
+    bool (*craft_item)(void* ctx, uint32_t e, const char* recipe) = nullptr;
+    // Buys so many of an item from an object with a Vendor (a count below 0 sells them to it).
+    bool (*trade)(void* ctx, uint32_t e, uint32_t vendor, const char* item, int count) = nullptr;
+    // Money is an attribute ("Gold", or another one). change_money: false when there is not enough to take.
+    float (*money)(void* ctx, uint32_t e, const char* currency) = nullptr;
+    bool (*change_money)(void* ctx, uint32_t e, float amount, const char* currency) = nullptr;
+    // Opens the screen of a shop or a crafting station, as using it does (0: closes it).
+    bool (*deal_with)(void* ctx, uint32_t e, uint32_t other) = nullptr;
+
 };
 
 }  // namespace schizo::editor

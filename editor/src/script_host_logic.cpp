@@ -510,6 +510,40 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
         .tip("Asks about or changes the gear at a place in the bag (from 0), and gives the answer as text. Action: details, about, "
              "tier, entry, mods, mod_effect, set, perks, option, label, capacity, active, focus_info, focus, install, remove, token, discard."),
         {{"Action", Value::string("details")}});
+    const char* QU = "Gameplay|Quests";
+    r.fn("quests.start", QU, "Start Quest", [s](EntityId e, std::string quest) {
+        return API && API->start_quest && API->start_quest(API->ctx, e.id, quest.c_str());
+    }, {"Entity", "Quest", "Started"}).tip("Begins a quest of the project (assets/gameplay/quests) by its id. Started is off when it is under way or done, or "
+                                           "another one has to be done before. On Gameplay Event quest.start, quest.stage and quest.complete follow, with the id as Param.");
+    r.fn("quests.drop", QU, "Give Up Quest", [s](EntityId e, std::string quest) {
+        return API && API->drop_quest && API->drop_quest(API->ctx, e.id, quest.c_str());
+    }, {"Entity", "Quest", "Done"}).tip("Takes a quest that is under way out of the journal. It can be begun again.");
+    r.pure("quests.state", QU, "Quest State", [s](EntityId e, std::string quest) {
+        const int state = API && API->quest_state ? API->quest_state(API->ctx, e.id, quest.c_str()) : 0;
+        return std::make_tuple(state == 1, state == 2);
+    }, {"Entity", "Quest", "Under Way", "Done"});
+    const char* TR = "Gameplay|Crafting and Shops";
+    r.fn("goods.craft", TR, "Craft", [s](EntityId e, std::string recipe) {
+        return API && API->craft_item && API->craft_item(API->ctx, e.id, recipe.c_str());
+    }, {"Entity", "Recipe", "Made"}).tip("Makes something by a recipe of the project (assets/gameplay/recipes): what it uses goes, what it makes comes. All or nothing.");
+    start_with(r.fn("goods.buy", TR, "Buy", [s](EntityId e, EntityId shop, std::string item, int64_t count) {
+        return count > 0 && API && API->trade && API->trade(API->ctx, e.id, shop.id, item.c_str(), int(count));
+    }, {"Entity", "Shop", "Item", "Count", "Bought"}).tip("Shop: an object with the Vendor component. Bought is off when it is sold out, too dear, or there is no room in the bag."),
+        {{"Count", Value::integer(1)}});
+    start_with(r.fn("goods.sell", TR, "Sell", [s](EntityId e, EntityId shop, std::string item, int64_t count) {
+        return count > 0 && API && API->trade && API->trade(API->ctx, e.id, shop.id, item.c_str(), -int(count));
+    }, {"Entity", "Shop", "Item", "Count", "Sold"}).tip("Shop: an object with the Vendor component. It pays its part of the item's value."),
+        {{"Count", Value::integer(1)}});
+    start_with(r.pure("goods.money", TR, "Money", [s](EntityId e, std::string currency) {
+        return double(API && API->money ? API->money(API->ctx, e.id, currency.c_str()) : 0.0f);
+    }, {"Entity", "Currency", "Amount"}), {{"Currency", Value::string("Gold")}});
+    start_with(r.fn("goods.change_money", TR, "Change Money", [s](EntityId e, double amount, std::string currency) {
+        return API && API->change_money && API->change_money(API->ctx, e.id, float(amount), currency.c_str());
+    }, {"Entity", "Amount", "Currency", "Done"}).tip("Gives money, or takes it with an amount below 0. Done is off when there is not enough to take."),
+        {{"Currency", Value::string("Gold")}});
+    r.fn("goods.open", TR, "Open Shop", [s](EntityId e, EntityId shop) {
+        return API && API->deal_with && API->deal_with(API->ctx, e.id, shop.id);
+    }, {"Entity", "Shop", "Opened"}).tip("Opens the screen of a shop or a crafting station, as using it does. No Shop: closes it.");
     start_with(r.pure("weapons.held_value", "Gameplay|Weapons", "Held Weapon Value", [s](EntityId e, std::string key) {
         return double(API && API->held_weapon_value ? API->held_weapon_value(API->ctx, e.id, key.c_str()) : 0.0f);
     }, {"Entity", "Name", "Value"}).tip("A number of the weapon in hand: damage, or melee (1 for a melee weapon). 0 with empty hands."),

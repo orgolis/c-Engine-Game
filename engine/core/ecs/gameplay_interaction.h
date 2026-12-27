@@ -11,6 +11,7 @@
 // player and the container). Everything is proximity + events over G0/G4/G5 — no
 // genre-specific interaction baked in.
 
+#include "gameplay_quests.h"         // a Quest Giver, shops, things to gather
 #include "world.h"
 #include "components.h"           // Transform
 #include "gameplay_items.h"
@@ -71,8 +72,14 @@ inline bool interact(World& w, Entity interactor, Entity target, GameplayEventBu
         if (bus) { GameplayEvent ev; ev.name = "pickup"; ev.instigator = interactor; ev.target = target;
                    ev.value = static_cast<float>(p->quantity); ev.param = p->item_id; bus->publish(ev); }
     }
-    if (bus) { GameplayEvent ev; ev.name = it->event; ev.instigator = interactor; ev.target = target;
-               ev.param = it->prompt; bus->publish(ev); }
+    if (w.has<HarvestNode>(target) && !harvest(w, target, interactor, bus)) return false;
+    // (These can add components: what is read of the target is read before.)
+    const std::string event = it->event, prompt = it->prompt;
+    if (const QuestGiver* g = w.try_get<QuestGiver>(target)) { const std::string quest = g->quest; start_quest(w, interactor, quest, bus); }
+    if (w.has<Vendor>(target) || w.has<CraftingStation>(target)) deal_with(w, interactor, target);
+    it = w.try_get<Interactable>(target);
+    if (bus) { GameplayEvent ev; ev.name = event; ev.instigator = interactor; ev.target = target;
+               ev.param = prompt; bus->publish(ev); }
     if (it->consume_on_use) it->enabled = false;
     return true;
 }
@@ -134,6 +141,8 @@ inline void register_interaction_components() {
 }  // namespace schizo::ecs
 
 GWS_REFLECT_BEGIN(schizo::ecs::Interactable)
+    GWS_REFLECT_FIELD(prompt)
+    GWS_REFLECT_FIELD(event)
     GWS_REFLECT_FIELD(range)
     GWS_REFLECT_FIELD(enabled)
     GWS_REFLECT_FIELD(consume_on_use)
