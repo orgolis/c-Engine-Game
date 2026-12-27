@@ -348,7 +348,7 @@ bool VulkanTransparentPass::create_back_pipeline(VkShaderModule vert) {
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = vert; st[0].pName = "main";
     st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = frag->handle; st[1].pName = "main";
-    const Mesh::ColoredInput input(*device_);
+    const Mesh::Input input(*device_, Mesh::Reads::Colours);
     VkPipelineInputAssemblyStateCreateInfo ia{};
     ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO; ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     std::vector<VkDynamicState> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
@@ -1101,7 +1101,7 @@ bool VulkanTransparentPass::initialize(VulkanDevice* device,
     stages[1].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage  = VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module = frag->handle; stages[1].pName = "main";
 
-    const Mesh::ColoredInput input(*device_);
+    const Mesh::Input input(*device_, Mesh::Reads::Colours);
 
     VkPipelineInputAssemblyStateCreateInfo ia{};
     ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;

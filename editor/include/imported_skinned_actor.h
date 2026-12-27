@@ -23,6 +23,7 @@
 #include "vulkan/vulkan_scene_material.h"
 #include "vulkan/vulkan_texture.h"
 #include "vulkan/vulkan_texture_manager.h"
+#include "vulkan/vulkan_upload_batch.h"
 #include "vulkan/vulkan_render_graph.h"   // DrawItem
 
 #include "skeleton.h"
@@ -46,6 +47,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <spdlog/spdlog.h>
 #include <sstream>
@@ -63,6 +65,58 @@
 #include "profiler/profiler.h"
 
 namespace schizo::editor {
+
+/// The pictures and meshes of characters on their way to the card: with the commands of the frame
+/// they are made in, so nobody waits for it. Alone each took a submit and a wait, 6 ms and up to 18
+/// with a frame before it on the card, 200 times when a level with characters opened.
+class SkinnedUploads {
+public:
+    gws::renderer::gpu::UploadBatch& batch(gws::renderer::gpu::VulkanDevice* device) {
+        if (!batch_) batch_ = std::make_unique<gws::renderer::gpu::UploadBatch>(device);
+        return *batch_;
+    }
+    /// At the beginning of a frame's commands, before anything is skinned or drawn.
+    void record(VkCommandBuffer cmd) {
+        ++frame_;
+        while (!staged_.empty() && staged_.front().first + 8 < frame_) staged_.pop_front();     // (two frames can be in the making)
+        if (!batch_ || batch_->pending() == 0) return;
+        staged_.push_back({frame_, batch_->record(cmd)});
+        ++turn_;
+    }
+    /// Before the device goes.
+    void clear() {
+        if (batch_) batch_->drop();
+        batch_.reset();
+        staged_.clear();
+    }
+
+    /// Whoever owns something that was put into the batch has one, declared after it: when it goes
+    /// before the batch does, the batch must not write there any more.
+    class Mark {
+    public:
+        Mark() = default;
+        ~Mark();
+        Mark(const Mark&) = delete;
+        Mark& operator=(const Mark&) = delete;
+        void set();
+    private:
+        std::uint64_t turn_ = 0;
+    };
+
+private:
+    std::unique_ptr<gws::renderer::gpu::UploadBatch> batch_;
+    std::deque<std::pair<std::uint64_t, gws::renderer::gpu::UploadBatch::Memory>> staged_;      // what the card may still read; since which frame
+    std::uint64_t frame_ = 0, turn_ = 1;
+};
+inline SkinnedUploads& skinned_uploads() {
+    static SkinnedUploads all;
+    return all;
+}
+inline void SkinnedUploads::Mark::set() { turn_ = skinned_uploads().turn_; }
+inline SkinnedUploads::Mark::~Mark() {
+    SkinnedUploads& all = skinned_uploads();
+    if (turn_ == all.turn_ && all.batch_) all.batch_->flush();
+}
 
 /// One rigged file, parsed and its textures and materials uploaded ONCE for every
 /// actor that shows it: twenty soldiers of one kind parse one file, not twenty (each
@@ -104,7 +158,9 @@ struct SharedSkinnedAsset {
             if (im.empty()) return nullptr;
             const auto [at, first] = pictures_.try_emplace({image, colour}, nullptr);
             if (first)
-                if (auto t = Texture::create_from_pixels(device, im.rgba.data(), im.width, im.height, colour, /*gen_mips=*/true, sampler)) {
+                if (auto t = Texture::create_from_pixels(skinned_uploads().batch(device), device, im.rgba.data(), im.width, im.height, colour, /*gen_mips=*/true);
+                    t && t->use_sampler(sampler)) {
+                    uploading_.set();
                     at->second = t.get();
                     textures.push_back(std::move(t));
                 }
@@ -135,6 +191,7 @@ struct SharedSkinnedAsset {
 
 private:
     std::map<std::pair<int, bool>, const gws::renderer::gpu::Texture*> pictures_;   // those that are on the card already
+    SkinnedUploads::Mark uploading_;
 };
 
 /// Clip libraries: `<model>@<anything>.glb` (or .gltf) beside a model adds its
@@ -1087,13 +1144,16 @@ private:
         skeleton_->UpdateWorldTransforms();
 
         mesh_ = gws::renderer::gpu::SkinnedMesh::create(
-            device, loaded.vertices, loaded.indices, loaded.submeshes, loaded.inverse_bind, loaded.colors);
+            device, loaded.vertices, loaded.indices, loaded.submeshes, loaded.inverse_bind, loaded.colors,
+            &skinned_uploads().batch(device));
+        uploading_.set();
         return mesh_ != nullptr;
     }
 
     std::shared_ptr<schizo::renderer::Skeleton> skeleton_;
     std::vector<std::shared_ptr<schizo::renderer::AnimationClip>> clips_;
     std::unique_ptr<gws::renderer::gpu::SkinnedMesh> mesh_;
+    SkinnedUploads::Mark                             uploading_;
     std::shared_ptr<SharedSkinnedAsset>              shared_;   // the file, its textures and materials (shared)
     std::vector<schizo::renderer::BoneTransform>     bind_, pose_a_, pose_b_;
     std::vector<glm::quat> procedural_;

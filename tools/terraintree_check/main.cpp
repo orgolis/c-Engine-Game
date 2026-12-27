@@ -44,7 +44,7 @@ struct Dice {
     int whole(int low, int high) { return std::clamp(low + static_cast<int>((*this)(0.0f, static_cast<float>(high - low + 1))), low, high); }
 };
 
-struct Vertex { glm::vec3 position, normal; glm::vec2 uv; glm::vec4 tangent; };
+struct Vertex { glm::vec3 position, normal; };
 using Mesh = TerrainPieceMesh<Vertex>;
 
 // Hills, a cliff, and everywhere something small.
@@ -251,7 +251,7 @@ void look_of_a_piece() {
                     const double want = (double(x1) + half - p.first_x() * double(t.CellSize())) * (std::min(p.first_z() + p.cells(), res) - p.first_z()) * t.CellSize();
                     inside = inside && std::abs(area - want) < 1e-3 * want;
                     for (const Vertex& v : m.verts)
-                        up = up && std::abs(glm::length(v.normal) - 1.0f) < 1e-4f && v.normal.y > 0.0f && v.position.y <= tree.shape(p).high + 1e-3f && v.uv.x >= 0.0f && v.uv.x <= 1.0f;
+                        up = up && std::abs(glm::length(v.normal) - 1.0f) < 1e-4f && v.normal.y > 0.0f && v.position.y <= tree.shape(p).high + 1e-3f;
                 }
         }
         const std::string of = std::to_string(res) + " cells, " + std::to_string(n) + " pieces: ";

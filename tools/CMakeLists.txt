@@ -1184,7 +1184,7 @@ target_compile_features(gbufferresize_check PRIVATE cxx_std_20)
 # card has: each point as high as the ground is, the ground covered once, every
 # dot of the paint, and nothing destroyed too early.
 add_executable(terraingpu_check terraingpu_check/main.cpp
-    ${CMAKE_SOURCE_DIR}/editor/src/terrain_meshes.cpp ${CMAKE_SOURCE_DIR}/editor/src/terrain_materials.cpp)
+    ${CMAKE_SOURCE_DIR}/editor/src/terrain_meshes.cpp ${CMAKE_SOURCE_DIR}/editor/src/material_pictures.cpp ${CMAKE_SOURCE_DIR}/editor/src/terrain_materials.cpp)
 target_include_directories(terraingpu_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
 target_link_libraries(terraingpu_check PRIVATE renderer scene gws_jobs gws_assets gws_platform)
 target_compile_features(terraingpu_check PRIVATE cxx_std_20)

@@ -3,7 +3,8 @@
 // ============================================================================
 // What a piece of a terrain looks like (terrain_tree.h): its points and triangles.
 //
-// `Vertex` needs `position`, `normal`, `uv` and `tangent`, like the renderer's SceneVertex.
+// `Vertex` needs a `position` and a `normal`. A point's place on the terrain's pictures follows from
+// its position, and its tangent is the terrain's x axis.
 // ============================================================================
 
 #include <algorithm>
@@ -62,8 +63,6 @@ TerrainPieceMesh<Vertex> terrain_piece_mesh(const TerrainComponent& ground, cons
             v.position = glm::vec3(static_cast<float>(x) * cell - half, height(x, z), static_cast<float>(z) * cell - half);
             v.normal   = glm::normalize(glm::vec3((height(xb, z) - height(xa, z)) / (static_cast<float>(xa - xb) * cell), 1.0f,
                                                   (height(x, zb) - height(x, za)) / (static_cast<float>(za - zb) * cell)));
-            v.uv       = glm::vec2(static_cast<float>(x) / static_cast<float>(res), static_cast<float>(z) / static_cast<float>(res));
-            v.tangent  = glm::vec4(1.0f, 0.0f, 0.0f, 1.0f);
         }
     }
 

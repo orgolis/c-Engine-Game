@@ -5212,6 +5212,7 @@ int main(int argc, char** argv) {
                   kW, kH)
             : nullptr;
         if (water_pass) water_pass->set_scene_image(lighting->get_output_image());   // refraction, reflection
+        if (water_pass) water_pass->build_field_beside();
         if (water_pass && shadow_map) water_pass->set_sun_shadow(shadow_map->get_shadow_view());   // shafts under the water
 
         // Hand the IBL textures + env cubemap to the deferred lighting
@@ -11638,6 +11639,7 @@ int main(int argc, char** argv) {
                 VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
             begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
             vkBeginCommandBuffer(cmd, &begin_info);
+            schizo::editor::skinned_uploads().record(cmd);      // the characters that were made for this frame
             {
                 // GWS_TEST_PART=<from>[,<to>,<frames>] (automation): that share of each side, or there and back.
                 static const schizo::editor::TestShare test_share(std::getenv("GWS_TEST_PART"));
@@ -12414,7 +12416,7 @@ int main(int argc, char** argv) {
                       const glm::mat4* place = ecs_bridge.world_matrix(e.GetTransform());
                       return place ? *place : e.GetTransform()->GetWorldMatrix();
                   });
-                  terrain_materials.frame(*scene, {device, terrain_mat_pool.get(), mat_pool, texture_manager, material_assets}, cmd);
+                  terrain_materials.frame(*scene, {device, terrain_mat_pool.get(), mat_pool, texture_manager, material_assets, &mat_cache.pictures()}, cmd);
               }
               // Before the list is made: models that are too far off go, others come.
               asset_cache.frame(cmd, {&device, mat_pool, &texture_manager, cam.position,
@@ -13667,7 +13669,8 @@ int main(int argc, char** argv) {
                 static const double from = glfwGetTime();
                 const bool loading = frame_count < 8 || !render_scene || asset_cache.still_loading() || mat_cache.still_loading() ||
                                      editor_state.tasks.active_count() > 0 || (rt_scene && !rt_scene->settled()) ||
-                                     foliage_renderer.loading() || terrain_meshes.loading() || skinned_actors.loading();
+                                     foliage_renderer.loading() || terrain_meshes.loading() || skinned_actors.loading() ||
+                                     (water_pass && water_pass->field_coming());
                 if (wait.ready(loading, glfwGetTime() - from) && render_scene && post_processing) {
                     if (loading) spdlog::warn("[picture] still loading after {:.0f} s: taken as it is", wait.most_seconds);
                     record_picture_capture(device, post_processing->get_output_vk_image(), post_processing->output_width(),
@@ -14046,6 +14049,7 @@ int main(int argc, char** argv) {
         fp_arms.clear();
         skinned_actors.clear();
         schizo::editor::skinned_assets().clear();
+        schizo::editor::skinned_uploads().clear();
         terrain_mat_pool.reset();
         vkDestroyDescriptorSetLayout(device.get_device(), terrain_mat_layout, nullptr);
         mat_pool_owner.reset();

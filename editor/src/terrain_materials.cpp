@@ -141,11 +141,35 @@ void TerrainMaterials::update(Ground& g, std::uint32_t id, TerrainComponent& ter
     numbers.triplanar = glm::vec4(terrain.GetTriplanar() ? 1.0f : 0.0f, terrain.GetTriplanarSharpness(), terrain.GetSize(), terrain.GetTilingVariation());
     numbers.overlay   = overlay();
     const std::uint64_t is = mixed(kSeed, &numbers, sizeof numbers);
-    if (!g.ground || g.textures != textures) build(g, id, terrain, with, layers, numbers);
-    else if (g.numbers != is) g.ground->update_uniforms(numbers);        // a copy of 320 bytes: a slider is held
-    if (!g.ground) return;
-    g.textures = textures;
-    g.numbers  = is;
+    if (const bool ready = !g.ground || g.textures != textures ? here(g, textures, with, layers) : false; ready || !g.ground) {
+        build(g, id, terrain, with, layers, numbers);
+        g.textures = ready ? textures : 0;
+    } else if (g.numbers != is) {
+        g.ground->update_uniforms(numbers);        // a copy of 320 bytes: a slider is held
+    }
+    if (g.ground) g.numbers = is;
+}
+
+// Whether the pictures of these layers can be bound. They are asked for the first time.
+bool TerrainMaterials::here(Ground& g, std::uint64_t textures, const With& with, const PerLayer<gws::assets::MaterialDesc>& layers) {
+    if (!with.pictures || !with.pictures->on()) {        // build() reads them
+        g.coming = {};
+        g.wanted = 0;
+        return true;
+    }
+    if (g.wanted != textures) {
+        g.wanted = textures;
+        const auto want = [&](const std::string& path, bool srgb) { return path.empty() ? nullptr : with.pictures->want(path, srgb); };
+        for (std::size_t i = 0; i < layers.size(); ++i) {
+            g.coming[0][i] = want(layers[i].albedo_map, true);
+            g.coming[1][i] = want(layers[i].normal_map, false);
+            g.coming[2][i] = want(layers[i].metallic_roughness_map, false);
+        }
+    }
+    for (const auto& kind : g.coming)
+        for (const auto& c : kind)
+            if (c && !c->here) return false;
+    return true;
 }
 
 // The material of a terrain with these layers.
@@ -163,8 +187,13 @@ void TerrainMaterials::build(Ground& g, std::uint32_t id, const TerrainComponent
 
     // Each with the kind of colour its bytes are. A normal map read as a picture would still be drawn,
     // with every normal bent towards the surface.
-    const auto load = [&](const std::string& path, bool srgb) -> std::shared_ptr<Texture> {
+    bool waiting = false;
+    const auto load = [&](const std::string& path, bool srgb, const std::shared_ptr<MaterialPictures::Coming>& coming) -> std::shared_ptr<Texture> {
         if (path.empty()) return nullptr;
+        if (coming) {
+            waiting |= !coming->here;
+            return coming->texture;
+        }
         gpu::TextureImportSettings s;
         s.srgb = srgb;
         auto t = with.textures.load(path, s);
@@ -180,9 +209,9 @@ void TerrainMaterials::build(Ground& g, std::uint32_t id, const TerrainComponent
     for (int i = 0; i < kTerrainLayers; ++i) {
         const auto at = static_cast<std::size_t>(i);
         const auto& l = layers[at];
-        g.colour[at]      = load(l.albedo_map, true);
-        g.normal[at]      = load(l.normal_map, false);
-        g.metal_rough[at] = load(l.metallic_roughness_map, false);
+        g.colour[at]      = load(l.albedo_map, true, g.coming[0][at]);
+        g.normal[at]      = load(l.normal_map, false, g.coming[1][at]);
+        g.metal_rough[at] = load(l.metallic_roughness_map, false, g.coming[2][at]);
         maps[at] = {g.colour[at] ? g.colour[at].get() : earth_.get(), g.normal[at].get(), g.metal_rough[at].get()};
         what += (i ? ", " : "") + std::to_string(i + 1) + "=" +
                 (terrain.HasLayerMaterial(i) ? terrain.GetLayerMaterial(i) + (l.albedo_map.empty() && l.normal_map.empty() ? " (no textures)" : "")
@@ -197,6 +226,9 @@ void TerrainMaterials::build(Ground& g, std::uint32_t id, const TerrainComponent
         g.plain = gpu::Material::create(with.materials, p, nullptr, nullptr, nullptr, nullptr, nullptr,
                                         with.textures.white(), with.textures.normal(), with.textures.black());
     }
+    if (waiting) return;                                 // some are still being read, then there will be another one
+    g.coming = {};
+    g.wanted = 0;
     // Whether a layer has found its material, or a texture, or neither: nothing else says so.
     spdlog::info("[terrain {}] its layers: {}", id, what);
 }

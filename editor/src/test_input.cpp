@@ -4,6 +4,7 @@
 #include "editor_commands.h"
 #include "editor_scene.h"
 #include "editor_state.h"
+#include "open_documents.h"
 
 #include <GLFW/glfw3.h>
 #include <imgui.h>
@@ -63,6 +64,8 @@ void PressTestKeys(EditorState& st, GLFWwindow* window, int frame) {
             io.AddInputCharactersUTF8(what.c_str() + 5);
         } else if (what.starts_with("Run:")) {
             if (!st.commands.run_by_title(what.substr(4))) spdlog::error("[test] no command is called '{}'", what.substr(4));
+        } else if (what.starts_with("Open:")) {
+            OpenScene(st, what.substr(5));
         } else if (what == "Close") {
             glfwSetWindowShouldClose(window, GLFW_TRUE);
         } else if (what == "Change") {

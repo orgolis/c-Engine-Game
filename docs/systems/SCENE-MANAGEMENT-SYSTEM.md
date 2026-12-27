@@ -472,6 +472,24 @@ the game's camera counts. It is off by default, and everything stays in memory.
 - An object goes by its own position. So the sun or a terrain is put away too when it stands
   far from the camera.
 
+## Opening a scene
+
+The scene file is read in one frame. Its objects and the large files beside it (heights,
+paint, holes, plant masks) are read by all cores: about 50 ms for the test game's world, and
+a few hundred for a city map with 191 MB of such files. Everything else comes while the
+picture goes on, what is near the camera first:
+
+- models, their materials and textures (until then a material has its plain colours)
+- characters: `SkinnedUploads` sends their meshes and pictures with the frame's own commands
+- the textures of the ground's layers, the water field, the plants and the trees' shapes
+- what ray tracing needs of all of these
+
+No upload during a frame should wait for the graphics card. Code that makes
+a mesh or a texture during a frame passes an `UploadBatch` along and records it into the
+frame (`UploadBatch::record`). `flush()` waits, and is for the start of the program and for
+tools. The live switch `GWS_LOAD_AT_ONCE` loads everything at once, for comparison and for
+tests that need the same picture every time.
+
 ## Duplicate, Copy and Paste
 
 They are in the **Edit** menu and in the menu of an object in the hierarchy (right-click its

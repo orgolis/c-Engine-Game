@@ -29,22 +29,24 @@ using schizo::scene::Scene;
 using schizo::scene::TerrainComponent;
 using schizo::scene::WaterComponent;
 
-// The highest ground at a place, false where there is no terrain.
-static bool ground_height(const std::weak_ptr<Scene>& scene, float x, float z, float& height) {
-    const auto sc = scene.lock();
-    bool any = false;
-    if (sc)
-        for (const auto& e : sc->EntitiesWithAny<TerrainComponent>()) {
-            const auto ground = e ? e->GetComponent<TerrainComponent>() : nullptr;
-            if (!ground || !e->IsActiveInHierarchy()) continue;
-            const glm::vec3 at = e->GetTransform()->GetWorldPosition();
-            const float half = ground->GetSize() * 0.5f;
-            if (std::abs(x - at.x) > half || std::abs(z - at.z) > half) continue;
-            const float here = at.y + ground->SampleHeightLocal(x - at.x, z - at.z);
+// The highest ground at a place, false where there is no terrain. Asked for a quarter of a million
+// places at a time, on all cores: so it does not go through the scene for each of them.
+static std::function<bool(float, float, float&)> ground_height(Scene& scene) {
+    struct Ground { glm::vec3 at; float half; std::shared_ptr<const TerrainComponent> terrain; };
+    std::vector<Ground> grounds;
+    for (const auto& e : scene.EntitiesWithAny<TerrainComponent>())
+        if (const auto ground = e && e->IsActiveInHierarchy() ? e->GetComponent<TerrainComponent>() : nullptr)
+            grounds.push_back({e->GetTransform()->GetWorldPosition(), ground->GetSize() * 0.5f, ground});
+    return [grounds = std::move(grounds)](float x, float z, float& height) {
+        bool any = false;
+        for (const Ground& g : grounds) {
+            if (std::abs(x - g.at.x) > g.half || std::abs(z - g.at.z) > g.half) continue;
+            const float here = g.at.y + g.terrain->SampleHeightLocal(x - g.at.x, z - g.at.z);
             height = any ? std::max(height, here) : here;
             any = true;
         }
-    return any;
+        return any;
+    };
 }
 
 // Dry volumes (W6.2): the pass takes the nearest few.
@@ -147,9 +149,9 @@ static void take_settled_run(EditorState& st, const std::shared_ptr<Scene>& scen
 void FeedWater(EditorState& st, VulkanWaterPass& pass, const glm::vec3& eye) {
     namespace ed = schizo::editor;
     const auto scene = st.editor_scene->GetScene();
-    if (!scene) { pass.begin_surfaces(1); return; }
+    if (!scene) { pass.set_ground_height({}); pass.begin_surfaces(1); return; }
     // The ground under open water (0.9.27): the sea is water only where the land is below it.
-    pass.set_ground_height([ws = std::weak_ptr<Scene>(scene)](float x, float z, float& h) { return ground_height(ws, x, z, h); });
+    pass.set_ground_height(ground_height(*scene));
     const ed::WaterGround ground = ed::water_ground(*scene);   // the water field covers it (0.9.28)
     pass.set_ground_extent(ground.rect, ground.version);
     const int debug = ::gws::live::int_or(::gws::live::WaterDebug, 0);

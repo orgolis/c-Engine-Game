@@ -19,6 +19,7 @@
 #include <glm/glm.hpp>
 
 #include "assets/material_desc.h"
+#include "material_pictures.h"
 #include "terrain_component.h"
 #include "vulkan/vulkan_scene_material.h"
 #include "vulkan/vulkan_terrain_material.h"
@@ -51,6 +52,9 @@ public:
         gws::renderer::gpu::MaterialPool*   materials;
         gws::renderer::gpu::TextureManager& textures;
         MaterialAssetCache&                 files;
+        /// With it the pictures of the layers are read beside the picture: until they are there the
+        /// ground has the look it had, a new one a plain colour. Without, frame() reads them.
+        MaterialPictures*                   pictures = nullptr;
     };
 
     /// `cmd`: the commands of this frame, not within a render pass.
@@ -87,6 +91,8 @@ private:
         std::unique_ptr<gws::renderer::gpu::Material>        plain;
         std::uint64_t version  = 0;      // of the paint that is on the card
         bool          torn     = false;  // not all of it is
+        std::array<PerLayer<std::shared_ptr<MaterialPictures::Coming>>, 3> coming;      // colour, normal, metal_rough
+        std::uint64_t wanted   = 0;      // which ones those are
         std::uint64_t textures = 0;      // which ones are bound
         std::uint64_t numbers  = 0;      // and with which numbers
         std::uint64_t there    = 0;      // the last frame the terrain was in the scene
@@ -102,6 +108,7 @@ private:
     void send_paint(Ground& g, schizo::scene::TerrainComponent& terrain, const With& with, gws::renderer::gpu::UploadBatch& batch);
     void build(Ground& g, std::uint32_t id, const schizo::scene::TerrainComponent& terrain, const With& with,
                const PerLayer<gws::assets::MaterialDesc>& layers, const gws::renderer::gpu::TerrainMaterialUniforms& numbers);
+    bool here(Ground& g, std::uint64_t textures, const With& with, const PerLayer<gws::assets::MaterialDesc>& layers);
     void replace(Ground& g);
 
     std::unordered_map<std::uint32_t, Ground> grounds_;        // by the entity's id

@@ -157,10 +157,16 @@ public:
                                         UploadBatch* batch,
                                         const std::vector<schizo::assets::VertexColor>& colors);
 
-    /// Bind vertex+index buffers on the supplied command buffer, for a pipeline made with
-    /// ColoredInput.
+    /// A piece of a terrain that is `size` metres long. Only the pipelines for Reads::Ground and
+    /// Reads::Shape can draw it.
+    static std::unique_ptr<Mesh> create_ground(VulkanDevice* device, const std::vector<GroundVertex>& vertices,
+                                               const std::vector<uint32_t>& indices, std::vector<Submesh> submeshes,
+                                               float size, UploadBatch* batch);
+
+    /// Bind vertex+index buffers on the supplied command buffer, for a pipeline that reads
+    /// the corners' colours or the ground.
     void bind(VkCommandBuffer cmd) const;
-    /// The same without the corners' colours, for a pipeline made with vertex_binding().
+    /// The same without the corners' colours, for all other pipelines.
     void bind_shape(VkCommandBuffer cmd) const;
 
     /// Issue `vkCmdDrawIndexed` for one submesh's LOD tier. `lod_index`
@@ -228,6 +234,10 @@ public:
     uint32_t vertex_count() const { return vertex_count_; }
     uint32_t index_count() const  { return index_count_; }
     bool     has_colors() const   { return has_colors_; }
+    /// Bytes from one vertex to the next: a CardVertex, or a GroundVertex.
+    uint32_t vertex_step() const  { return step_; }
+    /// 0: not made by create_ground.
+    float    ground_size() const  { return ground_size_; }
 
     /// Raw GPU buffer handles — needed by VulkanRtScene to build a BLAS
     /// from this mesh's geometry without copying. The buffers carry the
@@ -295,14 +305,20 @@ public:
     static VkVertexInputBindingDescription vertex_binding();
     static std::vector<VkVertexInputAttributeDescription> vertex_attributes();
 
-    /// The same with the corners' colours at location 4, for the pipelines that show them.
+    /// What a pipeline takes from each vertex.
+    enum class Reads {
+        All,       ///< position, normal, uv and tangent (vertex_attributes)
+        Colours,   ///< the same, and the corners' colours at location 4
+        Shape,     ///< the position alone
+        Ground,    ///< position and normal: only for create_ground
+    };
     /// `info` points into this: keep it until the pipeline is made. Where the card can take
     /// the step from one vertex to the next with each mesh, `stride_state` has to be among
     /// the pipeline's dynamic states.
-    struct ColoredInput {
-        explicit ColoredInput(const VulkanDevice& device);
-        ColoredInput(const ColoredInput&) = delete;
-        ColoredInput& operator=(const ColoredInput&) = delete;
+    struct Input {
+        Input(const VulkanDevice& device, Reads reads);
+        Input(const Input&) = delete;
+        Input& operator=(const Input&) = delete;
         VkVertexInputBindingDescription                bindings[2]{};
         std::vector<VkVertexInputAttributeDescription> attributes;
         VkPipelineVertexInputStateCreateInfo           info{};
@@ -317,6 +333,8 @@ private:
     VmaAllocation  ibo_alloc_   = nullptr;
     uint32_t       vertex_count_ = 0;
     uint32_t       index_count_  = 0;
+    uint32_t       step_         = sizeof(CardVertex);
+    float          ground_size_  = 0.0f;
     bool           has_colors_   = false;
     bool           double_sided_ = false;
     bool           lod_error_bounded_ = false;
@@ -326,6 +344,12 @@ private:
     std::vector<Submesh> submeshes_;
     AABB           bounding_box_;
 
+    /// `Vertex`: CardVertex or GroundVertex.
+    template <class Vertex>
+    static std::unique_ptr<Mesh> upload(VulkanDevice* device, const std::vector<Vertex>& vertices,
+                                        const std::vector<uint32_t>& indices, std::vector<Submesh> submeshes,
+                                        VkBufferUsageFlags extra_vbo_usage, UploadBatch* batch,
+                                        const std::vector<schizo::assets::VertexColor>& colors);
     void destroy();
 };
 

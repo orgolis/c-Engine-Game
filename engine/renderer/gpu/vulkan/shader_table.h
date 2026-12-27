@@ -80,6 +80,7 @@
     GWS_SHADER_ROW(X, "gpu_instances_cull.comp", "", kGpuInstancesCullCompSpv)                                \
     GWS_SHADER_ROW(X, "shadow_caster_instances.vert", "", kShadowCasterInstancesVertSpv)                      \
     GWS_SHADER_ROW(X, "shadow_caster.vert", "", kShadowCasterVertSpv)                                         \
+    GWS_SHADER_ROW(X, "shadow_caster.vert", "-DGWS_SHAPE", kShadowShapeVertSpv)                               \
     GWS_SHADER_ROW(X, "shadow_caster.frag", "", kShadowCasterFragSpv)                                         \
     GWS_SHADER_ROW(X, "foliage_voxel.vert", "", kFoliageVoxelVertSpv)                                         \
     GWS_SHADER_ROW(X, "foliage_voxel.frag", "", kFoliageVoxelFragSpv)                                         \
@@ -155,6 +156,7 @@
     GWS_SHADER_ROW(X, "motion_object.frag", "", kMotionObjectFragSpv)                                         \
     GWS_SHADER_ROW(X, "motion_view.frag", "", kMotionViewFragSpv)                                             \
     GWS_SHADER_ROW(X, "motion_skinned.vert", "", kMotionSkinnedVertSpv)                                       \
+    GWS_SHADER_ROW(X, "motion_skinned.vert", "-DGWS_RIGID", kMotionObjectVertSpv)                             \
     GWS_SHADER_ROW(X, "motion_object.frag", "-DGWS_SKINNED", kMotionSkinnedFragSpv)                           \
     GWS_SHADER_ROW(X, "upscale_prepare_inputs.comp", "", kUpscalePrepareInputsSpv)                            \
     GWS_SHADER_ROW(X, "upscale_luma_pyramid.comp", "", kUpscaleLumaPyramidSpv)                                \

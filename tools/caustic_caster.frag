@@ -1,17 +1,12 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "pbr_brdf.glsl"
+#include "caustic_maps.glsl"
 // A caustic caster as the sun sees it (0.9.3): glass, a liquid, a gem, a mirror.
 // Drawn from the sun into the caustics pass's caster targets with the
 // transparent pass's vertex stage (transparent_pass.vert); the nearest surface
-// per texel wins. The photons (caustic_splat.vert) leave from here:
-//   0 normal : xyz the surface's normal on the light's side,
-//              w the IOR if light passes through it, 0 if it only reflects
-//   1 tint   : rgb what passes through (base colour x transmission) -- or, for a
-//              mirror, what it reflects (its F0); a = roughness
-//   2 absorb : rgb Beer-Lambert absorption per metre inside;
-//              a = 0 thin-walled (a pane: light leaves straight on), 1 a volume
-//              (light crosses to its back face), 2 a half-space (water)
+// per texel wins. The photons (caustic_photons.comp) leave from here; what the three
+// outputs hold: caustic_maps.glsl.
 
 layout(location = 0) in vec3 inWorldPos;
 layout(location = 1) in vec3 inNormal;
@@ -47,7 +42,7 @@ layout(set = 1, binding = 1) uniform sampler2D albedoMap;
 layout(set = 1, binding = 2) uniform sampler2D normalMap;
 layout(set = 1, binding = 3) uniform sampler2D mrMap;
 
-layout(location = 0) out vec4 outNormal;
+layout(location = 0) out vec2 outNormal;
 layout(location = 1) out vec4 outTint;
 layout(location = 2) out vec4 outAbsorb;
 
@@ -69,13 +64,13 @@ void main() {
     if (transmission > 0.0) {
         vec3 sigma = mat.transmission.z > 0.0
             ? -log(max(mat.attenuation.rgb, vec3(1e-4))) / mat.transmission.z : vec3(0.0);
-        outNormal = vec4(N, pbr_ior(mat.pbr.x));
+        outNormal = fold_normal(N);
         outTint   = vec4(base.rgb * transmission, roughness);
-        outAbsorb = vec4(sigma, mat.transmission.y > 0.0 ? 1.0 : 0.0);
+        outAbsorb = vec4(sigma, passes(mat.transmission.y > 0.0 ? kVolume : kThin, pbr_ior(mat.pbr.x)));
     } else {
         // A mirror: what it reflects face on (its F0); nothing passes.
         vec3 F0 = mix(vec3(0.16 * mat.pbr.x * mat.pbr.x), base.rgb, metallic);
-        outNormal = vec4(N, 0.0);
+        outNormal = fold_normal(N);
         outTint   = vec4(F0, roughness);
         outAbsorb = vec4(0.0);
     }

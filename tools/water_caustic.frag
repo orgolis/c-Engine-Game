@@ -36,6 +36,7 @@ layout(push_constant) uniform WaterPC {
     vec4 lod;          // x, y = slide from / to (distance), z = 1: on to the horizon, w = level
 } pc;
 
+#include "caustic_maps.glsl"
 #include "water_surface.glsl"
 layout(set = 0, binding = 5) uniform sampler2DArray waterField;
 #include "water_field.glsl"
@@ -44,9 +45,9 @@ layout(location = 0) in vec3 inWorldPos;
 layout(location = 1) in vec2 inFlow;
 layout(location = 2) in vec2 inAlong;
 
-layout(location = 0) out vec4 outNormal;   // xyz = normal facing the light, w = IOR (water 1.33)
-layout(location = 1) out vec4 outTint;     // rgb = what passes through (white: the water's colour is its absorption), a = roughness
-layout(location = 2) out vec4 outAbsorb;   // rgb = absorption per metre, a = 2 (a half-space)
+layout(location = 0) out vec2 outNormal;   // what the three hold: caustic_maps.glsl
+layout(location = 1) out vec4 outTint;     // white: the water's colour is its absorption
+layout(location = 2) out vec4 outAbsorb;
 
 void main() {
     // No water inside a dry volume (W6.2): no caustic from it either.
@@ -78,7 +79,7 @@ void main() {
     vec3 sigma = vec3(1.25, 0.85, 0.7) * 0.5 / clarity;
     // Foam scatters what it does not reflect: no caustic through a fresh ring's white.
     float through = 1.0 - clamp(rfoam * 0.6, 0.0, 0.8);
-    outNormal = vec4(N, 1.333);
+    outNormal = fold_normal(N);
     outTint   = vec4(vec3(through), 0.0);
-    outAbsorb = vec4(sigma, 2.0);
+    outAbsorb = vec4(sigma, passes(kHalfSpace, 1.333));
 }

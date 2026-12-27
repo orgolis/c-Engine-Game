@@ -34,7 +34,7 @@ class TerrainMeshes {
 public:
     using Mesh = gws::renderer::gpu::Mesh;
 
-    /// As many pieces as all terrains together may have. One is up to 0.3 MB of points and triangles,
+    /// As many pieces as all terrains together may have. One is up to 0.13 MB of points and triangles,
     /// and another 0.5 MB for the rays. Where there would be more, everything gets coarser.
     static constexpr std::size_t kMost = 1024;
     /// How many new ones there are at least in a frame while the camera moves, if as many are

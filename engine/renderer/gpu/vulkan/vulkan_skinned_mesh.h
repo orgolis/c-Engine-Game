@@ -23,6 +23,7 @@
 
 namespace gws::renderer::gpu {
 
+class UploadBatch;
 class VulkanDevice;
 
 /// Authoring-friendly skinned vertex (packed to a std430 layout internally).
@@ -46,7 +47,8 @@ public:
         const std::vector<uint32_t>& indices,
         std::vector<Submesh> submeshes,
         std::vector<glm::mat4> inverse_bind_matrices,
-        const std::vector<schizo::assets::VertexColor>& colors = {});   // one for each vertex, or none
+        const std::vector<schizo::assets::VertexColor>& colors = {},   // one for each vertex, or none
+        UploadBatch* batch = nullptr);                                  // with one: it can be drawn once that is uploaded
 
     SkinnedMesh() = default;
     ~SkinnedMesh();
@@ -73,7 +75,7 @@ private:
               const std::vector<SkinnedVertex>& vertices,
               const std::vector<uint32_t>& indices,
               std::vector<Submesh> submeshes,
-              const std::vector<schizo::assets::VertexColor>& colors);
+              const std::vector<schizo::assets::VertexColor>& colors, UploadBatch* batch);
     void destroy();
 
     VulkanDevice*          device_ = nullptr;

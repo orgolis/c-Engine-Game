@@ -1,4 +1,5 @@
 #include "scene_serializer.h"
+#include "all_cores.h"
 #include "enemy_types.h"
 #include "field_edits.h"
 #include "entity.h"
@@ -26,12 +27,15 @@
 #include "reflected_text_io.h"         // KEY=value driven by reflection
 #include "assets/exact_numbers.h"      // floats that read back exactly
 #include "assets/permanent_id.h"
+#include "profiler/profiler.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <unordered_set>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <exception>
+#include <functional>
 #include <fstream>
 #include <istream>
 #include <map>
@@ -1627,14 +1631,19 @@ schizo::scene::NpcAgentComponent agent_of(const ParsedEntity& p) {
     return a;
 }
 
+// Reads one of the large files beside a scene into an object that is there already. No two of them
+// have anything in common, so they are read by all cores (build).
+using ReadLater = std::vector<std::function<void()>>;
+
 // Puts what a block says onto an object.
 //
-// A new one gets all of it, and its ground, plants and the like out of `data`. For one
+// A new one gets all of it, and its ground, plants and the like out of `data`; `later` reads
+// the large files among that. For one
 // that exists `was` is what it says itself (WriteSettings), and only what differs from
 // that is set. So nothing else on it is touched -- where Play has moved it, the clip a
 // script plays -- and nothing is built again that has not changed. Its components are the
 // ones it has.
-void apply_block(schizo::scene::Entity& e, const ParsedEntity& p, const ParsedEntity* was, const DataSource* data) {
+void apply_block(schizo::scene::Entity& e, const ParsedEntity& p, const ParsedEntity* was, const DataSource* data, ReadLater* later) {
     using namespace schizo::scene;
     using P = ParsedEntity;
     const bool is_new = !was;
@@ -1779,15 +1788,17 @@ void apply_block(schizo::scene::Entity& e, const ParsedEntity& p, const ParsedEn
         auto& layers = fc->MutableLayers();
         for (size_t li = 0; li < p.foliage.size(); ++li) {
             FoliageLayer l = p.foliage[li];
-            if (li < p.foliage_masks.size() && !p.foliage_masks[li].empty()) {
-                const auto mb = data->open(p.foliage_masks[li]);
+            layers.push_back(std::move(l));
+            if (li >= p.foliage_masks.size() || p.foliage_masks[li].empty()) continue;
+            later->push_back([fc, all = &layers, li, data, &file = p.foliage_masks[li]] {
+                FoliageLayer& of = (*all)[li];
+                const auto mb = data->open(file);
                 std::vector<uint8_t> m = mb ? rest_of<uint8_t>(*mb) : std::vector<uint8_t>{};
-                if (FoliageLayer::is_mask(m.size())) l.mask = std::move(m);
+                if (FoliageLayer::is_mask(m.size())) of.mask = std::move(m);
                 else if (mb) spdlog::error("The foliage mask {} has {} bytes. It has to be a square of up to {} x {}, one byte each: "
                                            "without it the layer '{}' grows everywhere.",
-                                           p.foliage_masks[li], m.size(), kFoliageMaskResMost, kFoliageMaskResMost, l.name);
-            }
-            layers.push_back(std::move(l));
+                                           file, m.size(), kFoliageMaskResMost, kFoliageMaskResMost, of.name);
+            });
         }
     }
 
@@ -1832,7 +1843,7 @@ void apply_block(schizo::scene::Entity& e, const ParsedEntity& p, const ParsedEn
             }
             if (set(&P::terrain_water_horizon)) tc->SetWaterToHorizon(p.terrain_water_horizon);
         }
-        if (is_new) read_ground(*tc, p, *data);
+        if (is_new) later->push_back([tc, data, &p] { read_ground(*tc, p, *data); });
     }
 
     if (auto sc = component_of<ScriptComponent>(e, is_new, p.has_script, p.script_path)) {
@@ -1884,10 +1895,19 @@ void apply_block(schizo::scene::Entity& e, const ParsedEntity& p, const ParsedEn
     }
 }
 
-std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p, const DataSource& data) {
+std::shared_ptr<schizo::scene::Entity> construct_entity(const ParsedEntity& p, const DataSource& data, ReadLater& later) {
     auto e = std::make_shared<schizo::scene::Entity>(p.name);
-    apply_block(*e, p, nullptr, &data);
+    apply_block(*e, p, nullptr, &data, &later);
     return e;
+}
+
+// Parts of a file that have nothing in common, on all cores. What goes wrong in one is thrown here.
+void for_each_part(size_t n, const std::function<void(size_t)>& one) {
+    std::vector<std::exception_ptr> wrong(n);       // none may leave a worker
+    schizo::editor::on_all_cores(n, [&](size_t i) {
+        try { one(i); } catch (...) { wrong[i] = std::current_exception(); }
+    });
+    for (const auto& w : wrong) if (w) std::rethrow_exception(w);
 }
 
 // ---- a file as a whole ----
@@ -1959,10 +1979,12 @@ ParsedEntity component_prefab(const std::string& name) {
 // The header first, then a block for each object. Read from any stream: a file,
 // or text in memory.
 ParsedFile parse(std::istream& in) {
+    GWS_PROFILE_ZONE("scene.parse");
     ParsedFile f;
     std::string line;
     bool section = false;    // in a block that is no object
     bool only_components = false;
+    std::vector<std::vector<std::string>> blocks;       // the lines of each object
     while (schizo::scene::read_line(in, line)) {
         if (line.empty() || line[0] == '#') continue;
         if (is_conflict(line)) { f.problem = kConflict; return f; }
@@ -1970,20 +1992,32 @@ ParsedFile parse(std::istream& in) {
             if (line.find('\t') != std::string::npos) f.objects.back().components.push_back(line);
             continue;
         }
-        if (f.objects.empty() && line.compare(0, 7, "PREFAB ") == 0) {
+        if (blocks.empty() && line.compare(0, 7, "PREFAB ") == 0) {
             f.objects.push_back(component_prefab(line.substr(7)));
             only_components = true;
             continue;
         }
-        if (line.compare(0, 8, "[ENTITY_") == 0) { f.objects.emplace_back(); section = false; continue; }
+        if (line.compare(0, 8, "[ENTITY_") == 0) { blocks.emplace_back(); section = false; continue; }
         if (line[0] == '[') section = true;
         if (section) { f.sections.push_back(line); continue; }
-        if (f.objects.empty()) {
+        if (blocks.empty()) {
             if (!apply_line_to_header(f, line)) f.unknown.push_back(line);
             if (f.version > SceneSerializer::kNewestFormat) { f.problem = kNewerFormat; return f; }
-        } else if (ParsedEntity& p = f.objects.back(); !apply_line_to_entity(p, line)) {
-            p.unknown.push_back(line);
+        } else {
+            blocks.back().push_back(line);
         }
+    }
+    if (!blocks.empty()) {
+        f.objects.resize(blocks.size());
+        constexpr size_t kAtOnce = 64;
+        // The first use of a type enters it into a list of all: not from several threads.
+        (void)gws::reflect::reflect<schizo::scene::ParticleEmitterComponent>();
+        (void)gws::reflect::reflect<schizo::scene::NpcAgentComponent>();
+        for_each_part((blocks.size() + kAtOnce - 1) / kAtOnce, [&](size_t part) {
+            for (size_t i = part * kAtOnce; i < std::min(blocks.size(), (part + 1) * kAtOnce); ++i)
+                for (const std::string& l : blocks[i])
+                    if (!apply_line_to_entity(f.objects[i], l)) f.objects[i].unknown.push_back(l);
+        });
     }
     // In an older file these are only the leftovers of things long gone.
     if (f.version < 2) {
@@ -2005,9 +2039,10 @@ std::vector<std::shared_ptr<schizo::scene::Entity>> build(const ParsedFile& f, c
     std::vector<std::pair<uint64_t, size_t>> again;          // the others: somebody copied a block in the file
     std::vector<std::shared_ptr<schizo::scene::Entity>> made;
     made.reserve(f.objects.size());
+    ReadLater files;
     for (size_t i = 0; i < f.objects.size(); ++i) {
         const ParsedEntity& p = f.objects[i];
-        made.push_back(construct_entity(p, data));
+        made.push_back(construct_entity(p, data, files));
         const bool first = p.saved_id != 0 && by_id.try_emplace(p.saved_id, i).second;
         if (p.saved_id != 0 && !first) {
             again.emplace_back(p.saved_id, i);
@@ -2015,6 +2050,10 @@ std::vector<std::shared_ptr<schizo::scene::Entity>> build(const ParsedFile& f, c
         }
         if (keep_ids) made[i]->SetPermanentId(first ? p.saved_id : schizo::scene::permanent_id_from(p.saved_id, i));
         if (!p.unknown.empty()) made[i]->KeepText().lines = p.unknown;
+    }
+    {
+        GWS_PROFILE_ZONE("scene.files");
+        for_each_part(files.size(), [&](size_t i) { files[i](); });
     }
     // A parent may come later in the file than its child, so the links are last.
     for (size_t i = 0; i < made.size(); ++i) {
@@ -2078,7 +2117,7 @@ bool SceneSerializer::ChangeSettings(schizo::scene::Entity& object, const FieldC
     each_line(wanted, [&](const std::string& line) { apply_line_to_entity(to, line); });
     const bool elsewhere = moved != glm::vec3(0.0f) && !object.GetParent() && to.local_pos != was.local_pos;
     if (elsewhere) to.local_pos += moved;
-    apply_block(object, to, &was, nullptr);
+    apply_block(object, to, &was, nullptr, nullptr);
     return elsewhere || changed_fields(WriteSettings(object), wanted).empty();
 }
 

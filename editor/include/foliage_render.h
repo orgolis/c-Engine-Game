@@ -208,6 +208,7 @@ public:
         tree_placements_.clear();
         tree_place_data_.clear();
         tree_bones_.clear();
+        tree_ends_ = {};
         voxel_records_.assign(2, 0u);   // record 0: an empty brick (the padding placements')
         tree_sets_.clear();
         // Sets 0 and 1: each kind's own shape -- grown the first time a layer asks
@@ -284,21 +285,20 @@ public:
     struct Growing;
 
    public:
-    /// Puts the grown trees of a set together (0.9.19): its classic meshes and its GPU
-    /// parts are made by now, its wood, bones, placements and voxel bricks are added here.
-    void install(TreeSet& ts, Growing& made) {
+    /// Puts the grown trees of a set together (0.9.19), on the thread that has grown them: its
+    /// classic meshes and its GPU parts are made by now; its wood, bones, placements and voxel
+    /// bricks follow. Those go behind the ones of the sets before it, which end at `made.from`.
+    static void assemble(Growing& made, gws::renderer::gpu::VulkanDevice* device) {
         using namespace gws::renderer::gpu;
-        GWS_PROFILE_ZONE("foliage.install_trees");
+        GWS_PROFILE_ZONE("foliage.assemble_trees");
         const std::vector<schizo::scene::FoliageVoxelTree>& vox = made.grown.voxels;
-        for (int v = 0; v < kTreeVariants; ++v)
-            for (int d = 0; d < 2; ++d) ts.classic[v][d] = std::move(made.classic[v][d]);
         // The GPU path's trees (0.9.14, foliage plan 2a): per kind, shared parts
         // (twigs with leaves, needle branches) placed on each variant's bones,
         // and one small wood mesh per variant -- many shapes for little memory.
         // Far trees are voxels (0.9.15, foliage plan 3b), of two bakes per variant
         // whose levels interleave (GrownTrees): step s is bake s & 1, level s >> 1.
         {
-            GpuTreeKind& g = ts.gpu;
+            GpuTreeKind& g = made.gpu;
             // Per level: the most bricks any variant has (each variant's list is
             // padded to it, so one bucket per level serves them all).
             g.vox_levels = kVoxelLevels;
@@ -330,25 +330,25 @@ public:
             }
             for (int var = 0; var < kGpuTreeVariants; ++var) {
                 const schizo::scene::TreeAssembly& a = made.grown.trees[static_cast<size_t>(var)];
-                g.first_placement[var] = static_cast<uint32_t>(tree_placements_.size());
+                g.first_placement[var] = made.from.placements + static_cast<uint32_t>(made.add.placements.size());
                 // Its bones, for the GPU path's bending (0.9.14): 3 vec4 each.
-                const uint32_t bone0 = static_cast<uint32_t>(tree_bones_.size() / 3);
+                const uint32_t bone0 = made.from.bones + static_cast<uint32_t>(made.add.bones.size() / 3);
                 for (size_t b = 0; b < a.bones.size(); ++b) {
                     const auto& bn = a.bones[b];
                     const uint32_t parent = bn.parent < 0 ? ~0u : bone0 + static_cast<uint32_t>(bn.parent);
                     float pf;
                     std::memcpy(&pf, &parent, sizeof pf);
                     const uint32_t h = (bone0 + static_cast<uint32_t>(b)) * 2654435761u;
-                    tree_bones_.push_back(glm::vec4(bn.base, pf));
-                    tree_bones_.push_back(glm::vec4(bn.tip, static_cast<float>(bn.group)));
-                    tree_bones_.push_back(glm::vec4(static_cast<float>(h >> 8) / 16777216.0f, 0.0f, 0.0f, 0.0f));
+                    made.add.bones.push_back(glm::vec4(bn.base, pf));
+                    made.add.bones.push_back(glm::vec4(bn.tip, static_cast<float>(bn.group)));
+                    made.add.bones.push_back(glm::vec4(static_cast<float>(h >> 8) / 16777216.0f, 0.0f, 0.0f, 0.0f));
                 }
                 glm::vec3 lo(1e30f), hi(-1e30f);
                 for (int det = 0; det < 2; ++det) {
                     std::vector<float> codes(a.wood[det].bark_vertices.size(), 3.0f);
                     for (size_t k = 0; k < codes.size() && k < a.wood_bone[det].size(); ++k)
                         codes[k] = 8.0f + static_cast<float>(bone0 + a.wood_bone[det][k]);
-                    g.wood[var][det] = upload_tree_mesh(device_, a.wood[det].bark_vertices, a.wood[det].bark_indices, 3.0f, &codes, &made.batch);
+                    g.wood[var][det] = upload_tree_mesh(device, a.wood[det].bark_vertices, a.wood[det].bark_indices, 3.0f, &codes, &made.batch);
                     for (const auto& x : a.wood[det].bark_vertices) { lo = glm::min(lo, x.position); hi = glm::max(hi, x.position); }
                     if (var == 0) {
                         // Every variant places each part as often, in the same order.
@@ -360,12 +360,12 @@ public:
                         for (size_t k = 0; k < g.count[det].size(); ++k) { g.offset[det][k] = o; o += g.count[det][k]; }
                     }
                     for (const auto& pl : a.placements[det]) {
-                        tree_placements_.push_back(pl.transform);
+                        made.add.placements.push_back(pl.transform);
                         {
                             const uint32_t bb = bone0 + pl.bone;
                             float bf;
                             std::memcpy(&bf, &bb, sizeof bf);
-                            tree_place_data_.push_back(glm::vec4(bf, pl.bone < a.bones.size() ? 1.0f : 0.0f, 0.0f, 0.0f));
+                            made.add.place_data.push_back(glm::vec4(bf, pl.bone < a.bones.size() ? 1.0f : 0.0f, 0.0f, 0.0f));
                         }
                         if (pl.part >= g.part_lo[det].size()) continue;
                         const glm::vec3 plo = g.part_lo[det][pl.part], phi = g.part_hi[det][pl.part];
@@ -381,7 +381,7 @@ public:
                 g.hi[var] = hi;
                 // Its voxel bricks, level by level, each level padded to the kind's most.
                 {
-                    uint32_t o = static_cast<uint32_t>(tree_placements_.size()) - g.first_placement[var];
+                    uint32_t o = made.from.placements + static_cast<uint32_t>(made.add.placements.size()) - g.first_placement[var];
                     for (uint32_t L = 0; L < g.vox_levels; ++L) {
                         const schizo::scene::FoliageVoxelTree& vt = vox[var * 2 + (L & 1)];
                         const uint32_t lv = L >> 1;
@@ -393,27 +393,41 @@ public:
                             if (k < n) {
                                 const schizo::scene::FoliageBrick& b = vt.bricks[vt.level_first[lv] + k];
                                 const glm::vec3 at = vt.origin + glm::vec3(b.x, b.y, b.z) * bs;
-                                tree_placements_.push_back(glm::scale(glm::translate(glm::mat4(1.0f), at), glm::vec3(bs)));
-                                const uint32_t first = static_cast<uint32_t>(voxel_records_.size());
-                                voxel_records_.push_back(static_cast<uint32_t>(b.mask));
-                                voxel_records_.push_back(static_cast<uint32_t>(b.mask >> 32));
+                                made.add.placements.push_back(glm::scale(glm::translate(glm::mat4(1.0f), at), glm::vec3(bs)));
+                                const uint32_t first = made.from.records + static_cast<uint32_t>(made.add.records.size());
+                                made.add.records.push_back(static_cast<uint32_t>(b.mask));
+                                made.add.records.push_back(static_cast<uint32_t>(b.mask >> 32));
                                 uint32_t nv = 0;
                                 for (uint64_t m = b.mask; m; m &= m - 1ull) ++nv;
-                                voxel_records_.insert(voxel_records_.end(), vt.voxels.begin() + b.first, vt.voxels.begin() + b.first + nv);
+                                made.add.records.insert(made.add.records.end(), vt.voxels.begin() + b.first, vt.voxels.begin() + b.first + nv);
                                 const uint32_t bb = bone0 + b.bone;
                                 std::memcpy(&data.x, &bb, 4);
                                 data.y = b.bone < a.bones.size() ? 1.0f : 0.0f;
                                 std::memcpy(&data.z, &first, 4);
                             } else {
-                                tree_placements_.push_back(glm::mat4(0.0f));
+                                made.add.placements.push_back(glm::mat4(0.0f));
                             }
-                            tree_place_data_.push_back(data);
+                            made.add.place_data.push_back(data);
                         }
                         o += g.vox_count[L];
                     }
                 }
             }
         }
+    }
+
+    /// The trees of a set join the others.
+    void install(TreeSet& ts, Growing& made) {
+        GWS_PROFILE_ZONE("foliage.install_trees");
+        for (int v = 0; v < kTreeVariants; ++v)
+            for (int d = 0; d < 2; ++d) ts.classic[v][d] = std::move(made.classic[v][d]);
+        ts.gpu = std::move(made.gpu);
+        const auto append = [](auto& to, const auto& what) { to.insert(to.end(), what.begin(), what.end()); };
+        append(tree_placements_, made.add.placements);
+        append(tree_place_data_, made.add.place_data);
+        append(tree_bones_, made.add.bones);
+        append(voxel_records_, made.add.records);
+        made.add = {};
     }
 
     /// The tree set for a kind in a shape: found, or asked for now (the first time a
@@ -451,16 +465,21 @@ public:
         if (const auto cache = gws::platform::user_dir(gws::platform::UserDir::Cache); !at_once && !cache.empty()) files.folder = cache / "trees";
         ++growing_;
         grower_.start(1);
-        grower_.submit("Growing trees", [job, files, kind = ts.kind, shape = ts.shape, device = device_](gws::tasks::TaskContext& task) {
+        grower_.submit("Growing trees", [job, files, kind = ts.kind, shape = ts.shape, device = device_, ends = &tree_ends_](gws::tasks::TaskContext& task) {
             gws::tasks::give_way();
             job->grow(kind, shape, files, device, [&task] { return task.cancelled(); });
+            if (task.cancelled()) return;
+            job->from = *ends;
+            assemble(*job, device);
+            *ends = {job->from.placements + static_cast<uint32_t>(job->add.placements.size()), job->from.bones + static_cast<uint32_t>(job->add.bones.size() / 3),
+                     job->from.records + static_cast<uint32_t>(job->add.records.size())};
         }, [this, i, job](const gws::tasks::TaskInfo& info) {
             --growing_;
-            TreeSet& set = *tree_sets_[static_cast<size_t>(i)];
             if (info.state != gws::tasks::TaskState::Succeeded) {
                 spdlog::error("[foliage] tree shape {} could not be grown: {}", i, info.error);
                 return;
             }
+            TreeSet& set = *tree_sets_[static_cast<size_t>(i)];
             const auto t0 = std::chrono::steady_clock::now();
             install(set, *job);
             set.built = true;
@@ -1431,11 +1450,20 @@ private:
         TreeMeshes                 classic[kTreeVariants][2];   // [variant][near, middle]
         GpuTreeKind                gpu;
     };
-    /// Trees that are being grown, off the main thread: all but what depends on the sets before them.
+    /// How far the lists of all sets go.
+    struct Ends { uint32_t placements = 0, bones = 0, records = 2; };
+    /// Trees that are being grown, off the main thread.
     struct Growing {
         schizo::scene::GrownTrees grown;
         TreeMeshes                classic[kTreeVariants][2];
         std::vector<TreeMeshes>   parts[2];
+        GpuTreeKind               gpu;
+        Ends                      from;             // where its own part of the lists begins
+        struct {
+            std::vector<glm::mat4> placements;
+            std::vector<glm::vec4> place_data, bones;
+            std::vector<uint32_t>  records;
+        } add;
         double                    ms = 0.0;
         gws::renderer::gpu::UploadBatch batch;      // (after the meshes: gone before them)
 
@@ -1482,6 +1510,7 @@ private:
     std::vector<uint32_t>  voxel_records_;     // the bricks' records (GpuInstances::set_voxel_records)
     std::unique_ptr<gws::renderer::gpu::Mesh> voxel_cube_;        // every variant's bones, 3 vec4 each (GpuInstances::set_bones)
     uint64_t tree_placements_version_ = 0;
+    Ends     tree_ends_;                       // the grower's: it grows one set after the other
     std::map<std::tuple<const void*, const void*, uint32_t>, uint32_t> gpu_part_buckets_;
     std::vector<Layer> layers_, found_;   // of the last frame that changed any; of this one
     Setting            setting_;

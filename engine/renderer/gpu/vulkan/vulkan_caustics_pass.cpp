@@ -36,8 +36,11 @@ namespace gws::renderer::gpu {
 namespace {
 constexpr VkFormat kColor = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat kDepth = VK_FORMAT_D32_SFLOAT;
-constexpr VkFormat kHit   = VK_FORMAT_R32G32B32A32_SFLOAT;
+constexpr VkFormat kNormal = VK_FORMAT_R16G16_SFLOAT;   // what the maps hold: caustic_maps.glsl
+constexpr VkFormat kTint   = VK_FORMAT_R8G8B8A8_SRGB;
+constexpr VkFormat kPhoton = VK_FORMAT_R32G32B32A32_UINT;
 constexpr uint32_t kMaxGrid = 1024;
+constexpr uint32_t photons_a_side(uint32_t map) { return std::min(map / 2, kMaxGrid); }
 struct CasterPush { glm::mat4 mvp; glm::mat4 model; };              // transparent_pass.vert's
 struct PhotonPush { int32_t grid; int32_t pad; glm::ivec2 origin; };
 // The bounds buffer (caustic_photons.comp, caustic_splat_args.comp, caustic_splat.vert):
@@ -71,7 +74,7 @@ bool VulkanCausticsPass::initialize(VulkanDevice* device, uint32_t resolution,
     // per texel the triangles were half a texel -- the rasterizer's worst case (it shades in
     // 2x2 quads and pays per triangle) -- and four times the photons, for a caustic no
     // sharper: each triangle's brightness is exact (an area ratio) whatever its size.
-    grid_ = std::min(resolution / 2, kMaxGrid);
+    grid_ = photons_a_side(resolution);
     shaders_ = std::make_unique<VulkanShaderRegistry>();
     if (!shaders_->initialize(device_)) return false;
     if (!create_targets(std::min(kStandIn, resolution)) || !create_buffers() || !create_render_passes() ||
@@ -117,7 +120,7 @@ void VulkanCausticsPass::free_targets() {
     for (VkFramebuffer* f : {&caster_fb_, &back_fb_, &receiver_fb_, &splat_fb_, &screen_fb_})
         if (*f) { vkDestroyFramebuffer(vk, *f, nullptr); *f = VK_NULL_HANDLE; }
     for (Target* t : {&caster_normal_, &caster_tint_, &caster_absorb_, &caster_depth_, &back_normal_, &back_depth_,
-                      &receiver_depth_, &caustic_, &refr_hit_, &refr_flux_, &refl_hit_, &refl_flux_, &screen_})
+                      &receiver_depth_, &caustic_, &refracted_, &reflected_, &screen_})
         free_target(*t);
     made_ = 0;
     readied_ = false;
@@ -168,19 +171,17 @@ bool VulkanCausticsPass::create_targets(uint32_t resolution) {
     const VkImageUsageFlags color = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     const VkImageUsageFlags depth = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     const VkImageUsageFlags store = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    const uint32_t R = resolution, G = std::min(resolution / 2, kMaxGrid);
-    return make_target(caster_normal_, kColor, R, R, color, VK_IMAGE_ASPECT_COLOR_BIT) &&
-           make_target(caster_tint_,   kColor, R, R, color, VK_IMAGE_ASPECT_COLOR_BIT) &&
+    const uint32_t R = resolution, G = photons_a_side(resolution);
+    return make_target(caster_normal_, kNormal, R, R, color, VK_IMAGE_ASPECT_COLOR_BIT) &&
+           make_target(caster_tint_,   kTint, R, R, color, VK_IMAGE_ASPECT_COLOR_BIT) &&
            make_target(caster_absorb_, kColor, R, R, color, VK_IMAGE_ASPECT_COLOR_BIT) &&
            make_target(caster_depth_,  kDepth, R, R, depth, VK_IMAGE_ASPECT_DEPTH_BIT) &&
-           make_target(back_normal_,   kColor, R, R, color, VK_IMAGE_ASPECT_COLOR_BIT) &&
-           make_target(back_depth_,    kDepth, R, R, depth, VK_IMAGE_ASPECT_DEPTH_BIT) &&
+           make_target(back_normal_,   kNormal, G, G, color, VK_IMAGE_ASPECT_COLOR_BIT) &&
+           make_target(back_depth_,    kDepth, G, G, depth, VK_IMAGE_ASPECT_DEPTH_BIT) &&
            make_target(receiver_depth_, kDepth, R, R, depth, VK_IMAGE_ASPECT_DEPTH_BIT) &&
            make_target(caustic_,       kColor, R, R, color, VK_IMAGE_ASPECT_COLOR_BIT) &&
-           make_target(refr_hit_,  kHit,   G, G, store, VK_IMAGE_ASPECT_COLOR_BIT) &&
-           make_target(refr_flux_, kColor, G, G, store, VK_IMAGE_ASPECT_COLOR_BIT) &&
-           make_target(refl_hit_,  kHit,   G, G, store, VK_IMAGE_ASPECT_COLOR_BIT) &&
-           make_target(refl_flux_, kColor, G, G, store, VK_IMAGE_ASPECT_COLOR_BIT);
+           make_target(refracted_, kPhoton, G, G, store, VK_IMAGE_ASPECT_COLOR_BIT) &&
+           make_target(reflected_, kPhoton, G, G, store, VK_IMAGE_ASPECT_COLOR_BIT);
 }
 
 bool VulkanCausticsPass::create_buffers() {
@@ -212,9 +213,9 @@ bool VulkanCausticsPass::create_buffers() {
 
 bool VulkanCausticsPass::create_render_passes() {
     VkDevice vk = device_->get_device();
-    auto color_att = [](VkAttachmentDescription& a) {
+    auto color_att = [](VkAttachmentDescription& a, VkFormat format) {
         a = {};
-        a.format = kColor; a.samples = VK_SAMPLE_COUNT_1_BIT;
+        a.format = format; a.samples = VK_SAMPLE_COUNT_1_BIT;
         a.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         a.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; a.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -244,12 +245,13 @@ bool VulkanCausticsPass::create_render_passes() {
     dep[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     dep[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 
-    // colors 0: a depth-only pass (the receivers).
-    auto make_rp = [&](uint32_t colors, bool with_depth, VkRenderPass& out) -> bool {
+    // No formats: a depth-only pass (the receivers).
+    auto make_rp = [&](std::initializer_list<VkFormat> formats, bool with_depth, VkRenderPass& out) -> bool {
+        const uint32_t colors = static_cast<uint32_t>(formats.size());
         std::array<VkAttachmentDescription, 4> at{};
         std::array<VkAttachmentReference, 3> refs{};
         for (uint32_t i = 0; i < colors; ++i) {
-            color_att(at[i]);
+            color_att(at[i], formats.begin()[i]);
             refs[i] = {i, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
         }
         VkAttachmentReference dref{colors, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
@@ -265,25 +267,25 @@ bool VulkanCausticsPass::create_render_passes() {
         rpi.dependencyCount = static_cast<uint32_t>(dep.size()); rpi.pDependencies = dep.data();
         return vkCreateRenderPass(vk, &rpi, nullptr, &out) == VK_SUCCESS;
     };
-    if (!make_rp(3, true, caster_rp_) || !make_rp(1, true, back_rp_) || !make_rp(0, true, receiver_rp_) ||
-        !make_rp(1, false, splat_rp_)) return false;
+    if (!make_rp({kNormal, kTint, kColor}, true, caster_rp_) || !make_rp({kNormal}, true, back_rp_) ||
+        !make_rp({}, true, receiver_rp_) || !make_rp({kColor}, false, splat_rp_)) return false;
     return true;
 }
 
 bool VulkanCausticsPass::create_framebuffers() {
     VkDevice vk = device_->get_device();
-    auto make_fb = [&](VkRenderPass rp, std::initializer_list<VkImageView> views, VkFramebuffer& out) -> bool {
+    auto make_fb = [&](VkRenderPass rp, uint32_t side, std::initializer_list<VkImageView> views, VkFramebuffer& out) -> bool {
         std::vector<VkImageView> v(views);
         VkFramebufferCreateInfo fbi{};
         fbi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO; fbi.renderPass = rp;
         fbi.attachmentCount = static_cast<uint32_t>(v.size()); fbi.pAttachments = v.data();
-        fbi.width = made_; fbi.height = made_; fbi.layers = 1;
+        fbi.width = side; fbi.height = side; fbi.layers = 1;
         return vkCreateFramebuffer(vk, &fbi, nullptr, &out) == VK_SUCCESS;
     };
-    return make_fb(caster_rp_, {caster_normal_.view, caster_tint_.view, caster_absorb_.view, caster_depth_.view}, caster_fb_) &&
-           make_fb(back_rp_, {back_normal_.view, back_depth_.view}, back_fb_) &&
-           make_fb(receiver_rp_, {receiver_depth_.view}, receiver_fb_) &&
-           make_fb(splat_rp_, {caustic_.view}, splat_fb_);
+    return make_fb(caster_rp_, made_, {caster_normal_.view, caster_tint_.view, caster_absorb_.view, caster_depth_.view}, caster_fb_) &&
+           make_fb(back_rp_, photons_a_side(made_), {back_normal_.view, back_depth_.view}, back_fb_) &&
+           make_fb(receiver_rp_, made_, {receiver_depth_.view}, receiver_fb_) &&
+           make_fb(splat_rp_, made_, {caustic_.view}, splat_fb_);
 }
 
 bool VulkanCausticsPass::create_descriptors() {
@@ -294,30 +296,30 @@ bool VulkanCausticsPass::create_descriptors() {
     li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     li.bindingCount = 1; li.pBindings = &ub;
     if (vkCreateDescriptorSetLayout(vk, &li, nullptr, &ubo_layout_) != VK_SUCCESS) return false;
-    // Photons: the block, 8 maps (casters 4, backs 2, receivers, the eye's depth), 4 images out,
+    // Photons: the block, 8 maps (casters 4, backs 2, receivers, the eye's depth), 2 images out,
     // where they landed (also the splats' draws: caustic_splat_args.comp).
-    std::array<VkDescriptorSetLayoutBinding, 14> pb{};
+    std::array<VkDescriptorSetLayoutBinding, 12> pb{};
     pb[0] = ub;
     for (uint32_t i = 1; i < 9; ++i)
         pb[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-    for (uint32_t i = 9; i < 13; ++i)
+    for (uint32_t i = 9; i < 11; ++i)
         pb[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-    pb[13] = {13, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    pb[11] = {11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     li.bindingCount = static_cast<uint32_t>(pb.size()); li.pBindings = pb.data();
     if (vkCreateDescriptorSetLayout(vk, &li, nullptr, &photon_layout_) != VK_SUCCESS) return false;
-    // Splats: the block, the photons' 4 images, and the corner of what they are drawn over.
-    std::array<VkDescriptorSetLayoutBinding, 6> sb{};
+    // Splats: the block, the photons' 2 images, and the corner of what they are drawn over.
+    std::array<VkDescriptorSetLayoutBinding, 4> sb{};
     sb[0] = ub;
-    for (uint32_t i = 1; i < 5; ++i)
+    for (uint32_t i = 1; i < 3; ++i)
         sb[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
-    sb[5] = {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+    sb[3] = {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
     li.bindingCount = static_cast<uint32_t>(sb.size()); li.pBindings = sb.data();
     if (vkCreateDescriptorSetLayout(vk, &li, nullptr, &splat_layout_) != VK_SUCCESS) return false;
 
     std::array<VkDescriptorPoolSize, 4> ps{};
     ps[0] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3};
-    ps[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 12};
-    ps[2] = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4};
+    ps[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 10};
+    ps[2] = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2};
     ps[3] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
     VkDescriptorPoolCreateInfo pi{};
     pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO; pi.maxSets = 3;
@@ -348,13 +350,9 @@ void VulkanCausticsPass::write_descriptors() {
     maps[4] = {point_sampler_, back_normal_.view, ro};
     maps[5] = {point_sampler_, back_depth_.view, dro};
     maps[6] = {point_sampler_, receiver_depth_.view, dro};
-    std::array<VkDescriptorImageInfo, 4> out{};
-    out[0] = {VK_NULL_HANDLE, refr_hit_.view, gen};
-    out[1] = {VK_NULL_HANDLE, refr_flux_.view, gen};
-    out[2] = {VK_NULL_HANDLE, refl_hit_.view, gen};
-    out[3] = {VK_NULL_HANDLE, refl_flux_.view, gen};
-    std::array<VkDescriptorImageInfo, 4> fetch{};
-    for (uint32_t i = 0; i < 4; ++i) fetch[i] = {point_sampler_, out[i].imageView, gen};
+    const std::array<VkDescriptorImageInfo, 2> out{{{VK_NULL_HANDLE, refracted_.view, gen}, {VK_NULL_HANDLE, reflected_.view, gen}}};
+    std::array<VkDescriptorImageInfo, 2> fetch{};
+    for (uint32_t i = 0; i < 2; ++i) fetch[i] = {point_sampler_, out[i].imageView, gen};
 
     std::vector<VkWriteDescriptorSet> w;
     auto write = [&](VkDescriptorSet set, uint32_t binding, VkDescriptorType type,
@@ -367,12 +365,12 @@ void VulkanCausticsPass::write_descriptors() {
     write(ubo_set_, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &bi);
     write(photon_set_, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &bi);
     for (uint32_t i = 0; i < 7; ++i) write(photon_set_, 1 + i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &maps[i], nullptr);
-    for (uint32_t i = 0; i < 4; ++i) write(photon_set_, 9 + i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &out[i], nullptr);
+    for (uint32_t i = 0; i < 2; ++i) write(photon_set_, 9 + i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &out[i], nullptr);
     write(splat_set_, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &bi);
-    for (uint32_t i = 0; i < 4; ++i) write(splat_set_, 1 + i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &fetch[i], nullptr);
+    for (uint32_t i = 0; i < 2; ++i) write(splat_set_, 1 + i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &fetch[i], nullptr);
     VkDescriptorBufferInfo bb{bounds_, 0, kBoundsSize};
-    write(photon_set_, 13, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bb);
-    write(splat_set_, 5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bb);
+    write(photon_set_, 11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bb);
+    write(splat_set_, 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bb);
     vkUpdateDescriptorSets(vk, static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
 }
 
@@ -383,7 +381,7 @@ bool VulkanCausticsPass::create_pipelines(VkDescriptorSetLayout material_layout)
     auto back   = shaders_->create_from_spirv(kCausticBackFragSpv, kCausticBackFragSpv_size, ShaderStage::Fragment, "caustic_back.frag");
     auto svert  = shaders_->create_from_spirv(kCausticSplatVertSpv, kCausticSplatVertSpv_size, ShaderStage::Vertex, "caustic_splat.vert");
     auto sfrag  = shaders_->create_from_spirv(kCausticSplatFragSpv, kCausticSplatFragSpv_size, ShaderStage::Fragment, "caustic_splat.frag");
-    auto rvert  = shaders_->create_from_spirv(kShadowCasterVertSpv, kShadowCasterVertSpv_size, ShaderStage::Vertex, "caustic_receiver.vert");
+    auto rvert  = shaders_->create_from_spirv(kShadowShapeVertSpv, kShadowShapeVertSpv_size, ShaderStage::Vertex, "caustic_receiver.vert");
     auto rfrag  = shaders_->create_from_spirv(kShadowCasterFragSpv, kShadowCasterFragSpv_size, ShaderStage::Fragment, "caustic_receiver.frag");
     auto comp   = shaders_->create_from_spirv(kCausticPhotonsCompSpv, kCausticPhotonsCompSpv_size, ShaderStage::Compute, "caustic_photons.comp");
     auto args   = shaders_->create_from_spirv(kCausticSplatArgsCompSpv, kCausticSplatArgsCompSpv_size, ShaderStage::Compute, "caustic_splat_args.comp");
@@ -416,7 +414,7 @@ bool VulkanCausticsPass::create_pipelines(VkDescriptorSetLayout material_layout)
     cpi.stage.module = args->handle;   // the photons' set and push range (a rectangle: 16 bytes)
     if (vkCreateComputePipelines(vk, VK_NULL_HANDLE, 1, &cpi, nullptr, &args_pipeline_) != VK_SUCCESS) return false;
 
-    const Mesh::ColoredInput input(*device_);   // the casters' vertex stage takes the colours too
+    const Mesh::Input input(*device_, Mesh::Reads::Colours), shape(*device_, Mesh::Reads::Shape);   // the casters' vertex stage takes the colours too
     const VkPipelineVertexInputStateCreateInfo& mesh_vi = input.info;
     VkPipelineVertexInputStateCreateInfo no_vi{};
     no_vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -490,7 +488,7 @@ bool VulkanCausticsPass::create_pipelines(VkDescriptorSetLayout material_layout)
     // test, and it ran 6-9 million times a frame at 2048.
     st = stages(rvert->handle, rfrag->handle);
     gp.stageCount = 1;
-    gp.pStages = st.data(); gp.pColorBlendState = &cb0;
+    gp.pStages = st.data(); gp.pVertexInputState = &shape.info; gp.pColorBlendState = &cb0;
     gp.layout = receiver_layout_; gp.renderPass = receiver_rp_;
     const VkResult rr = vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, 1, &gp, nullptr, &receiver_pipeline_);
     gp.stageCount = 2;
@@ -753,7 +751,7 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
     vkCmdEndRenderPass(cmd);
     // 3. The backs of the volumes.
     next("backs");
-    begin(back_rp_, back_fb_, 1, true, R, R);
+    begin(back_rp_, back_fb_, 1, true, photons_a_side(R), photons_a_side(R));   // only the photons read it
     if (active_) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, back_pipeline_);
         draw_meshes(true);
@@ -769,7 +767,7 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
         for (const DrawItem* dp : in_box) {
             const DrawItem& d = *dp;
             // No material: depth only (no fragment shader reads it).
-            if (d.mesh != last_mesh) { d.mesh->bind(cmd); last_mesh = d.mesh; }
+            if (d.mesh != last_mesh) { d.mesh->bind_shape(cmd); last_mesh = d.mesh; }
             const glm::mat4 mvp = vp * d.model;
             vkCmdPushConstants(cmd, receiver_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(mvp), &mvp);
             const AABB& bb = d.mesh->bounding_box();
@@ -781,7 +779,7 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
     }
     vkCmdEndRenderPass(cmd);
 
-    // 5. The photons, once each. Their four images live in GENERAL: written here, read
+    // 5. The photons, once each. Their two images live in GENERAL: written here, read
     // by the splats' vertex stage. The eye's depth was written by the G-buffer.
     next("photons");
     {
@@ -804,9 +802,9 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
                              0, 0, nullptr, 1, &raw, 0, nullptr);
     }
     {
-        std::array<VkImageMemoryBarrier, 4> ib{};
-        const Target* photon_images[4] = {&refr_hit_, &refr_flux_, &refl_hit_, &refl_flux_};
-        for (uint32_t i = 0; i < 4; ++i) {
+        std::array<VkImageMemoryBarrier, 2> ib{};
+        const Target* photon_images[2] = {&refracted_, &reflected_};
+        for (uint32_t i = 0; i < 2; ++i) {
             ib[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
             ib[i].oldLayout = readied_ ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED;
             ib[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;

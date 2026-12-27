@@ -25,6 +25,9 @@
 #include <glm/gtc/packing.hpp>
 #include <cstdint>
 #include <stdexcept>
+#include "jobs/background_for.h"
+#include "jobs/job_system.h"
+#include "jobs/task_runner.h"
 #include "profiler/live_switches.h"   // debug switches, changeable live
 #include "profiler/profiler.h"
 
@@ -1306,6 +1309,7 @@ bool VulkanWaterPass::find_camera_water(const glm::vec3& cam, WaterDraw& pc, flo
 // After begin_surfaces() has let all surfaces be added again: their shapes and vertices when
 // something about those is new, and only the looks when a colour or a wave has changed.
 void VulkanWaterPass::update_rivers() {
+    if (field_builder_) field_builder_->poll();       // show_field()
     if (surfaces_new_) {
         GWS_PROFILE_ZONE("water.rivers");
         surfaces_new_ = false;
@@ -1409,70 +1413,142 @@ void VulkanWaterPass::update_map() {
     }
 }
 
-// The water field (W2.1): every body over the ground. Rebuilt when the water or the ground has
-// changed, but at most every ten frames (sculpting).
+// The water field (W2.1), being built: what it is made of, copied, and then the field as the card
+// and the picture want it. Any thread may do it.
+struct VulkanWaterPass::FieldWork {
+    static constexpr int    N     = schizo::scene::water::WaterField::kSize;
+    static constexpr size_t kAll  = static_cast<size_t>(N) * N;
+    static constexpr float  kNone = -1e30f;
+
+    schizo::scene::water::WaterSet                 set;
+    std::vector<schizo::scene::water::ShapedRiver> rivers;
+    glm::vec4              rect{0.0f};
+    std::vector<float>     ground;      // in the middle of each texel; kNone: there is none
+    std::vector<glm::vec2> settled;     // the same for a Settle water run's current; empty: there was none
+
+    std::shared_ptr<schizo::scene::water::WaterField> field;
+    std::vector<uint16_t>  packed;      // the two layers of the picture
+    std::vector<uint32_t>  wet_sum;     // wet texels summed, to skip dry grid nodes (W5.1)
+    double                 ms = 0.0;
+
+    glm::vec2 middle(size_t x, size_t z) const {
+        return glm::vec2(rect) + (glm::vec2(x, z) + 0.5f) * ((glm::vec2(rect.z, rect.w) - glm::vec2(rect)) / static_cast<float>(N));
+    }
+    size_t at(const glm::vec2& p) const {
+        const glm::vec2 t = (p - glm::vec2(rect)) / (glm::vec2(rect.z, rect.w) - glm::vec2(rect)) * static_cast<float>(N);
+        return static_cast<size_t>(std::clamp(static_cast<int>(t.y), 0, N - 1)) * N + static_cast<size_t>(std::clamp(static_cast<int>(t.x), 0, N - 1));
+    }
+    void build() {
+        GWS_PROFILE_ZONE("water.field_build");
+        namespace sw = schizo::scene::water;
+        const auto t0 = std::chrono::steady_clock::now();
+        set.ground = [this](float x, float z, float& h) { h = ground[at({x, z})]; return h > -1e29f; };
+        sw::SettledAt current;
+        if (!settled.empty()) current = [this](const glm::vec2& p, glm::vec2& v) { v = settled[at(p)]; return v.x > -1e29f; };
+        field = std::make_shared<sw::WaterField>(sw::build_water_field(set, rivers, rect, {}, current));
+        const sw::WaterField& f = *field;
+        packed.resize(kAll * 2 * 4);
+        for (size_t i = 0; i < kAll; ++i) {
+            const bool wet = f.level[i] > -1e29f;
+            // Shore: metres to the shore, signed -- in the water +, on land - (W3.4).
+            const float a[4] = {wet ? f.level[i] : -60000.0f, f.flow[i].x, f.flow[i].y,
+                                wet ? f.shore[i] : -std::min(f.land[i], 60000.0f)};
+            const float near = f.near_level[i] > -1e29f ? f.near_level[i] : -60000.0f;   // the nearest water's level
+            // River: 1, 2 where its current is a Settle water run's (W4.6).
+            const float rv = f.river[i] ? (f.settled[i] ? 2.0f : 1.0f) : 0.0f;
+            const float b[4] = {f.depth[i], static_cast<float>(f.body[i]), rv, near};
+            for (size_t k = 0; k < 4; ++k) {
+                packed[i * 4 + k] = glm::packHalf1x16(a[k]);
+                packed[(kAll + i) * 4 + k] = glm::packHalf1x16(b[k]);
+            }
+        }
+        constexpr size_t W = N + 1;
+        wet_sum.assign(W * W, 0u);
+        for (size_t z = 0; z < N; ++z)
+            for (size_t x = 0; x < N; ++x)
+                wet_sum[(z + 1) * W + (x + 1)] = (f.level[z * N + x] > -1e29f ? 1u : 0u) + wet_sum[z * W + (x + 1)] + wet_sum[(z + 1) * W + x] - wet_sum[z * W + x];
+        ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
+};
+
+void VulkanWaterPass::build_field_beside() {
+    field_builder_ = std::make_unique<gws::tasks::TaskRunner>();
+    field_builder_->start(1);
+}
+
+void VulkanWaterPass::drop_field() {
+    field_rect_ = glm::vec4(0.0f);
+    field_wet_sum_.clear();
+    if (field_copy_) { field_copy_.reset(); ++field_serial_; }
+}
+
+// Rebuilt when the water or the ground has changed, but at most every ten frames (sculpting).
 void VulkanWaterPass::update_field() {
     if (!field_grid_.image || ground_rect_.z <= ground_rect_.x) {
         // No terrain: no field, and not the one of the scene that was open before.
         field_stale_ = false;
         field_key_ = 0;
-        field_rect_ = glm::vec4(0.0f);
-        field_wet_sum_.clear();
-        if (field_copy_) { field_copy_.reset(); ++field_serial_; }
+        drop_field();
         return;
     }
+    if (field_coming_) return;
     if (field_key_ != 0 && frame_count_ - field_built_frame_ < 10) return;
     field_stale_ = false;
     namespace sw = schizo::scene::water;
-    sw::WaterSet set;
-    set.still = lake_refs_;
-    set.ground = ground_height_;
-    const uint64_t key = sw::water_field_key(set, shaped_, ground_rect_, ground_version_) ^
+    const auto work = std::make_shared<FieldWork>();
+    work->set.still = lake_refs_;
+    const uint64_t key = sw::water_field_key(work->set, shaped_, ground_rect_, ground_version_) ^
                          (settled_version_ * 0xC2B2AE3D27D4EB4Full);
     if (key == field_key_) return;
     field_key_ = key;
     field_built_frame_ = frame_count_;
-    const auto t0 = std::chrono::steady_clock::now();
     GWS_PROFILE_ZONE("water.field");
-    auto built = std::make_shared<sw::WaterField>(sw::build_water_field(set, shaped_, ground_rect_, {}, settled_at_));
-    const sw::WaterField& f = *built;
-    const bool log_field = ::gws::live::on(::gws::live::WaterLog);
-    if (log_field)
-        spdlog::info("[water] field rebuilt over {:.0f} x {:.0f} m in {:.1f} ms",
-                     f.extent.x, f.extent.y,
-                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-    uint16_t* dst = field_grid_.begin_write();
-    const size_t layer = static_cast<size_t>(sw::WaterField::kSize) * sw::WaterField::kSize;
-    for (size_t i = 0; i < layer; ++i) {
-        const bool wet = f.level[i] > -1e29f;
-        // Shore: metres to the shore, signed -- in the water +, on land - (W3.4).
-        const float a[4] = {wet ? f.level[i] : -60000.0f, f.flow[i].x, f.flow[i].y,
-                            wet ? f.shore[i] : -std::min(f.land[i], 60000.0f)};
-        const float near = f.near_level[i] > -1e29f ? f.near_level[i] : -60000.0f;   // the nearest water's level
-        // River: 1, 2 where its current is a Settle water run's (W4.6).
-        const float rv = f.river[i] ? (f.settled[i] ? 2.0f : 1.0f) : 0.0f;
-        const float b[4] = {f.depth[i], static_cast<float>(f.body[i]), rv, near};
-        for (int k = 0; k < 4; ++k) {
-            dst[i * 4 + k] = glm::packHalf1x16(a[k]);
-            dst[(layer + i) * 4 + k] = glm::packHalf1x16(b[k]);
+    work->rivers = shaped_;
+    work->rect   = ground_rect_;
+    // The ground changes under a brush, so it is read here and now. The rest needs only this.
+    constexpr size_t N = FieldWork::N;
+    work->ground.assign(FieldWork::kAll, FieldWork::kNone);
+    if (settled_at_) work->settled.assign(FieldWork::kAll, glm::vec2(FieldWork::kNone));
+    const auto row = [this, w = work.get()](size_t z) {
+        for (size_t x = 0; x < N; ++x) {
+            const glm::vec2 p = w->middle(x, z);
+            float h = 0.0f;
+            if (ground_height_ && ground_height_(p.x, p.y, h)) w->ground[z * N + x] = h;
+            glm::vec2 v;
+            if (settled_at_ && settled_at_(p, v)) w->settled[z * N + x] = v;
         }
+    };
+    if (auto& jobs = gws::jobs::JobSystem::instance(); jobs.initialized()) jobs.parallel_for(0, N, [&row](size_t z) { row(z); });
+    else for (size_t z = 0; z < N; ++z) row(z);
+
+    if (!field_builder_ || ::gws::live::on(::gws::live::LoadAtOnce)) {
+        work->build();
+        show_field(*work);
+        return;
     }
-    field_rect_ = glm::vec4(f.origin, 1.0f / f.extent.x, 1.0f / f.extent.y);
-    // Wet texels summed, to skip dry grid nodes (W5.1).
-    {
-        constexpr int N = sw::WaterField::kSize;
-        field_wet_sum_.assign(static_cast<size_t>(N + 1) * (N + 1), 0u);
-        for (int z = 0; z < N; ++z)
-            for (int x = 0; x < N; ++x) {
-                const uint32_t wet = f.level[static_cast<size_t>(z) * N + x] > -1e29f ? 1u : 0u;
-                field_wet_sum_[static_cast<size_t>(z + 1) * (N + 1) + (x + 1)] =
-                    wet + field_wet_sum_[static_cast<size_t>(z) * (N + 1) + (x + 1)] +
-                    field_wet_sum_[static_cast<size_t>(z + 1) * (N + 1) + x] - field_wet_sum_[static_cast<size_t>(z) * (N + 1) + x];
-            }
-        field_wet_origin_ = f.origin;
-        field_wet_extent_ = f.extent;
-    }
-    field_copy_ = std::move(built);
+    if (field_copy_ && (field_copy_->origin != glm::vec2(work->rect) || field_copy_->extent != glm::vec2(work->rect.z, work->rect.w) - glm::vec2(work->rect)))
+        drop_field();       // of another ground: worse than none
+    field_coming_ = true;
+    field_builder_->submit("Water field", [work](gws::tasks::TaskContext&) {
+        gws::tasks::give_way();
+        work->build();
+    }, [this, work](const gws::tasks::TaskInfo& info) {
+        field_coming_ = false;
+        if (info.state == gws::tasks::TaskState::Succeeded && work->rect == ground_rect_) return show_field(*work);
+        if (info.state == gws::tasks::TaskState::Failed) spdlog::error("[water] the field could not be built: {}", info.error);
+        else if (field_key_ != 0) { field_key_ = 0; field_stale_ = true; }      // the ground is another one by now
+    });
+}
+
+void VulkanWaterPass::show_field(FieldWork& work) {
+    if (::gws::live::on(::gws::live::WaterLog))
+        spdlog::info("[water] field rebuilt over {:.0f} x {:.0f} m in {:.1f} ms", work.field->extent.x, work.field->extent.y, work.ms);
+    std::memcpy(field_grid_.begin_write(), work.packed.data(), work.packed.size() * sizeof(uint16_t));
+    field_wet_origin_ = work.field->origin;
+    field_wet_extent_ = work.field->extent;
+    field_rect_ = glm::vec4(field_wet_origin_, 1.0f / field_wet_extent_.x, 1.0f / field_wet_extent_.y);
+    field_wet_sum_ = std::move(work.wet_sum);
+    field_copy_ = std::move(work.field);
     ++field_serial_;
 }
 
@@ -1914,6 +1990,7 @@ void VulkanWaterPass::destroy_grid(GpuGrid& g) {
 }
 
 void VulkanWaterPass::destroy() {
+    field_builder_.reset();
     if (!device_) return;
     VkDevice vk = device_->get_device();
     destroy_grid(map_grid_);

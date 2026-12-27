@@ -509,9 +509,11 @@ finest, to compare. Checked by `tools/terraintree_check` and, on a real graphics
 512 texels over all the terrains together. Each texel holds which body is there,
 its level, its current, whether it is a river, its depth and the signed distance
 to the shore. The surface shader, the caustics, the shafts under water, the
-editor's overlays and Play all read this one grid, so they agree. It is built on
-the main thread (about 29 ms in MyGame) and not more often than every tenth
-frame while something is being edited. One grid for everything means a texel
+editor's overlays and Play all read this one grid, so they agree. The
+ground's heights are read at once, by all cores (a brush may change them in the next
+frame); the rest, 100 ms and more, is worked out beside the picture, which has the field
+from before until then. While something is being edited it is not built more often than
+every tenth frame. One grid for everything means a texel
 grows with the world: past a few kilometres it needs a tile per terrain.
 
 **The big-water grid** (`water_lod.h`) is a quadtree of nodes of 32 x 32 quads,

@@ -2,9 +2,13 @@
 // Needs card_vertex.glsl before it.
 struct Vertex { vec3 pos; vec2 uv; uint normal; uint tangent; };   // CardVertex
 layout(buffer_reference, scalar) readonly buffer VertexBuf { Vertex v[]; };
+struct GroundVertex { vec3 pos; uint normal; };                    // a piece of a terrain
+layout(buffer_reference, scalar) readonly buffer GroundBuf { GroundVertex v[]; };
 layout(buffer_reference, scalar) readonly buffer IndexBuf  { uint   i[]; };
 
-vec3 vertex_normal(VertexBuf from, uint i) { return from_octahedron(unpackSnorm2x16(from.v[i].normal)); }
+vec3 vertex_normal(uint64_t vertices, uint i, bool ground) {
+    return from_octahedron(unpackSnorm2x16(ground ? GroundBuf(vertices).v[i].normal : VertexBuf(vertices).v[i].normal));
+}
 
 // The three corners from number `first` on. `two_bytes`: of a mesh whose indices have 16 bits;
 // a part of it may begin in the middle of a word.

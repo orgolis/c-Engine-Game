@@ -33,6 +33,8 @@
 #include <vector>
 #include <cstdint>
 
+namespace gws::tasks { class TaskRunner; }
+
 namespace gws::renderer::gpu {
 
 class VulkanDevice;
@@ -186,6 +188,11 @@ public:
     /// it, W4.5); null before the first build. Bumps `field_serial()`.
     std::shared_ptr<const schizo::scene::water::WaterField> field() const { return field_copy_; }
     uint64_t field_serial() const { return field_serial_; }
+    /// The field takes 100 ms and more. With this it is built beside the picture, which has the one
+    /// before until then (none for the first); without, whoever feeds the water waits for it.
+    void build_field_beside();
+    /// One is being built.
+    bool field_coming() const { return field_coming_; }
 
     // ---- Water as a caustic caster (0.9.3) ----
     /// The world box around the water; false when there is none, or when none of it throws light
@@ -286,6 +293,9 @@ private:
     void     build_river(uint32_t river, const schizo::scene::water::ShapedRiver& s);
     void     update_map();
     void     update_field();
+    struct FieldWork;
+    void     show_field(FieldWork& work);
+    void     drop_field();
     uint64_t shape_key() const, looks_key() const;
     // What of rivers_ is to be drawn: `sides` of the picture; `look`: and not behind something.
     void     choose_rivers(const glm::vec4 sides[4], bool look, bool& shore);
@@ -445,6 +455,7 @@ private:
     GpuGrid   field_grid_;
     uint64_t  field_key_ = 0;
     bool      field_stale_ = false;      // the water or the ground has changed since it was compared
+    bool      field_coming_ = false;     // it is being built beside the picture
     uint32_t  field_built_frame_ = 0;
     uint32_t  frame_count_ = 0;
     glm::vec4 field_rect_{0.0f};
@@ -457,6 +468,7 @@ private:
     uint64_t  settled_version_ = 0;
     std::shared_ptr<const schizo::scene::water::WaterField> field_copy_;
     uint64_t  field_serial_ = 0;
+    std::unique_ptr<gws::tasks::TaskRunner> field_builder_;     // null: at once
     // Open water as morphing grids (W5.1): the nodes drawn this frame (each a
     // body's push constants with its node), and the field's wet texels summed
     // (an (N+1)^2 table) to skip dry nodes.

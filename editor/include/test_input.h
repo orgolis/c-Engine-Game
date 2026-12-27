@@ -11,6 +11,7 @@
 //     Drag:<x>:<y>:<x2>:<y2>@60    held from there to there, which takes 20 frames
 //     Type:<text>@60               into the field that has the keyboard
 //     Run:<name>@60                a command of the palette (Ctrl+P)
+//     Open:<scene>@60              another scene, as File > Open does
 //     Change@60                    an edit that nobody has saved
 //     Streaming@60                 World Streaming on or off
 //     Close@60                     the X of the window

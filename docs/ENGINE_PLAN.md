@@ -53,7 +53,6 @@ serialization, a frame allocator, live debug switches, crash and hang reports, a
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
 | [FND-5] | The ECS owns the data | Partial | scene objects own it and are mirrored into the ECS each frame. Only a driven vehicle works the other way (`EcsAuthoritative`). With it: one Inspector and one way of saving for all components, hot data in dense arrays, draw lists as handles instead of 96-byte copies | L |
-| [FND-6] | Load without a freeze | Partial | a scene is read on the main thread, terrain and ray-tracing builds cost one 325 ms frame, and each imported model is read again at every start | M |
 | [FND-7] | Generate the reflection code | Missing | fields are registered by hand. Worth it only if that becomes a burden | M |
 | [FND-9] | Run the gameplay systems in parallel | Partial | the scheduler is written (`system_scheduler.h`) and nothing uses it. `gameplay_tick.h` runs the systems one after another. Measure first what they cost | M |
 
@@ -85,8 +84,7 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
 | [REN-2] | Frame generation, DLSS and XeSS | Partial | FSR 3.1 upscales on every card. See the [notes](#upscaling-ren-2) | L |
-| [REN-10] | Share memory between render targets | Missing | F10 in PERFORMANCE_AUDIT.md | M |
-| [REN-11] | Smaller geometry | Missing | terrain vertices at 16 bytes and not 48 (35 MiB), one index buffer for all terrain chunks (35 MiB), 16-bit indices | M |
+| [REN-10] | Share memory between render targets | Partial | the caustics' maps are 88 MB smaller at High (v0.9.61). Sharing itself would give 47 MB with water or glass, 12 MB without | M |
 | [REN-12] | Cull ordinary meshes on the GPU; mesh shaders | Partial | only foliage is culled there. Factory games with huge numbers of objects need it | L |
 | [REN-13] | Bindless textures | Partial | the table is created and nothing reads it. It opens the way to layered materials and REN-14 | M |
 | [REN-14] | Stream textures | Partial | the tiled format, its cook and its reader exist. Missing: the page table, the feedback, the atlas, the streamer, and streaming mips of ordinary textures | L |
@@ -492,7 +490,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 
 [BUG-8]: https://github.com/orgolis/c-Engine-Game/issues/203
 [FND-5]: https://github.com/orgolis/c-Engine-Game/issues/196
-[FND-6]: https://github.com/orgolis/c-Engine-Game/issues/195
 [FND-7]: https://github.com/orgolis/c-Engine-Game/issues/194
 [FND-9]: https://github.com/orgolis/c-Engine-Game/issues/192
 [AST-1]: https://github.com/orgolis/c-Engine-Game/issues/191
@@ -503,7 +500,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [AST-6]: https://github.com/orgolis/c-Engine-Game/issues/186
 [REN-2]: https://github.com/orgolis/c-Engine-Game/issues/54
 [REN-10]: https://github.com/orgolis/c-Engine-Game/issues/177
-[REN-11]: https://github.com/orgolis/c-Engine-Game/issues/176
 [REN-12]: https://github.com/orgolis/c-Engine-Game/issues/175
 [REN-13]: https://github.com/orgolis/c-Engine-Game/issues/174
 [REN-14]: https://github.com/orgolis/c-Engine-Game/issues/173

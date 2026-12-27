@@ -47,6 +47,7 @@
 #include "vulkan/vulkan_froxel_fog_pass.h"
 #include "vulkan/vulkan_lighting_pass.h"
 #include "vulkan/vulkan_transparent_pass.h"
+#include "vulkan/target_formats.h"
 #include "vulkan/two_sided.h"
 #include "profiler/gpumem.h"
 #include "profiler/live_switches.h"
@@ -190,7 +191,7 @@ static int check_targets(VulkanDevice& device, VkDescriptorSetLayout layout) {
     const auto light = picture ? VulkanLightingPass::create(&device, LightingConfig{}, picture.get()) : nullptr;
     if (!light) { std::printf("[FAIL] a picture to draw into\n"); return 1; }
     const VkImageView hdr = light->get_output_view(), depth = picture->get_depth_view();
-    constexpr VkFormat kHdr = VK_FORMAT_R16G16B16A16_SFLOAT;
+    constexpr VkFormat kHdr = kLitFormat;
     const auto targets = [software = in_software(device)]() -> int64_t {
         gws::gpumem::end_frame();
         if (software) return gws::gpumem::last_frame().live_bytes;
@@ -223,11 +224,11 @@ static int check_targets(VulkanDevice& device, VkDescriptorSetLayout layout) {
     const auto caustics = VulkanCausticsPass::create(&device, 2048, layout);
     if (caustics) {
         caustics->set_screen(depth, config.width, config.height);
-        check("caustics", 240.0, [&](bool any) { caustics->make_room(any); }, VulkanCausticsPass::kUnusedFrames);
+        check("caustics", 140.0, [&](bool any) { caustics->make_room(any); }, VulkanCausticsPass::kUnusedFrames);
     } else ++failures;
     const auto water = caustics ? VulkanWaterPass::create(&device, picture.get(), hdr, kHdr, hdr, caustics->sampler(), config.width, config.height) : nullptr;
     if (water)   // it knows by itself whether there is water: the switch stands for some
-        check("water", 16.0, [&](bool any) { gws::live::set(gws::live::KeepTargets, any); water->make_room(); });
+        check("water", 14.0, [&](bool any) { gws::live::set(gws::live::KeepTargets, any); water->make_room(); });
     else ++failures;
     gws::live::set(gws::live::KeepTargets, false);
     const auto fog = caustics ? VulkanFroxelFogPass::create(&device, picture.get(), hdr, kHdr, depth, caustics->sampler(), light->get_light_buffer(),
@@ -235,7 +236,7 @@ static int check_targets(VulkanDevice& device, VkDescriptorSetLayout layout) {
     if (fog) check("fog", 20.0, [&](bool any) { fog->make_room(any); });
     else ++failures;
     const auto glass = VulkanTransparentPass::create(&device, hdr, kHdr, depth, VK_FORMAT_D32_SFLOAT, config.width, config.height, layout);
-    if (glass) check("glass", 60.0, [&](bool any) { glass->make_room(any); });
+    if (glass) check("glass", 50.0, [&](bool any) { glass->make_room(any); });
     else ++failures;
     return failures + check_memory(device, "with those pictures");
 }

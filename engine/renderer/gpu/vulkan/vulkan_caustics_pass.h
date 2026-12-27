@@ -139,8 +139,8 @@ public:
     /// drawn by someone else (VulkanWaterPass::prepare_casters).
     const glm::mat4& caster_view() const { return caster_view_; }
     const glm::mat4& caster_proj() const { return caster_proj_; }
-    /// The casters' render pass: three colour targets (normal+IOR, tint+roughness,
-    /// absorption+kind) and a depth -- for a pipeline drawing into it.
+    /// The casters' render pass: three colour targets and a depth -- for a pipeline
+    /// drawing into it. What they hold: tools/caustic_maps.glsl.
     VkRenderPass caster_render_pass() const { return caster_rp_; }
 
     /// The eye's depth and the scene's size (which the screen's caustics take once there are any). Call after create and after every resize
@@ -223,7 +223,7 @@ private:
     Target back_normal_, back_depth_;
     Target receiver_depth_;
     Target caustic_;
-    Target refr_hit_, refr_flux_, refl_hit_, refl_flux_;   // the photons (grid x grid, GENERAL)
+    Target refracted_, reflected_;                         // the photons (grid x grid, GENERAL)
     Target screen_;                                        // half the scene's size
     uint32_t screen_w_ = 0, screen_h_ = 0;
     VkImageView scene_depth_ = VK_NULL_HANDLE;             // what set_screen was given

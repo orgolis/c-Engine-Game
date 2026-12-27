@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "caustic_maps.glsl"
 // Caustics (0.9.3): the photons as a mesh.
 //
 // caustic_photons.comp sent one photon per grid texel and wrote where each landed
@@ -25,10 +27,8 @@ layout(set = 0, binding = 0) uniform CausticUBO {
     mat4 cam_inv_vp;
     vec4 cam_pos;
 } cu;
-layout(set = 0, binding = 1) uniform sampler2D refrHit;    // xyz world, w 1: landed
-layout(set = 0, binding = 2) uniform sampler2D refrFlux;
-layout(set = 0, binding = 3) uniform sampler2D reflHit;    // xyz world, w 1: the sun's map, 2: the screen
-layout(set = 0, binding = 4) uniform sampler2D reflFlux;
+layout(set = 0, binding = 1) uniform usampler2D refrHit;    // the photons (pack_photon)
+layout(set = 0, binding = 2) uniform usampler2D reflHit;
 
 layout(push_constant) uniform PC {
     int   branch;     // 0: through, 1: reflected (the sun's map), 2: reflected (the screen)
@@ -40,7 +40,7 @@ layout(push_constant) uniform PC {
 
 // The rectangle of landed photons this branch is drawn over (0.9.39,
 // caustic_splat_args.comp): its corner, per branch (x, y).
-layout(std430, set = 0, binding = 5) readonly buffer Bounds {
+layout(std430, set = 0, binding = 3) readonly buffer Bounds {
     uint lo[6];
     uint hi[6];
     uint draw[12];
@@ -57,13 +57,13 @@ void main() {
     int row = gl_InstanceIndex + bounds.origin[2 * pc.branch + 1] + (gl_VertexIndex & 1);
     ivec2 cell = ivec2(col, row);
     outOld = (vec2(cell) + 0.5) / float(pc.grid);
-    vec4 hit  = pc.branch == 0 ? texelFetch(refrHit, cell, 0)  : texelFetch(reflHit, cell, 0);
-    vec4 flux = pc.branch == 0 ? texelFetch(refrFlux, cell, 0) : texelFetch(reflFlux, cell, 0);
-    float want = pc.branch == 2 ? 2.0 : 1.0;
-    bool landed = abs(hit.w - want) < 0.5;
-    outFlux  = flux.rgb;
+    uvec4 photon = pc.branch == 0 ? texelFetch(refrHit, cell, 0) : texelFetch(reflHit, cell, 0);
+    uint want = pc.branch == 2 ? 2u : 1u;
+    bool landed = photon_map(photon) == want;
+    vec3 hit = uintBitsToFloat(photon.xyz);
+    outFlux  = photon_flux(photon);
     outValid = landed ? 1.0 : 0.0;
-    outWorld = hit.xyz;
+    outWorld = hit;
     if (!landed) {
         // Nowhere: onto a neighbour that landed, so every triangle this photon is in
         // collapses to nothing (they are not drawn anyway, and left where they were they
@@ -76,9 +76,9 @@ void main() {
         const ivec2 around[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
         for (int k = 0; k < 4; ++k) {
             ivec2 n = clamp(cell + around[k], pc.rect.xy, pc.rect.zw);
-            vec4 nh = pc.branch == 0 ? texelFetch(refrHit, n, 0) : texelFetch(reflHit, n, 0);
-            if (abs(nh.w - want) < 0.5) {
-                hit = nh;
+            uvec4 other = pc.branch == 0 ? texelFetch(refrHit, n, 0) : texelFetch(reflHit, n, 0);
+            if (photon_map(other) == want) {
+                hit = uintBitsToFloat(other.xyz);
                 landed = true;
                 break;
             }
@@ -86,9 +86,9 @@ void main() {
         if (!landed) return;
     }
     if (pc.branch == 2) {
-        gl_Position = cu.cam_vp * vec4(hit.xyz, 1.0);
+        gl_Position = cu.cam_vp * vec4(hit, 1.0);
     } else {
-        vec4 c = cu.caster_vp * vec4(hit.xyz, 1.0);
+        vec4 c = cu.caster_vp * vec4(hit, 1.0);
         gl_Position = vec4(c.xy / c.w, 0.5, 1.0);
     }
 }

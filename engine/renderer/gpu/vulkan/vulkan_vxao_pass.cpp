@@ -165,12 +165,9 @@ bool VulkanVxaoPass::create_voxelize_pipeline() {
         stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module = fs; stages[1].pName = "main";
 
-        auto binding = Mesh::vertex_binding();
-        VkVertexInputAttributeDescription posAttr{}; posAttr.location = 0; posAttr.binding = 0;
-        posAttr.format = VK_FORMAT_R32G32B32_SFLOAT; posAttr.offset = 0;
-        VkPipelineVertexInputStateCreateInfo vi{}; vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-        vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &binding;
-        vi.vertexAttributeDescriptionCount = 1; vi.pVertexAttributeDescriptions = &posAttr;
+        const Mesh::Input input(*device_, Mesh::Reads::Shape);
+        VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        ds.dynamicStateCount = static_cast<uint32_t>(input.stride_state.size()); ds.pDynamicStates = input.stride_state.data();
 
         VkPipelineInputAssemblyStateCreateInfo ia{}; ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
         ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -187,7 +184,7 @@ bool VulkanVxaoPass::create_voxelize_pipeline() {
         cb.attachmentCount = 0; // no color attachments
         VkGraphicsPipelineCreateInfo gpi{}; gpi.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
         gpi.stageCount = 2; gpi.pStages = stages.data();
-        gpi.pVertexInputState = &vi; gpi.pInputAssemblyState = &ia;
+        gpi.pVertexInputState = &input.info; gpi.pDynamicState = &ds; gpi.pInputAssemblyState = &ia;
         gpi.pViewportState = &vps; gpi.pRasterizationState = &rs;
         gpi.pMultisampleState = &ms; gpi.pColorBlendState = &cb;
         gpi.layout = voxelize_layout_; gpi.renderPass = voxelize_rp_;

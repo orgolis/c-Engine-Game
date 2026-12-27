@@ -715,9 +715,7 @@ VkDeviceAddress VulkanRtScene::ensure_blas(const Mesh* mesh, const Record* parts
         tri.sType                    = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
         tri.vertexFormat             = VK_FORMAT_R32G32B32_SFLOAT;
         tri.vertexData.deviceAddress = vbo_addr;
-        // Stride must match CardVertex exactly; any mismatch makes the builder
-        // walk past valid data into random memory.
-        tri.vertexStride             = sizeof(CardVertex);
+        tri.vertexStride             = mesh->vertex_step();
         tri.maxVertex                = mesh->vertex_count() - 1;
         tri.indexType                = mesh->index_type();
         tri.indexData.deviceAddress  = ibo_addr;
@@ -973,7 +971,7 @@ struct RtInstanceDataGpu {
     uint32_t index_count;
     uint32_t vertex_count;
     float    emissive[4];     // [3]: 1 when the corners have colours, which lie behind the vertices;
-                              // 2 when its backs are surfaces too (two_sided.h); 4 for indices of two bytes
+                              // 2 when its backs are surfaces too (two_sided.h); 4 for indices of two bytes; 8 for ground
 };
 static_assert(sizeof(RtInstanceDataGpu) == 64, "RtInstanceData layout drift");
 } // namespace
@@ -1141,7 +1139,8 @@ void VulkanRtScene::update(VkCommandBuffer cmd, const DrawItem* items, size_t co
                 // check meaningful.
                 d.index_count  = part.index_count;
                 d.vertex_count = it.mesh->vertex_count();
-                d.emissive[3]  = (it.mesh->has_colors() ? 1.0f : 0.0f) + (it.mesh->index_size() == 2 ? 4.0f : 0.0f);
+                d.emissive[3]  = (it.mesh->has_colors() ? 1.0f : 0.0f) + (it.mesh->index_size() == 2 ? 4.0f : 0.0f) +
+                                 (it.mesh->vertex_step() == sizeof(GroundVertex) ? 8.0f : 0.0f);
                 if (it.material != nullptr) {
                     const auto& p = it.material->params();
                     d.base_color[0] = p.base_color_factor.x;

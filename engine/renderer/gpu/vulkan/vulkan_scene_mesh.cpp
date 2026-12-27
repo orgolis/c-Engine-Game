@@ -288,10 +288,35 @@ std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
                                    VkBufferUsageFlags extra_vbo_usage,
                                    UploadBatch* batch,
                                    const std::vector<schizo::assets::VertexColor>& colors) {
+    return upload(device, vertices, indices, std::move(submeshes), extra_vbo_usage, batch, colors);
+}
+
+std::unique_ptr<Mesh> Mesh::create_ground(VulkanDevice* device, const std::vector<GroundVertex>& vertices,
+                                          const std::vector<uint32_t>& indices, std::vector<Submesh> submeshes,
+                                          float size, UploadBatch* batch) {
+    std::unique_ptr<Mesh> out;
+    if (device && device->bind_vertex_buffers_with_strides()) {
+        out = upload(device, vertices, indices, std::move(submeshes), 0, batch, {});
+    } else {
+        // Every mesh of a pipeline has to have the same step there.
+        std::vector<CardVertex> wide(vertices.size());
+        std::transform(vertices.begin(), vertices.end(), wide.begin(), [](const GroundVertex& v) { return CardVertex{v.position, glm::vec2(0.0f), v.normal, 0}; });
+        out = upload(device, wide, indices, std::move(submeshes), 0, batch, {});
+    }
+    if (out) out->ground_size_ = size;
+    return out;
+}
+
+template <class Vertex>
+std::unique_ptr<Mesh> Mesh::upload(VulkanDevice* device, const std::vector<Vertex>& vertices,
+                                   const std::vector<uint32_t>& indices, std::vector<Submesh> submeshes,
+                                   VkBufferUsageFlags extra_vbo_usage, UploadBatch* batch,
+                                   const std::vector<schizo::assets::VertexColor>& colors) {
     if (!device || vertices.empty() || indices.empty()) return nullptr;
 
     auto out     = std::unique_ptr<Mesh>(new Mesh());
     out->device_ = device;
+    out->step_   = sizeof(Vertex);
     out->vertex_count_ = static_cast<uint32_t>(vertices.size());
     out->index_count_  = static_cast<uint32_t>(indices.size());
 
@@ -344,8 +369,8 @@ std::unique_ptr<Mesh> Mesh::create(VulkanDevice* device,
         }
         const void*        corners      = small.empty() ? static_cast<const void*>(indices.data()) : small.data();
         const VkDeviceSize corner_bytes = small.empty() ? sizeof(uint32_t) * indices.size() : sizeof(uint16_t) * small.size();
-        if (!batch) up.reserve(sizeof(CardVertex) * vertices.size() + behind_bytes + corner_bytes + 32);
-        create_device_buffer(device, vbo_usage, sizeof(CardVertex) * vertices.size(), vertices.data(), up,
+        if (!batch) up.reserve(sizeof(Vertex) * vertices.size() + behind_bytes + corner_bytes + 32);
+        create_device_buffer(device, vbo_usage, sizeof(Vertex) * vertices.size(), vertices.data(), up,
                              out->vbo_, out->vbo_alloc_, behind.data(), behind_bytes);
         create_device_buffer(device, ibo_usage, corner_bytes, corners, up, out->ibo_, out->ibo_alloc_);
     } catch (const std::exception& e) {
@@ -366,8 +391,8 @@ void Mesh::bind(VkCommandBuffer cmd) const {
     // 0: the vertices. 1: the corners' colours behind them -- without any, a step of 0 from
     // one vertex to the next lets all of them read the one white there.
     const VkBuffer     from[2]   = {vbo_, vbo_};
-    const VkDeviceSize at[2]     = {0, sizeof(CardVertex) * VkDeviceSize{vertex_count_}};
-    const VkDeviceSize stride[2] = {sizeof(CardVertex), has_colors_ ? sizeof(schizo::assets::VertexColor) : 0};
+    const VkDeviceSize at[2]     = {0, VkDeviceSize{step_} * vertex_count_};
+    const VkDeviceSize stride[2] = {step_, has_colors_ ? sizeof(schizo::assets::VertexColor) : 0};
     if (const auto with_strides = device_->bind_vertex_buffers_with_strides())
         with_strides(cmd, 0, 2, from, at, nullptr, stride);
     else
@@ -376,8 +401,11 @@ void Mesh::bind(VkCommandBuffer cmd) const {
 }
 
 void Mesh::bind_shape(VkCommandBuffer cmd) const {
-    const VkDeviceSize at = 0;
-    vkCmdBindVertexBuffers(cmd, 0, 1, &vbo_, &at);
+    const VkDeviceSize at = 0, stride = step_;
+    if (const auto with_strides = device_->bind_vertex_buffers_with_strides())
+        with_strides(cmd, 0, 1, &vbo_, &at, nullptr, &stride);
+    else
+        vkCmdBindVertexBuffers(cmd, 0, 1, &vbo_, &at);
     vkCmdBindIndexBuffer(cmd, ibo_, 0, index_type());
 }
 
@@ -549,16 +577,25 @@ std::vector<VkVertexInputAttributeDescription> Mesh::vertex_attributes() {
     return a;
 }
 
-Mesh::ColoredInput::ColoredInput(const VulkanDevice& device) : attributes(vertex_attributes()) {
+Mesh::Input::Input(const VulkanDevice& device, Reads reads) : attributes(vertex_attributes()) {
+    const bool with_strides = device.bind_vertex_buffers_with_strides() != nullptr;
     bindings[0] = vertex_binding();
     bindings[1] = {1, sizeof(schizo::assets::VertexColor), VK_VERTEX_INPUT_RATE_VERTEX};
-    attributes.push_back({4, 1, VK_FORMAT_R16G16B16A16_UNORM, 0});
+    if (reads == Reads::Colours) attributes.push_back({4, 1, VK_FORMAT_R16G16B16A16_UNORM, 0});
+    if (reads == Reads::Shape)   attributes.resize(1);
+    if (reads == Reads::Ground) {
+        attributes.resize(2);
+        if (with_strides) {      // else create_ground made CardVertex of them
+            bindings[0].stride   = sizeof(GroundVertex);
+            attributes[1].offset = offsetof(GroundVertex, normal);
+        }
+    }
     info.sType                           = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    info.vertexBindingDescriptionCount   = 2;
+    info.vertexBindingDescriptionCount   = reads == Reads::Colours ? 2 : 1;
     info.pVertexBindingDescriptions      = bindings;
     info.vertexAttributeDescriptionCount = static_cast<uint32_t>(attributes.size());
     info.pVertexAttributeDescriptions    = attributes.data();
-    if (device.bind_vertex_buffers_with_strides()) stride_state.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE);
+    if (with_strides) stride_state.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE);
 }
 
 } // namespace gws::renderer::gpu

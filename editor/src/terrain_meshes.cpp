@@ -143,15 +143,17 @@ void TerrainMeshes::make(gpu::VulkanDevice& device, VkCommandBuffer cmd) {
     counts_.missing = left - some;
 
     gpu::UploadBatch batch(&device);
-    batch.reserve(jobs_.size() * (sizeof(gpu::CardVertex) * 65 * 69 + sizeof(std::uint32_t) * 6 * 64 * 68));
+    batch.reserve(jobs_.size() * (sizeof(gpu::GroundVertex) * 65 * 69 + sizeof(std::uint32_t) * 6 * 64 * 68));
     on_all_cores(jobs_.size(), [&](std::size_t i) {
         Job& j = jobs_[i];
-        const auto shape = schizo::scene::terrain_piece_mesh<gpu::SceneVertex>(*j.terrain, j.ground->pieces.tree(), j.what.piece);
+        struct Point { glm::vec3 position, normal; };
+        const auto shape = schizo::scene::terrain_piece_mesh<Point>(*j.terrain, j.ground->pieces.tree(), j.what.piece);
         if (shape.idx.empty()) { j.made = true; return; }          // nothing but a hole
+        std::vector<gpu::GroundVertex> points(shape.verts.size());
+        std::transform(shape.verts.begin(), shape.verts.end(), points.begin(), [](const Point& p) { return gpu::GroundVertex{p.position, gpu::pack_normal(p.normal)}; });
         gpu::Submesh all{};
         all.lods.push_back({0, static_cast<std::uint32_t>(shape.idx.size()), 0.0f});
-        // Without clusters: a piece under a brush is made again in every frame.
-        j.mesh = gpu::Mesh::create(&device, shape.verts, shape.idx, {all}, 0, &batch, /*bake_meshlets=*/false);
+        j.mesh = gpu::Mesh::create_ground(&device, points, shape.idx, {all}, j.terrain->GetSize(), &batch);
         j.made = j.mesh != nullptr;
     });
     gone_.push_back({nullptr, batch.record(cmd), frame_});

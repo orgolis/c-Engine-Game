@@ -705,7 +705,7 @@ VkPipeline VulkanGBuffer::build_scene_variant(VkShaderModule vert, VkShaderModul
     const VkSpecializationInfo     turn{1, &turn_at, sizeof turn_backs, &turn_backs};
     if (turn_backs != 0) stages[1].pSpecializationInfo = &turn;
 
-    const Mesh::ColoredInput input(*device_);
+    const Mesh::Input input(*device_, Mesh::Reads::Colours);
 
     VkPipelineInputAssemblyStateCreateInfo ia{};
     ia.sType    = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -877,7 +877,7 @@ void VulkanGBuffer::create_terrain_pipeline() {
     stages[1].module = frag->handle;
     stages[1].pName  = "main";
 
-    const Mesh::ColoredInput input(*device_);
+    const Mesh::Input input(*device_, Mesh::Reads::Ground);
 
     VkPipelineInputAssemblyStateCreateInfo ia{};
     ia.sType    = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -1336,6 +1336,7 @@ void VulkanGBuffer::draw_items(VkCommandBuffer cmd,
         ScenePushConstants pc{};
         pc.mvp   = view_proj * d.model;
         pc.model = with_fade(d.model, fade);
+        if (use_terrain) pc.model[0][3] = 1.0f / std::max(d.mesh->ground_size(), 1e-3f);   // gbuffer_terrain.vert
         vkCmdPushConstants(cmd, active_layout, VK_SHADER_STAGE_VERTEX_BIT,
                            0, sizeof(pc), &pc);
 

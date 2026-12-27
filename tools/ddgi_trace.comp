@@ -160,14 +160,13 @@ void main() {
 
         uint first = uint(prim_idx) * 3u;
         if (inst.vbo_addr != 0ul && inst.ibo_addr != 0ul && first + 2u < inst.index_count) {
-            uint more = uint(inst.emissive.w + 0.5);   // 1: corners with colours, 2: two sides, 4: indices of 2 bytes
-            VertexBuf vb = VertexBuf(inst.vbo_addr);
+            uint more = uint(inst.emissive.w + 0.5);   // 1: corners with colours, 2: two sides, 4: indices of 2 bytes, 8: ground
             uvec3 tri = corners(inst.ibo_addr, first, (more & 4u) != 0u);
             if (all(lessThan(tri, uvec3(inst.vertex_count)))) {
                 vec3 bc = vec3(1.0 - bary.x - bary.y, bary.x, bary.y);
-                vec3 local_n = normalize(vertex_normal(vb, tri.x) * bc.x +
-                                         vertex_normal(vb, tri.y) * bc.y +
-                                         vertex_normal(vb, tri.z) * bc.z);
+                vec3 local_n = normalize(vertex_normal(inst.vbo_addr, tri.x, (more & 8u) != 0u) * bc.x +
+                                         vertex_normal(inst.vbo_addr, tri.y, (more & 8u) != 0u) * bc.y +
+                                         vertex_normal(inst.vbo_addr, tri.z, (more & 8u) != 0u) * bc.z);
                 mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(rq, true);
                 world_n = normalize(mat3(o2w) * local_n);
                 // The back of a leaf or a sheet is a surface like its front, not the inside of a body.

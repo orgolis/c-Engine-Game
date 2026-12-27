@@ -208,9 +208,8 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 - [x] **67** · [REN-9] · GPU memory through one allocator (M)
 - [x] **68** · [REN-7] · Smaller render targets (M)
-- [ ] **69** · [REN-10] · Share memory between render targets (M)
-- [ ] **70** · [REN-11] · Smaller geometry (M)
-- [ ] **71** · [FND-6] · Load without a freeze (M)
+- [x] **70** · [REN-11] · Smaller geometry (M)
+- [x] **71** · [FND-6] · Load without a freeze (M)
 
 ### Step 5: Finish what is half there
 
@@ -384,6 +383,7 @@ Each group matters for one kind of game. **The group you choose moves up to righ
 **10b · Other machines**
 
 - [ ] [REN-2] · Frame generation, DLSS and XeSS: part two, see 61 (L)
+- [ ] **69** · [REN-10] · Share memory between render targets: part two (M)
 - [ ] **163** · [PLT-2] · A platform layer (M)
 - [ ] **164** · [PLT-4] · XR, then mobile (L)
 - [ ] **165** · [PLT-6] · macOS (L)
@@ -580,18 +580,6 @@ Nobody can make a whole game without these, and step 5 builds on them.
 
 #### 4d. Memory and loading
 
-- **69 · [REN-10]** (M) **Share memory between render targets.** The render graph knows the
-  first and last use of each target. Those that never overlap get the same memory. *Proof:*
-  the memory before and after, and the same picture. *After* [REN-9].
-- **70 · [REN-11]** (M) **Smaller geometry.** First one index buffer for all terrain chunks,
-  the simple half (35 MiB). Then terrain vertices of 16 bytes (35 MiB), then 16-bit indices
-  for small meshes. *Proof:* the same picture, and the memory after each part.
-- **71 · [FND-6]** (M) **Load without a freeze.** (1) Read a scene and build its objects
-  in the background, and add them in small portions. (2) Spread terrain and ray-tracing
-  builds over several frames, and scatter plants in the background: on a map of 16 km the
-  first frame waits 4 s for them. (3) Cook an imported model once into the project's cache
-  and read it from there, as `.pak` files are read already. *Proof:* no frame over 33 ms
-  while the test game loads.
 
 ### 5. Finish what is half there
 
@@ -981,6 +969,12 @@ Nothing before them waits for them.
 
 #### 10b. Other machines
 
+- **69 · [REN-10]** (M) **Share memory between render targets: part two.** Part one, in v0.9.61,
+  made the caustics' maps smaller (88 MB less at High). What is left was measured: sharing gives
+  about 47 MB in a scene with water or glass and 12 MB in others at 1600 x 960. The render graph
+  has five fixed stages and does not know when a target is last used, so every pass would need
+  new barriers. Worth it on a card with little memory. The best candidates are the caustics'
+  normals, absorption, back faces and photons, which nothing reads after the splats.
 - **163 · [PLT-2]** (M) **A platform layer.** About 40 files call Windows directly. Collect
   windows, files, programs, sockets and time in one folder. CI then refuses `windows.h`
   anywhere else. *Proof:* that rule. *After* [PLT-1].

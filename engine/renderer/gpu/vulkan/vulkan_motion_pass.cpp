@@ -134,7 +134,7 @@ VkPipeline VulkanMotionPass::pipeline(What what) {
     st[0].sType  = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     st[0].stage  = VK_SHADER_STAGE_VERTEX_BIT;
     st[1].stage  = VK_SHADER_STAGE_FRAGMENT_BIT;
-    st[0].module = objects ? make_module(vk, kGBufferSceneVertSpv, kGBufferSceneVertSpv_size)
+    st[0].module = objects ? make_module(vk, kMotionObjectVertSpv, kMotionObjectVertSpv_size)
                    : skinned ? make_module(vk, kMotionSkinnedVertSpv, kMotionSkinnedVertSpv_size) : make_module(vk, kMotionVertSpv, kMotionVertSpv_size);
     st[1].module = objects               ? make_module(vk, kMotionObjectFragSpv, kMotionObjectFragSpv_size)
                    : skinned             ? make_module(vk, kMotionSkinnedFragSpv, kMotionSkinnedFragSpv_size)
@@ -142,7 +142,7 @@ VkPipeline VulkanMotionPass::pipeline(What what) {
                                           : make_module(vk, kMotionViewFragSpv, kMotionViewFragSpv_size);
     st[0].pName  = st[1].pName = "main";
 
-    const Mesh::ColoredInput input(*device_);
+    const Mesh::Input input(*device_, Mesh::Reads::Shape);
     const VkPipelineVertexInputStateCreateInfo none{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     std::array<VkVertexInputBindingDescription, 2> poses{Mesh::vertex_binding(), Mesh::vertex_binding()};      // now, and before
     poses[1].binding = 1;
@@ -324,13 +324,9 @@ bool VulkanMotionPass::run(VulkanDevice* device, VkCommandBuffer cmd, const Dept
             if (with != last_pipeline) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, last_pipeline = with);
             if (d.mesh != last_mesh) {
                 last_mesh = d.mesh;
-                if (pose) {
-                    const VkDeviceSize from = 0;
-                    d.mesh->bind_shape(cmd);
-                    vkCmdBindVertexBuffers(cmd, 1, 1, &pose, &from);
-                } else {
-                    d.mesh->bind(cmd);
-                }
+                const VkDeviceSize from = 0;
+                d.mesh->bind_shape(cmd);
+                if (pose) vkCmdBindVertexBuffers(cmd, 1, 1, &pose, &from);
             }
             push.mvp         = seen * d.model;
             push.model       = d.model;

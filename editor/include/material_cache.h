@@ -190,6 +190,7 @@ public:
 
     /// Pictures are read on workers from now on (material_pictures.h).
     void set_task_runner(gws::tasks::TaskRunner* tasks) { pictures_.set_task_runner(tasks); }
+    MaterialPictures& pictures() { return pictures_; }     // for who else has materials
 
     /// Once a frame, before the draw list is built and outside a render pass: materials whose
     /// pictures have come get them. The pointers to them stay what they are.

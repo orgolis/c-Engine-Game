@@ -26,6 +26,14 @@ struct CardVertex {
 };
 static_assert(sizeof(CardVertex) == 28, "tools/card_vertex.glsl and tools/skinning.comp write and read these bytes");
 
+/// A point of a terrain's ground, 16 bytes. Where it lies on the ground says which part of the
+/// terrain's pictures it shows, and its tangent is always the terrain's x axis: neither is kept.
+struct GroundVertex {
+    glm::vec3 position;
+    uint32_t  normal = 0;    // as CardVertex
+};
+static_assert(sizeof(GroundVertex) == 16, "tools/mesh_by_address.glsl reads these bytes");
+
 /// A direction as a point in -1..1, -1..1. One of no length is the one along z.
 inline glm::vec2 octahedron(glm::vec3 d) {
     const float sum = std::abs(d.x) + std::abs(d.y) + std::abs(d.z);

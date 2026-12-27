@@ -145,6 +145,7 @@ camera:
 1. **Casters** -- transmissive materials (`CAUSTICS=auto`), anything with
    `CAUSTICS=on` (a mirror, polished metal), and water -- are drawn from the sun
    into a small G-buffer: depth, normal, what each lets through (its tint).
+   `caustic_maps.glsl` says how the maps are packed.
    Transmissive volumes also draw their backs, so light bends twice.
 2. **Receivers** -- the opaque surfaces under them -- are drawn into a depth map
    with no bias (the shadow map's bias showed as stripes beside shadows in water).

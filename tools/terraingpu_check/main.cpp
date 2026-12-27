@@ -67,7 +67,7 @@ struct From {
 std::vector<From> all_of(const std::vector<const Mesh*>& meshes) {
     std::vector<From> out;
     for (const Mesh* m : meshes) {
-        out.push_back({m->get_vertex_buffer(), VK_NULL_HANDLE, 0, m->vertex_count() * sizeof(CardVertex)});
+        out.push_back({m->get_vertex_buffer(), VK_NULL_HANDLE, 0, m->vertex_count() * sizeof(GroundVertex)});
         out.push_back({m->get_index_buffer(), VK_NULL_HANDLE, 0, m->index_count() * std::uint64_t{m->index_size()}});
     }
     return out;
@@ -186,8 +186,8 @@ Seen look_at(const TerrainComponent& t, const std::vector<const Mesh*>& meshes, 
     Seen s;
     const float half = t.GetSize() * 0.5f, cell = t.CellSize();
     for (const Mesh* m : meshes) {
-        const auto* v = reinterpret_cast<const CardVertex*>(at);
-        at += m->vertex_count() * sizeof(CardVertex);
+        const auto* v = reinterpret_cast<const GroundVertex*>(at);
+        at += m->vertex_count() * sizeof(GroundVertex);
         std::vector<std::uint32_t> idx(m->index_count());
         if (m->index_size() == 2) std::copy_n(reinterpret_cast<const std::uint16_t*>(at), idx.size(), idx.begin());
         else                      std::copy_n(reinterpret_cast<const std::uint32_t*>(at), idx.size(), idx.begin());

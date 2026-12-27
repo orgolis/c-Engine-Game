@@ -422,11 +422,13 @@ void VulkanShadowMap::create_caster_pipeline() {
     caster_pipeline_ = build_caster(vert->handle, frag->handle, caster_pipeline_layout_);
     if (caster_pipeline_ == VK_NULL_HANDLE) throw std::runtime_error("Failed to create shadow caster pipeline");
     // Opaque casters: depth only. Without it every caster takes the alpha-test path.
-    caster_depth_pipeline_ = build_caster(vert->handle, VK_NULL_HANDLE, caster_pipeline_layout_);
+    const auto shape = shader_registry_->create_from_spirv(kShadowShapeVertSpv, kShadowShapeVertSpv_size,
+                                                           ShaderStage::Vertex, "shadow_caster.vert (shape)");
+    if (shape) caster_depth_pipeline_ = build_caster(shape->handle, VK_NULL_HANDLE, caster_pipeline_layout_, /*shape_only=*/true);
 }
 
 VkPipeline VulkanShadowMap::build_caster(VkShaderModule vert_module, VkShaderModule frag_module,
-                                         VkPipelineLayout layout) {
+                                         VkPipelineLayout layout, bool shape_only) {
     VkDevice vk = device_->get_device();
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
     stages[0].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -440,21 +442,14 @@ VkPipeline VulkanShadowMap::build_caster(VkShaderModule vert_module, VkShaderMod
     // No fragment module: a depth-only pipeline (the rasterizer writes depth by itself).
     const uint32_t stage_count = frag_module != VK_NULL_HANDLE ? 2u : 1u;
 
-    auto binding = Mesh::vertex_binding();
-    auto attrs   = Mesh::vertex_attributes();
-
-    VkPipelineVertexInputStateCreateInfo vi{};
-    vi.sType                           = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vi.vertexBindingDescriptionCount   = 1;
-    vi.pVertexBindingDescriptions      = &binding;
-    vi.vertexAttributeDescriptionCount = static_cast<uint32_t>(attrs.size());
-    vi.pVertexAttributeDescriptions    = attrs.data();
+    const Mesh::Input input(*device_, shape_only ? Mesh::Reads::Shape : Mesh::Reads::All);
 
     VkPipelineInputAssemblyStateCreateInfo ia{};
     ia.sType    = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 
-    std::array<VkDynamicState, 2> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    std::vector<VkDynamicState> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    dyn_states.insert(dyn_states.end(), input.stride_state.begin(), input.stride_state.end());
     VkPipelineDynamicStateCreateInfo dyn{};
     dyn.sType             = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
     dyn.dynamicStateCount = static_cast<uint32_t>(dyn_states.size());
@@ -500,7 +495,7 @@ VkPipeline VulkanShadowMap::build_caster(VkShaderModule vert_module, VkShaderMod
     info.sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     info.stageCount          = stage_count;
     info.pStages             = stages.data();
-    info.pVertexInputState   = &vi;
+    info.pVertexInputState   = &input.info;
     info.pInputAssemblyState = &ia;
     info.pViewportState      = &vp;
     info.pRasterizationState = &rs;

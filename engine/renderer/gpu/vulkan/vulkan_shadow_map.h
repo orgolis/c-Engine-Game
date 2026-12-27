@@ -261,7 +261,7 @@ private:
     VkPipelineLayout gpu_caster_layout_       = VK_NULL_HANDLE;
     std::shared_ptr<void> gpu_caster_vert_keepalive_;
     bool             gpu_caster_failed_       = false;
-    VkPipeline build_caster(VkShaderModule vert, VkShaderModule frag, VkPipelineLayout layout);
+    VkPipeline build_caster(VkShaderModule vert, VkShaderModule frag, VkPipelineLayout layout, bool shape_only = false);
 
     // Helper functions
     void create_shadow_image();

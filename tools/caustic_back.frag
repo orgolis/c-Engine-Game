@@ -1,8 +1,10 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "caustic_maps.glsl"
 // The back of a transmissive volume as the sun sees it (0.9.3): where light that
 // refracted into the object leaves it. Drawn from the sun after the casters, the
 // nearest back face per texel (its own depth test), volumes only:
-//   rgb = the back surface's outward normal, a = 1 (0: no back face here)
+// its outward normal, folded (caustic_maps.glsl). Where there is none, the depth is 1.
 // Front faces are dropped by their normal, not the rasterizer's winding.
 
 layout(location = 0) in vec3 inWorldPos;
@@ -33,11 +35,11 @@ layout(set = 1, binding = 0) uniform MaterialUBO {
     vec4  attenuation;
 } mat;
 
-layout(location = 0) out vec4 outBack;
+layout(location = 0) out vec2 outBack;
 
 void main() {
     if (mat.transmission.x <= 0.0 || mat.transmission.y <= 0.0) discard;
     vec3 n = normalize(inNormal);
     if (dot(n, cu.sun_dir.xyz) < 0.0) discard;   // faces the light: a front face
-    outBack = vec4(n, 1.0);
+    outBack = fold_normal(n);
 }

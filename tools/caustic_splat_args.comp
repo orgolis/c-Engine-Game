@@ -14,7 +14,7 @@ layout(push_constant) uniform PC {
     ivec4 rect;      // the casters' rectangle in the grid (x0, y0, x1, y1): what was sent
 } pc;
 
-layout(std430, set = 0, binding = 13) buffer Bounds {
+layout(std430, set = 0, binding = 11) buffer Bounds {
     uint lo[6];
     uint hi[6];
     uint draw[12];   // 3 x VkDrawIndirectCommand: vertexCount, instanceCount, firstVertex, firstInstance

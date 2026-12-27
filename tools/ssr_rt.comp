@@ -211,13 +211,12 @@ void main() {
             uint tri_base = uint(prim_idx) * 3u;
             if (prim_idx >= 0 && inst.vbo_addr != 0ul && inst.ibo_addr != 0ul &&
                 tri_base + 2u < inst.index_count) {
-                uint more = uint(inst.emissive.w + 0.5);   // 1: corners with colours, 2: two sides, 4: indices of 2 bytes
-                VertexBuf vb = VertexBuf(inst.vbo_addr);
+                uint more = uint(inst.emissive.w + 0.5);   // 1: corners with colours, 2: two sides, 4: indices of 2 bytes, 8: ground
                 uvec3 tri = corners(inst.ibo_addr, tri_base, (more & 4u) != 0u);
                 if (all(lessThan(tri, uvec3(inst.vertex_count)))) {
-                    vec3 n0 = vertex_normal(vb, tri.x);
-                    vec3 n1 = vertex_normal(vb, tri.y);
-                    vec3 n2 = vertex_normal(vb, tri.z);
+                    vec3 n0 = vertex_normal(inst.vbo_addr, tri.x, (more & 8u) != 0u);
+                    vec3 n1 = vertex_normal(inst.vbo_addr, tri.y, (more & 8u) != 0u);
+                    vec3 n2 = vertex_normal(inst.vbo_addr, tri.z, (more & 8u) != 0u);
                     vec3 bc = vec3(1.0 - bary.x - bary.y, bary.x, bary.y);
                     vec3 local_n = normalize(n0 * bc.x + n1 * bc.y + n2 * bc.z);
                     mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(rq, true);

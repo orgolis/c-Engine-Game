@@ -53,7 +53,7 @@ bool make_host_buffer(VulkanDevice* device, VkBufferUsageFlags usage,
 std::unique_ptr<SkinnedMesh> SkinnedMesh::create(
     VulkanDevice* device, const std::vector<SkinnedVertex>& vertices,
     const std::vector<uint32_t>& indices, std::vector<Submesh> submeshes,
-    std::vector<glm::mat4> inverse_bind_matrices, const std::vector<schizo::assets::VertexColor>& colors) {
+    std::vector<glm::mat4> inverse_bind_matrices, const std::vector<schizo::assets::VertexColor>& colors, UploadBatch* batch) {
     if (!device || vertices.empty() || indices.empty() || inverse_bind_matrices.empty()) {
         spdlog::error("SkinnedMesh::create: invalid args (verts={}, idx={}, bones={})",
                       vertices.size(), indices.size(), inverse_bind_matrices.size());
@@ -64,14 +64,14 @@ std::unique_ptr<SkinnedMesh> SkinnedMesh::create(
     out->inverse_bind_  = std::move(inverse_bind_matrices);
     out->vertex_count_  = static_cast<uint32_t>(vertices.size());
     out->bone_count_    = static_cast<uint32_t>(out->inverse_bind_.size());
-    if (!out->init(device, vertices, indices, std::move(submeshes), colors)) return nullptr;
+    if (!out->init(device, vertices, indices, std::move(submeshes), colors, batch)) return nullptr;
     spdlog::info("SkinnedMesh created ({} verts, {} bones)", out->vertex_count_, out->bone_count_);
     return out;
 }
 
 bool SkinnedMesh::init(VulkanDevice* device, const std::vector<SkinnedVertex>& vertices,
                        const std::vector<uint32_t>& indices, std::vector<Submesh> submeshes,
-                       const std::vector<schizo::assets::VertexColor>& colors) {
+                       const std::vector<schizo::assets::VertexColor>& colors, UploadBatch* batch) {
     VkDevice vk = device->get_device();
 
     // 1) Output Mesh from the bind pose (bounds/meshlets bake from it). The vbo
@@ -85,7 +85,7 @@ bool SkinnedMesh::init(VulkanDevice* device, const std::vector<SkinnedVertex>& v
     // culled whenever its bind-pose cluster was out of view (the first-person
     // arms, fixed to the eye, vanished entirely).
     output_ = Mesh::create(device, bind, indices, std::move(submeshes),
-                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, nullptr, /*bake_meshlets=*/false, colors);
+                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, batch, /*bake_meshlets=*/false, colors);
     if (!output_) { spdlog::error("SkinnedMesh: output Mesh::create failed"); return false; }
     output_->set_shape_changes();
     {
@@ -133,9 +133,8 @@ bool SkinnedMesh::init(VulkanDevice* device, const std::vector<SkinnedVertex>& v
             spdlog::error("SkinnedMesh: the input buffer could not be made ({} bytes)", in_size);
             return false;
         }
-        UploadBatch up(device);
-        up.stage(in_ssbo_, packed.data(), in_size);
-        if (!up.flush()) { spdlog::error("SkinnedMesh: the input upload failed"); return false; }
+        UploadBatch own(device);
+        if (!(batch ? *batch : own).stage(in_ssbo_, packed.data(), in_size) || !own.flush()) { spdlog::error("SkinnedMesh: the input upload failed"); return false; }
     }
 
     // 3) Bone SSBO (skinning matrices), host-visible + persistently mapped.
