@@ -52,6 +52,8 @@ struct DamageLog {
     std::vector<std::string> died_with;   // the statuses it had when it died (tick_statuses)
 };
 struct ShieldObserver { void (*spent)(World&, Entity, float) = nullptr; };
+/// Nothing hurts it now: who watches a cutscene. Only while playing, never saved.
+struct OutOfHarm {};
 struct DamageAuthority { bool authoritative=true; bool friendly_fire=true; };
 
 // Runtime multipart hurtboxes share one health pool. Each pellet resolves once;
@@ -87,6 +89,7 @@ inline float apply_damage(World& w, Entity target, const DamageInfo& dmg) {
         const auto* target_tags=w.try_get<GameplayTags>(target);
         if(source_tags&&target_tags&&source_tags->has("team.player")&&target_tags->has("team.player"))return 0;
     }
+    if (w.has<OutOfHarm>(target)) return 0.0f;
     if (!dmg.type.empty())
         if (const GameplayTags* tags = w.try_get<GameplayTags>(target))
             if (tags->has("immune." + dmg.type)) return 0.0f;

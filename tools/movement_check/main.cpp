@@ -6,6 +6,7 @@
 // ============================================================================
 #include "ecs/gameplay_movement.h"
 #include "ecs/gameplay_camera.h"
+#include "ecs/gameplay_camera_areas.h"
 
 #include <cmath>
 #include <cstdint>
@@ -511,6 +512,78 @@ int main() {
         check("rig: saves and loads", !b.third_person && b.distance == 5.0f && b.shoulder == -0.3f && b.aim_time == a.aim_time);
         register_camera_components();
         check("Camera Rig is an authorable component", find_authorable("Camera Rig") != nullptr);
+    }
+    // ---- camera areas (GAM-8) --------------------------------------------------------
+    {
+        const auto open = [](const glm::vec3&, const glm::vec3&, float) { return -1.0f; };
+        const auto looks = [](const CameraShot& s) { return s.rotation * glm::vec3(0, 0, -1); };
+        CameraArea a;
+        CameraAreaScene s;
+        s.player = glm::vec3(3, 1, 2);
+        // From above, straight down and as an isometric game.
+        a.kind = CameraArea::Above; a.pitch = 90.0f; a.distance = 10.0f; a.height = 0.0f;
+        CameraShot c = camera_area_shot(a, s, open);
+        check("camera from above: over the player, looking straight down", glm::distance(c.position, glm::vec3(3, 11, 2)) < 1e-3f && looks(c).y < -0.999f);
+        a.pitch = 35.0f; a.yaw = 45.0f;
+        c = camera_area_shot(a, s, open);
+        check("camera from above: the player in the middle of the picture, whatever the angle",
+              glm::distance(c.position + looks(c) * 10.0f, s.player) < 1e-3f && std::fabs(looks(c).x - looks(c).z) < 1e-3f);
+        c = camera_area_shot(a, s, [](const glm::vec3&, const glm::vec3&, float) { return 4.0f; });
+        check("camera from above: in front of a wall", std::fabs(glm::distance(c.position, s.player) - 3.75f) < 1e-3f);
+        // The side: a level view, turned with the area's object.
+        a.kind = CameraArea::Side; a.pitch = 0.0f; a.yaw = 0.0f;
+        s.turned = glm::angleAxis(glm::radians(90.0f), glm::vec3(0, 1, 0));
+        c = camera_area_shot(a, s, open);
+        check("camera from the side: goes by the object's turn", glm::distance(c.position, glm::vec3(13, 1, 2)) < 1e-3f && looks(c).x < -0.999f);
+        // Fixed.
+        a = CameraArea{};
+        a.height = 0.0f;
+        s.stand = {glm::vec3(3, 1, 12), camera_turned(90.0f, 0.0f), 30.0f};
+        c = camera_area_shot(a, s, open);
+        check("fixed camera: stays, turns after the player, with its own lens", c.position == s.stand.position && looks(c).z < -0.999f && c.fov == 30.0f);
+        a.follows = false; a.fov = 50.0f;
+        c = camera_area_shot(a, s, open);
+        check("fixed camera: or looks the way its object does", looks(c).x < -0.999f && c.fov == 50.0f);
+        // A rail: as far along as the player is.
+        a = CameraArea{};
+        a.kind = CameraArea::Rail; a.height = 0.0f;
+        s.rail = {{0, 5, 0}, {10, 5, 0}, {20, 5, 0}, {30, 5, 0}};
+        s.player = glm::vec3(14, 0, 6);
+        c = camera_area_shot(a, s, open);
+        check("rail: abreast of the player", glm::distance(c.position, glm::vec3(14, 5, 0)) < 0.02f && glm::dot(looks(c), glm::normalize(s.player - c.position)) > 0.999f);
+        a.ahead = -5.0f;
+        check("rail: or so many metres behind", glm::distance(camera_area_shot(a, s, open).position, glm::vec3(9, 5, 0)) < 0.05f);
+        a.ahead = 100.0f;
+        check("rail: no further than its end", glm::distance(camera_area_shot(a, s, open).position, glm::vec3(30, 5, 0)) < 1e-3f);
+        const std::vector<glm::vec3> bent{{0, 0, 0}, {10, 0, 0}, {10, 0, 10}, {0, 0, 10}};
+        bool through = true, smooth = true;
+        for (int i = 0; i < 4; ++i) through = through && glm::distance(curve_point(bent, static_cast<float>(i)), bent[static_cast<size_t>(i)]) < 1e-4f;
+        for (int i = 1; i < 300; ++i) smooth = smooth && glm::distance(curve_point(bent, static_cast<float>(i) * 0.01f), curve_point(bent, static_cast<float>(i - 1) * 0.01f)) < 0.2f;
+        check("rail: the curve goes through every point, without a jump", through && smooth);
+        // From one to the next.
+        CameraBlend b;
+        const CameraShot from{glm::vec3(0, 2, 0), camera_turned(0.0f, 0.0f), 60.0f}, to{glm::vec3(8, 2, 0), camera_turned(90.0f, 0.0f), 40.0f};
+        b.begin(from, to, 1.0f);
+        CameraShot m = b.step(to, 0.0f);
+        const bool begins = glm::distance(m.position, from.position) < 1e-4f && looks(m).z < -0.999f && std::fabs(m.fov - 60.0f) < 1e-3f;
+        m = b.step(to, 0.5f);
+        const bool halfway = std::fabs(m.position.x - 4.0f) < 1e-3f && std::fabs(looks(m).x + 0.7071f) < 1e-3f;
+        CameraShot away = to;
+        away.position += glm::vec3(-512, 0, 0);               // the world is moved meanwhile
+        const CameraShot n = b.step(away, 0.0f);
+        m = b.step(to, 0.5f);
+        check("blend: from the one to the other, and the world may move meanwhile",
+              begins && halfway && std::fabs(n.position.x - (4.0f - 512.0f)) < 1e-2f && !b.running() && m.position == to.position);
+        check("area: a box along the object's axes", in_camera_area(a, {0, 0, 0}, s.turned, {4.9f, 1.9f, -4.9f}) && !in_camera_area(a, {0, 0, 0}, s.turned, {0, 2.1f, 0}));
+        // In files.
+        a.object = "Rail 1"; a.priority = -3; a.walls = false; a.size = {1, 2, 3}; a.lag = 0.5f;
+        std::vector<uint8_t> buf;
+        serialize_camera_area(&a, buf);
+        CameraArea r;
+        deserialize_camera_area(&r, buf.data(), buf.size());
+        check("area: saves and loads", r.kind == a.kind && r.object == a.object && r.priority == -3 && !r.walls && r.follows && r.size == a.size && r.lag == 0.5f && r.ahead == 100.0f);
+        register_camera_area_component();
+        check("Camera Area is an authorable component", find_authorable("Camera Area") != nullptr);
     }
     // ---- move animation -------------------------------------------------------------
     {

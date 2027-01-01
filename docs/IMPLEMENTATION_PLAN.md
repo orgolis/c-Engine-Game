@@ -230,9 +230,9 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **5c · Cameras, cutscenes, joints**
 
-- [ ] **80** · [GAM-8] · More cameras (M)
-- [ ] **81** · [GAM-5] · Cutscenes in a game (M)
-- [ ] **82** · [PHY-2] · Joints as components (M)
+- [x] **80** · [GAM-8] · More cameras (M)
+- [x] **81** · [GAM-5] · Cutscenes in a game (M)
+- [x] **82** · [PHY-2] · Joints as components (M)
 
 **5d · Accounts and shared projects**
 
@@ -604,16 +604,6 @@ Most of the rules exist and have tests. What is missing is a way for a project t
 
 #### 5c. Cameras, cutscenes, joints
 
-- **80 · [GAM-8]** (M) **More cameras.** An area that takes the camera over: fixed, from
-  above, from the side, or on a rail along a spline. The rail first, because cutscenes use
-  it. *Proof:* one room with each kind.
-- **81 · [GAM-5]** (M) **Cutscenes in a game.** Play `.seq` files in Play, with new tracks
-  for cameras, events and sound. A node and a script function start one, and a key skips it.
-  *Proof:* a cutscene in an exported game, watched and skipped. *After* NEW-4, [GAM-8].
-- **82 · [PHY-2]** (M) **Joints as components.** A **Joint** component: hinge, slider,
-  spring or fixed; the other object by its permanent ID; limits, motor, the force that
-  breaks it. Jolt has all four. *Proof:* a swinging door, a bridge that breaks. *After*
-  NEW-4.
 
 #### 5d. Accounts and shared projects
 

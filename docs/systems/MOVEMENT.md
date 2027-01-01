@@ -62,6 +62,28 @@ it goes at *turn rate* -- locked on, toward its target. The weapon in hand or a
 tag on the player can ask for first person, third person or orbit for as long
 as it lasts (docs/systems/MELEE.md, "The camera").
 
+## Cameras of a place
+
+**Inspector > Gameplay Components > Camera Area** on any object is a box in which another
+camera takes over: a hall seen from one corner, a garden from above, a street from the side.
+
+| Camera | What it does |
+|---|---|
+| fixed | stands where an object of the scene stands: the first child of the area, or the one named in *stands at*. It turns after the player, or looks the way that object does. A **Camera** component on it gives the field of view |
+| from above | over the player, *down* degrees: 90 straight down. An isometric game: down 35, turned 45, distance 40, field of view 15 |
+| from the side | beside the player, always from the same side. Turn the area's object, or use *turned* |
+| on a rail | runs along a curve through the children of the area (or of the object named in *points below*), as far along as the player is, or *ahead* of them |
+
+- While the player is in the box the camera changes, in the seconds of *change takes*; 0 is a cut.
+- Where two overlap, the higher *priority* has the camera; of two alike, the one entered last.
+- The movement keys go by the picture: forward is up the screen. After a cut, whoever walks keeps
+  going the same way until the keys are let go.
+- The player turns to where it goes. The mouse or the right stick points it somewhere else, and
+  that is where it shoots, throws and casts; a lock-on keeps its target.
+- The box, the curve and the camera are drawn for the selected object, and for all with
+  **View > Show > Triggers**.
+- To switch a camera on and off from a graph or a script, switch its object on and off.
+
 ## Animation for each move
 
 If the player (or its rigged model) has **Move Animation**, the model plays a

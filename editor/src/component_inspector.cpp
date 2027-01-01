@@ -24,6 +24,11 @@
 #include "ecs/gameplay_inventory.h"     // G4 drawers: Inventory / Equipment
 #include "ecs/gameplay_economy.h"       // G5 drawers: Vendor / Harvest Node
 #include "ecs/gameplay_map.h"
+#include "ecs/gameplay_camera_areas.h"
+#include "collider_component.h"
+#include "play_joints.h"
+#include "scene.h"
+#include "ecs/gameplay_joints.h"
 #include "ecs/gameplay_movers.h"
 #include "ecs/gameplay_hit_parts.h"
 #include "ecs/gameplay_interaction.h"   // G7 drawers: Interactable / Pickup
@@ -863,6 +868,130 @@ bool draw_perks(void* comp) {
     return changed;
 }
 
+// Joint (PHY-2): what holds two objects together.
+bool draw_joint(void* comp, EcsSceneBridge& bridge, const schizo::scene::Entity& own, bool playing) {
+    using ecs::ObjectJoint;
+    auto& j = *static_cast<ObjectJoint*>(comp);
+    bool changed = false;
+    const auto f = [&](const char* label, float* v, float speed, float lo, float hi, const char* fmt, const char* tip = nullptr) {
+        if (ImGui::DragFloat(label, v, speed, lo, hi, fmt)) changed = true;
+        if (tip) ImGui::SetItemTooltip("%s", tip);
+    };
+    static const char* const kKinds[] = {"fixed", "hinge", "slider", "spring", "ball"};
+    int kind = static_cast<int>(std::min<uint32_t>(j.kind, 4u));
+    if (ImGui::Combo("joint", &kind, kKinds, 5)) {
+        // What is usual for it, as long as nobody has chosen something else.
+        if (kind == ObjectJoint::Slider && j.least == -90.0f && j.most == 90.0f) { j.least = 0.0f; j.most = 1.0f; }
+        if (kind == ObjectJoint::Hinge && j.least == 0.0f && j.most == 1.0f) { j.least = -90.0f; j.most = 90.0f; }
+        j.kind = static_cast<uint32_t>(kind);
+        changed = true;
+    }
+
+    // The other one: dropped here from the Hierarchy, or by its name.
+    const auto scene = bridge.scene();
+    const auto set = [&](const std::shared_ptr<schizo::scene::Entity>& e) {
+        j.other = e ? e->EnsurePermanentId() : 0;
+        j.other_name = e ? e->GetName() : std::string();
+        changed = true;
+    };
+    const auto other = scene ? joint_partner(j, *scene, own) : nullptr;
+    char name[128];
+    std::snprintf(name, sizeof name, "%s", other ? other->GetName().c_str() : j.other_name.c_str());
+    if (ImGui::InputTextWithHint("joined to", "the world", name, sizeof name, ImGuiInputTextFlags_EnterReturnsTrue) || ImGui::IsItemDeactivatedAfterEdit()) {
+        auto e = scene && name[0] ? scene->GetEntityByName(name) : nullptr;
+        set(e.get() == &own ? nullptr : e);
+        if (!e) j.other_name = name;
+    }
+    ImGui::SetItemTooltip("Drag an object here from the Hierarchy, or type its name. Empty: the world, where it stands.");
+    if (ImGui::BeginDragDropTarget()) {
+        if (const auto* p = ImGui::AcceptDragDropPayload("ENTITY_NODE"); p && scene)
+            if (const auto e = scene->GetEntityById(*static_cast<const uint32_t*>(p->Data)); e && e.get() != &own) set(e);
+        ImGui::EndDragDropTarget();
+    }
+    if (!other && !j.other_name.empty()) ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "No such object in this scene.");
+    const auto body = own.GetComponent<schizo::scene::ColliderComponent>();
+    const auto its = other ? std::as_const(*other).GetComponent<schizo::scene::ColliderComponent>() : nullptr;
+    if (!body || (other && !its)) ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Both objects need a Collider.");
+    else if (!body->IsSimulated() && !(its && its->IsSimulated())) ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Make the Collider dynamic, or nothing moves.");
+
+    if (ImGui::DragFloat3("point", &j.point.x, 0.01f)) changed = true;
+    ImGui::SetItemTooltip("Where on this object, in its own measure: 0.5, 0, 0 is the middle of a cube's side.\nView > Show > Colliders draws it.");
+    if (j.kind == ObjectJoint::Hinge || j.kind == ObjectJoint::Slider) {
+        const bool turns = j.kind == ObjectJoint::Hinge;
+        int axis = j.axis == glm::vec3(1, 0, 0) ? 0 : j.axis == glm::vec3(0, 1, 0) ? 1 : j.axis == glm::vec3(0, 0, 1) ? 2 : 3;
+        if (ImGui::Combo(turns ? "turns about" : "goes along", &axis, "its X\0its Y\0its Z\0another\0")) {
+            j.axis = axis == 0 ? glm::vec3(1, 0, 0) : axis == 1 ? glm::vec3(0, 1, 0) : axis == 2 ? glm::vec3(0, 0, 1) : glm::normalize(glm::vec3(1, 1, 0));
+            changed = true;
+        }
+        if (axis == 3 && ImGui::DragFloat3("axis", &j.axis.x, 0.01f)) changed = true;
+        if (ImGui::Checkbox("limits", &j.limited)) changed = true;
+        if (j.limited) {
+            f("from", &j.least, turns ? 1.0f : 0.02f, turns ? -180.0f : -1000.0f, 0.0f, turns ? "%.0f deg" : "%.2f m", "Measured from how it stands at the start.");
+            f("to", &j.most, turns ? 1.0f : 0.02f, 0.0f, turns ? 180.0f : 1000.0f, turns ? "%.0f deg" : "%.2f m");
+        }
+        f("motor", &j.motor_force, 1.0f, 0.0f, 1.0e7f, j.motor_force > 0.0f ? (turns ? "%.0f Nm" : "%.0f N") : "none", "How strong it is. None: only what pushes it moves it.");
+        if (j.motor_force > 0.0f) f("speed", &j.motor_speed, turns ? 1.0f : 0.02f, -36000.0f, 36000.0f, turns ? "%.0f deg/s" : "%.2f m/s");
+        f("friction", &j.brake, 0.1f, 0.0f, 1.0e6f, turns ? "%.1f Nm" : "%.1f N", "What slows it where no motor drives it.");
+    }
+    if (j.kind == ObjectJoint::Spring) {
+        if (ImGui::DragFloat3(other || !j.other_name.empty() ? "point on the other" : "place in the world", &j.other_point.x, 0.01f)) changed = true;
+        f("length", &j.length, 0.01f, 0.0f, 10000.0f, j.length > 0.0f ? "%.2f m" : "as it is");
+        f("swings", &j.swings, 0.05f, 0.0f, 60.0f, j.swings > 0.0f ? "%.1f a second" : "a rod", "More is stiffer.");
+        f("damping", &j.damping, 0.01f, 0.0f, 10.0f, "%.2f", "0: swings on for ever. 1: comes to rest at once.");
+    }
+    f("breaks at", &j.holds, 10.0f, 0.0f, 1.0e8f, j.holds > 0.0f ? "%.0f N" : "never", "An object of 100 kg at rest pulls with 981 N. Event: joint.break.");
+    if (ImGui::Checkbox("the two collide", &j.collide)) changed = true;
+    if (playing) {
+        if (j.broken) ImGui::TextDisabled("broken");
+        else ImGui::TextDisabled("now: %.2f %s, %.0f N", j.at, j.kind == ObjectJoint::Hinge ? "deg" : "m", j.force);
+    }
+    return changed;
+}
+
+// Camera Area (GAM-8): while the player is in this box, another camera has the picture.
+bool draw_camera_area(void* comp) {
+    using ecs::CameraArea;
+    auto& a = *static_cast<CameraArea*>(comp);
+    bool changed = false;
+    const auto f = [&](const char* label, float* v, float speed, float lo, float hi, const char* fmt) {
+        if (ImGui::DragFloat(label, v, speed, lo, hi, fmt)) changed = true;
+    };
+    static const char* const kKinds[] = {"fixed", "from above", "from the side", "on a rail"};
+    int kind = static_cast<int>(std::min<uint32_t>(a.kind, 3u));
+    if (ImGui::Combo("camera", &kind, kKinds, 4)) {
+        a.kind = static_cast<uint32_t>(kind);
+        // What is usual for it, as long as nobody has chosen something else.
+        if (a.kind == CameraArea::Side && a.pitch == 55.0f) a.pitch = 8.0f;
+        if (a.kind == CameraArea::Above && a.pitch == 8.0f) a.pitch = 55.0f;
+        changed = true;
+    }
+    if (ImGui::DragFloat3("area (m)", &a.size.x, 0.1f, 0.1f, 100000.0f)) changed = true;
+    ImGui::SetItemTooltip("A box round this object, along its axes. The player in it has this camera.");
+    if (a.kind == CameraArea::Fixed || a.kind == CameraArea::Rail) {
+        char buf[128];
+        std::snprintf(buf, sizeof buf, "%s", a.object.c_str());
+        const bool rail = a.kind == CameraArea::Rail;
+        if (ImGui::InputTextWithHint(rail ? "points below" : "stands at", rail ? "this object" : "its first child", buf, sizeof buf)) { a.object = buf; changed = true; }
+        ImGui::SetItemTooltip(rail ? "The name of the object whose children are the points of the curve, in their order.\nEmpty: the children of this one."
+                                   : "The name of the object the camera stands at and looks like (-Z ahead).\nA Camera component on it gives its field of view. Empty: the first child of this one.");
+        if (ImGui::Checkbox("turns after the player", &a.follows)) changed = true;
+        if (rail) { f("ahead", &a.ahead, 0.1f, -1000.0f, 1000.0f, "%.1f m"); ImGui::SetItemTooltip("So far along the curve in front of the player; negative: behind."); }
+    } else {
+        f("distance", &a.distance, 0.1f, 0.5f, 1000.0f, "%.1f m");
+        f("down", &a.pitch, 0.5f, -89.0f, 90.0f, "%.0f deg");
+        ImGui::SetItemTooltip("90: straight down. 35 with 'turned' at 45 and a narrow field of view: an isometric game.");
+        f("turned", &a.yaw, 1.0f, -360.0f, 360.0f, "%.0f deg");
+        if (ImGui::Checkbox("in front of walls", &a.walls)) changed = true;
+    }
+    f("looks above", &a.height, 0.02f, -20.0f, 20.0f, "%.2f m");
+    f("lags behind", &a.lag, 0.01f, 0.0f, 5.0f, "%.2f s");
+    f("field of view", &a.fov, 0.5f, 0.0f, 150.0f, a.fov > 0.0f ? "%.0f deg" : "as it is");
+    f("change takes", &a.blend, 0.05f, 0.0f, 30.0f, a.blend > 0.0f ? "%.2f s" : "a cut");
+    if (ImGui::DragInt("priority", &a.priority, 0.1f)) changed = true;
+    ImGui::SetItemTooltip("Where two areas overlap: the higher one.");
+    return changed;
+}
+
 // Camera Rig (C4): a third-person camera for the player.
 bool draw_camera_rig(void* comp) {
     auto& r = *static_cast<ecs::CameraRig*>(comp);
@@ -1320,6 +1449,10 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::E
                         if (draw_movement(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Ability Bar") == 0) {
                         if (draw_ability_bar(comp)) changed = true;
+                    } else if (std::strcmp(ct.name, "Joint") == 0) {
+                        if (draw_joint(comp, bridge, object, playing)) changed = true;
+                    } else if (std::strcmp(ct.name, "Camera Area") == 0) {
+                        if (draw_camera_area(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Camera Rig") == 0) {
                         if (draw_camera_rig(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Melee Fighter") == 0) {

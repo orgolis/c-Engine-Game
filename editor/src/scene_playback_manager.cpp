@@ -171,6 +171,10 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
 
     is_playing_ = true;
     fp_cam_known_ = rig_was_third_ = orbit_active_ = seated_ = false;
+    area_number_ = 0;
+    held_ = false;
+    area_blend_.cut();
+    area_new_ = area_has_camera_ = area_keys_held_ = false;
     face_on_ = look_on_ = false;
     is_paused_ = false;
     is_cursor_captured_ = true;  // Host will hide+lock the OS cursor
@@ -287,8 +291,79 @@ bool ScenePlaybackManager::AttachCharacterController() {
     }
 }
 
+void ScenePlaybackManager::SetAreaCamera(const schizo::ecs::CameraShot* shot, float seconds, uint64_t number) {
+    if (!shot) number = 0;
+    if (shot) area_shot_ = *shot;
+    if (number == area_number_) return;
+    area_new_ = true;                     // the blend begins where the picture was last: PlaceAreaCamera
+    area_seconds_ = seconds;
+    if (number == 0 && player_entity_) {
+        // An orbiting camera comes back behind the player.
+        const glm::vec3 f = player_entity_->GetTransform()->GetForward();
+        orbit_yaw_ = std::atan2(-f.x, -f.z);
+        orbit_pitch_ = -0.2f;
+    }
+    area_aim_ = glm::vec2(0.0f);
+    area_keys_held_ = glm::length(move_intent_) > 0.1f;      // who walks keeps its way until the keys are let go
+    area_number_ = number;
+}
+
+void ScenePlaybackManager::GiveCameraBack() {
+    if (!area_has_camera_ || !playback_camera_) return;
+    playback_camera_->GetTransform()->SetLocalPosition(own_cam_position_);
+    playback_camera_->GetTransform()->SetLocalRotation(own_cam_rotation_);
+    area_has_camera_ = false;
+}
+
+glm::quat ScenePlaybackManager::OwnCameraRotation() const {
+    if (area_has_camera_) return own_cam_rotation_;
+    return playback_camera_ ? playback_camera_->GetTransform()->GetLocalRotation() : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+}
+
+ScenePlaybackManager::Aim ScenePlaybackManager::GetAim() const {
+    Aim out;
+    if (area_number_ != 0 && player_entity_) {
+        const auto* t = player_entity_->GetTransform();
+        out.from = t->GetWorldPosition() + glm::vec3(0.0f, 0.5f, 0.0f);
+        const glm::vec3 to = look_on_ ? look_point_ - out.from : t->GetForward();
+        out.along = glm::length(to) > 1e-3f ? glm::normalize(to) : t->GetForward();
+    } else if (playback_camera_) {
+        out.from = playback_camera_->GetTransform()->GetWorldPosition();
+        out.along = playback_camera_->GetTransform()->GetWorldRotation() * glm::vec3(0.0f, 0.0f, -1.0f);
+    }
+    return out;
+}
+
+// After the player's own camera has its place: where the picture is seen from instead.
+void ScenePlaybackManager::PlaceAreaCamera() {
+    auto* t = playback_camera_->GetTransform();
+    const schizo::ecs::CameraShot own{t->GetWorldPosition(), t->GetWorldRotation(), 0.0f};
+    const schizo::ecs::CameraShot& to = area_number_ != 0 ? area_shot_ : own;
+    if (area_new_) {
+        area_new_ = false;
+        // (What was shown last is as far from the goal now as it was then: the world may have been moved.)
+        const schizo::ecs::CameraShot from{camera_position_, area_shown_rotation_, area_shown_.fov};
+        if (area_seconds_ > 0.0f) area_blend_.begin(from, to, area_seconds_);
+        else area_blend_.cut();
+    }
+    if (area_number_ == 0 && !area_blend_.running()) { area_shown_ = own; return; }
+    area_shown_ = area_blend_.step(to, last_dt_);
+    own_cam_position_ = t->GetLocalPosition();
+    own_cam_rotation_ = t->GetLocalRotation();
+    area_has_camera_ = true;
+    t->SetWorldPosition(area_shown_.position);
+    t->SetWorldRotation(area_shown_.rotation);
+    if (area_number_ != 0 && !area_keys_held_) {
+        // "Forward" is up the picture, also when it looks straight down.
+        const glm::vec3 ahead = area_shot_.rotation * glm::vec3(0.0f, 0.0f, -1.0f), up = area_shot_.rotation * glm::vec3(0.0f, 1.0f, 0.0f);
+        const glm::vec3 f = std::sqrt(ahead.x * ahead.x + ahead.z * ahead.z) > 0.3f ? ahead : up;
+        if (std::fabs(f.x) + std::fabs(f.z) > 1e-3f) area_yaw_ = std::atan2(-f.x, -f.z);
+    }
+}
+
 void ScenePlaybackManager::UpdateCamera() {
     if (!playback_camera_) return;
+    GiveCameraBack();
     if (auto camera_transform = playback_camera_->GetTransform()) {
         // Without a Camera Rig, playback observes the camera transform; it does
         // not impose a camera mode or a hard-coded gameplay offset. With one
@@ -322,7 +397,9 @@ void ScenePlaybackManager::UpdateCamera() {
                 last_dt_);
             camera_transform->SetWorldPosition(pos);
         }
+        PlaceAreaCamera();
         camera_position_ = camera_transform->GetWorldPosition();
+        area_shown_rotation_ = camera_transform->GetWorldRotation();
     }
 }
 
@@ -330,6 +407,19 @@ void ScenePlaybackManager::UpdateMouseLook() {
     if (!player_entity_) return;
     auto player_transform = player_entity_->GetTransform();
     if (!player_transform) return;
+    GiveCameraBack();
+    if (area_number_ != 0) {
+        // The camera is not the player's to turn: the mouse and the stick point somewhere in the picture.
+        const bool points = std::abs(mouse_delta_x_) + std::abs(mouse_delta_y_) > 0.5f || std::abs(stick_look_x_) + std::abs(stick_look_y_) > 1e-4f;
+        look_rests_ = points ? 0.0f : look_rests_ + last_dt_;
+        if (HasInputFocus() && points) {
+            area_aim_ += glm::vec2(mouse_delta_x_, -mouse_delta_y_) * 0.012f * look_scale_ + glm::vec2(stick_look_x_, stick_look_y_) * 6.0f;
+            if (const float l = glm::length(area_aim_); l > 1.0f) area_aim_ /= l;
+        }
+        mouse_delta_x_ = mouse_delta_y_ = 0.0f;
+        stick_look_x_ = stick_look_y_ = 0.0f;
+        return;
+    }
 
     // While the cursor is captured the host (main.cpp) feeds raw GLFW deltas
     // through OnMouseDelta() â€” ImGui's NoMouse flag zeros io.MousePos so we
@@ -545,6 +635,11 @@ void ScenePlaybackManager::DriveMovement(float delta_time) {
         in.forward = glm::vec3(-std::sin(orbit_yaw_), 0.0f, -std::cos(orbit_yaw_));
         in.right = glm::vec3(std::cos(orbit_yaw_), 0.0f, -std::sin(orbit_yaw_));
     }
+    if (area_number_ != 0) {
+        if (glm::length(in.move) < 0.1f) area_keys_held_ = false;
+        in.forward = glm::vec3(-std::sin(area_yaw_), 0.0f, -std::cos(area_yaw_));
+        in.right = glm::vec3(std::cos(area_yaw_), 0.0f, -std::sin(area_yaw_));
+    }
     move_intent_ = in.forward * in.move.y + in.right * in.move.x;
     move_intent_.y = 0.0f;
     if (glm::length(move_intent_) > 1.0f) move_intent_ = glm::normalize(move_intent_);
@@ -607,7 +702,8 @@ void ScenePlaybackManager::DriveMovement(float delta_time) {
         glm::vec3 want(0.0f);
         float rate = camera_rig_.turn_rate;
         if (face_on_) { want = face_dir_; rate = face_rate_; }
-        else if (orbit_active_ && glm::length(move_intent_) > 0.1f) want = move_intent_;
+        else if (area_number_ != 0 && (look_rests_ < 1.0f || rig_aiming_) && glm::length(area_aim_) > 0.3f) want = in.right * area_aim_.x + in.forward * area_aim_.y;
+        else if ((orbit_active_ || area_number_ != 0) && glm::length(move_intent_) > 0.1f) want = move_intent_;
         want.y = 0.0f;
         glm::vec3 fwd = pt->GetForward();
         fwd.y = 0.0f;
@@ -634,6 +730,7 @@ void ScenePlaybackManager::TeleportPlayer(const glm::vec3& position, const glm::
     auto t = player_entity_->GetTransform();
     t->SetWorldPosition(position);
     t->SetWorldRotation(rotation);
+    GiveCameraBack();
     if (camera_local && playback_camera_) playback_camera_->GetTransform()->SetLocalRotation(*camera_local);
     if (physics_world_ && player_char_id_ != 0xFFFFFFFFu)
         physics_world_->set_character_position(player_char_id_, position + player_collider_offset_);

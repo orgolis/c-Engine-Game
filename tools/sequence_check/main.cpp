@@ -180,6 +180,35 @@ int main() {
         check(s.track_count() == 2, "an out-of-range remove does nothing");
     }
 
+    // ---- 10. cues: cameras, events, captions, the dark (GAM-5) ------------------
+    {
+        Sequence s;
+        s.set_duration(10.0f);
+        const auto cue = [&](SequenceCue::Kind k, float t, float secs, uint64_t obj = 0, const char* text = "") { SequenceCue c; c.kind = k; c.time = t; c.seconds = secs; c.object = obj; c.text = text; return s.add_cue(c); };
+        cue(SequenceCue::Camera, 4.0f, 1.0f, 22);
+        check(cue(SequenceCue::Camera, 1.0f, 0.0f, 11) == 0, "an earlier cue goes before");
+        cue(SequenceCue::Caption, 2.0f, 3.0f, 0, "one");
+        cue(SequenceCue::Caption, 3.0f, 0.5f, 0, "two");
+        check(s.camera_at(0.5f) == -1, "before its first camera the picture is the player's");
+        check(s.camera_at(1.0f) >= 0 && s.cues()[static_cast<size_t>(s.camera_at(3.9f))].object == 11 && s.cues()[static_cast<size_t>(s.camera_at(9.0f))].object == 22, "a camera stays until the next one");
+        check(!s.caption_at(1.9f) && s.caption_at(2.5f) && s.caption_at(2.5f)->text == "one" && s.caption_at(3.2f)->text == "two", "a caption stands for its time, the next one takes its place");
+        check(!s.caption_at(3.7f), "and the one before does not come back");
+        cue(SequenceCue::Dark, 5.0f, 2.0f);
+        cue(SequenceCue::Light, 8.0f, 1.0f);
+        check(near(s.dark_at(4.9f), 0.0f) && near(s.dark_at(6.0f), 0.5f) && near(s.dark_at(7.5f), 1.0f) && near(s.dark_at(8.5f), 0.5f) && near(s.dark_at(9.5f), 0.0f), "it gets dark, stays dark, and gets light again");
+        Sequence h;
+        h.set_duration(10.0f);
+        for (const auto& [k, t] : {std::pair{SequenceCue::Dark, 0.0f}, std::pair{SequenceCue::Light, 1.0f}}) { SequenceCue c; c.kind = k; c.time = t; c.seconds = 2.0f; h.add_cue(c); }
+        check(near(h.dark_at(1.0f), 0.5f) && near(h.dark_at(2.0f), 0.25f), "light from half dark begins there, without a jump");
+        s.cues()[0].time = 9.0f;
+        s.sort_cues();
+        check(s.cues().back().object == 11, "a cue that is moved finds its place");
+        Track& tr = s.add_track(5, TrackTarget::PositionX);
+        Sequence::set_key(tr, 1.0f, 3.0f);
+        Sequence::set_key(tr, 1.0f, 4.0f);
+        check(tr.curve.size() == 1 && near(tr.curve.evaluate(1.0f), 4.0f), "keyed again at the same time: the key changes, no second one");
+    }
+
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     if (g_fail) std::printf("FAIL sequence_check\n");
     return g_fail ? 1 : 0;

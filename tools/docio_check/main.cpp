@@ -446,6 +446,29 @@ int main() {
         check("a duplicated track collapses to one", r.track_count() == 1);
     }
 
+    std::printf("\n[group] sequence — cues\n");
+    {
+        Sequence s;
+        s.holds_player = false;
+        s.skippable = false;
+        SequenceCue c;
+        c.kind = SequenceCue::Caption; c.time = 1.5f; c.seconds = 2.25f; c.text = "Two lines:\nwith = and \\ in it";
+        s.add_cue(c);
+        c = {};
+        c.kind = SequenceCue::Camera; c.time = 0.5f; c.object = 4556123987123409812ull;
+        s.add_cue(c);
+        c = {};
+        c.kind = SequenceCue::Event; c.time = 3.0f; c.text = "gate.open"; c.param = "north";
+        s.add_cue(c);
+        Sequence r;
+        sequence_from_text(sequence_to_text(s), r);
+        check("the cues come back, in their order", r.cues().size() == 3 && r.cues()[0].kind == SequenceCue::Camera && r.cues()[0].object == 4556123987123409812ull &&
+              r.cues()[1].text == "Two lines:\nwith = and \\ in it" && r.cues()[1].seconds == 2.25f && r.cues()[2].text == "gate.open" && r.cues()[2].param == "north");
+        check("and how it is watched", !r.holds_player && !r.skippable);
+        sequence_from_text("DURATION=3\nCUE.0.KIND=Nonsense\nCUE.0.TIME=-4\nCUE.9.TEXT=x\n", r);
+        check("a file from before has none of it set", r.holds_player && r.skippable && r.cues().size() == 2 && r.cues()[0].time == 0.0f);
+    }
+
     std::printf("\n[group] sequence — garbage never throws\n");
     {
         Sequence r;

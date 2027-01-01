@@ -22,6 +22,7 @@
 #include "command_palette.h"
 #include "editor_extensions.h"
 #include "ecs/gameplay_contacts.h"
+#include "play_sequences.h"
 #include "scene_playback_manager.h"
 #include "ecs_bridge.h"
 
@@ -587,6 +588,9 @@ bool api_ui_text(void*, const char* path, const char* id, char* out, int size) {
     copy_out(!t.empty() ? t.c_str() : path && id && schizo::editor::play_ui().shown(path) ? schizo::editor::play_ui().entered().c_str() : "", out, size);
     return !t.empty();
 }
+bool api_play_cutscene(void* ctx, const char* path) { return path && C(ctx)->cutscene && C(ctx)->cutscene->start(path); }
+void api_skip_cutscene(void* ctx) { if (C(ctx)->cutscene) C(ctx)->cutscene->skip(); }
+bool api_cutscene_plays(void* ctx) { return C(ctx)->cutscene && C(ctx)->cutscene->running(); }
 bool api_start_talk(void* ctx, uint32_t e, uint32_t other, const char* dialogue) {
     ecs::World *w, *w2; ecs::Entity ent, with = ecs::null_entity;
     if (!gp_entity(ctx, e, w, ent)) return false;
@@ -852,6 +856,7 @@ int api_get_setting(void*, const char* name, char* out, int size) {
     if (name && std::strcmp(name, "engine.dialogue") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.map") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.behavior") == 0) return copy_out("1", out, size);
+    if (name && std::strcmp(name, "engine.cutscene") == 0) return copy_out("1", out, size);
     return copy_out(name ? schizo::editor::play_settings().get(name) : std::string(), out, size);
 }
 int api_next_setting(void*, const char* name, char* out, int size) {
@@ -1238,8 +1243,8 @@ unsigned api_camera_target(void* ctx,unsigned who,float range) {
     auto* c=C(ctx);
     if(!gp_entity(ctx,who,w,e)||!c->playback)return 0;
     auto* cam=c->playback->GetPlaybackCamera();if(!cam)return 0;
-    auto p=cam->GetTransform()->GetWorldPosition();
-    auto d=cam->GetTransform()->GetWorldRotation()*glm::vec3(0,0,-1);
+    const auto aim=c->playback->GetAim();
+    auto p=aim.from,d=aim.along;
     float hit[3];unsigned part=0;
     if(api_raycast(ctx,&p.x,&d.x,range,hit,&part) && api_combat_owner(ctx,part)!=who)
         range=glm::distance(p,glm::vec3(hit[0],hit[1],hit[2]))+.12f;
@@ -1469,6 +1474,9 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     api.ui_text            = &api_ui_text;
     api.start_talk         = &api_start_talk;
     api.end_talk           = &api_end_talk;
+    api.play_cutscene      = &api_play_cutscene;
+    api.skip_cutscene      = &api_skip_cutscene;
+    api.cutscene_plays     = &api_cutscene_plays;
     api.talk_line          = &api_talk_line;
     api.map_marker         = &api_map_marker;
     api.map_unmark         = &api_map_unmark;

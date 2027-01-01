@@ -872,6 +872,110 @@ int main() {
         failures += ok ? 0 : 1;
     }
 
+    // [20] Joints (PHY-2): what holds two bodies together, drives them, and breaks.
+    {
+        bool ok = true;
+        std::string told;
+        const auto say = [&](const char* what, bool good) { ok = ok && good; told += std::string(good ? " " : " !!") + what; };
+        const auto box = [](PhysicsWorld& w, glm::vec3 at, glm::vec3 half, MotionType m, float mass = 10.0f) {
+            BodyDesc d; d.shape = ShapeType::Box; d.half_extents = half; d.position = at; d.motion = m; d.mass = mass; return w.add_body(d);
+        };
+        const auto run = [](PhysicsWorld& w, int n) { for (int i = 0; i < n; ++i) w.step(1.0f / 60.0f); };
+        {   // A flap on a hinge in the air falls to its limit and hangs there, its edge where it was.
+            PhysicsWorld w; w.init();
+            const BodyId flap = box(w, {0.5f, 5, 0}, {0.5f, 0.05f, 0.5f}, MotionType::Dynamic);
+            JointDesc d; d.kind = JointDesc::Hinge; d.a = flap; d.point = {0, 5, 0}; d.axis = {0, 0, 1}; d.limited = true; d.least = -0.7f; d.most = 0.2f;
+            const JointId j = w.add_joint(d);
+            float pull = 0.0f;                      // the last one before it fell asleep: what rests is not reckoned any more
+            for (int i = 0; i < 240; ++i) { run(w, 1); if (const float f = w.joint_state(j).force; f > 0.0f) pull = f; }
+            const auto s = w.get_state(flap);
+            say("a hinge with a limit", std::fabs(w.joint_state(j).at + 0.7f) < 0.03f && glm::distance(s.position + s.rotation * glm::vec3(-0.5f, 0, 0), glm::vec3(0, 5, 0)) < 0.02f);
+            say("bears what hangs on it", pull > 40.0f && pull < 130.0f);
+            w.translate_world({-300, 0, 40});
+            run(w, 60);
+            say("the world moves", glm::distance(w.get_state(flap).position, s.position + glm::vec3(-300, 0, 40)) < 0.02f);
+        }
+        {   // A motor turns a wheel, and lets go of it.
+            PhysicsWorld w; w.init({0, 0, 0});
+            const BodyId wheel = box(w, {0, 5, 0}, {1, 0.1f, 1}, MotionType::Dynamic);
+            JointDesc d; d.kind = JointDesc::Hinge; d.a = wheel; d.point = {0, 5, 0}; d.axis = {0, 1, 0}; d.motor_speed = 1.0f; d.motor_force = 1000.0f;
+            const JointId j = w.add_joint(d);
+            run(w, 60);
+            say("a motor", std::fabs(w.joint_state(j).at - 1.0f) < 0.05f);
+            w.drive_joint(j, 0.0f, 1000.0f);
+            run(w, 30);
+            const float stopped = w.joint_state(j).at;
+            run(w, 60);
+            say("held still", std::fabs(w.joint_state(j).at - stopped) < 0.01f);
+        }
+        {   // A drawer goes along its axis only, and no further than it may.
+            PhysicsWorld w; w.init();
+            const BodyId drawer = box(w, {0, 5, 0}, {0.3f, 0.1f, 0.3f}, MotionType::Dynamic);
+            JointDesc d; d.kind = JointDesc::Slider; d.a = drawer; d.point = {0, 5, 0}; d.axis = {1, 0, 0}; d.limited = true; d.least = 0.0f; d.most = 0.5f;
+            const JointId j = w.add_joint(d);
+            w.set_linear_velocity(drawer, {2, 0, 0});
+            run(w, 120);
+            const auto p = w.get_state(drawer).position;
+            say("a slider", p.x > 0.3f && p.x < 0.52f && std::fabs(p.y - 5.0f) < 0.02f && std::fabs(w.joint_state(j).at - p.x) < 0.02f);
+        }
+        {   // A rod keeps its length, a spring gives.
+            PhysicsWorld w; w.init();
+            const BodyId a = box(w, {0, 5, 0}, glm::vec3(0.1f), MotionType::Dynamic), b = box(w, {3, 5, 0}, glm::vec3(0.1f), MotionType::Dynamic);
+            JointDesc d; d.kind = JointDesc::Spring; d.a = a; d.point = {0, 5, 0}; d.far_end = {0, 6, 0}; d.swings = 0.0f;
+            const JointId rod = w.add_joint(d);
+            d.a = b; d.point = {3, 5, 0}; d.far_end = {3, 6, 0}; d.swings = 1.0f; d.damping = 1.0f;
+            const JointId spring = w.add_joint(d);
+            run(w, 600);
+            say("a rod", std::fabs(w.joint_state(rod).at - 1.0f) < 0.01f);
+            say("a spring", w.joint_state(spring).at > 1.2f && w.joint_state(spring).at < 1.3f);      // g / (2 pi)^2 = 0.25 m lower
+        }
+        {   // A bridge of planks holds a crate, and breaks under a heavy one.
+            for (const bool heavy : {false, true}) {
+                PhysicsWorld w; w.init();
+                std::vector<BodyId> planks;
+                for (int i = 0; i < 8; ++i) planks.push_back(box(w, {static_cast<float>(i), 5, 0}, {0.48f, 0.05f, 1}, MotionType::Dynamic, 20.0f));
+                std::vector<JointId> joints;
+                for (int i = 0; i <= 8; ++i) {
+                    JointDesc d; d.kind = JointDesc::Hinge; d.axis = {0, 0, 1}; d.point = {static_cast<float>(i) - 0.5f, 5, 0}; d.holds = 12000.0f;
+                    d.a = planks[static_cast<size_t>(std::min(i, 7))]; d.b = i == 0 || i == 8 ? kInvalidBody : planks[static_cast<size_t>(i - 1)];
+                    joints.push_back(w.add_joint(d));
+                }
+                box(w, {3.5f, 5.8f, 0}, glm::vec3(0.4f), MotionType::Dynamic, heavy ? 3000.0f : 50.0f);
+                run(w, 180);
+                const auto broken = w.take_broken_joints();
+                const bool there = std::all_of(joints.begin(), joints.end(), [&](JointId j) { return w.has_joint(j); });
+                say(heavy ? "too much breaks it" : "a bridge holds", heavy ? !broken.empty() && broken.front().second > 12000.0f && !w.has_joint(broken.front().first) : broken.empty() && there);
+            }
+        }
+        {   // Joined to something that is carried off: it comes along. What goes takes its joints with it.
+            PhysicsWorld w; w.init({0, 0, 0});
+            BodyId wall = box(w, {0, 5, 0}, glm::vec3(0.5f), MotionType::Static);
+            const BodyId lamp = box(w, {1.2f, 5, 0}, glm::vec3(0.5f), MotionType::Dynamic);
+            JointDesc d; d.kind = JointDesc::Fixed; d.a = lamp; d.b = wall; d.point = {0.6f, 5, 0};
+            const JointId j = w.add_joint(d);
+            wall = w.make_carried(wall);
+            for (int i = 1; i <= 120; ++i) { w.move_kinematic(wall, {0, 5, 0.02f * static_cast<float>(i)}, glm::quat(1, 0, 0, 0), 1.0f / 60.0f); w.step(1.0f / 60.0f); }
+            say("carried along", w.has_joint(j) && glm::distance(w.get_state(lamp).position, glm::vec3(1.2f, 5, 2.4f)) < 0.05f);
+            w.remove_body(wall);
+            run(w, 10);
+            say("gone with its body", !w.has_joint(j));
+        }
+        {   // A door that is half open when it is made knows where it is shut, and two that overlap do not fight.
+            PhysicsWorld w; w.init({0, 0, 0});
+            const BodyId frame = box(w, {0, 1, 0}, {0.1f, 1, 0.1f}, MotionType::Static);
+            BodyDesc b; b.shape = ShapeType::Box; b.half_extents = {0.5f, 1, 0.05f}; b.motion = MotionType::Dynamic; b.mass = 10.0f;
+            b.rotation = glm::angleAxis(0.8f, glm::vec3(0, 1, 0)); b.position = b.rotation * glm::vec3(0.5f, 1, 0);
+            const BodyId door = w.add_body(b);
+            JointDesc d; d.kind = JointDesc::Hinge; d.a = door; d.b = frame; d.point = {0, 1, 0}; d.axis = {0, 1, 0}; d.limited = true; d.least = 0; d.most = 1.5f;
+            d.begun = true; d.began_at = {0.5f, 1, 0};
+            const JointId j = w.add_joint(d);
+            run(w, 30);
+            say("half open", std::fabs(w.joint_state(j).at - 0.8f) < 0.02f && glm::distance(w.get_state(door).position, b.position) < 0.02f);
+        }
+        std::printf("  [20] joints:%s -> %s\n", told.c_str(), ok ? "OK" : "FAIL");
+        failures += ok ? 0 : 1;
+    }
+
     std::printf("physics_check: %s\n", failures == 0 ? "ALL OK" : "FAILURES");
     return failures == 0 ? 0 : 1;
 }

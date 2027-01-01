@@ -337,6 +337,10 @@ typedef struct SchizoScriptApi {
     // What an agent does when (0.9.67; engine.behavior): a behavior of the project, "" the one every agent has.
     bool  (*agent_behave)(void* ctx, unsigned e, const char* behavior);
     int   (*agent_step)(void* ctx, unsigned e, char* out, int size);    // the step it is at
+    // Cutscenes (0.9.68; engine.cutscene): a .seq file of the project, seen by everybody in an online game.
+    bool  (*play_cutscene)(void* ctx, const char* path);
+    void  (*skip_cutscene)(void* ctx);
+    bool  (*cutscene_plays)(void* ctx);
 
 } SchizoScriptApi;
 

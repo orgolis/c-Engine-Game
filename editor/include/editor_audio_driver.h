@@ -133,6 +133,18 @@ public:
         }
     }
 
+    /// A sound file once, at a place of the world or everywhere.
+    void once(const std::string& file, const glm::vec3* at) {
+        if (!engine_.running()) return;
+        const auto [it, fresh] = lines_.try_emplace(file, gws::audio::kInvalidClip);
+        if (fresh && (it->second = engine_.load_file(file)) == gws::audio::kInvalidClip) spdlog::warn("[audio] '{}' cannot be played", file);
+        if (it->second == gws::audio::kInvalidClip) return;
+        gws::audio::VoiceParams p;
+        p.spatial = at != nullptr;
+        if (at) { p.position = *at; p.radius = 40.0f; }
+        engine_.play(it->second, p);
+    }
+
     /// A line of a dialogue: the one before it stops. "": silence.
     void say(const std::string& file) {
         if (said_ != gws::audio::kInvalidVoice) engine_.stop(said_);

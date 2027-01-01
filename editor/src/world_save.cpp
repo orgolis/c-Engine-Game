@@ -157,7 +157,7 @@ ecs::PlaySave save_world(ScenePlaybackManager& play, EcsSceneBridge& bridge, con
         s.has_player = true;
         s.position   = player->GetTransform()->GetWorldPosition() - shift;
         s.rotation   = player->GetTransform()->GetWorldRotation();
-        if (camera) s.camera = camera->GetTransform()->GetLocalRotation();
+        if (play.GetPlaybackCamera()) s.camera = play.OwnCameraRotation();
     }
 
     // The world flags, the player, and what the game keeps of its own.

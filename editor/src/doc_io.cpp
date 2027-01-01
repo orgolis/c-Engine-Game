@@ -7,6 +7,7 @@
 #include "assets/exact_numbers.h"
 #include "assets/permanent_id.h"
 
+#include <map>
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -616,6 +617,24 @@ bool save_anim_graph(const std::string& path, const AnimGraph& g) {
 // Sequence
 // ===========================================================================
 
+namespace {
+// One line of the file each, whatever is written in it.
+std::string one_line(const std::string& s) {
+    std::string out;
+    for (const char c : s) { if (c == '\n') out += "\\n"; else if (c == '\\') out += "\\\\"; else if (c != '\r') out += c; }
+    return out;
+}
+std::string many_lines(const std::string& s) {
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '\\' || i + 1 >= s.size()) { out += s[i]; continue; }
+        ++i;
+        out += s[i] == 'n' ? '\n' : s[i];
+    }
+    return out;
+}
+}  // namespace
+
 std::string sequence_to_text(const Sequence& s) {
     std::ostringstream o;
     gws::assets::exact_numbers(o);
@@ -630,6 +649,16 @@ std::string sequence_to_text(const Sequence& s) {
         o << "TRACK." << n << ".CURVE="   << curve_to_text(t.curve) << "\n";
         ++n;
     }
+    o << "HOLDS_PLAYER=" << (s.holds_player ? 1 : 0) << "\n";
+    o << "SKIPPABLE=" << (s.skippable ? 1 : 0) << "\n";
+    n = 0;
+    for (const SequenceCue& c : s.cues()) {
+        const std::string head = "CUE." + std::to_string(n++) + ".";
+        o << head << "KIND=" << cue_kind_name(c.kind) << "\n" << head << "TIME=" << c.time << "\n" << head << "SECONDS=" << c.seconds << "\n";
+        if (c.object) o << head << "OBJECT=" << gws::assets::permanent_id_text(c.object) << "\n";
+        if (!c.text.empty())  o << head << "TEXT=" << one_line(c.text) << "\n";
+        if (!c.param.empty()) o << head << "PARAM=" << one_line(c.param) << "\n";
+    }
     return o.str();
 }
 
@@ -637,6 +666,8 @@ void sequence_from_text(const std::string& text, Sequence& out) {
     struct RawTrack { uint64_t entity = 0; TrackTarget target = TrackTarget::PositionX;
                       bool enabled = true; Curve curve; bool seen = false; };
     std::unordered_map<int, RawTrack> tracks;
+    std::map<int, SequenceCue> cues;
+    bool holds = true, skips = true;
     float duration = 5.0f;
 
     std::istringstream in(text);
@@ -647,8 +678,23 @@ void sequence_from_text(const std::string& text, Sequence& out) {
         if (t.empty() || t[0] == '#') continue;
         if (!split_kv(t, key, value)) continue;
 
+        if (key == "HOLDS_PLAYER") { holds = parse_bool(value); continue; }
+        if (key == "SKIPPABLE") { skips = parse_bool(value); continue; }
         if (key == "DURATION") { duration = parse_float(trim(value), 5.0f); continue; }
         if (!split_indexed(key, prefix, idx, field)) continue;
+        if (prefix == "CUE" && cues.size() < 10000) {
+            SequenceCue& c = cues[idx];
+            if (field == "KIND") {
+                for (int k = 0; k < SequenceCue::Count; ++k)
+                    if (trim(value) == cue_kind_name(static_cast<SequenceCue::Kind>(k))) c.kind = static_cast<SequenceCue::Kind>(k);
+            }
+            else if (field == "TIME")    c.time    = std::max(parse_float(trim(value), 0.0f), 0.0f);
+            else if (field == "SECONDS") c.seconds = std::max(parse_float(trim(value), 0.0f), 0.0f);
+            else if (field == "OBJECT")  c.object  = gws::assets::read_permanent_id(trim(value));
+            else if (field == "TEXT")    c.text    = many_lines(trim(value));
+            else if (field == "PARAM")   c.param   = many_lines(trim(value));
+            continue;
+        }
         if (prefix != "TRACK") continue;
 
         RawTrack& r = tracks[idx];
@@ -660,6 +706,11 @@ void sequence_from_text(const std::string& text, Sequence& out) {
     }
 
     out.tracks().clear();
+    out.cues().clear();
+    for (auto& kv : cues) out.cues().push_back(std::move(kv.second));
+    out.sort_cues();
+    out.holds_player = holds;
+    out.skippable = skips;
     out.set_duration(duration);
 
     std::vector<int> keys;

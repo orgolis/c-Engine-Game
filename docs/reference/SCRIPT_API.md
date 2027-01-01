@@ -6,7 +6,7 @@ One shared C table is exposed identically to all three scripting backends (Pytho
 so every verb below is callable from any of them. The table is the contract: its layout is
 static_asserted, and adding a verb once exposes it everywhere.
 
-**180 verbs** exposed.
+**183 verbs** exposed.
 
 | signature | notes |
 |---|---|
@@ -190,4 +190,7 @@ static_asserted, and adding a verb once exposes it everywhere.
 | `void  (*show_notice)(void* ctx, const char* text, const char* icon)` |  |
 | `bool  (*agent_behave)(void* ctx, unsigned e, const char* behavior)` | What an agent does when (0.9.67; engine.behavior): a behavior of the project, "" the one every agent has. |
 | `int   (*agent_step)(void* ctx, unsigned e, char* out, int size)` | the step it is at |
+| `bool  (*play_cutscene)(void* ctx, const char* path)` | Cutscenes (0.9.68; engine.cutscene): a .seq file of the project, seen by everybody in an online game. |
+| `void  (*skip_cutscene)(void* ctx)` |  |
+| `bool  (*cutscene_plays)(void* ctx)` |  |
 

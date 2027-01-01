@@ -11,6 +11,8 @@
 |---|---|
 | [Player and saving](systems/PLAYER_AND_SAVING.md) | a player that works at once, save slots, checkpoints |
 | [Movement](systems/MOVEMENT.md) | walking, sliding, climbing, gliding, swimming, the cameras |
+| [Cutscenes](systems/CUTSCENES.md) | the Timeline in a game: cameras, events, sounds, captions |
+| [Joints](systems/JOINTS.md) | hinges, sliders, springs, a bridge that breaks |
 | [Weapons and gear](systems/WEAPONS_AND_GEAR.md) | guns, armour, mods, loot |
 | [Quests, recipes and shops](systems/QUESTS_CRAFTING_SHOPS.md) | what a quest asks for, crafting, trading, and their screens |
 | [Building, machines and storage](systems/BUILDING.md) | what players can build, conveyors, power, chests |
@@ -34,6 +36,7 @@
 | [Online play](systems/ONLINE_PLAY.md) | hosted co-op, raids and duels, lobby codes |
 | [Exporting a game](EXPORTING_A_GAME.md) | a folder a player can start without tools |
 | [An AI assistant](AI_ASSISTANT.md) | it sees the open editor and changes the scene live |
+| [Accounts, groups and shared projects](systems/ACCOUNTS.md) | working on a project with others, in the Hub and the editor |
 | [The test game](systems/TEST_GAME.md) | a small complete game made with the engine |
 
 ## The world and the picture

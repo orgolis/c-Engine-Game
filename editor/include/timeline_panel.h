@@ -5,6 +5,10 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
+
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 #include "document_bar.h"
 
@@ -24,6 +28,17 @@ struct TimelineState {
     /// transforms every frame would fight the gizmo, and whoever touched the
     /// mouse last would win.
     bool  scrubbing = false;
+
+    /// The picture is seen through the cameras of the sequence. `shown`: now it is, from here
+    /// (view_camera); switched off by the caller before the panel is drawn, so a closed one shows none.
+    bool      through = false, shown = false;
+    glm::vec3 position{0.0f};
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    float     fov = 0.0f;
+
+    /// Where the objects stood before the timeline moved them: Stop puts them back.
+    struct Before { uint64_t id; glm::vec3 position; glm::quat rotation; glm::vec3 scale; };
+    std::vector<Before> before;
 };
 
 void draw_timeline_panel(bool& open,

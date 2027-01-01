@@ -26,6 +26,8 @@
 #include "physics_ray.h"
 #include "play_camera_mode.h"
 #include "play_contacts.h"
+#include "play_cameras.h"
+#include "play_joints.h"
 #include "play_movers.h"
 #include "play_loop.h"
 #include "play_settings.h"
@@ -219,6 +221,8 @@ pt::Report play(const gws::scenario::Scenario& s, Notes& notes) {
     ed::ScriptApi            api;
     ed::PlayContacts         contacts;
     ed::PlayMovers movers;
+    ed::PlayCameras cameras;
+    ed::PlayJoints joints;
     double                   script_time = 0.0;
     ecs::CameraRig           rig;
     ed::RegisterScriptHosts(scripts);
@@ -261,6 +265,8 @@ pt::Report play(const gws::scenario::Scenario& s, Notes& notes) {
         ed::SetPlayerMoves(play, bridge);
         play.SetCameraRig(ed::play_camera_rig(w, entity_of_player(play, bridge), {}, rig), false);
         movers.frame(scene, bridge, play, dt);
+        cameras.frame(scene, bridge, play, dt);
+        joints.frame(scene, bridge, play);
         play.Update(dt);
         contacts.frame(scene, bridge, play);
 

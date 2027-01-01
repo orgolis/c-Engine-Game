@@ -11,6 +11,8 @@
 #include "npc_agent_component.h"
 #include "play_ui.h"                 // ui_output_srgb
 #include "scene.h"
+#include "play_cameras.h"
+#include "play_joints.h"
 #include "scene_playback_manager.h"
 
 #include "ecs/components.h"
@@ -265,6 +267,79 @@ void add_triggers(const Look& look, lines::List& to) {
     });
 }
 
+/// Joints: the point, its axis and how far it goes, and a line to what it hangs on.
+void add_joints(const Look& look, lines::List& to) {
+    if (!look.scene) return;
+    each_component<schizo::ecs::ObjectJoint>(look, [&](const schizo::ecs::ObjectJoint& j, const schizo::ecs::Transform&, schizo::ecs::Entity e) {
+        const auto own = look.bridge->object_of(static_cast<uint32_t>(e));
+        if (!own || j.broken) return;
+        const auto* t = own->GetTransform();
+        const glm::quat turn = t->GetWorldRotation();
+        const glm::vec3 at = t->GetWorldPosition() + turn * (t->GetWorldScale() * j.point);
+        if (!near_enough(look, at, 2.0f)) return;
+        const auto line = [&](const glm::vec3& a, const glm::vec3& b) { to.push_back({a, b, lines::kMoving}); };
+        for (int k = 0; k < 3; ++k) { glm::vec3 d(0.0f); d[k] = 0.08f; line(at - d, at + d); }
+        const auto other = joint_partner(j, *look.scene, *own);
+        if (j.kind == schizo::ecs::ObjectJoint::Spring) {
+            // A zigzag between its ends.
+            const auto* o = other ? other->GetTransform() : nullptr;
+            const glm::vec3 end = o ? o->GetWorldPosition() + o->GetWorldRotation() * (o->GetWorldScale() * j.other_point) : j.other_point;
+            const glm::vec3 along = end - at;
+            if (glm::length(along) < 1e-3f) return;
+            const glm::vec3 side = glm::normalize(glm::cross(along, std::fabs(along.y) > 0.9f * glm::length(along) ? glm::vec3(1, 0, 0) : glm::vec3(0, 1, 0))) * 0.1f;
+            glm::vec3 from = at;
+            for (int k = 1; k <= 12; ++k) {
+                const glm::vec3 next = at + along * (static_cast<float>(k) / 12.0f) + (k == 12 ? glm::vec3(0.0f) : k % 2 ? side : -side);
+                line(from, next);
+                from = next;
+            }
+            return;
+        }
+        if (other) line(at, other->GetTransform()->GetWorldPosition());
+        if (j.kind != schizo::ecs::ObjectJoint::Hinge && j.kind != schizo::ecs::ObjectJoint::Slider) return;
+        const glm::vec3 axis = turn * (glm::length(j.axis) > 1e-5f ? glm::normalize(j.axis) : glm::vec3(0, 1, 0));
+        if (j.kind == schizo::ecs::ObjectJoint::Slider) {
+            const float now = look.play ? j.at : 0.0f;
+            line(at + axis * ((j.limited ? j.least : -1.0f) - now), at + axis * ((j.limited ? j.most : 1.0f) - now));
+            return;
+        }
+        line(at - axis * 0.5f, at + axis * 0.5f);
+        // From the middle of the object, as far round as it may go.
+        glm::vec3 arm = t->GetWorldPosition() - at;
+        arm -= axis * glm::dot(arm, axis);
+        if (glm::length(arm) < 0.05f) return;
+        const float least = j.limited ? j.least : -180.0f, most = j.limited ? j.most : 180.0f, now = look.play ? j.at : 0.0f;
+        glm::vec3 from = at;
+        for (int k = 0; k <= 24; ++k) {
+            const glm::vec3 next = at + glm::angleAxis(glm::radians(least + (most - least) * static_cast<float>(k) / 24.0f - now), axis) * arm;
+            if (k > 0 || j.limited) line(from, next);
+            from = next;
+        }
+        if (j.limited) line(from, at);
+    });
+}
+
+/// Camera Areas: the box, and where the camera stands for a player in the middle of it.
+void add_camera_areas(const Look& look, lines::List& to) {
+    if (!look.scene) return;
+    each_component<schizo::ecs::CameraArea>(look, [&](const schizo::ecs::CameraArea& area, const schizo::ecs::Transform&, schizo::ecs::Entity e) {
+        const auto own = look.bridge->object_of(static_cast<uint32_t>(e));
+        if (!own) return;
+        const glm::vec3 at = own->GetTransform()->GetWorldPosition();
+        if (!near_enough(look, at, glm::length(area.size) * 0.5f)) return;
+        const glm::mat3 turned(own->GetTransform()->GetWorldRotation());
+        lines::box(to, at, glm::mat3(turned[0] * area.size.x * 0.5f, turned[1] * area.size.y * 0.5f, turned[2] * area.size.z * 0.5f), lines::kTrigger);
+        const auto there = camera_area_scene(area, *look.scene, own, at - glm::vec3(0.0f, area.size.y * 0.5f - 0.9f, 0.0f));
+        const auto line = [&](const glm::vec3& a, const glm::vec3& b) { to.push_back({a, b, lines::kTrigger}); };
+        for (size_t i = 0; there.rail.size() > 1 && i + 1 < there.rail.size() * 8 - 7; ++i)
+            line(schizo::ecs::curve_point(there.rail, static_cast<float>(i) / 8.0f), schizo::ecs::curve_point(there.rail, static_cast<float>(i + 1) / 8.0f));
+        const auto shot = schizo::ecs::camera_area_shot(area, there, [](const glm::vec3&, const glm::vec3&, float) { return -1.0f; });
+        glm::vec3 corner[4];
+        for (int k = 0; k < 4; ++k) corner[k] = shot.position + shot.rotation * glm::vec3(k == 0 || k == 3 ? -0.8f : 0.8f, k < 2 ? -0.45f : 0.45f, -1.2f);
+        for (int k = 0; k < 4; ++k) { line(shot.position, corner[k]); line(corner[k], corner[(k + 1) % 4]); }
+    });
+}
+
 void add_fog(const Look& look, lines::List& to) {
     bool some = false;
     each_near<sc::FogVolumeComponent>(look, [&](const sc::Entity& e, const sc::Transform& at) {
@@ -348,9 +423,11 @@ void DebugView::Parts::gather(const Look& look) {
     other_was.swap(others);
     others.clear();
     if (look.show.triggers) add_triggers(look, others);
+    if (look.show.triggers) add_camera_areas(look, others);
     if (look.show.lights)   add_lights(look, others);
     if (look.show.senses)   add_senses(look, others);
     if (look.show.colliders) add_hit_parts(look, others);
+    if (look.show.colliders) add_joints(look, others);
     if (look.show.fog)      add_fog(look, others);
 
     if (!changed && same(others, other_was)) return;

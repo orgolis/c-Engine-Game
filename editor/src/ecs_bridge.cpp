@@ -739,6 +739,7 @@ void EcsSceneBridge::clear_play() {
     // Entities no object stands for. The flags' own is kept: the logic graph and a
     // saved game know it.
     auto& reg = impl_->world.registry();
+    reg.clear<ecs::OutOfHarm>();
     std::vector<uint8_t> has_object;
     auto mark = [&](ecs::Entity e) {
         const auto at = static_cast<size_t>(entt::to_entity(e));
@@ -910,6 +911,8 @@ uint32_t EcsSceneBridge::ecs_entity_id(const schizo::scene::Transform* tf) const
     if (it == impl_->slots.end()) return kNoEcsEntity;
     return entt::to_integral(it->second.entity);
 }
+
+std::shared_ptr<scene::Scene> EcsSceneBridge::scene() const { return impl_->scene.lock(); }
 
 std::shared_ptr<scene::Entity> EcsSceneBridge::object_of(uint32_t ecs_id) const {
     const auto e = static_cast<ecs::Entity>(ecs_id);

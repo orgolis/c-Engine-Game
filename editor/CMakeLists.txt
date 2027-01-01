@@ -25,6 +25,12 @@ add_library(editor_core STATIC
     src/component_inspector.cpp
     src/definition_form.cpp
     src/sequence.cpp
+    src/sequence_tracks.cpp
+    src/joint_partner.cpp
+    src/asset_payload.cpp
+    src/doc_io.cpp
+    src/anim_graph.cpp
+    ../engine/core/shadergraph/material_graph.cpp
     src/curve_editor.cpp
     src/timeline_panel.cpp
     src/document_bar.cpp
@@ -56,6 +62,9 @@ add_library(editor_play STATIC
     src/play_colliders.cpp
     src/play_contacts.cpp
     src/play_movers.cpp
+    src/play_cameras.cpp
+    src/play_sequences.cpp
+    src/play_joints.cpp
     src/play_goods.cpp
     src/play_building.cpp
     src/play_social.cpp
@@ -93,6 +102,8 @@ target_include_directories(editor
         ${CMAKE_CURRENT_SOURCE_DIR}/../engine/renderer/include
         ${CMAKE_CURRENT_SOURCE_DIR}/../engine/renderer/gpu
         ${CMAKE_CURRENT_SOURCE_DIR}/../engine/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src        # online/account_page.h
+        ${CMAKE_SOURCE_DIR}/third_party        # nlohmann/json.hpp
         ${CMAKE_SOURCE_DIR}/third_party/imgui
         ${CMAKE_SOURCE_DIR}/third_party/imgui/backends
         ${CMAKE_SOURCE_DIR}/third_party/glfw/include
@@ -199,7 +210,6 @@ target_sources(editor
         src/logic_script_panel.cpp
         src/command_palette.cpp
         src/node_canvas.cpp
-        src/anim_graph.cpp
         src/anim_graph_panel.cpp
         src/items_panel.cpp
         src/vfx_stack_panel.cpp
@@ -207,11 +217,13 @@ target_sources(editor
         src/level_tools_panel.cpp
         src/audio_mixer_panel.cpp
         src/render_settings.cpp
-        src/doc_io.cpp
         src/extensions_panel.cpp
+        src/account_window.cpp
+        src/online/account.cpp
+        src/online/repository.cpp
+        src/online/account_page.cpp
         src/material_graph_panel.cpp
         src/shader_compile_service.cpp
-        ../engine/core/shadergraph/material_graph.cpp
         src/mesh_generator.cpp
         src/transform_gizmo.cpp
         src/asset_browser_panel.cpp
@@ -272,7 +284,7 @@ endif()
 if(WIN32)
     # comdlg32: GetOpenFileName/GetSaveFileName (scene dialogs).
     # shell32 + ole32: other remaining native shell integrations.
-    target_link_libraries(editor PRIVATE comdlg32 shell32 ole32 version)
+    target_link_libraries(editor PRIVATE comdlg32 shell32 ole32 version winhttp ws2_32 bcrypt advapi32)   # the last four: accounts
 elseif(UNIX AND NOT APPLE)
     # forkpty() is provided by libutil on Linux.
     target_link_libraries(editor PRIVATE util)

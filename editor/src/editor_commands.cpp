@@ -2,6 +2,7 @@
 
 #include "edit_commands.h"
 #include "editor_scene.h"
+#include "account_window.h"
 #include "editor_state.h"
 #include "nav_bake.h"
 #include "open_documents.h"
@@ -66,6 +67,7 @@ void AddEditorCommands(EditorState& st) {
     window("Material Graph", &EditorState::show_material_graph);
     window("Level Tools", &EditorState::show_level_tools);
     window("Timeline", &EditorState::show_timeline);
+    if (schizo::editor::accounts_open()) window("Account and Groups", &EditorState::show_account);
     window("Animation State Machine", &EditorState::show_anim_graph);
     window("VFX Stack", &EditorState::show_vfx_stack);
     cmds.add("Graphics Settings", "Window", "", [&st] { st.show_post_processing = st.focus_post_processing = true; });

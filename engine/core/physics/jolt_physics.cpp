@@ -4,6 +4,7 @@
 #include "profiler/profiler.h"
 #include <string>   // the step as a zone (the tracking tool)
 #include "jolt_physics.h"
+#include "joint_set.h"
 #include "contact_watch.h"
 #include "shape_cache.h"
 
@@ -289,6 +290,7 @@ struct PhysicsWorld::Impl {
     uint32_t                             next_ragdoll = 1;
     uint64_t                             serial = 0;
     std::unique_ptr<ContactWatch>        contacts;   // once a body asked for them
+    std::unique_ptr<JointSet>            joints;     // once there is one
     bool                                 adding = false;   // begin_adding()
     BodyIDVector                         added;            // made since, not in the world yet
     struct Held { Vec3 linear, angular; float mass; };
@@ -660,6 +662,7 @@ void PhysicsWorld::remove_body(BodyId id) {
     BodyID bid(id);
     AABox around = bi.GetTransformedShape(bid).GetWorldSpaceBounds();
     if (impl_->contacts) impl_->contacts->gone(id);
+    if (impl_->joints) impl_->joints->gone(id);
     bi.RemoveBody(bid);
     bi.DestroyBody(bid);
     if (impl_->n_bodies) --impl_->n_bodies;
@@ -691,6 +694,7 @@ void PhysicsWorld::step(float dt, int collision_steps) {
     GWS_PROFILE_ZONE("physics.step");
     const EPhysicsUpdateError error = impl_->system.Update(dt, collision_steps, impl_->temp_alloc.get(), impl_->jobs.get());
     if (impl_->contacts) impl_->contacts->after_step();
+    if (impl_->joints) impl_->joints->after_step(dt, collision_steps);
     if (error != EPhysicsUpdateError::None && (impl_->too_much | error) != impl_->too_much) {
         impl_->too_much |= error;
         spdlog::warn("[physics] too much touches at once ({}{}{}): some contacts were left out of this step",
@@ -727,6 +731,7 @@ void PhysicsWorld::translate_world(const glm::vec3& d) {
     BodyInterface& bi = impl_->system.GetBodyInterface();
     for (const BodyID& id : ids)
         bi.SetPosition(id, bi.GetPosition(id) + off, EActivation::DontActivate);
+    if (impl_->joints) impl_->joints->moved(Vec3(d.x, d.y, d.z));
 
     // CharacterVirtual is not a body and is not in that list -- the player
     // would be the one thing left behind.
@@ -770,9 +775,22 @@ BodyId PhysicsWorld::make_carried(BodyId id) {
     const bool   watched = watches_contacts(id);
     const BodyId now = m.place(bcs, EActivation::DontActivate);
     if (now == kInvalidBody) return id;
+    if (m.joints) m.joints->is_now(id, now);
     remove_body(id);
     if (watched) watch_contacts(now);
     return now;
+}
+
+JointId PhysicsWorld::add_joint(const JointDesc& desc) {
+    if (!impl_->joints) impl_->joints = std::make_unique<JointSet>(impl_->system);
+    return impl_->joints->add(desc);
+}
+void PhysicsWorld::remove_joint(JointId id) { if (impl_->joints) impl_->joints->remove(id); }
+bool PhysicsWorld::has_joint(JointId id) const { return impl_->joints && impl_->joints->has(id); }
+JointState PhysicsWorld::joint_state(JointId id) const { return impl_->joints ? impl_->joints->state(id) : JointState{}; }
+void PhysicsWorld::drive_joint(JointId id, float speed, float force) { if (impl_->joints) impl_->joints->drive(id, speed, force); }
+std::vector<std::pair<JointId, float>> PhysicsWorld::take_broken_joints() {
+    return impl_->joints ? impl_->joints->take_broken() : std::vector<std::pair<JointId, float>>{};
 }
 
 void PhysicsWorld::set_linear_velocity(BodyId id, const glm::vec3& v) {

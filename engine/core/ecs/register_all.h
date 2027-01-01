@@ -24,6 +24,8 @@
 #include "gameplay_tags.h"
 #include "gameplay_triggers.h"
 #include "gameplay_contacts.h"
+#include "gameplay_camera_areas.h"
+#include "gameplay_joints.h"
 #include "gameplay_movers.h"
 #include "gameplay_hit_parts.h"
 #include "gameplay_state_machine.h"
@@ -61,6 +63,8 @@ inline void register_all_components() {
     register_trigger_components();       // G0  Trigger Volume / Trigger Actor
     register_contact_component();        // G0  Contact Events
     register_mover_component();          // Mover: doors, lifts, levers
+    register_joint_component();          // Joint: hinges, sliders, springs
+    register_camera_area_component();    // Camera Area: another camera takes over
     register_state_machine_component();  // G1  State Machine
     register_combat_component();         // G2  Combat Actor
     register_hit_parts_component();      // Hit Parts: head, body, arms, legs

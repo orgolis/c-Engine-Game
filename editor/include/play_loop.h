@@ -123,9 +123,9 @@ public:
         // beside or behind counts as several times as far away. Who drives uses nothing (E gets them out).
         if (have_player && !hud_.player_dead && !w.has<ecs::Driving>(pe)) {
             const glm::vec3 at = player->GetTransform()->GetWorldPosition();
-            const auto* camera = play.GetPlaybackCamera();
-            const glm::vec3 eye = camera ? camera->GetTransform()->GetWorldPosition() : at;
-            const glm::vec3 ahead = camera ? camera->GetTransform()->GetWorldRotation() * glm::vec3(0.0f, 0.0f, -1.0f) : glm::vec3(0.0f);
+            const bool sees = play.GetPlaybackCamera() != nullptr;
+            const auto aim = play.GetAim();
+            const glm::vec3 eye = sees ? aim.from : at, ahead = sees ? aim.along : glm::vec3(0.0f);
             goods_can_be_used(w);
             ecs::Entity best = ecs::null_entity;
             float best_far = 0.0f;

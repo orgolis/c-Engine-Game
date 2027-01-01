@@ -66,8 +66,24 @@ struct TrackValue {
     float       value;
 };
 
+/// Something that happens once, at its time: another camera, an event, a sound, words on
+/// the screen. What belongs to an object names it by its permanent ID, as a track does.
+struct SequenceCue {
+    enum Kind : uint8_t { Camera, Event, Sound, Caption, Dark, Light, Count };
+    Kind        kind    = Event;
+    float       time    = 0.0f;
+    float       seconds = 0.0f;     // Camera: to get there, 0 cuts. Caption: how long it stays. Dark, Light: to get dark, and light again
+    uint64_t    object  = 0;        // Camera: where it stands, 0: the player's own again. Event: what it happened to. Sound: where it comes from, 0: everywhere
+    std::string text;               // Event: its name. Sound: the file. Caption: the words
+    std::string param;              // Event: what it says beside its name
+};
+const char* cue_kind_name(SequenceCue::Kind k);
+
 class Sequence {
 public:
+    bool holds_player = true;       // in a game: who watches stands still
+    bool skippable    = true;       // and can skip it
+
     float duration() const { return duration_; }
     void  set_duration(float d) { duration_ = d > 0.01f ? d : 0.01f; }
 
@@ -82,12 +98,29 @@ public:
 
     void remove_track(size_t index);
 
+    /// A key at `time`: a new one, or the one that is there gets the value.
+    static void set_key(Track& track, float time, float value);
+
     /// Every enabled track's value at `time`, clamped to [0, duration].
     ///
     /// Tracks with no keys are SKIPPED rather than contributing 0 -- an empty
     /// track is one the user has created but not authored, and snapping the
     /// object to the origin the moment a track appears would be alarming.
     std::vector<TrackValue> evaluate(float time) const;
+
+    /// In the order of their times.
+    const std::vector<SequenceCue>& cues() const { return cues_; }
+    std::vector<SequenceCue>&       cues()       { return cues_; }
+    /// Puts it where its time says, and returns where that is.
+    size_t add_cue(const SequenceCue& c);
+    /// After a time was changed.
+    void   sort_cues();
+
+    /// The Camera cue that has the picture at `time`; -1: none yet, the player's own.
+    int                camera_at(float time) const;
+    const SequenceCue* caption_at(float time) const;
+    /// 0 to 1: how black the picture is.
+    float              dark_at(float time) const;
 
     /// Playhead advance with looping. Returns the new time. Separate from
     /// evaluate() so that scrubbing and playing share exactly one evaluation
@@ -96,6 +129,7 @@ public:
 
 private:
     std::vector<Track> tracks_;
+    std::vector<SequenceCue> cues_;
     float duration_ = 5.0f;
 };
 

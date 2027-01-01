@@ -10,6 +10,7 @@
 #include <vulkan/vulkan.h>
 #include <cstdio>
 // gws Vulkan renderer
+#include "account_window.h"
 #include "vulkan/vulkan_device.h"
 #include "vulkan/gpu_memory.h"
 #include "vulkan/target_formats.h"
@@ -1652,6 +1653,7 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
                                   "(<project>/scenarios/*.scenario, run with scenario_run).");
             ImGui::MenuItem("Audio Mixer", nullptr, &editor_state.show_audio_mixer);
             ImGui::MenuItem("Extensions", nullptr, &editor_state.show_extensions);
+            if (schizo::editor::accounts_open()) ImGui::MenuItem("Account and Groups", nullptr, &editor_state.show_account);
             ImGui::MenuItem("Post-Processing", nullptr, &editor_state.show_post_processing);
             ImGui::MenuItem("Output (Log)", nullptr, &editor_state.show_output);
             ImGui::MenuItem("Terminal", nullptr, &editor_state.show_terminal);
@@ -2199,7 +2201,9 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
     // The ability bar: a box per slot (key, name, cooldown sweep) and
     // the cast in progress above it.
     // A modal UI document (a menu) is over the game: the game's own HUD steps back.
-    const bool ui_menu_up = viewport_playing && schizo::editor::play_ui().modal();
+    // So it does for a cutscene, and the screens of the project that lie over the view too.
+    const bool cutscene = viewport_playing && editor_state.play_sequences.running();
+    const bool menu = viewport_playing && schizo::editor::play_ui().modal(), ui_menu_up = menu || cutscene;
     if (viewport_playing && !ui_menu_up && editor_state.player_abilities.hud().shown &&
         !schizo::editor::play_ui().binds("player.abilities")) {   // a HUD document shows them itself
         const auto& ah = editor_state.player_abilities.hud();
@@ -2269,7 +2273,8 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
         editor_state.play_map.draw_over(hud_dl, image_min, image_max, proj * cam.view);
     }
     // The project's UI documents, over the game view.
-    if (viewport_playing && !schizo::editor::play_ui().empty()) {
+    if (cutscene) editor_state.play_sequences.draw(hud_dl, image_min, image_max, schizo::editor::play_settings().button_name("interact"));
+    if (viewport_playing && !schizo::editor::play_ui().empty() && (menu || !cutscene)) {
         auto& ui = schizo::editor::play_ui();
         ui.frame(hud_dl, image_min, image_max, ui_pointer);
     }
@@ -2383,7 +2388,8 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
         }
     }
     DrawPickupLabels(editor_state, hud_dl, image_min, image_max, ui_menu_up, hud_k);
-    if (!ui_menu_up && editor_state.player_weapon.hud().armed && !waiting_for_recapture) {
+    const bool from_outside = editor_state.scene_playback_manager && editor_state.scene_playback_manager->AreaCamera();   // the middle of the picture is not where it aims
+    if (!ui_menu_up && editor_state.player_weapon.hud().armed && !waiting_for_recapture && !from_outside) {
         // The gun's HUD: a crosshair whose gap is the spread now,
         // a hit marker, and the ammunition.
         const auto& hud = editor_state.player_weapon.hud();
@@ -7287,6 +7293,7 @@ int main(int argc, char** argv) {
                 // GWS_TEST_PLAY_CAMERA: the game drawn from a fixed camera outside the
                 // player -- the player's own body is seen there, animated.
                 if (static const bool outside = std::getenv("GWS_TEST_PLAY_CAMERA") != nullptr; outside) sk_first_person = false;
+                if (sk_playing && sk_pm->AreaCamera()) sk_first_person = false;      // seen from a Camera Area
                 bool sk_unseen = sk_first_person;                         // its own body is not drawn
                 if (sk_playing && editor_state.driving.driving()) { sk_first_person = false; sk_unseen = editor_state.driving.hides_driver(); }
                 auto is_player_part = [&](const schizo::scene::Entity* e) {
@@ -8574,7 +8581,7 @@ int main(int argc, char** argv) {
             // While Play has the mouse, keys are the game's: no editor shortcuts.
             const bool play_owns_input = editor_state.scene_playback_manager &&
                                          editor_state.scene_playback_manager->IsPlaying() &&
-                                         editor_state.scene_playback_manager->HasInputFocus();
+                                         editor_state.scene_playback_manager->OwnsInput();
             // The script editor has a Save, an Undo and a Redo of its own on the same keys.
             const ImGuiWindow* keys_go_to = ImGui::GetCurrentContext()->NavWindow;
             const bool script_editor_has_keys = keys_go_to && std::strcmp(keys_go_to->RootWindow->Name, "Logic Script") == 0;
@@ -8599,7 +8606,7 @@ int main(int argc, char** argv) {
                                  editor_state.scene_playback_manager->IsPlaying();
             if (playing) {
                 const bool want_capture =
-                    editor_state.scene_playback_manager->HasInputFocus();
+                    editor_state.scene_playback_manager->OwnsInput();
                 if (want_capture != prev_cursor_captured) {
                     if (!assume_focus && !ignore_real_mouse)   // never lock the real cursor from an automated run
                         glfwSetInputMode(glfw_window, GLFW_CURSOR,
@@ -9444,13 +9451,13 @@ int main(int argc, char** argv) {
                             editor_state.online_game.who_plays(pe, schizo::editor::play_settings().player_name), ecs_bridge.events(),
                             [&](const std::string& what, const std::string& arg) { return editor_state.online_game.gear(pl ? pl->GetId() : 0u, what, -1, arg); });
                     }
-                    if (auto* pc = pm.GetPlaybackCamera()) {
+                    if (pm.GetPlaybackCamera()) {
                         const auto& keys = schizo::editor::play_settings().states;
                         const bool own = pm.HasInputFocus();
-                        const auto* ct = pc->GetTransform();
+                        const auto aim = pm.GetAim();
                         editor_state.build_mode.frame({editor_state.editor_scene->GetScene(), ecs_bridge, pm,
                                                        [&](const glm::vec3& at, const schizo::ecs::ItemInstance& item) { editor_state.play_loop.lay_down(editor_state.editor_scene->GetScene(), at, item); }},
-                            ui, editor_state.project.project_dir, ct->GetWorldPosition(), ct->GetWorldRotation() * glm::vec3(0.0f, 0.0f, -1.0f),
+                            ui, editor_state.project.project_dir, aim.from, aim.along,
                             {.open = keys.pressed("build"), .place = own && keys.pressed("fire"), .turn = own && keys.pressed("reload"),
                              .remove = own && keys.pressed("take_down"), .cancel = own && keys.pressed("aim")},
                             [&](const std::string& what, const std::string& arg) { return editor_state.online_game.gear(pl ? pl->GetId() : 0u, what, -1, arg); });
@@ -9747,6 +9754,24 @@ int main(int argc, char** argv) {
                                                  [&](const std::string& what, const std::string& arg) { return editor_state.online_game.gear(pl ? pl->GetId() : 0u, what, -1, arg); });
                       if (editor_state.driving.driving()) pm.SetCameraRig(&editor_state.driving.rig(), false);
                   }
+                  editor_state.play_joints.frame(editor_state.editor_scene->GetScene(), ecs_bridge, *editor_state.scene_playback_manager);
+                  {   // A cutscene; the host of an online game runs it for everybody.
+                      auto& cut = editor_state.play_sequences;
+                      auto& pm = *editor_state.scene_playback_manager;
+                      const bool guest = editor_state.online_game.client();
+                      if (guest) {
+                          static std::string last;
+                          if (const std::string now = editor_state.online_game.cutscene(); now != last) {
+                              last = now;
+                              if (!now.empty()) cut.start(now.substr(0, now.rfind('|')));
+                              else cut.skip();
+                          }
+                      }
+                      cut.frame(editor_state.editor_scene->GetScene(), ecs_bridge, pm, delta_time, pm.OwnsInput() && schizo::editor::play_settings().states.down("interact"), guest);
+                      if (!guest) editor_state.online_game.show_cutscene(cut.running() ? cut.path() + "|" + std::to_string(cut.number()) : std::string());
+                  }
+                  if (!editor_state.play_sequences.has_camera())
+                      editor_state.play_cameras.frame(editor_state.editor_scene->GetScene(), ecs_bridge, *editor_state.scene_playback_manager, delta_time);
                   editor_state.scene_playback_manager->Update(delta_time);
                   editor_state.play_contacts.frame(editor_state.editor_scene->GetScene(), ecs_bridge, *editor_state.scene_playback_manager); }
             else {
@@ -9999,15 +10024,13 @@ int main(int argc, char** argv) {
                     const bool ek = (focus && acts.down("interact")) || life_e;
                     editor_state.play_loop.update(delta_time, pm, ecs_bridge, editor_state.editor_scene->GetScene(), ek && !prev_e);
                     prev_e = ek;
-                    if (auto* pc = pm.GetPlaybackCamera()) {
+                    if (pm.GetPlaybackCamera()) {
                         editor_state.online_game.test_aim();
                         if(std::getenv("GWS_ONLINE_TEST_FIRE")&&editor_state.online_game.active()){in.fire_held=true;in.fire_pressed=false;}
-                        const auto* ct = pc->GetTransform();
-                        editor_state.player_weapon.update(delta_time, pm, ecs_bridge, ct->GetWorldPosition(),
-                                                          ct->GetWorldRotation() * glm::vec3(0.0f, 0.0f, -1.0f), in,
+                        const auto aim = pm.GetAim();
+                        editor_state.player_weapon.update(delta_time, pm, ecs_bridge, aim.from, aim.along, in,
                                                           editor_state.shot_effects, &editor_state.play_effects);
-                        editor_state.player_abilities.update(delta_time, pm, ecs_bridge, ct->GetWorldPosition(),
-                                                             ct->GetWorldRotation() * glm::vec3(0.0f, 0.0f, -1.0f), ain,
+                        editor_state.player_abilities.update(delta_time, pm, ecs_bridge, aim.from, aim.along, ain,
                                                              editor_state.shot_effects, &editor_state.play_effects);
                         // Blades (0.9.1): the player's presses with a moveset weapon drawn, every
                         // fighter's frame (NPCs' presses from their AI), the player's turn, and what
@@ -10021,8 +10044,7 @@ int main(int argc, char** argv) {
                             editor_state.player_weapon.use_movesets = !editor_state.online_game.client();
                             const bool drawn = mp.arm_player(mw, mpe, editor_state.player_weapon.use_movesets
                                                                           ? editor_state.player_weapon.hud().weapon_id : std::string());
-                            mp.update_lock(mw, drawn && focus && acts.pressed("lock_on"), ct->GetWorldPosition(),
-                                           ct->GetWorldRotation() * glm::vec3(0.0f, 0.0f, -1.0f));
+                            mp.update_lock(mw, drawn && focus && acts.pressed("lock_on"), aim.from, aim.along);
                             const auto& mst = pm.GetPlayerMovementState();
                             const schizo::ecs::MeleeInput pin = mp.player_input(focus && drawn ? &acts : nullptr, pm.GetMoveIntent(), mst.sprinting, !mst.grounded);
                             mp.step(mw, &ecs_bridge.events(), static_cast<float>(delta_time), pin,
@@ -10035,8 +10057,8 @@ int main(int argc, char** argv) {
                             // Automated runs: the player's blade and camera, twice a second.
                             if (static int melee_frames = 0; log_melee && ++melee_frames % 30 == 0) {
                                 const auto* mf = mw.valid(mpe) ? mw.try_get<schizo::ecs::MeleeFighter>(mpe) : nullptr;
-                                const glm::vec3 pp = mpl->GetTransform()->GetWorldPosition(), cp = ct->GetWorldPosition();
-                                const glm::vec3 pf = mpl->GetTransform()->GetForward(), cf = ct->GetWorldRotation() * glm::vec3(0.0f, 0.0f, -1.0f);
+                                const glm::vec3 pp = mpl->GetTransform()->GetWorldPosition(), cp = aim.from;
+                                const glm::vec3 pf = mpl->GetTransform()->GetForward(), cf = aim.along;
                                 spdlog::info("[test] melee: player at ({:.1f}, {:.1f}, {:.1f}) facing ({:.2f}, {:.2f}), camera {:.1f} m off looking ({:.2f}, {:.2f}, {:.2f}); "
                                              "drawn {} orbit {} locked {} move {} act {} clip '{}' t {:.2f} stamina {:.0f} health {:.0f}",
                                              pp.x, pp.y, pp.z, pf.x, pf.z, glm::length(cp - pp), cf.x, cf.y, cf.z, drawn, pm.OrbitActive(),
@@ -10423,6 +10445,7 @@ int main(int argc, char** argv) {
                 ctx.network_rating=[&](unsigned actor,const std::string& weapon,const std::string& label,int points,float seconds){
                     editor_state.online_game.weapon_rating(actor,weapon,label,points,seconds);
                 };
+                ctx.cutscene = &editor_state.play_sequences;
                 ctx.lay_down = [&](const glm::vec3& at, const schizo::ecs::ItemInstance& item) { editor_state.play_loop.lay_down(editor_state.editor_scene->GetScene(), at, item); };
                 ctx.network_force=[&](uint32_t id,const float* v,int kind){return editor_state.online_game.force_player(id,v,kind);};
                 ctx.network_xp=[&](uint32_t id,float amount){editor_state.online_game.share_xp(id,amount);};
@@ -10759,6 +10782,7 @@ int main(int argc, char** argv) {
                 GWS_PROFILE_ZONE("ui_audiomixer");
                 schizo::editor::ShowAudioMixer(&editor_state.show_audio_mixer, audio);
             }
+            { GWS_PROFILE_ZONE("ui_account"); schizo::editor::ShowAccountWindow(editor_state); }
             if (editor_state.show_extensions) {
                 GWS_PROFILE_ZONE("ui_extensions");
                 schizo::editor::ShowExtensionsPanel(&editor_state.show_extensions,
@@ -10879,6 +10903,7 @@ int main(int argc, char** argv) {
             DrawItemsWindow(editor_state);
 
             // Timeline (4.4).
+            editor_state.timeline.shown = false;      // the panel says it again while it is open
             if (editor_state.show_timeline) {
                 GWS_PROFILE_ZONE("ui_timeline");
                 schizo::editor::draw_timeline_panel(
@@ -12913,6 +12938,7 @@ int main(int argc, char** argv) {
                 // No occlusion in edit mode (scene colliders aren't in a physics
                 // world here). Play-mode scene occlusion is a follow-up.
                 if (const auto line = editor_state.goods_screens.take_voice()) audio_driver.say(*line);
+                for (const auto& s : editor_state.play_sequences.take_sounds()) audio_driver.once(s.file, s.placed ? &s.at : nullptr);
                 audio_driver.update(scene_for_audio.get(), cam_lis, nullptr, delta_time, play_mode);
             }
 

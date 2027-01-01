@@ -43,6 +43,9 @@
 #include "play_building.h"
 #include "play_vehicles.h"
 #include "play_map.h"
+#include "play_cameras.h"
+#include "play_joints.h"
+#include "play_sequences.h"
 #include "play_movers.h"
 #include "play_loop.h"
 #include "play_mode_changes.h"
@@ -471,6 +474,9 @@ struct EditorState {
     schizo::editor::VehicleDriving  driving;          // vehicles, the driver's seat, races
     schizo::editor::PlayMap         play_map;         // the map, damage numbers, notices
     schizo::editor::PlayMovers      play_movers;      // doors, lifts, levers
+    schizo::editor::PlayCameras     play_cameras;     // areas with a camera of their own
+    schizo::editor::PlaySequences   play_sequences;   // cutscenes
+    schizo::editor::PlayJoints      play_joints;      // hinges, sliders, springs
     schizo::editor::PlayGameLoop    play_loop;        // death, loot, E to interact, respawn (D0)
     schizo::editor::ShotEffects     shot_effects;    // impact marks
     schizo::editor::PlayEffects     play_effects;    // particles: muzzles, tracers, impacts, abilities, attacks
@@ -489,6 +495,7 @@ struct EditorState {
     schizo::editor::EditorScriptCtx extension_ctx;
     schizo::editor::ScriptApi       extension_api;
     bool show_extensions = false;
+    bool show_account = false;      // View > Account and Groups (account_window.h)
 
     // The file each authoring document is being edited from (4.10). Before this
     // the three documents existed only in memory: a material graph or a

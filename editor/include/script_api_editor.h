@@ -59,6 +59,7 @@ struct EditorScriptCtx {
     std::function<bool(unsigned,const std::string&,int,const std::string&)> network_gear;
     std::function<void(unsigned,const std::string&,const std::string&,int,float)> network_rating;
     std::function<void(uint32_t,float)> network_xp;
+    class PlaySequences* cutscene = nullptr;
     std::function<void(const glm::vec3&, const ecs::ItemInstance&)> lay_down;   // on the ground, to be picked up
     bool network_active=false;
     std::function<bool(const std::string&, const std::string&)> open_scene;   // scene_change.h: the scene, and beside which object

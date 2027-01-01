@@ -7,7 +7,7 @@ gives it inspector UI, `.gameplay` sidecar persistence and replication at the sa
 derived from that same registration, so it cannot describe a component the engine does not have,
 and it cannot miss one the engine does.
 
-**62 components** are registered.
+**64 components** are registered.
 
 ## Contents
 
@@ -19,6 +19,8 @@ and it cannot miss one the engine does.
 - [Trigger Actor](#trigger-actor)
 - [Contact Events](#contact-events)
 - [Mover](#mover)
+- [Joint](#joint)
+- [Camera Area](#camera-area)
 - [State Machine](#state-machine)
 - [Combat Actor](#combat-actor)
 - [Hit Parts](#hit-parts)
@@ -140,6 +142,22 @@ reflection support for containers.
 ## Mover
 
 `schizo::ecs::Mover` — 256 bytes
+
+_Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
+so its layout is defined by its own serializer. Field-level documentation for these needs
+reflection support for containers.
+
+## Joint
+
+`schizo::ecs::ObjectJoint` — 168 bytes
+
+_Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
+so its layout is defined by its own serializer. Field-level documentation for these needs
+reflection support for containers.
+
+## Camera Area
+
+`schizo::ecs::CameraArea` — 104 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
@@ -587,4 +605,4 @@ reflection support for containers.
 
 ---
 
-_3 components document their fields through reflection; 59 use custom serialization._
+_3 components document their fields through reflection; 61 use custom serialization._

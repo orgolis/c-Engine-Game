@@ -103,7 +103,6 @@ ragdolls.
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [PHY-2] | Joints as components | Missing | the hinge exists inside ragdolls only | M |
 | [PHY-3] | Real vehicles | Partial | `drive_vehicle` is a simple car model. Missing: suspension, tyres and gears on Jolt's vehicle, damage, getting in and out, a driving camera, boats, aircraft and spacecraft, animals to ride | L |
 | [PHY-4] | Cloth, ropes, soft bodies | Missing | | L |
 | [PHY-5] | Destruction | Missing | | L |
@@ -193,8 +192,6 @@ slots. Most have a page under [systems/](systems/). Much of it is set up through
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [GAM-5] | Cutscenes in a game | Partial | a `.seq` file has seven transform channels and plays only in the Timeline panel. Missing: a player for games, and tracks for cameras, events and sound | M |
-| [GAM-8] | More cameras | Partial | missing: fixed, top-down, isometric, side-on, on rails | M |
 | [GAM-9] | Guns | Partial | missing: less damage at a distance, mods that show on the model | S |
 | [GAM-10] | Melee | Partial | missing: two weapons at once, jump attacks, a view in first person | M |
 | [GAM-13] | Fast travel, places to discover, a codex, achievements, difficulty, statistics, permanent death, a second playthrough | Missing | | S each |
@@ -484,7 +481,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [REN-18]: https://github.com/orgolis/c-Engine-Game/issues/169
 [REN-20]: https://github.com/orgolis/c-Engine-Game/issues/49
 [REN-23]: https://github.com/orgolis/c-Engine-Game/issues/165
-[PHY-2]: https://github.com/orgolis/c-Engine-Game/issues/162
 [PHY-3]: https://github.com/orgolis/c-Engine-Game/issues/161
 [PHY-4]: https://github.com/orgolis/c-Engine-Game/issues/160
 [PHY-5]: https://github.com/orgolis/c-Engine-Game/issues/159
@@ -515,8 +511,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [AI-4]: https://github.com/orgolis/c-Engine-Game/issues/126
 [AI-5]: https://github.com/orgolis/c-Engine-Game/issues/125
 [AI-6]: https://github.com/orgolis/c-Engine-Game/issues/124
-[GAM-5]: https://github.com/orgolis/c-Engine-Game/issues/119
-[GAM-8]: https://github.com/orgolis/c-Engine-Game/issues/48
 [GAM-9]: https://github.com/orgolis/c-Engine-Game/issues/116
 [GAM-10]: https://github.com/orgolis/c-Engine-Game/issues/115
 [GAM-13]: https://github.com/orgolis/c-Engine-Game/issues/112

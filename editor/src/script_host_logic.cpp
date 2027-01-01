@@ -607,6 +607,11 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     r.fn("social.do", SO, "Social Action", [s](EntityId e, std::string what, std::string text) {
         return bool(API && API->social && API->social(API->ctx, e.id, what.c_str(), text.c_str()));
     }, {"Entity", "What", "Text", "Done"}).tip("What a button of the player screen does: say, party_leave, guild_found, guild_leave, accept, decline, trade_agree, trade_close ...");
+    const char* CU = "Cutscene";
+    r.fn("cutscene.play", CU, "Play Cutscene", [s](std::string file) { return bool(API && API->play_cutscene && API->play_cutscene(API->ctx, file.c_str())); },
+         {"File", "Started"}).tip("Plays a .seq file of the project, made in the Timeline. On Gameplay Event: cutscene.begin, cutscene.end, and the events written in it.");
+    r.fn("cutscene.skip", CU, "Skip Cutscene", [s] { if (API && API->skip_cutscene) API->skip_cutscene(API->ctx); }, {}).tip("To its end at once.");
+    r.pure("cutscene.plays", CU, "Cutscene Plays", [s] { return bool(API && API->cutscene_plays && API->cutscene_plays(API->ctx)); }, {"Plays"});
     const char* DI = "Gameplay|Dialogue";
     r.fn("dialogue.start", DI, "Start Dialogue", [s](EntityId e, EntityId other, std::string dialogue) {
         return bool(API && API->start_talk && API->start_talk(API->ctx, e.id, other.id, dialogue.c_str()));

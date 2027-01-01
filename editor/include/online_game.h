@@ -39,6 +39,9 @@ public:
  void actor_anim(uint32_t,const glm::vec3& look,float look_weight,uint32_t flags);   // flags: 1 aiming, 2 staggered
  struct RemoteAnim{glm::vec3 look{0.0f};float look_weight=0;uint32_t flags=0;};
  const RemoteAnim* remote_anim(uint32_t local_id)const;
+ // The cutscene everybody sees: "<file>|<n>", "" none. The host says it, a guest asks.
+ void show_cutscene(const std::string& what);
+ std::string cutscene()const;
  void ui_message(int action,const std::string& file,const std::string& id,const std::string& text);
  bool force_player(uint32_t,const float*,int kind);
  void share_xp(uint32_t,float);

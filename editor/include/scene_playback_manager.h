@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include "ecs/gameplay_movement.h"   // the player's moves (C4)
+#include "ecs/gameplay_camera_areas.h"
 #include "ecs/gameplay_camera.h"     // third-person camera rig (C4)
 #include "input/action_map.h"         // the player's controls, by action
 #include <filesystem>
@@ -265,7 +266,12 @@ public:
     bool IsCursorCaptured() const { return is_cursor_captured_; }
     void SetCursorCaptured(bool captured) { is_cursor_captured_ = captured; }
     void ToggleCursorCaptured() { is_cursor_captured_ = !is_cursor_captured_; }
-    bool HasInputFocus() const { return is_cursor_captured_ && is_input_focused_; }
+    bool HasInputFocus() const { return OwnsInput() && !held_; }
+    /// The mouse and the keys are the game's, also while the player is held.
+    bool OwnsInput() const { return is_cursor_captured_ && is_input_focused_; }
+    /// A cutscene runs: the player stands still and looks at it.
+    void SetHeld(bool held) { held_ = held; }
+    bool IsHeld() const { return held_; }
     void SetInputFocused(bool focused) { is_input_focused_ = focused; }
 
     /**
@@ -318,6 +324,19 @@ public:
         camera_rig_ = *rig;
         camera_rig_.cur_distance = d; camera_rig_.cur_shoulder = s; camera_rig_.aim = a;   // keep the runtime part
     }
+    /// Another camera than the player's (a Camera Area; null: the player's own again). Set each
+    /// frame. `number`: which one; with another number it takes `seconds` to get there. Until
+    /// then and while it lasts the controls go by this camera, and the player turns to where it
+    /// goes, or to where the mouse or the right stick points.
+    void SetAreaCamera(const schizo::ecs::CameraShot* shot, float seconds, uint64_t number);
+    bool  AreaCamera() const { return area_number_ != 0; }
+    float AreaFov() const { return area_number_ != 0 || area_blend_.running() ? area_shown_.fov : 0.0f; }   // 0: the camera's own
+    /// From where and where to the player shoots, builds and looks for what to use: as the
+    /// camera sees it, but under an area's camera from its own eyes the way it faces.
+    struct Aim { glm::vec3 from{0.0f}, along{0.0f, 0.0f, -1.0f}; };
+    Aim GetAim() const;
+    /// The player's own camera on the player, whoever has the picture now (for a saved game).
+    glm::quat OwnCameraRotation() const;
     /// The player sits in something that moves: there it is each frame, instead of walking, and
     /// the camera (an orbiting rig) turns along. Null: it walks again.
     struct Seat {
@@ -404,6 +423,20 @@ private:
     Seat      seat_;
     float     look_rests_ = 0.0f;                           // s since somebody turned the camera
     void      Sit(float delta_time);
+    // SetAreaCamera. The camera object stands where the area wants it; its own place on the player
+    // is kept meanwhile, and given back before anything else turns it.
+    bool      held_ = false;
+    uint64_t  area_number_ = 0;
+    schizo::ecs::CameraShot  area_shot_, area_shown_;
+    schizo::ecs::CameraBlend area_blend_;
+    bool      area_new_ = false, area_has_camera_ = false, area_keys_held_ = false;
+    float     area_seconds_ = 0.0f, area_yaw_ = 0.0f;       // the way "forward" goes
+    glm::vec2 area_aim_{0.0f};                              // where the mouse points: right, up
+    glm::vec3 own_cam_position_{0.0f};
+    glm::quat own_cam_rotation_{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::quat area_shown_rotation_{1.0f, 0.0f, 0.0f, 0.0f}; // the picture's in the last frame, whoever's camera it was
+    void      GiveCameraBack();
+    void      PlaceAreaCamera();
     glm::vec3 fp_cam_local_{0.0f};                          // the camera's place on the player as authored
     bool      fp_cam_known_ = false, rig_was_third_ = false;
     std::unordered_map<uint32_t, uint32_t> entity_bodies_;   // entity id -> BodyId

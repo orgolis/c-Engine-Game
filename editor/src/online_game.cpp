@@ -515,6 +515,10 @@ void OnlineGame::anim_param(uint32_t id,const std::string& name,float value){aut
 void OnlineGame::actor_anim(uint32_t id,const glm::vec3& look,float look_weight,uint32_t flags){auto& p=*impl_;if(!p.session||p.is_client||p.actor_anims.size()>=4096)return;p.actor_anims[id]={look,look_weight,flags};}
 const OnlineGame::RemoteAnim* OnlineGame::remote_anim(uint32_t local_id)const{const auto& p=*impl_;if(!p.session||!p.is_client)return nullptr;auto it=p.remote_anims.find(local_id);return it==p.remote_anims.end()?nullptr:&it->second;}
 void OnlineGame::animation(uint32_t id,const std::string& name,bool loop,float speed,float blend,bool restart){auto& p=*impl_;if(p.session&&!p.is_client){p.clips[id]={3,id,name,{},{},{},{},speed,blend,uint32_t(loop?1:0)|uint32_t(restart?2:0)};p.clip_serial[id]=p.next_clip++;}}
+// Travels with the texts of the screens, under a name no file has.
+constexpr const char* kCutscene="@cutscene\n";
+void OnlineGame::show_cutscene(const std::string& what){auto& p=*impl_;if(p.session&&!p.is_client)p.texts[kCutscene]=what;}
+std::string OnlineGame::cutscene()const{const auto& p=*impl_;if(!p.session||!p.is_client)return{};const auto it=p.texts.find(kCutscene);return it==p.texts.end()?std::string():it->second;}
 void OnlineGame::ui_message(int action,const std::string& file,const std::string& id,const std::string& text){auto& p=*impl_;if(!p.session||p.is_client||(!p.shares_ui(file)&&!(file==p.settings["hud_ui"]&&id==p.settings["objective_id"])))return;if(action==1)p.shown_ui.insert(file);if(action==2)p.shown_ui.erase(file);if(action==3)p.texts[file+"\n"+id]=text;}
 
 void OnlineGame::Impl::remote_actions(float dt){
@@ -615,7 +619,7 @@ void OnlineGame::Impl::snapshot_read(Reader& in){
  auto nclips=in.pod<uint32_t>();if(nclips>2048)throw std::runtime_error("too many clips");for(uint32_t i=0;i<nclips;++i){auto id=in.pod<uint32_t>();auto serial=in.pod<uint64_t>();auto name=in.str(128);float speed=in.number(),blend=in.number();auto flags=in.pod<uint32_t>();auto local=map_id(id);if(local&&clip_serial[id]!=serial&&ctx->play_animation&&ctx->play_animation(local,name,flags&1,speed,blend,flags&2))clip_serial[id]=serial;}
  auto nbones=in.pod<uint32_t>();if(nbones>4096)throw std::runtime_error("too many bones");for(uint32_t i=0;i<nbones;++i){auto id=in.pod<uint32_t>();auto name=in.str(128);auto r=vec(in);float a[]{r.x,r.y,r.z};if(auto local=map_id(id);local&&ctx->set_bone_rotation)ctx->set_bone_rotation(local,name,a);}
  auto nui=in.pod<uint32_t>();if(nui>16)throw std::runtime_error("too many UI files");std::set<std::string> now;for(uint32_t i=0;i<nui;++i){auto file=in.str(256);if(shares_ui(file)){now.insert(file);if(!play_ui().shown(file))play_ui().show(file);}}for(auto& file:shown_ui)if(!now.count(file))play_ui().hide(file);shown_ui=std::move(now);
- auto nt=in.pod<uint32_t>();if(nt>128)throw std::runtime_error("too much UI text");for(uint32_t i=0;i<nt;++i){auto key=in.str(512),text=in.str(2048);auto at=key.find('\n');if(at!=std::string::npos){auto file=key.substr(0,at), id=key.substr(at+1);if(shares_ui(file)||(file==settings["hud_ui"]&&id==settings["objective_id"]))play_ui().set_text(file,id,text);}}
+ auto nt=in.pod<uint32_t>();if(nt>128)throw std::runtime_error("too much UI text");for(uint32_t i=0;i<nt;++i){auto key=in.str(512),text=in.str(2048);auto at=key.find('\n');if(at!=std::string::npos){auto file=key.substr(0,at), id=key.substr(at+1);if(file=="@cutscene"){if(text.empty()||(text.find("..")==std::string::npos&&text.find(':')==std::string::npos&&text[0]!='/'&&text[0]!='\\'&&text.find(".seq|")!=std::string::npos))texts[key]=text;}else if(shares_ui(file)||(file==settings["hud_ui"]&&id==settings["objective_id"]))play_ui().set_text(file,id,text);}}
  // 0.8.62 (absent from an older host's snapshot): montages, graph parameters, NPCs' look and flags.
  if(!in.done()){
   auto nm=in.pod<uint32_t>();if(nm>1024)throw std::runtime_error("too many montages");

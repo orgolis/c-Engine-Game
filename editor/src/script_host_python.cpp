@@ -477,6 +477,18 @@ void build_engine_module(pkpy::VM* vm) {
         if (g_api && g_api->ui_text) g_api->ui_text(g_api->ctx, sarg(vm, args[0]).c_str(), sarg(vm, args[1]).c_str(), t, sizeof t);
         return VAR(std::string(t));
     });
+    vm->bind(mod, "play_cutscene(file: str) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->play_cutscene && g_api->play_cutscene(g_api->ctx, sarg(vm, args[0]).c_str());
+        return VAR(ok);
+    });
+    vm->bind(mod, "skip_cutscene() -> None", [](pkpy::VM* vm, pkpy::ArgsView) {
+        if (g_api && g_api->skip_cutscene) g_api->skip_cutscene(g_api->ctx);
+        return vm->None;
+    });
+    vm->bind(mod, "cutscene_plays() -> bool", [](pkpy::VM* vm, pkpy::ArgsView) {
+        const bool now = g_api && g_api->cutscene_plays && g_api->cutscene_plays(g_api->ctx);
+        return VAR(now);
+    });
     vm->bind(mod, "start_talk(e: int, other: int = 0, dialogue: str = '') -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
         const bool ok = g_api && g_api->start_talk && g_api->start_talk(g_api->ctx, earg(vm, args[0]), earg(vm, args[1]), sarg(vm, args[2]).c_str());
         return VAR(ok);

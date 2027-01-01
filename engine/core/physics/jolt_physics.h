@@ -11,6 +11,7 @@
 // deterministic given identical inputs/order — built with
 // CROSS_PLATFORM_DETERMINISTIC).
 
+#include <utility>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
@@ -102,6 +103,40 @@ struct Contact {
 // A hash of what a shape (or a water field) is built from: 128 bits over the
 // bytes themselves, so what is kept by it can never be out of date.
 using ContentHash = gws::assets::ContentHash;
+
+// ---- joints --------------------------------------------------------------------
+
+using JointId = uint32_t;
+inline constexpr JointId kNoJoint = 0;
+
+/// What holds two bodies together. All of it is in world space, as they stand when it is made
+/// (or as `a` stood when they were joined: a door of a saved game is half open already).
+struct JointDesc {
+    enum Kind : uint32_t { Fixed = 0, Hinge = 1, Slider = 2, Spring = 3, Ball = 4 };
+    uint32_t  kind = Hinge;
+    BodyId    a = kInvalidBody;             // one that moves
+    BodyId    b = kInvalidBody;             // what it hangs on; none: the world itself
+    glm::vec3 point{0.0f};                  // where they are joined; spring: its end at `a`
+    glm::vec3 far_end{0.0f};                // spring: its other end
+    glm::vec3 axis{0.0f, 1.0f, 0.0f};       // hinge: turns about it. slider: goes along it
+    bool      limited = false;
+    float     least = 0.0f, most = 0.0f;    // hinge: radians. slider: metres. From how it stands now; least <= 0 <= most
+    float     motor_speed = 0.0f;           // radians or metres a second
+    float     motor_force = 0.0f;           // newton metres or newton at the most; 0: no motor
+    float     brake = 0.0f;                 // the same, to stop it where nothing drives it: the friction in it
+    float     length = -1.0f;               // spring: metres at rest; negative: as far as the ends are apart now
+    float     swings = 2.0f;                // spring: how stiff, in swings a second; 0: a rod
+    float     damping = 0.3f;               // spring: 0 swings on for ever, 1 not at all
+    float     holds = 0.0f;                 // newton it bears before it breaks; 0: everything
+    bool      collide = false;              // the two touch each other as well
+    bool      begun = false;                // `a` stood at `began_at`, turned `began_turn`, when they were joined
+    glm::vec3 began_at{0.0f};
+    glm::quat began_turn{1.0f, 0.0f, 0.0f, 0.0f};
+};
+struct JointState {
+    float at = 0.0f;                        // radians or metres from where it began; spring: how long it is
+    float force = 0.0f;                     // newton in the last step
+};
 
 class PhysicsWorld {
 public:
@@ -256,6 +291,14 @@ public:
     bool      watches_contacts(BodyId id) const;
     // What happened since the last call, in an order that is the same in every run.
     std::vector<Contact> take_contacts();
+
+    // ---- joints (JointDesc). One goes with either of its bodies, and when it is pulled too hard.
+    JointId    add_joint(const JointDesc& desc);              // kNoJoint: no such bodies
+    void       remove_joint(JointId id);
+    bool       has_joint(JointId id) const;
+    JointState joint_state(JointId id) const;
+    void       drive_joint(JointId id, float speed, float force);     // a hinge's or a slider's motor; force 0: none
+    std::vector<std::pair<JointId, float>> take_broken_joints();      // since the last call, and how hard it was pulled
 
     // --- Ragdolls ---
     // Parts parents first. `velocity` is every part's to start with. 0 on failure.

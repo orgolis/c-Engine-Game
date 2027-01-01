@@ -30,12 +30,15 @@ std::shared_ptr<const CameraComponent> lens_of(const schizo::scene::Entity& came
     return parent ? std::as_const(*parent).GetComponent<CameraComponent>() : nullptr;
 }
 
-glm::mat4 projection_of(const CameraComponent* lens, float aspect) {
-    if (!lens) return glm::perspective(glm::radians(45.0f), aspect, 0.1f, 10000.0f);
+glm::mat4 projection_of(const CameraComponent* lens, float aspect, float area_fov) {
+    if (!lens) return glm::perspective(glm::radians(area_fov > 0.0f ? area_fov : 45.0f), aspect, 0.1f, 10000.0f);
     glm::mat4 proj = lens->GetProjectionMatrix(aspect);
     // A field of view chosen in the game's settings (vertical, degrees).
     if (const float fov = play_settings().fov; fov > 0.0f && lens->GetProjection() == CameraProjection::Perspective)
         proj = glm::perspective(glm::radians(fov), aspect, lens->GetNearPlane(), lens->GetFarPlane());
+    // The place the player is in has a camera of its own, with its own.
+    if (area_fov > 0.0f && lens->GetProjection() == CameraProjection::Perspective)
+        proj = glm::perspective(glm::radians(area_fov), aspect, lens->GetNearPlane(), lens->GetFarPlane());
     // GWS_TEST_NEAR=<m>: a deeper near plane, so the held gun crosses it (A/B of no_near_clip).
     if (const char* deeper = std::getenv("GWS_TEST_NEAR")) {
         const glm::mat4 d = glm::perspective(1.0f, 1.0f, static_cast<float>(std::atof(deeper)), lens->GetFarPlane());
@@ -67,9 +70,10 @@ ViewCamera game_camera(const EditorState& st, const schizo::scene::Entity& camer
     glm::vec3 forward = turned * glm::vec3(0.0f, 0.0f, -1.0f), up = turned * glm::vec3(0.0f, 1.0f, 0.0f);
     if (const float hard = play_camera_shake(); hard > 0.0f) shake(cam.position, forward, up, hard);
     cam.view = glm::lookAt(cam.position, cam.position + forward, up);
-    cam.proj = projection_of(lens_of(camera).get(), aspect);
+    const bool area = st.scene_playback_manager->AreaCamera();
+    cam.proj = projection_of(lens_of(camera).get(), aspect, st.scene_playback_manager->AreaFov());
     // Aiming down the sights narrows the view.
-    if (const auto& hud = st.player_weapon.hud(); hud.armed) {
+    if (const auto& hud = st.player_weapon.hud(); hud.armed && !area) {
         const float zoom = std::max(0.1f, hud.view_zoom);
         cam.proj[0][0] /= zoom;
         cam.proj[1][1] /= zoom;
@@ -106,6 +110,12 @@ ViewCamera view_camera(const EditorState& st, float aspect) {
     ViewCamera cam = camera ? game_camera(st, *camera, aspect)
                             : ViewCamera{st.viewport_camera.GetPosition(), st.viewport_camera.GetViewMatrix(),
                                          st.viewport_camera.GetProjectionMatrix(aspect)};
+    // The Timeline shows its own cameras ("through its cameras"), while nothing plays.
+    if (const auto& line = st.timeline; !playing && line.shown) {
+        cam.position = line.position;
+        cam.view = glm::lookAt(line.position, line.position + line.rotation * glm::vec3(0.0f, 0.0f, -1.0f), line.rotation * glm::vec3(0.0f, 1.0f, 0.0f));
+        if (line.fov > 0.0f) cam.proj = glm::perspective(glm::radians(line.fov), aspect, 0.1f, 10000.0f);
+    }
     test_camera(st, cam);
     return cam;
 }
