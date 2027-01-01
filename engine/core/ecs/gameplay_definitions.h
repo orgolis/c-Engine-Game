@@ -28,6 +28,7 @@
 #include "gameplay_item_file.h"
 #include "gameplay_loot.h"
 #include "gameplay_mode.h"
+#include "gameplay_building.h"
 #include "gameplay_quests.h"
 
 #include <algorithm>
@@ -198,6 +199,9 @@ inline const std::vector<DefinitionType>& definition_types() {
         {"shop", ".shop", "Shop", "Shops", "shops", "Sh", {0.60f, 0.85f, 0.45f},
          "shop {id}\n  name New Shop\n  buys 0.5\nend\n",
          &definition_list<&parse_shops_text, &shop_registry>, &shop_fields, &each_in_game<&shop_registry>},
+        {"building", ".building", "Building", "Buildings", "buildings", "Bu", {0.70f, 0.70f, 0.80f},
+         "building {id}\n  name New Building\n  grid 1\nend\n",
+         &definition_list<&parse_buildings_text, &buildable_registry>, &building_fields, &each_in_game<&buildable_registry>},
     };
     return types;
 }

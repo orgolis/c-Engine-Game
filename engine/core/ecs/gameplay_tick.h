@@ -61,7 +61,8 @@ inline void tick_all_gameplay(World& w,
     tick_weapons(w, dt, &bus);                    // G12: weapon cooldown / reload
     tick_projectiles(w, dt, &bus);          // G12: projectile travel + hits
     tick_race(w, dt, &bus);                 // G13: race clocks / checkpoints / laps
-    tick_factory(w, dt, &bus);              // G14: extractors / machines / conveyors / power
+    if (const auto* policy = w.registry().ctx().find<DamageAuthority>(); !policy || policy->authoritative)
+        tick_factory(w, dt, &bus);          // G14: extractors / machines / conveyors / power (a guest's are the host's)
     tick_survival(w, dt, &bus);             // G15: needs / sanity / flashlight / fear
     tick_stealth(w, dt, &bus);              // G16: vision cones / awareness
     timers.tick(dt);                        // one-shot / repeating timers

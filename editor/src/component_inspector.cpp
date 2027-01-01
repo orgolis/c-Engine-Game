@@ -976,37 +976,34 @@ bool draw_race_progress(void* comp) {
 // G14 · building components (Extractor / Machine / Generator / Conveyor).
 bool draw_extractor(void* comp) {
     auto& x = *static_cast<ecs::Extractor*>(comp);
-    bool changed = false;
-    char id[64]; std::snprintf(id, sizeof(id), "%s", x.item_id.c_str());
-    if (ImGui::InputText("mines item", id, sizeof(id))) { x.item_id = id; changed = true; }
-    if (ImGui::DragFloat("rate (/s)", &x.rate, 0.1f, 0.0f, 0.0f)) changed = true;
+    bool changed = definition_combo("digs up", "item", x.item_id, project_names());
+    if (field::Number("a second", &x.rate, 0.0f, 1000.0f, "%.2f")) changed = true;
     return changed;
 }
 bool draw_machine(void* comp) {
     auto& m = *static_cast<ecs::Machine*>(comp);
-    bool changed = false;
-    const ecs::MachineRecipe* r = ecs::find_machine_recipe(m.recipe_id);
-    if (ImGui::BeginCombo("recipe", m.recipe_id.empty() ? "(none)" : m.recipe_id.c_str())) {
-        for (const auto& mr : ecs::machine_recipe_registry())
-            if (ImGui::Selectable(mr.id.c_str(), mr.id == m.recipe_id)) { m.recipe_id = mr.id; changed = true; }
-        ImGui::EndCombo();
-    }
-    if (ImGui::DragInt("power use", &m.power_use, 0.2f, 0, 999)) changed = true;
-    if (m.crafting && r) ImGui::TextDisabled("crafting %.0f%%", 100.0f * m.progress / (r->time > 0 ? r->time : 1));
-    else                 ImGui::TextDisabled("idle");
+    bool changed = definition_combo("recipe", "recipe", m.recipe_id, project_names());
+    ImGui::SetItemTooltip("What it uses comes out of its own store, and what it makes goes there. `time` in the recipe says how long it takes.");
+    if (field::Number("needs power", &m.power_use, 0, 100000)) changed = true;
+    ImGui::SetItemTooltip("All Machines together may need as much as all Generators give. Else every one stands still.");
+    const ecs::RecipeDef* r = ecs::find_recipe(m.recipe_id);
+    if (m.crafting && r) ImGui::TextDisabled("at work: %.0f %%", 100.0f * m.progress / std::max(0.05f, r->time));
     return changed;
 }
 bool draw_generator(void* comp) {
-    auto& g = *static_cast<ecs::Generator*>(comp);
-    return ImGui::DragInt("power", &g.power, 0.5f, 0, 99999);
+    return field::Number("gives power", &static_cast<ecs::Generator*>(comp)->power, 0, 1000000);
 }
 bool draw_conveyor(void* comp) {
     auto& c = *static_cast<ecs::Conveyor*>(comp);
-    bool changed = false;
-    char id[64]; std::snprintf(id, sizeof(id), "%s", c.item_id.c_str());
-    if (ImGui::InputText("moves item", id, sizeof(id))) { c.item_id = id; changed = true; }
-    if (ImGui::DragFloat("rate (/s)", &c.rate, 0.1f, 0.0f, 0.0f)) changed = true;
-    ImGui::TextDisabled("from entity %u -> %u (linked at runtime)", c.from, c.to);
+    bool changed = definition_combo("only this", "item", c.item_id, project_names(), "(whatever is wanted)");
+    if (field::Number("a second", &c.rate, 0.0f, 1000.0f, "%.2f")) changed = true;
+    if (field::Number("length (m)", &c.length, 0.1f, 1000.0f, "%.2f")) changed = true;
+    ImGui::TextDisabled("Takes from what stands behind it, gives to what stands in front (its blue arrow).");
+    return changed;
+}
+bool draw_storage(void* comp) {
+    const bool changed = field::Number("places", &static_cast<ecs::Storage*>(comp)->slots, 1, 1000);
+    ImGui::SetItemTooltip("How many different stacks it holds. The player opens it by using it.");
     return changed;
 }
 
@@ -1302,6 +1299,8 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::E
                         if (draw_generator(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Conveyor") == 0) {
                         if (draw_conveyor(comp)) changed = true;
+                    } else if (std::strcmp(ct.name, "Storage") == 0) {
+                        if (draw_storage(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Needs") == 0) {
                         if (draw_needs(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Sanity") == 0) {

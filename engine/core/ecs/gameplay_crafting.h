@@ -11,6 +11,7 @@
 //     makes sword_iron 1
 //     at forge                  only at a Crafting Station of this kind
 //     known recipe.sword        only with this tag
+//     time 4                    seconds, in a Machine (gameplay_building.h)
 //   end
 //
 // Taking something apart is a recipe too: it uses the thing and makes the parts.
@@ -65,6 +66,7 @@ struct RecipeDef {
     std::string station_tag;      // "": anywhere; else at a Crafting Station that says this
     std::string require_tag;      // "": everyone knows it
     std::string about;
+    float       time = 2.0f;      // seconds a Machine takes for it; by hand it is made at once
     bool operator==(const RecipeDef&) const = default;
 };
 inline const def::Fields& recipe_fields() {
@@ -81,6 +83,9 @@ inline const def::Fields& recipe_fields() {
         def::under("Who can", {
             field<&D::station_tag>("at", "only at").hint("A Crafting Station of this kind has to be there. Empty: anywhere."),
             field<&D::require_tag>("known", "only with the tag").hint("A gameplay tag that a skill, a perk or a quest gives. Empty: everyone."),
+        }),
+        def::under("In a Machine", {
+            field<&D::time>("time", "time").unit("s").range(0, 3600).hint("How long a Machine takes for it. Made by hand it is there at once."),
         }),
     });
     return f;
@@ -99,7 +104,7 @@ inline const RecipeDef* find_recipe(const std::string& id) {
 
 /// Where recipes with `at` are made: a forge, a workbench.
 struct CraftingStation { std::string kind = "workbench"; };
-/// Whom somebody deals with now: a shop or a station they used. Gone with the Play.
+/// Whom somebody deals with now: a shop, a station or a store they used. Gone with the Play.
 struct DealsWith { Entity other = null_entity; };
 inline void deal_with(World& w, Entity e, Entity other) {
     if (other == null_entity) w.remove<DealsWith>(e);

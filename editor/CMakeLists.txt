@@ -56,6 +56,7 @@ add_library(editor_play STATIC
     src/play_contacts.cpp
     src/play_movers.cpp
     src/play_goods.cpp
+    src/play_building.cpp
     src/hit_part_places.cpp
     src/collider_mesh.cpp
     src/world_save.cpp

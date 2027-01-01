@@ -1,12 +1,15 @@
 #include "play_goods.h"
 
+#include "ecs/gameplay_building.h"
 #include "ecs/gameplay_crafting.h"
 #include "ecs/gameplay_economy.h"
 #include "ecs/gameplay_interaction.h"
 #include "ecs/gameplay_quests.h"
+#include "play_building.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 
@@ -60,6 +63,63 @@ ecs::Entity vendor_of(ecs::World& w, ecs::Entity player) {
     return d && w.valid(d->other) && w.has<ecs::Vendor>(d->other) ? d->other : ecs::null_entity;
 }
 
+/// The chest or the machine the player has open.
+ecs::Entity store_of(ecs::World& w, ecs::Entity player) {
+    const auto* d = w.try_get<ecs::DealsWith>(player);
+    return d && w.valid(d->other) && !w.has<ecs::Vendor>(d->other) && !w.has<ecs::CraftingStation>(d->other) && ecs::has_store(w, d->other) ? d->other : ecs::null_entity;
+}
+std::string store_state(ecs::World& w, ecs::Entity store) {
+    const auto* m = w.try_get<ecs::Machine>(store);
+    if (!m) return " ";
+    const auto* r = ecs::find_recipe(m->recipe_id);
+    if (!r) return "It has no recipe";
+    if (!ecs::factory_powered(w)) return "<c=1,0.55,0.5>No power</>";
+    if (m->crafting && m->progress >= r->time) return "<c=1,0.8,0.4>It is full</>";
+    if (m->crafting) return "<c=0.6,0.95,0.65>At work: " + number(std::floor(100.0f * m->progress / std::max(0.05f, r->time))) + " %</>";
+    std::string out;
+    for (const auto& in : r->inputs)
+        if (const int have = in_bag(w, store, in.item_id); have < in.quantity) out += (out.empty() ? "Needs " : ", ") + std::to_string(in.quantity - have) + " " + item_name(in.item_id);
+    return out.empty() ? " " : out;
+}
+/// All of one kind from one bag into another, with rarity and all.
+bool hand_over(ecs::World& w, ecs::Entity from, ecs::Entity to, const std::string& id, int most) {
+    if (!w.has<ecs::Inventory>(from)) return false;
+    if (!w.has<ecs::Inventory>(to)) w.add<ecs::Inventory>(to, ecs::Inventory{});
+    auto& a = w.get<ecs::Inventory>(from);
+    auto& b = w.get<ecs::Inventory>(to);
+    bool any = false;
+    for (auto& i : a.items) {
+        if (i.def_id != id || most <= 0) continue;
+        auto part = i;
+        part.quantity = std::min(i.quantity, most);
+        const int moved = part.quantity - ecs::inventory_add(b, part);
+        i.quantity -= moved;
+        most -= moved;
+        any |= moved > 0;
+    }
+    std::erase_if(a.items, [](const ecs::ItemInstance& i) { return i.quantity <= 0; });
+    return any;
+}
+/// The bag as rows, a line for each kind of thing.
+void bag_rows(ecs::World& w, ecs::Entity e, std::vector<ui::UiSlot>& out, const std::function<bool(const std::string&)>& can) {
+    const auto* inv = w.try_get<ecs::Inventory>(e);
+    if (!inv) return;
+    for (const auto& i : inv->items) {
+        const auto seen = std::find_if(out.begin(), out.end(), [&](const ui::UiSlot& s) { return s.id == i.def_id; });
+        if (seen != out.end()) { seen->count += i.quantity; continue; }
+        const auto* d = ecs::find_item(i.def_id);
+        ui::UiSlot s;
+        s.id    = i.def_id;
+        s.name  = item_name(i.def_id);
+        s.count = i.quantity;
+        s.icon  = item_icon(i.def_id);
+        s.tier  = i.rarity;
+        s.can   = can(i.def_id);
+        if (d) s.info = d->description;
+        out.push_back(std::move(s));
+    }
+}
+
 }  // namespace
 
 bool goods_value(ecs::World& w, ecs::Entity player, const std::string& source, ui::UiValue& out) {
@@ -90,6 +150,16 @@ bool goods_value(ecs::World& w, ecs::Entity player, const std::string& source, u
         out.text  = ecs::station_of(w, player);
         if (out.text.empty()) out.text = "By hand";
         else out.text[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(out.text[0])));
+        return true;
+    }
+    if (source == "store.name" || source == "store.state") {
+        const auto store = store_of(w, player);
+        const auto* b = store != ecs::null_entity ? w.try_get<ecs::Building>(store) : nullptr;
+        const auto* d = b ? ecs::find_buildable(b->def_id) : nullptr;
+        out.found = true;
+        if (store == ecs::null_entity) out.text = " ";
+        else if (source == "store.state") out.text = store_state(w, store);
+        else out.text = d && !d->name.empty() ? d->name : w.has<ecs::Storage>(store) ? "Storage" : w.has<ecs::Machine>(store) ? "Machine" : "Store";
         return true;
     }
     if (source == "shop.name" || source == "shop.money") {
@@ -186,6 +256,14 @@ bool goods_rows(ecs::World& w, ecs::Entity player, const std::string& source, st
         std::stable_sort(out.begin(), out.end(), [](const ui::UiSlot& a, const ui::UiSlot& b) { return a.can > b.can; });
         return true;
     }
+    if (source == "player.buildings") { building_rows(w, player, out); return true; }
+    if (source == "store.items" || source == "store.bag") {
+        const auto store = store_of(w, player);
+        if (store == ecs::null_entity) return true;
+        if (source == "store.items") bag_rows(w, store, out, [](const std::string&) { return true; });
+        else bag_rows(w, player, out, [&](const std::string& id) { return ecs::factory_detail::wants(w, store, id) > 0; });
+        return true;
+    }
     if (source == "shop.goods" || source == "shop.bag") {
         const auto shop = vendor_of(w, player);
         const auto* v = shop != ecs::null_entity ? ecs::open_vendor(w, shop) : nullptr;
@@ -230,10 +308,20 @@ bool goods_rows(ecs::World& w, ecs::Entity player, const std::string& source, st
 }
 
 bool goods_do(ecs::World& w, ecs::Entity player, const std::string& what, const std::string& id, ecs::GameplayEventBus* bus) {
-    if (!w.valid(player) || id.empty()) return false;
+    if (!w.valid(player) || (id.empty() && what != "take_all")) return false;
     if (what == "buy")   return ecs::vendor_buy(w, vendor_of(w, player), player, id, 1, bus);
     if (what == "sell")  return ecs::vendor_sell(w, vendor_of(w, player), player, id, 1, bus);
     if (what == "craft") return ecs::craft(w, player, id, bus);
+    if (const auto store = store_of(w, player); what == "take" || what == "put" || what == "take_all") {
+        if (store == ecs::null_entity) return false;
+        if (what == "put") return hand_over(w, player, store, id, ecs::factory_detail::wants(w, store, id));
+        if (what == "take") return hand_over(w, store, player, id, 1 << 30);
+        std::vector<std::string> all;
+        if (const auto* inv = w.try_get<ecs::Inventory>(store)) for (const auto& i : inv->items) all.push_back(i.def_id);
+        bool any = false;
+        for (const auto& i : all) any |= hand_over(w, store, player, i, 1 << 30);
+        return any;
+    }
     if (what == "drop")  return ecs::drop_quest(w, player, id, bus);
     if (what == "follow") {
         auto* log = w.try_get<ecs::QuestLog>(player);
@@ -255,6 +343,9 @@ void goods_can_be_used(ecs::World& w) {
     want("Craft", static_cast<ecs::CraftingStation*>(nullptr));
     want("Talk", static_cast<ecs::QuestGiver*>(nullptr));
     want("Gather", static_cast<ecs::HarvestNode*>(nullptr));
+    want("Open", static_cast<ecs::Storage*>(nullptr));
+    want("Open", static_cast<ecs::Machine*>(nullptr));
+    want("Open", static_cast<ecs::Extractor*>(nullptr));
     for (const auto& [e, prompt] : to_add)
         if (!w.has<ecs::Interactable>(e)) {
             ecs::Interactable use;
@@ -294,6 +385,21 @@ std::string own_screen(const std::string& path) {
         return screen("Quests", "", "list id=quests first=1 bind=player.quests anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name=Quest; stats=Step:110:right; detail=:130:right\"\n" + card("quests") +
                       "button id=follow does=\"follow quests\" enabled=quests.can anchor=center x=230 y=350 w=250 " + button + "text=\"Follow\"\n"
                       "button id=drop does=\"drop quests\" enabled=quests.can anchor=center x=495 y=350 w=250 " + button + "text=\"Give up\"\n");
+    if (name == "storage.ui")
+        return screen("{store.name}", "{store.state}",
+                      "list id=inside first=1 bind=store.items anchor=center x=-325 y=5 w=590 h=600 " + list + "columns=\"name=Inside; count=:110:right\"\n"
+                      "button id=take does=\"take inside\" enabled=inside.can anchor=center x=-475 y=354 w=290 " + button + "text=\"Take\"\n"
+                      "button id=take_all does=\"take_all inside\" enabled=inside.can anchor=center x=-175 y=354 w=290 " + button + "text=\"Take all\"\n"
+                      "list id=bag first=1 bind=store.bag anchor=center x=325 y=5 w=590 h=600 " + list + "columns=\"name=Your bag; count=:110:right\"\n"
+                      "button id=put does=\"put bag\" enabled=bag.can anchor=center x=325 y=354 w=590 " + button + "text=\"Put in\"\n");
+    if (name == "build.ui")
+        return screen("Build", "", "list id=buildings first=1 bind=player.buildings anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name=Building; detail=:200; stats=Have it all:130:right\"\n" + card("buildings") +
+                      "button id=build does=\"build buildings\" enabled=buildings.can anchor=center x=360 y=350 w=520 " + button + "text=\"Choose a place\"\n");
+    if (name == "build_hud.ui")
+        return "ui layer=2\n"
+               "label id=what anchor=bottom y=-284 w=900 h=40 size=28 bold=1 shadow=1 align=center color=1,0.92,0.7,1 text=\"{build.name}\"\n"
+               "label id=why anchor=bottom y=-246 w=900 h=34 size=22 shadow=1 align=center color=1,0.55,0.5,1 text=\"{build.why}\"\n"
+               "label id=keys anchor=bottom y=-208 w=900 h=34 size=22 shadow=1 align=center text=\"{build.keys}\"\n";
     if (name == "quest_hud.ui")
         return "ui layer=1\n"
                "label id=quest anchor=right x=-28 y=-150 w=420 h=36 size=26 bold=1 shadow=1 align=right color=1,0.92,0.7,1 text=\"{player.quest}\"\n"

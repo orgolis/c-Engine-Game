@@ -292,6 +292,11 @@ typedef struct SchizoScriptApi {
     // Opens the screen of a shop or a crafting station, as using it does (0: closes it).
     bool (*deal_with)(void* ctx, unsigned e, unsigned other);
 
+    // Building (0.9.64; engine.building): the project's .building files by id. It is paid for from the bag of `e`, and
+    // stands within its reach where there is room: the object, or 0. take_down gives back what it says and what lay in it.
+    unsigned (*build)(void* ctx, unsigned e, const char* building, const float pos[3], float yaw);
+    bool (*take_down)(void* ctx, unsigned e, unsigned building);
+
 } SchizoScriptApi;
 
 }  // extern "C"

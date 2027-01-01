@@ -5,6 +5,7 @@
 #include "script_api_editor.h"
 
 #include "ability_objects.h"
+#include "play_building.h"
 #include "play_save.h"           // play_message
 #include "play_ui.h"             // the project's UI documents in Play
 #include "play_wind.h"           // Play's wind and foliage pushers (0.9.13)
@@ -465,9 +466,21 @@ bool api_change_money(void* ctx, uint32_t e, float amount, const char* currency)
 bool api_deal_with(void* ctx, uint32_t e, uint32_t other) {
     ecs::World* w; ecs::Entity ent, to = ecs::null_entity;
     if (!gp_entity(ctx, e, w, ent)) return false;
-    if (other != 0 && (!gp_entity(ctx, other, w, to) || !(w->has<ecs::Vendor>(to) || w->has<ecs::CraftingStation>(to)))) return false;
+    if (other != 0 && (!gp_entity(ctx, other, w, to) || !ecs::can_deal_with(*w, to))) return false;
     ecs::deal_with(*w, ent, to);
     return true;
+}
+uint32_t api_build(void* ctx, uint32_t e, const char* building, const float pos[3], float yaw) {
+    auto* c = C(ctx);
+    ecs::World* w; ecs::Entity ent;
+    if (!building || !pos || !c->playback || !std::isfinite(yaw) || !gp_entity(ctx, e, w, ent)) return 0;
+    const auto made = schizo::editor::build_at({c->scene, *c->bridge, *c->playback, c->lay_down}, ent, building, {pos[0], pos[1], pos[2]}, yaw);
+    return made ? made->GetId() : 0;
+}
+bool api_take_down(void* ctx, uint32_t e, uint32_t building) {
+    auto* c = C(ctx);
+    ecs::World* w; ecs::Entity ent;
+    return c->playback && gp_entity(ctx, e, w, ent) && schizo::editor::take_down({c->scene, *c->bridge, *c->playback, c->lay_down}, ent, ent_of(ctx, building));
 }
 bool api_interact(void* ctx, uint32_t e) {
     ecs::World* w; ecs::Entity ent;
@@ -678,6 +691,7 @@ int api_get_setting(void*, const char* name, char* out, int size) {
     if (name && std::strcmp(name, "engine.contacts") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.properties") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.goods") == 0) return copy_out("1", out, size);
+    if (name && std::strcmp(name, "engine.building") == 0) return copy_out("1", out, size);
     return copy_out(name ? schizo::editor::play_settings().get(name) : std::string(), out, size);
 }
 int api_next_setting(void*, const char* name, char* out, int size) {
@@ -1277,6 +1291,8 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     api.money              = &api_money;
     api.change_money       = &api_change_money;
     api.deal_with          = &api_deal_with;
+    api.build              = &api_build;
+    api.take_down          = &api_take_down;
     api.equip_item         = &api_equip_item;
     api.use_item = &api_use_item;
     api.ui_set_color=[](void*,const char* path,const char* id,const float rgba[4])->bool{

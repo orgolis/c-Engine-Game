@@ -543,7 +543,15 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
         {{"Currency", Value::string("Gold")}});
     r.fn("goods.open", TR, "Open Shop", [s](EntityId e, EntityId shop) {
         return API && API->deal_with && API->deal_with(API->ctx, e.id, shop.id);
-    }, {"Entity", "Shop", "Opened"}).tip("Opens the screen of a shop or a crafting station, as using it does. No Shop: closes it.");
+    }, {"Entity", "Shop", "Opened"}).tip("Opens the screen of a shop, a crafting station, a chest or a machine, as using it does. No Shop: closes it.");
+    const char* BU = "Gameplay|Building";
+    r.fn("building.build", BU, "Build", [s](EntityId e, std::string building, glm::vec3 pos, double yaw) {
+        return EntityId{API && API->build ? API->build(API->ctx, e.id, building.c_str(), &pos.x, float(yaw)) : 0u};
+    }, {"Entity", "Building", "Position", "Turn", "Built"}).tip("Builds something of the project (assets/gameplay/buildings) as the player would: paid for from the bag of Entity, "
+                                                                "within its reach, where there is room. Built is nothing when it could not be. On Gameplay Event building.placed follows.");
+    r.fn("building.take_down", BU, "Take Down", [s](EntityId e, EntityId building) {
+        return API && API->take_down && API->take_down(API->ctx, e.id, building.id);
+    }, {"Entity", "Building", "Done"}).tip("Takes down what was built. Entity gets back the cost, as the building says, and all that lay in it.");
     start_with(r.pure("weapons.held_value", "Gameplay|Weapons", "Held Weapon Value", [s](EntityId e, std::string key) {
         return double(API && API->held_weapon_value ? API->held_weapon_value(API->ctx, e.id, key.c_str()) : 0.0f);
     }, {"Entity", "Name", "Value"}).tip("A number of the weapon in hand: damage, or melee (1 for a melee weapon). 0 with empty hands."),

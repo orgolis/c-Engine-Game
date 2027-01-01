@@ -11,6 +11,7 @@
 // player and the container). Everything is proximity + events over G0/G4/G5 — no
 // genre-specific interaction baked in.
 
+#include "gameplay_building.h"       // stores
 #include "gameplay_quests.h"         // a Quest Giver, shops, things to gather
 #include "world.h"
 #include "components.h"           // Transform
@@ -51,6 +52,10 @@ inline Entity nearest_interactable(World& w, const glm::vec3& from) {
     return best;
 }
 
+/// It has a screen of its own when it is used: a shop, a station, a chest, a machine.
+inline bool has_store(World& w, Entity e) { return w.has<Storage>(e) || w.has<Machine>(e) || w.has<Extractor>(e); }
+inline bool can_deal_with(World& w, Entity e) { return w.has<Vendor>(e) || w.has<CraftingStation>(e) || has_store(w, e); }
+
 // Use `target`: fire its event, grant its Pickup (if any) to the interactor, and
 // disable it if consume_on_use. Returns false if it isn't an enabled interactable.
 inline bool interact(World& w, Entity interactor, Entity target, GameplayEventBus* bus = nullptr) {
@@ -76,7 +81,7 @@ inline bool interact(World& w, Entity interactor, Entity target, GameplayEventBu
     // (These can add components: what is read of the target is read before.)
     const std::string event = it->event, prompt = it->prompt;
     if (const QuestGiver* g = w.try_get<QuestGiver>(target)) { const std::string quest = g->quest; start_quest(w, interactor, quest, bus); }
-    if (w.has<Vendor>(target) || w.has<CraftingStation>(target)) deal_with(w, interactor, target);
+    if (can_deal_with(w, target)) deal_with(w, interactor, target);
     it = w.try_get<Interactable>(target);
     if (bus) { GameplayEvent ev; ev.name = event; ev.instigator = interactor; ev.target = target;
                ev.param = prompt; bus->publish(ev); }

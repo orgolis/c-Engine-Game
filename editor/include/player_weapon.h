@@ -61,6 +61,27 @@ inline void aim_from_view(ScenePlaybackManager& play, const glm::vec3& cam_pos, 
     origin = chest + dir * 0.35f;
 }
 
+/// Cubes that glow in one colour: the edges of the room a building needs.
+inline void append_glowing(const std::vector<glm::mat4>& cubes, const glm::vec3& color, float intensity, const PrimitiveMeshCache& prims,
+                           MaterialGpuCache& mats, gws::renderer::gpu::MaterialPool* pool, gws::renderer::gpu::TextureManager* textures,
+                           std::vector<gws::renderer::gpu::DrawItem>& out) {
+    if (cubes.empty() || !prims.cube) return;
+    gws::assets::MaterialDesc d;
+    d.name = "glow";
+    d.base_color = glm::vec4(color, 1.0f);
+    d.emissive = color;
+    d.emissive_intensity = intensity;
+    auto* material = mats.get_or_create(d, pool, textures);
+    for (const auto& m : cubes) {
+        gws::renderer::gpu::DrawItem di;
+        di.mesh = prims.cube.get();
+        di.material = material;
+        di.model = m;
+        di.casts_shadow = false;
+        if (di.mesh && di.material) out.push_back(di);
+    }
+}
+
 class ShotEffects {
 public:
     struct Effect {

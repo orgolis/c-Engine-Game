@@ -68,6 +68,8 @@ end
 - `at forge`: only at an object with the **Crafting Station** component of that kind.
   Without it, anywhere.
 - `known`: only with that gameplay tag, which a skill, a perk or a quest can give.
+- `time`: seconds a **Machine** takes for it ([BUILDING.md](BUILDING.md)). Made by hand it is
+  there at once.
 - Taking something apart is a recipe too: it uses the thing and makes the parts.
 - All of it or nothing: when something is missing, or there is no room for what it
   makes, nothing is used.

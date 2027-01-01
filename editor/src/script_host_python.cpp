@@ -402,6 +402,15 @@ void build_engine_module(pkpy::VM* vm) {
         const bool ok = g_api && g_api->deal_with && g_api->deal_with(g_api->ctx, earg(vm, args[0]), earg(vm, args[1]));
         return VAR(ok);
     });
+    vm->bind(mod, "build(e: int, building: str, x: float, y: float, z: float, yaw: float = 0.0) -> int", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const float p[3] = {farg(vm, args[2]), farg(vm, args[3]), farg(vm, args[4])};
+        pkpy::i64 id = g_api && g_api->build ? g_api->build(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str(), p, farg(vm, args[5])) : 0;
+        return VAR(id);
+    });
+    vm->bind(mod, "take_down(e: int, building: int) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->take_down && g_api->take_down(g_api->ctx, earg(vm, args[0]), earg(vm, args[1]));
+        return VAR(ok);
+    });
     vm->bind(mod, "item_count(e: int, def_id: str) -> int", [](pkpy::VM* vm, pkpy::ArgsView args) {
         pkpy::i64 r = (g_api && g_api->item_count) ? g_api->item_count(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str()) : 0;
         return VAR(r);

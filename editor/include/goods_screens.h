@@ -2,7 +2,7 @@
 
 // The screens of shops, stations and quests over the game: a shop's opens when the player uses
 // the shop and closes when they walk away, the journal on its key. A project's own ui/shop.ui,
-// ui/crafting.ui, ui/journal.ui and ui/quest_hud.ui take the place of the engine's.
+// ui/crafting.ui, ui/storage.ui, ui/journal.ui and ui/quest_hud.ui take the place of the engine's.
 
 #include "ecs/gameplay_economy.h"
 #include "ecs/gameplay_interaction.h"
@@ -48,7 +48,7 @@ public:
             open_.clear();
             with_ = other;
             if (other != ecs::null_entity) {
-                open_ = file(w.has<ecs::Vendor>(other) ? "shop.ui" : "crafting.ui");
+                open_ = file(w.has<ecs::Vendor>(other) ? "shop.ui" : w.has<ecs::CraftingStation>(other) ? "crafting.ui" : "storage.ui");
                 ui.show(open_);
             }
         }

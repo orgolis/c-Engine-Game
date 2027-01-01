@@ -118,26 +118,32 @@ public:
             }
         }
 
-        // Interacting: the nearest interactable in reach of the player.
+        // Interacting: of what is in reach of the player, the thing looked at; what lies
+        // beside or behind counts as several times as far away.
         if (have_player && !hud_.player_dead) {
             const glm::vec3 at = player->GetTransform()->GetWorldPosition();
+            const auto* camera = play.GetPlaybackCamera();
+            const glm::vec3 eye = camera ? camera->GetTransform()->GetWorldPosition() : at;
+            const glm::vec3 ahead = camera ? camera->GetTransform()->GetWorldRotation() * glm::vec3(0.0f, 0.0f, -1.0f) : glm::vec3(0.0f);
             goods_can_be_used(w);
             ecs::Entity best = ecs::null_entity;
-            float best_d2 = 0.0f;
+            float best_far = 0.0f;
             w.each<ecs::Interactable>([&](ecs::Entity e, ecs::Interactable& it) {
                 if (!it.enabled || e == pe) return;
                 if (const auto* h = w.try_get<ecs::HarvestNode>(e); h && h->cooldown > 0.0f) return;   // nothing there yet
                 auto ent = bridge.object_of(static_cast<uint32_t>(e));
                 if (!ent || !ent->IsActiveInHierarchy()) return;
-                const glm::vec3 d = ent->GetTransform()->GetWorldPosition() - at;
-                const float d2 = glm::dot(d, d);
-                if (d2 <= it.range * it.range && (best == ecs::null_entity || d2 < best_d2)) { best = e; best_d2 = d2; }
+                const glm::vec3 place = ent->GetTransform()->GetWorldPosition(), seen = place - eye;
+                const float away = glm::distance(place, at), from_eye = glm::length(seen);
+                if (away > it.range) return;
+                const float far_off = away * (1.2f - (from_eye > 1e-3f ? glm::dot(seen / from_eye, ahead) : 1.0f));
+                if (best == ecs::null_entity || far_off < best_far) { best = e; best_far = far_off; }
             });
             if (best != ecs::null_entity) {
                 hud_.prompt = play_settings().button_name("interact") + "  " + w.get<ecs::Interactable>(best).prompt;
                 const bool asked = interact_pressed && network_interact && network_interact(static_cast<uint32_t>(best));
                 // (A guest's own screen opens here; what is bought there the host does.)
-                if (asked && (w.has<ecs::Vendor>(best) || w.has<ecs::CraftingStation>(best))) ecs::deal_with(w, pe, best);
+                if (asked && ecs::can_deal_with(w, best)) ecs::deal_with(w, pe, best);
                 if (interact_pressed && !asked && ecs::interact(w, pe, best, &bridge.events())) {
                     const auto* it = w.try_get<ecs::Interactable>(best);
                     if (it && !it->enabled)

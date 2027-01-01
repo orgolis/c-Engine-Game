@@ -352,6 +352,11 @@ struct ScriptApi {
     // Opens the screen of a shop or a crafting station, as using it does (0: closes it).
     bool (*deal_with)(void* ctx, uint32_t e, uint32_t other) = nullptr;
 
+    // Building (0.9.64; engine.building): the project's .building files by id. It is paid for from the bag of `e`, and
+    // stands within its reach where there is room: the object, or 0. take_down gives back what it says and what lay in it.
+    uint32_t (*build)(void* ctx, uint32_t e, const char* building, const float pos[3], float yaw) = nullptr;
+    bool (*take_down)(void* ctx, uint32_t e, uint32_t building) = nullptr;
+
 };
 
 }  // namespace schizo::editor

@@ -28,6 +28,7 @@
 #include "ecs/gameplay_movers.h"
 #include "ecs/gameplay_quests.h"
 #include "play_goods.h"
+#include "play_building.h"
 #include "ecs/gameplay_progression.h"
 #include "ecs/gameplay_profile.h"
 #include "play_save.h"
@@ -267,7 +268,9 @@ struct OnlineGame::Impl {
   spdlog::info("[online] fighter {} registered as entity {}",avatar,id);
  }
  void initialize(){
-  auto& w=bridge->world();auto e=entity(local_id());if(!w.valid(e)||!w.has<ecs::AttributeSet>(e)||!w.has<ecs::AbilityBar>(e))return;
+  auto& w=bridge->world();auto e=entity(local_id());if(!w.valid(e))return;
+  if(!w.has<ecs::AttributeSet>(e))w.add<ecs::AttributeSet>(e,ecs::AttributeSet{});   // (a game without health or abilities)
+  if(!w.has<ecs::AbilityBar>(e))w.add<ecs::AbilityBar>(e,ecs::AbilityBar{});
   if(auto* q=w.try_get<ecs::WeaponState>(e))base_weapon=*q;
   if(auto* q=w.try_get<ecs::SkillTree>(e))base_tree=*q;
   if(auto* q=w.try_get<ecs::UnlockedSkills>(e))base_skills=*q;
@@ -426,10 +429,11 @@ void OnlineGame::Impl::process(uint32_t peer,const std::vector<uint8_t>& data){
    if(owned==wanted){ecs::equip_inventory_slot(w,e,i,&bridge->events());break;}
   }
  }else if(type==Message::GearChange){
-  auto cmd=r.str(24);auto index=r.pod<int32_t>();auto arg=r.str(64);auto wanted=r.blob(4096);
+  auto cmd=r.str(24);auto index=r.pod<int32_t>();auto arg=r.str(160);auto wanted=r.blob(4096);
   if(!r.done())return;
   if(cmd=="focus"){ecs::gear_action(w,e,cmd,-1,"");return;}
-  if(cmd=="buy"||cmd=="sell"||cmd=="craft"||cmd=="drop"){   // at the shop they used, while they stand there
+  if(cmd=="build"||cmd=="take_down"){build_as_asked({scene,*bridge,*play,ctx->lay_down},e,cmd,arg);return;}
+  if(cmd=="buy"||cmd=="sell"||cmd=="craft"||cmd=="drop"||cmd=="take"||cmd=="take_all"||cmd=="put"){   // at the shop they used, while they stand there
    const auto* d=w.try_get<ecs::DealsWith>(e);const auto* use=d&&w.valid(d->other)?w.try_get<ecs::Interactable>(d->other):nullptr;
    const auto shop=use?bridge->object_of(uint32_t(d->other)):nullptr;const auto actor=scene->GetEntityById(fit->second);
    if(d&&!(shop&&actor&&glm::distance(shop->GetTransform()->GetWorldPosition(),actor->GetTransform()->GetWorldPosition())<=use->range+2.f))ecs::deal_with(w,e,ecs::null_entity);
@@ -457,7 +461,7 @@ bool OnlineGame::gear(unsigned actor,const std::string& cmd,int index,const std:
  if(!p.ready || !p.net || actor!=p.local_id())return true;
  auto& world=p.bridge->world();auto e=p.entity(actor);std::vector<uint8_t> item;
  if(cmd=="stow"){auto* l=ecs::ensure_loadout(world,e);if(!l || !ecs::slot_filled(*l,index))return true;ecs::put_item_instance(item,ecs::carried_instance(l->slots[index]));}
- else if(cmd!="focus"&&cmd!="buy"&&cmd!="sell"&&cmd!="craft"&&cmd!="drop"){auto* inv=world.try_get<ecs::Inventory>(e);if(!inv || index<0 || index>=int(inv->items.size()))return true;ecs::put_item_instance(item,inv->items[index]);}
+ else if(cmd!="focus"&&cmd!="buy"&&cmd!="sell"&&cmd!="craft"&&cmd!="drop"&&cmd!="take"&&cmd!="take_all"&&cmd!="put"&&cmd!="build"&&cmd!="take_down"){auto* inv=world.try_get<ecs::Inventory>(e);if(!inv || index<0 || index>=int(inv->items.size()))return true;ecs::put_item_instance(item,inv->items[index]);}
  Writer packet(Message::GearChange,p.epoch);packet.str(cmd);packet.pod(int32_t(index));packet.str(arg);packet.blob(item);p.net->send_game(0,packet.bytes);return true;
 }
 void OnlineGame::weapon(const std::string& id,const glm::vec3& origin,const glm::vec3& aim,uint32_t flags){auto& p=*impl_;if(!p.session||!p.ready||!p.net)return;if(p.is_client){Writer w(Message::Weapon,p.epoch);w.str(id);vec(w,origin-p.net->origin_offset());vec(w,aim);w.pod(++p.input_seq);w.pod(flags&15u);auto* l=p.bridge->world().try_get<ecs::WeaponLoadout>(p.entity(p.local_id()));w.pod(int32_t(l?l->current:-1));if(flags&16u&&p.predicted.size()<1024)p.predicted.push_back({p.input_seq,id});p.net->send_game(0,w.bytes);}}
@@ -532,6 +536,16 @@ void OnlineGame::Impl::snapshot_send(){
  out.pod(uint32_t(actor_anims.size()));for(const auto& [id,a]:actor_anims){out.pod(id);vec(out,a.look-net->origin_offset());out.pod(a.look_weight);out.pod(a.flags);}
  actor_anims.clear();
  write_ability_objects(out,*bridge,net->origin_offset());
+ // 0.9.64: what was built, now and then; and what lies in the stores that somebody has open.
+ std::vector<std::pair<uint32_t,std::string>> built;
+ if(full_snapshot)w.each<ecs::Building>([&](ecs::Entity e,ecs::Building& b){if(const auto o=bridge->object_of(uint32_t(e)))built.emplace_back(o->GetId(),b.def_id);});
+ out.pod(uint32_t(built.size()));for(const auto& [id,def]:built){out.pod(id);out.str(def);}
+ std::map<uint32_t,ecs::Entity> open;
+ for(const auto& [avatar,id]:fighters){const auto e=entity(id);const auto* d=w.valid(e)?w.try_get<ecs::DealsWith>(e):nullptr;
+  if(d&&w.valid(d->other)&&w.has<ecs::Inventory>(d->other)&&ecs::has_store(w,d->other))if(const auto o=bridge->object_of(uint32_t(d->other)))open[o->GetId()]=d->other;}
+ out.pod(uint32_t(open.size()));
+ for(const auto& [id,e]:open){std::vector<uint8_t> bag,machine;ecs::serialize_inventory(&w.get<ecs::Inventory>(e),bag);if(const auto* m=w.try_get<ecs::Machine>(e))ecs::serialize_machine(m,machine);
+  out.pod(id);out.blob(bag);out.blob(machine);out.pod(int32_t(ecs::factory_power(w)));}
  if(out.bytes.size()>262144){spdlog::error("[online] snapshot exceeds packet budget: {}",out.bytes.size());return;}
  for(auto& [peer,yes]:peer_ready)if(yes)net->send_game(peer,out.bytes);full_snapshot=false;
 }
@@ -582,6 +596,14 @@ void OnlineGame::Impl::snapshot_read(Reader& in){
   if(const bool log_anim=::gws::live::on(::gws::live::LogAnim);log_anim&&(++anim_logs)%120==1){int looking=0,aiming=0;for(auto& [id,a]:remote_anims){looking+=a.look_weight>0;aiming+=(a.flags&1u)!=0;}spdlog::info("[test] online: animation of {} actors from the host ({} looking at something, {} aiming), {} montages, {} parameters",remote_anims.size(),looking,aiming,nm,np);}
  }
  if(!in.done())read_ability_objects(in,scene,*bridge,*play,net->origin_offset(),replica);
+ if(!in.done()){
+  const auto nb=in.pod<uint32_t>();if(nb>4096)throw std::runtime_error("too many buildings");
+  for(uint32_t i=0;i<nb;++i){const auto id=in.pod<uint32_t>();const auto def=in.str(256);const auto e=entity(map_id(id));if(w.valid(e)&&!w.has<ecs::Building>(e))w.add<ecs::Building>(e,ecs::Building{def});}
+  const auto ns=in.pod<uint32_t>();if(ns>256)throw std::runtime_error("too many stores");
+  for(uint32_t i=0;i<ns;++i){const auto id=in.pod<uint32_t>();const auto bag=in.blob(),machine=in.blob();(void)in.pod<int32_t>();const auto e=entity(map_id(id));if(!w.valid(e))continue;
+   ecs::Inventory inv;ecs::deserialize_inventory(&inv,bag.data(),bag.size());if(w.has<ecs::Inventory>(e))w.get<ecs::Inventory>(e)=inv;else w.add<ecs::Inventory>(e,inv);
+   if(auto* m=w.try_get<ecs::Machine>(e);m&&!machine.empty())ecs::deserialize_machine(m,machine.data(),machine.size());}
+ }
  if(first_state)spdlog::info("[online] client synchronized scene: {} actors, epoch {}",count,epoch);
  first_state=false;status="Connected.";
 }
@@ -598,7 +620,7 @@ void OnlineGame::Impl::visual_read(Reader& in){auto n=in.pod<uint32_t>();if(n>10
  }}
 
 void OnlineGame::Impl::outcomes(float dt){
- auto& w=bridge->world();std::vector<uint64_t> dead;int alive=0;for(auto& [avatar,id]:fighters){auto e=entity(id);auto* a=w.valid(e)?w.try_get<ecs::AttributeSet>(e):nullptr;if(!a)continue;if(auto object=scene->GetEntityById(id)){auto p=object->GetTransform()->GetWorldPosition();if(p.y< -25||(rounds()&&(rules().arena_radius>0 && (std::abs(p.x)>rules().arena_radius||std::abs(p.z)>rules().arena_radius))))a->set("Health",0);}if(a->get("Health")<=0){dead.push_back(avatar);death_time[avatar]+=dt;if(auto* tags=w.try_get<ecs::GameplayTags>(e)){tags->add("status.stunned");tags->add("state.dead");}}else{++alive;death_time[avatar]=0;}}
+ auto& w=bridge->world();std::vector<uint64_t> dead;int alive=0;for(auto& [avatar,id]:fighters){auto e=entity(id);auto* a=w.valid(e)?w.try_get<ecs::AttributeSet>(e):nullptr;if(!a)continue;if(auto object=scene->GetEntityById(id)){auto p=object->GetTransform()->GetWorldPosition();if(p.y< -25||(rounds()&&(rules().arena_radius>0 && (std::abs(p.x)>rules().arena_radius||std::abs(p.z)>rules().arena_radius))))a->set("Health",0);}if(a->get("Health",1)<=0){dead.push_back(avatar);death_time[avatar]+=dt;if(auto* tags=w.try_get<ecs::GameplayTags>(e)){tags->add("status.stunned");tags->add("state.dead");}}else{++alive;death_time[avatar]=0;}}
  auto restore=[&](uint64_t avatar){auto id=fighters[avatar];auto e=entity(id);if(!w.valid(e))return;auto* a=w.try_get<ecs::AttributeSet>(e);if(!a)return;
   if(auto* active=w.try_get<ecs::ActiveEffects>(e)){for(auto& fx:active->effects)if(fx.def.revert_on_end)ecs::apply_modifiers(*a,fx.applied,-1);active->effects.clear();}
   if(auto* h=a->find("Health"))h->current=h->max;
@@ -862,7 +884,7 @@ void OnlineGame::draw_ui(ScenePlaybackManager& play,NetSession&) {
         }
         if(p.initialized) {
             auto e=p.entity(p.local_id()); auto& w=p.bridge->world();
-            if(auto* a=w.try_get<ecs::AttributeSet>(e);a&&a->get("Health")<=0)message="Down";
+            if(auto* a=w.try_get<ecs::AttributeSet>(e);a&&a->get("Health",1)<=0)message="Down";
             else if(auto* t=w.try_get<ecs::GameplayTags>(e);t&&!p.settings["mark_tag"].empty()&&t->has(p.settings["mark_tag"]))message=p.settings["mark_hint"];
         }
         ui.set_text(hud,"message",message);

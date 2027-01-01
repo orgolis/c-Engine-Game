@@ -19,6 +19,7 @@ hand. Nothing about a particular game's weapons is in the engine.
 | `.loot` | a loot table (docs/systems/PLAYER_AND_SAVING.md) | `loot/` |
 | `.gamemode` | the rules of a mode of the online game (docs/systems/ONLINE_PLAY.md) | `gamemodes/` |
 | `.quest`, `.recipe`, `.shop` | a quest, a recipe, a shop (docs/systems/QUESTS_CRAFTING_SHOPS.md) | `quests/`, `recipes/`, `shops/` |
+| `.building` | what players can build (docs/systems/BUILDING.md) | `buildings/` |
 
 - **New > Gameplay** in the Asset Browser makes one; double-click opens it. All
   files below `assets/gameplay/` are loaded, in whatever folder they are.

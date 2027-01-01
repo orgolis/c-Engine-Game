@@ -32,6 +32,8 @@
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
@@ -835,6 +837,19 @@ RayHit PhysicsWorld::raycast_filtered(const glm::vec3& origin, const glm::vec3& 
         }
     }
     return out;
+}
+
+bool PhysicsWorld::overlaps_box(const glm::vec3& middle, const glm::vec3& half, const glm::quat& turn) const {
+    const glm::vec3 h = glm::max(half, glm::vec3(0.001f));
+    BoxShape box(Vec3(h.x, h.y, h.z), 0.0f);
+    box.SetEmbedded();
+    CollideShapeSettings how;
+    how.mBackFaceMode = EBackFaceMode::CollideWithBackFaces;
+    AnyHitCollisionCollector<CollideShapeCollector> any;
+    const glm::quat q = glm::normalize(turn);
+    impl_->system.GetNarrowPhaseQuery().CollideShape(&box, Vec3::sReplicate(1.0f),
+        RMat44::sRotationTranslation(Quat(q.x, q.y, q.z, q.w), RVec3(middle.x, middle.y, middle.z)), how, RVec3::sZero(), any, {}, NoSensors{});
+    return any.HadHit();
 }
 
 // --- Character controller ---

@@ -2660,8 +2660,9 @@ int main() {
         ecs::register_item(ecs::ItemDef{"g14_ore", "Ore", ecs::ItemKind::Material, 0, 999, 0.0f, 0.0f, "", {}, {}, {}, {}, ""});
         ecs::register_item(ecs::ItemDef{"g14_ingot", "Ingot", ecs::ItemKind::Material, 0, 999, 0.0f, 0.0f, "", {}, {}, {}, {}, ""});
         ecs::register_item(ecs::ItemDef{"g14_plate", "Plate", ecs::ItemKind::Material, 0, 999, 0.0f, 0.0f, "", {}, {}, {}, {}, ""});
-        ecs::register_machine_recipe({"g14_smelt", {{"g14_ore", 1}}, {{"g14_ingot", 1}}, 2.0f});
-        ecs::register_buildable({"g14_smelter", "Smelter", {{"g14_plate", 3}}});
+        ecs::register_recipe({"g14_smelt", "Smelt", {{"g14_ore", 1}}, {{"g14_ingot", 1}}, "machine", "", "", 2.0f});
+        for (const auto& d : ecs::parse_buildings_text("building g14_smelter\n name Smelter\n prefab assets/prefabs/smelter.prefab\n costs g14_plate 3\n gives_back 0.7\n grid 2\nend\n"))
+            ecs::register_buildable(d);
 
         ecs::World w; ecs::GameplayEventBus bus;
 
@@ -2701,11 +2702,50 @@ int main() {
         w.add<ecs::Inventory>(builder, ecs::Inventory{});
         ecs::inventory_add(w.get<ecs::Inventory>(builder), ecs::ItemInstance{"g14_plate", 5, 0, {}});
         check("can build when the cost is affordable (5 plates >= 3)", ecs::can_build(w, builder, "g14_smelter"));
-        const ecs::Entity placed = ecs::place_building(w, builder, "g14_smelter", glm::vec3(0));
-        check("place_building pays the cost + creates a building",
-              placed != ecs::null_entity && w.has<ecs::Building>(placed) && w.has<ecs::Inventory>(placed) &&
+        check("a building is paid for from the bag", ecs::pay_for_building(w, builder, "g14_smelter") &&
               ecs::inventory_count(w.get<ecs::Inventory>(builder), "g14_plate") == 2);
-        check("cannot build once resources run out", !ecs::can_build(w, builder, "g14_smelter"));
+        check("cannot build once resources run out, and nothing is taken", !ecs::pay_for_building(w, builder, "g14_smelter") &&
+              ecs::inventory_count(w.get<ecs::Inventory>(builder), "g14_plate") == 2);
+        const ecs::Entity placed = w.create();
+        w.add<ecs::Building>(placed, ecs::Building{"g14_smelter"});
+        w.add<ecs::Inventory>(placed, ecs::Inventory{});
+        ecs::inventory_add(w.get<ecs::Inventory>(placed), ecs::ItemInstance{"g14_ore", 7, 0, {}});
+        const auto left = ecs::take_down_building(w, builder, placed);
+        check("taking it down gives back its share (2 of 3) and what lay in it", left.empty() &&
+              ecs::inventory_count(w.get<ecs::Inventory>(builder), "g14_plate") == 4 && ecs::inventory_count(w.get<ecs::Inventory>(builder), "g14_ore") == 7);
+
+        {
+            ecs::World b;
+            ecs::GameplayEventBus heard;
+            int told = 0;
+            const ecs::Entity who = b.create(), house = b.create();
+            heard.subscribe("building.placed", [&](const ecs::GameplayEvent& ev) { told += ev.instigator == who && ev.target == house && ev.param == "g14_smelter" ? 1 : 100; });
+            b.add<ecs::Building>(house, ecs::Building{"g14_smelter", who});
+            for (int i = 0; i < 3; ++i) { ecs::tick_factory(b, 0.1f, &heard); heard.flush(); }
+            check("what was built is told once, with who built it", told == 1);
+        }
+
+        // A line of things that find each other: miner, belt, belt, smelter, belt, chest.
+        {
+            ecs::World f;
+            const auto stand = [&](float z) {
+                const ecs::Entity e = f.create();
+                ecs::LocalToWorld at; at.value = glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, z));
+                f.add<ecs::LocalToWorld>(e, at);
+                return e;
+            };
+            f.add<ecs::Extractor>(stand(0), ecs::Extractor{"g14_ore", 2.0f, 0.0f});
+            f.add<ecs::Conveyor>(stand(1), ecs::Conveyor{});
+            f.add<ecs::Conveyor>(stand(2), ecs::Conveyor{});
+            const ecs::Entity melts = stand(3), chest = stand(5);
+            f.add<ecs::Machine>(melts, ecs::Machine{"g14_smelt", 0.0f, false, 10});
+            f.add<ecs::Conveyor>(stand(4), ecs::Conveyor{});
+            f.add<ecs::Storage>(chest, ecs::Storage{});
+            f.add<ecs::Generator>(stand(20), ecs::Generator{20});
+            for (int i = 0; i < 60 * 30; ++i) ecs::tick_factory(f, 1.0f / 60.0f);
+            const int ingots = ecs::inventory_count(f.get<ecs::Inventory>(chest), "g14_ingot"), ore = ecs::inventory_count(f.get<ecs::Inventory>(chest), "g14_ore");
+            check(("conveyors find what they join: in 30 s " + std::to_string(ingots) + " ingots and " + std::to_string(ore) + " ore in the chest").c_str(), ingots >= 11 && ingots <= 15 && ore == 0);
+        }
 
         // authorable serialize
         ecs::register_building_components();
@@ -2715,8 +2755,8 @@ int main() {
             ecs::Machine src{"g14_smelt", 1.0f, true, 25};
             const auto b = ecs::serialize_authorable(*mc, &src);
             ecs::Machine dst; ecs::deserialize_authorable(*mc, &dst, b.data(), b.size());
-            check("Machine serialize round-trips (recipe + power, runtime reset)",
-                  dst.recipe_id == "g14_smelt" && dst.power_use == 25 && dst.progress == 0.0f && !dst.crafting);
+            check("Machine serialize round-trips, with what it is at (its ore is used already)",
+                  dst.recipe_id == "g14_smelt" && dst.power_use == 25 && dst.progress == 1.0f && dst.crafting);
         }
     }
 

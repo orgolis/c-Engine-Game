@@ -8944,6 +8944,7 @@ int main(int argc, char** argv) {
                     if (auto* pl = pm.GetPlayerEntity()) {          // quests, recipes, shops (play_goods.h)
                         const auto pe = static_cast<schizo::ecs::Entity>(ecs_bridge.ecs_entity_id(pl->GetTransform()));
                         if (ecs_bridge.world().valid(pe) && schizo::editor::goods_value(ecs_bridge.world(), pe, src, v)) return v;
+                        if (editor_state.build_mode.value(src, v)) return v;
                     }
                     if (src.rfind("flag.", 0) == 0) { v.found = true; v.value = ecs_bridge.world_flag(src.substr(5)); return v; }
                     // The game's data by id (0.8.68): ability.<id>.name / .about / .cooldown,
@@ -9392,8 +9393,20 @@ int main(int argc, char** argv) {
                             return o && pl ? glm::distance(o->GetTransform()->GetWorldPosition(), pl->GetTransform()->GetWorldPosition()) : 1e9f;
                         },
                         [&](const std::string& what, const std::string& id) {
+                            if (what == "build") { editor_state.build_mode.choose(id); return true; }
                             return what != "follow" && editor_state.online_game.gear(pl ? pl->GetId() : 0u, what, -1, id);
                         });
+                    if (auto* pc = pm.GetPlaybackCamera()) {
+                        const auto& keys = schizo::editor::play_settings().states;
+                        const bool own = pm.HasInputFocus();
+                        const auto* ct = pc->GetTransform();
+                        editor_state.build_mode.frame({editor_state.editor_scene->GetScene(), ecs_bridge, pm,
+                                                       [&](const glm::vec3& at, const schizo::ecs::ItemInstance& item) { editor_state.play_loop.lay_down(editor_state.editor_scene->GetScene(), at, item); }},
+                            ui, editor_state.project.project_dir, ct->GetWorldPosition(), ct->GetWorldRotation() * glm::vec3(0.0f, 0.0f, -1.0f),
+                            {.open = keys.pressed("build"), .place = own && keys.pressed("fire"), .turn = own && keys.pressed("reload"),
+                             .remove = own && keys.pressed("take_down"), .cancel = own && keys.pressed("aim")},
+                            [&](const std::string& what, const std::string& arg) { return editor_state.online_game.gear(pl ? pl->GetId() : 0u, what, -1, arg); });
+                    }
                 }
                 const bool app_focused = ui_assume_focus || glfwGetWindowAttrib(glfw_window, GLFW_FOCUSED) == GLFW_TRUE;
                 // (An exported game's own pause menu is one more modal document.)
@@ -9686,7 +9699,7 @@ int main(int argc, char** argv) {
                 GWS_PROFILE_ZONE("play_weapons");
                 auto& pm = *editor_state.scene_playback_manager;
                 static bool prev_lmb = false, prev_r = false;
-                const bool  focus = pm.IsPlaying() && pm.HasInputFocus();
+                const bool  focus = pm.IsPlaying() && pm.HasInputFocus() && !editor_state.build_mode.active();   // (its hands are full)
                 const auto& acts = schizo::editor::play_settings().states;
                 const bool  lmb = focus && acts.down("fire");
                 const bool  rmb = focus && acts.down("aim");
@@ -10344,6 +10357,7 @@ int main(int argc, char** argv) {
                 ctx.network_rating=[&](unsigned actor,const std::string& weapon,const std::string& label,int points,float seconds){
                     editor_state.online_game.weapon_rating(actor,weapon,label,points,seconds);
                 };
+                ctx.lay_down = [&](const glm::vec3& at, const schizo::ecs::ItemInstance& item) { editor_state.play_loop.lay_down(editor_state.editor_scene->GetScene(), at, item); };
                 ctx.network_force=[&](uint32_t id,const float* v,int kind){return editor_state.online_game.force_player(id,v,kind);};
                 ctx.network_xp=[&](uint32_t id,float amount){editor_state.online_game.share_xp(id,amount);};
                 ctx.network_active=editor_state.online_game.active();
@@ -12406,6 +12420,9 @@ int main(int argc, char** argv) {
                   g_foliage_cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fol_t0).count(); }
                 if (editor_state.shot_effects.count())
                     editor_state.shot_effects.append(prim_cache, mat_cache, &device, mat_pool, &texture_manager, opaque_draws);
+                if (editor_state.build_mode.active() && editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying())
+                    schizo::editor::append_glowing(editor_state.build_mode.edges(), editor_state.build_mode.fits() ? glm::vec3(0.2f, 1.0f, 0.35f) : glm::vec3(1.0f, 0.2f, 0.15f), 2.5f,
+                                                   prim_cache, mat_cache, mat_pool, &texture_manager, opaque_draws);
                 static int foliage_log = 0;
                 if (foliage_renderer.stats().instances && ++foliage_log % 120 == 0)
                     spdlog::debug("[foliage] {} cells, {} instances, {} draw items", foliage_renderer.stats().cells_seen,

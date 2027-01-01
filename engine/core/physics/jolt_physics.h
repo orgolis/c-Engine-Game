@@ -226,6 +226,9 @@ public:
     // Safe from several threads at once while the world is not being stepped.
     RayHit    raycast_static(const glm::vec3& origin, const glm::vec3& direction, float max_distance) const;
 
+    // Whether anything solid is in this box (never a sensor, nor a character).
+    bool      overlaps_box(const glm::vec3& middle, const glm::vec3& half, const glm::quat& turn) const;
+
     void      set_transform(BodyId id, const glm::vec3& pos, const glm::quat& rot);
     // Kinematic move: sets the body's velocities so it reaches the target pose
     // over `dt`, pushing any dynamic bodies it contacts on the way (unlike

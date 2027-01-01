@@ -827,11 +827,8 @@ void EcsSceneBridge::seed_demo_content() {
       t.checkpoints = { {{50, 0, 0}, 8}, {{50, 0, 50}, 8}, {{0, 0, 50}, 8}, {{0, 0, 0}, 8} };
       register_track(t); }
 
-    // G14 demo buildables + a smelting recipe (ore -> ingot).
-    register_buildable({"miner",   "Miner",   {}});
-    register_buildable({"smelter", "Smelter", {{"iron_ingot", 2}}});
-    register_buildable({"conveyor","Conveyor",{{"iron_ingot", 1}}});
-    register_machine_recipe({"smelt", {{"iron_ore", 1}}, {{"iron_ingot", 1}}, 2.0f});
+    // For a Machine: ore into ingots.
+    register_recipe({"smelt", "Smelt", {{"iron_ore", 1}}, {{"iron_ingot", 1}}, "machine", "", "", 2.0f});
 }
 
 int EcsSceneBridge::load_gameplay_data(const std::string& dir) {

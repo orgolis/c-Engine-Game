@@ -6,7 +6,7 @@ One shared C table is exposed identically to all three scripting backends (Pytho
 so every verb below is callable from any of them. The table is the contract: its layout is
 static_asserted, and adding a verb once exposes it everywhere.
 
-**155 verbs** exposed.
+**157 verbs** exposed.
 
 | signature | notes |
 |---|---|
@@ -165,4 +165,6 @@ static_asserted, and adding a verb once exposes it everywhere.
 | `float (*money)(void* ctx, unsigned e, const char* currency)` | Money is an attribute ("Gold", or another one). change_money: false when there is not enough to take. |
 | `bool (*change_money)(void* ctx, unsigned e, float amount, const char* currency)` |  |
 | `bool (*deal_with)(void* ctx, unsigned e, unsigned other)` | Opens the screen of a shop or a crafting station, as using it does (0: closes it). |
+| `unsigned (*build)(void* ctx, unsigned e, const char* building, const float pos[3], float yaw)` | stands within its reach where there is room: the object, or 0. take_down gives back what it says and what lay in it. |
+| `bool (*take_down)(void* ctx, unsigned e, unsigned building)` |  |
 
