@@ -277,6 +277,9 @@ set(PROFILER_IN_DEBUG_AND_RELEASE    OFF CACHE BOOL "" FORCE)
 set(JPH_USE_DX12                     OFF CACHE BOOL "" FORCE)
 set(JPH_USE_VK                       OFF CACHE BOOL "" FORCE)
 set(USE_ASSERTS                      OFF CACHE BOOL "" FORCE)
+# The type information of its classes: joint_set.h derives one from GroupFilter, and with GCC on
+# Linux that does not link without it.
+set(CPP_RTTI_ENABLED                 ON  CACHE BOOL "" FORCE)
 # Jolt builds itself for processors with AVX2 unless it is told not to, and the
 # rest of the engine does not: on a processor without it everything started, and
 # the first Play ended the program. SSE4.2 stays: what lacks it is from 2012 or older.
