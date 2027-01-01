@@ -195,7 +195,6 @@ slots. Most have a page under [systems/](systems/). Much of it is set up through
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [GAM-1] | Rules nothing can reach | Partial | see the list below | L |
 | [GAM-4] | Dialogue | Missing | branches, conditions, choices, a screen, voice lines | M |
 | [GAM-5] | Cutscenes in a game | Partial | a `.seq` file has seven transform channels and plays only in the Timeline panel. Missing: a player for games, and tracks for cameras, events and sound | M |
 | [GAM-7] | Screens and HUD parts | Missing | map and minimap with markers, damage numbers, notices, shop, crafting and dialogue screens, comparing items | M |
@@ -204,20 +203,6 @@ slots. Most have a page under [systems/](systems/). Much of it is set up through
 | [GAM-10] | Melee | Partial | missing: two weapons at once, jump attacks, a view in first person | M |
 | [GAM-13] | Fast travel, places to discover, a codex, achievements, difficulty, statistics, permanent death, a second playthrough | Missing | | S each |
 | [GAM-14] | Depth in single genres | Partial | racing opponents and ghosts; walls and floors that snap to each other, copying a building, pipes and signals next to power; taking cover, leaning round corners and a detection meter; ghost-hunting tools and a handheld-camera look | M each |
-
-**GAM-1 in detail.** Quests, crafting, harvesting and shops (v0.9.63), building with machines
-and storage (v0.9.64) and vehicles with races (v0.9.65) are done: files, nodes, script functions
-and a screen each, see [QUESTS_CRAFTING_SHOPS.md](systems/QUESTS_CRAFTING_SHOPS.md),
-[BUILDING.md](systems/BUILDING.md) and [VEHICLES_AND_RACES.md](systems/VEHICLES_AND_RACES.md). The modules below work and
-`gameplay_check` tests them, but a project cannot use them yet:
-
-- **Factions and threat**: there are **Faction** and **Aggro** components, and nothing
-  reads them. Agents go by `team.*` tags and their own senses.
-- **Parties, guilds, trade between players, chat, leaderboards**: all of
-  `gameplay_social.h`.
-
-Each needs the same four things: a file type of its own, logic nodes, script functions,
-and a screen.
 
 ### UI and input
 
@@ -327,6 +312,8 @@ tools, and Linux for the editor, the server and exported Python games. See
 | [SHP-3] | Licences | Partial | the engine is under the PolyForm Strict License; open are the terms for commercial games, and whether the holder stays `orgolis` or gets a legal name | S |
 | [SHP-4] | A module format | Missing | `module.schizo`: what it needs, and installing from Git. The format only, no shop | M |
 | [SHP-5] | Git in the editor | Missing | state of files, scene differences in words ("2 entities added"), locks for files that cannot be merged | M |
+| NEW-42 | Sign in, in the Hub and in the editor | Missing | with a GitHub account, in the browser: see [decision 9](IMPLEMENTATION_PLAN.md#decisions). Today a token can be pasted into the Hub | M |
+| NEW-43 | Groups, and projects that are shared with them | Missing | invite people, publish a project, download it from the Hub, get the newest version | L |
 | [SHP-6] | Crash reports from players | Partial | a report is written on the player's machine, and `gws crash` groups reports and opens one issue per cause. Missing: a way for a player to send one | M |
 | [SHP-7] | Numbers from players, values changed without an update, accounts and cloud saves (Hub#11) | Missing | use a service, do not run one | M |
 | [SHP-8] | Mods | Missing | a small editor for players, with SHP-4 as the format | L |
@@ -534,7 +521,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [AI-4]: https://github.com/orgolis/c-Engine-Game/issues/126
 [AI-5]: https://github.com/orgolis/c-Engine-Game/issues/125
 [AI-6]: https://github.com/orgolis/c-Engine-Game/issues/124
-[GAM-1]: https://github.com/orgolis/c-Engine-Game/issues/123
 [GAM-4]: https://github.com/orgolis/c-Engine-Game/issues/120
 [GAM-5]: https://github.com/orgolis/c-Engine-Game/issues/119
 [GAM-7]: https://github.com/orgolis/c-Engine-Game/issues/117

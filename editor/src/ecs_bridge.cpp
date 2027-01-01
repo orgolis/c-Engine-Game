@@ -1144,6 +1144,7 @@ EcsSceneBridge::EcsSceneBridge() : impl_(std::make_unique<Impl>()) {
     // G6: route every gameplay event into quest progress (deferred flush = safe).
     impl_->event_bus.subscribe("*", [impl = impl_.get()](const ecs::GameplayEvent& ev) {
         ecs::advance_quests(impl->world, ev, &impl->event_bus);
+        ecs::boards_hear(impl->social_state, ev);
     });
     // G16: a gunshot is loud — alert guards within earshot of the shooter.
     impl_->event_bus.subscribe("weapon.fire", [impl = impl_.get()](const ecs::GameplayEvent& ev) {

@@ -32,6 +32,7 @@
 #include "gameplay_economy.h"
 #include "gameplay_interaction.h"
 #include "gameplay_quests.h"
+#include "gameplay_social.h"
 #include "gameplay_npc.h"
 #include "gameplay_savegame.h"
 #include "gameplay_weapons.h"
@@ -79,6 +80,7 @@ inline void register_all_components() {
     register_life_components();          // Mortal (D0)
     register_vehicle_components();       // G13 Vehicle / Race Progress
     register_building_components();      // G14 Building / Extractor / Machine / Generator / Conveyor
+    register_social_components();        // G10 Guild Member
     register_survival_components();      // G15 Needs / Sanity / Flashlight / Light Source / Fear Source
     register_stealth_components();       // G16 Vision Cone / Awareness / Stealth / Hearing
 }

@@ -567,6 +567,51 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
         const int state = API && API->race_state ? API->race_state(API->ctx, e.id, &lap, &gate, &time, &best) : 0;
         return std::make_tuple(state == 1, state == 2, int64_t(lap), int64_t(gate), double(time), double(best));
     }, {"Entity", "Racing", "Finished", "Lap", "Next Gate", "Time", "Best Lap"}).tip("Where Entity is in its race.");
+    const char* FA = "Gameplay|Factions";
+    r.pure("faction.standing", FA, "Friend or Enemy", [s](EntityId e, EntityId other) {
+        const int v = API && API->standing ? API->standing(API->ctx, e.id, other.id) : 1;
+        return std::make_tuple(v == 2, v == 0);
+    }, {"Entity", "Other", "Friend", "Enemy"}).tip("By team, faction and reputation. Neither: they have nothing to do with each other.");
+    r.fn("faction.join", FA, "Set Faction", [s](EntityId e, std::string faction) {
+        if (API && API->set_faction) API->set_faction(API->ctx, e.id, faction.c_str());
+    }, {"Entity", "Faction"}).tip("Entity belongs to this faction from now on. Empty: to none.");
+    r.fn("faction.relation", FA, "Set Faction Standing", [s](std::string a, std::string b, bool friends, bool enemies) {
+        if (API && API->set_factions) API->set_factions(API->ctx, a.c_str(), b.c_str(), enemies ? 0 : friends ? 2 : 1);
+    }, {"Faction", "Other Faction", "Friends", "Enemies"}).tip("What two factions are to each other until the game ends. Neither: neutral.");
+    r.pure("faction.reputation", FA, "Get Reputation", [s](EntityId e, std::string faction) {
+        return double(API && API->reputation ? API->reputation(API->ctx, e.id, faction.c_str()) : 0.0f);
+    }, {"Entity", "Faction", "Reputation"});
+    r.fn("faction.change_reputation", FA, "Change Reputation", [s](EntityId e, std::string faction, double points) {
+        if (API && API->change_reputation) API->change_reputation(API->ctx, e.id, faction.c_str(), float(points));
+    }, {"Entity", "Faction", "Points"}).tip("What a faction thinks of Entity: from `likes_above` on it is a friend, below `hates_below` an enemy.");
+    const char* SO = "Gameplay|Players";
+    r.fn("social.submit_score", SO, "Submit Score", [s](std::string board, EntityId e, double value) {
+        return int64_t(API && API->submit_score ? API->submit_score(API->ctx, board.c_str(), e.id, float(value)) : 0);
+    }, {"Board", "Entity", "Value", "Place"}).tip("A result for a leaderboard, under the player's name (or the object's). Place: from 1; 0 when it is not among the best.");
+    r.pure("social.get_score", SO, "Get Score", [s](std::string board, int64_t place) {
+        char name[96] = {}; float v = 0.0f;
+        const bool there = API && API->get_score && API->get_score(API->ctx, board.c_str(), int(place), name, sizeof name, &v);
+        return std::make_tuple(std::string(name), double(v), there);
+    }, {"Board", "Place", "Name", "Value", "There"}).tip("Who is at a place of a leaderboard; the first is 1.");
+    r.fn("social.chat_message", SO, "Chat Message", [s](EntityId to, std::string text) {
+        if (API && API->chat_message) API->chat_message(API->ctx, to.id, text.c_str());
+    }, {"To", "Text"}).tip("A line in the chat from the game. To nobody: everybody sees it.");
+    r.pure("social.player_name", SO, "Player Name", [s](EntityId e) {
+        char name[96] = {};
+        const bool is = API && API->player_name && API->player_name(API->ctx, e.id, name, sizeof name);
+        return std::make_tuple(std::string(name), is);
+    }, {"Entity", "Name", "Is Player"});
+    r.fn("social.invite", SO, "Invite Player", [s](EntityId e, EntityId other, std::string to) {
+        return bool(API && API->social && API->social(API->ctx, e.id, to == "trade" ? "trade" : to == "guild" ? "guild_invite" : "party_invite", std::to_string(other.id).c_str()));
+    }, {"Entity", "Other", "To", "Done"}).tip("Entity asks another player: To is party, guild or trade.");
+    r.fn("social.do", SO, "Social Action", [s](EntityId e, std::string what, std::string text) {
+        return bool(API && API->social && API->social(API->ctx, e.id, what.c_str(), text.c_str()));
+    }, {"Entity", "What", "Text", "Done"}).tip("What a button of the player screen does: say, party_leave, guild_found, guild_leave, accept, decline, trade_agree, trade_close ...");
+    r.pure("ui.text", "UI", "Get UI Text", [s](std::string path, std::string id) {
+        char t[1024] = {};
+        if (API && API->ui_text) API->ui_text(API->ctx, path.c_str(), id.c_str(), t, sizeof t);
+        return std::string(t);
+    }, {"File", "Id", "Text"}).tip("What stands in a text field or a label of a shown UI document. In On UI Button of a text field: what was entered.");
     start_with(r.pure("weapons.held_value", "Gameplay|Weapons", "Held Weapon Value", [s](EntityId e, std::string key) {
         return double(API && API->held_weapon_value ? API->held_weapon_value(API->ctx, e.id, key.c_str()) : 0.0f);
     }, {"Entity", "Name", "Value"}).tip("A number of the weapon in hand: damage, or melee (1 for a melee weapon). 0 with empty hands."),

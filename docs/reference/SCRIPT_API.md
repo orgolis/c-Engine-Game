@@ -6,7 +6,7 @@ One shared C table is exposed identically to all three scripting backends (Pytho
 so every verb below is callable from any of them. The table is the contract: its layout is
 static_asserted, and adding a verb once exposes it everywhere.
 
-**161 verbs** exposed.
+**172 verbs** exposed.
 
 | signature | notes |
 |---|---|
@@ -171,4 +171,15 @@ static_asserted, and adding a verb once exposes it everywhere.
 | `float (*vehicle_speed)(void* ctx, unsigned e)` |  |
 | `bool (*start_race)(void* ctx, unsigned e, const char* track)` |  |
 | `int (*race_state)(void* ctx, unsigned e, int* lap, int* gate, float* time, float* best_lap)` |  |
+| `int (*standing)(void* ctx, unsigned e, unsigned other)` | set_faction "": none. set_factions says what two factions are to each other until the game ends. |
+| `bool (*set_faction)(void* ctx, unsigned e, const char* faction)` |  |
+| `bool (*set_factions)(void* ctx, const char* a, const char* b, int standing)` |  |
+| `float (*reputation)(void* ctx, unsigned e, const char* faction)` |  |
+| `void (*change_reputation)(void* ctx, unsigned e, const char* faction, float points)` |  |
+| `int   (*submit_score)(void* ctx, const char* board, unsigned e, float value)` | with e a player it counts for their name, else for the object's. get_score by place, from 1. |
+| `bool  (*get_score)(void* ctx, const char* board, int place, char* name, int size, float* value)` |  |
+| `void  (*chat_message)(void* ctx, unsigned to, const char* text)` | A line in the chat from the game; to 0: everybody. |
+| `bool  (*player_name)(void* ctx, unsigned e, char* out, int size)` |  |
+| `bool  (*social)(void* ctx, unsigned e, const char* what, const char* arg)` | What the player screen's buttons do: "party_invite", "guild_found", "say" ... `arg`: the other player's entity as a number, or a text. |
+| `bool  (*ui_text)(void* ctx, const char* path, const char* id, char* out, int size)` | What stands in a text field (or a label) of a shown UI document. |
 

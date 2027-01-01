@@ -22,7 +22,9 @@
 #include "authorable_components.h"
 #include "component_serialize.h"
 #include "gameplay_attributes.h"
+#include "gameplay_damage.h"
 #include "gameplay_events.h"
+#include "gameplay_factions.h"
 #include "gameplay_items.h"
 #include "gameplay_loot.h"
 #include "gameplay_tags.h"
@@ -79,6 +81,7 @@ inline void tick_life(World& w, float dt, GameplayEventBus* bus, Rng& rng, std::
             m.removed = false;
             if (!w.has<GameplayTags>(e)) w.add<GameplayTags>(e, GameplayTags{});
             w.get<GameplayTags>(e).add("state.dead");
+            if (const auto* log = w.try_get<DamageLog>(e)) reputation_for_kill(w, e, damage_owner(w, log->last_by));
             LifeEvent ev;
             ev.kind = LifeEvent::Kind::Died;
             ev.entity = e;

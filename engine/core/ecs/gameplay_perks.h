@@ -249,7 +249,7 @@ inline std::vector<Entity> near_side(World& w, Entity subject, const glm::vec3& 
     std::vector<std::pair<float, Entity>> found;
     w.each<Transform>([&](Entity e, Transform&) {
         if (e == subject || w.has<DamageReceiver>(e) || !w.has<AttributeSet>(e)) return;
-        if (ability_detail::team_of(w, e) != side) return;
+        if (ability_detail::team_of(w, e) != side && !on_side_of(w, subject, e)) return;
         const float d = glm::length(status_point(w, e) - at);
         if (d <= radius && alive(w, e)) found.push_back({d, e});
     });

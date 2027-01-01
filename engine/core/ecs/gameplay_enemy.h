@@ -58,6 +58,7 @@ struct EnemyDef {
     float health = 0.0f;               // 0: the object's own
     std::vector<EnemyStat>   stats;
     std::vector<std::string> tags;
+    std::string faction;
     float hurt_radius = 0.6f, hurt_height = 1.0f;
     float poise = 100.0f;
     // ---- one that fights hand to hand ----
@@ -113,6 +114,7 @@ inline const def::Fields& enemy_fields() {
         def::under("Body", {
             field<&D::health>("health", "health").range(0, 1000000).drag(1).at_least(0).zero("the object's own"),
             def::list<&D::stats>("stat", "attribute", &enemy_stat_fields).hint("Armor, Damage, MoveSpeed, resist.fire, or the game's own."),
+            field<&D::faction>("side", "faction").names("faction").hint("Who is its enemy then comes from there: hunts $hostile."),
             field<&D::tags>("tag", "tag").names("tag").hint("team.enemy: abilities and scores know it as an enemy."),
             field<&D::hurt_radius>("hurt", "can be hit within").unit("m").range(0, 100).drag(0.01f).show_if(lives),
             field<&D::hurt_height>("hurt", "... up to").unit("m").range(0, 100).drag(0.01f).show_if(lives),

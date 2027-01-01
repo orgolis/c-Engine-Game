@@ -43,6 +43,7 @@
 #include "ecs/gameplay_state_machine.h"
 #include "ecs/gameplay_progression.h"
 #include "ecs/gameplay_skills.h"
+#include "ecs/gameplay_social.h"
 #include "ecs/gameplay_items.h"
 #include "ecs/gameplay_inventory.h"
 #include "ecs/gameplay_interaction.h"
@@ -67,6 +68,7 @@
 namespace schizo::editor {
 
 namespace {
+int copy_out(const std::string& s, char* out, int size);
 
 inline EditorScriptCtx* C(void* ctx) { return static_cast<EditorScriptCtx*>(ctx); }
 
@@ -511,6 +513,77 @@ int api_race_state(void* ctx, uint32_t e, int* lap, int* gate, float* time, floa
     if (best_lap) *best_lap = t ? p->best_lap : 0.0f;
     return !t ? 0 : p->finished ? 2 : 1;
 }
+int api_standing(void* ctx, uint32_t e, uint32_t other) {
+    ecs::World* w; ecs::Entity a, b;
+    return gp_entity(ctx, e, w, a) && gp_entity(ctx, other, w, b) ? static_cast<int>(ecs::standing(*w, a, b)) : 1;
+}
+bool api_set_faction(void* ctx, uint32_t e, const char* faction) {
+    ecs::World* w; ecs::Entity ent;
+    if (!faction || !gp_entity(ctx, e, w, ent)) return false;
+    if (!*faction) w->remove<ecs::Faction>(ent);
+    else w->add<ecs::Faction>(ent, ecs::Faction{faction});
+    ecs::clear_threat(*w, ent);
+    return true;
+}
+bool api_set_factions(void*, const char* a, const char* b, int standing) {
+    if (!a || !b || !*a || !*b || standing < 0 || standing > 2) return false;
+    ecs::set_faction_standing(a, b, static_cast<ecs::Standing>(standing));
+    return true;
+}
+float api_reputation(void* ctx, uint32_t e, const char* faction) {
+    ecs::World* w; ecs::Entity ent;
+    return faction && gp_entity(ctx, e, w, ent) ? ecs::reputation(*w, ent, faction) : 0.0f;
+}
+void api_change_reputation(void* ctx, uint32_t e, const char* faction, float points) {
+    ecs::World* w; ecs::Entity ent;
+    if (faction && *faction && std::isfinite(points) && gp_entity(ctx, e, w, ent)) ecs::adjust_reputation(*w, ent, faction, points);
+}
+int api_submit_score(void* ctx, const char* board, uint32_t e, float value) {
+    auto& s = C(ctx)->bridge->social();
+    ecs::World* w; ecs::Entity ent;
+    std::string name;
+    if (const auto who = gp_entity(ctx, e, w, ent) ? ecs::player_of(s, ent) : 0) name = ecs::player_name(s, who);
+    else if (const auto o = ent_of(ctx, e)) name = ecs::clean_words(o->GetName(), 24);
+    return board ? ecs::submit_score(s, board, name, value) : 0;
+}
+bool api_get_score(void* ctx, const char* board, int place, char* name, int size, float* value) {
+    const auto* b = board ? ecs::scores_of(C(ctx)->bridge->social(), board) : nullptr;
+    const bool there = b && place >= 1 && place <= static_cast<int>(b->scores.size());
+    copy_out(there ? b->scores[static_cast<std::size_t>(place - 1)].name.c_str() : "", name, size);
+    if (value) *value = there ? b->scores[static_cast<std::size_t>(place - 1)].value : 0.0f;
+    return there;
+}
+void api_chat_message(void* ctx, uint32_t to, const char* text) {
+    auto& s = C(ctx)->bridge->social();
+    std::vector<ecs::PlayerId> all;
+    ecs::World* w; ecs::Entity ent;
+    if (to) { if (const auto who = gp_entity(ctx, to, w, ent) ? ecs::player_of(s, ent) : 0) all.push_back(who); else return; }
+    else for (const auto& p : s.players) all.push_back(p.id);
+    if (text && *text) ecs::game_says(s, std::move(all), std::string(text).substr(0, 300));
+}
+bool api_player_name(void* ctx, uint32_t e, char* out, int size) {
+    auto& s = C(ctx)->bridge->social();
+    ecs::World* w; ecs::Entity ent;
+    const auto who = gp_entity(ctx, e, w, ent) ? ecs::player_of(s, ent) : 0;
+    copy_out(who ? ecs::player_name(s, who).c_str() : "", out, size);
+    return who != 0;
+}
+bool api_social(void* ctx, uint32_t e, const char* what, const char* arg) {
+    auto& s = C(ctx)->bridge->social();
+    ecs::World* w; ecs::Entity ent, other;
+    if (!what || !gp_entity(ctx, e, w, ent)) return false;
+    const std::string word = what;
+    std::string said = arg ? arg : "";
+    // The other player is an entity for a script, a number for the rules.
+    if (word == "trade" || word.rfind("party_", 0) == 0 || (word.rfind("guild_", 0) == 0 && word != "guild_found"))
+        said = std::to_string(gp_entity(ctx, static_cast<uint32_t>(std::strtoul(said.c_str(), nullptr, 10)), w, other) ? ecs::player_of(s, other) : 0);
+    return ecs::social_do(*w, s, ecs::player_of(s, ent), word, said, &C(ctx)->bridge->events());
+}
+bool api_ui_text(void*, const char* path, const char* id, char* out, int size) {
+    const std::string t = path && id ? schizo::editor::play_ui().text_of(path, id) : std::string();
+    copy_out(!t.empty() ? t.c_str() : path && id && schizo::editor::play_ui().shown(path) ? schizo::editor::play_ui().entered().c_str() : "", out, size);
+    return !t.empty();
+}
 bool api_interact(void* ctx, uint32_t e) {
     ecs::World* w; ecs::Entity ent;
     if (!gp_entity(ctx, e, w, ent)) return false;
@@ -724,6 +797,8 @@ int api_get_setting(void*, const char* name, char* out, int size) {
     if (name && std::strcmp(name, "engine.goods") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.building") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.vehicles") == 0) return copy_out("1", out, size);
+    if (name && std::strcmp(name, "engine.factions") == 0) return copy_out("1", out, size);
+    if (name && std::strcmp(name, "engine.social") == 0) return copy_out("1", out, size);
     return copy_out(name ? schizo::editor::play_settings().get(name) : std::string(), out, size);
 }
 int api_next_setting(void*, const char* name, char* out, int size) {
@@ -1005,7 +1080,6 @@ unsigned api_combat_owner(void* ctx, unsigned id) {
 int api_nearby_combatants(void* ctx, unsigned caster, const float center[3], float radius, bool allies, unsigned* out, int capacity) {
     ecs::World* w; ecs::Entity by;
     if (!center || radius < 0 || !out || capacity <= 0 || !gp_entity(ctx, caster, w, by)) return 0;
-    const auto team = ecs::ability_detail::team_of(*w, by);
     const glm::vec3 point(center[0], center[1], center[2]);
     std::vector<ecs::Entity> hits;
     w->each<ecs::Transform>([&](ecs::Entity e, ecs::Transform& tx) {
@@ -1014,7 +1088,7 @@ int api_nearby_combatants(void* ctx, unsigned caster, const float center[3], flo
         if (owner == ecs::null_entity) return;
         const auto* a = w->try_get<ecs::AttributeSet>(owner);
         if (!a || a->get("Health") <= 0) return;
-        const bool friendly = owner == by || (!team.empty() && ecs::ability_detail::team_of(*w,owner) == team);
+        const bool friendly = ecs::on_side_of(*w, by, owner);
         if (friendly == allies && std::find(hits.begin(), hits.end(), owner) == hits.end()) hits.push_back(owner);
     });
     int count = 0;
@@ -1329,6 +1403,17 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     api.vehicle_speed      = &api_vehicle_speed;
     api.start_race         = &api_start_race;
     api.race_state         = &api_race_state;
+    api.standing           = &api_standing;
+    api.set_faction        = &api_set_faction;
+    api.set_factions       = &api_set_factions;
+    api.reputation         = &api_reputation;
+    api.change_reputation  = &api_change_reputation;
+    api.submit_score       = &api_submit_score;
+    api.get_score          = &api_get_score;
+    api.chat_message       = &api_chat_message;
+    api.player_name        = &api_player_name;
+    api.social             = &api_social;
+    api.ui_text            = &api_ui_text;
     api.equip_item         = &api_equip_item;
     api.use_item = &api_use_item;
     api.ui_set_color=[](void*,const char* path,const char* id,const float rgba[4])->bool{

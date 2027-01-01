@@ -44,6 +44,7 @@
 #include "gameplay_damage.h"
 #include "gameplay_effects.h"
 #include "gameplay_events.h"
+#include "gameplay_factions.h"
 #include "gameplay_tags.h"
 #include "gameplay_weapons.h"   // hitscan_target, WorldRayFn
 #include "gameplay_skills.h"    // learning a skill grants abilities
@@ -324,11 +325,7 @@ inline bool tags_allow(World& w, Entity caster, const AbilityDef& d) {
 }
 /// The entity's team: its first `team.*` tag ("" when none).
 inline std::string team_of(World& w, Entity e) {
-    if (!w.valid(e)) return {};
-    if (const GameplayTags* t = w.try_get<GameplayTags>(e))
-        for (const auto& s : t->tags)
-            if (s.rfind("team.", 0) == 0) return s;
-    return {};
+    return std::string(team_tag(w, e));
 }
 inline bool in_area(World& w, Entity e, const Transform& t, const glm::vec3& centre, float radius) {
     glm::vec3 point = t.position;
@@ -342,9 +339,7 @@ inline bool in_area(World& w, Entity e, const Transform& t, const glm::vec3& cen
 }
 /// On the caster's side: the caster, and those of its team.
 inline bool ally_of(World& w, Entity caster, Entity e) {
-    if (e == caster) return true;
-    const std::string team = team_of(w, caster);
-    return !team.empty() && team_of(w, e) == team;
+    return on_side_of(w, caster, e);
 }
 /// In a cone from `from` along `dir`: within `reach` and half `angle` of it.
 inline bool in_cone(World& w, Entity e, const Transform& t, const glm::vec3& from, const glm::vec3& dir, float reach, float angle) {
@@ -413,12 +408,11 @@ inline void leave_zone(World& w, Entity caster, const AbilityDef& d, const glm::
 
 /// The nearest hurtbox along a ray that is not the caster's nor its team's.
 inline Entity target_along(World& w, Entity caster, const glm::vec3& origin, const glm::vec3& dir, float max_t, float& out_t) {
-    const std::string team = team_of(w, caster);
     Entity best = null_entity;
     float best_t = max_t;
     w.each<CombatActor, Transform>([&](Entity e, CombatActor& ca, Transform& t) {
         if (e == caster) return;
-        if (!team.empty() && team_of(w, e) == team) return;
+        if (on_side_of(w, caster, e)) return;
         const HitSphere hb = combat_hurtbox(ca, t.position);
         float tt = 0.0f;
         if (ray_sphere(origin, dir, hb.center, hb.radius, best_t, tt) && tt < best_t) { best_t = tt; best = e; }
@@ -441,11 +435,10 @@ inline int reach_targets(World& w, Entity caster, const AbilityDef& d, const glm
     if (d.targeting == AbilityTargeting::Aimed) {
         if (hit != null_entity) hits.push_back(hit);
     } else if (d.targeting != AbilityTargeting::Self) {
-        const std::string team = team_of(w, caster);
         w.each<Transform>([&](Entity e, Transform& t) {
             if (e == caster) return;
             if (!w.has<CombatActor>(e) && !w.has<AttributeSet>(e)) return;
-            if (!team.empty() && team_of(w, e) == team) return;   // not its own side
+            if (on_side_of(w, caster, e)) return;   // not its own side
             if (in_area(w, e, t, centre, d.radius)) hits.push_back(e);
         });
     }
@@ -516,11 +509,10 @@ inline AbilityFired fire(World& w, Entity caster, const AbilityDef& d, int slot,
             // lunge: it reaches as far as the dash carries the caster, and its radius on.
             const float reach = d.radius + (d.move == AbilityDef::Move::Dash ? std::max(0.0f, d.move_a) : 0.0f);
             f.point = in.caster_pos + glm::vec3(aim.x, 0.0f, aim.z) * (reach - d.radius * 0.5f);
-            const std::string team = team_of(w, caster);
             w.each<Transform>([&](Entity e, Transform& t) {
                 if (e == caster) return;
                 if (!w.has<CombatActor>(e) && !w.has<AttributeSet>(e)) return;
-                if (!team.empty() && team_of(w, e) == team) return;
+                if (on_side_of(w, caster, e)) return;
                 if (in_cone(w, e, t, in.caster_pos, aim, reach, d.angle)) hits.push_back(e);
             });
             break;
@@ -543,11 +535,10 @@ inline AbilityFired fire(World& w, Entity caster, const AbilityDef& d, int slot,
             [[fallthrough]];
         case AbilityTargeting::AreaAroundSelf: {
             f.point = centre;
-            const std::string team = team_of(w, caster);
             w.each<Transform>([&](Entity e, Transform& t) {
                 if (e == caster) return;
                 if (!w.has<CombatActor>(e) && !w.has<AttributeSet>(e)) return;
-                if (!team.empty() && team_of(w, e) == team) return;   // not its own side
+                if (on_side_of(w, caster, e)) return;   // not its own side
                 if (in_area(w, e, t, centre, d.radius)) hits.push_back(e);
             });
             break;

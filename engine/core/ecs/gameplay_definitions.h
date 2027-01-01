@@ -29,7 +29,9 @@
 #include "gameplay_loot.h"
 #include "gameplay_mode.h"
 #include "gameplay_building.h"
+#include "gameplay_factions.h"
 #include "gameplay_quests.h"
+#include "gameplay_social.h"
 #include "gameplay_vehicles.h"
 
 #include <algorithm>
@@ -209,6 +211,12 @@ inline const std::vector<DefinitionType>& definition_types() {
         {"race_track", ".track", "Race Track", "Race Tracks", "tracks", "Tr", {0.95f, 0.85f, 0.35f},
          "race_track {id}\n  name New Track\n  laps 3\nend\n",
          &definition_list<&parse_tracks_text, &track_registry>, &track_fields, &each_in_game<&track_registry>},
+        {"faction", ".faction", "Faction", "Factions", "factions", "Fa", {0.80f, 0.55f, 0.90f},
+         "faction {id}\n  name New Faction\nend\n",
+         &definition_list<&parse_factions_text, &faction_registry>, &faction_fields, &each_in_game<&faction_registry>},
+        {"board", ".board", "Leaderboard", "Leaderboards", "boards", "Lb", {0.95f, 0.80f, 0.35f},
+         "board {id}\n  name New Leaderboard\n  best highest\nend\n",
+         &definition_list<&parse_boards_text, &board_registry>, &board_fields, &each_in_game<&board_registry>},
     };
     return types;
 }

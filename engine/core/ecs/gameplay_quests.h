@@ -33,6 +33,7 @@
 #include "gameplay_life.h"          // DamageLog: who did it
 #include "gameplay_progression.h"   // grant_xp
 #include "gameplay_economy.h"       // wallet_add
+#include "gameplay_factions.h"      // reputation
 #include "gameplay_crafting.h"      // ItemStack
 #include "authorable_components.h"
 #include "component_serialize.h"
@@ -63,6 +64,7 @@ struct QuestDef {
     std::vector<ItemStack> items;    // what there is for it
     float xp = 0.0f, money = 0.0f;
     std::string gives_tag, next;     // a tag, and a quest that begins at once
+    std::vector<FactionShare> reputation;
     bool operator==(const QuestDef&) const = default;
 
     /// The steps there are, in order: 1, 2, 5 when nothing has step 3.
@@ -116,6 +118,7 @@ inline const def::Fields& quest_fields() {
             def::list<&D::items>("reward", "item", &item_stack_fields).only_if([](const void* p) { return !static_cast<const ItemStack*>(p)->item_id.empty(); }),
             field<&D::xp>("xp", "experience").range(0, 1000000).drag(1).at_least(0),
             field<&D::money>("money", "money").range(0, 1000000).drag(1).at_least(0),
+            def::list<&D::reputation>("reputation", "reputation", &faction_share_fields),
             field<&D::gives_tag>("tag", "tag").hint("A gameplay tag, for example to open a door."),
             field<&D::next>("next", "then begins").names("quest"),
         }),
@@ -194,6 +197,7 @@ inline void grant_quest_reward(World& w, Entity e, const QuestDef& d) {
         if (!exchange_items(w, e, {}, {it})) w.get<QuestLog>(e).owed.push_back(it);
     if (d.xp > 0.0f)    grant_xp(w, e, d.xp);
     if (d.money > 0.0f) wallet_add(w, e, d.money);
+    for (const FactionShare& r : d.reputation) if (!r.faction.empty()) adjust_reputation(w, e, r.faction, r.points);
     if (!d.gives_tag.empty()) {
         if (!w.has<GameplayTags>(e)) w.add<GameplayTags>(e, GameplayTags{});
         w.get<GameplayTags>(e).add(d.gives_tag);
@@ -211,11 +215,18 @@ inline bool counts_for(World& w, const QuestGoal& g, const GameplayEvent& ev, En
         const GameplayTags* tags = w.valid(ev.target) ? w.try_get<GameplayTags>(ev.target) : nullptr;
         if (!tags || !tags->has(g.of)) return false;
     }
-    if (g.anyone || ev.instigator == owner) return true;
+    // What one of a party does counts for all of it; what one gathers or makes is their own.
+    const auto ours = [&](Entity who) {
+        if (who == owner) return true;
+        if (ev.name == "pickup" || ev.name == "harvest.done") return false;
+        const std::string_view p = party_tag(w, owner);
+        return !p.empty() && p == party_tag(w, who);
+    };
+    if (g.anyone || ours(ev.instigator)) return true;
     if (ev.instigator != null_entity) return false;
     if (ev.name == "died") {                                 // the event does not say who did it, the dead one does
         const DamageLog* hurt = w.valid(ev.target) ? w.try_get<DamageLog>(ev.target) : nullptr;
-        return hurt && hurt->last_by == owner;
+        return hurt && ours(hurt->last_by);
     }
     return ev.target == owner;                               // "craft.done", "item.used": it happened to them
 }

@@ -158,6 +158,18 @@ struct OnlineGame::Impl {
  }
  void join_direct(const std::string& code){direct_code=code;begin(modes.begin()->first,false);direct_code.clear();}
  std::future<std::string> preparation;
+ // Names, and what each guest was last shown of the others.
+ std::map<uint64_t,std::string> player_names;std::string name_sent;
+ std::map<uint32_t,uint32_t> social_sent;float social_timer=0;
+ void social_send(float dt){
+  if((social_timer-=dt)>0)return;
+  social_timer=.25f;
+  const auto& s=bridge->social();
+  for(const auto& [peer,ready]:peer_ready)if(ready){
+   auto& had=social_sent[peer];if(had==s.version||!ecs::find_player(s,ecs::PlayerId(net->peer_avatar(peer))))continue;
+   Writer out(Message::Social,epoch);out.blob(ecs::view_for(s,ecs::PlayerId(net->peer_avatar(peer))));net->send_game(peer,out.bytes);had=s.version;
+  }
+ }
  std::string preparing_scene;
 
  bool events_bound=false;
@@ -381,6 +393,7 @@ void OnlineGame::Impl::process(uint32_t peer,const std::vector<uint8_t>& data){
    }
    return;
   }
+  if(type==Message::Social){if(!ecs::read_view(bridge->social(),r.blob(262144)))throw std::runtime_error("broken list of players");return;}
   if(type==Message::State)snapshot_read(r);else if(type==Message::Visual)visual_read(r);
   return;
  }
@@ -389,7 +402,7 @@ void OnlineGame::Impl::process(uint32_t peer,const std::vector<uint8_t>& data){
   welcome(peer);return;}
  if(type==Message::Leave){peer_ready.erase(peer);net->disconnect_peer(peer);return;}
  if(generation!=epoch)return;
- if(type==Message::Ready){peer_ready[peer]=true;full_snapshot=true;status="Player connected.";send_timer=0;return;}
+ if(type==Message::Ready){social_sent.erase(peer);peer_ready[peer]=true;full_snapshot=true;status="Player connected.";send_timer=0;return;}
  if(!peer_ready[peer]||!initialized)return;
  auto avatar=net->peer_avatar(peer);auto fit=fighters.find(avatar);if(fit==fighters.end())return;
  auto& w=bridge->world();auto e=entity(fit->second);if(!w.valid(e))return;
@@ -430,9 +443,11 @@ void OnlineGame::Impl::process(uint32_t peer,const std::vector<uint8_t>& data){
    if(owned==wanted){ecs::equip_inventory_slot(w,e,i,&bridge->events());break;}
   }
  }else if(type==Message::GearChange){
-  auto cmd=r.str(24);auto index=r.pod<int32_t>();auto arg=r.str(160);auto wanted=r.blob(4096);
+  auto cmd=r.str(24);auto index=r.pod<int32_t>();auto arg=r.str(256);auto wanted=r.blob(4096);
   if(!r.done())return;
   if(cmd=="focus"){ecs::gear_action(w,e,cmd,-1,"");return;}
+  if(cmd=="name"){player_names[avatar]=ecs::clean_words(arg,24);return;}
+  if(ecs::social_word(cmd)){ecs::social_do(w,bridge->social(),ecs::PlayerId(avatar),cmd,arg,&bridge->events());return;}
   if(cmd=="drive"){drive_as_asked(w,e,arg);return;}
   if(cmd=="leave_vehicle"){ecs::leave_vehicle(w,e,&bridge->events());return;}
   if(cmd=="build"||cmd=="take_down"){build_as_asked({scene,*bridge,*play,ctx->lay_down},e,cmd,arg);return;}
@@ -464,8 +479,17 @@ bool OnlineGame::gear(unsigned actor,const std::string& cmd,int index,const std:
  if(!p.ready || !p.net || actor!=p.local_id())return true;
  auto& world=p.bridge->world();auto e=p.entity(actor);std::vector<uint8_t> item;
  if(cmd=="stow"){auto* l=ecs::ensure_loadout(world,e);if(!l || !ecs::slot_filled(*l,index))return true;ecs::put_item_instance(item,ecs::carried_instance(l->slots[index]));}
- else if(cmd!="focus"&&cmd!="buy"&&cmd!="sell"&&cmd!="craft"&&cmd!="drop"&&cmd!="take"&&cmd!="take_all"&&cmd!="put"&&cmd!="drive"&&cmd!="leave_vehicle"&&cmd!="build"&&cmd!="take_down"){auto* inv=world.try_get<ecs::Inventory>(e);if(!inv || index<0 || index>=int(inv->items.size()))return true;ecs::put_item_instance(item,inv->items[index]);}
+ else if(cmd!="focus"&&cmd!="buy"&&cmd!="sell"&&cmd!="craft"&&cmd!="drop"&&cmd!="take"&&cmd!="take_all"&&cmd!="put"&&cmd!="name"&&!ecs::social_word(cmd)&&cmd!="drive"&&cmd!="leave_vehicle"&&cmd!="build"&&cmd!="take_down"){auto* inv=world.try_get<ecs::Inventory>(e);if(!inv || index<0 || index>=int(inv->items.size()))return true;ecs::put_item_instance(item,inv->items[index]);}
  Writer packet(Message::GearChange,p.epoch);packet.str(cmd);packet.pod(int32_t(index));packet.str(arg);packet.blob(item);p.net->send_game(0,packet.bytes);return true;
+}
+SocialScreens::Who OnlineGame::who_plays(ecs::Entity player,const std::string& name){
+ auto& p=*impl_;SocialScreens::Who out;
+ if(!p.session){if(p.bridge?p.bridge->world().valid(player):player!=ecs::null_entity)out.here.push_back({1,player,name});return out;}
+ out.networked=true;out.guest=p.is_client;
+ if(p.is_client){if(p.ready&&p.net&&p.name_sent!=name+"#"+std::to_string(p.epoch)){p.name_sent=name+"#"+std::to_string(p.epoch);gear(p.local_id(),"name",-1,name);}return out;}
+ out.me=1000000;p.player_names[1000000]=name;
+ for(const auto& [avatar,id]:p.fighters)out.here.push_back({ecs::PlayerId(avatar),p.entity(id),p.player_names[avatar]});
+ return out;
 }
 void OnlineGame::weapon(const std::string& id,const glm::vec3& origin,const glm::vec3& aim,uint32_t flags){auto& p=*impl_;if(!p.session||!p.ready||!p.net)return;if(p.is_client){Writer w(Message::Weapon,p.epoch);w.str(id);vec(w,origin-p.net->origin_offset());vec(w,aim);w.pod(++p.input_seq);w.pod(flags&15u);auto* l=p.bridge->world().try_get<ecs::WeaponLoadout>(p.entity(p.local_id()));w.pod(int32_t(l?l->current:-1));if(flags&16u&&p.predicted.size()<1024)p.predicted.push_back({p.input_seq,id});p.net->send_game(0,w.bytes);}}
 void OnlineGame::ability(const std::string& id,int pressed,const glm::vec3& origin,const glm::vec3& aim,bool held,bool moving){auto& p=*impl_;if(!p.session||!p.is_client||!p.ready||!p.net)return;Writer w(Message::Ability,p.epoch);w.str(id);w.pod(int32_t(pressed));vec(w,origin-p.net->origin_offset());vec(w,aim);w.pod(uint32_t(held?1:0)|uint32_t(moving?2:0));p.net->send_game(0,w.bytes);}
@@ -758,7 +782,7 @@ void OnlineGame::update(float dt,const std::shared_ptr<scene::Scene>& scene,cons
   if(!p.peer_ready.empty())bridge.sync_and_run(scene);
   for(auto& [peer,ready]:p.peer_ready)if(ready){auto avatar=net.peer_avatar(peer);auto id=net.avatar_entity(avatar);if(avatar&&id&&!p.fighters.count(avatar))p.fighter_setup(avatar,id,false);}
   if(std::getenv("GWS_ONLINE_TEST_CULL")&&!p.culled&&p.age>5&&p.fighters.size()>1){p.culled=true;int count=0;w.each<ecs::Mortal,ecs::AttributeSet>([&](ecs::Entity e,ecs::Mortal&,ecs::AttributeSet& a){auto* tags=w.try_get<ecs::GameplayTags>(e);if(tags&&tags->has("team.enemy")&&count<3){a.set("Health",0);++count;}});spdlog::info("[online-check] culled {} enemies to check corpse and loot replication",count);}
-  p.remote_actions(dt);p.outcomes(dt);p.send_timer-=dt;
+  p.social_send(dt);p.remote_actions(dt);p.outcomes(dt);p.send_timer-=dt;
   if(p.send_timer<=0){p.send_timer=.1f;try{if(std::any_of(p.peer_ready.begin(),p.peer_ready.end(),[](const auto& peer){return peer.second;})){p.snapshot_send();p.visuals_send();}else p.visuals.clear();}catch(const std::exception& ex){spdlog::warn("[online] snapshot deferred: {}",ex.what());}}
  }
  if(std::getenv("GWS_ONLINE_DIAGNOSTICS")&&int(p.age)!=p.diagnostic_second){p.diagnostic_second=int(p.age);auto e=p.entity(p.local_id());auto* a=w.valid(e)?w.try_get<ecs::AttributeSet>(e):nullptr;float boss=0;for(auto& object:scene->GetEntities())if(object&&object->GetName()==p.rules().diagnostic_actor){auto be=p.entity(object->GetId());if(auto* ba=w.try_get<ecs::AttributeSet>(be))boss=ba->get("Health");}spdlog::info("[online-test] {} mode={} players={} hp={} boss={} score={}:{} snapshot={}",p.is_client?"client":"host",p.mode,p.fighters.size(),a?a->get("Health"):0,boss,p.host_score,p.guest_score,p.last_snapshot);if(!p.is_client&&!p.inputs.empty()){auto& input=p.inputs.begin()->second;auto id=p.fighters[p.net->peer_avatar(p.inputs.begin()->first)];auto obj=scene->GetEntityById(id);auto pos=obj?obj->GetTransform()->GetWorldPosition():glm::vec3(0);spdlog::info("[online-input] seq={} buttons={} origin={},{},{} remote={},{},{}",input.seq,input.buttons,input.origin.x,input.origin.y,input.origin.z,pos.x,pos.y,pos.z);}}

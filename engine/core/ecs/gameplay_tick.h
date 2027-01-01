@@ -57,6 +57,12 @@ inline void tick_all_gameplay(World& w,
 
     tick_triggers(w, bus);                  // enter/exit -> events
     tick_harvest(w, dt);                    // G5: harvest-node respawn cooldowns
+    {   // Who has a faction can be made angry.
+        std::vector<Entity> calm;
+        for (const auto e : w.view<Faction>()) if (!w.has<Aggro>(e) && w.has<AttributeSet>(e)) calm.push_back(e);
+        for (const auto e : calm) w.add<Aggro>(e, Aggro{});
+    }
+    tick_aggro(w, dt);
     tick_spawners(w, dt, &bus);             // G8: encounter spawner requests
     tick_weapons(w, dt, &bus);                    // G12: weapon cooldown / reload
     tick_projectiles(w, dt, &bus);          // G12: projectile travel + hits

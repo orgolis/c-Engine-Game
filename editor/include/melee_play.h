@@ -123,11 +123,10 @@ public:
         if (!player_drawn_ || !standing(w, player_)) { lock_ = ecs::null_entity; return; }   // (sheathed, or down)
         if (!pressed) return;
         if (lock_ != ecs::null_entity) { lock_ = ecs::null_entity; return; }
-        const std::string team = team_of(w, player_);
         float best = 1e9f;
         const glm::vec3 v = glm::length(view) > 1e-4f ? glm::normalize(view) : glm::vec3(0.0f, 0.0f, -1.0f);
         w.each<ecs::CombatActor, ecs::Transform>([&](ecs::Entity e, ecs::CombatActor& ca, ecs::Transform& t) {
-            if (e == player_ || !standing(w, e) || (!team.empty() && team_of(w, e) == team)) return;
+            if (e == player_ || !standing(w, e) || ecs::on_side_of(w, player_, e)) return;
             if (ecs::damage_owner(w, e) != e) return;   // a part of someone (a hitbox): its owner is the one
             const glm::vec3 c = ecs::combat_hurtbox(ca, t.position).center;
             const glm::vec3 to = c - eye;
@@ -340,12 +339,6 @@ public:
 private:
     struct Body { std::string clip; bool upper = false; };
     struct MotionTurn { int move = -1; float angle = 0.0f; };
-    static std::string team_of(ecs::World& w, ecs::Entity e) {
-        if (!w.valid(e)) return {};
-        if (const auto* t = w.try_get<ecs::GameplayTags>(e))
-            for (const auto& s : t->tags) if (s.rfind("team.", 0) == 0) return s;
-        return {};
-    }
     static bool standing(ecs::World& w, ecs::Entity e) {
         if (!w.valid(e)) return false;
         if (const auto* t = w.try_get<ecs::GameplayTags>(e); t && t->has("state.dead")) return false;

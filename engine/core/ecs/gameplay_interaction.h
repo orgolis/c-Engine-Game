@@ -78,6 +78,11 @@ inline bool interact(World& w, Entity interactor, Entity target, GameplayEventBu
         if (bus) { GameplayEvent ev; ev.name = "pickup"; ev.instigator = interactor; ev.target = target;
                    ev.value = static_cast<float>(p->quantity); ev.param = p->item_id; bus->publish(ev); }
     }
+    // Who is its enemy gets nothing here, and drives nothing.
+    if (w.has<Faction>(target) && are_hostile(w, target, interactor)) {
+        if (bus) { GameplayEvent ev; ev.name = "refused"; ev.instigator = interactor; ev.target = target; ev.param = w.get<Faction>(target).faction; bus->publish(ev); }
+        return false;
+    }
     if (w.has<HarvestNode>(target) && !harvest(w, target, interactor, bus)) return false;
     // (These can add components: what is read of the target is read before.)
     const std::string event = it->event, prompt = it->prompt;

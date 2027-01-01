@@ -43,6 +43,7 @@ public:
     void navigate(int dir);   // +1 = next, -1 = previous (wraps)
     void activate();          // fire the focused widget
     Widget* focused() const;
+    Widget* hovered() const { return hovered_; }
 
     // --- a gamepad: the pointer goes from one place to the next ---
     /// Put the pointer on a stop: the first one when there is none yet (`fresh`), else the

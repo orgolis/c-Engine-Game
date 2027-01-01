@@ -538,17 +538,17 @@ bool draw_quest_log(void* comp) {
 }
 // G8 · Faction: which faction this entity belongs to.
 bool draw_faction(void* comp) {
-    auto& f = *static_cast<ecs::Faction*>(comp);
-    char b[64]; std::snprintf(b, sizeof(b), "%s", f.faction.c_str());
-    if (ImGui::InputText("faction", b, sizeof(b))) { f.faction = b; return true; }
-    return false;
+    const bool changed = definition_combo("faction", "faction", static_cast<ecs::Faction*>(comp)->faction, project_names());
+    ImGui::SetItemTooltip("Who is a friend and who an enemy then comes from the faction's file, and for the player from the reputation.");
+    return changed;
 }
-// G8 · Aggro: leash + live target/threat readout.
+// G8 · Aggro: whom it is angry with.
 bool draw_aggro(void* comp) {
     auto& a = *static_cast<ecs::Aggro*>(comp);
-    bool changed = ImGui::DragFloat("leash", &a.leash, 0.5f, 0.0f, 0.0f);
-    if (a.target != 0xFFFFFFFFu) ImGui::TextDisabled("target: entity %u  (%d threats)", a.target, static_cast<int>(a.table.size()));
-    else                         ImGui::TextDisabled("no target  (%d threats)", static_cast<int>(a.table.size()));
+    bool changed = field::Number("forgets beyond (m)", &a.leash, 0.0f, 10000.0f, "%.0f");
+    if (field::Number("calms by, a second", &a.calms, 0.0f, 10000.0f, "%.1f")) changed = true;
+    ImGui::SetItemTooltip("Each point of damage is a point of anger. 0: it never forgets.");
+    if (!a.table.empty()) ImGui::TextDisabled("angry with %d", static_cast<int>(a.table.size()));
     return changed;
 }
 // G8 · Spawner: what/how-many/how-often + live count.

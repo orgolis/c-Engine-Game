@@ -28,6 +28,12 @@ button id=quit    anchor=center x=0 y=170 w=400 h=66 text="Quit" size=28
   `frame=r,g,b,a`; needs an `id`).
 - **`list`**: lines that scroll -- a shop, a journal, a table of scores. See
   [Lists and tables](#lists-and-tables).
+- **`input`**: a line to type into; needs an `id`. `hint="Your name"` stands there while it
+  is empty, `max=` is how much fits, `numbers=1` lets only digits in, `bind=` shows a value
+  until somebody types, `focus=1` takes the keyboard when the document is shown. A click gives
+  it the keyboard too, Esc takes it away. Enter sends **On UI Button** with its id, and the
+  line is empty again (`keep=1`: it stays; `closes=1`: the document goes away). The node **Get
+  UI Text** reads it, **Set UI Text** fills it. While somebody types, the keys do nothing else.
 - **Slots options:** `tiers=r,g,b,a;r,g,b,a;...` -- a colour per rarity (0, 1, ...): an
   item's cell gets a stripe and a light tint of its rarity's colour. `hover_preview=1` --
   while the pointer is over a filled cell, the grid reads as having that cell selected

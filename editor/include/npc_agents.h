@@ -151,15 +151,19 @@ public:
         // name search over every object, for every agent, every frame).
         std::unordered_map<std::string, std::shared_ptr<schizo::scene::Entity>> targets;
         std::vector<std::shared_ptr<schizo::scene::Entity>> player_targets;
-        std::vector<std::pair<std::string, std::shared_ptr<schizo::scene::Entity>>> combat_targets;
+        std::vector<std::pair<schizo::ecs::Entity, std::shared_ptr<schizo::scene::Entity>>> combat_targets;
         // Only objects with tags can be one, and they are few. In the scene's order: of two just
         // as near, the first is taken.
         std::vector<std::pair<uint32_t, std::shared_ptr<schizo::scene::Entity>>> tagged;
-        if (bridge && !others.empty())
-            bridge->world().each<schizo::ecs::GameplayTags>([&](schizo::ecs::Entity e, const schizo::ecs::GameplayTags&) {
+        if (bridge && !others.empty()) {
+            const auto add = [&](schizo::ecs::Entity e) {
                 if (auto object = bridge->object_of(static_cast<uint32_t>(e)); object && object->IsActiveInHierarchy())
                     tagged.emplace_back(static_cast<uint32_t>(e), std::move(object));
-            });
+            };
+            auto& tw = bridge->world();
+            tw.each<schizo::ecs::GameplayTags>([&](schizo::ecs::Entity e, const schizo::ecs::GameplayTags&) { add(e); });
+            tw.each<schizo::ecs::Faction>([&](schizo::ecs::Entity e, const schizo::ecs::Faction&) { if (!tw.has<schizo::ecs::GameplayTags>(e)) add(e); });
+        }
         std::sort(tagged.begin(), tagged.end(), [](const auto& a, const auto& b) {
             return a.second->GetTransform()->MirrorIndex() < b.second->GetTransform()->MirrorIndex();
         });
@@ -168,10 +172,8 @@ public:
             if (need_hostiles && bridge->world().valid(e) && bridge->world().has<schizo::ecs::CombatActor>(e)) {
                 const auto* tags = bridge->world().try_get<schizo::ecs::GameplayTags>(e);
                 const auto* hp = bridge->world().try_get<schizo::ecs::AttributeSet>(e);
-                if (tags && !tags->has("status.hidden") && !tags->has("state.dead") && (!hp || hp->get("Health",1)>0)) {
-                    auto team = schizo::ecs::ability_detail::team_of(bridge->world(), e);
-                    if (!team.empty()) combat_targets.emplace_back(std::move(team), object);
-                }
+                if (!(tags && (tags->has("status.hidden") || tags->has("state.dead"))) && (!hp || hp->get("Health",1)>0))
+                    combat_targets.emplace_back(e, object);
             }
             if(id!=kNoEcsEntity&&bridge->world().valid(e))if(auto* tags=bridge->world().try_get<schizo::ecs::GameplayTags>(e);tags&&tags->has("team.player")&&!tags->has("status.hidden")&&!dead(*bridge,object->GetTransform()))player_targets.push_back(object);
         }
@@ -207,15 +209,14 @@ public:
             schizo::scene::Entity* target_ent = nullptr;
             if (ag->target_name == "$hostile" && bridge) {
                 const auto self = static_cast<schizo::ecs::Entity>(bridge->ecs_entity_id(tf));
-                const auto team = schizo::ecs::ability_detail::team_of(bridge->world(), self);
                 float nearest = ag->sight_range * ag->sight_range;
                 const auto* summon = bridge->world().try_get<schizo::ecs::AbilityObjectPart>(self);
-                for (const auto& [other_team, candidate] : combat_targets) {
-                    if (team == other_team || candidate == ent ||
+                for (const auto& [other, candidate] : combat_targets) {
+                    if (candidate == ent ||
                         (summon && summon->owner == static_cast<schizo::ecs::Entity>(bridge->ecs_entity_id(candidate->GetTransform())))) continue;
                     const auto p = candidate->GetTransform()->GetWorldPosition();
                     const float distance = glm::dot(p-pos, p-pos);
-                    if (distance > nearest) continue;
+                    if (distance > nearest || !schizo::ecs::are_hostile(bridge->world(), self, other)) continue;
                     nearest = distance; target_pos = p; target_ent = candidate.get(); has_target = true;
                 }
             } else {
@@ -233,6 +234,24 @@ public:
             }
             const glm::vec3 fwd = glm::normalize(glm::vec3(tf->GetWorldMatrix() * glm::vec4(0, 0, 1, 0)));
             if(ag->target_name=="Player")for(const auto& candidate:player_targets){auto p=candidate->GetTransform()->GetWorldPosition();if(!has_target||glm::distance(p,pos)<glm::distance(target_pos,pos)){target_pos=p;target_ent=candidate.get();has_target=true;}}
+            bool provoked = false;
+            if (bridge)
+                if (const auto self = static_cast<schizo::ecs::Entity>(bridge->ecs_entity_id(tf)); bridge->world().valid(self)) {
+                    auto& fw = bridge->world();
+                    // Whom its faction has nothing against, it leaves alone.
+                    if (const auto* f = has_target && target_ent ? fw.try_get<schizo::ecs::Faction>(self) : nullptr; f && !f->faction.empty())
+                        if (const uint32_t t = bridge->ecs_entity_id(target_ent->GetTransform()); t != kNoEcsEntity && !schizo::ecs::are_hostile(fw, self, static_cast<schizo::ecs::Entity>(t))) {
+                            has_target = false;
+                            target_ent = nullptr;
+                        }
+                    // Who hurt it goes first.
+                    if (const auto angry = schizo::ecs::aggro_target(fw, self); angry != schizo::ecs::null_entity && st.ignore <= 0.0f)
+                        if (const auto who = bridge->object_of(static_cast<uint32_t>(angry)); who && who->IsActiveInHierarchy()) {
+                            target_pos = who->GetTransform()->GetWorldPosition();
+                            target_ent = who.get();
+                            has_target = provoked = true;
+                        }
+                }
             const glm::vec3 eye = pos + glm::vec3(0.0f, 0.6f, 0.0f);
             const float dist = has_target ? glm::length(target_pos - pos) : 1e9f;
             // The line of sight only when it can matter -- the target in sight
@@ -271,7 +290,7 @@ public:
             if (has_target)
                 for (const auto& n : noises) noise = noise || glm::length(n - pos) <= ag->hearing_range;
             st.ignore = std::max(0.0f, st.ignore - dt);
-            const bool sensed = has_target && (in_view || heard || hurt || noise) && (st.ignore <= 0.0f || hurt);
+            const bool sensed = has_target && (in_view || heard || hurt || noise || provoked) && (st.ignore <= 0.0f || hurt);
             const bool was_aware = st.mode == Mode::Chase;
             if (sensed) {
                 st.last_seen = target_pos;
@@ -293,6 +312,7 @@ public:
             if (st.mode == Mode::Chase && glm::length(glm::vec2(pos.x - st.spawn.x, pos.z - st.spawn.z)) > ag->leash_radius) {
                 st.mode = Mode::Return;
                 st.ignore = 4.0f;
+                if (bridge && me != schizo::ecs::null_entity) schizo::ecs::clear_threat(bridge->world(), me);
                 st.windup = 0.0f;
                 st.last_goal = glm::vec3(1e9f);
             }

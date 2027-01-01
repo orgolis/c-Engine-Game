@@ -2119,6 +2119,26 @@ int main() {
         check("aggro targets the highest-threat source", ecs::aggro_target(w, bandit) == friend_);
         ecs::add_threat(w, bandit, guard, 30.0f);   // guard now 40 > 25
         check("aggro retargets when threat shifts", ecs::aggro_target(w, bandit) == guard);
+        // Files: who is whose enemy, and what a reputation does to somebody of no faction.
+        for (const auto& d : ecs::parse_factions_text("faction g8_wolves\n name Wolves\n others hostile\n killed -5\n killed_for g8_folk 30\nend\n"
+                                                      "faction g8_folk\n hostile g8_wolves\n killed -100\n likes_above 50\nend\n"))
+            ecs::register_faction(d);
+        const ecs::Entity wolf = w.create(), folk = w.create(), hero = w.create();
+        w.add<ecs::Faction>(wolf, ecs::Faction{"g8_wolves"}); w.add<ecs::Faction>(folk, ecs::Faction{"g8_folk"});
+        w.add<ecs::AttributeSet>(hero, ecs::AttributeSet{});
+        check("a faction's file says who its enemies are, from both sides", ecs::are_hostile(w, wolf, folk) && ecs::are_hostile(w, folk, wolf) &&
+              ecs::are_hostile(w, wolf, hero) && ecs::standing(w, hero, folk) == ecs::Standing::Neutral);
+        ecs::reputation_for_kill(w, wolf, hero); ecs::reputation_for_kill(w, wolf, hero);
+        check("killing its enemies makes a friend", ecs::reputation(w, hero, "g8_folk") == 60.0f && ecs::reputation(w, hero, "g8_wolves") == -10.0f && ecs::on_side_of(w, hero, folk));
+        ecs::reputation_for_kill(w, folk, hero); ecs::reputation_for_kill(w, folk, hero);
+        check("and killing its people an enemy", ecs::are_hostile(w, folk, hero));
+        {
+            ecs::GameplayTags red; red.add("team.g8"); w.add<ecs::GameplayTags>(folk, red); w.add<ecs::GameplayTags>(hero, red);
+            check("one team is one team, whatever the factions say", ecs::on_side_of(w, folk, hero));
+        }
+        w.get<ecs::Aggro>(bandit).calms = 10.0f;
+        for (int i = 0; i < 26; ++i) ecs::tick_aggro(w, 0.1f);
+        check("threat fades", ecs::aggro_target(w, bandit) == guard && w.get<ecs::Aggro>(bandit).table.size() == 1);
         ecs::clear_threat(w, bandit);
         check("clearing threat drops the target", ecs::aggro_target(w, bandit) == ecs::null_entity);
 
@@ -2284,69 +2304,43 @@ int main() {
         }
     }
 
-    // G10: multiplayer social — parties, guilds, chat routing, trade, leaderboard.
-    {
-        ecs::SocialState s;
-        const ecs::PlayerId p1 = 1, p2 = 2, p3 = 3;
-
-        // parties
-        const uint64_t party = ecs::create_party(s, p1);
-        check("create party puts the leader in it", party != 0 &&
-              ecs::party_of(s, p1) && ecs::party_of(s, p1)->leader == p1);
-        check("join party adds a member", ecs::join_party(s, party, p2) &&
-              ecs::party_of(s, p2) == ecs::party_of(s, p1));
-        ecs::join_party(s, party, p3);
-        check("kick requires the leader + removes the target",
-              !ecs::kick_from_party(s, p2, p3) && ecs::kick_from_party(s, p1, p3) && ecs::party_of(s, p3) == nullptr);
-        check("leader leaving promotes another member",
-              ecs::leave_party(s, p1) && ecs::party_of(s, p2)->leader == p2);
-        ecs::leave_party(s, p2);
-        check("last member leaving disbands the party", ecs::find_party(s, party) == nullptr);
-
-        // guilds (ranks)
-        const uint64_t guild = ecs::create_guild(s, "Wolves", p1);
-        ecs::join_guild(s, guild, p2);
-        check("founder is guild leader (rank 2), joiner is member (rank 0)",
-              ecs::guild_rank(*ecs::find_guild(s, guild), p1) == 2 && ecs::guild_rank(*ecs::find_guild(s, guild), p2) == 0);
-        check("leader can promote a member below their own rank", ecs::set_guild_rank(s, guild, p1, p2, 1));
-        check("a member cannot promote at/above the promoter", !ecs::set_guild_rank(s, guild, p2, p1, 2));
-
-        // chat routing
-        ecs::World w;
-        auto mk = [&](float x) { ecs::Entity e = w.create(); ecs::Transform t; t.position = glm::vec3(x, 0, 0); w.add<ecs::Transform>(e, t); return static_cast<ecs::PlayerId>(e); };
-        const ecs::PlayerId a = mk(0.0f), b = mk(3.0f), c = mk(50.0f);
-        const std::vector<ecs::PlayerId> online = {a, b, c};
-        ecs::create_party(s, a); ecs::join_party(s, ecs::party_of(s, a)->id, b);
-        check("party chat reaches only party members",
-              ecs::chat_recipients(w, s, a, ecs::ChatChannel::Party, 0, 30.0f, online).size() == 2);
-        check("say chat reaches only players in range",
-              ecs::chat_recipients(w, s, a, ecs::ChatChannel::Say, 0, 10.0f, online).size() == 2);   // a + b, not c
-        check("whisper reaches sender + target", ecs::chat_recipients(w, s, a, ecs::ChatChannel::Whisper, c, 10.0f, online).size() == 2);
-        check("global reaches everyone online", ecs::chat_recipients(w, s, a, ecs::ChatChannel::Global, 0, 10.0f, online).size() == 3);
-
-        // trade: swap items + gold once both confirm
-        ecs::register_item(ecs::ItemDef{"g10_gem", "Gem", ecs::ItemKind::Material, 0, 99, 0.0f, 100.0f, "", {}, {}, {}, {}, ""});
-        const ecs::Entity ea = static_cast<ecs::Entity>(a), eb = static_cast<ecs::Entity>(b);
-        w.add<ecs::Inventory>(ea, ecs::Inventory{}); ecs::inventory_add(w.get<ecs::Inventory>(ea), ecs::ItemInstance{"g10_gem", 2, 0, {}});
-        w.add<ecs::AttributeSet>(eb, ecs::AttributeSet{}); ecs::wallet_add(w, eb, 500.0f);
-        const uint64_t trade = ecs::open_trade(s, a, b);
-        ecs::TradeSession* ts = ecs::find_trade(s, trade);
-        ecs::trade_offer_item(*ts, a, "g10_gem", 2);
-        ecs::trade_set_gold(*ts, b, 300.0f);
-        check("trade needs both confirmations", !ecs::trade_complete(w, s, trade));
-        ecs::trade_confirm(*ts, a); ecs::trade_confirm(*ts, b);
-        check("trade swaps items + gold when both confirm",
-              ecs::trade_complete(w, s, trade) &&
-              ecs::inventory_count(w.get<ecs::Inventory>(eb), "g10_gem") == 2 &&
-              ecs::wallet_balance(w, ea) == 300.0f && ecs::wallet_balance(w, eb) == 200.0f);
-
-        // leaderboard
-        ecs::submit_score(s, "Alice", 100); ecs::submit_score(s, "Bob", 250); ecs::submit_score(s, "Cara", 175);
-        ecs::submit_score(s, "Alice", 300);   // improve
-        check("leaderboard sorts high-to-low + tracks best score",
-              ecs::rank_of(s, "Alice") == 1 && ecs::rank_of(s, "Cara") == 3 &&
-              ecs::top_scores(s, 2).size() == 2 && ecs::top_scores(s, 2)[0].name == "Alice");
-    }
+    // G10: players among themselves -- names, parties, guilds, chat, trade, leaderboards.
+    [&] {
+        using namespace ecs;
+        World w; SocialState s; GameplayEventBus bus;
+        auto mk=[&](float x){Entity e=w.create(); LocalToWorld l; l.value=glm::mat4(1); l.value[3]=glm::vec4(x,0,0,1); w.add<LocalToWorld>(e,l); w.add<Inventory>(e,Inventory{}); w.add<AttributeSet>(e,AttributeSet{}); return e;};
+        Entity a=mk(0),b=mk(3),c=mk(60);
+        std::vector<PlayerBody> here={{1,a,"Mia"},{2,b,"Mia"},{3,c,"<b>Tom</b> {player.x}"}};
+        auto tick=[&]{social_tick(w,s,0.1f,here);}; tick();
+        check("players: names", s.players.size()==3&&s.players[1].name=="Mia 2"&&s.players[2].name.find('<')==std::string::npos&&s.players[2].name.find('{')==std::string::npos);
+        check("players: invite", social_do(w,s,1,"party_invite","2",&bus)&&s.asked.size()==1); check("players: accept", social_do(w,s,2,"accept","0",&bus)&&party_of(s,2)&&party_of(s,1)==party_of(s,2)); tick();
+        check("players: tag", party_tag(w,a)==party_tag(w,b)&&!party_tag(w,a).empty()&&party_tag(w,c).empty());
+        check("players: only the leader", !social_do(w,s,2,"party_kick","1")&&!social_do(w,s,2,"party_invite","3"));
+        check("players: near", chat_recipients(w,s,1,ChatChannel::Near,0).size()==2); check("players: say", social_do(w,s,1,"say","/p hello <3 {x}",&bus)&&s.chat.back().to.size()==2&&s.chat.back().text=="hello <3 (x)");
+        check("players: whisper", social_do(w,s,1,"say","/w Mia 2 psst")&&s.chat.back().text=="psst"&&s.chat.back().to==std::vector<PlayerId>({1,2}));
+        check("players: no guild", !social_do(w,s,1,"say","/g x")); 
+        int n=0; for(int i=0;i<20;++i) n+=social_do(w,s,3,"say","hey"); check("players: flood", n>=5&&n<=7);
+        check("players: found", social_do(w,s,1,"guild_found","Wolves")); tick(); check("players: guild invite", social_do(w,s,1,"guild_invite","2")&&social_do(w,s,2,"accept","0")); tick();
+        check("players: rank", !social_do(w,s,2,"guild_kick","1")&&social_do(w,s,1,"guild_rank","2")&&w.get<GuildMember>(b).rank==1);
+        check("players: leader leaves", social_do(w,s,1,"guild_leave","")&&w.get<GuildMember>(b).rank==2&&!w.has<GuildMember>(a)); tick();
+        register_item(ItemDef{"g10_gem","Gem",ItemKind::Material,0,99,0.0f,100.0f,"",{},{},{},{},""});
+        inventory_add(w.get<Inventory>(a),ItemInstance{"g10_gem",5,0,{}}); wallet_add(w,b,500);
+        check("players: too far", !social_do(w,s,1,"trade","3")); check("players: trade", social_do(w,s,1,"trade","2")&&social_do(w,s,2,"accept","0")&&trade_of(s,1));
+        check("players: one", social_do(w,s,1,"trade_one","0:g10_gem")&&social_do(w,s,1,"trade_one","0:g10_gem")&&trade_of(s,1)->side[0].items[0].quantity==2);
+        check("players: not more than there is", social_do(w,s,1,"trade_put","0:g10_gem")&&trade_of(s,1)->side[0].items[0].quantity==5&&!social_do(w,s,1,"trade_one","0:g10_gem"));
+        check("players: money", social_do(w,s,2,"trade_money","9999")&&trade_of(s,1)->side[1].money==500.0f&&social_do(w,s,2,"trade_money","300"));
+        auto v=view_for(s,2); SocialState g; check("players: view", read_view(g,v)&&g.me==2&&g.players.size()==3&&trade_of(g,2)->side[0].items[0].def_id=="g10_gem"&&!g.chat.empty());
+        auto v3=view_for(s,3); check("players: others see no trade", read_view(g,v3)&&g.trades.empty()&&std::none_of(g.chat.begin(),g.chat.end(),[](auto&l){return l.text=="psst";}));
+        for(size_t k=0;k<v.size();++k){auto cut=v;cut.resize(k);SocialState x;if(read_view(x,cut)){check("players: cut view",false);break;}}
+        check("players: agree", social_do(w,s,1,"trade_agree","")&&inventory_count(w.get<Inventory>(b),"g10_gem")==0&&social_do(w,s,2,"trade_money","200")&&!trade_of(s,1)->side[0].agreed);
+        social_do(w,s,1,"trade_agree",""); social_do(w,s,2,"trade_agree","");
+        check("players: done", !trade_of(s,1)&&inventory_count(w.get<Inventory>(b),"g10_gem")==5&&wallet_balance(w,a)==200&&wallet_balance(w,b)==300);
+        for(auto&d:parse_boards_text("board g10_lap\n best lowest\n shows time\n keep 3\n lap yard\nend\n")) board_registry().push_back(d);
+        GameplayEvent ev; ev.name="race.lap"; ev.instigator=a; ev.param="yard"; ev.value=61.5f; boards_hear(s,ev); ev.value=70; boards_hear(s,ev);
+        submit_score(s,"g10_lap","B",50); submit_score(s,"g10_lap","C",80); check("players: board", submit_score(s,"g10_lap","D",90)==0&&submit_score(s,"g10_lap","E",10)==1&&scores_of(s,"g10_lap")->scores.size()==3&&scores_of(s,"g10_lap")->scores[2].name=="Mia"&&shown_score(find_board("g10_lap"),61.5f)=="1:01.500");
+        SocialState r; read_boards_text(r,boards_text(s)); check("players: file", scores_of(r,"g10_lap")&&scores_of(r,"g10_lap")->scores.size()==3&&scores_of(r,"g10_lap")->scores[0].value==10);
+        here.erase(here.begin()); tick(); check("players: gone", !party_of(s,2)&&party_tag(w,b).empty()&&s.players.size()==2);
+    }();
 
     // G12: shooter — hitscan + projectiles resolved through G0/G2, ammo, reload.
     {

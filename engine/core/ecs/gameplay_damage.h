@@ -19,6 +19,7 @@
 #include "gameplay_attributes.h"
 #include "gameplay_tags.h"
 #include "gameplay_effects.h"
+#include "gameplay_factions.h"
 
 #include <algorithm>
 #include <cmath>
@@ -116,6 +117,7 @@ inline float apply_damage(World& w, Entity target, const DamageInfo& dmg) {
         mark_combat(attrs);
         if (w.valid(dmg.instigator)) mark_combat(w.try_get<AttributeSet>(dmg.instigator));
     }
+    if (amount > 0.0f && w.valid(dmg.instigator) && standing(w, target, dmg.instigator) != Standing::Friendly) add_threat(w, target, dmg.instigator, amount);
     // Written down before a shield takes its part (a hit is as hard as it was).
     {
         if (!w.has<DamageLog>(target)) w.add<DamageLog>(target, DamageLog{});

@@ -2,6 +2,7 @@
 
 #include "ecs/gameplay_building.h"
 #include "ecs/gameplay_crafting.h"
+#include "ecs/gameplay_factions.h"
 #include "ecs/gameplay_economy.h"
 #include "ecs/gameplay_interaction.h"
 #include "ecs/gameplay_quests.h"
@@ -56,6 +57,10 @@ std::string reward_lines(const ecs::QuestDef& d) {
     std::string out;
     if (d.money > 0.0f) out += "\n" + number(d.money) + " Gold";
     if (d.xp > 0.0f) out += "\n" + number(d.xp) + " XP";
+    for (const auto& r : d.reputation) {
+        const auto* f = ecs::find_faction(r.faction);
+        out += "\n" + std::string(r.points > 0.0f ? "+" : "") + number(r.points) + " " + (f && !f->name.empty() ? f->name : r.faction);
+    }
     for (const auto& i : d.items) out += "\n" + (i.quantity > 1 ? std::to_string(i.quantity) + " x " : std::string()) + item_name(i.item_id);
     return out.empty() ? out : "\n\n<b>Reward</b>" + out;
 }
@@ -209,6 +214,29 @@ bool goods_rows(ecs::World& w, ecs::Entity player, const std::string& source, st
             s.name   = d && !d->name.empty() ? d->name : id;
             s.detail = "done";
             if (d) s.info = d->about;
+            out.push_back(std::move(s));
+        }
+        return true;
+    }
+    if (source == "player.factions") {
+        for (const auto& f : ecs::faction_registry()) {
+            const float r = ecs::reputation(w, player, f.id);
+            const auto  how = ecs::faction_opinion(w, f.id, player);
+            ui::UiSlot s;
+            s.id     = f.id;
+            s.name   = f.name.empty() ? f.id : f.name;
+            s.icon   = f.icon;
+            s.detail = how == ecs::Standing::Hostile ? "<c=1,0.55,0.5>Enemy</>" : how == ecs::Standing::Friendly ? "<c=0.6,0.95,0.65>Friend</>" : "Neutral";
+            s.stats  = number(r);
+            s.can    = true;
+            s.info   = f.about;
+            const auto names = [&](const char* title, const std::vector<ecs::FactionName>& all) {
+                if (all.empty()) return;
+                s.info += std::string(s.info.empty() ? "" : "\n\n") + "<b>" + title + "</>";
+                for (const auto& n : all) { const auto* o = ecs::find_faction(n.faction); s.info += "\n" + (o && !o->name.empty() ? o->name : n.faction); }
+            };
+            names("Enemies", f.hostile);
+            names("Friends", f.friendly);
             out.push_back(std::move(s));
         }
         return true;
@@ -415,6 +443,56 @@ std::string own_screen(const std::string& path) {
                "label id=lap anchor=top y=122 w=700 h=34 size=24 shadow=1 align=center text=\"Lap {race.lap}     {race.lap_time}     Best {race.best}\"\n"
                "label id=rank anchor=top y=160 w=700 h=44 size=34 bold=1 shadow=1 align=center text=\"{race.rank}\"\n"
                "label id=state anchor=center y=-160 w=1000 h=80 size=60 bold=1 shadow=1 align=center color=1,0.86,0.4,1 text=\"{race.state}\"\n";
+    if (name == "factions.ui")
+        return screen("Factions", "", "list id=factions first=1 bind=player.factions anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name=Faction; stats=Reputation:140:right; detail=:130:right\"\n" + card("factions"));
+    const std::string field = "h=46 size=21 radius=8 border=1,0.85,0.55,0.3 ";
+    if (name == "players.ui") {
+        const auto two = [&](int y, const std::string& a, const std::string& ta, const std::string& on_a, const std::string& b, const std::string& tb, const std::string& on_b) {
+            const auto one = [&](int x, const std::string& does, const std::string& text, const std::string& on) {
+                return "button id=" + does.substr(0, does.find(' ')) + " does=\"" + does + "\" enabled=" + on + " anchor=center x=" + std::to_string(x) + " y=" + std::to_string(y) + " w=252 " + button + "text=\"" + text + "\"\n";
+            };
+            return one(226, a, ta, on_a) + (b.empty() ? std::string() : one(494, b, tb, on_b));
+        };
+        return screen("Players", "", "list id=players first=1 bind=social.players anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name=Name; detail=Guild:220; stats=:170:right\"\n"
+                      "label id=who anchor=center x=360 y=-278 w=520 h=40 size=28 bold=1 text=\"{players.name}\"\n"
+                      "label id=who_info anchor=center x=360 y=-244 w=520 h=30 size=20 color=0.82,0.86,0.92,1 text=\"{players.info}\"\n" +
+                      two(-194, "trade players", "Trade", "players.can_trade", "whisper players", "Whisper", "players.can_whisper") +
+                      two(-130, "party_invite players", "Invite to party", "players.can_party", "party_kick players", "Out of the party", "players.can_party_kick") +
+                      two(-66, "guild_invite players", "Invite to guild", "players.can_guild", "guild_kick players", "Out of the guild", "players.can_guild_kick") +
+                      two(-2, "guild_rank players", "Officer or not", "players.can_guild_rank", "", "", "") +
+                      "label id=asked anchor=center x=360 y=62 w=520 h=34 size=21 color=1,0.92,0.7,1 text=\"{social.asked}\"\n" +
+                      two(112, "accept", "Yes", "social.can_answer", "decline", "No", "social.can_answer") +
+                      two(196, "party_leave", "Leave party", "social.in_party", "guild_leave", "Leave guild", "social.in_guild") +
+                      "label id=name_title anchor=center x=180 y=270 w=160 h=40 size=21 text=\"Your name\"\n"
+                      "input id=my_name anchor=center x=440 y=270 w=360 max=24 keep=1 bind=setting.player_name hint=\"Type a name\" does=name " + field + "\n"
+                      "label id=guild_title anchor=center x=180 y=326 w=160 h=40 size=21 text=\"New guild\"\n"
+                      "input id=new_guild anchor=center x=440 y=326 w=360 max=24 hint=\"Its name\" does=guild_found " + field + "\n");
+    }
+    if (name == "trade.ui")
+        return screen("Trade with {trade.with}", "{trade.state}",
+                      "list id=bag first=1 bind=trade.bag anchor=center x=-432 y=5 w=400 h=600 " + list + "columns=\"name=Your bag; count=:80:right\"\n"
+                      "button id=put does=\"trade_put bag\" enabled=bag.can anchor=center x=-534 y=354 w=196 " + button + "text=\"Offer all\"\n"
+                      "button id=one does=\"trade_one bag\" enabled=bag.can anchor=center x=-330 y=354 w=196 " + button + "text=\"Offer one\"\n"
+                      "list id=mine first=1 bind=trade.mine anchor=center x=0 y=-35 w=400 h=520 " + list + "columns=\"name=You give; count=:80:right\"\n"
+                      "label id=money_title anchor=center x=-120 y=258 w=160 h=40 size=21 text=\"Money: {trade.mine_money}\"\n"
+                      "input id=money numbers=1 max=9 anchor=center x=90 y=258 w=220 hint=\"How much\" does=trade_money " + field + "\n"
+                      "button id=back does=\"trade_back mine\" enabled=mine.can anchor=center x=0 y=354 w=400 " + button + "text=\"Take back\"\n"
+                      "list id=theirs first=1 bind=trade.theirs anchor=center x=432 y=-35 w=400 h=520 " + list + "columns=\"name=You get; count=:80:right\"\n"
+                      "label id=their_money anchor=center x=432 y=258 w=380 h=40 size=21 text=\"Money: {trade.their_money}\"\n"
+                      "button id=agree does=trade_agree enabled=trade.can_agree anchor=center x=432 y=354 w=400 " + button + "text=\"Agree\"\n");
+    if (name == "boards.ui")
+        return screen("Leaderboards", "", "list id=boards first=1 bind=social.boards anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name=Leaderboard; detail=Best:170:right\"\n" + card("boards"));
+    if (name == "chat.ui")
+        return "ui layer=3\n"
+               "label id=lines anchor=bottom_left x=28 y=-150 w=720 h=250 size=21 wrap=1 shadow=1 text=\"{chat.lines}\"\n";
+    if (name == "chat_input.ui")
+        return "ui modal layer=60\n"
+               "input id=line anchor=bottom_left x=28 y=-90 w=720 max=200 focus=1 closes=1 does=say hint=\"Say something\" " + field + "\n"
+               "label id=help anchor=bottom_left x=30 y=-60 w=720 h=26 size=17 shadow=1 color=0.8,0.83,0.88,1 text=\"/p party   /g guild   /n near   /w name\"\n";
+    if (name == "party_hud.ui")
+        return "ui layer=1\n"
+               "label id=party anchor=left x=28 y=-120 w=420 h=220 size=22 wrap=1 shadow=1 text=\"{social.party}\"\n"
+               "label id=asked anchor=top y=120 w=900 h=40 size=24 shadow=1 align=center color=1,0.92,0.7,1 text=\"{social.asked_key}\"\n";
     if (name == "quest_hud.ui")
         return "ui layer=1\n"
                "label id=quest anchor=right x=-28 y=-150 w=420 h=36 size=26 bold=1 shadow=1 align=right color=1,0.92,0.7,1 text=\"{player.quest}\"\n"

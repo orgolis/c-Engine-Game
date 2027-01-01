@@ -6,6 +6,7 @@
 
 #include "ecs/gameplay_economy.h"
 #include "ecs/gameplay_interaction.h"
+#include "ecs/gameplay_factions.h"
 #include "ecs/gameplay_quests.h"
 #include "play_goods.h"
 #include "play_save.h"
@@ -21,8 +22,8 @@ namespace schizo::editor {
 class GoodsScreens {
 public:
     /// A Play frame. `root`: the project's folder. `far`: how far the player is from a thing.
-    /// `journal`: its key was pressed. `ask`: who does what a button says, when not this computer.
-    void frame(PlayUi& ui, ecs::World& w, ecs::Entity player, const std::string& root, double now, bool journal,
+    /// `journal`, `factions`: their key was pressed. `ask`: who does what a button says, when not this computer.
+    void frame(PlayUi& ui, ecs::World& w, ecs::Entity player, const std::string& root, double now, bool journal, bool factions,
                ecs::GameplayEventBus& events, const std::function<float(ecs::Entity)>& far, const GoodsDo& ask) {
         ui.built_in = &own_screen;
         const auto file = [&](const char* name) { return (std::filesystem::path(root) / "ui" / name).generic_string(); };
@@ -35,6 +36,10 @@ public:
         if (journal && (log || ui.shown(file("journal.ui")))) {
             if (ui.shown(file("journal.ui"))) ui.hide(file("journal.ui"));
             else if (!ui.modal()) ui.show(file("journal.ui"));
+        }
+        if (factions && (!ecs::faction_registry().empty() || ui.shown(file("factions.ui")))) {
+            if (ui.shown(file("factions.ui"))) ui.hide(file("factions.ui"));
+            else if (!ui.modal()) ui.show(file("factions.ui"));
         }
         tell_quests(log, now);
         // The quest under way, unless the game's own HUD shows it.

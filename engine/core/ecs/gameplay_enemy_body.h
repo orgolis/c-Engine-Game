@@ -13,6 +13,7 @@
 #include "gameplay_enemy.h"
 #include "gameplay_life.h"
 #include "gameplay_melee.h"
+#include "gameplay_factions.h"
 #include "gameplay_tags.h"
 #include "world.h"
 
@@ -82,6 +83,7 @@ inline void give_enemy_body(World& w, Entity e, const EnemyDef* type) {
                 body.tags.push_back(t);
             }
         }
+        if (!d.faction.empty()) give("Faction", Faction{d.faction});
         if (d.health > 0.0f) {
             CombatActor actor;
             actor.poise = actor.max_poise = d.poise;

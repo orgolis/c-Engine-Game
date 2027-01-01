@@ -38,6 +38,7 @@
 #include "play_effects.h"
 #include "play_contacts.h"
 #include "goods_screens.h"
+#include "play_social.h"
 #include "play_building.h"
 #include "play_vehicles.h"
 #include "play_movers.h"
@@ -463,6 +464,7 @@ struct EditorState {
     schizo::editor::PlayerAbilities player_abilities; // the player's ability bar in Play (C5)
     schizo::editor::PlayContacts    play_contacts;    // what touches what, as gameplay events
     schizo::editor::GoodsScreens    goods_screens;    // shops, stations, the journal
+    schizo::editor::SocialScreens  social_screens;   // the other players, chat, trade, leaderboards
     schizo::editor::BuildMode       build_mode;       // the player places a building
     schizo::editor::VehicleDriving  driving;          // vehicles, the driver's seat, races
     schizo::editor::PlayMovers      play_movers;      // doors, lifts, levers

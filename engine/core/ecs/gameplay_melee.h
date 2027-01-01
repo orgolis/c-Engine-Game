@@ -87,6 +87,7 @@
 #include "gameplay_combat.h"          // CombatActor: hurtbox and poise
 #include "gameplay_damage.h"
 #include "gameplay_events.h"
+#include "gameplay_factions.h"
 #include "gameplay_tags.h"
 
 #include <glm/glm.hpp>
@@ -365,12 +366,6 @@ inline void publish(GameplayEventBus* bus, const char* name, Entity by, Entity t
     GameplayEvent ev; ev.name = name; ev.instigator = by; ev.target = target; ev.value = value; ev.param = id;
     bus->publish(ev);
 }
-inline std::string team(World& w, Entity e) {
-    if (!w.valid(e)) return {};
-    if (const GameplayTags* t = w.try_get<GameplayTags>(e))
-        for (const auto& s : t->tags) if (s.rfind("team.", 0) == 0) return s;
-    return {};
-}
 inline float stamina(World& w, Entity e) {
     const AttributeSet* a = w.try_get<AttributeSet>(e);
     const Attribute* s = a ? a->find("Stamina") : nullptr;
@@ -596,11 +591,10 @@ inline void step_melee(World& w, Entity e, MeleeFighter& f, const MeleeInput& in
             Entity best = null_entity;
             float best_d = ms->riposte_reach;
             const Transform* me = w.try_get<Transform>(e);
-            const std::string myteam = melee_detail::team(w, e);
             if (me)
                 w.each<MeleeFighter, Transform>([&](Entity o, MeleeFighter& of, Transform& ot) {
                     if (o == e || of.vulnerable <= 0.0f) return;
-                    if (!myteam.empty() && melee_detail::team(w, o) == myteam) return;
+                    if (on_side_of(w, e, o)) return;
                     const float d = glm::length(ot.position - me->position);
                     if (d < best_d) { best_d = d; best = o; }
                 });
@@ -724,7 +718,6 @@ inline void step_melee(World& w, Entity e, MeleeFighter& f, const MeleeInput& in
             int window = -1;
             for (size_t i = 0; i < m.hits.size(); ++i) if (m.hits[i].on(f.t)) { window = static_cast<int>(i); break; }
             if (window >= 0 && m.kind == MeleeMove::Kind::Attack) {
-                const std::string myteam = melee_detail::team(w, e);
                 std::vector<Entity> reached;
                 if (m.input == "riposte" && f.riposte_of != null_entity && w.valid(f.riposte_of)) {
                     // A riposte lands on the one it was for (held in place by its reaction).
@@ -732,7 +725,7 @@ inline void step_melee(World& w, Entity e, MeleeFighter& f, const MeleeInput& in
                 } else if (f.blade) {
                     const glm::vec3 a0 = f.prev_ok ? f.prev_a : f.blade_a, b0 = f.prev_ok ? f.prev_b : f.blade_b;
                     w.each<CombatActor, Transform>([&](Entity o, CombatActor& ca, Transform& ot) {
-                        if (o == e || (!myteam.empty() && melee_detail::team(w, o) == myteam)) return;
+                        if (o == e || on_side_of(w, e, o)) return;
                         if (std::find(f.hit_this.begin(), f.hit_this.end(), o) != f.hit_this.end()) return;
                         const HitSphere hb = combat_hurtbox(ca, ot.position);
                         for (int k = 0; k <= 4; ++k) {
@@ -749,7 +742,7 @@ inline void step_melee(World& w, Entity e, MeleeFighter& f, const MeleeInput& in
                     const float cos_half = std::cos(glm::radians(std::clamp(m.arc, 1.0f, 360.0f) * 0.5f));
                     if (me)
                         w.each<CombatActor, Transform>([&](Entity o, CombatActor& ca, Transform& ot) {
-                            if (o == e || (!myteam.empty() && melee_detail::team(w, o) == myteam)) return;
+                            if (o == e || on_side_of(w, e, o)) return;
                             if (std::find(f.hit_this.begin(), f.hit_this.end(), o) != f.hit_this.end()) return;
                             glm::vec3 to = ot.position - me->position;
                             to.y = 0.0f;

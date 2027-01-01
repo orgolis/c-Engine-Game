@@ -21,6 +21,8 @@ hand. Nothing about a particular game's weapons is in the engine.
 | `.quest`, `.recipe`, `.shop` | a quest, a recipe, a shop (docs/systems/QUESTS_CRAFTING_SHOPS.md) | `quests/`, `recipes/`, `shops/` |
 | `.building` | what players can build (docs/systems/BUILDING.md) | `buildings/` |
 | `.vehicle`, `.track` | what can be driven, and races (docs/systems/VEHICLES_AND_RACES.md) | `vehicles/`, `tracks/` |
+| `.faction` | who is whose enemy or friend (docs/systems/FACTIONS.md) | `factions/` |
+| `.board` | a leaderboard (docs/systems/PLAYERS.md) | `boards/` |
 
 - **New > Gameplay** in the Asset Browser makes one; double-click opens it. All
   files below `assets/gameplay/` are loaded, in whatever folder they are.

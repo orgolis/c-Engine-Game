@@ -15,6 +15,7 @@
 //   panel  id=dim    anchor=fill color=0,0,0,0.55
 //   label  id=title  anchor=center x=0 y=-150 w=600 h=70 text="Paused" size=54 align=center
 //   button id=resume anchor=center x=0 y=-40 w=360 h=64 text="Resume" size=26
+//   input  id=name   anchor=center x=0 y=40 w=360 h=48 hint="Your name" max=24     # On UI Button when Enter is pressed
 //   bar    id=hp     anchor=top_left x=24 y=24 w=320 h=22 color=0.85,0.2,0.2,1 bind=player.Health
 //   label  id=ammo   anchor=bottom_right x=-24 y=-24 w=240 h=30 text="{player.ammo} / {player.reserve}" align=right
 //
@@ -31,6 +32,7 @@
 
 #include "ui/canvas.h"
 #include "ui/list_view.h"
+#include "ui/text_input.h"
 #include "ui/text_table.h"
 #include "ui/ui_slot.h"
 #include "ui/widget.h"
@@ -306,6 +308,8 @@ struct UiDocument {
         int words = -1;                      // the state of the texts they were last filled with
     };
     std::vector<ListBinding> lists;
+    struct InputBinding { TextInput* input; std::string id, source; };       // source: what it shows until somebody types
+    std::vector<InputBinding> inputs;
     std::map<std::string, std::string> does;   // what a button does by itself: "buy goods" -- buy what is picked in that list
     std::vector<TextBinding> texts;
     std::vector<BarBinding>  bars;
@@ -514,6 +518,23 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
             if (!kv.count("id")) err("a list needs an id (it is what On UI Button names, with the line as Index)");
             else doc->lists.push_back({l, kv["id"], kv["bind"], {}, -1});
             w = l;
+        } else if (kind == "input") {
+            auto* t = doc->canvas.root().add<TextInput>();
+            t->text = kv["text"];
+            t->hint = kv["hint"];
+            t->max = static_cast<std::size_t>(std::clamp(num("max", 120.0f), 1.0f, 1000.0f));
+            t->font_size = num("size", 22.0f);
+            t->keep = flag_on(kv, "keep");
+            t->closes = flag_on(kv, "closes");
+            t->numbers = flag_on(kv, "numbers");
+            t->focused = flag_on(kv, "focus");
+            for (const auto& [key, color] : {std::pair{"color", &t->back}, {"text_color", &t->text_color}, {"hint_color", &t->hint_color}})
+                if (kv.count(key) && !parse_color(kv[key], *color)) err("bad color '" + kv[key] + "'");
+            parse_box_style(kv, t->box, false);
+            if (kv.count("does")) doc->does[kv["id"]] = kv["does"];
+            if (!kv.count("id")) err("an input needs an id (it is what On UI Button names, when Enter is pressed)");
+            else doc->inputs.push_back({t, kv["id"], kv["bind"]});
+            w = t;
         } else if (kind == "skilltree") {
             auto* v = doc->canvas.root().add<SkillTreeView>();
             v->font_size = num("size", 18.0f);
@@ -529,7 +550,7 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
                                        kv.count("click") ? kv["click"] : std::string("learn_")});
             w = v;
         } else {
-            err("unknown widget '" + kind + "' (panel, label, button, bar, slots, list, skilltree)");
+            err("unknown widget '" + kind + "' (panel, label, button, bar, slots, list, input, skilltree)");
             continue;
         }
         // Placement.
@@ -602,6 +623,7 @@ inline void refresh_ui_bindings(UiDocument& doc, const UiLookup& game_lookup, co
         else if (what == "stats") v.text = s && !s->stats.empty() ? s->stats : std::string(" ");
         else if (what == "filled") v.value = s && !s->name.empty() ? 1 : 0;
         else if (what == "can") v.value = s && s->can ? 1 : 0;
+        else if (what.rfind("can_", 0) == 0) v.value = s && std::find(s->allows.begin(), s->allows.end(), what.substr(4)) != s->allows.end() ? 1 : 0;
         else if (const int n = std::atoi(what.c_str()); n > 0) v.text = s && !ListView::cell(*s, what).empty() ? ListView::cell(*s, what) : std::string(" ");
         else v.found = false;
         return v;
@@ -663,6 +685,11 @@ inline void refresh_ui_bindings(UiDocument& doc, const UiLookup& game_lookup, co
         }
         return game_lookup(src);
     };
+    for (auto& i : doc.inputs) {
+        i.input->scale_hint = doc.canvas.scale();
+        if (i.source.empty() || i.input->focused) continue;
+        if (const UiValue v = lookup(i.source); v.found) i.input->set(v.text == " " ? std::string() : v.text);
+    }
     for (auto& e : doc.enables) {
         const UiValue v = lookup(e.source);
         const bool want = v.found && v.value > 0.0;
@@ -729,6 +756,8 @@ inline bool set_ui_text(UiDocument& doc, const std::string& id, const std::strin
             l.words = -1;
             return true;
         }
+    for (auto& i : doc.inputs)
+        if (i.input == it->second) { i.input->set(text); return true; }
     const size_t open = text.find('{');
     const bool live = open != std::string::npos && text.find('}', open) != std::string::npos;
     auto* l = dynamic_cast<Label*>(it->second);

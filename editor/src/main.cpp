@@ -8949,6 +8949,7 @@ int main(int argc, char** argv) {
                         const auto pe = static_cast<schizo::ecs::Entity>(ecs_bridge.ecs_entity_id(pl->GetTransform()));
                         if (ecs_bridge.world().valid(pe) && schizo::editor::goods_value(ecs_bridge.world(), pe, src, v)) return v;
                         if (editor_state.build_mode.value(src, v) || editor_state.driving.value(ecs_bridge.world(), pe, src, v)) return v;
+                        if (editor_state.social_screens.value(ecs_bridge.social(), src, v)) return v;
                     }
                     if (src.rfind("flag.", 0) == 0) { v.found = true; v.value = ecs_bridge.world_flag(src.substr(5)); return v; }
                     // The game's data by id (0.8.68): ability.<id>.name / .about / .cooldown,
@@ -9072,6 +9073,7 @@ int main(int argc, char** argv) {
                     if (auto* pl = pm.GetPlayerEntity()) {
                         const auto pe = static_cast<schizo::ecs::Entity>(ecs_bridge.ecs_entity_id(pl->GetTransform()));
                         if (ecs_bridge.world().valid(pe) && schizo::editor::goods_rows(ecs_bridge.world(), pe, src, out)) return out;
+                        if (editor_state.social_screens.rows(ecs_bridge.world(), pe, ecs_bridge.social(), src, out)) return out;
                     }
                     if (src != "player.inventory" && src != "player.weapons" && src != "player.abilities" &&
                         src != "player.known_abilities" && src != "player.statuses" && src.rfind("player.equipped.", 0) != 0)
@@ -9391,15 +9393,24 @@ int main(int argc, char** argv) {
                     auto* pl = pm.GetPlayerEntity();
                     const auto pe = static_cast<schizo::ecs::Entity>(pl ? ecs_bridge.ecs_entity_id(pl->GetTransform()) : schizo::editor::kNoEcsEntity);
                     editor_state.goods_screens.frame(ui, ecs_bridge.world(), pe, editor_state.project.project_dir, pm.GetPlaybackTime(),
-                        schizo::editor::play_settings().states.pressed("journal"), ecs_bridge.events(),
+                        schizo::editor::play_settings().states.pressed("journal"), schizo::editor::play_settings().states.pressed("factions"), ecs_bridge.events(),
                         [&](schizo::ecs::Entity e) {
                             const auto o = ecs_bridge.object_of(static_cast<uint32_t>(e));
                             return o && pl ? glm::distance(o->GetTransform()->GetWorldPosition(), pl->GetTransform()->GetWorldPosition()) : 1e9f;
                         },
                         [&](const std::string& what, const std::string& id) {
                             if (what == "build") { editor_state.build_mode.choose(id); return true; }
+                            if (editor_state.social_screens.deed(what, id)) return true;
                             return what != "follow" && editor_state.online_game.gear(pl ? pl->GetId() : 0u, what, -1, id);
                         });
+                    {
+                        const auto& keys = schizo::editor::play_settings().states;
+                        editor_state.social_screens.frame(ui, ecs_bridge.world(), ecs_bridge.social(), editor_state.project.project_dir,
+                            (schizo::editor::PlaySettings::user_game_dir(editor_state.project.name) / "scores.txt").string(), delta_time,
+                            {.players = keys.pressed("players"), .chat = keys.pressed("chat"), .boards = keys.pressed("boards")},
+                            editor_state.online_game.who_plays(pe, schizo::editor::play_settings().player_name), ecs_bridge.events(),
+                            [&](const std::string& what, const std::string& arg) { return editor_state.online_game.gear(pl ? pl->GetId() : 0u, what, -1, arg); });
+                    }
                     if (auto* pc = pm.GetPlaybackCamera()) {
                         const auto& keys = schizo::editor::play_settings().states;
                         const bool own = pm.HasInputFocus();

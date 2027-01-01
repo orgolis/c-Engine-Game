@@ -7,6 +7,7 @@
 #include "ui/rich_text.h"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 
@@ -319,6 +320,28 @@ int main() {
         words.set(en, {});
         refresh_ui_bindings(*doc, live, slots, {}, words);
         check("texts: another language at the next frame", dynamic_cast<Button*>(doc->ids["start"])->text == "Start");
+    }
+
+    // A line to type into.
+    {
+        auto doc = parse_ui_document("input id=line w=300 h=40 max=6 hint=\"Your name\" bind=player.name\ninput id=sum w=90 h=40 numbers=1\n");
+        auto* line = dynamic_cast<TextInput*>(doc->ids["line"]);
+        auto* sum  = dynamic_cast<TextInput*>(doc->ids["sum"]);
+        check("input: read, with its id", line && sum && doc->inputs.size() == 2 && line->hint == "Your name" && line->max == 6);
+        const auto named = [](const std::string&) { UiValue v; v.found = true; v.text = "Mia"; return v; };
+        refresh_ui_bindings(*doc, named, {}, {});
+        check("input: shows the value it is bound to", line->text == "Mia");
+        line->focused = true;
+        line->text.clear();
+        for (uint32_t c : {uint32_t('J'), uint32_t(0xF6), uint32_t(7), uint32_t('n'), uint32_t(0xDF), uint32_t('x')}) line->type(c);
+        refresh_ui_bindings(*doc, named, {}, {});
+        check("input: what is typed stays while typing; no control characters; only as much as fits", line->text == "J\xC3\xB6n\xC3\x9F");
+        line->erase();
+        line->erase();
+        check("input: erased letter by letter, not byte by byte", line->text == "J\xC3\xB6");
+        check("input: digits only, where it says so", !sum->type('a') && sum->type('7') && sum->text == "7");
+        check("input: filled by the game, never with half a letter", set_ui_text(*doc, "line", "12345\xC3\xB6") && line->text == "12345");
+        check("input: without an id it is reported", parse_ui_document("input w=90 h=40\n")->errors.size() == 1);
     }
 
     // A list that scrolls, with columns.

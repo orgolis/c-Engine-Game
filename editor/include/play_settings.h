@@ -30,6 +30,7 @@
 // Settings, saved there) -- an exported game's are its own, per player (in
 // user_game_dir); main applies requests and publishes what is set.
 
+#include "ecs/gameplay_social.h"
 #include "game_texts.h"
 #include "input/action_map.h"
 #include "gws/platform/user_dirs.h"
@@ -70,12 +71,14 @@ public:
         return key ? schizo::input::key_name(key) : std::string();
     }
 
+    std::string player_name;        // what others see; empty: "Player 1"
     /// A project opened: its controls, then this player's.
     void load_for_project(const std::string& project_dir, const std::string& project_name) {
         project_dir_ = project_dir;
         map.reset();
         fov = 0.0f;
         fullscreen = -1;
+        player_name.clear();
         rebinding.clear();
         states.clear();
         game_texts().open(project_dir);
@@ -95,6 +98,7 @@ public:
         std::snprintf(buf, sizeof buf, "fov = %.0f\n", static_cast<double>(fov));
         f << buf;
         if (!game_texts().chosen().empty()) f << "language = " << game_texts().chosen() << "\n";
+        if (!player_name.empty()) f << "player_name = " << player_name << "\n";
         if (fullscreen >= 0) f << "fullscreen = " << fullscreen << "\n";
     }
     /// The project's controls again (its input.cfg over the engine's).
@@ -122,6 +126,7 @@ public:
     std::string get(const std::string& name) const {
         if (name == "fov") return fov <= 0.0f ? "Camera" : number(fov, 0);
         if (name == "language") return game_texts().language();
+        if (name == "player_name") return player_name.empty() ? std::string(" ") : player_name;
         if (name == "mouse_sensitivity") return number(map.mouse_sensitivity, 2);
         if (name == "invert_y") return map.invert_y ? "On" : "Off";
         if (name == "pad_sensitivity") return number(map.pad_sensitivity, 2);
@@ -132,6 +137,11 @@ public:
     bool set(const std::string& name, const std::string& value) {
         if (name == "fov") {
             fov = (value == "Camera" || value == "0") ? 0.0f : std::clamp(static_cast<float>(std::atof(value.c_str())), 40.0f, 130.0f);
+            save();
+            return true;
+        }
+        if (name == "player_name") {
+            player_name = ecs::clean_words(value, 24);
             save();
             return true;
         }
@@ -210,6 +220,10 @@ private:
         while (std::getline(in, line)) {
             if (line.rfind("fov", 0) == 0 && line.find('=') != std::string::npos) {
                 fov = static_cast<float>(std::atof(line.substr(line.find('=') + 1).c_str()));
+                continue;
+            }
+            if (line.rfind("player_name", 0) == 0 && line.find('=') != std::string::npos) {
+                player_name = ecs::clean_words(line.substr(line.find('=') + 1), 24);
                 continue;
             }
             if (line.rfind("language", 0) == 0 && line.find('=') != std::string::npos) {

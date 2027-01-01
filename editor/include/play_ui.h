@@ -28,7 +28,9 @@
 #include "ui/ui_document.h"
 #include "ui_text.h"
 
+#include <cstring>
 #include <imgui.h>
+#include <imgui_internal.h>      // ImTextCharFromUtf8
 
 #include <algorithm>
 #include <climits>
@@ -75,6 +77,8 @@ public:
                 std::string verb, list;
                 in >> verb >> list;
                 if (verb == "close") { deeds_.push_back({verb, d->path}); return; }
+                if (list.empty()) { deeds_.push_back({verb, {}}); return; }
+                for (const auto& i : d->inputs) if (i.id == list) { deeds_.push_back({verb, i.input->text}); return; }
                 for (const auto& l : d->lists)
                     if (l.id == list && l.list->selected >= 0 && l.list->selected < static_cast<int>(l.list->rows.size()))
                         deeds_.push_back({verb, l.list->rows[static_cast<size_t>(l.list->selected)].id});
@@ -188,6 +192,19 @@ public:
         return false;
     }
 
+    /// Somebody types into a text field: the keys are letters now.
+    bool typing() const { return typed_into() != nullptr; }
+    /// What stands in a text field, a label or on a button of a shown document.
+    std::string text_of(const std::string& path, const std::string& id) const {
+        const auto* d = find(norm(path));
+        const auto it = d ? d->ids.find(id) : decltype(d->ids.find(id)){};
+        if (!d || it == d->ids.end()) return {};
+        if (const auto* i = dynamic_cast<const schizo::ui::TextInput*>(it->second)) return i->text;
+        if (const auto* l = dynamic_cast<const schizo::ui::Label*>(it->second)) return l->text;
+        if (const auto* b = dynamic_cast<const schizo::ui::Button*>(it->second)) return b->text;
+        return {};
+    }
+
     /// Lay out over the view [vmin, vmax], take the mouse when `pointer` (a
     /// modal document is shown and the cursor is over the view), and draw.
     void frame(ImDrawList* out, ImVec2 vmin, ImVec2 vmax, bool pointer) {
@@ -218,6 +235,7 @@ public:
             }
             if (d->layer >= covered_below) draw(d->canvas.paint(), d->canvas.scale(), out, vmin);
         }
+        type(top_modal);
         if (!pad.on || !top_modal) pad_at_.clear();
         pad.press = pad.release = false;
         pad.step = glm::vec2(0.0f);
@@ -239,6 +257,9 @@ public:
     std::string (*built_in)(const std::string& path) = nullptr;
     std::vector<std::pair<std::string, int>> take_clicks() { return std::exchange(clicks_, {}); }
 
+    /// What was entered into a text field last (On UI Button tells which).
+    const std::string& entered() const { return entered_; }
+
     bool script_pause = false;     // Pause Game from a script
     bool quit_requested = false;   // Quit Game from a script
 
@@ -250,6 +271,69 @@ private:
         for (const auto& d : docs_) if (d->path == key) return d.get();
         return nullptr;
     }
+    const schizo::ui::TextInput* typed_into() const {
+        const schizo::ui::UiDocument* top = nullptr;
+        for (const auto& d : docs_) if (d->modal) top = d.get();
+        if (top) for (const auto& i : top->inputs) if (i.input->focused) return i.input;
+        return nullptr;
+    }
+    /// The keyboard, for the text fields of the topmost modal document.
+    void type(schizo::ui::UiDocument* top) {
+        if (!top || top->inputs.empty()) { typing_in_.clear(); return; }
+        auto& all = top->inputs;
+        for (auto& i : all)
+            if (std::exchange(i.input->clicked, false)) for (auto& o : all) o.input->focused = &o == &i;
+        const auto it = std::find_if(all.begin(), all.end(), [](const auto& i) { return i.input->focused; });
+        if (it == all.end()) { typing_in_.clear(); return; }
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && top->canvas.hovered() != it->input) { it->input->focused = false; return; }
+        auto& field = *it->input;
+        const ImGuiIO& io = ImGui::GetIO();
+        field.caret = std::fmod(ImGui::GetTime(), 1.0) < 0.6;
+        // The key that opened it is not its first letter, nor the Enter that ends it.
+        const std::string here = top->path + "#" + it->id;
+        if (typing_in_ != here) {
+            typing_in_ = here;
+            typing_held_ = true;
+            return;
+        }
+        const bool enter = ImGui::IsKeyDown(ImGuiKey_Enter) || ImGui::IsKeyDown(ImGuiKey_KeypadEnter);
+        if (typing_held_ && enter) return;
+        typing_held_ = false;
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            field.focused = false;
+            if (field.closes) hide(top->path);
+            return;
+        }
+        if (enter) {
+            const std::string id = it->id, said = field.text, path = top->path;
+            const auto does = top->does.find(id);
+            clicks_.push_back({id, -1});
+            if (does != top->does.end()) deeds_.push_back({does->second, said});
+            entered_ = said;
+            if (!field.keep) field.text.clear();
+            typing_held_ = true;
+            if (field.keep) field.focused = false;
+            if (field.closes) hide(path);
+            return;
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_Tab, false) && all.size() > 1) {
+            field.focused = false;
+            all[static_cast<std::size_t>(it - all.begin() + 1) % all.size()].input->focused = true;
+            return;
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_Backspace, true)) field.erase();
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) {
+            const char* c = ImGui::GetClipboardText();
+            for (const char* end = c ? c + std::strlen(c) : c; c && c < end;) {
+                unsigned u = 0;
+                c += std::max(1, ImTextCharFromUtf8(&u, c, end));
+                field.type(u);
+            }
+        } else if (!io.KeyCtrl)
+            for (const ImWchar u : io.InputQueueCharacters) field.type(static_cast<uint32_t>(u));
+    }
+    std::string typing_in_;        // the document and field that has the keyboard
+    bool        typing_held_ = false;
     static ImU32 col(const schizo::ui::UiColor& c) {
         auto b = [](float v) { return static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
         return hud32(b(c.r), b(c.g), b(c.b), b(c.a));
@@ -320,6 +404,7 @@ public:
     }
     std::vector<std::pair<std::string, int>> clicks_;
     std::vector<Deed> deeds_;
+    std::string entered_;
 };
 
 /// The one in Play (scripts reach it through the script API).

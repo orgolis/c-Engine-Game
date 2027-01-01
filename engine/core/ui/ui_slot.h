@@ -20,6 +20,7 @@ struct UiSlot {
     std::string icon;             // an image (project path) drawn as a square at the cell's left
     std::string id;               // what the game knows it by: `button does="buy goods"` hands it over
     bool        can = false;      // {<list>.can}: whether that is possible now
+    std::vector<std::string> allows;  // {<list>.can_<word>}: and that
     std::vector<std::string> cells;   // a line a script wrote: its columns, the first one is the name too
 };
 

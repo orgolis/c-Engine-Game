@@ -428,6 +428,55 @@ void build_engine_module(pkpy::VM* vm) {
         const int state = g_api && g_api->race_state ? g_api->race_state(g_api->ctx, earg(vm, args[0]), &lap, &gate, &time, &best) : 0;
         return VAR(pkpy::Tuple({VAR(state), VAR(lap), VAR(gate), VAR(double(time)), VAR(double(best))}));
     });
+    vm->bind(mod, "standing(e: int, other: int) -> int", [](pkpy::VM* vm, pkpy::ArgsView args) {   // 0 enemies, 1 neutral, 2 friends
+        const int v = g_api && g_api->standing ? g_api->standing(g_api->ctx, earg(vm, args[0]), earg(vm, args[1])) : 1;
+        return VAR(v);
+    });
+    vm->bind(mod, "set_faction(e: int, faction: str = '') -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->set_faction && g_api->set_faction(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str());
+        return VAR(ok);
+    });
+    vm->bind(mod, "set_factions(a: str, b: str, standing: int) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->set_factions && g_api->set_factions(g_api->ctx, sarg(vm, args[0]).c_str(), sarg(vm, args[1]).c_str(), static_cast<int>(CAST(pkpy::i64, args[2])));
+        return VAR(ok);
+    });
+    vm->bind(mod, "reputation(e: int, faction: str) -> float", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const double v = g_api && g_api->reputation ? g_api->reputation(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str()) : 0.0;
+        return VAR(v);
+    });
+    vm->bind(mod, "change_reputation(e: int, faction: str, points: float) -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        if (g_api && g_api->change_reputation) g_api->change_reputation(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str(), farg(vm, args[2]));
+        return vm->None;
+    });
+    vm->bind(mod, "submit_score(board: str, e: int, value: float) -> int", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const int v = g_api && g_api->submit_score ? g_api->submit_score(g_api->ctx, sarg(vm, args[0]).c_str(), earg(vm, args[1]), farg(vm, args[2])) : 0;
+        return VAR(v);
+    });
+    vm->bind(mod, "get_score(board: str, place: int) -> tuple", [](pkpy::VM* vm, pkpy::ArgsView args) {   // (name, value); ("", 0.0): nobody
+        char name[96] = {}; float v = 0.0f;
+        if (g_api && g_api->get_score) g_api->get_score(g_api->ctx, sarg(vm, args[0]).c_str(), static_cast<int>(CAST(pkpy::i64, args[1])), name, sizeof name, &v);
+        pkpy::Tuple t(2);
+        t[0] = VAR(std::string(name)); t[1] = VAR(static_cast<double>(v));
+        return VAR(std::move(t));
+    });
+    vm->bind(mod, "chat_message(text: str, to: int = 0) -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        if (g_api && g_api->chat_message) g_api->chat_message(g_api->ctx, earg(vm, args[1]), sarg(vm, args[0]).c_str());
+        return vm->None;
+    });
+    vm->bind(mod, "player_name(e: int) -> str", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        char name[96] = {};
+        if (g_api && g_api->player_name) g_api->player_name(g_api->ctx, earg(vm, args[0]), name, sizeof name);
+        return VAR(std::string(name));
+    });
+    vm->bind(mod, "social(e: int, what: str, arg: str = '') -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->social && g_api->social(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str(), sarg(vm, args[2]).c_str());
+        return VAR(ok);
+    });
+    vm->bind(mod, "ui_text(path: str, id: str) -> str", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        char t[1024] = {};
+        if (g_api && g_api->ui_text) g_api->ui_text(g_api->ctx, sarg(vm, args[0]).c_str(), sarg(vm, args[1]).c_str(), t, sizeof t);
+        return VAR(std::string(t));
+    });
     vm->bind(mod, "item_count(e: int, def_id: str) -> int", [](pkpy::VM* vm, pkpy::ArgsView args) {
         pkpy::i64 r = (g_api && g_api->item_count) ? g_api->item_count(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str()) : 0;
         return VAR(r);

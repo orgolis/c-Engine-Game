@@ -4,6 +4,7 @@
 #include <functional>
 #include <string>
 #include <glm/glm.hpp>
+#include "play_social.h"
 namespace schizo::scene {class Scene;}
 namespace schizo::editor {
 class NetSession;class ScenePlaybackManager;class EcsSceneBridge;struct EditorScriptCtx;class PlayEffects;
@@ -19,6 +20,8 @@ public:
  std::string take_travel();
  void scene_ready(const std::shared_ptr<scene::Scene>& scene,const std::string& scene_path,ScenePlaybackManager&,EcsSceneBridge&,NetSession&);
  void update(float dt,const std::shared_ptr<scene::Scene>&,const std::string& scene_path,ScenePlaybackManager&,EcsSceneBridge&,NetSession&,EditorScriptCtx&,PlayEffects&);
+/// Who plays, for the social screens. `player`, `name`: this computer's.
+ SocialScreens::Who who_plays(ecs::Entity player,const std::string& name);
  void draw_ui(ScenePlaybackManager&,NetSession&);
  void weapon(const std::string&,const glm::vec3&,const glm::vec3&,uint32_t flags);
  void ability(const std::string&,int,const glm::vec3&,const glm::vec3&,bool held,bool moving);
