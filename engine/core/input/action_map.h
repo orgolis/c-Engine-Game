@@ -133,6 +133,7 @@ public:
         for (int i = 1; i <= 4; ++i)
             b_.push_back({"weapon_" + std::to_string(i), 0, "Weapon " + std::to_string(i)});
         add("journal", 'J', "Quests");
+        add("map", 'M', "Map");
         add("factions", 'U', "Factions");
         add("players", 'O', "Players");
         add("boards", 'L', "Leaderboards");

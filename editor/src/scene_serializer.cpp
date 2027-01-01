@@ -136,6 +136,7 @@ void write_typed_agent(std::ostream& file, const schizo::scene::NpcAgentComponen
     }
     if (is_own_value(agent, kEnemyTarget))  file << "NPCAGENT_TARGET=" << agent.target_name << "\n";
     if (is_own_value(agent, kEnemyAbility)) file << "NPCAGENT_ABILITY=" << agent.ability << "\n";
+    if (is_own_value(agent, kEnemyBehavior)) file << "NPCAGENT_BEHAVIOR=" << agent.behavior << "\n";
 }
 
 }  // namespace
@@ -257,6 +258,7 @@ static void write_settings(std::ostream& file, const schizo::scene::Entity& enti
             // simply stand still, with nothing to explain why.
             file << "NPCAGENT_TARGET=" << nac->target_name << "\n";
             if (!nac->ability.empty()) file << "NPCAGENT_ABILITY=" << nac->ability << "\n";
+            if (!nac->behavior.empty()) file << "NPCAGENT_BEHAVIOR=" << nac->behavior << "\n";
         }
     }
 
@@ -1129,6 +1131,9 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     }
     if (starts_with(line, "NPCAGENT_ABILITY", v)) {
         p.npc.ability = v; p.npc.own |= schizo::editor::enemy_bit(schizo::editor::kEnemyAbility); p.has_npc = true; return true;
+    }
+    if (starts_with(line, "NPCAGENT_BEHAVIOR", v)) {
+        p.npc.behavior = v; p.npc.own |= schizo::editor::enemy_bit(schizo::editor::kEnemyBehavior); p.has_npc = true; return true;
     }
     if (starts_with(line, "EMITTER_VFX_PATH", v)) { p.emitter.vfx_path = v; p.has_emitter = true; return true; }
     if (schizo::scene::apply_reflected_line(

@@ -22,6 +22,7 @@ it can walk (see [Debug switches](../testing/DEBUG_SWITCHES.md)).
 | `leash_radius` | it gives up a chase this far from where it started, and goes back |
 | `keep_distance` | the distance it keeps while fighting; -1: a ranged one (attack range above 5) keeps 60% of its attack range, a melee one closes in |
 | `hearing_range` | gunfire within this distance brings it to look |
+| `behavior` | a `.behavior` file with what it does instead of the above: [Behaviors](BEHAVIORS.md) |
 
 ## Enemy types
 
@@ -116,7 +117,12 @@ Scripts and logic graphs place one themselves: `spawn_prefab(prefab, pos, yaw)`,
   Play: the terrain and the tops of box colliders, with the ground under a
   wall (a box collider taller than a step) and an agent's width round it left
   out -- paths go round buildings and through their doorways, not through
-  their walls.
+  their walls. Up to 35 cm higher or lower it walks on as it is.
+- **What moves, the navmesh follows**: a door that is shut, a house that a player builds, a crate
+  that was pushed. The ground a box leaves is free at once; where it comes to rest, the ground is
+  closed a quarter of a second later, and whoever was on a way through there looks for another.
+  Where no way is left, an agent goes as near as it can -- to the shut door -- and on when it
+  opens. This is for **box** colliders; triggers and whoever walks by itself never close anything.
 - **Statuses** (docs/systems/STATUSES_AND_PERKS.md): `status.stunned` -- it
   does nothing (no moving, turning or attacking); `status.disarmed` -- it
   does not attack; a player with
@@ -124,8 +130,13 @@ Scripts and logic graphs place one themselves: `spawn_prefab(prefab, pos, yaw)`,
 
 Paths are not asked for every frame by everyone at once: agents' route
 requests are spread over frames and a failed one waits before it tries again;
-a goal on a part of the navmesh the agent cannot reach (an island) is refused
-at once instead of searching the whole mesh.
+for a goal the agent cannot reach, it looks at no more than 4000 places of the navmesh
+for the one nearest to it, and not again for two seconds or until the ground has changed.
+
+Round boxes the ground is cut into tiles of 8 m with cells of 25 cm, on another thread: 400 tiles
+take 35 ms, the few that a door touches a fifth of a millisecond. At the start of Play it is cut round
+all boxes, up to 2000 tiles -- where there are more, round the ones nearest to the agents. The others
+keep the whole triangles the bake left out, until something moves there.
 
 A world of dozens of agents is cheap: an agent looks along its line of sight
 only when the target is in its sight range or it is chasing, and finding a

@@ -48,6 +48,7 @@ struct EditorScriptCtx {
     std::function<bool(uint32_t, const std::string&, const std::string&, float, float, float)> play_montage;
     std::function<bool(uint32_t, const std::string&, float)> stop_montage;
     std::function<bool(uint32_t, const std::string&, float)> set_anim_param;
+    std::function<std::string(uint32_t)> agent_step;      // the step of its behavior an agent is at
     std::function<int(uint32_t, int, std::string&)> anim_state;
     std::function<bool(const char*, const float*, const float*, float, float)> spawn_effect;
     std::function<void(unsigned,const char*,const float*,const float*,float,float)> viewer_effect;

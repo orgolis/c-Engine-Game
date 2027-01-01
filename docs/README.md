@@ -17,10 +17,13 @@
 | [Vehicles and races](systems/VEHICLES_AND_RACES.md) | cars from files, gates, lap times |
 | [Factions, reputation and anger](systems/FACTIONS.md) | who fights whom, and what that does to the player's standing |
 | [Players among themselves](systems/PLAYERS.md) | chat, parties, guilds, trade, leaderboards |
+| [Dialogue](systems/DIALOGUE.md) | conversations with answers, conditions and voices |
+| [Map, damage numbers and notices](systems/MAP_AND_NOTICES.md) | a world map, a minimap, markers, "+3 Wood", comparing items |
 | [Melee](systems/MELEE.md) | movesets, guards, parries, lock-on |
 | [Abilities](systems/ABILITIES.md) | spells and skills, skill trees |
 | [Statuses and perks](systems/STATUSES_AND_PERKS.md) | burning, frozen, shielded; bonuses with conditions |
 | [Creatures](systems/CREATURES_AI.md) | enemies that patrol, notice, chase and fight |
+| [Behaviors](systems/BEHAVIORS.md) | what an enemy or another character does, as a text file |
 | [Characters](systems/CHARACTERS.md) | rigged models, clips, state machines, feet, ragdolls |
 | [Scripted encounters](systems/SCRIPTED_ENCOUNTERS.md) | script functions for bosses and set pieces |
 | [Doors, lifts and levers](systems/DOORS_AND_LIFTS.md) | the Mover: doors, lifts, levers and platforms without a script |

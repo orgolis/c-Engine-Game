@@ -144,7 +144,7 @@ public:
                 hud_.prompt = play_settings().button_name("interact") + "  " + w.get<ecs::Interactable>(best).prompt;
                 const bool asked = interact_pressed && network_interact && network_interact(static_cast<uint32_t>(best));
                 // (A guest's own screen opens here; what is bought there the host does.)
-                if (asked && ecs::can_deal_with(w, best)) ecs::deal_with(w, pe, best);
+                if (asked && ecs::can_deal_with(w, best) && !w.has<ecs::Talker>(best)) ecs::deal_with(w, pe, best);
                 if (interact_pressed && !asked && ecs::interact(w, pe, best, &bridge.events())) {
                     const auto* it = w.try_get<ecs::Interactable>(best);
                     if (it && !it->enabled)

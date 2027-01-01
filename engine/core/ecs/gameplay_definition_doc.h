@@ -225,7 +225,7 @@ public:
     /// It names nothing there is. Where any word can be right, none is missing.
     bool missing(const std::string& kind, const std::string& name, const void* moveset = nullptr) {
         if (name.empty()) return false;
-        if (kind == "image" || kind == "model" || kind == "prefab" || kind == "scene") {
+        if (kind == "image" || kind == "model" || kind == "prefab" || kind == "scene" || kind == "sound") {
             const auto [at, fresh] = files_.try_emplace(name, false);
             std::error_code ec;
             if (fresh) at->second = std::filesystem::exists(std::filesystem::path(std::u8string(name.begin(), name.end())), ec);

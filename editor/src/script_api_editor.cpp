@@ -2,9 +2,12 @@
 // Editor ScriptApi implementation — see script_api_editor.h
 // ============================================================
 
+#include "enemy_types.h"
+#include "ecs/gameplay_behavior.h"
 #include "script_api_editor.h"
 
 #include "ability_objects.h"
+#include "play_map.h"
 #include "play_building.h"
 #include "play_save.h"           // play_message
 #include "play_ui.h"             // the project's UI documents in Play
@@ -584,6 +587,53 @@ bool api_ui_text(void*, const char* path, const char* id, char* out, int size) {
     copy_out(!t.empty() ? t.c_str() : path && id && schizo::editor::play_ui().shown(path) ? schizo::editor::play_ui().entered().c_str() : "", out, size);
     return !t.empty();
 }
+bool api_start_talk(void* ctx, uint32_t e, uint32_t other, const char* dialogue) {
+    ecs::World *w, *w2; ecs::Entity ent, with = ecs::null_entity;
+    if (!gp_entity(ctx, e, w, ent)) return false;
+    if (other && !gp_entity(ctx, other, w2, with)) return false;
+    return ecs::start_talk(*w, ent, with, dialogue ? dialogue : "", &C(ctx)->bridge->events());
+}
+void api_end_talk(void* ctx, uint32_t e) {
+    ecs::World* w; ecs::Entity ent;
+    if (gp_entity(ctx, e, w, ent)) ecs::end_talk(*w, ent, &C(ctx)->bridge->events());
+}
+bool api_talk_line(void* ctx, uint32_t e, char* out, int size) {
+    ecs::World* w; ecs::Entity ent;
+    const auto* t = gp_entity(ctx, e, w, ent) ? w->try_get<ecs::Talking>(ent) : nullptr;
+    copy_out(t ? (t->dialogue + "." + t->line).c_str() : "", out, size);
+    return t != nullptr;
+}
+bool api_map_marker(void* ctx, uint32_t e, const char* name, const char* icon, float r, float g, float b) {
+    ecs::World* w; ecs::Entity ent;
+    if (!gp_entity(ctx, e, w, ent)) return false;
+    ecs::MapMarker m;
+    if (const auto* has = w->try_get<ecs::MapMarker>(ent)) m = *has;
+    m.name = name ? name : "";
+    m.icon = icon ? icon : "";
+    m.r = r; m.g = g; m.b = b;
+    w->add<ecs::MapMarker>(ent, m);
+    return true;
+}
+void api_map_unmark(void* ctx, uint32_t e) {
+    ecs::World* w; ecs::Entity ent;
+    if (gp_entity(ctx, e, w, ent)) w->remove<ecs::MapMarker>(ent);
+}
+void api_show_notice(void*, const char* text, const char* icon) {
+    if (text && *text) asked_notices().push_back({text, icon ? icon : ""});
+}
+bool api_agent_behave(void* ctx, uint32_t e, const char* behavior) {
+    const auto ent = ent_of(ctx, e);
+    if (!ent || !behavior || (*behavior && !ecs::find_behavior(behavior))) return false;
+    auto* agent = ent->GetNpcAgentComponent();
+    if (!agent || !agent->enabled) return false;
+    const auto before = *agent;
+    agent->behavior = behavior;
+    keep_edited(*agent, before);
+    return true;
+}
+int api_agent_step(void* ctx, uint32_t e, char* out, int size) {
+    return copy_out(C(ctx)->agent_step ? C(ctx)->agent_step(e) : std::string(), out, size);
+}
 bool api_interact(void* ctx, uint32_t e) {
     ecs::World* w; ecs::Entity ent;
     if (!gp_entity(ctx, e, w, ent)) return false;
@@ -799,6 +849,9 @@ int api_get_setting(void*, const char* name, char* out, int size) {
     if (name && std::strcmp(name, "engine.vehicles") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.factions") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.social") == 0) return copy_out("1", out, size);
+    if (name && std::strcmp(name, "engine.dialogue") == 0) return copy_out("1", out, size);
+    if (name && std::strcmp(name, "engine.map") == 0) return copy_out("1", out, size);
+    if (name && std::strcmp(name, "engine.behavior") == 0) return copy_out("1", out, size);
     return copy_out(name ? schizo::editor::play_settings().get(name) : std::string(), out, size);
 }
 int api_next_setting(void*, const char* name, char* out, int size) {
@@ -1414,6 +1467,14 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     api.player_name        = &api_player_name;
     api.social             = &api_social;
     api.ui_text            = &api_ui_text;
+    api.start_talk         = &api_start_talk;
+    api.end_talk           = &api_end_talk;
+    api.talk_line          = &api_talk_line;
+    api.map_marker         = &api_map_marker;
+    api.map_unmark         = &api_map_unmark;
+    api.show_notice        = &api_show_notice;
+    api.agent_behave       = &api_agent_behave;
+    api.agent_step         = &api_agent_step;
     api.equip_item         = &api_equip_item;
     api.use_item = &api_use_item;
     api.ui_set_color=[](void*,const char* path,const char* id,const float rgba[4])->bool{

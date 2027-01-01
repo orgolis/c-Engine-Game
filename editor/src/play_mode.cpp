@@ -59,6 +59,7 @@ void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>&
     st.social_screens.reset();
     st.build_mode.reset(nullptr);
     st.driving.reset();
+    st.play_map.reset();
     schizo::editor::play_ui().reset();
     st.scene_playback_manager->SetGamePaused(false);
     st.scene_playback_manager->SetUiHasInput(false);
@@ -124,6 +125,7 @@ void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& s
     st.scene_playback_manager->SetGamePaused(false);
     st.scene_playback_manager->SetUiHasInput(false);
     st.play_loop.end();
+    st.nav_cutter.reset();
     auto authored = scene;
     if (st.play_origin) {
         st.script_system.clear();

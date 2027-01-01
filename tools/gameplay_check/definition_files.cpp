@@ -340,6 +340,11 @@ void check_fields(void (*check)(const char*, bool)) {
     all_there("RaceTrack", members<ecs::RaceTrack>(), described(ecs::track_fields()), 1);
     all_there("FactionDef", members<ecs::FactionDef>(), described(ecs::faction_fields()), 1);
     all_there("BoardDef", members<ecs::BoardDef>(), described(ecs::board_fields()), 1);
+    all_there("DialogueDef", members<ecs::DialogueDef>(), described(ecs::dialogue_fields()), 1);
+    all_there("DialogueLine", members<ecs::DialogueLine>(), described(ecs::dialogue_line_fields()), 0);
+    all_there("DialogueChoice", members<ecs::DialogueChoice>(), described(ecs::dialogue_choice_fields()), 0);
+    all_there("BehaviorDef", members<ecs::BehaviorDef>(), described(ecs::behavior_fields()), 1);
+    all_there("BehaviorStep", members<ecs::BehaviorStep>(), described(ecs::behavior_step_fields()), 0);
     all_there("VendorEntry", members<ecs::VendorEntry>(), described(ecs::vendor_entry_fields()), 0);
     all_there("DropEntry", members<ecs::DropEntry>(), described(ecs::drop_fields()), 0);
     all_there("EffectLayer", members<schizo::vfx::EffectLayer>(), described(schizo::vfx::effect_layer_fields()), 6);

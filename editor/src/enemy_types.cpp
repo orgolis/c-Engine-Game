@@ -41,4 +41,11 @@ bool draw_agent_ability(schizo::scene::NpcAgentComponent& agent) {
     return definition_combo("ability", "ability", agent.ability, project_names());
 }
 
+bool draw_agent_behavior(schizo::scene::NpcAgentComponent& agent) {
+    const bool changed = definition_combo("behavior", "behavior", agent.behavior, project_names(), "(a fighter: patrol, chase, search, go home)");
+    ImGui::SetItemTooltip("What it does when: a behavior of the project (assets/gameplay/behaviors).\n"
+                          "New one: New > Gameplay > Behavior in the Asset Browser. It begins as what every agent does.");
+    return changed;
+}
+
 }  // namespace schizo::editor

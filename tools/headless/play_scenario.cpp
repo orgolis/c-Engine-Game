@@ -21,6 +21,7 @@
 #include "ecs_bridge.h"
 #include "editor_scene.h"
 #include "jobs/job_system.h"
+#include "nav_cut.h"
 #include "npc_agents.h"
 #include "physics_ray.h"
 #include "play_camera_mode.h"
@@ -210,6 +211,8 @@ pt::Report play(const gws::scenario::Scenario& s, Notes& notes) {
     schizo::ai::NavMesh      navmesh;
     ed::NavBakeStats         nav_stats;
     ed::EditorNpcAgents      npcs;
+    ed::NavCutter            nav_cutter;
+    nav_cutter.at_once = true;
     ed::PlayGameLoop         loop;
     ed::ScriptSystem         scripts;
     ed::EditorScriptCtx      ctx;
@@ -243,6 +246,7 @@ pt::Report play(const gws::scenario::Scenario& s, Notes& notes) {
         ecs::World& w = bridge.world();
         const ecs::WorldRayFn level = ed::physics_world_ray(play.GetPhysicsWorld());
         std::vector<ecs::AbilityImpact> impacts;
+        if (!play.IsGamePaused()) nav_cutter.update(scene, navmesh, dt);
         if (!play.IsGamePaused()) npcs.update(scene, navmesh, dt, &bridge, &level);
 
         test.next_frame();

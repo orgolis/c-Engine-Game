@@ -607,6 +607,33 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     r.fn("social.do", SO, "Social Action", [s](EntityId e, std::string what, std::string text) {
         return bool(API && API->social && API->social(API->ctx, e.id, what.c_str(), text.c_str()));
     }, {"Entity", "What", "Text", "Done"}).tip("What a button of the player screen does: say, party_leave, guild_found, guild_leave, accept, decline, trade_agree, trade_close ...");
+    const char* DI = "Gameplay|Dialogue";
+    r.fn("dialogue.start", DI, "Start Dialogue", [s](EntityId e, EntityId other, std::string dialogue) {
+        return bool(API && API->start_talk && API->start_talk(API->ctx, e.id, other.id, dialogue.c_str()));
+    }, {"Entity", "With", "Dialogue", "Started"}).tip("Entity begins to talk. No Dialogue: what With has to say (its Talker). On Gameplay Event: talk.line (dialogue.line), talk.answer, talk.end.");
+    r.fn("dialogue.end", DI, "End Dialogue", [s](EntityId e) { if (API && API->end_talk) API->end_talk(API->ctx, e.id); }, {"Entity"});
+    r.pure("dialogue.line", DI, "Get Dialogue Line", [s](EntityId e) {
+        char t[256] = {};
+        const bool talks = API && API->talk_line && API->talk_line(API->ctx, e.id, t, sizeof t);
+        return std::make_tuple(std::string(t), talks);
+    }, {"Entity", "Line", "Talking"}).tip("Where a talk is: the dialogue and the line, farmer.hello.");
+    const char* AI = "Gameplay|AI";
+    r.fn("agent.behave", AI, "Set Behavior", [s](EntityId e, std::string behavior) {
+        return bool(API && API->agent_behave && API->agent_behave(API->ctx, e.id, behavior.c_str()));
+    }, {"Agent", "Behavior", "Done"}).tip("From now on the agent does what this behavior of the project says. Empty: what every agent does.");
+    r.pure("agent.step", AI, "Behavior Step", [s](EntityId e) {
+        char b[128] = {};
+        if (API && API->agent_step) API->agent_step(API->ctx, e.id, b, sizeof b);
+        return std::string(b);
+    }, {"Agent", "Step"}).tip("The name of the step of its behavior the agent is at.");
+    const char* MA = "Gameplay|Map";
+    r.fn("map.marker", MA, "Set Map Marker", [s](EntityId e, std::string name, std::string icon, glm::vec3 color) {
+        return bool(API && API->map_marker && API->map_marker(API->ctx, e.id, name.c_str(), icon.c_str(), color.x, color.y, color.z));
+    }, {"Entity", "Name", "Icon", "Color", "Done"}).tip("Shows the object on the map and the minimap. Icon: a picture of the project (assets/icons/mill.png); none: a dot in Color.");
+    r.fn("map.unmark", MA, "Remove Map Marker", [s](EntityId e) { if (API && API->map_unmark) API->map_unmark(API->ctx, e.id); }, {"Entity"});
+    r.fn("ui.notice", "UI", "Show Notice", [s](std::string text, std::string icon) {
+        if (API && API->show_notice) API->show_notice(API->ctx, text.c_str(), icon.c_str());
+    }, {"Text", "Icon"}).tip("A line at the side of the view for four seconds, below the ones that are there.");
     r.pure("ui.text", "UI", "Get UI Text", [s](std::string path, std::string id) {
         char t[1024] = {};
         if (API && API->ui_text) API->ui_text(API->ctx, path.c_str(), id.c_str(), t, sizeof t);

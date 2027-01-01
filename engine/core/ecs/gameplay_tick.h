@@ -13,6 +13,7 @@
 // ============================================================================
 #include "world.h"
 
+#include "gameplay_dialogue.h"
 #include "gameplay_abilities.h"
 #include "gameplay_building.h"
 #include "gameplay_combat.h"
@@ -69,6 +70,7 @@ inline void tick_all_gameplay(World& w,
     if (const auto* policy = w.registry().ctx().find<DamageAuthority>(); !policy || policy->authoritative)
         tick_race(w, dt, &bus);             // G13: race clocks / gates / laps (a guest's are the host's)
     if (const auto* policy = w.registry().ctx().find<DamageAuthority>(); !policy || policy->authoritative)
+        tick_talks(w, &bus);                // who walks away is done talking
         tick_factory(w, dt, &bus);          // G14: extractors / machines / conveyors / power (a guest's are the host's)
     tick_survival(w, dt, &bus);             // G15: needs / sanity / flashlight / fear
     tick_stealth(w, dt, &bus);              // G16: vision cones / awareness

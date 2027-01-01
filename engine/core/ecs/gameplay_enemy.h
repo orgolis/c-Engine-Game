@@ -53,6 +53,7 @@ struct EnemyDef {
     float leash_radius = 50.0f;
     float keep_distance = -1.0f;
     std::string ability;
+    std::string behavior;              // a tree (gameplay_behavior.h); empty: what every fighter does
     float attack_range = 0.0f;
     // ---- what it is in the running game ----
     float health = 0.0f;               // 0: the object's own
@@ -93,6 +94,7 @@ inline const def::Fields& enemy_fields() {
         def::under(nullptr, {
             field<&D::name>("name", "name").text(),
             field<&D::about>("about", "about").text().hint("What it is, in a sentence."),
+            field<&D::behavior>("behaves", "behaves like").names("behavior").hint("What it does when. Empty: it patrols, chases what it notices, searches and goes home."),
         }),
         def::under("Senses", {
             field<&D::hunts>("hunts", "hunts").text().or_kept().hint("The name of an object. Player: any player. $hostile: the nearest of another team."),

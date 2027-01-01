@@ -50,6 +50,7 @@ target_link_libraries(editor_scripting PUBLIC scene gws_vscript gws_logging)
 # (tools/headless), so that it plays with the editor's own code.
 add_library(editor_play STATIC
     src/play_step.cpp
+    src/nav_cut.cpp
     src/ability_objects.cpp
     src/scene_playback_manager.cpp
     src/play_colliders.cpp
@@ -58,6 +59,7 @@ add_library(editor_play STATIC
     src/play_goods.cpp
     src/play_building.cpp
     src/play_social.cpp
+    src/play_map.cpp
     src/play_vehicles.cpp
     src/hit_part_places.cpp
     src/collider_mesh.cpp

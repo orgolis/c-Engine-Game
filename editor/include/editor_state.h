@@ -28,6 +28,7 @@
 #include "material_graph.h"
 #include "melee_play.h"
 #include "nav_bake.h"
+#include "nav_cut.h"
 #include "net_session.h"
 #include "node_canvas.h"
 #include "npc_agents.h"
@@ -41,6 +42,7 @@
 #include "play_social.h"
 #include "play_building.h"
 #include "play_vehicles.h"
+#include "play_map.h"
 #include "play_movers.h"
 #include "play_loop.h"
 #include "play_mode_changes.h"
@@ -467,6 +469,7 @@ struct EditorState {
     schizo::editor::SocialScreens  social_screens;   // the other players, chat, trade, leaderboards
     schizo::editor::BuildMode       build_mode;       // the player places a building
     schizo::editor::VehicleDriving  driving;          // vehicles, the driver's seat, races
+    schizo::editor::PlayMap         play_map;         // the map, damage numbers, notices
     schizo::editor::PlayMovers      play_movers;      // doors, lifts, levers
     schizo::editor::PlayGameLoop    play_loop;        // death, loot, E to interact, respawn (D0)
     schizo::editor::ShotEffects     shot_effects;    // impact marks
@@ -572,6 +575,7 @@ struct EditorState {
     // navmesh (3.5). Only runs during play, so agents do not wander off while
     // the scene is being edited.
     schizo::editor::EditorNpcAgents npc_agents;
+    schizo::editor::NavCutter       nav_cutter;      // the navmesh follows doors, buildings and what is pushed
 
     // Per-entity locomotion state for motion-driven clip selection. Keyed by
     // entity so a character that stops animating idle does not affect others.

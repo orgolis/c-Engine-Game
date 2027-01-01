@@ -217,7 +217,7 @@ void add_senses(const Look& look, lines::List& to) {
             using Mode = EditorNpcAgents::Mode;
             const Mode mode = look.st.npc_agents.mode_of(e.GetId());
             aware = look.st.npc_agents.anim_of(e.GetId()).look_weight >= 1.0f ? lines::Aware::Sees
-                  : mode == Mode::Chase || mode == Mode::Search             ? lines::Aware::Alert : lines::Aware::Calm;
+                  : EditorNpcAgents::fighting(mode) || mode == Mode::Search ? lines::Aware::Alert : lines::Aware::Calm;
         }
         lines::senses(to, *agent, at.GetWorldMatrix(), aware);
     });

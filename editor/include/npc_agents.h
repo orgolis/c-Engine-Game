@@ -12,12 +12,15 @@
 //   tells it too. Noticing the target alerts the others within its
 //   alert_radius -- a camp fights together.
 //
-// DECISION, one mode at a time:
+// DECISION. Its behaviour, a tree of steps in a text file (ecs/gameplay_behavior.h),
+//   says what it does now. Without one of its own it has the one every agent has:
 //   Patrol  walk to random points around where it started, pausing between.
 //   Chase   go for the target -- or, out of sight, to where it was last
 //           seen; there it Searches.
 //   Search  look about that place for a few seconds, then Return.
 //   Return  walk home (also when a chase took it beyond its leash_radius).
+//   A file can ask for more: Stand, Attack (from where it stands), Flee, walk to or
+//   follow an object.
 //   Fighting is part of Chase: a melee agent closes to its attack range; a
 //   ranged one (attack_range above 5, or keep_distance) keeps its distance,
 //   backs off when the target comes too close and side-steps while its
@@ -53,6 +56,7 @@
 #include "ai/path_follow.h"
 #include "ecs/gameplay_abilities.h"     // try_activate_ability (the AbilitySet path)
 #include "ecs/gameplay_ability_cast.h"  // AbilityDef: an agent's attack as data
+#include "ecs/gameplay_behavior.h"      // what it does when
 #include "ecs/gameplay_melee.h"        // a melee fighter's presses
 #include "ecs/gameplay_stealth.h"       // can_see: one perception rule, not two
 #include "ecs/gameplay_tags.h"          // state.dead
@@ -82,7 +86,9 @@ namespace schizo::editor {
 
 class EditorNpcAgents {
 public:
-    enum class Mode : uint8_t { Patrol, Chase, Search, Return };
+    enum class Mode : uint8_t { Patrol, Chase, Search, Return, Stand, Attack, Flee, WalkTo, Follow };
+    /// It is at the target, or after it.
+    static bool fighting(Mode m) { return m == Mode::Chase || m == Mode::Attack; }
 
     /// Tagged state.dead by the life system (ecs/gameplay_life.h).
     static bool dead(EcsSceneBridge& bridge, const schizo::scene::Transform* tf) {
@@ -150,6 +156,11 @@ public:
         // Targets by name, looked up once an update (it was once an agent: a
         // name search over every object, for every agent, every frame).
         std::unordered_map<std::string, std::shared_ptr<schizo::scene::Entity>> targets;
+        const auto named = [&](const std::string& name) -> const std::shared_ptr<schizo::scene::Entity>& {
+            auto it = targets.find(name);
+            if (it == targets.end()) it = targets.emplace(name, scene->GetEntityByName(name)).first;
+            return it->second;
+        };
         std::vector<std::shared_ptr<schizo::scene::Entity>> player_targets;
         std::vector<std::pair<schizo::ecs::Entity, std::shared_ptr<schizo::scene::Entity>>> combat_targets;
         // Only objects with tags can be one, and they are few. In the scene's order: of two just
@@ -220,9 +231,7 @@ public:
                     nearest = distance; target_pos = p; target_ent = candidate.get(); has_target = true;
                 }
             } else {
-            auto tit = targets.find(ag->target_name);
-            if (tit == targets.end()) tit = targets.emplace(ag->target_name, scene->GetEntityByName(ag->target_name)).first;
-            if (auto tgt = tit->second) {
+            if (const auto tgt = named(ag->target_name)) {
                 if (tgt->IsActiveInHierarchy() && tgt.get() != ent.get() && !(bridge && dead(*bridge, tgt->GetTransform()))) {
                     if (auto* ttf = tgt->GetTransform()) {
                         target_pos = ttf->GetWorldPosition();
@@ -258,11 +267,12 @@ public:
             // range, or a chase on -- not a ray across half the world for every
             // agent, every frame, to a player it could not have seen anyway.
             const bool could_see = has_target && schizo::ecs::can_see(pos, fwd, ag->sight_fov_deg, ag->sight_range, target_pos);
-            const bool need_line = has_target && (could_see || st.mode == Mode::Chase || dist <= ag->sight_range);
+            const bool need_line = has_target && (could_see || fighting(st.mode) || dist <= ag->sight_range);
             const bool clear_line = need_line && (!has_world || line_clear(*world, eye, target_pos + glm::vec3(0.0f, 0.3f, 0.0f)));
             const bool in_view = could_see && clear_line;
             const bool heard = has_target && dist <= ag->hears_target_within();
             bool hurt = false;
+            float health = 100.0f;             // percent
             schizo::ecs::Entity me = schizo::ecs::null_entity;
             if (bridge) {
                 const uint32_t mid = bridge->ecs_entity_id(tf);
@@ -272,6 +282,7 @@ public:
                         const float h = a->get("Health", -1.0f);
                         hurt = st.last_health >= 0.0f && h < st.last_health;
                         st.last_health = h;
+                        if (const auto* full = a->find("Health"); full && full->max > 0.0f) health = 100.0f * h / full->max;
                     }
                 }
             }
@@ -291,16 +302,15 @@ public:
                 for (const auto& n : noises) noise = noise || glm::length(n - pos) <= ag->hearing_range;
             st.ignore = std::max(0.0f, st.ignore - dt);
             const bool sensed = has_target && (in_view || heard || hurt || noise || provoked) && (st.ignore <= 0.0f || hurt);
-            const bool was_aware = st.mode == Mode::Chase;
             if (sensed) {
                 st.last_seen = target_pos;
                 st.since_seen = 0.0f;
-                if (st.mode != Mode::Chase) st.last_goal = glm::vec3(1e9f);
-                st.mode = Mode::Chase;
-                if (!was_aware) calls.push_back({pos, target_pos});
+                if (!st.aware) calls.push_back({pos, target_pos});
             } else {
                 st.since_seen += dt;
             }
+            const bool senses = sensed || std::exchange(st.called, false);
+            if (senses) st.aware = st.alarmed = true;
             if (hurt && !melee_ai) {   // (a melee fighter's poise says whether it staggers)
                 st.stagger = 0.22f;
                 if (has_target) {
@@ -308,19 +318,61 @@ public:
                     st.knock = glm::length(away) > 1e-3f ? glm::normalize(away) * 2.5f : glm::vec3(0.0f);
                 }
             }
-            // A chase taken too far: give up and go home (and do not turn round at once).
-            if (st.mode == Mode::Chase && glm::length(glm::vec2(pos.x - st.spawn.x, pos.z - st.spawn.z)) > ag->leash_radius) {
-                st.mode = Mode::Return;
-                st.ignore = 4.0f;
-                if (bridge && me != schizo::ecs::null_entity) schizo::ecs::clear_threat(bridge->world(), me);
+            // --- what to do: its behaviour says -------------------------------
+            const auto flat = [&](const glm::vec3& to) { return glm::length(glm::vec2(to.x - pos.x, to.z - pos.z)); };
+            schizo::ecs::AgentSenses now;
+            now.target     = has_target;
+            now.sees       = in_view;
+            now.hears      = heard || noise;
+            now.hurt       = hurt;
+            now.senses     = senses;
+            now.alarmed    = st.alarmed;
+            now.trail_ends = flat(st.last_seen) < 1.5f || st.since_seen > 12.0f;
+            now.from_home  = flat(st.spawn);
+            now.home       = now.from_home < 1.5f;
+            now.health     = health;
+            now.distance   = dist;
+            now.sight      = ag->sight_range;
+            now.reach      = ag->attack_range;
+            now.leash      = ag->leash_radius;
+            now.dice       = rnd01(id);
+            const auto how_far = [&named, &flat](const std::string& name) {
+                const auto& object = named(name);
+                return object && object->IsActiveInHierarchy() && object->GetTransform() ? flat(object->GetTransform()->GetWorldPosition()) : 1e9f;
+            };
+            now.far_to = std::cref(how_far);
+            if (bridge && me != schizo::ecs::null_entity) {
+                now.world = &bridge->world();
+                now.self  = me;
+                now.bus   = &bridge->events();
+                if (target_ent)
+                    if (const uint32_t t = bridge->ecs_entity_id(target_ent->GetTransform()); t != kNoEcsEntity) now.other = static_cast<schizo::ecs::Entity>(t);
+            }
+            const schizo::ecs::BehaviorDef* tree = ag->behavior.empty() ? nullptr : schizo::ecs::find_behavior(ag->behavior);
+            const schizo::ecs::AgentWish& wish = st.mind.think(tree ? *tree : schizo::ecs::default_behavior(), schizo::ecs::definitions_version(), now, dt);
+            if (wish.calm) st.alarmed = false;
+            if (wish.forget >= 0.0f) {
+                st.ignore = wish.forget;
                 st.windup = 0.0f;
+                st.aware  = false;
+                if (bridge && me != schizo::ecs::null_entity) schizo::ecs::clear_threat(bridge->world(), me);
+            }
+            const Mode next_mode = mode_for(wish.doing);
+            const bool begins = next_mode != st.mode;
+            if (begins) {
+                if (next_mode == Mode::Patrol && st.mode == Mode::Return) st.pause = 1.0f;
+                if (next_mode == Mode::Search) st.wander = st.last_seen;
+                st.flee_turn = 0;
+                st.mode = next_mode;
                 st.last_goal = glm::vec3(1e9f);
             }
-            const bool visible = has_target && st.mode == Mode::Chase && (in_view || heard || (hurt && clear_line));
-            if (st.mode == Mode::Chase) ++alerted_;
+            if (!senses && !fighting(st.mode) && st.mode != Mode::Flee) st.aware = false;
+            const bool visible = has_target && fighting(st.mode) && (in_view || heard || (hurt && clear_line));
+            if (fighting(st.mode)) ++alerted_;
 
             // --- the attack -------------------------------------------------
-            const schizo::ecs::AbilityDef* def = ag->ability.empty() ? nullptr : schizo::ecs::find_ability_def(ag->ability);
+            const std::string& with = wish.ability.empty() ? ag->ability : wish.ability;
+            const schizo::ecs::AbilityDef* def = with.empty() ? nullptr : schizo::ecs::find_ability_def(with);
             const float keep = ag->keep_distance >= 0.0f ? ag->keep_distance : (ag->attack_range > 5.0f ? ag->attack_range * 0.6f : 0.0f);
             const float range_xz = [&] { glm::vec3 d = target_pos - pos; d.y = 0.0f; return glm::length(d); }();
             // Knocked down (knock_down): it neither attacks nor aims until it is up.
@@ -473,7 +525,7 @@ public:
             // Where its eyes (and its gun, when it aims) go: at the target it sees,
             // to where it last saw one while it hunts, nowhere in particular on patrol.
             if (visible) { st.look = target_pos + glm::vec3(0.0f, 0.4f, 0.0f); st.look_weight = 1.0f; }
-            else if (st.mode == Mode::Chase && st.since_seen < 6.0f) { st.look = st.last_seen + glm::vec3(0.0f, 0.4f, 0.0f); st.look_weight = 0.7f; }
+            else if (fighting(st.mode) && st.since_seen < 6.0f) { st.look = st.last_seen + glm::vec3(0.0f, 0.4f, 0.0f); st.look_weight = 0.7f; }
             else st.look_weight = 0.0f;
 
             // --- where to go -------------------------------------------------
@@ -520,36 +572,42 @@ public:
                         }
                     } else {
                         goal = st.last_seen;                         // where it was last seen
-                        glm::vec3 d = st.last_seen - pos; d.y = 0.0f;
-                        if (glm::length(d) < 1.5f || st.since_seen > 12.0f) {
-                            st.mode = Mode::Search;
-                            st.search_left = 4.0f + rnd01(id) * 2.0f;
-                            st.last_goal = glm::vec3(1e9f);
-                        }
                     }
                     break;
                 case Mode::Search:
-                    st.search_left -= dt;
                     speed *= 0.5f;
-                    if (st.search_left <= 0.0f) {
-                        st.mode = Mode::Return;
+                    if (!begins && (st.follower.arrived() || !st.follower.active())) {
+                        const float a = rnd01(id + static_cast<uint32_t>(wish.left * 97.0f)) * 6.2831853f;
+                        st.wander = st.last_seen + glm::vec3(std::cos(a), 0.0f, std::sin(a)) * 4.0f;
                         st.last_goal = glm::vec3(1e9f);
-                    } else {
-                        if (st.follower.arrived() || !st.follower.active()) {
-                            const float a = rnd01(id + static_cast<uint32_t>(st.search_left * 97.0f)) * 6.2831853f;
-                            st.wander = st.last_seen + glm::vec3(std::cos(a), 0.0f, std::sin(a)) * 4.0f;
-                            st.last_goal = glm::vec3(1e9f);
-                        }
-                        goal = st.wander;
                     }
+                    goal = st.wander;
                     break;
-                case Mode::Return: {
+                case Mode::Return:
                     goal = st.spawn;
                     speed *= 0.65f;
-                    glm::vec3 d = st.spawn - pos; d.y = 0.0f;
-                    if (glm::length(d) < 1.5f) { st.mode = Mode::Patrol; st.pause = 1.0f; st.last_goal = glm::vec3(1e9f); }
+                    break;
+                case Mode::Stand:
+                case Mode::Attack:
+                    hold = true;
+                    break;
+                case Mode::Flee: {
+                    // Away from it; where that is no way out, further and further to the sides.
+                    if (st.follower.arrived() && st.last_goal.x < 1e8f) {
+                        st.flee_turn = st.flee_turn > 0 ? -st.flee_turn : st.flee_turn > -3 ? 1 - st.flee_turn : 0;
+                        st.last_goal = glm::vec3(1e9f);
+                    }
+                    glm::vec3 away = pos - (has_target ? target_pos : st.last_seen); away.y = 0.0f;
+                    away = glm::length(away) > 1e-3f ? glm::normalize(away) : -fwd;
+                    goal = pos + glm::angleAxis(static_cast<float>(st.flee_turn) * 0.8f, glm::vec3(0.0f, 1.0f, 0.0f)) * away * 8.0f;
                     break;
                 }
+                case Mode::WalkTo:
+                case Mode::Follow:
+                    if (const auto& to = named(wish.object); to && to->GetTransform()) goal = to->GetTransform()->GetWorldPosition();
+                    if (st.mode == Mode::WalkTo) speed *= 0.65f;
+                    hold = wish.near_enough;
+                    break;
                 case Mode::Patrol:
                     speed *= 0.5f;
                     if (st.pause > 0.0f) { st.pause -= dt; hold = true; }
@@ -560,18 +618,25 @@ public:
             if (st.stagger > 0.0f) { st.stagger -= dt; hold = true; }
             if (melee_busy) hold = true;   // its move carries it
             if (down || stunned) hold = true;
-            if (st.mode == Mode::Chase && !in_range) ++chasing_;   // closing in (or going to where it was seen)
+            if (fighting(st.mode) && !in_range) ++chasing_;   // closing in (or going to where it was seen)
 
             // --- move along the navmesh, round what is in the way ------------
             st.path_retry = std::max(0.0f, st.path_retry - dt);
+            if (st.ground != nav.ground()) {
+                // The ground is another one: a door was shut, or opened.
+                st.ground = nav.ground();
+                if (!st.whole_way || (st.follower.active() && !way_is_free(nav, pos, st.follower))) { st.last_goal = glm::vec3(1e9f); st.path_retry = 0.0f; }
+            }
             if (ag->move_speed > 0 && path_budget && st.path_retry <= 0 && (!st.follower.active() || glm::length(goal - st.last_goal) > 1.0f)) {
                 --path_budget;
                 st.path_retry = dist < 60 ? .25f : 1.f;
                 std::vector<glm::vec3> path;
-                if (nav.find_path(pos, goal, path) && !path.empty()) {
+                if (nav.find_way(pos, goal, path, st.whole_way) || !path.empty()) {
                     st.follower.set_path(std::move(path));
                     st.last_goal = goal;
                 }
+                // No way there: it goes as near as it can, and asks again when the ground has changed or much later.
+                if (!st.whole_way) st.path_retry = 2.0f;
             }
             glm::vec3 vel(0.0f);
             if (!hold) {
@@ -642,11 +707,10 @@ public:
                 auto it = agents_.find(o.id);
                 if (it == agents_.end()) continue;
                 Agent& a = *it->second;
-                if (a.mode != Mode::Chase && a.ignore <= 0.0f) {
-                    a.mode = Mode::Chase;
+                if (!a.aware && a.ignore <= 0.0f) {
+                    a.aware = a.called = true;
                     a.last_seen = where;
                     a.since_seen = 0.0f;
-                    a.last_goal = glm::vec3(1e9f);
                 }
             }
 
@@ -706,6 +770,12 @@ public:
         auto it = agents_.find(id);
         return it == agents_.end() ? Mode::Patrol : it->second->mode;
     }
+    /// The step of its behaviour it is at ("" when it is not an agent).
+    const std::string& step_of(uint32_t id) const {
+        static const std::string none;
+        auto it = agents_.find(id);
+        return it == agents_.end() ? none : it->second->mind.at();
+    }
     void   clear() { agents_.clear(); noises_.clear(); sources_.clear(); melee_in_.clear(); chasing_ = active_ = attacked_ = alerted_ = 0; }
 
     /// Re-express every agent's cached world-space state after a floating-origin
@@ -738,17 +808,40 @@ public:
     }
 
 private:
+    /// Is there still ground under the next forty metres of its path?
+    static bool way_is_free(const schizo::ai::NavMesh& nav, const glm::vec3& pos, const schizo::ai::PathFollower& follower) {
+        constexpr float kAhead = 40.0f, kStride = 0.4f, kLevel = 1.5f;
+        glm::vec3 from = pos;
+        float     far = 0.0f;
+        for (size_t i = follower.next(); i < follower.path().size() && far < kAhead; ++i) {
+            const glm::vec3 to = follower.path()[i];
+            const float     l = glm::length(to - from);
+            for (float d = kStride; d < l && far + d < kAhead; d += kStride)
+                if (!nav.contains(glm::mix(from, to, d / l), kLevel)) return false;
+            far += l;
+            from = to;
+        }
+        return true;
+    }
+
     struct Agent {
         schizo::ai::PathFollower follower;
         Mode      mode = Mode::Patrol;
+        schizo::ecs::AgentMind mind;
+        bool      aware = false;         // it has noticed the target, and told the others
+        bool      alarmed = false;       // since then, until its behaviour says calm
+        bool      called = false;        // by another, since its last tick
+        int       flee_turn = 0;
         glm::vec3 spawn{0.0f};
         glm::vec3 patrol_goal{0.0f};
         float path_retry = 0;
+        bool  whole_way = true;        // its path leads to its goal, not only near it
+        uint64_t ground = 0;           // NavMesh::ground() when it last looked
         glm::vec3 last_goal{1e9f};     // forces a path on the first tick
         glm::vec3 last_seen{0.0f}, wander{0.0f}, prev_target{0.0f};
         bool      prev_target_known = false;
         int       patrol_leg = 0;
-        float     since_seen = 0.0f, search_left = 0.0f, pause = 0.0f, ignore = 0.0f;
+        float     since_seen = 0.0f, pause = 0.0f, ignore = 0.0f;
         float     cooldown = 0.0f, windup = 0.0f, stagger = 0.0f;
         float     down = 0.0f;           // knocked down: seconds it stays so (kept up by whoever animates it)
         glm::vec3 knock{0.0f};
@@ -770,6 +863,22 @@ private:
         schizo::ecs::Entity m_self = schizo::ecs::null_entity, m_target = schizo::ecs::null_entity;
         uint32_t  m_count = 0;
     };
+
+    static Mode mode_for(schizo::ecs::AgentWish::Do d) {
+        using Do = schizo::ecs::AgentWish::Do;
+        switch (d) {
+            case Do::Patrol: return Mode::Patrol;
+            case Do::Chase:  return Mode::Chase;
+            case Do::Attack: return Mode::Attack;
+            case Do::Search: return Mode::Search;
+            case Do::GoHome: return Mode::Return;
+            case Do::Flee:   return Mode::Flee;
+            case Do::WalkTo: return Mode::WalkTo;
+            case Do::Follow: return Mode::Follow;
+            case Do::Stand:  break;
+        }
+        return Mode::Stand;
+    }
 
     Agent& state(uint32_t id, const glm::vec3& pos, float patrol_radius) {
         auto it = agents_.find(id);

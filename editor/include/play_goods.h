@@ -9,7 +9,7 @@
 // shop.bag, store.items, store.bag.
 // Values: player.quest, player.quest_about, player.quest_goals, quest.<id> (1 under way, 2 done), quest.<id>.name,
 // quest.<id>.about, shop.name, shop.money, station,
-// store.name, store.state (build.* are in play_building.h).
+// store.name, store.state (build.* are in play_building.h), talk.name, talk.text; the list talk.answers.
 // Buttons (`button does="buy goods"`): buy, sell, craft, drop, follow, take, take_all, put, build, each with the id of the
 // list whose picked line it is about; and close.
 //
@@ -38,7 +38,7 @@ using GoodsDo = std::function<bool(const std::string& what, const std::string& i
 /// Interactable of their own. A Play frame, before somebody uses something.
 void goods_can_be_used(ecs::World& w);
 
-/// The engine's own ui/shop.ui, ui/crafting.ui, ui/storage.ui, ui/build.ui, ui/build_hud.ui, ui/journal.ui and ui/quest_hud.ui (goods_screens.h); "" for any other path.
+/// The engine's own ui/shop.ui, ui/crafting.ui, ui/storage.ui, ui/build.ui, ui/build_hud.ui, ui/journal.ui, ui/quest_hud.ui, ui/map.ui and ui/minimap.ui (goods_screens.h, play_map.h); "" for any other path.
 std::string own_screen(const std::string& path);
 
 }  // namespace schizo::editor

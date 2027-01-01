@@ -50,6 +50,10 @@ struct NpcAgentComponent {
     /// thrown or spat, effects). Empty: the AbilitySet slot `ability_index`.
     std::string ability;
 
+    /// What it does when: the id of a `behavior` of the project (ecs/gameplay_behavior.h).
+    /// Empty: it patrols, chases what it notices, searches and goes home.
+    std::string behavior;
+
     // ---- behaviour ----------------------------------------------------------
     /// Others within this distance join in when it notices its target.
     float alert_radius = 15.0f;

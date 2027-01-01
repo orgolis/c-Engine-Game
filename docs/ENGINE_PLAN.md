@@ -179,8 +179,6 @@ each other, search, shoot and fight. See
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [AI-2] | A navmesh that changes | Missing | doors, buildings, moved obstacles | M |
-| [AI-3] | Behaviour trees for a project | Partial | the library works, and only `ai_check` uses it. Agents have fixed behaviour | M |
 | [AI-4] | Crowds | Partial | agents push apart when they touch; they do not plan round each other | M |
 | [AI-5] | Cover, squads, boss phases, daily routines, companions, wildlife, a world that goes on without the player | Missing | many can start as logic graphs | M each |
 | [AI-6] | Utility AI, GOAP | Missing | only if AI-3 is not enough | M |
@@ -195,9 +193,7 @@ slots. Most have a page under [systems/](systems/). Much of it is set up through
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [GAM-4] | Dialogue | Missing | branches, conditions, choices, a screen, voice lines | M |
 | [GAM-5] | Cutscenes in a game | Partial | a `.seq` file has seven transform channels and plays only in the Timeline panel. Missing: a player for games, and tracks for cameras, events and sound | M |
-| [GAM-7] | Screens and HUD parts | Missing | map and minimap with markers, damage numbers, notices, shop, crafting and dialogue screens, comparing items | M |
 | [GAM-8] | More cameras | Partial | missing: fixed, top-down, isometric, side-on, on rails | M |
 | [GAM-9] | Guns | Partial | missing: less damage at a distance, mods that show on the model | S |
 | [GAM-10] | Melee | Partial | missing: two weapons at once, jump attacks, a view in first person | M |
@@ -312,7 +308,7 @@ tools, and Linux for the editor, the server and exported Python games. See
 | [SHP-3] | Licences | Partial | the engine is under the PolyForm Strict License; open are the terms for commercial games, and whether the holder stays `orgolis` or gets a legal name | S |
 | [SHP-4] | A module format | Missing | `module.schizo`: what it needs, and installing from Git. The format only, no shop | M |
 | [SHP-5] | Git in the editor | Missing | state of files, scene differences in words ("2 entities added"), locks for files that cannot be merged | M |
-| NEW-42 | Sign in, in the Hub and in the editor | Missing | with a GitHub account, in the browser: see [decision 9](IMPLEMENTATION_PLAN.md#decisions). Today a token can be pasted into the Hub | M |
+| NEW-42 | Accounts for the Hub and the editor | Missing | our own, connected with a GitHub account: see [decision 9](IMPLEMENTATION_PLAN.md#decisions). Today a token can be pasted into the Hub | L |
 | NEW-43 | Groups, and projects that are shared with them | Missing | invite people, publish a project, download it from the Hub, get the newest version | L |
 | [SHP-6] | Crash reports from players | Partial | a report is written on the player's machine, and `gws crash` groups reports and opens one issue per cause. Missing: a way for a player to send one | M |
 | [SHP-7] | Numbers from players, values changed without an update, accounts and cloud saves (Hub#11) | Missing | use a service, do not run one | M |
@@ -516,14 +512,10 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [WLD-6]: https://github.com/orgolis/c-Engine-Game/issues/132
 [WLD-7]: https://github.com/orgolis/c-Engine-Game/issues/131
 [WLD-8]: https://github.com/orgolis/c-Engine-Game/issues/130
-[AI-2]: https://github.com/orgolis/c-Engine-Game/issues/128
-[AI-3]: https://github.com/orgolis/c-Engine-Game/issues/127
 [AI-4]: https://github.com/orgolis/c-Engine-Game/issues/126
 [AI-5]: https://github.com/orgolis/c-Engine-Game/issues/125
 [AI-6]: https://github.com/orgolis/c-Engine-Game/issues/124
-[GAM-4]: https://github.com/orgolis/c-Engine-Game/issues/120
 [GAM-5]: https://github.com/orgolis/c-Engine-Game/issues/119
-[GAM-7]: https://github.com/orgolis/c-Engine-Game/issues/117
 [GAM-8]: https://github.com/orgolis/c-Engine-Game/issues/48
 [GAM-9]: https://github.com/orgolis/c-Engine-Game/issues/116
 [GAM-10]: https://github.com/orgolis/c-Engine-Game/issues/115

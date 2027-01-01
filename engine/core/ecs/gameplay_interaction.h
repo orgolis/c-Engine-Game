@@ -12,6 +12,7 @@
 // genre-specific interaction baked in.
 
 #include "gameplay_building.h"       // stores
+#include "gameplay_dialogue.h"       // somebody to talk to
 #include "gameplay_vehicles.h"
 #include "gameplay_quests.h"         // a Quest Giver, shops, things to gather
 #include "world.h"
@@ -86,9 +87,12 @@ inline bool interact(World& w, Entity interactor, Entity target, GameplayEventBu
     if (w.has<HarvestNode>(target) && !harvest(w, target, interactor, bus)) return false;
     // (These can add components: what is read of the target is read before.)
     const std::string event = it->event, prompt = it->prompt;
-    if (const QuestGiver* g = w.try_get<QuestGiver>(target)) { const std::string quest = g->quest; start_quest(w, interactor, quest, bus); }
-    if (can_deal_with(w, target)) deal_with(w, interactor, target);
-    if (w.has<Vehicle>(target) && !enter_vehicle(w, interactor, target, bus)) return false;
+    // Who has something to say says it; quests and trade come from the dialogue then.
+    if (!(w.has<Talker>(target) && start_talk(w, interactor, target, {}, bus))) {
+        if (const QuestGiver* g = w.try_get<QuestGiver>(target)) { const std::string quest = g->quest; start_quest(w, interactor, quest, bus); }
+        if (can_deal_with(w, target)) deal_with(w, interactor, target);
+        if (w.has<Vehicle>(target) && !enter_vehicle(w, interactor, target, bus)) return false;
+    }
     it = w.try_get<Interactable>(target);
     if (bus) { GameplayEvent ev; ev.name = event; ev.instigator = interactor; ev.target = target;
                ev.param = prompt; bus->publish(ev); }

@@ -10,6 +10,7 @@
 // — every subsystem reporting success while nothing happens in the world.
 // ============================================================================
 #include "nav_bake.h"
+#include "nav_cut.h"
 #include "npc_agents.h"
 
 #include "ecs/gameplay_abilities.h"
@@ -20,6 +21,8 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 #include <cstdint>
 
 using namespace schizo;
@@ -329,6 +332,59 @@ int main() {
               "with the agent still registered across the rebase");
     }
 
+    // ---- a behaviour of its own: what its file says, and not what every agent does ----
+    {
+        ecs::behavior_registry() = ecs::parse_behaviors_text(
+            "behavior chk_coward\n  step run\n    if target, distance below 12\n    does flee 12\n"
+            "  step post\n    if not home\n    does go_home\n  step wait\n    does stand\nend\n"
+            "behavior chk_pet\n  step heel\n    does follow Player 3\nend\n"
+            "behavior chk_boss\n  step rage\n    if health below 50\n    does ability chk_slam\n  step fight\n    if senses\n    does attack\n"
+            "  step wait\n    does stand\nend\n");
+        World w = make_world({0, 0, 0}, {0, 0, 6});
+        w.agent->GetNpcAgentComponent()->behavior = "chk_coward";
+        editor::EditorNpcAgents agents;
+        run(agents, w, 300);
+        const float away = dist_xz(w.agent->GetTransform()->GetWorldPosition(), {0, 0, 6});
+        check(away > 11.0f && away < 14.0f, "with a behavior that flees it is soon 12 m away");
+        w.target->GetTransform()->SetLocalPosition({0, 0, 60});
+        run(agents, w, 300);
+        check(dist_xz(w.agent->GetTransform()->GetWorldPosition(), {0, 0, 0}) < 1.6f && agents.step_of(w.agent->GetId()) == "wait",
+              "and goes back to its post when nobody is near");
+
+        World pet = make_world({0, 0, 0}, {0, 0, 20});
+        pet.agent->GetNpcAgentComponent()->behavior = "chk_pet";
+        editor::EditorNpcAgents pets;
+        run(pets, pet, 420);
+        const float near_by = dist_xz(pet.agent->GetTransform()->GetWorldPosition(), {0, 0, 20});
+        check(near_by < 3.2f && near_by > 1.5f, "one that follows comes near and stands");
+
+        World boss = make_world({0, 0, 0}, {0, 0, 2});
+        ecs::AbilityDef slam;
+        slam.id = "chk_slam"; slam.targeting = ecs::AbilityTargeting::Aimed;
+        slam.range = 4.0f; slam.cast_time = 0.1f; slam.cooldown = 60.0f; slam.damage = 40.0f; slam.damage_type = "physical";
+        ecs::register_ability_def(slam);
+        auto* bag = boss.agent->GetNpcAgentComponent();
+        bag->behavior = "chk_boss"; bag->attack_range = 3.0f;
+        editor::EcsSceneBridge bridge;
+        bridge.sync_and_run(boss.scene);
+        auto& ew = bridge.world();
+        const auto me = static_cast<ecs::Entity>(bridge.ecs_entity_id(boss.agent->GetTransform())), you = static_cast<ecs::Entity>(bridge.ecs_entity_id(boss.target->GetTransform()));
+        ecs::AttributeSet a; a.define("Health", 100.0f, 0.0f, 100.0f);
+        ew.add<ecs::AttributeSet>(me, a);
+        ew.add<ecs::AttributeSet>(you, a);
+        ecs::CombatActor ca; ca.hurt_radius = 0.6f; ca.hurt_height = 0.0f;
+        ew.add<ecs::CombatActor>(you, ca);
+        editor::EditorNpcAgents bosses;
+        const auto second = [&] { for (int i = 0; i < 60; ++i) bosses.update(boss.scene, boss.nav, 1.0f / 60.0f, &bridge); };
+        second();
+        const float before = ew.get<ecs::AttributeSet>(you).get("Health");
+        ew.get<ecs::AttributeSet>(me).find("Health")->current = 40.0f;
+        second();
+        check(before == 100.0f && ew.get<ecs::AttributeSet>(you).get("Health") == 60.0f, "below half its health the boss attacks with another ability");
+        check(dist_xz(boss.agent->GetTransform()->GetWorldPosition(), {0, 0, 0}) < 0.5f, "and stays where it stands (but for the blow it took)");
+        ecs::behavior_registry().clear();
+    }
+
     // ---- an attack as data: a wind-up, then the ability goes off -----------
     // `ability` names an ability block: its cast time is a wind-up the agent
     // stands through, then it reaches the target through the ability system.
@@ -457,6 +513,66 @@ int main() {
         for (int i = 0; i < 60; ++i) agents.update(w.scene, w.nav, 1.0f / 60.0f);
         check(still && dist_xz(w.agent->GetTransform()->GetLocalPosition(), {0, 0, 0}) > 0.5f,
               "an agent in a camp that is switched off stands still, and walks when it is on");
+    }
+
+    // ---- a door is shut in front of it, and opened again -------------------
+    // The navmesh follows what moves (nav_cut.h). Without that the agent walks through the
+    // shut door here, as there is no physics to hold it back.
+    {
+        World w = make_world({0, 0, -14}, {0, 0, 12});
+        const auto box = [&](const char* name, glm::vec3 at, glm::vec3 half) {
+            auto e = w.scene->CreateEntity(name);
+            e->GetTransform()->SetLocalPosition(at);
+            auto c = e->AddComponent<scene::ColliderComponent>();
+            c->SetShape(scene::ColliderShape::Box);
+            c->SetHalfExtents(half);
+            return e;
+        };
+        // A wall with two doorways, 2.4 m wide: at x = 0 and at x = 14.
+        const std::vector<std::pair<glm::vec3, glm::vec3>> walls{{{-20.6f, 1.5f, 0}, {19.4f, 1.5f, 0.2f}}, {{7.0f, 1.5f, 0}, {5.8f, 1.5f, 0.2f}}, {{48.0f, 1.5f, 0}, {32.8f, 1.5f, 0.2f}},
+                                                                  {{-60.0f, 1.5f, 0}, {20.0f, 1.5f, 0.2f}}};
+        for (const auto& [at, half] : walls) box("Wall", at, half);
+        const glm::vec3 leaf(1.2f, 1.25f, 0.1f);
+        auto near_door = box("Door", {0, 4.5f, 0}, leaf), far_door = box("Door", {14, 4.5f, 0}, leaf);     // both up: open
+        editor::bake_navmesh_from_scene(w.scene, w.nav);
+        editor::NavCutter cutter;
+        cutter.at_once = true;
+        editor::EditorNpcAgents agents;
+        bool  through = false;
+        float side = 0.0f;                                    // where it went through the wall
+        const auto here = [&] { return w.agent->GetTransform()->GetWorldPosition(); };
+        const auto step = [&](int frames) {
+            for (int i = 0; i < frames; ++i) {
+                const glm::vec3 from = here();
+                cutter.update(w.scene, w.nav, 1.0f / 60.0f);
+                agents.update(w.scene, w.nav, 1.0f / 60.0f);
+                const glm::vec3 to = here();
+                if ((from.z < 0.0f) != (to.z < 0.0f)) side = to.x;
+                for (const auto& [at, half] : walls) through |= std::fabs(to.x - at.x) < half.x && std::fabs(to.z - at.z) < half.z;
+                for (const auto& d : {near_door, far_door}) {
+                    const glm::vec3 at = d->GetTransform()->GetWorldPosition();
+                    through |= at.y < 3.0f && std::fabs(to.x - at.x) < leaf.x && std::fabs(to.z - at.z) < leaf.z;
+                }
+            }
+        };
+        for (int i = 0; i < 600 && here().z < -5.0f; ++i) step(1);
+        check(here().z > -5.5f && std::fabs(here().x) < 1.5f, "it makes for the near door");
+        near_door->GetTransform()->SetLocalPosition({0, 1.25f, 0});
+        step(900);
+        check(!through && dist_xz(here(), {0, 0, 12}) < 4.0f && side > 12.0f && side < 16.0f, "shut in front of it: it walks round by the other one");
+
+        // The target goes to the other side, and both are shut.
+        far_door->GetTransform()->SetLocalPosition({14, 1.25f, 0});
+        step(60);
+        w.target->GetTransform()->SetLocalPosition({0, 0, -12});
+        step(600);
+        check(!through && here().z > 0.0f && dist_xz(here(), {0, 0, 0}) < 2.5f, "both shut: it waits at the door, and not in it");
+        near_door->GetTransform()->SetLocalPosition({0, 4.5f, 0});
+        step(420);
+        check(!through && here().z < -6.0f, "opened: on it goes");
+        const size_t before = cutter.cuts();
+        step(300);
+        check(cutter.cuts() == before && !cutter.busy(), "and where nothing moves, nothing is cut");
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

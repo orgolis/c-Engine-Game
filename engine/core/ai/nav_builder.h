@@ -18,7 +18,7 @@ namespace schizo::ai {
 
 class NavMeshBuilder {
 public:
-    void clear() { tris_.clear(); terrains_.clear(); terrain_tris_ = 0; }
+    void clear() { tris_.clear(); terrains_.clear(); floors_.clear(); terrain_tris_ = 0; }
     void set_max_slope_deg(float deg);
 
     /// Add a world-space triangle if it is walkable (slope test).
@@ -39,16 +39,20 @@ public:
     /// triangle is written out, and a world of 16 km takes a tenth of a second.
     void add_terrain(NavTerrain terrain);
 
+    /// Add the top of a box. A level one can be cut later, where walls stand on it.
+    void add_floor(const NavFloor& floor);
+
     /// Bake into `out`. Returns false if nothing walkable was collected; `out` is empty then.
     bool build(NavMesh& out, float weld_eps = 0.05f) const;
 
-    size_t walkable_triangle_count() const { return tris_.size() / 3 + terrain_tris_; }
+    size_t walkable_triangle_count() const { return tris_.size() / 3 + floors_.size() * 2 + terrain_tris_; }
 
 private:
     bool walkable(const glm::vec3& a, const glm::vec3& b, const glm::vec3& c) const;
 
     std::vector<glm::vec3>  tris_;      // flat soup (3 verts / tri)
     std::vector<NavTerrain> terrains_;
+    std::vector<NavFloor>   floors_;
     size_t terrain_tris_ = 0;           // walkable ones in them
     float cos_max_slope_ = 0.70710678f; // cos(45°)
 };

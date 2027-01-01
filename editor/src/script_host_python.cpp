@@ -477,6 +477,41 @@ void build_engine_module(pkpy::VM* vm) {
         if (g_api && g_api->ui_text) g_api->ui_text(g_api->ctx, sarg(vm, args[0]).c_str(), sarg(vm, args[1]).c_str(), t, sizeof t);
         return VAR(std::string(t));
     });
+    vm->bind(mod, "start_talk(e: int, other: int = 0, dialogue: str = '') -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->start_talk && g_api->start_talk(g_api->ctx, earg(vm, args[0]), earg(vm, args[1]), sarg(vm, args[2]).c_str());
+        return VAR(ok);
+    });
+    vm->bind(mod, "end_talk(e: int) -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        if (g_api && g_api->end_talk) g_api->end_talk(g_api->ctx, earg(vm, args[0]));
+        return vm->None;
+    });
+    vm->bind(mod, "talk_line(e: int) -> str", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        char t[256] = {};
+        if (g_api && g_api->talk_line) g_api->talk_line(g_api->ctx, earg(vm, args[0]), t, sizeof t);
+        return VAR(std::string(t));
+    });
+    vm->bind(mod, "map_marker(e: int, name: str = '', icon: str = '', r: float = 1.0, g: float = 0.8, b: float = 0.3) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->map_marker && g_api->map_marker(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str(), sarg(vm, args[2]).c_str(),
+                                                                       farg(vm, args[3]), farg(vm, args[4]), farg(vm, args[5]));
+        return VAR(ok);
+    });
+    vm->bind(mod, "map_unmark(e: int) -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        if (g_api && g_api->map_unmark) g_api->map_unmark(g_api->ctx, earg(vm, args[0]));
+        return vm->None;
+    });
+    vm->bind(mod, "show_notice(text: str, icon: str = '') -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        if (g_api && g_api->show_notice) g_api->show_notice(g_api->ctx, sarg(vm, args[0]).c_str(), sarg(vm, args[1]).c_str());
+        return vm->None;
+    });
+    vm->bind(mod, "agent_behave(e: int, behavior: str) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->agent_behave && g_api->agent_behave(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str());
+        return VAR(ok);
+    });
+    vm->bind(mod, "agent_step(e: int) -> str", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        char b[128] = {};
+        if (g_api && g_api->agent_step) g_api->agent_step(g_api->ctx, earg(vm, args[0]), b, sizeof b);
+        return VAR(pkpy::Str(b));
+    });
     vm->bind(mod, "item_count(e: int, def_id: str) -> int", [](pkpy::VM* vm, pkpy::ArgsView args) {
         pkpy::i64 r = (g_api && g_api->item_count) ? g_api->item_count(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str()) : 0;
         return VAR(r);

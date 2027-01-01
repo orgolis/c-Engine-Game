@@ -26,6 +26,7 @@
 
 #include "game_texts.h"
 #include "ui/ui_document.h"
+#include "play_map.h"
 #include "ui_text.h"
 
 #include <cstring>
@@ -96,8 +97,14 @@ public:
         }
         for (auto& l : doc->lists) {
             const std::string lid = l.id;
-            l.list->on_click = [this, lid](int row) { clicks_.push_back({lid, row}); };
+            const auto does = doc->does.find(lid);
+            l.list->on_click = [this, lid, view = l.list, verb = does != doc->does.end() ? does->second.substr(0, does->second.find(' ')) : std::string()](int row) {
+                clicks_.push_back({lid, row});
+                if (!verb.empty() && row >= 0 && row < static_cast<int>(view->rows.size()) && view->rows[static_cast<size_t>(row)].can)
+                    deeds_.push_back({verb, view->rows[static_cast<size_t>(row)].id});
+            };
         }
+        for (auto* m : doc->maps) m->on_click = [this](glm::vec2 at) { map_clicks_.push_back(at); };
         // A skill tree's box: the click its game rules hear for that skill
         // (`learn_<skill>` -- what a Learn button of its own would send).
         for (auto& t : doc->trees) {
@@ -133,6 +140,7 @@ public:
         docs_.clear();
         clicks_.clear();
         deeds_.clear();
+        map_clicks_.clear();
         script_pause = false;
         quit_requested = false;
     }
@@ -172,6 +180,14 @@ public:
         for (const auto& g : d->grids) if (g.id == id) return g.grid->shown();
         for (const auto& l : d->lists) if (l.id == id) return l.list->shown();
         return -1;
+    }
+    /// A click on a line of a shown list, what it `does` included (tests).
+    bool click_line(const std::string& id, int line) {
+        if (!pick(id, line)) return false;
+        for (auto& d : docs_)
+            for (auto& l : d->lists)
+                if (l.id == id && l.list->on_click) { l.list->on_click(line); return true; }
+        return false;
     }
     /// Pick a cell of a shown slots grid, as a click on it would (tests).
     bool pick(const std::string& id, int cell) {
@@ -252,6 +268,13 @@ public:
     /// Buttons and grid cells clicked since the last call: (id, cell or -1).
     /// What buttons with `does` ask for since the last call: "buy" and the id of what is picked; "close" and the document.
     struct Deed { std::string what, id; };
+    /// Clicks on a whole map: from its middle, 1 at its nearer edge.
+    std::vector<glm::vec2> take_map_clicks() { return std::exchange(map_clicks_, {}); }
+    /// A shown document has a map in it, leaving these two aside.
+    bool has_map(const std::string& besides, const std::string& and_this) const {
+        for (const auto& d : docs_) if (!d->maps.empty() && d->path != norm(besides) && d->path != norm(and_this)) return true;
+        return false;
+    }
     std::vector<Deed> take_deeds() { return std::exchange(deeds_, {}); }
     /// The engine's own document where the project has no file ("": none).
     std::string (*built_in)(const std::string& path) = nullptr;
@@ -360,6 +383,8 @@ private:
                 // An image: a texture id, else a project path resolved (and cached) by the host.
                 void* tex = c.texture ? reinterpret_cast<void*>(c.texture) : (ui_image_source() && !c.text.empty() ? ui_image_source()(c.text) : nullptr);
                 if (tex) out->AddImage((ImTextureID)(intptr_t)tex, mn, mx, ImVec2(0, 0), ImVec2(1, 1), col(c.color));
+            } else if (c.type == schizo::ui::UiCmdType::Map) {
+                if (ui_map_source()) ui_map_source()(out, mn, mx, c, scale);
             } else if (c.type == schizo::ui::UiCmdType::Line) {
                 out->AddLine(mn, mx, col(c.color), std::max(1.0f, c.font_size * scale));
             } else if (c.type == schizo::ui::UiCmdType::Clip) {
@@ -403,6 +428,7 @@ public:
         return false;
     }
     std::vector<std::pair<std::string, int>> clicks_;
+    std::vector<glm::vec2> map_clicks_;
     std::vector<Deed> deeds_;
     std::string entered_;
 };

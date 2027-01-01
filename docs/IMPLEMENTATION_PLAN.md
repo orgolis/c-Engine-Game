@@ -223,10 +223,10 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 **5b · Rules a project can use**
 
 - [x] **75** · [GAM-1] · Quests, crafting, shops, building, vehicles, factions, parties (L)
-- [ ] **76** · [GAM-4] · Dialogue (M)
-- [ ] **77** · [GAM-7] · Screens and HUD parts (M)
-- [ ] **78** · [AI-3] · Behaviour trees for a project (M)
-- [ ] **79** · [AI-2] · A navmesh that changes (M)
+- [x] **76** · [GAM-4] · Dialogue (M)
+- [x] **77** · [GAM-7] · Screens and HUD parts (M)
+- [x] **78** · [AI-3] · Behaviour trees for a project (M)
+- [x] **79** · [AI-2] · A navmesh that changes (M)
 
 **5c · Cameras, cutscenes, joints**
 
@@ -236,7 +236,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **5d · Accounts and shared projects**
 
-- [ ] NEW-42 · Sign in, in the Hub and in the editor (M)
+- [ ] NEW-42 · Accounts of our own, connected with GitHub (L)
 - [ ] NEW-43 · Groups, and projects that are shared with them (L)
 
 ### Step 6: Recording and replaying a session
@@ -409,7 +409,7 @@ NEW-10, editing a scene together, waits for [decision 7](#decisions).
 
 ## Decisions
 
-These nine are open. Each has a recommendation, and only the first two matter now.
+The first eight are open. Each has a recommendation, and only the first two matter now.
 
 1. **Game basics (step 3) before rendering speed (step 4)?** Yes. On GitHub it is the other
    way round. 16 later issues wait for something in step 3, and 3 for the rendering work in
@@ -436,12 +436,11 @@ These nine are open. Each has a recommendation, and only the first two matter no
    perk, skill tree, moveset, effect, enemy, loot table and game mode. Quest, recipe, shop,
    vehicle, faction and dialogue come with [GAM-1] and [GAM-4]. One file per thing, and
    right after 2d.
-9. **Whose accounts (NEW-42)?** GitHub's. Everybody who works on a project signs in with a
-   GitHub account, and a group is a GitHub organization: inviting, leaving, roles and private
-   repositories are there already, and no server of our own has to run and keep personal
-   data. Accounts of our own would also work for players, but need a service for the
-   sign-in, and each member would still need access to the repository. Players are a separate
-   matter: [SHP-7].
+9. **Whose accounts (NEW-42)?** Decided on 2027-01-01: our own, so that other things can use
+   them later, and a GitHub account can be connected with each.
+   The sign-in runs on Supabase, in the EU, and not on a server of our own: passwords,
+   confirming an address and signing in with GitHub are there already, and the rules about who
+   may see what lie in its database.
 
 ## What would change on GitHub
 
@@ -602,21 +601,6 @@ Most of the rules exist and have tests. What is missing is a way for a project t
 
 #### 5b. Rules a project can use
 
-- **76 · [GAM-4]** (M) **Dialogue.** A text file with lines, choices, conditions (flags and
-  items, and quests once [GAM-1] has them), events, and a sound file per line. The screen
-  and a node to start it belong to it. *Proof:* a talk with a choice that depends on a flag.
-  *After* [UI-4].
-- **77 · [GAM-7]** (M) **Screens and HUD parts.** The shop, crafting and dialogue screens
-  come with [GAM-1] and [GAM-4]. Left are the map and minimap with markers, damage numbers,
-  notices, and comparing two items. *Proof:* each one in the test game. *After* [GAM-1],
-  [GAM-4].
-- **78 · [AI-3]** (M) **Behaviour trees for a project.** A text file per tree. Its leaves
-  are what agents can do today (patrol, chase, search, attack, call a graph), its conditions
-  are what they see and hear. The fixed behaviour of today becomes the first tree. *Proof:*
-  the test game's enemies behave the same with that tree.
-- **79 · [AI-2]** (M) **A navmesh that changes.** Cut the navmesh into tiles. When a door, a
-  building or an obstacle moves, build the tiles it touches again in the background.
-  *Proof:* an agent walks round a door that was just shut. *After* [AI-1], [GAM-12].
 
 #### 5c. Cameras, cutscenes, joints
 
@@ -636,22 +620,32 @@ Most of the rules exist and have tests. What is missing is a way for a project t
 Both are mostly work in the Hub. It can already make a project with a Git repository and
 LFS, and download releases from GitHub.
 
-- **NEW-42** (M) **Sign in, in the Hub and in the editor.** A button opens the browser with a
-  code to confirm there (GitHub's device flow). No password and no token is ever typed into
-  our windows. What comes back is kept in the system's own store for passwords, not in a
-  file. The Hub shows who is signed in, and the editor takes it from there. The token that
-  can be pasted today goes away. Needs an app that is registered once with GitHub. *Proof:*
-  sign in, close both, open the editor: still signed in; sign out in one, and both are.
-- **NEW-43** (L) **Groups, and projects that are shared with them.** (1) **Publish**: a local
-  project becomes a private repository, one's own or a group's. (2) **Groups**: who is in it,
-  inviting by name or email, taking somebody out. (3) **Projects of my groups** in the Hub:
-  one click downloads a project, with its large files and the right engine version. (4)
-  **Get the newest version**: fetches what the others have done. Changes of one's own are
-  never overwritten: they are kept, and where both changed the same file, the Hub says which
-  and asks. (5) **Share my changes** from the Hub and the editor. Git comes along with the
-  Hub, so nobody has to install it. What a scene's difference is in words, and locks, are
-  [SHP-5]. *Proof:* two people: one publishes and invites, the other joins, downloads and
-  plays; then a change goes each way. *After* NEW-42.
+- **NEW-42** (L) **Accounts.** (1) An account with an address, a password and a name, or
+  straight with GitHub. Signing in happens in the browser, so no password is ever typed into
+  our windows. Hub and editor share it, and it is kept in the system's own store for
+  passwords, not in a file. (2) **Connect GitHub** to an account, and disconnect it: the Hub
+  then reads and writes repositories for that person. The token that can be pasted today goes
+  away. (3) What has to be there before strangers use it: a forgotten password, deleting the
+  account with everything in it, a page that says what is stored. Without an account
+  everything that works today keeps working. *Proof:* sign up, connect GitHub, close both,
+  open the editor: still signed in; sign out in one, and both are; delete the account, and
+  nothing of it is left.
+- **NEW-43** (L) **Groups, and projects that are shared with them.** (1) **Groups** belong to
+  our accounts: who is in it and in which role, inviting by name or address, taking somebody
+  out. (2) **Publish**: a local project becomes a private repository on GitHub and belongs to
+  a group. Whoever is in the group gets access to the repository through their connected
+  account, and loses it when they leave. (3) **Projects of my groups** in the Hub: one click
+  downloads a project, with its large files and the right engine version. (4) **Get the newest
+  version**: fetches what the others have done. Changes of one's own are never overwritten:
+  they are kept, and where both changed the same file, the Hub says which and asks. (5)
+  **Share my changes** from the Hub and the editor. Git comes along with the Hub, so nobody
+  has to install it. (6) **Large files go through Git LFS**: a project that was not made by
+  the Hub gets the rules before its first upload, a file over 50 MB that no rule names gets
+  one before it is committed (GitHub takes none over 100 MB), and a used-up quota for
+  storage or downloads is said in plain words. What a scene's difference is in words, and
+  locks, are [SHP-5]. *Proof:*
+  two people: one publishes and invites, the other joins, downloads and plays; then a change
+  goes each way; then one is taken out and cannot fetch any more. *After* NEW-42.
 
 ### 6. Recording and replaying a session
 

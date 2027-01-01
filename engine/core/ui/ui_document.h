@@ -32,6 +32,7 @@
 
 #include "ui/canvas.h"
 #include "ui/list_view.h"
+#include "ui/map_view.h"
 #include "ui/text_input.h"
 #include "ui/text_table.h"
 #include "ui/ui_slot.h"
@@ -308,6 +309,7 @@ struct UiDocument {
         int words = -1;                      // the state of the texts they were last filled with
     };
     std::vector<ListBinding> lists;
+    std::vector<MapView*> maps;
     struct InputBinding { TextInput* input; std::string id, source; };       // source: what it shows until somebody types
     std::vector<InputBinding> inputs;
     std::map<std::string, std::string> does;   // what a button does by itself: "buy goods" -- buy what is picked in that list
@@ -517,6 +519,7 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
             parse_box_style(kv, l->box, false);
             if (!kv.count("id")) err("a list needs an id (it is what On UI Button names, with the line as Index)");
             else doc->lists.push_back({l, kv["id"], kv["bind"], {}, -1});
+            if (kv.count("does")) doc->does[kv["id"]] = kv["does"] + " " + kv["id"];     // a click on a line does it
             w = l;
         } else if (kind == "input") {
             auto* t = doc->canvas.root().add<TextInput>();
@@ -535,6 +538,18 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
             if (!kv.count("id")) err("an input needs an id (it is what On UI Button names, when Enter is pressed)");
             else doc->inputs.push_back({t, kv["id"], kv["bind"]});
             w = t;
+        } else if (kind == "map") {
+            auto* m = doc->canvas.root().add<MapView>();
+            m->range = !kv.count("range") ? -1.0f : kv["range"] == "whole" ? 0.0f : std::max(1.0f, num("range", 60.0f));
+            m->round = flag_on(kv, "round");
+            m->turn  = flag_on(kv, "turn");
+            m->names = flag_on(kv, "names");
+            m->icon  = num("icon", 22.0f);
+            m->interactive = m->range == 0.0f;
+            if (kv.count("color") && !parse_color(kv["color"], m->back)) err("bad color '" + kv["color"] + "'");
+            parse_box_style(kv, m->box, false);
+            doc->maps.push_back(m);
+            w = m;
         } else if (kind == "skilltree") {
             auto* v = doc->canvas.root().add<SkillTreeView>();
             v->font_size = num("size", 18.0f);
@@ -550,7 +565,7 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
                                        kv.count("click") ? kv["click"] : std::string("learn_")});
             w = v;
         } else {
-            err("unknown widget '" + kind + "' (panel, label, button, bar, slots, list, input, skilltree)");
+            err("unknown widget '" + kind + "' (panel, label, button, bar, slots, list, input, map, skilltree)");
             continue;
         }
         // Placement.

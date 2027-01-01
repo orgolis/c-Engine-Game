@@ -45,6 +45,7 @@ public:
     bool active() const { return !arrived_ && index_ < path_.size(); }
     bool arrived() const { return arrived_; }
     const std::vector<glm::vec3>& path() const { return path_; }
+    size_t next() const { return index_; }   // the one of its points it makes for
 
     void set_arrive_radius(float r) { arrive_radius_ = r; }
     void set_slowdown_radius(float r) { slowdown_radius_ = r; }

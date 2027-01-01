@@ -18,6 +18,8 @@
 #include "components.h"
 #include "authorable_components.h"
 
+#include "gameplay_map.h"
+#include "gameplay_dialogue.h"
 #include "gameplay_attributes.h"
 #include "gameplay_tags.h"
 #include "gameplay_triggers.h"
@@ -78,7 +80,9 @@ inline void register_all_components() {
     register_perk_components();          // Perks (0.8.68)
     register_loadout_components();       // Weapon Loadout (the guns carried)
     register_life_components();          // Mortal (D0)
+    register_map_components();
     register_vehicle_components();       // G13 Vehicle / Race Progress
+    register_dialogue_components();
     register_building_components();      // G14 Building / Extractor / Machine / Generator / Conveyor
     register_social_components();        // G10 Guild Member
     register_survival_components();      // G15 Needs / Sanity / Flashlight / Light Source / Fear Source

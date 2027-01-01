@@ -206,12 +206,12 @@ template <typename Fn> void fields(scene::ParticleEmitterComponent& c, Fn&& f) {
     F(enabled); F(emitting); F(vfx_path); F(rate_scale); F(spawn_rate); F(max_particles); F(color_start); F(color_end);
 }
 template <typename Fn> void fields(scene::NpcAgentComponent& c, Fn&& f) {
-    auto& [enabled, target_name, sight_range, sight_fov_deg, move_speed, patrol_radius, attack_range, ability_index, ability, alert_radius,
+    auto& [enabled, target_name, sight_range, sight_fov_deg, move_speed, patrol_radius, attack_range, ability_index, ability, behavior, alert_radius,
            leash_radius, keep_distance, hearing_range, type, own, given] = c;
     F(enabled); F(target_name); F(sight_range); F(sight_fov_deg); F(move_speed); F(patrol_radius); F(attack_range); F(ability_index);
-    F(ability); F(alert_radius); F(leash_radius); F(keep_distance); F(hearing_range);
+    F(ability); F(behavior); F(alert_radius); F(leash_radius); F(keep_distance); F(hearing_range);
     F(type);
-    own = type.empty() ? 0 : 0x7ff;    // with a type: every value its own (one that follows its type: prefab_check)
+    own = type.empty() ? 0 : 0xfff;    // with a type: every value its own (one that follows its type: prefab_check)
     given = 0;
 }
 template <typename Fn> void fields(scene::TerrainLayerRule& c, Fn&& f) {

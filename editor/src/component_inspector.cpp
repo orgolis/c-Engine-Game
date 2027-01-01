@@ -23,6 +23,7 @@
 #include "ecs/gameplay_items.h"         // G4 item registry (names/kinds)
 #include "ecs/gameplay_inventory.h"     // G4 drawers: Inventory / Equipment
 #include "ecs/gameplay_economy.h"       // G5 drawers: Vendor / Harvest Node
+#include "ecs/gameplay_map.h"
 #include "ecs/gameplay_movers.h"
 #include "ecs/gameplay_hit_parts.h"
 #include "ecs/gameplay_interaction.h"   // G7 drawers: Interactable / Pickup
@@ -945,6 +946,50 @@ bool draw_move_animation(void* comp) {
     return changed;
 }
 
+// GAM-7 · the map, its markers, what the player is told.
+bool draw_picture_path(const char* label, std::string& path, const char* tip) {
+    char b[260]; std::snprintf(b, sizeof b, "%s", path.c_str());
+    const bool changed = ImGui::InputText(label, b, sizeof b);
+    if (changed) path = b;
+    ImGui::SetItemTooltip("%s", tip);
+    return changed;
+}
+bool draw_world_map(void* comp) {
+    auto& m = *static_cast<ecs::WorldMap*>(comp);
+    bool changed = draw_picture_path("picture", m.picture, "A picture of the project, north up: assets/map.png. Empty: drawn from what stands in the scene.");
+    if (field::Number("width (m)", &m.width, 0.0f, 100000.0f, "%.0f")) changed = true;
+    ImGui::SetItemTooltip("Metres the map covers from west to east, this object in its middle. 0: the whole scene.");
+    if (field::Number("depth (m)", &m.depth, 0.0f, 100000.0f, "%.0f")) changed = true;
+    if (field::Number("drawn from (m)", &m.from_height, 0.0f, 5000.0f, "%.1f")) changed = true;
+    ImGui::SetItemTooltip("Under a roof: how far above this object the map looks down from. 0: from above everything.");
+    if (ImGui::Checkbox("minimap", &m.minimap)) changed = true;
+    if (field::Number("minimap range (m)", &m.range, 1.0f, 100000.0f, "%.0f")) changed = true;
+    ImGui::SetItemTooltip("From the middle of the minimap to its edge.");
+    return changed;
+}
+bool draw_map_marker(void* comp) {
+    auto& m = *static_cast<ecs::MapMarker*>(comp);
+    char name[128]; std::snprintf(name, sizeof name, "%s", m.name.c_str());
+    bool changed = ImGui::InputText("name", name, sizeof name);
+    if (changed) m.name = name;
+    if (draw_picture_path("icon", m.icon, "A picture of the project: assets/icons/mill.png. Empty: a dot in this colour.")) changed = true;
+    float c[3] = {m.r, m.g, m.b};
+    if (ImGui::ColorEdit3("color", c)) { m.r = c[0]; m.g = c[1]; m.b = c[2]; changed = true; }
+    if (ImGui::Checkbox("on the edge when far away", &m.at_edge)) changed = true;
+    if (field::Number("only within (m)", &m.within, 0.0f, 100000.0f, "%.0f")) changed = true;
+    ImGui::SetItemTooltip("On the map only when the player is this near. 0: always.");
+    return changed;
+}
+bool draw_game_hud(void* comp) {
+    auto& h = *static_cast<ecs::GameHud*>(comp);
+    bool changed = ImGui::Combo("damage numbers", &h.damage_numbers, "none\0the player's own hits\0everybody's\0");
+    if (ImGui::Checkbox("notices", &h.notices)) changed = true;
+    ImGui::SetItemTooltip("At the side of the view: what came into the bag, a new level, Show Notice.");
+    if (ImGui::Checkbox("compare items", &h.compare)) changed = true;
+    ImGui::SetItemTooltip("The card of an item says what changes when it takes the place of what is worn.");
+    return changed;
+}
+
 // G13 · Vehicle: which one it is, and how it goes now.
 bool draw_vehicle(void* comp) {
     auto& v = *static_cast<ecs::Vehicle*>(comp);
@@ -1240,6 +1285,9 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::E
                     } else if (std::strcmp(ct.name, "Quest Giver") == 0) {
                         if (definition_combo("quest", "quest", static_cast<ecs::QuestGiver*>(comp)->quest, project_names())) changed = true;
                         ImGui::SetItemTooltip("Begins when the player uses this object, if it can begin.");
+                    } else if (std::strcmp(ct.name, "Talker") == 0) {
+                        if (definition_combo("dialogue", "dialogue", static_cast<ecs::Talker*>(comp)->dialogue, project_names())) changed = true;
+                        ImGui::SetItemTooltip("Begins when the player uses this object.");
                     } else if (std::strcmp(ct.name, "Harvest Node") == 0) {
                         if (draw_harvest_node(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Interactable") == 0) {
@@ -1280,6 +1328,12 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::E
                         if (draw_move_animation(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Vehicle") == 0) {
                         if (draw_vehicle(comp)) changed = true;
+                    } else if (std::strcmp(ct.name, "World Map") == 0) {
+                        if (draw_world_map(comp)) changed = true;
+                    } else if (std::strcmp(ct.name, "Map Marker") == 0) {
+                        if (draw_map_marker(comp)) changed = true;
+                    } else if (std::strcmp(ct.name, "Game HUD") == 0) {
+                        if (draw_game_hud(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Race Gate") == 0) {
                         if (draw_race_gate(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Race Progress") == 0) {

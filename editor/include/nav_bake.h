@@ -21,7 +21,10 @@
 //   BOX COLLIDERS  the TOP face only. A box's sides and underside are not
 //             walkable, and emitting them would produce a navmesh where agents
 //             happily path up walls. Platforms, steps and crates become
-//             standable surfaces.
+//             standable surfaces. Triggers are none, and nobody who walks.
+//
+// Where a box stands, the ground is cut finer once Play runs, and again whenever one
+// moves: nav_cut.h.
 //
 // Slope filtering is the builder's job (set_max_slope_deg): steep terrain is
 // rejected there rather than here, so one rule governs both sources.
@@ -62,6 +65,34 @@ struct NavBakeStats {
     size_t triangles      = 0;   // walkable triangles after slope filtering
     bool   ok             = false;
 };
+
+/// What a box collider is to somebody who walks: something in the way, and its top a floor.
+struct NavPiece {
+    glm::mat4 place{1.0f};              // takes the box to the world
+    glm::vec3 half{0.5f};
+    bool      floor = false;            // there is room to stand on it
+    float height() const { return 2.0f * half.y * glm::length(glm::vec3(place[1])); }
+};
+
+/// Whoever walks by itself, and everything that hangs on it: no part of the ground.
+inline bool nav_walks(const schizo::scene::Entity& object) {
+    const auto walks = [](const schizo::scene::Entity& e) { return e.GetNpcAgentComponent()->enabled || e.GetName() == "Player"; };
+    if (walks(object)) return true;
+    for (auto up = object.GetParent(); up; up = up->GetParent()) if (walks(std::as_const(*up))) return true;
+    return false;
+}
+
+/// False: no box, or none that matters (switched off, a trigger, a pebble, somebody who walks).
+inline bool nav_piece_of(const schizo::scene::Entity& object, NavPiece& out) {
+    constexpr float kRoom = 0.5f, kPebble = 0.35f;      // metres
+    const auto box = object.GetComponent<schizo::scene::ColliderComponent>();
+    const auto* at = object.GetTransform();
+    if (!box || !at || box->GetShape() != schizo::scene::ColliderShape::Box || box->IsTrigger() || !object.IsSwitchedOn()) return false;
+    out.place = at->GetWorldMatrix();
+    out.half  = box->GetHalfExtents();
+    out.floor = 2.0f * out.half.x * glm::length(glm::vec3(out.place[0])) >= kRoom && 2.0f * out.half.z * glm::length(glm::vec3(out.place[2])) >= kRoom;
+    return (out.floor || out.height() >= kPebble) && !nav_walks(object);
+}
 
 /// A wall: the ground in this box, and `pad` round it, is not walkable. `place`
 /// takes the box to the world; pad is in the box's own units.
@@ -131,16 +162,10 @@ inline NavBakeStats bake_navmesh_from_scene(const std::shared_ptr<schizo::scene:
     std::vector<NavWall> walls;
     constexpr float kAgentRadius = 0.4f, kStep = 0.6f;
     for (const auto& ent : scene->GetEntities()) {
-        if (!ent || !ent->IsSwitchedOn()) continue;
-        auto col = ent->GetComponent<schizo::scene::ColliderComponent>();
-        auto* tf = ent->GetTransform();
-        if (!col || !tf || col->GetShape() != schizo::scene::ColliderShape::Box || col->IsTrigger()) continue;
-        const glm::mat4 m = tf->GetWorldMatrix();
-        const glm::vec3 h = col->GetHalfExtents();
-        const float sy = glm::length(glm::vec3(m[1]));
-        if (2.0f * h.y * sy < kStep * 1.5f) continue;   // a floor, a step, a crate to stand on
-        const float sx = std::max(1e-4f, glm::length(glm::vec3(m[0])));
-        walls.push_back({m, glm::inverse(m), h, kAgentRadius / sx});
+        NavPiece piece;
+        if (!ent || !nav_piece_of(*ent, piece) || piece.height() < kStep * 1.5f) continue;   // a floor, a step, a crate to stand on
+        const float sx = std::max(1e-4f, glm::length(glm::vec3(piece.place[0])));
+        walls.push_back({piece.place, glm::inverse(piece.place), piece.half, kAgentRadius / sx});
     }
 
     for (const auto& ent : scene->GetEntities()) {
@@ -166,6 +191,7 @@ inline NavBakeStats bake_navmesh_from_scene(const std::shared_ptr<schizo::scene:
             ground.closed.reserve(cells);
             for (int z = 0; z < ground.res; ++z)
                 for (int x = 0; x < ground.res; ++x) ground.closed.push_back(tc->HasHole(x, z) ? 3u : 0u);
+            ground.holes = ground.closed;          // what walls close is looked at closer where the ground is cut (nav_cut.h)
             st.carved += close_under_walls(ground, walls);
             if (std::any_of(ground.closed.begin(), ground.closed.end(), [](uint8_t shut) { return shut != 3u; })) {
                 nb.add_terrain(std::move(ground));
@@ -180,16 +206,11 @@ inline NavBakeStats bake_navmesh_from_scene(const std::shared_ptr<schizo::scene:
                 ++st.skipped_shapes;
                 continue;
             }
-            const glm::vec3 h = col->GetHalfExtents();
+            NavPiece piece;
+            if (!nav_piece_of(*ent, piece) || !piece.floor) continue;
             // Top face only. Emitting the sides would give agents a navmesh
             // they can path up vertical walls on.
-            const glm::vec3 p0(-h.x, h.y, -h.z);
-            const glm::vec3 p1( h.x, h.y, -h.z);
-            const glm::vec3 p2( h.x, h.y,  h.z);
-            const glm::vec3 p3(-h.x, h.y,  h.z);
-            std::vector<glm::vec3> verts{p0, p1, p2, p3};
-            std::vector<uint32_t>  idx{0, 2, 1, 0, 3, 2};
-            nb.add_indexed(verts, idx, model);
+            nb.add_floor({piece.place, piece.half, ent->GetId()});
             ++st.boxes;
         }
     }

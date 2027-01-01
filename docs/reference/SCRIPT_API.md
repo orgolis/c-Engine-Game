@@ -6,7 +6,7 @@ One shared C table is exposed identically to all three scripting backends (Pytho
 so every verb below is callable from any of them. The table is the contract: its layout is
 static_asserted, and adding a verb once exposes it everywhere.
 
-**172 verbs** exposed.
+**180 verbs** exposed.
 
 | signature | notes |
 |---|---|
@@ -182,4 +182,12 @@ static_asserted, and adding a verb once exposes it everywhere.
 | `bool  (*player_name)(void* ctx, unsigned e, char* out, int size)` |  |
 | `bool  (*social)(void* ctx, unsigned e, const char* what, const char* arg)` | What the player screen's buttons do: "party_invite", "guild_found", "say" ... `arg`: the other player's entity as a number, or a text. |
 | `bool  (*ui_text)(void* ctx, const char* path, const char* id, char* out, int size)` | What stands in a text field (or a label) of a shown UI document. |
+| `bool  (*start_talk)(void* ctx, unsigned e, unsigned other, const char* dialogue)` | Dialogue (0.9.67; engine.dialogue): the project's .dialogue files by id. dialogue "": what `other` has to say (Talker). |
+| `void  (*end_talk)(void* ctx, unsigned e)` |  |
+| `bool  (*talk_line)(void* ctx, unsigned e, char* out, int size)` | Where a talk of `e` is: "farmer.hello", the dialogue and the line. False: they do not talk. |
+| `bool  (*map_marker)(void* ctx, unsigned e, const char* name, const char* icon, float r, float g, float b)` | The map and the notices (0.9.67; engine.map). icon: a picture of the project, "" a dot. |
+| `void  (*map_unmark)(void* ctx, unsigned e)` |  |
+| `void  (*show_notice)(void* ctx, const char* text, const char* icon)` |  |
+| `bool  (*agent_behave)(void* ctx, unsigned e, const char* behavior)` | What an agent does when (0.9.67; engine.behavior): a behavior of the project, "" the one every agent has. |
+| `int   (*agent_step)(void* ctx, unsigned e, char* out, int size)` | the step it is at |
 

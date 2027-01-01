@@ -3,6 +3,7 @@
 
 #include <optional>   // play-start steps as zones (the tracking tool)
 #include "scene_playback_manager.h"
+#include "must_repeat.h"
 #include "character_controller.h"
 #include "input_buffer.h"
 #include "scene.h"
@@ -67,8 +68,7 @@ constexpr double kPlantsAtTheStart = 0.25;
 
 /// Runs that have to repeat exactly, and the old way to compare with.
 bool everything_first() {
-    static const bool repeats = std::getenv("GWS_FIXED_DT") != nullptr || std::getenv("GWS_TEST_REPLAY") != nullptr;
-    return repeats || ::gws::live::on(::gws::live::PlayAllAtOnce);
+    return must_repeat() || ::gws::live::on(::gws::live::PlayAllAtOnce);
 }
 
 /// What a model covers of the ground where it stands: x and z from, x and z to. `low`: its lowest point.

@@ -29,6 +29,8 @@
 #include "gameplay_loot.h"
 #include "gameplay_mode.h"
 #include "gameplay_building.h"
+#include "gameplay_behavior.h"
+#include "gameplay_dialogue.h"
 #include "gameplay_factions.h"
 #include "gameplay_quests.h"
 #include "gameplay_social.h"
@@ -214,6 +216,16 @@ inline const std::vector<DefinitionType>& definition_types() {
         {"faction", ".faction", "Faction", "Factions", "factions", "Fa", {0.80f, 0.55f, 0.90f},
          "faction {id}\n  name New Faction\nend\n",
          &definition_list<&parse_factions_text, &faction_registry>, &faction_fields, &each_in_game<&faction_registry>},
+        {"dialogue", ".dialogue", "Dialogue", "Dialogues", "dialogues", "Di", {0.55f, 0.80f, 0.95f},
+         "dialogue {id}\n  name New Dialogue\n  line hello\n    says Hello.\nend\n",
+         &definition_list<&parse_dialogues_text, &dialogue_registry>, &dialogue_fields, &each_in_game<&dialogue_registry>},
+        {"behavior", ".behavior", "Behavior", "Behaviors", "behaviors", "Bh", {0.95f, 0.60f, 0.45f},
+         "behavior {id}\n  name New Behavior\n"
+         "  step fight\n    if senses, from_home below leash\n    does chase\n"
+         "  step too_far\n    begins_if alarmed, from_home above leash\n    does forget 4, go_home, calm\n"
+         "  step hunt\n    if alarmed\n    does chase, search 4 6, go_home, calm\n"
+         "  step idle\n    does patrol\nend\n",
+         &definition_list<&parse_behaviors_text, &behavior_registry>, &behavior_fields, &each_in_game<&behavior_registry>},
         {"board", ".board", "Leaderboard", "Leaderboards", "boards", "Lb", {0.95f, 0.80f, 0.35f},
          "board {id}\n  name New Leaderboard\n  best highest\nend\n",
          &definition_list<&parse_boards_text, &board_registry>, &board_fields, &each_in_game<&board_registry>},
@@ -439,6 +451,11 @@ inline int load_items_dir(const std::string& dir, std::vector<std::string>* warn
     ++definitions_version();
     int n = 0;
     for (const auto& list : last.put) n += static_cast<int>(list->size());
+    // (A dialogue names quests, items and its own lines in words: said here, not when the player gets there.)
+    for (const auto& d : dialogue_registry())
+        for (const auto& wrong : dialogue_problems(d)) now.warnings.push_back("dialogue '" + d.id + "', " + wrong);
+    for (const auto& d : behavior_registry())
+        for (const auto& wrong : behavior_problems(d)) now.warnings.push_back("behavior '" + d.id + "', " + wrong);
     if (warnings) *warnings = std::move(now.warnings);
     return n;
 }

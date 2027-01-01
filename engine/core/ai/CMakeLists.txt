@@ -5,6 +5,7 @@ cmake_minimum_required(VERSION 3.20)
 # gws_* core libs). behavior_tree.h is header-only; navmesh has a .cpp.
 add_library(gws_ai STATIC
     navmesh.cpp
+    navmesh_cut.cpp
     nav_builder.cpp)
 
 target_include_directories(gws_ai PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

@@ -4,6 +4,7 @@
 // inspector uses (add component -> walk fields -> edit by offset -> persists).
 // ============================================================================
 #include "ecs/world.h"
+#include "ecs/gameplay_map.h"
 #include "ecs/gameplay_profile.h"
 #include "ecs/gameplay_perks.h"
 #include "ecs/gameplay_melee.h"
@@ -2301,6 +2302,179 @@ int main() {
             s.write(500, "Ability State", ecs::default_component_bytes(ability));
             check("a saved game goes by its Save Ids", s.saved_game() && !s.permanent_ids() && ecs::SaveGame::from_text(s.text()).by == ecs::SaveGame::By::SaveId &&
                                                            s.text() == saved + "Ability State\t" + idle + nl);
+        }
+    }
+
+    // Behaviours: the tree that is every agent's, and what a file can say.
+    {
+        using Do = ecs::AgentWish::Do;
+        check("the default behaviour has no mistake in it", ecs::behavior_problems(ecs::default_behavior()).empty());
+        ecs::AgentMind mind;
+        ecs::AgentSenses s;
+        s.leash = 50.0f; s.home = true;
+        const auto run = [&](float dt = 0.1f) { return mind.think(ecs::default_behavior(), 1, s, dt); };
+        check("calm, it patrols", run().doing == Do::Patrol);
+        s.senses = s.sees = s.alarmed = s.target = true; s.distance = 10.0f; s.home = false; s.from_home = 10.0f;
+        check("what it notices it chases at once", run().doing == Do::Chase && mind.at() == "fight");
+        s.senses = s.sees = false;
+        check("out of sight it follows the trail", run().doing == Do::Chase && mind.at() == "hunt");
+        s.trail_ends = true;
+        check("where that ends it looks about", run().doing == Do::Search);
+        float sought = 0.0f;
+        for (; run().doing == Do::Search && sought < 20.0f; sought += 0.1f) {}
+        check("for some seconds, then it goes home", sought > 3.5f && sought < 6.5f && run().doing == Do::GoHome);
+        s.senses = true;
+        check("and turns round when it notices something", run().doing == Do::Chase);
+        s.senses = false;
+        run(); run();
+        s.home = true;
+        ecs::AgentWish w;
+        for (int i = 0; i < 90 && !w.calm; ++i) w = run();
+        check("at home it is calm again", w.calm);
+        s.alarmed = false;
+        check("and patrols", run().doing == Do::Patrol);
+        s.alarmed = s.senses = true; s.home = false; s.from_home = 60.0f;
+        w = run();
+        check("beyond its leash it gives up and forgets for a while", w.doing == Do::GoHome && w.forget == 4.0f);
+        check("once", run().forget < 0.0f);
+
+        const auto boss = ecs::parse_behaviors_text(
+            "behavior boss\n  step rage\n    if health below 30\n    does ability slam, event boss.angry\n"
+            "  step dance\n    if sees\n    runs in_order\n"
+            "  step wait\n    under dance\n    does stand 1\n  step hit\n    under dance\n    does attack\n"
+            "  step guard\n    does walk_to Old Gate 2, stand\nend\n");
+        check("a file with steps under a step", boss.size() == 1 && boss[0].steps.size() == 5 && boss[0].steps[1].runs == ecs::BehaviorStep::InOrder && ecs::behavior_problems(boss[0]).empty());
+        ecs::World world;
+        ecs::GameplayEventBus bus;
+        int angry = 0;
+        bus.subscribe("boss.angry", [&](const ecs::GameplayEvent&) { ++angry; });
+        ecs::AgentMind two;
+        ecs::AgentSenses b;
+        b.world = &world; b.self = world.create(); b.bus = &bus;
+        float gate = 8.0f;
+        b.far_to = [&](const std::string& name) { return name == "Old Gate" ? gate : 1e9f; };
+        const auto think = [&] { const auto o = two.think(boss[0], 1, b, 0.1f); bus.flush(); return o; };
+        check("it walks to an object by its name", think().doing == Do::WalkTo && two.think(boss[0], 1, b, 0.1f).object == "Old Gate");
+        gate = 1.0f;
+        check("and stands there", think().doing == Do::Stand);
+        b.sees = true;
+        check("one after the other: it waits ...", think().doing == Do::Stand && two.at() == "wait");
+        for (int i = 0; i < 12; ++i) think();
+        check("... then hits", think().doing == Do::Attack && two.at() == "hit");
+        b.health = 20.0f;
+        const auto raging = think();
+        check("below 30 percent another attack, and nothing else stops for it", raging.ability == "slam" && raging.doing == Do::Attack);
+        think(); think();
+        check("the event comes once", angry == 1);
+        b.health = 100.0f; think(); b.health = 20.0f; think();
+        check("and again the next time", angry == 2);
+        const auto bad = ecs::parse_behaviors_text("behavior b\n  step a\n    under c\n    if smells\n    does dance\n  step d\n    under d\n    does chase\nend\n");
+        check("what a file gets wrong is said", bad.size() == 1 && ecs::behavior_problems(bad[0]).size() >= 4);
+    }
+    std::printf("== GAM-7: map, notices, comparing ==\n");
+    {
+        const ecs::MapView north{{10.0f, 20.0f}, 50.0f, 0.0f};
+        const glm::vec2 up = ecs::to_map(north, {10.0f, -30.0f});
+        check("what is 50 m north is at the map's upper edge",
+              std::abs(up.x) < 1e-4f && std::abs(up.y + 1.0f) < 1e-4f);
+        const ecs::MapView east{{0.0f, 0.0f}, 10.0f, ecs::map_heading({1.0f, 0.0f, 0.0f})};
+        const glm::vec2 ahead = ecs::to_map(east, {10.0f, 0.0f});
+        check("on a turning map what lies ahead is up",
+              std::abs(ahead.x) < 1e-4f && std::abs(ahead.y + 1.0f) < 1e-4f);
+        const glm::vec2 back = ecs::from_map(east, ecs::to_map(east, {3.0f, -7.0f}));
+        check("a click on the map is the place it shows",
+              glm::length(back - glm::vec2(3.0f, -7.0f)) < 1e-3f);
+        glm::vec2 far(3.0f, 4.0f), near_by(0.2f, 0.1f);
+        check("a marker far off sits on the round edge",
+              ecs::pull_onto_map(far, {1.0f, 1.0f}, true) && std::abs(glm::length(far) - 1.0f) < 1e-4f && !ecs::pull_onto_map(near_by, {1.0f, 1.0f}, true));
+
+        ecs::register_items_text("item g7_cap\n  name Cap\n  kind armor\n  slot head\n  mod Armor 5\n  mod Speed 1\nend\n"
+                                 "item g7_helm\n  name Helmet\n  kind armor\n  slot head\n  mod Armor 12\nend\n");
+        const ecs::ItemInstance cap{"g7_cap", 1, 0, {}}, helm{"g7_helm", 1, 0, {}};
+        const auto diff = ecs::compare_items(helm, &cap);
+        check("a helmet against the cap that is worn: +7 armor, -1 speed",
+              diff.size() == 2 && diff[0].what == "Armor" && diff[0].by == 7.0f && diff[0].better && diff[1].by == -1.0f && !diff[1].better);
+
+        ecs::World w;
+        const auto e = w.create();
+        auto& bag = w.add<ecs::Inventory>(e);
+        bag.items.push_back(cap);
+        const auto before = ecs::everything_of(w, e);
+        ecs::Equipment worn;
+        worn.slots.push_back({"head", cap});
+        w.add<ecs::Equipment>(e, worn);
+        bag.items.clear();
+        check("putting something on is no news",
+              ecs::gained(before, ecs::everything_of(w, e)).empty());
+        bag.items.push_back(helm);
+        const auto news = ecs::gained(before, ecs::everything_of(w, e));
+        check("something new in the bag is",
+              news.size() == 1 && news[0].first == "g7_helm" && news[0].second == 1);
+        check("without a Game HUD a card is as it was",
+              ecs::compare_line(w, e, helm).empty());
+        w.add<ecs::GameHud>(e);
+        check("with one it says what would change",
+              ecs::compare_line(w, e, helm).find("Instead of Cap") == 0);
+
+        std::vector<std::uint8_t> bytes;
+        ecs::MapMarker m{"Mill", "icons/mill.png", 0.1f, 0.2f, 0.3f, false, 25.0f}, again;
+        ecs::serialize_map_marker(&m, bytes);
+        ecs::deserialize_map_marker(&again, bytes.data(), bytes.size());
+        check("a marker is saved whole",
+              again.name == "Mill" && again.icon == m.icon && !again.at_edge && again.within == 25.0f && again.b == 0.3f);
+    }
+    // Dialogue: what somebody says, what can be answered, and what comes of it.
+    {
+        using namespace schizo;
+        const auto defs = ecs::parse_dialogues_text(
+            "dialogue dlg_farmer\n  name Old farmer\n"
+            "  line back\n    if flag dlg.helped\n    says Thank you!\n"
+            "  line hello\n    says Will you help?\n    sound assets/audio/hello.wav\n"
+            "  choice hello\n    says I will.\n    if not flag dlg.helped\n    does flag dlg.helped, give dlg_bread 2, tag guild.friend\n    to none thanks\n"
+            "  choice hello\n    says Here is a coin.\n    does take dlg_coin 2\n    grey\n"
+            "  choice hello\n    says Secret.\n    if tag guild.thief\n"
+            "  line none\n    if level 99\n    says No.\n"
+            "  line thanks\n    says Good.\n    to end_of_it\n"
+            "  line end_of_it\n    says Goodbye.\n    does event dlg.over a b\n"
+            "end\n");
+        check("dialogue: file read", defs.size() == 1 && defs[0].lines.size() == 5 && defs[0].choices.size() == 3 && defs[0].lines[1].sound == "assets/audio/hello.wav" && defs[0].choices[1].grey);
+        if (defs.size() == 1) {
+            ecs::World w;
+            ecs::GameplayEventBus bus;
+            std::vector<std::string> heard;
+            bus.subscribe("dlg.over", [&](const ecs::GameplayEvent& ev) { heard.push_back(ev.param); });
+            auto kept = ecs::dialogue_registry();
+            ecs::dialogue_registry() = defs;
+            const auto who = w.create(), other = w.create();
+            w.add<ecs::Inventory>(who, ecs::Inventory{});
+            w.add<ecs::Talker>(other, ecs::Talker{"dlg_farmer"});
+            const auto line = [&] { const auto* t = w.try_get<ecs::Talking>(who); return t ? t->line : std::string("-"); };
+            check("dialogue: begins with the first line that can be said", ecs::start_talk(w, who, other, {}, &bus) && line() == "hello");
+            const auto open = w.get<ecs::Talking>(who).answers;
+            check("dialogue: an answer that cannot be paid is grey, a closed one is not there",
+                  open.size() == 2 && open[0] == ecs::DialogueAnswer{0, true} && open[1] == ecs::DialogueAnswer{1, false});
+            check("dialogue: neither can be chosen, and it does not go on without an answer",
+                  !ecs::talk_answer(w, who, 1, &bus) && !ecs::talk_answer(w, who, 2, &bus) && !ecs::talk_answer(w, who, -1, &bus) && line() == "hello");
+            check("dialogue: an answer does what it says and goes to the first line that can be said", ecs::talk_answer(w, who, 0, &bus) && line() == "thanks" &&
+                  ecs::inventory_count(w.get<ecs::Inventory>(who), "dlg_bread") == 2 && w.get<ecs::GameplayTags>(who).has("guild.friend"));
+            check("dialogue: goes on by itself, and ends", ecs::talk_answer(w, who, -1, &bus) && line() == "end_of_it" && ecs::talk_answer(w, who, -1, &bus) && line() == "-");
+            bus.flush();
+            check("dialogue: an event with its words", heard == std::vector<std::string>{"a b"});
+            check("dialogue: the next time the flag counts", ecs::start_talk(w, who, other, {}, &bus) && line() == "back");
+            std::vector<uint8_t> sent;
+            ecs::serialize_talking(&w.get<ecs::Talking>(who), sent);
+            ecs::Talking seen;
+            ecs::deserialize_talking(&seen, sent.data(), sent.size());
+            check("dialogue: a guest sees the same", seen.line == "back" && seen.answers == w.get<ecs::Talking>(who).answers && seen.turn == w.get<ecs::Talking>(who).turn);
+            w.destroy(other);
+            ecs::tick_talks(w, &bus);
+            check("dialogue: over when the other one is gone", line() == "-");
+            ecs::DialogueDef bad = defs[0];
+            bad.choices[0].to = "nowhere"; bad.choices[1].does = "tkae dlg_coin"; bad.lines[1].when = "";
+            const auto wrong = ecs::dialogue_problems(bad);
+            check("dialogue: what is wrong with it is said", std::any_of(wrong.begin(), wrong.end(), [](const std::string& s) { return s.find("'nowhere'") != std::string::npos; }) &&
+                  std::any_of(wrong.begin(), wrong.end(), [](const std::string& s) { return s.find("'tkae'") != std::string::npos; }));
+            ecs::dialogue_registry() = std::move(kept);
         }
     }
 

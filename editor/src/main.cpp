@@ -128,6 +128,7 @@
 #include "picture_motion.h"
 #include "picture_upscale.h"
 #include "held_rate.h"
+#include "must_repeat.h"
 #include "vulkan/drawn_part.h"
 #include "assistant_link.h"
 #include "editor_rest.h"
@@ -2261,6 +2262,12 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
     if (viewport_playing && editor_state.script_ctx.environment_whiteout > 0.0f)
         hud_dl->AddRectFilled(image_min, image_max,
             IM_COL32(240,245,255,static_cast<int>(255*editor_state.script_ctx.environment_whiteout)));
+    if (viewport_playing && !ui_menu_up) {      // damage numbers, notices
+        const auto cam = schizo::editor::view_camera(editor_state, std::max(1.0f, image_max.x - image_min.x) / std::max(1.0f, image_max.y - image_min.y));
+        glm::mat4 proj = cam.proj;
+        proj[1][1] *= -1.0f;                    // Vulkan's y, as the image is drawn
+        editor_state.play_map.draw_over(hud_dl, image_min, image_max, proj * cam.view);
+    }
     // The project's UI documents, over the game view.
     if (viewport_playing && !schizo::editor::play_ui().empty()) {
         auto& ui = schizo::editor::play_ui();
@@ -5873,6 +5880,24 @@ int main(int argc, char** argv) {
         projects_registry.load();
 
         g_editor_state = &editor_state;
+        // The map's picture: a new one each time something on it changed. The one before the last is
+        // no longer in any frame under way.
+        auto map_pictures = std::make_shared<std::vector<UiImage>>();
+        editor_state.play_map.make_picture = [map_pictures, &device](const std::vector<uint8_t>& dots, int w, int h) -> void* {
+            UiImage img;
+            img.tex = gws::renderer::gpu::Texture::create_from_pixels(&device, dots.data(), static_cast<uint32_t>(w), static_cast<uint32_t>(h), true);
+            if (!img.tex) return nullptr;
+            img.ds = ImGui_ImplVulkan_AddTexture(img.tex->view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            if (map_pictures->size() > 1) {
+                ImGui_ImplVulkan_RemoveTexture(map_pictures->front().ds);
+                map_pictures->erase(map_pictures->begin());
+            }
+            map_pictures->push_back(std::move(img));
+            return reinterpret_cast<void*>(map_pictures->back().ds);
+        };
+        schizo::editor::ui_map_source() = [&editor_state](ImDrawList* out, ImVec2 mn, ImVec2 mx, const schizo::ui::UiDrawCmd& c, float scale) {
+            editor_state.play_map.draw_map(out, mn, mx, c, scale);
+        };
         editor_state.undo_redo_manager.SetOpenEdits([&editor_state] { FinishEdits(editor_state); },
                                                     [&editor_state] { DropEdits(editor_state); });
         glfwSetDropCallback(glfw_window, DropCallback);
@@ -7184,6 +7209,9 @@ int main(int argc, char** argv) {
                 const schizo::ecs::WorldRayFn npc_world =
                     schizo::editor::physics_world_ray(editor_state.scene_playback_manager->GetPhysicsWorld());
                 editor_state.npc_agents.place_ready = [&editor_state](const glm::vec3& at) { return editor_state.scene_playback_manager->PlaceReady(at); };
+                static const bool repeats = std::getenv("GWS_FIXED_DT") || std::getenv("GWS_TEST_REPLAY");
+                editor_state.nav_cutter.at_once = repeats;
+                editor_state.nav_cutter.update(editor_state.editor_scene->GetScene(), editor_state.scene_navmesh, delta_time);
                 { GWS_PROFILE_ZONE("npc_agents");
                 editor_state.npc_agents.update(editor_state.editor_scene->GetScene(),
                                                editor_state.scene_navmesh, delta_time,
@@ -9229,6 +9257,7 @@ int main(int argc, char** argv) {
                                 s.info = schizo::ecs::weapon_summary(*wd);
                                 s.stats = schizo::ecs::weapon_units(*wd, gw.try_get<schizo::ecs::AttributeSet>(pe));
                             }
+                            if (const std::string line = schizo::ecs::compare_line(gw, pe, it); !line.empty()) s.info += (s.info.empty() ? "" : "\n") + line;
                             out.push_back(std::move(s));
                         }
                     return out;
@@ -9292,6 +9321,7 @@ int main(int argc, char** argv) {
                             if (ui.press(arg)) continue;
                             schizo::ecs::GameplayEvent ev; ev.name = "ui.click"; ev.param = arg; ev.value = -1.0f;
                             const size_t dot = arg.rfind('.');
+                            if (dot != std::string::npos && ui.click_line(arg.substr(0, dot), std::atoi(arg.c_str() + dot + 1))) continue;
                             if (dot != std::string::npos && ui.pick(arg.substr(0, dot), std::atoi(arg.c_str() + dot + 1))) {
                                 ev.param = arg.substr(0, dot);
                                 ev.value = static_cast<float>(std::atoi(arg.c_str() + dot + 1));
@@ -9403,6 +9433,9 @@ int main(int argc, char** argv) {
                             if (editor_state.social_screens.deed(what, id)) return true;
                             return what != "follow" && editor_state.online_game.gear(pl ? pl->GetId() : 0u, what, -1, id);
                         });
+                    const glm::mat4 seen = schizo::editor::view_camera(editor_state, 1.0f).view;
+                    editor_state.play_map.frame({editor_state.editor_scene->GetScene(), ecs_bridge, pm, {}}, ui, editor_state.project.project_dir,
+                        {schizo::editor::play_settings().states.pressed("map"), -glm::vec3(seen[0][2], seen[1][2], seen[2][2]), pm.GetPlaybackTime()});
                     {
                         const auto& keys = schizo::editor::play_settings().states;
                         editor_state.social_screens.frame(ui, ecs_bridge.world(), ecs_bridge.social(), editor_state.project.project_dir,
@@ -10343,6 +10376,7 @@ int main(int argc, char** argv) {
                     a->stop_montage(slot.empty() ? "upper" : slot, std::isfinite(blend_out) ? blend_out : -1.0f);
                     return true;
                 };
+                ctx.agent_step = [&](uint32_t id) { return editor_state.npc_agents.step_of(id); };
                 ctx.set_anim_param = [&](uint32_t id, const std::string& name, float value) {
                     auto* a = skinned_actors.find(id);
                     if (!a || !a->has_graph() || !std::isfinite(value)) return false;
@@ -12329,7 +12363,10 @@ int main(int argc, char** argv) {
             const bool render_scene = editor_state.viewport_drawn || game_window_mode;
             { GWS_PROFILE_ZONE("earlier_view");   // before anything asks what is hidden
               const uint32_t last = (current_frame + kMaxFrames - 1) % kMaxFrames;
-              earlier.choose(editor_scene.GetScene(), hzb_culler.get(), last, vkGetFenceStatus(device.get_device(), frame_fences[last]) == VK_SUCCESS,
+              // Whether the card has finished the last frame by now is luck. A run that has to repeat
+              // always takes the one before, or things at an edge come and go from run to run.
+              const bool last_done = !schizo::editor::must_repeat() && vkGetFenceStatus(device.get_device(), frame_fences[last]) == VK_SUCCESS;
+              earlier.choose(editor_scene.GetScene(), hzb_culler.get(), last, last_done,
                              current_frame, cam, ::gws::live::on(::gws::live::NoHiddenTest)); }
             if (!render_scene) {
                 opaque_draws.clear();
@@ -12875,6 +12912,7 @@ int main(int argc, char** argv) {
                 auto scene_for_audio = editor_state.editor_scene->GetScene();
                 // No occlusion in edit mode (scene colliders aren't in a physics
                 // world here). Play-mode scene occlusion is a follow-up.
+                if (const auto line = editor_state.goods_screens.take_voice()) audio_driver.say(*line);
                 audio_driver.update(scene_for_audio.get(), cam_lis, nullptr, delta_time, play_mode);
             }
 
@@ -14031,6 +14069,9 @@ int main(int argc, char** argv) {
             editor_state.material_pipeline = VK_NULL_HANDLE;
         }
         schizo::editor::ui_image_source() = nullptr;   // UI icons: their GPU images go before the device
+        schizo::editor::ui_map_source() = nullptr;
+        editor_state.play_map.make_picture = nullptr;
+        map_pictures->clear();
         ui_images->clear();
         texture_manager_holder.reset();
         particles_pass.reset();

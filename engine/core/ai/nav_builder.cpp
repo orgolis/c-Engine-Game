@@ -78,12 +78,19 @@ void NavMeshBuilder::add_terrain(NavTerrain t) {
         }
     }
     if (open == 0) return;
+    t.steepest = cos_max_slope_;
     terrain_tris_ += open;
     terrains_.push_back(std::move(t));
 }
 
+void NavMeshBuilder::add_floor(const NavFloor& f) {
+    if (NavTerrain::stands_upright(f.place) && f.place[1][1] > 0.0f && f.half.x > 0.0f && f.half.z > 0.0f) { floors_.push_back(f); return; }
+    const glm::vec3 h = f.half;
+    add_indexed({{-h.x, h.y, -h.z}, {h.x, h.y, -h.z}, {h.x, h.y, h.z}, {-h.x, h.y, h.z}}, {0, 2, 1, 0, 3, 2}, f.place);
+}
+
 bool NavMeshBuilder::build(NavMesh& out, float weld_eps) const {
-    return out.build(tris_, weld_eps, terrains_);
+    return out.build(tris_, weld_eps, terrains_, floors_);
 }
 
 } // namespace schizo::ai

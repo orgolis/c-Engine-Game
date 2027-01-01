@@ -1,3 +1,6 @@
+#include "game_texts.h"
+#include "ecs/gameplay_map.h"
+#include "ecs/gameplay_dialogue.h"
 #include "play_goods.h"
 
 #include "ecs/gameplay_building.h"
@@ -12,6 +15,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <filesystem>
 
@@ -129,6 +133,15 @@ void bag_rows(ecs::World& w, ecs::Entity e, std::vector<ui::UiSlot>& out, const 
 }  // namespace
 
 bool goods_value(ecs::World& w, ecs::Entity player, const std::string& source, ui::UiValue& out) {
+    if (source == "talk.name" || source == "talk.text") {
+        const auto* t = w.try_get<ecs::Talking>(player);
+        const auto* d = t ? ecs::find_dialogue(t->dialogue) : nullptr;
+        const auto* l = d ? d->line(t->line) : nullptr;
+        out.found = true;
+        out.text = !l ? "" : game_texts().shown(source == "talk.text" ? l->says : l->speaker.empty() ? d->name : l->speaker);
+        if (out.text.empty()) out.text = " ";
+        return true;
+    }
     if (source.rfind("quest.", 0) == 0) {
         std::string id = source.substr(6), what;
         for (const char* part : {".name", ".about"})
@@ -183,6 +196,21 @@ bool goods_value(ecs::World& w, ecs::Entity player, const std::string& source, u
 }
 
 bool goods_rows(ecs::World& w, ecs::Entity player, const std::string& source, std::vector<ui::UiSlot>& out) {
+    if (source == "talk.answers") {
+        const auto* t = w.try_get<ecs::Talking>(player);
+        const auto* d = t ? ecs::find_dialogue(t->dialogue) : nullptr;
+        const auto* l = d ? d->line(t->line) : nullptr;
+        if (!l) return true;
+        for (const auto& a : t->answers) {
+            if (a.at >= static_cast<int>(d->choices.size())) continue;
+            ui::UiSlot s;
+            s.id   = std::to_string(a.at);
+            s.name = game_texts().shown(a.at >= 0 ? d->choices[static_cast<std::size_t>(a.at)].says : l->to.empty() ? "Goodbye" : "Go on");
+            s.can  = a.can;
+            out.push_back(std::move(s));
+        }
+        return true;
+    }
     if (source == "player.quests") {
         const auto* log = w.try_get<ecs::QuestLog>(player);
         if (!log) return true;
@@ -311,6 +339,7 @@ bool goods_rows(ecs::World& w, ecs::Entity player, const std::string& source, st
                 s.icon   = item_icon(g.item_id);
                 s.can    = g.stock != 0 && price <= money;
                 if (d) { s.info = d->description; s.tier = d->rarity; }
+                if (const std::string line = ecs::compare_line(w, player, {g.item_id, 1, 0, {}}); !line.empty()) s.info += (s.info.empty() ? "" : "\n") + line;
                 out.push_back(std::move(s));
             }
             return true;
@@ -341,6 +370,8 @@ bool goods_do(ecs::World& w, ecs::Entity player, const std::string& what, const 
     if (what == "buy")   return ecs::vendor_buy(w, vendor_of(w, player), player, id, 1, bus);
     if (what == "sell")  return ecs::vendor_sell(w, vendor_of(w, player), player, id, 1, bus);
     if (what == "craft") return ecs::craft(w, player, id, bus);
+    if (what == "talk")  return ecs::talk_answer(w, player, std::atoi(id.c_str()), bus);
+    if (what == "talk_end") { ecs::end_talk(w, player, bus); return true; }
     if (const auto store = store_of(w, player); what == "take" || what == "put" || what == "take_all") {
         if (store == ecs::null_entity) return false;
         if (what == "put") return hand_over(w, player, store, id, ecs::factory_detail::wants(w, store, id));
@@ -368,6 +399,7 @@ void goods_can_be_used(ecs::World& w) {
     const auto want = [&]<class C>(const char* prompt, C*) {
         for (const auto e : w.view<C>()) if (!w.has<ecs::Interactable>(e)) to_add.emplace_back(e, prompt);
     };
+    want("Talk", static_cast<ecs::Talker*>(nullptr));       // (the first word counts)
     want("Trade", static_cast<ecs::Vendor*>(nullptr));
     want("Craft", static_cast<ecs::CraftingStation*>(nullptr));
     want("Talk", static_cast<ecs::QuestGiver*>(nullptr));
@@ -493,6 +525,23 @@ std::string own_screen(const std::string& path) {
         return "ui layer=1\n"
                "label id=party anchor=left x=28 y=-120 w=420 h=220 size=22 wrap=1 shadow=1 text=\"{social.party}\"\n"
                "label id=asked anchor=top y=120 w=900 h=40 size=24 shadow=1 align=center color=1,0.92,0.7,1 text=\"{social.asked_key}\"\n";
+    if (name == "talk.ui")
+        return "ui modal layer=40\n"
+               "panel id=back anchor=bottom y=-40 w=1240 h=400 color=0.045,0.06,0.085,0.94 radius=10 border=1,0.85,0.55,0.35 shadow=1\n"
+               "label id=name anchor=bottom x=-20 y=-384 w=1140 h=40 size=27 bold=1 color=1,0.92,0.7,1 text=\"{talk.name}\"\n"
+               "label id=text anchor=bottom x=0 y=-252 w=1180 h=116 size=24 wrap=1 text=\"{talk.text}\"\n"
+               "list id=answers bind=talk.answers does=talk anchor=bottom x=0 y=-56 w=1180 h=184 " + list + "columns=\"name=\"\n"
+               "button id=leave anchor=bottom x=588 y=-392 w=40 h=40 size=22 text=\"x\" does=close color=0.12,0.15,0.2,0.9 hover=0.45,0.2,0.2,1 radius=8\n";
+    if (name == "map.ui")
+        return "ui modal layer=45\n"
+               "panel id=dim anchor=fill color=0,0,0,0.6\n"
+               "map id=map anchor=center x=0 y=8 w=1680 h=900 range=whole names=1 icon=26 color=0.05,0.065,0.09,0.97 radius=10 border=1,0.85,0.55,0.35\n"
+               "label id=title anchor=center x=-540 y=-476 w=600 h=50 size=32 bold=1 shadow=1 text=\"Map\"\n"
+               "label id=hint anchor=center x=370 y=-474 w=820 h=40 size=20 align=right color=0.8,0.84,0.9,1 text=\"Wheel: nearer    Pull: move    Click: mark a place\"\n"
+               "button id=close anchor=center x=816 y=-476 w=44 h=44 size=24 text=\"x\" does=close color=0.12,0.15,0.2,0.9 hover=0.45,0.2,0.2,1 radius=8\n";
+    if (name == "minimap.ui")
+        return "ui layer=1\n"
+               "map id=minimap anchor=top_right x=-24 y=24 w=236 h=236 round=1 turn=1 icon=20 color=0.05,0.065,0.09,0.8 border=1,0.85,0.55,0.55\n";
     if (name == "quest_hud.ui")
         return "ui layer=1\n"
                "label id=quest anchor=right x=-28 y=-150 w=420 h=36 size=26 bold=1 shadow=1 align=right color=1,0.92,0.7,1 text=\"{player.quest}\"\n"

@@ -133,6 +133,19 @@ public:
         }
     }
 
+    /// A line of a dialogue: the one before it stops. "": silence.
+    void say(const std::string& file) {
+        if (said_ != gws::audio::kInvalidVoice) engine_.stop(said_);
+        said_ = gws::audio::kInvalidVoice;
+        if (file.empty() || !engine_.running()) return;
+        const auto [it, fresh] = lines_.try_emplace(file, gws::audio::kInvalidClip);
+        if (fresh && (it->second = engine_.load_file(file)) == gws::audio::kInvalidClip) spdlog::warn("[audio] dialogue: '{}' cannot be played", file);
+        if (it->second == gws::audio::kInvalidClip) return;
+        gws::audio::VoiceParams p;
+        p.spatial = false;
+        said_ = engine_.play(it->second, p);
+    }
+
 private:
     glm::vec3 track_vel(std::unordered_map<uint32_t, glm::vec3>& last,
                         uint32_t key, const glm::vec3& pos, float dt) {
@@ -162,6 +175,8 @@ private:
     std::unordered_map<uint32_t, glm::vec3>            source_last_;
     std::unordered_map<uint32_t, glm::vec3>            listener_last_;
     std::unordered_set<uint32_t>                       seen_;
+    std::unordered_map<std::string, gws::audio::ClipId> lines_;      // of dialogues, by file
+    gws::audio::VoiceId                                said_ = gws::audio::kInvalidVoice;
     /// Entity -> the clip path that already failed to load for it. SetPlaying(false)
     /// was supposed to stop the retry, but want_play is
     /// `IsPlaying() || (play_mode && PlayOnStart())` -- so PlayOnStart re-armed it

@@ -38,7 +38,7 @@ struct UiColor {
 // Clip: until Unclip nothing is drawn outside its rect.
 // Line: from (rect.x, rect.y) to (rect.x + rect.w, rect.y + rect.h), font_size
 // reference pixels wide.
-enum class UiCmdType : uint8_t { Rect, Text, Image, Line, Clip, Unclip };
+enum class UiCmdType : uint8_t { Rect, Text, Image, Line, Clip, Unclip, Map };
 enum class UiAlign   : uint8_t { Left, Center, Right };
 
 struct UiDrawCmd {
@@ -58,6 +58,8 @@ struct UiDrawCmd {
     bool        shadow = false;       // Text: a dark shadow under it (reads over anything)
     bool        cut = false;          // Text: nothing of it outside the rect
     bool        wrap = false;         // Text: goes on below where the rect ends, from its top
+    struct MapPart { float range = -1.0f, zoom = 1.0f; glm::vec2 shift{0.0f}; bool round = false, turn = false, names = false; };
+    MapPart     map;                  // Map: see map_view.h (font_size: how large its marks are)
 };
 
 /// How a box looks besides its colour: rounded corners, an outline, a shadow.

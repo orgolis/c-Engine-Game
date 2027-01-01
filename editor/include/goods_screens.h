@@ -4,6 +4,7 @@
 // the shop and closes when they walk away, the journal on its key. A project's own ui/shop.ui,
 // ui/crafting.ui, ui/storage.ui, ui/journal.ui and ui/quest_hud.ui take the place of the engine's.
 
+#include "ecs/gameplay_dialogue.h"
 #include "ecs/gameplay_economy.h"
 #include "ecs/gameplay_interaction.h"
 #include "ecs/gameplay_factions.h"
@@ -13,8 +14,11 @@
 #include "play_ui.h"
 
 #include <filesystem>
+#include <cstdlib>
 #include <functional>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace schizo::editor {
@@ -28,8 +32,9 @@ public:
         ui.built_in = &own_screen;
         const auto file = [&](const char* name) { return (std::filesystem::path(root) / "ui" / name).generic_string(); };
         for (const PlayUi::Deed& d : ui.take_deeds()) {
-            if (d.what == "close") ui.hide(d.id);
-            else if (!(ask && ask(d.what, d.id))) goods_do(w, player, d.what, d.id, &events);
+            if (d.what == "close") { ui.hide(d.id); continue; }
+            if (d.what == "talk" && w.valid(player)) asks_to_trade_ = trades(w, player, d.id);
+            if (!(ask && ask(d.what, d.id))) goods_do(w, player, d.what, d.id, &events);
         }
         if (!w.valid(player)) return;
         const auto* log = w.try_get<ecs::QuestLog>(player);
@@ -46,6 +51,7 @@ public:
         const bool want = log && !log->active.empty() && !ui.binds("player.quest", file("quest_hud.ui")) && !ui.binds("player.goals", file("quest_hud.ui"));
         if (want != ui.shown(file("quest_hud.ui"))) want ? (void)ui.show(file("quest_hud.ui")) : ui.hide(file("quest_hud.ui"));
 
+        talk(ui, w, player, file("talk.ui"), far, ask, events);
         const auto* d = w.try_get<ecs::DealsWith>(player);
         const ecs::Entity other = d && w.valid(d->other) ? d->other : ecs::null_entity;
         if (other != with_) {
@@ -67,7 +73,45 @@ public:
     }
     void reset() { *this = GoodsScreens{}; }
 
+    /// The sound file of the line that was just said ("": silence), once.
+    std::optional<std::string> take_voice() { return std::exchange(voice_, std::nullopt); }
+
 private:
+    /// The talk on the screen: there while somebody talks, and the other way round.
+    void talk(PlayUi& ui, ecs::World& w, ecs::Entity player, const std::string& file, const std::function<float(ecs::Entity)>& far,
+              const GoodsDo& ask, ecs::GameplayEventBus& events) {
+        const auto* t = w.try_get<ecs::Talking>(player);
+        const auto* d = t ? ecs::find_dialogue(t->dialogue) : nullptr;
+        const auto* l = d ? d->line(t->line) : nullptr;
+        const std::string now = l ? t->dialogue + "#" + std::to_string(t->turn) : std::string();
+        // A guest: the host trades with them, the shop's screen is this computer's own.
+        if (asks_to_trade_ && now != said_ && !w.has<ecs::DealsWith>(player)) {
+            ecs::Entity best = ecs::null_entity;
+            w.each<ecs::Talker>([&](ecs::Entity e, ecs::Talker&) {
+                if (ecs::can_deal_with(w, e) && far(e) <= ecs::kTalkReach && (best == ecs::null_entity || far(e) < far(best))) best = e;
+            });
+            if (best != ecs::null_entity) ecs::deal_with(w, player, best);
+        }
+        if (now != said_) {
+            asks_to_trade_ = false;
+            if (l) voice_ = l->sound; else if (voice_on_) voice_ = std::string();
+            voice_on_ = l && !l->sound.empty();
+            if (l && said_.empty()) ui.show(file);
+            said_ = now;
+        }
+        if (said_.empty()) { if (ui.shown(file)) ui.hide(file); return; }
+        if (ui.shown(file)) return;
+        if (!(ask && ask("talk_end", "-"))) ecs::end_talk(w, player, &events);      // closed by its button or by Esc
+    }
+    static bool trades(ecs::World& w, ecs::Entity player, const std::string& answer) {
+        const auto* t = w.try_get<ecs::Talking>(player);
+        const auto* d = t ? ecs::find_dialogue(t->dialogue) : nullptr;
+        const int at = std::atoi(answer.c_str());
+        if (!d || at < 0 || at >= static_cast<int>(d->choices.size())) return false;
+        for (const auto& r : ecs::dialogue_detail::rules(d->choices[static_cast<std::size_t>(at)].does)) if (r[0] == "trade") return true;
+        return false;
+    }
+
     /// A quest that began or is done, across the top of the view.
     void tell_quests(const ecs::QuestLog* log, double now) {
         std::vector<std::string> active;
@@ -91,6 +135,9 @@ private:
     std::string open_;                       // the document of a shop or a station that is shown
     ecs::Entity with_ = ecs::null_entity;
     bool        known_ = false;
+    std::string said_;                       // the line on the screen
+    std::optional<std::string> voice_;
+    bool        voice_on_ = false, asks_to_trade_ = false;
     std::vector<std::string> active_, done_;
 };
 

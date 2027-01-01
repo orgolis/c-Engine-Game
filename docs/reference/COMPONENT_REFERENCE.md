@@ -7,7 +7,7 @@ gives it inspector UI, `.gameplay` sidecar persistence and replication at the sa
 derived from that same registration, so it cannot describe a component the engine does not have,
 and it cannot miss one the engine does.
 
-**58 components** are registered.
+**62 components** are registered.
 
 ## Contents
 
@@ -50,9 +50,13 @@ and it cannot miss one the engine does.
 - [Perks](#perks)
 - [Weapon Loadout](#weapon-loadout)
 - [Mortal](#mortal)
+- [World Map](#world-map)
+- [Map Marker](#map-marker)
+- [Game HUD](#game-hud)
 - [Vehicle](#vehicle)
 - [Race Progress](#race-progress)
 - [Race Gate](#race-gate)
+- [Talker](#talker)
 - [Building](#building)
 - [Extractor](#extractor)
 - [Machine](#machine)
@@ -393,6 +397,30 @@ _Custom serialization._ Holds dynamic contents rather than a fixed set of reflec
 so its layout is defined by its own serializer. Field-level documentation for these needs
 reflection support for containers.
 
+## World Map
+
+`schizo::ecs::WorldMap` — 56 bytes
+
+_Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
+so its layout is defined by its own serializer. Field-level documentation for these needs
+reflection support for containers.
+
+## Map Marker
+
+`schizo::ecs::MapMarker` — 88 bytes
+
+_Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
+so its layout is defined by its own serializer. Field-level documentation for these needs
+reflection support for containers.
+
+## Game HUD
+
+`schizo::ecs::GameHud` — 8 bytes
+
+_Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
+so its layout is defined by its own serializer. Field-level documentation for these needs
+reflection support for containers.
+
 ## Vehicle
 
 `schizo::ecs::Vehicle` — 80 bytes
@@ -414,6 +442,14 @@ reflection support for containers.
 ## Race Gate
 
 `schizo::ecs::RaceGate` — 40 bytes
+
+_Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
+so its layout is defined by its own serializer. Field-level documentation for these needs
+reflection support for containers.
+
+## Talker
+
+`schizo::ecs::Talker` — 32 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
@@ -551,4 +587,4 @@ reflection support for containers.
 
 ---
 
-_3 components document their fields through reflection; 55 use custom serialization._
+_3 components document their fields through reflection; 59 use custom serialization._

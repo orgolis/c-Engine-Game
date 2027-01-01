@@ -385,6 +385,19 @@ struct ScriptApi {
     // What stands in a text field (or a label) of a shown UI document.
     bool  (*ui_text)(void* ctx, const char* path, const char* id, char* out, int size) = nullptr;
 
+    // Dialogue (0.9.67; engine.dialogue): the project's .dialogue files by id. dialogue "": what `other` has to say (Talker).
+    bool  (*start_talk)(void* ctx, uint32_t e, uint32_t other, const char* dialogue) = nullptr;
+    void  (*end_talk)(void* ctx, uint32_t e) = nullptr;
+    // Where a talk of `e` is: "farmer.hello", the dialogue and the line. False: they do not talk.
+    bool  (*talk_line)(void* ctx, uint32_t e, char* out, int size) = nullptr;
+    // The map and the notices (0.9.67; engine.map). icon: a picture of the project, "" a dot.
+    bool  (*map_marker)(void* ctx, uint32_t e, const char* name, const char* icon, float r, float g, float b) = nullptr;
+    void  (*map_unmark)(void* ctx, uint32_t e) = nullptr;
+    void  (*show_notice)(void* ctx, const char* text, const char* icon) = nullptr;
+    // What an agent does when (0.9.67; engine.behavior): a behavior of the project, "" the one every agent has.
+    bool  (*agent_behave)(void* ctx, uint32_t e, const char* behavior) = nullptr;
+    int   (*agent_step)(void* ctx, uint32_t e, char* out, int size) = nullptr;    // the step it is at
+
 };
 
 }  // namespace schizo::editor

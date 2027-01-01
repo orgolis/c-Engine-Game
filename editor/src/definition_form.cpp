@@ -54,6 +54,7 @@ const std::set<std::string>& project_files(const std::string& kind, bool again) 
     out.clear();
     const std::vector<const char*> endings = kind == "image" ? std::vector<const char*>{".png", ".jpg", ".jpeg", ".tga", ".bmp", ".webp"}
                                            : kind == "model" ? std::vector<const char*>{".glb", ".gltf", ".fbx", ".obj"}
+                                           : kind == "sound" ? std::vector<const char*>{".wav", ".mp3", ".flac"}
                                            : kind == "scene" ? std::vector<const char*>{".scene"} : std::vector<const char*>{".prefab"};
     std::error_code ec, one;
     for (const char* folder : {"assets", "scenes"}) {
@@ -69,7 +70,7 @@ const std::set<std::string>& project_files(const std::string& kind, bool again) 
 /// The name of another thing: chosen from what there is.
 bool name_combo(Form& form, const char* label, std::string& s, const Field& f) {
     const std::string kind = f.names_a;
-    const bool file = kind == "image" || kind == "model" || kind == "prefab" || kind == "scene";
+    const bool file = kind == "image" || kind == "model" || kind == "prefab" || kind == "scene" || kind == "sound";
     const bool only_these = kind == "move" || ecs::DefinitionNames::is_type(kind);
     const bool wrong = form.names.missing(kind, s, form.moveset) || (f.needed && s.empty());
     const std::string shown = !s.empty() ? s : f.needed ? std::string("(choose: ") + f.name + ")" : f.none_text ? f.none_text : "(none)";
