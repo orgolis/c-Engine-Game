@@ -22,7 +22,7 @@
 #include <string>
 #include <vector>
 
-namespace schizo::scene { class Scene; class Entity; }
+namespace schizo::scene { class Scene; class Entity; class Transform; }
 namespace schizo::editor {
 
 class EcsSceneBridge;
@@ -41,6 +41,7 @@ struct PlayedGame {
 /// The room a prefab needs, from its colliders: a box around its first object, not turned.
 struct RoomBox { glm::vec3 low{-0.5f, 0.0f, -0.5f}, high{0.5f, 1.0f, 0.5f}; };
 RoomBox room_of(const std::string& prefab);
+RoomBox room_of_objects(const std::vector<std::shared_ptr<scene::Entity>>& parts, const scene::Transform& root);
 /// Whether nothing stands there. `at`: the place of its first object.
 bool has_room(const PlayedGame& g, const RoomBox& room, const glm::vec3& at, float yaw);
 

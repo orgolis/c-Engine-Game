@@ -205,13 +205,12 @@ slots. Most have a page under [systems/](systems/). Much of it is set up through
 | [GAM-13] | Fast travel, places to discover, a codex, achievements, difficulty, statistics, permanent death, a second playthrough | Missing | | S each |
 | [GAM-14] | Depth in single genres | Partial | racing opponents and ghosts; walls and floors that snap to each other, copying a building, pipes and signals next to power; taking cover, leaning round corners and a detection meter; ghost-hunting tools and a handheld-camera look | M each |
 
-**GAM-1 in detail.** Quests, crafting, harvesting and shops (v0.9.63) and building with
-machines and storage (v0.9.64) are done: files, nodes, script functions and a screen each, see
-[QUESTS_CRAFTING_SHOPS.md](systems/QUESTS_CRAFTING_SHOPS.md) and [BUILDING.md](systems/BUILDING.md). The modules below work and
+**GAM-1 in detail.** Quests, crafting, harvesting and shops (v0.9.63), building with machines
+and storage (v0.9.64) and vehicles with races (v0.9.65) are done: files, nodes, script functions
+and a screen each, see [QUESTS_CRAFTING_SHOPS.md](systems/QUESTS_CRAFTING_SHOPS.md),
+[BUILDING.md](systems/BUILDING.md) and [VEHICLES_AND_RACES.md](systems/VEHICLES_AND_RACES.md). The modules below work and
 `gameplay_check` tests them, but a project cannot use them yet:
 
-- **Vehicles and races**: **Drive Vehicle** works, but the only car and the only track
-  are the examples built into the editor (`seed_demo_content`, `ecs_bridge.cpp:609`).
 - **Factions and threat**: there are **Faction** and **Aggro** components, and nothing
   reads them. Agents go by `team.*` tags and their own senses.
 - **Parties, guilds, trade between players, chat, leaderboards**: all of

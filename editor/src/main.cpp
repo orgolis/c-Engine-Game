@@ -2132,6 +2132,8 @@ static void DrawPickupLabels(EditorState& st, ImDrawList* dl, ImVec2 image_min, 
     auto& w = bridge.world();
     auto* phys = pm->GetPhysicsWorld();
     const auto* player = pm->GetPlayerEntity();
+    if (const uint32_t pe = player ? bridge.ecs_entity_id(player->GetTransform()) : schizo::editor::kNoEcsEntity;
+        pe != schizo::editor::kNoEcsEntity && w.has<schizo::ecs::Driving>(static_cast<schizo::ecs::Entity>(pe))) return;    // at the wheel
     const glm::vec3 me = player ? player->GetTransform()->GetWorldPosition() : eye;
     constexpr float kSee = 14.0f;   // metres: named this far off, fading over the last third
     ImFont* font = ImGui::GetFont();
@@ -7257,6 +7259,8 @@ int main(int argc, char** argv) {
                 // GWS_TEST_PLAY_CAMERA: the game drawn from a fixed camera outside the
                 // player -- the player's own body is seen there, animated.
                 if (static const bool outside = std::getenv("GWS_TEST_PLAY_CAMERA") != nullptr; outside) sk_first_person = false;
+                bool sk_unseen = sk_first_person;                         // its own body is not drawn
+                if (sk_playing && editor_state.driving.driving()) { sk_first_person = false; sk_unseen = editor_state.driving.hides_driver(); }
                 auto is_player_part = [&](const schizo::scene::Entity* e) {
                     for (const schizo::scene::Entity* q = e; q && sk_player; q = q->GetParent().get())
                         if (q == sk_player) return true;
@@ -7517,7 +7521,7 @@ int main(int argc, char** argv) {
                         }
                         if (world_stands && actor->skinned_once()) {   // it keeps the pose it had
                             actor->set_model(at);
-                            if (is_player && sk_first_person) fp_hidden_actors.insert(actor);
+                            if (is_player && sk_unseen) fp_hidden_actors.insert(actor);
                             continue;
                         }
                         // Fires and reloads with its holder.
@@ -7536,7 +7540,7 @@ int main(int argc, char** argv) {
                         else if (const float adt = anim_dt(ent->GetId(), *actor, glm::vec3(at[3]), is_player); adt >= 0.0f)
                             advance_clip(ent, *actor, adt * smc->speed);
                         actor->set_model(at);
-                        if (is_player && sk_first_person && sk_playing) fp_hidden_actors.insert(actor);
+                        if (is_player && sk_unseen && sk_playing) fp_hidden_actors.insert(actor);
                         continue;
                     }
 
@@ -7553,7 +7557,7 @@ int main(int argc, char** argv) {
                         schizo::editor::locomotion_apply_origin_shift(loco, origin_shift_this_frame);
                     if (world_stands && actor->skinned_once()) {
                         actor->set_model(sk_tf->GetWorldMatrix());
-                        if (is_player && sk_first_person && smc->drive_from_gameplay) fp_hidden_actors.insert(actor);
+                        if (is_player && sk_unseen && smc->drive_from_gameplay) fp_hidden_actors.insert(actor);
                         continue;
                     }
                     const bool mv = schizo::editor::locomotion_wants_move(
@@ -8161,7 +8165,7 @@ int main(int argc, char** argv) {
                             }
                         }
                         actor->set_model(sk_tf->GetWorldMatrix());
-                        if (is_player && sk_first_person) fp_hidden_actors.insert(actor);
+                        if (is_player && sk_unseen) fp_hidden_actors.insert(actor);
                         continue;
                     }
 
@@ -8944,7 +8948,7 @@ int main(int argc, char** argv) {
                     if (auto* pl = pm.GetPlayerEntity()) {          // quests, recipes, shops (play_goods.h)
                         const auto pe = static_cast<schizo::ecs::Entity>(ecs_bridge.ecs_entity_id(pl->GetTransform()));
                         if (ecs_bridge.world().valid(pe) && schizo::editor::goods_value(ecs_bridge.world(), pe, src, v)) return v;
-                        if (editor_state.build_mode.value(src, v)) return v;
+                        if (editor_state.build_mode.value(src, v) || editor_state.driving.value(ecs_bridge.world(), pe, src, v)) return v;
                     }
                     if (src.rfind("flag.", 0) == 0) { v.found = true; v.value = ecs_bridge.world_flag(src.substr(5)); return v; }
                     // The game's data by id (0.8.68): ability.<id>.name / .about / .cooldown,
@@ -9682,6 +9686,23 @@ int main(int argc, char** argv) {
                 editor_state.scene_playback_manager->IsPlaying())
                 { GWS_PROFILE_ZONE("playback_update");
                   editor_state.play_movers.frame(editor_state.editor_scene->GetScene(), ecs_bridge, *editor_state.scene_playback_manager, delta_time);
+                  if (auto& pm = *editor_state.scene_playback_manager; !pm.IsPaused() && !pm.IsGamePaused()) {      // vehicles, and who sits in them
+                      const auto& keys = schizo::editor::play_settings().states;
+                      const bool own = pm.HasInputFocus();
+                      const auto* pl = pm.GetPlayerEntity();
+                      const uint32_t pe = pl ? ecs_bridge.ecs_entity_id(pl->GetTransform()) : schizo::editor::kNoEcsEntity;
+                      schizo::editor::VehicleDriving::Input in;
+                      if (own) {
+                          in.pedals = {keys.value("move_forward") - keys.value("move_back"), keys.value("move_left") - keys.value("move_right"), keys.down("jump"), keys.down("sprint")};
+                          in.leave = keys.pressed("interact");
+                          in.held = keys.down("interact");
+                      }
+                      if (const auto* a = pe == schizo::editor::kNoEcsEntity ? nullptr : ecs_bridge.world().try_get<schizo::ecs::AttributeSet>(static_cast<schizo::ecs::Entity>(pe)); a && a->find("Health"))
+                          in.alive = a->get("Health") > 0.0f;
+                      editor_state.driving.frame({editor_state.editor_scene->GetScene(), ecs_bridge, pm, {}}, schizo::editor::play_ui(), editor_state.project.project_dir, in, delta_time,
+                                                 [&](const std::string& what, const std::string& arg) { return editor_state.online_game.gear(pl ? pl->GetId() : 0u, what, -1, arg); });
+                      if (editor_state.driving.driving()) pm.SetCameraRig(&editor_state.driving.rig(), false);
+                  }
                   editor_state.scene_playback_manager->Update(delta_time);
                   editor_state.play_contacts.frame(editor_state.editor_scene->GetScene(), ecs_bridge, *editor_state.scene_playback_manager); }
             else {
@@ -9699,7 +9720,7 @@ int main(int argc, char** argv) {
                 GWS_PROFILE_ZONE("play_weapons");
                 auto& pm = *editor_state.scene_playback_manager;
                 static bool prev_lmb = false, prev_r = false;
-                const bool  focus = pm.IsPlaying() && pm.HasInputFocus() && !editor_state.build_mode.active();   // (its hands are full)
+                const bool  focus = pm.IsPlaying() && pm.HasInputFocus() && !editor_state.build_mode.active() && !editor_state.driving.hands_full();   // (its hands are full)
                 const auto& acts = schizo::editor::play_settings().states;
                 const bool  lmb = focus && acts.down("fire");
                 const bool  rmb = focus && acts.down("aim");
@@ -12420,6 +12441,8 @@ int main(int argc, char** argv) {
                   g_foliage_cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fol_t0).count(); }
                 if (editor_state.shot_effects.count())
                     editor_state.shot_effects.append(prim_cache, mat_cache, &device, mat_pool, &texture_manager, opaque_draws);
+                if (!editor_state.driving.gate().empty() && editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying())
+                    schizo::editor::append_glowing(editor_state.driving.gate(), glm::vec3(1.0f, 0.7f, 0.15f), 3.0f, prim_cache, mat_cache, mat_pool, &texture_manager, opaque_draws);
                 if (editor_state.build_mode.active() && editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying())
                     schizo::editor::append_glowing(editor_state.build_mode.edges(), editor_state.build_mode.fits() ? glm::vec3(0.2f, 1.0f, 0.35f) : glm::vec3(1.0f, 0.2f, 0.15f), 2.5f,
                                                    prim_cache, mat_cache, mat_pool, &texture_manager, opaque_draws);

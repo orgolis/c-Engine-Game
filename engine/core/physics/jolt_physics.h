@@ -208,6 +208,8 @@ public:
     void   hold(BodyId id);
     void   let_go(BodyId id);
     bool   held(BodyId id) const;
+    // Whether the physics moves it: a crate, never a wall nor a door.
+    bool   is_dynamic(BodyId id) const;
     // The box round a body where it is now. False when there is no such body.
     bool   body_box(BodyId id, glm::vec3& lo, glm::vec3& hi) const;
 

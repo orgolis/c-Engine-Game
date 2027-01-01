@@ -411,6 +411,23 @@ void build_engine_module(pkpy::VM* vm) {
         const bool ok = g_api && g_api->take_down && g_api->take_down(g_api->ctx, earg(vm, args[0]), earg(vm, args[1]));
         return VAR(ok);
     });
+    vm->bind(mod, "enter_vehicle(e: int, vehicle: int = 0) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->enter_vehicle && g_api->enter_vehicle(g_api->ctx, earg(vm, args[0]), earg(vm, args[1]));
+        return VAR(ok);
+    });
+    vm->bind(mod, "vehicle_speed(e: int) -> float", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const double v = g_api && g_api->vehicle_speed ? g_api->vehicle_speed(g_api->ctx, earg(vm, args[0])) : 0.0;
+        return VAR(v);
+    });
+    vm->bind(mod, "start_race(e: int, track: str = '') -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool ok = g_api && g_api->start_race && g_api->start_race(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str());
+        return VAR(ok);
+    });
+    vm->bind(mod, "race_state(e: int) -> tuple", [](pkpy::VM* vm, pkpy::ArgsView args) {   // (state, lap, gate, time, best lap)
+        int lap = 0, gate = 0; float time = 0.0f, best = 0.0f;
+        const int state = g_api && g_api->race_state ? g_api->race_state(g_api->ctx, earg(vm, args[0]), &lap, &gate, &time, &best) : 0;
+        return VAR(pkpy::Tuple({VAR(state), VAR(lap), VAR(gate), VAR(double(time)), VAR(double(best))}));
+    });
     vm->bind(mod, "item_count(e: int, def_id: str) -> int", [](pkpy::VM* vm, pkpy::ArgsView args) {
         pkpy::i64 r = (g_api && g_api->item_count) ? g_api->item_count(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str()) : 0;
         return VAR(r);

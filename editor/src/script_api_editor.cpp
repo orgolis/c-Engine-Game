@@ -482,6 +482,35 @@ bool api_take_down(void* ctx, uint32_t e, uint32_t building) {
     ecs::World* w; ecs::Entity ent;
     return c->playback && gp_entity(ctx, e, w, ent) && schizo::editor::take_down({c->scene, *c->bridge, *c->playback, c->lay_down}, ent, ent_of(ctx, building));
 }
+bool api_enter_vehicle(void* ctx, uint32_t e, uint32_t vehicle) {
+    ecs::World* w; ecs::Entity ent, to;
+    if (!gp_entity(ctx, e, w, ent)) return false;
+    if (vehicle == 0) { const bool sat = ecs::vehicle_of(*w, ent) != ecs::null_entity; ecs::leave_vehicle(*w, ent, &C(ctx)->bridge->events()); return sat; }
+    return gp_entity(ctx, vehicle, w, to) && ecs::enter_vehicle(*w, ent, to, &C(ctx)->bridge->events());
+}
+float api_vehicle_speed(void* ctx, uint32_t e) {
+    ecs::World* w; ecs::Entity ent;
+    if (!gp_entity(ctx, e, w, ent)) return 0.0f;
+    if (const auto in = ecs::vehicle_of(*w, ent); in != ecs::null_entity) ent = in;
+    const auto* v = w->try_get<ecs::Vehicle>(ent);
+    return v ? v->speed : 0.0f;
+}
+bool api_start_race(void* ctx, uint32_t e, const char* track) {
+    ecs::World* w; ecs::Entity ent;
+    if (!gp_entity(ctx, e, w, ent)) return false;
+    if (!track || !*track) { const auto* p = w->try_get<ecs::RaceProgress>(ent); const bool was = p && ecs::racing(*p); ecs::stop_race(*w, ent, &C(ctx)->bridge->events()); return was; }
+    return ecs::start_race(*w, ent, track, &C(ctx)->bridge->events());
+}
+int api_race_state(void* ctx, uint32_t e, int* lap, int* gate, float* time, float* best_lap) {
+    ecs::World* w; ecs::Entity ent;
+    const auto* p = gp_entity(ctx, e, w, ent) ? w->try_get<ecs::RaceProgress>(ent) : nullptr;
+    const auto* t = p ? ecs::find_track(p->track_id) : nullptr;
+    if (lap) *lap = t ? std::min(p->lap + 1, t->laps) : 0;
+    if (gate) *gate = t ? p->next_checkpoint + 1 : 0;
+    if (time) *time = t ? p->time : 0.0f;
+    if (best_lap) *best_lap = t ? p->best_lap : 0.0f;
+    return !t ? 0 : p->finished ? 2 : 1;
+}
 bool api_interact(void* ctx, uint32_t e) {
     ecs::World* w; ecs::Entity ent;
     if (!gp_entity(ctx, e, w, ent)) return false;
@@ -516,7 +545,9 @@ void api_drive(void* ctx, uint32_t e, float throttle, float steer, int brake, in
         !C(ctx)->playback->PlaceReady(ent_at->GetTransform()->GetWorldPosition(), 4.0f)) return;
     ecs::VehicleInput in;
     in.throttle = throttle; in.steer = steer; in.brake = brake != 0; in.boost = boost != 0;
-    ecs::drive_vehicle(*w, ent, in, C(ctx)->dt);
+    // An object of the scene has walls and ground (play_vehicles.h moves it); without one it just goes.
+    if (auto* v = w->try_get<ecs::Vehicle>(ent); v && ent_of(ctx, e) && C(ctx)->playback) { v->asked = in; v->asked_for = 0.25f; }
+    else ecs::drive_vehicle(*w, ent, in, C(ctx)->dt);
 }
 bool api_toggle_flashlight(void* ctx, uint32_t e) {
     ecs::World* w; ecs::Entity ent;
@@ -692,6 +723,7 @@ int api_get_setting(void*, const char* name, char* out, int size) {
     if (name && std::strcmp(name, "engine.properties") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.goods") == 0) return copy_out("1", out, size);
     if (name && std::strcmp(name, "engine.building") == 0) return copy_out("1", out, size);
+    if (name && std::strcmp(name, "engine.vehicles") == 0) return copy_out("1", out, size);
     return copy_out(name ? schizo::editor::play_settings().get(name) : std::string(), out, size);
 }
 int api_next_setting(void*, const char* name, char* out, int size) {
@@ -1293,6 +1325,10 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
     api.deal_with          = &api_deal_with;
     api.build              = &api_build;
     api.take_down          = &api_take_down;
+    api.enter_vehicle      = &api_enter_vehicle;
+    api.vehicle_speed      = &api_vehicle_speed;
+    api.start_race         = &api_start_race;
+    api.race_state         = &api_race_state;
     api.equip_item         = &api_equip_item;
     api.use_item = &api_use_item;
     api.ui_set_color=[](void*,const char* path,const char* id,const float rgba[4])->bool{

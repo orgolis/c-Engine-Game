@@ -823,9 +823,7 @@ void EcsSceneBridge::seed_demo_content() {
     // G13 demo vehicle + a simple square track.
     { VehicleDef d; d.id = "hatchback"; d.name = "Hatchback"; d.max_speed = 45.0f; d.accel = 16.0f;
       d.turn_rate = 100.0f; d.boost_mult = 1.6f; register_vehicle(d); }
-    { RaceTrack t; t.id = "loop"; t.laps = 3;
-      t.checkpoints = { {{50, 0, 0}, 8}, {{50, 0, 50}, 8}, {{0, 0, 50}, 8}, {{0, 0, 0}, 8} };
-      register_track(t); }
+    { RaceTrack t; t.id = "loop"; t.name = "Loop"; t.laps = 3; register_track(t); }
 
     // For a Machine: ore into ingots.
     register_recipe({"smelt", "Smelt", {{"iron_ore", 1}}, {{"iron_ingot", 1}}, "machine", "", "", 2.0f});

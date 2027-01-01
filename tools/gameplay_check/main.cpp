@@ -2614,33 +2614,44 @@ int main() {
         ecs::drive_vehicle(w, pk, {0.0f, 1.0f, false, false}, 0.5f);
         check("a stationary vehicle does not turn", w.get<ecs::Vehicle>(pk).heading == 0.0f);
 
-        // racing: a 2-checkpoint / 2-lap track
+        // racing: two gates, two laps; who drives through the first one begins
         ecs::RaceTrack trk; trk.id = "g13_track"; trk.laps = 2;
-        trk.checkpoints = { {{0, 0, 10}, 3}, {{0, 0, 0}, 3} };
         ecs::register_track(trk);
-        const ecs::Entity racer = w.create();
-        w.add<ecs::Transform>(racer, ecs::Transform{});
-        w.add<ecs::RaceProgress>(racer, ecs::RaceProgress{"g13_track"});
+        const auto stand = [&](ecs::Entity x, float z) {
+            ecs::LocalToWorld at; at.value = glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, z));
+            if (w.has<ecs::LocalToWorld>(x)) w.get<ecs::LocalToWorld>(x) = at; else w.add<ecs::LocalToWorld>(x, at);
+        };
+        for (int n = 1; n <= 2; ++n) {
+            const ecs::Entity gate = w.create();
+            stand(gate, n == 1 ? 0.0f : 40.0f);
+            w.add<ecs::RaceGate>(gate, ecs::RaceGate{"g13_track", n, 3.0f});
+        }
+        const ecs::Entity racer = w.create(), other = w.create(), car1 = w.create(), car2 = w.create();
+        for (const auto x : {racer, other}) stand(x, -100.0f);
+        for (const auto x : {car1, car2}) { stand(x, -20.0f); w.add<ecs::Vehicle>(x, ecs::Vehicle{"g13_car"}); }
+        check("a vehicle has one driver", ecs::enter_vehicle(w, racer, car1, &bus) && !ecs::enter_vehicle(w, other, car1, &bus) && ecs::enter_vehicle(w, other, car2, &bus) &&
+              ecs::vehicle_of(w, racer) == car1 && ecs::vehicle_of(w, other) == car2);
         int laps = 0; bool finished = false;
         bus.subscribe("race.lap", [&](const ecs::GameplayEvent&) { ++laps; });
         bus.subscribe("race.finish", [&](const ecs::GameplayEvent&) { finished = true; });
-
-        auto teleport = [&](float z) { w.get<ecs::Transform>(racer).position = glm::vec3(0, 0, z); ecs::tick_race(w, 0.1f, &bus); bus.flush(); };
-        teleport(10.0f);   // checkpoint 0
-        check("crossing a checkpoint advances progress",
-              w.get<ecs::RaceProgress>(racer).next_checkpoint == 1);
-        teleport(0.0f);    // checkpoint 1 -> lap 1
-        teleport(10.0f); teleport(0.0f);   // lap 2 -> finish
-        check("completing laps records them + finishes the race",
-              laps == 2 && finished && w.get<ecs::RaceProgress>(racer).finished &&
-              w.get<ecs::RaceProgress>(racer).best_lap > 0.0f);
-
-        // ranking: a racer further along outranks one behind
-        const ecs::Entity behind = w.create();
-        w.add<ecs::Transform>(behind, ecs::Transform{});
-        w.add<ecs::RaceProgress>(behind, ecs::RaceProgress{"g13_track"});   // lap 0
-        const std::vector<ecs::Entity> field = {racer, behind};
-        check("race_rank orders by progress", ecs::race_rank(w, racer, field) == 1 && ecs::race_rank(w, behind, field) == 2);
+        const auto drive = [&](ecs::Entity x, float z) { stand(x, z); ecs::tick_race(w, 0.1f, &bus); bus.flush(); };
+        drive(car1, -20.0f);
+        check("no race before the first gate", !w.has<ecs::RaceProgress>(racer));
+        drive(car1, 0.0f); drive(car2, 0.0f);
+        check("driving through gate 1 begins the race", w.has<ecs::RaceProgress>(racer) && ecs::racing(w.get<ecs::RaceProgress>(racer)) && w.get<ecs::RaceProgress>(racer).next_checkpoint == 1);
+        drive(car1, 20.0f); drive(car1, 40.0f);
+        check("the next gate is the first again", w.get<ecs::RaceProgress>(racer).next_checkpoint == 0 && laps == 0);
+        const std::vector<ecs::Entity> field = ecs::racers_of(w, "g13_track");
+        check("race_rank orders by progress", field.size() == 2 && ecs::race_rank(w, racer, field) == 1 && ecs::race_rank(w, other, field) == 2);
+        drive(car1, 0.0f); drive(car1, 20.0f); drive(car1, 40.0f); drive(car1, 0.0f);
+        const auto& done = w.get<ecs::RaceProgress>(racer);
+        check("two laps, and the race is over", laps == 2 && finished && done.finished && done.best_lap > 0.0f && done.records.size() == 1 && done.records[0].whole > done.records[0].lap);
+        drive(car1, 0.0f);
+        check("standing in the finish begins no new race", w.get<ecs::RaceProgress>(racer).finished);
+        drive(car1, 20.0f); drive(car1, 0.0f);
+        check("coming back does, and the records stay", ecs::racing(w.get<ecs::RaceProgress>(racer)) && w.get<ecs::RaceProgress>(racer).records.size() == 1);
+        ecs::leave_vehicle(w, racer, &bus);
+        check("and the vehicle is free again", ecs::enter_vehicle(w, other, car1, &bus) && w.get<ecs::Vehicle>(car2).driver == ecs::null_entity);
 
         // authorable serialize
         ecs::register_vehicle_components();

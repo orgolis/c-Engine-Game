@@ -596,7 +596,7 @@ Most of the rules exist and have tests. What is missing is a way for a project t
   and their tests exist (`register_quest`, `craft`, `vendor_buy`, `place_building`).
   Building also needs a prefab placed while playing. *Proof:* for each one, a small scene in
   the test game that uses only files and nodes. *After* [UI-4], [GAM-3], NEW-13.
-  **Done:** quests, crafting, shops (v0.9.63), building (v0.9.64). **Next:** vehicles.
+  **Done:** quests, crafting, shops (v0.9.63), building (v0.9.64), vehicles (v0.9.65). **Next:** factions.
 - **76 · [GAM-4]** (M) **Dialogue.** A text file with lines, choices, conditions (flags and
   items, and quests once [GAM-1] has them), events, and a sound file per line. The screen
   and a node to start it belong to it. *Proof:* a talk with a choice that depends on a flag.

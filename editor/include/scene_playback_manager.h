@@ -318,6 +318,18 @@ public:
         camera_rig_ = *rig;
         camera_rig_.cur_distance = d; camera_rig_.cur_shoulder = s; camera_rig_.aim = a;   // keep the runtime part
     }
+    /// The player sits in something that moves: there it is each frame, instead of walking, and
+    /// the camera (an orbiting rig) turns along. Null: it walks again.
+    struct Seat {
+        glm::vec3 position{0.0f};
+        glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+        float look = 0.0f;              // the way it goes, as the camera's yaw
+        float turned = 0.0f;            // since the last frame
+        bool  enters = false;           // it has just sat down
+        bool  follow = false;           // the camera comes back behind it when nobody turns it
+        std::vector<uint32_t> own;      // its bodies: the camera looks through them
+    };
+    void SetSeat(const Seat* seat) { seated_ = seat != nullptr; if (seat) seat_ = *seat; else seat_.own.clear(); }
     /// Put the player somewhere (a loaded save, a checkpoint): the transform,
     /// the physics capsule, and optionally the camera's look up/down. The
     /// player stops moving.
@@ -388,6 +400,10 @@ private:
     float     face_rate_ = 720.0f;
     bool      orbit_active_ = false;                        // an orbiting rig: the camera's own yaw and pitch
     float     orbit_yaw_ = 0.0f, orbit_pitch_ = 0.0f;
+    bool      seated_ = false;                              // SetSeat
+    Seat      seat_;
+    float     look_rests_ = 0.0f;                           // s since somebody turned the camera
+    void      Sit(float delta_time);
     glm::vec3 fp_cam_local_{0.0f};                          // the camera's place on the player as authored
     bool      fp_cam_known_ = false, rig_was_third_ = false;
     std::unordered_map<uint32_t, uint32_t> entity_bodies_;   // entity id -> BodyId

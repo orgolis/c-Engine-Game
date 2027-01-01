@@ -29,6 +29,7 @@
 #include "ecs/gameplay_quests.h"
 #include "play_goods.h"
 #include "play_building.h"
+#include "play_vehicles.h"
 #include "ecs/gameplay_progression.h"
 #include "ecs/gameplay_profile.h"
 #include "play_save.h"
@@ -432,6 +433,8 @@ void OnlineGame::Impl::process(uint32_t peer,const std::vector<uint8_t>& data){
   auto cmd=r.str(24);auto index=r.pod<int32_t>();auto arg=r.str(160);auto wanted=r.blob(4096);
   if(!r.done())return;
   if(cmd=="focus"){ecs::gear_action(w,e,cmd,-1,"");return;}
+  if(cmd=="drive"){drive_as_asked(w,e,arg);return;}
+  if(cmd=="leave_vehicle"){ecs::leave_vehicle(w,e,&bridge->events());return;}
   if(cmd=="build"||cmd=="take_down"){build_as_asked({scene,*bridge,*play,ctx->lay_down},e,cmd,arg);return;}
   if(cmd=="buy"||cmd=="sell"||cmd=="craft"||cmd=="drop"||cmd=="take"||cmd=="take_all"||cmd=="put"){   // at the shop they used, while they stand there
    const auto* d=w.try_get<ecs::DealsWith>(e);const auto* use=d&&w.valid(d->other)?w.try_get<ecs::Interactable>(d->other):nullptr;
@@ -461,7 +464,7 @@ bool OnlineGame::gear(unsigned actor,const std::string& cmd,int index,const std:
  if(!p.ready || !p.net || actor!=p.local_id())return true;
  auto& world=p.bridge->world();auto e=p.entity(actor);std::vector<uint8_t> item;
  if(cmd=="stow"){auto* l=ecs::ensure_loadout(world,e);if(!l || !ecs::slot_filled(*l,index))return true;ecs::put_item_instance(item,ecs::carried_instance(l->slots[index]));}
- else if(cmd!="focus"&&cmd!="buy"&&cmd!="sell"&&cmd!="craft"&&cmd!="drop"&&cmd!="take"&&cmd!="take_all"&&cmd!="put"&&cmd!="build"&&cmd!="take_down"){auto* inv=world.try_get<ecs::Inventory>(e);if(!inv || index<0 || index>=int(inv->items.size()))return true;ecs::put_item_instance(item,inv->items[index]);}
+ else if(cmd!="focus"&&cmd!="buy"&&cmd!="sell"&&cmd!="craft"&&cmd!="drop"&&cmd!="take"&&cmd!="take_all"&&cmd!="put"&&cmd!="drive"&&cmd!="leave_vehicle"&&cmd!="build"&&cmd!="take_down"){auto* inv=world.try_get<ecs::Inventory>(e);if(!inv || index<0 || index>=int(inv->items.size()))return true;ecs::put_item_instance(item,inv->items[index]);}
  Writer packet(Message::GearChange,p.epoch);packet.str(cmd);packet.pod(int32_t(index));packet.str(arg);packet.blob(item);p.net->send_game(0,packet.bytes);return true;
 }
 void OnlineGame::weapon(const std::string& id,const glm::vec3& origin,const glm::vec3& aim,uint32_t flags){auto& p=*impl_;if(!p.session||!p.ready||!p.net)return;if(p.is_client){Writer w(Message::Weapon,p.epoch);w.str(id);vec(w,origin-p.net->origin_offset());vec(w,aim);w.pod(++p.input_seq);w.pod(flags&15u);auto* l=p.bridge->world().try_get<ecs::WeaponLoadout>(p.entity(p.local_id()));w.pod(int32_t(l?l->current:-1));if(flags&16u&&p.predicted.size()<1024)p.predicted.push_back({p.input_seq,id});p.net->send_game(0,w.bytes);}}
@@ -546,6 +549,12 @@ void OnlineGame::Impl::snapshot_send(){
  out.pod(uint32_t(open.size()));
  for(const auto& [id,e]:open){std::vector<uint8_t> bag,machine;ecs::serialize_inventory(&w.get<ecs::Inventory>(e),bag);if(const auto* m=w.try_get<ecs::Machine>(e))ecs::serialize_machine(m,machine);
   out.pod(id);out.blob(bag);out.blob(machine);out.pod(int32_t(ecs::factory_power(w)));}
+ // 0.9.65: who drives what, how fast; and the races.
+ std::vector<std::pair<uint32_t,const ecs::Vehicle*>> cars;std::vector<std::pair<uint32_t,const ecs::RaceProgress*>> races;
+ w.each<ecs::Vehicle>([&](ecs::Entity e,ecs::Vehicle& v){if(const auto o=bridge->object_of(uint32_t(e)))cars.emplace_back(o->GetId(),&v);});
+ w.each<ecs::RaceProgress>([&](ecs::Entity e,ecs::RaceProgress& p){if(const auto o=bridge->object_of(uint32_t(e)))races.emplace_back(o->GetId(),&p);});
+ out.pod(uint32_t(cars.size()));for(const auto& [id,v]:cars){const auto who=w.valid(v->driver)?bridge->object_of(uint32_t(v->driver)):nullptr;out.pod(id);out.pod(who?who->GetId():0u);out.pod(v->speed);out.pod(v->boost);}
+ out.pod(uint32_t(races.size()));for(const auto& [id,p]:races){std::vector<uint8_t> b;ecs::serialize_race(p,b);out.pod(id);out.blob(b);}
  if(out.bytes.size()>262144){spdlog::error("[online] snapshot exceeds packet budget: {}",out.bytes.size());return;}
  for(auto& [peer,yes]:peer_ready)if(yes)net->send_game(peer,out.bytes);full_snapshot=false;
 }
@@ -603,7 +612,15 @@ void OnlineGame::Impl::snapshot_read(Reader& in){
   for(uint32_t i=0;i<ns;++i){const auto id=in.pod<uint32_t>();const auto bag=in.blob(),machine=in.blob();(void)in.pod<int32_t>();const auto e=entity(map_id(id));if(!w.valid(e))continue;
    ecs::Inventory inv;ecs::deserialize_inventory(&inv,bag.data(),bag.size());if(w.has<ecs::Inventory>(e))w.get<ecs::Inventory>(e)=inv;else w.add<ecs::Inventory>(e,inv);
    if(auto* m=w.try_get<ecs::Machine>(e);m&&!machine.empty())ecs::deserialize_machine(m,machine.data(),machine.size());}
+ } if(!in.done()){
+  const auto nc=in.pod<uint32_t>();if(nc>4096)throw std::runtime_error("too many vehicles");
+  for(uint32_t i=0;i<nc;++i){const auto id=in.pod<uint32_t>(),who=in.pod<uint32_t>();const float speed=in.number(),boost=in.number();const auto e=entity(map_id(id));auto* v=w.valid(e)?w.try_get<ecs::Vehicle>(e):nullptr;if(!v)continue;
+   v->speed=speed;v->boost=boost;const auto d=who?entity(map_id(who)):ecs::null_entity;
+   if(v->driver!=d){if(w.valid(v->driver))ecs::leave_vehicle(w,v->driver);w.get<ecs::Vehicle>(e).driver=ecs::null_entity;if(w.valid(d))ecs::enter_vehicle(w,d,e);}}
+  const auto nr=in.pod<uint32_t>();if(nr>4096)throw std::runtime_error("too many races");
+  for(uint32_t i=0;i<nr;++i){const auto id=in.pod<uint32_t>();const auto b=in.blob();const auto e=entity(map_id(id));if(!w.valid(e))continue;ecs::RaceProgress p;ecs::deserialize_race(&p,b.data(),b.size());w.add<ecs::RaceProgress>(e,p);}
  }
+
  if(first_state)spdlog::info("[online] client synchronized scene: {} actors, epoch {}",count,epoch);
  first_state=false;status="Connected.";
 }

@@ -7,7 +7,7 @@ gives it inspector UI, `.gameplay` sidecar persistence and replication at the sa
 derived from that same registration, so it cannot describe a component the engine does not have,
 and it cannot miss one the engine does.
 
-**56 components** are registered.
+**57 components** are registered.
 
 ## Contents
 
@@ -52,6 +52,7 @@ and it cannot miss one the engine does.
 - [Mortal](#mortal)
 - [Vehicle](#vehicle)
 - [Race Progress](#race-progress)
+- [Race Gate](#race-gate)
 - [Building](#building)
 - [Extractor](#extractor)
 - [Machine](#machine)
@@ -393,7 +394,7 @@ reflection support for containers.
 
 ## Vehicle
 
-`schizo::ecs::Vehicle` — 48 bytes
+`schizo::ecs::Vehicle` — 80 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
@@ -401,7 +402,17 @@ reflection support for containers.
 
 ## Race Progress
 
-`schizo::ecs::RaceProgress` — 56 bytes
+`schizo::ecs::RaceProgress` — 80 bytes
+
+_Set by the running game: the editor shows it, but does not offer it._
+
+_Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
+so its layout is defined by its own serializer. Field-level documentation for these needs
+reflection support for containers.
+
+## Race Gate
+
+`schizo::ecs::RaceGate` — 40 bytes
 
 _Custom serialization._ Holds dynamic contents rather than a fixed set of reflected fields,
 so its layout is defined by its own serializer. Field-level documentation for these needs
@@ -531,4 +542,4 @@ reflection support for containers.
 
 ---
 
-_3 components document their fields through reflection; 53 use custom serialization._
+_3 components document their fields through reflection; 54 use custom serialization._

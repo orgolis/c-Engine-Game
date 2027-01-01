@@ -53,37 +53,42 @@ void take_out(const PlayedGame& g, const std::vector<Object>& objects) {
 }
 }  // namespace
 
+RoomBox room_of_objects(const std::vector<Object>& parts, const scene::Transform& root) {
+    RoomBox box;
+    const glm::vec3 middle = root.GetWorldPosition();
+    const glm::quat back = glm::inverse(root.GetWorldRotation());
+    glm::vec3 low(1e9f), high(-1e9f);
+    for (const auto& part : parts) {
+        const auto c = part->GetComponent<scene::ColliderComponent>();
+        if (!c || c->IsTrigger()) continue;
+        physics::BodyDesc d;
+        glm::vec3 half(0.5f);
+        if (collider_body(*c, *part->GetTransform(), false, d)) {
+            using physics::ShapeType;
+            half = d.shape == ShapeType::Box      ? d.half_extents
+                 : d.shape == ShapeType::Sphere   ? glm::vec3(d.radius)
+                 : d.shape == ShapeType::Capsule  ? glm::vec3(d.radius, 0.5f * d.height + d.radius, d.radius)
+                                                  : glm::vec3(d.radius, 0.5f * d.height, d.radius);
+        } else {
+            half *= glm::abs(mirrored_size(*part->GetTransform()));       // a mesh: as large as its object
+            d.position = part->GetTransform()->GetWorldPosition();
+            d.rotation = part->GetTransform()->GetWorldRotation();
+        }
+        const glm::mat3 r = glm::mat3_cast(back * d.rotation);
+        const glm::vec3 out = glm::abs(r[0]) * half.x + glm::abs(r[1]) * half.y + glm::abs(r[2]) * half.z, at = back * (d.position - middle);
+        low  = glm::min(low, at - out);
+        high = glm::max(high, at + out);
+    }
+    if (low.x <= high.x) { box.low = low; box.high = high; }
+    return box;
+}
+
 RoomBox room_of(const std::string& prefab) {
     if (const auto it = rooms().find(prefab); it != rooms().end()) return it->second;
     RoomBox box;
     std::vector<Object> parts;
     const auto apart = std::make_shared<scene::Scene>("room");
-    if (const Object root = SceneSerializer::LoadPrefab(prefab_file(prefab), apart, nullptr, &parts)) {
-        const glm::vec3 middle = root->GetTransform()->GetWorldPosition();
-        glm::vec3 low(1e9f), high(-1e9f);
-        for (const auto& part : parts) {
-            const auto c = part->GetComponent<scene::ColliderComponent>();
-            if (!c || c->IsTrigger()) continue;
-            physics::BodyDesc d;
-            glm::vec3 half(0.5f);
-            if (collider_body(*c, *part->GetTransform(), false, d)) {
-                using physics::ShapeType;
-                half = d.shape == ShapeType::Box      ? d.half_extents
-                     : d.shape == ShapeType::Sphere   ? glm::vec3(d.radius)
-                     : d.shape == ShapeType::Capsule  ? glm::vec3(d.radius, 0.5f * d.height + d.radius, d.radius)
-                                                      : glm::vec3(d.radius, 0.5f * d.height, d.radius);
-            } else {
-                half *= glm::abs(mirrored_size(*part->GetTransform()));       // a mesh: as large as its object
-                d.position = part->GetTransform()->GetWorldPosition();
-                d.rotation = part->GetTransform()->GetWorldRotation();
-            }
-            const glm::mat3 r = glm::mat3_cast(d.rotation);
-            const glm::vec3 out = glm::abs(r[0]) * half.x + glm::abs(r[1]) * half.y + glm::abs(r[2]) * half.z;
-            low  = glm::min(low, d.position - out - middle);
-            high = glm::max(high, d.position + out - middle);
-        }
-        if (low.x <= high.x) { box.low = low; box.high = high; }
-    }
+    if (const Object root = SceneSerializer::LoadPrefab(prefab_file(prefab), apart, nullptr, &parts)) box = room_of_objects(parts, *root->GetTransform());
     return rooms()[prefab] = box;
 }
 

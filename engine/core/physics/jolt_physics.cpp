@@ -746,6 +746,12 @@ bool PhysicsWorld::is_carried(BodyId id) const {
     return lock.Succeeded() && lock.GetBody().IsKinematic();
 }
 
+bool PhysicsWorld::is_dynamic(BodyId id) const {
+    if (id == kInvalidBody) return false;
+    BodyLockRead lock(impl_->system.GetBodyLockInterface(), BodyID(id));
+    return lock.Succeeded() && lock.GetBody().IsDynamic();
+}
+
 BodyId PhysicsWorld::make_carried(BodyId id) {
     if (id == kInvalidBody) return id;
     Impl& m = *impl_;

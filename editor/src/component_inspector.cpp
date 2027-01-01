@@ -945,31 +945,29 @@ bool draw_move_animation(void* comp) {
     return changed;
 }
 
-// G13 · Vehicle: pick a vehicle def + live speed/heading/boost readout.
+// G13 · Vehicle: which one it is, and how it goes now.
 bool draw_vehicle(void* comp) {
     auto& v = *static_cast<ecs::Vehicle*>(comp);
-    bool changed = false;
-    const ecs::VehicleDef* cur = ecs::find_vehicle(v.vehicle_id);
-    if (ImGui::BeginCombo("vehicle", cur ? cur->name.c_str() : v.vehicle_id.c_str())) {
-        for (const auto& d : ecs::vehicle_registry())
-            if (ImGui::Selectable(d.name.c_str(), d.id == v.vehicle_id)) { v.vehicle_id = d.id; changed = true; }
-        ImGui::EndCombo();
-    }
-    if (ImGui::DragFloat("max boost", &v.max_boost, 1.0f, 0.0f, 0.0f)) changed = true;
-    ImGui::TextDisabled("speed %.1f m/s  heading %.0f deg  boost %.0f",
-                        v.speed, v.heading * 57.2958f, v.boost);
+    bool changed = definition_combo("vehicle", "vehicle", v.vehicle_id, project_names());
+    ImGui::SetItemTooltip("How it drives is said by its file (assets/gameplay/vehicles). Its front is its blue arrow. It needs a collider.");
+    if (v.speed != 0.0f) ImGui::TextDisabled("%.0f km/h, boost %.0f", v.speed * 3.6f, v.boost);
     return changed;
 }
-// G13 · Race Progress: track + live lap/checkpoint/timing readout.
+// G13 · Race Progress: where somebody is in a race. The game keeps it.
 bool draw_race_progress(void* comp) {
-    auto& rp = *static_cast<ecs::RaceProgress*>(comp);
-    bool changed = false;
-    char id[64]; std::snprintf(id, sizeof(id), "%s", rp.track_id.c_str());
-    if (ImGui::InputText("track id", id, sizeof(id))) { rp.track_id = id; changed = true; }
-    const ecs::RaceTrack* trk = ecs::find_track(rp.track_id);
-    ImGui::Text("Lap %d/%d  checkpoint %d%s", rp.lap, trk ? trk->laps : 0, rp.next_checkpoint,
-                rp.finished ? "  [FINISHED]" : "");
-    ImGui::TextDisabled("total %.1fs  lap %.1fs  best %.1fs", rp.time, rp.lap_time, rp.best_lap);
+    const auto& p = *static_cast<ecs::RaceProgress*>(comp);
+    const ecs::RaceTrack* t = ecs::find_track(p.track_id);
+    if (!t) ImGui::TextDisabled("in no race");
+    else ImGui::Text("%s: lap %d of %d, %.1f s%s", t->name.empty() ? t->id.c_str() : t->name.c_str(), std::min(p.lap + 1, t->laps), t->laps, p.time, p.finished ? ", finished" : "");
+    for (const auto& r : p.records) ImGui::TextDisabled("%s: best lap %.2f s, best race %.2f s", r.track.c_str(), r.lap, r.whole);
+    return false;
+}
+bool draw_race_gate(void* comp) {
+    auto& g = *static_cast<ecs::RaceGate*>(comp);
+    bool changed = definition_combo("track", "race_track", g.track, project_names());
+    if (field::Number("number", &g.number, 1, 10000)) changed = true;
+    ImGui::SetItemTooltip("The order they are driven through. Number 1 is start and finish: who drives through it begins the race.");
+    if (field::Number("radius (m)", &g.radius, 0.5f, 1000.0f, "%.1f")) changed = true;
     return changed;
 }
 
@@ -1282,6 +1280,8 @@ bool draw_ecs_component_inspector(EcsSceneBridge& bridge, const schizo::scene::E
                         if (draw_move_animation(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Vehicle") == 0) {
                         if (draw_vehicle(comp)) changed = true;
+                    } else if (std::strcmp(ct.name, "Race Gate") == 0) {
+                        if (draw_race_gate(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Race Progress") == 0) {
                         if (draw_race_progress(comp)) changed = true;
                     } else if (std::strcmp(ct.name, "Mortal") == 0) {

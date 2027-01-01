@@ -297,6 +297,14 @@ typedef struct SchizoScriptApi {
     unsigned (*build)(void* ctx, unsigned e, const char* building, const float pos[3], float yaw);
     bool (*take_down)(void* ctx, unsigned e, unsigned building);
 
+    // Vehicles and races (0.9.65; engine.vehicles). Vehicle 0: gets out. vehicle_speed is in m/s, backwards below 0; e may
+    // be the vehicle or its driver. A race: gates are the objects with a Race Gate; no track: gives it up. race_state:
+    // 0 none, 1 under way, 2 finished; lap from 1, gate the next one's number in the order, time in seconds (each may be null).
+    bool (*enter_vehicle)(void* ctx, unsigned e, unsigned vehicle);
+    float (*vehicle_speed)(void* ctx, unsigned e);
+    bool (*start_race)(void* ctx, unsigned e, const char* track);
+    int (*race_state)(void* ctx, unsigned e, int* lap, int* gate, float* time, float* best_lap);
+
 } SchizoScriptApi;
 
 }  // extern "C"

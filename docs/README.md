@@ -14,6 +14,7 @@
 | [Weapons and gear](systems/WEAPONS_AND_GEAR.md) | guns, armour, mods, loot |
 | [Quests, recipes and shops](systems/QUESTS_CRAFTING_SHOPS.md) | what a quest asks for, crafting, trading, and their screens |
 | [Building, machines and storage](systems/BUILDING.md) | what players can build, conveyors, power, chests |
+| [Vehicles and races](systems/VEHICLES_AND_RACES.md) | cars from files, gates, lap times |
 | [Melee](systems/MELEE.md) | movesets, guards, parries, lock-on |
 | [Abilities](systems/ABILITIES.md) | spells and skills, skill trees |
 | [Statuses and perks](systems/STATUSES_AND_PERKS.md) | burning, frozen, shielded; bonuses with conditions |

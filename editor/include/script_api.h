@@ -357,6 +357,14 @@ struct ScriptApi {
     uint32_t (*build)(void* ctx, uint32_t e, const char* building, const float pos[3], float yaw) = nullptr;
     bool (*take_down)(void* ctx, uint32_t e, uint32_t building) = nullptr;
 
+    // Vehicles and races (0.9.65; engine.vehicles). Vehicle 0: gets out. vehicle_speed is in m/s, backwards below 0; e may
+    // be the vehicle or its driver. A race: gates are the objects with a Race Gate; no track: gives it up. race_state:
+    // 0 none, 1 under way, 2 finished; lap from 1, gate the next one's number in the order, time in seconds (each may be null).
+    bool (*enter_vehicle)(void* ctx, uint32_t e, uint32_t vehicle) = nullptr;
+    float (*vehicle_speed)(void* ctx, uint32_t e) = nullptr;
+    bool (*start_race)(void* ctx, uint32_t e, const char* track) = nullptr;
+    int (*race_state)(void* ctx, uint32_t e, int* lap, int* gate, float* time, float* best_lap) = nullptr;
+
 };
 
 }  // namespace schizo::editor

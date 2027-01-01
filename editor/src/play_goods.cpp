@@ -5,6 +5,7 @@
 #include "ecs/gameplay_economy.h"
 #include "ecs/gameplay_interaction.h"
 #include "ecs/gameplay_quests.h"
+#include "ecs/gameplay_vehicles.h"
 #include "play_building.h"
 
 #include <algorithm>
@@ -343,6 +344,7 @@ void goods_can_be_used(ecs::World& w) {
     want("Craft", static_cast<ecs::CraftingStation*>(nullptr));
     want("Talk", static_cast<ecs::QuestGiver*>(nullptr));
     want("Gather", static_cast<ecs::HarvestNode*>(nullptr));
+    want("Drive", static_cast<ecs::Vehicle*>(nullptr));
     want("Open", static_cast<ecs::Storage*>(nullptr));
     want("Open", static_cast<ecs::Machine*>(nullptr));
     want("Open", static_cast<ecs::Extractor*>(nullptr));
@@ -400,6 +402,19 @@ std::string own_screen(const std::string& path) {
                "label id=what anchor=bottom y=-284 w=900 h=40 size=28 bold=1 shadow=1 align=center color=1,0.92,0.7,1 text=\"{build.name}\"\n"
                "label id=why anchor=bottom y=-246 w=900 h=34 size=22 shadow=1 align=center color=1,0.55,0.5,1 text=\"{build.why}\"\n"
                "label id=keys anchor=bottom y=-208 w=900 h=34 size=22 shadow=1 align=center text=\"{build.keys}\"\n";
+    if (name == "vehicle_hud.ui")
+        return "ui layer=1\n"
+               "label id=speed anchor=bottom_right x=-150 y=-120 w=260 h=100 size=84 bold=1 shadow=1 align=right text=\"{vehicle.speed}\"\n"
+               "label id=unit anchor=bottom_right x=-60 y=-128 w=80 h=40 size=24 shadow=1 align=left color=0.75,0.8,0.86,1 text=\"km/h\"\n"
+               "bar id=boost anchor=bottom_right x=-60 y=-92 w=340 h=14 bind=vehicle.boost color=1,0.72,0.2,1\n"
+               "label id=keys anchor=bottom_right x=-60 y=-50 w=700 h=34 size=20 shadow=1 align=right text=\"{vehicle.keys}\"\n";
+    if (name == "race_hud.ui")
+        return "ui layer=1\n"
+               "label id=track anchor=top y=24 w=700 h=36 size=24 shadow=1 align=center color=1,0.92,0.7,1 text=\"{race.name}\"\n"
+               "label id=time anchor=top y=58 w=700 h=60 size=48 bold=1 shadow=1 align=center text=\"{race.time}\"\n"
+               "label id=lap anchor=top y=122 w=700 h=34 size=24 shadow=1 align=center text=\"Lap {race.lap}     {race.lap_time}     Best {race.best}\"\n"
+               "label id=rank anchor=top y=160 w=700 h=44 size=34 bold=1 shadow=1 align=center text=\"{race.rank}\"\n"
+               "label id=state anchor=center y=-160 w=1000 h=80 size=60 bold=1 shadow=1 align=center color=1,0.86,0.4,1 text=\"{race.state}\"\n";
     if (name == "quest_hud.ui")
         return "ui layer=1\n"
                "label id=quest anchor=right x=-28 y=-150 w=420 h=36 size=26 bold=1 shadow=1 align=right color=1,0.92,0.7,1 text=\"{player.quest}\"\n"

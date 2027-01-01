@@ -30,6 +30,7 @@
 #include "gameplay_mode.h"
 #include "gameplay_building.h"
 #include "gameplay_quests.h"
+#include "gameplay_vehicles.h"
 
 #include <algorithm>
 #include <cctype>
@@ -202,6 +203,12 @@ inline const std::vector<DefinitionType>& definition_types() {
         {"building", ".building", "Building", "Buildings", "buildings", "Bu", {0.70f, 0.70f, 0.80f},
          "building {id}\n  name New Building\n  grid 1\nend\n",
          &definition_list<&parse_buildings_text, &buildable_registry>, &building_fields, &each_in_game<&buildable_registry>},
+        {"vehicle", ".vehicle", "Vehicle", "Vehicles", "vehicles", "Ve", {0.95f, 0.60f, 0.35f},
+         "vehicle {id}\n  name New Vehicle\nend\n",
+         &definition_list<&parse_vehicles_text, &vehicle_registry>, &vehicle_fields, &each_in_game<&vehicle_registry>},
+        {"race_track", ".track", "Race Track", "Race Tracks", "tracks", "Tr", {0.95f, 0.85f, 0.35f},
+         "race_track {id}\n  name New Track\n  laps 3\nend\n",
+         &definition_list<&parse_tracks_text, &track_registry>, &track_fields, &each_in_game<&track_registry>},
     };
     return types;
 }

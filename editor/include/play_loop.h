@@ -15,6 +15,7 @@
 //   - Stop puts back what Play hid. (Entities Play created, and the gameplay
 //     components Play changed, are put back by Begin/EndPlayMode in main.)
 
+#include "ecs/gameplay_vehicles.h"
 #include "ecs/gameplay_interaction.h"
 #include "ecs/gameplay_items.h"
 #include "ecs/gameplay_life.h"
@@ -119,8 +120,8 @@ public:
         }
 
         // Interacting: of what is in reach of the player, the thing looked at; what lies
-        // beside or behind counts as several times as far away.
-        if (have_player && !hud_.player_dead) {
+        // beside or behind counts as several times as far away. Who drives uses nothing (E gets them out).
+        if (have_player && !hud_.player_dead && !w.has<ecs::Driving>(pe)) {
             const glm::vec3 at = player->GetTransform()->GetWorldPosition();
             const auto* camera = play.GetPlaybackCamera();
             const glm::vec3 eye = camera ? camera->GetTransform()->GetWorldPosition() : at;

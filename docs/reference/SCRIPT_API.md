@@ -6,7 +6,7 @@ One shared C table is exposed identically to all three scripting backends (Pytho
 so every verb below is callable from any of them. The table is the contract: its layout is
 static_asserted, and adding a verb once exposes it everywhere.
 
-**157 verbs** exposed.
+**161 verbs** exposed.
 
 | signature | notes |
 |---|---|
@@ -167,4 +167,8 @@ static_asserted, and adding a verb once exposes it everywhere.
 | `bool (*deal_with)(void* ctx, unsigned e, unsigned other)` | Opens the screen of a shop or a crafting station, as using it does (0: closes it). |
 | `unsigned (*build)(void* ctx, unsigned e, const char* building, const float pos[3], float yaw)` | stands within its reach where there is room: the object, or 0. take_down gives back what it says and what lay in it. |
 | `bool (*take_down)(void* ctx, unsigned e, unsigned building)` |  |
+| `bool (*enter_vehicle)(void* ctx, unsigned e, unsigned vehicle)` | 0 none, 1 under way, 2 finished; lap from 1, gate the next one's number in the order, time in seconds (each may be null). |
+| `float (*vehicle_speed)(void* ctx, unsigned e)` |  |
+| `bool (*start_race)(void* ctx, unsigned e, const char* track)` |  |
+| `int (*race_state)(void* ctx, unsigned e, int* lap, int* gate, float* time, float* best_lap)` |  |
 

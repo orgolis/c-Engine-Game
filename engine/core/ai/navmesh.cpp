@@ -58,7 +58,8 @@ public:
 
     void clear() {
         if (nodes_.size() * 8 < slots_.size())
-            for (const Node& n : nodes_) slots_[find(n.tri)] = 0;
+            // The last one first: one that was put past a taken place is only found while that one is still there.
+            for (size_t i = nodes_.size(); i-- > 0;) slots_[find(nodes_[i].tri)] = 0;
         else
             std::fill(slots_.begin(), slots_.end(), 0u);
         nodes_.clear();

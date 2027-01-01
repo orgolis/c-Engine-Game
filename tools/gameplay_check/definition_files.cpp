@@ -336,6 +336,8 @@ void check_fields(void (*check)(const char*, bool)) {
     all_there("ItemStack", members<ecs::ItemStack>(), described(ecs::item_stack_fields()), 0);
     all_there("ShopDef", members<ecs::ShopDef>(), described(ecs::shop_fields()), 1);
     all_there("BuildableDef", members<ecs::BuildableDef>(), described(ecs::building_fields()), 1);
+    all_there("VehicleDef", members<ecs::VehicleDef>(), described(ecs::vehicle_fields()), 1);
+    all_there("RaceTrack", members<ecs::RaceTrack>(), described(ecs::track_fields()), 1);
     all_there("VendorEntry", members<ecs::VendorEntry>(), described(ecs::vendor_entry_fields()), 0);
     all_there("DropEntry", members<ecs::DropEntry>(), described(ecs::drop_fields()), 0);
     all_there("EffectLayer", members<schizo::vfx::EffectLayer>(), described(schizo::vfx::effect_layer_fields()), 6);

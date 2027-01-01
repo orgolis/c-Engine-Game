@@ -170,7 +170,7 @@ bool ScenePlaybackManager::StartPlayback(std::shared_ptr<schizo::scene::Scene> s
     { GWS_PROFILE_ZONE("play.physics_world"); BuildPhysicsWorld(); }
 
     is_playing_ = true;
-    fp_cam_known_ = rig_was_third_ = orbit_active_ = false;
+    fp_cam_known_ = rig_was_third_ = orbit_active_ = seated_ = false;
     face_on_ = look_on_ = false;
     is_paused_ = false;
     is_cursor_captured_ = true;  // Host will hide+lock the OS cursor
@@ -244,7 +244,8 @@ void ScenePlaybackManager::Update(float delta_time) {
 
     UpdateMouseLook();
     UpdateDryShapes();
-    DriveCharacterController(delta_time);
+    if (seated_) Sit(delta_time);
+    else DriveCharacterController(delta_time);
     // Physics runs after the player is integrated so any future Kinematic
     // player body (Phase 3) gets to update its target position before the
     // world resolves Dynamic-vs-Kinematic contacts.
@@ -314,8 +315,8 @@ void ScenePlaybackManager::UpdateCamera() {
             physics::PhysicsWorld& pw = *physics_world_;
             const glm::vec3 pos = schizo::ecs::place_camera_rig(
                 camera_rig_, pivot, view, right, rig_aiming_,
-                [&pw](const glm::vec3& o, const glm::vec3& d, float m) {
-                    const physics::RayHit h = pw.raycast(o, d, m);
+                [this, &pw](const glm::vec3& o, const glm::vec3& d, float m) {
+                    const physics::RayHit h = pw.raycast(o, d, m, seat_.own);
                     return h.hit ? h.distance : -1.0f;
                 },
                 last_dt_);
@@ -349,6 +350,8 @@ void ScenePlaybackManager::UpdateMouseLook() {
         }
         orbit_active_ = orbit;
     }
+    const bool turns = std::abs(mouse_delta_x_) + std::abs(mouse_delta_y_) > 0.5f || std::abs(stick_look_x_) + std::abs(stick_look_y_) > 1e-4f;
+    look_rests_ = turns ? 0.0f : look_rests_ + last_dt_;
     if (orbit_active_) {
         const float sens = 0.0025f * look_scale_;
         if (HasInputFocus()) {
@@ -478,6 +481,24 @@ void ScenePlaybackManager::DriveCharacterController(float delta_time) {
     //    to the entity transform.
     if (player_char_id_ != 0xFFFFFFFFu && physics_world_) {
         physics_world_->update_character(player_char_id_, world_velocity, delta_time);
+    }
+}
+
+void ScenePlaybackManager::Sit(float delta_time) {
+    auto* t = player_entity_->GetTransform();
+    t->SetWorldPosition(seat_.position);
+    t->SetWorldRotation(seat_.rotation);
+    if (physics_world_ && player_char_id_ != 0xFFFFFFFFu)
+        physics_world_->set_character_position(player_char_id_, seat_.position + player_collider_offset_);
+    player_movement_.state.velocity = glm::vec3(0.0f);
+    is_on_ground_ = true;
+    if (!orbit_active_) return;
+    if (seat_.enters) { orbit_yaw_ = seat_.look; orbit_pitch_ = -0.2f; look_rests_ = 10.0f; }
+    else orbit_yaw_ += seat_.turned;
+    if (seat_.follow && look_rests_ > 1.5f) {
+        const float k = 1.0f - std::exp(-2.5f * delta_time);
+        orbit_yaw_ += std::remainder(seat_.look - orbit_yaw_, 6.2831853f) * k;
+        orbit_pitch_ += (-0.2f - orbit_pitch_) * k;
     }
 }
 

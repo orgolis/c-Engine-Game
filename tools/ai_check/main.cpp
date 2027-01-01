@@ -423,6 +423,33 @@ int main() {
                 "and from a terrain onto a platform at its edge");
     }
 
+    // Search after search, as a game with creatures does it: what one leaves behind must not
+    // lead the next astray. On a ground of this size that once ended in a search without an end.
+    {
+        NavTerrain ground;
+        ground.res = 236; ground.size = 236.0f;
+        ground.heights.assign(237u * 237u, 0.0f);
+        ground.closed.assign(236u * 236u, 0);
+        NavMeshBuilder builder;
+        builder.add_terrain(ground);
+        NavMesh nav;
+        REQUIRE(builder.build(nav), "a flat terrain of 236 x 236 cells builds");
+        std::uint32_t seed = 3;
+        const auto next = [&seed](float most) {
+            seed = seed * 1664525u + 1013904223u;
+            return (static_cast<float>(seed >> 8) / 16777216.0f * 2.0f - 1.0f) * most;
+        };
+        int lost = 0;
+        for (int i = 0; i < 6000; ++i) {
+            // (one after the other: the order decides what the numbers are)
+            const float x = next(102.0f), z = next(102.0f), dx = next(14.0f), dz = next(14.0f);
+            const glm::vec3 from(x, 0.0f, z), to = from + glm::vec3(dx, 0.0f, dz);
+            std::vector<glm::vec3> path;
+            if (!nav.find_path(from, to, path) || path_len(path) > glm::length(to - from) * 1.5f + 0.5f) ++lost;
+        }
+        REQUIRE(lost == 0, "6000 searches in a row all come to an end, and arrive");
+    }
+
     std::printf("ai_check: ALL OK (%d checks)\n", g_checks);
     return 0;
 }

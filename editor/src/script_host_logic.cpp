@@ -552,6 +552,21 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
     r.fn("building.take_down", BU, "Take Down", [s](EntityId e, EntityId building) {
         return API && API->take_down && API->take_down(API->ctx, e.id, building.id);
     }, {"Entity", "Building", "Done"}).tip("Takes down what was built. Entity gets back the cost, as the building says, and all that lay in it.");
+    const char* VE = "Gameplay|Vehicles";
+    r.fn("vehicle.enter", VE, "Enter Vehicle", [s](EntityId e, EntityId vehicle) {
+        return API && API->enter_vehicle && API->enter_vehicle(API->ctx, e.id, vehicle.id);
+    }, {"Entity", "Vehicle", "Done"}).tip("Entity sits down in the vehicle, as using it does. No Vehicle: gets out. Done is false when somebody sits in it.");
+    r.pure("vehicle.speed", VE, "Get Vehicle Speed", [s](EntityId e) {
+        return double(API && API->vehicle_speed ? API->vehicle_speed(API->ctx, e.id) : 0.0f);
+    }, {"Vehicle", "Speed"}).tip("In m/s, below 0 backwards. Vehicle may be its driver as well.");
+    r.fn("race.start", VE, "Start Race", [s](EntityId e, std::string track) {
+        return API && API->start_race && API->start_race(API->ctx, e.id, track.c_str());
+    }, {"Entity", "Track", "Done"}).tip("The clock runs, and the first gate shows. Driving through gate 1 does the same. No Track: gives the race up.");
+    r.pure("race.state", VE, "Get Race", [s](EntityId e) {
+        int lap = 0, gate = 0; float time = 0.0f, best = 0.0f;
+        const int state = API && API->race_state ? API->race_state(API->ctx, e.id, &lap, &gate, &time, &best) : 0;
+        return std::make_tuple(state == 1, state == 2, int64_t(lap), int64_t(gate), double(time), double(best));
+    }, {"Entity", "Racing", "Finished", "Lap", "Next Gate", "Time", "Best Lap"}).tip("Where Entity is in its race.");
     start_with(r.pure("weapons.held_value", "Gameplay|Weapons", "Held Weapon Value", [s](EntityId e, std::string key) {
         return double(API && API->held_weapon_value ? API->held_weapon_value(API->ctx, e.id, key.c_str()) : 0.0f);
     }, {"Entity", "Name", "Value"}).tip("A number of the weapon in hand: damage, or melee (1 for a melee weapon). 0 with empty hands."),
