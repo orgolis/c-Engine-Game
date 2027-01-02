@@ -156,6 +156,7 @@ std::shared_ptr<scene::Scene> scene_of_odd_numbers() {
     };
 
     s->SetSkyIntensity(odd(0.1f, 3.0f));
+    s->SetPutAwayBeyond(odd(60.0f, 2000.0f));
     scene::SceneAtmosphere a;
     a.fog = true;
     a.density = odd(0.001f, 0.1f); a.height_base = odd(-20.0f, 20.0f); a.height_falloff = odd(0.01f, 1.0f); a.range = odd(50.0f, 900.0f);

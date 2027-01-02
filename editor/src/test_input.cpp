@@ -73,7 +73,7 @@ void PressTestKeys(EditorState& st, GLFWwindow* window, int frame) {
         } else if (what == "Change") {
             st.editor_scene->MarkModified();
         } else if (what == "Streaming") {
-            SetWorldStreaming(st, !st.world_streaming.enabled());
+            SetWorldStreaming(st, !st.stream_while_editing);
         } else {
             std::stringstream names(what);
             for (std::string name; std::getline(names, name, '+');) {

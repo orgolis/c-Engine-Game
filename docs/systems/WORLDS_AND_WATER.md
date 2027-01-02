@@ -70,8 +70,7 @@ every terrain cell was split along the same diagonal, so a steep bank running
 the other way became a row of alternating facets -- a sawtooth wall, and a
 stepped waterline where the flat surface cut it. Each cell is now split along
 the diagonal whose corners differ least in height (`terrain_piece_mesh.h`,
-however coarse the piece). Not yet handled: two lakes that overlap at the same level
-with different waves still meet in the nearest-surface test; and a joined end
+however coarse the piece). Not yet handled: a joined end
 has no depth test against other water, so it can show over nearer water in
 front of it.
 
@@ -126,6 +125,16 @@ other does not draw there -- one clean surface instead of a ragged mix.
 `GWS_WATER_DEBUG=1..4` shows the grid: current, shore distance, depth, which
 body.
 
+**Large maps** (0.9.76). The grid has 512 points a side over all terrains together: one
+every 2 m over 1 km, but one every 32 m over 16 km. Shores, foam, wet ground and the
+places where rivers run in were blurred there, and a pond could fall between two points and
+have no water. So a second grid of 512 x 512 m with a point every metre lies round the
+camera and follows it. It is built in the background; until the next one is done, the last one
+stays. Farther away, and along its edge more and more, the coarse grid counts. A lake's
+current always comes from the coarse one, because it depends on the whole lake. Play finds the
+shore from the lakes' shapes and the ground itself, however large the map. A map of up to 512 m
+has no fine grid; its one grid is as fine.
+
 **Shores, ripples and wet ground** (0.9.29). The look reads the water field
 in metres, so it is the same from any view:
 - *Foam* lies in a band where the water is shallow and near the shore, and on
@@ -157,7 +166,8 @@ caustics quality for one run, `GWS_CAUSTICS_DEBUG=1|2` shows what the caustics
 pass lights alone, and `GWS_CAUSTICS_SKIP=<step>` leaves out one of its steps
 (`casters`, `receivers`, ...). `GWS_WATER_FFT=0` turns the ocean waves off, and
 `GWS_WATER_GRID_LAKES=0|1` draws no lake or every lake on the big-water grid.
-`GWS_WATER_NO_CULL=1` draws water that is behind something as well.
+`GWS_WATER_NO_CULL=1` draws water that is behind something as well, and
+`GWS_WATER_NO_FINE=1` leaves out the fine grid round the camera.
 `GWS_TEST_WATER_STAMP=1` collects all water in every frame and says so in the
 log when something has changed that would have been missed.
 
@@ -168,7 +178,9 @@ level follows the ground (never rising downstream), and with *Cut the bed
 where it moves* on, a bed is cut along where it now runs (`carve_path` in
 `terrain_hydrology.h`; it only lowers the ground). One undo step puts back the
 path and the ground. *Width at handle* widens or narrows the river around the
-chosen handle.
+chosen handle. *Depth at handle* (0.9.76) digs the bed deeper there or fills it,
+less and less along the river, and leaves the banks. A river that is moved keeps
+the depth of each of its points.
 
 **Joining and editing rivers** (0.9.30):
 - An end placed within 3 m of a lake, the sea or another river joins it. In
@@ -221,9 +233,12 @@ chosen handle.
   It is baked into the terrains (`<scene>.terrain_0.flow` next to the scene,
   512 x 512 each) and used where there is water -- by the surface and by
   Play. One undo step; **Clear settled** goes back to the drawn current.
-  Run it again after editing rivers or the ground (where a river now runs
-  against what was settled -- flipped, say -- its drawn current is used
-  until then). MyGame's River 3 settles in about 10 ms.
+  After a change to the water or the ground it runs again by itself, two
+  seconds after the last one, as long as **Keep settled** is on (0.9.76; it
+  was a click of its own before). That makes no undo step: undoing the change
+  runs it once more. Until then, where a river now runs against what was
+  settled -- flipped, say -- its drawn current is used. So it is in a brook
+  that is not two cells of the grid wide (4 m on a map of 1 km). MyGame's River 3 settles in about 10 ms.
 
 **Bed shape** (next to Width and Bed in the Water tool, and in a river's
 Inspector): the shape the bed is cut across the river, wherever it is cut --
@@ -353,7 +368,7 @@ Ctrl+D). Before, every move was a fixed few centimetres a frame. Test hook:
 | Plants, rocks and trees | each layer's **Draw distance**: 70 to 300 m on a new layer, up to 2 km | Inspector > Terrain > Foliage |
 | The sun's shadows | 60, 120 or 250 m at Low, Medium and High, up to 1 km | Post-Processing > Quality, **Shadow distance** |
 | Fog | the scene's **Range**, 20 m to 20 km. What lies farther gets as much fog as at that distance | Inspector > Scene Environment > Atmosphere |
-| Everything, with World Streaming on | in at 160 m, out at 240 m | fixed ([World Streaming](SCENE-MANAGEMENT-SYSTEM.md#world-streaming)) |
+| Objects, where the scene puts away what is far | 240 m to begin with, back at two thirds of it | Inspector > Scene Environment > Large World ([World Streaming](SCENE-MANAGEMENT-SYSTEM.md#world-streaming)) |
 
 A large number costs no precision ([The camera's depth](LIGHTING-SYSTEM.md#the-cameras-depth-0952)).
 It costs what there is to draw out there. On a map of 16 km with 10,000 objects a frame takes

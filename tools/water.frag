@@ -25,6 +25,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 ripples[24];   // rings: x, z, start time, strength (0: none)
     vec4 map_rect;      // the water map: xy = corner, zw = 1 / extent (z = 0: none)
     vec4 field_rect;    // the water field: the same (0.9.28)
+    vec4 fine_rect;    // the fine level of both, round the camera (0.9.76)
     vec4 debug_view;    // x: 0 off, 1 current, 2 shore distance, 3 depth, 4 which body, 5 normal, 6 view depth
     vec4 waves;         // FFT waves (W5.2): metres per patch, w = 1 when there
     vec4 dry_count;     // x = dry volumes (W6.2)
@@ -93,7 +94,7 @@ void main() {
     if (!is_river && pc.river.y < -0.5 && (!fld.inside || fld.shore < 0.0)) discard;
     // Still water under the land: its plane goes on below the ground round a lake, where only
     // an eye that is down there too sees it. A little within, for the waterline.
-    else if (!is_river && fld.inside && fld.shore < -max(2.0, 1.5 / (u.field_rect.z * float(textureSize(waterField, 0).x)))) discard;
+    else if (!is_river && fld.inside && fld.shore < -max(2.0, 1.5 * fld.texel)) discard;
     // From inside the ground no water shows from underneath: the ground is between. (What falls
     // steeply has no underneath.)
     if (u.resolution.w > 0.5 && cam.y < inWorldPos.y &&

@@ -305,6 +305,7 @@ void every_setting() {
         {"SetName", [](scene::Entity& e) { e.SetName("Old Mill, north = \"9\""); }},
         {"SetTag", [](scene::Entity& e) { e.SetTag("enemy"); }},
         {"SetActive", [](scene::Entity& e) { e.SetActive(false); }},
+        {"SetStaysWhenFar", [](scene::Entity& e) { e.SetStaysWhenFar(true); }},
         {"position", [](scene::Entity& e) { e.GetTransform()->SetLocalPosition({0.1f, -2.0f / 3.0f, 12345.678f}); }},
         {"rotation", [](scene::Entity& e) { e.GetTransform()->SetLocalRotation(glm::angleAxis(0.7f, glm::normalize(glm::vec3(1.0f, 2.0f, 3.0f)))); }},
         {"scale", [](scene::Entity& e) { e.GetTransform()->SetLocalScale({0.3f, 1.7f, -2.0f}); }},

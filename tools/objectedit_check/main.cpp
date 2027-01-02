@@ -150,6 +150,7 @@ const std::vector<Setting>& settings() {
     static const std::vector<Setting> all = {
         {"selected_entity->SetName", [](Entity& o, int i) { o.SetName(pick<string>(i, "Entity", "Crate = 1", "Kiste \xC3\xA4")); }},
         {"selected_entity->SetActive", [](Entity& o, int i) { o.SetActive(i == 0); }},
+        {"selected_entity->SetStaysWhenFar", [](Entity& o, int i) { o.SetStaysWhenFar(i != 0); }},
         {"(tag)", [](Entity& o, int i) { o.SetTag(pick<string>(i, "", "Enemy", "Loot")); }},
         {"transform->SetLocalPosition", [](Entity& o, int i) { o.GetTransform()->SetLocalPosition(pick(i, V3(0.0f), V3(1.1f, -2.2f, 3.3f), V3(1e5f, 0.1f, -7.0f))); }},
         {"transform->SetLocalRotation", [](Entity& o, int i) { o.GetTransform()->SetLocalRotation(pick(i, glm::quat(1, 0, 0, 0), glm::quat(V3(0.3f, 1.0f, -2.0f)), glm::quat(V3(-1.0f, 0.2f, 0.7f)))); }},
@@ -365,6 +366,7 @@ const std::vector<SceneSetting>& scene_settings() {
     static const std::vector<SceneSetting> all = {
         {"scene->SetSkyHdr", [](Scene& s, int i) { s.SetSkyHdr(pick<std::string>(i, "", "assets/sky/noon.hdr", "a b.hdr")); }},
         {"scene->SetSkyIntensity", [](Scene& s, int i) { s.SetSkyIntensity(pick(i, 1.0f, 2.4f, 0.1f)); }},
+        {"scene->SetPutAwayBeyond", [](Scene& s, int i) { s.SetPutAwayBeyond(pick(i, 0.0f, 240.0f, 1500.5f)); }},
         {"scene->SetSkyFixedExposure", [](Scene& s, int i) { s.SetSkyFixedExposure(i != 0); }},
         {"scene->SetAtmosphere", [](Scene& s, int i) { A a; a.fog = i != 0; a.density = pick(i, a.density, 0.03f, 0.05f); s.SetAtmosphere(a); }},
         {"scene->SetLook", [](Scene& s, int i) {        // all of it, each value elsewhere than it is

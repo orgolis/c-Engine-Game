@@ -69,6 +69,7 @@ std::string name_of(const FieldChanges& changes, const std::string& object) {
         {"AUDIO_SRC", "sound"},       {"AUDIO_LISTENER", "ears"},  {"TERRAIN", "terrain"},       {"BIOME", "biomes"},
         {"SCRIPT", "script"},         {"WATER", "water"},          {"FOG_VOLUME", "fog volume"}, {"DRY_VOLUME", "dry volume"},
         {"SKY", "sky"},               {"FOG", "fog"},              {"WIND", "wind"},          {"LOOK", "look"},
+        {"PUT_AWAY", "large world"},  {"STAYS_WHEN_FAR", "large world"},
     };
     if (changes.empty()) return "Edit " + object;
     const FieldChange& c = changes.front();

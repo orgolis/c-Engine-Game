@@ -1,6 +1,7 @@
 #include "water_surfaces.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -15,6 +16,7 @@
 #include "editor_state.h"
 #include "profiler/live_switches.h"
 #include "scene.h"
+#include "scene_playback_manager.h"
 #include "terrain_brushes.h"
 #include "terrain_component.h"
 #include "vulkan/vulkan_water_pass.h"
@@ -128,7 +130,7 @@ static void take_settled_run(EditorState& st, const std::shared_ptr<Scene>& scen
     } else if (job->result.empty()) {
         st.set_status("Settle water: no water that moves");
     } else {
-        const int n = BakeSettled(st, scene, job->result, "Settle water");
+        const int n = BakeSettled(st, scene, job->result, job->by_itself ? nullptr : "Settle water");
         char msg[200];
         std::snprintf(msg, sizeof(msg), "Water settled: %zu places, up to %.1f m/s (%.1f s)",
                       job->result.cells, job->result.max_speed, job->ms / 1000.0);
@@ -146,6 +148,33 @@ static void take_settled_run(EditorState& st, const std::shared_ptr<Scene>& scen
     job.reset();
 }
 
+// Once the water has been settled, a change to it or to the ground makes that current wrong. So it
+// runs again when nothing has changed for two seconds. Opening a scene is no change.
+static void settle_again(EditorState& st, Scene& scene) {
+    if (st.scene_playback_manager && st.scene_playback_manager->IsPlaying()) return;
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (st.water_field != st.settle_seen) {
+        st.settle_seen = st.water_field;
+        const auto grounds = scene.EntitiesWithAny<TerrainComponent>();
+        const bool settled = std::any_of(grounds.begin(), grounds.end(), [](const auto& e) {
+            const auto ground = e ? e->template GetComponent<TerrainComponent>() : nullptr;
+            return ground && ground->HasSettledFlow();
+        });
+        if (!settled || !st.water_field) { st.settle_scene = nullptr; return; }
+        uint64_t shape = 1469598103934665603ull;
+        const auto mix = [&shape](const auto& values) {
+            for (const auto& v : values) shape = (shape ^ static_cast<uint64_t>(static_cast<int64_t>(v * 100.0f))) * 1099511628211ull;
+        };
+        mix(st.water_field->depth);
+        mix(st.water_field->river);
+        if (st.settle_scene != &scene) { st.settle_scene = &scene; st.settle_shape = st.settle_done = shape; }
+        if (shape != st.settle_shape) { st.settle_shape = shape; st.settle_since = now; }
+    }
+    if (!st.settle_keep || !st.settle_scene || st.settle_job || st.settle_shape == st.settle_done || now - st.settle_since < 2.0) return;
+    st.settle_done = st.settle_shape;
+    StartSettling(st, true);
+}
+
 void FeedWater(EditorState& st, VulkanWaterPass& pass, const glm::vec3& eye) {
     namespace ed = schizo::editor;
     const auto scene = st.editor_scene->GetScene();
@@ -160,6 +189,7 @@ void FeedWater(EditorState& st, VulkanWaterPass& pass, const glm::vec3& eye) {
     feed_dry_volumes(pass, *scene, eye);
     st.water_field = pass.field();
     take_settled_run(st, scene);
+    settle_again(st, *scene);
     // The surfaces only when something about them is new.
     const uint64_t settled = ed::settled_water_version(*scene);
     if (pass.begin_surfaces(ed::water_stamp(*scene, ground, settled))) {

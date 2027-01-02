@@ -108,7 +108,7 @@ int main() {
           "was set");
 
     // ---- 3. the world streams around it ------------------------------------
-    // The camera flies far enough to force cells out and an origin rebase in.
+    // The camera flies far enough to leave the guard behind and force an origin rebase.
     // Streaming is the one part that cannot be provoked in a single frame.
     editor::EditorWorldStreaming streaming;
     streaming.set_enabled(true);
@@ -118,7 +118,7 @@ int main() {
     for (int i = 0; i < 400; ++i) {
         camera.x += 4.0f;
         camera.z += 2.0f;
-        const glm::vec3 shift = streaming.update(scn, camera, true);
+        const glm::vec3 shift = streaming.update(scn, {camera}, 240.0f, true);
         if (shift != glm::vec3(0.0f)) {
             camera += shift;
             total_shift += shift;
@@ -131,7 +131,7 @@ int main() {
         agents.update(scn, nav, 1.0f / 60.0f);
     }
 
-    check(streaming.active_cells() > 0, "streaming has live cells around the camera");
+    check(ground->IsActiveInHierarchy(), "the ground stays, wherever the camera is");
     check(streaming.rebase_count() > 0,
           "and the camera travelled far enough to force an origin rebase");
 
@@ -140,15 +140,15 @@ int main() {
     // because it is not in the world any more, not because the rebase broke it.
     // Bring the camera back, the way a player who wandered off and returned
     // would, and the guard has to come back with it.
-    check(streaming.streamed_out() > 0,
-          "streaming actually unloaded entities the camera left behind");
+    check(streaming.put_away() > 0,
+          "streaming actually put away what the camera left behind");
     check(!guard->IsActiveInHierarchy(),
           "including the guard, which is why it stopped walking");
     check(guard->IsActive() && guard->IsSwitchedOn(),
           "without touching its own switch, which the scene file keeps");
 
     for (int i = 0; i < 30; ++i)
-        streaming.update(scn, guard->GetTransform()->GetWorldPosition() + glm::vec3(0, 20, 0), true);
+        streaming.update(scn, {guard->GetTransform()->GetWorldPosition() + glm::vec3(0, 20, 0)}, 240.0f, true);
     check(guard->IsActiveInHierarchy(), "and coming back re-activates it");
 
     // ---- 4. THE WHOLE SENTENCE, after all of that ---------------------------
@@ -176,9 +176,9 @@ int main() {
               "having survived a rebase of real magnitude, not a no-op");
     }
 
-    std::printf("\n  navmesh: %zu tris (%d shapes skipped) | cells: %zu active | "
+    std::printf("\n  navmesh: %zu tris (%d shapes skipped) | put away: %zu | "
                 "rebases: %zu | shift: (%.0f, %.0f)\n",
-                nav.tri_count(), static_cast<int>(stats.skipped_shapes), streaming.active_cells(),
+                nav.tri_count(), static_cast<int>(stats.skipped_shapes), streaming.put_away(),
                 streaming.rebase_count(), total_shift.x, total_shift.z);
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

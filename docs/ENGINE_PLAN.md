@@ -153,13 +153,12 @@ GPU; and a floating origin for large worlds. See
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [WLD-1] | Load the world's cells in the background | Partial | a cell is the entities inside it, switched on and off; nothing is loaded or freed | M |
+| [WLD-1] | Load the world's cells in the background | Partial | what is far is put away, as a setting of the scene; nothing is loaded or freed, which would gain about 100 MB for 20,000 objects | M |
 | [WLD-2] | Merged far geometry (HLOD), simpler far materials | Missing | | L |
-| [WLD-3] | Several terrains as one large world | Partial | needs WLD-1 and WLD-6 | L |
+| [WLD-3] | Several terrains as one large world | Partial | needs WLD-1 | L |
 | NEW-26 | Terrains of more than 2,048 cells a side | Missing | on 16 km a cell is 8 m wide. A larger one loads with wrong heights, without a word | M |
 | [WLD-4] | Day and night | Missing | a clock that moves the sun, the sky and the fog, and that a game can read | M |
 | [WLD-5] | Weather | Missing | rain, snow, wetness, wind | M |
-| [WLD-6] | Water for larger worlds | Partial | one 512² map covers all terrains and is rebuilt on the main thread (29 ms). Wanted: a tile per terrain, built in the background. Also: a depth per river point, finer flow in streams under 2 m, Settle that runs again by itself, two lakes at one level | M |
 | [WLD-7] | Foliage that is left | Partial | branches that swing back, stiffness per layer, tree bricks kept on disk, drawing front to back, far trees in ray tracing, imported trees on the GPU path, plants that slow a walker, a flight test that looks for popping | M |
 | [WLD-8] | Sound of a place | Missing | per biome | S |
 
@@ -467,7 +466,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [WLD-3]: https://github.com/orgolis/c-Engine-Game/issues/135
 [WLD-4]: https://github.com/orgolis/c-Engine-Game/issues/134
 [WLD-5]: https://github.com/orgolis/c-Engine-Game/issues/133
-[WLD-6]: https://github.com/orgolis/c-Engine-Game/issues/132
 [WLD-7]: https://github.com/orgolis/c-Engine-Game/issues/131
 [WLD-8]: https://github.com/orgolis/c-Engine-Game/issues/130
 [AI-4]: https://github.com/orgolis/c-Engine-Game/issues/126

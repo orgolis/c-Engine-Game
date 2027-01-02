@@ -22,6 +22,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 ripples[24];
     vec4 map_rect;     // the water map: xy = corner, zw = 1 / extent (z = 0: none)
     vec4 field_rect;   // the water field (0.9.28)
+    vec4 fine_rect;    // the fine level of both, round the camera (0.9.76)
     vec4 debug_view;
     vec4 waves;        // FFT waves (W5.2): metres per patch, w = 1 when there
 } u;

@@ -62,7 +62,9 @@ inline uint64_t water_map_key(const std::vector<ShapedRiver>& rivers, const std:
 
 /// Build the map over the rivers' joined stretches (where calm < 1), with a
 /// margin. Rivers without a join leave it empty.
-inline WaterMap build_water_map(const std::vector<ShapedRiver>& rivers, const std::vector<RiverLook>& looks) {
+/// `only` (world x0, z0, x1, z1): just what of them lies there, over exactly that.
+inline WaterMap build_water_map(const std::vector<ShapedRiver>& rivers, const std::vector<RiverLook>& looks,
+                                const glm::vec4* only = nullptr) {
     WaterMap m;
     glm::vec2 lo(1e30f), hi(-1e30f);
     for (const ShapedRiver& r : rivers)
@@ -73,6 +75,11 @@ inline WaterMap build_water_map(const std::vector<ShapedRiver>& rivers, const st
                 hi = glm::max(hi, p + glm::vec2(r.path[i].w * 2.0f + 4.0f));
             }
     if (hi.x <= lo.x) return m;
+    if (only) {
+        if (hi.x < only->x || hi.y < only->y || lo.x > only->z || lo.y > only->w) return m;
+        lo = glm::vec2(only->x, only->y);
+        hi = glm::vec2(only->z, only->w);
+    }
     // At least 0.1 m texels; square-ish cover is not needed (x and z apart).
     const float n = static_cast<float>(WaterMap::kSize);
     hi = glm::max(hi, lo + glm::vec2(n * 0.1f));
@@ -190,6 +197,23 @@ struct WaterField {
     }
 };
 
+/// The fine grid (0.9.76). One grid over all terrains is coarse on a large map: 32 m a texel over
+/// 16 km. So a second one of this many metres lies round the camera. It moves in steps once
+/// the eye is a good way from its middle, and never past the edge of `all`. Empty where the grid
+/// over everything is fine enough itself. `now`: where it is (empty: nowhere yet).
+inline constexpr float kFineWater = 512.0f;
+inline glm::vec4 fine_water_rect(const glm::vec4& all, const glm::vec2& eye, const glm::vec4& now) {
+    const glm::vec2 lo(all.x, all.y), hi(all.z, all.w), size = hi - lo;
+    if (std::min(size.x, size.y) < kFineWater || std::max(size.x, size.y) < 1.5f * kFineWater) return glm::vec4(0.0f);
+    constexpr float half = kFineWater * 0.5f, step = 32.0f;
+    const auto inside = [&](const glm::vec2& p) { return glm::clamp(p, lo + half, hi - half); };
+    const glm::vec2 wanted = inside(eye), middle = (glm::vec2(now.x, now.y) + glm::vec2(now.z, now.w)) * 0.5f;
+    if (now.z > now.x && now.x >= lo.x && now.y >= lo.y && now.z <= hi.x && now.w <= hi.y &&
+        std::max(std::abs(wanted.x - middle.x), std::abs(wanted.y - middle.y)) < 96.0f) return now;
+    const glm::vec2 m = inside(glm::round(wanted / step) * step);
+    return glm::vec4(m - half, m + half);
+}
+
 /// The settled current at world xz (W4.6), or false where there is none.
 using SettledAt = std::function<bool(const glm::vec2&, glm::vec2&)>;
 
@@ -214,11 +238,14 @@ inline uint64_t water_field_key(const WaterSet& set, const std::vector<ShapedRiv
 
 /// Build the field over `rect` (world x0, z0, x1, z1). `still_ok(i)`: which
 /// still bodies take part (all when empty). `settled`: a Settle water run's
-/// current (W4.6), taken wherever there is water and it has one.
+/// current (W4.6), taken wherever there is water and it has one. `over`: the field over
+/// everything, for a fine one over a part of it. A lake's current comes from there, because it
+/// depends on the whole lake, and so do distances that reach past the part's edge.
 inline WaterField build_water_field(const WaterSet& set, const std::vector<ShapedRiver>& rivers,
                                     const glm::vec4& rect,
                                     const std::function<bool(size_t)>& still_ok = {},
-                                    const SettledAt& settled = {}) {
+                                    const SettledAt& settled = {},
+                                    const WaterField* over = nullptr) {
     WaterField f;
     if (rect.z <= rect.x || rect.w <= rect.y) return f;
     constexpr int N = WaterField::kSize;
@@ -269,6 +296,11 @@ inline WaterField build_water_field(const WaterSet& set, const std::vector<Shape
     }
 
     // Rivers: as drawn (to where they ease into still water), above what is there.
+    // A Settle water run works on the grid over everything. A stream that is not two cells of
+    // it wide has no current of its own there, so it keeps the one along its path (0.9.76).
+    const glm::vec2 settle_cell = over && !over->empty() ? over->texel() : tx;
+    const float     settle_half = std::max(settle_cell.x, settle_cell.y);
+    std::vector<uint8_t> brook(count, 0);
     for (const ShapedRiver& r : rivers) {
         const size_t np = r.path.size();
         for (size_t i = 0; i + 1 < np; ++i) {
@@ -292,6 +324,7 @@ inline WaterField build_water_field(const WaterSet& set, const std::vector<Shape
                     if (f.level[ti] > lv + 0.1f) continue;   // under still water
                     f.level[ti] = std::max(f.level[ti], lv);
                     f.river[ti] = 1;
+                    brook[ti] = P.w + (Q.w - P.w) * t < settle_half;
                     f.flow[ti] = r.flow[i] + (r.flow[i + 1] - r.flow[i]) * t;
                 }
         }
@@ -350,6 +383,36 @@ inline WaterField build_water_field(const WaterSet& set, const std::vector<Shape
         for (float& d : f.land) d = std::min(d, 1e4f);
     }
 
+    if (over) {
+        for (int z = 0; z < N; ++z)
+            for (int x = 0; x < N; ++x) {
+                const size_t i = static_cast<size_t>(z) * N + x;
+                const glm::vec2 p = centre(x, z), at = (p - over->origin) / over->texel() - 0.5f;
+                const long there = over->index(p);
+                if (there < 0) continue;
+                // Nothing nearer than the edge has been missed; past it, the other one knows.
+                const float edge = std::min((std::min(x, N - 1 - x) + 0.5f) * tx.x, (std::min(z, N - 1 - z) + 0.5f) * tx.y);
+                float shore = 0.0f, land = 0.0f, part = 0.0f;
+                glm::vec2 current(0.0f);
+                const glm::ivec2 c(glm::floor(at));
+                const glm::vec2 t = at - glm::vec2(c);
+                for (int k = 0; k < 4; ++k) {
+                    const int ox = std::clamp(c.x + (k & 1), 0, N - 1), oz = std::clamp(c.y + (k >> 1), 0, N - 1);
+                    const size_t o = static_cast<size_t>(oz) * N + ox;
+                    const float share = ((k & 1) ? t.x : 1.0f - t.x) * ((k >> 1) ? t.y : 1.0f - t.y);
+                    shore += over->shore[o] * share;
+                    land  += over->land[o] * share;
+                    if (f.body[i] > 0 && over->body[o] == f.body[i] && !over->river[o]) { current += over->flow[o] * share; part += share; }
+                }
+                if (f.shore[i] > edge) f.shore[i] = std::max(edge, std::min(f.shore[i], shore));
+                if (f.land[i] > edge && land < f.land[i]) {
+                    f.land[i] = std::max(edge, land);
+                    f.near_level[i] = over->near_level[static_cast<size_t>(there)];
+                }
+                if (!f.river[i] && part > 1e-3f) f.flow[i] = current / part;
+            }
+    }
+
     // Lake currents (W2.3): in each still body, from where rivers run in
     // (sources) to where they run out (sinks). Both: the flow of a potential
     // (relaxed Laplace); only one kind: along the way to / from it, dying
@@ -358,7 +421,7 @@ inline WaterField build_water_field(const WaterSet& set, const std::vector<Shape
     std::vector<std::vector<Port>> ports(set.still.size());
     for (const ShapedRiver& r : rivers) {
         const size_t np = r.path.size();
-        if (np < 2) continue;
+        if (np < 2 || over) continue;
         auto add = [&](size_t k, bool in) {
             const glm::vec4& q = r.path[k];
             const long ti = f.index(glm::vec2(q.x, q.z));
@@ -488,7 +551,7 @@ inline WaterField build_water_field(const WaterSet& set, const std::vector<Shape
             for (int x = 0; x < N; ++x) {
                 const size_t i = static_cast<size_t>(z) * N + x;
                 glm::vec2 v;
-                if (f.level[i] <= -1e29f || !settled(centre(x, z), v)) continue;
+                if (f.level[i] <= -1e29f || brook[i] || !settled(centre(x, z), v)) continue;
                 const glm::vec2 d = f.flow[i];
                 const float dl = glm::length(d), vl = glm::length(v);
                 if (dl > 0.05f && vl > 1e-4f && glm::dot(d, v) < -0.5f * dl * vl) continue;

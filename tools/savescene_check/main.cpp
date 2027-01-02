@@ -30,6 +30,10 @@
 #include "timeline_panel.h"
 #include "unsaved_question.h"
 #include "world_streaming.h"
+#include "mesh_renderer_component.h"
+#include "camera_component.h"
+#include "water_component.h"
+#include "light_component.h"
 
 #include "assets/permanent_id.h"
 #include "ecs/components.h"
@@ -435,7 +439,7 @@ void check_streaming(const fs::path& dir) {
     editor::EditorScene ed;
     ed.SetEcsBridge(&bridge);
     const auto scene = ed.GetScene();
-    for (const char* n : {"Near", "Far", "Off", "Off and far", "Child"}) scene->CreateEntity(n);
+    for (const char* n : {"Near", "Far", "Off", "Off and far", "Child"}) scene->CreateEntity(n)->AddComponent<scene::MeshRendererComponent>();
     named(ed, "Far")->GetTransform()->SetLocalPosition({5000.1f, 0.0f, -3000.7f});
     named(ed, "Off and far")->GetTransform()->SetLocalPosition({-4000.3f, 1.0f, 0.0f});
     named(ed, "Child")->SetParent(named(ed, "Far"));
@@ -458,7 +462,7 @@ void check_streaming(const fs::path& dir) {
     streaming.set_enabled(true);
     const auto fly = [&](glm::vec3 to, bool playing) {
         glm::vec3 moved(0.0f);
-        for (int i = 0; i < 5; ++i) { const glm::vec3 s = streaming.update(scene, to, playing); to += s; moved += s; }
+        for (int i = 0; i < 5; ++i) { const glm::vec3 s = streaming.update(scene, {to}, 240.0f, playing); to += s; moved += s; }
         bridge.sync_and_run(scene);
         return moved;
     };
@@ -486,6 +490,75 @@ void check_streaming(const fs::path& dir) {
               glm::distance(named(ed, "Near")->GetTransform()->GetLocalPosition(), near_at) < 0.01f, "and back when the game stops");
     streaming.restore_all(scene);
     for (const auto& f : fs::recursive_directory_iterator(dir)) if (f.is_regular_file()) fs::remove(f.path());
+}
+
+// What is far is put away, and what must always be there is not.
+void check_put_away() {
+    std::printf("\nWorld Streaming puts away what is far:\n");
+    editor::EditorScene ed;
+    const auto scene = ed.GetScene();
+    const auto put = [&](const char* name, glm::vec3 at, std::shared_ptr<scene::Entity> below = nullptr) {
+        auto e = scene->CreateEntity(name);
+        if (below) e->SetParent(below);
+        e->GetTransform()->SetLocalPosition(at);
+        return e;
+    };
+    const auto box = [&](const char* name, glm::vec3 at, std::shared_ptr<scene::Entity> below = nullptr) {
+        auto e = put(name, at, below);
+        e->AddComponent<scene::MeshRendererComponent>();
+        return e;
+    };
+    put("Sun", {900, 50, 0})->AddComponent<scene::LightComponent>(scene::LightType::Directional);
+    put("Lamp", {900, 5, 0})->AddComponent<scene::LightComponent>(scene::LightType::Point);
+    put("Ground", {900, 0, 0})->AddComponent<scene::TerrainComponent>();
+    put("Sea", {900, 0, 0})->AddComponent<scene::WaterComponent>();
+    put("Camera", {900, 0, 0})->AddComponent<scene::CameraComponent>();
+    box("Player", {900, 0, 0});
+    put("Game rules", {900, 0, 0});
+    box("Mountain", {900, 0, 0})->GetTransform()->SetLocalScale({400, 90, 400});
+    box("Beacon", {900, 0, 0})->SetStaysWhenFar(true);
+    const auto row = put("Houses", {0, 0, 0});
+    box("House here", {10, 0, 0}, row);
+    box("House there", {900, 0, 0}, row);
+    const auto car = box("Car", {900, 0, 0});
+    put("Seat", {0, 1, 0}, car);
+    const auto bus = box("Bus", {900, 0, 0});
+    put("Bus camera", {0, 2, 0}, bus)->AddComponent<scene::CameraComponent>();
+    for (const char* n : {"Rock", "Cliff"}) {
+        auto e = put(n, {900, 0, 0});
+        e->GetMeshComponent()->use_asset_mesh = true;
+        e->GetMeshComponent()->mesh_path = n;
+    }
+    editor::EditorWorldStreaming streaming;
+    streaming.set_enabled(true);
+    float cliff = -1.0f;
+    const auto reach = [&cliff](const scene::Entity& e) { return e.GetName() == "Cliff" ? cliff : 1.0f; };
+    const auto look = [&](std::vector<glm::vec3> from) { streaming.update(scene, from, 240.0f, false, reach); };
+    const auto here = [&](const char* n) { return scene->GetEntityByName(n)->IsActiveInHierarchy(); };
+    look({{0, 2, 0}});
+    bool all = true;
+    for (const char* n : {"Sun", "Ground", "Sea", "Camera", "Player", "Game rules", "Mountain", "Beacon"}) {
+        if (!here(n)) { std::printf("    %s is gone\n", n); all = false; }
+    }
+    check(all, "the sun, the ground, water, cameras, the player, what only the game knows, what is large and what is told to stay");
+    check(!here("Lamp") && !here("Rock"), "a lamp and a model go");
+    check(here("House here") && !here("House there") && here("Houses"), "a row of houses: each for itself");
+    check(!here("Car") && !here("Seat"), "a car goes with its seat");
+    check(here("Bus camera") && here("Bus"), "but not when a camera hangs on it");
+    check(here("Cliff"), "a model nobody knows the size of stays");
+    cliff = 3.0f;
+    look({{0, 2, 0}});
+    check(!here("Cliff"), "until it is known");
+    look({{690, 2, 0}});
+    check(!here("Rock"), "210 m away it is still gone");
+    look({{745, 2, 0}});
+    check(here("Rock") && here("Car") && here("Seat"), "155 m away it is back, and the car with its seat");
+    look({{690, 2, 0}});
+    check(here("Rock"), "and stays at 210 m: nothing comes and goes at the border");
+    look({{0, 2, 0}, {900, 0, 30}});
+    check(here("Rock") && here("House there") && here("House here"), "another player counts as well");
+    streaming.restore_all(scene);
+    check(here("Rock") && streaming.put_away() == 0, "switched off, all of it is back");
 }
 
 // ---- names that are not English -----------------------------------------------
@@ -691,6 +764,7 @@ int main() {
     check_scene(dir / "scene");
     check_ids(dir / "ids");
     check_streaming(dir / "streaming");
+    check_put_away();
     ImGui::DestroyContext();
     check_names(dir);
     check_old_logic(dir / "scene");

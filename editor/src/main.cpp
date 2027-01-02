@@ -1078,18 +1078,13 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             // objects away, and hiding parts of the scene someone is editing
             // would be a bug.
             {
-                bool streaming = editor_state.world_streaming.enabled();
-                if (ImGui::MenuItem("World Streaming", nullptr, &streaming)) {
-                    SetWorldStreaming(editor_state, streaming);
-                }
-                if (editor_state.world_streaming.enabled()) {
-                    const auto& ws = editor_state.world_streaming;
-                    ImGui::MenuItem(("  cells: " + std::to_string(ws.loaded_cells()) +
-                                     " loaded, " + std::to_string(ws.streamed_out()) +
-                                     " entities streamed out").c_str(), nullptr, false, false);
-                    ImGui::MenuItem(("  rebases: " + std::to_string(ws.rebase_count())).c_str(),
-                                    nullptr, false, false);
-                }
+                bool streaming = editor_state.stream_while_editing;
+                if (ImGui::MenuItem("World Streaming", nullptr, &streaming)) SetWorldStreaming(editor_state, streaming);
+                ImGui::SetItemTooltip("Puts away what is far from the camera, here in the editor, to see what it does.\n"
+                                      "For the game it is a setting of the scene: click an empty spot in the\n"
+                                      "Scene Hierarchy, then Large World in the Inspector.");
+                if (const auto& ws = editor_state.world_streaming; ws.enabled())
+                    ImGui::TextDisabled("  %zu objects put away, world moved %zu times", ws.put_away(), ws.rebase_count());
             }
 
             // Snapping (4.7). In the Tools menu AND on Ctrl, because a step
@@ -2474,7 +2469,12 @@ void ShowViewport(EditorState& editor_state) {
                             }
                         }
                     }
+                    // A click only chooses a handle: it is moved once the mouse has. What the mouse is over then
+                    // is the river's bed, not the handle itself, so it keeps the way between the two.
+                    static bool      drag_moves = false, drag_has_way = false;
+                    static glm::vec2 drag_way{0.0f};
                     if (!editor_state.river_dragging && hover >= 0 && in_view && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                        drag_moves = drag_has_way = false;
                         editor_state.river_dragging   = true;
                         editor_state.river_edit_point = hover;
                         editor_state.river_path_before = rwc->GetPath();
@@ -2515,6 +2515,13 @@ void ShowViewport(EditorState& editor_state) {
                                 const float t = (rbase.y + before[ci].z - ro.y) / rd.y;
                                 if (t > 0.0f) { hit = true; target = ro + rd * t; }
                             }
+                            if (hit && !drag_has_way) {
+                                drag_has_way = true;
+                                drag_way = glm::vec2(rbase.x, rbase.z) + editor_state.river_drag_from - glm::vec2(target.x, target.z);
+                            }
+                            if (hit) { target.x += drag_way.x; target.z += drag_way.y; }
+                            drag_moves = drag_moves || ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f);
+                            hit = hit && drag_moves;
                             // An end dragged near water joins it (W4.1); Ctrl: as dragged.
                             editor_state.river_drag_snap_level = std::numeric_limits<float>::quiet_NaN();
                             editor_state.river_drag_snap_name.clear();
@@ -2552,6 +2559,9 @@ void ShowViewport(EditorState& editor_state) {
                                 rwc->SetPath(std::move(np));
                                 editor_state.editor_scene->MarkModified();
                             }
+                        } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !drag_moves) {
+                            editor_state.river_dragging = false;
+                            editor_state.river_heights_before = {};
                         } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
                             // Released: the level follows the ground it moved onto
                             // (never rising downstream), and the bed is cut there.
@@ -2587,9 +2597,19 @@ void ShowViewport(EditorState& editor_state) {
                                     cut.push_back(glm::vec4(rbase.x + np[i].x - tbase.x, rbase.z + np[i].y - tbase.z,
                                                             rbase.y + np[i].z - tbase.y, np[i].w));
                             rwc->SetPath(np);
-                            if (rtc && editor_state.river_carve_on_edit && !editor_state.river_heights_before.empty())
+                            if (rtc && editor_state.river_carve_on_edit && !editor_state.river_heights_before.empty()) {
+                                // As deep as each of its points was before it moved.
+                                std::vector<glm::vec4> was;
+                                for (size_t i = 0; i < np.size() && i < before.size(); ++i)
+                                    if (weight(i) > 0.0f)
+                                        was.push_back(glm::vec4(rbase.x + before[i].x - tbase.x, rbase.z + before[i].y - tbase.z,
+                                                                rbase.y + before[i].z - tbase.y, before[i].w));
+                                std::vector<float> depths = schizo::scene::path_depths(std::as_const(*rtc), was);
+                                for (float& d : depths)
+                                    if (d < 0.1f) d = 0.7f * depth;
                                 schizo::scene::carve_path(*rtc, cut, 0.7f * depth, 0.3f * depth,
-                                                          schizo::scene::river_bed_from_int(rwc->GetRiverBed()));
+                                                          schizo::scene::river_bed_from_int(rwc->GetRiverBed()), &depths);
+                            }
                             const uint32_t rid = rsel->GetId(), tid = editor_state.river_drag_terrain;
                             using Heights = schizo::editor::GridChange<float>;
                             const auto dug = std::make_shared<const Heights>(rtc && !editor_state.river_heights_before.empty()
@@ -6058,20 +6078,8 @@ int main(int argc, char** argv) {
             // the scene and the GPU is legal.
             editor_state.tasks.poll();
 
-            // World streaming + floating origin, driven by the camera the picture is
-            // taken with (3.3). The rebase shift comes back out because this owns the
-            // camera: applying it to entities but not the camera would make the
-            // world appear to teleport.
-            if (editor_state.world_streaming.enabled()) {
-                GWS_PROFILE_ZONE("world_streaming");
-                const auto* pm = editor_state.scene_playback_manager.get();
-                const bool playing = pm && pm->IsPlaying();
-                glm::vec3 eye = editor_state.viewport_camera.GetPosition();
-                if (playing)
-                    if (auto* cam = editor_state.scene_playback_manager->GetPlaybackCamera(); cam && cam->GetTransform())
-                        eye = cam->GetTransform()->GetWorldPosition();
-                FollowOriginShift(editor_state, editor_state.world_streaming.update(editor_state.editor_scene->GetScene(), eye, playing));
-            }
+            // What is far is put away, and the world stays near its origin (world_streaming.h).
+            schizo::editor::StreamWorld(editor_state);
             // Also from a Stop, or from switching streaming off, in the last frame.
             const glm::vec3 origin_shift_this_frame = std::exchange(editor_state.origin_shift, glm::vec3(0.0f));
             if (origin_shift_this_frame != glm::vec3(0.0f)) {

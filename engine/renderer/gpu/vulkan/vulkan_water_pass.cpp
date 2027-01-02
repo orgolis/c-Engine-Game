@@ -1005,6 +1005,7 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
     flush_grid(cmd, field_grid_);
     u.map_rect = map_grid_.ready ? map_rect_ : glm::vec4(0.0f);
     u.field_rect = field_grid_.ready ? field_rect_ : glm::vec4(0.0f);
+    u.fine_rect = field_grid_.ready && field_rect_.z > 0.0f ? fine_rect_ : glm::vec4(0.0f);
     u.debug = glm::vec4(static_cast<float>(debug_view_), 0.0f, 0.0f, 0.0f);
     // The FFT waves (W5.2): outside the render pass, once a frame -- only
     // when some water has them (GWS_WATER_FFT=0: the sines everywhere).
@@ -1180,10 +1181,10 @@ float VulkanWaterPass::surface_offset(const glm::vec2& p) const {
     if (!find_camera_water(glm::vec3(p.x, -1e30f, p.y), pc, level) || pc.river.x > 0.5f) return 0.0f;
     // Smaller in the shallows, flat at the shore (water_swell.glsl swell_shoal).
     float shoal = 1.0f;
-    if (field_copy_) {
-        const long i = field_copy_->index(p);
-        if (i >= 0 && std::abs(static_cast<float>(field_copy_->body[static_cast<size_t>(i)]) - pc.river.w) < 0.5f) {
-            const float d = field_copy_->depth[static_cast<size_t>(i)];
+    if (const auto& field = fine_copy_ && fine_copy_->index(p) >= 0 ? fine_copy_ : field_copy_) {
+        const long i = field->index(p);
+        if (i >= 0 && std::abs(static_cast<float>(field->body[static_cast<size_t>(i)]) - pc.river.w) < 0.5f) {
+            const float d = field->depth[static_cast<size_t>(i)];
             auto smooth = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); };
             shoal = smooth(0.0f, 0.35f, d) * glm::mix(0.45f, 1.0f, smooth(0.0f, 0.5f * std::max(pc.p0.w, 0.1f), d));
         }
@@ -1351,6 +1352,7 @@ void VulkanWaterPass::update_rivers() {
         field_stale_ = true;
     }
     if (field_stale_) update_field();
+    update_fine();
 }
 
 // Which river each one runs into, then each shaped (scene/water_shape.h), after those it joins;
@@ -1406,6 +1408,18 @@ void VulkanWaterPass::shape_rivers() {
     std::vector<uint32_t>().swap(river_indices_);
 }
 
+namespace {
+// The map as the card has it.
+void pack_map(const schizo::scene::water::WaterMap& m, uint16_t* to) {
+    constexpr size_t layer = static_cast<size_t>(schizo::scene::water::WaterMap::kSize) * schizo::scene::water::WaterMap::kSize;
+    if (m.empty()) { std::memset(to, 0, layer * 3 * 4 * sizeof(uint16_t)); return; }
+    const std::vector<glm::vec4>* layers[3] = {&m.a, &m.b, &m.c};
+    for (size_t l = 0; l < 3; ++l)
+        for (size_t i = 0; i < layer; ++i)
+            for (int k = 0; k < 4; ++k) to[(l * layer + i) * 4 + static_cast<size_t>(k)] = glm::packHalf1x16((*layers[l])[i][k]);
+}
+}  // namespace
+
 // The water map (W2.0): rebuilt only when the rivers change.
 void VulkanWaterPass::update_map() {
     if (!map_grid_.image) return;
@@ -1419,21 +1433,8 @@ void VulkanWaterPass::update_map() {
     map_key_ = key;
     GWS_PROFILE_ZONE("water.map");
     const sw::WaterMap m = sw::build_water_map(shaped_, looks);
-    uint16_t* dst = map_grid_.begin_write();
-    const size_t layer = static_cast<size_t>(sw::WaterMap::kSize) * sw::WaterMap::kSize;
-    if (m.empty()) {
-        std::memset(dst, 0, layer * 3 * 4 * sizeof(uint16_t));
-        map_rect_ = glm::vec4(0.0f);
-    } else {
-        const std::vector<glm::vec4>* layers[3] = {&m.a, &m.b, &m.c};
-        for (int l = 0; l < 3; ++l)
-            for (size_t i = 0; i < layer; ++i) {
-                const glm::vec4& v = (*layers[l])[i];
-                uint16_t* o = dst + (static_cast<size_t>(l) * layer + i) * 4;
-                for (int k = 0; k < 4; ++k) o[k] = glm::packHalf1x16(v[k]);
-            }
-        map_rect_ = glm::vec4(m.origin, 1.0f / m.extent.x, 1.0f / m.extent.y);
-    }
+    pack_map(m, map_grid_.begin_write());
+    map_rect_ = m.empty() ? glm::vec4(0.0f) : glm::vec4(m.origin, 1.0f / m.extent.x, 1.0f / m.extent.y);
 }
 
 // The water field (W2.1), being built: what it is made of, copied, and then the field as the card
@@ -1449,13 +1450,37 @@ struct VulkanWaterPass::FieldWork {
     std::vector<float>     ground;      // in the middle of each texel; kNone: there is none
     std::vector<glm::vec2> settled;     // the same for a Settle water run's current; empty: there was none
 
+    // The fine level: the field over everything, and the rivers' looks for its part of the map.
+    std::shared_ptr<const schizo::scene::water::WaterField> over;
+    std::vector<schizo::scene::water::RiverLook>            looks;
+
     std::shared_ptr<schizo::scene::water::WaterField> field;
     std::vector<uint16_t>  packed;      // the two layers of the picture
+    std::vector<uint16_t>  map;         // the fine level: the map's three
     std::vector<uint32_t>  wet_sum;     // wet texels summed, to skip dry grid nodes (W5.1)
     double                 ms = 0.0;
 
     glm::vec2 middle(size_t x, size_t z) const {
         return glm::vec2(rect) + (glm::vec2(x, z) + 0.5f) * ((glm::vec2(rect.z, rect.w) - glm::vec2(rect)) / static_cast<float>(N));
+    }
+    /// The ground and the settled current in some rows.
+    void read(const VulkanWaterPass& pass, size_t from, size_t to) {
+        if (ground.empty()) {
+            ground.assign(kAll, kNone);
+            if (pass.settled_at_) settled.assign(kAll, glm::vec2(kNone));
+        }
+        const auto row = [&pass, this, from](size_t i) {
+            const size_t z = from + i;
+            for (size_t x = 0; x < static_cast<size_t>(N); ++x) {
+                const glm::vec2 p = middle(x, z);
+                float h = 0.0f;
+                if (pass.ground_height_ && pass.ground_height_(p.x, p.y, h)) ground[z * N + x] = h;
+                glm::vec2 v;
+                if (!settled.empty() && pass.settled_at_ && pass.settled_at_(p, v)) settled[z * N + x] = v;
+            }
+        };
+        if (auto& jobs = gws::jobs::JobSystem::instance(); jobs.initialized()) jobs.parallel_for(0, to - from, [&row](size_t i) { row(i); });
+        else for (size_t i = 0; i < to - from; ++i) row(i);
     }
     size_t at(const glm::vec2& p) const {
         const glm::vec2 t = (p - glm::vec2(rect)) / (glm::vec2(rect.z, rect.w) - glm::vec2(rect)) * static_cast<float>(N);
@@ -1468,8 +1493,12 @@ struct VulkanWaterPass::FieldWork {
         set.ground = [this](float x, float z, float& h) { h = ground[at({x, z})]; return h > -1e29f; };
         sw::SettledAt current;
         if (!settled.empty()) current = [this](const glm::vec2& p, glm::vec2& v) { v = settled[at(p)]; return v.x > -1e29f; };
-        field = std::make_shared<sw::WaterField>(sw::build_water_field(set, rivers, rect, {}, current));
+        field = std::make_shared<sw::WaterField>(sw::build_water_field(set, rivers, rect, {}, current, over.get()));
         const sw::WaterField& f = *field;
+        if (over) {
+            map.resize(kAll * 3 * 4);
+            pack_map(sw::build_water_map(rivers, looks, &rect), map.data());
+        }
         packed.resize(kAll * 2 * 4);
         for (size_t i = 0; i < kAll; ++i) {
             const bool wet = f.level[i] > -1e29f;
@@ -1499,7 +1528,16 @@ void VulkanWaterPass::build_field_beside() {
     field_builder_->start(1);
 }
 
+void VulkanWaterPass::drop_fine() {
+    fine_rect_ = fine_at_ = glm::vec4(0.0f);
+    fine_key_ = 0;
+    fine_work_.reset();
+    fine_copy_.reset();
+    fine_wet_sum_.clear();
+}
+
 void VulkanWaterPass::drop_field() {
+    drop_fine();
     field_rect_ = glm::vec4(0.0f);
     field_wet_sum_.clear();
     if (field_copy_) { field_copy_.reset(); ++field_serial_; }
@@ -1529,20 +1567,7 @@ void VulkanWaterPass::update_field() {
     work->rivers = shaped_;
     work->rect   = ground_rect_;
     // The ground changes under a brush, so it is read here and now. The rest needs only this.
-    constexpr size_t N = FieldWork::N;
-    work->ground.assign(FieldWork::kAll, FieldWork::kNone);
-    if (settled_at_) work->settled.assign(FieldWork::kAll, glm::vec2(FieldWork::kNone));
-    const auto row = [this, w = work.get()](size_t z) {
-        for (size_t x = 0; x < N; ++x) {
-            const glm::vec2 p = w->middle(x, z);
-            float h = 0.0f;
-            if (ground_height_ && ground_height_(p.x, p.y, h)) w->ground[z * N + x] = h;
-            glm::vec2 v;
-            if (settled_at_ && settled_at_(p, v)) w->settled[z * N + x] = v;
-        }
-    };
-    if (auto& jobs = gws::jobs::JobSystem::instance(); jobs.initialized()) jobs.parallel_for(0, N, [&row](size_t z) { row(z); });
-    else for (size_t z = 0; z < N; ++z) row(z);
+    work->read(*this, 0, FieldWork::N);
 
     if (!field_builder_ || ::gws::live::on(::gws::live::LoadAtOnce)) {
         work->build();
@@ -1573,6 +1598,67 @@ void VulkanWaterPass::show_field(FieldWork& work) {
     field_wet_sum_ = std::move(work.wet_sum);
     field_copy_ = std::move(work.field);
     ++field_serial_;
+}
+
+// The fine level round the camera: made again when the field or the map over everything is another
+// one, or when the eye has gone a good way. What is there stays until the new one is done.
+void VulkanWaterPass::update_fine() {
+    namespace sw = schizo::scene::water;
+    // GWS_WATER_NO_FINE=1: without it, to compare.
+    static const bool never = std::getenv("GWS_WATER_NO_FINE") != nullptr;
+    if (!field_copy_ || never) { if (fine_at_ != glm::vec4(0.0f)) drop_fine(); return; }
+    if (fine_coming_) return;
+    const bool at_once = !field_builder_ || ::gws::live::on(::gws::live::LoadAtOnce);
+    if (!fine_work_) {
+        fine_at_ = sw::fine_water_rect(glm::vec4(field_copy_->origin, field_copy_->origin + field_copy_->extent), glm::vec2(last_cam_.x, last_cam_.z), fine_at_);
+        if (fine_at_ == glm::vec4(0.0f)) { if (fine_copy_) drop_fine(); return; }
+        uint64_t key = 1469598103934665603ull;
+        for (const uint64_t part : {field_serial_, map_key_, uint64_t(int64_t(std::floor(fine_at_.x))), uint64_t(int64_t(std::floor(fine_at_.y)))})
+            key = (key ^ part) * 1099511628211ull;
+        if (key == fine_key_) return;
+        fine_key_ = key;
+        fine_work_ = std::make_shared<FieldWork>();
+        fine_work_->set.still = lake_refs_;
+        fine_work_->rivers = shaped_;
+        fine_work_->rect   = fine_at_;
+        fine_work_->over   = field_copy_;
+        fine_work_->looks.reserve(rivers_in_.size());
+        for (const RiverIn& r : rivers_in_)
+            fine_work_->looks.push_back({glm::vec3(r.pc.deep_clarity), r.pc.deep_clarity.w, glm::vec3(r.pc.shallow_refl), r.pc.p0.w});
+        fine_row_ = 0;
+    }
+    {
+        // All its rows in one frame would be seen as a jerk in a flight.
+        GWS_PROFILE_ZONE("water.fine_ground");
+        const size_t to = at_once ? size_t(FieldWork::N) : std::min<size_t>(FieldWork::N, fine_row_ + 32);
+        fine_work_->read(*this, fine_row_, to);
+        fine_row_ = to;
+    }
+    if (fine_row_ < FieldWork::N) return;
+    const std::shared_ptr<FieldWork> work = std::move(fine_work_);
+    fine_work_.reset();
+    if (at_once) { work->build(); show_fine(*work); return; }
+    fine_coming_ = true;
+    field_builder_->submit("Water near the camera", [work](gws::tasks::TaskContext&) {
+        gws::tasks::give_way();
+        work->build();
+    }, [this, work](const gws::tasks::TaskInfo& info) {
+        fine_coming_ = false;
+        // (Of a field that is gone, or another ground by now: not shown.)
+        if (info.state == gws::tasks::TaskState::Succeeded && field_copy_ && fine_key_ != 0 && work->over->origin == field_copy_->origin &&
+            work->over->extent == field_copy_->extent) show_fine(*work);
+        else if (info.state == gws::tasks::TaskState::Failed) spdlog::error("[water] the fine field could not be built: {}", info.error);
+    });
+}
+
+void VulkanWaterPass::show_fine(FieldWork& work) {
+    if (::gws::live::on(::gws::live::WaterLog))
+        spdlog::info("[water] fine field at ({:.0f}, {:.0f}) in {:.1f} ms", work.rect.x, work.rect.y, work.ms);
+    std::memcpy(field_grid_.begin_write(1), work.packed.data(), work.packed.size() * sizeof(uint16_t));
+    std::memcpy(map_grid_.begin_write(1), work.map.data(), work.map.size() * sizeof(uint16_t));
+    fine_rect_ = glm::vec4(work.rect.x, work.rect.y, 1.0f / (work.rect.z - work.rect.x), 1.0f / (work.rect.w - work.rect.y));
+    fine_wet_sum_ = std::move(work.wet_sum);
+    fine_copy_ = std::move(work.field);
 }
 
 // The lakes and the rivers' pieces that can be seen between `sides`. Pieces of one river that
@@ -1621,15 +1707,26 @@ bool VulkanWaterPass::field_wet(const glm::vec2& lo, const glm::vec2& hi) const 
     namespace sw = schizo::scene::water;
     constexpr int N = sw::WaterField::kSize;
     if (field_wet_sum_.empty() || field_wet_extent_.x <= 0.0f) return true;
-    const glm::vec2 fo = field_wet_origin_, fe = field_wet_extent_;
-    if (lo.x < fo.x || lo.y < fo.y || hi.x > fo.x + fe.x || hi.y > fo.y + fe.y) return true;
-    const glm::vec2 t = fe / static_cast<float>(N);
-    const int x0 = std::clamp(static_cast<int>(std::floor((lo.x - fo.x) / t.x)) - 1, 0, N);
-    const int z0 = std::clamp(static_cast<int>(std::floor((lo.y - fo.y) / t.y)) - 1, 0, N);
-    const int x1 = std::clamp(static_cast<int>(std::ceil((hi.x - fo.x) / t.x)) + 1, 0, N);
-    const int z1 = std::clamp(static_cast<int>(std::ceil((hi.y - fo.y) / t.y)) + 1, 0, N);
-    auto S = [&](int x, int z) { return field_wet_sum_[static_cast<size_t>(z) * (N + 1) + x]; };
-    return S(x1, z1) - S(x0, z1) - S(x1, z0) + S(x0, z0) > 0u;
+    const auto covers = [&](const glm::vec2& from, const glm::vec2& size) {
+        return lo.x >= from.x && lo.y >= from.y && hi.x <= from.x + size.x && hi.y <= from.y + size.y;
+    };
+    const auto any = [&](const std::vector<uint32_t>& sum, const glm::vec2& from, const glm::vec2& size) {
+        const glm::vec2 t = size / static_cast<float>(N);
+        const int x0 = std::clamp(static_cast<int>(std::floor((lo.x - from.x) / t.x)) - 1, 0, N);
+        const int z0 = std::clamp(static_cast<int>(std::floor((lo.y - from.y) / t.y)) - 1, 0, N);
+        const int x1 = std::clamp(static_cast<int>(std::ceil((hi.x - from.x) / t.x)) + 1, 0, N);
+        const int z1 = std::clamp(static_cast<int>(std::ceil((hi.y - from.y) / t.y)) + 1, 0, N);
+        if (x1 <= x0 || z1 <= z0) return false;
+        const auto S = [&](int x, int z) { return sum[static_cast<size_t>(z) * (N + 1) + static_cast<size_t>(x)]; };
+        return S(x1, z1) - S(x0, z1) - S(x1, z0) + S(x0, z0) > 0u;
+    };
+    if (!covers(field_wet_origin_, field_wet_extent_)) return true;
+    // The fine level sees a pond that lies between two points of the other one.
+    if (fine_copy_ && !fine_wet_sum_.empty()) {
+        if (any(fine_wet_sum_, fine_copy_->origin, fine_copy_->extent)) return true;
+        if (covers(fine_copy_->origin, fine_copy_->extent)) return false;
+    }
+    return any(field_wet_sum_, field_wet_origin_, field_wet_extent_);
 }
 
 bool VulkanWaterPass::water_bounds(glm::vec3& lo, glm::vec3& hi, const glm::vec3& eye, const glm::mat4& sun_view, float reach) {
@@ -1701,6 +1798,7 @@ void VulkanWaterPass::prepare_casters(VkCommandBuffer cmd, const glm::mat4& view
     flush_grid(cmd, field_grid_);
     u.map_rect = map_grid_.ready ? map_rect_ : glm::vec4(0.0f);
     u.field_rect = field_grid_.ready ? field_rect_ : glm::vec4(0.0f);
+    u.fine_rect = field_grid_.ready && field_rect_.z > 0.0f ? fine_rect_ : glm::vec4(0.0f);
     u.debug = glm::vec4(static_cast<float>(debug_view_), 0.0f, 0.0f, 0.0f);
     if (fft_wanted()) { waves_.update(cmd, fft_clock(time_seconds)); u.waves = waves_.patches(); }
     else { waves_.lay_out(cmd); u.waves = glm::vec4(0.0f); }
@@ -1952,7 +2050,7 @@ bool VulkanWaterPass::create_grid(GpuGrid& g, uint32_t n, uint32_t layers) {
     ii.format = VK_FORMAT_R16G16B16A16_SFLOAT;
     ii.extent = {n, n, 1};
     ii.mipLevels = 1;
-    ii.arrayLayers = layers;
+    ii.arrayLayers = layers * GpuGrid::kLevels;
     ii.samples = VK_SAMPLE_COUNT_1_BIT;
     ii.tiling = VK_IMAGE_TILING_OPTIMAL;
     ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -1963,10 +2061,10 @@ bool VulkanWaterPass::create_grid(GpuGrid& g, uint32_t n, uint32_t layers) {
     vi.image = g.image;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     vi.format = ii.format;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers};
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers * GpuGrid::kLevels};
     if (vkCreateImageView(vk, &vi, nullptr, &g.view) != VK_SUCCESS) return false;
     const VkDeviceSize bytes = VkDeviceSize(n) * n * layers * 4 * sizeof(uint16_t);
-    for (uint32_t s = 0; s < 3; ++s) {
+    for (uint32_t s = 0; s < GpuGrid::kStages; ++s) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size = bytes;
         bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -1975,40 +2073,44 @@ bool VulkanWaterPass::create_grid(GpuGrid& g, uint32_t n, uint32_t layers) {
         if (!memory_for(g.stage[s], g.stage_mem[s], MemoryFor::Writing, &g.stage_ptr[s])) return false;
     }
     // Empty (all zero) until something is written.
-    std::memset(g.begin_write(), 0, static_cast<size_t>(bytes));
+    for (uint32_t level = 0; level < GpuGrid::kLevels; ++level) std::memset(g.begin_write(level), 0, static_cast<size_t>(bytes));
     return true;
 }
 
 void VulkanWaterPass::flush_grid(VkCommandBuffer cmd, GpuGrid& g) {
-    if (g.pending < 0 || !g.image) return;
-    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = g.image;
-    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, g.layers};
-    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;   // all of it is rewritten
-    b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    b.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
-    VkBufferImageCopy region{};
-    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, g.layers};
-    region.imageExtent = {g.n, g.n, 1};
-    vkCmdCopyBufferToImage(cmd, g.stage[g.pending], g.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &b);
-    g.pending = -1;
-    g.ready = true;
+    if (!g.image) return;
+    for (uint32_t level = 0; level < GpuGrid::kLevels; ++level) {
+        if (g.pending[level] < 0) continue;
+        const uint32_t first = level * g.layers;
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = g.image;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, first, g.layers};
+        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;   // all of the level is rewritten
+        b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        b.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+        VkBufferImageCopy region{};
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, first, g.layers};
+        region.imageExtent = {g.n, g.n, 1};
+        vkCmdCopyBufferToImage(cmd, g.stage[g.pending[level]], g.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &b);
+        g.pending[level] = -1;
+        g.ready = true;
+    }
 }
 
 void VulkanWaterPass::destroy_grid(GpuGrid& g) {
     VkDevice vk = device_->get_device();
-    for (uint32_t s = 0; s < 3; ++s) {
+    for (uint32_t s = 0; s < GpuGrid::kStages; ++s) {
         if (g.stage[s]) vkDestroyBuffer(vk, g.stage[s], nullptr);
         give_back(g.stage_mem[s]);
     }
@@ -2025,7 +2127,8 @@ void VulkanWaterPass::destroy() {
     destroy_grid(map_grid_);
     destroy_grid(field_grid_);
     waves_.destroy();
-    map_key_ = field_key_ = 0;
+    map_key_ = field_key_ = fine_key_ = 0;
+    fine_work_.reset();
     if (pipeline_)        vkDestroyPipeline(vk, pipeline_, nullptr);
     if (layout_)          vkDestroyPipelineLayout(vk, layout_, nullptr);
     if (pool_)            vkDestroyDescriptorPool(vk, pool_, nullptr);

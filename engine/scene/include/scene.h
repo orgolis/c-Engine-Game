@@ -39,6 +39,10 @@ struct SceneConfig {
     /// The sky is exposed at a fixed 1 instead of following the auto exposure
     /// (0.9.20): a dark forest no longer washes the sky out to white.
     bool        sky_fixed_exposure = false;
+
+    /// In a running game, what is farther than this from every player is put away (World
+    /// Streaming, editor/include/world_streaming.h), in metres. 0: nothing is.
+    float       put_away_beyond = 0.0f;
 };
 
 /// The scene's air (0.9.4): its fog, rendered by the volumetric fog where the player's
@@ -121,6 +125,8 @@ public:
     bool  GetSkyFixedExposure() const { return config_.sky_fixed_exposure; }
     void  SetSkyFixedExposure(bool v) { config_.sky_fixed_exposure = v; }
     void  SetSkyIntensity(float v) { config_.sky_intensity = v; }
+    float GetPutAwayBeyond() const { return config_.put_away_beyond; }
+    void  SetPutAwayBeyond(float metres) { config_.put_away_beyond = metres; }
     /// The scene's air: its fog (0.9.4).
     const SceneAtmosphere& GetAtmosphere() const { return atmosphere_; }
     const SceneLook& GetLook() const { return look_; }

@@ -195,6 +195,7 @@ static void write_settings(std::ostream& file, const schizo::scene::Entity& enti
         file << "TRANSFORM_ROT="   << rot.x   << "," << rot.y   << "," << rot.z   << "," << rot.w << "\n";
         file << "TRANSFORM_SCALE=" << scale.x << "," << scale.y << "," << scale.z << "\n";
     }
+    if (every || entity.StaysWhenFar()) file << "STAYS_WHEN_FAR=" << (entity.StaysWhenFar() ? 1 : 0) << "\n";   // 0.9.76
 
     // Built-in MeshComponent (always present on Entity; only emit when
     // a mesh path is actually assigned to keep saves terse).
@@ -767,6 +768,7 @@ static void write_environment(std::ostream& file, const schizo::scene::Scene& sc
     // Empty SKY_HDR = procedural sky.
     file << "SKY_HDR=" << scene.GetSkyHdr() << "\n";
     file << "SKY_INTENSITY=" << scene.GetSkyIntensity() << "\n";
+    if (every || scene.GetPutAwayBeyond() > 0.0f) file << "PUT_AWAY_BEYOND=" << scene.GetPutAwayBeyond() << "\n";   // 0.9.76
     if (every || scene.GetSkyFixedExposure()) file << "SKY_FIXED_EXPOSURE=" << (scene.GetSkyFixedExposure() ? 1 : 0) << "\n";   // 0.9.20
     // The scene's air (0.9.4). Written only when it has fog or is not the default,
     // so a scene without one reads as before.
@@ -932,6 +934,7 @@ struct ParsedEntity {
     std::string name = "Entity";
     std::string tag;
     bool active = true;
+    bool stays_when_far = false;
 
     glm::vec3 local_pos{0.0f};
     glm::quat local_rot{1.0f, 0.0f, 0.0f, 0.0f};
@@ -1120,6 +1123,7 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     if (starts_with(line, "NAME", v)) { p.name = v; return true; }
     if (starts_with(line, "ID", v))   { p.saved_id = read_permanent_id(v); return true; }
     if (starts_with(line, "ACTIVE", v)) { p.active = (v == "1"); return true; }
+    if (starts_with(line, "STAYS_WHEN_FAR", v)) { p.stays_when_far = (v == "1"); return true; }
     if (starts_with(line, "TAG", v))    { p.tag = v; return true; }
     if (starts_with(line, "PARENT_ID", v)) { p.parent_id = read_permanent_id(v); return true; }
     if (starts_with(line, "PREFAB", v))        { p.prefab.file = v; return true; }
@@ -1705,6 +1709,7 @@ void apply_block(schizo::scene::Entity& e, const ParsedEntity& p, const ParsedEn
     if (set(&P::name))   e.SetName(p.name);
     if (set(&P::tag))    e.SetTag(p.tag);
     if (set(&P::active)) e.SetActive(p.active);
+    if (set(&P::stays_when_far)) e.SetStaysWhenFar(p.stays_when_far);
 
     Transform& t = *e.GetTransform();
     if (set(&P::local_pos))   t.SetLocalPosition(p.local_pos);
@@ -1974,6 +1979,7 @@ struct ParsedFile {
     std::string sky_hdr;
     float sky_intensity = 1.0f;
     bool  sky_fixed_exposure = false;
+    float put_away_beyond = 0.0f;
     schizo::scene::SceneAtmosphere atmosphere;
     schizo::scene::SceneLook look;
     std::vector<ParsedEntity> objects;
@@ -1989,6 +1995,7 @@ bool apply_line_to_header(ParsedFile& f, const std::string& line) {
     if (starts_with(line, "SCENE_NAME", v))         { f.scene_name = v; return true; }
     if (starts_with(line, "SKY_HDR", v))            { f.sky_hdr = v; return true; }
     if (starts_with(line, "SKY_INTENSITY", v))      { read_float(v, f.sky_intensity); return true; }
+    if (starts_with(line, "PUT_AWAY_BEYOND", v))    { read_float(v, f.put_away_beyond); return true; }
     if (starts_with(line, "SKY_FIXED_EXPOSURE", v)) { f.sky_fixed_exposure = std::atoi(v.c_str()) != 0; return true; }
     // The scene's air (0.9.4).
     if (starts_with(line, "FOG", v)) {
@@ -2024,6 +2031,7 @@ void set_environment(schizo::scene::Scene& scene, const ParsedFile& f) {
     scene.SetSkyHdr(f.sky_hdr);
     scene.SetSkyIntensity(f.sky_intensity);
     scene.SetSkyFixedExposure(f.sky_fixed_exposure);
+    scene.SetPutAwayBeyond(f.put_away_beyond);
     scene.SetAtmosphere(f.atmosphere);
     scene.SetLook(f.look);
 }

@@ -198,7 +198,7 @@ public:
     /// before until then (none for the first); without, whoever feeds the water waits for it.
     void build_field_beside();
     /// One is being built.
-    bool field_coming() const { return field_coming_; }
+    bool field_coming() const { return field_coming_ || fine_coming_ || fine_work_; }
 
     // ---- Water as a caustic caster (0.9.3) ----
     /// The world box around the water; false when there is none, or when none of it throws light
@@ -302,6 +302,10 @@ private:
     struct FieldWork;
     void     show_field(FieldWork& work);
     void     drop_field();
+    void     update_fine();
+    void     show_fine(FieldWork& work);
+    void     drop_fine();
+    std::shared_ptr<FieldWork> field_work(const glm::vec4& rect) const;
     uint64_t shape_key() const, looks_key() const;
     // What of rivers_ is to be drawn: `sides` of the picture; `look`: and not behind something.
     void     choose_rivers(const glm::vec4 sides[4], bool look, bool& shore);
@@ -381,6 +385,7 @@ private:
         glm::vec4 ripples[kRipples];   // x, z, start time, strength (0: none)
         glm::vec4 map_rect;            // the water map: xy = world corner, zw = 1 / extent (z = 0: none)
         glm::vec4 field_rect;          // the water field: the same (0.9.28)
+        glm::vec4 fine_rect;           // the fine level of both, round the camera: the same (0.9.76)
         glm::vec4 debug;               // x = debug view (0 off)
         glm::vec4 waves;               // the FFT waves (W5.2): metres per patch, w = 1 when they are there
         glm::vec4 dry_count;           // x = dry volumes (W6.2)
@@ -439,17 +444,24 @@ private:
     // GPU grids from the CPU (0.9.28): a fixed-size layered RGBA16F image,
     // written from a ring of staging buffers when it changes.
     struct GpuGrid {
-        uint32_t       n = 0, layers = 0;
+        uint32_t       n = 0, layers = 0;      // the layers of one level
         VkImage        image = VK_NULL_HANDLE;
         GpuMemory      memory = VK_NULL_HANDLE;
         VkImageView    view = VK_NULL_HANDLE;
-        VkBuffer       stage[3] = {};
-        GpuMemory      stage_mem[3] = {};
-        void*          stage_ptr[3] = {};
+        // Two levels, 0 over everything and 1 the fine one, each written by itself. Both may be
+        // written in one frame, and the frame before is still being drawn.
+        static constexpr uint32_t kLevels = 2, kStages = 4;
+        VkBuffer       stage[kStages] = {};
+        GpuMemory      stage_mem[kStages] = {};
+        void*          stage_ptr[kStages] = {};
         uint32_t       next = 0;
-        int            pending = -1;   // the staging slot to copy from, -1: none
+        int            pending[kLevels] = {-1, -1};   // the staging slot to copy from, -1: none
         bool           ready = false;
-        uint16_t* begin_write() { const uint32_t s = next++ % 3; pending = static_cast<int>(s); return static_cast<uint16_t*>(stage_ptr[s]); }
+        uint16_t* begin_write(uint32_t level = 0) {
+            const uint32_t s = pending[level] >= 0 ? static_cast<uint32_t>(pending[level]) : next++ % kStages;
+            pending[level] = static_cast<int>(s);
+            return static_cast<uint16_t*>(stage_ptr[s]);
+        }
     };
     bool create_grid(GpuGrid& g, uint32_t n, uint32_t layers);
     void flush_grid(VkCommandBuffer cmd, GpuGrid& g);
@@ -490,6 +502,15 @@ private:
     glm::vec2 field_wet_origin_{0.0f}, field_wet_extent_{0.0f};
     glm::vec3 last_cam_{0.0f};
     bool field_wet(const glm::vec2& lo, const glm::vec2& hi) const;
+    // The fine level (0.9.76): water_map.h, fine_water_rect().
+    glm::vec4 fine_rect_{0.0f};             // for the shaders, as field_rect_
+    glm::vec4 fine_at_{0.0f};               // where it is wanted: world x0, z0, x1, z1
+    uint64_t  fine_key_ = 0;
+    std::shared_ptr<FieldWork> fine_work_;  // its ground is being read, a few rows a frame
+    size_t    fine_row_ = 0;
+    bool      fine_coming_ = false;         // it is being built beside the picture
+    std::shared_ptr<const schizo::scene::water::WaterField> fine_copy_;
+    std::vector<uint32_t> fine_wet_sum_;
     bool create_copy(uint32_t width, uint32_t height);
     void destroy_copy();
     void write_copy_descriptor();

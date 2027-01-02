@@ -258,30 +258,6 @@ void ShowWaterInWork(EditorState& st, const Entity& object, const TerrainCompone
     ImGui::TextDisabled("the lake just made");
 }
 
-// The water runs for a while over the ground as it is, in the background; main.cpp keeps the
-// current it settles on when it is done.
-void StartSettling(EditorState& st) {
-    const auto scene = st.editor_scene->GetScene();
-    const auto field = st.water_field;
-    if (!field || field->empty()) {
-        st.set_status("No water to settle yet");
-        return;
-    }
-    const SettleSetup setup = SetupSettle(scene, *field);
-    spdlog::info("[water] settle: {} rivers, {} springs, {} ends held, {} still waters held", setup.rivers, setup.springs, setup.sinks, setup.held);
-    st.settle_job = std::make_shared<EditorState::SettleJob>();
-    st.settle_job->scene = scene.get();
-    std::thread([job = st.settle_job, field, setup] {
-        const auto began = std::chrono::steady_clock::now();
-        job->result = schizo::scene::water::settle_water(*field, setup.heads, setup.fixed_body, {}, [job](float t) {
-            job->progress = t;
-            return !job->stop.load();
-        });
-        job->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
-        job->done = true;
-    }).detach();
-}
-
 // What the water does: its current, how deep it is, where rivers join, and settling it.
 void ShowCurrent(EditorState& st) {
     if (Tool("Flow", st.water_show_flow, "Arrows along the water's current: longer and warmer where it runs faster")) st.water_show_flow = !st.water_show_flow;
@@ -297,7 +273,8 @@ void ShowCurrent(EditorState& st) {
     }
     if (Tool("Settle water", false, "Let the water run for a while over the ground as it is, and keep\n"
                                     "the current it settles on: round rocks, through where rivers meet.\n"
-                                    "Run it again after changing the water or the ground."))
+                                    "It runs again by itself after the water or the ground has changed,\n"
+                                    "as long as Keep settled is on."))
         StartSettling(st);
     const auto scene = st.editor_scene->GetScene();
     const auto terrains = scene->EntitiesWithAny<TerrainComponent>();
@@ -305,6 +282,8 @@ void ShowCurrent(EditorState& st) {
         const auto t = e ? e->template GetComponent<TerrainComponent>() : nullptr;
         return t && t->HasSettledFlow();
     });
+    if (settled && Tool("Keep settled", st.settle_keep, "Run it again by itself, two seconds after the water or the ground was last changed"))
+        st.settle_keep = !st.settle_keep;
     if (settled && Tool("Clear settled", false, "Forget the settled current: the water runs as drawn again")) {
         BakeSettled(st, scene, {}, "Clear settled water");
         st.set_status("The water runs as drawn again");

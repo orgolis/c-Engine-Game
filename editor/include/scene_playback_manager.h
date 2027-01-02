@@ -178,6 +178,7 @@ public:
         glm::vec2 center_xz{0.0f};
         glm::vec2 half_size{0.0f};
         float     level = 0.0f;    // world-space surface height
+        int       priority = 0;    // where still waters overlap: the higher one, then the higher surface
         // A river: world (x, z, level, half width) points; the water is
         // within half width of the path, at the level there.
         std::vector<glm::vec4> path;

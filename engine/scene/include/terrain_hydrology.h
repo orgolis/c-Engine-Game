@@ -489,10 +489,10 @@ inline bool carve_river(TerrainComponent& tc, WaterRun& run, float width, float 
 /// `depth` under the level in the middle, rounding up to the level at the half
 /// width, and the bank then rises to `bank` above the level over half the half
 /// width again -- so the water lies in a channel wherever the path goes. Only
-/// lowers the ground (an old bed the path left stays). Returns true when the
-/// terrain changed.
+/// lowers the ground (an old bed the path left stays). `depths`: a depth for
+/// each point in place of `depth`. Returns true when the terrain changed.
 inline bool carve_path(TerrainComponent& tc, const std::vector<glm::vec4>& points, float depth, float bank,
-                       RiverBed shape = RiverBed::Round) {
+                       RiverBed shape = RiverBed::Round, const std::vector<float>* depths = nullptr) {
     if (points.empty() || depth <= 0.0f) return false;
     const int   res = tc.GetResolution(), n = tc.VertsPerSide();
     const float half = tc.GetSize() * 0.5f, cell = tc.CellSize();
@@ -503,7 +503,8 @@ inline bool carve_path(TerrainComponent& tc, const std::vector<glm::vec4>& point
     // Each point's direction and bend, for a bed shape other than Round (W6.3).
     std::vector<glm::vec2> line;
     for (const glm::vec4& p : points) line.push_back(glm::vec2(p.x, p.y));
-    auto cut = [&](const glm::vec4& p, const glm::vec2& dir, float bend) {
+    const auto deep = [&](size_t i) { return depths && i < depths->size() ? (*depths)[i] : depth; };
+    auto cut = [&](const glm::vec4& p, const glm::vec2& dir, float bend, float depth) {
         const float w = std::max(p.w, cell * 0.5f), outer = w * 1.5f;
         const int r = static_cast<int>(std::ceil(outer / cell)) + 1;
         const int vx = static_cast<int>(std::lround((p.x + half) / cell)), vz = static_cast<int>(std::lround((p.y + half) / cell));
@@ -531,7 +532,7 @@ inline bool carve_path(TerrainComponent& tc, const std::vector<glm::vec4>& point
         for (size_t i = 0; i < points.size(); ++i)
             bends[i] = path_bend(line, i, std::max(1.5f * points[i].w, 2.0f), points[i].w, dirs[i]);
     for (size_t i = 0; i < points.size(); ++i) {
-        cut(points[i], dirs[i], bends[i]);
+        cut(points[i], dirs[i], bends[i], deep(i));
         if (i + 1 < points.size()) {   // fill long gaps, so the bed is unbroken
             const float len = glm::length(glm::vec2(points[i + 1] - points[i]));
             const int k = static_cast<int>(len / std::max(cell, 0.5f));
@@ -539,11 +540,101 @@ inline bool carve_path(TerrainComponent& tc, const std::vector<glm::vec4>& point
                 const float f = static_cast<float>(j) / k;
                 glm::vec2 dm = glm::mix(dirs[i], dirs[i + 1], f);
                 dm = glm::dot(dm, dm) > 1e-8f ? glm::normalize(dm) : dirs[i];
-                cut(glm::mix(points[i], points[i + 1], f), dm, glm::mix(bends[i], bends[i + 1], f));
+                cut(glm::mix(points[i], points[i + 1], f), dm, glm::mix(bends[i], bends[i + 1], f), glm::mix(deep(i), deep(i + 1), f));
             }
         }
     }
     if (changed) tc.MarkDirtyRect(rx0 - 1, rz0 - 1, rx1 + 1, rz1 + 1);
+    return changed;
+}
+
+/// How deep the water is at each point of a path (0.9.76), read from the ground
+/// under it: 0 where the ground stands over the water.
+inline std::vector<float> path_depths(const TerrainComponent& tc, const std::vector<glm::vec4>& points) {
+    std::vector<float> out;
+    out.reserve(points.size());
+    for (const glm::vec4& p : points) out.push_back(std::max(p.z - tc.SampleHeightLocal(p.x, p.y), 0.0f));
+    return out;
+}
+
+/// Make the water `depth` deep at point `at` of a path, fading out over `reach`
+/// metres along it either side (0.9.76). Unlike carve_path this also fills: the
+/// bed moves up or down with its own shape across, the banks stay where they are
+/// and what was sculpted into the bed stays in it. True when the ground changed.
+inline bool set_path_depth(TerrainComponent& tc, const std::vector<glm::vec4>& points, size_t at, float depth, float reach,
+                           RiverBed shape = RiverBed::Round) {
+    if (at >= points.size() || reach <= 0.0f) return false;
+    const int   res = tc.GetResolution(), n = tc.VertsPerSide();
+    const float half = tc.GetSize() * 0.5f, cell = tc.CellSize();
+    const float scale = tc.GetHeightScale() > 1e-3f ? tc.GetHeightScale() : 1.0f;
+    const auto  flat = [](const glm::vec4& p) { return glm::vec2(p.x, p.y); };
+    std::vector<float> want = path_depths(std::as_const(tc), points);
+    size_t from = at, to = at;
+    {
+        const float chosen = std::max(depth, 0.0f);
+        float along = 0.0f;
+        const auto blend = [&](size_t i) {
+            const float s = along / reach, k = s >= 1.0f ? 0.0f : (1.0f - s * s) * (1.0f - s * s);
+            want[i] = glm::mix(want[i], chosen, k);
+            return k > 0.0f;
+        };
+        blend(at);
+        for (size_t i = at; i-- > 0;) { along += glm::length(flat(points[i]) - flat(points[i + 1])); if (!blend(i)) break; from = i; }
+        along = 0.0f;
+        for (size_t i = at + 1; i < points.size(); ++i) { along += glm::length(flat(points[i]) - flat(points[i - 1])); if (!blend(i)) break; to = i; }
+    }
+    std::vector<glm::vec2> line;
+    for (const glm::vec4& p : points) line.push_back(flat(p));
+    int x0 = res, z0 = res, x1 = 0, z1 = 0;
+    for (size_t i = from; i <= to; ++i) {
+        const float w = std::max(points[i].w, cell);
+        x0 = std::min(x0, static_cast<int>(std::floor((points[i].x - w + half) / cell)));
+        z0 = std::min(z0, static_cast<int>(std::floor((points[i].y - w + half) / cell)));
+        x1 = std::max(x1, static_cast<int>(std::ceil((points[i].x + w + half) / cell)));
+        z1 = std::max(z1, static_cast<int>(std::ceil((points[i].y + w + half) / cell)));
+    }
+    x0 = std::max(x0, 0); z0 = std::max(z0, 0); x1 = std::min(x1, res); z1 = std::min(z1, res);
+    if (x0 > x1 || z0 > z1) return false;
+    const size_t across = static_cast<size_t>(x1 - x0 + 1);
+    std::vector<glm::vec2> part(across * static_cast<size_t>(z1 - z0 + 1));   // how far into the bed, and how much lower it gets
+    bool changed = false;
+    // A point lies between the corners of a cell, so moving those reaches the depth in a few goes.
+    for (int go = 0; go < 12; ++go) {
+        const std::vector<float> now = path_depths(std::as_const(tc), points);
+        float off = 0.0f;
+        for (size_t i = from; i <= to; ++i) off = std::max(off, std::abs(want[i] - now[i]));
+        if (off < 0.005f) break;
+        std::fill(part.begin(), part.end(), glm::vec2(0.0f));
+        const auto stamp = [&](const glm::vec4& p, const glm::vec2& dir, float bend, float lower) {
+            const float w = std::max(p.w, cell);
+            for (int z = std::max(z0, static_cast<int>(std::ceil((p.y - w + half) / cell))); z <= z1 && -half + z * cell <= p.y + w; ++z)
+                for (int x = std::max(x0, static_cast<int>(std::ceil((p.x - w + half) / cell))); x <= x1 && -half + x * cell <= p.x + w; ++x) {
+                    const float f = river_bed_at(shape, glm::vec2(-half + x * cell - p.x, -half + z * cell - p.y), dir, w, bend);
+                    glm::vec2& q = part[static_cast<size_t>(z - z0) * across + static_cast<size_t>(x - x0)];
+                    if (f > q.x) q = glm::vec2(f, lower);
+                }
+        };
+        for (size_t i = from; i <= to; ++i) {
+            glm::vec2 dir(1.0f, 0.0f);
+            const float bend = path_bend(line, i, std::max(1.5f * points[i].w, 2.0f), points[i].w, dir);
+            stamp(points[i], dir, bend, want[i] - now[i]);
+            if (i == to) break;
+            const int k = static_cast<int>(glm::length(line[i + 1] - line[i]) / std::max(cell, 0.5f));
+            for (int j = 1; j < k; ++j) {
+                const float f = static_cast<float>(j) / k;
+                stamp(glm::mix(points[i], points[i + 1], f), dir, bend, glm::mix(want[i] - now[i], want[i + 1] - now[i + 1], f));
+            }
+        }
+        std::vector<float>& H = tc.MutableHeights();
+        for (int z = z0; z <= z1; ++z)
+            for (int x = x0; x <= x1; ++x) {
+                const glm::vec2 q = part[static_cast<size_t>(z - z0) * across + static_cast<size_t>(x - x0)];
+                if (q.x <= 0.0f || q.y == 0.0f) continue;
+                H[static_cast<size_t>(z) * n + x] -= q.x * q.y / scale;
+                changed = true;
+            }
+    }
+    if (changed) tc.MarkDirtyRect(x0 - 1, z0 - 1, x1 + 1, z1 + 1);
     return changed;
 }
 

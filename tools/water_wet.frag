@@ -19,12 +19,14 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 ripples[24];
     vec4 map_rect;
     vec4 field_rect;   // xy = corner, zw = 1 / extent (z = 0: none)
+    vec4 fine_rect;    // the fine level of both, round the camera (0.9.76)
     vec4 debug_view;
 } u;
 
 layout(set = 0, binding = 1) uniform sampler2D depthTex;
 layout(set = 0, binding = 2) uniform samplerCube envMap;
 layout(set = 0, binding = 5) uniform sampler2DArray waterField;
+#include "water_fine.glsl"
 
 layout(location = 0) out vec4 outColor;
 
@@ -49,8 +51,11 @@ void main() {
     vec3  P = h.xyz / h.w;
     vec2  uv = (P.xz - u.field_rect.xy) * u.field_rect.zw;
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) discard;
-    float sd   = textureLod(waterField, vec3(uv, 0.0), 0.0).w;   // + in the water, - on land (m)
-    float near = textureLod(waterField, vec3(uv, 1.0), 0.0).w;   // the nearest water's level
+    float fine = fine_share(P.xz), sd = 0.0;                     // + in the water, - on land (m)
+    if (fine < 1.0) sd  = textureLod(waterField, vec3(uv, 0.0), 0.0).w * (1.0 - fine);
+    if (fine > 0.0) sd += textureLod(waterField, vec3(fine_uv(P.xz), 2.0), 0.0).w * fine;
+    float near = fine > 0.5 ? textureLod(waterField, vec3(fine_uv(P.xz), 3.0), 0.0).w
+                            : textureLod(waterField, vec3(uv, 1.0), 0.0).w;   // the nearest water's level
     if (near < -50000.0 || sd < -4.0) discard;          // no water near
 
     // Ground only: faces turned up (not a tree trunk or a wall by the water).

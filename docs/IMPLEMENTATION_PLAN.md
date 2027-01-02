@@ -297,7 +297,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 **9a · The world in parts**
 
 - [ ] **111** · [WLD-1] · Load the world's cells in the background (M)
-- [ ] **112** · [WLD-6] · Water for larger worlds (M)
+- [x] **112** · [WLD-6] · Water for larger worlds (M)
 - [ ] **113** · [WLD-3] · Several terrains as one large world (L)
 - [ ] **114** · [WLD-2] · Merged far geometry (L)
 
@@ -695,16 +695,14 @@ which decides the order of the rest.
 
 #### 9a. The world in parts
 
-- **111 · [WLD-1]** (M) **Load the world's cells in the background.** A cell becomes a file
-  with its objects. It is loaded and freed by distance, with the loader of [FND-6]. What
-  changed in it stays in memory, as in a saved game. What has no place or is larger than a
-  cell belongs to none: today the sun and a terrain are put away when they stand far from the
-  camera. *Proof:* a flight over a world four times the size of the memory limit. *After*
-  [FND-6], [BUG-15], [GAM-6].
-- **112 · [WLD-6]** (M) **Water for larger worlds.** A tile per terrain, built in the
-  background (29 ms on the main thread today). The other four points of the issue each stand
-  alone. *Proof:* two terrains with water at the old sharpness, and no long frame while
-  sculpting.
+- **111 · [WLD-1]** (M) **Load the world's cells in the background.** Done with v0.9.76: what is
+  far is put away object by object, as a setting of the scene that exported games have too, and
+  the sun, the ground and the like always stay. *Still missing:* objects that are freed and
+  loaded again. Measured first: 20,000 plain objects take about 100 MB, and the city map in Play
+  277 MB of the heap, so freeing them gains little on today's maps. It waits for a world that
+  needs it, and [EDI-7]'s table will say. Then: cells worked out from the one scene file, only in
+  Play and exported games, with a list of what changed by permanent ID; the navmesh baked before.
+  *Proof:* a flight over a world four times the size of the memory limit.
 - **113 · [WLD-3]** (L) **Several terrains as one large world.** Neighbours share the
   heights along their edge. Sculpting, painting and rivers go across it. *Proof:* a river
   over four terrains. *After* [WLD-1], [WLD-6].

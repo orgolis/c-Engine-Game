@@ -218,7 +218,13 @@ struct EditorState {
         schizo::scene::water::SettledFlow result;
         double ms = 0.0;
         const void* scene = nullptr;   // the scene it ran on: another one loaded since gets nothing
+        bool by_itself = false;
     };
+    bool     settle_keep = true;       // again by itself after a change
+    std::shared_ptr<const schizo::scene::water::WaterField> settle_seen;   // the field looked at last
+    const void* settle_scene = nullptr;
+    uint64_t settle_shape = 0, settle_done = 0;    // what its water and ground come to: now, and when it ran
+    double   settle_since = 0.0;                   // when that last changed
     std::shared_ptr<SettleJob> settle_job;
     // Editing a river's path in the viewport (0.9.22): round handles on the
     // selected river; a drag moves the path around the handle with a soft
@@ -576,6 +582,7 @@ struct EditorState {
     // Off by default: streaming deactivates entities, and silently hiding parts
     // of the scene you are editing would be a bug, not a feature.
     schizo::editor::EditorWorldStreaming world_streaming;
+    bool stream_while_editing = false;       // Tools > World Streaming
     glm::vec3 origin_shift{0.0f};            // the world was moved: for what only the frame loop knows (FollowOriginShift)
 
     // Particle simulation on emitter entities (3.9). The GPU draw of the

@@ -1,21 +1,16 @@
 // ====================
-// world_check — headless verification of world streaming (World-streaming pillar)
+// world_check: what a large world needs of plain arithmetic. What World Streaming puts
+// away is checked in savescene_check.
 // ====================
 //
-//   1. WorldGrid: pos↔cell, nearest-point distance, radius query.
-//   2. StreamingManager: loads a block around the focus, incremental load/unload
-//      as the focus moves, radius HYSTERESIS (band cells persist; only cells
-//      beyond the unload radius drop), load→loaded state, callbacks.
-//   3. FloatingOrigin: no rebase under threshold; rebase past it preserves the
+//   1. FloatingOrigin: no rebase under threshold; rebase past it preserves the
 //      absolute world position exactly and re-centres the focus near origin.
-//   4. near_first.h: which models the graphics card has when not all of them fit. A
+//   2. near_first.h: which models the graphics card has when not all of them fit. A
 //      card is played through frame by frame: a flight, a jump, a step to and fro at
 //      the border, two players, a map that fits.
 //
 // Pure CPU. Prints "world_check: ALL OK" + exits 0 on pass.
 
-#include "world/world_grid.h"
-#include "world/streaming_manager.h"
 #include "world/floating_origin.h"
 #include "world/near_first.h"
 
@@ -39,9 +34,6 @@ bool check(bool ok, const char* what) {
 #define REQUIRE(msg, ...) do { if (!check((__VA_ARGS__), (msg))) { \
     std::printf("world_check: FAILED at '%s'\n", (msg)); return 1; } } while (0)
 bool near(double a, double b, double e = 1e-4) { return std::abs(a - b) < e; }
-bool has(const std::vector<CellCoord>& v, CellCoord c) {
-    for (auto& e : v) if (e == c) return true; return false;
-}
 
 /// A card with a budget, and models on it. A frame does what the editor's does
 /// (AssetMeshCache::frame): plans, lets go as much as is needed, brings some.
@@ -131,54 +123,7 @@ int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::printf("=== world_check: world streaming ===\n");
 
-    // ---- 1. Grid math -----------------------------------------------------
-    {
-        WorldGrid g(64.0f);
-        REQUIRE("pos in cell (0,0)", g.to_cell({10, 0, 10}) == CellCoord{0, 0});
-        REQUIRE("negative + next cell", g.to_cell({-1, 0, 70}) == CellCoord{-1, 1});
-        REQUIRE("focus inside cell → 0", near(g.nearest_dist({0, 0, 0}, CellCoord{0, 0}), 0.0));
-        REQUIRE("nearest-point distance to an adjacent cell",
-                near(g.nearest_dist({128, 0, 0}, CellCoord{0, 0}), 64.0));
-        std::vector<CellCoord> cells;
-        g.cells_in_radius({32, 0, 32}, 10.0f, cells);
-        REQUIRE("small radius at cell centre → just that cell",
-                cells.size() == 1 && cells[0] == CellCoord{0, 0});
-    }
-
-    // ---- 2. Streaming with hysteresis -------------------------------------
-    {
-        int loads = 0, unloads = 0;
-        StreamingManager sm(WorldGrid(64.0f), /*load*/150.0f, /*unload*/280.0f);
-        sm.set_callbacks([&](const CellCoord&) { ++loads; },
-                         [&](const CellCoord&) { ++unloads; });
-
-        sm.update({0, 0, 0});
-        const size_t n0 = sm.active_count();
-        REQUIRE("initial update loads a block + fires callbacks",
-                n0 > 0 && loads == static_cast<int>(n0));
-        REQUIRE("cells start in Loading", sm.state({0, 0}) == CellState::Loading);
-        // Complete every load the manager actually requested this update.
-        const std::vector<CellCoord> requested = sm.last_loads();
-        for (const CellCoord& c : requested) sm.mark_loaded(c);
-        REQUIRE("mark_loaded transitions Loading → Loaded", sm.loaded_count() == n0);
-        REQUIRE("far-but-in-load-radius cell is loaded", sm.state({-3, 0}) == CellState::Loaded);
-
-        loads = unloads = 0;
-        sm.update({200, 0, 0});
-        REQUIRE("cell beyond unload radius is dropped",
-                sm.state({-3, 0}) == CellState::Unloaded && has(sm.last_unloads(), {-3, 0}));
-        REQUIRE("band cell (load<d<unload) STAYS loaded — hysteresis, no thrash",
-                sm.state({-2, 0}) == CellState::Loaded && !has(sm.last_unloads(), {-2, 0}));
-        REQUIRE("new cell within load radius of the moved focus is loaded",
-                sm.state({3, 0}) != CellState::Unloaded && has(sm.last_loads(), {3, 0}));
-        REQUIRE("the move both loads and unloads", unloads > 0 && loads > 0);
-
-        loads = unloads = 0;
-        sm.update({205, 0, 0});
-        REQUIRE("sub-cell nudge causes no load/unload churn", loads == 0 && unloads == 0);
-    }
-
-    // ---- 3. Floating origin -----------------------------------------------
+    // ---- 1. Floating origin -----------------------------------------------
     {
         FloatingOrigin fo(/*threshold*/1024.0, /*snap*/64.0);
         glm::vec3 shift;

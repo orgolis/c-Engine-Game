@@ -18,6 +18,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 ripples[24];  // rings: x, z, start time, strength (0: none)
     vec4 map_rect;
     vec4 field_rect;
+    vec4 fine_rect;    // the fine level of both, round the camera (0.9.76)
     vec4 debug_view;
     vec4 waves;        // FFT waves (W5.2)
     vec4 dry_count;    // dry volumes (W6.2), as water.frag

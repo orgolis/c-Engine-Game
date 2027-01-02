@@ -1659,6 +1659,35 @@ int main() {
     }
 
     {
+        // A depth for each point of a river (0.9.76).
+        const auto ground = [] { TerrainComponent t(128, 128.0f); for (float& h : t.MutableHeights()) h = 10.0f; return t; };
+        std::vector<glm::vec4> path;
+        for (float x = -50.0f; x <= 50.0f; x += 2.0f) path.push_back({x, 0.3f, 9.0f, 3.0f});
+        const std::vector<float> depths = [&] { std::vector<float> d(path.size(), 1.0f); for (size_t i = 25; i < d.size(); ++i) d[i] = 2.0f; return d; }();
+        TerrainComponent t = ground();
+        carve_path(t, path, 0.5f, 0.3f, RiverBed::Round, &depths);
+        const auto now = path_depths(t, path);
+        check(std::fabs(now[10] - 1.0f) < 0.1f && std::fabs(now[40] - 2.0f) < 0.2f, "river depths: a bed is cut to a depth of its own at each point");
+        for (const float d : {3.0f, 0.4f}) {
+            TerrainComponent u = ground();
+            carve_path(u, path, 1.0f, 0.3f);
+            const float bank = u.SampleHeightLocal(0.0f, 4.0f), far = u.SampleHeightLocal(40.0f, 0.3f);
+            const bool did = set_path_depth(u, path, 25, d, 18.0f);
+            const auto after = path_depths(u, path);
+            check(did && std::fabs(after[25] - d) < 0.02f && after[25 + 5] > std::min(1.0f, d) && after[25 + 5] < std::max(1.0f, d) &&
+                      u.SampleHeightLocal(0.0f, 4.0f) == bank && u.SampleHeightLocal(40.0f, 0.3f) == far,
+                  d > 1.0f ? "river depths: deeper at one point, fading along the river; its banks and the rest of it stay"
+                           : "river depths: shallower fills the bed the same way");
+        }
+        TerrainComponent v = ground();      // a brook of 80 cm across in cells of a metre
+        std::vector<glm::vec4> brook = path;
+        for (glm::vec4& p : brook) p.w = 0.4f;
+        carve_path(v, brook, 0.3f, 0.1f);
+        set_path_depth(v, brook, 25, 0.8f, 18.0f);
+        check(std::fabs(path_depths(v, brook)[25] - 0.8f) < 0.02f, "river depths: a brook narrower than a cell of the ground gets its depth too");
+    }
+
+    {
         // Bed shapes across a river (W6.3): a straight river 4 m half width,
         // 2 m deep, sampled in the middle and half way to the bank.
         auto across = [&](RiverBed b, float& mid, float& half_way) {
@@ -1997,6 +2026,44 @@ int main() {
         check(c >= 0 && lf.flow[static_cast<size_t>(c)].x > 0.05f && std::abs(lf.flow[static_cast<size_t>(c)].y) < lf.flow[static_cast<size_t>(c)].x,
               "lake current: from the river in to the river out");
 
+        // The fine level (0.9.76): on a map of 16 km a texel of the field is 32 m.
+        {
+            const glm::vec4 all(-8192.0f, -8192.0f, 8192.0f, 8192.0f);
+            const glm::vec4 at = sw::fine_water_rect(all, {1000.0f, 20.0f}, glm::vec4(0.0f));
+            check(at.z - at.x == 512.0f && at.x <= 1000.0f - 200.0f && at.z >= 1000.0f + 200.0f && at.y <= -200.0f && at.w >= 200.0f,
+                  "fine water: 512 m round the eye");
+            check(sw::fine_water_rect(all, {1050.0f, 60.0f}, at) == at && sw::fine_water_rect(all, {1150.0f, 20.0f}, at) != at,
+                  "fine water: it stays for a few steps, and follows a long way");
+            const glm::vec4 corner = sw::fine_water_rect(all, {9000.0f, -9000.0f}, glm::vec4(0.0f));
+            check(corner == glm::vec4(7680.0f, -8192.0f, 8192.0f, -7680.0f), "fine water: never past the edge");
+            check(sw::fine_water_rect({0.0f, 0.0f, 512.0f, 512.0f}, {9.0f, 9.0f}, at) == glm::vec4(0.0f), "fine water: none on a small map");
+
+            // A pond of 12 m, and a lake of 600 m of which the part has one shore.
+            sw::WaterSet big;
+            big.ground = [](float, float, float& g) { g = 0.0f; return true; };
+            big.still.push_back({glm::vec3(1003.0f, 2.0f, 3.0f), glm::vec2(12.0f, 12.0f), 0, 0, {}, 0});
+            big.still.push_back({glm::vec3(1400.0f, 3.0f, 0.0f), glm::vec2(600.0f, 600.0f), 0, 0, {}, 0});
+            sw::WaterField over = sw::build_water_field(big, {}, all);
+            for (size_t i = 0; i < over.flow.size(); ++i) if (over.body[i] == 2) over.flow[i] = {0.2f, 0.1f};   // as rivers would
+            const sw::WaterField fine = sw::build_water_field(big, {}, at, {}, {}, &over);
+            size_t coarse_pond = 0, fine_pond = 0;
+            for (const auto b : over.body) coarse_pond += b == 1;
+            for (const auto b : fine.body) fine_pond += b == 1;
+            check(coarse_pond <= 1 && fine_pond > 130 && fine_pond < 160, "fine water: a pond that falls between the other one's points has its shape");
+            const auto I = [&](float x, float z) { return static_cast<size_t>(fine.index({x, z})); };
+            check(std::abs(fine.shore[I(1110.0f, 0.0f)] - 10.0f) < 1.5f, "fine water: the shore to the metre");
+            check(fine.shore[I(at.z - 3.0f, 0.0f)] > 80.0f, "fine water: its own edge is no shore");
+            check(glm::distance(fine.flow[I(1150.0f, 0.0f)], glm::vec2(0.2f, 0.1f)) < 1e-4f && fine.flow[I(1003.0f, 3.0f)] == glm::vec2(0.0f),
+                  "fine water: a lake's current is the whole lake's");
+            check(std::abs(fine.near_level[I(1050.0f, 100.0f)] - 3.0f) < 1e-4f && std::abs(fine.near_level[I(1015.0f, 3.0f)] - 2.0f) < 1e-4f,
+                  "fine water: on land, the level of the nearest");
+
+            // The map's part: none of it where no river runs in.
+            const glm::vec4 here(-100.0f, -256.0f, 412.0f, 256.0f), there(4000.0f, 4000.0f, 4512.0f, 4512.0f);
+            check(sw::build_water_map(sh, {}, &there).empty() && sw::build_water_map(sh, {}, &here).extent == glm::vec2(512.0f),
+                  "fine water: the map's part covers the same, and is empty where no river runs in");
+        }
+
         // Joining water with the tools (W4.1): an end 2 m short of the lake
         // (x 15..) goes 1 m into it; 2 m short of the out-river's side, into
         // that river; 6 m off, nothing (reach 3 m).
@@ -2122,6 +2189,19 @@ int main() {
                           !back.settled[static_cast<size_t>(c0)] && across.settled[static_cast<size_t>(c0)] &&
                           across.flow[static_cast<size_t>(c0)].y > 0.5f,
                       "settled: a bake running against the river (flipped since) gives way; one across it stays");
+                // A map of 1 km is settled in cells of 2 m: a brook of 1.6 m across is not in them.
+                std::vector<sw::RiverIn> two = fr;
+                for (glm::vec4& q : two[0].path) { q.w = 0.8f; }
+                two.push_back(fr[0]);
+                for (glm::vec4& q : two[1].path) q.z += 40.0f;
+                const auto tl = sw::link_rivers(fs, two);
+                const std::vector<sw::ShapedRiver> tsh = {sw::shape_river(fs, two, 0, tl[0]), sw::shape_river(fs, two, 1, tl[1])};
+                const sw::SettledAt aside = [](const glm::vec2&, glm::vec2& v) { v = glm::vec2(0.2f, 0.8f); return true; };
+                const sw::WaterField whole = sw::build_water_field(fs, tsh, glm::vec4(-512.0f, -512.0f, 512.0f, 512.0f), {}, aside);
+                const sw::WaterField near = sw::build_water_field(fs, tsh, glm::vec4(-256.0f, -256.0f, 256.0f, 256.0f), {}, aside, &whole);
+                const auto i0 = static_cast<size_t>(near.index(glm::vec2(0.0f, 0.0f))), i1 = static_cast<size_t>(near.index(glm::vec2(0.0f, 40.0f)));
+                check(near.river[i0] && !near.settled[i0] && near.flow[i0].x > 0.05f && std::abs(near.flow[i0].y) < 0.05f && near.river[i1] && near.settled[i1],
+                      "settled: a brook narrower than two cells of the run keeps the current along its path, a river takes the run's");
             }
             std::printf("    (settle: %d steps, %zu cells, upstream %.2f m/s, beside the rock %.2f, aside %.2f)\n",
                         st.steps, st.cells, v_up.x, v_side.x, v_before.y);

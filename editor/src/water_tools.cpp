@@ -5,12 +5,18 @@
 #include "entity.h"
 #include "scene.h"
 #include "transform_component.h"
+#include "number_field.h"
 #include "undo_commands.h"       // AddObjects, FindEntityById
 #include "undo_redo_manager.h"
 #include "water_component.h"
 
 #include <algorithm>
 #include <cmath>
+#include <spdlog/spdlog.h>
+#include <thread>
+#include <memory>
+#include <chrono>
+#include <atomic>
 #include <cstdint>
 #include <utility>
 
@@ -161,6 +167,31 @@ SettleSetup SetupSettle(const std::shared_ptr<schizo::scene::Scene>& scene,
     return out;
 }
 
+// The water runs for a while over the ground as it is, in the background; water_surfaces.cpp
+// keeps the current it settles on when it is done.
+void StartSettling(EditorState& st, bool by_itself) {
+    const auto scene = st.editor_scene->GetScene();
+    const auto field = st.water_field;
+    if (!field || field->empty()) {
+        st.set_status("No water to settle yet");
+        return;
+    }
+    const SettleSetup setup = SetupSettle(scene, *field);
+    spdlog::info("[water] settle: {} rivers, {} springs, {} ends held, {} still waters held", setup.rivers, setup.springs, setup.sinks, setup.held);
+    st.settle_job = std::make_shared<EditorState::SettleJob>();
+    st.settle_job->scene = scene.get();
+    st.settle_job->by_itself = by_itself;
+    std::thread([job = st.settle_job, field, setup] {
+        const auto began = std::chrono::steady_clock::now();
+        job->result = schizo::scene::water::settle_water(*field, setup.heads, setup.fixed_body, {}, [job](float t) {
+            job->progress = t;
+            return !job->stop.load();
+        });
+        job->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+        job->done = true;
+    }).detach();
+}
+
 int BakeSettled(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
                 const schizo::scene::water::SettledFlow& st, const char* what) {
     struct Change {
@@ -199,7 +230,8 @@ int BakeSettled(EditorState& editor_state, const std::shared_ptr<schizo::scene::
         for (const Change& c : *changes) c.tc->SetSettledFlow(after ? c.res1 : c.res0, after ? c.after : c.before);
     };
     put(true);
-    editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
+    // (Run by itself it belongs to the change before it: undoing that one runs it once more.)
+    if (what) editor_state.undo_redo_manager.PushExecuted(std::make_unique<schizo::editor::FunctionCommand>(
         [put] { put(true); }, [put] { put(false); }, what));
     if (editor_state.editor_scene) editor_state.editor_scene->MarkModified();
     return baked;
@@ -318,4 +350,42 @@ uint32_t MakeWaterFromRun(EditorState& editor_state, const std::shared_ptr<schiz
         }
     }, /*select=*/false, std::move(bed));                    // the terrain stays selected: the tool works on it
     return made.empty() ? 0 : made.front()->GetId();
+}
+
+void DepthAtHandle(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& river, size_t at) {
+    const auto wc    = river ? river->GetComponent<schizo::scene::WaterComponent>() : nullptr;
+    const auto scene = st.editor_scene ? st.editor_scene->GetScene() : nullptr;
+    if (!wc || !scene || at >= std::as_const(*wc).GetPath().size()) return;
+    const std::vector<glm::vec4>& path = std::as_const(*wc).GetPath();
+    const glm::vec3 base = river->GetTransform()->GetWorldPosition();
+    std::shared_ptr<schizo::scene::Entity> ground;
+    glm::vec3 to(0.0f);      // from the river's place to the terrain's
+    for (const auto& e : scene->EntitiesWithAny<schizo::scene::TerrainComponent>()) {
+        if (!e || !e->IsActiveInHierarchy()) continue;
+        to = base - e->GetTransform()->GetWorldPosition();
+        const float half = std::as_const(*e).GetComponent<schizo::scene::TerrainComponent>()->GetSize() * 0.5f;
+        if (std::abs(path[at].x + to.x) > half || std::abs(path[at].y + to.z) > half) continue;
+        ground = e;
+        break;
+    }
+    if (!ground) return;
+    const auto tc = ground->GetComponent<schizo::scene::TerrainComponent>();
+    std::vector<glm::vec4> points = path;
+    for (glm::vec4& p : points) p += glm::vec4(to.x, to.z, to.y, 0.0f);
+
+    static bool  held = false;      // what is typed or dragged counts once it is let go
+    static float typed = 0.0f;
+    float shown = held ? typed : schizo::scene::path_depths(std::as_const(*tc), {points[at]}).front();
+    schizo::editor::field::Number("Depth at handle (m)##water", &shown, 0.0f, 40.0f, "%.1f");
+    const bool done = ImGui::IsItemDeactivatedAfterEdit();
+    held  = ImGui::IsItemActive();
+    typed = shown;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("How deep the water is there: another number digs the bed\nor fills it, less and less along the river");
+    if (!done) return;
+    const std::vector<float> before = std::as_const(*tc).Heights();
+    if (!schizo::scene::set_path_depth(*tc, points, at, shown, std::max(18.0f, points[at].w * 8.0f),
+                                       schizo::scene::river_bed_from_int(wc->GetRiverBed()))) return;
+    PushGroundStep(st, ground, "Depth of a river (" + river->GetName() + ")",
+                   schizo::editor::GridChange<float>::between(before, std::as_const(*tc).Heights(), tc->VertsPerSide()), {});
+    st.editor_scene->MarkModified();
 }

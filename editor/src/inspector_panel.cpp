@@ -367,6 +367,24 @@ void ShowInspector(EditorState& editor_state) {
                 ImGui::Dummy(ImVec2(0, 4));
                 ImGui::TextWrapped("The sky updates live as you change this. Save the scene to keep it.");
 
+                // A large world: what is far is put away while the game runs (world_streaming.h).
+                ImGui::SeparatorText("Large World");
+                bool away = scene->GetPutAwayBeyond() > 0.0f;
+                if (ImGui::Checkbox("Put away what is far", &away)) {
+                    scene->SetPutAwayBeyond(away ? schizo::editor::EditorWorldStreaming::kBeyond : 0.0f);
+                    editor_state.editor_scene->MarkModified();
+                }
+                ImGui::SetItemTooltip("While the game runs, objects far from every player are not drawn, heard or simulated\n"
+                                      "until somebody comes near. The sun, the ground, water, very large things and what\n"
+                                      "has \"Stays when far\" ticked are always there.");
+                if (away) {
+                    float beyond = scene->GetPutAwayBeyond();
+                    ImGui::SetNextItemWidth(-90);
+                    if (schizo::editor::field::Number("Beyond", &beyond, 60.0f, 20000.0f, "%.0f m")) {
+                        scene->SetPutAwayBeyond(beyond); editor_state.editor_scene->MarkModified();
+                    }
+                }
+
                 // The scene's air (0.9.4): its fog, kept with the scene like the sky.
                 ImGui::Separator();
                 ImGui::TextUnformatted("Atmosphere");
@@ -457,6 +475,15 @@ void ShowInspector(EditorState& editor_state) {
         if (ImGui::Checkbox("Active", &is_active)) {
             selected_entity->SetActive(is_active);
             editor_state.editor_scene->MarkModified();
+        }
+        if (scene->GetPutAwayBeyond() > 0.0f || selected_entity->StaysWhenFar()) {
+            bool stays = selected_entity->StaysWhenFar();
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Stays when far", &stays)) {
+                selected_entity->SetStaysWhenFar(stays);
+                editor_state.editor_scene->MarkModified();
+            }
+            ImGui::SetItemTooltip("This scene puts away what is far from every player. This object is not.");
         }
         if (is_active && !selected_entity->IsActiveInHierarchy()) {
             const schizo::scene::Entity* up = selected_entity.get();
@@ -2224,6 +2251,7 @@ void ShowInspector(EditorState& editor_state) {
                             water_comp->SetPath(std::move(np));
                             editor_state.editor_scene->MarkModified();
                         }
+                        DepthAtHandle(editor_state, selected_entity, static_cast<size_t>(hp));
                     }
                     // Path edits (W4.2): each one undo step.
                     namespace swn = schizo::scene::water;

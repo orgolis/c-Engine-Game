@@ -1004,6 +1004,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
                     v.center_xz = glm::vec2(wp.x, wp.z);
                     v.half_size = wcomp->GetSize() * 0.5f;
                     v.level     = wp.y;
+                    v.priority  = wcomp->GetPriority();
                     if (wcomp->HasMask()) {
                         v.mask = wcomp->GetMask();
                         v.mask_nx = wcomp->GetMaskNx();
@@ -1821,24 +1822,24 @@ float ScenePlaybackManager::WaterAt(const glm::vec3& pos, glm::vec2* flow) const
             return -FLT_MAX;
         }
     // Nor in the ground below a lake or a river: a tunnel under it stays dry.
-    if (float bed = 0.0f; !water_volumes_.empty() && water_bed_ && water_bed_(pos.x, pos.z, bed) && pos.y < bed - 1.5f) {
+    float bed = 0.0f;
+    const bool ground = !water_volumes_.empty() && water_bed_ && water_bed_(pos.x, pos.z, bed);
+    if (ground && pos.y < bed - 1.5f) {
         if (flow) *flow = glm::vec2(0.0f);
         return -FLT_MAX;
     }
     float still = -FLT_MAX, river = -FLT_MAX;
     glm::vec2 river_flow(0.0f), still_flow(0.0f);
     const glm::vec2 p(pos.x, pos.z);
-    // Over the terrains the field says which still water is here (priority,
-    // then the higher surface) and how it moves (lake currents).
+    // Over the terrains the field says how still water moves here (lake currents). Which one it is
+    // comes from the shapes: on a large map a texel of the field is many metres.
     const long fi = water_field_.index(p);
     const bool in_field = fi >= 0;
     if (in_field && water_field_.body[static_cast<size_t>(fi)] > 0) {
         const auto& b = water_field_;
-        const int16_t body = b.body[static_cast<size_t>(fi)];
-        still = b.level[static_cast<size_t>(fi)];
-        (void)body;
         if (!b.river[static_cast<size_t>(fi)]) still_flow = b.flow[static_cast<size_t>(fi)];
     }
+    int first = 0;      // the priority of the one found
     for (const WaterVolume& v : water_volumes_) {
         if (std::abs(pos.x - v.center_xz.x) > v.half_size.x ||
             std::abs(pos.z - v.center_xz.y) > v.half_size.y)
@@ -1852,14 +1853,16 @@ float ScenePlaybackManager::WaterAt(const glm::vec3& pos, glm::vec2* flow) const
             continue;
         }
         if (v.path.size() >= 2) continue;   // a river too short to show
-        if (in_field) continue;               // still water: the field has it
+        if (v.mask.empty() && ground && bed >= v.level) continue;      // open water: only where the ground is below it
         if (!v.mask.empty()) {   // a lake: within its shape, not just its rect
             const glm::vec2 f = (p - v.center_xz) / (v.half_size * 2.0f) + 0.5f;
             const int ix = std::clamp(static_cast<int>(f.x * v.mask_nx), 0, v.mask_nx - 1);
             const int iz = std::clamp(static_cast<int>(f.y * v.mask_nz), 0, v.mask_nz - 1);
             if (!v.mask[static_cast<size_t>(iz) * v.mask_nx + ix]) continue;
         }
-        still = std::max(still, v.level);
+        if (still > -FLT_MAX && (first > v.priority || (first == v.priority && still >= v.level))) continue;
+        still = v.level;
+        first = v.priority;
     }
     // Still water rises and falls with the waves as they are drawn (W5.2).
     if (still > -FLT_MAX && wave_offset_) still += wave_offset_(p);

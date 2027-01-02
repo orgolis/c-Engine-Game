@@ -359,6 +359,11 @@ public:
      * It is no switch of the object, and is never saved.
      */
     void SetStreamedOut(bool out);
+    bool IsStreamedOut() const { return streamed_out_; }
+
+    /// World Streaming leaves it where it is, however far everybody is. A setting, saved with the scene.
+    bool StaysWhenFar() const { return stays_when_far_; }
+    void SetStaysWhenFar(bool stays) { stays_when_far_ = stays; }
 
     /**
      * @brief On, wherever the camera is: its own switch and those of all parents
@@ -563,6 +568,7 @@ protected:
     bool is_active_ = true;
     bool active_in_hierarchy_ = true;
     bool streamed_out_ = false;
+    bool stays_when_far_ = false;
     uint64_t content_stamp_ = Transform::NextChangeStamp();   // new: counts as changed
     std::vector<std::shared_ptr<Entity>> children_;
     

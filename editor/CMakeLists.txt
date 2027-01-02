@@ -2,6 +2,7 @@
 # alone takes three minutes, and a full build compiled it twelve times. Like the
 # linker does with any library, a check takes only the parts it calls.
 add_library(editor_core STATIC
+    src/world_streaming.cpp
     src/ecs_bridge.cpp
     src/scene_file_ops.cpp
     src/scene_serializer.cpp
@@ -42,7 +43,7 @@ add_library(editor_core STATIC
     src/document_bar.cpp
     src/play_test_host.cpp)
 target_include_directories(editor_core PUBLIC include ../engine/scene/include)
-target_link_libraries(editor_core PUBLIC scene gws_vscript gws_playtest gws_ecs gws_reflection gws_jobs gws_logging gws_profiler gws_diagnostics glm imgui)
+target_link_libraries(editor_core PUBLIC scene gws_vscript gws_playtest gws_ecs gws_reflection gws_jobs gws_logging gws_profiler gws_diagnostics gws_world glm imgui)
 
 # The same for the four script hosts, their parameters and the editor extensions.
 add_library(editor_scripting STATIC

@@ -456,11 +456,27 @@ std::cout << "Components: " << entity->GetComponents().size() << std::endl;
 
 ## World Streaming
 
-**Tools > World Streaming** puts away what is far from the camera: it is not drawn, heard or
-simulated until the camera comes near (`editor/include/world_streaming.h`). The world is
-divided into cells of 64 m. A cell comes in at 160 m and goes at 240 m. While the game runs,
-the game's camera counts. It is off by default, and everything stays in memory.
+In a large world, most objects are far from every player. World Streaming puts them away: they
+are not drawn, heard or simulated until somebody comes near (`editor/include/world_streaming.h`).
 
+**Switch it on for a scene:** click an empty spot in the Scene Hierarchy, then tick **Put away
+what is far** under **Large World** in the Inspector, and say beyond how many metres (240 to begin
+with). It is saved with the scene and works in Play and in the exported game. While you edit,
+everything is there; **Tools > World Streaming** shows the effect around the editor's camera.
+
+- An object goes when the camera and every player are farther away than that, and comes back at
+  two thirds of it. Height does not count.
+- **These always stay:** the sun, terrain, water, cameras, the player, whatever reaches farther
+  than 32 m, and objects with nothing to see, hear or touch, because they may run the game. A model
+  stays until it is loaded and its size is known.
+- For anything else that has to go on while nobody is near, such as a factory or a patrol, tick
+  **Stays when far** at the top of the Inspector. (You see it in a scene that puts things away.)
+- An object goes with everything below it. An object that only holds others together, such as a
+  folder of houses, is not put away itself; each house is.
+- What is put away stands still: an enemy far away does not walk, a machine does not work.
+- In an online game with others nothing is put away, because one computer runs the world for all.
+- Everything stays in memory. 20,000 plain objects take about 100 MB; models and pictures are
+  kept within the graphics card's memory by themselves, the nearest first.
 - Being put away is a state of its own (`Entity::SetStreamedOut`). `IsActiveInHierarchy` takes
   it into account; the object's switch and the scene file know nothing of it. `IsSwitchedOn`
   asks the switches alone, wherever the camera is. The scene's files, the navmesh and what
@@ -469,8 +485,6 @@ the game's camera counts. It is off by default, and everything stays in memory.
   moved back under it, so that positions stay exact. Stop puts it back. A scene that is being
   edited is never moved. What has to outlast the game, such as a saved game, notes positions
   without the move (`ScenePlaybackManager::OriginShift`).
-- An object goes by its own position. So the sun or a terrain is put away too when it stands
-  far from the camera.
 
 ## Opening a scene
 

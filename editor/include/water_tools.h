@@ -73,10 +73,17 @@ struct SettleSetup {
 SettleSetup SetupSettle(const std::shared_ptr<schizo::scene::Scene>& scene,
                         const schizo::scene::water::WaterField& f);
 
-// Bake a run into the terrains under it (512 x 512 each), one undo step; an
-// empty run clears them.
+// Start a run in the background (st.settle_job).
+void StartSettling(EditorState& st, bool by_itself = false);
+
+// Bake a run into the terrains under it (512 x 512 each), one undo step named `what` (null:
+// none); an empty run clears them.
 int BakeSettled(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
                 const schizo::scene::water::SettledFlow& st, const char* what);
+
+// "Depth at handle (m)": how deep the water is at point `at` of a river's path,
+// read from the ground; typing another digs or fills the bed there (0.9.76).
+void DepthAtHandle(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& river, size_t at);
 
 // The river bed shapes for a combo (W6.3: terrain_hydrology.h RiverBed, river_bed_name).
 inline constexpr const char* kRiverBedItems = "Round\0V (mountain stream)\0Flat (wide, braided)\0Meander (pools in bends)\0";
