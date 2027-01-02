@@ -1,16 +1,12 @@
 # Accounts, groups and shared projects
 
-**Not switched on yet.** All of it is built and tested against a pretend server; signing in with
-GitHub still has to be allowed at the real one. Until then the editor shows the window only when
-it is started with `GWS_ACCOUNTS=1`.
-
 One account for the Hub and the editor. In the editor: **View > Account and Groups**. In the
 Hub: the pages **Groups** and **Account**. Everything else works without an account.
+Signing in works on Windows only, for now.
 
 ## Using it
 
-1. **Sign in with GitHub.** The browser opens, and the first time makes the account. Who has no
-   GitHub account can sign in with a mail address and a code; shared projects need GitHub.
+1. **Sign in with GitHub.** The browser opens, and the first time makes the account.
 2. **Make a group** and invite people, by their name in WorldShaper or by mail address. They see
    the invitation under Groups. Members work on the projects, admins invite and take out
    members, owners can do everything.

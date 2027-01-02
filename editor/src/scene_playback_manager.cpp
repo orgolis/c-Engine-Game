@@ -1193,6 +1193,7 @@ void ScenePlaybackManager::BuildPhysicsWorld() {
             }
             return any;
         };
+    water_bed_ = water_set.ground;
     std::vector<sw::ShapedRiver> all_shaped(shape_rivers.size());
     {
         GWS_PROFILE_ZONE("physics.rivers");
@@ -1793,6 +1794,7 @@ void ScenePlaybackManager::TearDownPhysicsWorld() {
     carried_.clear();
     remote_player_bodies_.clear();
     water_volumes_.clear();
+    water_bed_ = {};
     water_map_ = {};
     water_field_ = {};
     player_char_id_ = 0xFFFFFFFFu;
@@ -1818,6 +1820,11 @@ float ScenePlaybackManager::WaterAt(const glm::vec3& pos, glm::vec2* flow) const
             if (flow) *flow = glm::vec2(0.0f);
             return -FLT_MAX;
         }
+    // Nor in the ground below a lake or a river: a tunnel under it stays dry.
+    if (float bed = 0.0f; !water_volumes_.empty() && water_bed_ && water_bed_(pos.x, pos.z, bed) && pos.y < bed - 1.5f) {
+        if (flow) *flow = glm::vec2(0.0f);
+        return -FLT_MAX;
+    }
     float still = -FLT_MAX, river = -FLT_MAX;
     glm::vec2 river_flow(0.0f), still_flow(0.0f);
     const glm::vec2 p(pos.x, pos.z);

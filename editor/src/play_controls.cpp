@@ -1,5 +1,6 @@
 #include "play_controls.h"
 
+#include "play_input.h"
 #include "play_settings.h"
 #include "play_test_host.h"
 #include "play_ui.h"
@@ -65,8 +66,7 @@ bool PlayControls::key_held(const Frame& f, int code) const {
     if (is_pad_code(code)) return pad_.down(pad_input(code)) && (pad_held(code) < 0 || pad_.down(pad_held(code)));
     if (code == kMouseWheelUp) return wheel_up_;
     if (code == kMouseWheelDown) return wheel_down_;
-    if (code >= kMouseButton) return !f.ignore_real_input && glfwGetMouseButton(f.window, code - kMouseButton) == GLFW_PRESS;
-    return code > 0 && glfwGetKey(f.window, code) == GLFW_PRESS;
+    return play_input().down(code);
 }
 
 void PlayControls::read_pad(const Frame& f) {
@@ -91,11 +91,12 @@ void PlayControls::read_pad(const Frame& f) {
                 }
     }
 
+    play_input().pad(pad_);
     // The device used last: its names stand on the screen.
     auto& ps = play_settings();
     double mx = mouse_x_, my = mouse_y_;
     if (!f.ignore_real_input) glfwGetCursorPos(f.window, &mx, &my);
-    const bool mouse_moved = std::abs(mx - mouse_x_) + std::abs(my - mouse_y_) > 3.0;
+    const bool mouse_moved = play_input().is(playtest::TapeFrame::MouseMoved, std::abs(mx - mouse_x_) + std::abs(my - mouse_y_) > 3.0);
     mouse_x_ = mx; mouse_y_ = my;
     if (any_down(pad_)) {
         ps.pad_used = true;
@@ -177,8 +178,9 @@ std::string PlayControls::frame(const Frame& f) {
     auto& pm = *f.play;
     // The wheel: each notch one press (down a frame, up a frame), only while the game has the mouse.
     {
-        const int steps = static_cast<int>(wheel_notches_);
+        int steps = static_cast<int>(wheel_notches_);
         wheel_notches_ -= steps;
+        steps = static_cast<int>(play_input().wheel(static_cast<float>(steps)));
         if (!pm.IsCursorCaptured()) { wheel_notches_ = 0.0; wheel_up_left_ = wheel_down_left_ = 0; }
         else if (steps > 0) wheel_up_left_ = std::min(4, wheel_up_left_ + steps);
         else if (steps < 0) wheel_down_left_ = std::min(4, wheel_down_left_ - steps);

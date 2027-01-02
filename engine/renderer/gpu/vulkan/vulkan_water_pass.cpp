@@ -888,17 +888,7 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
     {
         float level = 0.0f;
         WaterDraw pc{};
-        // Not inside a dry volume (W6.2: a cabin, a diving bell): no water there.
-        bool dry = false;
-        for (uint32_t i = 0; i < dry_count_ && !dry; ++i) {
-            const glm::vec4 P(camera_position, 1.0f);
-            const glm::vec3 q(glm::dot(dry_[i * 4], P), glm::dot(dry_[i * 4 + 1], P), glm::dot(dry_[i * 4 + 2], P));
-            dry = dry_[i * 4 + 3].x > 0.5f ? glm::dot(q, q) < 1.0f
-                                           : (std::abs(q.x) < 1.0f && std::abs(q.y) < 1.0f && std::abs(q.z) < 1.0f);
-        }
-        if (!dry && find_camera_water(camera_position, pc, level) &&
-            camera_position.y < level + 2.0f * std::abs(pc.p0.y) + 0.2f &&
-            under_pipeline_ && under_fb_ && scene_src_ && copy_image_) {
+        if (eye_in(camera_position, pc, level) && under_pipeline_ && under_fb_ && scene_src_ && copy_image_) {
             under_ = true;
             under_depth_ = level - camera_position.y;
             under_pc_ = pc;
@@ -1003,7 +993,12 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
         copy_ready_ = true;
     }
     const VkExtent2D filled = drawn(width_, height_);
-    u.resolution = glm::vec4(static_cast<float>(filled.width), static_cast<float>(filled.height), copy_scene ? 1.0f : 0.0f, 0);
+    // Below the ground there is no water to be seen from underneath (water.frag).
+    const bool buried = below_ground(camera_position);
+    // So deep that nothing of the surface comes through (e^-7.7 of its clearest colour).
+    const bool no_surface = under_ && under_depth_ * kAbsorbLeast > 7.7f * std::max(under_pc_.deep_clarity.w, 0.05f);
+    u.resolution = glm::vec4(static_cast<float>(filled.width), static_cast<float>(filled.height), copy_scene ? 1.0f : 0.0f,
+                             buried ? 1.0f : 0.0f);
     time_now_ = time_seconds;
     for (uint32_t i = 0; i < kRipples; ++i) u.ripples[i] = ripples_[i];
     flush_grid(cmd, map_grid_);
@@ -1045,11 +1040,12 @@ void VulkanWaterPass::execute(VkCommandBuffer cmd,
         const bool depth_only = phase == 0;
         // The wet shore first, under the water drawn over it (W3.4).
         if (!depth_only) next("wet");
-        if (!depth_only && wet_pipeline_ && field_grid_.ready) {
+        if (!depth_only && wet_pipeline_ && field_grid_.ready && !buried) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wet_pipeline_);
             vkCmdDraw(cmd, 3, 1, 0, 0);
         }
         if (!depth_only) next("surface");
+        if (no_surface) continue;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_only ? depth_pipeline_ : pipeline_);
         for (const WaterDraw& d : node_draws_) {
             vkCmdPushConstants(cmd, layout_,
@@ -1255,6 +1251,33 @@ uint64_t VulkanWaterPass::shape_key() const {
     }
     mix(&ground_version_, sizeof(ground_version_));
     return h;
+}
+
+bool VulkanWaterPass::below_ground(const glm::vec3& at) const {
+    float ground = 0.0f;
+    return ground_height_ && ground_height_(at.x, at.z, ground) && at.y < ground;
+}
+
+bool VulkanWaterPass::eye_in(const glm::vec3& eye, WaterDraw& pc, float& level) const {
+    // Not inside a dry volume (W6.2: a cabin, a diving bell): no water there.
+    for (uint32_t i = 0; i < dry_count_; ++i) {
+        const glm::vec4 P(eye, 1.0f);
+        const glm::vec3 q(glm::dot(dry_[i * 4], P), glm::dot(dry_[i * 4 + 1], P), glm::dot(dry_[i * 4 + 2], P));
+        if (dry_[i * 4 + 3].x > 0.5f ? glm::dot(q, q) < 1.0f
+                                     : (std::abs(q.x) < 1.0f && std::abs(q.y) < 1.0f && std::abs(q.z) < 1.0f))
+            return false;
+    }
+    // Nor under the bed: that is ground, whatever lies over it.
+    return find_camera_water(eye, pc, level) && eye.y < level + 2.0f * std::abs(pc.p0.y) + 0.2f && !below_ground(eye);
+}
+
+VulkanWaterPass::Dive VulkanWaterPass::dive(const glm::vec3& eye) const {
+    Dive d;
+    WaterDraw pc{};
+    if (!enabled_ || no_water() || !eye_in(eye, pc, d.level) || eye.y >= d.level) return d;
+    d.in = true;
+    d.clarity = std::max(pc.deep_clarity.w, 0.05f);
+    return d;
 }
 
 bool VulkanWaterPass::find_camera_water(const glm::vec3& cam, WaterDraw& pc, float& level) const {
@@ -1611,6 +1634,12 @@ bool VulkanWaterPass::field_wet(const glm::vec2& lo, const glm::vec2& hi) const 
 
 bool VulkanWaterPass::water_bounds(glm::vec3& lo, glm::vec3& hi, const glm::vec3& eye, const glm::mat4& sun_view, float reach) {
     if (!enabled_ || no_water()) return false;
+    // So deep in it that no caustic is left on anything near enough to be made out through the
+    // water (caustics.glsl has the same depths): none are made.
+    if (const Dive d = dive(eye); d.in && d.level - eye.y - std::min(5.0f * d.clarity, reach) > caustic_depth(d.clarity)) {
+        bounds_wanted_ = 0;
+        return false;
+    }
     update_rivers();
     lo = glm::vec3(1e30f);
     hi = glm::vec3(-1e30f);

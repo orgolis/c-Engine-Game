@@ -16,6 +16,7 @@
 #include "scene_render_bridge.h"
 
 #include "cooked_mesh_loader.h"
+#include "jobs/task_runner.h"
 #include "profiler/live_switches.h"
 #include "profiler/profiler.h"
 #include "vk_mem_alloc.h"
@@ -58,7 +59,12 @@ constexpr double   kOften     = 0.1, kSeldom = 0.5; // seconds between two looks
 constexpr float    kJump      = 50.0f;              // ... and metres after which it is time at once
 constexpr uint64_t kRayBytes  = 64;                 // that ray tracing keeps for each triangle, about
 
-double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+uint64_t g_frames = 0;
+/// In a run that has to come out the same each time it is the frames that count, not the clock.
+double now() {
+    if (gws::tasks::TaskRunner::waits_for_all()) return 1.0 + static_cast<double>(g_frames) / 60.0;
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 double mb(uint64_t bytes) { return static_cast<double>(bytes) / 1048576.0; }
 
 /// One on its way to the card. A worker and the frame both hold it.
@@ -337,6 +343,7 @@ void AssetMeshCache::frame(VkCommandBuffer cmd, const View& view) {
     Stream& s = *stream_;
     using Step = Stream::Step;
     ++s.frame;
+    ++g_frames;
     s.free_gone(kKeep, kFreeTime);
     if (!on) {
         if (streams_) leave_stream();

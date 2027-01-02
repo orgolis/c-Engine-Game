@@ -42,6 +42,8 @@ void AddEditorCommands(EditorState& st) {
     cmds.add("Play", "Run", "", [&st, playing] { if (!playing()) BeginPlayMode(st, st.editor_scene->GetScene()); });
     cmds.add("Stop", "Run", "", [&st, playing] { if (playing()) EndPlayMode(st, st.editor_scene->GetScene()); });
 
+    window("Recordings of Play", &EditorState::show_recordings);
+
     cmds.add("Bake Navmesh", "Tools", "", [&st] {
         st.nav_stats = schizo::editor::bake_navmesh_from_scene(st.editor_scene->GetScene(), st.scene_navmesh);
     });
@@ -67,7 +69,9 @@ void AddEditorCommands(EditorState& st) {
     window("Material Graph", &EditorState::show_material_graph);
     window("Level Tools", &EditorState::show_level_tools);
     window("Timeline", &EditorState::show_timeline);
-    if (schizo::editor::accounts_open()) window("Account and Groups", &EditorState::show_account);
+#ifdef _WIN32      // (elsewhere there is no safe place to keep a sign-in yet: online/account.cpp)
+    window("Account and Groups", &EditorState::show_account);
+#endif
     window("Animation State Machine", &EditorState::show_anim_graph);
     window("VFX Stack", &EditorState::show_vfx_stack);
     cmds.add("Graphics Settings", "Window", "", [&st] { st.show_post_processing = st.focus_post_processing = true; });

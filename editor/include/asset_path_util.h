@@ -19,6 +19,11 @@ namespace schizo::editor {
 /// the bytes verbatim). A narrow-string std::ifstream / fopen goes through the
 /// ANSI codepage on Windows, so non-ASCII filenames (e.g. Cyrillic) fail to
 /// open. Constructing the path from UTF-8 routes through the wide Win32 API.
+/// A path as the text the rest of the editor passes around: utf-8.
+inline std::string utf8_text(const std::filesystem::path& p) {
+    const auto s = p.u8string();
+    return {reinterpret_cast<const char*>(s.data()), s.size()};
+}
 inline std::filesystem::path utf8_path(const std::string& s) {
     return std::filesystem::path(
         std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));

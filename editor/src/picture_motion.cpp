@@ -1,4 +1,5 @@
 #include "picture_motion.h"
+#include "picture_lens.h"
 #include "picture_upscale.h"
 
 #include "vulkan/vulkan_device.h"
@@ -14,7 +15,7 @@ PictureMotion& picture_motion() {
     return one;
 }
 
-bool PictureMotion::wanted() { return picture_upscale().on() || ::gws::live::on(::gws::live::MotionView); }
+bool PictureMotion::wanted() { return picture_upscale().on() || picture_lens().motion() || ::gws::live::on(::gws::live::MotionView); }
 
 void PictureMotion::frame(gws::renderer::gpu::VulkanDevice& device, VkCommandBuffer cmd, const std::shared_ptr<const void>& scene, bool playing,
                           const gws::renderer::gpu::VulkanGBuffer& picture, const gws::renderer::gpu::CameraData& camera, const glm::mat4& proj,

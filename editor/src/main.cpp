@@ -126,6 +126,8 @@
 #include "undo_commands.h"
 #include "autosave.h"
 #include "debug_view.h"
+#include "photo_mode.h"        // the game stands still, the camera is free
+#include "picture_lens.h"
 #include "picture_motion.h"
 #include "picture_upscale.h"
 #include "held_rate.h"
@@ -139,6 +141,8 @@
 #include "open_documents.h"
 #include "play_controls.h"
 #include "play_mode.h"
+#include "play_input.h"
+#include "play_record.h"
 #include "play_step.h"            // the parts of a frame of Play that the headless run has too
 #include "play_test_host.h"
 #include "water_surfaces.h"
@@ -1346,6 +1350,8 @@ static void ShowWindowsExportDialog(EditorState& es) {
     ImGui::SetCursorPosX(label_w);
     changed |= ImGui::Checkbox("Start in full screen (players switch with F11 or Alt+Enter)", &s.fullscreen);
     ImGui::SetCursorPosX(label_w);
+    changed |= ImGui::Checkbox("Photo mode: players stop the game and take pictures (F8)", &s.photo_mode);
+    ImGui::SetCursorPosX(label_w);
     changed |= ImGui::Checkbox("Also make a .zip to share", &s.make_zip);
     const bool unsaved = es.editor_scene && es.editor_scene->HasUnsavedChanges();
     if (unsaved) {
@@ -1653,7 +1659,10 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
                                   "(<project>/scenarios/*.scenario, run with scenario_run).");
             ImGui::MenuItem("Audio Mixer", nullptr, &editor_state.show_audio_mixer);
             ImGui::MenuItem("Extensions", nullptr, &editor_state.show_extensions);
-            if (schizo::editor::accounts_open()) ImGui::MenuItem("Account and Groups", nullptr, &editor_state.show_account);
+            ImGui::MenuItem("Recordings of Play", nullptr, &editor_state.show_recordings);
+#ifdef _WIN32      // (signing in works there only, for now)
+            ImGui::MenuItem("Account and Groups", nullptr, &editor_state.show_account);
+#endif
             ImGui::MenuItem("Post-Processing", nullptr, &editor_state.show_post_processing);
             ImGui::MenuItem("Output (Log)", nullptr, &editor_state.show_output);
             ImGui::MenuItem("Terminal", nullptr, &editor_state.show_terminal);
@@ -2196,6 +2205,7 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
     const bool viewport_playing = editor_state.scene_playback_manager &&
                                   editor_state.scene_playback_manager->IsPlaying();
     if (!viewport_playing) return;
+    if (schizo::editor::photo_mode().on()) { schizo::editor::photo_mode().draw(hud_dl, image_min, image_max); return; }
     // Text grows with the view, as the rest of the HUD does (1 at 1080 lines).
     const float hud_k = std::clamp((image_max.y - image_min.y) / 1080.0f, 0.8f, 2.0f);
     // The ability bar: a box per slot (key, name, cooldown sweep) and
@@ -2562,12 +2572,14 @@ void ShowViewport(EditorState& editor_state) {
                 // (Not while a menu of the game's is up: its buttons get the clicks, and
                 // "click to resume" is not drawn over them.)
                 const bool waiting_for_recapture =
-                    viewport_playing && editor_state.play_cursor_released_by_escape &&
+                    viewport_playing && editor_state.play_cursor_released_by_escape && !schizo::editor::photo_mode().on() &&
                     !editor_state.scene_playback_manager->IsCursorCaptured() && !ui_menu_up;
                 const bool ui_pointer = ui_menu_up && !editor_state.scene_playback_manager->IsCursorCaptured() &&
                                         ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
                 DrawPlayHud(editor_state, ImGui::GetWindowDrawList(), image_min, image_max, ui_pointer, waiting_for_recapture);
-                if (waiting_for_recapture && ImGui::IsItemHovered() &&
+                if (viewport_playing && schizo::editor::play_input().replays()) {
+                    // (The mouse is the recorded one.)
+                } else if (waiting_for_recapture && ImGui::IsItemHovered() &&
                     ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                     editor_state.scene_playback_manager->SetCursorCaptured(true);
                     editor_state.play_cursor_released_by_escape = false;
@@ -4078,6 +4090,7 @@ int main(int argc, char** argv) {
     //                           bypassing the in-editor launcher (the Hub uses
     //                           this to open a project in its bound engine).
     std::string startup_scene;
+    std::string record_file, replay_file;
     std::string startup_join_ip;
     std::string startup_project;
     uint16_t    startup_join_port = 0;
@@ -4087,6 +4100,7 @@ int main(int argc, char** argv) {
     bool        standalone_game_mode = false;
     std::string export_game_dir;                 // --export-game <folder>: export, no window
     bool        startup_probe     = false;   // --startup-probe: time init, then exit
+    int         exit_code         = 0;
     int         frame_limit       = 0;       // --frames N: render N frames, then exit
     std::string picture_path;                // --picture <png>
     glm::uvec2  picture_size{1920, 1080};    // --picture-size WxH
@@ -4155,6 +4169,10 @@ int main(int argc, char** argv) {
                 startup_join_ip   = hp.substr(0, colon);
                 startup_join_port = static_cast<uint16_t>(std::atoi(hp.c_str() + colon + 1));
             }
+        } else if (a == "--record" && i + 1 < argc) {
+            record_file = argv[++i];        // the first Play is written down there
+        } else if (a == "--replay" && i + 1 < argc) {
+            replay_file = argv[++i];        // play this back and end: 0 the same game, 5 another one
         } else if (a == "--scene" && i + 1 < argc) {
             startup_scene = argv[++i];
         } else if (a == "--project" && i + 1 < argc) {
@@ -5811,6 +5829,7 @@ int main(int argc, char** argv) {
             schizo::editor::live_panel().on_resize();  // its before picture no longer fits
             schizo::editor::debug_view().resized();
             schizo::editor::picture_motion().resized();
+            schizo::editor::picture_lens().resized();
             { GWS_PROFILE_ZONE("resize.graph"); graph->resize(w, h, full.x, full.y); }   // G-buffer, lighting, post-processing
             { GWS_PROFILE_ZONE("resize.ssao"); if (ssao) ssao->resize(w, h); }
             { GWS_PROFILE_ZONE("resize.vxao"); if (vxao) vxao->resize(w, h); }
@@ -6355,6 +6374,8 @@ int main(int argc, char** argv) {
             spdlog::info("[game] started exported project '{}' with scene '{}'",
                          editor_state.project.name,
                          editor_state.editor_scene->GetSceneFilepath());
+            schizo::editor::photo_mode().allowed = !exported_game || game_info.photo_mode;
+            schizo::editor::photo_mode().leash   = exported_game ? 40.0f : 0.0f;      // no scouting
             // Full screen as the player last left it, else as the export said.
             // (Not in a --frames run: that window is a measurement, off-screen.)
             if (exported_game && frame_limit == 0) {
@@ -6464,6 +6485,7 @@ int main(int argc, char** argv) {
         // ----------------------------------------------------------------
         // Background workers for import/copy/cook. Started here so they exist
         // for the whole loop and are joined in the shutdown block below.
+        if (schizo::editor::must_repeat()) schizo::editor::repeat_exactly(true);
         { GWS_PROFILE_ZONE("tasks.start"); editor_state.tasks.start(); }
         // Parse OBJ meshes on a worker; the GPU upload still happens on this
         // thread when the parse completes. Opt-in, so the cache stays fully
@@ -7142,6 +7164,11 @@ int main(int argc, char** argv) {
             if (g_fixed_dt > 0.0f) delta_time = g_fixed_dt;
             else if (!picture_path.empty()) delta_time = 1.0f / 60.0f;   // the same picture on a fast and a slow PC
 
+            // A recording of Play: a replay says how long this frame is.
+            schizo::editor::play_record().begin_frame(editor_state, delta_time);
+            schizo::editor::play_input().read(glfw_window, ignore_real_mouse);
+            schizo::editor::play_ui().seconds = delta_time;
+
             // The time that passes in the world. None in Pause (the editor's, or the
             // pause menu of a game): the characters, particles, water and wind stand
             // still with the game. While editing it passes, as a preview of them.
@@ -7157,8 +7184,9 @@ int main(int argc, char** argv) {
                     trace_event("scene travel: " + path);
                 }
             }
-            schizo::editor::scene_change().frame(editor_state, delta_time, !asset_cache.surroundings_loading() && !foliage_renderer.loading_near() &&
-                                                     !terrain_meshes.loading() && !skinned_actors.loading());
+            schizo::editor::scene_change().frame(editor_state, delta_time, schizo::editor::play_input().is(
+                schizo::playtest::TapeFrame::AllThere, !asset_cache.surroundings_loading() && !foliage_renderer.loading_near() &&
+                                                     !terrain_meshes.loading() && !skinned_actors.loading()));
             editor_state.script_system.network_client=editor_state.online_game.client();
             editor_state.play_loop.network_client=editor_state.online_game.client();
             editor_state.play_loop.managed_players=editor_state.online_game.active();
@@ -7215,8 +7243,7 @@ int main(int argc, char** argv) {
                 const schizo::ecs::WorldRayFn npc_world =
                     schizo::editor::physics_world_ray(editor_state.scene_playback_manager->GetPhysicsWorld());
                 editor_state.npc_agents.place_ready = [&editor_state](const glm::vec3& at) { return editor_state.scene_playback_manager->PlaceReady(at); };
-                static const bool repeats = std::getenv("GWS_FIXED_DT") || std::getenv("GWS_TEST_REPLAY");
-                editor_state.nav_cutter.at_once = repeats;
+                editor_state.nav_cutter.at_once = schizo::editor::must_repeat();
                 editor_state.nav_cutter.update(editor_state.editor_scene->GetScene(), editor_state.scene_navmesh, delta_time);
                 { GWS_PROFILE_ZONE("npc_agents");
                 editor_state.npc_agents.update(editor_state.editor_scene->GetScene(),
@@ -7292,7 +7319,7 @@ int main(int argc, char** argv) {
                 }
                 // GWS_TEST_PLAY_CAMERA: the game drawn from a fixed camera outside the
                 // player -- the player's own body is seen there, animated.
-                if (static const bool outside = std::getenv("GWS_TEST_PLAY_CAMERA") != nullptr; outside) sk_first_person = false;
+                if (static const bool outside = std::getenv("GWS_TEST_PLAY_CAMERA") != nullptr; outside || schizo::editor::photo_mode().on()) sk_first_person = false;
                 if (sk_playing && sk_pm->AreaCamera()) sk_first_person = false;      // seen from a Camera Area
                 bool sk_unseen = sk_first_person;                         // its own body is not drawn
                 if (sk_playing && editor_state.driving.driving()) { sk_first_person = false; sk_unseen = editor_state.driving.hides_driver(); }
@@ -8578,10 +8605,14 @@ int main(int argc, char** argv) {
             const bool terminal_has_input_focus =
                 editor_state.show_terminal && editor_state.terminal &&
                 editor_state.terminal->HasInputFocus();
+            // The photo mode has the keys while it is on, and in the frame that ends it.
+            const bool photo_was_on = schizo::editor::photo_mode().on();
+            schizo::editor::photo_mode().frame(editor_state, glfw_window, delta_time, scene_has_input_focus && !terminal_has_input_focus, test_key_down);
+            const bool photo = photo_was_on || schizo::editor::photo_mode().on();
             // While Play has the mouse, keys are the game's: no editor shortcuts.
-            const bool play_owns_input = editor_state.scene_playback_manager &&
-                                         editor_state.scene_playback_manager->IsPlaying() &&
-                                         editor_state.scene_playback_manager->OwnsInput();
+            const bool play_owns_input = photo || (editor_state.scene_playback_manager &&
+                                                   editor_state.scene_playback_manager->IsPlaying() &&
+                                                   editor_state.scene_playback_manager->OwnsInput());
             // The script editor has a Save, an Undo and a Redo of its own on the same keys.
             const ImGuiWindow* keys_go_to = ImGui::GetCurrentContext()->NavWindow;
             const bool script_editor_has_keys = keys_go_to && std::strcmp(keys_go_to->RootWindow->Name, "Logic Script") == 0;
@@ -8593,7 +8624,8 @@ int main(int argc, char** argv) {
                 app_has_input_focus && !terminal_has_input_focus && !script_editor_has_keys &&
                 !ImGui::GetIO().WantTextInput && !play_owns_input;
             if (editor_state.scene_playback_manager)
-                editor_state.scene_playback_manager->SetInputFocused(scene_has_input_focus);
+                editor_state.scene_playback_manager->SetInputFocused(
+                    schizo::editor::play_input().is(schizo::playtest::TapeFrame::Focused, scene_has_input_focus && !photo));
 
             // ----------------------------------------------------------------
             // Play-mode cursor pipeline. Gated tightly on IsPlaying() so it is
@@ -8605,8 +8637,10 @@ int main(int argc, char** argv) {
             const bool playing = editor_state.scene_playback_manager &&
                                  editor_state.scene_playback_manager->IsPlaying();
             if (playing) {
-                const bool want_capture =
-                    editor_state.scene_playback_manager->OwnsInput();
+                // (In a replay the game has the recorded mouse, and the person keeps theirs.)
+                const bool want_capture = schizo::editor::photo_mode().on() ? scene_has_input_focus :
+                    editor_state.scene_playback_manager->OwnsInput() && !schizo::editor::play_input().replays();
+                float look_x = 0.0f, look_y = 0.0f;
                 if (want_capture != prev_cursor_captured) {
                     if (!assume_focus && !ignore_real_mouse)   // never lock the real cursor from an automated run
                         glfwSetInputMode(glfw_window, GLFW_CURSOR,
@@ -8628,14 +8662,19 @@ int main(int argc, char** argv) {
                     // An automated run never reads the real mouse: whoever is using
                     // the computer would turn its camera, and no two runs would match.
                     if (cursor_delta_primed && !assume_focus && !ignore_real_mouse) {
-                        editor_state.scene_playback_manager->OnMouseDelta(
-                            static_cast<float>(cx - last_cursor_x),
-                            static_cast<float>(cy - last_cursor_y));
+                        look_x = static_cast<float>(cx - last_cursor_x);
+                        look_y = static_cast<float>(cy - last_cursor_y);
                     }
                     last_cursor_x = cx;
                     last_cursor_y = cy;
                     cursor_delta_primed = true;
                 }
+                if (photo) {
+                    schizo::editor::photo_mode().look(look_x, look_y, static_cast<float>(schizo::editor::play_controls().take_wheel()));
+                    look_x = look_y = 0.0f;
+                }
+                schizo::editor::play_input().look(look_x, look_y);
+                editor_state.scene_playback_manager->OnMouseDelta(look_x, look_y);
             } else if (prev_cursor_captured) {
                 // Exited play mode — restore the OS cursor we hid earlier.
                 glfwSetInputMode(glfw_window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
@@ -8659,7 +8698,7 @@ int main(int argc, char** argv) {
                 // pause menu (escape = game), else the engine's (Resume / Quit).
                 bool free_now = false;
                 if (standalone_game_mode) {
-                    if (cur_esc && !prev_esc && playing && editor_state.project.escape != "game" &&
+                    if (cur_esc && !prev_esc && !photo && playing && editor_state.project.escape != "game" &&
                         (editor_state.game_pause_open ||
                          (!schizo::editor::play_ui().modal() && !editor_state.online_game.input_blocked())))
                         editor_state.game_pause_open = !editor_state.game_pause_open;
@@ -8668,7 +8707,7 @@ int main(int argc, char** argv) {
                                (cur_sf1 && !prev_sf1);
                 }
                 prev_sf1 = cur_sf1;
-                if (free_now && playing &&
+                if (free_now && playing && !photo &&
                     editor_state.scene_playback_manager->IsCursorCaptured()) {
                     editor_state.scene_playback_manager->SetCursorCaptured(false);
                     editor_state.play_cursor_released_by_escape = true;
@@ -8690,6 +8729,10 @@ int main(int argc, char** argv) {
                     spdlog::info("Game-window click — recaptured play-mode cursor");
                 }
                 prev_left_mouse_down = left_mouse_down;
+            }
+            if (playing) {
+                auto& pm = *editor_state.scene_playback_manager;
+                pm.SetCursorCaptured(schizo::editor::play_input().is(schizo::playtest::TapeFrame::HasMouse, pm.IsCursorCaptured()));
             }
             if (!game_window_mode) {
             EditKeys(editor_state, editor_shortcuts_allowed, scene_has_input_focus || hierarchy_has_keys);
@@ -9469,7 +9512,7 @@ int main(int argc, char** argv) {
                     .pauses = (ui.pauses() || editor_state.game_pause_open || schizo::editor::scene_change().covering()) && !editor_state.online_game.networked() && !editor_state.online_game.in_menu(),
                     .modal = ui.modal() || editor_state.game_pause_open,
                     .blocks_input = editor_state.online_game.input_blocked(),
-                    .listens = app_focused && (game_window_mode || editor_state.viewport_input_focused),
+                    .listens = schizo::editor::play_input().is(schizo::playtest::TapeFrame::UiListens, !schizo::editor::photo_mode().on() && app_focused && (game_window_mode || editor_state.viewport_input_focused)),
                     .mouse_stays_free = editor_state.play_cursor_released_by_escape});
                 if (ui.quit_requested) {
                     ui.quit_requested = false;
@@ -10463,6 +10506,7 @@ int main(int argc, char** argv) {
                     ctx.mouse_dx = primed ? static_cast<float>(sx - last_sx) : 0.0f;
                     ctx.mouse_dy = primed ? static_cast<float>(sy - last_sy) : 0.0f;
                     last_sx = sx; last_sy = sy; primed = true;
+                    schizo::editor::play_input().script_look(ctx.mouse_dx, ctx.mouse_dy);
                 }
                 // A paused game does not run its scripts. (Still called when
                 // Play has ended, which is what releases them.)
@@ -10783,6 +10827,7 @@ int main(int argc, char** argv) {
                 schizo::editor::ShowAudioMixer(&editor_state.show_audio_mixer, audio);
             }
             { GWS_PROFILE_ZONE("ui_account"); schizo::editor::ShowAccountWindow(editor_state); }
+            schizo::editor::play_record().window(editor_state, &editor_state.show_recordings);
             if (editor_state.show_extensions) {
                 GWS_PROFILE_ZONE("ui_extensions");
                 schizo::editor::ShowExtensionsPanel(&editor_state.show_extensions,
@@ -12000,6 +12045,22 @@ int main(int argc, char** argv) {
                 const char* v = std::getenv("GWS_TEST_PLAY");
                 return v ? std::atoi(v) : -1;
             }();
+            if (frame_count == 20 && !record_file.empty()) schizo::editor::play_record().record_next(schizo::editor::utf8_path(record_file));
+            // --replay: once what the scene needs is there.
+            if (!replay_file.empty() && frame_count >= 30) {
+                auto& replay = schizo::editor::play_record();
+                static bool begun = false;
+                if (std::string why; !begun && !replay.replay(editor_state, schizo::editor::utf8_path(replay_file), why)) {
+                    spdlog::error("[replay] {}: {}", replay_file, why);
+                    exit_code = 6;
+                    frame_limit = static_cast<int>(frame_count) + 1;
+                } else if (begun && !replay.replays() && !replay.begins()) {
+                    exit_code = replay.came() == schizo::editor::PlayRecord::Came::Same ? 0 : replay.came() == schizo::editor::PlayRecord::Came::Other ? 5 : 6;
+                    std::printf("replay: %s\n", replay.result().c_str());
+                    frame_limit = static_cast<int>(frame_count) + 1;
+                }
+                begun = true;
+            }
             if (test_play_at >= 0 && frame_count == test_play_at && editor_state.scene_playback_manager &&
                 !editor_state.scene_playback_manager->IsPlaying()) {
                 if (auto ps = editor_state.editor_scene->GetScene()) BeginPlayMode(editor_state, ps);
@@ -12457,6 +12518,7 @@ int main(int argc, char** argv) {
                         const auto& look = shown->GetLook();
                         schizo::editor::apply_look(look, {post_processing.get(), lighting.get(), clouds.get(), volumetric_light.get()},
                                                    render_settings.detail_distance);
+                        schizo::editor::picture_lens().look(look, editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying());
                         if (l_cfg.global_ambient != look.ambient) {
                             l_cfg.global_ambient = look.ambient;
                             if (transparent) transparent->set_ambient(l_cfg.ambient_color, look.ambient);   // it is told once
@@ -13118,7 +13180,7 @@ int main(int argc, char** argv) {
 
                 // The water's surfaces -- before the shadow stage, since the caustics (0.9.3)
                 // are fitted around them; drawn after SSR as before.
-                static float water_time = 0.0f;
+                float& water_time = schizo::editor::world_clock();
                 water_time += world_dt;
                 if (g_buffer) g_buffer->set_texture_bias(schizo::editor::picture_upscale().texture_bias());
                 if (water_pass && !fx_off(::gws::live::NoWater)) {
@@ -13194,6 +13256,12 @@ int main(int argc, char** argv) {
                     caustics_on = caustics->fit(caustic_casters, caustic_extra, sun);
                 }
                 if (caustics && caustics->make_room(caustics_on)) hand_on_caustics();
+                {
+                    const auto  dive = water_pass && !fx_off(::gws::live::NoWater) ? water_pass->dive(cam.position) : VulkanWaterPass::Dive{};
+                    const float per_clarity = dive.in ? 1.0f / dive.clarity : 0.0f;
+                    if (caustics) caustics->set_dive(dive.level, per_clarity, shadow_light_dir);
+                    if (transparent) transparent->set_dive(dive.level, per_clarity);
+                }
 
                 // What throws the sun's shadow, and which of its maps that has to be drawn into
                 // again. Never culled by the camera: what stands outside the view can throw its
@@ -13615,6 +13683,12 @@ int main(int argc, char** argv) {
                     schizo::editor::picture_upscale().frame(cmd, lighting->get_output_view(), *g_buffer, schizo::editor::picture_motion(), delta_time,
                                                             render_settings.upscale_sharpness);
                 }
+                if (schizo::editor::picture_lens().on()) {
+                    GWS_PROFILE_ZONE("lens");
+                    engine::vulkan::ScopedGpuZone _z(&gpu_zones, cmd, "Lens");
+                    schizo::editor::picture_lens().frame(device, cmd, *lighting, *g_buffer, schizo::editor::picture_motion(),
+                                                         schizo::editor::picture_upscale().steady_proj(), delta_time);
+                }
                 g_cp.mark("pre_post");
                 { GWS_PROFILE_ZONE("stage_post");
                   graph->execute_stage(cmd, RenderGraphStage::PostProcess, {}); }
@@ -13687,6 +13761,16 @@ int main(int argc, char** argv) {
                     frame_limit = static_cast<int>(frame_count) + 1;
                 }
             }
+
+            // The photo mode's picture: this frame's, without anything that lies over it.
+            FrameCapture photo_shot{};
+            std::filesystem::path photo_file;
+            if (render_scene && post_processing)
+                if (auto file = schizo::editor::photo_mode().take()) {
+                    photo_file = std::move(*file);
+                    record_picture_capture(device, post_processing->get_output_vk_image(), post_processing->output_width(), post_processing->output_height(), cmd,
+                                           photo_shot);
+                }
 
             // ImGui render pass — clears swapchain to dark gray, then draws UI on top.
             // The 3D scene is shown inside the Viewport panel via ImGui::Image().
@@ -13786,6 +13870,7 @@ int main(int argc, char** argv) {
               FrameWait fw_;
               swapchain->present_image(image_index, present_sems[image_index]); }
             schizo::editor::frame_start().handed(current_frame);
+            schizo::editor::play_record().end_frame(editor_state);
             current_frame = (current_frame + 1) % kMaxFrames;
             ++frame_count;
 
@@ -13857,6 +13942,10 @@ int main(int argc, char** argv) {
             if (picture.buf != VK_NULL_HANDLE) {
                 device.wait_idle();
                 write_picture_png(device, picture, picture_path);
+            }
+            if (!photo_file.empty()) {
+                device.wait_idle();
+                schizo::editor::photo_mode().saved(photo_file, photo_shot.buf != VK_NULL_HANDLE && write_picture_png(device, photo_shot, schizo::editor::utf8_text(photo_file)));
             }
             if (frame_limit > 0 && frame_count >= frame_limit) {
                 if (shots_async) {
@@ -14072,6 +14161,7 @@ int main(int argc, char** argv) {
         schizo::editor::picture_upscale().shutdown();
         schizo::editor::held_rate().shutdown();
         schizo::editor::picture_motion().shutdown();
+        schizo::editor::picture_lens().shutdown();
         sun_rays.destroy();
         lamp_shadows.destroy();
         hzb_culler.reset();
@@ -14128,7 +14218,7 @@ int main(int argc, char** argv) {
             spdlog::warn("[memwatch] still growing at exit:\n{}", g);
         spdlog::info("[exit] clean — running remaining destructors");
 
-        return 0;
+        return exit_code;
     }
     catch (const std::exception& e) {
         spdlog::error("Exception: {}", e.what());

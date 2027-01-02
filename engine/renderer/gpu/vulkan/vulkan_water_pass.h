@@ -149,6 +149,12 @@ public:
     /// metres below the level of the body it is in; < 0 above (or in none).
     /// Air effects (clouds, shafts, fog) are for above it.
     float camera_depth() const { return under_ ? under_depth_ : -1e30f; }
+    /// The water the eye is in: really in it, not in the ground below its bed. Known before
+    /// execute().
+    struct Dive { bool in = false; float level = 0.0f; float clarity = 1.0f; };
+    Dive dive(const glm::vec3& eye) const;
+    /// How many metres of water of this clarity caustics still show through (as caustics.glsl).
+    static float caustic_depth(float clarity) { return std::min(6.0f * clarity, 38.0f); }
     /// The eye is so far under that no wave reaches the lens: the air's
     /// clouds, shafts and fog would not show anywhere, so they can be skipped.
     /// Nearer the surface they run, and execute_under puts the water back
@@ -322,6 +328,9 @@ private:
     SunMapSet sun_maps_;
     bool      shadow_bound_ = false;
     bool find_camera_water(const glm::vec3& cam, WaterDraw& pc, float& level) const;
+    bool eye_in(const glm::vec3& eye, WaterDraw& pc, float& level) const;
+    bool below_ground(const glm::vec3& at) const;
+    static constexpr float kAbsorbLeast = 0.55f;   // blue goes last: water.frag's absorption times the clarity
     std::function<bool(float, float, float&)> ground_height_;
     static constexpr uint32_t kRipples = 24;   // must match water.frag
     glm::vec4 ripples_[kRipples] = {};         // x, z, start time, strength

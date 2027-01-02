@@ -64,7 +64,7 @@ public:
         const bool have_player = pid != kNoEcsEntity && w.valid(pe);
         if (have_player && !start_known_) {
             if (!network_client) ecs::initialize_item_rolls(w, pe);
-            if (!ecs::project_stats().items.empty()) rng_ = ecs::Rng(ecs::chance_seed());
+            if (playtest::Chance::same_each_time() || !ecs::project_stats().items.empty()) rng_ = ecs::Rng(ecs::chance_seed());
             start_known_ = true;
             start_pos_ = player->GetTransform()->GetWorldPosition();
             start_rot_ = player->GetTransform()->GetWorldRotation();

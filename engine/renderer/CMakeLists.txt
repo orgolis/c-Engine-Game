@@ -101,6 +101,7 @@ target_sources(renderer PRIVATE
     gpu/vulkan/vulkan_debug_lines.cpp
     gpu/vulkan/vulkan_motion_pass.cpp
     gpu/vulkan/vulkan_upscaler.cpp
+    gpu/vulkan/vulkan_lens.cpp
     gpu/vulkan/vulkan_rt_functions.cpp
     gpu/vulkan/vulkan_rt_scene.cpp
     gpu/vulkan/vulkan_vxao_pass.cpp

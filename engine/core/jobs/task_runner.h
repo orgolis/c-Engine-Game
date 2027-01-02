@@ -107,6 +107,12 @@ public:
     // editor thread. Returns how many completed.
     size_t poll();
 
+    /// For runs that have to come out the same each time (a recorded play, compared pictures):
+    /// from now on every poll(), of every runner, waits for all that was submitted and hands it
+    /// over in the order it was submitted in. How fast a file was read then changes nothing.
+    static void wait_for_all(bool on) { wait_for_all_.store(on, std::memory_order_relaxed); }
+    static bool waits_for_all() { return wait_for_all_.load(std::memory_order_relaxed); }
+
     // For the UI. Ordered oldest-first so a progress list does not jump around.
     std::vector<TaskInfo> snapshot() const;
 
@@ -125,12 +131,14 @@ private:
 
     mutable std::mutex       mutex_;
     std::condition_variable  cv_;
+    std::condition_variable  done_;     // one has ended: for a poll() that waits
     std::vector<std::thread> workers_;
     // shared_ptr so a worker can hold an entry alive while the list changes.
     std::vector<std::shared_ptr<Entry>> tasks_;
     std::vector<std::shared_ptr<Entry>> completed_;   // waiting for poll()
     uint64_t next_id_ = 1;
     bool     running_ = false;
+    static inline std::atomic<bool> wait_for_all_{false};
 };
 
 }  // namespace gws::tasks

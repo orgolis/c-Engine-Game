@@ -142,6 +142,7 @@ public:
         add("take_down", 'H', "Take a building down");
         add("quick_save", 295, "Quick save");    // F6
         add("quick_load", 298, "Quick load");    // F9
+        add("photo_mode", 297, "Photo mode");    // F8
         pad_sensitivity = 1.0f;
         mouse_sensitivity = 1.0f;
         invert_y = false;

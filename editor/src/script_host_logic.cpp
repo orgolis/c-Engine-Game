@@ -23,6 +23,8 @@
 #include "vscript/program.h"
 #include "vscript/vm.h"
 
+#include "playtest/chance.h"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -994,6 +996,7 @@ struct LogicRuntime : Host, LogicDebugger {
     Registry reg;
     Shared   shared;
     VM       vm{this};
+    uint32_t chance = 0;         // in which round of chance it was given its start (playtest/chance.h)
     double   last_tick_time = -1.0;
     std::string last_error;
 
@@ -1284,6 +1287,8 @@ public:
 
     bool start(uint32_t entity, std::string&) override {
         rt_->shared.api = api_;
+        if (playtest::Chance::same_each_time() && std::exchange(rt_->chance, playtest::Chance::round()) != playtest::Chance::round())
+            rt_->vm.seed(playtest::Chance::next());
         inst_ = rt_->vm.instantiate(*program_, entity);
         rt_->live[entity] = LogicRuntime::Live{inst_.get(), path_, unit_};
         rt_->apply_breakpoints();

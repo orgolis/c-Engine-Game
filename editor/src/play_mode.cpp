@@ -7,6 +7,7 @@
 #include "editor_scene.h"
 #include "editor_state.h"
 #include "open_documents.h"
+#include "play_record.h"
 #include "play_save.h"
 #include "play_settings.h"
 #include "play_step.h"
@@ -46,9 +47,11 @@ void FollowOriginShift(EditorState& st, const glm::vec3& shift) {
     st.origin_shift += shift;
 }
 
-void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& scene) {
+void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& edited) {
     GWS_PROFILE_ZONE("play.begin");
-    if (!st.scene_playback_manager || !scene) return;
+    if (!st.scene_playback_manager || !edited) return;
+    if (schizo::editor::play_record().begins_later(st)) return;      // one that is recorded: with the next frame
+    auto scene = edited;
     st.undo_redo_manager.FinishOpenEdits();       // a step from before Play, and Stop goes back to after it
     schizo::editor::autosave().before_play([&st] { return UnsavedOf(st, true); });
     st.play_cursor_released_by_escape = false;
@@ -80,6 +83,7 @@ void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>&
             if (!ec && st.ecs_bridge->save_gameplay(scene, snap.string(), /*for_play=*/true)) st.play_gameplay_snapshot = snap.string();
         }
     }
+    scene = schizo::editor::play_record().begin(st, scene);       // a recording may have been made with another one
     const bool started = schizo::editor::StartPlayWorld(scene, st.ecs_bridge, *st.scene_playback_manager, st.scene_navmesh, st.nav_stats);
     if (!started) {
         // Said where the person is looking: with only the log, Play just did nothing.
@@ -90,6 +94,8 @@ void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>&
         spdlog::warn("Failed to start scene playback -- {}", why);
         st.set_status(why);
         schizo::editor::play_test().problem(why);
+        schizo::editor::play_record().end(st);
+        if (st.play_origin) { *st.editor_scene = std::move(*st.play_origin); st.play_origin.reset(); }
         st.play_changes.Clear();
         return;
     }
@@ -149,6 +155,7 @@ void EndPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>& s
     }
     st.play_gameplay_snapshot.clear();
     st.undo_redo_manager.EndPlay();
+    schizo::editor::play_record().end(st);
     if (authored && !authored->GetEntityById(st.selected_entity_id)) st.selected_entity_id = 0;   // only Play had it
     st.play_changes.Clear();
     st.show_play_changes_popup = !st.pending_play_changes.empty();

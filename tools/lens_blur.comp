@@ -1,0 +1,55 @@
+#version 450
+// Every point of the small picture as the disc a lens makes of it: what is behind the focus, and
+// what is in front of it, which lies over the rest and reaches past its own edge. (vulkan_lens.h)
+#extension GL_GOOGLE_include_directive : require
+#include "lens.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D small;      // a: how far it spreads
+layout(set = 0, binding = 1) uniform sampler2D around;     // x in front, y behind
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D behind;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D front;      // times its a
+
+const int kPoints = 48;
+
+/// Spread evenly over a disc of radius 1.
+vec2 point(int i) {
+    const float r = sqrt((float(i) + 0.5) / float(kPoints)), a = float(i) * 2.39996323;
+    return r * vec2(cos(a), sin(a));
+}
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy), size = imageSize(behind);
+    if (any(greaterThanEqual(at, size))) return;
+    const vec4 here = texelFetch(small, at, 0);
+    const vec2 most = texelFetch(around, min(at / int(pc.share.z), textureSize(around, 0) - 1), 0).rg;
+    const vec2 uv   = (vec2(at) + 0.5) / vec2(size);
+
+    vec3 far = here.rgb;
+    if (here.a > 0.5) {
+        vec4 sum = vec4(here.rgb, 1.0);
+        for (int i = 0; i < kPoints; ++i) {
+            const vec2  p = point(i) * here.a;
+            const vec4  s = textureLod(small, uv + p / vec2(size), 0.0);
+            sum += vec4(s.rgb, 1.0) * clamp(s.a - length(p) + 1.0, 0.0, 1.0);      // what spreads as far as here
+        }
+        far = sum.rgb / sum.a;
+    }
+    imageStore(behind, at, vec4(far, 1.0));
+
+    vec4 over = vec4(0.0);
+    if (most.x > 0.5) {
+        for (int i = 0; i < kPoints; ++i) {
+            const vec2  p = point(i) * most.x;
+            const vec4  s = textureLod(small, uv + p / vec2(size), 0.0);
+            const float r = -s.a;
+            if (r < 0.5) continue;
+            // Its light on the area of its own disc.
+            over += vec4(s.rgb, 1.0) * clamp(r - length(p) + 1.0, 0.0, 1.0) * (most.x * most.x) / (r * r * float(kPoints));
+        }
+        // Half of it is left at its edge: twice as much makes it whole there.
+        const float a = min(2.0 * over.a, 1.0);
+        over = over.a > 1e-4 ? vec4(over.rgb / over.a * a, a) : vec4(0.0);
+    }
+    imageStore(front, at, over);
+}

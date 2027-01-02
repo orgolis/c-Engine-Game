@@ -557,6 +557,7 @@ private:
     std::vector<WaterVolume>               water_volumes_;        // physical water (play-time)
     schizo::scene::water::WaterMap         water_map_;            // where rivers run into still water
     schizo::scene::water::WaterField       water_field_;          // all the still water over the terrains (0.9.28)
+    std::function<bool(float, float, float&)> water_bed_;        // the terrains' height at world x, z; false off them
     std::vector<schizo::scene::water::DryShape> dry_shapes_;      // dry volumes, where they are this frame (W6.2)
     std::function<float(const glm::vec2&)> wave_offset_;          // the drawn waves (W5.2)
     void UpdateDryShapes();

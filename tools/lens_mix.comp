@@ -1,0 +1,32 @@
+#version 450
+// The picture with what is out of focus put over it. (vulkan_lens.h)
+#extension GL_GOOGLE_include_directive : require
+#include "lens.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D picture;
+layout(set = 0, binding = 1) uniform sampler2D depthMap;
+layout(set = 0, binding = 2) uniform sampler2D focusMap;
+layout(set = 0, binding = 3) uniform sampler2D behind;
+layout(set = 0, binding = 4) uniform sampler2D front;
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D result;
+
+vec4 soft(sampler2D from, vec2 uv) {
+    const vec2 d = 0.75 / pc.size.zw;
+    return 0.25 * (textureLod(from, uv + vec2(-d.x, -d.y), 0.0) + textureLod(from, uv + vec2(d.x, -d.y), 0.0) +
+                   textureLod(from, uv + vec2(-d.x, d.y), 0.0) + textureLod(from, uv + vec2(d.x, d.y), 0.0));
+}
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy), size = imageSize(result);
+    if (any(greaterThanEqual(at, size))) return;
+    const vec2  uv   = (vec2(at) + 0.5) / vec2(size);
+    const vec4  here = texelFetch(picture, at, 0);
+    const float wide = spread(near_by(texelFetch(depthMap, drawn_at(uv, textureSize(depthMap, 0)), 0).r), texelFetch(focusMap, ivec2(0), 0).r);
+    const vec4  over = soft(front, uv);
+    vec3 light = here.rgb;
+    // Less than a small pixel's spread can't be seen in the small picture.
+    if (wide > 0.25) light = mix(light, soft(behind, uv).rgb, smoothstep(0.25, 1.25, wide));
+    light = light * (1.0 - over.a) + over.rgb;
+    imageStore(result, at, vec4(light, here.a));
+}

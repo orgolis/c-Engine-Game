@@ -34,6 +34,7 @@ layout(set = CAUSTICS_SET, binding = CAUSTICS_BINDING + 2) uniform CausticUBO {
     mat4 cam_inv_vp;
     vec4 cam_pos;
     vec4 drawn;          // xy = the part of causticScreen that is drawn
+                         // z, w = the water the eye is in: its level, 1 / its clarity (0: in none)
 } caustics;
 layout(set = CAUSTICS_SET, binding = CAUSTICS_BINDING + 3) uniform sampler2D causticReceiverDepth;
 layout(set = CAUSTICS_SET, binding = CAUSTICS_BINDING + 4) uniform sampler2D causticScreen;
@@ -51,18 +52,37 @@ vec3 caustic_screen(vec3 P) {
     return texture(causticScreen, min(uv * caustics.drawn.xy, caustics.drawn.xy - 0.5 / vec2(textureSize(causticScreen, 0)))).rgb;
 }
 
+// Under water, with the eye in it: light goes down through the water above `P`, whether or not
+// there are caustics there. `water_over`: how much of it, in multiples of the clarity; the sun's
+// light bends toward straight down on its way in.
+const vec3 kWaterTakes = vec3(1.25, 0.85, 0.7) * 0.5;   // as water_caustic.frag
+float water_over(vec3 P) { return max(caustics.drawn.z - P.y, 0.0) * caustics.drawn.w; }
+float water_slant() { return 1.0 / sqrt(1.0 - 0.5625 * (1.0 - caustics.sun_dir.y * caustics.sun_dir.y)); }
+// The sky's light at a place under water (from all over: less of it is lost than of the sun's).
+vec3 sky_through_water(vec3 P) { return caustics.drawn.w > 0.0 ? exp(-kWaterTakes * 0.5 * water_over(P)) : vec3(1.0); }
+
 // Whether `light_dir` (light -> scene) is the light the caustics were made for.
 bool caustics_for(vec3 light_dir) {
-    return caustics.params.x > 0.5 && dot(normalize(light_dir), caustics.sun_dir.xyz) > 0.9999;
+    return (caustics.params.x > 0.5 || caustics.drawn.w > 0.0) && dot(normalize(light_dir), caustics.sun_dir.xyz) > 0.9999;
 }
 
 // The sun at `P` through the casters: 1 where nothing is between them, the caustic
 // where something is, plus whatever light the casters sent here sideways. Multiplies
 // the sun's light (after its shadow, which the casters are not in).
 vec3 caustic_sun(vec3 P) {
+    // What the water takes of it; its pattern goes too, washed out and too dim to see, and is
+    // gone where the photons end (VulkanWaterPass::caustic_depth).
+    vec3 plain = vec3(1.0);
+    float pattern = 1.0;
+    if (caustics.drawn.w > 0.0) {
+        float over = water_over(P) * water_slant();
+        plain = exp(-kWaterTakes * over);
+        pattern = 1.0 - smoothstep(0.5, 1.0, max(over / 6.0, over / (caustics.drawn.w * 38.0)));
+    }
+    if (caustics.params.x < 0.5 || pattern <= 0.0) return plain;
     vec4 c = caustics.caster_vp * vec4(P, 1.0);
     vec3 p = vec3(c.xy / c.w * 0.5 + 0.5, c.z / c.w);
-    if (any(lessThan(p.xy, vec2(0.0))) || any(greaterThan(p.xy, vec2(1.0)))) return vec3(1.0);
+    if (any(lessThan(p.xy, vec2(0.0))) || any(greaterThan(p.xy, vec2(1.0)))) return plain;
     // Only the first opaque surface behind the casters receives what they let through:
     // a point deeper in its column (behind a pool's wall, under a rock in the water) is
     // in that surface's shadow, which the shadow map decides. Without this a shadow map's
@@ -87,7 +107,8 @@ vec3 caustic_sun(vec3 P) {
     // at a caster's edge, and the ground just under a shore, where the water's own
     // edge has faded out, showed that as a dark rim round every lake and river.
     float depth_m = max(p.z - texture(causticCasterDepth, p.xy).r, 0.0) * caustics.params.z;
-    return mix(vec3(1.0), vec3(1.0 - covered) + light, smoothstep(0.0, 0.3, depth_m));
+    vec3 thrown = mix(vec3(1.0), vec3(1.0 - covered) + light, smoothstep(0.0, 0.3, depth_m));
+    return mix(plain, thrown, pattern);
 }
 
 // The sun at a point in the AIR (the fog, the light shafts) through the casters above

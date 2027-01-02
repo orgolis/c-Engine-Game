@@ -91,6 +91,13 @@ void main() {
     // A big lake drawn as the grid (W5.1, river.y = -1): only within its shore,
     // the field's signed shore distance (smooth between texels).
     if (!is_river && pc.river.y < -0.5 && (!fld.inside || fld.shore < 0.0)) discard;
+    // Still water under the land: its plane goes on below the ground round a lake, where only
+    // an eye that is down there too sees it. A little within, for the waterline.
+    else if (!is_river && fld.inside && fld.shore < -max(2.0, 1.5 / (u.field_rect.z * float(textureSize(waterField, 0).x)))) discard;
+    // From inside the ground no water shows from underneath: the ground is between. (What falls
+    // steeply has no underneath.)
+    if (u.resolution.w > 0.5 && cam.y < inWorldPos.y &&
+        abs(normalize(cross(dFdy(inWorldPos), dFdx(inWorldPos))).y) > 0.5) discard;
     // Dry volumes (W6.2): a boat's hull, a cave -- no water inside.
     for (int i = 0; i < int(u.dry_count.x + 0.5); ++i) {
         vec4 P = vec4(inWorldPos, 1.0);

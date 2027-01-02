@@ -314,7 +314,7 @@ public:
         const std::string& gltf_path, float away, bool& waiting, std::string& error) {
         using State = gws::tasks::FileLoads<SharedSkinnedAsset>::State;
         SkinnedAssets& all = skinned_assets();
-        const bool  at_once = ::gws::live::on(::gws::live::LoadAtOnce);       // the old way: the picture waits
+        const bool  at_once = ::gws::live::on(::gws::live::LoadAtOnce) || gws::tasks::TaskRunner::waits_for_all();       // the picture waits
         const State state = at_once ? all.files.now(gltf_path) : all.files.ask(gltf_path, away);
         const bool  whenever = at_once || away <= 0.0f;
         waiting = state == State::Waiting || (state == State::There && !whenever && all.used_ms_ >= SkinnedAssets::kFrameMs);

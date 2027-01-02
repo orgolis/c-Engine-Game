@@ -75,6 +75,9 @@ public:
     /// Set the per-frame ambient term. The directional/point lights are
     /// pulled from the shared lighting SSBO bound via set_lighting_resources.
     void set_ambient(const glm::vec3& color, float intensity);
+    /// The eye is in water with its surface at `level` and 1/clarity `per_clarity` (0: it is not):
+    /// sun and sky reach a surface dimmed by the water above it.
+    void set_dive(float level, float per_clarity) { dive_ = glm::vec2(level, per_clarity); }
 
     /// Wire up the shared resources from VulkanLightingPass so the forward
     /// shader can compute PBR + receive shadows from the same light list
@@ -194,6 +197,7 @@ private:
 
     glm::vec3 ambient_color_     = glm::vec3(1.0f);
     float     ambient_intensity_ = 0.3f;
+    glm::vec2 dive_{0.0f};
     uint32_t  ibl_prefilter_mips_ = 0;
     // Match the deferred lighting default — keeps blend-mode and opaque
     // surfaces visually consistent under the same env map.

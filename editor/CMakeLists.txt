@@ -56,6 +56,8 @@ target_link_libraries(editor_scripting PUBLIC scene gws_vscript gws_logging)
 # (tools/headless), so that it plays with the editor's own code.
 add_library(editor_play STATIC
     src/play_step.cpp
+    src/play_input.cpp
+    src/world_sum.cpp
     src/nav_cut.cpp
     src/ability_objects.cpp
     src/scene_playback_manager.cpp
@@ -160,9 +162,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         "-include${CMAKE_SOURCE_DIR}/engine/renderer/gpu/vulkan/gws_vk_track.h")
 endif()
 
-# Engine version string, for the crash-report header / diagnostics. For the one
-# file that uses it: a new version number does not compile the others again.
-set_property(SOURCE src/main.cpp TARGET_DIRECTORY editor APPEND PROPERTY COMPILE_DEFINITIONS
+# Engine version string, for the crash-report header / diagnostics and the recordings of Play. For
+# the files that use it: a new version number does not compile the others again.
+set_property(SOURCE src/main.cpp src/play_record.cpp TARGET_DIRECTORY editor APPEND PROPERTY COMPILE_DEFINITIONS
     GWS_ENGINE_VERSION="${PROJECT_VERSION}")
 
 # Add source files
@@ -183,6 +185,7 @@ target_sources(editor
         src/assistant_scene.cpp
         src/play_controls.cpp
         src/play_mode.cpp
+        src/play_record.cpp
         src/scene_change.cpp
         src/asset_drop.cpp
         src/first_person_arms.cpp
@@ -202,6 +205,7 @@ target_sources(editor
         src/viewport_bar.cpp
         src/test_input.cpp
         src/view_camera.cpp
+        src/photo_mode.cpp
         src/water_surfaces.cpp
         src/water_tools.cpp
         src/project.cpp
@@ -238,6 +242,7 @@ target_sources(editor
         src/debug_shapes.cpp
         src/debug_view.cpp
         src/picture_motion.cpp
+        src/picture_lens.cpp
         src/picture_upscale.cpp
         src/held_rate.cpp
         src/held_share.cpp

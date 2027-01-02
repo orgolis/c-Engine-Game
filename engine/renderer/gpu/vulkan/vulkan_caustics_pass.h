@@ -68,7 +68,8 @@ struct CausticUniforms {
     glm::mat4 cam_vp{1.0f};          // the eye (the screen)
     glm::mat4 cam_inv_vp{1.0f};
     glm::vec4 cam_pos{0.0f};
-    glm::vec4 drawn{1.0f};      // xy: the part of the eye's depth that is drawn (drawn_part.h)
+    glm::vec4 drawn{1.0f};      // xy: the part of the eye's depth that is drawn (drawn_part.h);
+                                // z, w: the level and 1 / clarity of the water the eye is in
 };
 static_assert(sizeof(CausticUniforms) == 400, "CausticUniforms must match caustic_photons.comp");
 
@@ -99,6 +100,14 @@ public:
         glm::mat4 camera_view_proj{1.0f};         // and what it sees (the screen)
         float     time = 0.0f;                    // the water's clock (s)
     };
+
+    /// The water the eye is in (`per_clarity` 1 / its clarity in metres, 0: in none): what lies in
+    /// it gets less of the sun and the sky the deeper it is, with caustics or without. Before
+    /// `record`, each frame; `sun` the way its light goes.
+    void set_dive(float level, float per_clarity, const glm::vec3& sun) {
+        dive_ = glm::vec2(level, per_clarity);
+        if (glm::dot(sun, sun) > 1e-6f) dive_sun_ = glm::normalize(sun);
+    }
 
     /// Step 1. Fit the box around `casters` (draws whose material throws caustics)
     /// and `extra_bounds` (world boxes of casters drawn by `record`'s callback: water),
@@ -218,6 +227,8 @@ private:
     float     water_top_ = -1e30f;            // the highest water surface (world y)
     glm::ivec4 rect_{0};            // the casters' cells in the photon grid (x0, y0, x1, y1)
     CausticUniforms uniforms_{};
+    glm::vec2 dive_{0.0f};
+    glm::vec3 dive_sun_{0.0f, -1.0f, 0.0f};
 
     Target caster_normal_, caster_tint_, caster_absorb_, caster_depth_;
     Target back_normal_, back_depth_;

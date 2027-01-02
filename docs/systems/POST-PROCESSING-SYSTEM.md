@@ -7,16 +7,44 @@ code is `engine/renderer/gpu/vulkan/vulkan_post_processing.*`, the shaders are
 ## The order
 
 0. **Upscaling**, with a render scale below 100 % or a held frame rate, makes the full-size picture.
-1. **Auto-exposure** measures how bright the scene is and adapts to it.
-2. **Bloom** spreads light from what is brighter than white.
-3. **Tone map** brings the HDR colours into the display's range.
-4. **FXAA** smooths edges.
-5. **Colour effects** in one pass, each off until ticked, in this order: pixelate,
+1. **The camera's lens and shutter**, when the scene has them: depth of field and motion blur.
+2. **Auto-exposure** measures how bright the scene is and adapts to it.
+3. **Bloom** spreads light from what is brighter than white.
+4. **Tone map** brings the HDR colours into the display's range.
+5. **FXAA** smooths edges.
+6. **Colour effects** in one pass, each off until ticked, in this order: pixelate,
    lens distortion, chromatic aberration, sharpen, colour grading (temperature,
    tint, contrast, brightness, saturation), posterize, vignette, scanlines and film
    grain.
 
 The game's UI is drawn after these and is not changed by them.
+
+## Depth of field and motion blur
+
+**View > Post-Processing > The scene's look > Camera**, saved with the scene.
+
+* **Depth of field** blurs what is nearer or farther than the focus. **Focus** is a distance in
+  metres; at 0 it is whatever is in the middle of the picture, and the lens gets there over a
+  moment. **Blur in front** at 0 keeps a weapon in the hand sharp.
+* **Motion blur** smears what moves along its way: everything when the camera turns, a car when
+  it drives past. **Shutter** says how long the picture is taken for; 1 is a 60th of a second,
+  whatever the frame rate. It is seen in Play, not while you edit.
+
+Both work on the HDR picture before bloom, so a lamp out of focus becomes a bright disc.
+Nothing is made or run while a scene has neither. `vulkan_lens.*`, `tools/lens_*.comp`; the
+editor's side is `picture_lens.*`. Glass, particles and water leave no depth and no motion:
+they are as sharp as what is behind them.
+
+## Photo mode
+
+F8 in Play (the action `photo_mode`) stops the game and frees the camera: W A S D, Space and
+Ctrl move it, Shift faster, the wheel zooms, Q and E tilt, F blurs the background, Enter or a
+click saves the picture, H hides the line of keys, Esc goes back. A gamepad works too. The
+pictures go to `Pictures/<the game's name>` of whoever plays, without the HUD. It also works in
+the middle of a replay ([Recordings of Play](REPLAY.md)).
+
+An exported game has it when **Photo mode** is ticked in Project > Export Game; its camera
+stays within 40 m of where the player looked from. Not while others play along.
 
 ## What is kept
 

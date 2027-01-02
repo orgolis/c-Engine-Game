@@ -48,6 +48,10 @@ public:
     const glm::uvec2& drawn() const { return now_; }
 
     bool on() const { return on_; }
+    /// The large picture, while it is on.
+    VkImage           image() const { return upscaler_.get_image(); }
+    VkImageView       view() const { return upscaler_.get_view(); }
+    const glm::uvec2& full() const { return full_; }
 
     /// Shifts the frame's camera by a part of a pixel. Everything that draws takes it from then on.
     void camera(gws::renderer::gpu::CameraData& cam, uint64_t frame);

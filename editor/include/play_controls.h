@@ -51,6 +51,8 @@ public:
     void hold_keys(std::vector<int> keys, int frames) { test_keys_ = std::move(keys); test_frames_ = frames; }
     /// The key held by hold_keys (0 none): the editor's own checks see it as a real one.
     int  held_test_key() const { return test_down_; }
+    /// The wheel's notches since the last frame, for somebody else than the game.
+    double take_wheel() { const double n = wheel_notches_; wheel_notches_ = 0.0; return n; }
     /// The pad says Escape: Start, or B in a menu.
     bool pad_escape() const { return pad_escape_; }
 

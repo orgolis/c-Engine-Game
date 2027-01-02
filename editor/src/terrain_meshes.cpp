@@ -9,6 +9,7 @@
 
 #include "all_cores.h"
 #include "primitive_meshes.h"
+#include "jobs/task_runner.h"
 #include "profiler/live_switches.h"
 #include "profiler/profiler.h"
 #include "scene.h"
@@ -134,7 +135,7 @@ void TerrainMeshes::make(gpu::VulkanDevice& device, VkCommandBuffer cmd) {
     const auto start = std::chrono::steady_clock::now();
     const auto rest  = std::partition(jobs_.begin(), jobs_.end(), [](const Job& j) { return j.what.now; });
     const auto left  = static_cast<std::size_t>(jobs_.end() - rest);
-    const auto fit   = gws::live::on(gws::live::LoadAtOnce) ? kMany : std::clamp(static_cast<std::size_t>(kFrameMs / piece_ms_), kSome, kMany);
+    const auto fit   = gws::live::on(gws::live::LoadAtOnce) || gws::tasks::TaskRunner::waits_for_all() ? kMany : std::clamp(static_cast<std::size_t>(kFrameMs / piece_ms_), kSome, kMany);
     const auto some  = std::min(left, std::clamp(left / 4, kSome, fit));
     if (some < left) {
         std::nth_element(rest, rest + static_cast<std::ptrdiff_t>(some), jobs_.end(), [](const Job& a, const Job& b) { return a.what.distance < b.what.distance; });

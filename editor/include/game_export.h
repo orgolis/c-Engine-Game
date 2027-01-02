@@ -49,6 +49,7 @@ struct Settings {
     std::string start_scene;            // project-relative; "" = the project's default scene
     std::string icon;                   // project-relative image (.png); "" = none
     bool        fullscreen = true;      // how the game starts the first time
+    bool        photo_mode = false;     // players have it (photo_mode.h)
     bool        make_zip   = true;      // also pack the folder into a .zip
     std::vector<std::string> exclude;   // left out, on top of the defaults
     std::vector<std::string> include;   // kept although a default leaves them out
@@ -150,6 +151,7 @@ Result run(const Request& r);
 struct GameInfo {
     std::string title, version, engine_version, project_name;
     bool        fullscreen = true;          // the first start; the player's choice wins after
+    bool        photo_mode = false;
 };
 std::string game_info_to_text(const GameInfo& g);
 GameInfo    game_info_from_text(const std::string& text);

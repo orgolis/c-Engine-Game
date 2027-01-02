@@ -36,7 +36,7 @@ int main() {
     ActionMap m;
     check("defaults: WASD, Space, mouse buttons, 1-8, F6 / F9",
           m.key("move_forward") == 'W' && m.key("jump") == 32 && m.key("fire") == kMouseButton &&
-          m.key("aim") == kMouseButton + 1 && m.key("ability_3") == '3' && m.key("quick_save") == 295 && m.key("quick_load") == 298);
+          m.key("aim") == kMouseButton + 1 && m.key("ability_3") == '3' && m.key("quick_save") == 295 && m.key("quick_load") == 298 && m.key("photo_mode") == 297);
     check("defaults: the wheel changes guns, Q the last one; Weapon 1-4 unbound",
           m.key("next_weapon") == kMouseWheelDown && m.key("prev_weapon") == kMouseWheelUp && m.key("last_weapon") == 'Q' &&
           m.has("weapon_1") && m.key("weapon_1") == 0 && key_name(kMouseWheelUp) == "Wheel Up" && key_code("wheel down") == kMouseWheelDown);

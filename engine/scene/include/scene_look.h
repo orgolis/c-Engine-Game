@@ -25,6 +25,10 @@ struct SceneLook {
     bool  pixelate = false;    float pixelate_size = 4.0f;
     bool  scanlines = false;   float scanline_strength = 0.3f;
 
+    // The camera's lens and shutter. A distance of 0 is whatever is in the middle of the picture.
+    bool  focus = false;       float focus_distance = 0.0f, focus_strength = 0.3f, focus_front = 1.0f;
+    bool  motion = false;      float motion_amount = 0.5f;
+
     float shafts_strength = 1.0f, shafts_density = 0.03f, shafts_glow = 0.8f, shafts_distance = 80.0f;
 
     float cloud_cover = 0.52f, cloud_scale = 0.0012f, cloud_wisps = 0.25f, cloud_brightness = 2.0f, cloud_density = 1.5f;
@@ -48,13 +52,20 @@ struct LookField {
 
 inline constexpr auto kLookFields = [] {
     using L = SceneLook;
-    constexpr const char *light = "Light", *fx = "Color FX", *grade = "Color grade", *style = "Stylized", *shafts = "Light shafts", *clouds = "Clouds";
+    constexpr const char *light = "Light", *camera = "Camera", *fx = "Color FX", *grade = "Color grade", *style = "Stylized", *shafts = "Light shafts", *clouds = "Clouds";
     return std::array{
         LookField{"BLOOM", light, "Bloom", &L::bloom},
         LookField{"AUTO_EXPOSURE", light, "Auto-exposure", &L::auto_exposure},
         LookField{"AMBIENT", light, "Ambient / sky light", nullptr, &L::ambient, 0.0f, 1.0f, "%.2f", nullptr, "0: surfaces with no light on them are black."},
         LookField{"SHADOW_SOFTNESS", light, "Shadow softness", nullptr, &L::shadow_softness, 0.0f, 1.0f, "%.2f", nullptr, "How far light spreads into a shadow. 0 is a hard edge."},
         LookField{"SHADOW_LIGHT", light, "Light in shadows", nullptr, &L::shadow_light, 0.0f, 0.5f, "%.2f", nullptr, "Light that still reaches the middle of a shadow. 0 is pure black, which looks flat."},
+
+        LookField{"FOCUS", camera, "Depth of field", &L::focus, nullptr, 0.0f, 1.0f, "", nullptr, "What is nearer or farther than the focus is blurred."},
+        LookField{"FOCUS_DISTANCE", camera, "Focus", nullptr, &L::focus_distance, 0.0f, 1000.0f, "%.1f m", &L::focus, "0: whatever is in the middle of the picture."},
+        LookField{"FOCUS_STRENGTH", camera, "Blur", nullptr, &L::focus_strength, 0.0f, 1.0f, "%.2f", &L::focus, "How quickly things get blurred away from the focus."},
+        LookField{"FOCUS_FRONT", camera, "Blur in front", nullptr, &L::focus_front, 0.0f, 1.0f, "%.2f", &L::focus, "0: what is nearer than the focus stays sharp, such as a weapon in the hand."},
+        LookField{"MOTION", camera, "Motion blur", &L::motion, nullptr, 0.0f, 1.0f, "", nullptr, "What moves fast is smeared along its way. Seen in Play."},
+        LookField{"MOTION_AMOUNT", camera, "Shutter", nullptr, &L::motion_amount, 0.0f, 1.0f, "%.2f", &L::motion, "How long it is open: 1 is a 60th of a second."},
 
         LookField{"CHROMATIC", fx, "Chromatic aberration", &L::chromatic},
         LookField{"CHROMATIC_AMOUNT", fx, "Chroma amount", nullptr, &L::chromatic_amount, 0.0f, 0.05f, "%.4f", &L::chromatic},

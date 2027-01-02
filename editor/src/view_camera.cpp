@@ -1,4 +1,5 @@
 #include "view_camera.h"
+#include "photo_mode.h"
 
 #include "camera_component.h"
 #include "editor_state.h"
@@ -100,6 +101,7 @@ void test_camera(const EditorState& st, ViewCamera& cam) {
 }  // namespace
 
 ViewCamera view_camera(const EditorState& st, float aspect) {
+    if (photo_mode().on()) return photo_mode().camera(aspect);
     const bool playing = st.scene_playback_manager && st.scene_playback_manager->IsPlaying();
     const schizo::scene::Entity* camera = playing ? st.scene_playback_manager->GetPlaybackCamera() : nullptr;
     if (static bool said = false; playing && !said) {

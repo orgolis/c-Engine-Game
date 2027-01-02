@@ -88,7 +88,7 @@ public:
         if (read_file(user_file_.string(), text)) read_user(text);
     }
     void save() const {
-        if (user_file_.empty()) return;
+        if (user_file_.empty() || !aside().empty()) return;
         std::error_code ec;
         std::filesystem::create_directories(user_file_.parent_path(), ec);
         std::ofstream f(user_file_, std::ios::binary | std::ios::trunc);
@@ -202,7 +202,9 @@ private:
 public:
     /// A player's folder for one game: controls.txt; an exported game's
     /// saves/ and render_settings.txt too. GWS_SETTINGS_DIR moves it (tests).
-    static std::filesystem::path user_game_dir(const std::string& project) { return settings_dir(project); }
+    static std::filesystem::path user_game_dir(const std::string& project) { return aside().empty() ? settings_dir(project) : std::filesystem::path(aside()); }
+    /// While a recording is played back: a folder of its own instead, and nothing is kept.
+    static std::string& aside() { static std::string folder; return folder; }
 
 private:
     static std::filesystem::path settings_dir(const std::string& project) {

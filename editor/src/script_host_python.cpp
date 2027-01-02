@@ -14,6 +14,8 @@
 
 #include "script_system.h"
 
+#include "playtest/chance.h"
+
 #include <spdlog/spdlog.h>
 #include <cstdio>
 #include <fstream>
@@ -920,6 +922,8 @@ public:
         g_py_err.clear();
         pkpy::PyVar ok = nullptr;
         try {
+            if (schizo::playtest::Chance::same_each_time())
+                vm->exec("import random\nrandom.seed(" + std::to_string(schizo::playtest::Chance::next() >> 34) + ")", "<chance>", pkpy::EXEC_MODE);
             ok = vm->exec(source, source_path, pkpy::EXEC_MODE);
         } catch (pkpy::Exception& e) {
             pkpy::Str s = e.summary();

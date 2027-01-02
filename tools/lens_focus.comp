@@ -1,0 +1,27 @@
+#version 450
+// What the lens looks at: a set distance, or what is in the middle of the picture. Another one is
+// gone to over a moment, as an eye does. Kept as 1 / distance. (vulkan_lens.h)
+#extension GL_GOOGLE_include_directive : require
+#include "lens.glsl"
+
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D depthMap;
+layout(set = 0, binding = 1, r32f) uniform image2D focus;
+
+void main() {
+    float now = pc.blur.w;
+    if (now <= 0.0) {
+        // The middle one of nine, so that a blade of grass in the way does not count.
+        float all[9];
+        for (int i = 0; i < 9; ++i) {
+            const vec2  uv = vec2(0.5) + vec2(i % 3 - 1, i / 3 - 1) * 0.012 * vec2(pc.size.y / pc.size.x, 1.0);
+            const float v  = near_by(texelFetch(depthMap, drawn_at(uv, textureSize(depthMap, 0)), 0).r);
+            int j = i;
+            for (; j > 0 && all[j - 1] > v; --j) all[j] = all[j - 1];
+            all[j] = v;
+        }
+        now = all[4];
+    }
+    const float was = imageLoad(focus, ivec2(0)).r;
+    imageStore(focus, ivec2(0), vec4(mix(was, now, pc.move.z), 0.0, 0.0, 0.0));
+}

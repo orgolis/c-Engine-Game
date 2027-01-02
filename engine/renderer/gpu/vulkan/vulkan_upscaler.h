@@ -57,6 +57,7 @@ public:
 
     /// The large picture, ready to be read by a fragment shader after run().
     VkImageView get_view() const { return images_[kOutput].view; }
+    VkImage     get_image() const { return images_[kOutput].image; }
     bool        ready() const { return images_[kOutput].view != VK_NULL_HANDLE; }
     uint64_t    bytes() const { return bytes_; }
 

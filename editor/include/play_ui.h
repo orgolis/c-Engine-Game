@@ -24,6 +24,7 @@
 //
 // The format is ui/ui_document.h (checked by tools/uidoc_check).
 
+#include "play_input.h"
 #include "game_texts.h"
 #include "ui/ui_document.h"
 #include "play_map.h"
@@ -232,31 +233,34 @@ public:
         // A `cover` document hides the ones under it (they stay shown and keep their texts).
         int covered_below = INT_MIN;
         for (auto& d : docs_) if (d->cover) covered_below = std::max(covered_below, d->layer);
-        const ImGuiIO& io = ImGui::GetIO();
+        const PlayInput::Menus& in = play_input().read_menus(vmin.x, vmin.y, w, h);
+        pointer = play_input().is(playtest::TapeFrame::OverView, pointer);
         last_vmin_ = vmin;
         out->PushClipRect(vmin, vmax, true);
         for (auto& d : docs_) {
-            d->canvas.layout(w, h);
-            for (auto& l : d->lists) l.list->tick(io.DeltaTime);
+            d->canvas.layout(in.view_w, in.view_h);
+            for (auto& l : d->lists) l.list->tick(seconds);
             if (pad.on && d.get() == top_modal) {
                 d->canvas.pointer_step(pad.step, pad_at_ != d->path);
                 pad_at_ = d->path;
                 if (pad.press) d->canvas.pointer_button(true);
                 if (pad.release) d->canvas.pointer_button(false);
             } else if (pointer && d.get() == top_modal) {
-                d->canvas.pointer_move(io.MousePos.x - vmin.x, io.MousePos.y - vmin.y);
-                d->canvas.pointer_wheel(io.MouseWheel);
-                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) d->canvas.pointer_button(true);
-                if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) d->canvas.pointer_button(false);
+                d->canvas.pointer_move(in.x, in.y);
+                d->canvas.pointer_wheel(in.wheel);
+                if (in.keys & playtest::TapeFrame::Click) d->canvas.pointer_button(true);
+                if (in.keys & playtest::TapeFrame::Release) d->canvas.pointer_button(false);
             }
             if (d->layer >= covered_below) draw(d->canvas.paint(), d->canvas.scale(), out, vmin);
         }
-        type(top_modal);
+        type(top_modal, in);
         if (!pad.on || !top_modal) pad_at_.clear();
         pad.press = pad.release = false;
         pad.step = glm::vec2(0.0f);
         out->PopClipRect();
     }
+
+    float seconds = 0.0f;                     // how long this frame is, for what moves in a document
 
     /// The gamepad in a menu, this frame.
     struct PadStep {
@@ -301,16 +305,16 @@ private:
         return nullptr;
     }
     /// The keyboard, for the text fields of the topmost modal document.
-    void type(schizo::ui::UiDocument* top) {
+    void type(schizo::ui::UiDocument* top, const PlayInput::Menus& in) {
+        using Key = playtest::TapeFrame;
         if (!top || top->inputs.empty()) { typing_in_.clear(); return; }
         auto& all = top->inputs;
         for (auto& i : all)
             if (std::exchange(i.input->clicked, false)) for (auto& o : all) o.input->focused = &o == &i;
         const auto it = std::find_if(all.begin(), all.end(), [](const auto& i) { return i.input->focused; });
         if (it == all.end()) { typing_in_.clear(); return; }
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && top->canvas.hovered() != it->input) { it->input->focused = false; return; }
+        if ((in.keys & Key::Click) && top->canvas.hovered() != it->input) { it->input->focused = false; return; }
         auto& field = *it->input;
-        const ImGuiIO& io = ImGui::GetIO();
         field.caret = std::fmod(ImGui::GetTime(), 1.0) < 0.6;
         // The key that opened it is not its first letter, nor the Enter that ends it.
         const std::string here = top->path + "#" + it->id;
@@ -319,10 +323,10 @@ private:
             typing_held_ = true;
             return;
         }
-        const bool enter = ImGui::IsKeyDown(ImGuiKey_Enter) || ImGui::IsKeyDown(ImGuiKey_KeypadEnter);
+        const bool enter = (in.keys & Key::Enter) != 0;
         if (typing_held_ && enter) return;
         typing_held_ = false;
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        if (in.keys & Key::Escape) {
             field.focused = false;
             if (field.closes) hide(top->path);
             return;
@@ -339,21 +343,13 @@ private:
             if (field.closes) hide(path);
             return;
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_Tab, false) && all.size() > 1) {
+        if ((in.keys & Key::Tab) && all.size() > 1) {
             field.focused = false;
             all[static_cast<std::size_t>(it - all.begin() + 1) % all.size()].input->focused = true;
             return;
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_Backspace, true)) field.erase();
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) {
-            const char* c = ImGui::GetClipboardText();
-            for (const char* end = c ? c + std::strlen(c) : c; c && c < end;) {
-                unsigned u = 0;
-                c += std::max(1, ImTextCharFromUtf8(&u, c, end));
-                field.type(u);
-            }
-        } else if (!io.KeyCtrl)
-            for (const ImWchar u : io.InputQueueCharacters) field.type(static_cast<uint32_t>(u));
+        if (in.keys & Key::Erase) field.erase();
+        for (const std::uint32_t u : in.typed) field.type(u);      // (pasted ones too)
     }
     std::string typing_in_;        // the document and field that has the keyboard
     bool        typing_held_ = false;

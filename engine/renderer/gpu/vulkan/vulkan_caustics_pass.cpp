@@ -696,7 +696,8 @@ void VulkanCausticsPass::record(VkCommandBuffer cmd, const std::vector<DrawItem>
                           casters.size(), receivers.lists[0].size(), in_box.size(), side_);
     }
     if (!active_) uniforms_.params.x = 0.0f;
-    uniforms_.drawn = glm::vec4(drawn_part().share(), 0.0f, 0.0f);
+    if (!active_) uniforms_.sun_dir = glm::vec4(dive_sun_, 0.0f);
+    uniforms_.drawn = glm::vec4(drawn_part().share(), dive_);
     cmd_update_uniform(cmd, ubo_, &uniforms_, sizeof(uniforms_));
     // Off: the readers only need the images in their layouts, which the first run left.
     if (!active_ && readied_) return;

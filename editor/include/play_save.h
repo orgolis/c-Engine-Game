@@ -39,6 +39,9 @@ inline void add_camera_shake(float amount) {
 /// its per-player folder (<config>/games/<project>/saves).
 inline std::string& play_save_dir_override() { static std::string d; return d; }
 
+/// While a recording is played back: its own saves, and never the player's.
+inline std::string& play_save_aside() { static std::string d; return d; }
+
 /// saves/<slot>.sav, the slot reduced to letters, digits, '-' and '_'.
 inline std::string play_save_path(const std::string& slot) {
     std::string s;
@@ -46,6 +49,7 @@ inline std::string play_save_path(const std::string& slot) {
         s += (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') ? c : '_';
     if (s.empty()) s = "quick";
     // GWS_SAVE_DIR puts saves elsewhere (tests keep them out of the project).
+    if (!play_save_aside().empty()) return play_save_aside() + "/" + s + ".sav";
     const char* dir = std::getenv("GWS_SAVE_DIR");
     if (dir && *dir) return std::string(dir) + "/" + s + ".sav";
     if (!play_save_dir_override().empty()) {

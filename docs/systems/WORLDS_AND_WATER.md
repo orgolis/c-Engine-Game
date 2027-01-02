@@ -536,6 +536,13 @@ current is dropped and the drawn one is used.
 **Under water** (`tools/water_under.frag`) runs after the clouds and the fog. The
 light left after a distance is the exponential of the absorption (1.6, 0.85, 0.55
 for red, green and blue) divided by the water's *Clarity*.
+The view is under water only inside the water: not in the ground below its bed
+(`VulkanWaterPass::eye_in`), and from in there no surface is drawn either. In Play a
+place more than 1.5 m below the bed has no water (a tunnel under a lake).
+Sun and sky reach a place dimmed by the water above it (`tools/caustics.glsl`).
+Caustics end at six times the *Clarity* and at 38 m at the most
+(`VulkanWaterPass::caustic_depth`); with the eye that much further down they are not
+computed at all, and the surface is not drawn once nothing of it could be seen.
 
 **Stamps and splines** (`terrain_stamps.h`) keep one copy of the ground, `base`,
 which is the ground without them, and remember which shapes were last worked in. A

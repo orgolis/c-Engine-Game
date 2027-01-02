@@ -161,16 +161,16 @@ bool api_key_down(void* ctx, int key) {
     if (!accepts_gameplay_input(c, key != GLFW_KEY_ESCAPE)) return false;
     // The backend queues press/release separately even for a tap completed
     // between polls. Every listening script sees the same menu press.
-    const bool menu_press = key == GLFW_KEY_ESCAPE && ImGui::GetCurrentContext() &&
-                            ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    const bool menu_press = key == GLFW_KEY_ESCAPE && play_input().is(schizo::playtest::TapeFrame::EscapeTapped,
+                            ImGui::GetCurrentContext() && ImGui::IsKeyPressed(ImGuiKey_Escape, false));
     return menu_press || (key == GLFW_KEY_ESCAPE && c->pad_escape) || key == c->simulated_key ||
-           (c->test_holds && c->test_holds(key)) || (c->window && glfwGetKey(c->window, key) == GLFW_PRESS);
+           (c->test_holds && c->test_holds(key)) || play_input().down(key);
 }
 bool api_mouse_down(void* ctx, int button) {
     auto* c = C(ctx);
     if (!accepts_gameplay_input(c)) return false;
     return (c->test_holds && c->test_holds(schizo::input::kMouseButton + button)) ||
-           (!c->ignore_real_mouse && c->window && glfwGetMouseButton(c->window, button) == GLFW_PRESS);
+           play_input().down(schizo::input::kMouseButton + button);
 }
 void api_mouse_delta(void* ctx, float out[2]) {
     auto* c = C(ctx);

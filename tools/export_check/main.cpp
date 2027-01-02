@@ -79,6 +79,7 @@ int main(int, char** argv) {
         s.start_scene = "scenes/start.scene";
         s.icon = "config/icon.png";
         s.fullscreen = false;
+        s.photo_mode = true;
         s.make_zip = false;
         s.exclude = {"docs/", "*.wav"};
         s.include = {"docs/credits.md"};
@@ -86,7 +87,7 @@ int main(int, char** argv) {
         const gx::Settings r = gx::settings_from_text(gx::settings_to_text(s));
         check("settings: written and read back the same",
               r.title == s.title && r.version == s.version && r.start_scene == s.start_scene && r.icon == s.icon &&
-              r.fullscreen == s.fullscreen && r.make_zip == s.make_zip && r.exclude == s.exclude &&
+              r.fullscreen == s.fullscreen && r.photo_mode && r.make_zip == s.make_zip && r.exclude == s.exclude &&
               r.include == s.include && r.output_dir == s.output_dir);
         const gx::Settings d = gx::settings_from_text("");
         check("settings: none -> version 1.0.0, full screen, a zip", d.version == "1.0.0" && d.fullscreen && d.make_zip);

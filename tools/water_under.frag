@@ -74,6 +74,8 @@ vec3 shafts(vec3 cam, vec3 dir, float dist, float level, vec3 L, vec3 absorb, fl
     if (L.y <= 0.05) return vec3(0.0);
     const int kSteps = 20;
     float reach = min(dist, 30.0);
+    // Deep down none of that light arrives, not even at the highest point of this march.
+    if (absorb.b * (level - cam.y - max(dir.y, 0.0) * reach) > 7.0) return vec3(0.0);
     float ds = reach / float(kSteps);
     // Interleaved gradient noise: the steps' offset varies smoothly over the
     // screen, so it reads as a fine even grain, not speckle.

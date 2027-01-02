@@ -26,6 +26,7 @@
 #include "profiler/live_switches.h"
 #include "scene.h"
 #include "terrain_component.h"
+#include "vulkan/lens_numbers.h"
 #include "vulkan/vulkan_device.h"
 #include "vulkan/vulkan_texture_manager.h"
 
@@ -886,9 +887,40 @@ void many_models(Card& card) {
 
 }  // namespace
 
+/// The lens (depth of field, motion blur) in numbers; needs no card.
+void lens() {
+    std::printf("\n[lens]\n");
+    const float n = 0.1f, f = 1000.0f;      // the camera's own depth: 1 near, 0 far
+    glm::mat4   proj(0.0f);
+    proj[0][0] = proj[1][1] = 1.0f;
+    proj[2][2] = n / (f - n);
+    proj[3][2] = n * f / (f - n);
+    proj[2][3] = -1.0f;
+    const glm::vec2 k = near_from_depth(proj);
+    bool right = true;
+    for (const float d : {0.2f, 2.0f, 30.0f, 900.0f}) {
+        const float z = (proj[2][2] * -d + proj[3][2]) / d;
+        right = right && std::abs((z + k.x) * k.y - 1.0f / d) < 2e-3f / d;
+    }
+    check(right, "a distance comes back out of the depth");
+    LensLook look;
+    look.focus = true; look.strength = 1.0f; look.distance = 8.0f; look.strength_front = 0.0f;
+    const glm::uvec2 size(1920, 1080);
+    const auto at = [&](float seconds) { return lens_numbers(look, size, glm::vec2(1.0f), proj, glm::vec2(0.0f), seconds, false); };
+    const LensNumbers full = at(1.0f / 60.0f);
+    check(full.blur.x * full.blur.w >= full.blur.z * 0.999f, "at full strength a far wall behind somebody at 8 m is as blurred as it gets");
+    check(full.blur.y == 0.0f, "without blur in front what is near stays sharp");
+    look.strength = 0.0f;
+    check(at(1.0f / 60.0f).blur.x == 0.0f, "no strength, no blur");
+    look.motion = true; look.shutter = 0.5f;
+    check(std::abs(at(1.0f / 30.0f).move.x / 30.0f - at(1.0f / 120.0f).move.x / 120.0f) < 1e-4f, "motion is smeared over the same time at 30 and at 120 pictures a second");
+    check(at(0.0f).move.x == 0.0f, "no motion while time stands still");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::printf("=== scenedraws_check ===\n\n");
+    lens();
     spdlog::set_level(spdlog::level::off);      // files that cannot be read are part of it
     Card card;
     RenderConfig cfg{};

@@ -206,6 +206,7 @@ std::string settings_to_text(const Settings& s) {
     o << "start_scene = " << s.start_scene << "\n";
     o << "icon = " << s.icon << "\n";
     o << "fullscreen = " << (s.fullscreen ? 1 : 0) << "\n";
+    o << "photo_mode = " << (s.photo_mode ? 1 : 0) << "\n";
     o << "zip = " << (s.make_zip ? 1 : 0) << "\n";
     o << "output = " << s.output_dir << "\n";
     for (const auto& e : s.exclude) o << "exclude = " << e << "\n";
@@ -229,6 +230,7 @@ Settings settings_from_text(const std::string& text) {
         else if (k == "start_scene") s.start_scene = v;
         else if (k == "icon") s.icon = v;
         else if (k == "fullscreen") s.fullscreen = as_bool(v);
+        else if (k == "photo_mode") s.photo_mode = as_bool(v);
         else if (k == "zip") s.make_zip = as_bool(v);
         else if (k == "output") s.output_dir = v;
         else if (k == "exclude" && !v.empty()) s.exclude.push_back(v);
@@ -473,6 +475,7 @@ std::string game_info_to_text(const GameInfo& g) {
     o << "project = " << g.project_name << "\n";
     o << "engine = " << g.engine_version << "\n";
     o << "fullscreen = " << (g.fullscreen ? 1 : 0) << "\n";
+    o << "photo_mode = " << (g.photo_mode ? 1 : 0) << "\n";
     return o.str();
 }
 
@@ -492,6 +495,7 @@ GameInfo game_info_from_text(const std::string& text) {
         else if (k == "project") g.project_name = v;
         else if (k == "engine") g.engine_version = v;
         else if (k == "fullscreen") g.fullscreen = as_bool(v);
+        else if (k == "photo_mode") g.photo_mode = as_bool(v);
     }
     return g;
 }
@@ -1050,6 +1054,7 @@ Result run(const Request& r) {
         gi.engine_version = r.engine_version;
         gi.project_name = r.project_name;
         gi.fullscreen = r.settings.fullscreen;
+        gi.photo_mode = r.settings.photo_mode;
         if (!write_text(partial / kGameInfoFile, game_info_to_text(gi))) return fail("Cannot write game.ini");
         std::ostringstream rd;
         rd << plan.title << " " << plan.version << "\n\n"

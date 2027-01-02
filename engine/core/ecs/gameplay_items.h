@@ -13,6 +13,7 @@
 // Everything composes with G0: equipped modifiers/tags feed the AttributeSet/Tags
 // (see gameplay_inventory.h), and consumable on-use effects are GameplayEffects.
 
+#include "playtest/chance.h"
 #include "gameplay_gear_rules.h"
 #include "gameplay_effects.h"   // GameplayEffect (consumable on-use)
 
@@ -92,7 +93,8 @@ struct Rng {
 // What chance starts from: another number each time, unless a test asks for the same one.
 inline uint64_t chance_seed() {
     static const char* const fixed = std::getenv("GWS_TEST_SEED");
-    return fixed ? std::strtoull(fixed, nullptr, 10) : std::random_device{}();
+    if (fixed) return std::strtoull(fixed, nullptr, 10);
+    return playtest::Chance::same_each_time() ? playtest::Chance::next() : std::random_device{}();
 }
 
 // A configured pool produces a strictly descending integer partition with a uniformly
@@ -125,7 +127,9 @@ inline void roll_budget(ItemInstance& item, Rng& rng) {
 }
 inline void ensure_base_roll(ItemInstance& item) {
     if (!project_stats().items.count(item.def_id)) return;
-    static thread_local Rng rng(chance_seed());
+    static thread_local Rng rng;
+    static thread_local uint32_t begun = 0;      // in which round of chance: a Play that is played back starts anew
+    if (begun != playtest::Chance::round()) { begun = playtest::Chance::round(); rng = Rng(chance_seed()); }
     roll_budget(item, rng);
 }
 

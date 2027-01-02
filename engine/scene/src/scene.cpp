@@ -1,5 +1,6 @@
 #include "entity.h"
 #include "scene.h"
+#include "playtest/chance.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <atomic>
@@ -53,6 +54,7 @@ uint64_t new_permanent_id() {
     static std::mutex one_at_a_time;
     static std::random_device random;
     std::lock_guard<std::mutex> lock(one_at_a_time);
+    if (playtest::Chance::same_each_time()) return permanent_id_from(playtest::Chance::next(), 0);
     uint64_t id = 0;
     while (id < kFirstNewId) id = (static_cast<uint64_t>(random()) << 32) | random();
     return id;

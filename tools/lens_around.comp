@@ -1,0 +1,21 @@
+#version 450
+// The most of a tile and the eight around it: what may reach into it. (vulkan_lens.h)
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D from;
+layout(set = 0, binding = 1, rg16f) uniform writeonly image2D tiles;
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy), size = imageSize(tiles);
+    if (any(greaterThanEqual(at, size))) return;
+    vec2 most = vec2(0.0);
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            const vec2 v = texelFetch(from, clamp(at + ivec2(x, y), ivec2(0), size - 1), 0).rg;
+#ifdef GWS_MOVE
+            if (dot(v, v) > dot(most, most)) most = v;
+#else
+            most = max(most, v);
+#endif
+        }
+    imageStore(tiles, at, vec4(most, 0.0, 0.0));
+}

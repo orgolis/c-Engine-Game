@@ -630,7 +630,7 @@ void main() {
     float ao = seen(ssaoTex, inTexCoord).r * occlusion;
     vec3 ambient_const = pc.ambientColor * pc.ambientIntensity * pbr_diffuse_color(s) * ao;
     vec3 ambient_ibl   = computeIBL(s, V, dfg, sheenE, ao);
-    vec3 ambient = mix(ambient_const, ambient_ibl, pc.iblIntensity);
+    vec3 ambient = mix(ambient_const, ambient_ibl, pc.iblIntensity) * sky_through_water(worldPos);
 
     vec3 direct  = vec3(0.0);
     LightsAt at = lights_at(worldPos);

@@ -354,6 +354,24 @@ int main() {
         check(files.loading() == 0 && files.ask("far") == Loads::State::Waiting && read().size() == 5, "files: forgotten in the middle of reading, it is one nobody has asked for");
     }
 
+    // ---- a run that has to repeat: all of it, in the order it was asked for ----
+    {
+        TaskRunner r;
+        r.start(3);
+        std::vector<int> order;
+        TaskRunner::wait_for_all(true);
+        for (int i = 0; i < 6; ++i)
+            r.submit("one", [i](TaskContext&) { std::this_thread::sleep_for(std::chrono::milliseconds(30 - 5 * i)); },
+                     [&order, i](const TaskInfo&) { order.push_back(i); });
+        const size_t done = r.poll();
+        TaskRunner::wait_for_all(false);
+        check(done == 6 && order == std::vector<int>{0, 1, 2, 3, 4, 5}, "one that has to repeat: one poll hands over everything, in the order it was asked for");
+        r.stop();
+        TaskRunner::wait_for_all(true);
+        check(r.poll() == 0, "one that has to repeat: a runner that has ended is not waited for");
+        TaskRunner::wait_for_all(false);
+    }
+
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     if (g_fail) std::printf("FAIL taskrunner_check\n");
     return g_fail ? 1 : 0;

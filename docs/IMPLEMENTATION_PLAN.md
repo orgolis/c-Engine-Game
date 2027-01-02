@@ -15,7 +15,7 @@ kept their numbers. **NEW-17** to **NEW-20** turned up while 1f was built. **NEW
 100 s to load and more than 9 GB on the card. **NEW-38**, an AI assistant in the
 open editor, was put forward on 2026-12-26. **NEW-39** turned up while NEW-37 was measured,
 **NEW-40** and **NEW-41** while NEW-32 was. **NEW-42** and **NEW-43**, accounts and shared
-projects, were put forward on 2027-01-01.
+projects, were put forward on 2027-01-01. **NEW-44** is what was left of [DBG-1].
 
 ## The order
 
@@ -243,9 +243,9 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **6a · Record and replay**
 
-- [ ] **83** · [BUG-8] · The same run gives slightly different pictures (M)
-- [ ] **84** · [DBG-1] · Record a session and replay it (L)
-- [ ] **85** · [REN-18] · Depth of field, motion blur, HDR displays, a photo mode (M)
+- [x] **83** · [BUG-8] · The same run gives slightly different pictures (M)
+- [x] **84** · [DBG-1] · Record a session and replay it (L)
+- [ ] **85** · [REN-18] · Output for HDR displays (S)
 
 ### Step 7: Trust in the editor
 
@@ -271,6 +271,7 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [ ] **97** · [UI-6] · A designer for `.ui` files (M)
 - [ ] **98** · [LOG-3] · Better tools for finding mistakes in a graph (M)
 - [ ] **99** · [LOG-2] · Macros, interfaces, maps and sets, struct defaults (M)
+- [ ] NEW-44 · Jump back in a recording; crash reports with the last minutes (M)
 
 ### Step 8: Shipping
 
@@ -644,22 +645,9 @@ before the large steps.
 
 #### 6a. Record and replay
 
-- **83 · [BUG-8]** (M) **The same run gives slightly different pictures.** Two runs of a
-  scene that keeps the GPU busy, with one suspect off at a time: the ray-tracing data, the
-  read-back of the depth pyramid, the occlusion queries. *Proof:* ten runs, one picture.
-- **84 · [DBG-1]** (L) **Record a session and replay it.** (1) 21 files read the clock or
-  roll dice today. What gameplay uses has to take both from the simulation step instead. The
-  dice of the perks also go on from one Play to the next. (2)
-  The file: engine version, scene, a saved game as the start, then input and seeds per step,
-  and a checksum of the world every second. (3) Replay, which stops at the first checksum
-  that differs. (4) A saved state every few seconds, to jump back. (5) Crash reports and
-  tests that use it. *Proof:* ten minutes of the test game end in the same checksum. *After*
-  [BUG-8], [GAM-6].
-- **85 · [REN-18]** (M) **Depth of field, motion blur, HDR displays, a photo mode.** Four
-  separate things. The photo mode is nearly free after [DBG-1]: a paused replay with a free
-  camera. Motion blur uses the motion vectors of [REN-1]. Depth of field can come at any
-  time. HDR needs another window format and tone curve. *Proof:* a picture of each, and HDR
-  by eye on a display that has it. *After* [DBG-1], [REN-1].
+- **85 · [REN-18]** (S) **Output for HDR displays.** Depth of field, motion blur and the photo
+  mode are there. HDR needs another window format and tone curve. *Proof:* by eye on a display
+  that has it.
 
 ### 7. Trust in the editor
 
@@ -722,6 +710,11 @@ What daily work on a larger project needs. The three blocks do not depend on eac
 - **99 · [LOG-2]** (M) **Macros, interfaces, maps and sets, struct defaults.** Maps and
   struct defaults first. They touch the value types only (`vscript/value.h`), macros and
   interfaces the compiler. *Proof:* the logic graph's check.
+- **NEW-44** (M) **Jump back in a recording; crash reports with the last minutes.** (1) A
+  state of the world every few seconds of a recording: a saved game plus what it leaves out.
+  (2) The window jumps to one of them, and the game goes on from there. (3) A crash report
+  takes the last minutes along, if the player agrees. *Proof:* from any state, the rest of a
+  ten-minute recording comes out the same.
 
 ### 8. Shipping
 

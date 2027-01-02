@@ -17,6 +17,8 @@
 #include "game_export.h"     // prebuilt_key
 #include "project_paths.h"   // engine_scripts_dir
 
+#include "playtest/chance.h"
+
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <atomic>
@@ -294,6 +296,7 @@ public:
                                            std::string& err) override {
         std::string dll;
         if (!build_cpp_script(source_path,dll,err)) return nullptr;
+        if (schizo::playtest::Chance::same_each_time()) std::srand(static_cast<unsigned>(schizo::playtest::Chance::next()));
         HMODULE mod = LoadLibraryA(dll.c_str());
         if (!mod) {
             err = "LoadLibrary failed (err " +

@@ -495,6 +495,7 @@ struct EditorState {
     schizo::editor::EditorScriptCtx extension_ctx;
     schizo::editor::ScriptApi       extension_api;
     bool show_extensions = false;
+    bool show_recordings = false;   // View > Recordings of Play (play_record.h)
     bool show_account = false;      // View > Account and Groups (account_window.h)
 
     // The file each authoring document is being edited from (4.10). Before this

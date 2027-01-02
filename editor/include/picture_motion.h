@@ -4,7 +4,7 @@
  * @brief How the picture moves from frame to frame: when it is wanted, and what tells it that
  *        the last picture says nothing about this one.
  *
- * Nothing is made or recorded until somebody wants it: upscaling (picture_upscale.h), and the
+ * Nothing is made or recorded until somebody wants it: upscaling (picture_upscale.h), motion blur (picture_lens.h), and the
  * live switch MotionView (View > Debug switches, GWS_MOTION_VIEW=1), which shows it as colours.
  * vulkan_motion_pass.h says what is in the picture.
  */

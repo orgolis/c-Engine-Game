@@ -40,7 +40,6 @@ One is left. It has its place in step 6, beside the recording of a session.
 
 | ID | What | Where | Size |
 |---|---|---|---|
-| [BUG-8] | The same run gives slightly different pictures while the GPU is the bottleneck | PERFORMANCE_AUDIT.md, F14 (o) | M |
 
 ## What there is and what is missing
 
@@ -91,7 +90,7 @@ quality presets. See [LIGHTING-SYSTEM.md](systems/LIGHTING-SYSTEM.md),
 | [REN-15] | More kinds of surface | Partial | missing: skin, hair, brushed metal (anisotropy), a coat with its own normals, layered materials, more than one layer of refraction, the glTF extensions' textures | M each |
 | [REN-16] | Decals projected on surfaces | Missing | bullet holes, dirt, blood | M |
 | [REN-17] | Reflection and light probes | Missing | without ray tracing, light from the surroundings is only the sky | M |
-| [REN-18] | Depth of field, motion blur, HDR displays, a photo mode | Missing | photo mode is nearly free after DBG-1 | M |
+| [REN-18] | Output for HDR displays | Missing | depth of field, motion blur and the photo mode are there. Needs another window format and tone curve, and a display that has it | S |
 | [REN-20] | Drawn styles: outlines, cel shading | Missing | posterize is the only one. The material graph is the base for the rest | M |
 | [REN-23] | Ray tracing sees the LOD that is drawn | Missing | glTF meshes with LOD tiers: one acceleration structure per tier | M |
 
@@ -255,7 +254,7 @@ crash reports grouped by cause. See [testing/](testing/).
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [DBG-1] | Record a session and replay it | Missing | then step back in time, attach it to crash reports, and replay it on a new version as a test. See the [notes](#recording-and-replay-dbg-1) | L |
+| NEW-44 | Jump back in a recording, and crash reports with the last minutes | Missing | a saved state every few seconds of a recording; the format is there: [REPLAY.md](systems/REPLAY.md) | M |
 | [DBG-5] | Measure a running game from another machine | Missing | | M |
 
 ### Platforms
@@ -305,8 +304,8 @@ tools, and Linux for the editor, the server and exported Python games. See
 | [SHP-3] | Licences | Partial | the engine is under the PolyForm Strict License; open are the terms for commercial games, and whether the holder stays `orgolis` or gets a legal name | S |
 | [SHP-4] | A module format | Missing | `module.schizo`: what it needs, and installing from Git. The format only, no shop | M |
 | [SHP-5] | Git in the editor | Missing | state of files, scene differences in words ("2 entities added"), locks for files that cannot be merged | M |
-| NEW-42 | Accounts for the Hub and the editor | Missing | our own, connected with a GitHub account: see [decision 9](IMPLEMENTATION_PLAN.md#decisions). Today a token can be pasted into the Hub | L |
-| NEW-43 | Groups, and projects that are shared with them | Missing | invite people, publish a project, download it from the Hub, get the newest version | L |
+| NEW-42 | Accounts for the Hub and the editor | Partly | signing in with GitHub works in both. Signing in with a mail address alone is written but hidden: it needs a mail service of its own | S |
+| NEW-43 | Groups, and projects that are shared with them | Partly | written and tested against a pretend server; two real people have not used it yet. Git still has to be installed | S |
 | [SHP-6] | Crash reports from players | Partial | a report is written on the player's machine, and `gws crash` groups reports and opens one issue per cause. Missing: a way for a player to send one | M |
 | [SHP-7] | Numbers from players, values changed without an update, accounts and cloud saves (Hub#11) | Missing | use a service, do not run one | M |
 | [SHP-8] | Mods | Missing | a small editor for players, with SHP-4 as the format | L |
@@ -347,14 +346,11 @@ What the old plans had worked out and the work will need.
 - The scene is drawn into a part of its pictures, and the part can change every frame
   (`drawn_part.h`). Whatever reads a screen picture has to go by it.
 
-### Recording and replay (DBG-1)
+### Recordings (NEW-44)
 
-- Record the input and the seeds, and not a video. The physics repeats exactly across
-  machines, prediction already replays inputs, and item rolls take a seed.
-- What must be fixed first is anything that reads the clock, a thread's timing, or a GPU
-  result (the wave heights in Play).
-- The format comes first. Stepping back, crash replays and replay tests all read it, and
-  built earlier they would guess at it.
+- Recording and playing back are there: [REPLAY.md](systems/REPLAY.md).
+- A state to jump back to is a saved game plus what a saved game leaves out: bodies in motion,
+  running scripts, the dice. Without all of it, the replay is another game from there on.
 
 ### GPU culling and virtual texturing (REN-12, REN-13, REN-14)
 
@@ -460,7 +456,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 
 <!-- The issue of each row. -->
 
-[BUG-8]: https://github.com/orgolis/c-Engine-Game/issues/203
 [FND-5]: https://github.com/orgolis/c-Engine-Game/issues/196
 [FND-7]: https://github.com/orgolis/c-Engine-Game/issues/194
 [FND-9]: https://github.com/orgolis/c-Engine-Game/issues/192
@@ -530,7 +525,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [VFX-1]: https://github.com/orgolis/c-Engine-Game/issues/93
 [VFX-2]: https://github.com/orgolis/c-Engine-Game/issues/92
 [VFX-3]: https://github.com/orgolis/c-Engine-Game/issues/91
-[DBG-1]: https://github.com/orgolis/c-Engine-Game/issues/38
 [DBG-5]: https://github.com/orgolis/c-Engine-Game/issues/43
 [PLT-1]: https://github.com/orgolis/c-Engine-Game/issues/61
 [PLT-2]: https://github.com/orgolis/c-Engine-Game/issues/60

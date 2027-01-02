@@ -522,6 +522,11 @@ public:
      */
     bool IsDestroyed() const { return is_destroyed_; }
 
+    /// The number the next object gets. Set for a Play that is played back: what is made in
+    /// it then has the numbers it had.
+    static uint32_t NextId() { return next_id_; }
+    static void SetNextId(uint32_t id) { next_id_ = id; }
+
 protected:
     void RefreshActive();
 

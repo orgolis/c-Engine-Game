@@ -110,6 +110,7 @@ void TaskRunner::worker_loop() {
                 e->info.state = TaskState::Cancelled;
                 completed_.push_back(e);
                 tasks_.erase(std::remove(tasks_.begin(), tasks_.end(), e), tasks_.end());
+                done_.notify_all();
                 continue;
             }
             e->info.state = TaskState::Running;
@@ -142,14 +143,18 @@ void TaskRunner::worker_loop() {
             completed_.push_back(e);
             tasks_.erase(std::remove(tasks_.begin(), tasks_.end(), e), tasks_.end());
         }
+        done_.notify_all();
     }
 }
 
 size_t TaskRunner::poll() {
     std::vector<std::shared_ptr<Entry>> done;
     {
-        std::lock_guard<std::mutex> lk(mutex_);
+        std::unique_lock<std::mutex> lk(mutex_);
+        const bool all = waits_for_all() && running_;
+        if (all) done_.wait(lk, [this] { return tasks_.empty(); });
         done.swap(completed_);
+        if (all) std::sort(done.begin(), done.end(), [](const auto& a, const auto& b) { return a->info.id < b->info.id; });
     }
     // Callbacks run with the lock released so one may submit follow-up work
     // (a cook finishing and queueing its upload) without deadlocking.

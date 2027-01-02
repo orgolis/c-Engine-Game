@@ -866,7 +866,7 @@ void VulkanTransparentPass::upload_light_env(VkCommandBuffer cmd, const glm::vec
     const float mips = ibl_prefilter_mips_ > 0 ? float(ibl_prefilter_mips_ - 1) : 0.0f;
     u.ibl_params = glm::vec4(mips,
                              ibl_prefilter_mips_ > 0 ? ibl_intensity_ : 0.0f,
-                             0.0f, 0.0f);
+                             dive_.x, dive_.y);
     u.view_proj = view_proj_;
     u.inv_view_proj = glm::inverse(view_proj_);
     const VkExtent2D filled = drawn(width_, height_);

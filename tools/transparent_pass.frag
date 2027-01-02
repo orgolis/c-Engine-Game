@@ -28,7 +28,7 @@ layout(location = 5) flat in float inScale;   // the object's scale: thickness i
 layout(set = 0, binding = 0) uniform LightEnv {
     vec4 ambient_color;       // rgb = color, w = intensity (legacy ambient)
     vec4 camera_position;     // xyz = camera world pos, w = light count (uint bit-cast in float)
-    vec4 ibl_params;          // x = prefilter max mip (0 disables IBL), y = intensity, zw = pad
+    vec4 ibl_params;          // x = prefilter max mip (0 disables IBL), y = intensity; under water, with the eye in it: z = its surface, w = 1 / clarity
     mat4 view_proj;           // 0.9.3: the camera's, to project where a refracted ray leaves
     mat4 inv_view_proj;       // and back: the scene behind, from its depth
     vec4 screen;              // xy = render size, z = the scene copy's mips (0: no copy)
@@ -95,6 +95,10 @@ float directionalShadow(vec3 wp, vec3 n, Light L) {
         sm = mix(sm, 1.0, smoothstep(reach * 0.85, reach, length(wp - env.camera_position.xyz)));
     return sm;
 }
+// Under water, with the eye in it: what the water above `wp` leaves of the light (as caustics.glsl).
+vec3 through_water(vec3 wp, float path) {
+    return env.ibl_params.w > 0.0 ? exp(-vec3(1.25, 0.85, 0.7) * 0.5 * path * max(env.ibl_params.z - wp.y, 0.0) * env.ibl_params.w) : vec3(1.0);
+}
 // One light on the surface, split: what passes into it and what its interface reflects.
 void evaluateLight(Light L, PbrSurface srf, vec3 V, vec3 wp, vec2 dfg, float sheenE, float material_ao,
                    inout vec3 diffuse, inout vec3 specular) {
@@ -119,6 +123,7 @@ void evaluateLight(Light L, PbrSurface srf, vec3 V, vec3 wp, vec2 dfg, float she
         }
     }
     vec3 rad = L.colorRadius.xyz * L.direction.w * atten;
+    if (L.position.w == 0.0) rad *= through_water(wp, 1.0 / sqrt(1.0 - 0.5625 * (1.0 - lightDir.y * lightDir.y)));
     if (dot(srf.N, lightDir) <= 0.0 || all(equal(rad, vec3(0.0)))) return;
     float sh = (L.position.w == 0.0) ? directionalShadow(wp, srf.N, L) : lamp_on_surface(L, wp, srf.N, 1.0);
     sh *= pbr_microshadow(dot(srf.N, lightDir), material_ao);
@@ -242,6 +247,9 @@ void main() {
         amb_diffuse  = mix(amb_diffuse, a.diffuse, env.ibl_params.y);
         amb_specular = a.specular * env.ibl_params.y;
     }
+    vec3 sky_left = through_water(inWorldPos, 0.5);
+    amb_diffuse *= sky_left;
+    amb_specular *= sky_left;
 
     // Light through the surface (0.9.3): the scene behind it, refracted, absorbed,
     // blurred by roughness (on the IOR's scale: a surface of IOR 1 does not blur),

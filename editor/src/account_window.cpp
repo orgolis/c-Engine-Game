@@ -12,11 +12,6 @@
 
 namespace schizo::editor {
 
-bool accounts_open() {
-    static const bool open = std::getenv("GWS_ACCOUNTS") != nullptr;
-    return open;
-}
-
 void ShowAccountWindow(EditorState& st) {
     static std::unique_ptr<worldshaper::AccountPage> page;
     if (page) page->update();

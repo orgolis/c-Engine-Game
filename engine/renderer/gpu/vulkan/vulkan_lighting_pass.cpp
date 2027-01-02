@@ -204,7 +204,7 @@ void VulkanLightingPass::create_output_image(uint32_t width, uint32_t height) {
     image_info.samples = VK_SAMPLE_COUNT_1_BIT;
     image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
     image_info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                       VK_IMAGE_USAGE_SAMPLED_BIT;
+                       VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;   // (vulkan_lens.h puts its result back)
     image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     
     if (vkCreateImage(vk_device, &image_info, nullptr, &output_image_) != VK_SUCCESS) {

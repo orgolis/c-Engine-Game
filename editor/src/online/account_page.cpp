@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -157,7 +158,10 @@ void AccountPage::sign_in() {
     if (strong("Sign in with GitHub", ImVec2(em(16.0f), em(2.2f)))) account.sign_in_with_github();
     soft("The first time makes your account. WorldShaper only learns your GitHub name and address; it gets no access to your repositories.");
     ImGui::Dummy(ImVec2(0, em(0.4f)));
-    if (!mail_) { if (ImGui::Button("Without GitHub: with a mail address")) mail_ = true; }
+    // The server's mails reach nobody outside its own team until it has a mail service of its own.
+    static const bool mails = std::getenv("GWS_ACCOUNT_MAIL") != nullptr;
+    if (!mails) {}
+    else if (!mail_) { if (ImGui::Button("Without GitHub: with a mail address")) mail_ = true; }
     else {
         ImGui::SetNextItemWidth(em(18.0f));
         ImGui::InputTextWithHint("##email", "Your mail address", email_, sizeof email_);

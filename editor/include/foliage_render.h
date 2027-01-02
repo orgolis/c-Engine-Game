@@ -1091,7 +1091,7 @@ private:
                 const auto component = whose.lock();
                 if (there && component) there->put(*component, *job);
             });
-            if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(1)) break;
+            if (!gws::tasks::TaskRunner::waits_for_all() && std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(1)) break;
         }
         loading_near_ = loading_near_ || regions.missing_near();
         loading_ = loading_ || regions.missing();

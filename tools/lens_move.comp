@@ -1,0 +1,49 @@
+#version 450
+// The picture smeared along the way each thing goes while the shutter is open. After McGuire et
+// al. 2012, "A Reconstruction Filter for Plausible Motion Blur". (vulkan_lens.h)
+#extension GL_GOOGLE_include_directive : require
+#include "lens.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D picture;
+layout(set = 0, binding = 1) uniform sampler2D depthMap;
+layout(set = 0, binding = 2) uniform sampler2D motionMap;
+layout(set = 0, binding = 3) uniform sampler2D around;      // the longest way near a tile, in pixels
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D result;
+
+const int kPoints = 14;
+
+float way_at(vec2 uv) {
+    return min(length(texelFetch(motionMap, drawn_at(uv, textureSize(motionMap, 0)), 0).rg * pc.size.xy) * pc.move.x, pc.move.y);
+}
+float distance_at(vec2 uv) { return 1.0 / max(near_by(texelFetch(depthMap, drawn_at(uv, textureSize(depthMap, 0)), 0).r), 1e-5); }
+/// 1 when `a` lies in front of `b` or beside it, 0 when it is clearly behind.
+float before(float a, float b) { return clamp(1.0 + (b - a) / (0.05 * min(a, b) + 0.01), 0.0, 1.0); }
+float cone(float d, float way) { return clamp(1.0 - d / max(way, 0.01), 0.0, 1.0); }
+float whole(float d, float way) { return 1.0 - smoothstep(0.95 * way, 1.05 * way + 0.01, d); }
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy), size = imageSize(result);
+    if (any(greaterThanEqual(at, size))) return;
+    const vec4 here  = texelFetch(picture, at, 0);
+    // Which tile a pixel takes is shaken a little, so that their edges can't be seen.
+    const float noise = fract(52.9829189 * fract(dot(vec2(at), vec2(0.06711056, 0.00583715))));
+    const vec2  way   = texelFetch(around, clamp(ivec2((vec2(at) + (noise - 0.5) * 0.25 * pc.share.w) / pc.share.w), ivec2(0), textureSize(around, 0) - 1), 0).rg;
+    if (dot(way, way) < 1.0) {
+        imageStore(result, at, here);
+        return;
+    }
+    const vec2  uv = (vec2(at) + 0.5) / vec2(size);
+    const float own = 0.5 * way_at(uv), far = distance_at(uv);      // half of it to each side
+    const float much = 1.0 / max(own, 0.5);
+    vec4 sum = vec4(here.rgb, 1.0) * much;
+    for (int i = 0; i < kPoints; ++i) {
+        const float t = mix(-0.5, 0.5, (float(i) + 0.5 + (noise - 0.5)) / float(kPoints));
+        const vec2  p = (vec2(at) + 0.5 + way * t) / vec2(size);
+        if (any(lessThan(p, vec2(0.0))) || any(greaterThan(p, vec2(1.0)))) continue;
+        const float d = length(way) * abs(t), theirs = 0.5 * way_at(p), z = distance_at(p);
+        const float w = before(z, far) * cone(d, theirs) + before(far, z) * cone(d, own) + 2.0 * whole(d, theirs) * whole(d, own);
+        sum += vec4(textureLod(picture, p, 0.0).rgb, 1.0) * w;
+    }
+    imageStore(result, at, vec4(sum.rgb / sum.a, here.a));
+}

@@ -5,6 +5,7 @@
 
 #include "../scenario_run/scenario.h"
 
+#include "playtest/play_tape.h"
 #include "playtest/play_test.h"
 
 #include <cmath>
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -391,6 +393,73 @@ static void warmup() {
     CHECK(sc::from_frame(c, 50).frames.size() == 10, "past the end: the whole capture");
 }
 
+// A recorded run, written and read back: every frame comes back exactly, a file that is
+// broken off is good up to there, and one that is none says so.
+static void tapes() {
+    std::stringstream file;
+    pt::TapeHead head;
+    head.engine = "0.9.69";
+    head.scene = "scenes/a scene.scene";
+    head.seed = 0xfedcba9876543210ull;
+    head.settings = {{"key.jump", "Space"}, {"mode", ""}};
+    head.files = {{"assets/gameplay/items/a b.item", 77}};
+    head.texts = {{"scene", "SCENE_VERSION=2\nframes\n\nlast line"}, {"save/a b.sav", ""}};
+    std::vector<pt::TapeFrame> frames(300);
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        auto& f = frames[i];
+        f.dt = i % 7 ? 0.0166667f : 0.0301f;
+        if (i > 20 && i < 90) f.down = {32, 87};
+        if (i % 3 == 0) { f.look[0] = static_cast<float>(i) * 0.25f; f.script_look[1] = -1.0f; }
+        if (i == 50) { f.wheel = -1.0f; f.typed = {0x48, 0x1F600}; f.keys = pt::TapeFrame::Enter; }
+        f.is = i == 120 ? 0 : pt::TapeFrame::Focused | pt::TapeFrame::HasMouse;
+        if (i > 200) { f.pad.buttons = 5; f.pad.axes[2] = 0.5f; f.pointer[0] = 12.5f; f.view[0] = 1280.0f; f.view[1] = 720.0f; }
+        if (i % 60 == 59) { f.summed = true; f.sum = {i, i * 3, ~std::uint64_t(i)}; }
+    }
+    {
+        pt::TapeWriter to(file);
+        to.head(head);
+        for (const auto& f : frames) to.frame(f);
+        CHECK(to.good(), "tape: written");
+    }
+    const std::string bytes = file.str();
+    CHECK(bytes.size() < 300 * 16 + 800, "tape: a frame takes a few bytes");
+    {
+        pt::TapeReader from(file);
+        pt::TapeHead back;
+        std::string error;
+        CHECK(from.head(back, error) && error.empty(), "tape: its head is read");
+        CHECK(back.engine == head.engine && back.scene == head.scene && back.seed == head.seed && back.settings == head.settings &&
+                                                back.files == head.files && back.texts == head.texts, "tape: the head is the same");
+        bool same = true;
+        pt::TapeFrame f;
+        for (const auto& wanted : frames) same = same && from.frame(f) && f == wanted;
+        CHECK(same, "tape: every frame is the same");
+        CHECK(!from.frame(f), "tape: then it ends");
+    }
+    {
+        std::istringstream cut(bytes.substr(0, bytes.size() - 11));     // in the middle of the last one
+        pt::TapeReader from(cut);
+        pt::TapeHead back;
+        std::string error;
+        std::size_t n = 0;
+        pt::TapeFrame f;
+        if (from.head(back, error)) while (from.frame(f)) ++n;
+        CHECK(n == frames.size() - 1, "tape: one that is broken off is good up to there");
+    }
+    for (const char* no : {"", "SCENE_VERSION=2\n", "GAMEWORLDSHAPER_TAPE 99\nframes\n", "GAMEWORLDSHAPER_TAPE 1\ntext 5000 scene\nabc"}) {
+        std::istringstream in(no);
+        pt::TapeReader from(in);
+        pt::TapeHead back;
+        std::string error;
+        CHECK(!from.head(back, error) && !error.empty(), "tape: a file that is none says why");
+    }
+    pt::Sum a, b, c;
+    a.add(std::string("one")); a.add(std::string("two"));
+    b.add(std::string("one")); b.add(std::string("two"));
+    c.add(std::string("onet")); c.add(std::string("wo"));
+    CHECK(a.value() == b.value() && a.value() != c.value(), "tape: a sum is the same for the same, and not for other parts");
+}
+
 int main() {
     parsing();
     play_lines();
@@ -401,6 +470,7 @@ int main() {
     timings();
     budgets_and_rounds();
     warmup();
+    tapes();
     std::printf("scenario_check: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed ? 1 : 0;
 }

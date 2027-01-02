@@ -11,6 +11,7 @@
 |---|---|
 | [Player and saving](systems/PLAYER_AND_SAVING.md) | a player that works at once, save slots, checkpoints |
 | [Movement](systems/MOVEMENT.md) | walking, sliding, climbing, gliding, swimming, the cameras |
+| [Recordings of Play](systems/REPLAY.md) | the same game again: for finding bugs, and as tests |
 | [Cutscenes](systems/CUTSCENES.md) | the Timeline in a game: cameras, events, sounds, captions |
 | [Joints](systems/JOINTS.md) | hinges, sliders, springs, a bridge that breaks |
 | [Weapons and gear](systems/WEAPONS_AND_GEAR.md) | guns, armour, mods, loot |

@@ -28,6 +28,7 @@
 #include "cloud_spirv.h"
 #include "ddgi_spirv.h"
 #include "debug_lines_spirv.h"
+#include "lens_spirv.h"
 #include "motion_spirv.h"
 #include "equirect_to_cubemap_spirv.h"
 #include "foliage_voxel_spirv.h"
@@ -166,6 +167,15 @@
     GWS_SHADER_ROW(X, "upscale_luma_instability.comp", "", kUpscaleLumaInstabilitySpv)                        \
     GWS_SHADER_ROW(X, "upscale_accumulate.comp", "", kUpscaleAccumulateSpv)                                   \
     GWS_SHADER_ROW(X, "upscale_rcas.comp", "", kUpscaleRcasSpv)                                               \
+    GWS_SHADER_ROW(X, "lens_focus.comp", "", kLensFocusSpv)                                                   \
+    GWS_SHADER_ROW(X, "lens_spread.comp", "", kLensSpreadSpv)                                                 \
+    GWS_SHADER_ROW(X, "lens_tiles.comp", "", kLensSpreadTilesSpv)                                             \
+    GWS_SHADER_ROW(X, "lens_around.comp", "", kLensSpreadAroundSpv)                                           \
+    GWS_SHADER_ROW(X, "lens_blur.comp", "", kLensBlurSpv)                                                     \
+    GWS_SHADER_ROW(X, "lens_mix.comp", "", kLensMixSpv)                                                       \
+    GWS_SHADER_ROW(X, "lens_tiles.comp", "-DGWS_MOVE", kLensMoveTilesSpv)                                     \
+    GWS_SHADER_ROW(X, "lens_around.comp", "-DGWS_MOVE", kLensMoveAroundSpv)                                   \
+    GWS_SHADER_ROW(X, "lens_move.comp", "", kLensMoveSpv)                                                     \
     GWS_SHADER_ROW(X, "auto_exposure.comp", "", kAutoExposureSpv)                                             \
     GWS_SHADER_ROW(X, "post_proc_tonemap.vert", "", kTonemapVertSpv)                                          \
     GWS_SHADER_ROW(X, "post_proc_tonemap.frag", "", kTonemapFragSpv)                                          \

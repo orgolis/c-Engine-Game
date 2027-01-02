@@ -120,8 +120,8 @@ an input of a gamepad:
 `move_forward`, `move_back`, `move_left`, `move_right`, `jump`, `sprint`,
 `crouch`, `dash`, `fire`, `aim`, `reload`, `interact`, `ability_1` .. `ability_8`,
 `next_weapon`, `prev_weapon`, `last_weapon`, `weapon_1` .. `weapon_4`,
-`quick_save`, `quick_load`. The engine has defaults (WASD, Space, Left Shift,
-Left Ctrl, V, the mouse buttons, R, E, 1-8, the mouse wheel, Q, F6, F9; the
+`quick_save`, `quick_load`, `photo_mode`. The engine has defaults (WASD, Space, Left Shift,
+Left Ctrl, V, the mouse buttons, R, E, 1-8, the mouse wheel, Q, F6, F9, F8; the
 weapon keys unbound). `Wheel Up` / `Wheel Down` can be bound like keys. Guns
 and gear: docs/systems/WEAPONS_AND_GEAR.md. A project changes them and
 adds its own in `input.cfg` in the project folder:
