@@ -119,9 +119,9 @@ public:
      * @brief Reset camera to default position
      */
     void Reset() {
-        position_ = glm::vec3(0.0f, 1.0f, 5.0f);
-        yaw_ = -90.0f;
-        pitch_ = -11.5f;  // Corrected pitch to point toward origin
+        position_ = kStart;
+        yaw_ = kStartYaw;
+        pitch_ = kStartPitch;
         RecalculateViewMatrix();
     }
     
@@ -328,13 +328,16 @@ private:
         view_ = glm::lookAt(position_, position_ + front_, up_);
     }
     
-    glm::vec3 position_ = glm::vec3(0.0f, 1.0f, 5.0f);
+    // Where it stands at the start: far enough that a figure at the origin is seen as one.
+    static constexpr glm::vec3 kStart{5.0f, 3.4f, 11.0f};
+    static constexpr float kStartYaw = -119.0f, kStartPitch = -13.0f;
+    glm::vec3 position_ = kStart;
     glm::vec3 front_ = glm::vec3(0.0f, 0.0f, -1.0f);
     glm::vec3 right_ = glm::vec3(1.0f, 0.0f, 0.0f);
     glm::vec3 up_ = glm::vec3(0.0f, 1.0f, 0.0f);
     
-    float yaw_ = -90.0f;
-    float pitch_ = -11.5f;  // Fixed: was -20, now points toward origin at (0,0,0)
+    float yaw_ = kStartYaw;
+    float pitch_ = kStartPitch;
     float fov_ = 45.0f;
     float view_distance_ = 25000.0f;
     

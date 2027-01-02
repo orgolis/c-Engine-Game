@@ -279,16 +279,16 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 - [x] **100** · [UI-2] · Translation, the rest (M)
 - [x] **101** · [UI-3] · Accessibility (S)
-- [ ] **102** · [DOC-1] · Pages for features that have none (S)
-- [ ] **103** · [DOC-2] · A first hour with the engine (M)
+- [x] **102** · [DOC-1] · Pages for features that have none (S)
+- [x] **103** · [DOC-2] · A first hour with the engine (M)
 
 **8b · Out of the house**
 
 - [ ] **104** · [SHP-3] · Licences, the rest (S)
 - [ ] **105** · [PLT-1] · The rest of Linux (M)
-- [ ] **106** · [SHP-2] · Small updates for a shipped game (M)
+- [x] **106** · [SHP-2] · Small updates for a shipped game (M)
 - [ ] **107** · [SHP-1] · Steam (M)
-- [ ] **108** · [SHP-6] · Crash reports from players (M)
+- [x] **108** · [SHP-6] · Crash reports from players (M)
 - [ ] **109** · [SHP-7] · Numbers from players, values, accounts (M)
 - [ ] **110** · [DBG-5] · Measure a running game from another machine (M)
 
@@ -668,12 +668,6 @@ step touches its subject.
 
 #### 8a. Text and people
 
-- **102 · [DOC-1]** (S) **Pages for features that have none.** A page whenever a step
-  touches its subject. Writing scripts comes first, because every game needs it. *Proof:*
-  someone follows the page without asking.
-- **103 · [DOC-2]** (M) **A first hour with the engine.** Follow it yourself with an empty
-  project and note every place where you get stuck. *Proof:* someone new has a small game
-  after it. *After* [GAM-2].
 
 #### 8b. Out of the house
 
@@ -684,15 +678,9 @@ step touches its subject.
 - **105 · [PLT-1]** (M) **The rest of Linux.** In this order: C++ scripts (`dlopen`), C#
   scripts, call stacks in crash reports, an exporter with everything the Windows one does,
   the Hub. *Proof:* the test game, exported on Linux and played there.
-- **106 · [SHP-2]** (M) **Small updates for a shipped game.** Compare the two package lists
-  by content hash, and ship what is new. *Proof:* a changed texture makes an update of about
-  its own size.
 - **107 · [SHP-1]** (M) **Steam.** Load Steam's library while running, so the engine builds
   without it. Achievements, then cloud saves, then the workshop. The upload belongs to the
   Hub. *Proof:* a test app on Steam.
-- **108 · [SHP-6]** (M) **Crash reports from players.** Ask at the next start, show what is
-  sent, and send only after a yes. *Proof:* a crash on another machine ends up in
-  `gws crash`.
 - **109 · [SHP-7]** (M) **Numbers from players, values, accounts.** Three functions in the
   engine and one service behind them. Choose the service when a game is about to ship.
   *Proof:* a value changed on the web page changes the game.

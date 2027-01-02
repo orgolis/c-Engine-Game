@@ -13,6 +13,7 @@ bool draw_enemy_type(schizo::scene::NpcAgentComponent& agent) {
     std::string type = agent.type;
     if (definition_combo("type", "enemy", type, project_names(), "(none: all values are its own)")) {
         set_enemy_type(agent, type);
+        if (!type.empty()) agent.enabled = 1;       // who chooses a type wants one that moves
         changed = true;
     }
     ImGui::SetItemTooltip("An enemy type of the project (assets/gameplay/enemies). What you do not change here\n"

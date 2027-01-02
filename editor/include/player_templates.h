@@ -16,6 +16,7 @@
 #include "ecs/gameplay_ability_cast.h"
 #include "ecs/gameplay_attributes.h"
 #include "ecs/gameplay_camera.h"
+#include "ecs/gameplay_combat.h"
 #include "ecs/gameplay_inventory.h"
 #include "ecs/gameplay_definition_files.h"
 #include "ecs/gameplay_life.h"
@@ -150,6 +151,10 @@ inline void outfit_player(schizo::ecs::World& w, schizo::ecs::Entity e, PlayerTe
     ecs::Mortal mortal;
     mortal.respawns = true;   // from the last save, or where Play started
     put(mortal);
+    ecs::CombatActor body;    // where it can be hit: without one, blows and shots go through it
+    body.hurt_radius = 0.7f;
+    body.hurt_height = 0.2f;  // (the player's place is the middle of its body)
+    put(body);
     ecs::Inventory inv;
     inv.max_slots = 24;
     put(ecs::Movement{});

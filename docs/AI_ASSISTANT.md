@@ -65,7 +65,8 @@ Something short can stand behind it: `gws editor do "[SET #12]" AT=4,0,2 "NAME=O
 
 A line is any setting that `show` lists, so a component that the engine gains later works here,
 too. `AT`, `TURN`, `SIZE`, `ON_GROUND`, `PARENT`, `MODEL`, `SHAPE`, `ADD` and `REMOVE` are there
-because they are easier to say. The answer lists what has changed, from what to what.
+because they are easier to say. What is added with a `SHAPE` is solid, like the shapes of **+ Add Entity**;
+`REMOVE=Collider` leaves that out. The answer lists what has changed, from what to what.
 
 An object is `#12`, its ID in the scene file (`x871`), or its name when only one has it. The
 numbers with `#` count from the start of the editor; those in the file stay.

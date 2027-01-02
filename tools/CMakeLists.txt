@@ -913,15 +913,36 @@ endif()
 # icon file, and a whole export read back -- the folder, the manifest, scripts
 # built, icon and version inside the program, no console window, the .zip.
 add_executable(export_check export_check/main.cpp ${CMAKE_SOURCE_DIR}/editor/src/game_export.cpp
-    ../engine/core/assets/project_links.cpp ../engine/core/assets/asset_credits.cpp)
+    ${CMAKE_SOURCE_DIR}/editor/src/game_update.cpp ../engine/core/assets/project_links.cpp ../engine/core/assets/asset_credits.cpp)
 target_include_directories(export_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include ../engine/core/assets)
-target_link_libraries(export_check PRIVATE stb_image gws_platform)
+target_link_libraries(export_check PRIVATE stb_image gws_platform gws_compression)
 target_compile_features(export_check PRIVATE cxx_std_20)
 if(WIN32)
     target_link_libraries(export_check PRIVATE version)
 endif()
 if(MINGW)
     target_link_options(export_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+# gameupdate_check: an update of an exported game (editor/include/game_update.h)
+# holds what has changed, makes exactly the new game, and changes nothing when
+# it does not fit, is damaged or is interrupted.
+add_executable(gameupdate_check gameupdate_check/main.cpp ${CMAKE_SOURCE_DIR}/editor/src/game_update.cpp)
+target_include_directories(gameupdate_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
+target_link_libraries(gameupdate_check PRIVATE gws_compression)
+target_compile_features(gameupdate_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(gameupdate_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+# crashsend_check: a player's crash report (editor/include/crash_send.h) names
+# nobody, is asked about once, and goes out as its address wants it.
+add_executable(crashsend_check crashsend_check/main.cpp ${CMAKE_SOURCE_DIR}/editor/src/crash_send.cpp)
+target_include_directories(crashsend_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
+target_link_libraries(crashsend_check PRIVATE gws_assets spdlog::spdlog)
+target_compile_features(crashsend_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(crashsend_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
 # physrebase_check: a floating-origin rebase must be a change of coordinates and
@@ -1344,9 +1365,12 @@ target_compile_features(crash_check PRIVATE cxx_std_20)
 # everything the engine does without a GUI — the check suite, cooking,
 # validation, builds — with --json on every command so CI, scripts and external
 # agents are first-class callers. Links nothing: it drives the sibling tools.
-add_executable(gws gws/main.cpp ../engine/core/assets/project_links.cpp ../engine/core/assets/asset_credits.cpp)
+add_executable(gws gws/main.cpp gws/receive.cpp ../engine/core/assets/project_links.cpp ../engine/core/assets/asset_credits.cpp)
 target_include_directories(gws PRIVATE ../engine/core/assets)
 target_link_libraries(gws PRIVATE gws_platform)   # diagnostics dir, shared with the editor
+if(WIN32)
+    target_link_libraries(gws PRIVATE ws2_32)
+endif()
 target_compile_features(gws PRIVATE cxx_std_20)
 target_compile_definitions(gws PRIVATE GWS_ENGINE_VERSION="${PROJECT_VERSION}")
 if(MINGW)

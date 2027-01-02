@@ -23,6 +23,12 @@
 
 namespace gws::assets {
 
+/// Runs curl, which Windows and every Linux bring, told by its input: no pass and no address is in a
+/// list of running programs. Its exit code (0: done); -1: it did not start.
+int run_curl(const std::string& what);
+/// A value for a line of that input.
+std::string curl_quoted(const std::string& s);
+
 class SharedStore {
 public:
     struct Counts { size_t found = 0, missing = 0, given = 0; };

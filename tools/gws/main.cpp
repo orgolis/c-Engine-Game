@@ -23,6 +23,7 @@
 #include "gws/platform/user_dirs.h"
 #include "asset_credits.h"
 #include "project_links.h"
+#include "receive.h"
 
 #include <algorithm>
 #include <chrono>
@@ -393,6 +394,7 @@ bool is_system_module(const std::string& m) {
 
 struct CrashReport {
     std::string path, time, app, reason, signature, top_frame;
+    std::string game, player;      // one that a player sent: which game, and what the player says
 };
 
 // FNV-1a over the first few non-system "module+RVA" pairs. RVA rather than the
@@ -434,6 +436,8 @@ bool parse_crash_report(const fs::path& p, CrashReport& out) {
         };
         field("time", out.time);
         field("app", out.app);
+        field("game", out.game);
+        field("player", out.player);
         field("reason", out.reason);
 
         // "#00  editor.exe  +0x00298541  symbol  [0x...]"
@@ -463,6 +467,11 @@ int cmd_crash(int argc, char** argv) {
     const std::string sub  = argc > 2 && argv[2][0] != '-' ? argv[2] : "list";
     const bool        json = has_flag(argc, argv, "--json");
     const fs::path    dir  = crash_dir(argc, argv);
+    if (sub == "receive") {
+        const char* port = opt_value(argc, argv, "--port");
+        const char* most = opt_value(argc, argv, "--count");
+        return receive_reports(dir, port ? std::atoi(port) : 7780, most ? std::atoi(most) : 0);
+    }
 
     std::error_code ec;
     std::vector<CrashReport> reports;
@@ -492,9 +501,11 @@ int cmd_crash(int argc, char** argv) {
             std::printf("no crash reports in %s\n", dir.string().c_str());
         } else {
             std::printf("%zu crash report(s) in %s\n\n", reports.size(), dir.string().c_str());
-            for (const auto& r : reports)
-                std::printf("  [%s]  %s  %-22s  %s\n", r.signature.c_str(), r.time.c_str(),
-                            r.reason.c_str(), r.top_frame.c_str());
+            for (const auto& r : reports) {
+                std::printf("  [%s]  %s  %-22s  %s%s%s\n", r.signature.c_str(), r.time.c_str(),
+                            r.reason.c_str(), r.top_frame.c_str(), r.game.empty() ? "" : "  -- ", r.game.c_str());
+                if (!r.player.empty()) std::printf("              the player: %s\n", r.player.c_str());
+            }
             std::printf("\ngrouped by signature: identical signatures are the same bug.\n");
         }
         return 0;
@@ -546,7 +557,7 @@ int cmd_crash(int argc, char** argv) {
         return 0;
     }
 
-    std::fprintf(stderr, "gws crash: unknown subcommand '%s' (expected list or file)\n", sub.c_str());
+    std::fprintf(stderr, "gws crash: unknown subcommand '%s' (expected list, file or receive)\n", sub.c_str());
     return 2;
 }
 

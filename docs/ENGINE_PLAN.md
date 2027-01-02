@@ -284,12 +284,10 @@ tools, and Linux for the editor, the server and exported Python games. See
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
 | [SHP-1] | Steam (Hub#10) | Missing | upload, achievements, cloud saves, workshop | M |
-| [SHP-2] | Small updates for a shipped game | Missing | packages are addressed by content, so a difference is easy to find | M |
 | [SHP-3] | Licences | Partial | the engine is under the PolyForm Strict License; open are the terms for commercial games, and whether the holder stays `orgolis` or gets a legal name | S |
 | [SHP-4] | A module format | Missing | `module.schizo`: what it needs, and installing from Git. The format only, no shop | M |
 | NEW-42 | Accounts for the Hub and the editor | Partly | signing in with GitHub works in both. Signing in with a mail address alone is written but hidden: it needs a mail service of its own | S |
 | NEW-43 | Groups, and projects that are shared with them | Partly | written and tested against a pretend server; two real people have not used it yet. Git still has to be installed | S |
-| [SHP-6] | Crash reports from players | Partial | a report is written on the player's machine, and `gws crash` groups reports and opens one issue per cause. Missing: a way for a player to send one | M |
 | [SHP-7] | Numbers from players, values changed without an update, accounts and cloud saves (Hub#11) | Missing | use a service, do not run one | M |
 | [SHP-8] | Mods | Missing | a small editor for players, with SHP-4 as the format | L |
 | [SHP-9] | One name | Partial | the window and the start page say "World Shaper", the docs GameWorldshaper, the Hub WorldShaper | S |
@@ -301,8 +299,6 @@ references written by `gws docs` from the code.
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [DOC-1] | Pages for features that have none | Missing | writing a script (Python, C++, C#) and extending the editor; physics and colliders; audio and the mixer; the material graph; the timeline; prefabs and level tools; importing and cooking; survival, stealth, vehicles and factories | S each |
-| [DOC-2] | A first hour with the engine | Missing | from an empty project to a small game that can be sent to a friend | M |
 
 ## The Hub
 
@@ -499,12 +495,8 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [SHA-3]: https://github.com/orgolis/c-Engine-Game/issues/84
 [SHA-4]: https://github.com/orgolis/c-Engine-Game/issues/83
 [SHP-1]: https://github.com/orgolis/c-Engine-Game/issues/82
-[SHP-2]: https://github.com/orgolis/c-Engine-Game/issues/81
 [SHP-3]: https://github.com/orgolis/c-Engine-Game/issues/80
 [SHP-4]: https://github.com/orgolis/c-Engine-Game/issues/57
-[SHP-6]: https://github.com/orgolis/c-Engine-Game/issues/79
 [SHP-7]: https://github.com/orgolis/c-Engine-Game/issues/78
 [SHP-8]: https://github.com/orgolis/c-Engine-Game/issues/77
 [SHP-9]: https://github.com/orgolis/c-Engine-Game/issues/76
-[DOC-1]: https://github.com/orgolis/c-Engine-Game/issues/75
-[DOC-2]: https://github.com/orgolis/c-Engine-Game/issues/74

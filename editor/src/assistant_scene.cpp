@@ -3,12 +3,14 @@
 #include "asset_path_util.h"
 #include "assets/permanent_id.h"
 #include "assistant_text.h"
+#include "collider_component.h"
 #include "component_inspector.h"
 #include "ecs/authorable_components.h"
 #include "ecs/register_all.h"
 #include "ecs_bridge.h"
 #include "editor_scene.h"
 #include "editor_state.h"
+#include "enemy_types.h"
 #include "entity.h"
 #include "mesh_renderer_component.h"
 #include "object_copies.h"
@@ -98,6 +100,12 @@ bool is_word(const std::string& key) {
     return kWords.count(key) > 0;
 }
 
+/// Health.current: a setting of a gameplay component. The two that a scene file writes with a dot
+/// are lines of the object itself.
+bool is_gameplay(const std::string& key) {
+    return key.find('.') != std::string::npos && !key.starts_with("NPCAGENT.") && !key.starts_with("EMITTER.");
+}
+
 struct Stop {                // what is wrong; caught where the request began
     std::string why;
 };
@@ -164,6 +172,8 @@ void set_file_lines(scene::Entity& o, const std::vector<Line>& lines) {
     FieldChanges changes;
     for (const Line& l : lines) {
         const std::string* was = find(had, l.key);
+        static const std::string kNothing;      // an agent's file says only what it has: NPCAGENT_ABILITY
+        if (!was && l.key.starts_with("NPCAGENT")) was = &kNothing;
         if (!was) throw Stop{called(o) + " has no setting " + l.key + ". `show` lists those it has"};
         const auto again = std::find_if(changes.begin(), changes.end(), [&](const FieldChange& c) { return c.key == l.key; });
         if (again != changes.end()) again->after += l.key + "=" + l.value + "\n";
@@ -233,8 +243,14 @@ void apply(EditorState& st, scene::Entity& o, const std::vector<Line>& given) {
     for (Line& l : as_file_lines(given, drawn)) {
         if (l.key == "ADD") add_or_remove(st, o, l.value, true);
         else if (l.key == "REMOVE") add_or_remove(st, o, l.value, false);
-        else if (l.key.find('.') != std::string::npos) set_gameplay(st, o, l.key, l.value);
-        else if (!is_word(l.key)) file.push_back(std::move(l));
+        else if (is_gameplay(l.key)) set_gameplay(st, o, l.key, l.value);
+        else if (l.key == "NPCAGENT_TYPE") {
+            // Not as a line: the others would all count as its own, and it would follow its type in nothing.
+            if (!l.value.empty() && !ecs::find_enemy(l.value)) throw Stop{"the project has no enemy " + l.value};
+            auto& agent = *o.GetNpcAgentComponent();
+            set_enemy_type(agent, l.value);
+            if (!l.value.empty()) agent.enabled = 1;
+        } else if (!is_word(l.key)) file.push_back(std::move(l));
     }
     set_file_lines(o, file);
 
@@ -396,7 +412,7 @@ void set_block(EditorState& st, const Block& b, std::string& said) {
         if (!wrong.empty()) throw Stop{wrong};
         std::string lines = what_changed(ObjectChange::between(before, ObjectState::of(*o)));
         for (const Line& l : b.lines)
-            if (l.key.find('.') != std::string::npos || l.key == "PARENT" || l.key == "ADD" || l.key == "REMOVE") lines += "  " + l.key + "=" + l.value + "\n";
+            if (is_gameplay(l.key) || l.key == "PARENT" || l.key == "ADD" || l.key == "REMOVE") lines += "  " + l.key + "=" + l.value + "\n";
         said += name + (lines.empty() ? " is so already\n" : "\n" + lines);
     }
 }
@@ -427,6 +443,14 @@ void make_block(EditorState& st, const Block& b, std::string& said) {
                 on_top = {root};
             } else {
                 on_top = {scene->CreateEntity("Object")};
+                // Solid, as the shapes of + Add Entity are, unless the lines say what it is to be.
+                if (const std::string* shape = b.find("SHAPE");
+                    shape && std::none_of(b.lines.begin(), b.lines.end(), [](const Line& l) { return l.key.starts_with("COLLIDER_"); })) {
+                    using scene::ColliderShape;
+                    const auto solid = on_top.front()->AddComponent<scene::ColliderComponent>(
+                        *shape == "sphere" ? ColliderShape::Sphere : *shape == "capsule" ? ColliderShape::Capsule : *shape == "cylinder" ? ColliderShape::Cylinder : ColliderShape::Box);
+                    if (*shape == "plane") solid->SetHalfExtents(glm::vec3(0.5f, 0.05f, 0.5f));
+                }
             }
             if (on_top.empty()) throw Stop{"nothing came of it"};
             if (const std::string* parent = b.find("PARENT")) hang_under(st, on_top.front(), *parent, false);

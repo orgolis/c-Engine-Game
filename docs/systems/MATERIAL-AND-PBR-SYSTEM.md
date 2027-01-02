@@ -108,6 +108,28 @@ seconds that go on, the same as the water's and the wind's. A terrain and a char
 bones are not shown with a graph. There is no file format yet that gives a graph to an
 object for good.
 
+Right-click on the canvas adds a node. Draw a wire from an output on the right of a node to an input on the left of another.
+What matters is what reaches **Output**: *base color*, *metallic*, *roughness*, *emissive*, *alpha*. An input without a wire
+keeps its usual value.
+
+| Node | Gives |
+|---|---|
+| **UV** | where on the surface this is, 0 to 1 in both directions |
+| **Time** | seconds |
+| **Vertex Color** | the colour in the model's corners |
+| **Float**, **Color** | a fixed value |
+| **Texture Sample** | the colour of a picture at a place (wire a UV into it) |
+| **Add**, **Multiply** | two values together, number by number |
+| **Lerp** | a mix of two, by a third from 0 to 1 |
+| **One Minus** | 1 minus the value: light becomes dark |
+| **Saturate** | the value, kept between 0 and 1 |
+| **Dot** | how much two directions agree |
+| **Split**, **Combine** | one channel out of a colour; three numbers to a colour |
+
+A first one: *UV* > *Split* (R) > *Lerp* (the third input), two *Color* nodes into the first two inputs, and *Lerp* into
+*base color*: the object goes from one colour to the other. A graph that goes in a circle says so in red at the top and
+nothing is drawn with it until the circle is gone.
+
 ### glTF
 
 Imported models (static and rigged) read the core metallic-roughness material

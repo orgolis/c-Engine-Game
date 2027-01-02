@@ -23,6 +23,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -74,6 +75,256 @@ std::string lines_arg(pkpy::VM* vm, pkpy::PyVar v) {
 std::string sarg(pkpy::VM* vm, pkpy::PyVar v) {
     pkpy::Str s = CAST(pkpy::Str&, v);
     return std::string(s.data, static_cast<size_t>(s.size));
+}
+
+// -- functions that need no more than their arguments -------------------------
+template <class T> struct Given {
+    T value;
+    Given(pkpy::VM* vm, pkpy::PyVar v) {
+        if constexpr (std::is_same_v<T, bool>) value = vm->py_bool(v);
+        else if constexpr (std::is_floating_point_v<T>) value = farg(vm, v);
+        else value = static_cast<T>(CAST(pkpy::i64, v));
+    }
+    T get() const { return value; }
+};
+template <> struct Given<const char*> {
+    std::string value;
+    Given(pkpy::VM* vm, pkpy::PyVar v) : value(sarg(vm, v)) {}
+    const char* get() const { return value.c_str(); }
+};
+template <class R> pkpy::PyVar given_back(pkpy::VM* vm, R r) {
+    if constexpr (std::is_same_v<R, bool>) return VAR(r);
+    else if constexpr (std::is_floating_point_v<R>) return VAR(static_cast<pkpy::f64>(r));
+    else return VAR(static_cast<pkpy::i64>(r));
+}
+
+template <auto Member, class F> struct Call;
+/// Numbers, switches and texts in; nothing or one of them back.
+template <auto Member, class R, class... A> struct Call<Member, R (*)(void*, A...)> {
+    template <size_t... I> static pkpy::PyVar run(pkpy::VM* vm, pkpy::ArgsView args, std::index_sequence<I...>) {
+        const auto fn = g_api ? g_api->*Member : nullptr;
+        if constexpr (std::is_void_v<R>) {
+            if (fn) fn(g_api->ctx, Given<A>(vm, args[int(I)]).get()...);
+            return vm->None;
+        } else {
+            return given_back<R>(vm, fn ? fn(g_api->ctx, Given<A>(vm, args[int(I)]).get()...) : R{});
+        }
+    }
+    static pkpy::PyVar call(pkpy::VM* vm, pkpy::ArgsView args) { return run(vm, args, std::index_sequence_for<A...>{}); }
+};
+/// Binds ScriptApi's `Member` as `text` says it, "name(a: int) -> bool".
+template <auto Member> void bind_plain(pkpy::VM* vm, pkpy::PyVar mod, const char* text) {
+    using F = std::remove_reference_t<decltype(std::declval<ScriptApi&>().*Member)>;
+    vm->bind(mod, text, &Call<Member, F>::call);
+}
+int iarg(pkpy::VM* vm, pkpy::PyVar v) { return static_cast<int>(CAST(pkpy::i64, v)); }
+
+/// One of the last frame's events: (name, instigator, target, value, param). False past the end.
+bool event_at(pkpy::VM* vm, int index, std::string& name, pkpy::Tuple& out) {
+    char n[128] = {0}, p[256] = {0};
+    unsigned by = 0, to = 0;
+    float value = 0.0f;
+    if (!g_api || !g_api->event_get || !g_api->event_get(g_api->ctx, index, n, sizeof n, &by, &to, &value, p, sizeof p)) return false;
+    name = n;
+    out[0] = VAR(name);
+    out[1] = VAR(static_cast<pkpy::i64>(by));
+    out[2] = VAR(static_cast<pkpy::i64>(to));
+    out[3] = VAR(static_cast<pkpy::f64>(value));
+    out[4] = VAR(std::string(p));
+    return true;
+}
+
+/// The events, the menus, the settings, the gear, ...: what a game's own rules are made of.
+void bind_game(pkpy::VM* vm, pkpy::PyVar mod) {
+    // ---- events ----
+    bind_plain<&ScriptApi::event_count>(vm, mod, "event_count() -> int");
+    vm->bind(mod, "event_get(index: int)", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        std::string name;
+        pkpy::Tuple one(5);
+        if (!event_at(vm, iarg(vm, args[0]), name, one)) return vm->None;
+        return VAR(std::move(one));
+    });
+    vm->bind(mod, "events(name: str = '') -> list", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const std::string wanted = sarg(vm, args[0]);
+        pkpy::List all;
+        const int count = g_api && g_api->event_count ? g_api->event_count(g_api->ctx) : 0;
+        for (int i = 0; i < count; ++i) {
+            std::string name;
+            pkpy::Tuple one(5);
+            if (event_at(vm, i, name, one) && (wanted.empty() || wanted == name)) all.push_back(VAR(std::move(one)));
+        }
+        return VAR(std::move(all));
+    });
+    vm->bind(mod, "event_segment(index: int)", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        float a[3]{}, b[3]{};
+        if (!g_api || !g_api->event_segment || !g_api->event_segment(g_api->ctx, iarg(vm, args[0]), a, b)) return vm->None;
+        return VAR(pkpy::Tuple(vec3_tuple(vm, a), vec3_tuple(vm, b)));
+    });
+    bind_plain<&ScriptApi::event_prior_status>(vm, mod, "event_prior_status(index: int, status: str) -> int");
+
+    // ---- messages and menus ----
+    bind_plain<&ScriptApi::show_message>(vm, mod, "show_message(text: str, seconds: float = 3.0) -> None");
+    bind_plain<&ScriptApi::ui_show>(vm, mod, "ui_show(path: str) -> bool");
+    bind_plain<&ScriptApi::ui_hide>(vm, mod, "ui_hide(path: str) -> None");
+    bind_plain<&ScriptApi::ui_shown>(vm, mod, "ui_shown(path: str) -> bool");
+    bind_plain<&ScriptApi::ui_set_text>(vm, mod, "ui_set_text(path: str, id: str, text: str) -> bool");
+    bind_plain<&ScriptApi::ui_selected>(vm, mod, "ui_selected(path: str, id: str) -> int");
+    vm->bind(mod, "ui_set_color(path: str, id: str, r: float, g: float, b: float, a: float = 1.0) -> bool",
+             [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const float c[4] = {farg(vm, args[2]), farg(vm, args[3]), farg(vm, args[4]), farg(vm, args[5])};
+        return VAR(g_api && g_api->ui_set_color &&
+                   g_api->ui_set_color(g_api->ctx, sarg(vm, args[0]).c_str(), sarg(vm, args[1]).c_str(), c));
+    });
+    bind_plain<&ScriptApi::set_game_paused>(vm, mod, "set_game_paused(paused: bool) -> None");
+    bind_plain<&ScriptApi::quit_game>(vm, mod, "quit_game() -> None");
+
+    // ---- controls and settings ----
+    bind_plain<&ScriptApi::action_down>(vm, mod, "action_down(action: str) -> bool");
+    bind_plain<&ScriptApi::rebind_action>(vm, mod, "rebind_action(action: str) -> None");
+    bind_plain<&ScriptApi::reset_controls>(vm, mod, "reset_controls() -> None");
+    vm->bind(mod, "key_for_action(action: str) -> str", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        char out[128] = {0};
+        if (g_api && g_api->key_for_action) g_api->key_for_action(g_api->ctx, sarg(vm, args[0]).c_str(), out, sizeof out);
+        return VAR(std::string(out));
+    });
+    bind_plain<&ScriptApi::set_setting>(vm, mod, "set_setting(name: str, value: str) -> bool");
+    vm->bind(mod, "get_setting(name: str) -> str", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        char out[256] = {0};
+        if (g_api && g_api->get_setting) g_api->get_setting(g_api->ctx, sarg(vm, args[0]).c_str(), out, sizeof out);
+        return VAR(std::string(out));
+    });
+    vm->bind(mod, "next_setting(name: str) -> str", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        char out[256] = {0};
+        if (g_api && g_api->next_setting) g_api->next_setting(g_api->ctx, sarg(vm, args[0]).c_str(), out, sizeof out);
+        return VAR(std::string(out));
+    });
+
+    // ---- skills, things, gear: a place in a row counts from 0; what gives (id, name) gives None for an empty one ----
+    bind_plain<&ScriptApi::set_skill_tree>(vm, mod, "set_skill_tree(e: int, tree: str) -> bool");
+    bind_plain<&ScriptApi::add_skill_points>(vm, mod, "add_skill_points(e: int, points: int) -> None");
+    bind_plain<&ScriptApi::skill_state>(vm, mod, "skill_state(e: int, skill: str) -> int");
+    bind_plain<&ScriptApi::skill_points>(vm, mod, "skill_points(e: int) -> int");
+    vm->bind(mod, "item_in_slot(e: int, index: int)", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        char id[128] = {0}, name[128] = {0};
+        int count = 0;
+        if (!g_api || !g_api->item_in_slot ||
+            !g_api->item_in_slot(g_api->ctx, earg(vm, args[0]), iarg(vm, args[1]), id, sizeof id, name, sizeof name, &count)) return vm->None;
+        return VAR(pkpy::Tuple(VAR(std::string(id)), VAR(std::string(name)), VAR(count)));
+    });
+    bind_plain<&ScriptApi::use_item_at>(vm, mod, "use_item_at(e: int, index: int) -> bool");
+    bind_plain<&ScriptApi::give_weapon>(vm, mod, "give_weapon(e: int, weapon: str) -> bool");
+    bind_plain<&ScriptApi::select_weapon>(vm, mod, "select_weapon(e: int, index: int) -> bool");
+    vm->bind(mod, "current_weapon(e: int) -> tuple", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        char id[128] = {0};
+        const int at = g_api && g_api->current_weapon ? g_api->current_weapon(g_api->ctx, earg(vm, args[0]), id, sizeof id) : -1;
+        return VAR(pkpy::Tuple(VAR(at), VAR(std::string(id))));
+    });
+    bind_plain<&ScriptApi::stow_weapon>(vm, mod, "stow_weapon(e: int, index: int) -> bool");
+    bind_plain<&ScriptApi::equip_weapon>(vm, mod, "equip_weapon(e: int, weapon: str, slot: int = -1) -> bool");
+    bind_plain<&ScriptApi::set_weapon_slots>(vm, mod, "set_weapon_slots(e: int, count: int) -> None");
+    vm->bind(mod, "weapon_in_slot(e: int, index: int)", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        char id[128] = {0}, name[128] = {0};
+        if (!g_api || !g_api->weapon_in_slot ||
+            !g_api->weapon_in_slot(g_api->ctx, earg(vm, args[0]), iarg(vm, args[1]), id, sizeof id, name, sizeof name)) return vm->None;
+        return VAR(pkpy::Tuple(VAR(std::string(id)), VAR(std::string(name))));
+    });
+    bind_plain<&ScriptApi::unequip_item>(vm, mod, "unequip_item(e: int, slot: str) -> bool");
+    vm->bind(mod, "equipped_item(e: int, slot: str)", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        char id[128] = {0}, name[128] = {0};
+        if (!g_api || !g_api->equipped_item ||
+            !g_api->equipped_item(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str(), id, sizeof id, name, sizeof name)) return vm->None;
+        return VAR(pkpy::Tuple(VAR(std::string(id)), VAR(std::string(name))));
+    });
+    vm->bind(mod, "gear_action(e: int, command: str, index: int, argument: str = '') -> str", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        char out[512] = {0};
+        if (g_api && g_api->gear_action)
+            g_api->gear_action(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str(), iarg(vm, args[2]), sarg(vm, args[3]).c_str(), out, sizeof out);
+        return VAR(std::string(out));
+    });
+    bind_plain<&ScriptApi::equip_ability>(vm, mod, "equip_ability(e: int, known_index: int, slot: int) -> bool");
+    bind_plain<&ScriptApi::ability_label>(vm, mod, "ability_label(ability: str, label: str) -> bool");
+    bind_plain<&ScriptApi::held_weapon_value>(vm, mod, "held_weapon_value(e: int, key: str) -> float");
+    bind_plain<&ScriptApi::modify_weapon_rating>(vm, mod, "modify_weapon_rating(e: int, label: str, points: int, seconds: float) -> None");
+
+    // ---- fighting ----
+    bind_plain<&ScriptApi::combat_owner>(vm, mod, "combat_owner(e: int) -> int");
+    vm->bind(mod, "nearby_combatants(caster: int, x: float, y: float, z: float, radius: float, allies: bool = False) -> list",
+             [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const float p[3] = {farg(vm, args[1]), farg(vm, args[2]), farg(vm, args[3])};
+        unsigned ids[64] = {};
+        const int n = g_api && g_api->nearby_combatants
+                          ? g_api->nearby_combatants(g_api->ctx, earg(vm, args[0]), p, farg(vm, args[4]), vm->py_bool(args[5]), ids, int(std::size(ids))) : 0;
+        pkpy::List all;
+        for (int i = 0; i < n; ++i) all.push_back(VAR(static_cast<pkpy::i64>(ids[i])));
+        return VAR(std::move(all));
+    });
+    bind_plain<&ScriptApi::apply_ability_hit>(vm, mod, "apply_ability_hit(caster: int, target: int, ability: str, scale: float = 1.0) -> float");
+    bind_plain<&ScriptApi::damage_poise>(vm, mod, "damage_poise(target: int, by: int, amount: float) -> None");
+    bind_plain<&ScriptApi::set_damage_receiver>(vm, mod, "set_damage_receiver(part: int, owner: int, multiplier: float = 1.0) -> bool");
+    bind_plain<&ScriptApi::report_shot_paths>(vm, mod, "report_shot_paths(on: bool) -> None");
+    bind_plain<&ScriptApi::attribute_max>(vm, mod, "attribute_max(e: int, name: str) -> float");
+    bind_plain<&ScriptApi::recharge_energy>(vm, mod, "recharge_energy(e: int, kind: str, amount: float) -> None");
+    bind_plain<&ScriptApi::status_shield>(vm, mod, "status_shield(e: int, status: str) -> float");
+    vm->bind(mod, "status_info(e: int, status: str) -> tuple", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        unsigned by = 0;
+        float left = 0.0f;
+        const int stacks = g_api && g_api->status_info ? g_api->status_info(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str(), &by, &left) : 0;
+        return VAR(pkpy::Tuple(VAR(stacks), VAR(static_cast<pkpy::i64>(by)), VAR(static_cast<pkpy::f64>(left))));
+    });
+    bind_plain<&ScriptApi::edit_status>(vm, mod, "edit_status(e: int, status: str, stacks: int, seconds: float = 0.0, delay: float = 0.0) -> None");
+    vm->bind(mod, "melee_attack(e: int)", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        char move[128] = {0};
+        float hit[2]{};
+        if (!g_api || !g_api->melee_attack || !g_api->melee_attack(g_api->ctx, earg(vm, args[0]), move, sizeof move, hit)) return vm->None;
+        return VAR(pkpy::Tuple(VAR(std::string(move)), VAR(static_cast<pkpy::f64>(hit[0])), VAR(static_cast<pkpy::f64>(hit[1]))));
+    });
+    bind_plain<&ScriptApi::camera_target>(vm, mod, "camera_target(e: int, range: float) -> int");
+
+    // ---- the world: effects, weather, grass, bones ----
+    vm->bind(mod, "biome_at(e: int) -> tuple", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        char name[128] = {0};
+        float weight = 0.0f;
+        const int at = g_api && g_api->biome_at ? g_api->biome_at(g_api->ctx, earg(vm, args[0]), name, sizeof name, &weight) : -1;
+        return VAR(pkpy::Tuple(VAR(at), VAR(std::string(name)), VAR(static_cast<pkpy::f64>(weight))));
+    });
+    vm->bind(mod, "spawn_effect(effect: str, x: float, y: float, z: float, dx: float = 0.0, dy: float = 1.0, dz: float = 0.0, scale: float = 1.0, reach: float = 0.0) -> bool",
+             [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const float p[3] = {farg(vm, args[1]), farg(vm, args[2]), farg(vm, args[3])};
+        const float d[3] = {farg(vm, args[4]), farg(vm, args[5]), farg(vm, args[6])};
+        return VAR(g_api && g_api->spawn_effect &&
+                   g_api->spawn_effect(g_api->ctx, sarg(vm, args[0]).c_str(), p, d, farg(vm, args[7]), farg(vm, args[8])));
+    });
+    vm->bind(mod, "viewer_effect(viewer: int, effect: str, x: float, y: float, z: float, dx: float = 0.0, dy: float = 1.0, dz: float = 0.0, scale: float = 1.0, reach: float = 0.0) -> None",
+             [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const float p[3] = {farg(vm, args[2]), farg(vm, args[3]), farg(vm, args[4])};
+        const float d[3] = {farg(vm, args[5]), farg(vm, args[6]), farg(vm, args[7])};
+        if (g_api && g_api->viewer_effect)
+            g_api->viewer_effect(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str(), p, d, farg(vm, args[8]), farg(vm, args[9]));
+        return vm->None;
+    });
+    vm->bind(mod, "spawn_mesh(path: str, x: float, y: float, z: float, scale: float = 1.0) -> int", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const float p[3] = {farg(vm, args[1]), farg(vm, args[2]), farg(vm, args[3])};
+        return VAR(static_cast<pkpy::i64>(g_api && g_api->spawn_mesh
+                                              ? g_api->spawn_mesh(g_api->ctx, sarg(vm, args[0]).c_str(), p, farg(vm, args[4])) : 0u));
+    });
+    bind_plain<&ScriptApi::set_environment>(vm, mod, "set_environment(darkness: float, whiteout: float) -> None");
+    bind_plain<&ScriptApi::set_wind>(vm, mod, "set_wind(x: float, z: float, strength: float, gusts: float = 0.5) -> None");
+    vm->bind(mod, "foliage_push(x: float, y: float, z: float, radius: float, seconds: float) -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const float p[3] = {farg(vm, args[0]), farg(vm, args[1]), farg(vm, args[2])};
+        if (g_api && g_api->foliage_push) g_api->foliage_push(g_api->ctx, p, farg(vm, args[3]), farg(vm, args[4]));
+        return vm->None;
+    });
+    vm->bind(mod, "set_bone_rotation(e: int, bone: str, x: float, y: float, z: float) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const float d[3] = {farg(vm, args[2]), farg(vm, args[3]), farg(vm, args[4])};
+        return VAR(g_api && g_api->set_bone_rotation &&
+                   g_api->set_bone_rotation(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str(), d));
+    });
+    vm->bind(mod, "bone_point(e: int, bone: str, x: float, y: float, z: float)", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const float m[3] = {farg(vm, args[2]), farg(vm, args[3]), farg(vm, args[4])};
+        float p[3]{};
+        if (!g_api || !g_api->bone_point || !g_api->bone_point(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str(), m, p)) return vm->None;
+        return vec3_tuple(vm, p);
+    });
 }
 
 // -- the `engine` module ------------------------------------------------------
@@ -861,6 +1112,8 @@ void build_engine_module(pkpy::VM* vm) {
             return vm->None;
         return vec3_tuple(vm, p);
     });
+
+    bind_game(vm, mod);
 
     // Common key / button constants (GLFW codes) so scripts don't hardcode.
     auto set_const = [&](const char* name, pkpy::i64 v) { mod->attr().set(name, VAR(v)); };

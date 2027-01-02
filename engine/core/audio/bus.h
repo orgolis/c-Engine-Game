@@ -38,6 +38,9 @@
 
 #include <cstdint>
 #include <cstring>
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -113,6 +116,11 @@ public:
     void set_mute(BusId b, bool m)  { if (Bus* x = bus(b)) x->mute = m; }
     void set_solo(BusId b, bool s)  { if (Bus* x = bus(b)) x->solo = s; }
 
+    /// What the player of the game wants to hear of this bus, on top of its fader: 0 to 1. It is
+    /// theirs and not the layout's, so nothing writes it into the project. From any thread.
+    void  set_player_volume(BusId b, float v) { if (b < kMaxBuses) std::atomic_ref<float>(player_[b]).store(std::clamp(v, 0.0f, 1.0f), std::memory_order_relaxed); }
+    float player_volume(BusId b) const { return b < kMaxBuses ? std::atomic_ref<float>(const_cast<float&>(player_[b])).load(std::memory_order_relaxed) : 1.0f; }
+
     /// True when ANY bus is soloed -- the switch that changes what audible()
     /// means for every other bus.
     bool any_solo() const {
@@ -148,7 +156,7 @@ public:
         BusId cur = b;
         for (uint32_t hops = 0; hops < kMaxBuses; ++hops) {
             const Bus& x = buses_[cur];
-            g *= x.gain;
+            g *= x.gain * player_volume(cur);
             if (x.parent == cur || !valid(x.parent)) break;
             cur = x.parent;
         }
@@ -157,6 +165,7 @@ public:
 
 private:
     std::vector<Bus> buses_;
+    std::array<float, kMaxBuses> player_ = [] { std::array<float, kMaxBuses> a; a.fill(1.0f); return a; }();
 };
 
 }  // namespace gws::audio

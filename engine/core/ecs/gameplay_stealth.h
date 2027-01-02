@@ -117,11 +117,34 @@ inline void deserialize_stealth(void* o, const uint8_t* d, size_t n) { const uin
 inline void serialize_hearing(const void* o, std::vector<uint8_t>& out) { detail::put_f32(out, static_cast<const Hearing*>(o)->radius); }
 inline void deserialize_hearing(void* o, const uint8_t* d, size_t n) { const uint8_t* p = d; detail::get_f32(p, d + n, static_cast<Hearing*>(o)->radius); }
 
+}  // namespace schizo::ecs
+
+GWS_REFLECT_BEGIN(schizo::ecs::VisionCone)
+    GWS_REFLECT_FIELD(fov_deg)
+    GWS_REFLECT_FIELD(range)
+GWS_REFLECT_END()
+
+GWS_REFLECT_BEGIN(schizo::ecs::Awareness)
+    GWS_REFLECT_FIELD(level)
+    GWS_REFLECT_FIELD(rise)
+    GWS_REFLECT_FIELD(decay)
+GWS_REFLECT_END()
+
+GWS_REFLECT_BEGIN(schizo::ecs::Stealth)
+    GWS_REFLECT_FIELD(detectability)
+GWS_REFLECT_END()
+
+GWS_REFLECT_BEGIN(schizo::ecs::Hearing)
+    GWS_REFLECT_FIELD(radius)
+GWS_REFLECT_END()
+
+namespace schizo::ecs {
+
 inline void register_stealth_components() {
-    register_authorable(make_authorable_custom<VisionCone>("Vision Cone", &serialize_vision, &deserialize_vision));
-    register_authorable(make_authorable_custom<Awareness>("Awareness", &serialize_awareness, &deserialize_awareness));
-    register_authorable(make_authorable_custom<Stealth>("Stealth", &serialize_stealth, &deserialize_stealth));
-    register_authorable(make_authorable_custom<Hearing>("Hearing", &serialize_hearing, &deserialize_hearing));
+    register_authorable(with_names<VisionCone>(make_authorable_custom<VisionCone>("Vision Cone", &serialize_vision, &deserialize_vision)));
+    register_authorable(with_names<Awareness>(make_authorable_custom<Awareness>("Awareness", &serialize_awareness, &deserialize_awareness)));
+    register_authorable(with_names<Stealth>(make_authorable_custom<Stealth>("Stealth", &serialize_stealth, &deserialize_stealth)));
+    register_authorable(with_names<Hearing>(make_authorable_custom<Hearing>("Hearing", &serialize_hearing, &deserialize_hearing)));
 }
 
 }  // namespace schizo::ecs

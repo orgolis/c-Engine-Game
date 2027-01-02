@@ -43,6 +43,8 @@ start_scene = scenes/start.scene
 icon = config/icon.png
 fullscreen = 1
 zip = 1
+update = 1
+crash_reports =
 output = D:/Exports
 exclude = docs/
 exclude = *.wav.bak
@@ -125,6 +127,19 @@ The game's own log and crash reports go where the engine's do,
 recording in the engine's pause menu: after a crash, the whole game up to there lies beside the
 report, and you can play it back ([REPLAY.md](systems/REPLAY.md)).
 
+**Crash reports from your players.** Give an address under **Crash reports to** and export. When the game has crashed, it asks
+at its next start: the player sees the report word for word, can say what they did, and sends it or does not. Nothing is sent
+without that yes, and the game asks about a crash once. The player's name, home folder and computer's name are taken out.
+The address is one of these:
+
+- a **Discord webhook** (a channel's settings > Integrations): each report is a file in the channel. The address is in the
+  game's `game.ini`, so somebody curious can post there too; a webhook is quickly replaced.
+- any `https://` address of yours that takes an HTTP POST with plain text.
+- your own computer, for testers in the same network: `gws crash receive` waits on port 7780, and the address is
+  `http://<your computer>:7780/`.
+
+`gws crash list --dir <folder>` groups the reports of a folder: the same number in front is the same bug.
+
 **Nothing of the editor in it.** The game draws its whole HUD as Play does in
 the editor -- what E would do and the names of things to pick up, the
 crosshair and ammunition, the ability bar, a script's messages, the death
@@ -137,6 +152,26 @@ editor's "click to resume" do not exist in a game.
 **If the graphics driver resets** (a frame ran too long and Windows reset the
 GPU), the game says so and closes rather than staying black, and the log
 names it (`[gpu] the GPU device was lost`).
+
+### A new version
+
+Raise **Version** and export to the same folder. Beside the game and the `.zip` there is then a third file,
+`The Beacon-1.0.0-to-1.1.0.update`: what has changed, and nothing else. A changed picture makes an update about as
+large as the picture.
+
+**What your players do:** put the `.update` into the game's folder (beside `The Beacon.exe`) and start the game. It puts the
+update in, which takes seconds, deletes the file and starts again. Settings and saved games stay. Somebody new
+gets the complete `.zip`.
+
+- Somebody who is two versions behind puts both updates into the folder. The game takes them in the right order.
+- Each file is built beside the old one and checked before anything is exchanged. An update that is damaged or for
+  another version, or a copy that somebody has changed, leaves the game as it is, and the game says why. When the
+  power goes in the middle, the next start finishes it.
+- Under Program Files the game may not write: it says so, and has to be started once as administrator.
+
+The export compares with `The Beacon-1.0.0.files`, a list that each export leaves beside the game. **Keep those lists**;
+the old game itself is not needed. Exporting the same version number again replaces its list, so give what you
+hand out a new number.
 
 ### Without the dialog
 

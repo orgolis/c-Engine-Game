@@ -73,6 +73,17 @@ public:
     }
 
     std::string player_name;        // what others see; empty: "Player 1"
+    // How loud, by the name of the setting: `volume` is everything, `volume_music` the mixer's bus
+    // "Music", and so on for each bus. 0 to 1; one that is not here is at 1.
+    std::map<std::string, float> volumes;
+    static std::string volume_name(const std::string& bus) {
+        std::string s = "volume_";
+        for (const char c : bus) s += c == ' ' ? '_' : static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+        return s;
+    }
+    static bool is_volume(const std::string& name) { return name == "volume" || (name.rfind("volume_", 0) == 0 && name.size() > 7); }
+    float volume(const std::string& name) const { const auto it = volumes.find(name); return it == volumes.end() ? 1.0f : it->second; }
+
     // For who sees or hears less.
     float       text_size = 1.0f;   // of the menus and of what stands over the game: 1 to 2
     std::string colors = "Off";     // the colours of menus and marks told apart: Weak red, Weak green, Weak blue
@@ -84,6 +95,7 @@ public:
         fov = 0.0f;
         fullscreen = -1;
         player_name.clear();
+        volumes.clear();
         text_size = 1.0f;
         colors = "Off";
         subtitles = true, read_menus = false;
@@ -110,6 +122,7 @@ public:
         if (!player_name.empty()) f << "player_name = " << player_name << "\n";
         if (fullscreen >= 0) f << "fullscreen = " << fullscreen << "\n";
         for (const char* name : {"text_size", "colors", "subtitles", "read_menus"}) f << name << " = " << get(name) << "\n";
+        for (const auto& [name, v] : volumes) f << name << " = " << get(name) << "\n";
     }
     /// The project's controls again (its input.cfg over the engine's).
     void reset_controls() {
@@ -127,6 +140,7 @@ public:
         if (name == "hold_fps") return {"Off", "30", "60", "75", "90", "120", "144"};
         if (name == "language") return game_texts().languages();
         if (name == "fov") return {"Camera", "70", "80", "90", "100", "110"};
+        if (is_volume(name)) return {"100%", "90%", "80%", "70%", "60%", "50%", "40%", "30%", "20%", "10%", "0%"};
         if (name == "text_size") return {"100%", "125%", "150%", "175%", "200%"};
         if (name == "colors") return {"Off", "Weak red", "Weak green", "Weak blue"};
         if (name == "subtitles" || name == "read_menus") return {"On", "Off"};
@@ -142,6 +156,7 @@ public:
         if (name == "player_name") return player_name.empty() ? std::string(" ") : player_name;
         if (name == "mouse_sensitivity") return number(map.mouse_sensitivity, 2);
         if (name == "invert_y") return map.invert_y ? "On" : "Off";
+        if (is_volume(name)) return number(volume(name) * 100.0f, 0) + "%";
         if (name == "text_size") return number(text_size * 100.0f, 0) + "%";
         if (name == "colors") return colors;
         if (name == "subtitles") return subtitles ? "On" : "Off";
@@ -164,6 +179,11 @@ public:
         }
         if (name == "language") {
             if (!game_texts().choose(value)) return false;
+            save();
+            return true;
+        }
+        if (is_volume(name)) {
+            if (!take_volume(name, value)) return false;
             save();
             return true;
         }
@@ -208,6 +228,15 @@ public:
     }
 
 private:
+    /// "70%" or "70"; with a sign, "+10", so much more or less than now.
+    bool take_volume(const std::string& name, const std::string& value) {
+        char* end = nullptr;
+        const float v = std::strtof(value.c_str(), &end);
+        if (end == value.c_str()) return false;
+        const bool by = value[0] == '+' || value[0] == '-';
+        volumes[name] = std::clamp((by ? volume(name) * 100.0f + v : v) / 100.0f, 0.0f, 1.0f);
+        return true;
+    }
     /// One of the settings for who sees or hears less; false for a value that is none.
     bool take_help(const std::string& name, const std::string& value) {
         if (name == "text_size") {
@@ -267,6 +296,12 @@ private:
             if (line.rfind("language", 0) == 0 && line.find('=') != std::string::npos) {
                 const size_t from = line.find_first_not_of(" \t", line.find('=') + 1), to = line.find_last_not_of(" \t\r");
                 if (from != std::string::npos && from <= to) game_texts().choose(line.substr(from, to - from + 1));
+                continue;
+            }
+            if (const size_t eq = line.find('='); eq != std::string::npos && line.rfind("volume", 0) == 0) {
+                const std::string name = line.substr(0, line.find_last_not_of(" \t", eq - 1) + 1);
+                const size_t from = line.find_first_not_of(" \t", eq + 1);
+                if (is_volume(name) && from != std::string::npos) (void)take_volume(name, line.substr(from));
                 continue;
             }
             bool help = false;

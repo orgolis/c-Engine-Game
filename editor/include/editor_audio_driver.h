@@ -17,6 +17,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include "play_settings.h"
 #include "play_subtitles.h"
 
 #include <cstdint>
@@ -39,6 +40,13 @@ public:
                 const OcclusionFn& occ, float dt, bool play_mode) {
         if (!play_mode) play_subtitles().clear();
         else play_subtitles().update(dt, listener_fallback.position);
+        // What the player has set is for the game; while editing everything is as loud as the mixer says.
+        // Squared: half of the way sounds about half as loud.
+        for (std::size_t i = 0; i < engine_.mixer().buses().count(); ++i) {
+            const auto  bus = static_cast<gws::audio::BusId>(i);
+            const float v = play_mode ? play_settings().volume(i == 0 ? "volume" : PlaySettings::volume_name(engine_.mixer().buses().bus(bus)->name)) : 1.0f;
+            engine_.mixer().set_player_volume(bus, v * v);
+        }
         if (!scene || !engine_.running()) return;
 
         // ---- Listener: first active AudioListener entity, else the fallback ----

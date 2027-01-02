@@ -227,7 +227,17 @@ static void DrawAssetInspector(EditorState& editor_state) {
     }
 }
 
+// A line between two parts of the Inspector. Most objects lack most parts: where one line
+// follows the other with nothing between them, one is enough.
+static float g_below_line = -1.0f;
+static void Line() {
+    if (ImGui::GetCursorPosY() == g_below_line) return;
+    ImGui::Separator();
+    g_below_line = ImGui::GetCursorPosY();
+}
+
 void ShowInspector(EditorState& editor_state) {
+    g_below_line = -1.0f;
     if (!editor_state.show_inspector) return;
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoMove;  // Fixed position
@@ -303,7 +313,7 @@ void ShowInspector(EditorState& editor_state) {
                 }
             }
             if (editor_state.prefab_selected_id != 0) inspect_id = editor_state.prefab_selected_id;
-            ImGui::Separator();
+            Line();
         }
 
         if (!prefab_guard.active() &&
@@ -422,7 +432,7 @@ void ShowInspector(EditorState& editor_state) {
             ImGui::TextWrapped("%zu objects are selected. What you change here is changed on all of them.", editor_state.selected_entity_id.size());
             ImGui::PopStyleColor();
         }
-        ImGui::Separator();
+        Line();
 
         if (!prefab_guard.active() && ShowPrefabCopy(editor_state, selected_entity)) undo.leave_out();      // it has an undo step of its own
 
@@ -430,152 +440,7 @@ void ShowInspector(EditorState& editor_state) {
         const auto* mesh_comp = std::as_const(*selected_entity).GetMeshComponent();   // (asked for to write it would count as a change)
         if (mesh_comp && !mesh_comp->mesh_path.empty()) {
             ImGui::Text("Model: %s", mesh_comp->mesh_path.c_str());
-        } else {
-            ImGui::TextDisabled("Model: [default cube]");
         }
-        // Particle emitter (3.9) and NPC agent (3.5). Neither had ANY inspector
-        // UI: both components existed, both were read every frame by their
-        // runtime systems, and neither could be configured from the editor at
-        // all -- only from a script. Drawn from reflection, so a field added to
-        // either shows up here AND in the save file with no edit in either
-        // place. A component you can configure but not save is worse than one
-        // you cannot configure, and keeping both off one source is what stops
-        // them drifting apart.
-        //
-        // Unlike the skinned-mesh section these are shown whether or not they
-        // are enabled, because the enable toggle IS the first field -- hiding
-        // the section until enabled would leave no way to enable it.
-        {
-            if (ImGui::CollapsingHeader("Particle Emitter")) {
-                auto* pec = selected_entity->GetParticleEmitterComponent();
-                // The colour ramp (4.5), the first consumer of the gradient
-                // widget. The component still stores a start and an end colour,
-                // which is exactly the limitation the item describes -- but
-                // showing them as two disconnected swatches hid what the effect
-                // actually does. Over a checkerboard, a fade to transparent is
-                // finally distinguishable from a fade to black, which the raw
-                // DragFloat4s below cannot show at all.
-                ImGui::TextDisabled("Colour over life");
-                gws::anim::Gradient ramp =
-                    gws::anim::Gradient::two_stop(pec->color_start, pec->color_end);
-                static int emitter_stop = 0;
-                if (schizo::editor::draw_gradient_editor("##emitramp", ramp, 22.0f,
-                                                         &emitter_stop)) {
-                    // Only the ends are storable today; a stop dragged into the
-                    // middle is shown but cannot be saved, so it is not silently
-                    // written back as if it were.
-                    pec->color_start = ramp.stops().front().color;
-                    pec->color_end   = ramp.stops().back().color;
-                    editor_state.editor_scene->MarkModified();
-                }
-                if (ramp.size() > 2)
-                    ImGui::TextDisabled("(middle stops are preview only — the "
-                                        "component stores two colours)");
-                ImGui::Separator();
-
-                if (schizo::editor::draw_reflected_fields(
-                        pec, *gws::reflect::reflect<schizo::scene::ParticleEmitterComponent>()))
-                    editor_state.editor_scene->MarkModified();
-                if (ImGui::SmallButton("Reset##emitter")) {
-                    *pec = schizo::scene::ParticleEmitterComponent{};
-                    editor_state.editor_scene->MarkModified();
-                }
-            }
-            ImGui::Separator();
-        }
-        {
-            if (ImGui::CollapsingHeader("NPC Agent")) {
-                auto* nac = selected_entity->GetNpcAgentComponent();
-                if (schizo::editor::draw_enemy_type(*nac)) editor_state.editor_scene->MarkModified();
-                const schizo::scene::NpcAgentComponent before = *nac;
-                // target_name is a std::string, which offset reflection cannot
-                // carry, so it needs its own widget -- and it is the field that
-                // decides who the agent hunts, so leaving it out would make the
-                // rest of the section useless.
-                char buf[64];
-                std::snprintf(buf, sizeof buf, "%s", nac->target_name.c_str());
-                if (ImGui::InputText("target_name", buf, sizeof buf)) {
-                    nac->target_name = buf;
-                    editor_state.editor_scene->MarkModified();
-                }
-                if (schizo::editor::draw_agent_ability(*nac)) editor_state.editor_scene->MarkModified();
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("The ability it attacks with: the id of one in the project's assets/gameplay\n"
-                                      "(damage, reach, cast time as its wind-up, speed for something it throws).");
-                if (schizo::editor::draw_agent_behavior(*nac)) editor_state.editor_scene->MarkModified();
-                if (const std::string& step = editor_state.npc_agents.step_of(selected_entity->GetId()); !step.empty())
-                    ImGui::TextDisabled("Now at the step \"%s\"", step.c_str());
-                if (schizo::editor::draw_reflected_fields(
-                        nac, *gws::reflect::reflect<schizo::scene::NpcAgentComponent>()))
-                    editor_state.editor_scene->MarkModified();
-                if (ImGui::SmallButton("Reset##npcagent")) {
-                    *nac = schizo::scene::NpcAgentComponent{};
-                    editor_state.editor_scene->MarkModified();
-                } else {
-                    schizo::editor::keep_edited(*nac, before);
-                }
-            }
-            ImGui::Separator();
-        }
-
-        // Rigged character (SkinnedMeshComponent, 3.8). Shown only when the
-        // entity is one — an empty section on every rock and crate is noise.
-        if (std::as_const(*selected_entity).GetSkinnedMeshComponent()->active()) {
-            if (ImGui::CollapsingHeader("Skinned Character", ImGuiTreeNodeFlags_DefaultOpen)) {
-                auto* smc = selected_entity->GetSkinnedMeshComponent();
-                ImGui::TextDisabled("%s", smc->gltf_path.c_str());
-                if (ImGui::Checkbox("Playing##skinned", &smc->playing))
-                    editor_state.editor_scene->MarkModified();
-                if (ImGui::DragFloat("Speed##skinned", &smc->speed, 0.05f, -4.0f, 4.0f))
-                    editor_state.editor_scene->MarkModified();
-                if (ImGui::DragInt("Clip##skinned", &smc->clip_index, 0.2f, 0, 64))
-                    editor_state.editor_scene->MarkModified();
-                // Driven by gameplay: the clip follows what the character does in Play.
-                if (ImGui::Checkbox("Driven by gameplay##skinned", &smc->drive_from_gameplay))
-                    editor_state.editor_scene->MarkModified();
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("In Play the clip follows what the character does: idle, walk, run, crouch,\n"
-                                      "aim, fire, reload, hit, death -- each a clip named in Clips.");
-                auto edit_text = [&](const char* label, std::string& s, const char* tip) {
-                    char buf[512];
-                    std::snprintf(buf, sizeof buf, "%s", s.c_str());
-                    if (ImGui::InputText(label, buf, sizeof buf)) { s = buf; editor_state.editor_scene->MarkModified(); }
-                    if (tip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
-                };
-                if (smc->drive_from_gameplay) {
-                    edit_text("Clips##skinned", smc->clips, "state=clip, comma separated: idle, walk, run, crouch, crouch_walk,\n"
-                                                             "aim, fire, reload, hit, death, draw (a clip name or part of one)");
-                    if (ImGui::DragFloat("Run above (m/s)##skinned", &smc->run_speed, 0.05f, 0.5f, 12.0f))
-                        editor_state.editor_scene->MarkModified();
-                    edit_text("Upper body bone##skinned", smc->upper_body, "aim, fire and reload play on this bone and under it while the legs move");
-                    edit_text("Graph##skinned", smc->graph, "an .animgraph it runs (states, blend spaces, layers, slots);\n"
-                                                            "empty: the built-in humanoid graph made from its Clips");
-                    if (ImGui::SmallButton("Save the graph it runs##skinned")) {
-                        editor_state.save_graph_of = static_cast<int64_t>(selected_entity->GetId());
-                        editor_state.set_status(editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying()
-                                                    ? "Saving its graph..." : "Its graph is saved in Play (press Play)");
-                    }
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("Writes the graph this character runs to assets/animgraphs/<model>.animgraph\n"
-                                          "(in Play): a starting point to edit in the Animation State Machine panel.");
-                }
-                edit_text("Held at parent bone##skinned", smc->attach_bone, "a bone of the parent's character (a gun in a hand); empty: not held");
-                if (!smc->attach_bone.empty()) {
-                    if (ImGui::DragFloat3("Hold offset##skinned", &smc->attach_pos.x, 0.005f)) editor_state.editor_scene->MarkModified();
-                    if (ImGui::DragFloat3("Hold turn (deg)##skinned", &smc->attach_rot.x, 1.0f)) editor_state.editor_scene->MarkModified();
-                }
-                if (ImGui::SmallButton("Clear rig")) {
-                    *smc = schizo::scene::SkinnedMeshComponent{};
-                    editor_state.editor_scene->MarkModified();
-                }
-                ImGui::SameLine();
-                ImGui::TextDisabled("(drop a rigged .gltf/.glb on the viewport to assign)");
-            }
-            ImGui::Separator();
-        }
-
-        ImGui::Separator();
-
         // Entity name editing. The field belongs to this object: typing that goes on
         // while another one gets selected must not reach that one.
         char name[256];
@@ -601,9 +466,9 @@ void ShowInspector(EditorState& editor_state) {
             else                ImGui::TextDisabled("(but \"%s\" above it is off)", up->GetName().c_str());
         }
 
-        ImGui::Separator();
+        Line();
 
-        ImGui::Separator();
+        Line();
         ImGui::Text("Transform");
 
         auto transform = selected_entity->GetTransform();
@@ -670,8 +535,243 @@ void ShowInspector(EditorState& editor_state) {
             ImGui::TreePop();
         }
 
+        // Add component
+        Line();
+        if (ImGui::Button("+ Add Component", ImVec2(-1, 0))) ImGui::OpenPopup("AddComponentMenu");
+        // Add component popup menu
+        if (ImGui::BeginPopupContextItem("AddComponentMenu", ImGuiPopupFlags_NoOpenOverExistingPopup)) {
+            if (ImGui::BeginMenu("Light##add_light")) {
+                // One light per entity: a second would not be drawn, saved or shown here.
+                using schizo::scene::LightType;
+                const bool has_light = selected_entity->GetComponent<schizo::scene::LightComponent>() != nullptr;
+                ImGui::BeginDisabled(has_light);
+                for (const auto& [type, label] : {std::pair{LightType::Directional, "Directional Light"}, {LightType::Point, "Point Light"},
+                                                  {LightType::Spot, "Spot Light"}, {LightType::Area, "Area Light"}})
+                    if (ImGui::MenuItem(label)) {
+                        selected_entity->AddComponent<schizo::scene::LightComponent>(type, label);
+                        editor_state.editor_scene->MarkModified();
+                        spdlog::info("Added {} to entity: {}", label, selected_entity->GetName());
+                        ImGui::CloseCurrentPopup();
+                    }
+                ImGui::EndDisabled();
+                if (has_light) {
+                    ImGui::Separator();
+                    ImGui::TextDisabled("(already has a Light)");
+                }
+                ImGui::EndMenu();
+            }
+
+            if (ImGui::BeginMenu("Collider##add_collider")) {
+                // One collider per entity — adding a second would just sit
+                // there unused by the (single-collider) Phase 2 lookup.
+                const bool has_collider =
+                    selected_entity->GetComponent<schizo::scene::ColliderComponent>() != nullptr;
+                ImGui::BeginDisabled(has_collider);
+                auto add_collider = [&](schizo::scene::ColliderShape s, const char* label) {
+                    if (ImGui::MenuItem(label)) {
+                        selected_entity->AddComponent<schizo::scene::ColliderComponent>(s);
+                        editor_state.editor_scene->MarkModified();
+                        spdlog::info("Added {} collider to entity: {}",
+                                     label, selected_entity->GetName());
+                        ImGui::CloseCurrentPopup();
+                    }
+                };
+                add_collider(schizo::scene::ColliderShape::Box,      "Box Collider");
+                add_collider(schizo::scene::ColliderShape::Sphere,   "Sphere Collider");
+                add_collider(schizo::scene::ColliderShape::Capsule,  "Capsule Collider");
+                add_collider(schizo::scene::ColliderShape::Cylinder, "Cylinder Collider");
+                add_collider(schizo::scene::ColliderShape::Plane,    "Plane Collider");
+                add_collider(schizo::scene::ColliderShape::Mesh,     "Mesh Collider (uses MeshComponent)");
+                ImGui::EndDisabled();
+                if (has_collider) {
+                    ImGui::Separator();
+                    ImGui::TextDisabled("(already has a Collider)");
+                }
+                ImGui::EndMenu();
+            }
+
+            // One camera per entity — pick the active one in the
+            // viewport/runtime by entity selection, not by stacking.
+            {
+                const bool has_camera =
+                    selected_entity->GetComponent<schizo::scene::CameraComponent>() != nullptr;
+                ImGui::BeginDisabled(has_camera);
+                if (ImGui::MenuItem("Camera")) {
+                    selected_entity->AddComponent<schizo::scene::CameraComponent>();
+                    editor_state.editor_scene->MarkModified();
+                    spdlog::info("Added CameraComponent to entity: {}", selected_entity->GetName());
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndDisabled();
+                if (has_camera) {
+                    ImGui::Separator();
+                    ImGui::TextDisabled("(already has a Camera)");
+                }
+            }
+
+            // Audio — one source / one listener per entity (the mixer keys
+            // voices by entity; the bridge uses the first active listener).
+            {
+                const bool has_src =
+                    selected_entity->GetComponent<schizo::scene::AudioSourceComponent>() != nullptr;
+                ImGui::BeginDisabled(has_src);
+                if (ImGui::MenuItem("Audio Source")) {
+                    selected_entity->AddComponent<schizo::scene::AudioSourceComponent>();
+                    editor_state.editor_scene->MarkModified();
+                    spdlog::info("Added AudioSourceComponent to entity: {}", selected_entity->GetName());
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndDisabled();
+
+                const bool has_listener =
+                    selected_entity->GetComponent<schizo::scene::AudioListenerComponent>() != nullptr;
+                ImGui::BeginDisabled(has_listener);
+                if (ImGui::MenuItem("Audio Listener")) {
+                    selected_entity->AddComponent<schizo::scene::AudioListenerComponent>();
+                    editor_state.editor_scene->MarkModified();
+                    spdlog::info("Added AudioListenerComponent to entity: {}", selected_entity->GetName());
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndDisabled();
+            }
+
+            // Terrain — one heightmap landscape per entity.
+            {
+                const bool has_terrain =
+                    selected_entity->GetComponent<schizo::scene::TerrainComponent>() != nullptr;
+                ImGui::BeginDisabled(has_terrain);
+                if (ImGui::MenuItem("Terrain")) {
+                    selected_entity->AddComponent<schizo::scene::TerrainComponent>();
+                    editor_state.editor_scene->MarkModified();
+                    spdlog::info("Added TerrainComponent to entity: {}", selected_entity->GetName());
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndDisabled();
+                if (has_terrain) {
+                    ImGui::Separator();
+                    ImGui::TextDisabled("(already has Terrain)");
+                }
+            }
+
+            // Script — a custom Python/C++/C# behavior (Stage 12).
+            {
+                const bool has_script =
+                    selected_entity->GetComponent<schizo::scene::ScriptComponent>() != nullptr;
+                ImGui::BeginDisabled(has_script);
+                if (ImGui::MenuItem("Script")) {
+                    selected_entity->AddComponent<schizo::scene::ScriptComponent>();
+                    editor_state.editor_scene->MarkModified();
+                    spdlog::info("Added ScriptComponent to entity: {}", selected_entity->GetName());
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndDisabled();
+            }
+
+            // Water — an animated water surface (entity Y = water level).
+            {
+                const bool has_water =
+                    selected_entity->GetComponent<schizo::scene::WaterComponent>() != nullptr;
+                ImGui::BeginDisabled(has_water);
+                if (ImGui::MenuItem("Water")) {
+                    selected_entity->AddComponent<schizo::scene::WaterComponent>();
+                    editor_state.editor_scene->MarkModified();
+                    spdlog::info("Added WaterComponent to entity: {}", selected_entity->GetName());
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndDisabled();
+            }
+
+            // Fog Volume (0.9.3) -- a box or sphere of fog of its own.
+            {
+                const bool has_fog =
+                    selected_entity->GetComponent<schizo::scene::FogVolumeComponent>() != nullptr;
+                ImGui::BeginDisabled(has_fog);
+                if (ImGui::MenuItem("Fog Volume")) {
+                    selected_entity->AddComponent<schizo::scene::FogVolumeComponent>();
+                    editor_state.editor_scene->MarkModified();
+                    spdlog::info("Added FogVolumeComponent to entity: {}", selected_entity->GetName());
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndDisabled();
+            }
+
+            // Dry Volume (W6.2) -- water stays out of it (a boat's hull, a cave).
+            {
+                const bool has_dry =
+                    selected_entity->GetComponent<schizo::scene::DryVolumeComponent>() != nullptr;
+                ImGui::BeginDisabled(has_dry);
+                if (ImGui::MenuItem("Dry Volume")) {
+                    selected_entity->AddComponent<schizo::scene::DryVolumeComponent>();
+                    editor_state.editor_scene->MarkModified();
+                    ImGui::CloseCurrentPopup();
+                }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("A box or ellipsoid the water stays out of: a boat's hull, a cave.");
+                ImGui::EndDisabled();
+            }
+
+            // Biomes -- regions of this entity's terrain.
+            {
+                const bool has_terrain = selected_entity->GetComponent<schizo::scene::TerrainComponent>() != nullptr;
+                const bool has_biomes = selected_entity->GetComponent<schizo::scene::BiomeComponent>() != nullptr;
+                ImGui::BeginDisabled(!has_terrain || has_biomes);
+                if (ImGui::MenuItem("Biomes")) {
+                    auto bc = selected_entity->AddComponent<schizo::scene::BiomeComponent>();
+                    if (bc) {
+                        // A starting set that already reads as a landscape.
+                        namespace sc = schizo::scene;
+                        sc::Biome low;   low.name = "Lowland";  low.max_height = 15.0f;  low.color = glm::vec3(0.55f, 0.80f, 0.35f);
+                        sc::Biome wet;   wet.name = "Wetland";  wet.max_height = 15.0f;  wet.min_moisture = 0.6f; wet.weight = 2.0f;
+                        wet.color = glm::vec3(0.25f, 0.55f, 0.55f);
+                        sc::Biome forest; forest.name = "Forest"; forest.min_height = 10.0f; forest.max_height = 45.0f;
+                        forest.color = glm::vec3(0.15f, 0.45f, 0.15f);
+                        sc::Biome high;  high.name = "Highland"; high.min_height = 40.0f; high.color = glm::vec3(0.75f, 0.75f, 0.80f);
+                        bc->MutableBiomes() = {low, wet, forest, high};
+                    }
+                    editor_state.editor_scene->MarkModified();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndDisabled();
+                if (!has_terrain && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("Biomes divide a terrain: add them to an object that has one.");
+            }
+
+            // Foliage -- trees, grass, rocks over this entity's terrain.
+            {
+                const bool has_terrain = selected_entity->GetComponent<schizo::scene::TerrainComponent>() != nullptr;
+                const bool has_foliage = selected_entity->GetComponent<schizo::scene::FoliageComponent>() != nullptr;
+                ImGui::BeginDisabled(!has_terrain || has_foliage);
+                if (ImGui::MenuItem("Foliage")) {
+                    auto fc = selected_entity->AddComponent<schizo::scene::FoliageComponent>();
+                    if (fc) fc->MutableLayers().push_back(schizo::scene::FoliageLayer{});
+                    editor_state.editor_scene->MarkModified();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndDisabled();
+                if (!has_terrain && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("Foliage grows on a terrain: add it to an object that has one.");
+            }
+
+            // Every object has these two, switched off: adding one switches it on.
+            ImGui::Separator();
+            auto switch_on = [&](const char* label, auto& enabled, const char* tip) {
+                ImGui::BeginDisabled(enabled != 0);
+                if (ImGui::MenuItem(label)) {
+                    enabled = 1;
+                    editor_state.editor_scene->MarkModified();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndDisabled();
+                ImGui::SetItemTooltip("%s", tip);
+            };
+            switch_on("NPC Agent", selected_entity->GetNpcAgentComponent()->enabled,
+                      "Walks, notices, chases and fights on its own. Choose its type in the section NPC Agent.");
+            switch_on("Particle Emitter", selected_entity->GetParticleEmitterComponent()->enabled,
+                      "Smoke, sparks, fire: see the section Particle Emitter.");
+
+            ImGui::EndPopup();
+        }
         // Components section
-        ImGui::Separator();
         if (ImGui::TreeNode("Components")) {
             const auto& components = selected_entity->GetComponents();
             ImGui::Text("Total components: %zu", components.size());
@@ -683,238 +783,152 @@ void ShowInspector(EditorState& editor_state) {
                     if (components[i]) ImGui::Text("  [%zu] %s", i, schizo::editor::component_name(*components[i]).c_str());
                 }
             }
-
-            // Add component button
-            ImGui::Separator();
-            if (ImGui::Button("+ Add Component", ImVec2(-1, 0))) {
-                ImGui::OpenPopup("AddComponentMenu");
-            }
-
-            // Add component popup menu
-            if (ImGui::BeginPopupContextItem("AddComponentMenu", ImGuiPopupFlags_NoOpenOverExistingPopup)) {
-                if (ImGui::BeginMenu("Light##add_light")) {
-                    // One light per entity: a second would not be drawn, saved or shown here.
-                    using schizo::scene::LightType;
-                    const bool has_light = selected_entity->GetComponent<schizo::scene::LightComponent>() != nullptr;
-                    ImGui::BeginDisabled(has_light);
-                    for (const auto& [type, label] : {std::pair{LightType::Directional, "Directional Light"}, {LightType::Point, "Point Light"},
-                                                      {LightType::Spot, "Spot Light"}, {LightType::Area, "Area Light"}})
-                        if (ImGui::MenuItem(label)) {
-                            selected_entity->AddComponent<schizo::scene::LightComponent>(type, label);
-                            editor_state.editor_scene->MarkModified();
-                            spdlog::info("Added {} to entity: {}", label, selected_entity->GetName());
-                            ImGui::CloseCurrentPopup();
-                        }
-                    ImGui::EndDisabled();
-                    if (has_light) {
-                        ImGui::Separator();
-                        ImGui::TextDisabled("(already has a Light)");
-                    }
-                    ImGui::EndMenu();
-                }
-
-                if (ImGui::BeginMenu("Collider##add_collider")) {
-                    // One collider per entity — adding a second would just sit
-                    // there unused by the (single-collider) Phase 2 lookup.
-                    const bool has_collider =
-                        selected_entity->GetComponent<schizo::scene::ColliderComponent>() != nullptr;
-                    ImGui::BeginDisabled(has_collider);
-                    auto add_collider = [&](schizo::scene::ColliderShape s, const char* label) {
-                        if (ImGui::MenuItem(label)) {
-                            selected_entity->AddComponent<schizo::scene::ColliderComponent>(s);
-                            editor_state.editor_scene->MarkModified();
-                            spdlog::info("Added {} collider to entity: {}",
-                                         label, selected_entity->GetName());
-                            ImGui::CloseCurrentPopup();
-                        }
-                    };
-                    add_collider(schizo::scene::ColliderShape::Box,      "Box Collider");
-                    add_collider(schizo::scene::ColliderShape::Sphere,   "Sphere Collider");
-                    add_collider(schizo::scene::ColliderShape::Capsule,  "Capsule Collider");
-                    add_collider(schizo::scene::ColliderShape::Cylinder, "Cylinder Collider");
-                    add_collider(schizo::scene::ColliderShape::Plane,    "Plane Collider");
-                    add_collider(schizo::scene::ColliderShape::Mesh,     "Mesh Collider (uses MeshComponent)");
-                    ImGui::EndDisabled();
-                    if (has_collider) {
-                        ImGui::Separator();
-                        ImGui::TextDisabled("(already has a Collider)");
-                    }
-                    ImGui::EndMenu();
-                }
-
-                // One camera per entity — pick the active one in the
-                // viewport/runtime by entity selection, not by stacking.
-                {
-                    const bool has_camera =
-                        selected_entity->GetComponent<schizo::scene::CameraComponent>() != nullptr;
-                    ImGui::BeginDisabled(has_camera);
-                    if (ImGui::MenuItem("Camera")) {
-                        selected_entity->AddComponent<schizo::scene::CameraComponent>();
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Added CameraComponent to entity: {}", selected_entity->GetName());
-                        ImGui::CloseCurrentPopup();
-                    }
-                    ImGui::EndDisabled();
-                    if (has_camera) {
-                        ImGui::Separator();
-                        ImGui::TextDisabled("(already has a Camera)");
-                    }
-                }
-
-                // Audio — one source / one listener per entity (the mixer keys
-                // voices by entity; the bridge uses the first active listener).
-                {
-                    const bool has_src =
-                        selected_entity->GetComponent<schizo::scene::AudioSourceComponent>() != nullptr;
-                    ImGui::BeginDisabled(has_src);
-                    if (ImGui::MenuItem("Audio Source")) {
-                        selected_entity->AddComponent<schizo::scene::AudioSourceComponent>();
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Added AudioSourceComponent to entity: {}", selected_entity->GetName());
-                        ImGui::CloseCurrentPopup();
-                    }
-                    ImGui::EndDisabled();
-
-                    const bool has_listener =
-                        selected_entity->GetComponent<schizo::scene::AudioListenerComponent>() != nullptr;
-                    ImGui::BeginDisabled(has_listener);
-                    if (ImGui::MenuItem("Audio Listener")) {
-                        selected_entity->AddComponent<schizo::scene::AudioListenerComponent>();
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Added AudioListenerComponent to entity: {}", selected_entity->GetName());
-                        ImGui::CloseCurrentPopup();
-                    }
-                    ImGui::EndDisabled();
-                }
-
-                // Terrain — one heightmap landscape per entity.
-                {
-                    const bool has_terrain =
-                        selected_entity->GetComponent<schizo::scene::TerrainComponent>() != nullptr;
-                    ImGui::BeginDisabled(has_terrain);
-                    if (ImGui::MenuItem("Terrain")) {
-                        selected_entity->AddComponent<schizo::scene::TerrainComponent>();
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Added TerrainComponent to entity: {}", selected_entity->GetName());
-                        ImGui::CloseCurrentPopup();
-                    }
-                    ImGui::EndDisabled();
-                    if (has_terrain) {
-                        ImGui::Separator();
-                        ImGui::TextDisabled("(already has Terrain)");
-                    }
-                }
-
-                // Script — a custom Python/C++/C# behavior (Stage 12).
-                {
-                    const bool has_script =
-                        selected_entity->GetComponent<schizo::scene::ScriptComponent>() != nullptr;
-                    ImGui::BeginDisabled(has_script);
-                    if (ImGui::MenuItem("Script")) {
-                        selected_entity->AddComponent<schizo::scene::ScriptComponent>();
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Added ScriptComponent to entity: {}", selected_entity->GetName());
-                        ImGui::CloseCurrentPopup();
-                    }
-                    ImGui::EndDisabled();
-                }
-
-                // Water — an animated water surface (entity Y = water level).
-                {
-                    const bool has_water =
-                        selected_entity->GetComponent<schizo::scene::WaterComponent>() != nullptr;
-                    ImGui::BeginDisabled(has_water);
-                    if (ImGui::MenuItem("Water")) {
-                        selected_entity->AddComponent<schizo::scene::WaterComponent>();
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Added WaterComponent to entity: {}", selected_entity->GetName());
-                        ImGui::CloseCurrentPopup();
-                    }
-                    ImGui::EndDisabled();
-                }
-
-                // Fog Volume (0.9.3) -- a box or sphere of fog of its own.
-                {
-                    const bool has_fog =
-                        selected_entity->GetComponent<schizo::scene::FogVolumeComponent>() != nullptr;
-                    ImGui::BeginDisabled(has_fog);
-                    if (ImGui::MenuItem("Fog Volume")) {
-                        selected_entity->AddComponent<schizo::scene::FogVolumeComponent>();
-                        editor_state.editor_scene->MarkModified();
-                        spdlog::info("Added FogVolumeComponent to entity: {}", selected_entity->GetName());
-                        ImGui::CloseCurrentPopup();
-                    }
-                    ImGui::EndDisabled();
-                }
-
-                // Dry Volume (W6.2) -- water stays out of it (a boat's hull, a cave).
-                {
-                    const bool has_dry =
-                        selected_entity->GetComponent<schizo::scene::DryVolumeComponent>() != nullptr;
-                    ImGui::BeginDisabled(has_dry);
-                    if (ImGui::MenuItem("Dry Volume")) {
-                        selected_entity->AddComponent<schizo::scene::DryVolumeComponent>();
-                        editor_state.editor_scene->MarkModified();
-                        ImGui::CloseCurrentPopup();
-                    }
-                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                        ImGui::SetTooltip("A box or ellipsoid the water stays out of: a boat's hull, a cave.");
-                    ImGui::EndDisabled();
-                }
-
-                // Biomes -- regions of this entity's terrain.
-                {
-                    const bool has_terrain = selected_entity->GetComponent<schizo::scene::TerrainComponent>() != nullptr;
-                    const bool has_biomes = selected_entity->GetComponent<schizo::scene::BiomeComponent>() != nullptr;
-                    ImGui::BeginDisabled(!has_terrain || has_biomes);
-                    if (ImGui::MenuItem("Biomes")) {
-                        auto bc = selected_entity->AddComponent<schizo::scene::BiomeComponent>();
-                        if (bc) {
-                            // A starting set that already reads as a landscape.
-                            namespace sc = schizo::scene;
-                            sc::Biome low;   low.name = "Lowland";  low.max_height = 15.0f;  low.color = glm::vec3(0.55f, 0.80f, 0.35f);
-                            sc::Biome wet;   wet.name = "Wetland";  wet.max_height = 15.0f;  wet.min_moisture = 0.6f; wet.weight = 2.0f;
-                            wet.color = glm::vec3(0.25f, 0.55f, 0.55f);
-                            sc::Biome forest; forest.name = "Forest"; forest.min_height = 10.0f; forest.max_height = 45.0f;
-                            forest.color = glm::vec3(0.15f, 0.45f, 0.15f);
-                            sc::Biome high;  high.name = "Highland"; high.min_height = 40.0f; high.color = glm::vec3(0.75f, 0.75f, 0.80f);
-                            bc->MutableBiomes() = {low, wet, forest, high};
-                        }
-                        editor_state.editor_scene->MarkModified();
-                        ImGui::CloseCurrentPopup();
-                    }
-                    ImGui::EndDisabled();
-                    if (!has_terrain && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                        ImGui::SetTooltip("Biomes divide a terrain: add them to an object that has one.");
-                }
-
-                // Foliage -- trees, grass, rocks over this entity's terrain.
-                {
-                    const bool has_terrain = selected_entity->GetComponent<schizo::scene::TerrainComponent>() != nullptr;
-                    const bool has_foliage = selected_entity->GetComponent<schizo::scene::FoliageComponent>() != nullptr;
-                    ImGui::BeginDisabled(!has_terrain || has_foliage);
-                    if (ImGui::MenuItem("Foliage")) {
-                        auto fc = selected_entity->AddComponent<schizo::scene::FoliageComponent>();
-                        if (fc) fc->MutableLayers().push_back(schizo::scene::FoliageLayer{});
-                        editor_state.editor_scene->MarkModified();
-                        ImGui::CloseCurrentPopup();
-                    }
-                    ImGui::EndDisabled();
-                    if (!has_terrain && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                        ImGui::SetTooltip("Foliage grows on a terrain: add it to an object that has one.");
-                }
-
-                ImGui::EndPopup();
-            }
-
             ImGui::TreePop();
         }
 
+        // Particle emitter and NPC agent. Every object has both, switched off; they are shown on
+        // those that use them, and + Add Component switches them on. One that is switched off
+        // here stays until something else is selected, so that the click can be taken back.
+        // Drawn from reflection: a field added to either shows up here and in the saved scene.
+        static uint32_t emitter_of = 0, agent_of = 0;
+        if (std::as_const(*selected_entity).GetParticleEmitterComponent()->enabled) emitter_of = selected_entity->GetId();
+        else if (emitter_of != selected_entity->GetId()) emitter_of = 0;
+        if (std::as_const(*selected_entity).GetNpcAgentComponent()->enabled) agent_of = selected_entity->GetId();
+        else if (agent_of != selected_entity->GetId()) agent_of = 0;
+        if (emitter_of) {
+            if (ImGui::CollapsingHeader("Particle Emitter", ImGuiTreeNodeFlags_DefaultOpen)) {
+                auto* pec = selected_entity->GetParticleEmitterComponent();
+                // The colour ramp (4.5), the first consumer of the gradient
+                // widget. The component still stores a start and an end colour,
+                // which is exactly the limitation the item describes -- but
+                // showing them as two disconnected swatches hid what the effect
+                // actually does. Over a checkerboard, a fade to transparent is
+                // finally distinguishable from a fade to black, which the raw
+                // DragFloat4s below cannot show at all.
+                ImGui::TextDisabled("Colour over life");
+                gws::anim::Gradient ramp =
+                    gws::anim::Gradient::two_stop(pec->color_start, pec->color_end);
+                static int emitter_stop = 0;
+                if (schizo::editor::draw_gradient_editor("##emitramp", ramp, 22.0f,
+                                                         &emitter_stop)) {
+                    // Only the ends are storable today; a stop dragged into the
+                    // middle is shown but cannot be saved, so it is not silently
+                    // written back as if it were.
+                    pec->color_start = ramp.stops().front().color;
+                    pec->color_end   = ramp.stops().back().color;
+                    editor_state.editor_scene->MarkModified();
+                }
+                if (ramp.size() > 2)
+                    ImGui::TextDisabled("(middle stops are preview only — the "
+                                        "component stores two colours)");
+                ImGui::Separator();
+
+                if (schizo::editor::draw_reflected_fields(
+                        pec, *gws::reflect::reflect<schizo::scene::ParticleEmitterComponent>()))
+                    editor_state.editor_scene->MarkModified();
+                if (ImGui::SmallButton("Reset##emitter")) {
+                    *pec = schizo::scene::ParticleEmitterComponent{};
+                    editor_state.editor_scene->MarkModified();
+                }
+            }
+            Line();
+        }
+        if (agent_of) {
+            if (ImGui::CollapsingHeader("NPC Agent", ImGuiTreeNodeFlags_DefaultOpen)) {
+                auto* nac = selected_entity->GetNpcAgentComponent();
+                if (schizo::editor::draw_enemy_type(*nac)) editor_state.editor_scene->MarkModified();
+                const schizo::scene::NpcAgentComponent before = *nac;
+                // target_name is a std::string, which offset reflection cannot
+                // carry, so it needs its own widget -- and it is the field that
+                // decides who the agent hunts, so leaving it out would make the
+                // rest of the section useless.
+                char buf[64];
+                std::snprintf(buf, sizeof buf, "%s", nac->target_name.c_str());
+                if (ImGui::InputText("target_name", buf, sizeof buf)) {
+                    nac->target_name = buf;
+                    editor_state.editor_scene->MarkModified();
+                }
+                if (schizo::editor::draw_agent_ability(*nac)) editor_state.editor_scene->MarkModified();
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("The ability it attacks with: the id of one in the project's assets/gameplay\n"
+                                      "(damage, reach, cast time as its wind-up, speed for something it throws).");
+                if (schizo::editor::draw_agent_behavior(*nac)) editor_state.editor_scene->MarkModified();
+                if (const std::string& step = editor_state.npc_agents.step_of(selected_entity->GetId()); !step.empty())
+                    ImGui::TextDisabled("Now at the step \"%s\"", step.c_str());
+                if (schizo::editor::draw_reflected_fields(
+                        nac, *gws::reflect::reflect<schizo::scene::NpcAgentComponent>()))
+                    editor_state.editor_scene->MarkModified();
+                if (ImGui::SmallButton("Reset##npcagent")) {
+                    *nac = schizo::scene::NpcAgentComponent{};
+                    editor_state.editor_scene->MarkModified();
+                } else {
+                    schizo::editor::keep_edited(*nac, before);
+                }
+            }
+            Line();
+        }
+
+        // Rigged character (SkinnedMeshComponent, 3.8). Shown only when the
+        // entity is one — an empty section on every rock and crate is noise.
+        if (std::as_const(*selected_entity).GetSkinnedMeshComponent()->active()) {
+            if (ImGui::CollapsingHeader("Skinned Character", ImGuiTreeNodeFlags_DefaultOpen)) {
+                auto* smc = selected_entity->GetSkinnedMeshComponent();
+                ImGui::TextDisabled("%s", smc->gltf_path.c_str());
+                if (ImGui::Checkbox("Playing##skinned", &smc->playing))
+                    editor_state.editor_scene->MarkModified();
+                if (ImGui::DragFloat("Speed##skinned", &smc->speed, 0.05f, -4.0f, 4.0f))
+                    editor_state.editor_scene->MarkModified();
+                if (ImGui::DragInt("Clip##skinned", &smc->clip_index, 0.2f, 0, 64))
+                    editor_state.editor_scene->MarkModified();
+                // Driven by gameplay: the clip follows what the character does in Play.
+                if (ImGui::Checkbox("Driven by gameplay##skinned", &smc->drive_from_gameplay))
+                    editor_state.editor_scene->MarkModified();
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("In Play the clip follows what the character does: idle, walk, run, crouch,\n"
+                                      "aim, fire, reload, hit, death -- each a clip named in Clips.");
+                auto edit_text = [&](const char* label, std::string& s, const char* tip) {
+                    char buf[512];
+                    std::snprintf(buf, sizeof buf, "%s", s.c_str());
+                    if (ImGui::InputText(label, buf, sizeof buf)) { s = buf; editor_state.editor_scene->MarkModified(); }
+                    if (tip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+                };
+                if (smc->drive_from_gameplay) {
+                    edit_text("Clips##skinned", smc->clips, "state=clip, comma separated: idle, walk, run, crouch, crouch_walk,\n"
+                                                             "aim, fire, reload, hit, death, draw (a clip name or part of one)");
+                    if (ImGui::DragFloat("Run above (m/s)##skinned", &smc->run_speed, 0.05f, 0.5f, 12.0f))
+                        editor_state.editor_scene->MarkModified();
+                    edit_text("Upper body bone##skinned", smc->upper_body, "aim, fire and reload play on this bone and under it while the legs move");
+                    edit_text("Graph##skinned", smc->graph, "an .animgraph it runs (states, blend spaces, layers, slots);\n"
+                                                            "empty: the built-in humanoid graph made from its Clips");
+                    if (ImGui::SmallButton("Save the graph it runs##skinned")) {
+                        editor_state.save_graph_of = static_cast<int64_t>(selected_entity->GetId());
+                        editor_state.set_status(editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying()
+                                                    ? "Saving its graph..." : "Its graph is saved in Play (press Play)");
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Writes the graph this character runs to assets/animgraphs/<model>.animgraph\n"
+                                          "(in Play): a starting point to edit in the Animation State Machine panel.");
+                }
+                edit_text("Held at parent bone##skinned", smc->attach_bone, "a bone of the parent's character (a gun in a hand); empty: not held");
+                if (!smc->attach_bone.empty()) {
+                    if (ImGui::DragFloat3("Hold offset##skinned", &smc->attach_pos.x, 0.005f)) editor_state.editor_scene->MarkModified();
+                    if (ImGui::DragFloat3("Hold turn (deg)##skinned", &smc->attach_rot.x, 1.0f)) editor_state.editor_scene->MarkModified();
+                }
+                if (ImGui::SmallButton("Clear rig")) {
+                    *smc = schizo::scene::SkinnedMeshComponent{};
+                    editor_state.editor_scene->MarkModified();
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("(drop a rigged .gltf/.glb on the viewport to assign)");
+            }
+            Line();
+        }
+
         // ── Audio Source Component ──────────────────────────────────────
-        ImGui::Separator();
+        Line();
         auto audio_src = selected_entity->GetComponent<schizo::scene::AudioSourceComponent>();
         if (audio_src) {
-            if (ImGui::TreeNode("Audio Source")) {
+            if (ImGui::TreeNodeEx("Audio Source", ImGuiTreeNodeFlags_DefaultOpen)) {
                 // Clip: shows the path; "..." opens a file picker; the field also
                 // accepts an AUDIO_ASSET drag-drop from the Asset Browser.
                 char clip_buf[512];
@@ -1020,7 +1034,7 @@ void ShowInspector(EditorState& editor_state) {
         }
 
         // ── Audio Listener Component ────────────────────────────────────
-        ImGui::Separator();
+        Line();
         auto audio_listener = selected_entity->GetComponent<schizo::scene::AudioListenerComponent>();
         if (audio_listener) {
             if (ImGui::TreeNode("Audio Listener")) {
@@ -1039,7 +1053,7 @@ void ShowInspector(EditorState& editor_state) {
         }
 
         // ── Terrain Component ───────────────────────────────────────────
-        ImGui::Separator();
+        Line();
         auto terrain_comp = selected_entity->GetComponent<schizo::scene::TerrainComponent>();
         auto foliage_comp = selected_entity->GetComponent<schizo::scene::FoliageComponent>();
         auto biome_comp = selected_entity->GetComponent<schizo::scene::BiomeComponent>();
@@ -1961,7 +1975,7 @@ void ShowInspector(EditorState& editor_state) {
         }
 
         // ── Script Component (Stage 12: custom scripts) ────────────────
-        ImGui::Separator();
+        Line();
         auto script_comp = selected_entity->GetComponent<schizo::scene::ScriptComponent>();
         if (script_comp) {
             if (ImGui::TreeNodeEx("Script", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -2170,7 +2184,7 @@ void ShowInspector(EditorState& editor_state) {
         }
 
         // ── Water Component ─────────────────────────────────────────────
-        ImGui::Separator();
+        Line();
         auto water_comp = selected_entity->GetComponent<schizo::scene::WaterComponent>();
         if (water_comp) {
             if (ImGui::TreeNodeEx("Water", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -2547,10 +2561,10 @@ void ShowInspector(EditorState& editor_state) {
         }
 
         // Light Component Properties
-        ImGui::Separator();
+        Line();
         auto light_comp = selected_entity->GetComponent<schizo::scene::LightComponent>();
         if (light_comp) {
-            if (ImGui::TreeNode("Light")) {
+            if (ImGui::TreeNodeEx("Light", ImGuiTreeNodeFlags_DefaultOpen)) {
                 // Light type display
                 const char* light_type_str;
                 switch (light_comp->GetType()) {
@@ -2702,7 +2716,7 @@ void ShowInspector(EditorState& editor_state) {
         }
 
         // Collider: what it is solid with in Play.
-        ImGui::Separator();
+        Line();
         if (auto collider = selected_entity->GetComponent<schizo::scene::ColliderComponent>()) {
             if (ImGui::TreeNode("Collider")) {
                 using schizo::scene::ColliderShape;
@@ -2815,7 +2829,7 @@ void ShowInspector(EditorState& editor_state) {
             const char* s = std::getenv("GWS_TEST_SECTION");
             return s && std::string(s) == "gameplay";
         }();
-        ImGui::Separator();
+        Line();
         if (ImGui::TreeNodeEx("Gameplay Components", ImGuiTreeNodeFlags_DefaultOpen)) {
             if (test_gameplay_section) ImGui::SetScrollHereY(0.0f);
             if (auto* bridge = editor_state.bridge_of(scene)) {
@@ -2852,7 +2866,7 @@ void ShowInspector(EditorState& editor_state) {
         // reads. There used to be a second "Mesh Renderer (live)" block right
         // here, because the panel above it was decorative and its Apply button
         // was a TODO — two material UIs, one of which lied about doing anything.
-        ImGui::Separator();
+        Line();
         if (ImGui::TreeNodeEx("Material##inspector", ImGuiTreeNodeFlags_DefaultOpen)) {
             if (std::getenv("GWS_TEST_SELECT") && !test_gameplay_section) ImGui::SetScrollHereY(0.0f);   // test: show this section
             if (ShowMaterial(editor_state, selected_entity)) editor_state.editor_scene->MarkModified();
@@ -2862,7 +2876,7 @@ void ShowInspector(EditorState& editor_state) {
         // Camera Component (intrinsic camera attached to this entity)
         if (auto cam = selected_entity->GetComponent<schizo::scene::CameraComponent>()) {
             ImGui::Separator();
-            if (ImGui::TreeNode("Camera")) {
+            if (ImGui::TreeNodeEx("Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
                 // Projection type radios — same pattern as the AlphaMode
                 // control: all options always visible, no hidden popup.
                 ImGui::Text("Projection:");
@@ -2909,7 +2923,7 @@ void ShowInspector(EditorState& editor_state) {
         // What editor extensions add. Their changes have an undo step of their own.
         if (!prefab_guard.active() && schizo::editor::ShowExtensionSections(editor_state, *selected_entity)) undo.leave_out();
 
-        ImGui::Separator();
+        Line();
 
         if (!prefab_guard.active()) {
             if (ImGui::Button("Save as Prefab", ImVec2(-1, 0))) SaveAsPrefab(editor_state, selected_entity);

@@ -149,12 +149,40 @@ inline void deserialize_fearsource(void* o, const uint8_t* d, size_t n) {
     auto& f = *static_cast<FearSource*>(o); const uint8_t* p = d; const uint8_t* e = d + n;
     detail::get_f32(p, e, f.radius); detail::get_f32(p, e, f.drain);
 }
+}  // namespace schizo::ecs
+
+GWS_REFLECT_BEGIN(schizo::ecs::Sanity)
+    GWS_REFLECT_FIELD(value)
+    GWS_REFLECT_FIELD(max)
+    GWS_REFLECT_FIELD(dark_drain)
+    GWS_REFLECT_FIELD(light_regen)
+GWS_REFLECT_END()
+
+GWS_REFLECT_BEGIN(schizo::ecs::Flashlight)
+    GWS_REFLECT_FIELD(battery)
+    GWS_REFLECT_FIELD(max_battery)
+    GWS_REFLECT_FIELD(drain)
+    GWS_REFLECT_FIELD(on)
+    GWS_REFLECT_FIELD(radius)
+GWS_REFLECT_END()
+
+GWS_REFLECT_BEGIN(schizo::ecs::LightSource)
+    GWS_REFLECT_FIELD(radius)
+GWS_REFLECT_END()
+
+GWS_REFLECT_BEGIN(schizo::ecs::FearSource)
+    GWS_REFLECT_FIELD(radius)
+    GWS_REFLECT_FIELD(drain)
+GWS_REFLECT_END()
+
+namespace schizo::ecs {
+
 inline void register_survival_components() {
     register_authorable(make_authorable_custom<Needs>("Needs", &serialize_needs, &deserialize_needs));
-    register_authorable(make_authorable_custom<Sanity>("Sanity", &serialize_sanity, &deserialize_sanity));
-    register_authorable(make_authorable_custom<Flashlight>("Flashlight", &serialize_flashlight, &deserialize_flashlight));
-    register_authorable(make_authorable_custom<LightSource>("Light Source", &serialize_lightsource, &deserialize_lightsource));
-    register_authorable(make_authorable_custom<FearSource>("Fear Source", &serialize_fearsource, &deserialize_fearsource));
+    register_authorable(with_names<Sanity>(make_authorable_custom<Sanity>("Sanity", &serialize_sanity, &deserialize_sanity)));
+    register_authorable(with_names<Flashlight>(make_authorable_custom<Flashlight>("Flashlight", &serialize_flashlight, &deserialize_flashlight)));
+    register_authorable(with_names<LightSource>(make_authorable_custom<LightSource>("Light Source", &serialize_lightsource, &deserialize_lightsource)));
+    register_authorable(with_names<FearSource>(make_authorable_custom<FearSource>("Fear Source", &serialize_fearsource, &deserialize_fearsource)));
 }
 
 }  // namespace schizo::ecs

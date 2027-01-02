@@ -9,6 +9,7 @@
 
 | Page | What it covers |
 |---|---|
+| [Your first game, in an hour](FIRST_GAME.md) | from an empty project to a small game you can send to somebody: start here |
 | [Player and saving](systems/PLAYER_AND_SAVING.md) | a player that works at once, save slots, checkpoints |
 | [Movement](systems/MOVEMENT.md) | walking, sliding, climbing, gliding, swimming, the cameras |
 | [Selecting, finding and seeing objects](systems/SELECTING.md) | several at once, find by name, "Why can I not see this?" |
@@ -34,7 +35,10 @@
 | [Behaviors](systems/BEHAVIORS.md) | what an enemy or another character does, as a text file |
 | [Characters](systems/CHARACTERS.md) | rigged models, clips, state machines, feet, ragdolls |
 | [Scripted encounters](systems/SCRIPTED_ENCOUNTERS.md) | script functions for bosses and set pieces |
+| [Physics](systems/PHYSICS.md) | what falls, pushes and is hit; contacts, rays |
+| [Survival and stealth](systems/SURVIVAL_AND_STEALTH.md) | hunger, darkness, fear, guards who notice you |
 | [Doors, lifts and levers](systems/DOORS_AND_LIFTS.md) | the Mover: doors, lifts, levers and platforms without a script |
+| [Writing a script](systems/SCRIPTS.md) | the first one, values in the Inspector, Python, C++ and C# |
 | [Logic graph](systems/LOGIC_GRAPH.md) | visual scripting |
 | [Game UI](systems/GAME_UI.md) | menus, HUDs, screens, key bindings |
 | [Effects](systems/EFFECTS.md) | flashes, trails, impacts, particle emitters |

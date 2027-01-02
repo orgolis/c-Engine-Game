@@ -83,6 +83,13 @@ int main() {
 
         g.set_gain(sfx, -2.0f);
         check("negative gain clamps to 0", approx(g.effective_gain(sfx), 0.0f));
+        g.set_gain(sfx, 0.5f);
+        g.set_gain(kMasterBus, 1.0f);
+        g.set_player_volume(sfx, 0.5f);
+        check("the player's volume comes on top of the fader", approx(g.effective_gain(sfx), 0.25f));
+        g.set_player_volume(kMasterBus, 0.0f);
+        check("the player's volume of everything counts for each bus", approx(g.effective_gain(sfx), 0.0f));
+        check("the fader in the project stays", approx(g.bus(sfx)->gain, 0.5f));
     }
 
     std::printf("\n[group] mute\n");

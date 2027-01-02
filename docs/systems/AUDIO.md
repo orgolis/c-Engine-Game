@@ -28,6 +28,23 @@ pitch, position, several voices of the same file at once.
 - **Every voice** of a long file has a decoder and about 450 KB of its own. For a
   sound that plays many times at once, use a short file.
 
+## The mixer
+
+**View > Audio Mixer** shows the **buses**: channels that sounds are sorted into. There are Music, SFX, UI,
+Voice and Ambience, all below Master; **Add Bus** makes more. Each Audio Source says which one it plays on.
+
+- The fader makes all sounds of the bus louder or quieter, **M** switches it off, **S** lets you hear only this one while
+  you work (and **Clear solo** ends that).
+- The list below the name says where a bus goes. A bus *Footsteps* that goes to *SFX* gets quieter with SFX as well.
+- The bar beside the fader is how loud it is right now.
+
+The layout is the project's (`audio_buses.txt` in its folder, saved when you let go of a fader) and goes into the
+exported game.
+
+**The player's own volumes** are settings of the game ([GAME_UI.md](GAME_UI.md#controls-and-settings)): `volume` for
+everything, and one per bus with its name in small letters, `volume_music`, `volume_sfx`, `volume_voice`, for your own bus
+*Boss Fight* `volume_boss_fight`. They come on top of your faders and are kept with the player's other choices.
+
 ## Other languages and subtitles
 
 Beside a sound may lie the same one spoken in another language, and what is said in it:

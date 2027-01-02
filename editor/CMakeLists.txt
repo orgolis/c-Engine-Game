@@ -227,6 +227,9 @@ target_sources(editor
         src/project.cpp
         src/project_launcher.cpp
         src/game_export.cpp
+        src/game_update.cpp
+        src/game_update_start.cpp
+        src/crash_send.cpp
         src/logic_script_panel.cpp
         src/logic_script_tools.cpp
         src/logic_script_interfaces.cpp
@@ -310,7 +313,7 @@ endif()
 if(WIN32)
     # comdlg32: GetOpenFileName/GetSaveFileName (scene dialogs).
     # shell32 + ole32: other remaining native shell integrations.
-    target_link_libraries(editor PRIVATE comdlg32 shell32 ole32 version winhttp ws2_32 bcrypt advapi32 sapi uuid)   # the last four: accounts
+    target_link_libraries(editor PRIVATE comdlg32 shell32 ole32 uuid version winhttp ws2_32 bcrypt advapi32 sapi uuid)   # the last four: accounts
 elseif(UNIX AND NOT APPLE)
     # forkpty() is provided by libutil on Linux.
     target_link_libraries(editor PRIVATE util)

@@ -197,6 +197,18 @@ static bool every_function_has_a_node() {
         ok = false;
     }
     std::printf("  every script function has a logic node or a reason not to: %s\n", ok ? "OK" : "FAIL");
+
+    // And Python knows each of them.
+    const std::set<std::string> python = names_in(code_of(scripts.parent_path().parent_path() / "editor" / "src" / "script_host_python.cpp"),
+                                                  R"((?:\bg_api->|\bScriptApi::)(\w+))");
+    bool all = true;
+    for (const std::string& f : functions) {
+        if (python.count(f)) continue;
+        std::printf("    %s cannot be called from Python: bind it in script_host_python.cpp\n", f.c_str());
+        all = false;
+    }
+    std::printf("  every script function can be called from Python: %s\n", all ? "OK" : "FAIL");
+    ok = ok && all;
     return ok;
 }
 

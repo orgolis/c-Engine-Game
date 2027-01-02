@@ -19,6 +19,8 @@
 //       project/                     the project, without what a game does not need
 //           script_cache/prebuilt/   every C++ and C# script, built at export
 //   <output>/<Game>-<version>-windows-x86_64.zip   the folder, to share
+//   <output>/<Game>-<version>.files                what is in it: the next version is compared with it
+//   <output>/<Game>-<old>-to-<version>.update      for players who have the version before (game_update.h)
 //
 // A project's choices are in config/export.ini (Settings). Nothing here
 // changes the project itself: the start scene is written into the exported
@@ -52,6 +54,8 @@ struct Settings {
     bool        fullscreen = true;      // how the game starts the first time
     bool        photo_mode = false;     // players have it (photo_mode.h)
     bool        make_zip   = true;      // also pack the folder into a .zip
+    bool        make_update = true;     // also make an update from the version exported before, when there is one
+    std::string crash_reports;          // where players' crash reports go (crash_send.h); "" = they stay with the player
     std::vector<std::string> exclude;   // left out, on top of the defaults
     std::vector<std::string> include;   // kept although a default leaves them out
     std::string output_dir;             // the folder last exported to (absolute)
@@ -114,6 +118,7 @@ struct Plan {
     std::vector<std::string> errors;           // the export cannot run
     std::string              credits;          // CREDITS.txt; empty: no work of others
     std::filesystem::path    folder, archive;  // where it goes (empty without output_dir)
+    std::string              update_from;      // the version exported there before, which an update can lead from
 };
 
 /// What exporting this project would make. Reads the disk; changes nothing.
@@ -141,7 +146,7 @@ struct Request {
 struct Result {
     bool ok = false;
     std::string message;                   // what was made, or why it failed
-    std::filesystem::path folder, archive, exe;
+    std::filesystem::path folder, archive, exe, update;
     std::vector<std::string> warnings;
 };
 
@@ -154,6 +159,7 @@ struct GameInfo {
     std::string title, version, engine_version, project_name;
     bool        fullscreen = true;          // the first start; the player's choice wins after
     bool        photo_mode = false;
+    std::string crash_reports;
 };
 std::string game_info_to_text(const GameInfo& g);
 GameInfo    game_info_from_text(const std::string& text);

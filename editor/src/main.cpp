@@ -166,6 +166,8 @@
 #include "project.h"            // modular project model (manifest + features)
 #include "project_launcher.h"  // first-run project launcher UI
 #include "project_paths.h"     // per-project content sandbox (working-dir scoping)
+#include "crash_send.h"        // an exported game offers to send its crash report
+#include "game_update_start.h" // an exported game puts in its updates
 #include "game_export.h"       // Project > Export Game: the exporter, game.ini
 #include <stb_image.h>         // an exported game's window icon (decoder linked from the renderer)
 #include "gws/platform/file_dialog.h" // project export destination picker
@@ -1169,7 +1171,7 @@ static void StartGameExport(EditorState& editor_state,
 #if defined(_WIN32)
 namespace {
 struct ExportDialogText {
-    char title[128]{}, version[32]{}, icon[260]{}, output[520]{}, exclude[4096]{}, include[2048]{};
+    char title[128]{}, version[32]{}, icon[260]{}, output[520]{}, crash_reports[300]{}, exclude[4096]{}, include[2048]{};
 };
 ExportDialogText& export_text() { static ExportDialogText b; return b; }
 
@@ -1215,6 +1217,7 @@ static void LoadExportDialog(EditorState& es) {
     export_copy(b.version, sizeof b.version, s.version);
     export_copy(b.icon, sizeof b.icon, s.icon);
     export_copy(b.output, sizeof b.output, s.output_dir);
+    export_copy(b.crash_reports, sizeof b.crash_reports, s.crash_reports);
     std::string ex, in;
     for (const auto& e : s.exclude) ex += e + "\n";
     for (const auto& i : s.include) in += i + "\n";
@@ -1233,6 +1236,7 @@ static void ExportSettingsFromText(EditorState& es) {
     s.version = export_trim(b.version);
     s.icon = export_trim(b.icon);
     s.output_dir = export_trim(b.output);
+    s.crash_reports = export_trim(b.crash_reports);
     s.exclude = export_lines(b.exclude);
     s.include = export_lines(b.include);
 }
@@ -1365,6 +1369,26 @@ static void ShowWindowsExportDialog(EditorState& es) {
     changed |= ImGui::Checkbox("Photo mode: players stop the game and take pictures (F8)", &s.photo_mode);
     ImGui::SetCursorPosX(label_w);
     changed |= ImGui::Checkbox("Also make a .zip to share", &s.make_zip);
+    ImGui::SetCursorPosX(label_w);
+    {
+        const std::string& from = es.export_plan.update_from;
+        const std::string text = from.empty() ? "Also make a small update (from the second version on)"
+                                              : "Also make a small update for players who have " + from;
+        ImGui::BeginDisabled(from.empty());
+        changed |= ImGui::Checkbox((text + "###update").c_str(), &s.make_update);
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("One file with what has changed. Players put it into the game's folder and start the game.\n"
+                              "It is made from the list (.files) that an export leaves beside the game: keep those.");
+    }
+    label("Crash reports to");
+    ImGui::SetNextItemWidth(460.0f);
+    changed |= ImGui::InputTextWithHint("##crash_reports", "an address: a Discord webhook, or https://... (empty: they stay with the player)", b.crash_reports, sizeof b.crash_reports);
+    ImGui::SetItemTooltip("After a crash the game asks the player, shows the report and sends it only after a yes.\n"
+                          "Any address that takes an HTTP POST. In your own network: gws crash receive");
+    if (!s.crash_reports.empty() && !schizo::editor::crash_send::usable_address(s.crash_reports)) {
+        ImGui::SetCursorPosX(label_w);
+        ImGui::TextColored(ImVec4(0.95f, 0.42f, 0.38f, 1.0f), "This has to begin with https:// (http:// only in your own network).");
+    }
     const bool unsaved = es.editor_scene && es.editor_scene->HasUnsavedChanges();
     if (unsaved) {
         ImGui::SetCursorPosX(label_w);
@@ -4397,9 +4421,13 @@ int main(int argc, char** argv) {
             schizo::project::ProjectManifest::load(startup_project, gm);
             if (game_info.project_name.empty()) game_info.project_name = gm.name;
             if (game_info.title.empty()) game_info.title = gm.name;
+            if (exported_game && schizo::editor::update_game_at_start(pkg, game_info.title, game_info.version, frame_limit > 0)) return 0;
             if (exported_game) {
                 const fs::path user = schizo::editor::PlaySettings::user_game_dir(game_info.project_name);
                 schizo::editor::set_render_settings_file(user / "render_settings.txt");
+                schizo::editor::crash_send::ask_at_start(gws::platform::user_dir(gws::platform::UserDir::Diagnostics), startup_project,
+                                                         user / "reports.txt", game_info.crash_reports, game_info.title, game_info.version,
+                                                         frame_limit > 0);
                 schizo::editor::play_save_dir_override() = (user / "saves").string();
                 auto& pb = schizo::editor::prebuilt_scripts();
                 pb.dir = (fs::absolute(startup_project).parent_path() / gx::kPrebuiltDir).string();

@@ -65,6 +65,7 @@ public:
     // fader never races mix(). Bus NAMES and topology (add) are setup-time only.
     const BusGraph& buses() const { return buses_; }
     BusGraph&       buses_setup() { return buses_; }        // add()/rename, not during playback
+    void            set_player_volume(BusId b, float v) { buses_.set_player_volume(b, v); }   // 0 .. 1, any thread
     void            set_bus(BusId b, const Bus& value);     // gain/mute/solo, real-time-safe
 
     /// Post-fader peak of bus b over the last mix() call, for the meter.

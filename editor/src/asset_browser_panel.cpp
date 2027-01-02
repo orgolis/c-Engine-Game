@@ -1178,6 +1178,13 @@ void AssetBrowserPanel::render_modals() {
         want_new_file_  = false;
         new_definition_ = std::exchange(want_definition_, nullptr);
         new_file_dir_   = current_;
+        new_file_ending_ = fs::path(new_file_buf_).extension().string();
+        // Where they usually lie, when no particular folder is open.
+        if (current_ == cwd_ || current_ == cwd_ / "assets") {
+            const std::string& kind = new_file_ending_;
+            if (kind == ".ui") new_file_dir_ = cwd_ / "ui";
+            else if (kind == ".py" || kind == ".cs" || kind == ".cpp" || kind == ".lgraph") new_file_dir_ = cwd_ / "assets" / "scripts";
+        }
         // A weapon somewhere else is one that no game loads.
         if (new_definition_ && !assetops::is_inside(current_, gameplay_dir())) new_file_dir_ = gameplay_dir() / new_definition_->folder;
     }
@@ -1314,19 +1321,23 @@ void AssetBrowserPanel::render_modals() {
 
     // New file (script / item-defs / text) from a template.
     if (ImGui::BeginPopupModal("New File##ab", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextDisabled("Created in: %s", new_definition_ ? runtime_relative(new_file_dir_).c_str() : new_file_dir_.filename().string().c_str());
+        ImGui::TextDisabled("Created in: %s", new_file_dir_ == cwd_ ? "the project's folder" : runtime_relative(new_file_dir_).c_str());
         ImGui::SetNextItemWidth(280);
         const bool submit = ImGui::InputText("Name##ab_nfile", new_file_buf_, sizeof new_file_buf_,
                                              ImGuiInputTextFlags_EnterReturnsTrue);
         std::error_code ec;
         fs::path dst = new_file_dir_ / new_file_buf_;
         if (new_definition_ && ecs::definition_type_of(dst) != new_definition_) dst += new_definition_->ending;   // "shotgun" is shotgun.weapon
+        if (!new_definition_ && new_file_buf_[0] && !dst.has_extension()) dst += new_file_ending_;
         const bool exists = new_file_buf_[0] && fs::exists(dst, ec);
         if (exists) ImGui::TextColored(ImVec4(0.95f, 0.55f, 0.35f, 1.0f), "A file with that name already exists.");
         ImGui::BeginDisabled(!new_file_buf_[0] || exists);
         if ((ImGui::Button("Create", ImVec2(120, 0)) || submit) && new_file_buf_[0] && !exists) {
-            if (new_definition_) {
+            if (!fs::exists(new_file_dir_, ec)) {
                 fs::create_directories(new_file_dir_, ec);
+                detect_roots();
+            }
+            if (new_definition_) {
                 new_file_template_ = ecs::new_definition_text(*new_definition_, ecs::free_definition_id(*new_definition_, ecs::id_for_file(dst), ecs::read_definitions(gameplay_dir())));
             }
             std::ofstream out(dst, std::ios::binary | std::ios::trunc);

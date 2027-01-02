@@ -166,6 +166,7 @@ private:
     const ecs::DefinitionType* want_definition_ = nullptr;   // the menu's: a new item, weapon ...
     const ecs::DefinitionType* new_definition_  = nullptr;   // the New File modal's
     std::filesystem::path      new_file_dir_;                // where that one makes it
+    std::string                new_file_ending_;             // put behind a name typed without one
     bool        want_new_folder_ = false;    // menu -> open the New Folder modal
     bool        want_new_file_   = false;    // menu -> open the New File modal
 

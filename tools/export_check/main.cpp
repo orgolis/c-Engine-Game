@@ -341,6 +341,17 @@ int main(int, char** argv) {
                                                              l.find("My Game/project/scenes/arena.scene") != std::string::npos);
         }
 
+        // The next version: a small update beside it.
+        check("export: a list of what is in it, and no update for the first", fs::is_regular_file(root / "out/My Game-2.0.files") && r.update.empty());
+        {
+            gx::Request next = rq;
+            next.settings.version = "2.1";
+            const gx::Result r21 = gx::run(next);
+            std::error_code uec;
+            check("export: the next version comes with an update from the one before, much smaller than the game",
+                  r21.ok && r21.update.filename() == "My Game-2.0-to-2.1.update" && fs::file_size(r21.update, uec) * 5 < fs::file_size(r21.archive, uec));
+        }
+
         // Again, over the first: replaced, not refused.
         write(g / "stale.txt", "from the first export");
         const gx::Result r2 = gx::run(rq);

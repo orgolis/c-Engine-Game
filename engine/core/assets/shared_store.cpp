@@ -55,9 +55,11 @@ bool write_whole(const fs::path& file, const std::vector<unsigned char>& bytes) 
     return !f.fail();
 }
 
-// Runs curl, which Windows and every Linux bring. What it is to do goes in by its input, so the
-// pass is never in a list of running programs. Its exit code; -1: it did not start.
-int curl(const std::string& what) {
+constexpr int kNoSuchFile = 22;      // curl: the server answered, with 400 or more
+
+}  // namespace
+
+int run_curl(const std::string& what) {
 #ifdef _WIN32
     wchar_t system[MAX_PATH] = L"";
     GetSystemDirectoryW(system, MAX_PATH);
@@ -93,7 +95,7 @@ int curl(const std::string& what) {
 #endif
 }
 
-std::string quoted(const std::string& s) {
+std::string curl_quoted(const std::string& s) {
     std::string out = "\"";
     for (const char c : s) {
         if (c == '\n' || c == '\r') continue;
@@ -102,10 +104,6 @@ std::string quoted(const std::string& s) {
     }
     return out + "\"";
 }
-
-constexpr int kNoSuchFile = 22;      // curl: the server answered, with 400 or more
-
-}  // namespace
 
 void SharedStore::use(std::string place, bool give, std::string pass) {
     while (place.size() > 1 && (place.back() == '/' || place.back() == '\\')) place.pop_back();
@@ -155,9 +153,9 @@ bool SharedStore::get(const std::string& name, std::vector<unsigned char>& bytes
     } else {
         const fs::path to = fs::temp_directory_path(ec) / ("gws_" + own_name() + ".part");
         std::string what = "silent\nfail\nlocation\nconnect-timeout = 5\nspeed-limit = 1000\nspeed-time = 15\n"
-                           "url = " + quoted(p.at + "/" + name) + "\noutput = " + quoted(text_of(to)) + "\n";
-        if (!p.pass.empty()) what += "header = " + quoted("Authorization: Bearer " + p.pass) + "\n";
-        const int code = curl(what);
+                           "url = " + curl_quoted(p.at + "/" + name) + "\noutput = " + curl_quoted(text_of(to)) + "\n";
+        if (!p.pass.empty()) what += "header = " + curl_quoted("Authorization: Bearer " + p.pass) + "\n";
+        const int code = run_curl(what);
         there = code == 0 && read_whole(to, bytes);
         fs::remove(to, ec);
         if (code != 0 && code != kNoSuchFile)
@@ -213,9 +211,9 @@ void SharedStore::writes() {
             const fs::path from = fs::temp_directory_path(ec) / ("gws_" + own_name() + ".part");
             if (write_whole(from, bytes)) {
                 std::string what = "silent\nfail\nconnect-timeout = 5\nspeed-limit = 1000\nspeed-time = 30\n"
-                                   "url = " + quoted(p.at + "/" + name) + "\nupload-file = " + quoted(text_of(from)) + "\n";
-                if (!p.pass.empty()) what += "header = " + quoted("Authorization: Bearer " + p.pass) + "\n";
-                given = curl(what) == 0;
+                                   "url = " + curl_quoted(p.at + "/" + name) + "\nupload-file = " + curl_quoted(text_of(from)) + "\n";
+                if (!p.pass.empty()) what += "header = " + curl_quoted("Authorization: Bearer " + p.pass) + "\n";
+                given = run_curl(what) == 0;
                 if (!given) give_up(p, "it takes no files (PUT); the shared cache is only read", true);
             }
             fs::remove(from, ec);

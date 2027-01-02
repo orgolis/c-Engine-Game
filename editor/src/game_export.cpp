@@ -2,6 +2,8 @@
 
 #include "game_export.h"
 
+#include "game_update.h"
+
 #include "asset_credits.h"
 #include "project_links.h"
 
@@ -211,6 +213,8 @@ std::string settings_to_text(const Settings& s) {
     o << "fullscreen = " << (s.fullscreen ? 1 : 0) << "\n";
     o << "photo_mode = " << (s.photo_mode ? 1 : 0) << "\n";
     o << "zip = " << (s.make_zip ? 1 : 0) << "\n";
+    o << "update = " << (s.make_update ? 1 : 0) << "\n";
+    o << "crash_reports = " << s.crash_reports << "\n";
     o << "output = " << s.output_dir << "\n";
     for (const auto& e : s.exclude) o << "exclude = " << e << "\n";
     for (const auto& i : s.include) o << "include = " << i << "\n";
@@ -235,6 +239,8 @@ Settings settings_from_text(const std::string& text) {
         else if (k == "fullscreen") s.fullscreen = as_bool(v);
         else if (k == "photo_mode") s.photo_mode = as_bool(v);
         else if (k == "zip") s.make_zip = as_bool(v);
+        else if (k == "update") s.make_update = as_bool(v);
+        else if (k == "crash_reports") s.crash_reports = v;
         else if (k == "output") s.output_dir = v;
         else if (k == "exclude" && !v.empty()) s.exclude.push_back(v);
         else if (k == "include" && !v.empty()) s.include.push_back(v);
@@ -487,6 +493,8 @@ Plan make_plan(const fs::path& project_dir, const std::string& project_name,
             plan.errors.push_back("Export to a folder outside the project (the export would contain itself).");
         plan.folder = out / plan.game_name;
         if (s.make_zip) plan.archive = out / (plan.game_name + "-" + file_name_for(plan.version) + "-windows-x86_64.zip");
+        if (const fs::path before = gupdate::list_before(out, plan.game_name, file_name_for(plan.version)); !before.empty())
+            plan.update_from = before.stem().string().substr(plan.game_name.size() + 1);
     }
     return plan;
 }
@@ -502,6 +510,7 @@ std::string game_info_to_text(const GameInfo& g) {
     o << "engine = " << g.engine_version << "\n";
     o << "fullscreen = " << (g.fullscreen ? 1 : 0) << "\n";
     o << "photo_mode = " << (g.photo_mode ? 1 : 0) << "\n";
+    if (!g.crash_reports.empty()) o << "crash_reports = " << g.crash_reports << "\n";
     return o.str();
 }
 
@@ -522,6 +531,7 @@ GameInfo game_info_from_text(const std::string& text) {
         else if (k == "engine") g.engine_version = v;
         else if (k == "fullscreen") g.fullscreen = as_bool(v);
         else if (k == "photo_mode") g.photo_mode = as_bool(v);
+        else if (k == "crash_reports") g.crash_reports = v;
     }
     return g;
 }
@@ -1081,6 +1091,7 @@ Result run(const Request& r) {
         gi.project_name = r.project_name;
         gi.fullscreen = r.settings.fullscreen;
         gi.photo_mode = r.settings.photo_mode;
+        gi.crash_reports = trim(r.settings.crash_reports);
         if (!write_text(partial / kGameInfoFile, game_info_to_text(gi))) return fail("Cannot write game.ini");
         std::ostringstream rd;
         rd << plan.title << " " << plan.version << "\n\n"
@@ -1106,7 +1117,7 @@ Result run(const Request& r) {
     res.folder = final_dir;
     res.exe = final_dir / (plan.game_name + ".exe");
 
-    // 7. The zip (0.80 .. 1.0).
+    // 7. The zip (0.80 .. 0.94).
     if (r.settings.make_zip && !plan.archive.empty()) {
         progress(0.80f, "Packing the .zip");
         fs::remove(plan.archive, ec);
@@ -1123,7 +1134,7 @@ Result run(const Request& r) {
             std::error_code zec;
             const uint64_t z = fs::exists(plan.archive, zec) ? fs::file_size(plan.archive, zec) : 0;
             // A packed game is roughly half its size; never claim to be done early.
-            progress(0.80f + 0.19f * std::min(1.0f, static_cast<float>(z) / std::max<uint64_t>(1, folder_bytes / 2)),
+            progress(0.80f + 0.14f * std::min(1.0f, static_cast<float>(z) / std::max<uint64_t>(1, folder_bytes / 2)),
                      "Packing the .zip (" + human_size(z) + ")");
         };
         int code = -1;
@@ -1146,12 +1157,40 @@ Result run(const Request& r) {
         }
     }
 
+    // 8. What is in it, and what leads here from the version before (0.94 .. 1.0).
+    uint64_t update_bytes = 0;
+    {
+        gupdate::Contents now, before;
+        std::string err, text;
+        const std::string number = file_name_for(plan.version);
+        const fs::path list = gupdate::list_before(out, plan.game_name, number);
+        if (!gupdate::read_contents(final_dir, plan.title, plan.version, now, err, [&](float f, const std::string& what) { progress(0.94f + 0.02f * f, what); })) {
+            res.warnings.push_back("No update can be made from this version later: " + err);
+        } else {
+            if (!write_text(out / (plan.game_name + "-" + number + gupdate::kListEnding), gupdate::contents_to_text(now)))
+                res.warnings.push_back("No update can be made from this version later: its list of files could not be written.");
+            if (r.settings.make_update && !list.empty() && read_text(list, text) && gupdate::contents_from_text(text, before)) {
+                const fs::path to = out / (plan.game_name + "-" + file_name_for(before.version) + "-to-" + number + gupdate::kUpdateEnding);
+                gupdate::Made made;
+                if (gupdate::make(before, now, final_dir, to, made, err, [&](float f, const std::string& what) { progress(0.96f + 0.03f * f, what); })) {
+                    res.update = to;
+                    update_bytes = made.bytes;
+                } else {
+                    res.warnings.push_back("The update from " + before.version + " could not be made: " + err);
+                }
+            }
+        }
+    }
+
     progress(1.0f, "Done");
     res.ok = true;
     std::ostringstream m;
     m << plan.title << " " << plan.version << " is ready.\n\n"
       << "Game folder: " << res.folder.string() << "\n";
     if (!res.archive.empty()) m << "To share: " << res.archive.string() << " (" << human_size(fs::file_size(res.archive, ec)) << ")\n";
+    if (!res.update.empty())
+        m << "For players who have " << plan.update_from << ": " << res.update.string() << " (" << human_size(update_bytes)
+          << "). They put it into the game's folder and start the game.\n";
     m << "\n" << plan.files.size() << " project files (" << human_size(plan.bytes) << ")";
     if (!plan.native_scripts.empty() || !plan.csharp_scripts.empty())
     {

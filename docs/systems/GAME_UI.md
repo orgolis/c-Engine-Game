@@ -176,7 +176,8 @@ High, Ultra), `render_scale` (50%, 67%, 75%, 100%), `hold_fps` (Off, 30, 60, 75,
 smaller while the graphics card is too slow for that many frames), `vsync` (On,
 Off -- on restart), `fov` (Camera, 70 .. 110), `mouse_sensitivity` (0.05 .. 10),
 `pad_sensitivity` (0.05 .. 10: how fast the right stick turns the view),
-`invert_y` (On, Off), `language` (the files in `texts/`, below), `fullscreen` (On, Off -- also F11 and, in a game, Alt+Enter), `text_size` (100%, 125%,
+`invert_y` (On, Off), `volume` and one for each bus of the mixer, `volume_music`, `volume_sfx`, `volume_ui`, `volume_voice`,
+`volume_ambience` (100% .. 0%; **Set Setting** also takes `+10` and `-10`), `language` (the files in `texts/`, below), `fullscreen` (On, Off -- also F11 and, in a game, Alt+Enter), `text_size` (100%, 125%,
 150%, 175%, 200%), `colors` (Off, Weak red, Weak green, Weak blue), `subtitles` (On, Off),
 `read_menus` (On, Off) -- these four below, [For who sees or hears less](#for-who-sees-or-hears-less) --, `record_play` (On, Off: the player's games are written
 down, for a crash report; ask them first, [REPLAY.md](REPLAY.md)).
