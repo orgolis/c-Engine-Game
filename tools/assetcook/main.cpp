@@ -11,6 +11,9 @@
 //
 //   assetcook [source_dir] [out_dir] [db_path]
 //   defaults: source=assets/models  out=cooked  db=cooked/cook.db
+//
+// GWS_SHARED_CACHE=<folder or web address>: what another computer has cooked from the same bytes is
+// taken from there, and what is cooked here is given to it (assets/shared_store.h).
 
 #include "asset_pipeline/obj_import.h"     // u8p, path_stem
 #include "asset_pipeline/gltf_import.h"
@@ -20,6 +23,8 @@
 #include "asset_pipeline/cook_db.h"
 #include "asset_pipeline/pak.h"
 #include "asset_pipeline/asset_id.h"
+#include "assets/kept_files.h"
+#include "assets/shared_store.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -34,6 +39,7 @@
 #include <iterator>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -69,7 +75,10 @@ static std::vector<uint8_t> read_file(const std::string& path) {
     return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)),
                                 std::istreambuf_iterator<char>());
 }
+// What has been written for the asset being cooked, for the shared cache. Null: nobody asks.
+static std::vector<std::pair<std::string, std::vector<uint8_t>>>* g_written = nullptr;
 static bool write_file(const std::string& path, const std::vector<uint8_t>& bytes) {
+    if (g_written) g_written->emplace_back(path, bytes);
     std::ofstream f(u8p(path), std::ios::binary);
     if (!f) return false;
     if (!bytes.empty()) f.write(reinterpret_cast<const char*>(bytes.data()),
@@ -91,6 +100,25 @@ static uint64_t hash_deps(const std::vector<std::string>& deps) {
         h ^= part; h *= 1099511628211ull;
     }
     return h;
+}
+
+// ---- cooked files as one piece for the shared cache: each a name, its size and its bytes ----
+
+static void add_number(std::vector<unsigned char>& to, uint64_t n) { for (int i = 0; i < 8; ++i) to.push_back(static_cast<unsigned char>(n >> (8 * i))); }
+static void add_piece(std::vector<unsigned char>& to, const void* p, size_t n) {
+    add_number(to, n);
+    to.insert(to.end(), static_cast<const unsigned char*>(p), static_cast<const unsigned char*>(p) + n);
+}
+// Empty when there is none any more, or less than it says.
+static bool next_piece(const std::vector<unsigned char>& from, size_t& at, std::vector<uint8_t>& out) {
+    if (at > from.size() || from.size() - at < 8) return false;
+    uint64_t n = 0;
+    for (int i = 0; i < 8; ++i) n |= static_cast<uint64_t>(from[at + static_cast<size_t>(i)]) << (8 * i);
+    at += 8;
+    if (n > from.size() - at) return false;
+    out.assign(from.begin() + static_cast<std::ptrdiff_t>(at), from.begin() + static_cast<std::ptrdiff_t>(at + n));
+    at += static_cast<size_t>(n);
+    return true;
 }
 
 // Decode an image file (PNG/JPG/TGA/BMP) and cook it into a `fmt` mipped texture
@@ -234,6 +262,11 @@ int main(int argc, char** argv) {
         return e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".tga" || e == ".bmp";
     };
 
+    gws::assets::use_shared_store({}, true);
+    gws::assets::KeptFiles shared("GWSCOOK1", ".cook", "cooked file");
+    shared.share(&gws::assets::shared_store());
+    size_t from_others = 0;
+
     size_t cooked = 0, skipped = 0, failed = 0;
     for (const auto& entry : fs::directory_iterator(src_dir, ec)) {
         if (!entry.is_regular_file()) continue;
@@ -266,6 +299,46 @@ int main(int argc, char** argv) {
 
         const std::string out_path = out_dir + "/" + path_stem(path) +
                                      (is_img ? ".tex.pak" : ".pak");
+
+        // Cooked elsewhere from the same bytes? First: which other files went into it. Then the
+        // result, by those files as they are here.
+        const std::string named = fs::path(u8p(path)).generic_string();
+        gws::assets::ContentHash by_source;
+        by_source.add(named.data(), named.size());
+        by_source.add(src.data(), src.size());
+        std::vector<std::pair<std::string, std::vector<uint8_t>>> written;
+        g_written = shared.on() ? &written : nullptr;
+        if (shared.on()) {
+            constexpr uint64_t kDeps = uint64_t{1} << 32;
+            const std::vector<unsigned char> known = shared.load(by_source, kCookerVersion | kDeps);
+            std::vector<std::string> deps;
+            std::vector<uint8_t> piece;
+            size_t at = 0;
+            while (next_piece(known, at, piece)) if (!piece.empty()) deps.emplace_back(piece.begin(), piece.end());
+            if (!known.empty()) {
+                const uint64_t dh = hash_deps(deps);
+                gws::assets::ContentHash all = by_source;
+                all.value(dh);
+                const std::vector<unsigned char> made = shared.load(all, kCookerVersion);
+                size_t files = 0;
+                bool good = !made.empty();
+                std::vector<uint8_t> name;
+                for (at = 0; good && next_piece(made, at, name);) {
+                    const std::string to(name.begin(), name.end());
+                    // A bare name: nothing from there may be written anywhere else.
+                    good = next_piece(made, at, piece) && !to.empty() && to.find_first_of("/\\:") == std::string::npos && write_file(out_dir + "/" + to, piece);
+                    ++files;
+                }
+                if (good && files) {
+                    db.record(path, hash, asset_id_from_path(path), is_img ? Tag_CookedTexture : Tag_SceneManifest, kCookerVersion, deps, dh);
+                    std::printf("  shared      %s (%zu files)\n", path.c_str(), files);
+                    ++from_others;
+                    g_written = nullptr;
+                    continue;
+                }
+                written.clear();
+            }
+        }
 
         if (is_obj || is_gltf || is_fbx || is_usd) {
             ImportedScene scene;
@@ -352,13 +425,29 @@ int main(int argc, char** argv) {
             }
         }
         ++cooked;
+        g_written = nullptr;
+        if (const CookRecord* r = db.find(path); r && shared.on()) {
+            std::vector<unsigned char> deps, files;
+            add_piece(deps, "", 0);      // never empty: "it needs no other file" is an answer as well
+            for (const std::string& d : r->deps) add_piece(deps, d.data(), d.size());
+            for (const auto& [to, bytes] : written) {
+                const std::string name = to.substr(out_dir.size() + 1);
+                add_piece(files, name.data(), name.size());
+                add_piece(files, bytes.data(), bytes.size());
+            }
+            gws::assets::ContentHash all = by_source;
+            all.value(r->dep_hash);
+            shared.save(all, kCookerVersion, files);
+            shared.save(by_source, kCookerVersion | (uint64_t{1} << 32), deps);
+        }
     }
+    gws::assets::shared_store().finish();
 
     // Persist the updated DB.
     if (!write_file(db_path, db.save()))
         std::printf("WARNING: failed to write cook db '%s'\n", db_path.c_str());
 
-    std::printf("assetcook done: %zu cooked, %zu skipped, %zu failed, %zu db records\n",
-                cooked, skipped, failed, db.size());
+    std::printf("assetcook done: %zu cooked, %zu from the shared cache, %zu skipped, %zu failed, %zu db records\n",
+                cooked, from_others, skipped, failed, db.size());
     return failed == 0 ? 0 : 1;
 }

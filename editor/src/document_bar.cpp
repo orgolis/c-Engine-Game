@@ -2,6 +2,8 @@
 
 #include <imgui.h>
 
+#include <filesystem>
+
 namespace schizo::editor {
 
 void draw_document_bar(DocumentFile& doc, const char* type_label) {
@@ -24,7 +26,10 @@ void draw_document_bar(DocumentFile& doc, const char* type_label) {
     // The asterisk is the whole point of tracking dirty: without it there is no
     // way to tell a saved document from one with unsaved edits, and the failure
     // is discovered by closing the editor.
-    ImGui::Text("%s%s", doc.path.c_str(), doc.dirty ? " *" : "");
+    const std::filesystem::path at(doc.path), near = at.is_absolute() ? at.lexically_relative(std::filesystem::current_path()) : at;
+    const bool                  ours = !near.empty() && *near.begin() != "..";      // in the project: as the project names it
+    ImGui::Text("%s%s", ours ? near.generic_string().c_str() : doc.path.c_str(), doc.dirty ? " *" : "");
+    if (ours && at.is_absolute() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", doc.path.c_str());
     if (!doc.status.empty()) {
         ImGui::SameLine();
         ImGui::TextDisabled("(%s)", doc.status.c_str());

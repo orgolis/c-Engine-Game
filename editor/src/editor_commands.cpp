@@ -70,6 +70,7 @@ void AddEditorCommands(EditorState& st) {
     window("Material Graph", &EditorState::show_material_graph);
     window("Level Tools", &EditorState::show_level_tools);
     window("Timeline", &EditorState::show_timeline);
+    window("UI Designer", &EditorState::show_ui_designer);
 #ifdef _WIN32      // (elsewhere there is no safe place to keep a sign-in yet: online/account.cpp)
     window("Account and Groups", &EditorState::show_account);
     window("Changes (Git)", &EditorState::show_project_git);

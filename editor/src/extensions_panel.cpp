@@ -83,9 +83,9 @@ void ShowExtensionsPanel(bool* open, ExtensionSystem& sys, CommandRegistry& cmds
         ImGui::TextWrapped(
             "No editor extensions yet.\n\n"
             "An extension is an ordinary script that does \"import engine\" and, from its "
-            "on_start(e) hook, calls engine.register_command(title, category, token). Its "
-            "commands appear here and in "
-            "the command palette (Ctrl+P), and the file reloads whenever you save it.\n\n"
+            "on_start(e) hook, says what it adds: engine.register_command for the command palette "
+            "(Ctrl+P), register_panel for a window, register_menu, register_section for the "
+            "Inspector, register_importer for files. It reloads whenever you save it.\n\n"
             "Press \"New Extension...\" for a working starting point.");
         ImGui::End();
         return;
@@ -98,9 +98,8 @@ void ShowExtensionsPanel(bool* open, ExtensionSystem& sys, CommandRegistry& cmds
         const bool healthy = e.error.empty();
         if (!healthy) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.5f, 0.45f, 1.0f));
         const bool openNode = ImGui::TreeNodeEx(
-            e.name.c_str(), ImGuiTreeNodeFlags_DefaultOpen, "%s  (%s)  -  %zu command(s)%s",
-            e.name.c_str(), e.language.empty() ? "?" : e.language.c_str(),
-            e.commands.size(), healthy ? "" : "  [FAILED]");
+            e.name.c_str(), ImGuiTreeNodeFlags_DefaultOpen, "%s  (%s)%s",
+            e.name.c_str(), e.language.empty() ? "?" : e.language.c_str(), healthy ? "" : "  [FAILED]");
         if (!healthy) ImGui::PopStyleColor();
 
         if (openNode) {
@@ -118,8 +117,21 @@ void ShowExtensionsPanel(bool* open, ExtensionSystem& sys, CommandRegistry& cmds
                 ImGui::SameLine();
                 if (ImGui::SmallButton(("Run##" + title).c_str())) cmds.run_by_title(title);
             }
-            if (e.commands.empty() && healthy)
-                ImGui::TextDisabled("loaded, but registered no commands");
+            for (size_t p = 0; p < e.panels.size(); ++p) {
+                ImGui::BulletText("%s  (window)", e.panels[p].title.c_str());
+                ImGui::SameLine();
+                if (ImGui::SmallButton((std::string(e.panels[p].open ? "Close" : "Open") + "##panel" + std::to_string(p)).c_str())) sys.show(i, p, !e.panels[p].open);
+            }
+            for (const auto& m : e.menus) ImGui::BulletText("Extensions/%s  (menu)", m.path.c_str());
+            for (const auto& s : e.sections)
+                ImGui::BulletText("%s  (in the Inspector, %s)", s.title.c_str(), s.component.empty() ? "every object" : s.component.c_str());
+            for (const auto& r : e.readers) {
+                std::string endings;
+                for (const auto& end : r.endings) endings += " " + end;
+                ImGui::BulletText("reads%s  (drop such a file on the editor)", endings.c_str());
+            }
+            if (e.commands.empty() && e.panels.empty() && e.menus.empty() && e.sections.empty() && e.readers.empty() && healthy)
+                ImGui::TextDisabled("loaded, but it adds nothing");
 
             if (ImGui::SmallButton("Reload")) sys.reload(i, cmds, api);
             ImGui::SameLine();

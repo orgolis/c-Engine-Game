@@ -9,4 +9,10 @@ struct RenderSettings;
 /// True when the setting has another value: it has to be saved.
 bool model_memory_setting(RenderSettings& settings, const AssetMeshCache& models);
 
+/// The place several computers share (assets/shared_store.h): where it is, and what came from it.
+bool shared_cache_setting(RenderSettings& settings);
+/// Finished models and collision shapes are looked for there before they are made, and given to it.
+/// At the start and when the setting has changed.
+void use_shared_cache(const RenderSettings& settings);
+
 }  // namespace schizo::editor

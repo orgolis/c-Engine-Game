@@ -6,7 +6,7 @@
 add_executable(assetcook
     assetcook/main.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../engine/core/asset_pipeline/gltf_import.cpp)
-target_link_libraries(assetcook PRIVATE gws_model_import bc7enc stb_image tinygltf)
+target_link_libraries(assetcook PRIVATE gws_model_import bc7enc stb_image tinygltf gws_assets)
 target_compile_features(assetcook PRIVATE cxx_std_20)
 
 # Self-contained on MinGW so the CLI runs without the toolchain's runtime DLLs
@@ -912,7 +912,8 @@ endif()
 # (editor/include/game_export.h): settings, patterns, the plan, game.ini, the
 # icon file, and a whole export read back -- the folder, the manifest, scripts
 # built, icon and version inside the program, no console window, the .zip.
-add_executable(export_check export_check/main.cpp ${CMAKE_SOURCE_DIR}/editor/src/game_export.cpp ../engine/core/assets/project_links.cpp)
+add_executable(export_check export_check/main.cpp ${CMAKE_SOURCE_DIR}/editor/src/game_export.cpp
+    ../engine/core/assets/project_links.cpp ../engine/core/assets/asset_credits.cpp)
 target_include_directories(export_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include ../engine/core/assets)
 target_link_libraries(export_check PRIVATE stb_image gws_platform)
 target_compile_features(export_check PRIVATE cxx_std_20)
@@ -1343,7 +1344,7 @@ target_compile_features(crash_check PRIVATE cxx_std_20)
 # everything the engine does without a GUI — the check suite, cooking,
 # validation, builds — with --json on every command so CI, scripts and external
 # agents are first-class callers. Links nothing: it drives the sibling tools.
-add_executable(gws gws/main.cpp ../engine/core/assets/project_links.cpp)
+add_executable(gws gws/main.cpp ../engine/core/assets/project_links.cpp ../engine/core/assets/asset_credits.cpp)
 target_include_directories(gws PRIVATE ../engine/core/assets)
 target_link_libraries(gws PRIVATE gws_platform)   # diagnostics dir, shared with the editor
 target_compile_features(gws PRIVATE cxx_std_20)
@@ -1359,6 +1360,24 @@ target_include_directories(projectlinks_check PRIVATE ../engine/core/assets)
 target_compile_features(projectlinks_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(projectlinks_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+# sharedstore_check: finished work several computers have together
+# (assets/shared_store.h): what one has made, the next one finds.
+add_executable(sharedstore_check sharedstore_check/main.cpp)
+target_link_libraries(sharedstore_check PRIVATE gws_assets)
+target_compile_features(sharedstore_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(sharedstore_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+# credits_check: who made a project's models, pictures and sounds
+# (assets/asset_credits.h). Driven by `gws credits`, the export, the editor.
+add_executable(credits_check credits_check/main.cpp ../engine/core/assets/asset_credits.cpp)
+target_include_directories(credits_check PRIVATE ../engine/core/assets)
+target_compile_features(credits_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(credits_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
 # worldgen: a whole world from a preset, as a scene, without the editor

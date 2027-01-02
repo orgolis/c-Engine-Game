@@ -62,6 +62,20 @@ void EditObject(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& o
 /// And for the scene's own settings: the sky, the fog.
 void EditScene(EditorState& st, const std::function<void()>& change);
 
+/// An object as it was before something changed it that does not say what: an extension.
+struct ObjectWas {
+    std::shared_ptr<schizo::scene::Entity> object;
+    schizo::editor::ObjectState            state;
+    std::vector<std::uint8_t>              gameplay;      // its gameplay components
+    glm::vec3                              moved{0.0f};   // by World Streaming
+
+    static ObjectWas now(const EditorState& st, std::shared_ptr<schizo::scene::Entity> object);
+    bool             differs(const EditorState& st) const;
+};
+/// Everything that is different on these objects since then is one undo step. It leaves what is
+/// being changed by hand open. Returns on how many of them something is.
+std::size_t PushChangesSince(EditorState& st, const std::vector<ObjectWas>& before, const std::string& what);
+
 /// A step with functions of its own, for what an object's text does not have (its ground, its
 /// plants, its path). They are given the object when it is where it was: in the open scene, or
 /// in the prefab that is open in the Inspector, whose file is then written. Otherwise nothing

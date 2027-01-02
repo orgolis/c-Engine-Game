@@ -3,6 +3,30 @@
 A game's menus, HUD and screens are files in its project (`.ui`), shown and
 hidden by its scripts. Nothing about a particular game's UI is in the engine.
 
+## The UI Designer
+
+Double-click a `.ui` file in the Asset Browser, or open **View > UI Designer** and choose one
+there. A new one: the same window ("A new screen"), or **New > Authoring > Menu or HUD** in
+the Asset Browser. The engine's own screens (shop, journal, map ...) can be taken into the
+project from there too, to change them.
+
+- **Add** puts a button, a text, a box, a bar ... on the screen. Drag it where it belongs, drag
+  its handles to make it larger. Edges and middles of the others hold it; **Alt** moves freely,
+  **Shift** moves straight.
+- **Several at once:** drag a box around them, or Ctrl+click. They can be lined up and spread
+  with the same gaps.
+- **On the right** is everything that can be said about what is picked: text, colours, what a
+  click does. Nothing picked: the screen itself (does it take the mouse, does the game stand still).
+- **Hangs from** is the point of the screen it keeps its distance to. The list with `16:9` shows
+  the same screen in other shapes: look whether everything is still where it belongs.
+- **Keys:** arrows move by 1 (Shift: 10), Ctrl+D doubles, Ctrl+C / Ctrl+V also between two
+  screens, Delete, Ctrl+Z / Ctrl+Y, Ctrl+S. A click on what is picked already picks what lies under it.
+- Live values show examples; **Example values** off shows their names.
+- Saved while the game runs, a screen that is shown changes at once.
+
+The designer writes the text file described below. Comments, and words it does not know,
+stay as they are, so a file can be changed by hand and in the designer in turn.
+
 ## A UI document
 
 One widget per line, values as `key=value`, `#` starts a comment:

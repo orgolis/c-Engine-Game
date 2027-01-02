@@ -5,11 +5,13 @@
 // ============================================================================
 #include "ui/ui_document.h"
 #include "ui/rich_text.h"
+#include "ui/ui_source.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 using namespace schizo::ui;
 
@@ -422,6 +424,81 @@ int main() {
         check("marks: what is none stays text", l[0].pieces.size() == 1 && l[0].pieces[0].text == "a < b and <x> c");
         l = lay_out("one two <s=2>three</s> four\nfive", 20.0f, false, 80.0f, ten);
         check("marks: lines end between words, and at \\n", l.size() == 4 && l[0].pieces[0].text == "one two" && l[1].pieces[0].text == "three" && l[1].h == 40.0f && l[3].pieces[0].text == "five");
+    }
+
+    {   // The designer's side: the same file, changed one value at a time.
+        const std::string file =
+            "# ui/pause.ui -- the pause menu\r\n"
+            "ui modal layer=30\r\n"
+            "\r\n"
+            "panel  id=dim     anchor=fill color=0,0,0,0.6   # behind it all\r\n"
+            "label  id=title   anchor=center x=0 y=-210 w=480 h=80 text=\"Paused\" size=60 glow=2\r\n"
+            "list   id=bag     anchor=top_left w=300 h=200\r\n"
+            "row    list=bag   text=\"Potion | 3\"\r\n"
+            "row    list=bag   text=\"Rope | 1\"\r\n"
+            "button id=use     anchor=bottom_right x=-20 y=-20 w=200 h=50 text=\"Use {bag.name}\" does=\"use bag\"";
+        UiSource s(file);
+        check("source: what is read is written back, letter for letter", s.text() == file);
+        check("source: its elements, in drawing order", s.elements() == std::vector<int>{3, 4, 5, 8} && s.kind(4) == "label" && s.get_or(4, "text", "") == "Paused");
+
+        // A click on an element finds the line, and its place is the one the game draws it at.
+        auto doc = parse_ui_document(file);
+        doc->canvas.layout(1920.0f, 1080.0f);
+        bool same = doc->placed.size() == 4;
+        for (const auto& p : doc->placed) {
+            const UiRect r = s.placed(p.line, 1920.0f, 1080.0f), &q = p.widget->rect;
+            same = same && close_to(r.x, q.x) && close_to(r.y, q.y) && close_to(r.w, q.w) && close_to(r.h, q.h);
+        }
+        check("source: an element is where the game draws it", same);
+
+        // Moved 100 to the right: one number of one line is another one.
+        UiRect r = s.placed(4, 1920.0f, 1080.0f);
+        r.x += 100.0f;
+        s.place(4, r, 1920.0f, 1080.0f);
+        std::string want = file;
+        want.replace(want.find("x=0 y=-210"), 3, "x=100");
+        check("source: moving writes one number and leaves the rest", s.text() == want);
+        s.set(3, "color", std::string("0,0,0,0.8"));
+        check("source: the comment behind a line stays", s.line(3) == "panel  id=dim     anchor=fill color=0,0,0,0.8   # behind it all");
+        s.set(3, "radius", 8.0f);
+        check("source: a new value goes before the comment", s.line(3) == "panel  id=dim     anchor=fill color=0,0,0,0.8 radius=8   # behind it all");
+        s.remove(3, "radius");
+        s.set(4, "text", std::string("Stop"));
+        check("source: quotes stay quotes, unknown words stay", s.line(4) == "label  id=title   anchor=center x=100 y=-210 w=480 h=80 text=\"Stop\" size=60 glow=2");
+
+        // Another anchor, another size: it stays where it is, on every one of them.
+        bool stays = true;
+        for (const char* a : kUiAnchors) {
+            const UiRect was = s.placed(4, 1920.0f, 1080.0f);
+            s.set_anchor(4, a, 1920.0f, 1080.0f);
+            const UiRect is = s.placed(4, 1920.0f, 1080.0f);
+            stays = stays && s.get_or(4, "anchor", "") == a && close_to(was.x, is.x) && close_to(was.y, is.y) && close_to(was.w, is.w) && close_to(was.h, is.h);
+        }
+        check("source: hung from another point it stays where it is", stays);
+        s.set_anchor(4, "bottom", 1920.0f, 1080.0f);
+        const UiRect to{300.0f, 100.0f, 250.0f, 70.0f};
+        s.place(4, to, 1920.0f, 1080.0f);
+        const UiRect is = s.placed(4, 1920.0f, 1080.0f);
+        check("source: a handle moves one edge", close_to(is.x, 300.0f) && close_to(is.y, 100.0f) && close_to(is.w, 250.0f) && close_to(is.h, 70.0f));
+
+        s.rename(5, "goods");
+        check("source: a new name is known everywhere in the file", s.get_or(6, "list", "") == "goods" && s.get_or(8, "text", "") == "Use {goods.name}" && s.get_or(8, "does", "") == "use goods");
+        check("source: a name nobody has", s.free_id("use") == "use2" && s.free_id("x1") == "x1");
+        s.set_rows(5, {"Potion | 4", "Rope | 1", "Iron | 7"});
+        check("source: the lines of a list", s.rows(5) == std::vector<std::string>{"Potion | 4", "Rope | 1", "Iron | 7"} && s.kind(9) == "button");
+        const int now = s.move(5, 3);
+        check("source: a list takes its lines along", now == 3 && s.kind(4) == "row" && s.rows(3).size() == 3 && s.kind(7) == "panel" && parse_ui_document(s.text())->errors.empty());
+        s.erase(3);
+        check("source: and they go with it", s.elements().size() == 3 && s.text().find("row") == std::string::npos);
+        s.set_option("pause", true);
+        s.set_option("modal", false);
+        s.set_option_value("layer", "5");
+        const auto after = parse_ui_document(s.text());
+        check("source: the screen's own options", s.line(1) == "ui pause layer=5" && after->pause && !after->modal && after->layer == 5);
+        UiSource empty{std::string()};
+        empty.set_option("modal", true);
+        empty.insert(-1, "button id=a");
+        check("source: an empty file", empty.text() == "ui modal\nbutton id=a\n");
     }
 
     auto bad = parse_ui_document("ui modal sideways\nslider id=s\nlabel id=l anchor=middle text=hi\nbutton text=\"No id\"\n");

@@ -894,6 +894,7 @@ void VulkanDevice::create_logical_device() {
     {
         VkPhysicalDeviceFeatures supported{};
         vkGetPhysicalDeviceFeatures(physical_device, &supported);
+        if (supported.textureCompressionBC) device_features.textureCompressionBC = VK_TRUE;      // pictures and the sky
         if (supported.samplerAnisotropy) {
             device_features.samplerAnisotropy = VK_TRUE;
             anisotropy_enabled_ = true;

@@ -6,7 +6,7 @@ One shared C table is exposed identically to all three scripting backends (Pytho
 so every verb below is callable from any of them. The table is the contract: its layout is
 static_asserted, and adding a verb once exposes it everywhere.
 
-**183 verbs** exposed.
+**204 verbs** exposed.
 
 | signature | notes |
 |---|---|
@@ -193,4 +193,25 @@ static_asserted, and adding a verb once exposes it everywhere.
 | `bool  (*play_cutscene)(void* ctx, const char* path)` | Cutscenes (0.9.68; engine.cutscene): a .seq file of the project, seen by everybody in an online game. |
 | `void  (*skip_cutscene)(void* ctx)` |  |
 | `bool  (*cutscene_plays)(void* ctx)` |  |
+| `void (*register_panel)(void* ctx, const char* title, const char* token)` | on_start; `token` names the function of the script that draws the window, runs the entry, or reads the file. |
+| `void (*register_menu)(void* ctx, const char* path, const char* token)` | "Level/Count lamps": an entry in the menu Extensions |
+| `void (*register_section)(void* ctx, const char* component, const char* title, const char* token)` | "Light"; "" for every object |
+| `void (*register_importer)(void* ctx, const char* endings, const char* token)` | ".csv .tsv": files dropped on the editor |
+| `int (*import_source)(void* ctx, char* out, int size)` | the file that is being imported |
+| `int (*read_file)(void* ctx, const char* path, char* out, int size)` | its length, -1: cannot be read. In the project, or the one that is imported |
+| `bool (*write_file)(void* ctx, const char* path, const char* text, int length)` | in the project only |
+| `void (*rename_entity)(void* ctx, unsigned e, const char* name)` |  |
+| `void (*panel_text)(void* ctx, const char* text, const char* style)` | "", "title", "quiet", "warning" |
+| `bool (*panel_button)(void* ctx, const char* label)` |  |
+| `bool (*panel_checkbox)(void* ctx, const char* label, bool* value)` |  |
+| `bool (*panel_number)(void* ctx, const char* label, float* value, float lowest, float highest)` | both 0: any number |
+| `bool (*panel_whole)(void* ctx, const char* label, int* value, int lowest, int highest)` |  |
+| `bool (*panel_input)(void* ctx, const char* label, char* text, int size)` |  |
+| `bool (*panel_color)(void* ctx, const char* label, float rgb[3])` |  |
+| `bool (*panel_choice)(void* ctx, const char* label, int* index, const char* lines)` | one line of `lines` for each |
+| `bool (*panel_list)(void* ctx, const char* label, int* index, const char* lines, int shown)` | so many lines high |
+| `bool (*panel_fold)(void* ctx, const char* label)` | true while it is open |
+| `void (*panel_same_line)(void* ctx)` | the next part beside the last one |
+| `void (*panel_line)(void* ctx)` |  |
+| `void (*panel_hint)(void* ctx, const char* text)` | what the last part says when the mouse is on it |
 

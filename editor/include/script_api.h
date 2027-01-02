@@ -401,6 +401,30 @@ struct ScriptApi {
     bool  (*play_cutscene)(void* ctx, const char* path) = nullptr;
     void  (*skip_cutscene)(void* ctx) = nullptr;
     bool  (*cutscene_plays)(void* ctx) = nullptr;
+    // Windows, menus, Inspector sections and importers of an editor extension (0.9.71; docs/systems/EXTENSIONS.md). Registered in
+    // on_start; `token` names the function of the script that draws the window, runs the entry, or reads the file.
+    void (*register_panel)(void* ctx, const char* title, const char* token) = nullptr;
+    void (*register_menu)(void* ctx, const char* path, const char* token) = nullptr;    // "Level/Count lamps": an entry in the menu Extensions
+    void (*register_section)(void* ctx, const char* component, const char* title, const char* token) = nullptr;    // "Light"; "" for every object
+    void (*register_importer)(void* ctx, const char* endings, const char* token) = nullptr;    // ".csv .tsv": files dropped on the editor
+    int (*import_source)(void* ctx, char* out, int size) = nullptr;    // the file that is being imported
+    int (*read_file)(void* ctx, const char* path, char* out, int size) = nullptr;    // its length, -1: cannot be read. In the project, or the one that is imported
+    bool (*write_file)(void* ctx, const char* path, const char* text, int length) = nullptr;    // in the project only
+    void (*rename_entity)(void* ctx, uint32_t e, const char* name) = nullptr;
+    // The parts of a window, in the order they are called; only in a function that draws. True: clicked, or changed.
+    void (*panel_text)(void* ctx, const char* text, const char* style) = nullptr;    // "", "title", "quiet", "warning"
+    bool (*panel_button)(void* ctx, const char* label) = nullptr;
+    bool (*panel_checkbox)(void* ctx, const char* label, bool* value) = nullptr;
+    bool (*panel_number)(void* ctx, const char* label, float* value, float lowest, float highest) = nullptr;    // both 0: any number
+    bool (*panel_whole)(void* ctx, const char* label, int* value, int lowest, int highest) = nullptr;
+    bool (*panel_input)(void* ctx, const char* label, char* text, int size) = nullptr;
+    bool (*panel_color)(void* ctx, const char* label, float rgb[3]) = nullptr;
+    bool (*panel_choice)(void* ctx, const char* label, int* index, const char* lines) = nullptr;    // one line of `lines` for each
+    bool (*panel_list)(void* ctx, const char* label, int* index, const char* lines, int shown) = nullptr;    // so many lines high
+    bool (*panel_fold)(void* ctx, const char* label) = nullptr;    // true while it is open
+    void (*panel_same_line)(void* ctx) = nullptr;    // the next part beside the last one
+    void (*panel_line)(void* ctx) = nullptr;
+    void (*panel_hint)(void* ctx, const char* text) = nullptr;    // what the last part says when the mouse is on it
 
 };
 

@@ -1,4 +1,5 @@
 #include "kept_files.h"
+#include "shared_store.h"
 
 #include <spdlog/spdlog.h>
 
@@ -83,9 +84,14 @@ void KeptFiles::use(fs::path folder, uint64_t max_bytes) {
     counted_ = false;
 }
 
+void KeptFiles::share(SharedStore* with) {
+    std::lock_guard<std::mutex> lk(m_);
+    shared_ = with;
+}
+
 bool KeptFiles::on() const {
     std::lock_guard<std::mutex> lk(m_);
-    return !folder_.empty();
+    return !folder_.empty() || (shared_ && shared_->on());
 }
 
 KeptFiles::Counts KeptFiles::counts() const {
@@ -93,66 +99,100 @@ KeptFiles::Counts KeptFiles::counts() const {
     return counts_;
 }
 
-fs::path KeptFiles::file_of(const fs::path& folder, ContentHash key, uint64_t version) const {
+std::string KeptFiles::name_of(ContentHash key, uint64_t version) const {
     key.value(version);
     char name[40];
     std::snprintf(name, sizeof name, "%016llx%016llx", static_cast<unsigned long long>(key.a), static_cast<unsigned long long>(key.b));
-    return folder / (std::string(name) + kept_);
+    return std::string(name) + kept_;
 }
 
 std::vector<unsigned char> KeptFiles::load(const ContentHash& key, uint64_t version) {
     fs::path folder;
-    { std::lock_guard<std::mutex> lk(m_); folder = folder_; }
-    if (folder.empty()) return {};
-    const fs::path file = file_of(folder, key, version);
+    SharedStore* shared;
+    { std::lock_guard<std::mutex> lk(m_); folder = folder_; shared = shared_; }
+    const std::string name = name_of(key, version);
     std::vector<unsigned char> contents;
-    bool good = false;
-    {
-        std::ifstream f(file, std::ios::binary | std::ios::ate);
-        if (!f) return {};
-        const std::streamoff size = f.tellg();
-        Header h;
-        f.seekg(0);
-        // The room for the contents is asked for by what is there, not by what the file says.
-        if (size > static_cast<std::streamoff>(sizeof h) && f.read(reinterpret_cast<char*>(&h), sizeof h) &&
-            h.size == static_cast<uint64_t>(size) - sizeof h) {
-            contents.resize(static_cast<size_t>(h.size));
-            if (f.read(reinterpret_cast<char*>(contents.data()), static_cast<std::streamsize>(contents.size()))) {
-                const Header want = header_for(magic_, key, version, contents);
-                good = std::memcmp(&h, &want, sizeof h) == 0;
+    if (!folder.empty()) {
+        const fs::path file = folder / name;
+        bool there = false, good = false;
+        {
+            std::ifstream f(file, std::ios::binary | std::ios::ate);
+            there = static_cast<bool>(f);
+            const std::streamoff size = there ? static_cast<std::streamoff>(f.tellg()) : 0;
+            Header h;
+            if (there) f.seekg(0);
+            // The room for the contents is asked for by what is there, not by what the file says.
+            if (size > static_cast<std::streamoff>(sizeof h) && f.read(reinterpret_cast<char*>(&h), sizeof h) &&
+                h.size == static_cast<uint64_t>(size) - sizeof h) {
+                contents.resize(static_cast<size_t>(h.size));
+                if (f.read(reinterpret_cast<char*>(contents.data()), static_cast<std::streamsize>(contents.size()))) {
+                    const Header want = header_for(magic_, key, version, contents);
+                    good = std::memcmp(&h, &want, sizeof h) == 0;
+                }
             }
         }
-    }
-    std::error_code ec;
-    if (good) fs::last_write_time(file, fs::file_time_type::clock::now(), ec);   // used: it is not the next to go
-    else {
-        spdlog::warn("[cache] a kept {} is damaged or not one of ours; it is made again", what_);
+        std::error_code ec;
+        if (good) fs::last_write_time(file, fs::file_time_type::clock::now(), ec);   // used: it is not the next to go
+        else if (there) spdlog::warn("[cache] a kept {} is damaged or not one of ours; it is made again", what_);
+        if (there) {
+            std::lock_guard<std::mutex> lk(m_);
+            ++(good ? counts_.found : counts_.refused);
+        }
+        if (good) return contents;
         contents.clear();
     }
+    std::vector<unsigned char> whole;
+    if (!shared || !shared->get(name, whole)) return {};
+    Header h;
+    if (whole.size() > sizeof h) {
+        std::memcpy(&h, whole.data(), sizeof h);
+        contents.assign(whole.begin() + sizeof h, whole.end());
+        const Header want = header_for(magic_, key, version, contents);
+        if (std::memcmp(&h, &want, sizeof h) == 0) {
+            if (!folder.empty()) write(folder, name, whole);
+            std::lock_guard<std::mutex> lk(m_);
+            ++counts_.from_others;
+            return contents;
+        }
+    }
+    spdlog::warn("[cache] a {} in the shared cache is damaged; it is made here", what_);
     std::lock_guard<std::mutex> lk(m_);
-    ++(good ? counts_.found : counts_.refused);
-    return contents;
+    ++counts_.refused;
+    return {};
 }
 
 void KeptFiles::save(const ContentHash& key, uint64_t version, const std::vector<unsigned char>& contents) {
-    const uint64_t bytes = sizeof(Header) + contents.size();
     fs::path folder;
+    SharedStore* shared;
     {
         std::lock_guard<std::mutex> lk(m_);
-        if (folder_.empty() || contents.empty() || bytes > max_bytes_) return;
         folder = folder_;
+        shared = shared_ && shared_->on() ? shared_ : nullptr;
+    }
+    if (contents.empty() || (folder.empty() && !shared)) return;
+    const Header h = header_for(magic_, key, version, contents);
+    std::vector<unsigned char> whole(sizeof h + contents.size());
+    std::memcpy(whole.data(), &h, sizeof h);
+    std::memcpy(whole.data() + sizeof h, contents.data(), contents.size());
+    const std::string name = name_of(key, version);
+    if (!folder.empty()) write(folder, name, whole);
+    if (shared) shared->put(name, std::move(whole));
+}
+
+void KeptFiles::write(const fs::path& folder, const std::string& name, const std::vector<unsigned char>& whole) {
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        if (whole.size() > max_bytes_) return;
     }
     std::error_code ec;
     fs::create_directories(folder, ec);
-    const fs::path file = file_of(folder, key, version);
+    const fs::path file = folder / name;
     fs::path half = file;
     half += own_ending(half_);
-    const Header h = header_for(magic_, key, version, contents);
     bool written = false;
     {
         std::ofstream f(half, std::ios::binary | std::ios::trunc);
-        f.write(reinterpret_cast<const char*>(&h), sizeof h);
-        f.write(reinterpret_cast<const char*>(contents.data()), static_cast<std::streamsize>(contents.size()));
+        f.write(reinterpret_cast<const char*>(whole.data()), static_cast<std::streamsize>(whole.size()));
         f.close();
         written = !f.fail();
     }
@@ -168,7 +208,7 @@ void KeptFiles::save(const ContentHash& key, uint64_t version, const std::vector
     }
     std::lock_guard<std::mutex> lk(m_);
     ++counts_.written;
-    bytes_ += bytes;
+    bytes_ += whole.size();
     if (folder == folder_ && (!counted_ || bytes_ > max_bytes_)) make_room();
 }
 

@@ -2,6 +2,7 @@
 
 #include "game_export.h"
 
+#include "asset_credits.h"
 #include "project_links.h"
 
 #include <stb_image.h>   // declarations; the implementation is linked from the renderer (or the check)
@@ -265,6 +266,8 @@ const std::vector<std::string>& default_excludes() {
         "*.schizo",
         // this file
         "config/export.ini",
+        // who made what: a player gets CREDITS.txt made from it
+        "config/credits.txt",
         // authoring files
         "*.blend", "*.blend1", "*.psd", "*.kra", "*.xcf", "*.spp", "*.ztl", "*.max", "*.ma", "*.mb", "*.c4d",
         // leftovers
@@ -456,6 +459,14 @@ Plan make_plan(const fs::path& project_dir, const std::string& project_name,
             else ++more;
         }
         if (more > 0) plan.warnings.push_back("... and " + std::to_string(more) + " more names of files that are not there (View > Check Project lists them).");
+    }
+
+    // Who made the models, pictures and sounds that go in, and whether the game may have them.
+    {
+        const auto r = gws::assets::credit_report(gws::assets::Credits::read(project_dir), plan.files);
+        plan.credits = gws::assets::credits_text(plan.title, r);
+        for (auto& w : gws::assets::credit_warnings(r)) plan.warnings.push_back(std::move(w));
+        if (!r.nothing_said.empty()) plan.warnings.back() += r.no_maker.empty() && r.not_for_sale.empty() ? " View > Check Project > Credits is where to say it." : "";
     }
 
     // The scripts to build: the C++ and C# files the game names -- a scene's
@@ -1079,7 +1090,9 @@ Result run(const Request& r) {
            << "Needs: 64-bit Windows 10 or 11 and a graphics card with Vulkan.\n";
         if (!plan.csharp_scripts.empty()) rd << "Also needs: the .NET 9 runtime (https://dotnet.microsoft.com/download).\n";
         rd << "\nMade with GameWorldshaper " << r.engine_version << " -- licences in the licenses folder.\n";
+        if (!plan.credits.empty()) rd << "Who made what is in it: CREDITS.txt.\n";
         if (!write_text(partial / "README.txt", rd.str())) return fail("Cannot write README.txt");
+        if (!plan.credits.empty() && !write_text(partial / "CREDITS.txt", plan.credits)) return fail("Cannot write CREDITS.txt");
     }
 
     // 6. In place of an earlier export.

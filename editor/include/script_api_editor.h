@@ -97,6 +97,12 @@ struct EditorScriptCtx {
     std::function<uint32_t()>               get_selection;
     std::function<void(uint32_t)>           set_selection;
     std::function<void(const std::string&)> set_status;
+    // So that what an extension does can be undone (extension_edits.h): called before an object is
+    // changed, round what makes objects, and in place of placing a prefab and of deleting.
+    std::function<void(uint32_t)>                                                                before_change;
+    std::function<void(const std::function<void()>& make)>                                       make_objects;
+    std::function<uint32_t(const std::string& file, const glm::vec3& at, const glm::quat& turn)> place_prefab;
+    std::function<void(uint32_t)>                                                                remove_object;
 };
 
 /// Fill `api` with the editor implementations bound to `ctx`. Call once; the

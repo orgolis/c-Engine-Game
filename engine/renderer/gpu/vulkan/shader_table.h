@@ -30,6 +30,7 @@
 #include "debug_lines_spirv.h"
 #include "lens_spirv.h"
 #include "motion_spirv.h"
+#include "bc6h_encode_spirv.h"
 #include "equirect_to_cubemap_spirv.h"
 #include "foliage_voxel_spirv.h"
 #include "froxel_fog_spirv.h"
@@ -186,6 +187,7 @@
     GWS_SHADER_ROW(X, "post_proc_colorfx.frag", "", kColorFxFragSpv)                                          \
     GWS_SHADER_ROW(X, "post_proc_fxaa.frag", "", kFxaaFragSpv)                                                \
     GWS_SHADER_ROW(X, "equirect_to_cubemap.comp", "", kEquirectToCubemapSpv)                                  \
+    GWS_SHADER_ROW(X, "bc6h_encode.comp", "", kBc6hEncodeSpv)                                                 \
     GWS_SHADER_ROW(X, "ibl_brdf_lut.comp", "", kIblBrdfLutSpv)                                                \
     GWS_SHADER_ROW(X, "ibl_irradiance.comp", "", kIblIrradianceSpv)                                           \
     GWS_SHADER_ROW(X, "ibl_prefilter_env.comp", "", kIblPrefilterEnvSpv)

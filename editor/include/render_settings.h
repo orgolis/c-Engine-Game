@@ -116,6 +116,11 @@ struct RenderSettings {
     /// In no preset: it depends on the card.
     int model_memory_mb = 0;
 
+    /// A folder or web address where several computers keep finished models and collision shapes
+    /// together (assets/shared_store.h); empty: none. In no preset.
+    std::string shared_cache;
+    bool        shared_cache_give = true;      // and put there what is made here
+
     /// Take hardware ray tracing when the device offers it.
     ///
     /// The single most expensive thing measured in this engine. On an RTX 3060

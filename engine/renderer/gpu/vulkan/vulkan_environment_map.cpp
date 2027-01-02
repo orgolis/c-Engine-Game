@@ -6,6 +6,7 @@
 #include "vulkan_environment_map.h"
 #include "gpu_memory.h"
 #include "vulkan_device.h"
+#include "bc6h_encode_spirv.h"
 #include "equirect_to_cubemap_spirv.h"
 #include "ibl_irradiance_spirv.h"
 #include "ibl_prefilter_env_spirv.h"
@@ -13,10 +14,12 @@
 
 #include <glm/glm.hpp>
 #include <glm/gtc/constants.hpp>
+#include <glm/gtc/packing.hpp>
 #include <stb_image.h>
 
 #include <spdlog/spdlog.h>
 #include "profiler/profiler.h"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -29,20 +32,6 @@ namespace gws::renderer::gpu {
 namespace {
 
 constexpr VkFormat kCubemapFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-
-// Tiny IEEE-754 single → half. Doesn't handle subnormals / NaN robustly —
-// fine for slowly-varying gradient data, never used for HDR file loads
-// (those go through the compute shader instead).
-inline uint16_t float_to_half(float v) {
-    uint32_t bits;
-    std::memcpy(&bits, &v, sizeof(bits));
-    const uint32_t sign     = (bits >> 31) & 0x1;
-    int32_t       exp_bits  = static_cast<int32_t>((bits >> 23) & 0xff) - 127 + 15;
-    uint32_t      mant_bits = (bits >> 13) & 0x3ff;
-    if (exp_bits <= 0)  return static_cast<uint16_t>(sign << 15);
-    if (exp_bits >= 31) return static_cast<uint16_t>((sign << 15) | (31 << 10));
-    return static_cast<uint16_t>((sign << 15) | (exp_bits << 10) | mant_bits);
-}
 
 // One-time-submit helper: allocate primary cmd, beginRecording, run lambda,
 // submit, wait, free. Mirrors the same pattern as `vulkan_texture.cpp` so
@@ -77,23 +66,6 @@ void run_one_time_command(VulkanDevice* device, Fn&& fn) {
     vkFreeCommandBuffers(vk, pool, 1, &cmd);
 }
 
-// Same face-axis convention as the compute shader, in CPU space. Used by
-// the procedural fallback to walk each face's pixels.
-glm::vec3 face_direction(uint32_t face, uint32_t x, uint32_t y, uint32_t size) {
-    const float u = ((static_cast<float>(x) + 0.5f) / static_cast<float>(size)) * 2.0f - 1.0f;
-    const float v = ((static_cast<float>(y) + 0.5f) / static_cast<float>(size)) * 2.0f - 1.0f;
-    glm::vec3 d;
-    switch (face) {
-        case 0: d = { 1.0f, -v, -u}; break; // +X
-        case 1: d = {-1.0f, -v,  u}; break; // -X
-        case 2: d = {  u,   1.0f,  v}; break; // +Y
-        case 3: d = {  u,  -1.0f, -v}; break; // -Y
-        case 4: d = {  u,  -v,  1.0f}; break; // +Z
-        default:d = { -u,  -v, -1.0f}; break; // -Z
-    }
-    return glm::normalize(d);
-}
-
 // Match the palette of the gradient fragment shader so the procedural
 // fallback cubemap is visually identical to "session 1's" inline sky.
 glm::vec3 gradient_for_dir(const glm::vec3& d) {
@@ -108,45 +80,60 @@ glm::vec3 gradient_for_dir(const glm::vec3& d) {
 
 // ---- Construction helpers --------------------------------------------------
 
-std::unique_ptr<VulkanEnvironmentMap>
-VulkanEnvironmentMap::create_procedural(VulkanDevice* device, uint32_t face_size) {
-    GWS_PROFILE_ZONE("env_map.procedural");
-    if (device == nullptr || face_size == 0) return nullptr;
+std::unique_ptr<VulkanEnvironmentMap> VulkanEnvironmentMap::empty(VulkanDevice* device) {
+    if (device == nullptr) return nullptr;
     auto em = std::unique_ptr<VulkanEnvironmentMap>(new VulkanEnvironmentMap());
-    em->device_    = device;
-    em->face_size_ = face_size;
-    if (!em->create_cubemap_image(kCubemapFormat)) return nullptr;
-    if (!em->create_sampler())                      return nullptr;
-    em->upload_procedural_faces();
-    spdlog::info("VulkanEnvironmentMap: procedural cubemap built ({}^2 per face)", face_size);
+    em->device_ = device;
+    VkFormatProperties can{};
+    vkGetPhysicalDeviceFormatProperties(device->get_physical_device(), VK_FORMAT_BC6H_UFLOAT_BLOCK, &can);
+    constexpr VkFormatFeatureFlags kNeeded = VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    em->packed_    = (can.optimalTilingFeatures & kNeeded) == kNeeded;
+    em->face_size_ = em->packed_ ? kFace : kPlainFace;
+    if (!em->create_cubemap_image() || !em->create_sampler()) return nullptr;
     return em;
 }
 
-std::unique_ptr<VulkanEnvironmentMap>
-VulkanEnvironmentMap::create_from_hdr(VulkanDevice* device,
-                                       const std::string& path,
-                                       uint32_t face_size) {
+std::unique_ptr<VulkanEnvironmentMap> VulkanEnvironmentMap::create_procedural(VulkanDevice* device) {
+    GWS_PROFILE_ZONE("env_map.procedural");
+    auto em = empty(device);
+    if (!em || !em->fill_with_gradient()) return nullptr;
+    spdlog::info("VulkanEnvironmentMap: procedural sky built");
+    return em;
+}
+
+std::unique_ptr<VulkanEnvironmentMap> VulkanEnvironmentMap::create_from_hdr(VulkanDevice* device, const std::string& path) {
     GWS_PROFILE_ZONE("env_map.load_hdr");
-    if (device == nullptr || face_size == 0) return nullptr;
+    auto em = empty(device);
+    return em && em->fill(path) ? std::move(em) : nullptr;
+}
+
+bool VulkanEnvironmentMap::fill(const std::string& path) {
     int w = 0, h = 0, n = 0;
     float* data = stbi_loadf(path.c_str(), &w, &h, &n, 4);
     if (data == nullptr || w <= 0 || h <= 0) {
-        spdlog::warn("VulkanEnvironmentMap::create_from_hdr: failed to load {}", path);
-        return nullptr;
+        spdlog::warn("VulkanEnvironmentMap: failed to load {}", path);
+        if (data != nullptr) stbi_image_free(data);
+        return false;
     }
-    auto em = std::unique_ptr<VulkanEnvironmentMap>(new VulkanEnvironmentMap());
-    em->device_    = device;
-    em->face_size_ = face_size;
-    if (!em->create_cubemap_image(kCubemapFormat) || !em->create_sampler()) {
-        stbi_image_free(data);
-        return nullptr;
-    }
-    const bool ok = em->build_from_equirect_buffer(data, w, h);
+    const bool ok = build_from_equirect_buffer(data, w, h);
     stbi_image_free(data);
-    if (!ok) return nullptr;
-    spdlog::info("VulkanEnvironmentMap: HDR cubemap built from {} ({}^2 per face, source {}x{})",
-                 path, face_size, w, h);
-    return em;
+    if (ok) spdlog::info("VulkanEnvironmentMap: sky built from {} ({}x{}, {}^2 per face{})", path, w, h, face_size_, packed_ ? ", BC6H" : "");
+    return ok;
+}
+
+// The gradient goes by height alone: a picture of one column says all of it.
+bool VulkanEnvironmentMap::fill_with_gradient() {
+    constexpr int kWidth = 4, kHeight = 1024;
+    std::vector<float> rgba(static_cast<size_t>(kWidth) * kHeight * 4);
+    for (int y = 0; y < kHeight; ++y) {
+        const float     up = std::cos((static_cast<float>(y) + 0.5f) / kHeight * glm::pi<float>());
+        const glm::vec3 c  = gradient_for_dir(glm::vec3(0.0f, up, 0.0f));
+        for (int x = 0; x < kWidth; ++x) {
+            float* to = &rgba[(static_cast<size_t>(y) * kWidth + static_cast<size_t>(x)) * 4];
+            to[0] = c.r; to[1] = c.g; to[2] = c.b; to[3] = 1.0f;
+        }
+    }
+    return build_from_equirect_buffer(rgba.data(), kWidth, kHeight);
 }
 
 VulkanEnvironmentMap::~VulkanEnvironmentMap() { destroy(); }
@@ -172,6 +159,7 @@ void VulkanEnvironmentMap::destroy() {
     if (device_ == nullptr) return;
     VkDevice vk = device_->get_device();
     destroy_ibl();
+    destroy_source();
     if (sampler_       != VK_NULL_HANDLE) { vkDestroySampler  (vk, sampler_,       nullptr); sampler_       = VK_NULL_HANDLE; }
     if (cubemap_view_  != VK_NULL_HANDLE) { vkDestroyImageView(vk, cubemap_view_,  nullptr); cubemap_view_  = VK_NULL_HANDLE; }
     if (cubemap_image_ != VK_NULL_HANDLE) { vkDestroyImage    (vk, cubemap_image_, nullptr); cubemap_image_ = VK_NULL_HANDLE; }
@@ -188,20 +176,8 @@ bool VulkanEnvironmentMap::reload(const std::string& hdr_path) {
     // Refill the BASE cubemap in place (same image/view handles → SSR/DDGI/water
     // descriptors stay valid). All the fill paths transition from UNDEFINED, so
     // re-running them over existing contents is legal (prior contents discarded).
-    bool from_hdr = false;
-    if (!hdr_path.empty()) {
-        int w = 0, h = 0, n = 0;
-        float* data = stbi_loadf(hdr_path.c_str(), &w, &h, &n, 4);
-        if (data != nullptr && w > 0 && h > 0) {
-            from_hdr = build_from_equirect_buffer(data, w, h);
-        } else {
-            spdlog::warn("VulkanEnvironmentMap::reload: failed to load {}, using procedural", hdr_path);
-        }
-        if (data != nullptr) stbi_image_free(data);
-    }
-    if (!from_hdr) {
-        upload_procedural_faces();
-    }
+    const bool from_hdr = !hdr_path.empty() && fill(hdr_path);
+    if (!from_hdr) fill_with_gradient();
 
     // The IBL textures depend on the base cubemap, so rebuild them. Their view
     // handles change — the caller must re-push them to lighting/transparent.
@@ -214,7 +190,8 @@ bool VulkanEnvironmentMap::reload(const std::string& hdr_path) {
 
 // ---- Image / view / sampler creation --------------------------------------
 
-bool VulkanEnvironmentMap::create_cubemap_image(VkFormat format) {
+bool VulkanEnvironmentMap::create_cubemap_image() {
+    const VkFormat format = packed_ ? VK_FORMAT_BC6H_UFLOAT_BLOCK : kCubemapFormat;
     VkDevice vk = device_->get_device();
     VkImageCreateInfo ii{};
     ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -225,9 +202,7 @@ bool VulkanEnvironmentMap::create_cubemap_image(VkFormat format) {
     ii.arrayLayers   = 6;
     ii.samples       = VK_SAMPLE_COUNT_1_BIT;
     ii.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    ii.usage         = VK_IMAGE_USAGE_SAMPLED_BIT
-                     | VK_IMAGE_USAGE_STORAGE_BIT
-                     | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ii.usage         = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
     ii.flags         = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -260,343 +235,7 @@ bool VulkanEnvironmentMap::create_sampler() {
     return vkCreateSampler(device_->get_device(), &si, nullptr, &sampler_) == VK_SUCCESS;
 }
 
-// ---- Procedural fallback ---------------------------------------------------
-
-void VulkanEnvironmentMap::upload_procedural_faces() {
-    VkDevice vk = device_->get_device();
-    const VkDeviceSize bytes_per_face =
-        static_cast<VkDeviceSize>(face_size_) * face_size_ * 8; // 4 channels * uint16_t
-    const VkDeviceSize bytes_total = bytes_per_face * 6;
-
-    VkBuffer       staging      = VK_NULL_HANDLE;
-    GpuMemory      staging_mem  = VK_NULL_HANDLE;
-    VkBufferCreateInfo bi{};
-    bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bi.size  = bytes_total;
-    bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    vkCreateBuffer(vk, &bi, nullptr, &staging);
-    void* mapped = nullptr;
-    if (!memory_for(staging, staging_mem, MemoryFor::Writing, &mapped)) {
-        vkDestroyBuffer(vk, staging, nullptr);
-        return;
-    }
-    auto* dst = static_cast<uint16_t*>(mapped);
-    for (uint32_t face = 0; face < 6; ++face) {
-        for (uint32_t y = 0; y < face_size_; ++y) {
-            for (uint32_t x = 0; x < face_size_; ++x) {
-                const glm::vec3 d = face_direction(face, x, y, face_size_);
-                const glm::vec3 c = gradient_for_dir(d);
-                dst[0] = float_to_half(c.r);
-                dst[1] = float_to_half(c.g);
-                dst[2] = float_to_half(c.b);
-                dst[3] = float_to_half(1.0f);
-                dst += 4;
-            }
-        }
-    }
-
-    run_one_time_command(device_, [&](VkCommandBuffer cmd) {
-        VkImageMemoryBarrier b{};
-        b.sType                       = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        b.oldLayout                   = VK_IMAGE_LAYOUT_UNDEFINED;
-        b.newLayout                   = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        b.image                       = cubemap_image_;
-        b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        b.subresourceRange.levelCount = 1;
-        b.subresourceRange.layerCount = 6;
-        b.srcAccessMask = 0;
-        b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                             VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             0, 0, nullptr, 0, nullptr, 1, &b);
-
-        std::array<VkBufferImageCopy, 6> regions{};
-        for (uint32_t face = 0; face < 6; ++face) {
-            auto& r = regions[face];
-            r.bufferOffset                    = bytes_per_face * face;
-            r.imageSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-            r.imageSubresource.baseArrayLayer = face;
-            r.imageSubresource.layerCount     = 1;
-            r.imageExtent                     = { face_size_, face_size_, 1 };
-        }
-        vkCmdCopyBufferToImage(cmd, staging, cubemap_image_,
-                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                               static_cast<uint32_t>(regions.size()), regions.data());
-
-        b.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        b.newLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                             0, 0, nullptr, 0, nullptr, 1, &b);
-    });
-
-    vkDestroyBuffer(vk, staging, nullptr);
-    give_back(staging_mem);
-}
-
-// ---- HDR equirectangular → cubemap (compute) ------------------------------
-
-bool VulkanEnvironmentMap::build_from_equirect_buffer(const float* rgba_data,
-                                                       int src_width,
-                                                       int src_height) {
-    GWS_PROFILE_ZONE("env_map.equirect_to_cube");
-    VkDevice vk = device_->get_device();
-
-    // Stage the equirectangular texture as a 2D R32G32B32A32_SFLOAT image
-    // we can sample from in the compute shader.
-    VkImage        src_image  = VK_NULL_HANDLE;
-    GpuMemory      src_memory = VK_NULL_HANDLE;
-    VkImageView    src_view   = VK_NULL_HANDLE;
-    VkSampler      src_sampler = VK_NULL_HANDLE;
-    VkDescriptorSetLayout dsl  = VK_NULL_HANDLE;
-    VkPipelineLayout      pl   = VK_NULL_HANDLE;
-    VkPipeline            pipe = VK_NULL_HANDLE;
-    VkDescriptorPool      pool = VK_NULL_HANDLE;
-    VkImageView    writable_cube_view = VK_NULL_HANDLE;
-    bool ok = false;
-
-    auto cleanup = [&]() {
-        if (writable_cube_view != VK_NULL_HANDLE) vkDestroyImageView(vk, writable_cube_view, nullptr);
-        if (pool      != VK_NULL_HANDLE) vkDestroyDescriptorPool(vk, pool, nullptr);
-        if (pipe      != VK_NULL_HANDLE) vkDestroyPipeline(vk, pipe, nullptr);
-        if (pl        != VK_NULL_HANDLE) vkDestroyPipelineLayout(vk, pl, nullptr);
-        if (dsl       != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(vk, dsl, nullptr);
-        if (src_sampler != VK_NULL_HANDLE) vkDestroySampler(vk, src_sampler, nullptr);
-        if (src_view  != VK_NULL_HANDLE) vkDestroyImageView(vk, src_view, nullptr);
-        if (src_image != VK_NULL_HANDLE) vkDestroyImage(vk, src_image, nullptr);
-        give_back(src_memory);
-    };
-
-    // -- create the equirect source image --
-    VkImageCreateInfo ii{};
-    ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    ii.imageType     = VK_IMAGE_TYPE_2D;
-    ii.format        = VK_FORMAT_R32G32B32A32_SFLOAT;
-    ii.extent        = { static_cast<uint32_t>(src_width),
-                         static_cast<uint32_t>(src_height), 1 };
-    ii.mipLevels     = 1;
-    ii.arrayLayers   = 1;
-    ii.samples       = VK_SAMPLE_COUNT_1_BIT;
-    ii.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    ii.usage         = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
-    ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(vk, &ii, nullptr, &src_image) != VK_SUCCESS) { cleanup(); return false; }
-
-    if (!memory_for(src_image, src_memory)) { cleanup(); return false; }
-
-    VkImageViewCreateInfo vi{};
-    vi.sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    vi.image            = src_image;
-    vi.viewType         = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format           = VK_FORMAT_R32G32B32A32_SFLOAT;
-    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    vi.subresourceRange.levelCount = 1;
-    vi.subresourceRange.layerCount = 1;
-    if (vkCreateImageView(vk, &vi, nullptr, &src_view) != VK_SUCCESS) { cleanup(); return false; }
-
-    // -- upload the equirectangular data --
-    {
-        const VkDeviceSize bytes =
-            static_cast<VkDeviceSize>(src_width) * src_height * 4 * sizeof(float);
-        VkBuffer       sb  = VK_NULL_HANDLE;
-        GpuMemory      sbm = VK_NULL_HANDLE;
-        VkBufferCreateInfo bi{};
-        bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        bi.size  = bytes;
-        bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        vkCreateBuffer(vk, &bi, nullptr, &sb);
-        void* mapped = nullptr;
-        if (!memory_for(sb, sbm, MemoryFor::Writing, &mapped)) {
-            vkDestroyBuffer(vk, sb, nullptr);
-            cleanup();
-            return false;
-        }
-        std::memcpy(mapped, rgba_data, bytes);
-
-        run_one_time_command(device_, [&](VkCommandBuffer cmd) {
-            VkImageMemoryBarrier b{};
-            b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            b.image = src_image;
-            b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-            b.subresourceRange.levelCount = 1;
-            b.subresourceRange.layerCount = 1;
-            b.srcAccessMask = 0;
-            b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                                 VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                 0, 0, nullptr, 0, nullptr, 1, &b);
-            VkBufferImageCopy r{};
-            r.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-            r.imageSubresource.layerCount = 1;
-            r.imageExtent = { static_cast<uint32_t>(src_width),
-                              static_cast<uint32_t>(src_height), 1 };
-            vkCmdCopyBufferToImage(cmd, sb, src_image,
-                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
-            b.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            b.newLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                 0, 0, nullptr, 0, nullptr, 1, &b);
-        });
-        vkDestroyBuffer(vk, sb, nullptr);
-        give_back(sbm);
-    }
-
-    // -- compute pipeline for the projection --
-    VkSamplerCreateInfo si{};
-    si.sType        = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-    si.magFilter    = VK_FILTER_LINEAR;
-    si.minFilter    = VK_FILTER_LINEAR;
-    si.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    si.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;        // wrap horizontally
-    si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; // clamp at poles
-    si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    if (vkCreateSampler(vk, &si, nullptr, &src_sampler) != VK_SUCCESS) { cleanup(); return false; }
-
-    std::array<VkDescriptorSetLayoutBinding, 2> b{};
-    b[0].binding         = 0;
-    b[0].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    b[0].descriptorCount = 1;
-    b[0].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
-    b[1].binding         = 1;
-    b[1].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    b[1].descriptorCount = 1;
-    b[1].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
-    VkDescriptorSetLayoutCreateInfo li{};
-    li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    li.bindingCount = 2;
-    li.pBindings    = b.data();
-    if (vkCreateDescriptorSetLayout(vk, &li, nullptr, &dsl) != VK_SUCCESS) { cleanup(); return false; }
-
-    VkPushConstantRange pr{};
-    pr.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    pr.size       = sizeof(int32_t) * 3;
-    VkPipelineLayoutCreateInfo pli{};
-    pli.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    pli.setLayoutCount         = 1;
-    pli.pSetLayouts            = &dsl;
-    pli.pushConstantRangeCount = 1;
-    pli.pPushConstantRanges    = &pr;
-    if (vkCreatePipelineLayout(vk, &pli, nullptr, &pl) != VK_SUCCESS) { cleanup(); return false; }
-
-    VkShaderModuleCreateInfo smi{};
-    smi.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    smi.codeSize = kEquirectToCubemapSpv_size;
-    smi.pCode    = kEquirectToCubemapSpv;
-    VkShaderModule sm = VK_NULL_HANDLE;
-    if (vkCreateShaderModule(vk, &smi, nullptr, &sm) != VK_SUCCESS) { cleanup(); return false; }
-    VkComputePipelineCreateInfo cpi{};
-    cpi.sType        = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-    cpi.stage.sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    cpi.stage.stage  = VK_SHADER_STAGE_COMPUTE_BIT;
-    cpi.stage.module = sm;
-    cpi.stage.pName  = "main";
-    cpi.layout       = pl;
-    VkResult pres = vkCreateComputePipelines(vk, VK_NULL_HANDLE, 1, &cpi, nullptr, &pipe);
-    vkDestroyShaderModule(vk, sm, nullptr);
-    if (pres != VK_SUCCESS) { cleanup(); return false; }
-
-    std::array<VkDescriptorPoolSize, 2> ps{};
-    ps[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    ps[0].descriptorCount = 1;
-    ps[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    ps[1].descriptorCount = 1;
-    VkDescriptorPoolCreateInfo pi{};
-    pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pi.maxSets       = 1;
-    pi.poolSizeCount = static_cast<uint32_t>(ps.size());
-    pi.pPoolSizes    = ps.data();
-    if (vkCreateDescriptorPool(vk, &pi, nullptr, &pool) != VK_SUCCESS) { cleanup(); return false; }
-    VkDescriptorSetAllocateInfo dai{};
-    dai.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    dai.descriptorPool     = pool;
-    dai.descriptorSetCount = 1;
-    dai.pSetLayouts        = &dsl;
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    if (vkAllocateDescriptorSets(vk, &dai, &set) != VK_SUCCESS) { cleanup(); return false; }
-
-    // Storage-image view of the cubemap.
-    VkImageViewCreateInfo wvi{};
-    wvi.sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    wvi.image            = cubemap_image_;
-    wvi.viewType         = VK_IMAGE_VIEW_TYPE_CUBE;
-    wvi.format           = kCubemapFormat;
-    wvi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    wvi.subresourceRange.levelCount = 1;
-    wvi.subresourceRange.layerCount = 6;
-    if (vkCreateImageView(vk, &wvi, nullptr, &writable_cube_view) != VK_SUCCESS) { cleanup(); return false; }
-
-    VkDescriptorImageInfo s_info{};
-    s_info.sampler     = src_sampler;
-    s_info.imageView   = src_view;
-    s_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    VkDescriptorImageInfo d_info{};
-    d_info.imageView   = writable_cube_view;
-    d_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    std::array<VkWriteDescriptorSet, 2> ws{};
-    ws[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; ws[0].dstSet = set;
-    ws[0].dstBinding = 0; ws[0].descriptorCount = 1;
-    ws[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; ws[0].pImageInfo = &s_info;
-    ws[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; ws[1].dstSet = set;
-    ws[1].dstBinding = 1; ws[1].descriptorCount = 1;
-    ws[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; ws[1].pImageInfo = &d_info;
-    vkUpdateDescriptorSets(vk, 2, ws.data(), 0, nullptr);
-
-    // -- dispatch once per face --
-    run_one_time_command(device_, [&](VkCommandBuffer cmd) {
-        VkImageMemoryBarrier ib{};
-        ib.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-        ib.image = cubemap_image_;
-        ib.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        ib.subresourceRange.levelCount = 1;
-        ib.subresourceRange.layerCount = 6;
-        ib.srcAccessMask = 0;
-        ib.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             0, 0, nullptr, 0, nullptr, 1, &ib);
-
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                pl, 0, 1, &set, 0, nullptr);
-        const uint32_t groups = (face_size_ + 7) / 8;
-        for (int32_t face = 0; face < 6; ++face) {
-            int32_t pc[3] = {
-                static_cast<int32_t>(face_size_),
-                static_cast<int32_t>(face_size_),
-                face
-            };
-            vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT,
-                               0, sizeof(pc), pc);
-            vkCmdDispatch(cmd, groups, groups, 1);
-        }
-
-        ib.oldLayout     = VK_IMAGE_LAYOUT_GENERAL;
-        ib.newLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        ib.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        ib.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                             0, 0, nullptr, 0, nullptr, 1, &ib);
-    });
-
-    ok = true;
-    cleanup();
-    return ok;
-}
-
-// ---- IBL bake -------------------------------------------------------------
+// ---- What the projection, the packing and the light have in common --------
 
 namespace {
 
@@ -607,7 +246,7 @@ struct CubeAlloc {
 };
 
 bool create_cube_storage(VulkanDevice* device, uint32_t face_size, uint32_t mips,
-                          VkFormat format, CubeAlloc& out) {
+                          VkFormat format, CubeAlloc& out, VkImageUsageFlags also = 0) {
     VkDevice vk = device->get_device();
     VkImageCreateInfo ii{};
     ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -618,7 +257,7 @@ bool create_cube_storage(VulkanDevice* device, uint32_t face_size, uint32_t mips
     ii.arrayLayers   = 6;
     ii.samples       = VK_SAMPLE_COUNT_1_BIT;
     ii.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    ii.usage         = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+    ii.usage         = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | also;
     ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
     ii.flags         = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -628,11 +267,11 @@ bool create_cube_storage(VulkanDevice* device, uint32_t face_size, uint32_t mips
 }
 
 VkImageView create_cube_view(VkDevice vk, VkImage img, VkFormat format,
-                              uint32_t base_mip, uint32_t mip_count) {
+                              uint32_t base_mip, uint32_t mip_count, VkImageViewType type = VK_IMAGE_VIEW_TYPE_CUBE) {
     VkImageViewCreateInfo vi{};
     vi.sType                       = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vi.image                       = img;
-    vi.viewType                    = VK_IMAGE_VIEW_TYPE_CUBE;
+    vi.viewType                    = type;
     vi.format                      = format;
     vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     vi.subresourceRange.baseMipLevel = base_mip;
@@ -757,18 +396,395 @@ std::array<VkDescriptorSetLayoutBinding, 2> cube_in_cube_out_bindings() {
 
 } // anonymous namespace
 
+// ---- The cube everything is made from, and the sky packed out of it --------
+
+bool VulkanEnvironmentMap::create_source() {
+    destroy_source();
+    CubeAlloc img;
+    if (!create_cube_storage(device_, kFace, 2, kCubemapFormat, img, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return false;
+    source_image_  = img.image;
+    source_memory_ = img.memory;
+    source_light_  = create_cube_view(device_->get_device(), source_image_, kCubemapFormat, 1, 1);
+    return source_light_ != VK_NULL_HANDLE;
+}
+
+void VulkanEnvironmentMap::destroy_source() {
+    VkDevice vk = device_->get_device();
+    if (source_light_ != VK_NULL_HANDLE) { vkDestroyImageView(vk, source_light_, nullptr); source_light_ = VK_NULL_HANDLE; }
+    if (source_image_ != VK_NULL_HANDLE) { vkDestroyImage(vk, source_image_, nullptr); source_image_ = VK_NULL_HANDLE; }
+    give_back(source_memory_);
+}
+
+bool VulkanEnvironmentMap::finish_sky() {
+    GWS_PROFILE_ZONE("env_map.pack_sky");
+    VkDevice vk = device_->get_device();
+    constexpr VkPipelineStageFlags kReaders = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    VkImageCopy copy{};
+    copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 6};
+    if (!packed_) {      // its second level, as it is
+        copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 6};
+        copy.extent         = {kPlainFace, kPlainFace, 1};
+        run_one_time_command(device_, [&](VkCommandBuffer cmd) {
+            transition_cube(cmd, source_image_, 1, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                            0, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            transition_cube(cmd, cubemap_image_, 0, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            vkCmdCopyImage(cmd, source_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, cubemap_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+            transition_cube(cmd, source_image_, 1, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            0, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, kReaders);
+            transition_cube(cmd, cubemap_image_, 0, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, kReaders);
+        });
+        return true;
+    }
+
+    // The blocks as a picture of four numbers a dot, a quarter as wide; then copied as they are.
+    constexpr VkFormat kBlocks = VK_FORMAT_R32G32B32A32_UINT;
+    constexpr uint32_t kAcross = kFace / 4;
+    CubeAlloc blocks;
+    VkImageView from = VK_NULL_HANDLE, to = VK_NULL_HANDLE;
+    ComputeBake cb;
+    auto bindings = cube_in_cube_out_bindings();
+    const bool ready = create_cube_storage(device_, kAcross, 1, kBlocks, blocks, VK_IMAGE_USAGE_TRANSFER_SRC_BIT) &&
+                       (from = create_cube_view(vk, source_image_, kCubemapFormat, 0, 1, VK_IMAGE_VIEW_TYPE_2D_ARRAY)) != VK_NULL_HANDLE &&
+                       (to = create_cube_view(vk, blocks.image, kBlocks, 0, 1, VK_IMAGE_VIEW_TYPE_2D_ARRAY)) != VK_NULL_HANDLE &&
+                       cb.build(device_, kBc6hEncodeSpv, kBc6hEncodeSpv_size, bindings.data(), 2, sizeof(int32_t), 1);
+    if (ready) {
+        const VkDescriptorSet set = cb.allocate(vk);
+        VkDescriptorImageInfo src_info{sampler_, from, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo dst_info{VK_NULL_HANDLE, to, VK_IMAGE_LAYOUT_GENERAL};
+        std::array<VkWriteDescriptorSet, 2> ws{};
+        for (uint32_t i = 0; i < 2; ++i) {
+            ws[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            ws[i].dstSet = set;
+            ws[i].dstBinding = i;
+            ws[i].descriptorCount = 1;
+            ws[i].descriptorType = bindings[i].descriptorType;
+            ws[i].pImageInfo = i ? &dst_info : &src_info;
+        }
+        vkUpdateDescriptorSets(vk, 2, ws.data(), 0, nullptr);
+        copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 6};
+        copy.extent         = {kAcross, kAcross, 1};      // in dots of the picture it is copied from: blocks
+        run_one_time_command(device_, [&](VkCommandBuffer cmd) {
+            transition_cube(cmd, blocks.image, 0, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                            0, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cb.pipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cb.pl, 0, 1, &set, 0, nullptr);
+            const int32_t across = static_cast<int32_t>(kAcross);
+            vkCmdPushConstants(cmd, cb.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof across, &across);
+            vkCmdDispatch(cmd, (kAcross + 7) / 8, (kAcross + 7) / 8, 6);
+            transition_cube(cmd, blocks.image, 0, 1, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                            VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            transition_cube(cmd, cubemap_image_, 0, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            vkCmdCopyImage(cmd, blocks.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, cubemap_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+            transition_cube(cmd, cubemap_image_, 0, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, kReaders);
+        });
+    }
+    cb.destroy(vk);
+    if (from != VK_NULL_HANDLE) vkDestroyImageView(vk, from, nullptr);
+    if (to != VK_NULL_HANDLE) vkDestroyImageView(vk, to, nullptr);
+    if (blocks.image != VK_NULL_HANDLE) vkDestroyImage(vk, blocks.image, nullptr);
+    give_back(blocks.memory);
+    return ready;
+}
+
+// ---- HDR equirectangular → cubemap (compute) ------------------------------
+
+bool VulkanEnvironmentMap::build_from_equirect_buffer(const float* rgba_data,
+                                                       int src_width,
+                                                       int src_height) {
+    GWS_PROFILE_ZONE("env_map.equirect_to_cube");
+    VkDevice vk = device_->get_device();
+
+    // Stage the equirectangular texture as a 2D R32G32B32A32_SFLOAT image
+    // we can sample from in the compute shader.
+    VkImage        src_image  = VK_NULL_HANDLE;
+    GpuMemory      src_memory = VK_NULL_HANDLE;
+    VkImageView    src_view   = VK_NULL_HANDLE;
+    VkSampler      src_sampler = VK_NULL_HANDLE;
+    VkDescriptorSetLayout dsl  = VK_NULL_HANDLE;
+    VkPipelineLayout      pl   = VK_NULL_HANDLE;
+    VkPipeline            pipe = VK_NULL_HANDLE;
+    VkDescriptorPool      pool = VK_NULL_HANDLE;
+    VkImageView    writable_cube_view = VK_NULL_HANDLE;
+    bool ok = false;
+    if (!create_source()) return false;
+
+    auto cleanup = [&]() {
+        if (writable_cube_view != VK_NULL_HANDLE) vkDestroyImageView(vk, writable_cube_view, nullptr);
+        if (pool      != VK_NULL_HANDLE) vkDestroyDescriptorPool(vk, pool, nullptr);
+        if (pipe      != VK_NULL_HANDLE) vkDestroyPipeline(vk, pipe, nullptr);
+        if (pl        != VK_NULL_HANDLE) vkDestroyPipelineLayout(vk, pl, nullptr);
+        if (dsl       != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(vk, dsl, nullptr);
+        if (src_sampler != VK_NULL_HANDLE) vkDestroySampler(vk, src_sampler, nullptr);
+        if (src_view  != VK_NULL_HANDLE) vkDestroyImageView(vk, src_view, nullptr);
+        if (src_image != VK_NULL_HANDLE) vkDestroyImage(vk, src_image, nullptr);
+        give_back(src_memory);
+    };
+
+    // -- create the equirect source image --
+    VkImageCreateInfo ii{};
+    ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ii.imageType     = VK_IMAGE_TYPE_2D;
+    ii.format        = VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
+    ii.extent        = { static_cast<uint32_t>(src_width),
+                         static_cast<uint32_t>(src_height), 1 };
+    ii.mipLevels     = 1;
+    ii.arrayLayers   = 1;
+    ii.samples       = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling        = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage         = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+    ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(vk, &ii, nullptr, &src_image) != VK_SUCCESS) { cleanup(); return false; }
+
+    if (!memory_for(src_image, src_memory)) { cleanup(); return false; }
+
+    VkImageViewCreateInfo vi{};
+    vi.sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vi.image            = src_image;
+    vi.viewType         = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format           = VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
+    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vi.subresourceRange.levelCount = 1;
+    vi.subresourceRange.layerCount = 1;
+    if (vkCreateImageView(vk, &vi, nullptr, &src_view) != VK_SUCCESS) { cleanup(); return false; }
+
+    // -- upload the equirectangular data --
+    {
+        const VkDeviceSize bytes =
+            static_cast<VkDeviceSize>(src_width) * src_height * sizeof(uint32_t);
+        VkBuffer       sb  = VK_NULL_HANDLE;
+        GpuMemory      sbm = VK_NULL_HANDLE;
+        VkBufferCreateInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bi.size  = bytes;
+        bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        vkCreateBuffer(vk, &bi, nullptr, &sb);
+        void* mapped = nullptr;
+        if (!memory_for(sb, sbm, MemoryFor::Writing, &mapped)) {
+            vkDestroyBuffer(vk, sb, nullptr);
+            cleanup();
+            return false;
+        }
+        auto* to = static_cast<uint32_t*>(mapped);
+        for (size_t i = 0, dots = static_cast<size_t>(src_width) * src_height; i < dots; ++i)
+            to[i] = glm::packF3x9_E1x5(glm::clamp(glm::vec3(rgba_data[i * 4], rgba_data[i * 4 + 1], rgba_data[i * 4 + 2]), 0.0f, 65408.0f));
+
+        run_one_time_command(device_, [&](VkCommandBuffer cmd) {
+            VkImageMemoryBarrier b{};
+            b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            b.image = src_image;
+            b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            b.subresourceRange.levelCount = 1;
+            b.subresourceRange.layerCount = 1;
+            b.srcAccessMask = 0;
+            b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0, 0, nullptr, 0, nullptr, 1, &b);
+            VkBufferImageCopy r{};
+            r.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            r.imageSubresource.layerCount = 1;
+            r.imageExtent = { static_cast<uint32_t>(src_width),
+                              static_cast<uint32_t>(src_height), 1 };
+            vkCmdCopyBufferToImage(cmd, sb, src_image,
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+            b.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            b.newLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 0, nullptr, 0, nullptr, 1, &b);
+        });
+        vkDestroyBuffer(vk, sb, nullptr);
+        give_back(sbm);
+    }
+
+    // -- compute pipeline for the projection --
+    VkSamplerCreateInfo si{};
+    si.sType        = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    si.magFilter    = VK_FILTER_LINEAR;
+    si.minFilter    = VK_FILTER_LINEAR;
+    si.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    si.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;        // wrap horizontally
+    si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; // clamp at poles
+    si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    if (vkCreateSampler(vk, &si, nullptr, &src_sampler) != VK_SUCCESS) { cleanup(); return false; }
+
+    std::array<VkDescriptorSetLayoutBinding, 2> b{};
+    b[0].binding         = 0;
+    b[0].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    b[0].descriptorCount = 1;
+    b[0].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+    b[1].binding         = 1;
+    b[1].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    b[1].descriptorCount = 1;
+    b[1].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+    VkDescriptorSetLayoutCreateInfo li{};
+    li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    li.bindingCount = 2;
+    li.pBindings    = b.data();
+    if (vkCreateDescriptorSetLayout(vk, &li, nullptr, &dsl) != VK_SUCCESS) { cleanup(); return false; }
+
+    VkPushConstantRange pr{};
+    pr.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    pr.size       = sizeof(int32_t) * 4;
+    VkPipelineLayoutCreateInfo pli{};
+    pli.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pli.setLayoutCount         = 1;
+    pli.pSetLayouts            = &dsl;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges    = &pr;
+    if (vkCreatePipelineLayout(vk, &pli, nullptr, &pl) != VK_SUCCESS) { cleanup(); return false; }
+
+    VkShaderModuleCreateInfo smi{};
+    smi.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    smi.codeSize = kEquirectToCubemapSpv_size;
+    smi.pCode    = kEquirectToCubemapSpv;
+    VkShaderModule sm = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(vk, &smi, nullptr, &sm) != VK_SUCCESS) { cleanup(); return false; }
+    VkComputePipelineCreateInfo cpi{};
+    cpi.sType        = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    cpi.stage.sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    cpi.stage.stage  = VK_SHADER_STAGE_COMPUTE_BIT;
+    cpi.stage.module = sm;
+    cpi.stage.pName  = "main";
+    cpi.layout       = pl;
+    VkResult pres = vkCreateComputePipelines(vk, VK_NULL_HANDLE, 1, &cpi, nullptr, &pipe);
+    vkDestroyShaderModule(vk, sm, nullptr);
+    if (pres != VK_SUCCESS) { cleanup(); return false; }
+
+    std::array<VkDescriptorPoolSize, 2> ps{};
+    ps[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    ps[0].descriptorCount = 1;
+    ps[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    ps[1].descriptorCount = 1;
+    VkDescriptorPoolCreateInfo pi{};
+    pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pi.maxSets       = 1;
+    pi.poolSizeCount = static_cast<uint32_t>(ps.size());
+    pi.pPoolSizes    = ps.data();
+    if (vkCreateDescriptorPool(vk, &pi, nullptr, &pool) != VK_SUCCESS) { cleanup(); return false; }
+    VkDescriptorSetAllocateInfo dai{};
+    dai.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    dai.descriptorPool     = pool;
+    dai.descriptorSetCount = 1;
+    dai.pSetLayouts        = &dsl;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (vkAllocateDescriptorSets(vk, &dai, &set) != VK_SUCCESS) { cleanup(); return false; }
+
+    // Storage-image view of the cubemap.
+    VkImageViewCreateInfo wvi{};
+    wvi.sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    wvi.image            = source_image_;
+    wvi.viewType         = VK_IMAGE_VIEW_TYPE_CUBE;
+    wvi.format           = kCubemapFormat;
+    wvi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    wvi.subresourceRange.levelCount = 1;
+    wvi.subresourceRange.layerCount = 6;
+    if (vkCreateImageView(vk, &wvi, nullptr, &writable_cube_view) != VK_SUCCESS) { cleanup(); return false; }
+
+    VkDescriptorImageInfo s_info{};
+    s_info.sampler     = src_sampler;
+    s_info.imageView   = src_view;
+    s_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkDescriptorImageInfo d_info{};
+    d_info.imageView   = writable_cube_view;
+    d_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    std::array<VkWriteDescriptorSet, 2> ws{};
+    ws[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; ws[0].dstSet = set;
+    ws[0].dstBinding = 0; ws[0].descriptorCount = 1;
+    ws[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; ws[0].pImageInfo = &s_info;
+    ws[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; ws[1].dstSet = set;
+    ws[1].dstBinding = 1; ws[1].descriptorCount = 1;
+    ws[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; ws[1].pImageInfo = &d_info;
+    vkUpdateDescriptorSets(vk, 2, ws.data(), 0, nullptr);
+
+    // -- dispatch once per face --
+    run_one_time_command(device_, [&](VkCommandBuffer cmd) {
+        VkImageMemoryBarrier ib{};
+        ib.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        ib.image = source_image_;
+        ib.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        ib.subresourceRange.levelCount = 1;
+        ib.subresourceRange.layerCount = 6;
+        ib.srcAccessMask = 0;
+        ib.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &ib);
+
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                pl, 0, 1, &set, 0, nullptr);
+        const uint32_t groups = (kFace + 7) / 8;
+        const int32_t  looks  = std::clamp((src_width / 4 + static_cast<int>(kFace) - 1) / static_cast<int>(kFace), 1, 8);
+        for (int32_t face = 0; face < 6; ++face) {
+            int32_t pc[4] = {
+                static_cast<int32_t>(kFace),
+                static_cast<int32_t>(kFace),
+                face,
+                looks
+            };
+            vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT,
+                               0, sizeof(pc), pc);
+            vkCmdDispatch(cmd, groups, groups, 1);
+        }
+
+        // Its second level, a quarter of the dots: what the light is baked from.
+        ib.oldLayout     = VK_IMAGE_LAYOUT_GENERAL;
+        ib.newLayout     = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        ib.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        ib.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        VkImageMemoryBarrier half = ib;
+        half.oldLayout     = VK_IMAGE_LAYOUT_UNDEFINED;
+        half.newLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        half.srcAccessMask = 0;
+        half.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        half.subresourceRange.baseMipLevel = 1;
+        const VkImageMemoryBarrier both[2] = {ib, half};
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, both);
+        VkImageBlit blit{};
+        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 6};
+        blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 6};
+        blit.srcOffsets[1]  = {static_cast<int32_t>(kFace), static_cast<int32_t>(kFace), 1};
+        blit.dstOffsets[1]  = {static_cast<int32_t>(kFace / 2), static_cast<int32_t>(kFace / 2), 1};
+        vkCmdBlitImage(cmd, source_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, source_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+        transition_cube(cmd, source_image_, 0, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        0, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        transition_cube(cmd, source_image_, 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    });
+
+    ok = finish_sky();
+    cleanup();
+    return ok;
+}
+
+// ---- IBL bake -------------------------------------------------------------
+
 bool VulkanEnvironmentMap::bake_ibl(uint32_t irradiance_size,
                                     uint32_t prefilter_size,
                                     uint32_t prefilter_mips,
                                     uint32_t brdf_lut_size) {
     if (ibl_baked_) return true;
-    if (cubemap_image_ == VK_NULL_HANDLE) {
+    if (source_image_ == VK_NULL_HANDLE) {
         spdlog::error("VulkanEnvironmentMap::bake_ibl: base cubemap not built");
         return false;
     }
     if (!bake_irradiance(irradiance_size)) return false;
     if (!bake_prefiltered(prefilter_size, prefilter_mips)) return false;
     if (!bake_brdf_lut(brdf_lut_size)) return false;
+    destroy_source();      // 60 MB, and nobody needs it any more
     prefilter_mips_ = prefilter_mips;
     ibl_baked_ = true;
     spdlog::info("VulkanEnvironmentMap: IBL baked (irradiance={}^2, prefilter={}^2 x {} mips, brdf_lut={}^2)",
@@ -795,7 +811,7 @@ bool VulkanEnvironmentMap::bake_irradiance(uint32_t size) {
     VkDescriptorSet set = cb.allocate(vk);
     VkDescriptorImageInfo src_info{};
     src_info.sampler     = sampler_;
-    src_info.imageView   = cubemap_view_;
+    src_info.imageView   = source_light_;
     src_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     VkDescriptorImageInfo dst_info{};
     dst_info.imageView   = irradiance_view_;
@@ -868,7 +884,7 @@ bool VulkanEnvironmentMap::bake_prefiltered(uint32_t size, uint32_t mips) {
         sets[m] = cb.allocate(vk);
         VkDescriptorImageInfo src_info{};
         src_info.sampler     = sampler_;
-        src_info.imageView   = cubemap_view_;
+        src_info.imageView   = source_light_;
         src_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         VkDescriptorImageInfo dst_info{};
         dst_info.imageView   = mip_views[m];

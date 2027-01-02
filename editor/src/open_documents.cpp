@@ -17,6 +17,7 @@
 #include "save_files.h"
 #include "scene.h"
 #include "scene_playback_manager.h"
+#include "ui_designer.h"
 #include "vfx/vfx_io.h"
 
 #include <GLFW/glfw3.h>
@@ -24,6 +25,8 @@
 #include <cctype>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <functional>
 #include <string>
 #include <system_error>
@@ -129,6 +132,15 @@ const DocumentKind kDocuments[] = {
      [](const EditorState& st) { return ed::sequence_to_text(st.sequence); },
      [](EditorState& st, const std::string& path) { return ed::load_sequence(path, st.sequence); },
      [](EditorState& st) { st.sequence = ed::Sequence{}; }, nullptr},
+    {"screen", ed::kUiExtension, &EditorState::ui_designer_doc, &EditorState::show_ui_designer,
+     [](const EditorState& st) { return st.ui_designer.text; },
+     [](EditorState& st, const std::string& path) {
+         std::ifstream f(schizo::scene::disk_path(path), std::ios::binary);
+         if (!f) return false;
+         st.ui_designer = {std::string(std::istreambuf_iterator<char>(f), {}), nullptr, false};
+         return true;
+     },
+     [](EditorState& st) { st.ui_designer = {}; }, &UiDocumentSaved},
 };
 
 ed::UnsavedWork unsaved(EditorState& st, const DocumentKind& k) {

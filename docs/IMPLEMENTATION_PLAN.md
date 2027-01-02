@@ -261,14 +261,14 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 - [x] **90** · [AST-1] · Find broken references (M)
 - [x] **91** · [AST-2] · Open a project of an older version and upgrade it (M)
 - [x] **92** · [AST-5] · Blender and Substance round trip (M)
-- [ ] **93** · [AST-6] · Where each asset came from, and its licence (M)
-- [ ] **94** · [AST-4] · One cook cache for several machines (M)
-- [ ] **95** · [AST-3] · BC6H for HDR textures (S)
+- [x] **93** · [AST-6] · Where each asset came from, and its licence (M)
+- [x] **94** · [AST-4] · One cook cache for several machines (M)
+- [x] **95** · [AST-3] · BC6H for HDR textures (S)
 
 **7c · Tools inside the editor**
 
-- [ ] **96** · [EDI-9] · Extensions that add panels and more (M)
-- [ ] **97** · [UI-6] · A designer for `.ui` files (M)
+- [x] **96** · [EDI-9] · Extensions that add panels and more (M)
+- [x] **97** · [UI-6] · A designer for `.ui` files (M)
 - [ ] **98** · [LOG-3] · Better tools for finding mistakes in a graph (M)
 - [ ] **99** · [LOG-2] · Macros, interfaces, maps and sets, struct defaults (M)
 - [ ] NEW-44 · Jump back in a recording; crash reports with the last minutes (M)
@@ -658,23 +658,9 @@ What daily work on a larger project needs. The three blocks do not depend on eac
 
 #### 7b. Projects and assets
 
-- **93 · [AST-6]** (M) **Where each asset came from, and its licence.** Two fields per asset
-  in the cook database, asked for at import. The export writes the credits and warns about
-  gaps. *Proof:* the test game's credits.
-- **94 · [AST-4]** (M) **One cook cache for several machines.** A folder or web address that
-  is asked by content hash before cooking. *Proof:* a second machine cooks nothing. *After*
-  [FND-6].
-- **95 · [AST-3]** (S) **BC6H for HDR textures.** An encoder for BC6H next to the ones for
-  BC1 to BC7. The Oodle part of the issue is not worth it: it needs a paid licence, and zstd
-  is already in the tree. *Proof:* a sky at a quarter of its size, compared by eye.
 
 #### 7c. Tools inside the editor
 
-- **96 · [EDI-9]** (M) **Extensions that add panels and more.** The parts of a window as
-  script functions first (button, field, list), then panels and menu entries, then sections
-  of the Inspector, then importers. *Proof:* a small panel written in Python. *After* NEW-5.
-- **97 · [UI-6]** (M) **A designer for `.ui` files.** The existing preview with handles to
-  move and resize, which writes the same text file. *Proof:* a menu made without typing.
 - **98 · [LOG-3]** (M) **Better tools for finding mistakes in a graph.** Find in graph, then
   the call stack, then watch expressions, then collapsing to a function. *Proof:* each one
   in the logic graph's check.

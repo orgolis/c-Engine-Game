@@ -184,6 +184,8 @@ std::string render_settings_to_text(const RenderSettings& s) {
     o << "FOLIAGE_PATH=" << (s.foliage_gpu ? "gpu" : "classic") << "\n";
     o << "CLUSTER_BACKFACES=" << (s.cluster_backfaces ? 1 : 0) << "\n";
     o << "MODEL_MEMORY_MB=" << s.model_memory_mb << "\n";
+    if (!s.shared_cache.empty()) o << "SHARED_CACHE=" << s.shared_cache << "\n";
+    if (!s.shared_cache_give) o << "SHARED_CACHE_GIVE=0\n";
     // 2 (0.9.4): FROXEL means "volumetric fog allowed" -- see load_render_settings.
     o << "SETTINGS_VERSION=2\n";
     return o.str();
@@ -227,6 +229,8 @@ void render_settings_from_text(const std::string& text, RenderSettings& out) {
         else if (k == "FOLIAGE_PATH") out.foliage_gpu = trim(v) == "gpu";
         else if (k == "CLUSTER_BACKFACES") out.cluster_backfaces = as_bool(v);
         else if (k == "MODEL_MEMORY_MB") out.model_memory_mb = as_int(trim(v), 0.0f);
+        else if (k == "SHARED_CACHE") out.shared_cache = trim(v);
+        else if (k == "SHARED_CACHE_GIVE") out.shared_cache_give = as_bool(v);
     }
     out.sanitize();
 }

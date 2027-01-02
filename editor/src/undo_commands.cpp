@@ -293,6 +293,43 @@ void EditObjects(EditorState& st, const std::vector<std::shared_ptr<Entity>>& ob
     steps.push(st, what, changed, /*of_open_edit=*/false);
 }
 
+static std::vector<std::uint8_t> GameplayOf(const EditorState& st, const Entity& object) {
+    return st.extension_ctx.bridge ? schizo::editor::component_state(*st.extension_ctx.bridge, object) : std::vector<std::uint8_t>{};
+}
+
+ObjectWas ObjectWas::now(const EditorState& st, std::shared_ptr<Entity> object) {
+    auto state    = ObjectState::of(*object);
+    auto gameplay = GameplayOf(st, *object);
+    return {std::move(object), std::move(state), std::move(gameplay), st.moved_by(st.editor_scene->GetScene())};
+}
+
+bool ObjectWas::differs(const EditorState& st) const {
+    return !ObjectChange::between(state, ObjectState::of(*object)).empty() || gameplay != GameplayOf(st, *object);
+}
+
+std::size_t PushChangesSince(EditorState& st, const std::vector<ObjectWas>& before, const std::string& what) {
+    const auto  scene = st.editor_scene->GetScene();
+    ChangeSteps steps;
+    std::size_t changed = 0;
+    for (const ObjectWas& was : before) {
+        if (!was.object || FindEntityById(scene, was.object->GetId()) != was.object) continue;
+        auto made     = ObjectChange::between(was.state, ObjectState::of(*was.object));
+        auto gameplay = GameplayOf(st, *was.object);
+        if (made.empty() && gameplay == was.gameplay) continue;
+        ++changed;
+        AddSteps(steps, st, was.object, std::move(made), what, was.moved);
+        if (gameplay == was.gameplay) continue;
+        const auto put = [&st](std::vector<std::uint8_t> to) {
+            return [&st, to = std::move(to)](Entity& o) { if (st.extension_ctx.bridge) schizo::editor::apply_component_state(*st.extension_ctx.bridge, o, to); };
+        };
+        steps.stays.push_back(ObjectStep(st, was.object, what, put(std::move(gameplay)), put(was.gameplay), false));
+    }
+    if (changed == 0) return 0;
+    st.editor_scene->MarkModified();
+    steps.push(st, what, changed, /*of_open_edit=*/true);
+    return changed;
+}
+
 void EditScene(EditorState& st, const std::function<void()>& change) {
     st.undo_redo_manager.FinishOpenEdits();
     const auto scene = st.editor_scene->GetScene();
@@ -327,12 +364,14 @@ void FinishEdits(EditorState& st) {
     if (auto edit = st.field_edits.flush()) PushComponentEditCommand(st, std::move(*edit), /*together=*/true);
     if (auto step = st.object_edits.finish()) PushGesture(st, std::move(*step));
     if (const auto finish = std::exchange(st.value_edit.finish, {})) finish();
+    if (st.finish_extension_edits) st.finish_extension_edits(true);
 }
 
 void DropEdits(EditorState& st) {
     st.field_edits.cancel();
     st.object_edits.drop();
     st.value_edit.finish = {};
+    if (st.finish_extension_edits) st.finish_extension_edits(false);
 }
 
 void EndEditFrame(EditorState& st) {

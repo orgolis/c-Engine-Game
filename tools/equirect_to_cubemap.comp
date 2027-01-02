@@ -15,13 +15,14 @@ layout(set = 0, binding = 1, rgba16f) uniform writeonly imageCube dst;
 layout(push_constant) uniform PC {
     ivec2 face_size;
     int   face_index;
+    int   looks;        // along each side of one dot: a large picture has several dots for it
 } pc;
 
 const float PI = 3.14159265358979323846;
 
-vec3 face_direction(ivec2 px, int face) {
-    // Normalised face coords in [-1, +1]; +0.5 to sample texel centres.
-    vec2 uv = ((vec2(px) + 0.5) / vec2(pc.face_size)) * 2.0 - 1.0;
+vec3 face_direction(vec2 at, int face) {
+    // Normalised face coords in [-1, +1].
+    vec2 uv = (at / vec2(pc.face_size)) * 2.0 - 1.0;
     if (face == 0) return normalize(vec3( 1.0, -uv.y, -uv.x)); // +X
     if (face == 1) return normalize(vec3(-1.0, -uv.y,  uv.x)); // -X
     if (face == 2) return normalize(vec3( uv.x,  1.0,  uv.y)); // +Y
@@ -41,9 +42,14 @@ void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= pc.face_size.x || px.y >= pc.face_size.y) return;
 
-    vec3 dir = face_direction(px, pc.face_index);
-    vec2 uv = dir_to_equirect_uv(dir);
-    vec4 col = texture(src, uv);
+    vec3 sum = vec3(0.0);
+    for (int y = 0; y < pc.looks; ++y)
+        for (int x = 0; x < pc.looks; ++x) {
+            const vec2 at = vec2(px) + (vec2(x, y) + 0.5) / float(pc.looks);
+            sum += textureLod(src, dir_to_equirect_uv(face_direction(at, pc.face_index)), 0.0).rgb;
+        }
+    // (a half float ends there; what is above would be infinite)
+    vec4 col = vec4(min(sum / float(pc.looks * pc.looks), vec3(65504.0)), 1.0);
 
     // imageCube stores one layer per face; gl_GlobalInvocationID.z + face
     // would let us run all 6 faces in one dispatch but the cleaner pattern

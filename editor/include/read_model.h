@@ -26,6 +26,9 @@ std::unique_ptr<gws::renderer::gpu::ReadyModel> read_model(const std::string& di
 
 /// Finished models from one start to the next, once somebody has said where (KeptFiles::use).
 gws::assets::KeptFiles& kept_models();
+/// Finished models that other computers have made, by the contents of their files. Nobody is asked
+/// before KeptFiles::share.
+gws::assets::KeptFiles& models_of_others();
 
 /// What the importers give (OBJ, FBX, USD). They are the ones the cooker uses, so a model looks the
 /// same in the viewport as it will after cooking, and there is one parser for each format to keep

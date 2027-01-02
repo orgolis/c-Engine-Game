@@ -28,6 +28,58 @@ gws validate <project> --json      for a script or an assistant
 
 Names in scripts are listed as hints and do not make it fail.
 
+## Who made what
+
+A game may only contain what its maker allows, and many licences ask for the maker's name. Say it
+once for each model, picture, sound or font, or once for a whole folder:
+
+- **Drop a file on the window:** the editor asks for licence and maker. *For everything in …* says
+  it for the folder, and it does not ask there again.
+- **Asset Browser:** right-click a file or folder, *Who Made This...*.
+- **View > Check Project > Credits:** everything nothing is said about yet, folder by folder, and
+  what a licence does not allow.
+
+It is kept in `config/credits.txt`, one line each. Put it under version control with the rest:
+
+```
+assets/models/trees/ | CC0 1.0 | Kenney, https://kenney.nl
+assets/sky/noon.hdr | CC BY 4.0 | Jane Roe, https://example.org/noon
+assets/models/hero.glb | Own work |
+```
+
+A file's own line counts before that of its folder. Files that you rename, move or copy in the
+Asset Browser take it along. An exported game gets a `CREDITS.txt` from it, without your own work,
+and the export warns about what is missing. `gws credits <project>` prints both.
+
+## One cache for several computers
+
+A model is made ready once: its levels of detail, its clusters, its collision shape. The result is
+kept in your user folder and only read from then on. Several computers can share that work, so that
+each model is made ready once for all of them.
+
+**Render Settings > Shared cache:** a folder that all of them see (a network drive, a
+synchronized folder) or a web address. The editor looks there before it makes something, and puts
+there what it has made. *Also put there what is made here* can be switched off. The setting is of
+this computer, not of the project.
+
+- A file is found by the contents of the model, so the same model is found again under another name.
+  A model whose pictures lie in files beside it is made on every computer.
+- What comes from there is checked before it is used. A damaged file is ignored.
+- A place that does not answer is left alone until the next start, and nothing waits for it.
+- The folder may be emptied at any time. It does not get smaller by itself.
+- **Web address:** a server that answers `GET` and takes `PUT` for plain files. Use `https`.
+
+On a build server, as variables; they come before the setting, and `assetcook` uses them as well:
+
+| | |
+|---|---|
+| `GWS_SHARED_CACHE` | the folder or the address |
+| `GWS_SHARED_CACHE_GIVE=0` | only take, put nothing there |
+| `GWS_SHARED_CACHE_PASS` | sent along to a web address as `Authorization: Bearer ...` |
+
+Everybody who can write there decides what the others' models look like: give the address only to
+people you work with.
+
 ## Projects of an older version
 
 A project of an older version opens as it is: the editor reads every older form of a file. When
@@ -49,5 +101,7 @@ know are kept when it saves (see [Scenes](SCENE-MANAGEMENT-SYSTEM.md)).
 ## For programmers
 
 `engine/core/assets/project_links.h` finds the names (standard library only; used by `gws`, the
-export and the window; check `projectlinks_check`). `editor/include/project_upgrade.h` does the
+export and the window; check `projectlinks_check`). `engine/core/assets/asset_credits.h` reads and
+writes the credits (check `credits_check`), `engine/core/assets/shared_store.h` is the shared cache
+(check `sharedstore_check`). `editor/include/project_upgrade.h` does the
 upgrade (check `projectupgrade_check`, which also takes a project's folder and upgrades it).

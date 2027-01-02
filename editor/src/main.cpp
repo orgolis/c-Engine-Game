@@ -88,6 +88,8 @@
 #include "audio/audio_engine.h"     // Stage 6: miniaudio device + spatial mixer
 #include "audio_mixer_panel.h"       // Phase 4.9: mix-bus faders / mute / solo / meters
 #include "editor_extensions.h"      // Phase 4.8: user-written editor extensions
+#include "extension_edits.h"
+#include "extension_windows.h"
 #include "doc_io.h"                 // Phase 4.10: the three authoring documents persist
 #include "physics/jolt_physics.h"   // Stage 6 step 6: raycast for audio occlusion
 #include "net_profiler.h"           // N4: network bandwidth / RTT / loss / rollback
@@ -129,6 +131,7 @@
 #include "viewport_selection.h"
 #include "why_unseen_panel.h"
 #include "project_check_panel.h"
+#include "credits_panel.h"
 #include "project_git.h"
 #include "autosave.h"
 #include "debug_view.h"
@@ -1644,6 +1647,7 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             ImGui::MenuItem("Material Graph", nullptr, &editor_state.show_material_graph);
             ImGui::MenuItem("Level Tools", nullptr, &editor_state.show_level_tools);
             ImGui::MenuItem("Timeline", nullptr, &editor_state.show_timeline);
+            ImGui::MenuItem("UI Designer", nullptr, &editor_state.show_ui_designer);
             ImGui::MenuItem("Animation State Machine", nullptr, &editor_state.show_anim_graph);
             ImGui::MenuItem("VFX Stack", nullptr, &editor_state.show_vfx_stack);
             ImGui::MenuItem("Items and Weapons", nullptr, &editor_state.show_items);
@@ -1703,6 +1707,7 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
         }
 
         ShowCameraMenu(editor_state);
+        schizo::editor::ShowExtensionsMenu(editor_state);
 
         // Tools menu
         if (ImGui::BeginMenu("Tools")) {
@@ -4931,11 +4936,10 @@ int main(int argc, char** argv) {
             }
 
             if (!hdr_path.empty()) {
-                env_map = VulkanEnvironmentMap::create_from_hdr(
-                    &device, hdr_path.string(), 512);
+                env_map = VulkanEnvironmentMap::create_from_hdr(&device, hdr_path.string());
             }
             if (!env_map) {
-                env_map = VulkanEnvironmentMap::create_procedural(&device, 256);
+                env_map = VulkanEnvironmentMap::create_procedural(&device);
             }
             if (env_map) {
                 // One-shot bake of irradiance + prefiltered specular +
@@ -5985,6 +5989,8 @@ int main(int argc, char** argv) {
 
         // Clicking an asset shows it in the Inspector, and drops the entity
         // selection so the two cannot both claim the panel.
+        editor_state.asset_browser->reader_of = [&editor_state](const std::string& file) { return editor_state.extensions.reader_of(file); };
+        editor_state.asset_browser->on_import = [&editor_state](const std::string& file) { editor_state.dropped_files.push_back(file); };
         editor_state.asset_browser->on_select_asset =
             [&editor_state](const schizo::editor::AssetEntry& e) {
                 editor_state.asset_inspector.Select(e.abs_path, e.rel_path, e.type);
@@ -5998,6 +6004,7 @@ int main(int argc, char** argv) {
         if (const auto cache = gws::platform::user_dir(gws::platform::UserDir::Cache); !cache.empty()) {
             schizo::physics::collider_cache().use(cache / "shapes");
             schizo::editor::kept_models().use(cache / "models", 4ull << 30);      // and finished models (read_model.h)
+            schizo::editor::use_shared_cache(render_settings);
         }
         // Play floats and swims on the waves as drawn (W5.2).
         if (water_pass)
@@ -6047,6 +6054,8 @@ int main(int argc, char** argv) {
                 editor_state.set_status(m);
             };
             schizo::editor::bind_editor_script_api(editor_state.extension_api, &ectx);
+            schizo::editor::BindExtensionParts(editor_state.extension_api);
+            schizo::editor::extension_edits().attach(editor_state);
         }
 
         // ----------------------------------------------------------------
@@ -8609,9 +8618,9 @@ int main(int argc, char** argv) {
             const bool play_owns_input = photo || (editor_state.scene_playback_manager &&
                                                    editor_state.scene_playback_manager->IsPlaying() &&
                                                    editor_state.scene_playback_manager->OwnsInput());
-            // The script editor has a Save, an Undo and a Redo of its own on the same keys.
+            // The script editor (and the UI Designer) has a Save, an Undo and a Redo of its own on the same keys.
             const ImGuiWindow* keys_go_to = ImGui::GetCurrentContext()->NavWindow;
-            const bool script_editor_has_keys = keys_go_to && std::strcmp(keys_go_to->RootWindow->Name, "Logic Script") == 0;
+            const bool script_editor_has_keys = editor_state.ui_designer.has_keys || (keys_go_to && std::strcmp(keys_go_to->RootWindow->Name, "Logic Script") == 0);
             const bool hierarchy_has_keys = keys_go_to && std::strcmp(keys_go_to->RootWindow->Name, "Scene Hierarchy") == 0;
             const bool save_keys_allowed =
                 app_has_input_focus && !terminal_has_input_focus && !script_editor_has_keys && !play_owns_input &&
@@ -10797,9 +10806,11 @@ int main(int argc, char** argv) {
                     ImGuiDockNodeFlags_NoUndocking | ImGuiDockNodeFlags_NoDockingSplit);
             }
 
+            schizo::editor::ImportDroppedFiles(editor_state);      // those an extension reads
             // Files dropped on the window (DropCallback): into assets/models.
-            schizo::editor::copy_dropped_files(editor_state.dropped_files, editor_state.tasks, [&editor_state] {
+            schizo::editor::copy_dropped_files(editor_state.dropped_files, editor_state.tasks, [&editor_state](const std::string& file) {
                 if (editor_state.asset_browser) editor_state.asset_browser->RefreshAssets();
+                AskWhoMade({file}, true);
             });
 
             // (ShowMainMenuBar is emitted above, before the dockspace.)
@@ -10826,7 +10837,7 @@ int main(int argc, char** argv) {
                 editor_state.show_viewport = frame_count >= test_hide_vp;
             { GWS_PROFILE_ZONE("ui_viewport");    ShowViewport(editor_state); }
             { GWS_PROFILE_ZONE("ui_hierarchy");   ShowSceneHierarchy(editor_state);
-              ShowWhyUnseen(editor_state); ShowProjectCheck(editor_state);
+              ShowWhyUnseen(editor_state); ShowProjectCheck(editor_state); ShowWhoMade(editor_state);
               ShowProjectGit(editor_state, &editor_state.show_project_git); }
             { GWS_PROFILE_ZONE("ui_inspector");   ShowInspector(editor_state);
               EndEditFrame(editor_state);
@@ -10839,6 +10850,7 @@ int main(int argc, char** argv) {
             }
             { GWS_PROFILE_ZONE("ui_account"); schizo::editor::ShowAccountWindow(editor_state); }
             schizo::editor::play_record().window(editor_state, &editor_state.show_recordings);
+            { GWS_PROFILE_ZONE("ui_extension_windows"); schizo::editor::ShowExtensionWindows(editor_state); }
             if (editor_state.show_extensions) {
                 GWS_PROFILE_ZONE("ui_extensions");
                 schizo::editor::ShowExtensionsPanel(&editor_state.show_extensions,
@@ -10957,6 +10969,7 @@ int main(int argc, char** argv) {
             }
 
             DrawItemsWindow(editor_state);
+            DrawUiDesigner(editor_state);
 
             // Timeline (4.4).
             editor_state.timeline.shown = false;      // the panel says it again while it is open
@@ -11196,7 +11209,7 @@ int main(int argc, char** argv) {
                                               "terrain switch to lighter versions, how far trees, grass and rocks are\n"
                                               "drawn, how far the light shafts reach. Low / Medium / High: x0.75 / 1 / 1.5.");
                     }
-                    if (schizo::editor::model_memory_setting(render_settings, asset_cache))
+                    if (schizo::editor::model_memory_setting(render_settings, asset_cache) | schizo::editor::shared_cache_setting(render_settings))
                         schizo::editor::save_render_settings(render_settings);
                     bool fg_on = render_settings.foliage_gpu;
                     if (ImGui::Checkbox("GPU foliage", &fg_on)) {

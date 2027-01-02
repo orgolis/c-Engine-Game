@@ -375,6 +375,91 @@ int main() {
               sys.extensions()[0].error.find("not_defined") != std::string::npos);
     }
 
+    std::printf("\n[group] windows, menus, sections and importers\n");
+    {
+        CommandRegistry cmds;
+        ExtensionSystem sys;
+        ctx.cmds = &cmds; ctx.sys = &sys;
+        sys.register_host(".py", make_python_host());
+        fs::remove_all(root, ec); fs::create_directories(root, ec);
+        logged.clear();
+        static std::vector<std::string> shown;
+        static float typed = 0.0f;
+        static std::string calls;
+        shown.clear();
+        api.register_panel = [](void* c, const char* title, const char* token) {
+            auto* x = static_cast<Ctx*>(c);
+            x->sys->register_panel(*x->cmds, title, token);
+        };
+        api.register_menu     = [](void* c, const char* path, const char* token) { static_cast<Ctx*>(c)->sys->register_menu(path, token); };
+        api.register_section  = [](void* c, const char* of, const char* title, const char* token) { static_cast<Ctx*>(c)->sys->register_section(of, title, token); };
+        api.register_importer = [](void* c, const char* endings, const char* token) { static_cast<Ctx*>(c)->sys->register_importer(endings, token); };
+        api.import_source     = [](void* c, char* out, int size) { return std::snprintf(out, static_cast<size_t>(size), "%s", static_cast<Ctx*>(c)->sys->importing().c_str()); };
+        api.panel_text        = [](void*, const char* text, const char* style) { shown.push_back(std::string(style) + ":" + text); };
+        api.panel_button      = [](void*, const char* label) { shown.push_back(label); return true; };
+        api.panel_number      = [](void*, const char*, float* v, float, float) { const bool is = typed != 0.0f; if (is) *v = typed; return is; };
+        api.panel_list        = [](void*, const char*, int* index, const char* lines, int) { shown.push_back(lines); *index = 1; return true; };
+        api.register_panel(&ctx, "Nowhere", "draw");
+        check("outside a load nothing is registered", sys.extensions().empty());
+
+        const std::string script =
+                     "import engine\n"
+                     "height = 1.25\n"
+                     "def on_start(e):\n"
+                     "    engine.register_panel('Tools', 'draw')\n"
+                     "    engine.register_menu('/Level//Count', 'count')\n"
+                     "    engine.register_section('Light', 'Lamp', 'lamp')\n"
+                     "    engine.register_importer('CSV, .trees', 'read')\n"
+                     "def draw():\n"
+                     "    global height\n"
+                     "    engine.panel_text('Hello', 'title')\n"
+                     "    height = engine.panel_number('Height', height)\n"
+                     "    picked = engine.panel_list('##all', -1, ['a', 7, 'two\\nlines'])\n"
+                     "    if engine.panel_button('Go'):\n"
+                     "        engine.log(str(height) + ' ' + str(picked))\n"
+                     "def count():\n"
+                     "    engine.log('counted')\n"
+                     "def lamp():\n"
+                     "    nothing_like_this()\n"
+                     "def read():\n"
+                     "    engine.log('read ' + engine.import_source())\n";
+        write_script(root / "tools.py", script);
+        sys.before_call = [](const std::string& what) { calls += "<" + what; };
+        sys.after_call  = [] { calls += ">"; };
+        sys.load_all(root, cmds, api);
+        const auto& e = sys.extensions().at(0);
+        check("all four are there", e.error.empty() && e.panels.size() == 1 && e.menus.size() == 1 && e.sections.size() == 1 && e.readers.size() == 1);
+        check("a path without its empty parts", e.menus[0].path == "Level/Count");
+        check("a window is closed, and its command opens it", !e.panels[0].open && cmds.run_by_title("Tools") && e.panels[0].open);
+
+        std::string error;
+        check("it is drawn", sys.draw(0, e.panels[0].token, "Tools", error) && error.empty() && !sys.drawing());
+        check("a list is a line for each, whatever is in it", shown.size() == 3 && shown[0] == "title:Hello" && shown[1] == "a\n7\ntwo lines\n" && shown[2] == "Go");
+        check("what was not changed is as it was", logged.size() == 1 && logged[0] == "1.25 1");
+        typed = 2.5f;
+        sys.draw(0, "draw", "Tools", error);
+        check("and what was is what the script has now", logged.size() == 2 && logged[1] == "2.5 1");
+        check("an entry of the menu", sys.run(0, e.menus[0].token, "Count") && logged.back() == "counted");
+        check("each of them stands between the two of undo", calls == "<Tools><Tools><Count>");
+
+        check("one that fails says so, for itself and for the extension", !sys.draw(0, e.sections[0].token, "Lamp", error) &&
+              error.find("nothing_like_this") != std::string::npos && e.error == error && !sys.drawing());
+
+        error.clear();
+        check("a file is read by who reads such files", sys.import_file("C:/else/Wood.TREES", error) && error.empty() && logged.back() == "read C:/else/Wood.TREES" &&
+              sys.importing().empty());
+        check("no other", !sys.import_file("C:/else/Wood.txt", error) && sys.reader_of("a.csv") == "tools" && sys.reader_of("a.png").empty());
+
+        write_script(root / "tools.py", script + "\n# saved\n");
+        touch_newer(root / "tools.py");
+        sys.poll(cmds, api, 10.0f);
+        check("saved: loaded again, once each, and the window is still open", e.error.empty() && e.panels.size() == 1 && e.panels[0].open && count_titled(cmds, "Tools") == 1 &&
+              e.menus.size() == 1 && e.sections.size() == 1 && e.readers.size() == 1);
+        sys.show(0, 0, false);
+        sys.reload_all(cmds, api);
+        check("closed: it stays closed", sys.extensions().size() == 1 && !sys.extensions()[0].panels[0].open);
+    }
+
     std::printf("\n[group] the SHIPPED template runs under real Python\n");
     {
         CommandRegistry cmds;
@@ -393,6 +478,7 @@ int main() {
         check("the template we hand users actually loads",
               sys.extensions().size() == 1 && sys.extensions()[0].error.empty());
         check("and registers the commands it advertises", sys.total_commands() == 2);
+        check("and its window", sys.extensions()[0].panels.size() == 1);
         check("its commands are in the palette",
               count_titled(cmds, "Count Entities") == 1 &&
               count_titled(cmds, "Select First Entity") == 1);

@@ -63,9 +63,6 @@ materials, shaders and scenes, and `gws cook`.
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [AST-3] | HDR textures compressed as BC6H; Oodle as an option | Missing | | S |
-| [AST-4] | One cook cache for several machines and CI | Missing | the content hashes for it exist | M |
-| [AST-6] | Where each asset came from, and its licence | Missing | the cook database is the place for it | M |
 
 ### Rendering
 
@@ -203,7 +200,6 @@ See [GAME_UI.md](systems/GAME_UI.md).
 | [UI-2] | Translation | Partial | texts lie in one file per language (`texts/en.txt`, v0.9.62). Missing: a check for texts fixed in code ("Pick up", "You died", "Learned"), Chinese, Japanese and Korean fonts, right-to-left, subtitles | M |
 | [UI-3] | Accessibility | Missing | colour-blind palettes, larger text, menus a screen reader can read | S |
 | [UI-5] | The game UI without ImGui | Missing | | M |
-| [UI-6] | A designer for `.ui` files | Missing | they are typed by hand and place widgets by numbers | M |
 
 ### Editor
 
@@ -215,7 +211,6 @@ graph, a VFX stack, a timeline, an audio mixer, and a choice of what to keep aft
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
 | [EDI-7] | 100,000 objects in a scene | Partial | 20,000 are measured and fine | M |
-| [EDI-9] | Extensions that add panels, Inspector sections, property fields and importers | Partial | a script in the project's `editor_scripts/` folder can add commands to the command palette, and nothing else | M |
 | NEW-10 | Several people editing one scene together | Missing | a wish without a date: see [decision 7](IMPLEMENTATION_PLAN.md#decisions) | L |
 
 ### Scripting and logic graphs
@@ -452,9 +447,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [FND-5]: https://github.com/orgolis/c-Engine-Game/issues/196
 [FND-7]: https://github.com/orgolis/c-Engine-Game/issues/194
 [FND-9]: https://github.com/orgolis/c-Engine-Game/issues/192
-[AST-3]: https://github.com/orgolis/c-Engine-Game/issues/189
-[AST-4]: https://github.com/orgolis/c-Engine-Game/issues/188
-[AST-6]: https://github.com/orgolis/c-Engine-Game/issues/186
 [REN-2]: https://github.com/orgolis/c-Engine-Game/issues/54
 [REN-10]: https://github.com/orgolis/c-Engine-Game/issues/177
 [REN-12]: https://github.com/orgolis/c-Engine-Game/issues/175
@@ -503,9 +495,7 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [UI-2]: https://github.com/orgolis/c-Engine-Game/issues/53
 [UI-3]: https://github.com/orgolis/c-Engine-Game/issues/109
 [UI-5]: https://github.com/orgolis/c-Engine-Game/issues/108
-[UI-6]: https://github.com/orgolis/c-Engine-Game/issues/107
 [EDI-7]: https://github.com/orgolis/c-Engine-Game/issues/101
-[EDI-9]: https://github.com/orgolis/c-Engine-Game/issues/36
 [LOG-2]: https://github.com/orgolis/c-Engine-Game/issues/97
 [LOG-3]: https://github.com/orgolis/c-Engine-Game/issues/96
 [LOG-4]: https://github.com/orgolis/c-Engine-Game/issues/95

@@ -1,0 +1,125 @@
+#version 450
+// A cube map of half floats -> BC6H (unsigned): 16 bytes for 4 x 4 dots instead of 128.
+//
+// Every block in mode 11: one line through the block's colours with 10 bits for each end, and for
+// each dot one of 16 steps on it. The line is fitted in the numbers a half float is stored as,
+// which is how the card steps along it and about how the eye sees light: an error in the sun and
+// one in a shadow count alike. Writes the blocks as four numbers each; they are copied into the
+// BC6H picture afterwards (vulkan_environment_map.cpp).
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2DArray src;
+layout(set = 0, binding = 1, rgba32ui) uniform writeonly uimage2DArray dst;
+
+layout(push_constant) uniform PC { int blocks; } pc;      // along one side of a face
+
+const float kMost = 31743.0;      // the largest finite half float
+
+vec3 as_half(vec3 c) {
+    c = clamp(c, vec3(0.0), vec3(65504.0));
+    return vec3(packHalf2x16(vec2(c.r, 0.0)), packHalf2x16(vec2(c.g, 0.0)), packHalf2x16(vec2(c.b, 0.0)));
+}
+
+// An end of the line in 10 bits, and what the card makes of them.
+uvec3 to_end(vec3 h)   { return uvec3(clamp(round((h - 15.5) / 31.0), 0.0, 1023.0)); }
+vec3  from_end(uvec3 q) {
+    const vec3 wide = mix(mix(vec3(q) * 64.0 + 32.0, vec3(65535.0), equal(q, uvec3(1023u))), vec3(0.0), equal(q, uvec3(0u)));
+    return floor(wide * 31.0 / 64.0);
+}
+
+const float kStep[16] = float[16](0.0, 4.0, 9.0, 13.0, 17.0, 21.0, 26.0, 30.0, 34.0, 38.0, 43.0, 47.0, 51.0, 55.0, 60.0, 64.0);
+
+// The best step for every dot; the sum of what is wrong then.
+float choose(vec3 dots[16], uvec3 qa, uvec3 qb, out uint index[16]) {
+    const vec3  a = from_end(qa), d = from_end(qb) - a;
+    const float l = dot(d, d);
+    float wrong = 0.0;
+    for (int i = 0; i < 16; ++i) {
+        const float t = l > 0.0 ? clamp(dot(dots[i] - a, d) / l, 0.0, 1.0) : 0.0;
+        index[i] = uint(t * 15.0 + 0.5);
+        const vec3 e = a + d * (kStep[index[i]] / 64.0) - dots[i];
+        wrong += dot(e, e);
+    }
+    return wrong;
+}
+
+void main() {
+    const ivec3 block = ivec3(gl_GlobalInvocationID);
+    if (block.x >= pc.blocks || block.y >= pc.blocks) return;
+
+    vec3 dots[16];
+    vec3 mean = vec3(0.0);
+    for (int i = 0; i < 16; ++i) {
+        dots[i] = as_half(texelFetch(src, ivec3(block.xy * 4 + ivec2(i & 3, i >> 2), block.z), 0).rgb);
+        mean += dots[i] / 16.0;
+    }
+
+    // The direction in which they differ most.
+    vec3 xx = vec3(0.0), yz = vec3(0.0);      // (xx, yy, zz), (xy, xz, yz)
+    for (int i = 0; i < 16; ++i) {
+        const vec3 d = dots[i] - mean;
+        xx += d * d;
+        yz += vec3(d.x * d.y, d.x * d.z, d.y * d.z);
+    }
+    vec3 along = vec3(1.0);
+    for (int i = 0; i < 6; ++i) {
+        along = vec3(xx.x * along.x + yz.x * along.y + yz.y * along.z,
+                     yz.x * along.x + xx.y * along.y + yz.z * along.z,
+                     yz.y * along.x + yz.z * along.y + xx.z * along.z);
+        const float most = max(max(abs(along.x), abs(along.y)), abs(along.z));
+        if (most <= 0.0) { along = vec3(1.0); break; }
+        along /= most;
+    }
+    along = normalize(along);
+    float low = 1e30, high = -1e30;
+    for (int i = 0; i < 16; ++i) {
+        const float t = dot(dots[i] - mean, along);
+        low = min(low, t);
+        high = max(high, t);
+    }
+    uvec3 a = to_end(clamp(mean + along * low, vec3(0.0), vec3(kMost))), b = to_end(clamp(mean + along * high, vec3(0.0), vec3(kMost)));
+    uint  index[16];
+    float wrong = choose(dots, a, b, index);
+
+    // With the steps chosen, the ends that fit them best.
+    for (int again = 0; again < 2; ++again) {
+        float aa = 0.0, ab = 0.0, bb = 0.0;
+        vec3  da = vec3(0.0), db = vec3(0.0);
+        for (int i = 0; i < 16; ++i) {
+            const float w = kStep[index[i]] / 64.0;
+            aa += (1.0 - w) * (1.0 - w);
+            ab += (1.0 - w) * w;
+            bb += w * w;
+            da += (1.0 - w) * dots[i];
+            db += w * dots[i];
+        }
+        const float det = aa * bb - ab * ab;
+        if (abs(det) < 1e-4) break;
+        const uvec3 a2 = to_end(clamp((bb * da - ab * db) / det, vec3(0.0), vec3(kMost)));
+        const uvec3 b2 = to_end(clamp((aa * db - ab * da) / det, vec3(0.0), vec3(kMost)));
+        uint  index2[16];
+        const float wrong2 = choose(dots, a2, b2, index2);
+        if (wrong2 >= wrong) break;
+        wrong = wrong2;
+        a = a2;
+        b = b2;
+        index = index2;
+    }
+
+    // The first dot's step has only three bits: it has to be in the lower half.
+    if (index[0] > 7u) {
+        const uvec3 t = a;
+        a = b;
+        b = t;
+        for (int i = 0; i < 16; ++i) index[i] = 15u - index[i];
+    }
+
+    uvec4 bits = uvec4(3u, 0u, 0u, 0u);      // mode 11
+    bits.x |= (a.x << 5) | (a.y << 15) | (a.z << 25);
+    bits.y |= (a.z >> 7) | (b.x << 3) | (b.y << 13) | (b.z << 23);
+    bits.z |= (b.z >> 9) | (index[0] << 1);
+    for (int i = 1; i < 8; ++i) bits.z |= index[i] << uint(4 * i);
+    for (int i = 8; i < 16; ++i) bits.w |= index[i] << uint(4 * (i - 8));
+    imageStore(dst, block, bits);
+}

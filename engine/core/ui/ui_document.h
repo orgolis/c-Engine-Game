@@ -319,6 +319,8 @@ struct UiDocument {
     std::vector<SlotsBinding>  grids;
     std::vector<TreeBinding>   trees;
     std::vector<std::string> errors;   // "line 4: unknown anchor 'middle'"
+    struct Placed { Widget* widget; int line; };
+    std::vector<Placed> placed;        // all of them in drawing order, and the line of the file (from 0) each one is
 };
 
 /// A live value for a binding: the number (and its maximum, for bars), or text.
@@ -583,6 +585,7 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
         }
         if (kv.count("hidden")) w->visible = kv["hidden"] != "0" && kv["hidden"] != "false";
         if (kv.count("id")) doc->ids[kv["id"]] = w;
+        doc->placed.push_back({w, ln - 1});
     }
     return doc;
 }

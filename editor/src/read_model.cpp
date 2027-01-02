@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <utility>
 #include <vector>
 
@@ -38,7 +39,23 @@ gws::assets::KeptFiles& kept_models() {
     return *k;
 }
 
+gws::assets::KeptFiles& models_of_others() {
+    static auto* k = new gws::assets::KeptFiles("GWSMODL1", ".model", "model");
+    return *k;
+}
+
 namespace {
+
+// By the contents alone: the same file on another computer lies elsewhere and is of another time.
+bool hash_of_file(const std::string& path, gws::assets::ContentHash& key) {
+    std::ifstream f(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary | std::ios::ate);
+    if (!f) return false;
+    std::vector<char> bytes(static_cast<size_t>(f.tellg()));
+    f.seekg(0);
+    if (bytes.empty() || !f.read(bytes.data(), static_cast<std::streamsize>(bytes.size()))) return false;
+    key.add(bytes.data(), bytes.size());
+    return true;
+}
 
 std::unique_ptr<ReadyModel> make_model(const std::string& disk_path, const TextureManager* textures, std::string& why) {
     switch (kind_of_model(disk_path)) {
@@ -94,6 +111,16 @@ std::unique_ptr<ReadyModel> read_model(const std::string& disk_path, const Textu
             }
         }
     }
+    gws::assets::ContentHash contents;
+    const bool ask = file.exists && models_of_others().on() && hash_of_file(disk_path, contents);
+    if (ask) {
+        GWS_PROFILE_ZONE("model.from_others");
+        if (const auto bytes = models_of_others().load(contents, kReadyModelVersion); !bytes.empty())
+            if (auto model = from_bytes(bytes)) {
+                kept_models().save(key, kReadyModelVersion, bytes);
+                return model;
+            }
+    }
     const auto begin = std::chrono::steady_clock::now();
     auto model = pack(make_model(disk_path, textures, why));
     const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
@@ -102,7 +129,11 @@ std::unique_ptr<ReadyModel> read_model(const std::string& disk_path, const Textu
     if (!after.exists || after.mtime != file.mtime || after.size != file.size) return model;     // it was written meanwhile
     {
         GWS_PROFILE_ZONE("model.keep");
-        kept_models().save(key, kReadyModelVersion, to_bytes(*model));
+        const auto bytes = to_bytes(*model);
+        kept_models().save(key, kReadyModelVersion, bytes);
+        // A picture in a file of its own is named by its place on this computer.
+        if (ask && std::all_of(model->pictures.begin(), model->pictures.end(), [](const ReadyPicture& p) { return p.file.empty(); }))
+            models_of_others().save(contents, kReadyModelVersion, bytes);
     }
     return model;
 }

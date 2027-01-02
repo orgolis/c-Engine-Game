@@ -200,6 +200,7 @@ target_sources(editor
         src/prefabs.cpp
         src/why_unseen_panel.cpp
         src/project_check_panel.cpp
+        src/credits_panel.cpp
         src/project_git.cpp
         src/prefab_in_view.cpp
         src/prefab_panel.cpp
@@ -228,12 +229,15 @@ target_sources(editor
         src/node_canvas.cpp
         src/anim_graph_panel.cpp
         src/items_panel.cpp
+        src/ui_designer.cpp
         src/vfx_stack_panel.cpp
         src/level_tools.cpp
         src/level_tools_panel.cpp
         src/audio_mixer_panel.cpp
         src/render_settings.cpp
         src/extensions_panel.cpp
+        src/extension_edits.cpp
+        src/extension_windows.cpp
         src/account_window.cpp
         src/online/account.cpp
         src/online/repository.cpp

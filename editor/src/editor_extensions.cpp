@@ -3,8 +3,11 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <fstream>
+#include <cctype>
 #include <cstdint>
+#include <fstream>
+#include <sstream>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -22,6 +25,11 @@ uint64_t mtime_of(const fs::path& p) {
     return static_cast<uint64_t>(t.time_since_epoch().count());
 }
 
+std::string lower(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
 }  // namespace
 
 void ExtensionSystem::unload_all(CommandRegistry& cmds) {
@@ -34,6 +42,7 @@ void ExtensionSystem::unload_all(CommandRegistry& cmds) {
 void ExtensionSystem::load_all(const fs::path& dir, CommandRegistry& cmds, const ScriptApi& api) {
     unload_all(cmds);
     dir_ = dir;
+    if (open_in_ != dir) { open_.clear(); open_in_ = dir; }
     std::error_code ec;
     if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return;   // no extensions: normal
 
@@ -59,6 +68,16 @@ void ExtensionSystem::load_all(const fs::path& dir, CommandRegistry& cmds, const
     spdlog::info("[ext] {} editor extension(s) from {}", exts_.size(), dir.string());
 }
 
+// What it has registered, and the script itself.
+static void forget(LoadedExtension& e) {
+    e.commands.clear();
+    e.panels.clear();
+    e.menus.clear();
+    e.sections.clear();
+    e.readers.clear();
+    e.inst.reset();
+}
+
 void ExtensionSystem::load_one(size_t index, CommandRegistry& cmds, const ScriptApi& api) {
     if (index >= exts_.size()) return;
     LoadedExtension& e = exts_[index];
@@ -66,9 +85,8 @@ void ExtensionSystem::load_one(size_t index, CommandRegistry& cmds, const Script
     // ORDER MATTERS: drop the previous registration before re-running, or the
     // reload appends a second copy of every command (see the header).
     cmds.remove_owned_by(e.name);
-    e.commands.clear();
+    forget(e);
     e.error.clear();
-    e.inst.reset();
     e.mtime = mtime_of(e.path);
 
     const std::string ext = fs::path(e.path).extension().string();
@@ -98,7 +116,8 @@ void ExtensionSystem::load_one(size_t index, CommandRegistry& cmds, const Script
         spdlog::warn("[ext] {}: {}", e.name, e.error);
         return;
     }
-    spdlog::info("[ext] {} ({}) registered {} command(s)", e.name, e.language, e.commands.size());
+    spdlog::info("[ext] {} ({}) registered {} command(s), {} window(s), {} menu entries, {} section(s), {} importer(s)", e.name, e.language,
+                 e.commands.size(), e.panels.size(), e.menus.size(), e.sections.size(), e.readers.size());
 }
 
 void ExtensionSystem::reload(size_t index, CommandRegistry& cmds, const ScriptApi& api) {
@@ -125,8 +144,7 @@ void ExtensionSystem::poll(CommandRegistry& cmds, const ScriptApi& api, float dt
         if (now == 0) {
             if (!exts_[i].inst && exts_[i].error == "file no longer exists") continue;
             cmds.remove_owned_by(exts_[i].name);
-            exts_[i].commands.clear();
-            exts_[i].inst.reset();
+            forget(exts_[i]);
             exts_[i].error = "file no longer exists";
             continue;
         }
@@ -146,28 +164,119 @@ bool ExtensionSystem::register_command_from_script(CommandRegistry& cmds, const 
     }
 
     LoadedExtension& e = exts_[loading_];
-    const size_t     idx = loading_;
+    const size_t      idx = loading_;
+    const std::string name(title);
     const std::string tok(token);
     const std::string cat = (category && *category) ? category : "Script";
 
-    cmds.add_owned(title, cat, "", [this, idx, tok] {
-        if (idx >= exts_.size()) return;
-        LoadedExtension& owner = exts_[idx];
-        if (!owner.inst) return;
-        std::string err;
-        running_ = idx;
-        const bool ok = owner.inst->invoke(tok.c_str(), err);
-        running_ = static_cast<size_t>(-1);
-        if (!ok) {
-            // Surfaced on the extension AND in the log. A command that fails
-            // quietly is the worst outcome here: the user clicks, nothing
-            // happens, and there is nowhere to look.
-            owner.error = err;
-            spdlog::warn("[ext] {} command '{}' failed: {}", owner.name, tok, err);
-        }
-    }, e.name);
+    cmds.add_owned(title, cat, "", [this, idx, tok, name] { run(idx, tok, name); }, e.name);
 
     e.commands.push_back(title);
+    return true;
+}
+
+bool ExtensionSystem::call(size_t index, const std::string& token, const std::string& what, bool draws, std::string& error) {
+    if (index >= exts_.size() || !exts_[index].inst) return false;
+    const size_t was  = std::exchange(running_, index);       // (a command may run another one's)
+    const bool   drew = std::exchange(drawing_, draws);
+    if (before_call) before_call(what);
+    const bool ok = exts_[index].inst->invoke(token.c_str(), error);
+    if (after_call) after_call();
+    drawing_ = drew;
+    running_ = was;
+    if (ok) return true;
+    // Surfaced on the extension AND in the log. A command that fails quietly is the worst
+    // outcome here: the user clicks, nothing happens, and there is nowhere to look.
+    if (error.empty()) error = "'" + token + "' failed";
+    exts_[index].error = error;
+    spdlog::warn("[ext] {}: '{}' failed: {}", exts_[index].name, token, error);
+    return false;
+}
+
+bool ExtensionSystem::run(size_t index, const std::string& token, const std::string& what) {
+    std::string error;
+    return call(index, token, what, false, error);
+}
+
+bool ExtensionSystem::draw(size_t index, const std::string& token, const std::string& what, std::string& error) {
+    return call(index, token, what, true, error);
+}
+
+LoadedExtension* ExtensionSystem::loading(const char* function, const char* name, const char* token) {
+    if (loading_ >= exts_.size()) return nullptr;
+    if (name && *name && token && *token) return &exts_[loading_];
+    note_error(std::string(function) + " needs a name and the name of a function");
+    return nullptr;
+}
+
+bool ExtensionSystem::register_panel(CommandRegistry& cmds, const char* title, const char* token) {
+    LoadedExtension* e = loading("register_panel", title, token);
+    if (!e) return false;
+    const size_t index = loading_, i = e->panels.size();
+    e->panels.push_back({title, token, {}, open_.count(title) != 0});
+    cmds.add_owned(title, "Extensions", "", [this, index, i] {
+        if (index < exts_.size() && i < exts_[index].panels.size()) show(index, i, true);
+    }, e->name);
+    return true;
+}
+
+bool ExtensionSystem::register_menu(const char* path, const char* token) {
+    LoadedExtension* e = loading("register_menu", path, token);
+    if (!e) return false;
+    // "/Level//Count" is "Level/Count": an entry without a name cannot be clicked.
+    std::string       clean, part;
+    std::stringstream parts{std::string(path)};
+    while (std::getline(parts, part, '/')) if (!part.empty()) clean += (clean.empty() ? "" : "/") + part;
+    if (clean.empty()) { note_error("register_menu needs a name"); return false; }
+    e->menus.push_back({clean, token});
+    return true;
+}
+
+bool ExtensionSystem::register_section(const char* component, const char* title, const char* token) {
+    LoadedExtension* e = loading("register_section", title, token);
+    if (e) e->sections.push_back({component ? component : "", title, token, {}});
+    return e != nullptr;
+}
+
+bool ExtensionSystem::register_importer(const char* endings, const char* token) {
+    LoadedExtension* e = loading("register_importer", endings, token);
+    if (!e) return false;
+    LoadedExtension::Reader r;
+    r.token = token;
+    std::string all = lower(endings), one;
+    std::replace(all.begin(), all.end(), ',', ' ');
+    for (std::stringstream words{all}; words >> one;) r.endings.push_back(one[0] == '.' ? one : "." + one);
+    e->readers.push_back(std::move(r));
+    return true;
+}
+
+void ExtensionSystem::show(size_t index, size_t panel, bool open) {
+    LoadedExtension::Panel& p = exts_[index].panels[panel];
+    p.open = open;
+    if (open) open_.insert(p.title); else open_.erase(p.title);
+}
+
+const LoadedExtension::Reader* ExtensionSystem::reader(const std::string& file, size_t& index) const {
+    const std::string name = lower(file);
+    for (index = 0; index < exts_.size(); ++index)
+        for (const auto& r : exts_[index].readers)
+            if (std::any_of(r.endings.begin(), r.endings.end(), [&](const std::string& end) { return name.ends_with(end); })) return &r;
+    return nullptr;
+}
+
+std::string ExtensionSystem::reader_of(const std::string& file) const {
+    size_t index = 0;
+    return reader(file, index) ? exts_[index].name : std::string();
+}
+
+bool ExtensionSystem::import_file(const std::string& file, std::string& error) {
+    size_t index = 0;
+    const auto* r = reader(file, index);
+    if (!r) return false;
+    const auto at = file.find_last_of("/\\");
+    const std::string was = std::exchange(importing_, file);
+    call(index, std::string(r->token), "Import " + (at == std::string::npos ? file : file.substr(at + 1)), false, error);
+    importing_ = was;
     return true;
 }
 
@@ -220,10 +329,28 @@ bool ExtensionSystem::write_template(const fs::path& path, std::string* err) {
         "    # to run when the command is chosen.\n"
         "    engine.register_command(\"Count Entities\", \"Script\", \"count_entities\")\n"
         "    engine.register_command(\"Select First Entity\", \"Script\", \"select_first\")\n"
+        "    # (title, token) -- a window of your own. The function draws it, each time the\n"
+        "    # editor draws itself. Open it in the Extensions menu.\n"
+        "    engine.register_panel(\"My Window\", \"draw_my_window\")\n"
         "\n"
         "\n"
         "def count_entities():\n"
         "    engine.set_status(\"This scene has \" + str(engine.entity_count()) + \" entities\")\n"
+        "\n"
+        "\n"
+        "def draw_my_window():\n"
+        "    e = engine.selected_entity()\n"
+        "    if e == 0:\n"
+        "        engine.panel_text(\"Select an object.\", \"quiet\")\n"
+        "        return\n"
+        "    engine.panel_text(engine.entity_name(e), \"title\")\n"
+        "    x, y, z = engine.get_position(e)\n"
+        "    # A part gives back its value as it is now. What you change can be undone.\n"
+        "    higher = engine.panel_number(\"Height (m)\", y, -500.0, 500.0)\n"
+        "    if higher != y:\n"
+        "        engine.set_position(e, x, higher, z)\n"
+        "    if engine.panel_button(\"Put it on the ground\"):\n"
+        "        engine.set_position(e, x, 0.0, z)\n"
         "\n"
         "\n"
         "def select_first():\n"

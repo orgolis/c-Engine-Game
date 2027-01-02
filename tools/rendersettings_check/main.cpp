@@ -123,6 +123,8 @@ int main() {
         a.autosave_minutes = 5;
         a.cluster_backfaces = true;
         a.model_memory_mb = 5120;
+        a.shared_cache = "D:/Team/shared cache";
+        a.shared_cache_give = false;
         a.upscaling = false;
         a.upscale_sharpness = 0.25f;
         a.hold_fps = 75;
@@ -148,7 +150,8 @@ int main() {
         check("leaving out what shows its back survives, and is off to begin with",
               b.cluster_backfaces && !RenderSettings{}.cluster_backfaces);
         check("how much the models may take survives, and is automatic to begin with",
-              b.model_memory_mb == 5120 && RenderSettings{}.model_memory_mb == 0);
+              b.model_memory_mb == 5120 && RenderSettings{}.model_memory_mb == 0 &&
+              b.shared_cache == a.shared_cache && !b.shared_cache_give && RenderSettings{}.shared_cache.empty());
         check("text is stable", render_settings_to_text(b) == render_settings_to_text(a));
     }
 

@@ -17,6 +17,7 @@
 #include "playtest/chance.h"
 
 #include <spdlog/spdlog.h>
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -58,6 +59,18 @@ pkpy::PyVar vec3_tuple(pkpy::VM* vm, const float v[3]) {
 }
 float farg(pkpy::VM* vm, pkpy::PyVar v) { return static_cast<float>(CAST_F(v)); }
 uint32_t earg(pkpy::VM* vm, pkpy::PyVar v) { return static_cast<uint32_t>(CAST(pkpy::i64, v)); }
+std::string sarg(pkpy::VM* vm, pkpy::PyVar v);
+/// A list, a line for each; or a text that has its lines already.
+std::string lines_arg(pkpy::VM* vm, pkpy::PyVar v) {
+    if (!pkpy::is_type(v, vm->tp_list)) return sarg(vm, v);
+    std::string all;
+    for (const pkpy::PyVar& one : CAST(pkpy::List&, v)) {
+        std::string line(vm->py_str(one).sv());
+        std::replace(line.begin(), line.end(), '\n', ' ');
+        all += line + '\n';
+    }
+    return all;
+}
 std::string sarg(pkpy::VM* vm, pkpy::PyVar v) {
     pkpy::Str s = CAST(pkpy::Str&, v);
     return std::string(s.data, static_cast<size_t>(s.size));
@@ -652,6 +665,113 @@ void build_engine_module(pkpy::VM* vm) {
     });
     vm->bind(mod, "set_status(msg: str) -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
         if (g_api && g_api->set_status) g_api->set_status(g_api->ctx, sarg(vm, args[0]).c_str());
+        return vm->None;
+    });
+
+    // ---- windows, menus, Inspector sections, importers of an extension (0.9.71) ----
+    vm->bind(mod, "register_panel(title: str, token: str) -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        if (g_api && g_api->register_panel) g_api->register_panel(g_api->ctx, sarg(vm, args[0]).c_str(), sarg(vm, args[1]).c_str());
+        return vm->None;
+    });
+    vm->bind(mod, "register_menu(path: str, token: str) -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        if (g_api && g_api->register_menu) g_api->register_menu(g_api->ctx, sarg(vm, args[0]).c_str(), sarg(vm, args[1]).c_str());
+        return vm->None;
+    });
+    vm->bind(mod, "register_section(component: str, title: str, token: str) -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        if (g_api && g_api->register_section)
+            g_api->register_section(g_api->ctx, sarg(vm, args[0]).c_str(), sarg(vm, args[1]).c_str(), sarg(vm, args[2]).c_str());
+        return vm->None;
+    });
+    vm->bind(mod, "register_importer(endings: str, token: str) -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        if (g_api && g_api->register_importer) g_api->register_importer(g_api->ctx, sarg(vm, args[0]).c_str(), sarg(vm, args[1]).c_str());
+        return vm->None;
+    });
+    vm->bind(mod, "import_source() -> str", [](pkpy::VM* vm, pkpy::ArgsView) {
+        char path[1024] = {0};
+        if (g_api && g_api->import_source) g_api->import_source(g_api->ctx, path, sizeof path);
+        return VAR(std::string(path));
+    });
+    vm->bind(mod, "read_file(path: str)", [](pkpy::VM* vm, pkpy::ArgsView args) -> pkpy::PyVar {   // None: cannot be read
+        const std::string path = sarg(vm, args[0]);
+        const int size = g_api && g_api->read_file ? g_api->read_file(g_api->ctx, path.c_str(), nullptr, 0) : -1;
+        if (size < 0) return vm->None;
+        std::string text(static_cast<std::size_t>(size) + 1, '\0');
+        const int got = g_api->read_file(g_api->ctx, path.c_str(), text.data(), size + 1);
+        if (got < 0) return vm->None;
+        text.resize(static_cast<std::size_t>(std::min(got, size)));
+        return VAR(text);
+    });
+    vm->bind(mod, "write_file(path: str, text: str) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const std::string text = sarg(vm, args[1]);
+        const bool ok = g_api && g_api->write_file && g_api->write_file(g_api->ctx, sarg(vm, args[0]).c_str(), text.data(), static_cast<int>(text.size()));
+        return VAR(ok);
+    });
+    vm->bind(mod, "rename_entity(e: int, name: str) -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        if (g_api && g_api->rename_entity) g_api->rename_entity(g_api->ctx, earg(vm, args[0]), sarg(vm, args[1]).c_str());
+        return vm->None;
+    });
+    // The parts of a window. One that has a value takes it and gives it back as it is now.
+    vm->bind(mod, "panel_text(text: str, style: str = '') -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        if (g_api && g_api->panel_text) g_api->panel_text(g_api->ctx, sarg(vm, args[0]).c_str(), sarg(vm, args[1]).c_str());
+        return vm->None;
+    });
+    vm->bind(mod, "panel_button(label: str) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool r = g_api && g_api->panel_button && g_api->panel_button(g_api->ctx, sarg(vm, args[0]).c_str());
+        return VAR(r);
+    });
+    vm->bind(mod, "panel_checkbox(label: str, value: bool) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        bool v = CAST(bool, args[1]);
+        if (g_api && g_api->panel_checkbox) g_api->panel_checkbox(g_api->ctx, sarg(vm, args[0]).c_str(), &v);
+        return VAR(v);
+    });
+    vm->bind(mod, "panel_number(label: str, value: float, lowest: float = 0.0, highest: float = 0.0) -> float", [](pkpy::VM* vm, pkpy::ArgsView args) -> pkpy::PyVar {
+        float v = farg(vm, args[1]);
+        // (What was not changed goes back as it came: a float of C++ has fewer digits than one of Python.)
+        if (!g_api || !g_api->panel_number || !g_api->panel_number(g_api->ctx, sarg(vm, args[0]).c_str(), &v, farg(vm, args[2]), farg(vm, args[3]))) return args[1];
+        return VAR(static_cast<pkpy::f64>(v));
+    });
+    vm->bind(mod, "panel_whole(label: str, value: int, lowest: int = 0, highest: int = 0) -> int", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        int v = static_cast<int>(CAST(pkpy::i64, args[1]));
+        if (g_api && g_api->panel_whole)
+            g_api->panel_whole(g_api->ctx, sarg(vm, args[0]).c_str(), &v, static_cast<int>(CAST(pkpy::i64, args[2])), static_cast<int>(CAST(pkpy::i64, args[3])));
+        return VAR(static_cast<pkpy::i64>(v));
+    });
+    vm->bind(mod, "panel_input(label: str, text: str) -> str", [](pkpy::VM* vm, pkpy::ArgsView args) -> pkpy::PyVar {
+        std::string text = sarg(vm, args[1]);
+        text.resize(std::max<std::size_t>(text.size() * 2, 1024), '\0');
+        if (!g_api || !g_api->panel_input || !g_api->panel_input(g_api->ctx, sarg(vm, args[0]).c_str(), text.data(), static_cast<int>(text.size()))) return args[1];
+        return VAR(std::string(text.c_str()));
+    });
+    vm->bind(mod, "panel_color(label: str, r: float, g: float, b: float) -> tuple", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        float v[3] = {farg(vm, args[1]), farg(vm, args[2]), farg(vm, args[3])};
+        if (g_api && g_api->panel_color) g_api->panel_color(g_api->ctx, sarg(vm, args[0]).c_str(), v);
+        return vec3_tuple(vm, v);
+    });
+    vm->bind(mod, "panel_choice(label: str, index: int, lines: list) -> int", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        int i = static_cast<int>(CAST(pkpy::i64, args[1]));
+        if (g_api && g_api->panel_choice) g_api->panel_choice(g_api->ctx, sarg(vm, args[0]).c_str(), &i, lines_arg(vm, args[2]).c_str());
+        return VAR(static_cast<pkpy::i64>(i));
+    });
+    vm->bind(mod, "panel_list(label: str, index: int, lines: list, shown: int = 8) -> int", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        int i = static_cast<int>(CAST(pkpy::i64, args[1]));
+        if (g_api && g_api->panel_list)
+            g_api->panel_list(g_api->ctx, sarg(vm, args[0]).c_str(), &i, lines_arg(vm, args[2]).c_str(), static_cast<int>(CAST(pkpy::i64, args[3])));
+        return VAR(static_cast<pkpy::i64>(i));
+    });
+    vm->bind(mod, "panel_fold(label: str) -> bool", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        const bool r = g_api && g_api->panel_fold && g_api->panel_fold(g_api->ctx, sarg(vm, args[0]).c_str());
+        return VAR(r);
+    });
+    vm->bind(mod, "panel_same_line() -> None", [](pkpy::VM* vm, pkpy::ArgsView) {
+        if (g_api && g_api->panel_same_line) g_api->panel_same_line(g_api->ctx);
+        return vm->None;
+    });
+    vm->bind(mod, "panel_line() -> None", [](pkpy::VM* vm, pkpy::ArgsView) {
+        if (g_api && g_api->panel_line) g_api->panel_line(g_api->ctx);
+        return vm->None;
+    });
+    vm->bind(mod, "panel_hint(text: str) -> None", [](pkpy::VM* vm, pkpy::ArgsView args) {
+        if (g_api && g_api->panel_hint) g_api->panel_hint(g_api->ctx, sarg(vm, args[0]).c_str());
         return vm->None;
     });
 

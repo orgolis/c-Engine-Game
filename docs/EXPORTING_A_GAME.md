@@ -101,6 +101,7 @@ The Beacon/
     icon.png                the window's icon
     README.txt              for players: how to start, where their settings are, what it needs
     licenses/               the engine's licence and third-party notices
+    CREDITS.txt             who made its models, pictures and sounds (systems/PROJECT_FILES.md)
     assets/scripts/         the engine's script headers
     project/                your project (as above) with script_cache/prebuilt/
 The Beacon-1.2.0-windows-x86_64.zip

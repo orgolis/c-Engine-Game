@@ -142,6 +142,7 @@ public:
     void BeginGroup();
     void EndGroup(const std::function<std::string(const std::vector<std::string>&)>& name);
     void CancelGroup();
+    bool Grouping() const { return grouping_; }
 
     /**
      * Undo last command

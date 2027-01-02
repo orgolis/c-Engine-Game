@@ -26,11 +26,13 @@ class VulkanDevice;
 
 class VulkanEnvironmentMap {
 public:
-    /// Build a procedural-gradient cubemap. `face_size` is the side length
-    /// of each cubemap face in pixels.
-    static std::unique_ptr<VulkanEnvironmentMap> create_procedural(
-        VulkanDevice* device,
-        uint32_t      face_size = 256);
+    /// The sky has this many dots along each side of its six faces, whatever it was made of, so
+    /// another sky can take its place (reload). As BC6H that is 6 MB. A card without block
+    /// compression gets kPlainFace as half floats, 12 MB.
+    static constexpr uint32_t kFace = 1024, kPlainFace = 512;
+
+    /// Build a procedural-gradient cubemap.
+    static std::unique_ptr<VulkanEnvironmentMap> create_procedural(VulkanDevice* device);
 
     /// Load an equirectangular HDR file (any format stb_image supports —
     /// `.hdr`, `.exr` via add-on, etc.) and project it onto a cubemap.
@@ -38,8 +40,7 @@ public:
     /// can fall back to `create_procedural`.
     static std::unique_ptr<VulkanEnvironmentMap> create_from_hdr(
         VulkanDevice* device,
-        const std::string& path,
-        uint32_t      face_size = 256);
+        const std::string& path);
 
     VulkanEnvironmentMap() = default;
     ~VulkanEnvironmentMap();
@@ -81,12 +82,17 @@ public:
     uint32_t    get_prefilter_mips() const   { return prefilter_mips_; }
 
 private:
-    bool create_cubemap_image(VkFormat format);
+    static std::unique_ptr<VulkanEnvironmentMap> empty(VulkanDevice* device);
+    bool create_cubemap_image();
+    bool create_source();       // the cube the light is made from, and the sky is packed from
+    void destroy_source();
+    bool finish_sky();          // source -> cubemap_image_
+    bool fill(const std::string& hdr_path);      // false: it cannot be read, and nothing is changed
     bool create_sampler();
     bool build_from_equirect_buffer(const float* rgba_data,
                                      int src_width,
                                      int src_height);
-    void upload_procedural_faces();
+    bool fill_with_gradient();
     bool bake_irradiance(uint32_t size);
     bool bake_prefiltered(uint32_t size, uint32_t mips);
     bool bake_brdf_lut(uint32_t size);
@@ -100,6 +106,12 @@ private:
     GpuMemory      cubemap_memory_ = VK_NULL_HANDLE;
     VkImageView    cubemap_view_   = VK_NULL_HANDLE;  // viewType = CUBE
     VkSampler      sampler_        = VK_NULL_HANDLE;
+    bool           packed_         = false;           // cubemap_image_ is BC6H
+
+    // Half floats, kFace and a level of half that size. Only there until the light is baked.
+    VkImage        source_image_  = VK_NULL_HANDLE;
+    GpuMemory      source_memory_ = VK_NULL_HANDLE;
+    VkImageView    source_light_  = VK_NULL_HANDLE;   // viewType = CUBE, its second level
 
     // ---- IBL precompute outputs ------------------------------------
     bool ibl_baked_ = false;

@@ -21,6 +21,7 @@
 #include "gws/platform/local_link.h"
 #include "gws/platform/copy_file.h"
 #include "gws/platform/user_dirs.h"
+#include "asset_credits.h"
 #include "project_links.h"
 
 #include <algorithm>
@@ -295,6 +296,23 @@ int cmd_validate(int argc, char** argv) {
         else std::printf("validate: %zu problems\n", problems.size());
     }
     return problems.empty() ? 0 : 1;
+}
+
+// ------------------------------------------------------------------- credits
+
+// Who made the project's models, pictures and sounds (assets/asset_credits.h): prints what an
+// exported game gets as CREDITS.txt, and what is missing. Ends with 1 when something is.
+int cmd_credits(int argc, char** argv) {
+    const fs::path dir = argc > 2 && argv[2][0] != '-' ? argv[2] : ".";
+    std::vector<std::string> files;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir / "assets", ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec)) files.push_back(it->path().lexically_relative(dir).generic_string());
+    const auto r = gws::assets::credit_report(gws::assets::Credits::read(dir), files);
+    const fs::path name = fs::absolute(dir, ec).lexically_normal();
+    std::printf("%s", gws::assets::credits_text((name.has_filename() ? name : name.parent_path()).filename().string(), r).c_str());
+    for (const auto& w : gws::assets::credit_warnings(r)) std::fprintf(stderr, "credits: %s\n", w.c_str());
+    return r.nothing_said.empty() && r.no_maker.empty() ? 0 : 1;
 }
 
 // ---------------------------------------------------------------------- docs
@@ -836,6 +854,7 @@ int usage() {
         "     --gpu               also run checks that need a Vulkan device\n"
         "  cook [src] [out]     run the asset pipeline (default assets/models -> cooked)\n"
         "  validate [dir]       check a project manifest and the files it references\n"
+        "  credits [dir]        who made the project's models, pictures and sounds, and what is missing\n"
         "  docs                 generate the component reference from the registry\n"
         "     --out <file>        write markdown to a file instead of stdout\n"
         "  project <sub>        read/modify gameplay state outside the editor\n"
@@ -895,6 +914,7 @@ int main(int argc, char** argv) {
     if (cmd == "test")       return cmd_test(argc, argv);
     if (cmd == "cook")       return cmd_cook(argc, argv);
     if (cmd == "validate")   return cmd_validate(argc, argv);
+    if (cmd == "credits")    return cmd_credits(argc, argv);
     if (cmd == "docs")       return cmd_docs(argc, argv);
     if (cmd == "project")    return cmd_project(argc, argv);
     if (cmd == "crash")      return cmd_crash(argc, argv);

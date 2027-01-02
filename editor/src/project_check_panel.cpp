@@ -2,6 +2,7 @@
 
 #include "asset_browser_panel.h"
 #include "asset_file_ops.h"
+#include "credits_panel.h"
 #include "editor_state.h"
 #include "editor_scene.h"
 #include "project_links.h"
@@ -139,6 +140,7 @@ void ShowProjectCheck(EditorState& st) {
         links = std::move(f.links);
         old = std::move(f.old);
         have = true;
+        FilesWithoutCredit(true);
     }
     ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 56.0f, ImGui::GetFontSize() * 30.0f), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Check Project", &st.show_project_check)) {
@@ -162,6 +164,10 @@ void ShowProjectCheck(EditorState& st) {
                 ImGui::TextDisabled("No scene, screen, gameplay file or script names these. Look before you delete: a script can put a name together while it runs.");
                 ImGui::PopTextWrapPos();
                 if (!links.unused.empty()) unused_table(folder, links);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem(("Credits (" + std::to_string(FilesWithoutCredit(false)) + " missing)###credits").c_str())) {
+                ShowCreditsTab(st);
                 ImGui::EndTabItem();
             }
             if ((!old.empty() || !done.said.empty() || !done.failed.empty()) &&

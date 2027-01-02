@@ -33,7 +33,9 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -46,6 +48,15 @@ struct LoadedExtension {
     std::string language;                // from the backend, for the panel
     std::string error;                   // empty == healthy
     std::vector<std::string> commands;   // titles this extension registered
+    // What it adds besides (extension_windows.h draws it). `token`: the function of the script.
+    struct Panel   { std::string title, token, error; bool open = false; };
+    struct Menu    { std::string path, token; };                     // "Level/Count lamps"
+    struct Section { std::string component, title, token, error; };  // "" for every object
+    struct Reader  { std::vector<std::string> endings; std::string token; };   // ".csv"
+    std::vector<Panel>   panels;
+    std::vector<Menu>    menus;
+    std::vector<Section> sections;
+    std::vector<Reader>  readers;
     uint64_t    mtime = 0;
     std::unique_ptr<ScriptInstance> inst;
 };
@@ -85,6 +96,36 @@ public:
     bool register_command_from_script(CommandRegistry& cmds, const char* title,
                                       const char* category, const char* token);
 
+    /// The same for a window, an entry of the Extensions menu, a section of the Inspector for
+    /// objects with `component`, and for files with these endings (".csv .tsv"). A window that
+    /// was open is open again after a reload, and a command "title" opens it.
+    bool register_panel(CommandRegistry& cmds, const char* title, const char* token);
+    bool register_menu(const char* path, const char* token);
+    bool register_section(const char* component, const char* title, const char* token);
+    bool register_importer(const char* endings, const char* token);
+
+    LoadedExtension::Panel&   panel(size_t index, size_t i) { return exts_[index].panels[i]; }
+    LoadedExtension::Section& section(size_t index, size_t i) { return exts_[index].sections[i]; }
+    void show(size_t index, size_t panel, bool open);
+
+    /// Runs a function of an extension, as a command does: what goes wrong is its error.
+    /// `what` is what the user has asked for, in words.
+    bool run(size_t index, const std::string& token, const std::string& what);
+    /// Runs one that draws: only there the parts of a window work. `error` says what went wrong.
+    bool draw(size_t index, const std::string& token, const std::string& what, std::string& error);
+    bool drawing() const { return drawing_; }
+
+    /// A file from outside for the first extension that reads such files. False when there is none.
+    bool import_file(const std::string& file, std::string& error);
+    /// Which extension would read it: its name, or empty.
+    std::string reader_of(const std::string& file) const;
+    /// The file that is being imported right now, with its whole path.
+    const std::string& importing() const { return importing_; }
+
+    /// Stand round every call into an extension (extension_edits.h: undo). `what` as above.
+    std::function<void(const std::string& what)> before_call;
+    std::function<void()>                        after_call;
+
     /// Report an error against the extension currently loading (or the one whose
     /// command is running), so a failure shows up in the panel next to the
     /// script that caused it instead of only in the log.
@@ -100,6 +141,9 @@ public:
 
 private:
     void load_one(size_t index, CommandRegistry& cmds, const ScriptApi& api);
+    bool call(size_t index, const std::string& token, const std::string& what, bool draws, std::string& error);
+    LoadedExtension* loading(const char* function, const char* name, const char* token);
+    const LoadedExtension::Reader* reader(const std::string& file, size_t& index) const;
 
     std::vector<LoadedExtension> exts_;
     std::unordered_map<std::string, std::unique_ptr<ScriptHost>> hosts_;
@@ -108,6 +152,10 @@ private:
     size_t loading_     = static_cast<size_t>(-1);   // index whose on_start is running
     size_t running_     = static_cast<size_t>(-1);   // index whose command is running
     bool   reload_      = false;                     // asked for by one of them
+    bool   drawing_     = false;
+    std::string           importing_;
+    std::set<std::string> open_;                     // titles of the windows that are open
+    std::filesystem::path open_in_;                  // and the folder they are of
 };
 
 /// Draw the Extensions window: what loaded, what each registered, what failed,

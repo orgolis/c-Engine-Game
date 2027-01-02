@@ -20,6 +20,7 @@
 #include "editor_scene.h"
 #include "editor_state.h"
 #include "enemy_types.h"
+#include "extension_windows.h"
 #include "fog_volume_component.h"
 #include "foliage.h"
 #include "foliage_regions.h"
@@ -2904,6 +2905,9 @@ void ShowInspector(EditorState& editor_state) {
                 ImGui::TreePop();
             }
         }
+
+        // What editor extensions add. Their changes have an undo step of their own.
+        if (!prefab_guard.active() && schizo::editor::ShowExtensionSections(editor_state, *selected_entity)) undo.leave_out();
 
         ImGui::Separator();
 

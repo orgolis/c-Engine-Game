@@ -68,7 +68,7 @@ void copy_in_pieces(const fs::path& from, const fs::path& to, gws::tasks::TaskCo
 } // namespace
 
 void copy_dropped_files(std::vector<std::string>& files, gws::tasks::TaskRunner& tasks,
-                        std::function<void()> on_copied) {
+                        std::function<void(const std::string& file)> on_copied) {
     if (files.empty()) return;
     const std::vector<std::string> dropped = std::exchange(files, {});
     const fs::path folder = "assets/models";
@@ -95,7 +95,7 @@ void copy_dropped_files(std::vector<std::string>& files, gws::tasks::TaskRunner&
                 using S = gws::tasks::TaskState;
                 if (info.state == S::Succeeded) {
                     spdlog::info("[Drop] Imported {} -> {}", src, dst);
-                    if (on_copied) on_copied();
+                    if (on_copied) on_copied(dst);
                 } else if (info.state == S::Cancelled) {
                     spdlog::info("[Drop] Import cancelled: {}", src);
                 } else {

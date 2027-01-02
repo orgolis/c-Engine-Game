@@ -117,6 +117,9 @@ public:
     std::function<void()> on_definitions_changed;
     /// "Split into single files" of an .items file; an empty path: of all of them.
     std::function<void(const std::filesystem::path& items_file)> on_split_items;
+    /// An editor extension that reads such a file: its name, or empty. And: it does.
+    std::function<std::string(const std::string& file)> reader_of;
+    std::function<void(const std::string& file)>        on_import;
 
 private:
     // ---- data ----
@@ -175,6 +178,7 @@ private:
     bool        want_rename_ = false;
     std::string pending_props_;              // abs path shown in Properties
     assetops::Properties props_;             // cached: inspecting a folder walks it
+    std::string props_maker_, props_licence_;   // (asset_credits.h)
     bool        want_props_ = false;
     std::string op_error_;                   // a refusal, shown until dismissed
     std::string status_;                     // transient success line

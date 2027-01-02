@@ -3,6 +3,8 @@
 // ============================================================
 
 #include "asset_browser_panel.h"
+#include "asset_credits.h"
+#include "credits_panel.h"
 
 #include "project_git.h"
 
@@ -11,6 +13,7 @@
 #include "autosave_folder.h"
 #include "ecs/gameplay_definition_files.h"
 #include "prefab_kind.h"   // what a prefab is, from its components
+#include "ui_designer.h"   // .ui
 #include "doc_io.h"        // Phase 4 document templates + the .matgraph/.animgraph/.seq types
 
 #include "scene.h"
@@ -231,7 +234,7 @@ const char* AssetBrowserPanel::classify(const std::string& e) {
     // The Phase 4 authoring documents. Given their own type rather than
     // falling through to "File" so they are visibly openable -- a document that
     // looks like an unknown blob is one nobody double-clicks.
-    if (e == ".matgraph" || e == ".animgraph" || e == ".seq")        return "Document";
+    if (e == ".matgraph" || e == ".animgraph" || e == ".seq" || e == kUiExtension) return "Document";
     if (e == ".pak" || e == ".vt" || e == ".r32" || e == ".splat")   return "Cooked";
     if (e == ".frag" || e == ".vert" || e == ".comp" || e == ".spv" ||
         e == ".glsl")                                                return "Shader";
@@ -868,6 +871,7 @@ void AssetBrowserPanel::rename_to(const std::string& new_name) {
     fs::path to;
     const assetops::Error err = assetops::rename(from, new_name, &to);
     if (err == assetops::Error::None && to != from && on_moved) on_moved(from, to);
+    if (err == assetops::Error::None && to != from) gws::assets::credits_follow(fs::current_path(), from, to, false);
     definitions_changed(err == assetops::Error::None && (ecs::is_definition_file(from) || has_definitions(to)));
     report(err, "Renamed to " + to.filename().string());
 }
@@ -875,6 +879,7 @@ void AssetBrowserPanel::rename_to(const std::string& new_name) {
 void AssetBrowserPanel::duplicate(const AssetEntry& e) {
     fs::path to;
     const assetops::Error err = assetops::duplicate(e.abs_path, &to);
+    if (err == assetops::Error::None) gws::assets::credits_follow(fs::current_path(), e.abs_path, to, true);
     report(err, "Created " + to.filename().string() + (err == assetops::Error::None ? new_ids({to}) : std::string()));
 }
 
@@ -884,6 +889,7 @@ void AssetBrowserPanel::paste(assetops::Clipboard& clip, const fs::path& dir) {
     const assetops::Error err = assetops::paste(clip, dir, &made);
     if (was.cut && on_moved)
         for (std::size_t i = 0; i < made.size(); ++i) on_moved(was.items[i], made[i]);
+    for (std::size_t i = 0; i < made.size(); ++i) gws::assets::credits_follow(fs::current_path(), was.items[i], made[i], !was.cut);
     std::string ids;
     if (!was.cut) ids = new_ids(made);
     else          definitions_changed(std::any_of(made.begin(), made.end(), has_definitions));
@@ -902,6 +908,10 @@ void AssetBrowserPanel::begin_properties(const AssetEntry& e) {
     // Inspected ONCE here, not per frame: a folder's size means walking its
     // whole subtree, which a modal redrawn at 60 Hz would do 60 times a second.
     props_       = assetops::inspect(e.abs_path, e.type);
+    const gws::assets::Credits said = gws::assets::Credits::read(fs::current_path());
+    const gws::assets::Credit* c = said.of(e.is_dir ? e.rel_path + "/" : e.rel_path);
+    props_maker_ = c ? c->from : std::string();
+    props_licence_ = c ? c->licence : std::string();
     want_props_  = true;
 }
 
@@ -944,6 +954,8 @@ void AssetBrowserPanel::render_context_menu(const AssetEntry& e) {
             ImGui::SetItemTooltip("Every item, weapon, ability ... gets a file of its own.\nThis file is kept as .items.bak.");
             if (ImGui::MenuItem("Split All .items Files of the Project")) on_split_items({});
         }
+        if (const std::string who = !e.is_dir && reader_of ? reader_of(e.abs_path) : std::string(); !who.empty())
+            if (ImGui::MenuItem(("Import with " + who).c_str())) on_import(e.abs_path);
         ImGui::Separator();
         render_edit_items(&e);
         ImGui::Separator();
@@ -951,6 +963,7 @@ void AssetBrowserPanel::render_context_menu(const AssetEntry& e) {
         if (ImGui::MenuItem("Copy Path")) ImGui::SetClipboardText(e.rel_path.c_str());
         if (ImGui::MenuItem("Copy Absolute Path")) ImGui::SetClipboardText(e.abs_path.c_str());
         ImGui::Separator();
+        if ((e.is_dir || gws::assets::has_a_maker(e.rel_path)) && ImGui::MenuItem("Who Made This...")) AskWhoMade({e.is_dir ? e.rel_path + "/" : e.rel_path}, false);
         if (ImGui::MenuItem("Properties", "Alt+Enter")) begin_properties(e);
         ImGui::EndPopup();
     }
@@ -1131,6 +1144,11 @@ void AssetBrowserPanel::render_new_menu() {
             new_file_template_ = starter_sequence_text();
             want_new_file_ = true;
         }
+        if (ImGui::MenuItem("Menu or HUD (.ui)")) {
+            std::snprintf(new_file_buf_, sizeof new_file_buf_, "%s", "new_menu.ui");
+            new_file_template_ = starter_ui_text();
+            want_new_file_ = true;
+        }
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Gameplay")) {
@@ -1231,6 +1249,8 @@ void AssetBrowserPanel::render_modals() {
                                              std::to_string(props_.dir_count) + " folders)" : ""));
             row("Modified", props_.modified.empty() ? "unknown" : props_.modified);
             row("Attributes", props_.read_only ? "Read-only" : "Normal");
+            if (!props_licence_.empty()) row("Licence", props_licence_);
+            if (!props_maker_.empty()) row("Made by", props_maker_);
             ImGui::EndTable();
         }
         ImGui::Separator();

@@ -30,10 +30,12 @@ struct ContentHash {
     bool operator==(const ContentHash& o) const { return a == o.a && b == o.b; }
 };
 
+class SharedStore;
+
 class KeptFiles {
 public:
     static constexpr uint64_t kRoom = 1024ull * 1024 * 1024;
-    struct Counts { size_t found = 0, refused = 0, written = 0, removed = 0; };
+    struct Counts { size_t found = 0, refused = 0, written = 0, removed = 0, from_others = 0; };
 
     /// `magic`: the first 8 letters of each file. `ending`: of its name, as ".shape". `what` is in
     /// the log: "a kept `what` is damaged".
@@ -48,16 +50,22 @@ public:
     /// Written under a name of its own first, so nobody ever sees half a file. When there is no
     /// room for it any more, those that were not used for the longest time go.
     void save(const ContentHash& key, uint64_t version, const std::vector<unsigned char>& contents);
+    /// Also asks there for what is not in the folder, and gives it what is made (shared_store.h).
+    /// Only for keys that are the same on every computer: of contents, not of places and times.
+    /// Without a folder (use) only that place is asked. Null: nobody, which is how it starts.
+    void share(SharedStore* with);
     Counts counts() const;
 
 private:
-    std::filesystem::path file_of(const std::filesystem::path& folder, ContentHash key, uint64_t version) const;
+    std::string name_of(ContentHash key, uint64_t version) const;
+    void write(const std::filesystem::path& folder, const std::string& name, const std::vector<unsigned char>& whole);
     void make_room();        // with m_ held
 
     char                  magic_[8];
     std::string           kept_, half_, what_;
     mutable std::mutex    m_;
     std::filesystem::path folder_;
+    SharedStore*          shared_ = nullptr;
     uint64_t              max_bytes_ = kRoom;
     uint64_t              bytes_ = 0;       // about what is in there
     bool                  counted_ = false, said_ = false;

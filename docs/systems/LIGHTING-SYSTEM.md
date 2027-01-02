@@ -103,7 +103,9 @@ the two answers. Clouds dim the sun under both.
 
 - **Ambient / sky light.** One strength for both the flat ambient light and the
   light from the sky. At 0 a surface that no light reaches is black.
-- **Sky.** A scene's HDR image (`SKY_HDR`), or a procedural sky without one.
+- **Sky.** A scene's HDR image (`SKY_HDR`), or a procedural sky without one. It is kept as six
+  faces of 1,024 x 1,024 in BC6H, 6 MB: an image of 4,096 x 2,048 shows all it has, a larger one
+  looks no sharper.
 - **Ambient occlusion.** Six techniques: SSAO, HBAO, HDAO, GTAO (the default),
   VXAO and ray-traced. The choice is remembered. A technique the GPU cannot run
   falls back to GTAO.

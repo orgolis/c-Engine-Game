@@ -14,6 +14,7 @@
 //       game-export.marker           "this folder is a game" (the exe looks for it)
 //       icon.png                     the window's icon
 //       README.txt, licenses/        for the player
+//       CREDITS.txt                  who made its models, pictures and sounds (asset_credits.h)
 //       assets/scripts/              the engine's script headers
 //       project/                     the project, without what a game does not need
 //           script_cache/prebuilt/   every C++ and C# script, built at export
@@ -111,6 +112,7 @@ struct Plan {
     std::vector<LeftOut>     left_out;         // grouped, largest first
     std::vector<std::string> warnings;
     std::vector<std::string> errors;           // the export cannot run
+    std::string              credits;          // CREDITS.txt; empty: no work of others
     std::filesystem::path    folder, archive;  // where it goes (empty without output_dir)
 };
 

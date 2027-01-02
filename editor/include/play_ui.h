@@ -45,6 +45,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -124,6 +125,18 @@ public:
         docs_.erase(std::remove_if(docs_.begin(), docs_.end(), [&](const auto& d) { return d->path == key; }), docs_.end());
     }
     bool shown(const std::string& path) const { return find(norm(path)) != nullptr; }
+    /// Its file was changed while it is shown: it is read again.
+    void reread(const std::string& file) {
+        const auto utf8 = [](const std::string& p) { return std::filesystem::path(std::u8string(p.begin(), p.end())); };
+        for (const auto& d : docs_) {
+            std::error_code ec;
+            if (!std::filesystem::equivalent(utf8(d->path), utf8(file), ec)) continue;
+            const std::string path = d->path;
+            hide(path);
+            show(path);
+            return;
+        }
+    }
     void set_visible(const std::string& path, const std::string& id, bool visible) {
         if (auto* d = find(norm(path)))
             if (auto it = d->ids.find(id); it != d->ids.end()) it->second->visible = visible;
@@ -357,6 +370,9 @@ private:
         auto b = [](float v) { return static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
         return hud32(b(c.r), b(c.g), b(c.b), b(c.a));
     }
+
+public:
+    /// Draws what a canvas painted, from `o` on (the designer shows a document without Play).
     static void draw(const schizo::ui::UiDrawList& dl, float scale, ImDrawList* out, ImVec2 o) {
         for (const auto& c : dl) {
             const ImVec2 mn(o.x + c.rect.x, o.y + c.rect.y), mx(mn.x + c.rect.w, mn.y + c.rect.h);
@@ -406,6 +422,7 @@ private:
         }
     }
 
+private:
     std::vector<std::unique_ptr<schizo::ui::UiDocument>> docs_;
     ImVec2 last_vmin_{0.0f, 0.0f};
     std::string pad_at_;   // the document the gamepad is in

@@ -61,6 +61,7 @@
 #include "terminal_panel.h"
 #include "terrain_component.h"
 #include "timeline_panel.h"
+#include "ui_designer.h"
 #include "transform_gizmo.h"
 #include "selection.h"
 #include "group_drag.h"
@@ -336,6 +337,8 @@ struct EditorState {
     schizo::editor::AnimGraph   anim_graph;
     schizo::editor::NodeCanvas  anim_canvas;
     bool show_anim_graph = false;
+    bool show_ui_designer = false;
+    schizo::editor::UiDesignerState ui_designer;
     bool show_items = false;
     schizo::editor::ItemsPanelState items_panel;
 
@@ -497,6 +500,7 @@ struct EditorState {
     schizo::editor::ExtensionSystem extensions;
     schizo::editor::EditorScriptCtx extension_ctx;
     schizo::editor::ScriptApi       extension_api;
+    std::function<void(bool keep)>  finish_extension_edits;      // extension_edits.h: with undo
     bool show_extensions = false;
     bool show_project_git = false;   // project_git.h
     schizo::editor::AssetMeshCache* models = nullptr;   // the models the viewport shows; null before there is one
@@ -513,6 +517,7 @@ struct EditorState {
     schizo::editor::DocumentFile anim_graph_doc;
     schizo::editor::DocumentFile items_doc;
     schizo::editor::DocumentFile sequence_doc;
+    schizo::editor::DocumentFile ui_designer_doc;
     double script_play_time = 0.0;   // seconds since Play started
     bool   play_scene_changed = false;   // the game has gone on to another scene since
 

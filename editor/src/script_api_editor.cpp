@@ -5,6 +5,7 @@
 #include "enemy_types.h"
 #include "ecs/gameplay_behavior.h"
 #include "script_api_editor.h"
+#include "asset_path_util.h"     // utf8_path
 
 #include "ability_objects.h"
 #include "play_map.h"
@@ -66,7 +67,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <system_error>
 #include <cstdint>
 
 namespace schizo::editor {
@@ -79,6 +83,11 @@ inline EditorScriptCtx* C(void* ctx) { return static_cast<EditorScriptCtx*>(ctx)
 std::shared_ptr<schizo::scene::Entity> ent_of(void* ctx, uint32_t e) {
     auto* c = C(ctx);
     return (c->scene && e) ? c->scene->GetEntityById(e) : nullptr;
+}
+
+// An extension changes this object now (EditorScriptCtx::before_change); in a game it is nothing.
+void changes(void* ctx, uint32_t e) {
+    if (auto* c = C(ctx); c->before_change) c->before_change(e);
 }
 
 // ---- logging ----
@@ -107,6 +116,7 @@ void api_set_pos(void* ctx, uint32_t e, const float p[3]) {
             return;
         }
     if (auto ent = ent_of(ctx, e)) {
+        changes(ctx, e);
         ent->GetTransform()->SetWorldPosition(glm::vec3(p[0], p[1], p[2]));
         if (c->playback) c->playback->CarryObject(*ent);
     }
@@ -120,6 +130,7 @@ bool api_get_rot(void* ctx, uint32_t e, float out[3]) {
 }
 void api_set_rot(void* ctx, uint32_t e, const float deg[3]) {
     if (auto ent = ent_of(ctx, e)) {
+        changes(ctx, e);
         ent->GetTransform()->SetWorldRotation(
             glm::quat(glm::radians(glm::vec3(deg[0], deg[1], deg[2]))));
         if (auto* c = C(ctx); c->playback) c->playback->CarryObject(*ent);
@@ -133,8 +144,10 @@ bool api_get_scale(void* ctx, uint32_t e, float out[3]) {
     return true;
 }
 void api_set_scale(void* ctx, uint32_t e, const float s[3]) {
-    if (auto ent = ent_of(ctx, e))
+    if (auto ent = ent_of(ctx, e)) {
+        changes(ctx, e);
         ent->GetTransform()->SetLocalScale(glm::vec3(s[0], s[1], s[2]));
+    }
 }
 
 // ---- input ----
@@ -183,7 +196,7 @@ void api_mouse_delta(void* ctx, float out[2]) {
 }
 
 // ---- spawn / destroy ----
-uint32_t api_spawn(void* ctx, int shape, const float pos[3], float size,
+uint32_t spawn(void* ctx, int shape, const float pos[3], float size,
                    const float rgba[4], int dynamic) {
     auto* c = C(ctx);
     if (!c->scene) return 0;
@@ -216,8 +229,17 @@ uint32_t api_spawn(void* ctx, int shape, const float pos[3], float size,
     }
     return ent->GetId();
 }
+uint32_t api_spawn(void* ctx, int shape, const float pos[3], float size, const float rgba[4], int dynamic) {
+    uint32_t made = 0;
+    const auto make = [&] { made = spawn(ctx, shape, pos, size, rgba, dynamic); };
+    if (auto* c = C(ctx); c->make_objects) c->make_objects(make);
+    else make();
+    return made;
+}
 uint32_t api_spawn_prefab(void* ctx, const char* prefab, const float pos[3], float yaw) {
     auto* c = C(ctx);
+    if (prefab && pos && std::isfinite(yaw) && c->place_prefab && !(c->playback && c->playback->IsPlaying()))
+        return c->place_prefab(prefab, glm::vec3(pos[0], pos[1], pos[2]), glm::angleAxis(glm::radians(yaw), glm::vec3(0, 1, 0)));
     if (!prefab || !pos || !c->bridge || !c->playback || !std::isfinite(yaw)) return 0;
     const auto root = schizo::editor::place_prefab(c->scene, *c->bridge, *c->playback, prefab, glm::vec3(pos[0], pos[1], pos[2]),
                                                    glm::angleAxis(glm::radians(yaw), glm::vec3(0, 1, 0)));
@@ -227,6 +249,7 @@ void api_destroy(void* ctx, uint32_t e) {
     auto* c = C(ctx);
     auto ent = ent_of(ctx, e);
     if (!ent) return;
+    if (c->remove_object && !(c->playback && c->playback->IsPlaying())) { c->remove_object(e); return; }
     for (const auto& o : c->scene->RemoveEntities({ent}).objects)
         if (c->playback) c->playback->RemoveBodyForEntity(o.entity->GetId());
 }
@@ -276,6 +299,7 @@ bool api_raycast(void* ctx, const float origin[3], const float dir[3], float max
 void api_set_color(void* ctx, uint32_t e, const float rgba[4]) {
     if (auto ent = ent_of(ctx, e))
         if (auto mr = ent->GetComponent<schizo::scene::MeshRendererComponent>()) {
+            changes(ctx, e);
             if (auto* play = C(ctx)->playback) play->KeepForStop(ent);
             mr->SetColor(glm::vec4(rgba[0], rgba[1], rgba[2], rgba[3]));
         }
@@ -283,6 +307,7 @@ void api_set_color(void* ctx, uint32_t e, const float rgba[4]) {
 void api_set_emissive(void* ctx, uint32_t e, const float rgb[3], float intensity) {
     if (auto ent = ent_of(ctx, e))
         if (auto mr = ent->GetComponent<schizo::scene::MeshRendererComponent>()) {
+            changes(ctx, e);
             if (auto* play = C(ctx)->playback) play->KeepForStop(ent);
             mr->SetEmissive(glm::vec3(rgb[0], rgb[1], rgb[2]));
             mr->SetEmissiveIntensity(intensity);
@@ -1115,6 +1140,7 @@ bool api_set_property(void* ctx, uint32_t id, const char* property, const float 
     if (v.kind == Kind::None || (v.kind == Kind::Text ? !text : !value)) return false;
     if (value) std::copy_n(value, 4, v.v);
     if (text) v.text = text;
+    changes(ctx, id);
     ecs::World* w = nullptr; ecs::Entity e{};
     gp_entity(ctx, id, w, e);
     return schizo::editor::set_property(*object, w, static_cast<unsigned>(e), property, v);
@@ -1264,6 +1290,7 @@ float api_distance(void* ctx, uint32_t a, uint32_t b) {
 }
 void api_translate(void* ctx, uint32_t e, const float d[3]) {
     if (auto ent = ent_of(ctx, e)) {
+        changes(ctx, e);
         auto* t = ent->GetTransform();
         t->SetWorldPosition(t->GetWorldPosition() + glm::vec3(d[0], d[1], d[2]));
     }
@@ -1331,6 +1358,63 @@ int api_entity_name(void* ctx, uint32_t e, char* out, int out_size) {
     const std::string& n = ent->GetName();
     const int len = std::snprintf(out, static_cast<size_t>(out_size), "%s", n.c_str());
     return len < 0 ? 0 : (len < out_size ? len : out_size - 1);
+}
+
+void api_register_panel(void* ctx, const char* title, const char* token) {
+    auto* c = C(ctx);
+    c->extensions->register_panel(*c->commands, title, token);
+}
+void api_register_menu(void* ctx, const char* path, const char* token) { C(ctx)->extensions->register_menu(path, token); }
+void api_register_section(void* ctx, const char* component, const char* title, const char* token) {
+    C(ctx)->extensions->register_section(component, title, token);
+}
+void api_register_importer(void* ctx, const char* endings, const char* token) { C(ctx)->extensions->register_importer(endings, token); }
+
+int api_import_source(void* ctx, char* out, int size) {
+    const std::string& file = C(ctx)->extensions->importing();
+    if (out && size > 0) copy_out(file, out, size);
+    return static_cast<int>(file.size());
+}
+
+// An extension comes with a project, and a project may come from anybody: it reads and writes
+// files of the project, and the one file the user has handed to it.
+std::filesystem::path file_of_project(const char* path) {
+    if (!path || !*path) return {};
+    std::error_code no;
+    const auto here = std::filesystem::weakly_canonical(std::filesystem::current_path(no), no);
+    const auto file = std::filesystem::weakly_canonical(here / utf8_path(path), no);
+    const auto from = file.lexically_relative(here);
+    return no || from.empty() || *from.begin() == ".." || from == "." ? std::filesystem::path{} : file;
+}
+int api_read_file(void* ctx, const char* path, char* out, int size) {
+    if (!path) return -1;
+    const auto file = path == C(ctx)->extensions->importing() ? utf8_path(path) : file_of_project(path);
+    std::error_code no;
+    if (file.empty() || !std::filesystem::is_regular_file(file, no)) return -1;
+    const auto length = std::filesystem::file_size(file, no);
+    if (no || length > (std::uintmax_t(1) << 28)) return -1;
+    if (!out || size <= 0) return static_cast<int>(length);
+    std::ifstream in(file, std::ios::binary);
+    in.read(out, size - 1);
+    if (in.bad()) return -1;
+    out[in.gcount()] = '\0';
+    return static_cast<int>(length);
+}
+bool api_write_file(void*, const char* path, const char* text, int length) {
+    const auto file = file_of_project(path);
+    if (file.empty() || !text || length < 0) return false;
+    std::error_code no;
+    std::filesystem::create_directories(file.parent_path(), no);
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out.write(text, length);
+    out.flush();
+    return static_cast<bool>(out);
+}
+void api_rename_entity(void* ctx, uint32_t e, const char* name) {
+    const auto ent = ent_of(ctx, e);
+    if (!ent || !name || !*name) return;
+    changes(ctx, e);
+    ent->SetName(name);
 }
 
 void api_set_status(void* ctx, const char* msg) {
@@ -1614,6 +1698,15 @@ void bind_editor_script_api(ScriptApi& api, EditorScriptCtx* ctx) {
         api.selected_entity  = &api_selected_entity;
         api.select_entity    = &api_select_entity;
         api.set_status       = &api_set_status;
+        // (The parts of a window are bound where windows are drawn: BindExtensionParts.)
+        api.register_panel    = &api_register_panel;
+        api.register_menu     = &api_register_menu;
+        api.register_section  = &api_register_section;
+        api.register_importer = &api_register_importer;
+        api.import_source     = &api_import_source;
+        api.read_file         = &api_read_file;
+        api.write_file        = &api_write_file;
+        api.rename_entity     = &api_rename_entity;
     }
 }
 

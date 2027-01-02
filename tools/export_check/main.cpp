@@ -247,6 +247,9 @@ int main(int, char** argv) {
         write(engine / "LICENSE", "licence");
         write(engine / "assets/scripts/schizo_script.h", "// api\n");
 
+        write(proj / "assets/models/post.glb", "x");
+        write(proj / "config/credits.txt", "assets/models/ | CC BY 4.0 | Jane Roe\n");
+
         gx::Request rq;
         rq.project_dir = proj;
         rq.project_name = "MyGame";
@@ -280,6 +283,8 @@ int main(int, char** argv) {
         check("export: its manifest starts the chosen scene, names this engine",
               manifest.find("default_scene = scenes/arena.scene") != std::string::npos &&
               manifest.find("engine_version = 0.8.54") != std::string::npos);
+        check("export: the credits, and not the list they are made from",
+              read(g / "CREDITS.txt").find("Jane Roe") != std::string::npos && !fs::exists(g / "project/config/credits.txt"));
         check("export: the project's own manifest untouched",
               read(proj / "project.schizo").find("default_scene = scenes/main.scene") != std::string::npos);
         check("export: C++ scripts built through the callback into script_cache/prebuilt",
